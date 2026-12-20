@@ -17,8 +17,8 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def grid(eye, frame=7, predicted=77777777):
-    bits = hashlib.sha256(f"1:{frame}:{predicted}:{eye}".encode()).digest()[:2]
+def grid(eye, frame=7, predicted=77777777, generation=1):
+    bits = hashlib.sha256(f"{generation}:{frame}:{predicted}:{eye}".encode()).digest()[:2]
     return [[255 * int(bit)] * 3 for byte in bits for bit in format(byte, "08b")]
 
 
@@ -201,16 +201,20 @@ class SteamXREvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "visibility.json"):
             evidence.replay(self.base, result["pinsSha256"])
 
-    def capture(self):
+    def surface(self, grids, pitch):
         # Deliberate row padding and non-black background catch flat-index
         # reads, origin flips or a one-pixel error at a cell boundary.
-        pitch = 8448
         pixels = bytearray([127]) * (pitch * 1024)
         for eye, origin in (("L", 0), ("R", 1024)):
-            for n, rgb in enumerate(grid(eye)):
+            for n, rgb in enumerate(grids[eye]):
                 x, y = (358, 460, 563, 665)[n % 4], (358, 460, 563, 665)[n // 4]
                 at = y * pitch + 4 * (x + origin)
                 pixels[at:at+4] = bytes([*rgb, 0])
+        return bytes(pixels)
+
+    def capture(self):
+        pitch = 8448
+        pixels = self.surface({eye: grid(eye) for eye in "LR"}, pitch)
         (self.base / "present.bgra").write_bytes(pixels)
         raw = (self.base / evidence.LOG).read_bytes()
         trace = self.docs["lineage.json"]
@@ -632,10 +636,23 @@ class SteamXREvidence(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unsupported stereo extent"):
                     evidence.replay(self.base, self.save(self.docs))
 
-    def recovery(self):
+    def recovery(self, focus=None):
         self.docs["space.json"]["changes"] = [
             dict(session=81, type="LOCAL", ticks=59, changeTime=88888888)]
-        self.docs["visibility.json"]["ticks"] = 71
+        if focus is not None:
+            # Leave an observer tick between the first witness and boundary.
+            history = self.docs["lifecycle.json"]["events"]
+            edge = dict(session=81, ticks=71, state=focus)
+            if focus == "VISIBLE":
+                self.docs["submission.json"]["projection"]["state"] = "FOCUSED"
+                history[5:5] = [dict(session=81, ticks=58, state="FOCUSED"), edge]
+            else:
+                history[5:5] = [edge, dict(session=81, ticks=92, state="VISIBLE")]
+            self.docs["submission.json"]["submitted"] = 69
+            self.docs["frame.json"]["events"][-1]["ticks"] = 69
+            self.docs["views.json"]["projected"]["ticks"] = 69
+            self.docs["color.json"]["projection"]["ticks"] = 69
+        self.docs["visibility.json"]["ticks"] = 71 if focus is None else 70
         pins = self.save(self.docs)
         submit = self.docs["submission.json"]
         old = submit["key"]
@@ -672,12 +689,179 @@ class SteamXREvidence(unittest.TestCase):
         write = formats["resources"]["write"]
         write["ticks"] = 81
         write["target"]["texture"] = 302
-        return pins, dict(pinsSha256=pins, lostEvents=0, boundary=boundary, stale=stale, resumed=resumed)
+        record = dict(pinsSha256=pins, lostEvents=0, boundary=boundary, stale=stale, resumed=resumed)
+        if focus is not None:
+            record["focusChange"] = edge.copy()
+            resumed["projection"] = dict(submit["projection"], state=focus)
+        return pins, record
 
     def pin_recovery(self, record):
         data = json.dumps(record).encode()
         (self.base / "recovery.json").write_bytes(data)
         return sha(data)
+
+    def capture_recovery(self, focus=None):
+        pins, record = self.recovery(focus)
+        recovery_pin = self.pin_recovery(record)
+        journal = self.capture()
+        events = journal["events"]
+        events[4]["ticks"] = self.docs["visibility.json"]["ticks"]
+        grids = {eye: grid(eye, 9, 99999999, 2) for eye in "LR"}
+        pixels = self.surface(grids, 8192)
+        (self.base / "recovered.bgra").write_bytes(pixels)
+        events.insert(5, dict(events[4], kind="recovered", frameId=1203, ticks=86,
+                              pitch=8192, sha256=sha(pixels)))
+        for sequence, event in enumerate(events, 1):
+            event["sequence"] = sequence
+        old = self.docs["submission.json"]["key"]
+        fresh = record["resumed"]["frame"]["key"]
+        projections = [dict(old, frame=6, predictedDisplayTime=66666666), old, fresh,
+                       dict(fresh, frame=10, predictedDisplayTime=111111110)]
+
+        def verify(observer, frames, pin=recovery_pin):
+            data = json.dumps(observer).encode()
+            (self.base / "observer.json").write_bytes(data)
+            return collector.verify_collection(self.base, pins, sha(data), frames, recovery_sha256=pin)
+
+        return journal, projections, verify
+
+    def test_recovery_focus_handoff(self):
+        baseline = copy.deepcopy(self.docs)
+        for state in ("FOCUSED", "VISIBLE"):
+            with self.subTest(resumed=state):
+                self.docs = copy.deepcopy(baseline)
+                journal, frames, verify = self.capture_recovery(state)
+                result = verify(journal, frames)
+                self.assertEqual(result["recoveredSubmission"], frames[2])
+                self.assertEqual(result["recoveredCompositorFrameId"], 1203)
+                self.assertFalse(result["openXRBindingVerified"])
+
+    def test_rehashed_focus_handoff(self):
+        _, record = self.recovery("FOCUSED")
+        for patch, reason in (
+            (dict(ticks=70), "session event order"),
+            (dict(ticks=72), "boundary chronology"),
+            (dict(session=82), "session transition"),
+            (dict(state="VISIBLE"), "session transition"),
+            (dict(state="SYNCHRONIZED"), "session transition"),
+            (dict(state="LOSS_PENDING"), "session transition"),
+        ):
+            docs, changed = copy.deepcopy((self.docs, record))
+            docs["lifecycle.json"]["events"][5].update(patch)
+            changed["focusChange"].update(patch)
+            pins = changed["pinsSha256"] = self.save(docs)
+            with self.subTest(patch=patch), self.assertRaisesRegex(ValueError, reason):
+                evidence.replay(self.base, pins, recovery_sha256=self.pin_recovery(changed))
+
+        pins = self.save(self.docs)
+        for case in ("missing", "null", "mismatch", "stale projection"):
+            changed = copy.deepcopy(record)
+            if case == "missing":
+                del changed["focusChange"]
+            elif case == "null":
+                changed["focusChange"] = None
+            elif case == "mismatch":
+                changed["focusChange"]["ticks"] = 72
+            else:
+                changed["resumed"]["projection"]["state"] = "VISIBLE"
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                evidence.replay(self.base, pins, recovery_sha256=self.pin_recovery(changed))
+
+        for at in (5, 6):
+            docs = copy.deepcopy(self.docs)
+            del docs["lifecycle.json"]["events"][at]
+            pins = record["pinsSha256"] = self.save(docs)
+            with self.subTest(missing=at), self.assertRaisesRegex(ValueError, "session history"):
+                evidence.replay(self.base, pins, recovery_sha256=self.pin_recovery(record))
+
+    def test_focus_must_hold_through_recovered_submission(self):
+        _, record = self.recovery("FOCUSED")
+        for tick in (73, 78, 85):
+            docs = copy.deepcopy(self.docs)
+            docs["lifecycle.json"]["events"][6]["ticks"] = tick
+            pins = record["pinsSha256"] = self.save(docs)
+            with self.subTest(tick=tick), self.assertRaisesRegex(ValueError, "outside visible"):
+                evidence.replay(self.base, pins, recovery_sha256=self.pin_recovery(record))
+
+    def test_early_focus_drop_requires_explicit_recovery_edge(self):
+        pins, record = self.recovery("VISIBLE")
+        del record["focusChange"]
+        record["resumed"]["projection"]["state"] = "FOCUSED"
+        with self.assertRaisesRegex(ValueError, "outside visible"):
+            evidence.replay(self.base, pins, recovery_sha256=self.pin_recovery(record))
+
+    def test_first_presentation_must_precede_visibility_loss(self):
+        for ticks in (71, 80):
+            self.docs["lifecycle.json"]["events"][5]["ticks"] = ticks
+            with self.subTest(ticks=ticks), self.assertRaisesRegex(ValueError, "session event order"):
+                evidence.replay(self.base, self.save(self.docs))
+
+    def test_two_observed_presentations(self):
+        journal, frames, verify = self.capture_recovery()
+        result = verify(journal, frames)
+        self.assertEqual((result["key"], result["recoveredSubmission"]), tuple(frames[1:3]))
+        self.assertEqual((result["compositorFrameId"], result["recoveredCompositorFrameId"]), (1200, 1203))
+        self.assertEqual(result["recoveredPresentationTicks"], 86)
+        self.assertFalse(result["openXRBindingVerified"])
+        with self.assertRaisesRegex(ValueError, "wrong observer journal"):
+            verify(journal, frames, None)
+        with self.assertRaisesRegex(ValueError, "recovery.json"):
+            verify(journal, frames, "0" * 64)
+        with self.assertRaisesRegex(ValueError, "wrong observer journal"):
+            verify(dict(journal, events=journal["events"][:5] + journal["events"][6:]), frames)
+        with self.assertRaisesRegex(ValueError, "ownership"):
+            collector.identify(frames, self.docs["visibility.json"]["eyes"])
+
+    def test_repinned_recovery_journal(self):
+        journal, frames, verify = self.capture_recovery()
+        for field, value, reason in (
+            ("sequence", 5, "gap"), ("kind", "present", "unexpected scene"),
+            ("frameId", 1200, "stale compositor"), ("frameId", True, "integer"),
+            ("ticks", 85, "outside visible"), ("ticks", 90, "clock"),
+            ("compositor", journal["server"], "foreign compositor"),
+            ("luid", "1122334455667788", "adapter"), ("pitch", 8448, "surface"),
+            ("sha256", journal["events"][4]["sha256"], "recovered.bgra"),
+        ):
+            changed = copy.deepcopy(journal)
+            changed["events"][5][field] = value
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, reason):
+                verify(changed, frames)
+        self.docs["lifecycle.json"]["events"][5]["ticks"] = 86
+        journal, frames, verify = self.capture_recovery()
+        with self.assertRaisesRegex(ValueError, "outside visible"):
+            verify(journal, frames)
+
+    def test_recovery_projection_list(self):
+        journal, frames, verify = self.capture_recovery()
+        earlier, old, fresh, later = frames
+        # This earlier left eye and the recovered right eye both encode 0x3f4f.
+        collision = dict(earlier, predictedDisplayTime=66068061)
+        self.assertEqual(grid("L", 6, 66068061), grid("R", 9, 99999999, 2))
+        for reason, changed in (
+            ("ambiguous", [collision, old, fresh, later]),
+            ("ownership", [earlier, old, later]),
+            ("ownership", [old, dict(old, frame=8, predictedDisplayTime=88888888), fresh]),
+            ("ownership", [old, fresh, dict(later, generation=3)]),
+            ("ownership", [old, dict(fresh, startTicks=31)]),
+            ("unsubmitted", [earlier, old]),
+        ):
+            with self.subTest(frames=changed), self.assertRaisesRegex(ValueError, reason):
+                verify(journal, changed)
+
+    def test_repinned_recovery_pixels(self):
+        journal, frames, verify = self.capture_recovery()
+        fresh = {eye: grid(eye, 9, 99999999, 2) for eye in "LR"}
+        for label, grids in (
+            ("stale", {eye: grid(eye) for eye in "LR"}),
+            ("mixed", dict(fresh, R=grid("R"))),
+            ("swapped", dict(L=fresh["R"], R=fresh["L"])),
+            ("later", {eye: grid(eye, 10, 111111110, 2) for eye in "LR"}),
+        ):
+            pixels = self.surface(grids, 8192)
+            (self.base / "recovered.bgra").write_bytes(pixels)
+            journal["events"][5]["sha256"] = sha(pixels)
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "wrong recovery|unsubmitted"):
+                verify(journal, frames)
 
     def test_local_recovery(self):
         pins, record = self.recovery()

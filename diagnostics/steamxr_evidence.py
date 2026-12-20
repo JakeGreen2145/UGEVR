@@ -255,7 +255,7 @@ def check_graphics(record, submit, opened):
     return call
 
 
-def check_lifecycle(record, submit, frame):
+def check_lifecycle(record, submit, frame, witnessed, focus_change):
     """One uninterrupted visible interval, bounded by READY and STOPPING."""
     fields(record, "key lostEvents events")
     exact(record["key"], frame["key"], "different lifecycle frame")
@@ -264,8 +264,8 @@ def check_lifecycle(record, submit, frame):
     require(type(events) is list and all(type(row) is dict for row in events),
             "session history")
 
-    # Only these two stable paths qualify this fixture. Keep changes out of
-    # the entire wait-to-end interval, even if the final state would match.
+    # Hold the selected state through its presentation. Only an explicit
+    # recovery observation can change focus before the next wait.
     focused = submit["projection"]["state"] == "FOCUSED"
     before = [dict(state="IDLE"), dict(state="READY"),
               dict(call="xrBeginSession", configuration="PRIMARY_STEREO", result=0),
@@ -275,13 +275,20 @@ def check_lifecycle(record, submit, frame):
     if focused:
         before.append(dict(state="FOCUSED"))
         after.insert(0, dict(state="VISIBLE"))
+    if focus_change is not None:
+        require(submit["api"] == "d3d11", "session focus route")
+        # A focused client can drop to visible early. A newly focused
+        # client must return to visible again before shutdown.
+        if not focused:
+            after[:0] = [dict(state="FOCUSED"), dict(state="VISIBLE")]
     if submit["api"] == "d3d12":
         after.insert(0, dict(call="xrRequestExitSession", result=0))
     require(len(events) == len(before) + len(after), "session history length")
-    wait, _, _, end = frame["events"]
+    if focus_change is not None:
+        exact(events[len(before)], focus_change, "session focus disagreement")
     for rows, expected, previous, limit in (
-        (events[:len(before)], before, submit["created"], wait["ticks"]),
-        (events[len(before):], after, end["ticks"], submit["destroyed"]),
+        (events[:len(before)], before, submit["created"], frame["events"][0]["ticks"]),
+        (events[len(before):], after, witnessed, submit["destroyed"]),
     ):
         for row, detail in zip(rows, expected):
             tick = integer(row.get("ticks"))
@@ -523,7 +530,9 @@ def check_color(record, frame, submit, graphics):
 
 def check_recovery(record, files, pins_sha256, checkpoint):
     """Optional D3D11 LOCAL handoff after the witnessed projection, on the same session."""
-    fields(record, "pinsSha256 lostEvents boundary stale resumed")
+    names = "pinsSha256 lostEvents boundary stale resumed"
+    change = record.get("focusChange")
+    fields(record, names if change is None else names + " focusChange")
     exact(record["pinsSha256"], pins_sha256, "different recovery bundle")
     exact(record["lostEvents"], 0, "recovery event loss")
     submit = files["submission.json"]
@@ -541,7 +550,8 @@ def check_recovery(record, files, pins_sha256, checkpoint):
 
     # Require a renderable runtime prediction so that an ordinary runtime
     # skip cannot substitute for the host's suppression at the origin change.
-    previous = files["visibility.json"]["ticks"]
+    stable_since = files["visibility.json"]["ticks"] if change is None else change["ticks"]
+    previous = stable_since
     events = boundary["events"]
     require(type(events) is list and len(events) == 3, "boundary event count")
     for event, (call, detail) in zip(events, (
@@ -566,7 +576,8 @@ def check_recovery(record, files, pins_sha256, checkpoint):
 
     resumed = record["resumed"]
     fields(resumed, "frame submitted projection views color formats")
-    exact(resumed["projection"], submit["projection"], "changed recovery projection")
+    projection = submit["projection"] if change is None else dict(submit["projection"], state=change["state"])
+    exact(resumed["projection"], projection, "changed recovery projection")
     frame = resumed["frame"]
     fields(frame, "key events")
     fresh = frame["key"]
@@ -576,13 +587,13 @@ def check_recovery(record, files, pins_sha256, checkpoint):
                       predictedDisplayTime=predicted), "recovery identity")
     require(predicted > time, "stale recovery time")
     end = integer(resumed["submitted"])
-    require(end < checkpoint and not any(submit["submitted"] < row["ticks"] <= end
+    require(end < checkpoint and not any(stable_since < row["ticks"] <= end
                                          for row in files["lifecycle.json"]["events"]),
             "recovery outside visible interval")
 
     # Only frame-local data can change. Bind the new locate, write and
     # release to the original device, space, chain and negotiated format.
-    current = dict(submit, key=fresh, submitted=end)
+    current = dict(submit, key=fresh, submitted=end, projection=projection)
     check_frame(frame, current, files["graphics.json"], refused)
     check_views(resumed["views"], frame)
     color, formats = resumed["color"], resumed["formats"]
@@ -702,7 +713,12 @@ def replay(base, pins_sha256, *, recovery_sha256=None):
                                  "state": submit["projection"]["state"]}, "projection")
     require(submit["projection"]["state"] in ("VISIBLE", "FOCUSED"), "invisible session")
     check_frame(files["frame.json"], submit, files["graphics.json"], ticks[1])
-    check_lifecycle(files["lifecycle.json"], submit, files["frame.json"])
+    recovery = None
+    if recovery_sha256 is not None:
+        recovery = document(read(base / "recovery.json", recovery_sha256))
+        require(type(recovery) is dict, "recovery record")
+    check_lifecycle(files["lifecycle.json"], submit, files["frame.json"], integer(visible["ticks"]),
+                    recovery.get("focusChange") if recovery is not None else None)
     check_views(files["views.json"], files["frame.json"])
     check_color(files["color.json"], files["frame.json"], submit, files["graphics.json"])
     check_formats(files["formats.json"], submit, files["color.json"])
@@ -718,9 +734,8 @@ def replay(base, pins_sha256, *, recovery_sha256=None):
             < integer(submit["destroyed"]) < integer(trace["close"]) < integer(trace["exited"])
             < ticks[3], "session outside observed connection")
     extra = {}
-    if recovery_sha256 is not None:
-        record = document(read(base / "recovery.json", recovery_sha256))
-        extra["recoveredSubmission"] = check_recovery(record, files, pins_sha256, ticks[2])
+    if recovery is not None:
+        extra["recoveredSubmission"] = check_recovery(recovery, files, pins_sha256, ticks[2])
         extra["recoverySha256"] = recovery_sha256
     inventory(base, server, runtime, paths["driver"], pins[LOG])
     return {"retainedEvidenceConsistent": True, "openXRBindingVerified": False,

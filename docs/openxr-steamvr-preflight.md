@@ -204,8 +204,20 @@ witness and before the submitted checkpoint, in one visible interval.
    fresh eye poses and acquired texture through release and projection
    on the original session, space, device, swapchain and format.
 
-The result adds `recoverySha256` and `recoveredSubmission`. Only the
-original `key` has a compositor witness. The synthetic controls exercise
+The D3D11 host [keeps its frame loop](../src/OpenXRD3D11Session.cpp)
+when focus changes between VISIBLE and FOCUSED. If this happens between
+the first witness and the boundary wait, include the exact same
+`focusChange` row (`session`, `ticks`, `state`) in the recovery record and
+the session history. Allow one transition in either direction, strictly
+inside that gap. The resumed projection must carry the new state and
+preserve the other projection fields. A newly focused session must return
+through VISIBLE after recovery before shutdown. Omit the field when focus
+stays unchanged. A transition through SYNCHRONIZED loses visibility and
+cannot qualify. These observations give no evidence of action delivery.
+
+The result adds `recoverySha256` and `recoveredSubmission`. In this reader only the
+original `key` has a compositor witness. The [two-surface collector](openxr-steamvr-collector.md#d3d11-recovery-witness)
+can check a separate capture for the resumed submission. The synthetic controls exercise
 evidence consistency only. A second presentation, tracking accuracy and
 session restart still need independent observations.
 
@@ -222,16 +234,18 @@ predicted display time for a return tick.
 1. After session creation and before the selected wait, require IDLE,
    READY, successful `xrBeginSession` for PRIMARY_STEREO, SYNCHRONIZED and
    VISIBLE. A FOCUSED projection also requires a FOCUSED event here.
-2. Keep that state through the selected end frame. A loss and return
-   within the interval fails even if the final state matches.
-3. After the frame, V5 requires successful `xrRequestExitSession` in both
+2. Keep that state through the selected presentation, including the gap
+   after the end frame. A loss and return within the interval fails even
+   if the final state matches.
+3. After the witness, V5 requires successful `xrRequestExitSession` in both
    this history and the submission call list. The D3D11 fixture instead
    observes the runtime initiating shutdown. A focused session must pass
    back through VISIBLE. Both paths require SYNCHRONIZED, STOPPING and
    successful `xrEndSession` before destruction.
 
-The [fixed examples](../tests/test_steamxr_evidence.py) cover one stable
-visible interval only. The reader returns `lifecycleSha256` and rejects
+The [fixed examples](../tests/test_steamxr_evidence.py) cover one
+uninterrupted visible interval, including the optional D3D11 focus
+transition described above. The reader returns `lifecycleSha256` and rejects
 older packets without this trace. Extra transitions, lost events, restarts
 and session loss need separate evidence. Matching observations cannot
 establish trace completeness or compositor visibility by themselves.
