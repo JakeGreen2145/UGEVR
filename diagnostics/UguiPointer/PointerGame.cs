@@ -9,6 +9,8 @@ using UnityEngine.UI;
 
 public sealed class PointerGame : MonoBehaviour
 {
+    public const string VisibleProduct = "UGEVR Visible uGUI Fixture";
+    public const int VisibleWidth = 800, VisibleHeight = 600;
     GraphicRaycaster caster;
     EventSystem events;
     SentinelModule sentinel;
@@ -22,16 +24,24 @@ public sealed class PointerGame : MonoBehaviour
         if (!reserved && edge) sentinel.ReceivePeerEdge();
     }
 
+    static bool HasVisibleExtent()
+    {
+        return Screen.fullScreenMode == FullScreenMode.Windowed &&
+            Screen.width == VisibleWidth && Screen.height == VisibleHeight;
+    }
+
     void CaptureVisible(Camera camera, string directory)
     {
+        if (!HasVisibleExtent()) throw new Exception("Visible pointer extent changed before capture.");
         if (camera.targetTexture || RenderTexture.active) throw new Exception("Unexpected capture target");
         Canvas.ForceUpdateCanvases();
-        var pixels = new Texture2D(800, 600, TextureFormat.RGB24, false);
+        var pixels = new Texture2D(VisibleWidth, VisibleHeight, TextureFormat.RGB24, false);
         try
         {
             camera.Render();
             if (camera.targetTexture || RenderTexture.active) throw new Exception("Capture target changed");
-            pixels.ReadPixels(new Rect(0, 0, 800, 600), 0, 0, false);
+            if (!HasVisibleExtent()) throw new Exception("Visible pointer extent changed while rendering.");
+            pixels.ReadPixels(new Rect(0, 0, VisibleWidth, VisibleHeight), 0, 0, false);
             using (var stream = File.Open(Path.Combine(directory, "visible.rgb"), FileMode.CreateNew, FileAccess.Write))
             {
                 var bytes = pixels.GetRawTextureData();
@@ -121,19 +131,39 @@ public sealed class PointerGame : MonoBehaviour
         string version = Application.unityVersion;
         if (visible)
             Debug.Log("Visible pointer startup: batch=" + batch + " Unity=" + version +
-                " graphics=" + SystemInfo.graphicsDeviceType + " screen=" + Screen.width + "x" + Screen.height);
-        if (!batch || version != "2019.4.31f1")
+                " product=" + Application.productName + " graphics=" + SystemInfo.graphicsDeviceType +
+                " mode=" + Screen.fullScreenMode + " screen=" + Screen.width + "x" + Screen.height);
+        if (version != "2019.4.31f1" || batch == visible)
         {
-            if (visible) Debug.LogError("Visible pointer refused: expected batch mode and Unity 2019.4.31f1.");
+            if (visible) Debug.LogError("Visible pointer refused: expected a non-batch Unity 2019.4.31f1 player.");
             Application.Quit(2);
             yield break;
         }
-        if (visible && (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Direct3D11 ||
-            Screen.width != 800 || Screen.height != 600))
+        if (visible)
         {
-            Debug.LogError("Visible pointer refused: expected D3D11 and an actual 800x600 screen.");
-            Application.Quit(2);
-            yield break;
+            if (Application.productName != VisibleProduct ||
+                SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Direct3D11 ||
+                Screen.fullScreenMode != FullScreenMode.Windowed)
+            {
+                Debug.LogError("Visible pointer refused: expected the private windowed D3D11 fixture.");
+                Application.Quit(2);
+                yield break;
+            }
+            if (!HasVisibleExtent())
+            {
+                // Unity applies a resolution request at the end of a frame.
+                // Request a client size once, without changing the display mode.
+                Screen.SetResolution(VisibleWidth, VisibleHeight, FullScreenMode.Windowed);
+                for (int frame = 0; frame < 8 && !HasVisibleExtent(); frame++) yield return null;
+            }
+            Debug.Log("Visible pointer settled: mode=" + Screen.fullScreenMode +
+                " screen=" + Screen.width + "x" + Screen.height);
+            if (!HasVisibleExtent())
+            {
+                Debug.LogError("Visible pointer refused: expected an actual windowed 800x600 screen.");
+                Application.Quit(2);
+                yield break;
+            }
         }
         var host = new GameObject("Game events");
         events = host.AddComponent<EventSystem>();
@@ -215,7 +245,11 @@ public sealed class PointerGame : MonoBehaviour
                     CellTrace.Scenario = "dispose";
                     Send(b,false); Send(b,true);
                 }
-                if (visible) CheckText(canvas, original, Path.GetDirectoryName(output));
+                if (visible)
+                {
+                    if (!HasVisibleExtent()) throw new Exception("Visible pointer extent changed during dispatch.");
+                    CheckText(canvas, original, Path.GetDirectoryName(output));
+                }
                 CheckOwner();
             }
             catch (Exception ex) { Debug.LogException(ex); Application.Quit(3); yield break; }

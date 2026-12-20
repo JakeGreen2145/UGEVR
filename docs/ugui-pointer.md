@@ -254,10 +254,25 @@ Evidence retained at `X:\ugui-pointer-6ce43ed`.
 ### Proposed graphical closeout
 
 Use the existing disposable `Prepare.ps1` and Unity 2019.4.31f1
-`BuildPointerGame.Build` entry. The editor argv is
-`-batchmode -nographics -quit -buildTarget Win64 -projectPath <project> -executeMethod BuildPointerGame.Build -logFile <editor-log>`.
+`BuildPointerGame.BuildVisible` entry. The editor argv is
+`-batchmode -quit -force-d3d11 -buildTarget Win64 -projectPath <project> -executeMethod BuildPointerGame.BuildVisible -logFile <editor-log>`.
 The separate player argv is
-`-batchmode -force-d3d11 -screen-fullscreen 0 -screen-width 800 -screen-height 600 -ugevr-visible-pointer -logFile <player-log>`.
+`-force-d3d11 -screen-fullscreen 0 -screen-width 800 -screen-height 600 -ugevr-visible-pointer -logFile <player-log>`.
+
+The prior graphical attempt reported 3824×984 although its argv requested
+800×600. Unity 2019.4 documents standalone player batch mode as headless.
+This separate non-batch build identifies itself as UGEVR Visible uGUI Fixture
+and uses fixed 800×600 windowed defaults. The only input module is the authored
+SentinelModule. If the private window has the wrong client extent, the fixture
+requests 800×600 in windowed mode once and allows up to eight frames to settle.
+Entry and capture require the exact window mode and dimensions. No display mode
+or global Windows setting is changed. The ordinary headless Build entry and
+launch arguments remain separate.
+
+See the Unity 2019.4 [standalone command line](https://docs.unity3d.com/2019.4/Documentation/Manual/PlayerCommandLineArguments.html),
+[PlayerSettings](https://docs.unity3d.com/2019.4/Documentation/ScriptReference/PlayerSettings.html)
+and [Screen.SetResolution](https://docs.unity3d.com/2019.4/Documentation/ScriptReference/Screen.SetResolution.html)
+contracts.
 Use fresh private output and exact tool pins. Proposed root deadlines are 60 s
 for staging, 600 s for the editor, 90 s for the player and 30 s for replay.
 Use the existing reviewed containment boundary and require a natural zero
