@@ -15,13 +15,18 @@ namespace Ugevr
         readonly Selectable initial;
         Selectable owned;
         GameObject ownedSelection;
-        readonly bool submitOnRelease;
+        readonly bool submitOnRelease, orderedInput;
+        long lastSequence;
         bool armed, submitPending, dispatching, cancelled, disposed;
 
         public SyntheticUguiNavigation(EventSystem system, Canvas selected, Selectable initial) :
             this(system, selected, initial, false) {}
 
-        public SyntheticUguiNavigation(EventSystem system, Canvas selected, Selectable initial, bool submitOnRelease)
+        public SyntheticUguiNavigation(EventSystem system, Canvas selected, Selectable initial, bool submitOnRelease) :
+            this(system, selected, initial, submitOnRelease, false) {}
+
+        public SyntheticUguiNavigation(EventSystem system, Canvas selected, Selectable initial,
+                                       bool submitOnRelease, bool orderedInput)
         {
             if (!system || !selected || !initial) throw new ArgumentNullException();
             this.system = system;
@@ -29,6 +34,7 @@ namespace Ugevr
             camera = canvas.worldCamera;
             this.initial = initial;
             this.submitOnRelease = submitOnRelease;
+            this.orderedInput = orderedInput;
             if (!SurfaceCurrent() || !Eligible(initial))
                 throw new ArgumentException("Expected an active screen-camera canvas and an owned selectable.");
         }
@@ -93,8 +99,35 @@ namespace Ugevr
         // held, mixed, or interrupted input cannot act on reacquisition.
         public void Sample(Canvas selected, bool tracked, bool focused, MoveDirection direction, bool submit, bool cancel)
         {
+            RequireSample();
+            if (!orderedInput) Consume(selected, tracked, focused, direction, submit, cancel);
+        }
+
+        /// <summary>Accept positive, consecutive sequence numbers from the reserved feed.</summary>
+        public void SampleOrdered(long sequence, Canvas selected, bool tracked, bool focused,
+                                  MoveDirection direction, bool submit, bool cancel)
+        {
+            RequireSample();
+            if (!orderedInput || sequence <= lastSequence) return;
+            if (sequence - lastSequence > 1) Disarm();
+            lastSequence = sequence;
+            Consume(selected, tracked, focused, direction, submit, cancel);
+        }
+
+        void RequireSample()
+        {
             if (disposed) throw new ObjectDisposedException("SyntheticUguiNavigation");
             if (dispatching) throw new InvalidOperationException("Recursive navigation sample.");
+        }
+
+        void Disarm()
+        {
+            armed = false;
+            submitPending = false;
+        }
+
+        void Consume(Canvas selected, bool tracked, bool focused, MoveDirection direction, bool submit, bool cancel)
+        {
             dispatching = true;
             cancelled = false;
             try
@@ -147,8 +180,7 @@ namespace Ugevr
                 {
                     if (!CanDispatch() || !OwnsSelection())
                     {
-                        armed = false;
-                        submitPending = false;
+                        Disarm();
                         ClearSelection();
                     }
                 }
@@ -164,8 +196,7 @@ namespace Ugevr
         public void Cancel()
         {
             cancelled = true;
-            armed = false;
-            submitPending = false;
+            Disarm();
             if (dispatching) return;
             dispatching = true;
             try { ClearSelection(); }
