@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import zipfile
 
 ROOT=Path(__file__).resolve().parents[1]
 CLI=ROOT/'controller/UGEVR.Controller/bin/Release/net10.0/UGEVR.Controller.dll'
@@ -103,6 +104,7 @@ class Inspect(unittest.TestCase):
                      ('conflict','UnityEngine','2022.3.1.0','2022.3.1f1','public class OtherEngineMarker {}'),
                      ('pipeline','Unity.RenderPipelines.Universal.Runtime','12.1.0.0','12.1.0','public class PipelineMarker {}'),
                      ('bep','BepInEx','5.4.0.0','5.4.0','public class LoaderMarker {}'),
+                     ('injector','UnityVRInjector','1.0.0.0','1.0.0','public class InjectorMarker {}'),
                      ('melon','MelonLoader','1.0.0.0','1.0.0','public class OtherLoaderMarker {}')]
         for folder,name,version,info,code in definitions:
             cls.managed[folder]=build_managed(base/folder,name,version,info,code)
@@ -217,6 +219,74 @@ class Inspect(unittest.TestCase):
         self.assertEqual((self.root/plugin).read_bytes(), self.managed['reference'].read_bytes())
         manage('Remove')
         self.assertFalse((self.root/plugin).exists())
+    def test_loader_product_requires_native_backend_and_consistent_core(self):
+        self.core('wrappers')
+        self.assertEqual(self.cli()['loader']['intended_product'], 'unavailable')
+        write(self.root/'Mono/mono.dll', native(exports=['mono_get_root_domain', 'mono_runtime_invoke']))
+        self.assertEqual(self.cli()['loader']['intended_product'], 'unavailable')
+        (self.root/'Mono/mono.dll').unlink()
+        self.mono()
+        self.assertEqual(self.cli()['loader']['intended_product'], 'BepInEx_win_x64_5.4.23.5')
+        core = self.root/'BepInEx/core'
+        write(core/'BepInEx.dll', self.managed['bep'].read_bytes())
+        loader = self.cli()['loader']
+        self.assertEqual(loader['product']['state'], 'partial_or_unknown')
+        self.assertIn('winhttp.dll', loader['product']['missing'])
+        self.assertIn('BepInEx/core/BepInEx.dll', loader['product']['mismatched'])
+        write(core/'BepInEx.Core.dll', self.managed['reference'].read_bytes())
+        self.assertEqual(self.cli()['loader']['product']['state'], 'mixed_or_foreign')
+        self.assert_launch_refused('Loader preflight refused', 'mixed_or_foreign')
+
+    def test_loader_product_il2cpp_never_selects_mono(self):
+        self.il2cpp()
+        report = self.cli()
+        self.assertEqual(report['loader']['intended_product'], report['engine_adapter']['il2_cpp']['diagnostic_loader'])
+        write(self.root/'BepInEx/core/BepInEx.dll', self.managed['bep'].read_bytes())
+        self.assertEqual(self.cli()['loader']['intended_product'], 'unavailable')
+        self.assert_launch_refused('il2cpp_host_unavailable')
+
+    def test_loader_product_foreign_payload_before_session(self):
+        self.mono()
+        self.core('wrappers')
+        dist = self.scope/'dist'
+        script = self.scope/'never.ps1'
+        script.write_text("throw 'must not deploy'")
+        session = self.scope/'refused'
+        for relative in ('BepInEx/core/BepInEx.Unity.IL2CPP.dll', 'BepInEx/patchers/Unknown.dll',
+                         'GameAssembly.dll', 'UnityPlayer.dll', 'Game_Data/Managed/UnityEngine.dll',
+                         'BepInEx/core/Other.dll', 'winhttp.dll', 'doorstop_config.ini'):
+            path = dist/relative
+            write(dist/'winhttp.dll', b'partial')
+            write(path, b'untrusted')
+            result = subprocess.run(['dotnet', str(CLI), 'launch', '--exe', str(self.exe),
+                                     '--session-dir', str(session), '--game-root', str(self.root),
+                                     '--distribution-root', str(dist), '--deployment-script', str(script),
+                                     '--replace-path', relative], capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn('Loader preflight refused', result.stdout)
+            self.assertFalse(session.exists())
+            self.assertFalse((self.root/relative).exists())
+            self.assertEqual(path.read_bytes(), b'untrusted')
+            shutil.rmtree(dist)
+
+    @unittest.skipUnless((ROOT/'downloads/BepInEx_win_x64_5.4.23.5.zip').is_file(), 'pinned offline release required')
+    def test_loader_product_official_archive(self):
+        archive = ROOT/'downloads/BepInEx_win_x64_5.4.23.5.zip'
+        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(),
+                         '82f9878551030f54657792c0740d9d51a09500eeae1fba21106b0c441e6732c4')
+        self.mono()
+        self.core('wrappers')
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(self.root)
+        self.assertEqual(self.cli()['loader']['product']['state'], 'mono_pinned')
+        for name in ('doorstop_config.ini', 'BepInEx/core/MonoMod.Utils.dll', '.doorstop_version'):
+            original = (self.root/name).read_bytes()
+            (self.root/name).write_bytes(original + b'changed')
+            self.assertEqual(self.cli()['loader']['product']['mismatched'], [name])
+            (self.root/name).write_bytes(original)
+        write(self.root/'BepInEx/plugins/Unapproved.dll', self.managed['reference'].read_bytes())
+        self.assertEqual(self.cli()['loader']['product']['state'], 'mixed_or_foreign')
+
     def test_il2cpp_metadata_gap(self):
         self.il2cpp()
         metadata = self.data/'il2cpp_data/Metadata/global-metadata.dat'
@@ -380,6 +450,67 @@ class Inspect(unittest.TestCase):
             time.sleep(.1)
         self.assertIn('deployment_restored: "true"', status.stdout)
         self.assertEqual(self.exe.read_bytes(), original)
+
+    @unittest.skipUnless(os.name == 'nt' and (ROOT/'downloads/BepInEx_win_x64_5.4.23.5.zip').is_file(),
+                         'Windows pinned offline release required')
+    def test_loader_product_clean_deployment_and_restore(self):
+        self.deployment_refusal(False)
+
+    @unittest.skipUnless(os.name == 'nt' and (ROOT/'downloads/BepInEx_win_x64_5.4.23.5.zip').is_file(),
+                         'Windows pinned offline release required')
+    def test_loader_product_deployment_backend_swap(self):
+        self.deployment_refusal(True)
+
+    def deployment_refusal(self, mixed):
+        self.mono()
+        self.core('wrappers')
+        write(self.root/'UnityPlayer.dll', native(dll=True, exports=['UnityMain']))
+        archive = ROOT/'downloads/BepInEx_win_x64_5.4.23.5.zip'
+        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(),
+                         '82f9878551030f54657792c0740d9d51a09500eeae1fba21106b0c441e6732c4')
+        payload = self.scope/'pinned payload'
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(payload)
+        write(payload/'BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll', self.managed['injector'].read_bytes())
+        script = ROOT/'scripts/Deploy-Session.ps1'
+        if mixed:
+            # Introduce the competing backend after preflight but before the
+            # real deployer records the payload, so restoration covers it too.
+            write(self.scope/'swap/GameAssembly.dll', native(exports=['il2cpp_domain_get','il2cpp_runtime_invoke'], dll=True))
+            write(self.scope/'swap'/self.data.name/'il2cpp_data/Metadata/global-metadata.dat', struct.pack('<II',0xfab11baf,24))
+            actual = str(script).replace("'", "''")
+            script = self.scope/'swap.ps1'
+            script.write_text(
+                "param($Operation,$GameRoot,$DistributionRoot,$SessionDirectory,$ReplaceRelativePath)\n"
+                "if ($Operation -eq 'Deploy') { Copy-Item -Recurse -Path \"$PSScriptRoot/swap/*\" -Destination $DistributionRoot }\n"
+                f"& '{actual}' @PSBoundParameters\n")
+        else:
+            write(payload/self.exe.name, b'non-executable refusal fixture')
+        def inventory():
+            return {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        before = inventory()
+        session = self.scope/'pinned session'
+        env = dict(os.environ, PATH=str(POWERSHELL.parent) + os.pathsep + os.environ['PATH'])
+        result = subprocess.run(['dotnet', str(CLI), 'launch', '--exe', str(self.exe),
+                                 '--session-dir', str(session), '--game-root', str(self.root),
+                                 '--distribution-root', str(payload), '--replace-path', self.exe.name,
+                                 '--deployment-script', str(script),
+                                 '--timeout-seconds', '20'], env=env, capture_output=True, text=True, timeout=35)
+        self.assertEqual(result.returncode, 3, result.stdout)
+        self.assertIn('loader_product: "BepInEx_win_x64_5.4.23.5"', result.stdout)
+        self.assertIn('backend_conflict' if mixed else 'Executable changed after preflight', result.stdout)
+        self.assertIn('process_id: "0"', result.stdout.splitlines())
+        deadline = time.monotonic() + 20
+        while True:
+            status = subprocess.run(['dotnet', str(CLI), 'status', '--session-dir', str(session)],
+                                    capture_output=True, text=True, timeout=10)
+            if 'cleanup_complete: "true"' in status.stdout:
+                break
+            if time.monotonic() >= deadline:
+                self.fail(status.stdout)
+            time.sleep(.1)
+        self.assertIn('deployment_restored: "true"', status.stdout)
+        self.assertEqual(inventory(), before)
     def test_pe_architectures_are_file_facts_never_support(self):
         for machine,name in [(0x8664,'x64'),(0x14c,'x86'),(0xaa64,'arm64'),(0x9999,'other_or_unknown')]:
             with self.subTest(machine=machine):
