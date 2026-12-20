@@ -266,6 +266,79 @@ class Declarations(unittest.TestCase):
 
 
 class Admission(unittest.TestCase):
+    def test_generated_dispatch_changes_without_wrappers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            player = root / "Player"
+            write(player / "Sample.exe", native())
+            write(player / "UnityPlayer.dll", native(exports=["UnityMain"], version=(2019, 4, 31, 23231), dll=True))
+            write(player / "GameAssembly.dll", native(exports=["il2cpp_domain_get", "il2cpp_runtime_invoke"], dll=True))
+            write(player / "Sample_Data/il2cpp_data/Metadata/global-metadata.dat", metadata_fixture())
+            cpp = player / "Sample_BackUpThisFolder_ButDontShipItWithYourGame/il2cppOutput/UnityEngine.CoreModule.cpp"
+            script = [sys.executable, "-I", "-B", ROOT / "scripts/inspect_il2cpp.py"]
+            scene = "UnityEngine.SceneManagement.Scene"
+            source = (
+                definition("UnityEngine.Camera::FireOnPreRender(UnityEngine.Camera)", "Camera_FireOnPreRender_mAB",
+                           "  ptr->get_onPreRender_1();\n  CameraCallback_Invoke_mAA();")
+                + definition(f"{scene}Manager::Internal_SceneUnloaded({scene})", "SceneManager_Internal_SceneUnloaded_mBC",
+                             "  ptr->get_sceneUnloaded_2();\n  UnityAction_1_Invoke_mBB();")
+                + definition(f"{scene}Manager::Internal_ActiveSceneChanged({scene},{scene})",
+                             "SceneManager_Internal_ActiveSceneChanged_mCD",
+                             "  ptr->get_activeSceneChanged_3();\n  UnityAction_2_Invoke_mCC();"))
+
+            def capture(name, text):
+                write(cpp, text.encode())
+                result = subprocess.run(script + ["--game-exe", player / "Sample.exe", "--player", player],
+                                        cwd=root, capture_output=True, check=True, timeout=45)
+                path = root / name
+                path.write_bytes(result.stdout)
+                return path
+
+            before = capture("before.json", source)
+            after = capture("after.json", source.replace("CameraCallback_Invoke", "Other_Invoke")
+                            .replace("get_sceneUnloaded", "get_unrelated"))
+            cpp.unlink()
+            output = subprocess.run(script + ["--compare-reports", before, after], cwd=root,
+                                    capture_output=True, check=True, timeout=10)
+            result = json.loads(output.stdout)
+            self.assertNotIn(str(root.name), output.stdout.decode())
+            self.assertEqual(result["unchanged"], 42)
+            self.assertEqual(result["wrapper_relation"], "both_absent")
+            change = dict(before="callback_dispatch_marker", after="body_only")
+            self.assertEqual(result["dispatch_comparison"], dict(source_relation="different_hashes",
+                             changes=dict(onPreRender=change, sceneUnloaded=change)))
+            self.assertEqual(result["after"]["generated_dispatch"]["markers"]["activeSceneChanged"],
+                             "callback_dispatch_marker")
+            self.assertEqual(result["callback_delivery"], "unknown")
+            self.assertFalse(result["launch_supported"])
+            self.assertEqual(audit.compare_reports(before, before)["dispatch_comparison"],
+                             dict(source_relation="same_hashes", changes={}))
+            for fault in ("contradiction", "unsupported", "unpaired", "legacy", "fragment", "no_hashes"):
+                report = json.loads(before.read_bytes())
+                facts = report["engine_adapter"]["il2_cpp"]
+                saved = facts["offline_evidence"]
+                if fault == "contradiction":
+                    row = next(r for r in facts["interop_methods"] if "::FireOnPreRender(" in r["signature"])
+                    row["generated_cpp"] = "not_observed"
+                elif fault == "unsupported":
+                    report["unity"]["version_family"] = "2020.3.12"
+                elif fault == "unpaired":
+                    saved["source_pairing"] = "not_supplied"
+                elif fault == "legacy":
+                    del saved["source_reader"]
+                else:
+                    saved["generated_sha256"] = {} if fault == "no_hashes" else {"UnityEngine.CoreModule2.cpp": "a"*64}
+                    saved["identity_sha256"] = audit.identity_digest({k: saved[k] for k in (
+                        "inputs_sha256", "player_sha256", "generated_sha256", "core_wrapper_sha256")})
+                after.write_text(json.dumps(report))
+                if fault == "legacy":
+                    legacy = audit.compare_reports(before, after)
+                    self.assertEqual(legacy["after"]["generated_dispatch"]["state"], "unverified_reader")
+                    self.assertEqual(legacy["dispatch_comparison"], dict(source_relation="not_comparable", changes={}))
+                else:
+                    with self.subTest(fault=fault), self.assertRaises(ValueError):
+                        audit.compare_reports(before, after)
+
     def test_report_only_refusals(self):
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / "report.json"
@@ -286,6 +359,7 @@ class Admission(unittest.TestCase):
         self.assertNotIn(folder.name, result.stdout.decode())
         self.assertEqual(summary["before"]["bodies"], {"unknown": 42})
         self.assertEqual(summary["wrapper_relation"], "added")
+        self.assertEqual(summary["dispatch_comparison"], dict(source_relation="not_comparable", changes={}))
         self.assertEqual(summary["before"]["core_wrapper_identity"], "unavailable")
         self.assertEqual(summary["after"]["core_wrapper_identity"], "name_match")
         self.assertEqual(audit.compare_reports(second, first)["wrapper_relation"], "removed")

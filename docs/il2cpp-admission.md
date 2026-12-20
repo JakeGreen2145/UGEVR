@@ -55,6 +55,28 @@ producer records linking it to the same GameAssembly and metadata before
 attributing the wrapper to a shipped build. This comparison does not
 qualify a metadata layout or authorize launch.
 
+## Compare generated callback dispatch
+
+The `unchanged` count covers wrapper methods. To check whether the retained
+Unity 2019 C++ observations also agree, inspect `dispatch_comparison`.
+Each side reports `generated_dispatch` for camera pre-render, scene unload
+and active scene change independently of wrapper accessors.
+
+* `same_hashes` requires identical callback observations for the same
+  recorded CoreModule files. Conflicting observations stop comparison.
+* `different_hashes` lists changed observations by callback. For example,
+  a change from `callback_dispatch_marker` to `body_only` means the reader
+  still found the definition but could no longer identify both the
+  expected field access and delegate call.
+* `not_comparable` means at least one side lacks eligible source evidence.
+  Inspect each side for `not_supplied`, `not_inspected` or `unverified_reader`.
+  Older reports without reader eligibility can still supply wrapper evidence.
+
+Comparison checks the recorded player pairing, Unity version evidence and
+fragment inventory. It reads only the reports. A difference between two
+source sets for the same player warrants checking their provenance. It
+cannot establish native stripping, actual delivery or silence after removal.
+
 ## Check wrapper identity before interpreting a change
 
 Read `core_wrapper_identity` in `--capabilities` or on each side of
