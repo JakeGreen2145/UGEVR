@@ -149,7 +149,10 @@ Submitting an outdated receipt, losing focus, or sampling during a capture
 disarms confirm. A source change, ordinary-target change, reset, or observed
 loss creates a new route and requires neutral before another action. Regular
 frame refreshes on the same route can carry one armed edge forward when the
-host always supplies the current receipt.
+host always supplies the current receipt. An input sample that observes a
+different source or ordinary target retires the previous output even between
+draws. Returning to the prior route requires a fresh draw and neutral sample.
+Managed controls exercise source-only and target-only changes.
 
 The managed private-target control records the exact accept/refuse trace
 and the existing frame recovery sequence. Replay requires both.

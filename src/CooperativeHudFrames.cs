@@ -39,12 +39,7 @@ namespace Ugevr
         public bool Render(bool privatePass,object activeSource,RenderTexture ordinaryTarget)
         {
             RequireIdle();
-            if (!ReferenceEquals(source,activeSource) || !ReferenceEquals(ordinary,ordinaryTarget))
-            {
-                published=null;
-                source=activeSource;
-                ordinary=ordinaryTarget;
-            }
+            ObserveRoute(activeSource,ordinaryTarget);
             if (!ValidRoute())
             {
                 published=null;
@@ -83,7 +78,21 @@ namespace Ugevr
             return ReferenceEquals(source,activeSource) && ReferenceEquals(ordinary,ordinaryTarget)?published:null;
         }
 
-        internal bool Rendering => rendering;
+        internal Presentation ObserveInputPresentation(object activeSource,RenderTexture ordinaryTarget)
+        {
+            RequireThread();
+            if (rendering) return null;
+            ObserveRoute(activeSource,ordinaryTarget);
+            return CurrentPresentation(activeSource,ordinaryTarget);
+        }
+
+        void ObserveRoute(object activeSource,RenderTexture ordinaryTarget)
+        {
+            if (ReferenceEquals(source,activeSource) && ReferenceEquals(ordinary,ordinaryTarget)) return;
+            published=null;
+            source=activeSource;
+            ordinary=ordinaryTarget;
+        }
 
         /// <summary>Revokes the visible frame before focus loss, teardown, or target recreation.</summary>
         public void Reset()
