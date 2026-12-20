@@ -75,6 +75,12 @@ class Program
             Console.WriteLine("Gamepad checks passed: " + checks);
             return;
         }
+        if (args.Length>=1 && args.Length<=2 && args[0]=="--cooperative-hud-recovery")
+        {
+            CooperativeHudFrameChecks.Run(Assert,args.Length==2?args[1]:null);
+            Console.WriteLine("Cooperative HUD recovery checks passed: " + checks);
+            return;
+        }
         if (args.Length>=1 && args.Length<=2 && args[0]=="--cooperative-imgui")
         {
             CooperativeImguiChecks.Run(Assert,args.Length==2?args[1]:null);
@@ -153,6 +159,7 @@ class Program
         EyeCullingChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
+        CooperativeHudFrameChecks.Run(Assert);
         CooperativeImguiChecks.Run(Assert);
         WorldCanvasIsolationChecks.Run(Assert);
         ScreenCameraHudChecks.Run(Assert);

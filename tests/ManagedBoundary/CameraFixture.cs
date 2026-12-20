@@ -155,10 +155,12 @@ namespace UnityEngine
     public class Sprite : Object {public Texture texture;}
     public class Material : Object {public Shader shader=new Shader();public Texture mainTexture;}
     public struct Color { public float r,g,b,a;public static Color clear {get {return new Color();}} }
+    public enum RenderTextureFormat {ARGB32,ARGBHalf}
     public class RenderTexture : Object
     {
         public int width,height;
         public bool created=true,sRGB;
+        public RenderTextureFormat format;
         public bool IsCreated() { return created; }
         static RenderTexture savedActive;
         public static int ActiveQueries;
