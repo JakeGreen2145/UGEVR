@@ -820,14 +820,105 @@ class SteamXREvidence(unittest.TestCase):
             trace["calls"].append(dict(call="xrEndFrame", session=81, key=key, ticks=tick,
                                        result=0, displayTime=display, blend="OPAQUE", layers=layers))
 
-        def verify(record, first=6, last=10, pin=None):
+        def verify(record, first=6, last=10, pin=None, cycles_pin=None):
             raw = json.dumps(record).encode()
             (self.base / "end-frames.json").write_bytes(raw)
             return collector.verify_d3d11_trace(
                 self.base, pins_sha256=pins, journal_sha256=sha(data), trace_sha256=pin or sha(raw),
-                first_frame=first, last_frame=last, recovery_sha256=recovery_pin)
+                first_frame=first, last_frame=last, recovery_sha256=recovery_pin, cycles_sha256=cycles_pin)
 
         return trace, verify
+
+    def frame_cycles(self, recovering=True):
+        trace, replay = self.end_trace(recovering)
+        calls = trace["calls"]
+        del calls[0]  # independently bounded interval 7..10
+        for i in (1, 3):
+            calls[i]["layers"] = []
+
+        def empty(row, start, render):
+            time = row["displayTime"]
+            return dict(key=row["key"].copy(), outcome="Skipped", events=[
+                dict(session=81, ticks=start, call="xrWaitFrame", result=0,
+                     predictedDisplayTime=time, shouldRender=render),
+                dict(session=81, ticks=start+1, call="xrBeginFrame", result=0),
+                dict(session=81, ticks=row["ticks"], call="xrEndFrame", result=0,
+                     displayTime=time, layers=0)])
+
+        selected = dict(copy.deepcopy(self.docs["frame.json"]), outcome="Submitted")
+        later = copy.deepcopy(selected)
+        later["key"] = calls[2]["key"].copy()
+        for event, tick in zip(later["events"], (76, 77, 78, 85)):
+            event["ticks"] = tick
+            for field in ("displayTime", "predictedDisplayTime"):
+                if field in event:
+                    event[field] = 99999999
+        packet = dict(endFramesSha256=sha(json.dumps(trace).encode()), lostEvents=0,
+                      cycles=[selected, empty(calls[1], 72, recovering), later, empty(calls[3], 87, False)])
+
+        def verify(data, pin=None):
+            encoded = json.dumps(data).encode()
+            (self.base / "frame-cycles.json").write_bytes(encoded)
+            return replay(trace, first=7, cycles_pin=pin or sha(encoded))
+
+        return packet, verify
+
+    def test_frame_cycle_inventory(self):
+        for recovering in (False, True):
+            with self.subTest(recovering=recovering):
+                packet, verify = self.frame_cycles(recovering)
+                result = verify(packet)
+                self.assertEqual(result["frameCyclesSha256"], sha(json.dumps(packet).encode()))
+                self.assertEqual(result["endFrameCount"], 4)
+                self.assertEqual(result["projectionCount"], 2)
+                self.assertEqual(result["runtimeSkips"], 1 if recovering else 2)
+                self.assertEqual(result["key"]["frame"], 7)
+                if recovering:
+                    self.assertEqual(result["recoveredSubmission"]["frame"], 9)
+                with self.assertRaisesRegex(ValueError, "frame-cycles.json"):
+                    verify(packet, pin="f" * 64)
+
+    def test_repinned_cycle_obligations(self):
+        packet, verify = self.frame_cycles()
+        cycles = packet["cycles"]
+        for field, value in (("lostEvents", False), ("endFramesSha256", "0" * 64),
+                             ("cycles", cycles[:-1]), ("cycles", cycles + [cycles[-1]]),
+                             ("cycles", list(reversed(cycles)))):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                verify(dict(packet, **{field: value}))
+        for index, event, patch in (
+            (0, 0, dict(ticks=60)), (0, 1, dict(result=1)),
+            (1, 0, dict(shouldRender=False)), (1, 0, dict(ticks=71)),
+            (1, 1, dict(session=82)), (1, 2, dict(layers=1)),
+            (2, 0, dict(ticks=75)), (2, 2, dict(positionValid=False)),
+            (3, 0, dict(ticks=85)), (3, 0, dict(shouldRender=True)),
+            (3, 0, dict(shouldRender=0)), (3, 0, dict(predictedDisplayTime=99999999)),
+            (3, 1, dict(result=-1)), (3, 1, dict(call="xrWaitFrame")),
+            (3, 2, dict(displayTime=99999999)), (3, 2, dict(ticks=90)),
+        ):
+            changed = copy.deepcopy(packet)
+            changed["cycles"][index]["events"][event].update(patch)
+            with self.subTest(index=index, event=event, patch=patch), self.assertRaises(ValueError):
+                verify(changed)
+        for i in range(4):
+            changed = copy.deepcopy(packet)
+            del changed["cycles"][i]["events"][1]
+            with self.subTest(missing_begin=i), self.assertRaises(ValueError):
+                verify(changed)
+
+    def test_unwitnessed_cycle_and_legacy_limits(self):
+        packet, verify = self.frame_cycles(False)
+        for event, patch in ((0, dict(shouldRender=False)), (2, dict(space=92)),
+                             (2, dict(viewCount=1)), (3, dict(projectionSlices=[1, 0]))):
+            changed = copy.deepcopy(packet)
+            changed["cycles"][2]["events"][event].update(patch)
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                verify(changed)
+        # An empty end by itself is insufficient to establish a runtime skip.
+        trace, replay = self.end_trace(False)
+        trace["calls"][-1]["layers"] = []
+        with self.assertRaisesRegex(ValueError, "end trace call"):
+            replay(trace)
 
     def test_pinned_end_traces(self):
         for recovering in (False, True):

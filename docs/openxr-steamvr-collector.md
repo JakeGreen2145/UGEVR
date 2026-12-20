@@ -86,7 +86,8 @@ frame `key`, `session`, `call`, observer return `ticks`, `result`, OpenXR
 
 For this fixture each end uses OPAQUE blending and one PROJECTION layer
 with the original `space`, `swapchain` and ordered `slices` of [0, 1].
-Only the pinned LOCAL boundary has empty layers. The stale request has
+With end-only evidence, only the pinned LOCAL boundary can have empty
+layers. The stale request has
 no end call. Match the selected, skipped and resumed keys and end times
 to the original records. Keep every other projection in the grid search,
 including frames before the first witness and after the second. A repeated
@@ -96,6 +97,35 @@ Replay returns `endFramesSha256`, `endFrameCount` and `projectionCount`.
 The digest and bounds must come from a trusted source. This consistency
 check cannot establish that a live observer recorded every call or that
 unwitnessed frames were presented.
+
+### Wait-to-end frame cycles
+
+Pass `cycles_sha256` to `verify_d3d11_trace` to check each cycle in the
+same bounded range, including frames without a compositor witness.
+Pin the raw `frame-cycles.json` independently. Retain `endFramesSha256`,
+integer `lostEvents` of zero and one ordered entry in `cycles` per end.
+Every entry has the matching `key`, an `outcome` and ordered `events`.
+The [frame loop](../src/OpenXRFrame.cpp) balances a successful wait and
+begin with an end even when rendering is suppressed.
+
+| Outcome | Runtime wait | Required remaining calls |
+| --- | --- | --- |
+| Submitted | `shouldRender=true` | Begin, valid stereo locate in the original space, end with both slices |
+| Skipped by runtime | `shouldRender=false` | Begin and zero-layer end |
+| Skipped at LOCAL boundary | `shouldRender=true` | Begin and zero-layer end matching the pinned boundary |
+
+Both skip rows use `outcome="Skipped"`. Use the existing selected frame
+and LOCAL boundary event schemas. This fixture accepts only numeric zero
+results, strictly ordered calls and no state or origin notification during
+a cycle. Match the selected, boundary and resumed cycles to the detailed
+records. A stale request has no cycle. Only submitted frames enter the
+eye-code search.
+
+Replay adds `frameCyclesSha256` and `runtimeSkips`. The latter excludes
+the LOCAL boundary. The [offline examples](../tests/test_steamxr_evidence.py)
+exercise frames 7 through 10 with two runtime skips or one origin change
+and one runtime skip. They do not measure live pacing or prove image
+ownership on unwitnessed frames.
 
 ## D3D11 recovery witness
 
