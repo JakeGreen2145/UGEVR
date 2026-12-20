@@ -186,7 +186,7 @@ namespace Ugevr.Il2Cpp
             RenderTexture a, RenderTexture b, IntPtr leftId, IntPtr rightId, Action beforeAttach = null)
         {
             Owner();
-            Require(!busy && Live() && pair == null && predictedTime > lastTime && Time.frameCount > lastFrame,
+            Require(!busy && !registrationCallback && Live() && pair == null && predictedTime > lastTime && Time.frameCount > lastFrame,
                 "Stale frame, lost owner or pending retirement");
             Require(!left.enabled && !right.enabled && ReferenceEquals(left.targetTexture, null) &&
                 ReferenceEquals(right.targetTexture, null), "Require idle authored cameras");
@@ -199,7 +199,12 @@ namespace Ugevr.Il2Cpp
             // The native owner can commit the validated reserve before
             // either Unity camera sees a target. After it commits, any
             // ambiguous failure must follow the normal retirement path.
-            beforeAttach?.Invoke();
+            if (beforeAttach != null)
+            {
+                registrationCallback = true;
+                try { beforeAttach(); }
+                finally { registrationCallback = false; }
+            }
             pair = next;
             retirementAttempted = false;
             step = 0;

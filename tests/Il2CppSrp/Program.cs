@@ -199,7 +199,14 @@ sealed class Program : IRetainedBuild, ISrpRegistration, ISrpSink, ISrpEyeObserv
         Setup();
         using var session = Open();
         var commits = 0;
-        Action commit = () => { Check(Idle); commits++; };
+        Action commit = () =>
+        {
+            Check(Idle);
+            Reject<InvalidOperationException>(() => Arm(session));
+            Reject<InvalidOperationException>(session.Dispose);
+            Check(Idle);
+            commits++;
+        };
         Reject<InvalidOperationException>(() =>
             session.Arm(42, this, a, b, (IntPtr)1, (IntPtr)1, commit));
         Check(commits == 0 && aborts == 0 && releases == 0 && Idle);
