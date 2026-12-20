@@ -37,6 +37,13 @@ def main():
         if [line for line in lines if line.startswith("PASS V7Queue ")] != [
                 f"PASS V7Queue {mode} drained" for mode in MODES]:
             raise RuntimeError("Unexpected WARP coverage")
+        stress = subprocess.run([str(stage / "Offline" / "Checks.exe"), "sustain"],
+                                cwd=stage / "Offline", check=True, capture_output=True, text=True)
+        expected = ("PASS V7 sustained pairs=180 generations=3 retired=180 "
+                    "offerRefusals=360 previousRejected=180 pixels=32760")
+        if stress.stdout.splitlines() != [expected] or stress.stderr:
+            raise RuntimeError("Unexpected sustained handoff result")
+        print(expected, flush=True)
         hosts = [s for s in lines if s.startswith("V7_HOST")]
         if len(hosts) != 9 or hosts[0] != observe.HOST or not all(
                 s.endswith(" accepted=False") for s in hosts[1:]):

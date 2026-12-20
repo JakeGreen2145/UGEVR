@@ -188,6 +188,23 @@ The notification only updates a lock-free counter (two means two or more).
 Resource release remains gated on original completion and the render marker.
 These controls do not induce a live reset.
 
+### Sustained WARP ownership control
+
+The offline suite also drives 180 consecutive staged copies on one device,
+one writer queue and one DIRECT consumer queue. Each pair carries its serial
+in the red or green channel plus a moving blue stripe. Check all 32,760
+pixels across both slices and refuse the previous serial on every readback.
+Check 360 refused offers separately, two per pair. A new target pair is
+prepared while the writer is blocked at pairs 60 and
+120. Its offer must fail under both the writer and reader delays. Verify
+that the original resources remain bound and replace them only after both
+fences retire and the collector is empty. The next pair reuses the queues
+and advances the original frame fence.
+
+The harness drives the native staging and transfer primitives with a
+simulated host. It controls replacement itself. It does not add a repeat
+mode to the one-shot DLL or demonstrate Unity callback or display behavior.
+
 ## Separately authorized exclusive observation
 
 Only a separately assigned validator with an exact grant and exclusive
