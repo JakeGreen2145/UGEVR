@@ -194,7 +194,8 @@ The offline suite also drives 180 consecutive staged copies on one device,
 one writer queue and one DIRECT consumer queue. Each pair carries its serial
 in the red or green channel plus a moving blue stripe. Check all 32,760
 pixels across both slices and refuse the previous serial on every readback.
-A new target pair is prepared while the writer is blocked at pairs 60 and
+Check 360 refused offers separately, two per pair. A new target pair is
+prepared while the writer is blocked at pairs 60 and
 120. Its offer must fail under both the writer and reader delays. Verify
 that the original resources remain bound and replace them only after both
 fences retire and the collector is empty. The next pair reuses the queues

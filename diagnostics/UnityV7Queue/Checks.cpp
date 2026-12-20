@@ -117,7 +117,7 @@ void Sustain(ID3D12CommandQueue* writer, ID3D12Fence* queueGate) {
     report.boot = report.bind = report.submit = GetCurrentThreadId();
     REQUIRE(Initialize() && configured == 2);
     const auto start = GetTickCount64();
-    UINT generations{}, retired{};
+    UINT generations{}, retired{}, offerRefusals{}, previousRejected{};
     Flight* pending = nullptr;
     for (serial = 1; serial <= 180; ++serial) {
         REQUIRE(!sources && !flight && Transfer::Collect() == 0);
@@ -157,6 +157,7 @@ void Sustain(ID3D12CommandQueue* writer, ID3D12Fence* queueGate) {
         auto refused = [&] {
             auto* candidate = pending ? pending : fixture;
             REQUIRE(!V7Offer(candidate->eyes[0].Get(), candidate->eyes[1].Get()));
+            ++offerRefusals;
             REQUIRE(sources->input[0] == fixture->eyes[0] && sources->input[1] == fixture->eyes[1]);
         };
         refused();
@@ -169,6 +170,7 @@ void Sustain(ID3D12CommandQueue* writer, ID3D12Fence* queueGate) {
         REQUIRE(SUCCEEDED(queueGate->Signal(serial)));
         while (!flight->Retired()) REQUIRE(GetTickCount64() - start < 30000);
         REQUIRE(Matches(serial) && !Matches(serial - 1));
+        ++previousRejected;
         REQUIRE(sources->completed == serial && Transfer::Collect() == 0);
         delete sources;
         sources = nullptr;
@@ -182,7 +184,10 @@ void Sustain(ID3D12CommandQueue* writer, ID3D12Fence* queueGate) {
     REQUIRE(!changed && !unexpectedCalls && reads == 360 && executed == 180 &&
             retired == 180 && generations == 3 && !pending && !Transfer::Collect());
     UnityPluginUnload();
-    std::puts("PASS V7 sustained pairs=180 generations=3 retired=180 stale=180 pixels=32760");
+    REQUIRE(offerRefusals == 360 && previousRejected == 180);
+    std::printf("PASS V7 sustained pairs=%u generations=%u retired=%u offerRefusals=%u "
+                "previousRejected=%u pixels=%u\n", UINT(executed), generations, retired,
+                offerRefusals, previousRejected, retired * Flight::width * Flight::height * 2);
 }
 
 }

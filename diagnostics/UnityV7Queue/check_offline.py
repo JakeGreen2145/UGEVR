@@ -39,7 +39,8 @@ def main():
             raise RuntimeError("Unexpected WARP coverage")
         stress = subprocess.run([str(stage / "Offline" / "Checks.exe"), "sustain"],
                                 cwd=stage / "Offline", check=True, capture_output=True, text=True)
-        expected = "PASS V7 sustained pairs=180 generations=3 retired=180 stale=180 pixels=32760"
+        expected = ("PASS V7 sustained pairs=180 generations=3 retired=180 "
+                    "offerRefusals=360 previousRejected=180 pixels=32760")
         if stress.stdout.splitlines() != [expected] or stress.stderr:
             raise RuntimeError("Unexpected sustained handoff result")
         print(expected, flush=True)
