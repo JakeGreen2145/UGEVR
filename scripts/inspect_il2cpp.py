@@ -137,13 +137,16 @@ def reader_eligibility(report):
     return "eligible" if re.fullmatch(r"2019\.[0-9]+\.[0-9]+", family) else "unsupported_unity_version"
 
 
+CORE_FRAGMENT = re.compile(r"UnityEngine\.CoreModule([0-9]{0,5})\.cpp")
+
+
 def sources(directory, hashes):
     remaining = 64 * 1024 * 1024
     parts = {}
     for count, path in enumerate(local(directory).iterdir(), 1):
         if count > 4096:
             raise ValueError("Generated directory entry limit exceeded.")
-        match = re.fullmatch(r"UnityEngine\.CoreModule([0-9]{0,5})\.cpp", path.name)
+        match = CORE_FRAGMENT.fullmatch(path.name)
         if match:
             number = int(match[1] or "0")
             if number in parts or len(parts) >= 32:
@@ -363,6 +366,42 @@ BODY_STATES = WRAPPER_GAPS | {"unknown", "unknown_il", "runtime_invoke_marker", 
                               "delegate_invoke_marker", "other_il"}
 
 
+def retained_dispatch(report):
+    """Read the three generated dispatchers independently of wrapper accessibility."""
+    facts = report["engine_adapter"]["il2_cpp"]
+    saved = facts["offline_evidence"]
+    hashes = saved["generated_sha256"]
+    reader = saved.get("source_reader")
+    pairing = saved["source_pairing"]
+    if reader is None:
+        # Earlier reports predate the emitter gate. Keep their wrapper comparison.
+        state = "not_supplied" if not hashes and pairing == "not_supplied" else "unverified_reader"
+    else:
+        state = reader["result"]
+        if reader["format"] != "unity_2019_coremodule" or state not in ("inspected", "not_inspected", "not_supplied"):
+            raise ValueError()
+    if state == "unverified_reader":
+        return dict(state=state, markers={})
+    if state == "inspected":
+        if (pairing != "four_player_hashes_matched" or reader["eligibility"] != "eligible"
+                or reader_eligibility(report) != "eligible" or not 1 <= len(hashes) <= 32):
+            raise ValueError()
+        parts = [CORE_FRAGMENT.fullmatch(name) for name in hashes]
+        if any(not part for part in parts) or {int(part[1] or "0") for part in parts} != set(range(len(parts))):
+            raise ValueError()
+        allowed = {"callback_dispatch_marker", "body_only", "exception_marker", "empty_body",
+                   "not_observed", "ambiguous"}
+    else:
+        if hashes or pairing != ("not_supplied" if state == "not_supplied" else "four_player_hashes_matched"):
+            raise ValueError()
+        allowed = {state}
+    rows = {row["signature"]: row for row in facts["interop_methods"]}
+    markers = {event: rows["System.Void " + api]["generated_cpp"] for api, (event, _) in CALLBACKS.items()}
+    if not set(markers.values()) <= allowed:
+        raise ValueError()
+    return dict(state=state, markers=markers if state == "inspected" else {})
+
+
 def report_snapshot(path):
     # Only the two supplied JSON files are inputs. Never resolve recorded paths.
     if not stat.S_ISREG(local(path).lstat().st_mode):
@@ -422,15 +461,15 @@ def report_snapshot(path):
                        wrapper_length=wrapper["length"] if wrapper["state"] == "observed" else None,
                        core_wrapper_identity=capabilities["core_wrapper_identity"],
                        finding=capabilities["finding"], bodies=Counter(methods.values()),
-                       callback_pairs=capabilities["callback_pairs"])
-        return {k: (files[k], roles[k]["length"]) for k in PLAYER}, methods, summary
+                       callback_pairs=capabilities["callback_pairs"], generated_dispatch=retained_dispatch(report))
+        return {k: (files[k], roles[k]["length"]) for k in PLAYER}, methods, summary, saved["generated_sha256"]
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
         raise ValueError("Invalid or incomplete IL2CPP inspection report.") from None
 
 
 def compare_reports(original, prepared):
-    before, old, first = report_snapshot(original)
-    after, new, second = report_snapshot(prepared)
+    before, old, first, old_sources = report_snapshot(original)
+    after, new, second, new_sources = report_snapshot(prepared)
     if before != after:
         raise ValueError("Player identity mismatch: " + ", ".join(k for k in PLAYER if before[k] != after[k]))
     if old.keys() != new.keys():
@@ -448,7 +487,17 @@ def compare_reports(original, prepared):
                 or first["core_wrapper_identity"] != second["core_wrapper_identity"] or old != new):
             raise ValueError("Conflicting observations for the same wrapper SHA-256. Check the original reports and reader versions.")
     changes = Counter((body, new[key]) for key, body in old.items() if body != new[key])
+    previous = first["generated_dispatch"]["markers"]
+    current = second["generated_dispatch"]["markers"]
+    dispatch = dict(source_relation="not_comparable", changes={})
+    if previous and current:
+        same = old_sources == new_sources
+        if same and previous != current:
+            raise ValueError("Conflicting callback observations for the same generated sources.")
+        dispatch = dict(source_relation="same_hashes" if same else "different_hashes",
+                        changes={k: dict(before=v, after=current[k]) for k, v in previous.items() if current[k] != v})
     return dict(player_pairing="four_reported_files_matched", wrapper_relation=relation, before=first, after=second,
+                dispatch_comparison=dispatch,
                 unique_signatures=len(old), unchanged=len(old) - sum(changes.values()),
                 transitions=[dict(before=a, after=b, count=n) for (a, b), n in sorted(changes.items())],
                 wrapper_provenance="unverified", native_callability="unknown", stripping="unknown",
