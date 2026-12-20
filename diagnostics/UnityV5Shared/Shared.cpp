@@ -4,6 +4,7 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fixture {
@@ -107,6 +108,19 @@ struct Lease {
     Fence written;
     bool consumed = false, invalid = false, retired = false;
     int readback = 0;
+    Readback original{};
+    UINT64 completed = 0;
+    UINT matched[2]{};
+
+    Lease(Key owner, Resource imported, Fence writer)
+        : key(owner), image(std::move(imported)), written(std::move(writer)) {}
+    Lease(const Lease&) = delete;
+    Lease& operator=(const Lease&) = delete;
+
+    void StartReadback(ID3D12Resource* target, ID3D12CommandQueue* reader) {
+        CHECK(consumed && !retired && !original.started);
+        CHECK(original.Start({target, target}, reader));
+    }
 
     bool Same(Key k) const {
         return k.generation == key.generation && k.frameId == key.frameId &&
@@ -131,9 +145,16 @@ struct Lease {
         return true;
     }
     int Observe() {
-        CHECK(consumed && !retired && !readback && flight.started);
+        CHECK(consumed && !retired && !readback && original.started);
         WriterCurrent(); // Keep polling the original readback even on invalidation.
-        readback = flight.Check();
+        // Readback.inl reports to shared scratch counters. Never inherit
+        // another flight's pixels or use its completion to release this lease.
+        pixels[0] = pixels[1] = 0;
+        readback = original.Check();
+        completed = privateDone;
+        matched[0] = pixels[0];
+        matched[1] = pixels[1];
+        if (readback < 0 || completed > 1) invalid = true;
         return readback;
     }
     bool Retire(Key current, bool acknowledged) {
@@ -141,8 +162,13 @@ struct Lease {
         // GPU completion cannot authenticate the owner's acknowledgement.
         // Only a later exact match may release these references for cleanup.
         if (!Same(current)) { invalid = true; return false; }
-        if (!WriterCurrent() || readback != 1 || privateDone != 1)
+        // A pixel mismatch (-3) follows a completed Map and comparison.
+        // It permits cleanup only. Unknown completion never releases.
+        if (!WriterCurrent() || (readback != 1 && readback != -3) || completed != 1) return false;
+        if (original.fence->GetCompletedValue() != completed) {
+            invalid = true;
             return false;
+        }
         if (!acknowledged) { invalid = true; return false; }
         image.Reset();
         written.Reset();
@@ -213,7 +239,8 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
     for (UINT i = 0; i < 2; ++i) {
         D3D12_TEXTURE_COPY_LOCATION eye{};
         eye.pResource = eyes[i].Get();
-        const D3D12_BOX box{width * i, 0, 0, width * (i + 1), height, 1};
+        const UINT viewport = mode == "wrong-right" && i == 1 ? 0 : i;
+        const D3D12_BOX box{width * viewport, 0, 0, width * (viewport + 1), height, 1};
         split.list->CopyTextureRegion(&eye, 0, 0, 0, &source, &box);
         Barrier(split, eye.pResource, copyDest, copySource);
     }
@@ -231,9 +258,25 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
     OK(gate->Signal(2));
     Commands(d).Run(reader);
     CHECK(copy.Poll() == Result::Complete);
+    if (mode == "foreign-read") {
+        // An earlier copy has the same target, queue, bytes and signal value.
+        // Leave it in the shared helper slot while the real readback is blocked.
+        CHECK(flight.Start({target.Get(), target.Get()}, reader));
+        Commands(d).Run(reader);
+        CHECK(flight.fence->GetCompletedValue() == 1);
+    }
     OK(reader->Wait(gate.Get(), 3));
-    CHECK(flight.Start({target.Get(), target.Get()}, reader));
+    lease.StartReadback(target.Get(), reader);
     CHECK(lease.Observe() == 0 && !lease.Retire(key, true) && !lease.retired);
+    if (mode == "foreign-read") {
+        CHECK(lease.original.fence.Get() != flight.fence.Get());
+        CHECK(flight.Check() == 1 && privateDone == 1);
+        CHECK(pixels[0] == width * height && pixels[1] == width * height);
+        CHECK(lease.original.fence->GetCompletedValue() == 0);
+        CHECK(!lease.Retire(key, true) && lease.image && lease.written);
+        CHECK(lease.Observe() == 0 && lease.completed == 0 && !lease.Retire(key, true));
+        CHECK(lease.image && lease.written && !lease.retired && !lease.invalid);
+    }
     if (mode == "rewind" || mode == "poll-rewind") {
         // Only the private readback is pending. Change no texture contents.
         // A sampled writer advance must survive a return to the original value.
@@ -249,7 +292,20 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
     }
     OK(gate->Signal(3));
     Commands(d).Run(reader);
-    CHECK(lease.Observe() == 1 && pixels[0] == width * height && pixels[1] == width * height);
+    const bool wrongRight = mode == "wrong-right";
+    CHECK(lease.Observe() == (wrongRight ? -3 : 1) && lease.completed == 1);
+    CHECK(lease.matched[0] == width * height);
+    // The two viewports differ everywhere except the eight equal marker bits.
+    CHECK(lease.matched[1] == (wrongRight ? 8u : width * height));
+    if (mode == "foreign-read") {
+        // Advancing the other fence must not invalidate the original
+        // completion or change the retained pixel counts.
+        OK(reader->Signal(flight.fence.Get(), 2));
+        Commands(d).Run(reader);
+        CHECK(flight.fence->GetCompletedValue() == 2 && lease.original.fence->GetCompletedValue() == 1);
+        pixels[0] = pixels[1] = 0;
+        CHECK(flight.Check() == 1 && privateDone == 2 && lease.completed == 1);
+    }
     OK(buffer->Map(0, nullptr, &mapped));
     std::vector<BYTE> raster(expected.size());
     const UINT pitch = destination.PlacedFootprint.Footprint.RowPitch;
@@ -258,6 +314,16 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
     const D3D12_RANGE noWrites{};
     buffer->Unmap(0, &noWrites);
     CHECK(raster == expected);
+    if (mode == "reader-rewind") {
+        // The captured completion alone must not mask a later discontinuity.
+        OK(reader->Signal(lease.original.fence.Get(), 2));
+        Commands(d).Run(reader);
+        CHECK(lease.original.fence->GetCompletedValue() == 2 && !lease.Retire(key, true));
+        CHECK(lease.invalid && !lease.retired && lease.image && lease.written);
+        OK(reader->Signal(lease.original.fence.Get(), 1));
+        Commands(d).Run(reader);
+        CHECK(lease.original.fence->GetCompletedValue() == 1);
+    }
     if (mode == "late") {
         // A completed readback is not permission to retire another owner's
         // lease. Exercise all four identity fields after the GPU is idle.
@@ -280,6 +346,17 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
         CHECK(!lease.Retire(key, true)); // reconcile without restoring publication
     }
     CHECK(lease.retired && !lease.image && !lease.written && !lease.Retire(key, true));
+    if (mode == "foreign-read") {
+        CHECK(publish && !lease.invalid);
+        std::puts("Foreign completed readback ignored until original retirement");
+        return;
+    }
+    if (wrongRight || mode == "reader-rewind") {
+        CHECK(!publish && lease.invalid);
+        std::printf("Original readback refused and reconciled (%s) %u/%u\n",
+                    mode.c_str(), lease.matched[0], lease.matched[1]);
+        return;
+    }
     if (mode == "reuse") {
         CHECK(publish && retained.empty());
         retained.swap(raster);
@@ -304,9 +381,9 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
     meta << R"({"luid":")" << luid << R"(","frameId":)" << key.frameId
          << R"(,"ticks":80,"sourcePitch":)" << pitch << R"(,"pitch":)" << packed << "}";
     retirement << R"({"generation":)" << key.generation << R"(,"writer":)" << ready->GetCompletedValue()
-               << R"(,"split":)" << split.fence->GetCompletedValue() << R"(,"readback":)" << privateDone
+               << R"(,"split":)" << split.fence->GetCompletedValue() << R"(,"readback":)" << lease.completed
                << R"(,"uploadPitch":)" << input.PlacedFootprint.Footprint.RowPitch
-               << R"(,"slicePitch":[)" << flight.pitch[0] << "," << flight.pitch[1]
+               << R"(,"slicePitch":[)" << lease.original.pitch[0] << "," << lease.original.pitch[1]
                << R"(],"transferComplete":true,"retired":true})";
     meta.close();
     retirement.close();
@@ -316,7 +393,8 @@ void Capture(ID3D12Device* d, ID3D12CommandQueue* writer, ID3D12CommandQueue* re
 
 void Run(const std::string& mode) {
     CHECK(mode == "success" || mode == "stale" || mode == "unconfirmed" || mode == "late" || mode == "rewind" ||
-          mode == "poll-rewind" || mode == "reuse");
+          mode == "poll-rewind" || mode == "reuse" || mode == "foreign-read" || mode == "wrong-right" ||
+          mode == "reader-rewind");
     ComPtr<IDXGIFactory4> factory;
     ComPtr<IDXGIAdapter> warp;
     ComPtr<ID3D12Device> device;
