@@ -49,10 +49,11 @@ class Routing(unittest.TestCase):
         authored = r.plan(subject("diagnostics/UnityIl2CppSrp/BuildUrpAot.cs"))
         self.assertNotIn("srp-d3d12-bridge-offline", authored["tests"])
 
-    def test_visible_ugui_checkpoint_is_exact_and_preserves_headless_routes(self):
+    def test_visible_ugui_routes_reviewed_fixture_paths_across_heads(self):
         fixture = "diagnostics/UguiPointer/"
-        files = [fixture + name for name in ("PointerGame.cs", "SentinelModule.cs",
-                                             "test_verify.py", "verify.py", "Prepare.ps1")] + ["docs/ugui-pointer.md"]
+        files = [fixture + name for name in ("BuildPointerGame.cs", "PointerGame.cs", "Prepare.ps1",
+                                             "SentinelModule.cs", "test_verify.py", "verify.py")]
+        files.append("docs/ugui-pointer.md")
         head = "b07bc9f66e118c5a3a83d8a7cb99c7c0691a29c5"
         scope = "ugui-pointer-visible-d3d11"
         candidate = dict(subject(*files), pr=705, head=head, dependencies={})
@@ -62,11 +63,17 @@ class Routing(unittest.TestCase):
         self.assertEqual(plan["exclusive"], [scope])
         self.assertFalse(r.evaluate(candidate, **dict(decisions(candidate), exclusive={}))["ready"])
 
-        for stale_head in ("33e2490d42b8b8552ea92f6fe80265b3af775bb7",
-                           "7ea225238e3806b721f85f6a645163770b6f1e14", "e" * 40):
-            stale = r.plan(dict(candidate, head=stale_head))
-            self.assertEqual(stale["route"], "triage")
-            self.assertEqual(stale["exclusive"], [])
+        successor = dict(candidate, head="e" * 40)
+        next_plan = r.plan(successor)
+        self.assertEqual(next_plan["route"], "mixed")
+        self.assertEqual(next_plan["tests"], plan["tests"])
+        self.assertEqual(next_plan["exclusive"], [scope])
+        self.assertIsNone(r.exclusive_test(successor, digest(plan), scope))
+        self.assertIsNotNone(r.exclusive_test(successor, digest(next_plan), scope))
+
+        for paths in (["docs/ugui-pointer.md"], sorted(files + ["src/SpectatorOutput.cs"])):
+            with self.subTest(paths=paths):
+                self.assertEqual(r.plan(dict(successor, paths=paths))["route"], "triage")
         for other in (dict(candidate, pr=706), subject(fixture + "Prepare.ps1"),
                       subject("adapters/UguiPointer/SyntheticUguiPointer.cs"),
                       subject("tests/UguiPointer/Program.cs")):
