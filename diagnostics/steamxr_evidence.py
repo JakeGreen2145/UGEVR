@@ -528,6 +528,23 @@ def check_color(record, frame, submit, graphics):
           "color projection")
 
 
+def check_empty_frame(events, session, time, previous, *, should_render, label):
+    """One balanced wait/begin/end without a locate or projection."""
+    require(type(events) is list and len(events) == 3, label + " event count")
+    for event, (call, detail) in zip(events, (
+        ("xrWaitFrame", dict(shouldRender=should_render, predictedDisplayTime=time)),
+        ("xrBeginFrame", {}),
+        ("xrEndFrame", dict(displayTime=time, layers=0)),
+    )):
+        require(type(event) is dict, label + " event")
+        tick = integer(event.get("ticks"))
+        require(previous < tick, label + " chronology")
+        exact(event, dict(session=session, ticks=tick, call=call, result=0, **detail),
+              label + " " + call)
+        previous = tick
+    return previous
+
+
 def check_recovery(record, files, pins_sha256, checkpoint):
     """Optional D3D11 LOCAL handoff after the witnessed projection, on the same session."""
     names = "pinsSha256 lostEvents boundary stale resumed"
@@ -551,20 +568,8 @@ def check_recovery(record, files, pins_sha256, checkpoint):
     # Require a renderable runtime prediction so that an ordinary runtime
     # skip cannot substitute for the host's suppression at the origin change.
     stable_since = files["visibility.json"]["ticks"] if change is None else change["ticks"]
-    previous = stable_since
-    events = boundary["events"]
-    require(type(events) is list and len(events) == 3, "boundary event count")
-    for event, (call, detail) in zip(events, (
-        ("xrWaitFrame", dict(shouldRender=True, predictedDisplayTime=time)),
-        ("xrBeginFrame", {}),
-        ("xrEndFrame", dict(displayTime=time, layers=0)),
-    )):
-        require(type(event) is dict, "boundary event")
-        tick = integer(event.get("ticks"))
-        require(previous < tick, "boundary chronology")
-        exact(event, dict(session=session, ticks=tick, call=call, result=0, **detail),
-              "boundary " + call)
-        previous = tick
+    previous = check_empty_frame(boundary["events"], session, time, stable_since,
+                                 should_render=True, label="boundary")
 
     stale = record["stale"]
     fields(stale, "session ticks generation frame outcome events")
