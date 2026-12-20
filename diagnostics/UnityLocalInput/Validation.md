@@ -1,6 +1,6 @@
 # Controlled Unity local-player input
 
-This standalone fixture exercises the production `PublicOwnedGamepad` layout, synthetic device, full-state queue and cleanup against Unity Input System 1.0.2. Two recipients have independent action assets and explicit `InputUser` pairings. The local recipient records performed actions by device ID and Dynamic input phase. The peer has its own synthetic gamepad, scheme and action asset.
+This standalone fixture exercises the production `PublicOwnedGamepad` layout, synthetic device, full-state queue and cleanup against Unity Input System 1.0.2. Two recipients have independent action assets and explicit `InputUser` pairings. The local recipient records performed actions by device ID and Dynamic input phase. Each performed delegate checks its live InputUser, paired gamepad, scheme, action instance and control before emitting a callback row. A failed or interrupted callback leaves a sticky fault even if Unity catches the delegate exception. Update consumes the captured user, device, frame, Dynamic update number and value and emits a separate receipt. Replay requires exact one-to-one correspondence within each batch while allowing different action order. The peer has its own synthetic gamepad, scheme and action asset.
 
 The fixture compiles the backend against the package's public API shape. The fixture-only contracts leave the game-specific factory unavailable. Three scripted neutral samples gate each admission. After source loss the fixture disables delivery, unpairs the recipient and removes the device and layout before Unity can process an already queued release. A fresh device and user must pass the same admission sequence. A normal South release earlier in the run serves as the positive control for the release-only action.
 
@@ -49,7 +49,7 @@ $playerArgs = @(
     '-batchmode', '-nographics', '-ugevr-local-input', '-logFile', $playerLog)
 ```
 
-Retain the exact head, archive and player hashes, build and player logs, and exit codes. Require two distinct local user/device pairings, one stable peer pairing, 16 local receipts and one peer receipt. Each actuation batch must share its Dynamic phase and report the expected processed stick values, analog trigger and digital press exactly once. The ordinary release must perform once. The queued release at loss and idle frames after cleanup must perform zero actions. Require both owned cleanup receipts and the final `LOCAL_INPUT passed local=16 peer=1 dynamic=true` line. Preserve the first error and cleanup outcome for failures.
+Retain the exact head, archive and player hashes, build and player logs, and exit codes. Require two distinct local user/device pairings, one stable peer pairing, 17 callback rows, 16 local receipts and one peer receipt. A receipt-only historical log cannot qualify callback delivery. The player remains a single headless Mono input case using the standalone .NET 4.x profile. Preserve the original three editor refusals below. Each actuation batch must share its Dynamic phase and report the expected processed stick values, analog trigger and digital press exactly once. The ordinary release must perform once. The queued release at loss and idle frames after cleanup must perform zero actions. Require both owned cleanup receipts and the final `LOCAL_INPUT passed local=16 peer=1 dynamic=true` line. Preserve the first error and cleanup outcome for failures.
 
 Replay the original player log against the digest and numeric exit from the independently retained outcome. Do not regenerate the expected digest from the file under review.
 
@@ -101,3 +101,17 @@ Evidence retained at `X:\local-input-d1206b2`.
 | build-exit.json | `30c18438034e90d8c822bb815145a1378a6203dd4095ea180ba9d556b79a6f54` |
 | cleanup.json | `a88ca15798cf2b09436e4a7cb6ec93d61223f3810757e72e35aaab9534cb365f` |
 | queue-receipt.json | `3aeb5f1dc13c77e4f4e99ed5e7b1037ace94cfbad4e1b5b777e1105ad0a7e5a7` |
+
+## Input System 1.0.2 device naming
+
+The #624 j2 player exited 1 in `StringHelpers.MakeUniqueName` during the
+owned add. Its log did not record the generated name. With a peer present,
+`InputManager` checks uniqueness even for unrelated names. The description
+overload supplies no explicit device name, so the builder uses the matched
+layout name. A long decimal tail on the random token can overflow the
+Int32 parser before any comparison.
+
+The layout now ends in `Pad`. The synthetic interface and serial retain the
+original token. The managed gamepad checks exercise a twelve-digit tail,
+the fixture matcher and restoration of the peer. A fresh player run is
+still needed to verify callback delivery. Both earlier attempts remain failed.

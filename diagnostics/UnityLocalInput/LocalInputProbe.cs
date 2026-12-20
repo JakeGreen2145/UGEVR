@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using Ugevr;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -56,6 +57,7 @@ public sealed class LocalInputProbe : MonoBehaviour
         {
             Require(Time.realtimeSinceStartup < deadline, "Timed out waiting for fixture input phases");
             if (dynamicUpdates == 0) return;
+            Require(!local.CallbackFault && !peer.CallbackFault, "Invalid performed callback");
             Require(dynamicUpdates == 1, "Expected exactly one normal Dynamic input update");
             dynamicUpdates = 0;
             if (feedbackMode) StepFeedback();
@@ -211,11 +213,11 @@ public sealed class LocalInputProbe : MonoBehaviour
         for (int i = offset; i < recipient.Receipts.Count; i++)
         {
             var row = recipient.Receipts[i];
-            Require(row.Device == id && row.UpdateType == InputUpdateType.Dynamic &&
+            Require(row.User == recipient.UserId && row.Frame == Time.frameCount && row.Device == id && row.UpdateType == InputUpdateType.Dynamic &&
                 row.Phase == recipient.Phase && row.UpdateCount == lastDynamicUpdate, "Wrong recipient or input phase");
-            Debug.LogFormat("LOCAL_INPUT receipt user={0} device={1} phase={2} frame={3} update={4} updateCount={5} action={6} x={7:R} y={8:R}",
+            Debug.Log(String.Format(CultureInfo.InvariantCulture, "LOCAL_INPUT receipt user={0} device={1} phase={2} frame={3} update={4} updateCount={5} action={6} x={7:R} y={8:R}",
                 recipient.UserId, row.Device, row.Phase, row.Frame, row.UpdateType, row.UpdateCount,
-                row.Action, row.Value.x, row.Value.y);
+                row.Action, row.Value.x, row.Value.y));
         }
         foreach (string action in actions)
         {
@@ -250,6 +252,7 @@ public sealed class LocalInputProbe : MonoBehaviour
             local?.Dispose();
             peer?.Dispose();
             if (peerPad != null && peerPad.added) InputSystem.RemoveDevice(peerPad);
+            Require(local?.CallbackFault != true && peer?.CallbackFault != true, "Late or rejected performed callback");
         }
         catch (Exception cleanup) { Debug.LogException(cleanup); if (error == null) error = cleanup; }
         if (error == null) Debug.Log(feedbackMode ? "LOCAL_FEEDBACK passed" : "LOCAL_INPUT passed local=16 peer=1 dynamic=true");

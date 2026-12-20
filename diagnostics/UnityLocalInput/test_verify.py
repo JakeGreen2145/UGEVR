@@ -13,12 +13,14 @@ def trace():
                 values = [("Throttle", 0, 0), ("Move", 0, 0), ("Release", 0, 0), ("Look", 0, 0)]
             else:
                 values = [("Look", 0, -0.5), ("Interact", 1, 0), ("Move", 0.5, 0), ("Throttle", 0.4, 0)]
+            start = len(rows)
             for action, x, y in values:
                 rows.append(f"LOCAL_INPUT receipt user={user} device={device} phase={phase} frame={100+phase} "
                             f"update=Dynamic updateCount={200+phase} action={action} x={x} y={y}")
             if phase == 7:
                 rows.append("LOCAL_INPUT receipt user=3 device=20 phase=7 frame=107 update=Dynamic "
                             "updateCount=207 action=Move x=1 y=0")
+            rows[start:start] = [line.replace(" receipt ", " callback ") for line in reversed(rows[start:])]
         rows.append("LOCAL_INPUT revoked owned_device_and_layout_removed;current=prior_restored;"
                     "addFailures=0;removeFailures=0;layoutRegisters=1;layoutRemoves=1")
     rows.append("LOCAL_INPUT passed local=16 peer=1 dynamic=true")
@@ -37,7 +39,20 @@ class LocalInputReplay(unittest.TestCase):
             self.assertEqual(result["localUsers"], [7, 9])
             self.assertEqual(result["localDevices"], [41, 42])
             self.assertEqual(result["peerDevice"], 20)
+            self.assertEqual(result["callbacks"], 17)
             self.assertEqual([b["phase"] for b in result["batches"]], [5, 7, 8, 14])
+
+    def test_recipient_cannot_replace_callback(self):
+        rows = trace()
+        for token in (" callback ", " receipt "):
+            i = next(i for i, line in enumerate(rows) if token in line and "Throttle" in line)
+            for old, new in (("user=7", "user=3"), ("device=41", "device=20"),
+                             ("x=0.4", "x=0.4001"), ("updateCount=205", "updateCount=206")):
+                self.assertIn(old, rows[i])
+                with self.subTest(token=token, old=old), self.assertRaises(ValueError):
+                    replay(rows[:i] + [rows[i].replace(old, new)] + rows[i+1:])
+        with self.assertRaises(ValueError):
+            replay([line for line in rows if " callback " not in line])
 
     def test_bound_bytes_and_exit(self):
         with self.assertRaises(ValueError):

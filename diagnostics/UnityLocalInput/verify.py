@@ -12,6 +12,7 @@ PAIR = re.compile(r"LOCAL_INPUT paired user=([1-9][0-9]*) device=([1-9][0-9]*) "
 RECEIPT = re.compile(r"LOCAL_INPUT receipt user=([1-9][0-9]*) device=([1-9][0-9]*) "
                      r"phase=([0-9]+) frame=([0-9]+) update=Dynamic updateCount=([0-9]+) "
                      r"action=([A-Za-z]+) x=(-?[0-9]+(?:\.[0-9]+)?) y=(-?[0-9]+(?:\.[0-9]+)?)")
+CALLBACK = re.compile(RECEIPT.pattern.replace(" receipt ", " callback "))
 CLEAN = re.compile(r"LOCAL_INPUT revoked owned_device_and_layout_removed;current=(prior_restored|not_required)"
                    r";addFailures=0;removeFailures=0;layoutRegisters=1;layoutRemoves=1")
 HELD = {"Move": (.5, 0), "Look": (0, -.5), "Throttle": (.4, 0), "Interact": (1, 0)}
@@ -52,10 +53,16 @@ def verify(data, expected_sha256, exit_code):
                         (RELEASE if phase == 7 else HELD).items()}
             if phase == 7:
                 expected[(*peer, "Move")] = (1, 0)
+            # Callback order can differ across actions and recipients. Match the
+            # original fields, including update identity and value, once each.
+            callbacks = [take(CALLBACK) for _ in expected]
             stamp = None
             # Unity may order callbacks within a packet differently.
             while expected:
-                owner, pad, step, frame, update, action, x, y = take(RECEIPT)
+                receipt = take(RECEIPT)
+                require(receipt in callbacks, "recipient without matching callback")
+                callbacks.remove(receipt)
+                owner, pad, step, frame, update, action, x, y = receipt
                 require(int(step) == phase, "wrong phase")
                 key = int(owner), int(pad), action
                 require(key in expected, "duplicate, foreign or unexpected action")
@@ -74,7 +81,7 @@ def verify(data, expected_sha256, exit_code):
     require(next(rows, "") == "LOCAL_INPUT passed local=16 peer=1 dynamic=true", "missing final result")
     require(next(rows, None) is None, "late receipt")
     return dict(logSha256=expected_sha256, exitCode=exit_code, localUsers=local_users,
-                localDevices=local_devices, peerUser=peer[0], peerDevice=peer[1], batches=batches)
+                localDevices=local_devices, peerUser=peer[0], peerDevice=peer[1], callbacks=17, batches=batches)
 
 
 if __name__ == "__main__":

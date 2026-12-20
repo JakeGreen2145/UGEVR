@@ -9,6 +9,15 @@ static class OwnedGamepadChecks
     static PublicOwnedGamepad Backend() {return new PublicOwnedGamepad(Assembly.GetExecutingAssembly(),false,OuterGamepadCompatibilityProfile.LayoutPrefix,OwnedGamepadButton.South);}
     static PublicOwnedGamepad Backend(OwnedGamepadButton target) {return new PublicOwnedGamepad(Assembly.GetExecutingAssembly(),false,OuterGamepadCompatibilityProfile.LayoutPrefix,target);}
     static LegacyRightSample Neutral() {return new LegacyRightSample {Available=true,Identity="verified-controller",Index=3};}
+    // InputManager skips MakeUniqueName only for the first device. With a peer,
+    // StringHelpers parses the numeric tail before it even compares names.
+    static void ParseDeviceSuffix(string name)
+    {
+        if(Hub.Devices.Count==0) return;
+        int start=name.Length;
+        while(start>0 && Char.IsDigit(name[start-1])) --start;
+        if(start<name.Length) Int32.Parse(name.Substring(start));
+    }
     public static void Run(Action<bool,string> check)
     {
         check(OuterGamepadCompatibilityProfile.Create(OuterGamepadCompatibilityProfile.Name).UnavailableReason=="game_compatibility_not_loaded","Explicit Outer compatibility never loads or guesses a missing game assembly");
@@ -42,7 +51,21 @@ static class OwnedGamepadChecks
         Hub.Reset();var prior=new Pad {added=true,enabled=true,layout="physical"};Hub.Devices.Add(prior);prior.MakeCurrent();b=Backend();
         try {b.Add(false);} catch { }
         check(Hub.Registers==0 && Hub.Adds==0 && Object.ReferenceEquals(Pad.current,prior),"Default current-device conflict policy refuses before registry or device mutation");
-        b=Backend();b.Add(true);b.Remove();
+        const string token="abcdef01234546789abc999999999999";
+        string oldName=OuterGamepadCompatibilityProfile.LayoutPrefix+token;
+        bool overflow=false;
+        try {ParseDeviceSuffix(oldName);} catch(OverflowException) {overflow=true;}
+        check(overflow,"Input System 1.0.2 parses a twelve-digit suffix even with an unrelated peer");
+        string safeName=PublicOwnedGamepad.DeviceLayoutName(OuterGamepadCompatibilityProfile.LayoutPrefix,token);
+        ParseDeviceSuffix(safeName);
+        check(safeName==oldName+"Pad","The sentinel preserves the entire layout token");
+        b=Backend();b.Add(true);
+        var created=Pad.current;
+        check(created!=prior && created.layout==OuterGamepadCompatibilityProfile.LayoutPrefix+
+            created.description.serial.Substring("ugevr-synthetic-".Length)+"Pad" &&
+            created.description.interfaceName=="UGEVRVirtualGamepad_"+created.description.serial,
+            "Peer-safe layout uses the same random token as the unchanged interface and serial");
+        b.Remove();
         check(Object.ReferenceEquals(Pad.current,prior) && prior.added,"Explicit prefer-owned restores the still-added prior current through public MakeCurrent");
 
         Hub.Reset();prior=new Pad {added=true,enabled=true,layout="prior"};Hub.Devices.Add(prior);prior.MakeCurrent();b=Backend();b.Add(true);
