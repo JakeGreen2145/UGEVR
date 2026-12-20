@@ -70,6 +70,28 @@ every renderer dependency or safe teardown.
 
 ## What would resolve the gap
 
+The retained report identifies the build. It contains no declaration
+tables, and the [temporary input copies](il2cpp-candidate-inventory.md)
+were removed. The approved local header and cooperative camera evidence
+cover 2019.4.31f1 only. The recorded asset tag for this candidate is
+`2020.3.12f1`. Version 27 alone cannot select a table layout.
+
+Two separate inputs would make a declaration comparison feasible.
+
+1. Qualify a reader against attributable 2020.3.12f1 metadata definitions
+   and a known cooperative build from that revision. Verify table ranges,
+   nested owners and type-index joins against known declarations.
+2. For this exact candidate, independently verify an authorized metadata
+   copy against the original metadata digest within the four-file record.
+   A cooperative sample cannot supply the candidate's declarations.
+
+The [synthetic admission control](../tests/test_il2cpp_admission.py)
+uses the recorded native revision and a version 27 header. Even with
+four matching input hashes and a readable test wrapper it expects
+`unsupported_layout`, preserves wrapper observations and leaves method
+bodies, stripping, callability and delivery unknown. This control uses
+synthetic data only.
+
 The interop artifact was absent. The [admission reader](il2cpp-admission.md)
 needs a readable, build-matched `BepInEx/interop/UnityEngine.CoreModule.dll`
 to distinguish a missing declaration from a throwing stub or an invocation
