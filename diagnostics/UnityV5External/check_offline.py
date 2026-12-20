@@ -101,7 +101,8 @@ def check(work):
     require(tests.strip().endswith("OK") and all(re.search(rf"^{name} .*\.\.\. ok$", tests, re.M)
             for name in ("test_arguments", "test_binding", "test_stereo_join", "test_producer_boundary",
                          "test_latest_return", "test_grid_interiors", "test_transfer_chain",
-                         "test_transfer_refusals", "test_composed_player", "test_overlay_identity",
+                         "test_transfer_refusals", "test_image_lifetimes", "test_image_acquisition",
+                         "test_image_retirement", "test_composed_player", "test_overlay_identity",
                          "test_module_history", "test_module_lifetime")), tests)
     print("PASS V5 external receipt controls")
 

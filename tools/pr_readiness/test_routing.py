@@ -407,7 +407,7 @@ class Routing(unittest.TestCase):
         self.assertIn("saves", r.plan(subject("scripts/SmokeSaveIsolation.ps1"))["tests"])
 
     def test_syntax_is_not_staging_or_behavioral_coverage(self):
-        script = "diagnostics/UnityLocalInput/Prepare.ps1"
+        script = "diagnostics/UnityLocalInput/Compile-Offline.ps1"
         for path in (script, "diagnostics/UnityLocalInput/manifest.json",
                      "diagnostics/Other/new.py", "diagnostics/Other/foo.csproj",
                      "diagnostics/Other/build.props", "diagnostics/Other/package.xml"):
@@ -614,6 +614,20 @@ tests/native/OpenXRProbeLoader.cpp""".splitlines()
                 route = r.plan(subject("diagnostics/UnityLocalInput/" + name))
                 self.assertEqual(route["route"], "repo")
                 self.assertEqual(route["tests"], ["local-input-replay", "syntax"])
+                self.assertEqual(route["exclusive"], [])
+
+    def test_local_input_vector_sources_have_narrow_offline_routes(self):
+        for name in ("BackendContracts.cs", "LocalVectorScenario.cs", "Prepare.ps1"):
+            with self.subTest(name=name):
+                route = r.plan(subject("diagnostics/UnityLocalInput/" + name))
+                self.assertEqual(route["route"], "repo")
+                self.assertIn("local-input-offline", route["tests"])
+                self.assertEqual(route["exclusive"], [])
+        for name in ("verify_vector.py", "test_verify_vector.py"):
+            with self.subTest(name=name):
+                route = r.plan(subject("diagnostics/UnityLocalInput/" + name))
+                self.assertEqual(route["route"], "repo")
+                self.assertEqual(route["tests"], ["local-input-vector-replay", "syntax"])
                 self.assertEqual(route["exclusive"], [])
 
     def test_v7_queue_controls_and_separate_player(self):

@@ -318,10 +318,42 @@ each pair the observer must record these operations in order.
 
 The private fence protects reuse and teardown. The runtime may release
 the swapchain image in queue order before CPU observation of completion.
-Only the selected pair has an independent acquisition record. The tests
+This transfer check uses an independent acquisition record for the selected pair only. The tests
 use synthetic operations and cannot authenticate a collector, establish
 actual device ownership or prove delivery. Existing receipts remain valid
 for their original scope without this additional trace.
+
+## Optional image lifetime replay
+
+Use `receipt.verify_image_lifetimes` with the transfer replay arguments,
+`trace_sha256` for the [projection returns](#optional-latest-return-correlation)
+and an independent `lifetime_sha256` for `image-lifetimes.json`. This is
+a stricter check for a complete serial trace. Earlier evidence keeps its
+original scope.
+
+The [synthetic example](test_receipt.py) in `image_capture` uses clock
+`observer-ticks`, zero lost events and three input digests (`pinsSha256`,
+`transfersSha256` and `projectionReturnsSha256`). Each of the 48 ordered
+`images` rows contains the full frame key, four color events and a timed
+retirement observation.
+
+1. Acquire an index in the original swapchain and wait successfully. The
+   acquired texture must equal the private queue's copy destination for
+   this frame, even when another image from the same chain would be valid.
+2. Record the stereo write to slices 0 and 1, then release before the
+   corresponding successful projection return. Wait and release have no
+   index argument. Only one acquisition can be outstanding. The selected
+   frame must also reproduce the original four color events exactly.
+3. Observe the original private fence retirement after the return, before
+   the next acquisition and before exit or swapchain destruction. The
+   recorded time is the CPU observation, not the GPU completion instant.
+   For the selected frame the preceding lease must already have retired
+   before its independently recorded frame wait.
+
+A new digest for a changed history cannot repair a missing release,
+overlapping leases, a stale completion or a different selected acquisition.
+The check establishes consistency among supplied records. It does not
+authenticate the observer, prove full capture or establish external delivery.
 
 ## Shutdown and refusal
 
