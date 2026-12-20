@@ -222,7 +222,52 @@ static class Program
         Check("Aenter Adown Ainit Aup Aexit");
         Require(hoverData.hovered.Count==0 && hoverData.pointerEnter==null);
         onUp=null; onEnter=null;
-        Console.WriteLine("PASS 252000 pixel centres, ordered press/drag interruption, hover ownership, click, owned drop, scroll, loss, reparenting and neutral rearm");
+        onEnter=data => data.scrollDelta=new Vector2(93,-7);
+        Sample(false,scroll:true);
+        Check("Aenter Ascroll");
+        pointer.Cancel();
+        Check("Aexit");
+
+        foreach (Action<PointerEventData> mutate in new Action<PointerEventData>[] {
+            _ => caster.Leaf=b,
+            data => data.position=new Vector2(560,180),
+            data => data.pointerCurrentRaycast=default
+        })
+        {
+            onEnter=mutate;
+            Sample(false,scroll:true);
+            Check("Aenter");
+            onEnter=null;
+            Sample(false,moved:true,scroll:true);
+            pointer.Cancel();
+            Check("Aexit Benter Bscroll Bexit");
+        }
+
+        Sample(false); Sample(true);
+        onUp=() => caster.Leaf=b;
+        Sample(false,scroll:true);
+        onUp=null;
+        pointer.Cancel();
+        Check("Aenter Adown Ainit Aup Aexit");
+        // Same raycast leaf, same canvas, different ancestor scroll handler.
+        onEnter=_ => leaf.transform.parent=b.transform;
+        Sample(false,scroll:true);
+        Check("Aenter");
+        onEnter=null;
+        Sample(false,scroll:true);
+        pointer.Cancel();
+        Check("Aexit Benter Bscroll Bexit");
+        leaf.transform.parent=a.transform;
+
+        Sample(false); Sample(true);
+        onUp=() => leaf.transform.parent=b.transform;
+        Sample(false,scroll:true);
+        onUp=null;
+        pointer.Cancel();
+        Check("Aenter Adown Ainit Aup Aexit");
+        leaf.transform.parent=a.transform;
+
+        Console.WriteLine("PASS 252000 pixel centres, ordered press/drag interruption, hover ownership, click, owned drop, scroll hit and original handler recheck, loss, reparenting and neutral rearm");
         NavigationChecks.Run();
         TextChecks.Run();
         CylindricalChecks.Run();
