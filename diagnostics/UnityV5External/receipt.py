@@ -1,5 +1,6 @@
 """Read-only V5 projection evidence. No device or runtime access."""
 from hashlib import sha256
+import json
 from pathlib import Path
 import re
 
@@ -55,3 +56,44 @@ def compare_presentation(session, *, pins_sha256, journal_sha256, player_sha256,
                                  player_sha256=player_sha256, client=client, luid=luid)
     xr.exact(result["compositorFrameId"], actual["frameId"], "different presentation")
     return dict(result, surfaceSha256=actual["sha256"], producerProvenanceVerified=False)
+
+def correlate_latest(session, *, pins_sha256, journal_sha256, player_sha256, client, luid,
+                     expected_present, trace_sha256):
+    """Require the selected eyes to match the last completed projection before present.
+
+    The separately pinned trace timestamps successful projection returns in the
+    observer's tick domain. OpenXR predicted display times are identifiers only.
+    """
+    result = compare_presentation(session, pins_sha256=pins_sha256, journal_sha256=journal_sha256,
+                                  player_sha256=player_sha256, client=client, luid=luid,
+                                  expected_present=expected_present)
+    pins = xr.document(xr.read(session / "pins.json", pins_sha256))
+    submit = xr.document(xr.read(session / "submission.json", pins["submission.json"]))
+    trace = xr.document(xr.read(session / "projection-returns.json", trace_sha256))
+    xr.fields(trace, "clock journalSha256 lostEvents returns")
+    xr.exact(trace["clock"], "observer-ticks", "unrelated clock")
+    xr.exact(trace["journalSha256"], journal_sha256, "different observation")
+    xr.exact(trace["lostEvents"], 0, "incomplete trace")
+    rows = trace["returns"]
+    require(type(rows) is list and len(rows) == result["retiredPairs"], "missing projection returns")
+    keys = []
+    previous = submit["created"]
+    latest = None
+    present = xr.integer(expected_present["ticks"])
+    for row in rows:
+        xr.fields(row, "key ticks xrEndFrame")
+        xr.exact(row["xrEndFrame"], 0, "projection failed")
+        tick = xr.integer(row["ticks"])
+        require(previous < tick < submit["destroyed"] and tick != present, "ambiguous return order")
+        previous = tick
+        keys.append(row["key"])
+        if tick < present:
+            latest = row
+    # Same canonical JSON as verify_presentation, including every non-selected key.
+    keys_digest = xr.digest(json.dumps(keys, sort_keys=True, separators=(",", ":")).encode())
+    xr.exact(keys_digest, result["projectionsSha256"], "different projection sequence")
+    require(latest is not None, "no preceding return")
+    xr.exact(latest["key"], result["key"], "different latest completed projection")
+    xr.exact(latest["ticks"], submit["submitted"], "different submission tick")
+    return dict(result, projectionReturnsSha256=trace_sha256, lastCompletedTicks=latest["ticks"],
+                presentTicks=present, clockProvenanceVerified=False)

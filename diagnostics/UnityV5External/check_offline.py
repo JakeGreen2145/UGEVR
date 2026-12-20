@@ -100,7 +100,8 @@ def check(work):
                 "import unittest,sys; sys.path.append('.'); unittest.main(module=None)",
                 "-v", "diagnostics.UnityV5External.test_receipt")
     require(tests.strip().endswith("OK") and all(re.search(rf"^{name} .*\.\.\. ok$", tests, re.M)
-            for name in ("test_arguments", "test_binding", "test_stereo_join", "test_producer_boundary")), tests)
+            for name in ("test_arguments", "test_binding", "test_stereo_join", "test_producer_boundary",
+                         "test_latest_return")), tests)
     print("PASS V5 external receipt controls")
 
 
