@@ -20,7 +20,7 @@ SIGNER = "ECFF2F423B725E9F2C3BAEAAB28A13BE6A2FBCBF"
 ACTIVE = "Active HMD set to unityvrtest.unityvr-diagnostic-simulated-hmd-001"
 LOG = r"logs\vrserver.txt"
 FILES = {"inputs.json", "openvrpaths.vrpath", "lineage.json", "submission.json",
-         "visibility.json", "graphics.json", "frame.json", "views.json", LOG}
+         "visibility.json", "graphics.json", "frame.json", "views.json", "color.json", LOG}
 
 
 def require(ok, reason):
@@ -259,6 +259,56 @@ def check_views(record, frame):
     exact(record["projected"]["views"], record["located"]["views"], "changed projection views")
 
 
+def check_color(record, frame, submit, graphics):
+    """One array swapchain, one outstanding color acquisition in this fixture."""
+    fields(record, "key chain events projection")
+    exact(record["key"], frame["key"], "different color frame")
+    chain = record["chain"]
+    fields(chain, "session device swapchain created destroyed extent arraySize textures")
+    session = submit["session"]
+    exact(chain["session"], session, "color session")
+    exact(chain["device"], graphics["binding"]["device"], "color device")
+    handle = integer(chain["swapchain"], 1, 2**64 - 1)
+    exact(submit["projection"]["swapchain"], handle, "submitted color swapchain")
+    wait, _, locate, end = frame["events"]
+    require(submit["created"] < integer(chain["created"]) < wait["ticks"] and
+            end["ticks"] < integer(chain["destroyed"]) < integer(submit["destroyed"]),
+            "color lifetime")
+    exact(chain["arraySize"], 2, "color array size")
+    extent = chain["extent"]
+    require(type(extent) is list and len(extent) == 2, "color extent")
+    for size in extent:
+        integer(size, 1, 2**31 - 1)
+    textures = chain["textures"]
+    require(type(textures) is list and textures and
+            len({integer(t, 1, 2**64 - 1) for t in textures}) == len(textures),
+            "color texture inventory")
+
+    events = record["events"]
+    require(type(events) is list and len(events) == 4 and
+            all(type(event) is dict for event in events), "color event count")
+    index = integer(events[0].get("index"), 0, len(textures) - 1)
+    previous = locate["ticks"]
+    # Wait and release have no index argument. Their association depends on
+    # the complete serial trace, not on a caller-supplied destination index.
+    for event, (call, details) in zip(events, (
+        ("xrAcquireSwapchainImage", dict(index=index, result=0)),
+        ("xrWaitSwapchainImage", dict(result=0)),
+        ("WriteStereo", dict(texture=textures[index], slices=[0, 1], success=True)),
+        ("xrReleaseSwapchainImage", dict(result=0)),
+    )):
+        tick = integer(event.get("ticks"))
+        require(previous < tick < end["ticks"], "color event order")
+        exact(event, dict(call=call, ticks=tick, session=session, swapchain=handle, **details),
+              "color evidence for " + call)
+        previous = tick
+
+    eyes = [dict(swapchain=handle, imageArrayIndex=i, offset=[0, 0], extent=extent)
+            for i in end["projectionSlices"]]
+    exact(record["projection"], dict(session=session, ticks=end["ticks"], subImages=eyes),
+          "color projection")
+
+
 def replay(base, pins_sha256):
     pins = document(read(base / "pins.json", pins_sha256))
     require(set(pins) == FILES, "evidence set")
@@ -358,11 +408,13 @@ def replay(base, pins_sha256):
         "xrCreateInstance", "xrGetSystem", query, "xrCreateSession", "xrBeginSession",
         "xrWaitFrame", "xrBeginFrame", "xrLocateViews", "xrEndFrame", "xrEndSession",
         "xrDestroySession", "xrDestroyInstance")], "session lifecycle")
-    exact(submit["projection"], {"layers": 1, "views": ["L", "R"], "shouldRender": True,
+    exact(submit["projection"], {"swapchain": submit["projection"]["swapchain"],
+                                 "layers": 1, "views": ["L", "R"], "shouldRender": True,
                                  "state": submit["projection"]["state"]}, "projection")
     require(submit["projection"]["state"] in ("VISIBLE", "FOCUSED"), "invisible session")
     check_frame(files["frame.json"], submit, files["graphics.json"], ticks[1])
     check_views(files["views.json"], files["frame.json"])
+    check_color(files["color.json"], files["frame.json"], submit, files["graphics.json"])
     exact(visible["key"], key, "stale compositor frame")
     exact(visible["compositor"], compositor, "wrong visibility owner")
     require(visible["source"] == "compositor-stereo", "non-compositor pixels")
@@ -376,7 +428,7 @@ def replay(base, pins_sha256):
     return {"retainedEvidenceConsistent": True, "openXRBindingVerified": False,
             "key": key, "api": route, "serverPid": server["pid"], "pinsSha256": pins_sha256,
             "session": submit["session"], "frameSha256": pins["frame.json"],
-            "viewsSha256": pins["views.json"]}
+            "viewsSha256": pins["views.json"], "colorSha256": pins["color.json"]}
 
 
 if __name__ == "__main__":

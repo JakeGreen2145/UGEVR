@@ -86,6 +86,7 @@ transport and compositor records alongside it. On Windows, replay with
 | lineage.json | Independent observer of original process handles, module and manifest identities, child selection, path hashes, IPC connection lifetime and log prefixes. |
 | graphics.json | Separately observed graphics requirements and actual device binding for the same client, runtime and session generation. |
 | submission.json | Native API trace for one successful session and selected visible projection, bound to the client, runtime, adapter and predicted frame. |
+| color.json | Color swapchain lifetime, enumerated textures, selected image operations and both submitted subimages. |
 | views.json | Located and submitted per-eye poses and fields of view for that frame. |
 | frame.json | Observed wait, begin, stereo locate and end calls for the selected frame, including their session identities and return times. |
 | visibility.json | Independent compositor capture for that exact frame and both eyes. |
@@ -111,6 +112,33 @@ Older bundles without these observations fail replay. Never reconstruct
 them from the frame key. The [offline cases](../tests/test_steamxr_evidence.py)
 check consistency even when altered files have new hashes. Original
 observation and authentication remain prerequisites for external evidence.
+
+### Color image ownership
+
+The flat fixture uses one two-slice color swapchain. Include its nonzero
+lifetime ID in `submission.json` as `projection.swapchain`. In `color.json`,
+record the selected frame `key` and the following independent observations.
+
+* `chain` records the owning session and graphics device, swapchain ID,
+  creation and destruction ticks, positive pixel extent [width, height],
+  array size and ordered texture IDs from image enumeration. Assign
+  distinct nonzero IDs by resource lifetime, even when handles are reused.
+* `events` spans the interval between locate and end frame. Retain acquire
+  with its returned image index, successful wait, the destination texture
+  and slices of the successful stereo write, then successful release.
+  Attribute each event to its observed session and swapchain. This narrow
+  trace requires serial ownership, no outstanding acquisition on entry
+  and no intervening operations. A timeout followed by a cleanup wait
+  cannot qualify the frame.
+* `projection` records the session, end-frame tick and actual layer
+  subimages. Both must cover the full extent at offset zero, using array
+  slices 0 and 1 of the released chain. The acquired image index selects
+  a texture, independently of these two slice indices.
+
+[Offline tests](../tests/test_steamxr_evidence.py) pin both API examples.
+The reader rejects older packets missing these observations. A consistent
+trace cannot establish producer authenticity, GPU completion, or what the
+compositor displayed. Keep the original trace and independent pixel witness.
 
 ### Stereo projection views
 
