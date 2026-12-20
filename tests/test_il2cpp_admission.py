@@ -398,13 +398,15 @@ class Admission(unittest.TestCase):
                              dict(format="unity_2019_coremodule", eligibility="conflicting_versions",
                                   result="not_inspected"))
             conflict.unlink()
-            for version, reason in [(None, "player_version_unknown"),
-                                    ((2020, 3, 12, 45766), "unsupported_unity_version")]:
+            # Reuse the parseable positive control with the 2018 native version.
+            # Version 24 and matching hashes alone must never select the 2019 layout.
+            for version, reason, metadata in [
+                    (None, "player_version_unknown", metadata_fixture()),
+                    ((2018, 4, 24, 47605), "unsupported_unity_version", metadata_fixture()),
+                    ((2020, 3, 12, 45766), "unsupported_unity_version", struct.pack("<II", 0xfab11baf, 27))]:
                 for folder in (original, staged):
                     write(folder / "UnityPlayer.dll", native(exports=["UnityMain"], version=version, dll=True))
-                    if version:
-                        write(folder / "Sample_Data/il2cpp_data/Metadata/global-metadata.dat",
-                              struct.pack("<II", 0xfab11baf, 27))
+                    write(folder / "Sample_Data/il2cpp_data/Metadata/global-metadata.dat", metadata)
                 before = snapshot()
                 without = run()
                 skipped = run("--player", original)
@@ -421,13 +423,12 @@ class Admission(unittest.TestCase):
                 self.assertEqual(skipped["interop_methods"],
                                  [dict(m, generated_cpp="not_inspected") for m in without["interop_methods"]])
                 if version:
-                    # Matching inputs and a readable wrapper cannot qualify a v27 layout.
+                    # Neither version is qualified by the readable wrapper.
                     combined = run("--player", original, "--declarations")
                     unqualified = combined.pop("declarations")
                     self.assertEqual(combined, skipped)
                     self.assertEqual(unqualified, dict(
-                        state="unsupported_layout", metadata_sha256=hashlib.sha256(
-                            struct.pack("<II", 0xfab11baf, 27)).hexdigest(),
+                        state="unsupported_layout", metadata_sha256=hashlib.sha256(metadata).hexdigest(),
                         stripping="unknown", bodies="unknown", callability="unknown",
                         callback_delivery="unknown"))
                     self.assertTrue(any(row["body"] == "throwing_stub" for row in combined["interop_methods"]))
