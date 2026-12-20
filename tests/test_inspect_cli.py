@@ -253,8 +253,10 @@ class Inspect(unittest.TestCase):
         script.write_text("throw 'must not deploy'")
         session = self.scope/'refused'
         for relative in ('BepInEx/core/BepInEx.Unity.IL2CPP.dll', 'BepInEx/patchers/Unknown.dll',
+                         'GameAssembly.dll', 'UnityPlayer.dll', 'Game_Data/Managed/UnityEngine.dll',
                          'BepInEx/core/Other.dll', 'winhttp.dll', 'doorstop_config.ini'):
             path = dist/relative
+            write(dist/'winhttp.dll', b'partial')
             write(path, b'untrusted')
             result = subprocess.run(['dotnet', str(CLI), 'launch', '--exe', str(self.exe),
                                      '--session-dir', str(session), '--game-root', str(self.root),
@@ -452,6 +454,14 @@ class Inspect(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt' and (ROOT/'downloads/BepInEx_win_x64_5.4.23.5.zip').is_file(),
                          'Windows pinned offline release required')
     def test_loader_product_clean_deployment_and_restore(self):
+        self.deployment_refusal(False)
+
+    @unittest.skipUnless(os.name == 'nt' and (ROOT/'downloads/BepInEx_win_x64_5.4.23.5.zip').is_file(),
+                         'Windows pinned offline release required')
+    def test_loader_product_deployment_backend_swap(self):
+        self.deployment_refusal(True)
+
+    def deployment_refusal(self, mixed):
         self.mono()
         self.core('wrappers')
         write(self.root/'UnityPlayer.dll', native(dll=True, exports=['UnityMain']))
@@ -462,9 +472,20 @@ class Inspect(unittest.TestCase):
         with zipfile.ZipFile(archive) as z:
             z.extractall(payload)
         write(payload/'BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll', self.managed['injector'].read_bytes())
-        # Exercise real deployment and restoration. The deliberate executable
-        # mismatch trips PinBuild before a process can load the proxy.
-        write(payload/self.exe.name, b'non-executable refusal fixture')
+        script = ROOT/'scripts/Deploy-Session.ps1'
+        if mixed:
+            # Introduce the competing backend after preflight but before the
+            # real deployer records the payload, so restoration covers it too.
+            write(self.scope/'swap/GameAssembly.dll', native(exports=['il2cpp_domain_get','il2cpp_runtime_invoke'], dll=True))
+            write(self.scope/'swap'/self.data.name/'il2cpp_data/Metadata/global-metadata.dat', struct.pack('<II',0xfab11baf,24))
+            actual = str(script).replace("'", "''")
+            script = self.scope/'swap.ps1'
+            script.write_text(
+                "param($Operation,$GameRoot,$DistributionRoot,$SessionDirectory,$ReplaceRelativePath)\n"
+                "if ($Operation -eq 'Deploy') { Copy-Item -Recurse -Path \"$PSScriptRoot/swap/*\" -Destination $DistributionRoot }\n"
+                f"& '{actual}' @PSBoundParameters\n")
+        else:
+            write(payload/self.exe.name, b'non-executable refusal fixture')
         def inventory():
             return {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
         before = inventory()
@@ -473,11 +494,11 @@ class Inspect(unittest.TestCase):
         result = subprocess.run(['dotnet', str(CLI), 'launch', '--exe', str(self.exe),
                                  '--session-dir', str(session), '--game-root', str(self.root),
                                  '--distribution-root', str(payload), '--replace-path', self.exe.name,
-                                 '--deployment-script', str(ROOT/'scripts/Deploy-Session.ps1'),
+                                 '--deployment-script', str(script),
                                  '--timeout-seconds', '20'], env=env, capture_output=True, text=True, timeout=35)
         self.assertEqual(result.returncode, 3, result.stdout)
         self.assertIn('loader_product: "BepInEx_win_x64_5.4.23.5"', result.stdout)
-        self.assertIn('Executable changed after preflight', result.stdout)
+        self.assertIn('backend_conflict' if mixed else 'Executable changed after preflight', result.stdout)
         self.assertIn('process_id: "0"', result.stdout.splitlines())
         deadline = time.monotonic() + 20
         while True:

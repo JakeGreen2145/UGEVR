@@ -226,7 +226,7 @@ internal sealed partial class PlayerInspection
 {
     internal EngineAdapterFacts? Adapter { get; private set; }
     internal static EngineAdapterFacts CheckLaunch(string path, string executableHash, string? expected,
-        string? distribution, string? gameRoot, out string loader)
+        string? distribution, string? gameRoot, out string loader, out (string Path, string? Hash)[] backend)
     {
         var inspection = new PlayerInspection(path);
         inspection.Run();
@@ -245,9 +245,15 @@ internal sealed partial class PlayerInspection
         {
             if (gameRoot != null && !Path.TrimEndingDirectorySeparator(gameRoot).Equals(inspection.root, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Deploy the loader beside the selected player executable.");
-            RequirePayload(distribution ?? inspection.root);
+            RequirePayload(distribution ?? inspection.root, distribution != null);
             loader = MonoProduct;
         }
+        // Deployment changes the loader inventory. Compare the original player
+        // inputs separately so that a valid loader cannot mask a backend swap.
+        backend = inspection.artifacts.Where(a => a.Role is "selected_executable" or "unity_player_module"
+            or "mono_runtime_candidate" or "managed_inventory" or "il2cpp_native_candidate"
+            or "il2cpp_metadata_candidate" or "interop_wrapper_candidate")
+            .OrderBy(a => a.Path, StringComparer.Ordinal).Select(a => (a.Path, a.Sha256)).ToArray();
         return adapter;
     }
     readonly InspectionBudget budget = new();

@@ -76,7 +76,9 @@ evidence. The loader inventory is independent of this backend decision.
 
 For Mono player deployment the controller checks the target and payload
 before creating the session, repeats the checks under the directory lease
-and checks the deployed loader before process start. Prepared players use
+and checks the deployed loader before process start. It rejects backend files
+in a distribution and compares player and runtime hashes again after deployment,
+even when the executable itself is unchanged. Prepared players use
 the adjacent loader. Development helpers with no UnityPlayer or loader
 artifacts retain their existing test path. The offline deployment control
 deliberately trips the executable pin before startup and checks restoration

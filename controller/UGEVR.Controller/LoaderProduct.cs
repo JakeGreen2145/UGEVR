@@ -84,12 +84,17 @@ internal sealed partial class PlayerInspection
                    MonoProduct, missing, mismatch);
     }
 
-    internal static void RequirePayload(string directory)
+    static void RequirePayload(string directory, bool distribution)
     {
         var probe = new PlayerInspection(Path.Combine(directory, "winhttp.dll"));
         LoaderProduct loader;
         try
         {
+            if (distribution && probe.Entries(directory).Select(Path.GetFileName).Any(name =>
+                name != null && (name.EndsWith("_Data", StringComparison.OrdinalIgnoreCase) ||
+                new[] { "UnityPlayer.dll", "GameAssembly.dll", "Mono", "MonoBleedingEdge" }
+                    .Contains(name, StringComparer.OrdinalIgnoreCase))))
+                throw new InvalidOperationException("Loader preflight refused player backend files in the distribution.");
             loader = probe.ReadProduct();
             if (loader.State == "mono_pinned" &&
                 probe.Inspect(Injector, "injector", "pe") is { State: "observed", Pe.Managed.AssemblyName: "UnityVRInjector" })
