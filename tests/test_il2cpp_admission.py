@@ -284,7 +284,91 @@ class Declarations(unittest.TestCase):
             self.assertEqual(audit.declarations(report, exe)["state"], "metadata_unavailable")
 
 
+def generated_capture(temp):
+    """Return a synthetic CoreModule path and an isolated report writer."""
+    player = Path(temp) / "Player"
+    write(player / "Sample.exe", native())
+    write(player / "UnityPlayer.dll", native(exports=["UnityMain"], version=(2019, 4, 31, 23231), dll=True))
+    write(player / "GameAssembly.dll", native(exports=["il2cpp_domain_get", "il2cpp_runtime_invoke"], dll=True))
+    write(player / "Sample_Data/il2cpp_data/Metadata/global-metadata.dat", metadata_fixture())
+    cpp = player / "Sample_BackUpThisFolder_ButDontShipItWithYourGame/il2cppOutput/UnityEngine.CoreModule.cpp"
+
+    def capture(name, code):
+        write(cpp, code.encode())
+        command = [sys.executable, "-I", "-B", ROOT / "scripts/inspect_il2cpp.py", "--game-exe",
+                   player / "Sample.exe", "--player", player, "--capabilities"]
+        path = Path(temp) / (name + ".json")
+        path.write_bytes(subprocess.run(command, cwd=player, capture_output=True, check=True, timeout=45).stdout)
+        return path
+
+    return cpp, capture
+
+
 class Admission(unittest.TestCase):
+    def test_retained_camera_reads_and_wrapper_gaps(self):
+        for name in ("camera", "graphics"):
+            facts = json.loads((ROOT / "diagnostics/Il2CppAdmission" / (name + ".json")).read_bytes())
+            view = audit.camera_read_evidence(facts, "inspected")
+            self.assertEqual(view["missing_wrapper_markers"], [])
+            self.assertEqual(view["missing_generated_markers"], [])
+            self.assertEqual(view["injected"], dict(position="not_recorded", rotation="not_recorded"))
+            self.assertEqual((view["camera_identity"], view["same_frame_pose"]), ("unknown", "unknown"))
+            for key, gap in (("rotation", "throwing_stub"), ("equality", "no_il_body")):
+                row = next(r for r in facts["interop_methods"] if r["signature"] == audit.CAMERA_READ[key])
+                row["body"] = gap
+            partial = audit.camera_read_evidence(facts, "inspected")
+            self.assertEqual(partial["missing_wrapper_markers"], ["equality", "rotation"])
+            self.assertEqual(partial["generated"], view["generated"])
+
+    def test_injected_pose_targets_and_links(self):
+        def pair(name, result, code):
+            symbol = f"Transform_get_{name}_Injected_m{code}"
+            target = f"UnityEngine.Transform::get_{name}_Injected(UnityEngine.{result}&)"
+            impl = definition(target, symbol,
+                              f'  _il2cpp_icall_func = ({symbol}_ftn)il2cpp_codegen_resolve_icall ("{target}");\n'
+                              '  _il2cpp_icall_func(__this, ret);')
+            caller = (f"// UnityEngine.{result} UnityEngine.Transform::get_{name}()\n"
+                      f"IL2CPP_EXTERN_C IL2CPP_METHOD_ATTR {result}_t Transform_get_{name}_m{code} (void)\n"
+                      "{\n  " + symbol + "(__this, &V_0, NULL);\n  return V_0;\n}\n")
+            return caller, impl
+
+        pos, vector = pair("position", "Vector3", "AB")
+        rot, quat = pair("rotation", "Quaternion", "CD")
+        with tempfile.TemporaryDirectory() as temp:
+            cpp, capture = generated_capture(temp)
+            good = capture("good", pos + vector + rot + quat)
+            report = json.loads(good.read_bytes())
+            facts = report["engine_adapter"]["il2_cpp"]
+            first = facts["capability_evidence"]["camera_read"]
+            self.assertEqual(first["missing_wrapper_markers"], list(audit.CAMERA_READ))
+            self.assertEqual(first["missing_generated_markers"], ["main", "equality"])
+            for name, tail, target in (
+                    ("wrong_link", rot.replace("Injected_mCD", "Injected_mCA") + quat, "engine_dispatch_marker"),
+                    ("missing", rot, "not_observed"), ("duplicate", rot + quat + quat, "ambiguous"),
+                    ("wrong_type", rot + quat.replace("Quaternion&", "Vector3&"), "not_observed")):
+                with self.subTest(case=name):
+                    other = capture(name, pos + vector + tail)
+                    cpp.unlink()
+                    result = audit.compare_reports(good, other)
+                    self.assertEqual(result["before"]["camera_read"], first)
+                    after = result["after"]["camera_read"]
+                    self.assertEqual(after["missing_generated_markers"], ["main", "equality", "rotation"])
+                    self.assertEqual(after["injected"], dict(position="engine_dispatch_marker", rotation=target))
+                    self.assertFalse(result["launch_supported"])
+            row = next(r for r in facts["interop_methods"] if r["signature"] == audit.CAMERA_READ["rotation"])
+            row["generated_injected_body"] = "not_observed"
+            other.write_text(json.dumps(report))
+            with self.assertRaises(ValueError):
+                audit.compare_reports(good, other)
+            del row["generated_injected_body"]
+            other.write_text(json.dumps(report))
+            legacy = audit.compare_reports(good, other)["after"]["camera_read"]
+            self.assertEqual(legacy["injected"]["rotation"], "not_recorded")
+            row["generated_cpp"] = "body_only"
+            other.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "Conflicting camera"):
+                audit.compare_reports(good, other)
+
     def test_retained_scheduler_bodies_do_not_prove_disposal(self):
         # Exercise the historical rows only. Neither snapshot recorded the call.
         for name in ("camera", "graphics"):
@@ -302,27 +386,16 @@ class Admission(unittest.TestCase):
 
     def test_compare_disposal_with_unchanged_bodies(self):
         with tempfile.TemporaryDirectory() as temp:
-            player = Path(temp) / "Player"
-            write(player / "Sample.exe", native())
-            write(player / "UnityPlayer.dll", native(exports=["UnityMain"], version=(2019, 4, 31, 23231), dll=True))
-            write(player / "GameAssembly.dll", native(exports=["il2cpp_domain_get", "il2cpp_runtime_invoke"], dll=True))
-            write(player / "Sample_Data/il2cpp_data/Metadata/global-metadata.dat", metadata_fixture())
-            cpp = player / "Sample_BackUpThisFolder_ButDontShipItWithYourGame/il2cppOutput/UnityEngine.CoreModule.cpp"
+            cpp, capture = generated_capture(temp)
             key = "UnityEngine.Rendering.CommandBuffer::Dispose"
 
-            def capture(arg):
+            def disposal(arg):
                 code = definition(key + "()", "CommandBuffer_Dispose_mCD",
                                   f"  CommandBuffer_Dispose_mAB(__this, {arg}, NULL);")
                 code += definition(key + "(System.Boolean)", "CommandBuffer_Dispose_mAB", "  release();")
-                write(cpp, code.encode())
-                command = [sys.executable, "-I", "-B", ROOT / "scripts/inspect_il2cpp.py", "--game-exe",
-                           player / "Sample.exe", "--player", player, "--capabilities"]
-                output = subprocess.run(command, cwd=player, capture_output=True, check=True, timeout=45)
-                path = Path(temp) / (arg + ".json")
-                path.write_bytes(output.stdout)
-                return path
+                return capture(arg, code)
 
-            before, after = capture("true"), capture("false")
+            before, after = disposal("true"), disposal("false")
             cpp.unlink()
             result = audit.compare_reports(before, after)
             first, second = (result[side]["command_buffer"] for side in ("before", "after"))

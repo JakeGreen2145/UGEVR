@@ -13,7 +13,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "diagnostics/UnityIl2CppStereo"))
-from generated_core import CALLBACKS, EXECUTE, ISSUE, LINKS, definitions, evidence
+from generated_core import CALLBACKS, EXECUTE, ISSUE, LINKS, definitions, evidence, target_key
 
 CLI = ROOT / "controller/UGEVR.Controller/bin/Release/net10.0/UGEVR.Controller.dll"
 PLAYER = ("selected_executable", "unity_player_module", "il2cpp_native_candidate", "il2cpp_metadata_candidate")
@@ -188,6 +188,16 @@ def identity_digest(identity):
 
 
 BUFFER = "System.Void UnityEngine.Rendering.CommandBuffer::"
+CAMERA_READ = {
+    "main": "UnityEngine.Camera UnityEngine.Camera::get_main()",
+    "equality": "System.Boolean UnityEngine.Object::op_Equality(UnityEngine.Object,UnityEngine.Object)",
+    "position": "UnityEngine.Vector3 UnityEngine.Transform::get_position()",
+    "rotation": "UnityEngine.Quaternion UnityEngine.Transform::get_rotation()",
+}
+POSE_TARGETS = {CAMERA_READ[k]: target_key(LINKS[CAMERA_READ[k].split(" ", 1)[1]])
+                for k in ("position", "rotation")}
+GENERATED_BODIES = {"engine_dispatch_marker", "body_only", "exception_marker", "empty_body",
+                    "ambiguous", "not_observed"}
 SCHEDULER = dict(create=BUFFER + ".ctor()", record="System.Void " + ISSUE, execute="System.Void " + EXECUTE,
                  dispose=BUFFER + "Dispose()", dispose_bool=BUFFER + "Dispose(System.Boolean)")
 
@@ -233,6 +243,8 @@ def enrich(report, exe, player):
         method.update(generated_cpp=aot, observation=correlation(signature, method["body"], aot))
         if index is not None and signature == SCHEDULER["dispose"]:
             method["generated_dispose_call"] = disposal_call(index)
+        if index is not None and signature in POSE_TARGETS:
+            method["generated_injected_body"] = evidence(index, POSE_TARGETS[signature])
     identity = dict(inputs_sha256=adapter["inputs_sha256"], player_sha256=files, generated_sha256=hashes,
                     core_wrapper_sha256=next((a["sha256"] for a in report["artifacts"]
                                               if a["role"] == "interop_wrapper_candidate"), None))
@@ -317,6 +329,38 @@ def scene_lifecycle(methods, generated, dispatch):
     return result
 
 
+def camera_read_evidence(facts, state):
+    """Keep the public getter's linked dispatch separate from its injected target."""
+    rows = {r["signature"]: r for r in facts["interop_methods"]}
+    wrappers = {k: rows[sig]["body"] for k, sig in CAMERA_READ.items()}
+    result = dict(wrappers=wrappers, source_state=state, generated={}, injected={},
+                  missing_wrapper_markers=[k for k, body in wrappers.items() if body != "runtime_invoke_marker"],
+                  camera_identity="unknown", same_frame_pose="unknown")
+    if state != "inspected":
+        if state != "unverified_reader" and any("generated_injected_body" in rows[s] for s in POSE_TARGETS):
+            raise ValueError("Injected observations require inspected source.")
+        return result
+
+    generated = {k: rows[sig]["generated_cpp"] for k, sig in CAMERA_READ.items()}
+    if not set(generated.values()) <= GENERATED_BODIES:
+        raise ValueError("Invalid camera read observations.")
+    missing = [k for k, body in generated.items()
+               if body != ("body_only" if k == "equality" else "engine_dispatch_marker")]
+    injected = {}
+    for k in ("position", "rotation"):
+        row = rows[CAMERA_READ[k]]
+        if "generated_injected_body" not in row:
+            injected[k] = "not_recorded"
+            continue
+        body = row["generated_injected_body"]
+        if body not in GENERATED_BODIES or (generated[k] == "engine_dispatch_marker"
+                                            and body != "engine_dispatch_marker"):
+            raise ValueError("Invalid injected target observation.")
+        injected[k] = body
+    result.update(generated=generated, injected=injected, missing_generated_markers=missing)
+    return result
+
+
 def command_buffer_evidence(facts, state):
     rows = {r["signature"]: r for r in facts["interop_methods"]}
     missing = [name for name, signature in SCHEDULER.items() if rows[signature]["body"] != "runtime_invoke_marker"]
@@ -328,9 +372,8 @@ def command_buffer_evidence(facts, state):
             raise ValueError("Disposal call requires inspected generated source.")
         return result
     bodies = {name: rows[signature]["generated_cpp"] for name, signature in SCHEDULER.items()}
-    allowed = {"engine_dispatch_marker", "body_only", "exception_marker", "empty_body", "ambiguous", "not_observed"}
     call = caller.get("generated_dispose_call", "not_recorded")
-    if not set(bodies.values()) <= allowed or call not in (
+    if not set(bodies.values()) <= GENERATED_BODIES or call not in (
             "not_recorded", "unresolved", "direct_true_marker", "not_observed"):
         raise ValueError("Invalid command buffer observations.")
     if call in ("direct_true_marker", "not_observed") and any(
@@ -394,6 +437,7 @@ def capability_evidence(report):
         result["generated_dispatch"] = dispatch
         result["scene_lifecycle"] = scene_lifecycle(methods, generated, dispatch)
         result["command_buffer"] = command_buffer_evidence(facts, dispatch["state"])
+        result["camera_read"] = camera_read_evidence(facts, dispatch["state"])
     return result
 
 
@@ -547,7 +591,8 @@ def report_snapshot(path):
                        core_wrapper_identity=capabilities["core_wrapper_identity"],
                        finding=capabilities["finding"], bodies=Counter(methods.values()),
                        callback_pairs=capabilities["callback_pairs"], generated_dispatch=capabilities["generated_dispatch"],
-                       scene_lifecycle=capabilities["scene_lifecycle"], command_buffer=capabilities["command_buffer"])
+                       scene_lifecycle=capabilities["scene_lifecycle"], command_buffer=capabilities["command_buffer"],
+                       camera_read=capabilities["camera_read"])
         return {k: (files[k], roles[k]["length"]) for k in PLAYER}, methods, summary, saved["generated_sha256"]
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
         raise ValueError("Invalid or incomplete IL2CPP inspection report.") from None
@@ -580,6 +625,11 @@ def compare_reports(original, prepared):
         same = old_sources == new_sources
         if same and previous != current:
             raise ValueError("Conflicting callback observations for the same generated sources.")
+        if same:
+            a, b = first["camera_read"], second["camera_read"]
+            if a["generated"] != b["generated"] or any(
+                    len({v, b["injected"][k]} - {"not_recorded"}) > 1 for k, v in a["injected"].items()):
+                raise ValueError("Conflicting camera observations for the same generated sources.")
         a, b = first["command_buffer"], second["command_buffer"]
         calls = {a["dispose_call"], b["dispose_call"]}
         if same and (a["generated"] != b["generated"] or len(calls - {"not_recorded"}) > 1):
