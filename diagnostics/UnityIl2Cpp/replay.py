@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 from probe import EXE, EXPECTED, PLUGIN, PREFIX, REVISION, digest, inventory, require, verify
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "UnityIl2CppStereo"))
-from generated_core import definitions
+from generated_core import definitions, evidence
 
 
 OWNER = "Ugevr.Il2Cpp.StartupCamera"
@@ -18,11 +18,14 @@ SNAP = "Ugevr.Il2Cpp.Snapshot"
 METHODS = {name: f"System.Void {OWNER}::{name}()" for name in
            ("Boot", "StartOwner", "LateUpdate", "Disable", "OnDisable")}
 METHODS.update(Update="System.Void CameraScenario::Update()",
+               ScenarioRead=f"{SNAP} CameraScenario::Read()",
+               Require="System.Void CameraScenario::Require(System.Boolean,System.String)",
                Capture=f"{SNAP} {OWNER}::Capture()", Read=f"System.Boolean {OWNER}::Read({SNAP}&)",
                UgevrCameraV1=f"{OWNER}/Status {OWNER}::UgevrCameraV1({OWNER}/Operation,System.Int32,{SNAP}&)")
 BACKUP = "Il2CppCamera_BackUpThisFolder_ButDontShipItWithYourGame/"
 SOURCE = BACKUP + "il2cppOutput/Assembly-CSharp.cpp"
 MANAGED = BACKUP + "Managed/Assembly-CSharp.dll"
+PRE_RENDER = "System.Void UnityEngine.Camera::FireOnPreRender(UnityEngine.Camera)"
 
 
 def adapter_markers(source):
@@ -48,6 +51,23 @@ def adapter_markers(source):
     ordered("Capture", r"= Camera_get_main_m[0-9A-F]+\(")
     ordered("LateUpdate", r"= " + symbols["Capture"] + r"\(__this,", bridge + "1,")
     ordered("Read", bridge + "2,")
+    # The managed read in the drain check is a refusal. Bind the eight
+    # earlier call sites to the separate reader that logs each snapshot.
+    scenario_read = r"^[ \t]+Snapshot_t[0-9A-F]+ +L_\d+ = " + symbols["ScenarioRead"] + r"\(__this,"
+    calls = list(re.finditer(scenario_read, bodies["Update"], re.M))
+    require(len(calls) == 8, "Expected eight generated scenario reads")
+    guard = r"^[ \t]+" + symbols["Require"] + r"\("
+    ordered("ScenarioRead",
+            r"^[ \t]+bool (?P<ok>L_\d+) = " + symbols["Read"] +
+            r"\(\(Snapshot_t[0-9A-F]+ \*\)\(&(?P<sample>V_\d+)\),[^\n]*\n" + guard + r"(?P=ok),[^\n]*\s+"
+            r"Snapshot_t[0-9A-F]+ +(?P<copy>L_\d+) = (?P=sample);\s+"
+            r"int32_t (?P<actual>L_\d+) = (?P=copy)\.get_sequence_\d+\(\);\s+"
+            r"int32_t (?P<prev>L_\d+) = __this->get_sequence_(?P<field>\d+)\(\);\s+"
+            r"(?P<next>V_\d+) = \(\(int32_t\)il2cpp_codegen_add\(\(int32_t\)(?P=prev), \(int32_t\)1\)\);\s+"
+            r"int32_t (?P<save>L_\d+) = (?P=next);\s+__this->set_sequence_(?P=field)\((?P=save)\);\s+"
+            r"int32_t (?P<expected>L_\d+) = (?P=next);\n" + guard +
+            r"\(bool\)\(\(\(\(int32_t\)(?P=actual)\) == \(\(int32_t\)(?P=expected)\)\)",
+            r"^[ \t]+Debug_Log_m[0-9A-F]+\(")
     ordered("Disable", r"^\s*Behaviour_set_enabled_m[0-9A-F]+\(L_\d+, \(bool\)0,",
             r"^\s*Object_Destroy_m[0-9A-F]+\(")
     ordered("OnDisable", r"__this->set_running_\d+\(\(bool\)0\);",
@@ -56,6 +76,8 @@ def adapter_markers(source):
     # Scenario stage 8 disables twice. Subsequent Updates check managed refusal
     # and compare the native read result with Status.Drained (2).
     disable = r"^[ \t]+" + symbols["Disable"] + r"\("
+    require(not re.search(disable, bodies["Update"][:calls[-1].end()], re.M),
+            "Generated scenario read after disable")
     ordered("Update", disable, disable, r"= " + symbols["Read"] + r"\(",
             r"^[ \t]+int32_t (L_\d+) = " + symbols["UgevrCameraV1"] +
             r"\(2,[^\n]*\n[ \t]+[^\n]*\(int32_t\)\1\) == \(\(int32_t\)2\)")
@@ -63,11 +85,25 @@ def adapter_markers(source):
 
 def adapter_trace(log):
     # verify() checks values independently. Also reject samples outside the active interval.
-    events = [line.removesuffix(" ") for line in log.splitlines() if line.startswith((PREFIX, "UGEVR_SAMPLE "))]
+    lines = log.splitlines()
+    indices = [i for i, line in enumerate(lines) if line.startswith(("UGEVR_IL2CPP", "UGEVR_SAMPLE"))]
+    events = [lines[i].removesuffix(" ") for i in indices]
     require(len(events) == 12 and events[:2] == [PREFIX + value for value in EXPECTED[:2]]
             and events[-2:] == [PREFIX + value for value in EXPECTED[2:]]
             and all(row.startswith(f"UGEVR_SAMPLE {i} ") for i, row in enumerate(events[2:-2], 1)),
             "Unexpected callback and teardown order")
+    logger = ["UnityEngine.Logger:Log(LogType, Object)", "UnityEngine.Debug:Log(Object)"]
+    update = "CameraScenario:Update()"
+    stacks = ([[OWNER + ":StartOwner()"], [OWNER + ":LateUpdate()"]]
+              + [["CameraScenario:Read()", update]] * 8
+              + [[OWNER + ":OnDisable()", OWNER + ":Disable()", update], [update]])
+    for i, stack in zip(indices, stacks, strict=True):
+        end = i + 1 + len(logger) + len(stack)
+        require(lines[i + 1:end] == logger + stack and end < len(lines) and lines[end] in ("", " "),
+                f"Unexpected Unity stack at line {i + 1}")
+    return dict(first_callback=METHODS["LateUpdate"], sample_reader=METHODS["ScenarioRead"],
+                caller=METHODS["Update"], sequences=[int(row.split()[1]) for row in events[2:-2]],
+                pre_render_delivery="unknown")
 
 
 def adapter_evidence(root, build, log):
@@ -94,8 +130,14 @@ def adapter_evidence(root, build, log):
     require(any(line.startswith("Invoking UnityLinker ") and " -x=" + link.as_posix() + " " in line + " "
                 for line in editor.splitlines()), "Missing linker invocation with fixture link.xml")
     adapter_markers(text(root / "Player" / SOURCE, files[SOURCE], 4 * 1024 * 1024))
-    adapter_trace(log)
+    runtime = adapter_trace(log)
+    core = [name for name in files if re.fullmatch(
+        re.escape(BACKUP) + r"il2cppOutput/UnityEngine\.CoreModule\d*\.cpp", name)]
+    require(1 <= len(core) <= 8, "Unexpected CoreModule inventory")
+    sources = (text(root / "Player" / name, files[name], 4 * 1024 * 1024) for name in core)
+    dispatch = evidence(definitions(sources, [PRE_RENDER]), PRE_RENDER)
     return dict(managed_sha256=files[MANAGED], generated_sha256=files[SOURCE],
+                generated_pre_render=dispatch, runtime=runtime,
                 generated_markers=list(METHODS), observed="eight_readbacks_then_cleanup_ok_and_drain")
 
 
