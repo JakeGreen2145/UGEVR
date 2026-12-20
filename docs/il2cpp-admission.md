@@ -22,6 +22,39 @@ $report.engine_adapter.il2_cpp.offline_evidence.source_reader
 $report.engine_adapter.il2_cpp.interop_methods | Format-Table body, generated_cpp, observation, signature -Wrap
 ```
 
+## Compare retained reports
+
+Use two complete JSON reports saved by this Python inspector. This mode
+reads only the two supplied local files. It never starts the controller,
+opens recorded paths or requires access to the installation.
+
+~~~powershell
+python -I -B scripts/inspect_il2cpp.py --compare-reports C:\Evidence\original.json C:\Evidence\prepared.json
+if ($LASTEXITCODE -ne 0) { throw 'Report comparison refused' }
+~~~
+
+Each report must be a regular, unlinked file of at most 1 MiB. The reader
+checks each report's recorded identity digest, then matches the length
+and SHA-256 of the executable, UnityPlayer, GameAssembly and metadata by
+role. The aggregate digest can change when a wrapper or generated source
+is added. Comparing only that digest would reject the very change under
+investigation.
+
+The summary includes both file digests, wrapper hashes, body counts and
+transitions across 42 distinct signatures. A change from `unknown` to
+`throwing_stub` means the second report observed a wrapper that throws.
+It says nothing about a native method's retention. Missing player hashes,
+duplicate roles, inconsistent observations and different signature sets
+fail the comparison. Report paths and recorded filenames are omitted from
+the result.
+
+Use trusted reports and check their file digests against independent
+records. The internal digest covers input identities, not every observation.
+Matching reports cannot authenticate a wrapper's origin. Require separate
+producer records linking it to the same GameAssembly and metadata before
+attributing the wrapper to a shipped build. This comparison does not
+qualify a metadata layout or authorize launch.
+
 ## Compare shipped declarations
 
 Add `--manifests` to compare the two files used in [renderer candidate selection](il2cpp-renderer-candidates.md).

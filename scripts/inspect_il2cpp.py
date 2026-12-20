@@ -1,5 +1,6 @@
 """Supplement controller inspect JSON with offline source, manifest and capability evidence."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -179,6 +180,10 @@ def correlation(signature, wrapper, aot):
     return "markers_observed" if aot == expected else "unknown"
 
 
+def identity_digest(identity):
+    return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def enrich(report, exe, player):
     adapter = report["engine_adapter"]
     facts = adapter.get("il2_cpp")
@@ -210,8 +215,7 @@ def enrich(report, exe, player):
                                               if a["role"] == "interop_wrapper_candidate"), None))
     facts["offline_evidence"] = dict(
         **identity,
-        identity_sha256=hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        if adapter["inputs_sha256"] else None,
+        identity_sha256=identity_digest(identity) if adapter["inputs_sha256"] else None,
         loader_pins_matched=not (facts["missing_loader_files"] or facts["unverified_loader_files"]),
         source_reader=dict(format="unity_2019_coremodule", eligibility=eligibility, result=result),
         source_pairing="four_player_hashes_matched" if player else "not_supplied",
@@ -219,16 +223,21 @@ def enrich(report, exe, player):
     return report
 
 
+def wrapper_methods(facts):
+    # Scheduler and scene requirements also appear in the original method list.
+    methods = {}
+    for rows in [facts["interop_methods"], *(g["required_methods"] for g in facts["hosted_capabilities"].values())]:
+        for row in rows:
+            if methods.setdefault(row["signature"], row["body"]) != row["body"]:
+                raise ValueError("Conflicting wrapper observations for the same signature.")
+    return methods
+
+
 def capability_evidence(report):
     facts = report["engine_adapter"]["il2_cpp"]
     state = next((a["state"] for a in report["artifacts"] if a["role"] == "interop_wrapper_candidate"),
                  "unknown")
-    # Scheduler and scene requirements also appear in the original method list.
-    methods = {row["signature"]: row["body"] for row in facts["interop_methods"]}
-    for group in facts["hosted_capabilities"].values():
-        for row in group["required_methods"]:
-            if methods.setdefault(row["signature"], row["body"]) != row["body"]:
-                raise ValueError("Conflicting wrapper observations for the same signature.")
+    methods = wrapper_methods(facts)
 
     gaps = {}
     for signature, body in methods.items():
@@ -304,15 +313,103 @@ def declarations(report, exe):
     return dict(result, state="inspected", **observed)
 
 
+REPORT_LIMIT = 1024 * 1024
+BODY_STATES = {"unknown", "ambiguous", "no_il_body", "throwing_stub", "not_observed",
+               "runtime_invoke_marker", "static_field_marker", "delegate_invoke_marker", "other_il"}
+
+
+def report_snapshot(path):
+    # Only the two supplied JSON files are inputs. Never resolve recorded paths.
+    if not stat.S_ISREG(local(path).lstat().st_mode):
+        raise ValueError("Expected a regular report file.")
+    with path.open("rb") as stream:
+        raw = stream.read(REPORT_LIMIT + 1)
+    if len(raw) > REPORT_LIMIT:
+        raise ValueError("Report exceeds 1 MiB.")
+    try:
+        report = json.loads(raw, object_pairs_hook=distinct_fields, parse_constant=invalid_constant)
+        adapter = report["engine_adapter"]
+        facts = adapter["il2_cpp"]
+        saved = facts["offline_evidence"]
+        if (type(report["schema_version"]) is not int or report["schema_version"] != 1
+                or report["command"] != "inspect" or report["state"] != "completed"):
+            raise ValueError()
+        roles = {}
+        for item in report["artifacts"]:
+            role = item["role"]
+            if role in PLAYER or role == "interop_wrapper_candidate":
+                if role in roles:
+                    raise ValueError()
+                roles[role] = item
+        files = player_files(report)
+        wrapper = roles["interop_wrapper_candidate"]
+        if (set(files) != set(PLAYER) or files != saved["player_sha256"]
+                or any(type(roles[k]["length"]) is not int or roles[k]["length"] <= 0 for k in PLAYER)
+                or wrapper["state"] not in ("observed", "absent")
+                or (wrapper["state"] == "absent") != (wrapper["sha256"] is None)
+                or wrapper["sha256"] != saved["core_wrapper_sha256"]
+                or adapter["inputs_sha256"] != saved["inputs_sha256"]):
+            raise ValueError()
+        identity = {k: saved[k] for k in ("inputs_sha256", "player_sha256", "generated_sha256", "core_wrapper_sha256")}
+        hashes = [*files.values(), adapter["inputs_sha256"], *identity["generated_sha256"].values()]
+        if wrapper["state"] == "observed":
+            hashes.append(wrapper["sha256"])
+        if (not all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes)
+                or identity_digest(identity) != saved["identity_sha256"]):
+            raise ValueError()
+        groups = facts["hosted_capabilities"]
+        counts = {"render_targets": 20, "object_lifetime": 2, "render_scheduler": 5, "scene_callbacks": 6}
+        if set(groups) != set(counts):
+            raise ValueError()
+        for rows, count in [(facts["interop_methods"], 21)] + [
+                (groups[k]["required_methods"], size) for k, size in counts.items()]:
+            if len(rows) != count or len({r["signature"] for r in rows}) != count:
+                raise ValueError()
+        methods = wrapper_methods(facts)
+        if (len(methods) != 42
+                or any(not isinstance(s, str) or not s or len(s) > 512 for s in methods)
+                or not set(methods.values()) <= BODY_STATES
+                or (wrapper["state"] == "absent" and set(methods.values()) != {"unknown"})):
+            raise ValueError()
+        summary = dict(report_sha256=hashlib.sha256(raw).hexdigest(), wrapper_sha256=wrapper["sha256"],
+                       finding=capability_evidence(report)["finding"], bodies=Counter(methods.values()))
+        return {k: (files[k], roles[k]["length"]) for k in PLAYER}, methods, summary
+    except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
+        raise ValueError("Invalid or incomplete IL2CPP inspection report.") from None
+
+
+def compare_reports(original, prepared):
+    before, old, first = report_snapshot(original)
+    after, new, second = report_snapshot(prepared)
+    if before != after:
+        raise ValueError("Player identity mismatch: " + ", ".join(k for k in PLAYER if before[k] != after[k]))
+    if old.keys() != new.keys():
+        raise ValueError("Reports cover different signature sets.")
+    changes = Counter((body, new[key]) for key, body in old.items() if body != new[key])
+    return dict(player_pairing="four_reported_files_matched", before=first, after=second,
+                unique_signatures=len(old), unchanged=len(old) - sum(changes.values()),
+                transitions=[dict(before=a, after=b, count=n) for (a, b), n in sorted(changes.items())],
+                wrapper_provenance="unverified", native_callability="unknown", stripping="unknown",
+                callback_delivery="unknown", launch_supported=False)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--game-exe", type=Path, required=True, help="Executable in the prepared copy")
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--game-exe", type=Path, help="Executable in the prepared copy")
+    selection.add_argument("--compare-reports", type=Path, nargs=2, metavar=("BEFORE", "AFTER"),
+                           help="Compare retained report identities and wrapper observations without a player")
     parser.add_argument("--player", type=Path, help="Original build folder with retained il2cppOutput")
     parser.add_argument("--manifests", action="store_true", help="Compare shipped assembly and startup declarations")
     parser.add_argument("--capabilities", action="store_true", help="Separate dependency and wrapper evidence gaps")
     parser.add_argument("--declarations", action="store_true", help="Inventory cooperative 2019.4.31 metadata declarations")
     args = parser.parse_args()
     try:
+        if args.compare_reports:
+            if args.player or args.manifests or args.capabilities or args.declarations:
+                parser.error("Report comparison cannot inspect player inputs.")
+            print(json.dumps(compare_reports(*args.compare_reports), indent=2))
+            return
         report = enrich(inspect(args.game_exe), args.game_exe, args.player)
         if args.manifests:
             report["engine_adapter"]["il2_cpp"]["shipped_manifests"] = shipped_manifests(args.game_exe)
