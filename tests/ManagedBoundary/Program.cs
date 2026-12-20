@@ -75,6 +75,12 @@ class Program
             Console.WriteLine("Gamepad checks passed: " + checks);
             return;
         }
+        if (args.Length == 1 && args[0] == "--world-canvas-isolation")
+        {
+            WorldCanvasIsolationChecks.Run(Assert);
+            Console.WriteLine("World Canvas isolation checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--screen-camera-hud")
         {
             ScreenCameraHudChecks.Run(Assert);
@@ -141,6 +147,7 @@ class Program
         EyeCullingChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
+        WorldCanvasIsolationChecks.Run(Assert);
         ScreenCameraHudChecks.Run(Assert);
         OverlayPresentationChecks.Run(Assert);
         TaaHistoryChecks.Run(Assert);
