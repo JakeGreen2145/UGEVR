@@ -15,7 +15,8 @@ Built-in fixture, Mono package-7 paths and hosted chart remain separate.
    The interface deliberately has no permissive default implementation.
 2. After pipeline creation, record `SrpCapture.Identify(api)`. Compare the
    result with an independently approved identity for this build. It includes
-   effective mode, Unity version, D3D12, assembly-qualified live pipeline type
+   effective mode, Unity version, D3D12, effective rendering threading mode,
+   the graphics multithreading flag, assembly-qualified live pipeline type
    and selected asset type. Bind package version separately in the build
    evidence because the assembly version may be shared by multiple packages.
    No active pipeline, an unknown pair or a missing event remover blocks
@@ -42,12 +43,18 @@ linear RGBA8 targets and exact registered identities. D3D12 must separately
 track resource state, stage the copy through Unity and observe its original
 fence. An end event does not establish COPY_SOURCE or GPU completion.
 A failed Arm before assignment leaves resources with the caller. After
-assignment, pre-submit abort returns the registration through Retired.
+assignment, pre-submit abort restores and detaches the cameras and calls
+Aborted with the exact pair. This ends CPU capture ownership. The registration
+waits for the original Unity frame fence before acknowledging Retire, including
+when just one eye rendered. The pair and both allocations stay in custody
+across that interval.
 After Submit begins, even an exception may mean a native event was queued.
-Keep the pair and registration alive until the sink acknowledges completion
-or proves pre-submit discard with owner-thread Retire. This remains possible
-after invalidation and detach. Catch and investigate cleanup failures before
-acquiring a replacement.
+Keep the pair and registration alive until the sink verifies both the original
+Unity frame fence and completion on the original DIRECT queue, then calls
+Retire on the owner thread. A proven discard before native submission still
+requires the Unity fence. Acknowledgment remains possible after invalidation
+and detach. Registration callbacks cannot reenter retirement or transfer capture
+ownership. A throwing callback retains custody and blocks reuse without retry.
 
 With the legacy input manager explicitly compiled in, TryReadSpace samples
 one held level. Only missing primary capability permits the equivalent string

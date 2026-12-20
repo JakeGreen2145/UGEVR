@@ -5,7 +5,12 @@ using UnityEngine.Experimental.Rendering;
 namespace UnityEngine
 {
     public static class Application { public static string unityVersion { get; set; } = "2020.3.12f1"; }
-    public static class SystemInfo { public static GraphicsDeviceType graphicsDeviceType { get; set; } = GraphicsDeviceType.Direct3D12; }
+    public static class SystemInfo
+    {
+        public static GraphicsDeviceType graphicsDeviceType { get; set; } = GraphicsDeviceType.Direct3D12;
+        public static RenderingThreadingMode renderingThreadingMode { get; set; } = RenderingThreadingMode.MultiThreaded;
+        public static bool graphicsMultiThreaded { get; set; } = true;
+    }
     public static class Time { public static int frameCount { get; set; } }
     public class Behaviour { public bool enabled { get; set; } }
     public class Camera : Behaviour { public RenderTexture targetTexture { get; set; } }
@@ -35,6 +40,7 @@ namespace UnityEngine.Experimental.Rendering { public enum GraphicsFormat { Othe
 namespace UnityEngine.Rendering
 {
     public enum GraphicsDeviceType { Unknown, Direct3D12 }
+    public enum RenderingThreadingMode { Direct, MultiThreaded }
     public class RenderPipeline { }
     public class RenderPipelineAsset { }
     public struct ScriptableRenderContext { }

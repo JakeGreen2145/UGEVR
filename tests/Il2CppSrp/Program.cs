@@ -18,6 +18,9 @@ sealed class Program : IRetainedBuild, ISrpRegistration, ISrpSink, ISrpEyeObserv
     readonly RenderTexture a = new RenderTexture(), b = new RenderTexture();
     Func<MethodInfo, bool> retained = m => true;
     int releases;
+    int aborts;
+    SrpPair aborted;
+    Action onRetired;
     int eyes;
     bool observerFault;
     public void EndEye(Camera camera, int frame, int eye, long generation)
@@ -34,7 +37,8 @@ sealed class Program : IRetainedBuild, ISrpRegistration, ISrpSink, ISrpEyeObserv
 
     public bool HasImplementation(string build, MethodInfo m) => build == BuildSha256 && retained(m);
     public bool Matches(RenderTexture t, IntPtr id) => (t == a && id == (IntPtr)1) || (t == b && id == (IntPtr)2);
-    public void Retired() { releases++; }
+    public void Aborted(SrpPair pair) { aborts++; aborted = pair; }
+    public void Retired() { releases++; onRetired?.Invoke(); }
     public void Submit(SrpPair p)
     {
         borrowed = p;
@@ -82,6 +86,8 @@ sealed class Program : IRetainedBuild, ISrpRegistration, ISrpSink, ISrpEyeObserv
         Reject<NotSupportedException>(() => Open());
         retained = m => m.Name != "set_targetTexture";
         Reject<NotSupportedException>(() => Open());
+        retained = m => m.Name != "get_renderingThreadingMode";
+        Reject<NotSupportedException>(() => Open());
         retained = m => m.Name != "GetKey" || m.GetParameters()[0].ParameterType == typeof(string);
         Check(api.TryReadSpace(out bool held, out var reason) && held && reason == "space" && Input.codes == 0);
         retained = m => m.Name != "GetKey";
@@ -93,6 +99,12 @@ sealed class Program : IRetainedBuild, ISrpRegistration, ISrpSink, ISrpEyeObserv
         SystemInfo.graphicsDeviceType = GraphicsDeviceType.Unknown;
         Reject<InvalidOperationException>(() => Open());
         SystemInfo.graphicsDeviceType = GraphicsDeviceType.Direct3D12;
+        SystemInfo.renderingThreadingMode = RenderingThreadingMode.Direct;
+        Reject<InvalidOperationException>(() => Open());
+        SystemInfo.renderingThreadingMode = RenderingThreadingMode.MultiThreaded;
+        SystemInfo.graphicsMultiThreaded = false;
+        Reject<InvalidOperationException>(() => Open());
+        SystemInfo.graphicsMultiThreaded = true;
         Application.unityVersion = "2020.3.13f1";
         Reject<InvalidOperationException>(() => Open());
         currentPipeline = new HDRenderPipeline();
@@ -156,10 +168,66 @@ sealed class Program : IRetainedBuild, ISrpRegistration, ISrpSink, ISrpEyeObserv
         if (scenario == 5) b.created = false;
         if (scenario == 6) Current = false;
         if (scenario == 8) observerFault = true;
+        if (scenario == 9) SystemInfo.graphicsMultiThreaded = false;
         if (scenario == 7) { Begin(right); }
         else Render(right);
         Reject<InvalidOperationException>(session.Finish);
-        Check(Idle && borrowed == null && releases == 1 && Hooks == 0);
+        Check(Idle && borrowed == null && releases == 0 && Hooks == 0 && aborts == 1);
+        Check(!aborted.Valid);
+        aborted.Retire();
+        Check(releases == 1);
+        SystemInfo.graphicsMultiThreaded = true;
+    }
+
+    void AbortAfterFirstEye()
+    {
+        Setup();
+        using var session = Open();
+        Arm(session);
+        Render(left);
+        session.Dispose();
+        session.Dispose();
+        Check(eyes == 1 && Idle && Hooks == 0 && borrowed == null && aborts == 1 &&
+            !aborted.Valid && aborted.Frame == Time.frameCount && releases == 0);
+        Reject<InvalidOperationException>(() => Open());
+        Foreign(aborted.Retire);
+        // Model acknowledgment after the original Unity frame fence.
+        aborted.Retire();
+        Check(releases == 1);
+        using var replacement = Open();
+    }
+
+    void RetirementCallback(bool throws)
+    {
+        Setup();
+        using var session = Open();
+        Arm(session);
+        Render(left);
+        Render(right);
+        session.Finish();
+        onRetired = () =>
+        {
+            Time.frameCount++;
+            Check(!borrowed.Valid);
+            Reject<InvalidOperationException>(() => session.Arm(43, this, a, b, (IntPtr)1, (IntPtr)2));
+            Reject<InvalidOperationException>(borrowed.Retire);
+            Reject<InvalidOperationException>(session.Dispose);
+            if (throws) throw new ApplicationException("registration retirement failed");
+        };
+        if (throws) Reject<ApplicationException>(borrowed.Retire);
+        else borrowed.Retire();
+        Check(releases == 1 && !borrowed.Valid);
+        Reject<InvalidOperationException>(borrowed.Retire);
+        session.Dispose();
+        if (throws)
+        {
+            Reject<InvalidOperationException>(() => Open());
+            Check(releases == 1 && Hooks == 0 && Idle);
+        }
+        else
+        {
+            using var replacement = Open();
+        }
     }
 
     void Consecutive()
@@ -192,7 +260,11 @@ sealed class Program : IRetainedBuild, ISrpRegistration, ISrpSink, ISrpEyeObserv
         new Program().Deliver(false, false);
         new Program().Deliver(true, false);
         new Program().Deliver(true, true);
-        for (int i = 0; i < 9; i++) new Program().Refuse(i);
+        for (int i = 0; i < 10; i++) new Program().Refuse(i);
+        new Program().AbortAfterFirstEye();
+        new Program().RetirementCallback(false);
+        // The terminal failure deliberately keeps the global owner in custody.
+        new Program().RetirementCallback(true);
         Console.WriteLine("PASS synthetic SRP admission, input fallback, ordered pairs, invalidation and retirement");
     }
 }

@@ -91,6 +91,8 @@ namespace Ugevr.Il2Cpp
             Require(typeof(Time), "get_frameCount", true, typeof(int));
             Require(typeof(Application), "get_unityVersion", true, typeof(string));
             Require(typeof(SystemInfo), "get_graphicsDeviceType", true, typeof(GraphicsDeviceType));
+            Require(typeof(SystemInfo), "get_renderingThreadingMode", true, typeof(RenderingThreadingMode));
+            Require(typeof(SystemInfo), "get_graphicsMultiThreaded", true, typeof(bool));
             Require(typeof(GraphicsSettings), "get_currentRenderPipeline", true, typeof(RenderPipelineAsset));
             Require(typeof(Camera), "get_targetTexture", false, typeof(RenderTexture));
             Require(typeof(Camera), "set_targetTexture", false, typeof(void), typeof(RenderTexture));

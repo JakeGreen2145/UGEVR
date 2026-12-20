@@ -12,6 +12,9 @@ namespace Ugevr.Il2Cpp
     {
         bool Current { get; }
         bool Matches(RenderTexture texture, IntPtr identity);
+        // CPU ownership ended. Wait for the original Unity frame fence before
+        // acknowledging retirement, even if no eye reached End.
+        void Aborted(SrpPair pair);
         void Retired();
     }
 
@@ -76,7 +79,10 @@ namespace Ugevr.Il2Cpp
         int step, lastFrame = -1;
         long lastTime;
         volatile bool failed;
-        bool armed, submitted, disposed, beginAttached, endAttached, busy;
+        bool armed, submitted, aborted, disposed, beginAttached, endAttached, busy;
+        bool registrationCallback, retirementAttempted, registrationFault;
+        readonly RenderingThreadingMode threadingMode;
+        readonly bool graphicsMultiThreaded;
 
         static void Require(bool ok, string reason)
         {
@@ -104,7 +110,8 @@ namespace Ugevr.Il2Cpp
                 || unity.StartsWith("2022.", StringComparison.Ordinal) || unity.StartsWith("2023.", StringComparison.Ordinal)
                 || unity.StartsWith("6000.", StringComparison.Ordinal), "Unsupported Unity family");
             Require(SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D12, "Requires live D3D12");
-            return mode + "|" + unity + "|D3D12|" + type.AssemblyQualifiedName + "|" + selected.GetType().FullName;
+            return mode + "|" + unity + "|D3D12|" + SystemInfo.renderingThreadingMode + "|" +
+                SystemInfo.graphicsMultiThreaded + "|" + type.AssemblyQualifiedName + "|" + selected.GetType().FullName;
         }
 
         internal SrpCapture(RetainedApi api, string approvedIdentity, long epoch, long revision,
@@ -124,6 +131,8 @@ namespace Ugevr.Il2Cpp
             this.observer = observer;
             asset = GraphicsSettings.currentRenderPipeline;
             pipeline = RenderPipelineManager.currentPipeline;
+            threadingMode = SystemInfo.renderingThreadingMode;
+            graphicsMultiThreaded = SystemInfo.graphicsMultiThreaded;
             active = this;
             try
             {
@@ -143,7 +152,9 @@ namespace Ugevr.Il2Cpp
             return !disposed && !failed && active == this && asset != null &&
                 GraphicsSettings.currentRenderPipeline == asset &&
                 ReferenceEquals(RenderPipelineManager.currentPipeline, pipeline) &&
-                SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D12 && left != null && right != null;
+                SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D12 &&
+                threadingMode == SystemInfo.renderingThreadingMode &&
+                graphicsMultiThreaded == SystemInfo.graphicsMultiThreaded && left != null && right != null;
         }
 
         static bool Target(SrpPair p, RenderTexture target, IntPtr id)
@@ -162,7 +173,7 @@ namespace Ugevr.Il2Cpp
         internal bool Valid(SrpPair p)
         {
             Owner();
-            if (!submitted || p != pair || disposed || failed) return false;
+            if (!submitted || p != pair || disposed || failed || retirementAttempted) return false;
             try { if (Intact(p)) return true; }
             catch (Exception) { }
             failed = true;
@@ -183,6 +194,7 @@ namespace Ugevr.Il2Cpp
                 registration, a, b, leftId, rightId);
             Require(next.Width > 0 && next.Height > 0 && Intact(next), "Lost, mismatched or unsupported targets");
             pair = next;
+            retirementAttempted = false;
             step = 0;
             lastFrame = next.Frame;
             lastTime = predictedTime;
@@ -266,22 +278,38 @@ namespace Ugevr.Il2Cpp
         internal void Retire(SrpPair p)
         {
             Owner();
-            Require(submitted && pair == p, "Not the outstanding pair");
-            Release();
-            if (disposed && !beginAttached && !endAttached && active == this) active = null;
-        }
-
-        void Release()
-        {
-            var current = pair;
+            Require((submitted || aborted) && pair == p && !registrationCallback &&
+                !retirementAttempted && !registrationFault, "No eligible outstanding retirement");
+            retirementAttempted = true;
+            NotifyRegistration(p.Registration.Retired);
             pair = null;
             submitted = false;
-            current.Registration.Retired();
+            aborted = false;
+            ClearOwnerIfDrained();
+        }
+
+        void NotifyRegistration(Action notification)
+        {
+            registrationCallback = true;
+            try { notification(); }
+            catch
+            {
+                registrationFault = true;
+                failed = true;
+                throw;
+            }
+            finally { registrationCallback = false; }
+        }
+
+        void ClearOwnerIfDrained()
+        {
+            if (disposed && pair == null && !beginAttached && !endAttached && active == this) active = null;
         }
 
         public void Dispose()
         {
             Owner();
+            Require(!registrationCallback, "Registration callback in progress");
             disposed = true;
             try { RestoreBoth(); }
             finally
@@ -297,8 +325,13 @@ namespace Ugevr.Il2Cpp
                     endAttached = false;
                 }
             }
-            if (pair != null && !submitted) Release();
-            if (pair == null && active == this) active = null;
+            if (pair != null && !submitted && !aborted)
+            {
+                aborted = true;
+                var pending = pair;
+                NotifyRegistration(() => pending.Registration.Aborted(pending));
+            }
+            ClearOwnerIfDrained();
         }
     }
 }
