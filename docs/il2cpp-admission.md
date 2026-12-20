@@ -214,6 +214,34 @@ Conflicting observations for identical source hashes stop comparison.
 These checks do not cover active scene selection, object lifetime, frame
 timing or the values returned. Camera identity and same-frame pose stay unknown.
 
+### Check Unity object equality
+
+When a camera reference survives scene unload, a managed reference alone
+cannot tell the host whether the Unity object still exists. Use
+`object_checks` under `--capabilities` to inspect the generated equality
+path used by the cooperative sample. The reader follows three additional
+CoreModule definitions without changing the wrapper inventory.
+
+| Check | Unity 2019 source pattern |
+| --- | --- |
+| `equality` | The equality operator forwards both operands to the resolved `CompareBaseObjects` and returns its result. |
+| `null_tests` | The comparison tests each operand against null and returns true for two null references. |
+| `surviving_operand` | Each single-null branch checks the opposite operand with `IsNativeObjectAlive` and negates the result. |
+| `reference_pair` | The final branch compares the two references and forwards the result. |
+| `nonzero_pointer` | The liveness helper passes the supplied object to `GetCachedPtr` and compares its result with zero. |
+| `cached_field` | The pointer getter reads the receiver's cached pointer and returns it. |
+
+Use `object_comparison.calls` to spot a changed operand even when
+`object_comparison.bodies` is unchanged. Missing or duplicate definitions
+leave dependent checks `unresolved`. An unfamiliar statement sequence gives
+`not_observed`. Reports predating this group show `not_recorded` when they
+contain eligible source evidence.
+
+All six patterns matched in retained #370 source. These local text matches
+cannot establish which branch ran, native object lifetime, camera identity
+or successful reacquisition. The four saved title reports supplied no
+comparable generated sources.
+
 ### Trace the camera return values
 
 If both dispatch markers match, check `camera_paths.checks` under

@@ -440,6 +440,56 @@ def callback_source():
     return "".join(parts)
 
 
+def object_source():
+    def method(name, code, body):
+        signature = audit.CAMERA_READ["equality"] if name == "equality" else audit.OBJECT_TARGETS[name]
+        symbol = "Object_" + signature.split("::")[1].split("(")[0] + "_m" + code
+        result = "intptr_t" if name == "pointer" else "bool"
+        return f"// {signature}\nIL2CPP_EXTERN_C IL2CPP_METHOD_ATTR {result} {symbol} (void)\n{{\n{body}\n}}\n"
+
+    return (method("equality", "A1", """
+  { Object_tAC * L_0 = ___x0; Object_tAC * L_1 = ___y1;
+    IL2CPP_RUNTIME_CLASS_INIT(Object_tAC_il2cpp_TypeInfo_var);
+    bool L_2 = Object_CompareBaseObjects_mA2(L_0, L_1, NULL);
+    V_0 = L_2; goto IL_000b; }
+IL_000b: { bool L_3 = V_0; return L_3; }""") +
+            method("compare", "A2", """
+  { Object_tAC * L_0 = ___lhs0;
+    V_0 = (bool)((((RuntimeObject*)(Object_tAC *)L_0) == ((RuntimeObject*)(RuntimeObject *)NULL))? 1 : 0);
+    Object_tAC * L_1 = ___rhs1;
+    V_1 = (bool)((((RuntimeObject*)(Object_tAC *)L_1) == ((RuntimeObject*)(RuntimeObject *)NULL))? 1 : 0);
+    bool L_2 = V_1; bool L_3 = V_0; V_2 = (bool)((int32_t)((int32_t)L_2&(int32_t)L_3));
+    bool L_4 = V_2; if (!L_4) { goto IL_0016; } }
+  { V_3 = (bool)1; goto IL_0043; }
+IL_0016:
+  { bool L_5 = V_1; V_4 = L_5; bool L_6 = V_4; if (!L_6) { goto IL_0029; } }
+  { Object_tAC * L_7 = ___lhs0;
+    IL2CPP_RUNTIME_CLASS_INIT(Object_tAC_il2cpp_TypeInfo_var);
+    bool L_8 = Object_IsNativeObjectAlive_mA3(L_7, NULL);
+    V_3 = (bool)((((int32_t)L_8) == ((int32_t)0))? 1 : 0); goto IL_0043; }
+IL_0029:
+  { bool L_9 = V_0; V_5 = L_9; bool L_10 = V_5; if (!L_10) { goto IL_003c; } }
+  { Object_tAC * L_11 = ___rhs1;
+    IL2CPP_RUNTIME_CLASS_INIT(Object_tAC_il2cpp_TypeInfo_var);
+    bool L_12 = Object_IsNativeObjectAlive_mA3(L_11, NULL);
+    V_3 = (bool)((((int32_t)L_12) == ((int32_t)0))? 1 : 0); goto IL_0043; }
+IL_003c:
+  { Object_tAC * L_13 = ___lhs0; Object_tAC * L_14 = ___rhs1;
+    V_3 = (bool)((((RuntimeObject*)(Object_tAC *)L_13) == ((RuntimeObject*)(Object_tAC *)L_14))? 1 : 0);
+    goto IL_0043; }
+IL_0043: { bool L_15 = V_3; return L_15; }""") +
+            method("alive", "A3", """
+  { Object_tAC * L_0 = ___o0; NullCheck(L_0);
+    intptr_t L_1 = Object_GetCachedPtr_mA4(L_0, NULL);
+    bool L_2 = IntPtr_op_Inequality_mBB((intptr_t)L_1, (intptr_t)(0), NULL);
+    V_0 = L_2; goto IL_0014; }
+IL_0014: { bool L_3 = V_0; return L_3; }""") +
+            method("pointer", "A4", """
+  intptr_t V_0; memset((&V_0), 0, sizeof(V_0));
+  { intptr_t L_0 = __this->get_m_CachedPtr_0(); V_0 = (intptr_t)L_0; goto IL_000a; }
+IL_000a: { intptr_t L_1 = V_0; return (intptr_t)L_1; }"""))
+
+
 def camera_source():
     main = """// UnityEngine.Camera UnityEngine.Camera::get_main()
 IL2CPP_EXTERN_C IL2CPP_METHOD_ATTR Camera_tAB * Camera_get_main_mAD (void)
@@ -477,6 +527,79 @@ IL2CPP_EXTERN_C IL2CPP_METHOD_ATTR {kind}_tAC Transform_get_{name}_mEF (void)
 
 
 class Admission(unittest.TestCase):
+    def test_object_checks_operands(self):
+        def read(text):
+            keys = {audit.CAMERA_READ["equality"], *audit.OBJECT_TARGETS.values()}
+            return audit.object_observations(audit.definitions([text], keys))
+
+        source = object_source()
+        expected = dict.fromkeys(audit.OBJECT_STEPS, "call_marker")
+        self.assertEqual(read(source)["calls"], expected)
+        self.assertEqual(read(source.replace("_tAC", "_tBD").replace("_mA3", "_mFF"))["calls"], expected)
+        for step, old, new in (
+                ("equality", "L_1 = ___y1", "L_1 = ___x0"),
+                ("equality", "mA2(L_0, L_1", "mAF(L_0, L_1"),
+                ("null_tests", "L_2&(int32_t)", "L_2|(int32_t)"),
+                ("null_tests", "V_3 = (bool)1", "V_3 = (bool)0"),
+                ("surviving_operand", "L_7 = ___lhs0", "L_7 = ___rhs1"),
+                ("surviving_operand", "L_11 = ___rhs1", "L_11 = ___lhs0"),
+                ("surviving_operand", "L_9 = V_0", "L_9 = V_1"),
+                ("surviving_operand", "L_12) ==", "L_12) !="),
+                ("surviving_operand", "mA3(L_7", "mAF(L_7"),
+                ("reference_pair", "L_14 = ___rhs1", "L_14 = ___lhs0"),
+                ("reference_pair", "return L_15", "return false"),
+                ("nonzero_pointer", "IntPtr_op_Inequality", "IntPtr_op_Equality"),
+                ("nonzero_pointer", "mA4(L_0", "mA4(other"),
+                ("cached_field", "__this->", "other->"),
+                ("cached_field", "return (intptr_t)L_1", "return 0")):
+            with self.subTest(old=old):
+                view = read(source.replace(old, new, 1))
+                self.assertEqual(view["bodies"], dict.fromkeys(audit.OBJECT_TARGETS, "body_only"))
+                self.assertEqual(view["calls"], dict(expected, **{step: "not_observed"}))
+        self.assertEqual(set(read(source + source)["calls"].values()), {"unresolved"})
+        missing = read(source.replace("::IsNativeObjectAlive(", "::other("))
+        self.assertEqual(missing["calls"], dict(expected, surviving_operand="unresolved", nonzero_pointer="unresolved"))
+
+    def test_object_checks_retained(self):
+        source = object_source()
+        with tempfile.TemporaryDirectory() as temp:
+            cpp, capture = generated_capture(temp)
+            good = capture("good", source)
+            changed = capture("changed", source.replace("L_11 = ___rhs1", "L_11 = ___lhs0"))
+            cpp.unlink()
+            row = audit.compare_reports(good, changed)
+            self.assertEqual(row["method_changes"]["generated"]["changes"], [])
+            self.assertEqual(row["object_comparison"]["bodies"]["changes"], [])
+            self.assertEqual(row["object_comparison"]["calls"]["changes"], [
+                dict(check="surviving_operand", before="call_marker", after="not_observed")])
+            self.assertEqual(row["before"]["object_checks"]["object_alive"], "unknown")
+            self.assertFalse(row["launch_supported"])
+            for fault in ("legacy", "missing", "empty", "invented", "conflict"):
+                report = json.loads(good.read_bytes())
+                facts = report["engine_adapter"]["il2_cpp"]
+                raw = facts["generated_object_checks"]
+                if fault == "legacy":
+                    del facts["generated_object_checks"]
+                elif fault == "missing":
+                    del raw["calls"]["reference_pair"]
+                elif fault == "empty":
+                    raw["bodies"]["alive"] = "empty_body"
+                elif fault == "invented":
+                    raw["calls"]["cached_field"] = "alive"
+                else:
+                    raw["calls"]["cached_field"] = "not_observed"
+                changed.write_text(json.dumps(report))
+                if fault == "legacy":
+                    summary = audit.compare_reports(good, changed)
+                    self.assertEqual(summary["after"]["object_checks"]["state"], "not_recorded")
+                    self.assertEqual(summary["object_comparison"]["calls"]["compared"], 0)
+                elif fault == "conflict":
+                    with self.assertRaisesRegex(ValueError, "Conflicting object checks"):
+                        audit.compare_reports(good, changed)
+                else:
+                    with self.assertRaises(ValueError):
+                        audit.compare_reports(changed, changed)
+
     def test_camera_paths_operands(self):
         def read(source):
             return audit.camera_paths(audit.definitions([source], set(audit.CAMERA_READ.values())))
