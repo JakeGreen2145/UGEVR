@@ -86,6 +86,7 @@ transport and compositor records alongside it. On Windows, replay with
 | lineage.json | Independent observer of original process handles, module and manifest identities, child selection, path hashes, IPC connection lifetime and log prefixes. |
 | graphics.json | Separately observed graphics requirements and actual device binding for the same client, runtime and session generation. |
 | submission.json | Native API trace for one successful session and selected visible projection, bound to the client, runtime, adapter and predicted frame. |
+| lifecycle.json | Ordered session state changes and begin, exit request (V5) and end results around the selected frame. |
 | color.json | Color swapchain lifetime, enumerated textures, selected image operations and both submitted subimages. |
 | views.json | Located and submitted per-eye poses and fields of view for that frame. |
 | frame.json | Observed wait, begin, stereo locate and end calls for the selected frame, including their session identities and return times. |
@@ -112,6 +113,33 @@ Older bundles without these observations fail replay. Never reconstruct
 them from the frame key. The [offline cases](../tests/test_steamxr_evidence.py)
 check consistency even when altered files have new hashes. Original
 observation and authentication remain prerequisites for external evidence.
+
+### Session history
+
+For this single-session fixture, retain `lifecycle.json` with the selected
+frame `key`, integer `lostEvents` of zero and ordered `events`. Include every
+session state change observed from creation through the return of
+`xrEndSession`. Keep the original trace separately. Each row carries the
+session lifetime ID and strictly increasing observer `ticks` at poll or
+call return. Use the same clock as the frame trace. Never substitute
+predicted display time for a return tick.
+
+1. After session creation and before the selected wait, require IDLE,
+   READY, successful `xrBeginSession` for PRIMARY_STEREO, SYNCHRONIZED and
+   VISIBLE. A FOCUSED projection also requires a FOCUSED event here.
+2. Keep that state through the selected end frame. A loss and return
+   within the interval fails even if the final state matches.
+3. After the frame, V5 requires successful `xrRequestExitSession` in both
+   this history and the submission call list. The D3D11 fixture instead
+   observes the runtime initiating shutdown. A focused session must pass
+   back through VISIBLE. Both paths require SYNCHRONIZED, STOPPING and
+   successful `xrEndSession` before destruction.
+
+The [fixed examples](../tests/test_steamxr_evidence.py) cover one stable
+visible interval only. The reader returns `lifecycleSha256` and rejects
+older packets without this trace. Extra transitions, lost events, restarts
+and session loss need separate evidence. Matching observations cannot
+establish trace completeness or compositor visibility by themselves.
 
 ### Color image ownership
 

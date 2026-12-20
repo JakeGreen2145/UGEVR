@@ -100,6 +100,15 @@ class SteamXREvidence(unittest.TestCase):
                               systemId=27, luid="0011223344556677", minimum=0xb000),
             binding=dict(api="d3d11", ticks=49, systemId=27, luid="0011223344556677",
                          level=0xb100, device=35, queue=None))
+        self.docs["lifecycle.json"] = dict(key=key, lostEvents=0, events=[
+            dict(session=81, ticks=51, state="IDLE"),
+            dict(session=81, ticks=52, state="READY"),
+            dict(session=81, ticks=53, call="xrBeginSession", configuration="PRIMARY_STEREO", result=0),
+            dict(session=81, ticks=56, state="SYNCHRONIZED"),
+            dict(session=81, ticks=57, state="VISIBLE"),
+            dict(session=81, ticks=93, state="SYNCHRONIZED"),
+            dict(session=81, ticks=94, state="STOPPING"),
+            dict(session=81, ticks=95, call="xrEndSession", result=0)])
         self.docs["frame.json"] = dict(key=key, events=[
             dict(call="xrWaitFrame", result=0, session=81, ticks=61,
                  predictedDisplayTime=77777777, shouldRender=True),
@@ -260,11 +269,17 @@ class SteamXREvidence(unittest.TestCase):
         exe = r"C:\fixture\V5Mono.exe"
         self.docs["submission.json"]["api"] = "d3d12"
         self.docs["submission.json"]["calls"][2][0] = "xrGetD3D12GraphicsRequirementsKHR"
+        self.docs["submission.json"]["calls"].insert(9, ["xrRequestExitSession", 0])
+        self.docs["submission.json"]["projection"]["state"] = "FOCUSED"
+        self.docs["lifecycle.json"]["events"][5:5] = [
+            dict(session=81, ticks=58, state="FOCUSED"),
+            dict(session=81, ticks=91, call="xrRequestExitSession", result=0),
+            dict(session=81, ticks=92, state="VISIBLE")]
         graphics = self.docs["graphics.json"]
         graphics["client"]["path"] = exe
         graphics["requirements"].update(call="xrGetD3D12GraphicsRequirementsKHR", minimum=0xb100)
         graphics["binding"].update(api="d3d12", queue=dict(type="DIRECT", owner=35, nodes=1, removedReason=0))
-        for name in ("submission.json", "visibility.json", "frame.json", "views.json", "color.json"):
+        for name in ("submission.json", "visibility.json", "frame.json", "views.json", "color.json", "lifecycle.json"):
             self.docs[name]["key"].update(revision=1, epoch=1)
         for proc in (trace["client"], trace["connections"][0]["client"],
                      trace["checkpoints"][1]["client"], trace["checkpoints"][2]["client"],
@@ -371,9 +386,84 @@ class SteamXREvidence(unittest.TestCase):
                 node[int(fields[-1]) if isinstance(node, list) else fields[-1]] = value
                 with self.assertRaises(ValueError):
                     evidence.replay(self.base, self.save(docs))
-        for name in ("lineage.json", "submission.json", "visibility.json", "graphics.json", "frame.json", "views.json", "color.json"):
+        for name in ("lineage.json", "submission.json", "visibility.json", "graphics.json", "frame.json", "views.json", "color.json", "lifecycle.json"):
             with self.subTest(missing=name), self.assertRaisesRegex(ValueError, "evidence set"):
                 evidence.replay(self.base, self.save({k: v for k, v in self.docs.items() if k != name}))
+
+    def test_pinned_session_history(self):
+        for api, pin in (
+            ("d3d11", "ba10a1766432cbc62f358b2f02a50b4b477aed6474a87aaefdbc722ccd51925b"),
+            ("d3d12", "5677205ba1f05a114f21061a5de0ec3992f1e8f66c00187187aebdd6c0a2b7eb"),
+        ):
+            if api == "d3d12":
+                self.configure_v5()
+            pins = self.save(self.docs)
+            result = evidence.replay(self.base, pins)
+            self.assertEqual((api, pin, False),
+                             (result["api"], result["lifecycleSha256"], result["openXRBindingVerified"]))
+
+            # Retain valid frame, graphics, color and presentation evidence.
+            # Substitute a different session's entire history, then re-pin it.
+            docs = copy.deepcopy(self.docs)
+            history = docs["lifecycle.json"]
+            for event in history["events"]:
+                event["session"] = 82
+            (self.base / "lifecycle.json").write_bytes(json.dumps(history).encode())
+            with self.assertRaisesRegex(ValueError, "invalid evidence lifecycle.json"):
+                evidence.replay(self.base, pins)
+            with self.assertRaisesRegex(ValueError, "session transition"):
+                evidence.replay(self.base, self.save(docs))
+
+    def test_rehashed_session_transitions(self):
+        for index, field, value in (
+            (0, "ticks", 50), (1, "state", "LOSS_PENDING"), (1, "session", 82),
+            (2, "ticks", 52), (2, "result", False), (2, "configuration", "PRIMARY_MONO"),
+            (3, "state", "VISIBLE"), (4, "ticks", 61), (4, "state", "SYNCHRONIZED"),
+            (5, "ticks", 70), (6, "state", "EXITING"), (7, "result", -1),
+            (7, "ticks", 100), (7, "session", 82),
+        ):
+            with self.subTest(index=index, field=field, value=value), self.assertRaisesRegex(
+                    ValueError, "session"):
+                docs = copy.deepcopy(self.docs)
+                docs["lifecycle.json"]["events"][index][field] = value
+                evidence.replay(self.base, self.save(docs))
+        for lost in (1, False):
+            docs = copy.deepcopy(self.docs)
+            docs["lifecycle.json"]["lostEvents"] = lost
+            with self.assertRaisesRegex(ValueError, "session event loss"):
+                evidence.replay(self.base, self.save(docs))
+        docs = copy.deepcopy(self.docs)
+        docs["lifecycle.json"]["key"]["generation"] = 2
+        with self.assertRaisesRegex(ValueError, "different lifecycle frame"):
+            evidence.replay(self.base, self.save(docs))
+        docs = copy.deepcopy(self.docs)
+        docs["submission.json"]["projection"]["state"] = "FOCUSED"
+        with self.assertRaisesRegex(ValueError, "session history"):
+            evidence.replay(self.base, self.save(docs))
+        # A visibility interruption inside the selected frame cannot be
+        # hidden by returning to VISIBLE before the projection.
+        docs = copy.deepcopy(self.docs)
+        docs["lifecycle.json"]["events"][5:5] = [
+            dict(session=81, ticks=68, state="SYNCHRONIZED"),
+            dict(session=81, ticks=69, state="VISIBLE")]
+        with self.assertRaisesRegex(ValueError, "session history"):
+            evidence.replay(self.base, self.save(docs))
+
+    def test_v5_exit_request_requires_both_observations(self):
+        self.configure_v5()
+        for index in (5, 6, 7, 9, 10):
+            with self.subTest(missing=index), self.assertRaisesRegex(ValueError, "session history"):
+                docs = copy.deepcopy(self.docs)
+                del docs["lifecycle.json"]["events"][index]
+                evidence.replay(self.base, self.save(docs))
+        for change in (dict(result=3), dict(session=82), dict(ticks=70), dict(ticks=94)):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "session"):
+                docs = copy.deepcopy(self.docs)
+                docs["lifecycle.json"]["events"][6].update(change)
+                evidence.replay(self.base, self.save(docs))
+        del self.docs["submission.json"]["calls"][9]
+        with self.assertRaisesRegex(ValueError, "session lifecycle"):
+            evidence.replay(self.base, self.save(self.docs))
 
     def test_pinned_frame_and_cross_session_splice(self):
         # Fixed reviewed fixture bytes, independent of the per-test pins writer.
