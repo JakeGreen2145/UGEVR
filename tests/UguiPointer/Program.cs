@@ -195,7 +195,34 @@ static class Program
         Check("Aenter");
         Feed(13,true); Feed(14,false); ordered.Dispose();
         Check("Adown Ainit Aup Aclick Aexit");
-        Console.WriteLine("PASS 252000 pixel centres, ordered press/drag interruption, click, owned drop, scroll, loss, reparenting and neutral rearm");
+        var foreignHover=new GameObject("foreign",neighbor.Root.transform.gameObject) {Handles=true};
+        PointerEventData hoverData=null;
+        onEnter=data => {
+            hoverData=data;
+            Require(data.pointerEnter==leaf && data.hovered.Contains(a));
+            data.hovered.Clear();
+            data.hovered.Add(foreignHover);
+            data.pointerEnter=foreignHover;
+        };
+        Sample(false);
+        Check("Aenter");
+        Require(hoverData.pointerEnter==leaf && hoverData.hovered.Contains(a) && !hoverData.hovered.Contains(foreignHover));
+        onEnter=data => {
+            Require(data.pointerEnter==b && data.hovered.Contains(b) && !data.hovered.Contains(foreignHover));
+            data.hovered=null;
+        };
+        Sample(false,true); pointer.Cancel();
+        Check("Aexit Benter Bexit");
+        onEnter=data => hoverData=data;
+        onUp=() => {
+            hoverData.hovered=new List<GameObject>{foreignHover};
+            hoverData.pointerEnter=foreignHover;
+        };
+        Sample(false); Sample(true); pointer.Cancel();
+        Check("Aenter Adown Ainit Aup Aexit");
+        Require(hoverData.hovered.Count==0 && hoverData.pointerEnter==null);
+        onUp=null; onEnter=null;
+        Console.WriteLine("PASS 252000 pixel centres, ordered press/drag interruption, hover ownership, click, owned drop, scroll, loss, reparenting and neutral rearm");
         NavigationChecks.Run();
         TextChecks.Run();
         CylindricalChecks.Run();

@@ -20,6 +20,9 @@ namespace Ugevr
         long lastSequence;
         readonly List<RaycastResult> hits = new List<RaycastResult>();
         readonly List<GameObject> path = new List<GameObject>();
+        readonly List<GameObject> ownedHover = new List<GameObject>();
+        readonly List<GameObject> eventHover = new List<GameObject>();
+        GameObject hoverLeaf;
         GameObject capturedLeaf, capturedPress, capturedDrag;
         object captureOwner;
         bool armed, held, positioned, disposed, dispatching, cancelled, curvedCapture;
@@ -98,22 +101,37 @@ namespace Ugevr
                 path.Add(t.gameObject);
                 if (t == canvas.transform) break;
             }
-            var old = data.hovered;
-            int remove = old.Count, add = path.Count;
-            while (remove > 0 && add > 0 && old[remove-1] == path[add-1]) { --remove; --add; }
-            while (remove-- > 0)
+            int remove = ownedHover.Count, add = path.Count;
+            while (remove > 0 && add > 0 && ownedHover[remove-1] == path[add-1]) { --remove; --add; }
+            try
             {
-                var target = old[0];
-                old.RemoveAt(0);
-                if (target) ExecuteEvents.Execute(target, data, ExecuteEvents.pointerExitHandler);
+                while (remove-- > 0)
+                {
+                    var target = ownedHover[0];
+                    ownedHover.RemoveAt(0);
+                    if (!target) continue;
+                    PublishHover();
+                    ExecuteEvents.Execute(target, data, ExecuteEvents.pointerExitHandler);
+                }
+                hoverLeaf = leaf;
+                for (int i = 0; i < add && Current(); i++)
+                {
+                    if (!Owned(path[i])) { cancelled = true; return; }
+                    ownedHover.Insert(i, path[i]);
+                    PublishHover();
+                    ExecuteEvents.Execute(path[i], data, ExecuteEvents.pointerEnterHandler);
+                }
             }
-            data.pointerEnter = leaf;
-            for (int i = 0; i < add && Current(); i++)
-            {
-                if (!Owned(path[i])) { cancelled = true; return; }
-                old.Insert(i, path[i]);
-                ExecuteEvents.Execute(path[i], data, ExecuteEvents.pointerEnterHandler);
-            }
+            finally { PublishHover(); }
+        }
+
+        void PublishHover()
+        {
+            // Event handlers may change the public event data. Keep dispatch ownership private.
+            eventHover.Clear();
+            eventHover.AddRange(ownedHover);
+            data.hovered = eventHover;
+            data.pointerEnter = hoverLeaf;
         }
 
         void Press(GameObject leaf)
