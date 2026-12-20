@@ -234,6 +234,32 @@ observations. The [synthetic examples](../tests/test_steamxr_evidence.py)
 check selection and storage consistency. Pixel conversion accuracy, GPU
 completion and compositor output require separate evidence.
 
+### D3D11 eye textures
+
+For the linear RGBA8 eye fixture, retain two independent observations
+under `resources` in `formats.json`. Use stable, nonzero 64-bit texture
+lifetime IDs across both observations and the color swapchain inventory.
+
+* At the producer, record the original frame key, session, `LinearRGBA8`
+  encoding and ordered left and right texture IDs in `producer.eyes`.
+  Neither can be a runtime image, even one the frame did not acquire.
+* At [the stereo transfer](../src/OpenXRD3D11Transfer.cpp), record
+  `write.session`, the selected write tick, the device removal result and
+  the actual `left`, `right` and `target` arguments. Read each texture's
+  device and descriptor separately. Do not populate these fields from
+  the expected producer pair. Require the session device, matching extent
+  and storage, one mip, default usage, one sample with quality zero, and
+  zero CPU access and miscellaneous flags. The eyes have one slice each
+  and the acquired target has two.
+* Preserve the raw bind flags. Require the render target bit (0x20) on
+  all three textures. For conversion, both eyes also need shader resource
+  access (0x08). A direct copy can proceed without that bit.
+
+The [offline controls](../tests/test_steamxr_evidence.py) reject missing
+D3D11 observations, swapped arguments and a reused adapter with a different
+device. They cannot prove GPU completion or independently authenticate
+the source. V5 keeps its separate staged transfer evidence.
+
 ### Color image ownership
 
 The flat fixture uses one two-slice color swapchain. Include its nonzero

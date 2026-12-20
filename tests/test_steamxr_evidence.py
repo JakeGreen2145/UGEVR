@@ -150,6 +150,16 @@ class SteamXREvidence(unittest.TestCase):
             create=dict(session=81, swapchain=101, ticks=52, format=28, result=0),
             transfer=dict(session=81, device=35, ticks=66, texture=303, storage=27,
                           sources=[27, 27], operation="copy"))
+
+        def texture(identity, layers, flags):
+            return dict(texture=identity, device=35, extent=[1024, 1024], storage=27,
+                        arraySize=layers, mipLevels=1, samples=1, quality=0, usage="DEFAULT",
+                        bindFlags=flags, cpuAccessFlags=0, miscFlags=0)
+
+        self.docs["formats.json"]["resources"] = dict(
+            producer=dict(key=key, session=81, encoding="LinearRGBA8", eyes=[401, 402]),
+            write=dict(session=81, ticks=66, removedReason=0, left=texture(401, 1, 40),
+                       right=texture(402, 1, 40), target=texture(303, 2, 32)))
         self.docs["color.json"] = dict(
             key=key, chain=dict(session=81, device=35, swapchain=101, created=52, destroyed=96,
                                 extent=[1024, 1024], arraySize=2, textures=[301, 302, 303]),
@@ -299,6 +309,7 @@ class SteamXREvidence(unittest.TestCase):
             dict(session=81, ticks=58, state="FOCUSED"),
             dict(session=81, ticks=91, call="xrRequestExitSession", result=0),
             dict(session=81, ticks=92, state="VISIBLE")]
+        del self.docs["formats.json"]["resources"]
         self.docs["formats.json"]["linearScene"] = None
         self.docs["formats.json"]["transfer"].update(storage=28, sources=[28, 28])
         graphics = self.docs["graphics.json"]
@@ -418,7 +429,7 @@ class SteamXREvidence(unittest.TestCase):
 
     def test_pinned_formats(self):
         for api, pin in (
-            ("d3d11", "f78d63801a709bd9c62557dd8969ce58e6fa1cf1f84749bc93004443188928ca"),
+            ("d3d11", "5cf007ca615003e804e3098d088a318ddf7747665557c6e1f1a0047fcbb36737"),
             ("d3d12", "ea3bb7786a0fe6137c4262c1162daf3546fdcc188a6cb127096924ffcebfe62f"),
         ):
             if api == "d3d12":
@@ -437,6 +448,66 @@ class SteamXREvidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "format count query"):
                 evidence.replay(self.base, self.save(docs))
 
+    def test_d3d11_eye_identity(self):
+        for left, right in ((401, 401), (303, 402), (401, 301)):
+            # Re-pin both observations. Even an unselected runtime image
+            # cannot serve as a private source.
+            docs = copy.deepcopy(self.docs)
+            resources = docs["formats.json"]["resources"]
+            resources["producer"]["eyes"] = [left, right]
+            resources["write"]["left"]["texture"] = left
+            resources["write"]["right"]["texture"] = right
+            with self.subTest(left=left, right=right), self.assertRaisesRegex(ValueError, "aliased"):
+                evidence.replay(self.base, self.save(docs))
+        docs = copy.deepcopy(self.docs)
+        write = docs["formats.json"]["resources"]["write"]
+        write["left"], write["right"] = write["right"], write["left"]
+        with self.assertRaisesRegex(ValueError, "descriptor for left"):
+            evidence.replay(self.base, self.save(docs))
+        docs = copy.deepcopy(self.docs)
+        docs["formats.json"]["resources"]["producer"]["key"]["frame"] = 6
+        with self.assertRaisesRegex(ValueError, "producer frame"):
+            evidence.replay(self.base, self.save(docs))
+        del self.docs["formats.json"]["resources"]
+        with self.assertRaisesRegex(ValueError, "unexpected receipt fields"):
+            evidence.replay(self.base, self.save(self.docs))
+
+    def test_rehashed_d3d11_descriptors(self):
+        for role, change in (
+            ("producer", dict(session=82)), ("producer", dict(encoding="Native")),
+            ("producer", dict(eyes=[False, 402])), ("write", dict(removedReason=-1)),
+            ("write", dict(ticks=65)), ("write", dict(session=82)),
+            ("left", dict(arraySize=2)), ("left", dict(samples=4)), ("left", dict(bindFlags=8)),
+            ("right", dict(mipLevels=2)), ("right", dict(quality=1)), ("right", dict(device=36)),
+            ("right", dict(storage=28)), ("right", dict(extent=[1024, 1023])),
+            ("target", dict(texture=302)), ("target", dict(device=36)), ("target", dict(arraySize=1)),
+            ("target", dict(cpuAccessFlags=False)), ("target", dict(miscFlags=1)),
+            ("target", dict(usage="STAGING")), ("target", dict(bindFlags=0)),
+        ):
+            with self.subTest(role=role, change=change), self.assertRaises(ValueError):
+                docs = copy.deepcopy(self.docs)
+                resources = docs["formats.json"]["resources"]
+                row = resources[role] if role in resources else resources["write"][role]
+                row.update(change)
+                evidence.replay(self.base, self.save(docs))
+
+    def test_d3d11_shader_reads_only_for_conversion(self):
+        record = self.docs["formats.json"]
+        for eye in ("left", "right"):
+            record["resources"]["write"][eye]["bindFlags"] = 32
+        self.assertTrue(evidence.replay(self.base, self.save(self.docs))["retainedEvidenceConsistent"])
+        record["data"]["values"] = [29, 91, 87]
+        record["create"]["format"] = 29
+        record["transfer"]["operation"] = "linear-to-srgb"
+        for eye in ("left", "right"):
+            with self.subTest(eye=eye), self.assertRaisesRegex(ValueError, "bind flags"):
+                docs = copy.deepcopy(self.docs)
+                docs["formats.json"]["resources"]["write"][eye]["bindFlags"] = 40
+                evidence.replay(self.base, self.save(docs))
+        for eye in ("left", "right"):
+            record["resources"]["write"][eye]["bindFlags"] = 40
+        self.assertTrue(evidence.replay(self.base, self.save(self.docs))["retainedEvidenceConsistent"])
+
     def test_linear_color_fallback(self):
         for selected, other, storage in ((91, 29, 90), (29, 91, 29)):
             docs = copy.deepcopy(self.docs)
@@ -444,6 +515,7 @@ class SteamXREvidence(unittest.TestCase):
             record["data"]["values"] = [87, selected, other]
             record["create"]["format"] = selected
             record["transfer"].update(storage=storage, operation="linear-to-srgb")
+            record["resources"]["write"]["target"]["storage"] = storage
             self.assertTrue(evidence.replay(self.base, self.save(docs))["retainedEvidenceConsistent"])
             # A matching transfer does not excuse choosing the later fallback,
             # or converting when an exact format appears after the sRGB entries.
@@ -550,6 +622,8 @@ class SteamXREvidence(unittest.TestCase):
         color = self.docs["color.json"]
         for width in (16384, 18000):
             color["chain"]["extent"][0] = width
+            for role in ("left", "right", "target"):
+                self.docs["formats.json"]["resources"]["write"][role]["extent"][0] = width
             for sub in color["projection"]["subImages"]:
                 sub["extent"][0] = width
             if width == 16384:

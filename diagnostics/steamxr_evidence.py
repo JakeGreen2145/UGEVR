@@ -382,9 +382,48 @@ def check_views(record, frame):
     exact(record["projected"]["views"], record["located"]["views"], "changed projection views")
 
 
+def check_d3d11_resources(resources, key, chain, transfer):
+    """Match the producer's ordered pair to the three actual CopyStereoD3D11 arguments."""
+    fields(resources, "producer write")
+    producer, write = resources["producer"], resources["write"]
+    fields(producer, "key session encoding eyes")
+    exact(producer["key"], key, "different producer frame")
+    exact(producer["session"], chain["session"], "different producer session")
+    exact(producer["encoding"], "LinearRGBA8", "D3D11 eye encoding")
+    eyes = producer["eyes"]
+    require(type(eyes) is list and len(eyes) == 2, "D3D11 eye count")
+    left, right = (integer(texture, 1, 2**64 - 1) for texture in eyes)
+    require(left != right and left not in chain["textures"] and right not in chain["textures"],
+            "aliased D3D11 eyes")
+
+    fields(write, "session ticks removedReason left right target")
+    exact(write["session"], chain["session"], "D3D11 write session")
+    exact(write["ticks"], transfer["ticks"], "D3D11 write time")
+    exact(write["removedReason"], 0, "D3D11 device removed")
+    render_target, shader_resource = 0x20, 0x08
+    for role, texture, storage in (
+        ("left", left, transfer["sources"][0]),
+        ("right", right, transfer["sources"][1]),
+        ("target", transfer["texture"], transfer["storage"]),
+    ):
+        desc = write[role]
+        require(type(desc) is dict, "D3D11 texture description")
+        flags = integer(desc.get("bindFlags"), 0, 2**32 - 1)
+        required = render_target
+        if role != "target" and transfer["operation"] == "linear-to-srgb":
+            required |= shader_resource
+        require(flags & required == required, "D3D11 bind flags")
+        exact(desc, dict(texture=texture, device=chain["device"], extent=chain["extent"],
+                         storage=storage, arraySize=2 if role == "target" else 1,
+                         mipLevels=1, samples=1, quality=0, usage="DEFAULT",
+                         bindFlags=flags, cpuAccessFlags=0, miscFlags=0),
+              "D3D11 descriptor for " + role)
+
+
 def check_formats(record, submit, color):
     """Reproduce color selection for the two RGBA8 scene clients."""
-    fields(record, "key linearScene query data create transfer")
+    d11 = submit["api"] == "d3d11"
+    fields(record, "key linearScene query data create transfer" + (" resources" if d11 else ""))
     exact(record["key"], submit["key"], "different format frame")
     session = submit["session"]
     query, data = record["query"], record["data"]
@@ -403,7 +442,6 @@ def check_formats(record, submit, color):
     # DXGI_FORMAT values. The linear D3D11 path remembers the first
     # convertible entry but still searches the entire list for UNORM.
     rgba, rgba_srgb, bgra_srgb = 28, 29, 91
-    d11 = submit["api"] == "d3d11"
     linear = record["linearScene"]
     require((type(linear) is bool if d11 else linear is None), "color route")
     selected = rgba
@@ -429,6 +467,8 @@ def check_formats(record, submit, color):
                          texture=write["texture"], storage=storage, sources=[source, source],
                          operation="copy" if selected == rgba else "linear-to-srgb"),
           "color transfer")
+    if d11:
+        check_d3d11_resources(record["resources"], submit["key"], chain, transfer)
 
 
 def check_color(record, frame, submit, graphics):
