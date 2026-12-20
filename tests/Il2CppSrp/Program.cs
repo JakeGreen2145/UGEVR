@@ -88,6 +88,8 @@ sealed class Program : IRetainedBuild, ISrpRegistration, ISrpSink, ISrpEyeObserv
         Reject<NotSupportedException>(() => Open());
         retained = m => m.Name != "get_renderingThreadingMode";
         Reject<NotSupportedException>(() => Open());
+        retained = m => m.Name != "get_dimension";
+        Reject<NotSupportedException>(() => Open());
         retained = m => m.Name != "GetKey" || m.GetParameters()[0].ParameterType == typeof(string);
         Check(api.TryReadSpace(out bool held, out var reason) && held && reason == "space" && Input.codes == 0);
         retained = m => m.Name != "GetKey";
@@ -127,6 +129,18 @@ sealed class Program : IRetainedBuild, ISrpRegistration, ISrpSink, ISrpEyeObserv
         b.width++;
         Reject<InvalidOperationException>(() => Arm(session));
         b.width--;
+        a.dimension = TextureDimension.Tex2DArray;
+        Reject<InvalidOperationException>(() => Arm(session));
+        a.dimension = TextureDimension.Tex2D;
+        b.volumeDepth = 2;
+        Reject<InvalidOperationException>(() => Arm(session));
+        b.volumeDepth = 1;
+        b.mipmapCount = 2;
+        Reject<InvalidOperationException>(() => Arm(session));
+        b.mipmapCount = 1;
+        a.useDynamicScale = true;
+        Reject<InvalidOperationException>(() => Arm(session));
+        a.useDynamicScale = false;
         Reject<InvalidOperationException>(() => session.Arm(42, this, a, b, (IntPtr)1, (IntPtr)1));
         Check(Idle && releases == 0);
         Arm(session);
@@ -140,9 +154,9 @@ sealed class Program : IRetainedBuild, ISrpRegistration, ISrpSink, ISrpEyeObserv
         Foreign(borrowed.Retire);
         if (!throws)
         {
-            b.created = false;
+            b.mipmapCount = 2;
             Check(!borrowed.Valid);
-            b.created = true;
+            b.mipmapCount = 1;
             Check(!borrowed.Valid);
         }
         session.Dispose();
@@ -169,6 +183,7 @@ sealed class Program : IRetainedBuild, ISrpRegistration, ISrpSink, ISrpEyeObserv
         if (scenario == 6) Current = false;
         if (scenario == 8) observerFault = true;
         if (scenario == 9) SystemInfo.graphicsMultiThreaded = false;
+        if (scenario == 10) b.dimension = TextureDimension.Tex2DArray;
         if (scenario == 7) { Begin(right); }
         else Render(right);
         Reject<InvalidOperationException>(session.Finish);
@@ -260,7 +275,7 @@ sealed class Program : IRetainedBuild, ISrpRegistration, ISrpSink, ISrpEyeObserv
         new Program().Deliver(false, false);
         new Program().Deliver(true, false);
         new Program().Deliver(true, true);
-        for (int i = 0; i < 10; i++) new Program().Refuse(i);
+        for (int i = 0; i < 11; i++) new Program().Refuse(i);
         new Program().AbortAfterFirstEye();
         new Program().RetirementCallback(false);
         // The terminal failure deliberately keeps the global owner in custody.
