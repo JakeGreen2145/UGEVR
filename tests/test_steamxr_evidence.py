@@ -90,13 +90,26 @@ class SteamXREvidence(unittest.TestCase):
         self.docs["submission.json"] = dict(
             key=key, api="d3d11", client=client, runtime=images["client"], adapter=key["luid"],
             systemId=27, session=81, space=91, created=50, submitted=70, destroyed=100,
-            projection=dict(swapchain=101, layers=1, views=["L", "R"], state="VISIBLE", shouldRender=True),
+            projection=dict(swapchain=101, blend="OPAQUE", layers=1, views=["L", "R"], state="VISIBLE", shouldRender=True),
             calls=[[op, 0] for op in ("xrCreateInstance xrGetSystem xrGetD3D11GraphicsRequirementsKHR xrCreateSession xrBeginSession "
                                       "xrWaitFrame xrBeginFrame xrLocateViews xrEndFrame xrEndSession "
                                       "xrDestroySession xrDestroyInstance").split()])
+        self.docs["support.json"] = dict(key=key, events=[
+            dict(call="xrGetSystem", systemId=27, ticks=41, result=0, formFactor="HEAD_MOUNTED_DISPLAY"),
+            dict(call="xrEnumerateViewConfigurations", systemId=27, ticks=42, result=0, capacity=0, count=2),
+            dict(call="xrEnumerateViewConfigurations", systemId=27, ticks=43, result=0, capacity=2, count=2,
+                 values=["PRIMARY_MONO", "PRIMARY_STEREO"]),
+            dict(call="xrEnumerateViewConfigurationViews", systemId=27, ticks=44, result=0,
+                 configuration="PRIMARY_STEREO", capacity=2, count=2, eyes=[
+                     dict(recommended=[1024, 1200, 4], maximum=[2048, 2048, 4]),
+                     dict(recommended=[1152, 1024, 1], maximum=[2048, 2048, 2])]),
+            dict(call="xrEnumerateEnvironmentBlendModes", systemId=27, ticks=45, result=0,
+                 configuration="PRIMARY_STEREO", capacity=0, count=2),
+            dict(call="xrEnumerateEnvironmentBlendModes", systemId=27, ticks=46, result=0,
+                 configuration="PRIMARY_STEREO", capacity=2, count=1, values=["OPAQUE"])])
         self.docs["graphics.json"] = dict(
             run=base.name, client=client, runtime=images["client"], generation=1, session=81,
-            requirements=dict(call="xrGetD3D11GraphicsRequirementsKHR", result=0, ticks=43,
+            requirements=dict(call="xrGetD3D11GraphicsRequirementsKHR", result=0, ticks=47,
                               systemId=27, luid="0011223344556677", minimum=0xb000),
             binding=dict(api="d3d11", ticks=49, systemId=27, luid="0011223344556677",
                          level=0xb100, device=35, queue=None))
@@ -283,7 +296,7 @@ class SteamXREvidence(unittest.TestCase):
         graphics["client"]["path"] = exe
         graphics["requirements"].update(call="xrGetD3D12GraphicsRequirementsKHR", minimum=0xb100)
         graphics["binding"].update(api="d3d12", queue=dict(type="DIRECT", owner=35, nodes=1, removedReason=0))
-        for name in ("submission.json", "visibility.json", "frame.json", "views.json", "color.json", "lifecycle.json", "space.json"):
+        for name in ("submission.json", "visibility.json", "frame.json", "views.json", "color.json", "lifecycle.json", "space.json", "support.json"):
             self.docs[name]["key"].update(revision=1, epoch=1)
         for proc in (trace["client"], trace["connections"][0]["client"],
                      trace["checkpoints"][1]["client"], trace["checkpoints"][2]["client"],
@@ -390,9 +403,80 @@ class SteamXREvidence(unittest.TestCase):
                 node[int(fields[-1]) if isinstance(node, list) else fields[-1]] = value
                 with self.assertRaises(ValueError):
                     evidence.replay(self.base, self.save(docs))
-        for name in ("lineage.json", "submission.json", "visibility.json", "graphics.json", "frame.json", "views.json", "color.json", "lifecycle.json", "space.json"):
+        for name in ("lineage.json", "submission.json", "visibility.json", "graphics.json", "frame.json", "views.json", "color.json", "lifecycle.json", "space.json", "support.json"):
             with self.subTest(missing=name), self.assertRaisesRegex(ValueError, "evidence set"):
                 evidence.replay(self.base, self.save({k: v for k, v in self.docs.items() if k != name}))
+
+    def test_pinned_stereo_support(self):
+        for api, pin in (
+            ("d3d11", "fc21292f3660e548b2ecd911d32f0edc07aab8c9880677ef0247cf1fb1a3a536"),
+            ("d3d12", "e1ade7f20344ae46515f43774037bfa4be75cedce47ae7c1b242f14cb703a35f"),
+        ):
+            if api == "d3d12":
+                self.configure_v5()
+            pins = self.save(self.docs)
+            result = evidence.replay(self.base, pins)
+            self.assertEqual((api, pin, False),
+                             (result["api"], result["supportSha256"], result["openXRBindingVerified"]))
+            # A coherent enumeration for a different system still disagrees
+            # with the later graphics requirements and session.
+            docs = copy.deepcopy(self.docs)
+            support = docs["support.json"]
+            for event in support["events"]:
+                event["systemId"] = 28
+            (self.base / "support.json").write_bytes(json.dumps(support).encode())
+            with self.assertRaisesRegex(ValueError, "invalid evidence support.json"):
+                evidence.replay(self.base, pins)
+            with self.assertRaisesRegex(ValueError, "support evidence for xrGetSystem"):
+                evidence.replay(self.base, self.save(docs))
+
+    def test_rehashed_support_queries(self):
+        for index, change in (
+            (0, dict(formFactor="HANDHELD_DISPLAY")), (0, dict(ticks=40)),
+            (1, dict(count=65537)), (1, dict(count=0)), (2, dict(capacity=3)),
+            (2, dict(values=["PRIMARY_MONO"], count=1)), (2, dict(result=False)),
+            (3, dict(configuration="PRIMARY_MONO")), (3, dict(eyes=[])), (3, dict(count=1)),
+            (4, dict(ticks=44)), (4, dict(systemId=28)), (5, dict(result=-1)),
+            (5, dict(configuration="PRIMARY_MONO")), (5, dict(ticks=47)),
+            (5, dict(values=["ADDITIVE", "OPAQUE"])),  # second slot outside returned count
+            (5, dict(values=["ADDITIVE"])), (5, dict(count=3)),
+        ):
+            with self.subTest(index=index, change=change), self.assertRaises(ValueError):
+                docs = copy.deepcopy(self.docs)
+                docs["support.json"]["events"][index].update(change)
+                evidence.replay(self.base, self.save(docs))
+        docs = copy.deepcopy(self.docs)
+        docs["submission.json"]["projection"]["blend"] = "ADDITIVE"
+        with self.assertRaisesRegex(ValueError, "projection"):
+            evidence.replay(self.base, self.save(docs))
+
+    def test_stereo_recommendations_and_limits(self):
+        for eye, field, value in (
+            (0, "recommended", [0, 1200, 1]), (1, "recommended", [1152, 1024, True]),
+            (0, "maximum", [1024, 1199, 4]), (1, "maximum", [1151, 1024, 2]),
+            (0, "maximum", [2048, 2048, 3]), (1, "maximum", [2**32, 2048, 2]),
+            (1, "recommended", [1024, 1024]), (0, "recommended", [1025, 1200, 1]),
+            (1, "recommended", [1152, 1023, 1]),
+        ):
+            with self.subTest(eye=eye, field=field, value=value), self.assertRaises(ValueError):
+                docs = copy.deepcopy(self.docs)
+                docs["support.json"]["events"][3]["eyes"][eye][field] = value
+                evidence.replay(self.base, self.save(docs))
+
+        # The D3D cap applies independently of the other axis and does not
+        # constrain the compositor's separate presentation surface.
+        for eye in self.docs["support.json"]["events"][3]["eyes"]:
+            eye["recommended"][0] = eye["maximum"][0] = 18000
+        color = self.docs["color.json"]
+        for width in (16384, 18000):
+            color["chain"]["extent"][0] = width
+            for sub in color["projection"]["subImages"]:
+                sub["extent"][0] = width
+            if width == 16384:
+                self.assertTrue(evidence.replay(self.base, self.save(self.docs))["retainedEvidenceConsistent"])
+            else:
+                with self.assertRaisesRegex(ValueError, "unsupported stereo extent"):
+                    evidence.replay(self.base, self.save(self.docs))
 
     def test_pinned_local_space(self):
         for api, pin in (

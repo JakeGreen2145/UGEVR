@@ -21,7 +21,7 @@ ACTIVE = "Active HMD set to unityvrtest.unityvr-diagnostic-simulated-hmd-001"
 LOG = r"logs\vrserver.txt"
 FILES = {"inputs.json", "openvrpaths.vrpath", "lineage.json", "submission.json",
          "visibility.json", "graphics.json", "frame.json", "views.json", "color.json",
-         "lifecycle.json", "space.json", LOG}
+         "lifecycle.json", "space.json", "support.json", LOG}
 
 
 def require(ok, reason):
@@ -169,6 +169,56 @@ def inventory(base, server, runtime, driver, sha):
                     "-Config", str(base / "config"), "-Runtime", str(runtime), "-Driver", driver,
                     "-ExpectedSha256", sha, "-RequireExit"], stdout=subprocess.DEVNULL,
                    check=True, timeout=30)
+
+
+def check_support(record, submit, opened, requirements, chain):
+    """Replay InstanceCore's default stereo selection before the graphics query."""
+    fields(record, "key events")
+    exact(record["key"], submit["key"], "different support frame")
+    events = record["events"]
+    require(type(events) is list and len(events) == 6, "support event count")
+    previous = opened
+    for row in events:
+        require(type(row) is dict, "support event")
+        tick = integer(row.get("ticks"))
+        require(previous < tick < requirements, "support event order")
+        previous = tick
+
+    stereo = "PRIMARY_STEREO"
+
+    def observed(row, call, **details):
+        exact(row, dict(call=call, systemId=submit["systemId"], ticks=row["ticks"],
+                        result=0, **details), "support evidence for " + call)
+
+    def enumeration(query, data, call, wanted, **scope):
+        capacity = integer(query.get("count"), 1, 65536)
+        observed(query, call, capacity=0, count=capacity, **scope)
+        count = integer(data.get("count"), 1, capacity)
+        values = data.get("values")
+        require(type(values) is list and len(values) == count and
+                all(type(v) is str and v for v in values) and wanted in values,
+                "missing support for " + wanted)
+        observed(data, call, capacity=capacity, count=count, values=values, **scope)
+
+    system, configs, types, views, modes, blends = events
+    observed(system, "xrGetSystem", formFactor="HEAD_MOUNTED_DISPLAY")
+    enumeration(configs, types, "xrEnumerateViewConfigurations", stereo)
+    eyes = views.get("eyes")
+    require(type(eyes) is list and len(eyes) == 2, "support view count")
+    observed(views, "xrEnumerateViewConfigurationViews", configuration=stereo,
+             capacity=2, count=2, eyes=eyes)
+    # Both graphics backends cap each axis independently at the D3D limit.
+    extent = [16384, 16384]
+    for eye in eyes:
+        fields(eye, "recommended maximum")
+        for triple in eye.values():
+            require(type(triple) is list and len(triple) == 3, "view limits")
+        for i, (recommended, maximum) in enumerate(zip(eye["recommended"], eye["maximum"])):
+            integer(recommended, 1, integer(maximum, 1, 2**32 - 1))
+            if i < 2:
+                extent[i] = min(extent[i], recommended)
+    enumeration(modes, blends, "xrEnumerateEnvironmentBlendModes", "OPAQUE", configuration=stereo)
+    exact(chain["extent"], extent, "unsupported stereo extent")
 
 
 def check_graphics(record, submit, opened):
@@ -477,13 +527,15 @@ def replay(base, pins_sha256):
     exact(submit["runtime"], images["client"], "wrong OpenXR runtime")
     exact(submit["adapter"], key["luid"], "adapter mismatch")
     query = check_graphics(files["graphics.json"], submit, trace["open"])
+    check_support(files["support.json"], submit, trace["open"],
+                  files["graphics.json"]["requirements"]["ticks"], files["color.json"]["chain"])
     exit_calls = ("xrRequestExitSession",) if route == "d3d12" else ()
     exact(submit["calls"], [[op, 0] for op in (
         "xrCreateInstance", "xrGetSystem", query, "xrCreateSession", "xrBeginSession",
         "xrWaitFrame", "xrBeginFrame", "xrLocateViews", "xrEndFrame", *exit_calls, "xrEndSession",
         "xrDestroySession", "xrDestroyInstance")], "session lifecycle")
     exact(submit["projection"], {"swapchain": submit["projection"]["swapchain"],
-                                 "layers": 1, "views": ["L", "R"], "shouldRender": True,
+                                 "blend": "OPAQUE", "layers": 1, "views": ["L", "R"], "shouldRender": True,
                                  "state": submit["projection"]["state"]}, "projection")
     require(submit["projection"]["state"] in ("VISIBLE", "FOCUSED"), "invisible session")
     check_frame(files["frame.json"], submit, files["graphics.json"], ticks[1])
@@ -505,6 +557,7 @@ def replay(base, pins_sha256):
     return {"retainedEvidenceConsistent": True, "openXRBindingVerified": False,
             "key": key, "api": route, "serverPid": server["pid"], "pinsSha256": pins_sha256,
             "session": submit["session"], "frameSha256": pins["frame.json"],
+            "supportSha256": pins["support.json"],
             "lifecycleSha256": pins["lifecycle.json"], "spaceSha256": pins["space.json"],
             "viewsSha256": pins["views.json"], "colorSha256": pins["color.json"]}
 

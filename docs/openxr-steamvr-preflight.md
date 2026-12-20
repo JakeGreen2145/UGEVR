@@ -84,6 +84,7 @@ transport and compositor records alongside it. On Windows, replay with
 | openvrpaths.vrpath | Private path file, one config, log and runtime root, one external driver. |
 | logs\vrserver.txt | Final complete byte stream through graceful exit, checked again with Assert-SteamVRDriverInventory -RequireExit. |
 | lineage.json | Independent observer of original process handles, module and manifest identities, child selection, path hashes, IPC connection lifetime and log prefixes. |
+| support.json | System selection, stereo enumeration, both eyes' limits and opaque blend support before the graphics query. |
 | graphics.json | Separately observed graphics requirements and actual device binding for the same client, runtime and session generation. |
 | submission.json | Native API trace for one successful session and selected visible projection, bound to the client, runtime, adapter and predicted frame. |
 | space.json | LOCAL creation pose, space and session IDs, pending origin changes and destruction. |
@@ -92,6 +93,36 @@ transport and compositor records alongside it. On Windows, replay with
 | views.json | Located and submitted per-eye poses and fields of view for that frame. |
 | frame.json | Observed wait, begin, stereo locate and end calls for the selected frame, including their session identities and return times. |
 | visibility.json | Independent compositor capture for that exact frame and both eyes. |
+
+### Default stereo support
+
+For the unscaled D3D11 and V5 fixtures, pin `support.json` with the selected
+frame `key` and six ordered `events`. Each row records the call, integer
+result, system ID and observer return ticks. The calls must succeed on
+the graphics query's system, after connection and before that query.
+
+1. Record `xrGetSystem` for HEAD_MOUNTED_DISPLAY.
+2. Retain both calls to `xrEnumerateViewConfigurations`. The returned
+   values must include PRIMARY_STEREO.
+3. Record the two PRIMARY_STEREO eyes returned by
+   `xrEnumerateViewConfigurationViews`. Keep each eye's recommended and
+   maximum width, height and sample count as ordered triples. All three
+   recommendations must be positive and within that eye's limits.
+4. Retain both calls to `xrEnumerateEnvironmentBlendModes` for PRIMARY_STEREO.
+   Require OPAQUE in the returned values and in `submission.json` at
+   `projection.blend`.
+
+For each two-call enumeration, record the initial zero capacity and
+returned count (1 to 65,536). Use that count as the second capacity.
+The second count can shrink. Save only the returned entries, excluding
+unused slots. [InstanceCore](../src/OpenXRInstance.h) takes the smaller
+recommendation on each axis, capped at 16,384. Replay compares that
+extent with the color chain independently of compositor output size.
+
+[Offline tests](../tests/test_steamxr_evidence.py) pin both API examples.
+Replay returns `supportSha256` and rejects older bundles missing these
+observations. A match cannot establish live runtime support or qualify
+a scaled swapchain.
 
 ### Graphics evidence before session creation
 
