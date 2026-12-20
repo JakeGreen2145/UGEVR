@@ -7,6 +7,30 @@ namespace {
 IUnityGraphics graphics{};
 UnityGfxRenderer renderer = kUnityGfxRendererD3D12;
 int available, queried;
+IUnityInterfaces replacement{};
+int interruptAt, calls, visible;
+enum class Action { Unload, Reload, Reject };
+Action action;
+void Interrupt() {
+    if (++calls != interruptAt) return;
+    visible = UgevrRegistryMask();
+    if (action == Action::Reject) {
+        UnityPluginLoad(nullptr);
+        return;
+    }
+    UnityPluginUnload();
+    if (action == Action::Reload) UnityPluginLoad(&replacement);
+}
+UnityGfxRenderer UNITY_INTERFACE_API InterruptedRenderer() {
+    Interrupt();
+    return kUnityGfxRendererD3D12;
+}
+IUnityGraphics interrupted{};
+IUnityInterface* UNITY_INTERFACE_API InterruptedLookup(UnityInterfaceGUID id) {
+    Interrupt();
+    if (id == GetUnityInterfaceGUID<IUnityGraphics>()) return &interrupted;
+    return nullptr;
+}
 UnityGfxRenderer UNITY_INTERFACE_API Renderer() { return renderer; }
 
 IUnityInterface* UNITY_INTERFACE_API Lookup(UnityInterfaceGUID id) {
@@ -42,5 +66,27 @@ int main() {
         UnityPluginUnload();
         if (UgevrRegistryMask() != -1) return 6;
     }
+    // Interrupt each foreign call, including the final GUID lookup.
+    replacement = registry;
+    interrupted.GetRenderer = InterruptedRenderer;
+    registry.GetInterface = InterruptedLookup;
+    available = 4;
+    for (interruptAt = 1; interruptAt <= 5; ++interruptAt) {
+        const Action actions[] = {Action::Unload, Action::Reload, Action::Reject};
+        for (auto next : actions) {
+            queried = 0;
+            UnityPluginLoad(&replacement);
+            if (UgevrRegistryMask() != 4 || queried != 7) return 7;
+            calls = queried = 0;
+            visible = 99;
+            action = next;
+            UnityPluginLoad(&registry);
+            const int expected = next == Action::Reload ? 4 : (next == Action::Reject ? -2 : -1);
+            if (UgevrRegistryMask() != expected) return 8;
+            if (visible != -1 || calls != interruptAt || queried != (next == Action::Reload ? 7 : 0)) return 9;
+            UnityPluginUnload();
+        }
+    }
+    puts("Registry invalidation passed at five lookup boundaries with unload, reload and refusal.");
     puts("Scripted registry masks, renderer refusal and unload passed.");
 }
