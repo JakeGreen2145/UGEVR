@@ -334,7 +334,98 @@ def target_definition(signature):
             "{\n" + body + "\n}\n")
 
 
+def resource_source():
+    def api(signature):
+        return signature.split(" ", 1)[1]
+
+    targets = audit.RESOURCE_TARGETS
+    fmt = ("// " + targets["format"] + "\nIL2CPP_EXTERN_C IL2CPP_METHOD_ATTR int32_t "
+           "RenderTexture_GetCompatibleFormat_mAC (void)\n{\n  return convert();\n}\n")
+    allocate = definition(api(audit.TARGET_SETUP["constructor"]), "RenderTexture__ctor_mAD", """
+  int32_t L_0 = ___width0;
+  int32_t L_1 = ___height1;
+  int32_t L_2 = ___depth2;
+  int32_t L_3 = ___format3;
+  int32_t L_4 = ___readWrite4;
+  int32_t L_5 = RenderTexture_GetCompatibleFormat_mAC(L_3, L_4, /*hidden argument*/NULL);
+  RenderTexture__ctor_mAE(__this, L_0, L_1, L_2, L_5, NULL);""")
+    forward = definition(api(targets["constructor"]), "RenderTexture__ctor_mAE",
+                         "  RenderTexture_Internal_Create_mAB(__this, NULL);")
+    destroy = definition(api(audit.EYE_STATE["destroy"]), "Object_Destroy_mAF", """
+  V_0 = (0.0f);
+  Object_tCA * L_0 = ___obj0;
+  float L_1 = V_0;
+  IL2CPP_RUNTIME_CLASS_INIT(Object_tCA_il2cpp_TypeInfo_var);
+  Object_Destroy_mAB(L_0, L_1, NULL);""")
+    return allocate + fmt + forward + target_definition(targets["create"]) + destroy + target_definition(targets["destroy"])
+
+
 class Admission(unittest.TestCase):
+    def test_resource_argument_and_receiver_changes(self):
+        source = resource_source()
+        with tempfile.TemporaryDirectory() as temp:
+            cpp, capture = generated_capture(temp)
+            good = capture("valid", source)
+            for edge, old, new in (
+                    ("convert_and_construct", "L_3, L_4", "L_4, L_3"),
+                    ("convert_and_construct", "L_2, L_5", "L_2, L_3"),
+                    ("convert_and_construct", "_mAE(__this", "_mAD(__this"),
+                    ("create_this", "_mAB(__this", "_mAB(other"),
+                    ("create_this", "  RenderTexture_Internal_Create_mAB(", "  // RenderTexture_Internal_Create_mAB("),
+                    ("destroy_zero", "0.0f", "1.0f"),
+                    ("destroy_zero", "___obj0", "___other0"),
+                    ("destroy_zero", "L_0, L_1, NULL", "L_0, V_0, NULL")):
+                with self.subTest(edge=edge, new=new):
+                    changed = capture("changed", source.replace(old, new))
+                    cpp.unlink()
+                    result = audit.compare_reports(good, changed)
+                    before = result["before"]["resource_lifecycle"]
+                    self.assertEqual(before["calls"], dict.fromkeys(audit.RESOURCE_EDGES, "call_marker"))
+                    self.assertEqual(before["bodies"], dict(format="body_only", constructor="body_only",
+                                                           create="engine_dispatch_marker", destroy="engine_dispatch_marker"))
+                    self.assertEqual(result["method_changes"]["generated"]["changes"], [])
+                    self.assertEqual(result["resource_comparison"]["calls"]["changes"],
+                                     [dict(check=edge, before="call_marker", after="not_observed")])
+                    self.assertEqual((before["allocated"], before["destroyed"]), ("unknown", "unknown"))
+                    self.assertFalse(result["launch_supported"])
+
+    def test_resource_target_ambiguity_and_replay(self):
+        with tempfile.TemporaryDirectory() as temp:
+            _, capture = generated_capture(temp)
+            full = resource_source()
+            good = capture("good", full)
+            target = target_definition(audit.RESOURCE_TARGETS["destroy"])
+            for code, body in ((full + target, "ambiguous"), (full.replace(target, ""), "not_observed")):
+                changed = capture("changed", code)
+                result = audit.compare_reports(good, changed)
+                view = result["after"]["resource_lifecycle"]
+                self.assertEqual(view["calls"]["destroy_zero"], "unresolved")
+                self.assertEqual(view["bodies"]["destroy"], body)
+                self.assertEqual(result["resource_comparison"]["bodies"]["changes"],
+                                 [dict(check="destroy", before="engine_dispatch_marker", after=body)])
+            for fault in ("incomplete", "invented", "missing", "conflict", "empty"):
+                report = json.loads(good.read_bytes())
+                facts = report["engine_adapter"]["il2_cpp"]
+                evidence = facts["generated_resources"]
+                if fault == "incomplete":
+                    del evidence["calls"]["create_this"]
+                elif fault == "invented":
+                    evidence["calls"]["destroy_zero"] = "executed"
+                elif fault == "missing":
+                    evidence["bodies"]["format"] = "not_observed"
+                elif fault == "empty":
+                    evidence["bodies"]["constructor"] = "empty_body"
+                else:
+                    evidence["calls"]["create_this"] = "not_observed"
+                changed.write_text(json.dumps(report))
+                with self.subTest(fault=fault), self.assertRaises(ValueError):
+                    audit.compare_reports(good, changed)
+            del facts["generated_resources"]
+            changed.write_text(json.dumps(report))
+            legacy = audit.compare_reports(good, changed)
+            self.assertEqual(legacy["after"]["resource_lifecycle"]["state"], "not_recorded")
+            self.assertEqual(legacy["resource_comparison"]["calls"]["compared"], 0)
+
     def test_target_allocation_setup_and_readback(self):
         source = """
 using static Il2CppInterop.Runtime.IL2CPP;
@@ -427,6 +518,7 @@ namespace UnityEngine {
                 audit.compare_reports(good, changed)
             for key in audit.TARGET_SETUP:
                 rows[key].pop("generated_cpp", None)
+            del facts["generated_resources"]
             changed.write_text(json.dumps(report))
             comparison = audit.compare_reports(good, changed)
             self.assertEqual(comparison["method_changes"]["generated"], dict(
@@ -515,6 +607,7 @@ namespace UnityEngine {
                 audit.compare_reports(good, other)
             for row in rows[1:]:
                 del row["generated_cpp"]
+            del facts["generated_resources"]
             other.write_text(json.dumps(report))
             comparison = audit.compare_reports(good, other)
             self.assertEqual(comparison["method_changes"]["generated"]["compared"], 19)

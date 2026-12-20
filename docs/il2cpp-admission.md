@@ -120,6 +120,32 @@ source evidence the generated map stays empty. Even with every marker present,
 `allocated` and `linear_argb32` remain unknown. Only a running player can
 confirm the requested values and the texture it received.
 
+## Check generated texture lifetime
+
+Use `resource_lifecycle` alongside the allocation and restoration checks.
+The Unity 2019 source reader looks for four additional definitions in the
+same CoreModule fragments. It records their body classifications under
+`bodies` and checks three call patterns under `calls`.
+
+| Check | Required generated statements |
+| --- | --- |
+| `convert_and_construct` | The five-argument constructor passes format and read/write mode to `GetCompatibleFormat`, then forwards the result with the original dimensions and depth to the graphics-format overload. |
+| `create_this` | That overload calls the unique `Internal_Create` symbol on the same receiver. |
+| `destroy_zero` | The one-argument `Object.Destroy` forwards the supplied object and a zero delay to the timed overload. |
+
+`call_marker` identifies the contiguous statement pattern in the cooperative
+2019 emitter. A different local layout or a changed argument can yield
+`not_observed`. Missing, duplicate or conflicting symbols yield `unresolved`.
+Read the callee body separately. A call can point to an empty method.
+Neither reachability nor texture creation, release timing or destruction
+can be inferred from these markers.
+
+`resource_comparison` separates body changes from changes in the calls.
+Older inspected reports without the group have state `not_recorded` and
+contribute no comparisons. A partial group or conflicting observations
+for the same sources invalidate the comparison. These checks add no
+wrapper requirements and cannot enable launch.
+
 ## Check eye target restoration
 
 Read `eye_target` in `--capabilities` or on each side of `--compare-reports`.
