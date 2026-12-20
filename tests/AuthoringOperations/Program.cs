@@ -185,6 +185,7 @@ class Program
         Check(ops.PreviewRestore(roots, edit, 27).Status == S.Stale && camera.Value == 12);
         CameraViewChecks.Run();
         CameraDepthChecks.Run();
+        FixtureCallChecks.Run();
         CameraInspectionChecks.Run();
         ComponentMetadataChecks.Run();
         ButtonTraceChecks.Run();

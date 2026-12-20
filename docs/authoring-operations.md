@@ -91,3 +91,17 @@ checks the signatures. No player, callback scheduling, visible rendering,
 physical device or broader engine compatibility is qualified by these checks.
 
 The separate [controlled Unity 2019 player](../diagnostics/UnityCameraSelection/README.md) verified five approved operations over six frames. It restored mask 5, preserved external mask 65 and reset the custom projection only on frame 6. It used a disposable camera. In-game approval and scheduling remain open.
+
+## Cooperative typed fixture call
+
+An explicitly cooperating host may bind one component implementing
+`IAuthoringFixtureReceiver` to a new `AuthoringOperations` session.
+`PreviewFixtureValue` displays the fixed signature, the integer and Boolean
+arguments, the exact component and the intended LateUpdate frame. Approve
+that preview before passing it to `ExecuteLateUpdate` on the Unity thread.
+It is consumed before the callback. A duplicate, stale target, ambiguous
+owner, or component with an unrelated signature cannot invoke anything.
+
+The managed fixture provides the receiver. This API does not discover or
+invoke named methods, register a phase callback, or edit arbitrary enabled
+flags. No player behavior is established by the fixture.

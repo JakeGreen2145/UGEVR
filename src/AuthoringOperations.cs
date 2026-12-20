@@ -4,7 +4,25 @@ using UnityEngine;
 
 namespace Ugevr
 {
-    public enum AuthoringOperationKind { SetMask, ResetProjection, RestoreMask, ResetView, SetDepth, RestoreDepth }
+    public enum AuthoringOperationKind { SetMask, ResetProjection, RestoreMask, ResetView, SetDepth, RestoreDepth, ApplyFixtureValue }
+
+    // A cooperating host implements this fixed command on its own component.
+    public interface IAuthoringFixtureReceiver
+    {
+        void ApplyFixtureValue(int value, bool enabled);
+    }
+
+    public struct AuthoringFixtureArguments
+    {
+        public readonly int Value;
+        public readonly bool Enabled;
+
+        internal AuthoringFixtureArguments(int value, bool enabled)
+        {
+            Value = value;
+            Enabled = enabled;
+        }
+    }
 
     public enum AuthoringOperationStatus
     {
@@ -22,6 +40,7 @@ namespace Ugevr
         public readonly int? Mask;
         public readonly float? Depth;
         public readonly float? ExpectedDepth;
+        public readonly AuthoringFixtureArguments? FixtureArguments;
         public readonly long Frame;
         public const string Phase = "LateUpdate";
         public bool Reversible { get { return Kind == AuthoringOperationKind.SetMask || Kind == AuthoringOperationKind.SetDepth; } }
@@ -40,6 +59,8 @@ namespace Ugevr
                     case AuthoringOperationKind.SetDepth:
                     case AuthoringOperationKind.RestoreDepth:
                         return "UnityEngine.Camera.depth = System.Single";
+                    case AuthoringOperationKind.ApplyFixtureValue:
+                        return "void IAuthoringFixtureReceiver.ApplyFixtureValue(System.Int32, System.Boolean)";
                     default:
                         return "UnityEngine.Camera.cullingMask = System.Int32";
                 }
@@ -48,7 +69,8 @@ namespace Ugevr
 
         internal AuthoringOperation(string owner, AuthoringHandle target,
                                     AuthoringOperationKind kind, int? mask, long frame,
-                                    float? depth = null, float? expectedDepth = null)
+                                    float? depth = null, float? expectedDepth = null,
+                                    AuthoringFixtureArguments? fixtureArguments = null)
         {
             Owner = owner;
             Target = target;
@@ -56,6 +78,7 @@ namespace Ugevr
             Mask = mask;
             Depth = depth;
             ExpectedDepth = expectedDepth;
+            FixtureArguments = fixtureArguments;
             Frame = frame;
         }
     }
@@ -80,15 +103,31 @@ namespace Ugevr
         readonly AuthoringBrowser browser;
         readonly Thread thread = Thread.CurrentThread;
         readonly bool supported;
+        readonly Component fixtureReceiver;
         AuthoringOperation pending, applied;
         bool queued, executing;
         int original;
 
         public AuthoringOperations(AuthoringBrowser browser, bool confirmedMonoApis = false)
+            : this(browser, confirmedMonoApis, null)
+        {
+        }
+
+        public AuthoringOperations(AuthoringBrowser browser, bool confirmedMonoApis, Component fixtureReceiver)
         {
             if (browser == null) throw new ArgumentNullException("browser");
             this.browser = browser;
             supported = confirmedMonoApis;
+            if (!ReferenceEquals(fixtureReceiver, null) && !(fixtureReceiver is IAuthoringFixtureReceiver))
+                throw new ArgumentException("The fixture receiver must implement the fixed typed contract.", "fixtureReceiver");
+            this.fixtureReceiver = fixtureReceiver;
+        }
+
+        public AuthoringOperationResult PreviewFixtureValue(GameObject[] roots, string owner,
+            AuthoringHandle target, int value, bool enabled, long frame)
+        {
+            return Preview(roots, new AuthoringOperation(owner, target, AuthoringOperationKind.ApplyFixtureValue,
+                null, frame, fixtureArguments: new AuthoringFixtureArguments(value, enabled)));
         }
 
         public AuthoringOperationResult PreviewMask(GameObject[] roots, string owner,
@@ -136,7 +175,12 @@ namespace Ugevr
             var validation = ValidateTarget(roots, command);
             if (validation != AuthoringStatus.Unique)
                 return InvalidTarget(command, validation);
-            if (!(command.Target.Target is Camera)) return Result(command, AuthoringOperationStatus.Unsupported);
+            if (command.Kind == AuthoringOperationKind.ApplyFixtureValue)
+            {
+                if (fixtureReceiver == null || !ReferenceEquals(command.Target.Target, fixtureReceiver))
+                    return Result(command, AuthoringOperationStatus.Unsupported);
+            }
+            else if (!(command.Target.Target is Camera)) return Result(command, AuthoringOperationStatus.Unsupported);
             pending = command;
             return Result(command, AuthoringOperationStatus.Previewed);
         }
@@ -176,6 +220,12 @@ namespace Ugevr
                 var validation = ValidateTarget(roots, command);
                 if (validation != AuthoringStatus.Unique)
                     return InvalidTarget(command, validation);
+                if (command.Kind == AuthoringOperationKind.ApplyFixtureValue)
+                {
+                    var arguments = command.FixtureArguments.Value;
+                    ((IAuthoringFixtureReceiver)fixtureReceiver).ApplyFixtureValue(arguments.Value, arguments.Enabled);
+                    return Result(command, AuthoringOperationStatus.Applied);
+                }
                 return Apply((Camera)command.Target.Target, command);
             }
             catch (Exception) { return Result(command, AuthoringOperationStatus.EffectUnknown); }
@@ -188,6 +238,12 @@ namespace Ugevr
             if (status != AuthoringStatus.Unique)
                 return status;
 
+            if (command.Kind == AuthoringOperationKind.ApplyFixtureValue &&
+                ReferenceEquals(command.Target.Target, fixtureReceiver))
+            {
+                GameObject fixtureOwner;
+                return browser.ValidateComponentOwner(roots, command.Target, fixtureReceiver, out fixtureOwner);
+            }
             if (command.ChangesDepth)
             {
                 var camera = command.Target.Target as Camera;
