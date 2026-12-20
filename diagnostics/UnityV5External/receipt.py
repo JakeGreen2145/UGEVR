@@ -57,6 +57,36 @@ def compare_presentation(session, *, pins_sha256, journal_sha256, player_sha256,
     xr.exact(result["compositorFrameId"], actual["frameId"], "different presentation")
     return dict(result, surfaceSha256=actual["sha256"], producerProvenanceVerified=False)
 
+
+def compare_grid_interiors(session, *, pins_sha256, journal_sha256, player_sha256, client, luid,
+                           expected_present):
+    """Require a contiguous central patch per cell on the flat 1024-square eye layout."""
+    result = compare_presentation(session, pins_sha256=pins_sha256, journal_sha256=journal_sha256,
+                                  player_sha256=player_sha256, client=client, luid=luid,
+                                  expected_present=expected_present)
+    surface = xr.read(session / "present.bgra", result["surfaceSha256"], 12 << 20)
+    # The collector already checked this digest against pitch * 1024.
+    pitch = len(surface) // 1024
+    radius = 16
+    checked = {}
+    for eye, offset in (("L", 0), ("R", 1024)):
+        word = xr.eye_word(result["key"], eye)
+        checked[eye] = 0
+        for cell in range(16):
+            # FrameGrid.shader places the four centers at 35%, 45%, 55%, 65%.
+            x = offset + (35 + 10 * (cell % 4)) * 1024 // 100
+            y = (35 + 10 * (cell // 4)) * 1024 // 100
+            white = bool(word & (0x8000 >> cell))
+            for row in range(y - radius, y + radius + 1):
+                start = row * pitch + (x - radius) * 4
+                for pos in range(start, start + (2 * radius + 1) * 4, 4):
+                    rgb = surface[pos:pos+3]
+                    require(min(rgb) >= 223 if white else max(rgb) <= 32,
+                            f"{eye} cell {cell} interior mismatch")
+                    checked[eye] += 1
+    return dict(result, interiorPixels=checked)
+
+
 def correlate_latest(session, *, pins_sha256, journal_sha256, player_sha256, client, luid,
                      expected_present, trace_sha256):
     """Require the selected eyes to match the last completed projection before present.

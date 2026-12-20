@@ -163,6 +163,30 @@ numeric exits and cleanup evidence. Report the selected frame only.
 Consistency of a replay cannot authenticate how the pixels were collected
 or prove that all 48 submissions were visible.
 
+## Optional grid interior check
+
+A match at the 32 cell centers can survive a partial image. The synthetic
+center-only control matches frame 7 even though every other pixel is gray.
+A producer and observer can agree on the digest of that same incomplete
+surface.
+
+For the flat, top-down 2048 by 1024 layout only, call
+`receipt.compare_grid_interiors` with the same arguments as
+`compare_presentation`. After the existing comparison succeeds, it reads
+the surface again against the verified digest. Each 1024-square eye has
+16 cells at 35%, 45%, 55% and 65% of each axis. Check the center and 16
+pixels in each direction, a 33 by 33 square well inside each approximately
+102-pixel cell. Require all three color channels at most 32 for black or
+at least 223 for white, ignoring alpha and row padding. The selected
+frame key determines the expected bits.
+
+The offline test rasterizes the whole chart using the shader's pixel-center
+rule. It checks 17,424 interior pixels per eye and refuses a single
+out-of-range channel at either eye's tested corner even with the center
+samples intact and both digests updated. This result covers those patches
+only. It cannot establish edge placement, visibility outside the patches,
+clock alignment, producer provenance or actual external delivery.
+
 ## Optional latest-return correlation
 
 For a stronger timing question, call `receipt.correlate_latest` with the
