@@ -13,15 +13,21 @@ namespace Ugevr
         readonly Canvas canvas;
         readonly Camera camera;
         readonly InputField field;
+        readonly bool orderedInput;
+        long lastSequence;
         object owner;
         bool armed, dispatching, disposed;
 
-        public SyntheticUguiText(EventSystem system, Canvas canvas, InputField field)
+        public SyntheticUguiText(EventSystem system, Canvas canvas, InputField field) :
+            this(system, canvas, field, false) {}
+
+        public SyntheticUguiText(EventSystem system, Canvas canvas, InputField field, bool orderedInput)
         {
             if (!system || !canvas || !field) throw new ArgumentNullException();
             this.system = system;
             this.canvas = canvas;
             this.field = field;
+            this.orderedInput = orderedInput;
             camera = canvas.worldCamera;
             if (!Supported()) throw new ArgumentException("Expected an owned single-line plain-text uGUI field.");
         }
@@ -60,8 +66,29 @@ namespace Ugevr
         // owner consumes its boundary sample; commit requires a fresh neutral.
         public void Sample(InputField selected, object captureOwner, bool tracked, bool focused, string text, bool backspace)
         {
+            RequireSample();
+            if (!orderedInput) Consume(selected, captureOwner, tracked, focused, text, backspace);
+        }
+
+        /// <summary>Observe positive, consecutive sequence numbers for the lifetime of the reserved text feed.</summary>
+        public void SampleOrdered(long sequence, InputField selected, object captureOwner, bool tracked,
+                                  bool focused, string text, bool backspace)
+        {
+            RequireSample();
+            if (!orderedInput || sequence <= lastSequence) return;
+            if (sequence - lastSequence > 1) armed = false;
+            lastSequence = sequence;
+            Consume(selected, captureOwner, tracked, focused, text, backspace);
+        }
+
+        void RequireSample()
+        {
             if (disposed) throw new ObjectDisposedException("SyntheticUguiText");
             if (dispatching) throw new InvalidOperationException("Recursive text sample.");
+        }
+
+        void Consume(InputField selected, object captureOwner, bool tracked, bool focused, string text, bool backspace)
+        {
             if (!tracked || !focused || selected != field || captureOwner == null || !Available() ||
                 (owner != null && !ReferenceEquals(captureOwner, owner)))
             {
