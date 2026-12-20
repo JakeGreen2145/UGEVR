@@ -13,7 +13,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "diagnostics/UnityIl2CppStereo"))
-from generated_core import CALLBACKS, EXECUTE, LINKS, definitions, evidence
+from generated_core import CALLBACKS, EXECUTE, ISSUE, LINKS, definitions, evidence
 
 CLI = ROOT / "controller/UGEVR.Controller/bin/Release/net10.0/UGEVR.Controller.dll"
 PLAYER = ("selected_executable", "unity_player_module", "il2cpp_native_candidate", "il2cpp_metadata_candidate")
@@ -187,6 +187,24 @@ def identity_digest(identity):
     return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+BUFFER = "System.Void UnityEngine.Rendering.CommandBuffer::"
+SCHEDULER = dict(create=BUFFER + ".ctor()", record="System.Void " + ISSUE, execute="System.Void " + EXECUTE,
+                 dispose=BUFFER + "Dispose()", dispose_bool=BUFFER + "Dispose(System.Boolean)")
+
+
+def disposal_call(index):
+    """Only a direct true-argument call to this build's unique overload counts."""
+    caller = index.get(SCHEDULER["dispose"])
+    target = index.get(SCHEDULER["dispose_bool"])
+    if not caller or not target or caller[0] == target[0]:
+        return "unresolved"
+    # The definition reader already removed comments. Do not accept a name
+    # appearing in a literal, a different receiver, or a finalizer's false path.
+    call = (r"^[ \t]+" + re.escape(target[0]) +
+            r"[ \t]*\([ \t]*__this,[ \t]*(?:true|1|\(bool\)1),[ \t]*(?:NULL|nullptr)[ \t]*\);[ \t]*$")
+    return "direct_true_marker" if re.search(call, caller[1], re.M) else "not_observed"
+
+
 def enrich(report, exe, player):
     adapter = report["engine_adapter"]
     facts = adapter.get("il2_cpp")
@@ -213,6 +231,8 @@ def enrich(report, exe, player):
         signature = method["signature"]
         aot = result if index is None else evidence(index, signature)
         method.update(generated_cpp=aot, observation=correlation(signature, method["body"], aot))
+        if index is not None and signature == SCHEDULER["dispose"]:
+            method["generated_dispose_call"] = disposal_call(index)
     identity = dict(inputs_sha256=adapter["inputs_sha256"], player_sha256=files, generated_sha256=hashes,
                     core_wrapper_sha256=next((a["sha256"] for a in report["artifacts"]
                                               if a["role"] == "interop_wrapper_candidate"), None))
@@ -297,6 +317,35 @@ def scene_lifecycle(methods, generated, dispatch):
     return result
 
 
+def command_buffer_evidence(facts, state):
+    rows = {r["signature"]: r for r in facts["interop_methods"]}
+    missing = [name for name, signature in SCHEDULER.items() if rows[signature]["body"] != "runtime_invoke_marker"]
+    result = dict(missing_wrapper_markers=missing, source_state=state, generated={}, dispose_call="not_recorded",
+                  execution="unknown", release="unknown")
+    caller = rows[SCHEDULER["dispose"]]
+    if state != "inspected":
+        if state != "unverified_reader" and "generated_dispose_call" in caller:
+            raise ValueError("Disposal call requires inspected generated source.")
+        return result
+    bodies = {name: rows[signature]["generated_cpp"] for name, signature in SCHEDULER.items()}
+    allowed = {"engine_dispatch_marker", "body_only", "exception_marker", "empty_body", "ambiguous", "not_observed"}
+    call = caller.get("generated_dispose_call", "not_recorded")
+    if not set(bodies.values()) <= allowed or call not in (
+            "not_recorded", "unresolved", "direct_true_marker", "not_observed"):
+        raise ValueError("Invalid command buffer observations.")
+    if call in ("direct_true_marker", "not_observed") and any(
+            bodies[key] in ("ambiguous", "not_observed") for key in ("dispose", "dispose_bool")):
+        raise ValueError("Unresolved disposal overload.")
+    if call == "direct_true_marker" and bodies["dispose"] == "empty_body":
+        raise ValueError("Empty disposal caller.")
+    missing = [name for name in ("create", "record", "execute") if bodies[name] != "engine_dispatch_marker"]
+    missing.extend(name for name in ("dispose", "dispose_bool") if bodies[name] != "body_only")
+    if call != "direct_true_marker":
+        missing.append("dispose_call")
+    result.update(generated=bodies, dispose_call=call, missing_generated_markers=missing)
+    return result
+
+
 def capability_evidence(report):
     facts = report["engine_adapter"]["il2_cpp"]
     wrapper = next((a for a in report["artifacts"] if a["role"] == "interop_wrapper_candidate"), {})
@@ -344,6 +393,7 @@ def capability_evidence(report):
         generated = {row["signature"]: row["generated_cpp"] for row in facts["interop_methods"]}
         result["generated_dispatch"] = dispatch
         result["scene_lifecycle"] = scene_lifecycle(methods, generated, dispatch)
+        result["command_buffer"] = command_buffer_evidence(facts, dispatch["state"])
     return result
 
 
@@ -497,7 +547,7 @@ def report_snapshot(path):
                        core_wrapper_identity=capabilities["core_wrapper_identity"],
                        finding=capabilities["finding"], bodies=Counter(methods.values()),
                        callback_pairs=capabilities["callback_pairs"], generated_dispatch=capabilities["generated_dispatch"],
-                       scene_lifecycle=capabilities["scene_lifecycle"])
+                       scene_lifecycle=capabilities["scene_lifecycle"], command_buffer=capabilities["command_buffer"])
         return {k: (files[k], roles[k]["length"]) for k in PLAYER}, methods, summary, saved["generated_sha256"]
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
         raise ValueError("Invalid or incomplete IL2CPP inspection report.") from None
@@ -530,6 +580,10 @@ def compare_reports(original, prepared):
         same = old_sources == new_sources
         if same and previous != current:
             raise ValueError("Conflicting callback observations for the same generated sources.")
+        a, b = first["command_buffer"], second["command_buffer"]
+        calls = {a["dispose_call"], b["dispose_call"]}
+        if same and (a["generated"] != b["generated"] or len(calls - {"not_recorded"}) > 1):
+            raise ValueError("Conflicting command buffer observations for the same generated sources.")
         if same and any(first["scene_lifecycle"][event]["generated_accessors"] !=
                         second["scene_lifecycle"][event]["generated_accessors"] for event in SCENE_ACCESSORS):
             raise ValueError("Conflicting scene accessors for the same generated sources.")

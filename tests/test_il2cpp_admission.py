@@ -39,6 +39,25 @@ def definition(api, symbol, body):
 
 
 class Generated(unittest.TestCase):
+    def test_disposal_requires_the_exact_overload_and_true_argument(self):
+        key = "UnityEngine.Rendering.CommandBuffer::Dispose"
+        target = definition(key + "(System.Boolean)", "CommandBuffer_Dispose_mAB", "  release();")
+
+        def marker(call, implementation=target):
+            caller = definition(key + "()", "CommandBuffer_Dispose_mCD", "  " + call)
+            return audit.disposal_call(definitions([caller, implementation], audit.SCHEDULER.values()))
+
+        call = "CommandBuffer_Dispose_mAB(__this, (bool)1, /*hidden argument*/NULL);"
+        self.assertEqual(marker(call), "direct_true_marker")
+        self.assertEqual(marker(call, ""), "unresolved")
+        self.assertEqual(marker(call, target + target), "unresolved")
+        self.assertEqual(marker(call, target.replace("_mAB", "_mCD")), "unresolved")
+        for negative in ("//" + call, '"' + call + '"', call.replace("mAB", "mBA"),
+                         call.replace("__this", "other"), call.replace("(bool)1", "false"),
+                         call.replace("(bool)1", "0"), call.replace("Dispose", "Release")):
+            with self.subTest(call=negative):
+                self.assertEqual(marker(negative), "not_observed")
+
     def test_managed_evidence_cannot_select_source_reader(self):
         version = dict(artifact="Managed/UnityEngine.CoreModule.dll", source="managed_version_attribute",
                        family="2019.4.31")
@@ -266,6 +285,66 @@ class Declarations(unittest.TestCase):
 
 
 class Admission(unittest.TestCase):
+    def test_retained_scheduler_bodies_do_not_prove_disposal(self):
+        # Exercise the historical rows only. Neither snapshot recorded the call.
+        for name in ("camera", "graphics"):
+            facts = json.loads((ROOT / "diagnostics/Il2CppAdmission" / (name + ".json")).read_bytes())
+            buffer = audit.command_buffer_evidence(facts, "inspected")
+            self.assertEqual(buffer["dispose_call"], "not_recorded")
+            self.assertEqual((buffer["execution"], buffer["release"]), ("unknown", "unknown"))
+            if name == "graphics":
+                self.assertEqual(buffer["missing_wrapper_markers"], [])
+                self.assertEqual(buffer["missing_generated_markers"], ["dispose_call"])
+            else:
+                self.assertIn("dispose_bool", buffer["missing_wrapper_markers"])
+                self.assertEqual(buffer["generated"]["dispose_bool"], "not_observed")
+                self.assertIn("record", buffer["missing_generated_markers"])
+
+    def test_compare_disposal_with_unchanged_bodies(self):
+        with tempfile.TemporaryDirectory() as temp:
+            player = Path(temp) / "Player"
+            write(player / "Sample.exe", native())
+            write(player / "UnityPlayer.dll", native(exports=["UnityMain"], version=(2019, 4, 31, 23231), dll=True))
+            write(player / "GameAssembly.dll", native(exports=["il2cpp_domain_get", "il2cpp_runtime_invoke"], dll=True))
+            write(player / "Sample_Data/il2cpp_data/Metadata/global-metadata.dat", metadata_fixture())
+            cpp = player / "Sample_BackUpThisFolder_ButDontShipItWithYourGame/il2cppOutput/UnityEngine.CoreModule.cpp"
+            key = "UnityEngine.Rendering.CommandBuffer::Dispose"
+
+            def capture(arg):
+                code = definition(key + "()", "CommandBuffer_Dispose_mCD",
+                                  f"  CommandBuffer_Dispose_mAB(__this, {arg}, NULL);")
+                code += definition(key + "(System.Boolean)", "CommandBuffer_Dispose_mAB", "  release();")
+                write(cpp, code.encode())
+                command = [sys.executable, "-I", "-B", ROOT / "scripts/inspect_il2cpp.py", "--game-exe",
+                           player / "Sample.exe", "--player", player, "--capabilities"]
+                output = subprocess.run(command, cwd=player, capture_output=True, check=True, timeout=45)
+                path = Path(temp) / (arg + ".json")
+                path.write_bytes(output.stdout)
+                return path
+
+            before, after = capture("true"), capture("false")
+            cpp.unlink()
+            result = audit.compare_reports(before, after)
+            first, second = (result[side]["command_buffer"] for side in ("before", "after"))
+            self.assertEqual(first["generated"], second["generated"])
+            self.assertEqual(first["dispose_call"], "direct_true_marker")
+            self.assertEqual(second["dispose_call"], "not_observed")
+            self.assertIn("dispose_call", second["missing_generated_markers"])
+            self.assertEqual(first["missing_wrapper_markers"], list(audit.SCHEDULER))
+            self.assertFalse(result["launch_supported"])
+            report = json.loads(before.read_bytes())
+            facts = report["engine_adapter"]["il2_cpp"]
+            self.assertEqual(facts["capability_evidence"]["command_buffer"], first)
+            row = next(r for r in facts["interop_methods"] if r["signature"] == audit.SCHEDULER["dispose"])
+            row["generated_dispose_call"] = "not_observed"
+            after.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "Conflicting command buffer"):
+                audit.compare_reports(before, after)
+            del row["generated_dispose_call"]
+            after.write_text(json.dumps(report))
+            legacy = audit.compare_reports(before, after)
+            self.assertEqual(legacy["after"]["command_buffer"]["dispose_call"], "not_recorded")
+
     def test_retained_scene_lifecycle(self):
         # Original cooperative snapshots predate the report pairing gate.
         # Exercise only the row join, without qualifying them as new reports.
@@ -353,6 +432,8 @@ class Admission(unittest.TestCase):
                 if fault == "legacy":
                     legacy = audit.compare_reports(before, after)
                     self.assertEqual(legacy["after"]["generated_dispatch"]["state"], "unverified_reader")
+                    self.assertEqual(legacy["after"]["command_buffer"]["generated"], {})
+                    self.assertEqual(legacy["after"]["command_buffer"]["dispose_call"], "not_recorded")
                     self.assertEqual(legacy["dispatch_comparison"], dict(source_relation="not_comparable", changes={}))
                 else:
                     with self.subTest(fault=fault), self.assertRaises(ValueError):
