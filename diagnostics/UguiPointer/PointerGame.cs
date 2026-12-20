@@ -116,10 +116,25 @@ public sealed class PointerGame : MonoBehaviour
 
     IEnumerator Start()
     {
-        if (!Application.isBatchMode || Application.unityVersion != "2019.4.31f1") { Application.Quit(2); yield break; }
         visible = Array.IndexOf(Environment.GetCommandLineArgs(), "-ugevr-visible-pointer") >= 0;
+        bool batch = Application.isBatchMode;
+        string version = Application.unityVersion;
+        if (visible)
+            Debug.Log("Visible pointer startup: batch=" + batch + " Unity=" + version +
+                " graphics=" + SystemInfo.graphicsDeviceType + " screen=" + Screen.width + "x" + Screen.height);
+        if (!batch || version != "2019.4.31f1")
+        {
+            if (visible) Debug.LogError("Visible pointer refused: expected batch mode and Unity 2019.4.31f1.");
+            Application.Quit(2);
+            yield break;
+        }
         if (visible && (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Direct3D11 ||
-            Screen.width != 800 || Screen.height != 600)) { Application.Quit(2); yield break; }
+            Screen.width != 800 || Screen.height != 600))
+        {
+            Debug.LogError("Visible pointer refused: expected D3D11 and an actual 800x600 screen.");
+            Application.Quit(2);
+            yield break;
+        }
         var host = new GameObject("Game events");
         events = host.AddComponent<EventSystem>();
         sentinel = host.AddComponent<SentinelModule>();
