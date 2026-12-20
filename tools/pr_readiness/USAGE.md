@@ -262,3 +262,17 @@ even if the untrusted portable job reports success. A PR can edit its own
 workflow. Never make this template authoritative. Before activation review
 runner prerequisites and establish trusted policy execution and event delivery
 for base, dependency and revocation changes. No repository settings are changed.
+
+### Exact base for a catalog checkpoint
+
+The visible uGUI check ugui-pointer-visible-d3d11 selects #705 only at
+compiler-fix head 7ea225238e3806b721f85f6a645163770b6f1e14. The exact selector
+covers the standalone graphical fixture. Ordinary headless pointer changes
+keep their repository checks.
+
+For a catalog-only checkpoint receipt, verify that the active worker's
+trusted catalog and helper blobs match the current hosted base. Pass that exact
+hosted base to the worker and compare its subject paths with the complete
+hosted PR diff before protected publication. A receipt on an older deployed
+base can carry previously merged paths. Such a receipt does not satisfy the
+publisher's exact path check.

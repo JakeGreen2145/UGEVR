@@ -42,8 +42,8 @@ class Routing(unittest.TestCase):
     def test_visible_ugui_checkpoint_is_exact_and_preserves_headless_routes(self):
         fixture = "diagnostics/UguiPointer/"
         files = [fixture + name for name in ("PointerGame.cs", "SentinelModule.cs",
-                                             "test_verify.py", "verify.py")] + ["docs/ugui-pointer.md"]
-        head = "33e2490d42b8b8552ea92f6fe80265b3af775bb7"
+                                             "test_verify.py", "verify.py", "Prepare.ps1")] + ["docs/ugui-pointer.md"]
+        head = "7ea225238e3806b721f85f6a645163770b6f1e14"
         scope = "ugui-pointer-visible-d3d11"
         candidate = dict(subject(*files), pr=705, head=head, dependencies={})
         plan = r.plan(candidate)
@@ -52,9 +52,10 @@ class Routing(unittest.TestCase):
         self.assertEqual(plan["exclusive"], [scope])
         self.assertFalse(r.evaluate(candidate, **dict(decisions(candidate), exclusive={}))["ready"])
 
-        stale = r.plan(dict(candidate, head="e" * 40))
-        self.assertEqual(stale["route"], "triage")
-        self.assertEqual(stale["exclusive"], [])
+        for stale_head in ("33e2490d42b8b8552ea92f6fe80265b3af775bb7", "e" * 40):
+            stale = r.plan(dict(candidate, head=stale_head))
+            self.assertEqual(stale["route"], "triage")
+            self.assertEqual(stale["exclusive"], [])
         for other in (dict(candidate, pr=706), subject(fixture + "Prepare.ps1"),
                       subject("adapters/UguiPointer/SyntheticUguiPointer.cs"),
                       subject("tests/UguiPointer/Program.cs")):
