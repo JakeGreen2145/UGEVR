@@ -86,6 +86,7 @@ transport and compositor records alongside it. On Windows, replay with
 | lineage.json | Independent observer of original process handles, module and manifest identities, child selection, path hashes, IPC connection lifetime and log prefixes. |
 | graphics.json | Separately observed graphics requirements and actual device binding for the same client, runtime and session generation. |
 | submission.json | Native API trace for one successful session and selected visible projection, bound to the client, runtime, adapter and predicted frame. |
+| space.json | LOCAL creation pose, space and session IDs, pending origin changes and destruction. |
 | lifecycle.json | Ordered session state changes and begin, exit request (V5) and end results around the selected frame. |
 | color.json | Color swapchain lifetime, enumerated textures, selected image operations and both submitted subimages. |
 | views.json | Located and submitted per-eye poses and fields of view for that frame. |
@@ -113,6 +114,35 @@ Older bundles without these observations fail replay. Never reconstruct
 them from the frame key. The [offline cases](../tests/test_steamxr_evidence.py)
 check consistency even when altered files have new hashes. Original
 observation and authentication remain prerequisites for external evidence.
+
+### LOCAL reference space
+
+Record the selected frame `key` in `space.json`. Its `create` and `destroy`
+rows identify the actual session and space, observer return ticks and
+integer results of `xrCreateReferenceSpace` and `xrDestroySpace`. Both
+calls must succeed. Use the identity LOCAL pose, encoded as integer
+`position` [0, 0, 0] and XYZW `orientation` [0, 0, 0, 1]. The same space
+must serve both view location and projection. Both hosts create the
+space before the color swapchain and poll session events only after
+setup. After session end they destroy the color chain, then the space,
+then the session.
+
+Retain every LOCAL change notification in `changes`, including the
+owning `session`, `type`, observer poll `ticks` and OpenXR `changeTime`.
+An empty array explicitly records no changes. This fixture accepts only
+one uninterrupted interval. It excludes overlapping changes, events
+during or after the selected frame, and recovery in another generation.
+
+* [D3D11](../src/OpenXRD3D11Frame.cpp) permits one pending change observed
+  before the wait if the predicted display time is strictly earlier than
+  the change. At equality the host suppresses rendering.
+* [D3D12](../src/OpenXRD3D12Session.cpp) retires on the notification even
+  when its effective time is still in the future.
+
+Replay returns `spaceSha256`. Older bundles without this observation
+cannot qualify. The [synthetic controls](../tests/test_steamxr_evidence.py)
+check the boundary in OpenXR time independently of observer ticks. They
+do not establish tracking accuracy or recovery after an origin change.
 
 ### Session history
 

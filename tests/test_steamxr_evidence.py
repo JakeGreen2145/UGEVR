@@ -100,10 +100,14 @@ class SteamXREvidence(unittest.TestCase):
                               systemId=27, luid="0011223344556677", minimum=0xb000),
             binding=dict(api="d3d11", ticks=49, systemId=27, luid="0011223344556677",
                          level=0xb100, device=35, queue=None))
+        self.docs["space.json"] = dict(
+            key=key, create=dict(call="xrCreateReferenceSpace", session=81, space=91, ticks=51,
+                                 result=0, type="LOCAL", position=[0, 0, 0], orientation=[0, 0, 0, 1]),
+            changes=[], destroy=dict(call="xrDestroySpace", session=81, space=91, ticks=97, result=0))
         self.docs["lifecycle.json"] = dict(key=key, lostEvents=0, events=[
-            dict(session=81, ticks=51, state="IDLE"),
-            dict(session=81, ticks=52, state="READY"),
-            dict(session=81, ticks=53, call="xrBeginSession", configuration="PRIMARY_STEREO", result=0),
+            dict(session=81, ticks=53, state="IDLE"),
+            dict(session=81, ticks=54, state="READY"),
+            dict(session=81, ticks=55, call="xrBeginSession", configuration="PRIMARY_STEREO", result=0),
             dict(session=81, ticks=56, state="SYNCHRONIZED"),
             dict(session=81, ticks=57, state="VISIBLE"),
             dict(session=81, ticks=93, state="SYNCHRONIZED"),
@@ -127,7 +131,7 @@ class SteamXREvidence(unittest.TestCase):
             key=key, located=dict(session=81, space=91, displayTime=77777777, ticks=63, views=views),
             projected=dict(session=81, space=91, displayTime=77777777, ticks=70, views=views))
         self.docs["color.json"] = dict(
-            key=key, chain=dict(session=81, device=35, swapchain=101, created=55, destroyed=96,
+            key=key, chain=dict(session=81, device=35, swapchain=101, created=52, destroyed=96,
                                 extent=[1024, 1024], arraySize=2, textures=[301, 302, 303]),
             events=[
                 dict(call="xrAcquireSwapchainImage", ticks=64, session=81, swapchain=101, index=2, result=0),
@@ -279,7 +283,7 @@ class SteamXREvidence(unittest.TestCase):
         graphics["client"]["path"] = exe
         graphics["requirements"].update(call="xrGetD3D12GraphicsRequirementsKHR", minimum=0xb100)
         graphics["binding"].update(api="d3d12", queue=dict(type="DIRECT", owner=35, nodes=1, removedReason=0))
-        for name in ("submission.json", "visibility.json", "frame.json", "views.json", "color.json", "lifecycle.json"):
+        for name in ("submission.json", "visibility.json", "frame.json", "views.json", "color.json", "lifecycle.json", "space.json"):
             self.docs[name]["key"].update(revision=1, epoch=1)
         for proc in (trace["client"], trace["connections"][0]["client"],
                      trace["checkpoints"][1]["client"], trace["checkpoints"][2]["client"],
@@ -386,14 +390,74 @@ class SteamXREvidence(unittest.TestCase):
                 node[int(fields[-1]) if isinstance(node, list) else fields[-1]] = value
                 with self.assertRaises(ValueError):
                     evidence.replay(self.base, self.save(docs))
-        for name in ("lineage.json", "submission.json", "visibility.json", "graphics.json", "frame.json", "views.json", "color.json", "lifecycle.json"):
+        for name in ("lineage.json", "submission.json", "visibility.json", "graphics.json", "frame.json", "views.json", "color.json", "lifecycle.json", "space.json"):
             with self.subTest(missing=name), self.assertRaisesRegex(ValueError, "evidence set"):
                 evidence.replay(self.base, self.save({k: v for k, v in self.docs.items() if k != name}))
 
+    def test_pinned_local_space(self):
+        for api, pin in (
+            ("d3d11", "2b1486aa7c998c393c8a9ae888255c98d22444fe3ff19d7af92e18f52cdfa040"),
+            ("d3d12", "510c13d8e4aec81b1ca5fa5ba466500802b3c349b390b9aa84d9b237d10883db"),
+        ):
+            if api == "d3d12":
+                self.configure_v5()
+            pins = self.save(self.docs)
+            result = evidence.replay(self.base, pins)
+            self.assertEqual((api, pin, False),
+                             (result["api"], result["spaceSha256"], result["openXRBindingVerified"]))
+            # Recycle the numeric space ID under a different session.
+            docs = copy.deepcopy(self.docs)
+            space = docs["space.json"]
+            space["create"]["session"] = space["destroy"]["session"] = 82
+            (self.base / "space.json").write_bytes(json.dumps(space).encode())
+            with self.assertRaisesRegex(ValueError, "invalid evidence space.json"):
+                evidence.replay(self.base, pins)
+            with self.assertRaisesRegex(ValueError, "LOCAL creation"):
+                evidence.replay(self.base, self.save(docs))
+
+    def test_rehashed_local_lifetime(self):
+        for stage, field, value in (
+            ("key", "generation", 2), ("create", "space", 92), ("create", "result", False),
+            ("create", "type", "STAGE"), ("create", "position", [0, 1, 0]),
+            ("create", "orientation", [0, 0, 1, 0]), ("create", "ticks", 50),
+            ("create", "ticks", 52), ("destroy", "ticks", 96), ("destroy", "ticks", 100),
+            ("destroy", "result", -1), ("destroy", "session", 82), ("destroy", "space", 92),
+        ):
+            with self.subTest(stage=stage, field=field, value=value), self.assertRaises(ValueError):
+                docs = copy.deepcopy(self.docs)
+                docs["space.json"][stage][field] = value
+                evidence.replay(self.base, self.save(docs))
+        for field, tick in (("created", 53), ("destroyed", 95)):
+            docs = copy.deepcopy(self.docs)
+            docs["color.json"]["chain"][field] = tick
+            with self.assertRaisesRegex(ValueError, "reference space lifetime"):
+                evidence.replay(self.base, self.save(docs))
+
+    def test_local_change_boundary(self):
+        # Signed XrTime is independent of the poll observer's ticks.
+        pending = dict(session=81, type="LOCAL", ticks=59, changeTime=77777778)
+        self.docs["space.json"]["changes"] = [pending]
+        result = evidence.replay(self.base, self.save(self.docs))
+        self.assertEqual(77777777, result["key"]["predictedDisplayTime"])
+        for change in (dict(changeTime=77777777), dict(changeTime=77777776),
+                       dict(changeTime=True), dict(ticks=52), dict(ticks=57), dict(ticks=61),
+                       dict(session=82), dict(type="VIEW")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                docs = copy.deepcopy(self.docs)
+                docs["space.json"]["changes"][0].update(change)
+                evidence.replay(self.base, self.save(docs))
+        docs = copy.deepcopy(self.docs)
+        docs["space.json"]["changes"].append(dict(pending, ticks=60, changeTime=88888888))
+        with self.assertRaisesRegex(ValueError, "overlapping LOCAL"):
+            evidence.replay(self.base, self.save(docs))
+        self.configure_v5()
+        with self.assertRaisesRegex(ValueError, "D3D12 LOCAL retirement"):
+            evidence.replay(self.base, self.save(self.docs))
+
     def test_pinned_session_history(self):
         for api, pin in (
-            ("d3d11", "ba10a1766432cbc62f358b2f02a50b4b477aed6474a87aaefdbc722ccd51925b"),
-            ("d3d12", "5677205ba1f05a114f21061a5de0ec3992f1e8f66c00187187aebdd6c0a2b7eb"),
+            ("d3d11", "8b4c9cafc0d7b2badc161b8bd667885652a3b1a7095984bbc60a745ca73487a1"),
+            ("d3d12", "2d747942c4c144c42be7852022dcef698f43e252cc6b096f0f5180820e88a2f7"),
         ):
             if api == "d3d12":
                 self.configure_v5()
@@ -515,8 +579,8 @@ class SteamXREvidence(unittest.TestCase):
 
     def test_pinned_color_image_and_session(self):
         for api, pin in (
-            ("d3d11", "83a881d269db97b3c1f4ab01696cffe2bc4ea490ba936e0b57df9e83e91299c5"),
-            ("d3d12", "0d948569d4c4a9833e2d6622bf00b426c96202251b729853018c732c628d3703"),
+            ("d3d11", "99921d7da38ae69e2ccba1053dd0844d32c5290fa8d6e3c7c0070fe2dae6357b"),
+            ("d3d12", "b1d0d1746fc6a9b233620085621a0f454a7b8e8e0f42d2fca642e4380041c1a6"),
         ):
             if api == "d3d12":
                 self.configure_v5()
