@@ -142,6 +142,8 @@ both surfaces. Older, duplicate and unsequenced samples are ignored. A gap
 cancels the owned press or drag and consumes the gap sample, including any
 release or scroll. A later neutral sample is required before another press.
 Cleanup sends the owed up, end-drag and exit events without click or drop.
+Hover dispatch uses the adapter's own path. Event callbacks may inspect the
+public hover data, but editing it cannot add a recipient or remove owed exits.
 
 ## Offline replay
 
