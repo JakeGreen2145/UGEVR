@@ -372,6 +372,12 @@ def verify_transfers(session, *, transfer_sha256, expected_binding, **presentati
                 lastUnityCompletion=previous, transferProvenanceVerified=False)
 
 
+def _active_start(events, frame):
+    # The shared lifecycle check has already established one visible interval.
+    return max(e["ticks"] for e in events if e.get("state") in ("VISIBLE", "FOCUSED")
+               and e["ticks"] < frame["events"][0]["ticks"])
+
+
 def verify_image_lifetimes(session, *, lifetime_sha256, transfer_sha256, trace_sha256, **presentation):
     """Join every color acquisition to the original write, release, return and CPU retirement."""
     transfers = verify_transfers(session, transfer_sha256=transfer_sha256, **presentation)
@@ -395,12 +401,9 @@ def verify_image_lifetimes(session, *, lifetime_sha256, transfer_sha256, trace_s
     chain = color["chain"]
     textures = chain["textures"]
     binding = dict(session=chain["session"], swapchain=chain["swapchain"])
-    # check_lifecycle already validated the uninterrupted visible interval.
     events = lifecycle["events"]
-    visible = max(e["ticks"] for e in events if e.get("state") in ("VISIBLE", "FOCUSED")
-                  and e["ticks"] < frame["events"][0]["ticks"])
     exit_request = next(e["ticks"] for e in events if e.get("call") == "xrRequestExitSession")
-    previous = max(visible, chain["created"])
+    previous = max(_active_start(events, frame), chain["created"])
     limit = min(exit_request, chain["destroyed"])
     for row, pair, returned in zip(rows, pairs, returns):
         xr.fields(row, "key events retirement")
@@ -436,3 +439,47 @@ def verify_image_lifetimes(session, *, lifetime_sha256, transfer_sha256, trace_s
         xr.exact(retirement, dict(pair["events"][4], ticks=previous), "different image retirement")
     return dict(result, imageLifetimesSha256=lifetime_sha256, retiredImages=len(rows),
                 lastRetirementTicks=previous, imageProvenanceVerified=False)
+
+
+def verify_projection_series(session, *, series_sha256, **lifetimes):
+    """Join all submitted V5 view pairs to the verified serial color and return traces."""
+    result = verify_image_lifetimes(session, **lifetimes)
+    series = xr.document(xr.read(session / "projection-series.json", series_sha256))
+    xr.fields(series, "clock imageLifetimesSha256 lostEvents projections")
+    xr.exact(series["clock"], "observer-ticks", "unrelated projection clock")
+    xr.exact(series["imageLifetimesSha256"], result["imageLifetimesSha256"], "different image history")
+    xr.exact(series["lostEvents"], 0, "incomplete projection series")
+    rows = series["projections"]
+    require(type(rows) is list and len(rows) == result["retiredImages"], "projection series count")
+
+    # Reopen only through the digests checked above. Each image and return
+    # already has the same ordered key as the corresponding player log row.
+    pins = xr.document(xr.read(session / "pins.json", result["pinsSha256"]))
+
+    def pinned(name):
+        return xr.document(xr.read(session / name, pins[name]))
+
+    images = xr.document(xr.read(session / "image-lifetimes.json", result["imageLifetimesSha256"]))
+    returns = xr.document(xr.read(session / "projection-returns.json", result["projectionReturnsSha256"]))
+    submit, graphics, color = pinned("submission.json"), pinned("graphics.json"), pinned("color.json")
+    selected_frame, selected_views = pinned("frame.json"), pinned("views.json")
+    attached = pinned("lineage.json")["checkpoints"][1]["ticks"]
+    previous = max(attached, _active_start(pinned("lifecycle.json")["events"], selected_frame))
+    for row, image, returned in zip(rows, images["images"], returns["returns"]):
+        xr.fields(row, "frame views projection layer")
+        frame, views = row["frame"], row["views"]
+        # Keep the original session, LOCAL space and layer contract. Only
+        # the key and successful return time vary with the independent trace.
+        current = dict(submit, key=returned["key"], submitted=returned["ticks"])
+        xr.exact(row["layer"], submit["projection"], "changed projection layer")
+        xr.check_frame(frame, current, graphics, previous)
+        xr.check_views(views, frame)
+        xr.check_color(dict(key=image["key"], chain=color["chain"], events=image["events"],
+                            projection=row["projection"]), frame, current, graphics)
+        if returned["key"] == result["key"]:
+            xr.exact(frame, selected_frame, "different selected frame")
+            xr.exact(views, selected_views, "different selected views")
+            xr.exact(row["projection"], color["projection"], "different selected projection")
+        previous = image["retirement"]["ticks"]
+    return dict(result, projectionSeriesSha256=series_sha256, checkedProjections=len(rows),
+                projectionProvenanceVerified=False)
