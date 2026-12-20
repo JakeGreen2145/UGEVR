@@ -10,9 +10,10 @@ try {
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $tools.Include.Split(';')[-1] -Parent) winrt)
     $env:LIB = $tools.Lib
     & $tools.Compiler /nologo /std:c++17 /EHsc /W4 /WX /MD /O2 "/I$Api" "$PSScriptRoot/Shared.cpp" `
-        "$repo/src/D3D12Transfer.cpp" dxgi.lib d3d12.lib /FeShared.exe
+        "$repo/src/D3D12Transfer.cpp" dxgi.lib d3d12.lib OneCore.lib /FeShared.exe
     if ($LASTEXITCODE) { throw 'Shared fixture compilation failed' }
     $required = @{
+        'writer-binding' = 'Writer pair substitutions and duplicate import refused, original retired'
         'foreign-read' = 'Foreign completed readback ignored until original retirement'
         'wrong-right' = 'Original readback refused and reconciled (wrong-right) 1048576/8'
         'reader-rewind' = 'Original readback refused and reconciled (reader-rewind) 1048576/1048576'
@@ -20,7 +21,7 @@ try {
         'poll-rewind' = 'Writer advance and rewind refused after drain (poll-rewind)'
         'reuse' = 'Shared surface reused after retirement 1200/1201 writer 17/18 retained 8388608 bytes'
     }
-    foreach ($mode in 'foreign-read','wrong-right','reader-rewind','stale','late','rewind','poll-rewind','reuse','unconfirmed','success') {
+    foreach ($mode in 'writer-binding','foreign-read','wrong-right','reader-rewind','stale','late','rewind','poll-rewind','reuse','unconfirmed','success') {
         $lines = @(& ./Shared.exe $mode)
         if ($LASTEXITCODE) { throw "Shared fixture refused $mode" }
         if ($required.ContainsKey($mode) -and ($lines.Count -ne 1 -or $lines[0] -cne $required[$mode])) {
