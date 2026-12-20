@@ -118,6 +118,38 @@ static class NavigationChecks
         events.SetSelectedGameObject(null);
         Hold(); Hold(submit:true); release.Dispose();
         Check(null,"X:deselect A:select A:deselect");
-        Console.WriteLine("PASS explicit uGUI navigation, release submit, focus and ownership loss, neutral rearm and foreign selection protection");
+        b.navigation=new Navigation {mode=Navigation.Mode.Explicit,selectOnLeft=a};
+        using var ordered=new SyntheticUguiNavigation(events,canvas,a,submitOnRelease:true,orderedInput:true);
+        void Feed(long seq, MoveDirection direction=MoveDirection.None, bool submit=false,
+                  bool focused=true, Canvas selected=null) =>
+            ordered.SampleOrdered(seq,selected ?? canvas,true,focused,direction,submit,false);
+
+        Feed(0);
+        ordered.Sample(canvas,true,true,MoveDirection.None,false,false);
+        Check(null,"");
+        Feed(1); Feed(2,MoveDirection.Right);
+        Feed(1,focused:false,selected:other);
+        Check(b.gameObject,"A:select A:deselect B:select");
+        Feed(3); Feed(4,submit:true);
+        Feed(6); // Missing sample may have canceled this press.
+        Feed(5,focused:false,selected:other);
+        Check(b.gameObject,"");
+        Feed(7,submit:true);
+        Feed(8); // A new uninterrupted press and release.
+        Check(b.gameObject,"B:submit");
+        Feed(10,MoveDirection.Left); Feed(11,MoveDirection.Left);
+        ordered.Sample(canvas,true,true,MoveDirection.None,false,false);
+        Feed(12,MoveDirection.Left);
+        Check(b.gameObject,"");
+        Feed(13); Feed(14,MoveDirection.Left);
+        Feed(15,focused:false,selected:other);
+        Check(null,"B:deselect A:select A:deselect");
+        Feed(14);
+        Feed(16,submit:true);
+        Check(null,"");
+        Feed(17); Feed(18,submit:true); Feed(19);
+        ordered.Dispose();
+        Check(null,"A:select A:submit A:deselect");
+        Console.WriteLine("PASS explicit uGUI navigation, ordered input, release submit, focus and ownership loss, neutral rearm and foreign selection protection");
     }
 }

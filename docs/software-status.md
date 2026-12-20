@@ -288,7 +288,7 @@ The [opt-in 4× player](../diagnostics/UnityV5Mono/Validation.md#controlled-reso
 ## Workflow evidence
 
 The managed [uGUI navigation fixture](ugui-pointer.md) exercises opt-in
-release submission, interruption, and foreign selection protection.
+release submission, ordered-input gaps, and foreign selection protection.
 
 ### Installation and recovery
 

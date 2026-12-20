@@ -103,6 +103,12 @@ with `submitOnRelease`. Press captures the owned selection and a clean
 release dispatches once. Mixed input, focus or selection loss, and
 teardown discard the pending submit. The default dispatches on press.
 
+Buffered feeds can opt into `orderedInput` and use `SampleOrdered` with
+positive, consecutive sequence numbers. Older, duplicate and unsequenced
+samples leave selection and input state alone. A gap cancels pending
+input without releasing owned selection. A valid neutral sample can rearm;
+a current focus or canvas loss still releases the selection.
+
 ## Optional committed text
 
 Use `SyntheticUguiText` for one explicitly owned, writable legacy uGUI
