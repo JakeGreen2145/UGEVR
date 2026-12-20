@@ -160,6 +160,12 @@ different source or ordinary target retires the previous output even between
 draws. Returning to the prior route requires a fresh draw and neutral sample.
 Managed controls exercise source-only and target-only changes.
 
+When a host removes the HUD from composition without changing its source or
+target, call `RetirePresentation` between draws with the withdrawn receipt.
+A delayed retirement for an older frame has no effect, even if it reused
+the same texture. Exact retirement requires a successful fresh draw and a
+neutral input sample before another action.
+
 The managed private-target control records the exact accept/refuse trace
 and the existing frame recovery sequence. Replay requires both.
 
