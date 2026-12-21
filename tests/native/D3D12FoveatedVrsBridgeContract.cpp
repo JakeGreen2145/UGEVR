@@ -209,6 +209,18 @@ void TestLiveBridgeWarpUploadUiResetAndDrawFenceLifetime() {
     bridge.RetireCompleted(15);
     Check(RefCount(eye0Sri.Get()) == 1, "eye0Sri released once draw fence 15 retires");
     Check(bridge.Status().inFlightResources == 0, "Zero in-flight resources remain after fence 15");
+
+    // 3. Stale-SRI invalidation regression: after eye 0 has a valid 256x256 SRI prepared,
+    //    a subsequent failed PrepareEye (e.g. invalid 0x0 dimensions) MUST invalidate eye 0
+    //    so ApplyForPass(SceneOpaque) refuses to bind the stale 256x256 SRI!
+    Check(bridge.PreparedSri(0) != nullptr, "Eye 0 has prepared 256x256 SRI before failed PrepareEye");
+    Check(!bridge.PrepareEye(cmd2.Get(), 0, 0, 0, asymFov, validGaze, 16), "PrepareEye fails on 0x0 dims");
+    Check(bridge.PreparedSri(0) == nullptr && !bridge.Status().eyePrepared[0],
+          "Failed PrepareEye invalidated prior eye 0 SRI");
+    const int prevImageCalls = spy.setImageCalls;
+    Check(!bridge.ApplyForPass(nullptr, 0, CapturePassKind::SceneOpaque, 17, &sink) &&
+          spy.setImageCalls == prevImageCalls,
+          "ApplyForPass(SceneOpaque) refuses to bind stale SRI after PrepareEye failure");
 }
 
 } // namespace

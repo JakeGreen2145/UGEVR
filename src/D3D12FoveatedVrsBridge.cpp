@@ -114,6 +114,13 @@ bool D3D12FoveatedVrsBridge::PrepareEye(
     const XrFovf& eyeFov,
     const GazeSample& gaze,
     uint64_t uploadCompletionFenceValue) noexcept {
+    // Always invalidate the eye's prepared state before attempting a new upload
+    // so a failed PrepareEye() can never leave a stale SRI bound for old dimensions.
+    const uint32_t eye = eyeIndex & 1u;
+    eyeSri_[eye].Reset();
+    eyeUsedEtfr_[eye] = false;
+    estimatedCost_[eye] = 1.0f;
+
     if (!IsActive() || !cmdList || uploadCompletionFenceValue == 0) return false;
 
     const auto& caps = uploader_.Capabilities();
@@ -128,7 +135,6 @@ bool D3D12FoveatedVrsBridge::PrepareEye(
         return false;
     }
 
-    const uint32_t eye = eyeIndex & 1u;
     Microsoft::WRL::ComPtr<ID3D12Resource> uploaded;
     if (!uploader_.Upload(cmdList, plan, eye, uploadCompletionFenceValue, uploaded) || !uploaded) {
         return false;
