@@ -163,14 +163,18 @@ SCENE int UgevrSceneObserve(SceneMirrorReceipt* receipt) {
     using Result = OpenVRD3D12Mirror::Result;
     if (!OnIssuer(state) || !Current(state) || !state.mirror.HasViews() || state.captureTerminal ||
         !receipt) return -1;
+    bool queuedNow = false;
     if (!state.copyQueued) {
         uint32_t index{};
         if (!Timing(*state.compositor, index) || index <= state.baseline) return 0;
         const auto queued = state.mirror.StartSceneDiagnostic(state.baseline);
         if (queued != Result::Pending) return 0;
         state.copyQueued = true;
+        queuedNow = true;
     }
-    const auto result = state.mirror.Finish(state.evidence);
+    const auto finish = [&] { return state.mirror.Finish(state.evidence); };
+    const auto result = queuedNow ? PollSameIssuer(finish, std::chrono::steady_clock::now,
+        [] { SwitchToThread(); }, std::chrono::microseconds(2000), Result::Pending) : finish();
     if (result == Result::Pending) return 0;
     if (result == Result::Held) return -2;
     state.copyQueued = false;
@@ -180,6 +184,14 @@ SCENE int UgevrSceneObserve(SceneMirrorReceipt* receipt) {
     *receipt = {eye.width, eye.height, state.baseline, eye.presentedIndex, eye.afterCopies, eye.afterRead,
                 static_cast<uint32_t>(eye.formats[0]), static_cast<uint32_t>(eye.formats[1]), eye.process, eye.processCreated,
                 eye.openingQpc, eye.closingQpc, eye.qpcFrequency};
+    return 1;
+}
+
+SCENE int UgevrSceneReadCapture(OpenVRD3D12Mirror::CaptureDiagnostic* output) {
+    const auto& state = State();
+    static_assert(sizeof(OpenVRD3D12Mirror::CaptureDiagnostic) == 128);
+    if (!output || !OnIssuer(state)) return 0;
+    *output = state.mirror.LastCapture();
     return 1;
 }
 

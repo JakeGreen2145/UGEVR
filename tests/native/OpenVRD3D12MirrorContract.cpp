@@ -12,6 +12,23 @@ int main() {
     if (!(!CompatibleMirrorView(DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB))) return 30;
     if (!(!CompatibleMirrorView(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_TYPELESS))) return 30;
     if (!(!CompatibleMirrorView(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UINT))) return 30;
+    using MirrorResult = OpenVRD3D12Mirror::Result;
+    using namespace std::chrono;
+    auto now = steady_clock::time_point{};
+    unsigned calls = 0;
+    const auto tick = [&] { return now; };
+    const auto yield = [&] { now += microseconds(500); };
+    const auto complete = [&] { return ++calls == 3 ? MirrorResult::Complete : MirrorResult::Pending; };
+    if (PollSameIssuer(complete, tick, yield, microseconds(2000), MirrorResult::Pending) != MirrorResult::Complete || calls != 3)
+        return 31;
+    calls = 0;
+    const auto pending = [&] { ++calls; return MirrorResult::Pending; };
+    if (PollSameIssuer(pending, tick, yield, microseconds(2000), MirrorResult::Pending) != MirrorResult::Pending || calls != 4)
+        return 32;
+    calls = 0;
+    const auto held = [&] { ++calls; return MirrorResult::Held; };
+    if (PollSameIssuer(held, tick, yield, microseconds(2000), MirrorResult::Pending) != MirrorResult::Held || calls != 1)
+        return 33;
     const OpenVRFrame frame{2, 17, 1}, stale{3, 17, 1};
     OpenVRD3D12Mirror::Evidence exact{123, 42, 42, 42, 456, 1, 2, 3, 4, 10000000, frame, 32, 32, {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM}, {}, {}};
     for (unsigned eye = 0; eye < 2; ++eye)

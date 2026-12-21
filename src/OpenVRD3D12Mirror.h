@@ -26,6 +26,20 @@ inline bool CompatibleMirrorView(DXGI_FORMAT texture, DXGI_FORMAT view) noexcept
     }
 }
 
+// Bound the optional in-call polling window without changing the GPU query's
+// own deadline. Pending keeps its original custody and is never a retry.
+template<class Poll, class Now, class Yield>
+auto PollSameIssuer(Poll poll, Now now, Yield yield, std::chrono::microseconds budget, decltype(poll()) pending) {
+    const auto end = now() + budget;
+    auto result = poll();
+    while (result == pending && now() < end) {
+        yield();
+        if (now() >= end) break;
+        result = poll();
+    }
+    return result;
+}
+
 // Copies exactly width pixels. Pitch and buffer bounds are checked by the mapper.
 void CopyMirrorRgbaRow(const uint8_t* input, uint8_t* output, unsigned width, bool bgra) noexcept;
 
@@ -48,6 +62,20 @@ public:
             viewMips{}, textureMips{}, arraySize{}, samples{}, quality{}, usage{}, bind{}, cpu{}, misc{};
     };
     const PrepareDiagnostic& LastPrepare() const noexcept { return prepare; }
+
+    enum class CaptureStage : int32_t {
+        None, Device, OpeningClock, OpeningSnapshot, OpeningIndex, AfterCopiesSnapshot, AfterCopiesIndex,
+        Query, QueryDeadline, GpuReadySnapshot, GpuReadyIndex, Map, MapLayout,
+        AfterReadSnapshot, AfterReadIndex, Tags, ClosingClock, PeerLost
+    };
+    struct CaptureDiagnostic {
+        CaptureStage firstRefusal{};
+        int32_t queryResult{}, deviceStatus{}, mapResult{};
+        uint32_t openingIndex{}, afterCopiesIndex{}, gpuReadyIndex{}, afterReadIndex{}, tagsReadMask{};
+        uint64_t openingQpc{}, afterCopiesQpc{}, gpuReadyQpc{}, afterReadQpc{}, qpcFrequency{};
+        std::array<uint8_t, 24> observedTags{}, expectedTags{};
+    };
+    const CaptureDiagnostic& LastCapture() const noexcept { return diagnostic; }
 
     struct Evidence {
         uint32_t process, presentedIndex, afterCopies, afterRead;
@@ -75,7 +103,10 @@ public:
     Result Finish(Evidence& evidence) noexcept;
     bool HasViews() const noexcept { return runtime != nullptr; }
     bool ReleaseUnqueued(vr::IVRCompositor* confirmed) noexcept;
-    void InvalidateEvidence() noexcept { uncertain = true; }
+    void InvalidateEvidence() noexcept {
+        uncertain = true;
+        Remember(CaptureStage::PeerLost);
+    }
 
     static bool MatchPixels(OpenVRFrame source, const Evidence& evidence) noexcept {
         if (!ValidOpenVRPattern(source) || !(source == evidence.source)) return false;
@@ -93,7 +124,13 @@ private:
     bool Snapshot(uint32_t& index) const noexcept;
     void Release() noexcept;
 
+    void Remember(CaptureStage stage) noexcept {
+        if (sceneDiagnostic && diagnostic.firstRefusal == CaptureStage::None) diagnostic.firstRefusal = stage;
+    }
+
     PrepareDiagnostic prepare{};
+    CaptureDiagnostic diagnostic{};
+    bool sceneDiagnostic = false;
     vr::IVRCompositor* runtime = nullptr;
     ID3D11ShaderResourceView* views[2]{};
     Microsoft::WRL::ComPtr<ID3D11Device> device;

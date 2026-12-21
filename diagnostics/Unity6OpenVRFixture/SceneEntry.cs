@@ -48,6 +48,26 @@ internal sealed class SceneEntry
         internal ulong ProcessCreated, OpeningQpc, ClosingQpc, QpcFrequency;
     }
 
+    enum CaptureStage
+    {
+        None, Device, OpeningClock, OpeningSnapshot, OpeningIndex, AfterCopiesSnapshot, AfterCopiesIndex,
+        Query, QueryDeadline, GpuReadySnapshot, GpuReadyIndex, Map, MapLayout,
+        AfterReadSnapshot, AfterReadIndex, Tags, ClosingClock, PeerLost
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct CaptureDiagnostic
+    {
+        internal CaptureStage FirstRefusal;
+        internal int QueryResult, DeviceStatus, MapResult;
+        internal uint OpeningIndex, AfterCopiesIndex, GpuReadyIndex, AfterReadIndex, TagsReadMask;
+        internal ulong OpeningQpc, AfterCopiesQpc, GpuReadyQpc, AfterReadQpc, QpcFrequency;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 24)] internal byte[] Observed;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 24)] internal byte[] Expected;
+    }
+
+    [DllImport(Plugin, ExactSpelling = true)]
+    static extern int UgevrSceneReadCapture(out CaptureDiagnostic diagnostic);
     [DllImport(Plugin, ExactSpelling = true)]
     static extern int UgevrSceneObserve(out MirrorReceipt receipt);
     [DllImport(Plugin, ExactSpelling = true)]
@@ -63,7 +83,7 @@ internal sealed class SceneEntry
     Scheduler.Frame frame;
     IntPtr compositor;
     UnityD3D12OpenVROwner.Binding binding;
-    bool attempted, submitted, openAttempted;
+    bool attempted, submitted, openAttempted, captureReported;
     Stopwatch warmupPresentation;
 
     internal SceneEntry(string[] args)
@@ -139,6 +159,26 @@ internal sealed class SceneEntry
             d.Stage, d.Eye, d.Hresult, d.Compositor, d.TextureFormat, d.ViewFormat, d.Dimension,
             d.Width, d.Height, d.MostDetailedMip, d.ViewMips, d.TextureMips, d.ArraySize, d.Samples, d.Quality,
             d.Usage, d.Bind, d.Cpu, d.Misc));
+    }
+
+    void ReportCapture()
+    {
+        CaptureDiagnostic d;
+        if (captureReported || UgevrSceneReadCapture(out d) != 1) return;
+        captureReported = true;
+        var tags = new string[6];
+        for (int i = 0; i < tags.Length; i++)
+        {
+            string observed = (d.TagsReadMask & (1u << i)) == 0 ? "unread" :
+                BitConverter.ToString(d.Observed, 4 * i, 4).Replace("-", "");
+            tags[i] = observed + "/" + BitConverter.ToString(d.Expected, 4 * i, 4).Replace("-", "");
+        }
+        UnityEngine.Debug.Log(String.Format(CultureInfo.InvariantCulture,
+            "UGEVR_D3D12_SCENE mirror_capture first={0} opening={1} afterCopies={2} gpuReady={3} afterRead={4} " +
+            "qpc={5},{6},{7},{8} frequency={9} query=0x{10:X8} device=0x{11:X8} map=0x{12:X8} mask=0x{13:X2} tags={14}",
+            d.FirstRefusal, d.OpeningIndex, d.AfterCopiesIndex, d.GpuReadyIndex, d.AfterReadIndex,
+            d.OpeningQpc, d.AfterCopiesQpc, d.GpuReadyQpc, d.AfterReadQpc, d.QpcFrequency,
+            d.QueryResult, d.DeviceStatus, d.MapResult, d.TagsReadMask, String.Join(",", tags)));
     }
 
     // Returns null while pending. Never drain or dispose this pair after queue
@@ -238,6 +278,7 @@ internal sealed class SceneEntry
         MirrorReceipt receipt;
         int result = UgevrSceneObserve(out receipt);
         if (result == 0) return null;
+        ReportCapture();
         Require(result != -2, "mirror copy custody held");
         if (result == 1)
         {
@@ -267,6 +308,7 @@ internal sealed class SceneEntry
     internal bool CloseAfterFailure()
     {
         if (!openAttempted) return true;
+        if (submitted && frame.Number == 17) ReportCapture();
         var status = Scheduler.Read();
         return !status.Outstanding && !status.InFlight && UgevrSceneClose() == 1;
     }

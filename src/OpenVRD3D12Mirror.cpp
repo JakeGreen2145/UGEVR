@@ -6,6 +6,13 @@
 namespace ugevr::d3d12 {
 using Microsoft::WRL::ComPtr;
 
+namespace {
+uint64_t ReadQpc() noexcept {
+    LARGE_INTEGER stamp{};
+    return QueryPerformanceCounter(&stamp) && stamp.QuadPart > 0 ? static_cast<uint64_t>(stamp.QuadPart) : 0;
+}
+}
+
 void CopyMirrorRgbaRow(const uint8_t* input, uint8_t* output, unsigned width, bool bgra) noexcept {
     if (!bgra) {
         std::memcpy(output, input, static_cast<size_t>(width) * 4);
@@ -48,8 +55,9 @@ bool OpenVRD3D12Mirror::Snapshot(uint32_t& index) const noexcept {
     vr::Compositor_FrameTiming timing{};
     timing.m_nSize = sizeof(timing);
     if (!runtime || runtime->GetCurrentSceneFocusProcess() != pid ||
-        runtime->GetLastFrameRenderer() != pid || !runtime->GetFrameTiming(&timing) ||
-        !timing.m_nNumFramePresents || runtime->GetLastFrameRenderer() != pid ||
+        runtime->GetLastFrameRenderer() != pid || !runtime->GetFrameTiming(&timing)) return false;
+    if (sceneDiagnostic) index = timing.m_nFrameIndex;
+    if (!timing.m_nNumFramePresents || runtime->GetLastFrameRenderer() != pid ||
         runtime->GetCurrentSceneFocusProcess() != pid) return false;
     index = timing.m_nFrameIndex;
     return true;
@@ -62,6 +70,14 @@ bool OpenVRD3D12Mirror::Prepare(vr::IVRCompositor& compositor, LUID adapter,
 
 bool OpenVRD3D12Mirror::PrepareSceneDiagnostic(vr::IVRCompositor& compositor, LUID adapter,
     uint32_t sceneProcess, uint64_t created, OpenVRFrame source) noexcept {
+    if (runtime) return false;
+    sceneDiagnostic = true;
+    diagnostic = {};
+    for (unsigned eye = 0; eye < 2; ++eye)
+        for (unsigned band = 0; band < 3; ++band) {
+            const auto rgba = OpenVRPatternPixel(source, eye, band);
+            std::memcpy(diagnostic.expectedTags.data() + (eye * 3 + band) * 4, rgba.data(), rgba.size());
+        }
     return Prepare(compositor, adapter, sceneProcess, created, source, false, true);
 }
 
@@ -177,15 +193,33 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::StartSceneDiagnostic(uint32_t prior
 
 OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Queue(uint32_t priorPresent,
     PresentLookup lookup, void* lookupContext) noexcept {
-    if (!runtime || copied || FAILED(device->GetDeviceRemovedReason())) return Result::Refused;
+    if (!runtime || copied) return Result::Refused;
+    const auto deviceStatus = device->GetDeviceRemovedReason();
+    if (sceneDiagnostic) diagnostic.deviceStatus = deviceStatus;
+    if (FAILED(deviceStatus)) {
+        Remember(CaptureStage::Device);
+        return Result::Refused;
+    }
     uint32_t expectedPresent{};
     if (lookup && (!lookup(lookupContext, &expectedPresent) || expectedPresent <= priorPresent))
         return Result::Refused;
-    LARGE_INTEGER stamp{};
-    if (!QueryPerformanceCounter(&stamp) || stamp.QuadPart <= 0) return Result::Refused;
-    openingQpc = static_cast<uint64_t>(stamp.QuadPart);
+    openingQpc = ReadQpc();
+    if (sceneDiagnostic) {
+        diagnostic.openingQpc = openingQpc;
+        diagnostic.qpcFrequency = qpcFrequency;
+    }
+    if (!openingQpc) {
+        Remember(CaptureStage::OpeningClock);
+        return Result::Refused;
+    }
     opening = std::chrono::steady_clock::now();
-    if (!Snapshot(frame) || frame <= priorPresent || (lookup && frame != expectedPresent)) return Result::Refused;
+    frame = 0;
+    const bool openingValid = Snapshot(frame);
+    if (sceneDiagnostic) diagnostic.openingIndex = frame;
+    if (!openingValid || frame <= priorPresent || (lookup && frame != expectedPresent)) {
+        Remember(openingValid ? CaptureStage::OpeningIndex : CaptureStage::OpeningSnapshot);
+        return Result::Refused;
+    }
     for (unsigned eye = 0; eye < 2; ++eye) {
         if (!tagsOnly) {
             context->CopySubresourceRegion(staging[eye].Get(), 0, 0, 0, 0, sources[eye].Get(), 0, nullptr);
@@ -198,7 +232,13 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Queue(uint32_t priorPresent,
         }
     }
     afterCopies = 0;
-    uncertain = !Snapshot(afterCopies) || afterCopies != frame;
+    const bool copiesValid = Snapshot(afterCopies);
+    uncertain = !copiesValid || afterCopies != frame;
+    if (sceneDiagnostic) {
+        diagnostic.afterCopiesIndex = afterCopies;
+        diagnostic.afterCopiesQpc = ReadQpc();
+        if (uncertain) Remember(copiesValid ? CaptureStage::AfterCopiesIndex : CaptureStage::AfterCopiesSnapshot);
+    }
     queueBracketUs = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - opening).count();
     context->End(fence.Get());
@@ -212,23 +252,42 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
     if (!copied || !runtime) return Result::Refused;
     BOOL done = FALSE;
     const auto completed = context->GetData(fence.Get(), &done, sizeof(done), D3D11_ASYNC_GETDATA_DONOTFLUSH);
-    if (FAILED(completed) || FAILED(device->GetDeviceRemovedReason()) ||
-        std::chrono::steady_clock::now() >= deadline) uncertain = true;
-    if (completed != S_OK || !done || FAILED(device->GetDeviceRemovedReason())) return uncertain ? Result::Held : Result::Pending;
+    const auto deviceStatus = device->GetDeviceRemovedReason();
+    if (sceneDiagnostic) {
+        diagnostic.queryResult = completed;
+        diagnostic.deviceStatus = deviceStatus;
+    }
+    if (FAILED(deviceStatus)) Remember(CaptureStage::Device);
+    if (FAILED(completed)) Remember(CaptureStage::Query);
+    const bool overdue = std::chrono::steady_clock::now() >= deadline;
+    if (overdue) Remember(CaptureStage::QueryDeadline);
+    if (FAILED(completed) || FAILED(deviceStatus) || overdue) uncertain = true;
+    if (completed != S_OK || !done || FAILED(deviceStatus)) return uncertain ? Result::Held : Result::Pending;
     copied = false;
     uint32_t index{};
     Evidence captured{pid, frame, afterCopies, 0, processCreated, queueBracketUs, 0, openingQpc, 0, qpcFrequency, sourceFrame, width, height, {format[0], format[1]}, {}, {}};
-    bool accepted = !uncertain && Snapshot(index) && frame == index;
+    const bool sampled = !uncertain && Snapshot(index);
+    bool accepted = sampled && frame == index;
+    if (sceneDiagnostic) {
+        diagnostic.gpuReadyQpc = ReadQpc();
+        diagnostic.gpuReadyIndex = index;
+        if (!uncertain && !accepted) Remember(sampled ? CaptureStage::GpuReadyIndex : CaptureStage::GpuReadySnapshot);
+    }
     for (unsigned eye = 0; accepted && eye < 2; ++eye) {
         auto& pixels = cpuPixels[eye];
         D3D11_MAPPED_SUBRESOURCE bytes{};
-        if (FAILED(context->Map(staging[eye].Get(), 0, D3D11_MAP_READ, 0, &bytes))) {
+        const auto map = context->Map(staging[eye].Get(), 0, D3D11_MAP_READ, 0, &bytes);
+        if (sceneDiagnostic) diagnostic.mapResult = map;
+        if (FAILED(map)) {
+            Remember(CaptureStage::Map);
             accepted = false;
             break;
         }
         const auto* p = static_cast<const uint8_t*>(bytes.pData);
-        if (!p || bytes.RowPitch < (tagsOnly ? 12u : width * 4)) accepted = false;
-        else if (tagsOnly) {
+        if (!p || bytes.RowPitch < (tagsOnly ? 12u : width * 4)) {
+            Remember(CaptureStage::MapLayout);
+            accepted = false;
+        } else if (tagsOnly) {
             std::array<uint8_t, 12> row{};
             CopyMirrorRgbaRow(p, row.data(), 3, (format[eye] == DXGI_FORMAT_B8G8R8A8_UNORM ||
                          format[eye] == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB));
@@ -246,15 +305,32 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
                 const auto column = (2 * band + 1) * width / 6;
                 const auto* sample = pixels.data() + (static_cast<size_t>(height / 2) * width + column) * 4;
                 captured.rgba[eye][band] = {sample[0], sample[1], sample[2], sample[3]};
+                if (sceneDiagnostic) {
+                    const auto slot = eye * 3 + band;
+                    std::memcpy(diagnostic.observedTags.data() + slot * 4, sample, 4);
+                    diagnostic.tagsReadMask |= 1u << slot;
+                }
             }
         }
         context->Unmap(staging[eye].Get(), 0);
     }
-    accepted = accepted && Snapshot(captured.afterRead) && frame == captured.afterRead && MatchPixels(sourceFrame, captured);
-    LARGE_INTEGER stamp{};
-    accepted = accepted && QueryPerformanceCounter(&stamp) && stamp.QuadPart > 0 &&
-        static_cast<uint64_t>(stamp.QuadPart) >= openingQpc;
-    if (accepted) captured.closingQpc = static_cast<uint64_t>(stamp.QuadPart);
+    if (accepted) {
+        const bool readValid = Snapshot(captured.afterRead);
+        accepted = readValid && frame == captured.afterRead;
+        if (!accepted) Remember(readValid ? CaptureStage::AfterReadIndex : CaptureStage::AfterReadSnapshot);
+        if (sceneDiagnostic) diagnostic.afterReadIndex = captured.afterRead;
+    }
+    if (accepted && !MatchPixels(sourceFrame, captured)) {
+        Remember(CaptureStage::Tags);
+        accepted = false;
+    }
+    const auto closing = accepted || sceneDiagnostic ? ReadQpc() : 0;
+    if (sceneDiagnostic) diagnostic.afterReadQpc = closing;
+    if (accepted && (!closing || closing < openingQpc)) {
+        Remember(CaptureStage::ClosingClock);
+        accepted = false;
+    }
+    if (accepted) captured.closingQpc = closing;
     captured.fullBracketUs = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - opening).count();
     if (accepted) captured.pixels = std::move(cpuPixels);
