@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Globalization;
+using System.IO.Enumeration;
 using System.Text;
 using UGEVR.Controller;
 
@@ -13,6 +15,10 @@ internal static class SteamGameDiscovery
 {
     const int MaxLibraries = 32, MaxManifests = 2048, MaxGames = 256;
     const int MaxDirectoriesPerGame = 64, MaxEntriesPerDirectory = 512;
+    static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    static readonly EnumerationOptions AllEntries = new() { AttributesToSkip = FileAttributes.None, IgnoreInaccessible = false };
+    static readonly SearchValues<char> InvalidDirNameChars = SearchValues.Create(
+        Path.GetInvalidFileNameChars().Concat(['/', '\\', ':']).Distinct().ToArray());
 
     internal static SteamUnityGame[] Discover(string? steamRoot)
     {
@@ -103,26 +109,55 @@ internal static class SteamGameDiscovery
         while (pending.TryDequeue(out var current))
         {
             if (++total > MaxDirectoriesPerGame) return null;
-            var entries = Directory.EnumerateFileSystemEntries(current.Path).Take(MaxEntriesPerDirectory + 1).ToArray();
-            if (entries.Length > MaxEntriesPerDirectory) return null;
-            bool hasUnityPlayer = OrdinaryFile(Path.Combine(current.Path, "UnityPlayer.dll"));
-            foreach (var entry in entries)
+            int count = 0;
+            bool hasUnityPlayer = false;
+            HashSet<string>? dataDirs = null;
+            List<(string Name, string FullPath)>? exes = null;
+            // Read entry attributes directly from the directory listing buffer
+            // instead of issuing a separate GetFileAttributes syscall per entry.
+            var entries = new FileSystemEnumerable<(string Name, string FullPath, FileAttributes Attributes)>(
+                current.Path,
+                static (ref FileSystemEntry entry) => (entry.FileName.ToString(), entry.ToFullPath(), entry.Attributes),
+                AllEntries);
+            foreach (var (name, fullPath, flags) in entries)
             {
-                var flags = File.GetAttributes(entry);
+                if (++count > MaxEntriesPerDirectory) return null;
                 if ((flags & FileAttributes.ReparsePoint) != 0) continue;
                 if ((flags & FileAttributes.Directory) != 0)
                 {
-                    // A Unity data directory cannot itself be a player directory.
-                    if (current.Depth < 2 && !entry.EndsWith("_Data", StringComparison.OrdinalIgnoreCase))
-                        pending.Enqueue((entry, current.Depth + 1));
+                    if (name.EndsWith("_Data", StringComparison.OrdinalIgnoreCase))
+                    {
+                        dataDirs ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        dataDirs.Add(name);
+                    }
+                    else if (current.Depth < 2)
+                    {
+                        pending.Enqueue((fullPath, current.Depth + 1));
+                    }
                 }
-                else if (hasUnityPlayer && Path.GetExtension(entry).Equals(".exe", StringComparison.OrdinalIgnoreCase))
+                else if (name.Equals("UnityPlayer.dll", StringComparison.OrdinalIgnoreCase))
                 {
-                    var data = Path.Combine(current.Path, Path.GetFileNameWithoutExtension(entry) + "_Data");
-                    if (!Directory.Exists(data) || (File.GetAttributes(data) & FileAttributes.ReparsePoint) != 0)
+                    hasUnityPlayer = true;
+                }
+                else if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    exes ??= new List<(string Name, string FullPath)>(2);
+                    exes.Add((name, fullPath));
+                }
+            }
+            if (hasUnityPlayer && exes != null && dataDirs != null &&
+                OrdinaryFile(Path.Combine(current.Path, "UnityPlayer.dll")))
+            {
+                foreach (var (name, fullPath) in exes)
+                {
+                    var dataName = string.Concat(name.AsSpan(0, name.Length - 4), "_Data");
+                    if (!dataDirs.Contains(dataName)) continue;
+                    // Confirm exact filesystem resolution (including per-directory case sensitivity).
+                    var dataPath = Path.Combine(current.Path, dataName);
+                    if (!Directory.Exists(dataPath) || (File.GetAttributes(dataPath) & FileAttributes.ReparsePoint) != 0)
                         continue;
                     if (found != null) return null; // Leave ambiguous installs to the executable picker.
-                    found = entry;
+                    found = fullPath;
                 }
             }
         }
@@ -134,10 +169,16 @@ internal static class SteamGameDiscovery
 
     static bool IsLocalAbsolute(string path) => Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\", StringComparison.Ordinal);
 
-    static bool IsDirectoryName(string value) => value.Length is > 0 and <= 160 &&
-        value != "." && value != ".." && value.Trim() == value && !value.EndsWith('.') &&
-        value.IndexOfAny(['/', '\\', ':']) < 0 && value.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
-        !value.Any(char.IsControl);
+    static bool IsDirectoryName(string value)
+    {
+        if (value.Length is <= 0 or > 160 || value is "." or ".." ||
+            char.IsWhiteSpace(value[0]) || char.IsWhiteSpace(value[^1]) || value[^1] == '.' ||
+            value.AsSpan().IndexOfAny(InvalidDirNameChars) >= 0)
+            return false;
+        foreach (char c in value)
+            if (char.IsControl(c)) return false;
+        return true;
+    }
 
     static string? Get(Dictionary<string, object> fields, string key) => fields.GetValueOrDefault(key) as string;
 
@@ -153,13 +194,14 @@ internal static class SteamGameDiscovery
         var bytes = new byte[(int)length];
         file.ReadExactly(bytes);
         if (file.ReadByte() != -1) throw new FormatException("Steam metadata changed during inspection.");
-        using var reader = new StreamReader(new MemoryStream(bytes), new UTF8Encoding(false, true),
+        using var reader = new StreamReader(new MemoryStream(bytes), StrictUtf8,
             detectEncodingFromByteOrderMarks: true);
         return new KeyValues(reader.ReadToEnd()).Read();
     }
     sealed class KeyValues(string text)
     {
         int offset;
+        StringBuilder? scratch;
 
         internal Dictionary<string, object> Read() => Object(0);
 
@@ -192,14 +234,33 @@ internal static class SteamGameDiscovery
         string Quoted()
         {
             if (offset == text.Length || text[offset++] != '"') throw new FormatException("Expected a quoted Steam metadata field.");
-            var result = new StringBuilder();
+            int start = offset;
             while (offset < text.Length)
             {
-                char c = text[offset++];
-                if (c == '"') return result.ToString();
-                if (c == '\\' && offset < text.Length && text[offset] is '\\' or '"') c = text[offset++];
-                if (char.IsControl(c) || result.Length >= 4096) throw new FormatException("Invalid Steam metadata string.");
-                result.Append(c);
+                char c = text[offset];
+                if (c == '"')
+                {
+                    int length = offset - start;
+                    offset++;
+                    return length == 0 ? string.Empty : text.Substring(start, length);
+                }
+                if (c == '\\')
+                {
+                    var result = scratch ??= new StringBuilder(64);
+                    result.Clear();
+                    result.Append(text, start, offset - start);
+                    while (offset < text.Length)
+                    {
+                        c = text[offset++];
+                        if (c == '"') return result.ToString();
+                        if (c == '\\' && offset < text.Length && text[offset] is '\\' or '"') c = text[offset++];
+                        if (char.IsControl(c) || result.Length >= 4096) throw new FormatException("Invalid Steam metadata string.");
+                        result.Append(c);
+                    }
+                    throw new FormatException("Unclosed Steam metadata string.");
+                }
+                if (char.IsControl(c) || offset - start >= 4096) throw new FormatException("Invalid Steam metadata string.");
+                offset++;
             }
             throw new FormatException("Unclosed Steam metadata string.");
         }
