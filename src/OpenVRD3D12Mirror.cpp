@@ -1,4 +1,5 @@
 #include "OpenVRD3D12Mirror.h"
+#include <utility>
 
 namespace ugevr::d3d12 {
 using Microsoft::WRL::ComPtr;
@@ -47,7 +48,6 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Start(vr::IVRCompositor& compositor
     D3D11_QUERY_DESC captureFence{D3D11_QUERY_EVENT, 0};
     if (FAILED(device->CreateQuery(&captureFence, &fence))) return refuse();
 
-    D3D11_BOX bounds[2][3]{};
     for (unsigned eye = 0; eye < 2; ++eye) {
         if (runtime->GetMirrorTextureD3D11(eye ? vr::Eye_Right : vr::Eye_Left, device.Get(),
             reinterpret_cast<void**>(&views[eye])) != vr::VRCompositorError_None || !views[eye])
@@ -61,29 +61,26 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Start(vr::IVRCompositor& compositor
         sources[eye]->GetDesc(&desc);
         D3D11_SHADER_RESOURCE_VIEW_DESC view{};
         views[eye]->GetDesc(&view);
-        if (owner.Get() != device.Get() || desc.Width < 6 || !desc.Height || desc.SampleDesc.Count != 1 ||
+        if (owner.Get() != device.Get() || desc.Width < 6 || desc.Width > 2048 || !desc.Height ||
+            desc.Height > 2048 || desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality ||
             desc.ArraySize != 1 || view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D ||
-            view.Texture2D.MostDetailedMip != 0 ||
+            view.Texture2D.MostDetailedMip != 0 || view.Format != desc.Format ||
             (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM))
             return refuse();
+        if (eye && (width != desc.Width || height != desc.Height)) return refuse();
+        width = desc.Width;
+        height = desc.Height;
         format[eye] = desc.Format;
-        for (unsigned band = 0; band < 3; ++band) {
-            const auto x = static_cast<UINT>(uint64_t{2 * band + 1} * desc.Width / 6);
-            const auto y = desc.Height / 2;
-            bounds[eye][band] = {x, y, 0, x + 1, y + 1, 1};
-        }
-        const D3D11_TEXTURE2D_DESC one{3, 1, 1, 1, desc.Format, {1, 0},
+        const D3D11_TEXTURE2D_DESC one{width, height, 1, 1, desc.Format, {1, 0},
                                       D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
         if (FAILED(device->CreateTexture2D(&one, nullptr, &staging[eye]))) return refuse();
     }
     if (views[0] == views[1] || sources[0].Get() == sources[1].Get()) return refuse();
     if (!Snapshot(frame) || frame <= priorPresent) return refuse();
     for (unsigned eye = 0; eye < 2; ++eye)
-        for (unsigned band = 0; band < 3; ++band)
-            context->CopySubresourceRegion(staging[eye].Get(), 0, band, 0, 0,
-                                           sources[eye].Get(), 0, &bounds[eye][band]);
-    uint32_t index{};
-    uncertain = !Snapshot(index) || index != frame;
+        context->CopySubresourceRegion(staging[eye].Get(), 0, 0, 0, 0, sources[eye].Get(), 0, nullptr);
+    afterCopies = 0;
+    uncertain = !Snapshot(afterCopies) || afterCopies != frame;
     context->End(fence.Get());
     context->Flush();
     copied = true;
@@ -99,26 +96,43 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
     if (completed != S_OK || !done) return uncertain ? Result::Held : Result::Pending;
     copied = false;
     uint32_t index{};
-    Evidence captured{pid, frame, sourceFrame, {}};
+    Evidence captured{pid, frame, afterCopies, 0, sourceFrame, width, height, {format[0], format[1]}, {}, {}};
     bool accepted = !uncertain && Snapshot(index) && frame == index;
     for (unsigned eye = 0; accepted && eye < 2; ++eye) {
+        auto& pixels = captured.pixels[eye];
+        try { pixels.resize(static_cast<size_t>(width) * height * 4); }
+        catch (...) { accepted = false; break; }
         D3D11_MAPPED_SUBRESOURCE bytes{};
         if (FAILED(context->Map(staging[eye].Get(), 0, D3D11_MAP_READ, 0, &bytes))) {
             accepted = false;
             break;
         }
         const auto* p = static_cast<const uint8_t*>(bytes.pData);
-        if (!p || bytes.RowPitch < 12) accepted = false;
-        else for (unsigned band = 0; band < 3; ++band, p += 4)
-            if (format[eye] == DXGI_FORMAT_B8G8R8A8_UNORM)
-                captured.rgba[eye][band] = {p[2], p[1], p[0], p[3]};
-            else captured.rgba[eye][band] = {p[0], p[1], p[2], p[3]};
+        if (!p || bytes.RowPitch < width * 4) accepted = false;
+        else {
+            const bool bgra = format[eye] == DXGI_FORMAT_B8G8R8A8_UNORM;
+            for (unsigned row = 0; row < height; ++row) {
+                const auto* input = p + static_cast<size_t>(row) * bytes.RowPitch;
+                auto* output = pixels.data() + static_cast<size_t>(row) * width * 4;
+                for (unsigned column = 0; column < width; ++column, input += 4, output += 4) {
+                    output[0] = input[bgra ? 2 : 0];
+                    output[1] = input[1];
+                    output[2] = input[bgra ? 0 : 2];
+                    output[3] = input[3];
+                }
+            }
+            for (unsigned band = 0; band < 3; ++band) {
+                const auto column = (2 * band + 1) * width / 6;
+                const auto* sample = pixels.data() + (static_cast<size_t>(height / 2) * width + column) * 4;
+                captured.rgba[eye][band] = {sample[0], sample[1], sample[2], sample[3]};
+            }
+        }
         context->Unmap(staging[eye].Get(), 0);
     }
-    accepted = accepted && Snapshot(index) && frame == index && MatchPixels(sourceFrame, captured);
+    accepted = accepted && Snapshot(captured.afterRead) && frame == captured.afterRead && MatchPixels(sourceFrame, captured);
     Release();
     if (!accepted) return Result::Refused;
-    evidence = captured;
+    evidence = std::move(captured);
     return Result::Complete;
 }
 

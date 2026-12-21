@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 #include <array>
 #include <chrono>
+#include <vector>
 
 namespace ugevr::d3d12 {
 
@@ -14,8 +15,11 @@ class OpenVRD3D12Mirror final {
 public:
     enum class Result { Refused, Pending, Complete, Held };
     struct Evidence {
-        uint32_t process, presentedIndex;
+        uint32_t process, presentedIndex, afterCopies, afterRead;
         OpenVRFrame source;
+        uint32_t width, height;
+        std::array<DXGI_FORMAT, 2> formats;
+        std::array<std::vector<uint8_t>, 2> pixels; // tightly packed RGBA8
         std::array<std::array<std::array<uint8_t, 4>, 3>, 2> rgba;
     };
 
@@ -48,7 +52,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Query> fence;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> sources[2], staging[2];
     DXGI_FORMAT format[2]{};
-    uint32_t pid{}, frame{};
+    uint32_t pid{}, frame{}, afterCopies{}, width{}, height{};
     OpenVRFrame sourceFrame{};
     std::chrono::steady_clock::time_point deadline;
     bool copied = false, uncertain = false;

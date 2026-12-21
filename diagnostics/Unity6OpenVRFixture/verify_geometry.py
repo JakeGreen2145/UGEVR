@@ -1,4 +1,5 @@
 """Replay signed disparity from independently pinned full-eye geometry captures."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -24,7 +25,8 @@ def _fields(pairs):
 
 def _key(key):
     return (type(key) is dict and set(key) == {"generation", "frame", "revision", "present"}
-            and all(type(value) is int and 0 < value < 2**64 - 1 for value in key.values()))
+            and all(type(value) is int and 0 < value < 2**64 - 1 for value in key.values())
+            and key["generation"] <= 254 and key["frame"] <= 250)
 
 
 def _pair(points):
@@ -45,21 +47,40 @@ def _centers(data, width):
     return {name: (x / size, y / size) for name, (x, y, size) in sums.items()}
 
 
+def _verify_tags(image, width, height, key, eye):
+    generation, frame = key["generation"], key["frame"]
+    for band in range(3):
+        column = (2 * band + 1) * width // 6
+        offset = (height // 2 * width + column) * 4
+        expected = (255, generation, frame + band, 255) if eye == "left" else (
+            generation, 255, frame + 2 - band, 255)
+        if image[offset:offset + 4] != bytes(expected):
+            raise ValueError("wrong in-image frame or eye tag: " + eye)
+
+
 def verify(root, capture_sha256, reference_sha256):
     """Check geometry only. Reference projections need an independent producer."""
     root = Path(root)
     capture = json.loads(_read(root / "capture.json", capture_sha256, 4096), object_pairs_hook=_fields)
     reference = json.loads(_read(root / "reference.json", reference_sha256, 4096), object_pairs_hook=_fields)
     if (type(capture) is not dict or type(reference) is not dict or
-            set(capture) != {"key", "width", "height", "eyes"} or
-            set(reference) != {"key", "width", "height", "projected"} or
+            set(capture) != {"key", "width", "height", "eyes", "formats", "storage", "afterCopies", "afterRead"} or
+            set(reference) != {"key", "width", "height", "projected", "formats"} or
             not _key(capture["key"]) or capture["key"] != reference["key"] or
             not _key(reference["key"])):
         raise ValueError("geometry capture and independent projection frame differ")
+    if any(type(capture[name]) is not int or capture[name] != capture["key"]["present"]
+           for name in ("afterCopies", "afterRead")):
+        raise ValueError("mirror presentation changed during capture")
     width, height = capture["width"], capture["height"]
-    if (type(width) is not int or type(height) is not int or not 4 <= width <= 2048 or
+    if (type(width) is not int or type(height) is not int or not 6 <= width <= 2048 or
             not 4 <= height <= 2048 or (width, height) != (reference["width"], reference["height"])):
         raise ValueError("invalid geometry extent")
+    formats = capture["formats"]
+    if (capture["storage"] != "RGBA8" or type(formats) is not dict or
+            set(formats) != {"left", "right"} or formats != reference["formats"] or
+            any(type(value) is not int or value not in (28, 87) for value in formats.values())):
+        raise ValueError("invalid active mirror format")
     pins, projected = capture["eyes"], reference["projected"]
     if (type(pins) is not dict or type(projected) is not dict or
             set(pins) != {"left", "right"} or set(projected) != {"left", "right"}):
@@ -70,6 +91,7 @@ def verify(root, capture_sha256, reference_sha256):
         image = _read(root / (eye + ".rgba"), pins[eye], count)
         if len(image) != count:
             raise ValueError("incomplete eye geometry")
+        _verify_tags(image, width, height, capture["key"], eye)
         observed[eye] = _centers(image, width)
         points = projected[eye]
         if type(points) is not dict or set(points) != set(MARKERS):
@@ -83,3 +105,15 @@ def verify(root, capture_sha256, reference_sha256):
             any(abs(observed["left"][name][1] - observed["right"][name][1]) > 1 for name in MARKERS)):
         raise ValueError("missing signed depth-dependent stereo disparity")
     return {"key": capture["key"], "signedDisparityPx": disparity, "openVRQualified": False}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--capture-sha256", required=True)
+    parser.add_argument("--reference-sha256", required=True)
+    args = parser.parse_args()
+    try:
+        print(json.dumps(verify(args.root, args.capture_sha256, args.reference_sha256)))
+    except (OSError, ValueError) as error:
+        parser.error(str(error))

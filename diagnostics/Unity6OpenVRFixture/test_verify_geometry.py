@@ -14,13 +14,21 @@ class GeometryReplay(unittest.TestCase):
         left = dict(near=[19.5, 8.5], far=[13.5, 19.5])
         right = dict(near=[12.5, 8.5], far=[10.5, 19.5])
 
-        def image(points):
+        formats = dict(left=28, right=87)
+
+        def image(points, eye, tag_key):
             result = bytearray(width * height * 4)
             for name, (x, y) in points.items():
                 for row in range(int(y), int(y) + 2):
                     for column in range(int(x), int(x) + 2):
                         start = (row * width + column) * 4
                         result[start:start + 4] = MARKERS[name]
+            for band in range(3):
+                column = (2 * band + 1) * width // 6
+                start = (height // 2 * width + column) * 4
+                gen, frame = tag_key["generation"], tag_key["frame"]
+                pixel = (255, gen, frame + band, 255) if eye == "left" else (gen, 255, frame + 2 - band, 255)
+                result[start:start + 4] = bytes(pixel)
             return result
 
         with tempfile.TemporaryDirectory() as directory:
@@ -30,10 +38,12 @@ class GeometryReplay(unittest.TestCase):
                 (root / name).write_bytes(data)
                 return hashlib.sha256(data).hexdigest()
 
-            def replay(actual, reference, capture_key=key):
-                eye_hashes = {eye: write(eye + ".rgba", image(points)) for eye, points in actual.items()}
-                capture = dict(key=capture_key, width=width, height=height, eyes=eye_hashes)
-                projected = dict(key=key, width=width, height=height, projected=reference)
+            def replay(actual, reference, capture_key=key, tag_key=key, capture_formats=formats, after_read=None):
+                eye_hashes = {eye: write(eye + ".rgba", image(points, eye, tag_key)) for eye, points in actual.items()}
+                present = capture_key["present"]
+                capture = dict(key=capture_key, width=width, height=height, eyes=eye_hashes, formats=capture_formats,
+                               storage="RGBA8", afterCopies=present, afterRead=present if after_read is None else after_read)
+                projected = dict(key=key, width=width, height=height, projected=reference, formats=formats)
                 return verify(root, write("capture.json", json.dumps(capture).encode()),
                               write("reference.json", json.dumps(projected).encode()))
 
@@ -45,6 +55,14 @@ class GeometryReplay(unittest.TestCase):
                 replay(dict(left=right, right=left), original)
             with self.assertRaisesRegex(ValueError, "frame differ"):
                 replay(original, original, dict(key, present=81))
+            with self.assertRaisesRegex(ValueError, "in-image frame"):
+                replay(original, original, tag_key=dict(key, frame=18))
+            with self.assertRaisesRegex(ValueError, "in-image frame"):
+                replay(original, original, tag_key=dict(key, generation=3))
+            with self.assertRaisesRegex(ValueError, "active mirror format"):
+                replay(original, original, capture_formats=dict(left=87, right=87))
+            with self.assertRaisesRegex(ValueError, "presentation changed"):
+                replay(original, original, after_read=81)
             flat = dict(left=left, right=left)
             with self.assertRaisesRegex(ValueError, "signed depth-dependent"):
                 replay(flat, flat)
