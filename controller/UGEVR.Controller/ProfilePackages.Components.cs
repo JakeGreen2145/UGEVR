@@ -61,7 +61,13 @@ internal static partial class ProfilePackages
     static void DescribeComponents(Package package, Dictionary<string, string> output)
     {
         var components = package.Components!;
-        output["executable_components"] = string.Join(",", components.Select(component => component.Kind));
+        if (components.Length == 1) output["executable_components"] = components[0].Kind;
+        else
+        {
+            var kinds = new string[components.Length];
+            for (int i = 0; i < components.Length; i++) kinds[i] = components[i].Kind;
+            output["executable_components"] = string.Join(",", kinds);
+        }
         output["package_sha256"] = package.ArchiveDigest!;
         output["publisher_trust"] = "unverified";
         output["execution_authorized"] = "false";
@@ -173,8 +179,14 @@ internal static partial class ProfilePackages
         Directory.CreateDirectory(store.GameDirectory);
         using var lease = LockShared(store);
         var reviewed = Load(store, archive, targetBuild);
-        var component = reviewed.Components?.SingleOrDefault(entry => entry.Kind == kind)
-            ?? throw new FormatException("Requested component is absent. Inspect the package again.");
+        Component? component = null;
+        if (reviewed.Components != null)
+        {
+            foreach (var entry in reviewed.Components)
+                if (entry.Kind == kind) { component = entry; break; }
+        }
+        if (component == null)
+            throw new FormatException("Requested component is absent. Inspect the package again.");
         var savedSelection = ReadSelection(record);
         var priorRecord = savedSelection == null ? null : FlatYaml.Parse(savedSelection);
         var generation = SelectionGeneration(priorRecord);
