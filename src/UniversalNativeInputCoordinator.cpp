@@ -84,10 +84,28 @@ void UniversalNativeInputCoordinator::ApplyEffectiveConfigsLocked() noexcept {
         break;
     }
 
+    const bool wasXInputEnabled = xinputEnabled_;
+    const bool wasUnityEnabled = unityInputEnabled_;
+    xinputEnabled_ = (xCfg.mode != XInputFallbackMode::Disabled);
+    rawInputEnabled_ = rCfg.enabled;
+    unityInputEnabled_ = uCfg.enabled;
+    if (!unityInputEnabled_ && wasUnityEnabled) {
+        unityInputDrainFrames_ = 2;
+    }
+
     xinput_.Configure(xCfg);
     rawInput_.Configure(rCfg);
     unityInput_.Configure(uCfg);
     unityInput_.SetSixDofOwnership(ownership_);
+
+    if (hasVrState_) {
+        if (xinputEnabled_ && !wasXInputEnabled) {
+            xinput_.UpdateVrState(lastVrState_);
+        }
+        if (unityInputEnabled_ && !wasUnityEnabled) {
+            unityInput_.UpdateVrState(lastVrState_);
+        }
+    }
 }
 
 void UniversalNativeInputCoordinator::Configure(const UniversalInputConfig& config) noexcept {
@@ -112,19 +130,32 @@ void UniversalNativeInputCoordinator::UpdateVrControllers(
     const VrControllerPairState& state,
     float deltaSeconds) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
-    xinput_.UpdateVrState(state);
+    lastVrState_ = state;
+    hasVrState_ = true;
 
-    RawInputVrSnapshot rawSnap{};
-    rawSnap.left = ToRawHand(state.left);
-    rawSnap.right = ToRawHand(state.right);
-    rawSnap.deltaSeconds = deltaSeconds;
-    rawInput_.UpdateVrState(rawSnap);
+    if (xinputEnabled_) {
+        xinput_.UpdateVrState(state);
+    }
 
-    unityInput_.UpdateVrState(state);
+    if (rawInputEnabled_) {
+        RawInputVrSnapshot rawSnap{};
+        rawSnap.left = ToRawHand(state.left);
+        rawSnap.right = ToRawHand(state.right);
+        rawSnap.deltaSeconds = deltaSeconds;
+        rawInput_.UpdateVrState(rawSnap);
+    }
+
+    if (unityInputEnabled_) {
+        unityInput_.UpdateVrState(state);
+    }
 }
 
 void UniversalNativeInputCoordinator::BeginUnityFrame(float deltaSeconds) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!unityInputEnabled_) {
+        if (unityInputDrainFrames_ == 0) return;
+        unityInputDrainFrames_--;
+    }
     unityInput_.BeginUnityFrame(deltaSeconds);
 }
 

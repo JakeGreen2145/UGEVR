@@ -68,6 +68,12 @@ private:
     mutable std::mutex mutex_;
     UniversalInputConfig config_{};
     SixDofAttachmentOwnership ownership_{};
+    VrControllerPairState lastVrState_{};
+    bool hasVrState_ = false;
+    bool xinputEnabled_ = false;
+    bool rawInputEnabled_ = false;
+    bool unityInputEnabled_ = false;
+    uint8_t unityInputDrainFrames_ = 0;
     uint32_t effectiveXInputSuppression_ = SuppressNone;
     uint32_t effectiveRawInputSuppression_ = RawSuppressNone;
 
