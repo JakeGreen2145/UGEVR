@@ -15,6 +15,7 @@ namespace Ugevr
         public readonly int VolumeHazardsRegistered;
         public readonly int RendererFeaturesInspected;
         public readonly int RendererFeatureHazardsRegistered;
+        public int RendererFeaturesScanned => RendererFeaturesInspected;
         public readonly int PostFxRegisteredTargets;
         public readonly int PostFxActiveSuppressed;
         public readonly int PostFxGameMutatedCount;

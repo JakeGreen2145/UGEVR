@@ -8,6 +8,7 @@ namespace Ugevr
     {
         public const string EnvEnableCoordinator = "UGEVR_SRP_COORDINATOR";
         public const string EnvNeutralizePostFx = "UGEVR_SRP_NEUTRALIZE_POSTFX";
+        public const string EnvPostFxAlias = "UGEVR_SRP_POSTFX";
         public const string EnvSharedStereoCulling = "UGEVR_SRP_SHARED_CULLING";
         public const string EnvStereoShadowReuse = "UGEVR_SRP_SHADOW_REUSE";
 
@@ -40,7 +41,10 @@ namespace Ugevr
             Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
             bool enabled = ParseEnvOverride(env(EnvEnableCoordinator), configEnabled);
             if (!enabled) return Disabled;
-            bool postFx = ParseEnvOverride(env(EnvNeutralizePostFx), configNeutralizePostFx);
+            string postFxRaw = env(EnvNeutralizePostFx);
+            if (string.IsNullOrEmpty(postFxRaw))
+                postFxRaw = env(EnvPostFxAlias);
+            bool postFx = ParseEnvOverride(postFxRaw, configNeutralizePostFx);
             bool sharedCull = ParseEnvOverride(env(EnvSharedStereoCulling), configSharedCulling);
             bool shadowReuse = ParseEnvOverride(env(EnvStereoShadowReuse), configShadowReuse);
             return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse);
@@ -254,6 +258,7 @@ namespace Ugevr
         long rollbackCount;
         long faultCount;
         int scannedCameraId;
+        int scannedPipelineChangeCount;
         bool hasScannedCamera;
         SrpVolumeScanSummary lastVolumeScan;
         SrpRendererFeatureScanSummary lastRendererFeatureScan;
@@ -274,16 +279,27 @@ namespace Ugevr
         // Volume scanning cannot guarantee scene-wide dynamic Volume or RendererFeature coverage.
         public bool HasVerifiedUrpPostFxNeutralization => false;
 
-        // Diagnostic indicator: true only when at least one non-empty Volume profile with
-        // registered hazards is actively suppressed inside the current eye scope without mutations.
+        // Diagnostic indicator: true only when at least one non-empty Volume profile has
+        // a VolumeComponent actually suppressed inside the current eye scope without mutations.
         public bool HasActiveVolumeNeutralization =>
             Active &&
             lastVolumeScan.Succeeded &&
             lastVolumeScan.ProfilesScanned > 0 &&
-            lastVolumeScan.HazardsRegistered > 0 &&
             coordinator.IsEyeActive &&
             postFx != null &&
             postFx.IsInScope &&
+            postFx.CountActiveSuppressedByKind(PostFxTargetKind.VolumeComponent) > 0 &&
+            postFx.GetReport().GameMutatedCount == 0;
+
+        // Diagnostic indicator: true only when at least one ScriptableRendererFeature is
+        // actually suppressed inside the current eye scope without mutations.
+        public bool HasActiveRendererFeatureNeutralization =>
+            Active &&
+            lastRendererFeatureScan.Succeeded &&
+            coordinator.IsEyeActive &&
+            postFx != null &&
+            postFx.IsInScope &&
+            postFx.CountActiveSuppressedByKind(PostFxTargetKind.RendererFeature) > 0 &&
             postFx.GetReport().GameMutatedCount == 0;
 
         public string LastFaultMessage { get; private set; }
@@ -668,10 +684,14 @@ namespace Ugevr
         void EnsureCameraPostFxScanned(Camera camera)
         {
             if (postFx == null) return;
+            coordinator.Chokepoint.PollPipelineChange();
             int id = camera.GetInstanceID();
-            if (hasScannedCamera && scannedCameraId == id) return;
+            int pipelineChanges = coordinator.Chokepoint.PipelineChangeCount;
+            if (hasScannedCamera && scannedCameraId == id && scannedPipelineChangeCount == pipelineChanges)
+                return;
             hasScannedCamera = true;
             scannedCameraId = id;
+            scannedPipelineChangeCount = pipelineChanges;
             postFx.Clear();
 
             scratchBehaviours.Clear();

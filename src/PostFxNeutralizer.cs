@@ -843,6 +843,28 @@ namespace Ugevr
             return firstCleanupException;
         }
 
+        public int CountActiveSuppressedByKind(PostFxTargetKind kind)
+        {
+            if (kind == PostFxTargetKind.ShaderMaterial)
+            {
+                int matCount = 0;
+                for (int i = 0; i < materialParams.Count; ++i)
+                {
+                    if (materialParams[i].SuppressedInScope) ++matCount;
+                }
+                return matCount;
+            }
+
+            int count = 0;
+            for (int i = 0; i < toggles.Count; ++i)
+            {
+                var e = toggles[i];
+                if (e.SuppressedInScope && e.Accessor != null && e.Accessor.Kind == kind)
+                    ++count;
+            }
+            return count;
+        }
+
         public PostFxNeutralizationReport GetReport()
         {
             int suppressed = 0;
