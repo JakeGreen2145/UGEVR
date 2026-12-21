@@ -41,19 +41,30 @@ namespace Ugevr
             try {return Read(system,clock,profile);}
             catch(Exception error) {return new RewiredPairSample {UnavailableReason="paired_reader_exception:"+error.GetType().FullName};}
         }
+        static readonly uint ControllerStateSize=(uint)Marshal.SizeOf(typeof(VRControllerState_t));
+        static readonly int[] ObservedExpected={2,3,3,0,0};
+        static readonly int[] DeclaredExpected={2,3,0,0,0};
+        [ThreadStatic] static StringBuilder textBuffer;
         static bool Finite(double value) {return !Double.IsNaN(value) && !Double.IsInfinity(value);}
+        static bool Finite(float value) {return !Single.IsNaN(value) && !Single.IsInfinity(value);}
+        static bool FiniteMatrix(HmdMatrix34_t m)
+        {
+            return Finite(m.m0) && Finite(m.m1) && Finite(m.m2) && Finite(m.m3) &&
+                   Finite(m.m4) && Finite(m.m5) && Finite(m.m6) && Finite(m.m7) &&
+                   Finite(m.m8) && Finite(m.m9) && Finite(m.m10) && Finite(m.m11);
+        }
         static bool Context(CVRSystem system,ETrackedControllerRole role,uint index)
         {return index<OpenVR.k_unMaxTrackedDeviceCount && system.GetTrackedDeviceIndexForControllerRole(role)==index && system.GetTrackedDeviceClass(index)==ETrackedDeviceClass.Controller && system.GetControllerRoleForTrackedDeviceIndex(index)==role;}
         static bool Text(CVRSystem system,uint index,ETrackedDeviceProperty property,out string value)
         {
-            value=null;var text=new StringBuilder(257);var error=ETrackedPropertyError.TrackedProp_Success;
+            value=null;var text=textBuffer??(textBuffer=new StringBuilder(257));text.Length=0;var error=ETrackedPropertyError.TrackedProp_Success;
             uint needed=system.GetStringTrackedDeviceProperty(index,property,text,257,ref error);
             if(error!=ETrackedPropertyError.TrackedProp_Success || needed==0 || needed>257 || text.Length==0 || text.Length>256) return false;
             value=text.ToString();return true;
         }
         static bool Metadata(CVRSystem system,uint index,bool declared)
         {
-            int[] expected={2,3,declared?0:3,0,0};bool valid=true;
+            int[] expected=declared?DeclaredExpected:ObservedExpected;bool valid=true;
             for(int i=0;i<5;++i)
             {
                 var error=ETrackedPropertyError.TrackedProp_Success;
@@ -74,9 +85,8 @@ namespace Ugevr
         static bool Joint(CVRSystem system,ref RewiredHandSample hand)
         {
             var state=new VRControllerState_t();var pose=new TrackedDevicePose_t();
-            if(!system.GetControllerStateWithPose(ETrackingUniverseOrigin.TrackingUniverseStanding,hand.Index,ref state,(uint)Marshal.SizeOf(typeof(VRControllerState_t)),ref pose) || !pose.bDeviceIsConnected || !pose.bPoseIsValid) return false;
-            var m=pose.mDeviceToAbsoluteTracking;
-            foreach(float v in new[]{m.m0,m.m1,m.m2,m.m3,m.m4,m.m5,m.m6,m.m7,m.m8,m.m9,m.m10,m.m11}) if(!Finite(v)) return false;
+            if(!system.GetControllerStateWithPose(ETrackingUniverseOrigin.TrackingUniverseStanding,hand.Index,ref state,ControllerStateSize,ref pose) || !pose.bDeviceIsConnected || !pose.bPoseIsValid) return false;
+            if(!FiniteMatrix(pose.mDeviceToAbsoluteTracking)) return false;
             if(!Finite(state.rAxis0.x) || !Finite(state.rAxis0.y) || Math.Abs(state.rAxis0.x)>1 || Math.Abs(state.rAxis0.y)>1) return false;
             if(hand.Role==ETrackedControllerRole.RightHand && (!Finite(state.rAxis1.x) || state.rAxis1.x<0 || state.rAxis1.x>1)) return false;
             hand.Packet=state.unPacketNum;hand.Pressed=state.ulButtonPressed;hand.X=state.rAxis0.x;hand.Y=state.rAxis0.y;hand.Trigger=hand.Role==ETrackedControllerRole.RightHand?state.rAxis1.x:0;return true;
