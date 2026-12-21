@@ -7,6 +7,7 @@ static class NativeInputRuntimeHostChecks
     private sealed class MockTransport : INativeInputAbiTransport
     {
         public bool ThrowOnCall;
+        public bool ThrowMissingDiagnosticsExport;
         public int ReturnStatus = 0;
         public uint ActiveProfile;
         public uint ActiveSixDof;
@@ -51,6 +52,7 @@ static class NativeInputRuntimeHostChecks
         public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics)
         {
             if (ThrowOnCall) throw new DllNotFoundException("missing");
+            if (ThrowMissingDiagnosticsExport) throw new EntryPointNotFoundException("UgevrInput_ReadDiagnostics");
             diagnostics.Profile = ActiveProfile;
             diagnostics.ActiveXInputSuppressionMask = ActiveSixDof;
             diagnostics.PendingRawInputEvents = (ulong)UpdateCalls;
@@ -190,5 +192,25 @@ static class NativeInputRuntimeHostChecks
             "No further native calls after fault");
         assert(faultInfos.Count == 2 && faultInfos[1].Contains("NATIVE_INPUT_SHUTDOWN"),
             "Fault emits shutdown diagnostic");
+
+        // 6. Missing diagnostics export during Shutdown must NOT skip native Reset().
+        var partialTransport = new MockTransport { ThrowMissingDiagnosticsExport = true };
+        var partialInfos = new List<string>();
+        var partialWarns = new List<string>();
+        var partialBridge = new NativeInputCoordinatorBridge(true, partialTransport);
+        var partialHost = new NativeInputRuntimeHost(
+            NativeInputRoutingConfig.Resolve("kbm", null),
+            partialBridge,
+            source,
+            partialInfos.Add,
+            partialWarns.Add);
+        assert(partialHost.Start(), "Partial-export host starts");
+        assert(partialTransport.ActiveProfile == (uint)NativeInputRoutingProfile.KeyboardMouseOnly,
+            "Routing profile active before shutdown");
+        partialHost.Shutdown("game_lifecycle_end");
+        assert(partialTransport.ResetCalls == 1 && partialTransport.ActiveProfile == 0u,
+            "Shutdown still calls native Reset() when ReadDiagnostics export is missing");
+        assert(!partialBridge.Available && partialBridge.LastStatus == -5,
+            "Missing diagnostics export preserves unavailable/fault status after Reset()");
     }
 }

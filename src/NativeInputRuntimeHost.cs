@@ -192,11 +192,14 @@ namespace Ugevr
 
             ulong pendingRaw = 0UL;
             int lastStatus = bridge != null ? bridge.LastStatus : -5;
-            if (bridge != null && bridge.Available)
+            if (bridge != null)
             {
-                NativeInputDiagnostics diag;
-                if (bridge.TryReadDiagnostics(out diag))
-                    pendingRaw = diag.PendingRawInputEvents;
+                if (bridge.Available)
+                {
+                    NativeInputDiagnostics diag;
+                    if (bridge.TryReadDiagnostics(out diag))
+                        pendingRaw = diag.PendingRawInputEvents;
+                }
                 bridge.Reset();
                 lastStatus = bridge.LastStatus;
             }
