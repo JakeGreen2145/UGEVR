@@ -157,11 +157,12 @@ internal sealed class SceneEntry
             Command("pose.txt", "0.15 1.7 0 0 0 0\n");
             poseCommanded = true;
         }
-        else if (input.Moved == 1 && !handCommanded)
+        else if (input.Moved == 1 && input.Pressed == 0 && !handCommanded)
         {
             Command("hands.txt", GetTickCount64().ToString(CultureInfo.InvariantCulture) +
                 " 400 0 0 0 0 1 0 0\n");
             handCommanded = true;
+            UnityEngine.Debug.Log("UGEVR_D3D12_COMPOUND right trigger pulse issued");
         }
         UnityEngine.Debug.Log(String.Format(CultureInfo.InvariantCulture,
             "UGEVR_D3D12_COMPOUND input frame={0} raw={1:R} relative={2:R} pressed={3} moved={4} recentered={5} released={6}",
@@ -355,6 +356,8 @@ internal sealed class SceneEntry
             }
             Require(state.Generation == frame.Generation && UgevrSceneCurrent() == compositor, "Scene changed before observation");
             if (!ModuleObserved()) return null;
+            if (explicitTiming)
+                Require(UgevrSceneEnableExplicitTiming() == 1, "explicit application timing mode refused");
             PacePair();
             attempted = true;
             warmupClock = Stopwatch.StartNew();
@@ -387,12 +390,11 @@ internal sealed class SceneEntry
                 Require(UgevrScenePresentation(out presentation) == 1, "warmup presentation unavailable");
                 if (explicitTiming)
                 {
-                    int timingCode = -1;
-                    if (frame.Number > 1)
-                        Require(UgevrSceneTimingReceipt(frame.Number, out timingCode) == 1 &&
-                            timingCode == 0, "explicit timing receipt refused");
+                    int timingCode;
+                    Require(UgevrSceneTimingReceipt(frame.Number, out timingCode) == 1 &&
+                        timingCode == 0, "explicit timing/handoff receipt refused");
                     UnityEngine.Debug.Log(String.Format(CultureInfo.InvariantCulture,
-                        "UGEVR_D3D12_TIMING frame={0} explicitCode={1} preValid={2} preIndex={3} prePresents={4} preTime={5:R} postValid={6} postIndex={7} postPresents={8} postTime={9:R}",
+                        "UGEVR_D3D12_TIMING frame={0} explicitCode={1} applicationHandoff=1 preValid={2} preIndex={3} prePresents={4} preTime={5:R} postValid={6} postIndex={7} postPresents={8} postTime={9:R}",
                         frame.Number, timingCode, beforeWait.Timing, beforeWait.Index, beforeWait.Presents, beforeWait.SystemTime,
                         presentation.Timing, presentation.Index, presentation.Presents, presentation.SystemTime));
                 }
@@ -442,8 +444,6 @@ internal sealed class SceneEntry
             Require(Scheduler.ParkWarmup(frame), "warmup custody transfer refused");
             textures = UnityD3D12FixtureTextures.Allocate(next.Generation);
             Require(textures != null, "typed Scene textures");
-            if (explicitTiming && next.Number == 2)
-                Require(UgevrSceneEnableExplicitTiming() == 1, "explicit timing mode refused");
             frame = next;
             PacePair();
             submitted = false;
@@ -458,7 +458,13 @@ internal sealed class SceneEntry
             Presentation timing;
             Require(UgevrScenePresentation(out timing) == 1, "scored presentation unavailable");
             if (!timing.Ready(priorPresent) && elapsed < 66) return null;
-            Require(UgevrScenePace() == 1, "scored wait-only handoff refused");
+            if (explicitTiming)
+            {
+                Require(UgevrSceneTimingReceipt(frame.Number, out int code) == 1 && code == 0,
+                    "scored explicit timing/handoff receipt refused");
+                UnityEngine.Debug.Log("UGEVR_D3D12_TIMING frame=65 explicitCode=0 applicationHandoff=1");
+            }
+            else Require(UgevrScenePace() == 1, "scored wait-only handoff refused");
             UnityEngine.Debug.Log(String.Format(CultureInfo.InvariantCulture,
                 "UGEVR_D3D12_SCENE handoff nonce={0} generation={1} frame=65 priorPresent={2} wait=0",
                 nonce, frame.Generation, priorPresent));

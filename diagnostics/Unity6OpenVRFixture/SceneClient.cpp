@@ -7,7 +7,7 @@ using namespace ugevr::d3d12;
 
 namespace {
 std::atomic<vr::IVRCompositor*> explicitTimingRuntime{};
-std::atomic<uint64_t> explicitTimingFrame{};
+std::atomic<uint64_t> explicitTimingFrame{}, handedOffFrame{};
 std::atomic<int> explicitTimingCode{-1};
 constexpr wchar_t loaderPath[] =
     LR"(X:\UGEVR\private-runtime-candidates\SteamVR-il2cpp-provider-free\bin\win64\openvr_api.dll)";
@@ -61,13 +61,23 @@ void SceneRecordTiming(OpenVRFrame frame, int code) noexcept {
     explicitTimingFrame.store(frame.number, std::memory_order_release);
 }
 
+void SceneCompleteExplicitPair(vr::IVRCompositor* runtime, OpenVRFrame frame) noexcept {
+    if (!SceneUsesExplicitTiming(runtime) ||
+        explicitTimingFrame.load(std::memory_order_acquire) != frame.number ||
+        explicitTimingCode.load(std::memory_order_relaxed) != vr::VRCompositorError_None ||
+        handedOffFrame.load(std::memory_order_relaxed) >= frame.number) return;
+    // Serialized queue issuer, after the last GPU work for this eye pair.
+    runtime->PostPresentHandoff();
+    handedOffFrame.store(frame.number, std::memory_order_release);
+}
+
 #define SCENE extern "C" __declspec(dllexport)
 
 SCENE int UgevrSceneEnableExplicitTiming() {
     auto& state = State();
     if (!OnIssuer(state) || !Current(state) || !state.compositor ||
         explicitTimingRuntime.load(std::memory_order_relaxed)) return 0;
-    state.compositor->SetExplicitTimingMode(vr::VRCompositorTimingMode_Explicit_RuntimePerformsPostPresentHandoff);
+    state.compositor->SetExplicitTimingMode(vr::VRCompositorTimingMode_Explicit_ApplicationPerformsPostPresentHandoff);
     explicitTimingRuntime.store(state.compositor, std::memory_order_release);
     return Current(state) ? 1 : 0;
 }
@@ -75,6 +85,7 @@ SCENE int UgevrSceneEnableExplicitTiming() {
 SCENE int UgevrSceneTimingReceipt(uint64_t frame, int* code) {
     auto& state = State();
     if (!code || !OnIssuer(state) || !Current(state) ||
+        handedOffFrame.load(std::memory_order_acquire) != frame ||
         explicitTimingFrame.load(std::memory_order_acquire) != frame) return 0;
     *code = explicitTimingCode.load(std::memory_order_relaxed);
     return 1;

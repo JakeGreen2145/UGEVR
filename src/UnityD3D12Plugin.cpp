@@ -12,6 +12,7 @@ using namespace ugevr::d3d12;
 #ifdef UGEVR_FIXTURE_SCENE
 bool SceneUsesExplicitTiming(vr::IVRCompositor*) noexcept;
 void SceneRecordTiming(OpenVRFrame, int) noexcept;
+void SceneCompleteExplicitPair(vr::IVRCompositor*, OpenVRFrame) noexcept;
 #endif
 
 namespace {
@@ -124,6 +125,10 @@ Result RenderOpenVR(int id) {
                 ? *report.transfer : Result::InvalidBinding;
         }
     }
+#ifdef UGEVR_FIXTURE_SCENE
+    if (report.status == SubmissionStatus::Submitted)
+        SceneCompleteExplicitPair(runtime, frame);
+#endif
     outcome.status = report.status;
     if (report.left) outcome.left = static_cast<int>(*report.left);
     if (report.right) outcome.right = static_cast<int>(*report.right);
