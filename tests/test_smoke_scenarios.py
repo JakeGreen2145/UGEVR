@@ -1,16 +1,20 @@
+import hashlib
 import json
 from pathlib import Path
+import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
 import numpy as np
+from PIL import Image
 
 from diagnostics.run_smoke import FILES, Smoke, check_deployed_files, hashes, package_identity
 from diagnostics.replay_tracking import check as check_tracking_replay
 from diagnostics.smoke_scenarios import (check_canvas_contexts, check_input_lifecycle, check_outer_release, check_outer_restart, check_placement,
-                                         check_title, check_tracking_pause, selected, verify_submissions, pose_wait_metrics,
+                                         check_title, check_tracking_pause, firewatch, selected, verify_submissions, pose_wait_metrics,
                                          player_shutdown, verify_shutdown)
 from diagnostics.verify_live_tracking import fixture_rotation
 
@@ -384,6 +388,50 @@ class SmokeChecks(unittest.TestCase):
         title[:, 30:47] = 0
         with self.assertRaises(ValueError):
             selected(title, 1, False)
+
+    @unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell required")
+    def test_firewatch_forwards_digest_of_inspected_bytes_to_powershell(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            run = Smoke("Firewatch", base, base, base)
+            folder = run.folder
+            images = folder / "UnityVR-evidence"
+            images.mkdir(parents=True)
+            (folder / "session.yaml").write_text(
+                'profile_game_id: "steam:383870"\nexecutable: "C:\\fixture\\Firewatch.exe"\n')
+            (folder / "prime.frame").write_text("7\n")
+            (folder / "pulses.txt").write_text("prime\n")
+            (images / "capture-diagnostics-7.json").write_text(json.dumps(
+                dict(selectedCamera="Main Camera", applicationFocused=True)))
+            run.log = folder / "test.log"
+            run.log.write_text("fixture controller is inactive")
+            left = images / "eye-0-7.png"
+            Image.new("RGB", (2, 2), "black").save(left)
+            Image.new("RGB", (2, 2), "black").save(images / "eye-1-7.png")
+            inspected = left.read_bytes()
+            digest = hashlib.sha256(inspected).hexdigest()
+
+            def invoke(*argv, timeout):
+                if "-HighlightedContinueFrame" not in argv:
+                    return  # Priming evidence is supplied by this fixture.
+                self.assertEqual(argv[argv.index("-HighlightedContinueSha256") + 1], digest)
+                result = subprocess.run([argv[0], "-ExecutionPolicy", "Bypass", *map(str, argv[1:])],
+                                        capture_output=True, text=True, timeout=15)
+                self.assertNotEqual(result.returncode, 0)
+                raise ValueError(result.stderr)
+
+            for changed, error in ((False, "Expected the initial controller admission"),
+                                   (True, "frame SHA-256 is missing or differs")):
+                with self.subTest(changed=changed):
+                    left.write_bytes(inspected)
+                    with patch.object(run, "ready", side_effect=lambda: left.write_bytes(b"changed") if changed else None), \
+                            patch.object(run, "command", side_effect=invoke) as command, \
+                            patch("diagnostics.smoke_scenarios.selected") as selected_image:
+                        with self.assertRaisesRegex(ValueError, error):
+                            firewatch(run)
+                    self.assertEqual(command.call_count, 2)
+                    self.assertEqual(selected_image.call_count, 2)
+                    self.assertEqual((folder / "pulses.txt").read_text(), "prime\n")
 
     def test_camera_and_focus_before_reading_menu(self):
         folder = self.run_case.folder

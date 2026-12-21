@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$SessionDirectory,
     [Parameter(Mandatory)][string]$GameLog,
     [int]$HighlightedContinueFrame,
+    [string]$HighlightedContinueSha256,
     [switch]$CheckRecenter,
     [switch]$TestTrackingLoss,
     [switch]$TestTrackingPause,
@@ -85,10 +86,14 @@ function Invoke-Checkpoint([string]$Label, [string[]]$Options) {
 }
 
 if (!$PSBoundParameters.ContainsKey('HighlightedContinueFrame')) {
+    if ($PSBoundParameters.ContainsKey('HighlightedContinueSha256')) { throw 'Expected the inspected frame number with its SHA-256' }
     if (Test-Path -LiteralPath "$session/pulses.txt") { throw 'Expected a fresh session' }
     Send-WorldPulse prime @{RightX=0.7} 690
     $frame = Get-Content -LiteralPath "$session/prime.frame"
-    Write-Output "Inspect $images/eye-0-$frame.png and verify Continue is still highlighted before proceeding."
+    $leftEye = "$images/eye-0-$frame.png"
+    $sha256 = (Get-FileHash -LiteralPath $leftEye -Algorithm SHA256).Hash
+    Write-Output "Inspect $leftEye and verify Continue is still highlighted before proceeding."
+    Write-Output "Inspected frame binding: -HighlightedContinueFrame $frame -HighlightedContinueSha256 $sha256"
     return
 }
 
@@ -97,6 +102,10 @@ if ($HighlightedContinueFrame -le 0 -or
     !(Test-Path -LiteralPath "$images/eye-0-$HighlightedContinueFrame.png") -or
     @(Get-Content -LiteralPath "$session/pulses.txt").Count -ne 1) {
     throw 'Expected a single priming pulse and its inspected frame'
+}
+if ($HighlightedContinueSha256 -notmatch '\A[0-9a-fA-F]{64}\z' -or
+    (Get-FileHash -LiteralPath "$images/eye-0-$HighlightedContinueFrame.png" -Algorithm SHA256).Hash -ne $HighlightedContinueSha256) {
+    throw 'Inspected Continue frame SHA-256 is missing or differs'
 }
 $prior = Get-Content -LiteralPath $GameLog -Raw
 if ($prior -notmatch 'status=active resumeCount=0 ' -or $prior.Contains('reason=menu_confirm')) {
