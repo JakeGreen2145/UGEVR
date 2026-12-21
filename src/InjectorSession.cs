@@ -532,6 +532,8 @@ namespace Ugevr
         DateTime nextPoll, deadline;
         internal string Status = "REVIEW LIVE";
         internal string Values = "", ScaleValues = "", SlotValues = "";
+        internal string[] RestartRows { get; private set; }
+        internal bool Pending { get { return pending != null; } }
         internal bool CanApply { get; private set; }
         internal bool CanSave { get; private set; }
         internal bool CanToggle { get; private set; }
@@ -553,9 +555,10 @@ namespace Ugevr
             var temp = requestPath + "." + id;
             try
             {
-                File.WriteAllText(temp, run + "|" + id + "|" + action + "|" + (action == "review" ? "-" : digest));
+                File.WriteAllText(temp, run + "|" + id + "|" + action + "|" + ((action == "review" || action == "restart") ? "-" : digest));
                 File.Move(temp, requestPath);
                 pending = id;
+                if (action == "restart") RestartRows = null;
                 deadline = DateTime.UtcNow.AddSeconds(8);
                 Status = "PENDING";
                 CanApply = CanSave = CanToggle = CanScaleUp = CanScaleDown = false;
@@ -582,6 +585,35 @@ namespace Ugevr
         {
             return value == "0" || value == "1" || value == "2" || value == "3" || (custom && value == "custom");
         }
+        static string[] ReadRestartRows(string[] response)
+        {
+            if (response[2] != "restart_required" && response[2] != "live_pending" && response[2] != "unchanged")
+                return null;
+            var labels = new[] { "RENDER SCALE", "NEAR CLIP", "SLOT 1 POS", "SLOT 2 POS", "SLOT 3 POS" };
+            var rows = new string[labels.Length];
+            try
+            {
+                for (int i = 0; i < labels.Length; i++)
+                {
+                    string current = RestartValue(i, response[3 + 2 * i]);
+                    string saved = RestartValue(i, response[4 + 2 * i]);
+                    if (current == null || saved == null) return null;
+                    rows[i] = labels[i] + "  LOADED " + current + "  SAVED " + saved;
+                }
+            }
+            catch (ArgumentException) { return null; }
+            catch (FormatException) { return null; }
+            return rows;
+        }
+
+        static string RestartValue(int setting, string value)
+        {
+            if (setting >= 2) return CameraOffset.Parse("custom:" + value).Millimeters;
+            if (value == "plugin" || (setting == 0 && value == "auto")) return value.ToUpperInvariant();
+            float number;
+            return float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out number) &&
+                number >= 0 && !float.IsInfinity(number) ? ScaleText(number) : null;
+        }
         internal void Poll()
         {
             if (pending == null) return;
@@ -598,6 +630,13 @@ namespace Ugevr
                     {
                         pending = null;
                         float scale, savedScale;
+                        if (response.Length == 13 && response[1] == "restart")
+                        {
+                            RestartRows = ReadRestartRows(response);
+                            Status = RestartRows == null ? "UNAVAILABLE" :
+                                response[2] == "restart_required" ? "SAVED CHANGES REQUIRE RESTART" : "LOADED AND SAVED SETTINGS";
+                            return;
+                        }
                         if (response.Length == 9 && (response[1] == "live_pending" || response[1] == "unchanged" ||
                             response[1] == "restart_required") && response[2].Length == 64 &&
                             (response[3] == "true" || response[3] == "false") &&

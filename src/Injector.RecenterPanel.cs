@@ -458,6 +458,8 @@ public partial class Injector
         {
             quickProfiles.Poll();
             panel.ProfileStatus = quickProfiles.Status;
+            panel.ProfileRequestPending = quickProfiles.Pending;
+            panel.RestartRows = quickProfiles.RestartRows;
             panel.ProfileValues = quickProfiles.Values;
             panel.ProfileScale = quickProfiles.ScaleValues;
             panel.ProfileSlot = quickProfiles.SlotValues;
@@ -473,7 +475,14 @@ public partial class Injector
                 true, pointer.Aim, pointer.Down, pointer.ContextDown, panelTime, poseCommands);
         if (panel.ProfileAvailable)
         {
-            if (action == PanelAction.Profiles || action == PanelAction.ReviewProfile) quickProfiles.Send("review");
+            if (action == PanelAction.Profiles || action == PanelAction.ShowLive) quickProfiles.Send("review");
+            else if (action == PanelAction.ShowRestart || action == PanelAction.ReviewProfile && panel.EditingRestart)
+            {
+                quickProfiles.Send("restart");
+                panel.RestartRows = quickProfiles.RestartRows;
+                panel.ProfileStatus = quickProfiles.Status;
+            }
+            else if (action == PanelAction.ReviewProfile) quickProfiles.Send("review");
             else if (action == PanelAction.ApplyProfile) quickProfiles.Send("apply");
             else if (action == PanelAction.SaveProfile) quickProfiles.Send("save");
             else if (action == PanelAction.ToggleTilt) quickProfiles.Send("toggle");

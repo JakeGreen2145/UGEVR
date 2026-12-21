@@ -20,6 +20,11 @@ namespace Ugevr
         string previousStatus, previousValues, previousScale, previousSlot;
         string[] previousDetails;
         int previousDetailPage;
+        bool previousRestart, previousPending;
+        PanelAction previousFocus;
+        int previousRestartFocus;
+        string previousHelp;
+        string[] previousRestartRows;
         bool uploaded, disposed, lastEditingPlacement, lastNavigation;
 
         public Texture2D Render(PanelAction hover, PanelAction pressed, bool editingPlacement = false,
@@ -34,6 +39,11 @@ namespace Ugevr
             string status = editing ? panel.ProfileStatus : "", values = editing ? panel.ProfileValues : "";
             bool canScaleDown = editing && panel.CanScaleDown, canScaleUp = editing && panel.CanScaleUp;
             string scale = editing ? panel.ProfileScale : "", slot = editing ? panel.ProfileSlot : "";
+            bool restart = editing && panel.EditingRestart, pending = editing && panel.ProfileRequestPending;
+            PanelAction focus = editing ? panel.ProfileFocus : PanelAction.None;
+            int restartFocus = restart ? panel.RestartFocus : -1;
+            var restartRows = restart ? panel.RestartRows : null;
+            string help = editing ? panel.ProfileHelp : null;
             if (editingPlacement)
             {
                 if (hover < PanelAction.PreviewFixed || hover > PanelAction.Cancel) hover = PanelAction.None;
@@ -51,7 +61,10 @@ namespace Ugevr
                 canScaleDown == previousScaleDown && canScaleUp == previousScaleUp &&
                 scale == previousScale && slot == previousSlot &&
                 ReferenceEquals(previousDetails, details ? panel.DetailLines : null) &&
-                (!details || previousDetailPage == panel.DetailPage)) return texture;
+                (!details || previousDetailPage == panel.DetailPage) &&
+                restart == previousRestart && pending == previousPending && focus == previousFocus &&
+                restartFocus == previousRestartFocus && help == previousHelp &&
+                ReferenceEquals(previousRestartRows, restartRows)) return texture;
 
             uploaded = false;
             if (pixels == null) pixels = new Color32[Width * Height];
@@ -79,21 +92,43 @@ namespace Ugevr
                 DrawDetailButton(1, "NEXT", PanelAction.NextDetails, panel.DetailPage + 1 < panel.DetailPageCount, hover, pressed);
                 DrawDetailButton(2, "CLOSE", PanelAction.Close, true, hover, pressed);
             }
+            else if (restart)
+            {
+                Label("REQUIRES GAME RESTART", Width / 2, 5, 3, Ink);
+                if (restartRows == null) Label(status, Width / 2, 78, 2, Ink);
+                else
+                    for (int row = 0; row < restartRows.Length; row++)
+                    {
+                        int top = RecenterPanel.RestartRowTop + row * RecenterPanel.RestartRowHeight;
+                        if (row == restartFocus) Rect(Margin, top, Width - 2 * Margin, RecenterPanel.RestartRowHeight,
+                            new Color32(62, 65, 72, 255));
+                        string text = restartRows[row];
+                        Label(text, Width / 2, top + 2, text.Length <= 46 ? 2 : 1, Ink);
+                    }
+                RestartButton(0, "LIVE", PanelAction.ShowLive, !pending, focus, pressed);
+                RestartButton(1, "REVIEW", PanelAction.ReviewProfile, !pending, focus, pressed);
+                RestartButton(3, "CLOSE", PanelAction.Close, true, focus, pressed);
+                Label(help ?? "READ ONLY  EDIT ON DESKTOP", Width / 2, 184, 2, Accent);
+            }
             else if (editing)
             {
-                Label(status, Width / 2, 3, 3, Ink);
-                Label(values, Width / 2, 26, 2, Ink);
-                Label(scale, Width / 2, 42, 2, Ink);
+                Label(status, 220, 3, 2, Ink);
+                TextButton(RecenterPanel.RestartTabLeft, RecenterPanel.RestartTabTop, RecenterPanel.ProfileButtonWidth,
+                    RecenterPanel.RestartTabHeight, "RESTART", !pending, focus == PanelAction.ShowRestart,
+                    pressed == PanelAction.ShowRestart, 2);
+                Label(values, 220, 22, 2, Ink);
+                Label(scale, 220, 39, scale.Length <= 36 ? 2 : 1, Ink);
                 Label(slot, Width / 2, 58, 2, Ink);
                 Label("SLOT POSITIONS REQUIRE RESTART", Width / 2, 74, 1, Ink);
-                ProfileButton(0, PanelAction.ReviewProfile, "REVIEW", true, hover, pressed);
-                ProfileButton(1, PanelAction.ApplyProfile, "APPLY", canApply, hover, pressed);
-                ProfileButton(2, PanelAction.SaveProfile, "SAVE PROFILE", canSave, hover, pressed);
-                ProfileButton(3, PanelAction.Close, "CLOSE", true, hover, pressed);
-                ProfileButton(4, PanelAction.ToggleTilt, "TOGGLE TILT", canToggle, hover, pressed);
-                ProfileButton(5, PanelAction.ScaleDown, "SCALE -", canScaleDown, hover, pressed);
-                ProfileButton(6, PanelAction.ScaleUp, "SCALE +", canScaleUp, hover, pressed);
-                ProfileButton(7, PanelAction.NextSlot, "NEXT SLOT", canToggle, hover, pressed);
+                ProfileButton(0, PanelAction.ReviewProfile, "REVIEW", true, focus != PanelAction.None ? focus : hover, pressed);
+                ProfileButton(1, PanelAction.ApplyProfile, "APPLY", canApply, focus != PanelAction.None ? focus : hover, pressed);
+                ProfileButton(2, PanelAction.SaveProfile, "SAVE PROFILE", canSave, focus != PanelAction.None ? focus : hover, pressed);
+                ProfileButton(3, PanelAction.Close, "CLOSE", true, focus != PanelAction.None ? focus : hover, pressed);
+                ProfileButton(4, PanelAction.ToggleTilt, "TOGGLE TILT", canToggle, focus != PanelAction.None ? focus : hover, pressed);
+                ProfileButton(5, PanelAction.ScaleDown, "SCALE -", canScaleDown, focus != PanelAction.None ? focus : hover, pressed);
+                ProfileButton(6, PanelAction.ScaleUp, "SCALE +", canScaleUp, focus != PanelAction.None ? focus : hover, pressed);
+                ProfileButton(7, PanelAction.NextSlot, "NEXT SLOT", canToggle, focus != PanelAction.None ? focus : hover, pressed);
+                Label(help ?? "", Width / 2, 184, 2, Accent);
             }
             else if (profile)
             {
@@ -124,6 +159,12 @@ namespace Ugevr
             previousSlot = slot;
             previousDetails = details ? panel.DetailLines : null;
             previousDetailPage = details ? panel.DetailPage : 0;
+            previousRestart = restart;
+            previousPending = pending;
+            previousFocus = focus;
+            previousRestartFocus = restartFocus;
+            previousHelp = help;
+            previousRestartRows = restartRows;
             previousStatus = status;
             previousValues = values;
             uploaded = true;
@@ -135,6 +176,12 @@ namespace Ugevr
             TextButton(RecenterPanel.DetailButtonLeft(index), RecenterPanel.DetailButtonTop,
                 RecenterPanel.DetailButtonWidth, RecenterPanel.DetailButtonHeight,
                 label, available, hover == action, pressed == action, 3);
+        }
+        void RestartButton(int index, string label, PanelAction action, bool available, PanelAction focus, PanelAction pressed)
+        {
+            TextButton(RecenterPanel.ProfileButtonLeft(index), RecenterPanel.RestartButtonTop,
+                RecenterPanel.ProfileButtonWidth, RecenterPanel.ProfileButtonHeight,
+                label, available, focus == action, pressed == action, 2);
         }
         void ProfileButton(int index, PanelAction action, string label, bool available, PanelAction hover, PanelAction pressed)
         {
@@ -228,7 +275,7 @@ namespace Ugevr
         }
 
         // Five bits per scanline, top to bottom. No font asset, canvas or scene dependency.
-        const string Letters = "RECNTLOSFIXDWAPYV UQGMHBKZJ0123456789.+/_?-:";
+        const string Letters = "RECNTLOSFIXDWAPYV UQGMHBKZJ0123456789.+/_?-:,";
         static readonly byte[] Glyphs = {
             30, 17, 17, 30, 20, 18, 17, // R
             31, 16, 16, 30, 16, 16, 31, // E
@@ -273,7 +320,8 @@ namespace Ugevr
              0,  0,  0,  0,  0,  0, 31, // _
             14, 17,  1,  2,  4,  0,  4, // ?
              0,  0,  0, 31,  0,  0,  0, // -
-             0,  4,  4,  0,  4,  4,  0  // :
+             0,  4,  4,  0,  4,  4,  0, // :
+             0,  0,  0,  0,  0,  4,  8  // ,
         };
 
         public void Dispose()
