@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$Root,
       [switch]$Il2Cpp,
       [switch]$Srp,
       [string]$EditorPath,
+      [string]$EditorRoot,
       [string]$SdkVersion)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
@@ -11,6 +12,7 @@ if ([IO.Path]::GetTempPath() -notmatch '^X:\\' -or (Get-PSDrive C).Free -lt 10GB
     throw 'X: temp and disk floors required'
 }
 $toolchain = $null
+if ($EditorRoot -and $Il2Cpp) { throw 'Precompiled managed assemblies are Mono-only' }
 if ($Srp -and !$Il2Cpp) { throw 'Direct SRP is an IL2CPP-only fixture' }
 if ($Il2Cpp) {
     if (!$EditorPath -or !$SdkVersion) { throw 'Bind exact AOT editor and Windows SDK' }
@@ -23,9 +25,24 @@ $null = New-Item -ItemType Directory -Path "$path/Assets/Editor","$path/Assets/P
     "$path/Packages","$path/ProjectSettings","$path/native-build"
 '{"dependencies":{}}' | Set-Content -Encoding ASCII "$path/Packages/manifest.json"
 'm_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ASCII "$path/ProjectSettings/ProjectVersion.txt"
-Copy-Item -LiteralPath "$PSScriptRoot/DirectSimulatorEntry.cs" -Destination "$path/Assets"
 $builder = if ($Il2Cpp) { 'BuildDirectIl2Cpp' } else { 'BuildDirectSimulator' }
-Copy-Item -LiteralPath "$PSScriptRoot/$builder.cs" -Destination "$path/Assets/Editor"
+if ($EditorRoot) {
+    $data = Join-Path $EditorRoot 'Data'
+    $framework = Join-Path $data 'MonoBleedingEdge/lib/mono/4.7.1-api'
+    $managed = Join-Path $data 'Managed'
+    $csc = Join-Path $data 'Tools/Roslyn/csc.exe'
+    $entry = "$path/Assets/UgevrDirectEntry.dll"
+    $common = '/nologo', '/noconfig', '/nostdlib+', '/target:library', '/warnaserror', '/deterministic',
+        "/r:$framework/mscorlib.dll", "/r:$framework/System.dll", "/r:$framework/System.Core.dll",
+        "/r:$managed/UnityEngine.dll"
+    & $csc @common "/out:$entry" "$PSScriptRoot/DirectSimulatorEntry.cs"
+    if ($LASTEXITCODE) { throw 'Direct fixture managed compile refused' }
+    & $csc @common "/r:$managed/UnityEditor.dll" "/r:$entry" "/out:$path/Assets/Editor/UgevrDirectBuilder.dll" "$PSScriptRoot/BuildDirectSimulator.cs"
+    if ($LASTEXITCODE) { throw 'Direct builder managed compile refused' }
+} else {
+    Copy-Item -LiteralPath "$PSScriptRoot/DirectSimulatorEntry.cs" -Destination "$path/Assets"
+    Copy-Item -LiteralPath "$PSScriptRoot/$builder.cs" -Destination "$path/Assets/Editor"
+}
 $symbols = 'ENABLE_IL2CPP,UNITY_STANDALONE_WIN'
 if ($Srp) {
     Copy-Item -LiteralPath "$PSScriptRoot/DirectSrpEyes.cs","$PSScriptRoot/../UnityIl2CppOpenVr/SrpEyePass.cs" -Destination "$path/Assets"
