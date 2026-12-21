@@ -262,8 +262,10 @@ def runtime_custody(loaded, runtime, player_phase, pid, original):
     prefix = loaded["server-prefix.log"]
     settings = json_object(loaded["bootstrap-settings.json"])
     pose = loaded["pose.txt"]
-    require(original.startswith(prefix) and prefix.endswith(b"\n") and
-            before["inventory"]["logSha256"] == sha(prefix) and before["inventory"]["logBytes"] == len(prefix),
+    raw_digest = before["inventory"]["logSha256"]
+    require(type(raw_digest) is str and re.fullmatch(r"[0-9a-fA-F]{64}", raw_digest) is not None and
+            original.startswith(prefix) and prefix.endswith(b"\n") and raw_digest.lower() == sha(prefix) and
+            before["inventory"]["logBytes"] == len(prefix),
             "Pre-player log is not the original server prefix")
     inventory = before["inventory"]
     require(inventory["loadedDrivers"] == ["unityvrtest"] and inventory["serial"] == SERIAL and

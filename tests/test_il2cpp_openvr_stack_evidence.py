@@ -1,5 +1,8 @@
 import copy
 import struct
+import json
+from pathlib import Path
+from unittest.mock import patch
 import unittest
 
 from diagnostics import il2cpp_openvr_stack_evidence as evidence
@@ -87,6 +90,61 @@ class Il2CppOpenVrEvidence(unittest.TestCase):
                       client.replace(exe, r"X:\other\Il2CppOpenVr.exe"), client + "\n" + client):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 evidence.verify_inventory(runtime, 34, exe, log(wrong))
+
+
+    def test_runtime_custody_uses_original_powershell_digest(self):
+        def at(value):
+            return f"2026-12-21T00:00:{value:02}+00:00"
+
+        runtime_path = Path(r"X:\private\SteamVR")
+        scope = Path(r"X:\audit\openvr-00000000000000000000000000000000")
+        runtime = dict(serverPid=12, compositorPid=23, runtime=str(runtime_path),
+                       config=str(scope / "config"), serverLog=str(scope / "logs" / "vrserver.txt"),
+                       driver=r"X:\driver\bin\win64\driver_unityvrtest.dll", playerCreationUtc=at(9))
+        prefix = (" [Info] - Active HMD set to unityvrtest." + evidence.SERIAL + "\n").encode()
+        digest = evidence.sha(prefix).upper()
+        image_digest = "a" * 64
+        processes = {role: dict(pid=pid, image=str(runtime_path / "bin" / "win64" / f"vr{role}.exe"),
+                                sha256=image_digest, inPrivateRuntimeJob=True, creationUtc=at(n))
+                     for role, pid, n in (("monitor", 10, 1), ("server", 12, 2), ("compositor", 23, 3))}
+        before = dict(observedUtc=at(4), processes=processes, runtimeCwd=str(runtime_path),
+                      runtimeArgv=[processes["monitor"]["image"]], runtimeRootSeconds=150, runtimeDrainSeconds=25,
+                      inventory=dict(logSha256=digest, logBytes=len(prefix), serial=evidence.SERIAL,
+                                     loadedDrivers=["unityvrtest"], serverPid=12, runtime=runtime["runtime"],
+                                     config=runtime["config"], log=runtime["serverLog"], driverPath=runtime["driver"],
+                                     gracefulExit=False))
+        terminal = dict(schema="ugevr.job_phase_receipt.v1", cwd=str(runtime_path), argv=before["runtimeArgv"],
+                        root_pid=10, root_image=before["runtimeArgv"][0], root_in_private_job=True,
+                        clean_pass=True, drained_cleanly=True, job_final=dict(active=0, total=3, terminated=0, pids=[]),
+                        exit_code=0, timed_out=False, terminated_on_timeout=False, terminated_stragglers=False,
+                        timeout_seconds=150.0, drain_grace_seconds=25.0, started_at=at(0), finished_at=at(20))
+        after = dict(samples=[dict(observedUtc=at(n), owned=[], runtimeOrServices=[]) for n in (21, 22)])
+        settings = dict(steamvr=dict(forcedDriver="unityvrtest", enableHomeApp=False, activateMultipleDrivers=False),
+                        driver_unityvrtest=dict(enable=True, simulateHands=False, cantedEyes=False,
+                                                testTrackingLoss=False, testTrackingPause=False))
+        player = dict(started_at=at(8), finished_at=at(15))
+        encode = lambda value: json.dumps(value).encode()
+        loaded = {"runtime-before.json": encode(before), "runtime-job.json": encode(terminal),
+                  "runtime-after.json": encode(after), "bootstrap-settings.json": encode(settings),
+                  "pose.txt": b"0 1.7 0 0 0 0\n", "server-prefix.log": prefix}
+        with patch.object(evidence, "digest_file", return_value=image_digest):
+            evidence.runtime_custody(loaded, runtime, player, 34, prefix + b"additional original rows\n")
+            for value in ("B" * 64, digest[:-1], digest[:-1] + "\u212a", 64):
+                changed = copy.deepcopy(before)
+                changed["inventory"]["logSha256"] = value
+                loaded["runtime-before.json"] = encode(changed)
+                with self.subTest(digest=value), self.assertRaises(ValueError):
+                    evidence.runtime_custody(loaded, runtime, player, 34, prefix)
+            loaded["runtime-before.json"] = encode(before)
+            with self.assertRaises(ValueError):
+                evidence.runtime_custody(loaded, runtime, player, 34, b"another stream\n" + prefix)
+
+    def test_identical_authentic_source_and_mirror_are_allowed(self):
+        expected, captures = fixture()
+        for capture in captures:
+            for pair in capture["eyes"].values():
+                pair["mirror"] = copy.deepcopy(pair["submitted"])
+        self.assertEqual(evidence.pixels(captures, expected)["pairs"], 2)
 
 
 if __name__ == "__main__":
