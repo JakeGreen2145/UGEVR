@@ -1,6 +1,8 @@
 #include "BackgroundObserverHost.h"
 #include <cwchar>
 #include <cstring>
+#include <new>
+#include <utility>
 
 namespace ugevr::d3d12 {
 namespace {
@@ -58,7 +60,19 @@ bool BackgroundScenePin::Current() const noexcept {
         GetProcessId(process) == scene.pid && Creation(process) == scene.created;
 }
 
-OpenVRBackgroundHost::~OpenVRBackgroundHost() { if (!initEntered) ReleaseBeforeInit(); }
+OpenVRBackgroundHost::Owner OpenVRBackgroundHost::Create() noexcept {
+    return Owner(new (std::nothrow) OpenVRBackgroundHost);
+}
+
+void OpenVRBackgroundHost::Deleter::operator()(OpenVRBackgroundHost* host) const noexcept {
+    if (!host) return;
+    // Keep the scene handle, DLL, callback address and provider root intact if
+    // a caller drops the owner during an unresolved attempt. Only terminal
+    // whole-process custody can reconcile such an abandoned allocation.
+    ReclaimBackgroundContext(host->initEntered, host->observerToken, [host] { delete host; });
+}
+
+OpenVRBackgroundHost::~OpenVRBackgroundHost() { ReleaseBeforeInit(); }
 
 void OpenVRBackgroundHost::ReleaseBeforeInit() noexcept {
     if (module) FreeLibrary(module);
@@ -67,28 +81,29 @@ void OpenVRBackgroundHost::ReleaseBeforeInit() noexcept {
     loaderFile = INVALID_HANDLE_VALUE;
 }
 
-bool OpenVRBackgroundHost::Connect(const wchar_t* loader, HANDLE sceneHandle, const wchar_t* sceneImage,
+OpenVRBackgroundHost::ConnectResult OpenVRBackgroundHost::Connect(const wchar_t* loader, HANDLE sceneHandle, const wchar_t* sceneImage,
     OpenVRSceneIdentity observerIdentity, OpenVRSceneIdentity sceneIdentity, LUID luid,
-    BackgroundPeerAuthority authority) noexcept {
-    if (attempted) return false;
+    BackgroundPeerAuthority authority, std::shared_ptr<void> authorityLifetime) noexcept {
+    if (attempted) return initEntered ? ConnectResult::Held : ConnectResult::Refused;
     attempted = true;
     if (!MatchesLocalOpenVRScene(observerIdentity) || observerIdentity.pid == sceneIdentity.pid ||
-        !authority.authorizeLoad || !authority.authorizeInit || !authority.connected ||
+        !authorityLifetime || authorityLifetime.get() != authority.context || !authority.authorizeLoad || !authority.authorizeInit || !authority.connected ||
         !authority.submitted || !authority.allowShutdown || !loader ||
         _wcsnicmp(loader, L"X:\\", 3) != 0 || !Same(std::wcsrchr(loader, L'\\'), L"\\openvr_api.dll") ||
         GetModuleHandleW(L"openvr_api.dll") || !sceneProcess.Bind(sceneHandle, sceneIdentity, sceneImage))
-        return false;
+        return ConnectResult::Refused;
 
     observer = observerIdentity;
     scene = sceneIdentity;
     adapter = luid;
     proof = authority;
+    proofLifetime = std::move(authorityLifetime);
     loaderFile = CreateFileW(loader, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                              FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (loaderFile == INVALID_HANDLE_VALUE || !ExactLocalLoader(loaderFile, loader) ||
         !proof.authorizeLoad(proof.context, observer, scene, loader, loaderFile, adapter) || !sceneProcess.Current()) {
         ReleaseBeforeInit();
-        return false;
+        return ConnectResult::Refused;
     }
     module = LoadLibraryExW(loader, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     wchar_t loaded[32768]{};
@@ -100,29 +115,27 @@ bool OpenVRBackgroundHost::Connect(const wchar_t* loader, HANDLE sceneHandle, co
     if (!length || length >= std::size(loaded) || !Same(loaded, loader) || !init || !generic ||
         !shutdown || !readToken || !sceneProcess.Current() || !proof.authorizeInit(proof.context)) {
         ReleaseBeforeInit();
-        return false;
+        return ConnectResult::Refused;
     }
 
     vr::EVRInitError error = vr::VRInitError_Unknown;
     initEntered = true;
     initToken = init(&error, vr::VRApplication_Background, nullptr);
-    if (error != vr::VRInitError_None || !initToken || readToken() != initToken || !sceneProcess.Current())
-        return false;
+    if (error != vr::VRInitError_None || !initToken || readToken() != initToken)
+        return ConnectResult::Held;
+    initConfirmed = true;
+    if (!sceneProcess.Current()) return ConnectResult::Held;
     auto* candidate = static_cast<vr::IVRCompositor*>(generic(vr::IVRCompositor_Version, &error));
     if (error != vr::VRInitError_None || !candidate || !sceneProcess.Current() ||
-        readToken() != initToken || !proof.connected(proof.context, initToken, candidate)) return false;
+        readToken() != initToken || !proof.connected(proof.context, initToken, candidate)) return ConnectResult::Held;
     compositor = candidate;
-    return true;
+    return ConnectResult::Connected;
 }
 
 bool OpenVRBackgroundHost::Current() const noexcept {
     return compositor && initToken && !stopAttempted && MatchesLocalOpenVRScene(observer) &&
         sceneProcess.Current() && readToken() == initToken &&
         proof.connected(proof.context, initToken, compositor);
-}
-
-vr::IVRCompositor* OpenVRBackgroundHost::Compositor() const noexcept {
-    return Current() ? compositor : nullptr;
 }
 
 OpenVRObserverAuthority OpenVRBackgroundHost::ObserverAuthority() noexcept {
@@ -168,11 +181,20 @@ bool OpenVRBackgroundHost::CloseObserver() noexcept {
 }
 
 bool OpenVRBackgroundHost::Shutdown() noexcept {
-    if (observerToken || !Current() || !proof.allowShutdown(proof.context, initToken)) return false;
+    // Known initialized clients can retire even if compositor acquisition or
+    // post-init peer approval refused. The authority must explicitly attest
+    // the original live client token for teardown, never recover an unknown Init.
+    if (!initEntered || !initConfirmed || !readToken || observerToken || stopAttempted ||
+        !MatchesLocalOpenVRScene(observer) || !sceneProcess.Current() ||
+        !CanShutdownKnownBackground(initEntered, initConfirmed, observerToken, stopAttempted,
+                                   true, initToken, readToken()) ||
+        !proof.allowShutdown(proof.context, initToken) || !sceneProcess.Current() || readToken() != initToken)
+        return false;
     stopAttempted = true;
     shutdown();
     if (readToken() == initToken) return false;
     compositor = nullptr;
+    initConfirmed = false;
     initEntered = false;
     ReleaseBeforeInit();
     return true;

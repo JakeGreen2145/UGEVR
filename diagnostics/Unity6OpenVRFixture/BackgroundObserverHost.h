@@ -1,5 +1,6 @@
 #pragma once
 #include "IndependentObserverAbi.h"
+#include <memory>
 
 namespace ugevr::d3d12 {
 
@@ -27,19 +28,33 @@ private:
     OpenVRSceneIdentity scene{};
 };
 
+template<class Destroy>
+bool ReclaimBackgroundContext(bool initEntered, uintptr_t observerToken, Destroy destroy) noexcept {
+    if (initEntered || observerToken) return false;
+    destroy();
+    return true;
+}
+
+inline bool CanShutdownKnownBackground(bool initEntered, bool initConfirmed, uintptr_t observerToken,
+                                       bool stopping, bool sceneLive, uint32_t originalToken,
+                                       uint32_t currentToken) noexcept {
+    return initEntered && initConfirmed && !observerToken && !stopping && sceneLive &&
+        originalToken && currentToken == originalToken;
+}
+
 // One directly owned Background client. All methods are issued on one host
 // lane. On uncertainty the private Job retains the process and module custody.
 class OpenVRBackgroundHost final {
 public:
-    OpenVRBackgroundHost() = default;
-    ~OpenVRBackgroundHost();
+    enum class ConnectResult { Refused, Connected, Held };
+    struct Deleter { void operator()(OpenVRBackgroundHost* host) const noexcept; };
+    using Owner = std::unique_ptr<OpenVRBackgroundHost, Deleter>;
+    static Owner Create() noexcept;
     OpenVRBackgroundHost(const OpenVRBackgroundHost&) = delete;
     OpenVRBackgroundHost& operator=(const OpenVRBackgroundHost&) = delete;
-    bool Connect(const wchar_t* loader, HANDLE sceneProcess, const wchar_t* sceneImage,
+    ConnectResult Connect(const wchar_t* loader, HANDLE sceneProcess, const wchar_t* sceneImage,
                  OpenVRSceneIdentity observer, OpenVRSceneIdentity scene, LUID adapter,
-                 BackgroundPeerAuthority authority) noexcept;
-    vr::IVRCompositor* Compositor() const noexcept;
-    OpenVRObserverAuthority ObserverAuthority() noexcept;
+                 BackgroundPeerAuthority authority, std::shared_ptr<void> authorityLifetime) noexcept;
     bool ArmObserver(OpenVRFrame frame, ArmStatus& status) noexcept;
     ObserverResult Score(const OpenVRSubmitDigest& digest) noexcept;
     ObserverResult Poll(ObserverReceipt& receipt) noexcept;
@@ -48,6 +63,9 @@ public:
     bool Shutdown() noexcept;
 
 private:
+    OpenVRBackgroundHost() = default;
+    ~OpenVRBackgroundHost();
+    OpenVRObserverAuthority ObserverAuthority() noexcept;
     bool Current() const noexcept;
     void ReleaseBeforeInit() noexcept;
     HANDLE loaderFile = INVALID_HANDLE_VALUE;
@@ -59,9 +77,10 @@ private:
     OpenVRSceneIdentity observer{}, scene{};
     LUID adapter{};
     BackgroundPeerAuthority proof{};
+    std::shared_ptr<void> proofLifetime;
     uintptr_t observerToken = 0;
     uint32_t initToken = 0;
-    bool attempted = false, initEntered = false, stopAttempted = false;
+    bool attempted = false, initEntered = false, initConfirmed = false, stopAttempted = false;
 };
 
 }
