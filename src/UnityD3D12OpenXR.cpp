@@ -71,6 +71,7 @@ bool XRState::Prepare(XRStep next, const openxr::Frame* frame, const Texture* ey
 
 void XRState::Stop() noexcept {
     Close();
+    if (steam) steam->cache.Reset();
     if (instance) {
         // A failed destroy can leave live dispatch. Never retry it or release its lease.
         if (report.destroyInstance != absent && report.destroyInstance != XR_SUCCESS) return;
@@ -176,6 +177,24 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
                 report.outcome = empty.protocol.outcome;
                 report.end = empty.protocol.end.value_or(absent);
                 if (empty.protocol.teardownRequired) return Stop();
+            } else if (steam && steam->srp) {
+                // Fold SteamXR SRP input sampling and origin localization directly into
+                // Predict so SRP eyes can render on the next tick without an extra
+                // Predicted -> PrepareSteamSrp Unity-frame round-trip.
+                if (steam->focused) {
+                    const auto result = instance->SampleInput(report.frame);
+                    if (result != XR_SUCCESS && result != XR_SESSION_NOT_FOCUSED) {
+                        instance->FailInput(report.frame, result);
+                        report.outcome = openxr::Outcome::LossPending;
+                        report.failure = result;
+                        return Stop();
+                    }
+                }
+                const auto origin = steam->Locate(report);
+                steam->status.originX = origin.x;
+                steam->status.originY = origin.y;
+                steam->status.originZ = origin.z;
+                report.phase = XRPhase::RenderingSrp;
             } else report.phase = XRPhase::Predicted;
         }
     } else if (step == XRStep::ProduceSteam || step == XRStep::PrepareSteamSrp || step == XRStep::AdoptSteamSrp) {
@@ -214,6 +233,7 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
             recorder.eyes[0] = pair.left.resource;
             recorder.eyes[1] = pair.right.resource;
         }
+        steam->cache.TakeInto(recorder);
         recorder.green = steam->status.recentered && steam->status.released;
         if (steam->producer->Start() != ProducerState::Pending) return Stop();
         report.phase = XRPhase::Producing;
@@ -247,6 +267,7 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         report.transfer = instance->Fence();
         if (report.transfer == Result::Complete) {
             if (steam) {
+                if (steam->producer) steam->cache.StoreFrom(steam->producer->driver);
                 steam->producer.reset();
                 if (steam->focused) {
                     ++steam->status.submitted;

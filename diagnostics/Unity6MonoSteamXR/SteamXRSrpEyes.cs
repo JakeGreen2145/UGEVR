@@ -6,11 +6,15 @@ using Scheduler = Ugevr.UnityD3D12Scheduler;
 
 internal sealed class SteamXRSrpEyes : IDisposable
 {
+    static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+    static readonly int UnlitColorId = Shader.PropertyToID("_UnlitColor");
     readonly RenderPipelineAsset pipeline;
     readonly Camera[] cameras = new Camera[2];
     readonly RenderTexture[] eyes = new RenderTexture[2];
+    readonly RenderPipeline.StandardRequest[] requests = new RenderPipeline.StandardRequest[2];
     readonly GameObject[] cues = new GameObject[3];
     readonly Material[] colors = new Material[3];
+    readonly Action<ScriptableRenderContext, Camera> onBegin, onEnd;
     Camera observing;
     int observed;
     ScriptableRenderContext observedContext;
@@ -23,8 +27,11 @@ internal sealed class SteamXRSrpEyes : IDisposable
         if (!pipeline || !marker || !marker.shader || !marker.shader.isSupported)
             throw new InvalidOperationException("Missing authored SRP or material");
         this.pipeline = pipeline;
+        onBegin = Begin;
+        onEnd = End;
         for (int i = 0; i < 2; ++i)
         {
+            requests[i] = new RenderPipeline.StandardRequest();
             cameras[i] = new GameObject("SteamXR private eye " + i).AddComponent<Camera>();
             cameras[i].enabled = false;
             cameras[i].cullingMask = 1 << Layer;
@@ -111,19 +118,20 @@ internal sealed class SteamXRSrpEyes : IDisposable
         cues[2].transform.SetPositionAndRotation(camera.transform.TransformPoint(new Vector3(0, .23f, .65f)),
             camera.transform.rotation);
         var original = camera.targetTexture;
-        var request = new RenderPipeline.StandardRequest { destination = eyeTarget };
+        var request = requests[index];
+        request.destination = eyeTarget;
         if (!RenderPipeline.SupportsRenderRequest(camera, request))
             throw new InvalidOperationException("SRP rejected explicit eye request");
         changed = false;
         observed = 0;
         observing = camera;
-        RenderPipelineManager.beginCameraRendering += Begin;
-        RenderPipelineManager.endCameraRendering += End;
+        RenderPipelineManager.beginCameraRendering += onBegin;
+        RenderPipelineManager.endCameraRendering += onEnd;
         try { RenderPipeline.SubmitRenderRequest(camera, request); }
         finally
         {
-            RenderPipelineManager.endCameraRendering -= End;
-            RenderPipelineManager.beginCameraRendering -= Begin;
+            RenderPipelineManager.endCameraRendering -= onEnd;
+            RenderPipelineManager.beginCameraRendering -= onBegin;
             observing = null;
         }
         if (changed || observed != 2 || camera.targetTexture != original)
@@ -132,8 +140,8 @@ internal sealed class SteamXRSrpEyes : IDisposable
 
     static void SetColor(Material material, Color color)
     {
-        if (material.HasProperty("_BaseColor")) material.SetColor("_BaseColor", color);
-        if (material.HasProperty("_UnlitColor")) material.SetColor("_UnlitColor", color);
+        if (material.HasProperty(BaseColorId)) material.SetColor(BaseColorId, color);
+        if (material.HasProperty(UnlitColorId)) material.SetColor(UnlitColorId, color);
     }
 
     static GraphicsFormat Format(int format)
