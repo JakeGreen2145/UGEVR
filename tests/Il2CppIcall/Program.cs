@@ -40,12 +40,46 @@ static class Program
         Console.WriteLine("PASS managed UnityVersionInfo parsing & ABI classification");
     }
 
+    static unsafe Il2CppMat4 MakeDiagMatrix(float d0, float d1, float d2, float d3)
+    {
+        Il2CppMat4 m = default;
+        m.M[0] = d0;
+        m.M[5] = d1;
+        m.M[10] = d2;
+        m.M[15] = d3;
+        return m;
+    }
+
+    static unsafe bool IsIdentity(in Il2CppMat4 m)
+    {
+        fixed (float* p = m.M)
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                float expected = (i % 5 == 0) ? 1f : 0f;
+                if (Math.Abs(p[i] - expected) > 1e-5f) return false;
+            }
+        }
+        return true;
+    }
+
     sealed class StubTransport : IIl2CppIcallTransport
     {
         public bool ReturnUnavailableForFovAndSize;
+        public bool StripCameraRender;
+        public int FailRenderOnCallNumber;
+        public Il2CppStatus FailResetProjectionStatus = Il2CppStatus.Ok;
         public float NativeFov = 70f;
         public Il2CppVec3 Pos = new Il2CppVec3(1f, 2f, 3f);
         public Il2CppQuat Rot = new Il2CppQuat(0f, 0f, 0f, 1f);
+        public IntPtr CurrentTargetTexture;
+        public Il2CppMat4 CurrentProj = MakeDiagMatrix(1f, 1f, 1f, 1f);
+        public Il2CppMat4 CurrentView = MakeDiagMatrix(1f, 1f, 1f, 1f);
+        public int ResetProjCount;
+        public int ResetViewCount;
+        public int SetTargetCount;
+        public int RenderCount;
+        public bool RightRtCreated;
         public bool Disposed;
         public ManualResetEventSlim ReadDiagEntered;
         public ManualResetEventSlim AllowReadDiagExit;
@@ -70,14 +104,25 @@ static class Program
         }
         public Il2CppStatus ComponentGetTransform(IntPtr component, out IntPtr transform) { transform = (IntPtr)0x200; return Il2CppStatus.Ok; }
         public Il2CppStatus CameraGetMain(out IntPtr camera) { camera = (IntPtr)0x100; return Il2CppStatus.Ok; }
-        public Il2CppStatus CameraGetTargetTexture(IntPtr camera, out IntPtr texture) { texture = IntPtr.Zero; return Il2CppStatus.Ok; }
-        public Il2CppStatus CameraSetTargetTexture(IntPtr camera, IntPtr texture) => Il2CppStatus.Ok;
-        public Il2CppStatus CameraGetProjectionMatrix(IntPtr camera, out Il2CppMat4 matrix) { matrix = default; return Il2CppStatus.Ok; }
-        public Il2CppStatus CameraSetProjectionMatrix(IntPtr camera, in Il2CppMat4 matrix) => Il2CppStatus.Ok;
-        public Il2CppStatus CameraResetProjectionMatrix(IntPtr camera) => Il2CppStatus.Ok;
-        public Il2CppStatus CameraGetWorldToCameraMatrix(IntPtr camera, out Il2CppMat4 matrix) { matrix = default; return Il2CppStatus.Ok; }
-        public Il2CppStatus CameraSetWorldToCameraMatrix(IntPtr camera, in Il2CppMat4 matrix) => Il2CppStatus.Ok;
-        public Il2CppStatus CameraResetWorldToCameraMatrix(IntPtr camera) => Il2CppStatus.Ok;
+        public Il2CppStatus CameraGetTargetTexture(IntPtr camera, out IntPtr texture) { texture = CurrentTargetTexture; return Il2CppStatus.Ok; }
+        public Il2CppStatus CameraSetTargetTexture(IntPtr camera, IntPtr texture) { CurrentTargetTexture = texture; SetTargetCount++; return Il2CppStatus.Ok; }
+        public Il2CppStatus CameraGetProjectionMatrix(IntPtr camera, out Il2CppMat4 matrix) { matrix = CurrentProj; return Il2CppStatus.Ok; }
+        public Il2CppStatus CameraSetProjectionMatrix(IntPtr camera, in Il2CppMat4 matrix) { CurrentProj = matrix; return Il2CppStatus.Ok; }
+        public Il2CppStatus CameraResetProjectionMatrix(IntPtr camera)
+        {
+            ResetProjCount++;
+            if (FailResetProjectionStatus != Il2CppStatus.Ok) return FailResetProjectionStatus;
+            CurrentProj = MakeDiagMatrix(1f, 1f, 1f, 1f);
+            return Il2CppStatus.Ok;
+        }
+        public Il2CppStatus CameraGetWorldToCameraMatrix(IntPtr camera, out Il2CppMat4 matrix) { matrix = CurrentView; return Il2CppStatus.Ok; }
+        public Il2CppStatus CameraSetWorldToCameraMatrix(IntPtr camera, in Il2CppMat4 matrix) { CurrentView = matrix; return Il2CppStatus.Ok; }
+        public Il2CppStatus CameraResetWorldToCameraMatrix(IntPtr camera)
+        {
+            ResetViewCount++;
+            CurrentView = MakeDiagMatrix(1f, 1f, 1f, 1f);
+            return Il2CppStatus.Ok;
+        }
         public Il2CppStatus CameraGetFieldOfView(IntPtr camera, out float fov)
         {
             if (ReturnUnavailableForFovAndSize) { fov = 0; return Il2CppStatus.SymbolUnavailable; }
@@ -92,15 +137,39 @@ static class Program
         }
         public Il2CppStatus CameraGetNearClipPlane(IntPtr camera, out float nearClip) { nearClip = 0.05f; return Il2CppStatus.Ok; }
         public Il2CppStatus CameraGetFarClipPlane(IntPtr camera, out float farClip) { farClip = 1000f; return Il2CppStatus.Ok; }
-        public Il2CppStatus CameraRender(IntPtr camera) => Il2CppStatus.Ok;
+        public Il2CppStatus CameraRender(IntPtr camera)
+        {
+            if (StripCameraRender) return Il2CppStatus.SymbolUnavailable;
+            RenderCount++;
+            if (FailRenderOnCallNumber > 0 && RenderCount == FailRenderOnCallNumber)
+                return Il2CppStatus.DestroyedObject;
+            return Il2CppStatus.Ok;
+        }
         public Il2CppStatus TransformGetPosition(IntPtr transform, out Il2CppVec3 position) { position = Pos; return Il2CppStatus.Ok; }
         public Il2CppStatus TransformSetPosition(IntPtr transform, in Il2CppVec3 position) { Pos = position; return Il2CppStatus.Ok; }
         public Il2CppStatus TransformGetRotation(IntPtr transform, out Il2CppQuat rotation) { rotation = Rot; return Il2CppStatus.Ok; }
         public Il2CppStatus TransformSetRotation(IntPtr transform, in Il2CppQuat rotation) { Rot = rotation; return Il2CppStatus.Ok; }
-        public Il2CppStatus RenderTextureCreate(IntPtr renderTexture, out bool created) { created = true; return Il2CppStatus.Ok; }
-        public Il2CppStatus RenderTextureRelease(IntPtr renderTexture) => Il2CppStatus.Ok;
-        public Il2CppStatus RenderTextureIsCreated(IntPtr renderTexture, out bool created) { created = true; return Il2CppStatus.Ok; }
-        public Il2CppStatus TextureGetNativeTexturePtr(IntPtr texture, out IntPtr nativePtr) { nativePtr = (IntPtr)0x5555; return Il2CppStatus.Ok; }
+        public Il2CppStatus RenderTextureCreate(IntPtr renderTexture, out bool created)
+        {
+            if (renderTexture == (IntPtr)0x302) RightRtCreated = true;
+            created = true;
+            return Il2CppStatus.Ok;
+        }
+        public Il2CppStatus RenderTextureRelease(IntPtr renderTexture)
+        {
+            if (renderTexture == (IntPtr)0x302) RightRtCreated = false;
+            return Il2CppStatus.Ok;
+        }
+        public Il2CppStatus RenderTextureIsCreated(IntPtr renderTexture, out bool created)
+        {
+            created = renderTexture == (IntPtr)0x302 ? RightRtCreated : true;
+            return Il2CppStatus.Ok;
+        }
+        public Il2CppStatus TextureGetNativeTexturePtr(IntPtr texture, out IntPtr nativePtr)
+        {
+            nativePtr = texture == (IntPtr)0x302 ? (IntPtr)0x6666 : (IntPtr)0x5555;
+            return Il2CppStatus.Ok;
+        }
         public Il2CppStatus TextureGetWidth(IntPtr texture, out int width)
         {
             if (ReturnUnavailableForFovAndSize) { width = 0; return Il2CppStatus.SymbolUnavailable; }
@@ -180,6 +249,126 @@ static class Program
         Console.WriteLine("PASS managed Il2CppIcallClient validation, fallback, thread, concurrency, and drain checks");
     }
 
+    static unsafe void CheckStereoEyeDriverBehavior()
+    {
+        var leftView = MakeDiagMatrix(1f, 1f, 1f, 1f);
+        leftView.M[12] = -0.032f;
+        var rightView = MakeDiagMatrix(1f, 1f, 1f, 1f);
+        rightView.M[12] = 0.032f;
+        var leftProj = MakeDiagMatrix(1.1f, 1.2f, -1.01f, 0f);
+        var rightProj = MakeDiagMatrix(1.15f, 1.2f, -1.01f, 0f);
+
+        // 1. Happy path: auto-discover Camera.main, auto-create Right RT, render both eyes, restore original target & reset matrices.
+        {
+            var transport = new StubTransport { CurrentTargetTexture = (IntPtr)0xBEEF, RightRtCreated = false };
+            using var client = new Il2CppIcallClient(transport);
+            var driver = new Il2CppStereoEyeDriver(client);
+
+            var req = new Il2CppStereoPassRequest(
+                IntPtr.Zero,
+                new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
+                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj));
+
+            var outcome = driver.RenderStereoPair(in req);
+            Check(outcome.Status == Il2CppStatus.Ok && outcome.BothEyesRendered && outcome.RestoredCleanly, "stereo happy path");
+            Check(outcome.Camera == (IntPtr)0x100, "auto-discovered main camera");
+            Check(Math.Abs(outcome.NearClip - 0.05f) < 1e-4f && Math.Abs(outcome.FarClip - 1000f) < 1e-4f, "clip planes captured");
+            Check(outcome.LeftEye.NativeTexturePtr == (IntPtr)0x5555 && !outcome.LeftEye.CreatedRenderTexture, "left eye outcome");
+            Check(outcome.RightEye.NativeTexturePtr == (IntPtr)0x6666 && outcome.RightEye.CreatedRenderTexture, "right eye auto-created");
+            Check(transport.RenderCount == 2, "two eye renders");
+            Check(transport.CurrentTargetTexture == (IntPtr)0xBEEF, "original targetTexture restored");
+            Check(transport.ResetViewCount == 1 && transport.ResetProjCount == 1, "explicit view & proj matrices reset");
+            Check(IsIdentity(in transport.CurrentView) && IsIdentity(in transport.CurrentProj), "matrices restored to identity");
+        }
+
+        // 2. Pre-validation refusal: NaN in Right eye projection refuses BEFORE any camera mutation.
+        {
+            var transport = new StubTransport { CurrentTargetTexture = (IntPtr)0xBEEF };
+            using var client = new Il2CppIcallClient(transport);
+            var driver = new Il2CppStereoEyeDriver(client);
+
+            var badProj = rightProj;
+            badProj.M[3] = float.NaN;
+            var req = new Il2CppStereoPassRequest(
+                (IntPtr)0x100,
+                new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
+                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in badProj));
+
+            var outcome = driver.RenderStereoPair(in req);
+            Check(outcome.Status == Il2CppStatus.InvalidValue && outcome.RestoredCleanly, "NaN matrix pre-validated");
+            Check(transport.SetTargetCount == 0 && transport.RenderCount == 0, "zero mutations on pre-validation failure");
+            Check(client.TrySetCameraProjectionMatrix((IntPtr)0x100, in badProj) == Il2CppStatus.InvalidValue, "direct NaN proj rejected");
+        }
+
+        // 3. Partial failure rollback: Right eye Render fails -> Left rendered, Right failed, camera STILL restored cleanly.
+        {
+            var transport = new StubTransport { CurrentTargetTexture = (IntPtr)0xCAFE, FailRenderOnCallNumber = 2, RightRtCreated = true };
+            using var client = new Il2CppIcallClient(transport);
+            var driver = new Il2CppStereoEyeDriver(client);
+
+            var req = new Il2CppStereoPassRequest(
+                (IntPtr)0x100,
+                new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
+                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj));
+
+            var outcome = driver.RenderStereoPair(in req);
+            Check(outcome.Status == Il2CppStatus.DestroyedObject && outcome.RestoredCleanly, "right eye failure still restored");
+            Check(outcome.LeftEye.Rendered && !outcome.RightEye.Rendered && !outcome.BothEyesRendered, "partial render state accurate");
+            Check(transport.CurrentTargetTexture == (IntPtr)0xCAFE, "targetTexture restored after right eye failure");
+            Check(transport.ResetViewCount == 1 && transport.ResetProjCount == 1, "matrices reset after right eye failure");
+        }
+
+        // 4. Fallback exception rollback: managed fallback throws on Right eye -> finally still restores all camera state.
+        {
+            var transport = new StubTransport { CurrentTargetTexture = (IntPtr)0x1234, StripCameraRender = true, RightRtCreated = true };
+            int fallbackCalls = 0;
+            var fallbacks = new Il2CppManagedFallbacks
+            {
+                CameraRender = _ =>
+                {
+                    if (++fallbackCalls == 2) throw new InvalidOperationException("simulated right eye fallback throw");
+                }
+            };
+            using var client = new Il2CppIcallClient(transport, fallbacks);
+            var driver = new Il2CppStereoEyeDriver(client);
+
+            var req = new Il2CppStereoPassRequest(
+                (IntPtr)0x100,
+                new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
+                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj));
+
+            bool threw = false;
+            try { driver.RenderStereoPair(in req); }
+            catch (InvalidOperationException ex) { threw = ex.Message.Contains("simulated right eye"); }
+            Check(threw, "fallback exception propagated");
+            Check(transport.CurrentTargetTexture == (IntPtr)0x1234, "targetTexture restored after fallback exception");
+            Check(transport.ResetViewCount == 1 && transport.ResetProjCount == 1, "matrices reset after fallback exception");
+        }
+
+        // 5. Restore error surfaced clearly (RestoredCleanly == false).
+        {
+            var transport = new StubTransport
+            {
+                CurrentTargetTexture = IntPtr.Zero,
+                RightRtCreated = true,
+                FailResetProjectionStatus = Il2CppStatus.DestroyedObject
+            };
+            using var client = new Il2CppIcallClient(transport);
+            var driver = new Il2CppStereoEyeDriver(client);
+
+            var req = new Il2CppStereoPassRequest(
+                (IntPtr)0x100,
+                new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
+                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj));
+
+            var outcome = driver.RenderStereoPair(in req);
+            Check(!outcome.RestoredCleanly && outcome.RestoreStatus == Il2CppStatus.DestroyedObject &&
+                  outcome.Status == Il2CppStatus.DestroyedObject, "restore failure surfaced");
+        }
+
+        Console.WriteLine("PASS managed Il2CppStereoEyeDriver transactional rendering & rollback checks");
+    }
+
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate void ConfigureFakeFn([MarshalAs(UnmanagedType.LPStr)] string version, uint flags);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -201,6 +390,10 @@ static class Program
                 NativeLibrary.GetExport(fakeMod, "FakeGameAssemblyConfigure"));
             var getRt = Marshal.GetDelegateForFunctionPointer<GetPtrFn>(
                 NativeLibrary.GetExport(fakeMod, "FakeGameAssemblyGetRenderTexture"));
+            var getRightRt = Marshal.GetDelegateForFunctionPointer<GetPtrFn>(
+                NativeLibrary.GetExport(fakeMod, "FakeGameAssemblyGetRightRenderTexture"));
+            var getCamTarget = Marshal.GetDelegateForFunctionPointer<GetPtrFn>(
+                NativeLibrary.GetExport(fakeMod, "FakeGameAssemblyGetCameraTargetTexture"));
             var getRenderCount = Marshal.GetDelegateForFunctionPointer<GetIntFn>(
                 NativeLibrary.GetExport(fakeMod, "FakeGameAssemblyGetRenderCount"));
 
@@ -219,6 +412,32 @@ static class Program
             Check(client.TryRenderCamera(cam) == Il2CppStatus.Ok && getRenderCount() == 1, "native CameraRender");
             Check(client.TryGetTextureSize(getRt(), out int w, out int h) == Il2CppStatus.Ok && w == 1920 && h == 1080, "native tex size");
             Check(client.TryGetNativeTexturePtr(getRt(), out IntPtr texPtr) == Il2CppStatus.Ok && texPtr == (IntPtr)0x12345678, "native tex ptr");
+
+            // End-to-end live P/Invoke stereo pair render + state restoration via Il2CppStereoEyeDriver.
+            Check(client.TrySetCameraTargetTexture(cam, (IntPtr)0xABCD) == Il2CppStatus.Ok, "seed original targetTexture");
+            var stereoDriver = new Il2CppStereoEyeDriver(client);
+            var lView = MakeDiagMatrix(1f, 1f, 1f, 1f);
+            var rView = MakeDiagMatrix(1f, 1f, 1f, 1f);
+            var lProj = MakeDiagMatrix(1.25f, 1.35f, -1.01f, 0f);
+            var rProj = MakeDiagMatrix(1.30f, 1.35f, -1.01f, 0f);
+            var stereoReq = new Il2CppStereoPassRequest(
+                IntPtr.Zero,
+                new Il2CppEyeRenderRequest(getRt(), in lView, in lProj),
+                new Il2CppEyeRenderRequest(getRightRt(), in rView, in rProj));
+            var stereoOutcome = stereoDriver.RenderStereoPair(in stereoReq);
+            Check(stereoOutcome.Status == Il2CppStatus.Ok && stereoOutcome.BothEyesRendered && stereoOutcome.RestoredCleanly,
+                "live native stereo pair succeeded & restored");
+            Check(stereoOutcome.LeftEye.NativeTexturePtr == (IntPtr)0x12345678 && !stereoOutcome.LeftEye.CreatedRenderTexture,
+                "live native left eye RT");
+            Check(stereoOutcome.RightEye.NativeTexturePtr == new IntPtr(0x87654321L) && stereoOutcome.RightEye.CreatedRenderTexture,
+                "live native right eye RT auto-created");
+            Check(getRenderCount() == 3, "live native render count == 3");
+            Check(getCamTarget() == (IntPtr)0xABCD, "live native targetTexture restored");
+            Check(client.TryGetCameraProjectionMatrix(cam, out var postProj) == Il2CppStatus.Ok && IsIdentity(in postProj),
+                "live native projectionMatrix reset to identity");
+            Check(client.TryGetCameraWorldToCameraMatrix(cam, out var postView) == Il2CppStatus.Ok && IsIdentity(in postView),
+                "live native worldToCameraMatrix reset to identity");
+
             client.Dispose();
             Check(client.TryReadDiagnostics(out _) == Il2CppStatus.Drained, "post-dispose client diag drained");
             Check(transport.ReadDiagnostics(out _) == Il2CppStatus.Drained, "post-dispose transport diag drained");
@@ -281,6 +500,7 @@ static class Program
         CheckAbiSizes();
         CheckVersionParsing();
         CheckManagedClientBehavior();
+        CheckStereoEyeDriverBehavior();
         CheckLiveNativeInteropIfAvailable();
         Console.WriteLine("ALL Il2CppIcall managed contract tests PASSED");
     }

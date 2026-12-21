@@ -48,6 +48,7 @@ struct FakeCamera {
 FakeString g_versionString{};
 FakeTransform g_transform{{1.0f, 2.0f, 3.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, {0.5f, 0.25f, -0.5f}, {0.0f, 0.0f, 0.0f, 1.0f}};
 FakeRenderTexture g_rt{1, 1920, 1080, reinterpret_cast<void*>(0x12345678ULL)};
+FakeRenderTexture g_rtRight{0, 1920, 1080, reinterpret_cast<void*>(0x87654321ULL)};
 int g_gameObjectMarker = 0xCAFE;
 FakeCamera g_camera{};
 bool g_useAlternateTextureNames = false;
@@ -57,6 +58,7 @@ bool g_unity6000Mode = false;
 void ResetObjects() {
     g_transform = {{1.0f, 2.0f, 3.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, {0.5f, 0.25f, -0.5f}, {0.0f, 0.0f, 0.0f, 1.0f}};
     g_rt = {1, 1920, 1080, reinterpret_cast<void*>(0x12345678ULL)};
+    g_rtRight = {0, 1920, 1080, reinterpret_cast<void*>(0x87654321ULL)};
     g_camera = {};
     g_camera.transform = &g_transform;
     g_camera.gameObject = &g_gameObjectMarker;
@@ -153,6 +155,8 @@ extern "C" __declspec(dllexport) void __cdecl FakeGameAssemblyConfigure(
 extern "C" __declspec(dllexport) void* __cdecl FakeGameAssemblyGetCamera() { return &g_camera; }
 extern "C" __declspec(dllexport) void* __cdecl FakeGameAssemblyGetTransform() { return &g_transform; }
 extern "C" __declspec(dllexport) void* __cdecl FakeGameAssemblyGetRenderTexture() { return &g_rt; }
+extern "C" __declspec(dllexport) void* __cdecl FakeGameAssemblyGetRightRenderTexture() { return &g_rtRight; }
+extern "C" __declspec(dllexport) void* __cdecl FakeGameAssemblyGetCameraTargetTexture() { return g_camera.targetTexture; }
 extern "C" __declspec(dllexport) int32_t __cdecl FakeGameAssemblyGetRenderCount() { return g_camera.renderCount; }
 
 extern "C" __declspec(dllexport) const uint16_t* __cdecl il2cpp_string_chars(const void* str) {

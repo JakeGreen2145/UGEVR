@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../adapters/Il2Cpp/Il2CppIcallBridge.cs" Link="Il2CppIcallBridge.cs" />
+    <Compile Include="../../adapters/Il2Cpp/Il2CppStereoEyeDriver.cs" Link="Il2CppStereoEyeDriver.cs" />
   </ItemGroup>
 </Project>
