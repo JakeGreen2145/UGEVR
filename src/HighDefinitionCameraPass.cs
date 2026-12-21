@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using System.Reflection.Emit;
 using UnityEngine;
 
 namespace Ugevr
@@ -17,6 +18,8 @@ namespace Ugevr
         readonly FieldInfo persistent,dynamicResolution,passthrough,antialiasing;
         readonly object taaMode,noneMode;
         readonly FieldInfo[] extra;
+        readonly Func<object,int> checkCameraData;
+        readonly Action<object,object> copyExtraAndPersistent;
         readonly Camera[] eyes=new Camera[2];
         readonly Component[] eyeAdditional=new Component[2];
         readonly RenderTexture[] targets=new RenderTexture[2];
@@ -60,6 +63,92 @@ namespace Ugevr
             getCurrentPipeline=SrpReflection.BindStaticObjectGetter(current);
             copyTo=SrpReflection.BindSameTypeAction(additional,copy);
             getCustom=SrpReflection.BindGetter<bool>(additional,custom);
+            checkCameraData=TryBindCheckCameraData(additional,dynamicResolution,passthrough,antialiasing,taaMode,noneMode);
+            copyExtraAndPersistent=TryBindCopyExtraAndPersistent(additional,extra,persistent);
+        }
+
+        static Func<object,int> TryBindCheckCameraData(Type additional,FieldInfo dynamicResolution,
+            FieldInfo passthrough,FieldInfo antialiasing,object taaMode,object noneMode)
+        {
+            if(dynamicResolution.IsStatic || passthrough.IsStatic || antialiasing.IsStatic ||
+               dynamicResolution.FieldType!=typeof(bool) || passthrough.FieldType!=typeof(bool) ||
+               !antialiasing.FieldType.IsEnum || Enum.GetUnderlyingType(antialiasing.FieldType)!=typeof(int))
+                return null;
+            try
+            {
+                int taaValue=Convert.ToInt32(taaMode);
+                int noneValue=Convert.ToInt32(noneMode);
+                var method=new DynamicMethod("UgevrHdrpCheckCameraData",typeof(int),new[]{typeof(object)},
+                    typeof(HighDefinitionCameraPass).Module,true);
+                var il=method.GetILGenerator();
+                var typed=il.DeclareLocal(additional);
+                var mode=il.DeclareLocal(typeof(int));
+                var invalid=il.DefineLabel();
+                var isNone=il.DefineLabel();
+                var isTaa=il.DefineLabel();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Castclass,additional);
+                il.Emit(OpCodes.Stloc,typed);
+                il.Emit(OpCodes.Ldloc,typed);
+                il.Emit(OpCodes.Ldfld,dynamicResolution);
+                il.Emit(OpCodes.Brtrue_S,invalid);
+                il.Emit(OpCodes.Ldloc,typed);
+                il.Emit(OpCodes.Ldfld,passthrough);
+                il.Emit(OpCodes.Brtrue_S,invalid);
+                il.Emit(OpCodes.Ldloc,typed);
+                il.Emit(OpCodes.Ldfld,antialiasing);
+                il.Emit(OpCodes.Stloc,mode);
+                il.Emit(OpCodes.Ldloc,mode);
+                il.Emit(OpCodes.Ldc_I4,taaValue);
+                il.Emit(OpCodes.Beq_S,isTaa);
+                il.Emit(OpCodes.Ldloc,mode);
+                il.Emit(OpCodes.Ldc_I4,noneValue);
+                il.Emit(OpCodes.Beq_S,isNone);
+                il.MarkLabel(invalid);
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Ret);
+                il.MarkLabel(isNone);
+                il.Emit(OpCodes.Ldc_I4_1);
+                il.Emit(OpCodes.Ret);
+                il.MarkLabel(isTaa);
+                il.Emit(OpCodes.Ldc_I4_2);
+                il.Emit(OpCodes.Ret);
+                return (Func<object,int>)method.CreateDelegate(typeof(Func<object,int>));
+            }
+            catch { return null; }
+        }
+
+        static Action<object,object> TryBindCopyExtraAndPersistent(Type additional,FieldInfo[] extra,FieldInfo persistent)
+        {
+            if(persistent.IsStatic || persistent.FieldType!=typeof(bool)) return null;
+            for(int i=0;i<extra.Length;i++) if(extra[i].IsStatic) return null;
+            try
+            {
+                var method=new DynamicMethod("UgevrHdrpCopyExtraFields",typeof(void),new[]{typeof(object),typeof(object)},
+                    typeof(HighDefinitionCameraPass).Module,true);
+                var il=method.GetILGenerator();
+                var src=il.DeclareLocal(additional);
+                var dst=il.DeclareLocal(additional);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Castclass,additional);
+                il.Emit(OpCodes.Stloc,src);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Castclass,additional);
+                il.Emit(OpCodes.Stloc,dst);
+                for(int i=0;i<extra.Length;i++)
+                {
+                    il.Emit(OpCodes.Ldloc,dst);
+                    il.Emit(OpCodes.Ldloc,src);
+                    il.Emit(OpCodes.Ldfld,extra[i]);
+                    il.Emit(OpCodes.Stfld,extra[i]);
+                }
+                il.Emit(OpCodes.Ldloc,dst);
+                il.Emit(OpCodes.Ldc_I4_1);
+                il.Emit(OpCodes.Stfld,persistent);
+                il.Emit(OpCodes.Ret);
+                return (Action<object,object>)method.CreateDelegate(typeof(Action<object,object>));
+            }
+            catch { return null; }
         }
 
         FieldInfo Field(string name)
@@ -117,6 +206,8 @@ namespace Ugevr
             readonly Func<Camera,int,object> lookup;
             readonly Func<object,int,object> previous,current;
             readonly FieldInfo jitter,reset;
+            readonly Func<object,Vector4> readJitter;
+            readonly Action<object> setReset;
             readonly int slot;
             readonly int[] lastFrame=new int[2];
             readonly object[] written=new object[2],read=new object[2];
@@ -137,6 +228,43 @@ namespace Ugevr
                 lookup=SrpReflection.BindStaticArgIntFunc<Camera>(lookupMethod);
                 previous=SrpReflection.BindInstanceIntFunc(type,previousMethod);
                 current=SrpReflection.BindInstanceIntFunc(type,currentMethod);
+                readJitter=TryBindReadJitter(type,jitter);
+                setReset=TryBindSetReset(type,reset);
+            }
+
+            static Func<object,Vector4> TryBindReadJitter(Type hdType,FieldInfo jitter)
+            {
+                if(jitter.IsStatic || jitter.FieldType!=typeof(Vector4)) return null;
+                try
+                {
+                    var method=new DynamicMethod("UgevrHdrpReadJitter",typeof(Vector4),new[]{typeof(object)},
+                        typeof(HighDefinitionCameraPass).Module,true);
+                    var il=method.GetILGenerator();
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Castclass,hdType);
+                    il.Emit(OpCodes.Ldfld,jitter);
+                    il.Emit(OpCodes.Ret);
+                    return (Func<object,Vector4>)method.CreateDelegate(typeof(Func<object,Vector4>));
+                }
+                catch { return null; }
+            }
+
+            static Action<object> TryBindSetReset(Type hdType,FieldInfo reset)
+            {
+                if(reset==null || reset.IsStatic || reset.FieldType!=typeof(bool)) return null;
+                try
+                {
+                    var method=new DynamicMethod("UgevrHdrpSetReset",typeof(void),new[]{typeof(object)},
+                        typeof(HighDefinitionCameraPass).Module,true);
+                    var il=method.GetILGenerator();
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Castclass,hdType);
+                    il.Emit(OpCodes.Ldc_I4_1);
+                    il.Emit(OpCodes.Stfld,reset);
+                    il.Emit(OpCodes.Ret);
+                    return (Action<object>)method.CreateDelegate(typeof(Action<object>));
+                }
+                catch { return null; }
             }
 
             object LookupCamera(Camera camera)
@@ -151,13 +279,17 @@ namespace Ugevr
             {
                 if(reset==null) throw new InvalidOperationException("HDRP post-process reset unavailable.");
                 if(written[eye]!=null && unchecked(Time.frameCount-lastFrame[eye])!=1)
-                    reset.SetValue(LookupCamera(camera),BoxedTrue);
+                {
+                    var hd=LookupCamera(camera);
+                    if(setReset!=null) setReset(hd);
+                    else reset.SetValue(hd,BoxedTrue);
+                }
             }
 
             public void Check(Camera camera,int eye)
             {
                 var hd=LookupCamera(camera);
-                var offset=(Vector4)jitter.GetValue(hd);
+                var offset=readJitter!=null?readJitter(hd):(Vector4)jitter.GetValue(hd);
                 if(UnityValue.Same(offset, Vector4.zero) || (eye==1 && !UnityValue.Same(leftJitter, offset)))
                     throw new InvalidOperationException("HDRP eye jitter missing or out of phase.");
                 if(eye==0) leftJitter=offset;
@@ -196,11 +328,23 @@ namespace Ugevr
                 if(source==null || source.targetTexture==null || !ReferenceEquals(Select(),pipeline))
                     throw new InvalidOperationException("HDRP source, target or pipeline changed.");
                 var data=(owner==source && ownerAdditional!=null)?ownerAdditional:source.GetComponent(additional);
-                var mode=data==null?null:antialiasing.GetValue(data);
-                bool taa=Equals(mode,taaMode);
-                if(data==null || getCustom(data) || (bool)dynamicResolution.GetValue(data) ||
-                   (bool)passthrough.GetValue(data) || (!taa && !Equals(mode,noneMode)))
+                if(data==null || getCustom(data))
                     throw new InvalidOperationException("HDRP requires standard HD camera data with None or TAA and without dynamic resolution or passthrough.");
+                bool taa;
+                if(checkCameraData!=null)
+                {
+                    int status=checkCameraData(data);
+                    if(status==0)
+                        throw new InvalidOperationException("HDRP requires standard HD camera data with None or TAA and without dynamic resolution or passthrough.");
+                    taa=status==2;
+                }
+                else
+                {
+                    var mode=antialiasing.GetValue(data);
+                    taa=Equals(mode,taaMode);
+                    if((bool)dynamicResolution.GetValue(data) || (bool)passthrough.GetValue(data) || (!taa && !Equals(mode,noneMode)))
+                        throw new InvalidOperationException("HDRP requires standard HD camera data with None or TAA and without dynamic resolution or passthrough.");
+                }
                 if(owner!=source || !ReferenceEquals(asset,pipeline) || usingTaa!=taa ||
                    (!ReferenceEquals(targets[eye],null) && targets[eye]!=source.targetTexture))
                 {
@@ -229,12 +373,19 @@ namespace Ugevr
                 camera.ResetCullingMatrix();
                 var hd=eyeAdditional[eye]!=null?eyeAdditional[eye]:camera.GetComponent(additional);
                 copyTo(data,hd);
-                for(int i=0;i<extra.Length;i++)
+                if(copyExtraAndPersistent!=null)
                 {
-                    var field=extra[i];
-                    field.SetValue(hd,field.GetValue(data));
+                    copyExtraAndPersistent(data,hd);
                 }
-                persistent.SetValue(hd,BoxedTrue);
+                else
+                {
+                    for(int i=0;i<extra.Length;i++)
+                    {
+                        var field=extra[i];
+                        field.SetValue(hd,field.GetValue(data));
+                    }
+                    persistent.SetValue(hd,BoxedTrue);
+                }
                 if(taa && ResetHistoryOnFrameGap) temporal.Prepare(camera,eye);
                 phase=0; changed=false; evidence=sample;
                 addBegin();
