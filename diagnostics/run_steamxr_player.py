@@ -12,6 +12,7 @@ import subprocess
 
 from .steamxr_child_environment import MANIFEST, staged_environment
 from .steamxr_evidence import VALVE, document, require
+from .UnityDirectSimulator.verify_steamxr_compound import LOG_LIMIT, PIPELINES, replay
 
 
 def ordinary(path, *, directory=False):
@@ -41,11 +42,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("scope", "driver", "player", "loader", "audit", "inventory"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--pipeline", choices=PIPELINES, help="Replay an IL2CPP compound player")
     args = parser.parse_args()
     for name in ("scope", "driver"):
         ordinary(getattr(args, name), directory=True)
     for name in ("player", "loader", "inventory"):
         ordinary(getattr(args, name))
+    if args.pipeline:
+        require(args.player.name == "DirectIl2Cpp.exe", "expected IL2CPP fixture executable")
     ordinary(args.audit.parent, directory=True)
     require(not args.audit.exists() and args.loader.name == "openxr_loader.dll", "expected fresh audit")
     registry = args.scope / "openvrpaths.vrpath"
@@ -92,7 +96,18 @@ def main():
     metrics = args.audit / "metrics.json"
     if status == 0 and metrics.is_file():
         receipt = json.loads(metrics.read_text(encoding="utf-8"))
-        passed = component_passed(receipt, (args.audit / "player.log").read_text(encoding="utf-8", errors="replace"))
+        log = args.audit / "player.log"
+        ordinary(log)
+        with log.open("rb") as stream:
+            raw = stream.read(LOG_LIMIT + 1)
+        require(len(raw) <= LOG_LIMIT, "player log exceeds compound bound")
+        passed = component_passed(receipt, raw.decode("utf-8-sig", errors="replace"))
+        if passed and args.pipeline:
+            receipt = replay(raw, args.pipeline)
+            with (args.audit / "compound-metrics.json").open("x", encoding="utf-8") as stream:
+                json.dump(receipt, stream, sort_keys=True)
+                stream.flush()
+                os.fsync(stream.fileno())
         print(json.dumps({"componentPassed": passed, "matrixQualified": False, "metrics": receipt}))
         return 0 if passed else 2
     return status or 2

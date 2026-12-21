@@ -67,14 +67,17 @@ try {
         if ($LASTEXITCODE) { throw 'Native projection controls compile refused' }
         & ./ProjectionControls.exe
         if ($LASTEXITCODE) { throw 'Native projection controls refused' }
-        $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-        $managed = Join-Path (Split-Path $EditorPath -Parent) 'Data/Managed'
-        $refs = 'UnityEngine','UnityEngine.CoreModule' | ForEach-Object { '/r:' + (Join-Path $managed "UnityEngine\$_.dll") }
-        $playerSources = Get-ChildItem -LiteralPath "$path/Assets" -File -Filter '*.cs' | ForEach-Object FullName
-        & $csc /nologo /warnaserror /platform:x64 /target:library "/define:$symbols" /out:player-reference.dll @refs @playerSources
+        $data = Join-Path (Split-Path $EditorPath -Parent) 'Data'
+        $csc = Join-Path $data 'Tools/Roslyn/csc.exe'
+        $managed = Join-Path $data 'Managed'
+        $framework = Join-Path $data 'MonoBleedingEdge/lib/mono/4.7.1-api'
+        $refs = @('mscorlib','System','System.Core' | ForEach-Object { "/r:$framework\$_.dll" })
+        $refs += 'UnityEngine','UnityEngine.CoreModule' | ForEach-Object { '/r:' + (Join-Path $managed "UnityEngine\$_.dll") }
+        $playerSources = @(Get-ChildItem -LiteralPath "$path/Assets" -File -Filter '*.cs' | ForEach-Object FullName)
+        & $csc /nologo /noconfig /nostdlib+ /warnaserror /platform:x64 /target:library "/define:$symbols" /out:player-reference.dll @refs @playerSources
         if ($LASTEXITCODE) { throw 'Direct AOT player reference compile refused' }
         $editorSymbols = if ($Srp) { 'UNITY_EDITOR,UGEVR_DIRECT_SRP' } else { 'UNITY_EDITOR' }
-        & $csc /nologo /warnaserror /platform:x64 /target:library "/define:$editorSymbols" /out:editor-reference.dll /r:player-reference.dll @refs ("/r:$managed\UnityEditor.dll") (Join-Path $path "Assets\Editor\$builder.cs")
+        & $csc /nologo /noconfig /nostdlib+ /warnaserror /platform:x64 /target:library "/define:$editorSymbols" /out:editor-reference.dll /r:player-reference.dll @refs ("/r:$managed\UnityEditor.dll") (Join-Path $path "Assets\Editor\$builder.cs")
         if ($LASTEXITCODE) { throw 'Direct AOT editor reference compile refused' }
     }
     Copy-Item -LiteralPath 'UgevrDirectSimulator.dll' -Destination "$path/Assets/Plugins/x86_64"
