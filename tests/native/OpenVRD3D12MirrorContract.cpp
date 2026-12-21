@@ -79,5 +79,14 @@ int main() {
     const auto created = (uint64_t{creation.dwHighDateTime} << 32) | creation.dwLowDateTime;
     if (!MatchesLocalOpenVRScene({GetCurrentProcessId(), created}) ||
         MatchesLocalOpenVRScene({GetCurrentProcessId(), created + 1})) return 19;
+    OpenVRPresentLatch associations;
+    const OpenVRSceneIdentity scene{GetCurrentProcessId(), created};
+    uint32_t present{};
+    if (associations.Lookup(scene, frame, &present) ||
+        associations.Publish(scene, frame, 0) ||
+        !associations.Publish(scene, frame, UINT32_MAX) ||
+        !associations.Lookup(scene, frame, &present) || present != UINT32_MAX ||
+        associations.Publish(scene, frame, 42) || associations.Lookup(scene, stale, &present) ||
+        associations.Lookup({scene.pid, scene.created + 1}, frame, &present)) return 20;
     std::puts("Spatial stereo/generation markers, abort eligibility unarmed lifecycle refusals and row conversion passed.");
 }

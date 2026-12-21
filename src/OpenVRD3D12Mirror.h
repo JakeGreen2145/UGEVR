@@ -36,8 +36,11 @@ public:
     OpenVRD3D12Mirror(const OpenVRD3D12Mirror&) = delete;
     OpenVRD3D12Mirror& operator=(const OpenVRD3D12Mirror&) = delete;
 
+    // Read a pre-attested association without waiting or reentering the owner.
+    using PresentLookup = bool (*)(void*, uint32_t*);
     Result Start(vr::IVRCompositor& compositor, LUID adapter, uint32_t sceneProcess,
-                 uint64_t processCreated, uint32_t priorPresent, uint32_t expectedPresent, OpenVRFrame source) noexcept;
+                 uint64_t processCreated, uint32_t priorPresent, OpenVRFrame source,
+                 PresentLookup lookup, void* lookupContext) noexcept;
     Result Finish(Evidence& evidence) noexcept;
     void InvalidateEvidence() noexcept { uncertain = true; }
 

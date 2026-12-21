@@ -26,7 +26,7 @@ def _fields(pairs):
 def _key(key):
     return (type(key) is dict and set(key) == {"generation", "frame", "revision", "present"}
             and all(type(value) is int and 0 < value < 2**64 - 1 for value in key.values())
-            and key["generation"] <= 254 and key["frame"] <= 250)
+            and key["generation"] <= 254 and key["frame"] <= 250 and key["present"] < 2**32)
 
 
 def _pair(points):

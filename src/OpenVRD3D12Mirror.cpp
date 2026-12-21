@@ -58,8 +58,9 @@ bool OpenVRD3D12Mirror::Snapshot(uint32_t& index) const noexcept {
 }
 
 OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Start(vr::IVRCompositor& compositor, LUID adapter,
-    uint32_t sceneProcess, uint64_t created, uint32_t priorPresent, uint32_t expectedPresent, OpenVRFrame source) noexcept {
-    if (runtime || !sceneProcess || !created || expectedPresent <= priorPresent || !ValidOpenVRPattern(source)) return Result::Refused;
+    uint32_t sceneProcess, uint64_t created, uint32_t priorPresent, OpenVRFrame source,
+    PresentLookup lookup, void* lookupContext) noexcept {
+    if (runtime || !sceneProcess || !created || !lookup || !ValidOpenVRPattern(source)) return Result::Refused;
     ComPtr<IDXGIFactory4> factory;
     ComPtr<IDXGIAdapter> matched;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) ||
@@ -106,7 +107,9 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Start(vr::IVRCompositor& compositor
     try {
         for (auto& pixels : cpuPixels) pixels.resize(static_cast<size_t>(width) * height * 4);
     } catch (...) { return refuse(); }
-    if (!Snapshot(frame) || frame != expectedPresent) return refuse();
+    uint32_t expectedPresent{};
+    if (!lookup(lookupContext, &expectedPresent) || expectedPresent <= priorPresent ||
+        !Snapshot(frame) || frame != expectedPresent) return refuse();
     for (unsigned eye = 0; eye < 2; ++eye)
         context->CopySubresourceRegion(staging[eye].Get(), 0, 0, 0, 0, sources[eye].Get(), 0, nullptr);
     afterCopies = 0;

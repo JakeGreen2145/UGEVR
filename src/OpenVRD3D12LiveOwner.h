@@ -3,6 +3,7 @@
 #include "OpenVRD3D12Mirror.h"
 #include "OpenVRD3D12ShutdownFence.h"
 #include <mutex>
+#include <atomic>
 
 namespace ugevr::d3d12 {
 
@@ -18,6 +19,36 @@ inline bool MatchesLocalOpenVRScene(OpenVRSceneIdentity expected) noexcept {
     const auto actual = (uint64_t{creation.dwHighDateTime} << 32) | creation.dwLowDateTime;
     return actual == expected.created;
 }
+
+// One immutable association transferred from an independently authenticated
+// provider. This mailbox does not authenticate its writer or create evidence.
+class OpenVRPresentLatch final {
+public:
+    bool Publish(OpenVRSceneIdentity id, OpenVRFrame frame, uint32_t present) noexcept {
+        if (!id.pid || !id.created || !ValidOpenVRPattern(frame) || !present) return false;
+        unsigned expected = Empty;
+        if (!state.compare_exchange_strong(expected, Writing, std::memory_order_relaxed)) return false;
+        scene = id;
+        source = frame;
+        index = present;
+        state.store(Ready, std::memory_order_release);
+        return true;
+    }
+
+    bool Lookup(OpenVRSceneIdentity id, OpenVRFrame frame, uint32_t* present) const noexcept {
+        if (!present || state.load(std::memory_order_acquire) != Ready ||
+            id.pid != scene.pid || id.created != scene.created || !(frame == source)) return false;
+        *present = index;
+        return true;
+    }
+
+private:
+    enum : unsigned { Empty, Writing, Ready };
+    std::atomic<unsigned> state{Empty};
+    OpenVRSceneIdentity scene{};
+    OpenVRFrame source{};
+    uint32_t index{};
+};
 
 // Installed only by a host with independently established private peer
 // authority. These operations must be thread safe and cannot reenter the plugin.
@@ -102,11 +133,12 @@ public:
         if (!observation.CanObserve() || closing || !paced || !finalTicket || !JoinedLocked(finalTicket) || !IsCurrent() || !(outcome.frame == frame) ||
             outcome.status != SubmissionStatus::Submitted || outcome.transfer != Result::Complete ||
             outcome.left || outcome.right) return OpenVRD3D12Mirror::Result::Refused;
-        uint32_t present{};
-        if (!proof.present || !proof.present(proof.context, scene, frame, &present) || present <= priorPresent)
-            return OpenVRD3D12Mirror::Result::Refused;
+        if (!proof.present) return OpenVRD3D12Mirror::Result::Refused;
         const auto result = mirror.Start(*compositor, device->GetAdapterLuid(), scene.pid, scene.created,
-                                         priorPresent, present, frame);
+            priorPresent, frame, [](void* context, uint32_t* present) {
+                auto& owner = *static_cast<OpenVRD3D12LiveOwner*>(context);
+                return owner.IsCurrent() && owner.proof.present(owner.proof.context, owner.scene, owner.frame, present);
+            }, this);
         observation.Started(result);
         return result;
     }

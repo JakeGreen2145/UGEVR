@@ -39,18 +39,18 @@ class GeometryReplay(unittest.TestCase):
                 return hashlib.sha256(data).hexdigest()
 
             def replay(actual, reference, capture_key=key, tag_key=key, capture_formats=formats,
-                       after_read=None, after_copies=None, submitted=None, mapping=None):
+                       after_read=None, after_copies=None, submitted=None, mapping=None, reference_key=key):
                 eye_hashes = {eye: write(eye + ".rgba", image(points, eye, tag_key)) for eye, points in actual.items()}
                 present = capture_key["present"]
                 capture = dict(key=capture_key, pid=123, processCreated=456, width=width, height=height, eyes=eye_hashes,
                                formats=capture_formats, storage="RGBA8",
                                afterCopies=present if after_copies is None else after_copies,
                                afterRead=present if after_read is None else after_read)
-                projected = dict(key=key, width=width, height=height, projected=reference, formats=formats)
-                submit_key = {name: value for name, value in key.items() if name != "present"}
+                projected = dict(key=reference_key, width=width, height=height, projected=reference, formats=formats)
+                submit_key = {name: value for name, value in reference_key.items() if name != "present"}
                 submit = dict(key=submit_key, pid=123, processCreated=456, status="Submitted", left=0, right=0)
                 submit_hash = write("submit.json", json.dumps(dict(submit, **(submitted or {}))).encode())
-                observed = dict(key=key, pid=123, processCreated=456, submitSha256=submit_hash)
+                observed = dict(key=reference_key, pid=123, processCreated=456, submitSha256=submit_hash)
                 return verify(root, write("capture.json", json.dumps(capture).encode()),
                               write("reference.json", json.dumps(projected).encode()), submit_hash,
                               write("present.json", json.dumps(dict(observed, **(mapping or {}))).encode()))
@@ -81,6 +81,12 @@ class GeometryReplay(unittest.TestCase):
                             dict(submitSha256="0" * 64)):
                 with self.subTest(mapping=mapping), self.assertRaisesRegex(ValueError, "Submit-to-present"):
                     replay(original, original, mapping=mapping)
+            largest = dict(key, present=2**32 - 1)
+            self.assertEqual(replay(original, original, largest, reference_key=largest)["key"], largest)
+            for present in (0, 2**32):
+                out_of_range = dict(key, present=present)
+                with self.subTest(present=present), self.assertRaisesRegex(ValueError, "frame differ"):
+                    replay(original, original, out_of_range, reference_key=out_of_range)
             flat = dict(left=left, right=left)
             with self.assertRaisesRegex(ValueError, "signed depth-dependent"):
                 replay(flat, flat)
