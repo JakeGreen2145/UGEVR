@@ -106,15 +106,7 @@ public partial class Injector
                 }
                 catch (OpenXRD3D11Scheduler.HostFailed failure) { status = failure.Snapshot; }
             }
-            if (stopXR || restartedXR || !SessionLost(status))
-                throw new InvalidOperationException("OpenXR restart refused. Restart the player. " + status);
-            restartedXR = true;
-            ClosePairedActions(true);
-            ClosePoseHost();
-            Logger.LogInfo("OpenXR session lost. Attempting one replacement. " + status);
-            openXR = openXR.Replace(FlushOpenXR, final => VerifyReplacement(status, final));
-            StartPairedActions();
-            StartOpenXRPoseHost();
+            ReplaceOpenXR(status);
         }
         catch (Exception error)
         {
@@ -126,6 +118,21 @@ public partial class Injector
             pumpingXR = false;
             if (stopXR) StopOpenXR();
         }
+    }
+
+    // Separate method so the lambda capturing `status` does not hoist a closure
+    // display class allocation to the entry of PumpOpenXR() on every frame.
+    void ReplaceOpenXR(Host.Status status)
+    {
+        if (stopXR || restartedXR || !SessionLost(status))
+            throw new InvalidOperationException("OpenXR restart refused. Restart the player. " + status);
+        restartedXR = true;
+        ClosePairedActions(true);
+        ClosePoseHost();
+        Logger.LogInfo("OpenXR session lost. Attempting one replacement. " + status);
+        openXR = openXR.Replace(FlushOpenXR, final => VerifyReplacement(status, final));
+        StartPairedActions();
+        StartOpenXRPoseHost();
     }
 
     void StopOpenXR()
