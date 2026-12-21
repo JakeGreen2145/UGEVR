@@ -208,13 +208,21 @@ struct TestSource final : D3D12StereoSource {
     ID3D12Resource* right = nullptr;
     bool provideExtensions = false;
     bool useVerifiedSpaceWarp = true;
+    XrSession ownerSession = kSession;
+    int64_t displayTimeOffset = 0;
+    bool depthReleased = true;
+    bool motionReleased = true;
 
     D3D12Eyes Render(const Frame&, const std::array<XrView, 2>&) noexcept override {
         return {queue, {left, rt}, {right, rt}};
     }
 
-    bool FillProjectionExtensions(const Frame&, D3D12ProjectionExtensions& ext) noexcept override {
+    bool FillProjectionExtensions(const Frame& frame, D3D12ProjectionExtensions& ext) noexcept override {
         if (!provideExtensions) return false;
+        ext.ownerSession = ownerSession;
+        ext.frameDisplayTime = frame.displayTime + displayTimeOffset;
+        ext.depthImageReleasedForFrame = depthReleased;
+        ext.motionImageReleasedForFrame = motionReleased;
         ext.enableDepthLayer = true;
         ext.enableSpaceWarp = true;
         ext.depthSwapchain = kDepthChain;
@@ -246,7 +254,11 @@ void RunScenario(
     bool runtimeHasSpaceWarp,
     bool verifiedSpaceWarp,
     bool expectDepthAttached,
-    bool expectSpaceWarpAttached) {
+    bool expectSpaceWarpAttached,
+    XrSession extOwnerSession = kSession,
+    int64_t extDisplayTimeOffset = 0,
+    bool extDepthReleased = true,
+    bool extMotionReleased = true) {
     SetEnvironmentVariableW(L"UGEVR_OPENXR_DEPTH_HANDOFF", envOptIn ? L"1" : nullptr);
 
     ScriptedXr state{};
@@ -273,6 +285,10 @@ void RunScenario(
     source.right = right;
     source.provideExtensions = true;
     source.useVerifiedSpaceWarp = verifiedSpaceWarp;
+    source.ownerSession = extOwnerSession;
+    source.displayTimeOffset = extDisplayTimeOffset;
+    source.depthReleased = extDepthReleased;
+    source.motionReleased = extMotionReleased;
 
     auto report = instance.Run(gen, 1, source);
     CHECK(report.protocol.outcome == Outcome::Submitted);
@@ -316,6 +332,26 @@ int main() {
     // 4. Opt-in ON + runtime advertises both + raw 2ch ScreenUvDelta -> attaches Depth only, refuses SpaceWarp!
     RunScenario(device.Get(), queue.Get(), left.Get(), right.Get(),
                 true, true, true, false, true, false);
+
+    // 5. Wrong ownerSession -> fails closed to color-only!
+    RunScenario(device.Get(), queue.Get(), left.Get(), right.Get(),
+                true, true, true, true, false, false,
+                reinterpret_cast<XrSession>(uintptr_t{999}));
+
+    // 6. Stale frameDisplayTime -> fails closed to color-only!
+    RunScenario(device.Get(), queue.Get(), left.Get(), right.Get(),
+                true, true, true, true, false, false,
+                kSession, -1);
+
+    // 7. Unreleased depth swapchain image -> fails closed to color-only!
+    RunScenario(device.Get(), queue.Get(), left.Get(), right.Get(),
+                true, true, true, true, false, false,
+                kSession, 0, false, true);
+
+    // 8. Released depth + unreleased motion swapchain image -> attaches Depth only, refuses SpaceWarp!
+    RunScenario(device.Get(), queue.Get(), left.Get(), right.Get(),
+                true, true, true, true, true, false,
+                kSession, 0, true, false);
 
     SetEnvironmentVariableW(L"UGEVR_OPENXR_DEPTH_HANDOFF", nullptr);
     std::printf("OpenXRD3D12DepthBridgeContract: ALL PASSED\n");

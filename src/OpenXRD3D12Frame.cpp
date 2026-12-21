@@ -153,8 +153,12 @@ int32_t D3D12Frame::EndFrame(const Frame& frame, bool project) noexcept {
 
     if ((owner.depthExtensionEnabled || owner.spaceWarpExtensionEnabled) && source) {
         D3D12ProjectionExtensions ext{};
-        if (source->FillProjectionExtensions(frame, ext)) {
-            bool depthReady = owner.depthExtensionEnabled && ext.enableDepthLayer;
+        if (source->FillProjectionExtensions(frame, ext) &&
+            ext.ownerSession == owner.session &&
+            ext.frameDisplayTime == frame.displayTime) {
+            bool depthReady = owner.depthExtensionEnabled &&
+                              ext.enableDepthLayer &&
+                              ext.depthImageReleasedForFrame;
             if (depthReady) {
                 for (uint32_t i = 0; i < 2; ++i) {
                     if (!ugevr::depth::BuildDepthLayerInfo(
@@ -164,7 +168,10 @@ int32_t D3D12Frame::EndFrame(const Frame& frame, bool project) noexcept {
                     }
                 }
             }
-            bool spaceWarpReady = owner.spaceWarpExtensionEnabled && ext.enableSpaceWarp;
+            bool spaceWarpReady = owner.spaceWarpExtensionEnabled &&
+                                  ext.enableSpaceWarp &&
+                                  ext.depthImageReleasedForFrame &&
+                                  ext.motionImageReleasedForFrame;
             if (spaceWarpReady) {
                 for (uint32_t i = 0; i < 2; ++i) {
                     if (!ugevr::depth::BuildSpaceWarpLayerInfo(

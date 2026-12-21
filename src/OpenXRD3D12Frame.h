@@ -35,6 +35,12 @@ struct D3D12RunningStereo {
 };
 
 struct D3D12ProjectionExtensions {
+    // Explicit session ownership and current-frame swapchain image release
+    // attestation; EndFrame refuses pNext attachment on any mismatch.
+    XrSession ownerSession = XR_NULL_HANDLE;
+    XrTime frameDisplayTime = 0;
+    bool depthImageReleasedForFrame = false;
+    bool motionImageReleasedForFrame = false;
     bool enableDepthLayer = false;
     bool enableSpaceWarp = false;
     XrSwapchain depthSwapchain = XR_NULL_HANDLE;
