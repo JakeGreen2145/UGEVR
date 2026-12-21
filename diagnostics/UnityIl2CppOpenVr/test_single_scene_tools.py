@@ -7,6 +7,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import scene_capture
 import single_scene
 

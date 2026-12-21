@@ -36,6 +36,9 @@ rows using `python -B -m diagnostics.UnityDirectSimulator.verify_direct
 in-process joint output. A matrix claim requires independently collected
 presentation evidence.
 
+The Mono diagnostic uses the same argument order with
+`-ugevr-direct-simulator` as its opt-in flag.
+
 ## IL2CPP URP and HDRP
 
 Use a separate fresh project per pipeline. Add `-Srp` to the IL2CPP

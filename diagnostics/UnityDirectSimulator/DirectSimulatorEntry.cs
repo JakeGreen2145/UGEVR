@@ -9,7 +9,6 @@ using UnityEngine.Rendering;
 public sealed class DirectSimulatorEntry : MonoBehaviour
 {
     const string Plugin = "UgevrDirectSimulator.dll";
-    const string Library = @"X:\UGEVR\m5-xr-software\unity-runtime-v3\openxr_simulator.dll";
     const string Digest = "4E6036A22FFDC773F52C9A0F6CD49110CFDB9A90FA26DE8D229BBD6BC4EB4581";
 
     [StructLayout(LayoutKind.Sequential)]
@@ -61,13 +60,11 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
 #if ENABLE_IL2CPP && !UNITY_EDITOR
             const string backend = "IL2CPP";
             const string entry = "-ugevr-aot-direct-simulator";
-            const int argCount = 12;
 #else
             const string backend = "Mono";
             const string entry = "-ugevr-direct-simulator";
-            const int argCount = 11;
 #endif
-            Require(args.Length == argCount && args[1] == "-force-d3d11" && args[2] == "-screen-fullscreen" &&
+            Require(args.Length == 12 && args[1] == "-force-d3d11" && args[2] == "-screen-fullscreen" &&
                 args[3] == "0" && args[4] == "-screen-width" && args[5] == "640" && args[6] == "-screen-height" &&
                 args[7] == "480" && args[8] == "-logFile" && args[10] == entry, "exact opt-in arguments");
             Require(!Application.isEditor && Application.platform == RuntimePlatform.WindowsPlayer &&
@@ -84,14 +81,13 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
 #if ENABLE_IL2CPP && !UNITY_EDITOR
             Require(Screen.fullScreenMode == FullScreenMode.Windowed && Screen.width == 640 &&
                 Screen.height == 480 && Application.runInBackground, "actual bounded Unity player window");
+#else
+            Require(Type.GetType("Mono.Runtime") != null, "Mono required");
+#endif
             string runtime = args[11];
             OrdinaryXParent(runtime);
             Require(Path.GetFileName(runtime) == "openxr_simulator.dll" && File.Exists(runtime) &&
                 (File.GetAttributes(runtime) & FileAttributes.ReparsePoint) == 0, "ordinary exact simulator path");
-#else
-            Require(Type.GetType("Mono.Runtime") != null, "Mono required");
-            string runtime = Library;
-#endif
             OrdinaryXParent(args[9]);
             string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
             OrdinaryXParent(Path.Combine(local, "runtime-config"));
