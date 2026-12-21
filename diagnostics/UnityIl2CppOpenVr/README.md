@@ -1,82 +1,94 @@
-# Authored IL2CPP OpenVR stereo fixture
+# IL2CPP D3D11 OpenVR stereo fixture
 
-This Win64 Unity 2019.4.31f1 fixture uses Built-in D3D11 and the native
-OpenVR render bridge in an authored IL2CPP player. It expects one already
-admitted private unityvrtest runtime with the parallel 64 mm stationary
-profile and no simulated hands. The full executable path and AppKey
-system.generated.il2cppopenvr.exe must match both the reviewed launch and
-the original server connection. Admission requires independent live prefix
-verification before the player starts. The player's serial and AppKey
-checks corroborate that preflight after VR_Init.
+The Win64 fixture tests Unity 2019.4.31f1 on a private unityvrtest
+simulator with stationary parallel eyes, 64 mm spacing and no simulated
+hands. Each build selects exactly one rendering pipeline.
 
-Prepare.ps1 creates an X: project, compiles the bridge and compiles against
-the editor/player references. It starts no Unity or OpenVR executable.
-The validator builds once from the project cwd with -batchmode -force-d3d11
--quit -projectPath <project> -buildTarget Win64 -executeMethod
-BuildOpenVrIl2Cpp.Build -logFile <project>/editor.log, with 1800 seconds
-to natural root exit and 630 seconds for the private Job to drain.
-The canonical player image is <project>/Player/Il2CppOpenVr.exe.
+| Pipeline | Editor entry point | Observed source | Submitted pairs | Accepted frames |
+| --- | --- | --- | ---: | --- |
+| Built-in | BuildOpenVrIl2Cpp.Build | 45f8178a | 9 | 5 and 9 |
+| URP 7.7.1 | BuildOpenVrUniversal.Build | bcab328d | 9 | 5 and 9 |
+| HDRP 7.7.1 | BuildOpenVrHighDefinition.Build | bcab328d | 7 | 4 and 7 |
 
-After distinct approval the GPU owner launches from Player with exactly
--force-d3d11 -screen-fullscreen 0 -screen-width 640 -screen-height 480
--logFile <audit>/player.log -ugevr-il2cpp-openvr -ugevr-openvr-nonce <32 lowercase hex>.
-The private child environment must include the four VR path overrides and
-UGEVR_OPENVR_FIXTURE_SCOPE, UGEVR_OPENVR_FIXTURE_RUNTIME and
-UGEVR_OPENVR_FIXTURE_NONCE. Start with an empty <audit>/mirrors directory.
-The order is three native pairs, mirror readback, bridge ref drain and
-three pairs with new eye resources, mirror readback and final ref drain.
-Both generations' textures stay live until the client clears its last
-submission and shuts down OpenVR. The desktop camera is checked throughout.
+These are historical RTX 3080 observations. Built-in ran on an ancestor
+of the SRP revision. They give no credit to a new build, a retail game,
+a physical headset, OpenXR or D3D12.
 
-Use python -B -m diagnostics.il2cpp_openvr_stack_evidence package <project>
-<audit>/package.json after the editor. Use its compact <audit> <nonce>
-command immediately after a player run. It reads the originals, checks
-both per-eye frame codes and signed mirror geometry, writes compact metrics
-and removes the consumed BMPs. For refusal, preserve small diagnostic
-records and hashes and remove the owned raw images under the same budget.
-Use replay <audit> <independently approved receipt SHA256> for retained
-replay. The verifier consumes exact native phase receipts, raw pre-player
-server prefix, independent process/Job identities, complete server log,
-and original runtime and process-scope readback. A passing result is
-limited to the parallel simulator, pipeline and native bridges it used.
+## Replay retained evidence
 
-No external OpenXR, physical headset, installed game, or other render
-pipeline is qualified by this fixture.
+From the repository root, supply each original audit directory and the
+SHA-256 of its receipt.json retained independently at qualification time.
+Keep the original project, player, editor log and private server log
+available at the recorded paths. Replay checks the original process and
+Job receipts, pre-launch driver inventory, final server stream, loaded
+modules, submitted frames and compact stereo measurements. It does not
+start a player or runtime.
 
-## Compositor readiness
+```powershell
+python -B -m diagnostics.compatibility_matrix `
+  --il2cpp-stack Built-in $builtinAudit $builtinReceiptSha `
+  --il2cpp-stack URP $urpAudit $urpReceiptSha `
+  --il2cpp-stack HDRP $hdrpAudit $hdrpReceiptSha
+```
 
-The short first run submitted valid eye textures while SteamVR was still
-transitioning the scene. This successor streams a separate colored warmup
-before both stereo generations. It requires the fixture PID to own focus
-and the last rendered frame, four focused observations, no reported grid
-or foreground fade and a minimum warmup time. Warmup output is visually
-distinct from either scored eye. Each scored pair keeps the original
-frame-specific eye colors.
+Repeat `--stack RUN_DIR PACKAGE_DIR` to include original Mono runs in the
+same report. Packaged Injector candidate comparisons only use Mono runs.
+A missing input leaves its cell unverified. A failed replay stops the
+report. To inspect a single run use the same pipeline name and digest.
 
-In the earlier fixed-target fixture, at logical pairs 3 and 6 the fixture asked the render thread for one
-WaitGetPoses-only handoff. It submits no intervening frame. Capture waits
-for an advancing compositor timing record, a presentation, at least three
-engine frames and 180 milliseconds of settling. It rechecks focus after
-readback. These checks do not substitute for decoding distinct frame codes
-and signed stereo geometry in both original compositor mirrors.
+```powershell
+python -B -m diagnostics.il2cpp_openvr_stack_evidence replay $audit $receiptSha --pipeline $pipeline
+```
 
-## Binding captures to a fresh compositor frame
+## Prepare a fresh build
 
-An advancing OpenVR timing index did not establish that the requested eye
-pair was displayed. A previous run requested frame 3 and captured frame 1
-in both mirrors. Frame 6 matched. This fixture allocates distinct eye
-textures for every scored pair and keeps the earlier textures alive until
-the original OpenVR client shuts down. Both original submitted textures
-must remain byte-identical across the mirror copies.
+Use a clean checkout, private X: project, temp and cache paths, and a
+fresh audit directory for each build. Run preparation from the repository
+root. Set `$editor` to the pinned x64 IL2CPP editor and `$pipeline` to
+one of the three names above. For SRP, first inspect the local cache with
+`python -B diagnostics/UnityIl2CppOpenVr/srp_inputs.py $cache $pipeline`.
+Retain and independently check the JSON report as `$approved`.
 
-After the wait-only handoff, the native bridge checks each candidate
-presentation once. It copies both mirrors under the same OpenVR timing
-index and checks the per-eye code against the held source textures. An
-intervening presentation or an old code produces no bitmap output. The
-fixture allows up to twelve distinct observations and three seconds,
-without submitting another frame. Replay binds the accepted observation
-and exact timing index to both original mirror pixels, including the
-original signed disparity checks.
+```powershell
+./diagnostics/UnityIl2CppOpenVr/Prepare.ps1 -OutputDirectory $project -EditorPath $editor -SdkVersion 10.0.16299.0
+if ($pipeline -in 'URP','HDRP') {
+    python -B diagnostics/UnityIl2CppOpenVr/srp_inputs.py $cache $pipeline --project $project --approved $approved
+    if ($LASTEXITCODE) { throw 'Package staging failed' }
+}
+```
+
+The GPU owner runs the editor in an exclusive Windows Job from the project
+directory with a 1,800 second root deadline and 630 seconds for natural
+drain. Use the entry point from the table and these arguments.
+
+```text
+-batchmode -force-d3d11 -quit -projectPath <project> -buildTarget Win64 -executeMethod <entry> -logFile <project>/editor.log
+```
+
+After a successful build and clean Job exit, retain the original
+build-job.json and seal the package from the repository root.
+
+```powershell
+python -B -m diagnostics.il2cpp_openvr_stack_evidence package $project "$buildAudit/package.json"
+```
+
+## Live capture
+
+The exclusive GPU owner verifies the sole simulator provider in the
+original server log before starting Il2CppOpenVr.exe. The original
+connection must match the reviewed executable and AppKey
+`system.generated.il2cppopenvr.exe`. The player uses a separate 90/15
+second Job and a fresh audit directory. Preserve the original prefix,
+process identities, private runtime configuration and shutdown evidence.
+Keep submitted textures alive across both generations until OpenVR
+shutdown. Verify desktop restoration and the final empty Jobs.
+
+Only after writers have stopped, decode the original images with the
+fixture's compact function, seal the measurements and original hashes,
+then immediately remove the owned bitmaps through the guarded runner.
+The decoder itself never deletes captures. Retain refusal evidence on
+failure. SRP audits also require exact copies of srp-stage.json and
+packages-lock.json before sealing the receipt.
 
 ## GPU copy bracket
 
@@ -135,7 +147,7 @@ index, and zero presentations. These are scheduling observations. The
 native GPU bracket and independent pixel replay remain the evidence for
 what the compositor mirrors contained.
 
-## Version-pinned URP and HDRP successors
+## URP and HDRP package checks
 
 Use srp_inputs.py to inspect the X: cache and retain independently reviewed
 7.7.1 package-tree hashes. Prepare creates the private project first.
@@ -155,11 +167,9 @@ feature-free base camera and HDRP disables temporal AA and dynamic
 resolution on each separate private camera. Both eyes must independently
 run one ordered begin/end sequence. A foreign callback, missing callback or
 camera/target/projection change aborts before native submission. The
-pre-existing Built-in replay remains strict. SRP eye-order checks have pure
-offline coverage; actual package import, editor build and separate runtime
-stereo acceptance remain outstanding for these variants.
+pre-existing Built-in replay remains strict. The replay checks both the selected pipeline and the original callback order.
 
-Use an explicit `--pipeline URP` or `--pipeline HDRP` for compact and replay.
+Use an explicit `--pipeline URP` or `--pipeline HDRP` for replay.
 The separately pinned SRP stage and package lock join the original
 pre-build, native-success, managed-success and post-build editor rows.
 HDRP requires the direct builtin JSONSerialize module. Both scored eyes

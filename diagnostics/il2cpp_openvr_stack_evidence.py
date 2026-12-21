@@ -607,10 +607,6 @@ if __name__ == "__main__":
     seal_parser = actions.add_parser("package")
     seal_parser.add_argument("project", type=Path)
     seal_parser.add_argument("output", type=Path)
-    compact_parser = actions.add_parser("compact")
-    compact_parser.add_argument("base", type=Path)
-    compact_parser.add_argument("nonce")
-    compact_parser.add_argument("--pipeline", choices=BUILD_METHOD, default="Built-in")
     replay_parser = actions.add_parser("replay")
     replay_parser.add_argument("base", type=Path)
     replay_parser.add_argument("receipt_sha256")
@@ -618,11 +614,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.action == "package":
         seal_package(args.project, args.output)
-    elif args.action == "compact":
-        log = read_local(args.base, args.base / "player.log", 8 << 20).decode("utf-8")
-        evidence, originals = compact(args.base, log, args.nonce, pipeline=args.pipeline)
-        save(args.base / "mirror-metrics.json", evidence)
-        for image in originals:
-            image.unlink()
     else:
         print(json.dumps(replay(args.base, receipt_sha256=args.receipt_sha256, pipeline=args.pipeline)))

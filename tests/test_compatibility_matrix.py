@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import unittest
@@ -149,3 +150,49 @@ class StackInventory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "graphics"):
             self.report()
         self.verify.assert_not_called()
+
+    def test_authored_pipeline_isolated_from_injector_candidates(self):
+        self.write_fixture()
+        seal = "e"*64
+        result = dict(backend="IL2CPP", pipeline="URP", runtime="OpenVR", graphics="D3D11",
+                      simulatorOnlyQualified=True, source="f"*40)
+        with patch("diagnostics.il2cpp_openvr_stack_evidence.replay", return_value=result) as check:
+            report = inventory([(self.run, self.package)], self.candidate,
+                               il2cpp_stacks=[("URP", self.run, seal)])
+            check.assert_called_once_with(self.run, receipt_sha256=seal, pipeline="URP")
+        self.assertEqual(len(report["cells"]), 24)
+        self.assertEqual([c["runs"][0]["run"] for c in report["cells"] if c["runs"]],
+                         [self.run.name, seal])
+        self.assertEqual([c["run"] for c in report["revalidation"]["comparisons"]], [self.run.name])
+        cell, = [c for c in report["cells"] if c["backend"] == "IL2CPP" and c["simulatorOnlyQualified"]]
+        self.assertEqual((cell["pipeline"], cell["graphics"], cell["runtime"]), ("URP", "D3D11", "OpenVR"))
+
+    def test_authored_refuses_route_confusion_or_duplicate_receipt(self):
+        inputs = [("HDRP", self.run, "1"*64)]
+        result = dict(backend="IL2CPP", pipeline="HDRP", runtime="OpenVR", graphics="D3D11",
+                      simulatorOnlyQualified=True)
+        with patch("diagnostics.il2cpp_openvr_stack_evidence.replay") as check:
+            for delta in [dict(backend="Mono"), dict(pipeline="URP"), dict(runtime="OpenXR"),
+                          dict(graphics="D3D12"), dict(simulatorOnlyQualified=False)]:
+                check.return_value = dict(result, **delta)
+                with self.subTest(delta=delta), self.assertRaisesRegex(ValueError, "route or qualification"):
+                    inventory([], il2cpp_stacks=inputs)
+            check.return_value = result
+            with self.assertRaisesRegex(ValueError, "Duplicate IL2CPP"):
+                inventory([], il2cpp_stacks=inputs*2)
+
+    def test_authored_requires_independent_seal_and_matching_pipeline(self):
+        directory = self.run
+        receipt = directory / "receipt.json"
+        receipt.write_bytes(b"{}")
+        with self.assertRaises(ValueError):
+            inventory([], il2cpp_stacks=[("Built-in", directory, "bad")])
+        with self.assertRaises(ValueError):
+            inventory([], il2cpp_stacks=[("Built-in", directory, "0"*64)])
+        data = dict(route=dict(backend="IL2CPP", pipeline="HDRP", runtime="OpenVR",
+                               graphics="D3D11", unity="2019.4.31f1"), source="a"*40,
+                    nonce="", project="", pins={}, editorPath="", runtimeClientSha256="")
+        receipt.write_bytes(json.dumps(data).encode())
+        seal = hashlib.sha256(receipt.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(ValueError, "Unsupported IL2CPP evidence route"):
+            inventory([], il2cpp_stacks=[("URP", directory, seal)])
