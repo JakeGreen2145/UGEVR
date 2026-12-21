@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Threading;
 
 namespace Ugevr
 {
@@ -23,7 +24,8 @@ namespace Ugevr
         static readonly ActiveCheck[] EmptyChecks = new ActiveCheck[0];
         static readonly object CacheLock = new object();
         static bool assemblyLoadHooked;
-        static volatile bool cacheDirty = true;
+        static int assemblyVersion = 1;
+        static int cachedVersion;
         static ActiveCheck[] cachedChecks = EmptyChecks;
 
         static void EnsureAssemblyLoadHook()
@@ -39,13 +41,14 @@ namespace Ugevr
 
         static void OnAssemblyLoad(object sender, AssemblyLoadEventArgs args)
         {
-            cacheDirty = true;
+            Interlocked.Increment(ref assemblyVersion);
         }
 
         internal static void RequireInactive()
         {
             EnsureAssemblyLoadHook();
-            if (!cacheDirty)
+            int version = Thread.VolatileRead(ref assemblyVersion);
+            if (version == cachedVersion)
             {
                 RunCachedChecks(cachedChecks);
                 return;
@@ -59,7 +62,7 @@ namespace Ugevr
                 CheckModules(loaded, "UnityEngine.VR.VRSettings", resolved);
 
             cachedChecks = resolved.Count == 0 ? EmptyChecks : resolved.ToArray();
-            cacheDirty = false;
+            cachedVersion = version;
         }
 
         static void RunCachedChecks(ActiveCheck[] checks)
