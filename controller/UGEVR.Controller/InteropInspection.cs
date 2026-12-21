@@ -208,15 +208,25 @@ internal static class InteropInspection
                 if (++count > 4096) throw new InspectionRefusal("interop_method_count_bound");
                 var method = reader.GetMethodDefinition(member);
                 if ((method.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Public) continue;
-                string? methodName = MatchMethodName(reader, method.Name, ownerEntry.MethodNames);
-                if (methodName == null) continue;
                 var blob = reader.GetBlobReader(method.Signature);
                 bool isStatic = (method.Attributes & MethodAttributes.Static) != 0;
                 if (blob.ReadByte() != (isStatic ? 0 : 0x20)) continue;
                 int arity = blob.ReadCompressedInteger();
-                if (arity > 3 && !(arity == 5 && owner == "UnityEngine.RenderTexture" && methodName == ".ctor")) continue;
+                if (arity > 3 && !(arity == 5 && owner == "UnityEngine.RenderTexture" &&
+                                   reader.StringComparer.Equals(method.Name, ".ctor"))) continue;
                 var result = TypeName(reader, ref blob);
                 if (result == null) continue;
+                string? methodName = MatchMethodName(reader, method.Name, ownerEntry.MethodNames);
+                if (methodName == null)
+                {
+                    bool valid = true;
+                    for (int i = 0; i < arity; i++)
+                    {
+                        if (TypeName(reader, ref blob) == null) { valid = false; break; }
+                    }
+                    if (valid && blob.RemainingBytes == 0) _ = Text(reader, method.Name);
+                    continue;
+                }
                 string signature;
                 if (arity == 0)
                 {
