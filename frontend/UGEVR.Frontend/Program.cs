@@ -8,7 +8,21 @@ internal static partial class Program
 {
     static DisplayPreferences preferences = new();
 
-    static string Display(string value) => string.Concat(value.Select(c => char.IsControl(c) ? ' ' : c));
+    static string Display(string value)
+    {
+        for (int i = 0; i < value.Length; ++i)
+        {
+            if (char.IsControl(value[i]))
+            {
+                return string.Create(value.Length, value, static (span, src) =>
+                {
+                    for (int j = 0; j < src.Length; ++j)
+                        span[j] = char.IsControl(src[j]) ? ' ' : src[j];
+                });
+            }
+        }
+        return value;
+    }
 
     static Task<(int Exit, string Text)> Query(params string[] arguments) => Query(20, arguments);
 
