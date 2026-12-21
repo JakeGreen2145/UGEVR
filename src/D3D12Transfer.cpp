@@ -105,14 +105,19 @@ Result Transfer::Poll() noexcept {
 }
 
 Result Transfer::Copy(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair) noexcept {
-    return Record(producer, generation, pair, false);
+    return Record(producer, generation, pair, false, false);
+}
+
+Result Transfer::CopyToShaderRead(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair) noexcept {
+    if (!pair.secondTarget.resource) return Result::InvalidTexture;
+    return Record(producer, generation, pair, false, true);
 }
 
 Result Transfer::CopyStaged(uint64_t generation, const Stereo& pair) noexcept {
-    return Record(nullptr, generation, pair, true);
+    return Record(nullptr, generation, pair, true, false);
 }
 
-Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair, bool staged) noexcept {
+Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair, bool staged, bool shaderRead) noexcept {
     if (!flight) return Result::InvalidBinding;
     if (generation != generationId) return Result::StaleGeneration;
     auto& f = *flight;
@@ -138,9 +143,12 @@ Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const
     }
     auto* list = f.list.Get();
     const auto barriers = [&](bool restore) {
-        for (unsigned i = 0; i < count; ++i)
-            Transition(list, textures[i], i < 2 ? D3D12_RESOURCE_STATE_COPY_SOURCE :
+        for (unsigned i = 0; i < count; ++i) {
+            auto texture = textures[i];
+            if (restore && shaderRead && i >= 2) texture.state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            Transition(list, texture, i < 2 ? D3D12_RESOURCE_STATE_COPY_SOURCE :
                 D3D12_RESOURCE_STATE_COPY_DEST, restore);
+        }
     };
     barriers(false);
     for (unsigned eye = 0; eye < 2; ++eye) {

@@ -29,6 +29,9 @@ public:
     Transfer& operator=(const Transfer&) = delete;
 
     Result Copy(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair) noexcept;
+    // OpenVR requires both submitted eyes in PIXEL_SHADER_RESOURCE. Sources
+    // are restored; the fence covers both destination transitions.
+    Result CopyToShaderRead(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair) noexcept;
     // Completed, exclusively owned COPY_SOURCE textures on this device.
     Result CopyStaged(uint64_t generation, const Stereo& pair) noexcept;
     Result Poll() noexcept;
@@ -36,7 +39,7 @@ public:
     static unsigned Collect() noexcept;
 
 private:
-    Result Record(ID3D12CommandQueue*, uint64_t generation, const Stereo&, bool staged) noexcept;
+    Result Record(ID3D12CommandQueue*, uint64_t generation, const Stereo&, bool staged, bool shaderRead) noexcept;
     struct Flight;
     Flight* flight = nullptr;
     static Flight* retired;

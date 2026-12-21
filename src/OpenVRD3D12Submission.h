@@ -46,6 +46,8 @@ class OpenVRSubmission final {
 public:
     OpenVRSubmission(ID3D12Device* device, ID3D12CommandQueue* direct,
                      uint64_t generation, OpenVRLease& lease) noexcept;
+    // Each destination remains PIXEL_SHADER_RESOURCE after the copy fence,
+    // including a discarded pair. Reuse requires proven consumer retirement.
     [[nodiscard]] SubmissionReport Queue(ID3D12CommandQueue* producer, OpenVRFrame frame,
                                          const Stereo& pair) noexcept;
     [[nodiscard]] SubmissionReport Submit(OpenVRFrame current, vr::IVRCompositor* runtime) noexcept;

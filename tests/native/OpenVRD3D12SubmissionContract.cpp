@@ -3,6 +3,7 @@
 
 using Status = SubmissionStatus;
 constexpr auto source = D3D12_RESOURCE_STATE_COPY_SOURCE;
+constexpr auto submitted = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
 struct Script {
     ID3D12Device* device;
@@ -26,7 +27,7 @@ struct Script {
         CHECK(data->m_pCommandQueue == queue && data->m_nNodeMask == 0);
         CHECK(lease.Held() && !lease.Retire(frame));
         CHECK(adapter.Submit(frame, this).status == Status::StaleFrame);
-        Verify(device, queue, data->m_pResource, 0, index, source);
+        Verify(device, queue, data->m_pResource, 0, index, submitted);
         return errors[index];
     }
 };
@@ -54,6 +55,7 @@ int main() {
     setup.Run(q);
 
     const Stereo pair{{left.Get(), rt}, {right.Get(), rt}, {a.Get(), source}, {b.Get(), source}};
+    const Stereo reused{pair.left, pair.right, {a.Get(), submitted}, {b.Get(), submitted}};
     const OpenVRFrame first{7, 1, 3}, second{7, 2, 3}, third{7, 3, 3};
     OpenVRLease lease;
     CHECK(OpenVRSubmission(d, copy.Get(), 7, lease).Queue(copy.Get(), first, pair).transfer == Result::InvalidBinding);
@@ -96,7 +98,7 @@ int main() {
             script.frame = frame;
             script.calls = 0;
             if (frame.number > 1) {
-                CHECK(adapter.Queue(q, frame, pair).transfer == Result::Queued);
+                CHECK(adapter.Queue(q, frame, reused).transfer == Result::Queued);
                 Commands(d).Run(q);
                 script.errors[frame.number - 2] = vr::VRCompositorError_InvalidTexture;
             }
@@ -120,20 +122,20 @@ int main() {
 
     {
         OpenVRSubmission departing(d, q, 8, lease);
-        CHECK(departing.Queue(q, {8, 1, 1}, pair).transfer == Result::Queued);
+        CHECK(departing.Queue(q, {8, 1, 1}, reused).transfer == Result::Queued);
         Commands(d).Run(q);
         CHECK(departing.Discard({8, 1, 2}).status == Status::StaleFrame);
         CHECK(departing.Discard({8, 1, 1}).transfer == Result::Complete);
         CHECK(departing.Queue(q, {8, 1, 2}, pair).status == Status::StaleFrame);
         OK(q->Wait(gate.Get(), 2));
-        CHECK(departing.Queue(q, {8, 2, 2}, pair).transfer == Result::Queued);
+        CHECK(departing.Queue(q, {8, 2, 2}, reused).transfer == Result::Queued);
     }
     CHECK(Transfer::Collect() == 1 && !lease.Held());
     left.Reset();
     right.Reset();
     OK(gate->Signal(2));
-    Verify(d, q, a.Get(), 0, 0, source);
-    Verify(d, q, b.Get(), 0, 1, source);
+    Verify(d, q, a.Get(), 0, 0, submitted);
+    Verify(d, q, b.Get(), 0, 1, submitted);
     CHECK(Transfer::Collect() == 0 && References(a.Get()) == before);
     std::puts("OpenVR D3D12 WARP passed: gated copies, frame identity, eye bytes, partial failures, retirement");
 }

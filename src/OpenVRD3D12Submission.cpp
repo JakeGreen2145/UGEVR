@@ -31,11 +31,13 @@ SubmissionReport OpenVRSubmission::Queue(ID3D12CommandQueue* producer, OpenVRFra
     if (frame.number <= last.number || !frame.revision) return {SubmissionStatus::StaleFrame};
     if (lease.Held() || targets[0]) return {SubmissionStatus::Busy};
     if (!pair.secondTarget.resource) return {SubmissionStatus::Copy, Result::InvalidTexture};
-    if (pair.target.state != D3D12_RESOURCE_STATE_COPY_SOURCE ||
-        pair.secondTarget.state != D3D12_RESOURCE_STATE_COPY_SOURCE)
+    const auto validStart = [](D3D12_RESOURCE_STATES state) {
+        return state == D3D12_RESOURCE_STATE_COPY_SOURCE || state == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    };
+    if (!validStart(pair.target.state) || !validStart(pair.secondTarget.state))
         return {SubmissionStatus::Copy, Result::InvalidState};
 
-    const auto result = transfer.Copy(producer, frame.generation, pair);
+    const auto result = transfer.CopyToShaderRead(producer, frame.generation, pair);
     if (result == Result::Queued) {
         last = frame;
         targets[0] = pair.target.resource;
