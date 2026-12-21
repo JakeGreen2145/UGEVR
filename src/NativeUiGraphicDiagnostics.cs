@@ -183,17 +183,19 @@ namespace Ugevr
             ++queries;Transform parent=entry.Rect.parent;
             var corners=cornersBuffer;++queries;entry.Rect.GetWorldCorners(corners);
             var local=localBuffer;for(int i=0;i<4;++i){++queries;local[i]=entry.Root.Rect.InverseTransformPoint(corners[i]);}
-            ++queries;Rect childRect=entry.Rect.rect;
-            ++queries;Rect rootRect=entry.Root.Rect.rect;
-            ++queries;Vector3 anchored=entry.Rect.anchoredPosition3D;
-            ++queries;Vector2 anchorMin=entry.Rect.anchorMin;
-            ++queries;Vector2 anchorMax=entry.Rect.anchorMax;
-            ++queries;Vector2 pivot=entry.Rect.pivot;
-            ++queries;Vector2 sizeDelta=entry.Rect.sizeDelta;
-            return "{\"parentId\":"+Id(parent)+",\"rootRectId\":"+Id(entry.Root.Rect)+",\"childRect\":"+RectValue(childRect)
-                +",\"rootRect\":"+RectValue(rootRect)+",\"anchoredPosition3D\":"+Vector(anchored)
-                +",\"anchorMin\":"+Vector(anchorMin)+",\"anchorMax\":"+Vector(anchorMax)
-                +",\"pivot\":"+Vector(pivot)+",\"sizeDelta\":"+Vector(sizeDelta)
+            string parentId=Id(parent);
+            string rootRectId=Id(entry.Root.Rect);
+            ++queries;string childRect=RectValue(entry.Rect.rect);
+            ++queries;string rootRect=RectValue(entry.Root.Rect.rect);
+            ++queries;string anchored=Vector(entry.Rect.anchoredPosition3D);
+            ++queries;string anchorMin=Vector(entry.Rect.anchorMin);
+            ++queries;string anchorMax=Vector(entry.Rect.anchorMax);
+            ++queries;string pivot=Vector(entry.Rect.pivot);
+            ++queries;string sizeDelta=Vector(entry.Rect.sizeDelta);
+            return "{\"parentId\":"+parentId+",\"rootRectId\":"+rootRectId+",\"childRect\":"+childRect
+                +",\"rootRect\":"+rootRect+",\"anchoredPosition3D\":"+anchored
+                +",\"anchorMin\":"+anchorMin+",\"anchorMax\":"+anchorMax
+                +",\"pivot\":"+pivot+",\"sizeDelta\":"+sizeDelta
                 +",\"worldCorners\":"+Corners(corners)+",\"rootLocalCorners\":"+Corners(local)+"}";
         }
         string Materials(CanvasRenderer renderer,bool pop)
