@@ -180,6 +180,7 @@ class Program
         SrpBuiltInAndRendererFeatureChecks.Run(Assert);
         SrpCoordinatorDiagnosticsChecks.Run(Assert);
         SrpCombinedPostFxRescanChecks.Run(Assert);
+        NativeInputCoordinatorBridgeChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
         CooperativeHudConfirmChecks.Run(Assert);

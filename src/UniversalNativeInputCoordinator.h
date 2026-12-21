@@ -48,6 +48,7 @@ public:
     void Configure(const UniversalInputConfig& config) noexcept;
     void SetRoutingProfile(UniversalInputRoutingProfile profile) noexcept;
     void SetSixDofOwnership(const SixDofAttachmentOwnership& ownership) noexcept;
+    void Reset() noexcept;
 
     // Single VR polling entry point: feeds all enabled native fallback layers.
     void UpdateVrControllers(const VrControllerPairState& state, float deltaSeconds) noexcept;

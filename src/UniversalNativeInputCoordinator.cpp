@@ -138,6 +138,24 @@ void UniversalNativeInputCoordinator::SetSixDofOwnership(const SixDofAttachmentO
     ApplyEffectiveConfigsLocked();
 }
 
+void UniversalNativeInputCoordinator::Reset() noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    config_ = UniversalInputConfig{};
+    config_.profile = UniversalInputRoutingProfile::Disabled;
+    ownership_ = SixDofAttachmentOwnership{};
+    lastVrState_ = VrControllerPairState{};
+    hasVrState_ = false;
+    unityInputDrainFrames_ = 0;
+
+    xinput_.UpdateVrState(VrControllerPairState{});
+    rawInput_.UpdateVrState(RawInputVrSnapshot{});
+    unityInput_.UpdateVrState(VrControllerPairState{});
+    unityInput_.BeginUnityFrame(0.0f);
+    unityInput_.BeginUnityFrame(0.0f);
+
+    ApplyEffectiveConfigsLocked();
+}
+
 void UniversalNativeInputCoordinator::UpdateVrControllers(
     const VrControllerPairState& state,
     float deltaSeconds) noexcept {
