@@ -60,6 +60,7 @@ class Program
             SrpLightFingerprintAndShadowSinkChecks.Run(Assert);
             SrpBuiltInAndRendererFeatureChecks.Run(Assert);
             SrpCoordinatorDiagnosticsChecks.Run(Assert);
+            SrpCombinedPostFxRescanChecks.Run(Assert);
             Console.WriteLine("SRP coordinator, volume, light/shadow, Built-in, renderer-feature & diagnostics checks passed: " + checks);
             return;
         }
@@ -178,6 +179,7 @@ class Program
         SrpLightFingerprintAndShadowSinkChecks.Run(Assert);
         SrpBuiltInAndRendererFeatureChecks.Run(Assert);
         SrpCoordinatorDiagnosticsChecks.Run(Assert);
+        SrpCombinedPostFxRescanChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
         CooperativeHudConfirmChecks.Run(Assert);
