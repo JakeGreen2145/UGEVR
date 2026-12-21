@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using UnityEngine;
 
@@ -16,6 +17,8 @@ namespace Ugevr
         readonly string name;
         readonly Guid module;
         readonly Camera.CameraCallback observeCallback;
+        readonly List<MonoBehaviour> componentScratch = new List<MonoBehaviour>(8);
+        readonly Draw reusableDraw;
         Type validatedType;
         SingleViewScript second;
         Draw activeDraw;
@@ -26,6 +29,7 @@ namespace Ugevr
             this.name = name;
             this.module = module;
             observeCallback = ObserveActive;
+            reusableDraw = new Draw(this);
         }
 
         void ObserveActive(Camera rendering)
@@ -79,11 +83,12 @@ namespace Ugevr
             validatedType = type;
         }
 
-        MonoBehaviour Resolve(MonoBehaviour[] components)
+        MonoBehaviour Resolve(List<MonoBehaviour> components)
         {
             MonoBehaviour target = null;
-            foreach (var candidate in components)
+            for (int i = 0; i < components.Count; ++i)
             {
+                var candidate = components[i];
                 if (candidate == null) continue;
                 var type = candidate.GetType();
                 if (type.FullName != name || type.Module.ModuleVersionId != module) continue;
@@ -99,30 +104,44 @@ namespace Ugevr
         {
             if (active || lost || camera == null || !ViewmodelPass.BuiltIn)
                 throw new InvalidOperationException("Single-view script scope unavailable.");
-            var components = camera.GetComponents<MonoBehaviour>();
-            var first = Resolve(components);
-            var draw = new Draw(this, camera, first, second == null ? null : second.Resolve(components));
+            MonoBehaviour first, secondTarget;
+            componentScratch.Clear();
+            try
+            {
+                camera.GetComponents<MonoBehaviour>(componentScratch);
+                first = Resolve(componentScratch);
+                secondTarget = second == null ? null : second.Resolve(componentScratch);
+            }
+            finally { componentScratch.Clear(); }
+            reusableDraw.Reset(camera, first, secondTarget);
             active = true;
-            try { draw.Apply(); return draw; }
-            catch { draw.Dispose(); throw; }
+            try { reusableDraw.Apply(); return reusableDraw; }
+            catch { reusableDraw.Dispose(); throw; }
         }
 
         internal sealed class Draw : IDisposable
         {
             readonly SingleViewScript owner;
-            readonly Camera camera;
-            readonly MonoBehaviour target, other;
-            readonly Matrix4x4 projection;
+            Camera camera;
+            MonoBehaviour target, other;
+            Matrix4x4 projection;
             bool changed, changedOther, disposed, mismatch;
             int callbacks;
 
-            internal Draw(SingleViewScript owner, Camera camera, MonoBehaviour target, MonoBehaviour other)
+            internal Draw(SingleViewScript owner)
             {
                 this.owner = owner;
+                disposed = true;
+            }
+
+            internal void Reset(Camera camera, MonoBehaviour target, MonoBehaviour other)
+            {
                 this.camera = camera;
                 this.target = target;
                 this.other = other;
                 projection = camera.projectionMatrix;
+                changed = changedOther = disposed = mismatch = false;
+                callbacks = 0;
             }
 
             internal void Apply()
@@ -185,7 +204,13 @@ namespace Ugevr
                     try { if (owner.second != null) Restore(other, changedOther); }
                     finally { Restore(target, changed); }
                 }
-                finally { owner.active = false; }
+                finally
+                {
+                    camera = null;
+                    target = null;
+                    other = null;
+                    owner.active = false;
+                }
             }
         }
     }
