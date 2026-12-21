@@ -13,6 +13,7 @@ import subprocess
 from .steamxr_child_environment import MANIFEST, staged_environment
 from .steamxr_evidence import VALVE, document, require
 from .UnityDirectSimulator.verify_steamxr_compound import LOG_LIMIT, PIPELINES, replay
+from .Unity6MonoSteamXR.replay_il2cpp import replay as replay_d3d12
 
 
 def ordinary(path, *, directory=False):
@@ -104,7 +105,7 @@ def main():
         require(len(raw) <= LOG_LIMIT, "player log exceeds compound bound")
         passed = component_passed(receipt, raw.decode("utf-8-sig", errors="replace"))
         if passed and args.pipeline:
-            receipt = replay(raw, args.pipeline)
+            receipt = (replay_d3d12 if args.graphics_api == "d3d12" else replay)(raw, args.pipeline)
             with (args.audit / "compound-metrics.json").open("x", encoding="utf-8") as stream:
                 json.dump(receipt, stream, sort_keys=True)
                 stream.flush()

@@ -86,9 +86,11 @@ bool D3D12Instance::RequestExit(PFN_xrGetInstanceProcAddr get) noexcept {
 
 bool D3D12Instance::Poll() { return state->status.ready && state->session && state->session->Poll(); }
 
-Report D3D12Instance::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& views) noexcept {
+Report D3D12Instance::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& views,
+                              bool* positionTracked) noexcept {
+    if (positionTracked) *positionTracked = false;
     if (!state->session) return {{generation, number, 0}};
-    auto report = state->session->Predict(generation, number, views);
+    auto report = state->session->Predict(generation, number, views, positionTracked);
     return report;
 }
 

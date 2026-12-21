@@ -15,6 +15,7 @@ $null=New-Item -ItemType Directory -Path "$rootPath/Assets/Editor","$rootPath/As
 '{"dependencies":{}}' | Set-Content -Encoding ASCII "$rootPath/Packages/manifest.json"
 'm_EditorVersion: 6000.0.64f1' | Set-Content -Encoding ASCII "$rootPath/ProjectSettings/ProjectVersion.txt"
 Copy-Item "$PSScriptRoot/SteamXRFixtureEntry.cs","$repo/src/UnityD3D12Scheduler.cs","$repo/src/UnityD3D12OpenXR.cs" "$rootPath/Assets"
+Copy-Item "$PSScriptRoot/link.xml" "$rootPath/Assets"
 Copy-Item "$PSScriptRoot/BuildSteamXRFixture.cs" "$rootPath/Assets/Editor"
 $sources='UnityD3D12Plugin','UnityD3D12Adapter','D3D12Transfer','OpenVRD3D12Submission','UnityD3D12OpenXR',
     'OpenXRFrame','OpenXRD3D12Frame','OpenXRD3D12Instance','OpenXRD3D12Session','OpenXRActions' |

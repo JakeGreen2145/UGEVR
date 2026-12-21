@@ -148,7 +148,9 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         report.phase = XRPhase::Ready;
         if (step == XRStep::Start || step == XRStep::StartSteam) return;
         std::array<XrView, 2> views{};
-        auto p = instance->Predict(session->generation, number, views);
+        bool tracked = false;
+        auto p = instance->Predict(session->generation, number, views, steam ? &tracked : nullptr);
+        if (steam) steam->status.positionTracked = tracked;
         report.frame = p.frame;
         report.outcome = p.outcome;
         report.release = absent;

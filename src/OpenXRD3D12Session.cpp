@@ -328,9 +328,11 @@ bool D3D12Session::Poll() {
     return !status.stopped && !status.draining;
 }
 
-Report D3D12Session::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& views) noexcept {
+Report D3D12Session::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& views,
+                             bool* positionTracked) noexcept {
+    if (positionTracked) *positionTracked = false;
     if (!status.generation || resources->exitRequested) return {{generation, number, 0}};
-    auto report = resources->frame->Predict(generation, number, views);
+    auto report = resources->frame->Predict(generation, number, views, positionTracked);
     return Observe({report, {}, {}}).protocol;
 }
 

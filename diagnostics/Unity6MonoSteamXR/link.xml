@@ -1,0 +1,10 @@
+<linker>
+    <assembly fullname="UnityEngine.CoreModule">
+        <type fullname="UnityEngine.Graphics">
+            <method signature="System.Void ExecuteCommandBuffer(UnityEngine.Rendering.CommandBuffer)" />
+        </type>
+        <type fullname="UnityEngine.Rendering.CommandBuffer">
+            <method signature="System.Void IssuePluginEventAndData(System.IntPtr,System.Int32,System.IntPtr)" />
+        </type>
+    </assembly>
+</linker>

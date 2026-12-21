@@ -148,18 +148,19 @@ struct SteamXRFixture {
         const auto& b = frame.views[1].pose.position;
         const XrVector3f center{(a.x+b.x)/2, (a.y+b.y)/2, (a.z+b.z)/2};
         if (!focused) return center;
-        if (!anchored) { anchor = center; anchored = true; }
+        const bool tracked = status.positionTracked != 0;
+        if (tracked && !anchored) { anchor = center; anchored = true; }
         status.head = center.x;
-        status.relative = center.x - anchor.x;
+        status.relative = anchored ? center.x - anchor.x : 0.f;
         status.active = openxr::ActionMailbox::Same(actions.active.frame, frame.frame);
         status.trigger = status.active ? actions.active.hands[1].trigger : 0.f;
-        status.moved |= std::abs(status.relative) >= .05f;
+        status.moved |= tracked && std::abs(status.relative) >= .05f;
         if (status.active && status.trigger < .25f) {
-            armed = true;
+            armed = tracked;
             if (held && status.recentered) status.released = 1;
             held = false;
         }
-        if (status.active && armed && !held && status.trigger > .65f) {
+        if (status.active && tracked && armed && !held && status.trigger > .65f) {
             held = true;
             armed = false;
             if (status.moved) {
@@ -169,8 +170,9 @@ struct SteamXRFixture {
                 status.relative = 0;
             }
         }
-        if (!status.active) { armed = false; held = false; }
-        return anchor;
+        if (!status.active || !tracked) armed = false;
+        if (!status.active) held = false;
+        return anchored ? anchor : center;
     }
 };
 }

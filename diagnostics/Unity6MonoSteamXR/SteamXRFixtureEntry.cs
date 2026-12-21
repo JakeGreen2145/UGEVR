@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Scheduler = Ugevr.UnityD3D12Scheduler;
@@ -16,6 +17,13 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
     const string Manifest = @"C:\Program Files (x86)\Steam\steamapps\common\SteamVR\steamxr_win64.json";
     const string LoaderDigest = "6E3D17B5AE139B964612ACFDC1A188FC8823539F8BA0DE2BC6693206DFA8AE3C";
     static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+#if ENABLE_IL2CPP && !UNITY_EDITOR
+    const bool Il2Cpp = true;
+#else
+    const bool Il2Cpp = false;
+#endif
+    [SerializeField] bool builtForIl2Cpp;
+    public void ConfigureBackend(bool value) { builtForIl2Cpp = value; }
     readonly List<double> cadence = new List<double>(89);
     Stopwatch clock;
     Loader loader;
@@ -33,6 +41,7 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
         internal float Head, Relative, Trigger;
         internal uint Active, Moved, Recentered, Released;
         internal int Format, State, DestroyInput, EndSession;
+        internal uint PositionTracked;
     }
 
     [DllImport("UgevrUnityD3D12.dll", ExactSpelling = true)]
@@ -44,14 +53,11 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
     {
         try
         {
-#if ENABLE_IL2CPP
-            throw new InvalidOperationException("Expected the Mono fixture");
-#endif
-            Require(Application.platform == RuntimePlatform.WindowsPlayer && IntPtr.Size == 8 &&
+            Require(builtForIl2Cpp == Il2Cpp && Application.platform == RuntimePlatform.WindowsPlayer && IntPtr.Size == 8 &&
                 Application.unityVersion == "6000.0.64f1" && GraphicsSettings.currentRenderPipeline == null &&
                 SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D12 && !Application.isBatchMode &&
                 !Screen.fullScreen && Screen.width == 640 && Screen.height == 480 &&
-                Application.runInBackground, "Unity 6 Mono Built-in D3D12 window");
+                Application.runInBackground, "Unity 6 Built-in D3D12 window and authored backend");
             var a = Environment.GetCommandLineArgs();
             Require(a.Length == 12 && a[1] == "-force-d3d12" && a[2] == "-screen-fullscreen" && a[3] == "0" &&
                 a[4] == "-screen-width" && a[5] == "640" && a[6] == "-screen-height" && a[7] == "480" &&
@@ -74,7 +80,8 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
             metrics = Path.Combine(Path.GetDirectoryName(a[9]), "metrics.json");
             loader = new Loader(a[11]);
             clock = Stopwatch.StartNew();
-            UnityEngine.Debug.Log("UGEVR_DIRECT_SIMULATOR host=Unity6000.0.64f1 backend=Mono pipeline=Built-in api=D3D12");
+            UnityEngine.Debug.Log("UGEVR_DIRECT_SIMULATOR host=Unity6000.0.64f1 backend=" +
+                (Il2Cpp ? "IL2CPP" : "Mono") + " pipeline=Built-in api=D3D12");
         }
         catch (Exception error) { Fail(error); }
     }
@@ -90,8 +97,9 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
             {
                 if (unity.Generation == 0 || unity.Result != Scheduler.Result.Ready) return;
                 generation = unity.Generation;
-                started = Scheduler.StartXR(generation, loader.Binding, loader, steamFixture: true);
-                Require(started, "D3D12 SteamXR scheduler admission");
+                started = true;
+                Require(Scheduler.StartXR(generation, loader.Binding, loader, steamFixture: true),
+                    "D3D12 SteamXR scheduler admission");
                 return;
             }
             Require(unity.Generation == generation && !unity.RetirementRequired, "original Unity device generation");
@@ -166,10 +174,14 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
             triggerCommanded = true;
             UnityEngine.Debug.Log("UGEVR_STEAMXR right trigger pulse issued");
         }
-        UnityEngine.Debug.Log(String.Format(Invariant,
+        string trace = String.Format(Invariant,
             "UGEVR_STEAMXR submit frame={0} generation={1} display={2} width={3} height={4} headX={5:R} relativeX={6:R} trigger={7:R} active={8} moved={9} recentered={10} released={11}",
             submitted, xr.Frame.Generation, s.DisplayTime, xr.Width, xr.Height, s.Head, s.Relative, s.Trigger,
-            s.Active, s.Moved, s.Recentered, s.Released));
+            s.Active, s.Moved, s.Recentered, s.Released);
+        if (Il2Cpp) trace += String.Format(Invariant,
+            " nativeFrame={0} format={1} positionTracked={2} transfer={3} release={4} end={5}",
+            xr.Frame.Number, s.Format, s.PositionTracked, xr.Transfer, xr.Release, xr.End);
+        UnityEngine.Debug.Log(trace);
     }
 
     void Complete(Scheduler.XRStatus xr, Status s)
@@ -251,10 +263,12 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
         [StructLayout(LayoutKind.Sequential)]
         struct Owner { internal IntPtr Get, Destroy, Context, Access, Joined; }
 
-        readonly Access access;
-        readonly Joined joined;
+        static readonly Access access = AllowQueue;
+        static readonly Joined joined = IsJoined;
+        static volatile Loader active;
+        static readonly IntPtr OwnerContext = new IntPtr(1);
         FileStream file;
-        IntPtr module, token;
+        IntPtr module, token, originalQueue;
         internal IntPtr Binding { get; private set; }
 
         [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
@@ -276,8 +290,7 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
                 GetModuleHandleW("openxr_loader.dll") == IntPtr.Zero &&
                 GetModuleHandleW("openxr_simulator.dll") == IntPtr.Zero &&
                 GetModuleHandleW("openvr_api.dll") == IntPtr.Zero, "private Valve loader");
-            access = (_, queue, frame, externalEyes) => queue != IntPtr.Zero && frame != IntPtr.Zero && externalEyes == IntPtr.Zero;
-            joined = (_, actual) => token != IntPtr.Zero && actual == token;
+            Require(active == null, "one SteamXR loader owner");
             try
             {
                 file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -292,20 +305,41 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
                 var owner = new Owner {
                     Get = GetProcAddress(module, "xrGetInstanceProcAddr"),
                     Destroy = GetProcAddress(module, "xrDestroyInstance"),
+                    Context = OwnerContext,
                     Access = Marshal.GetFunctionPointerForDelegate(access),
                     Joined = Marshal.GetFunctionPointerForDelegate(joined)
                 };
                 Require(owner.Get != IntPtr.Zero && owner.Destroy != IntPtr.Zero, "Valve loader dispatch");
                 Binding = Marshal.AllocHGlobal(Marshal.SizeOf<Owner>());
                 Marshal.StructureToPtr(owner, Binding, false);
+                active = this;
             }
             catch { Dispose(); throw; }
         }
 
-        internal void Join(IntPtr completed) { token = completed; }
+        [AOT.MonoPInvokeCallback(typeof(Access))]
+        static bool AllowQueue(IntPtr context, IntPtr queue, IntPtr frame, IntPtr eyes)
+        {
+            var owner = active;
+            if (owner == null || context != OwnerContext || queue == IntPtr.Zero ||
+                frame == IntPtr.Zero || eyes != IntPtr.Zero) return false;
+            var prior = Interlocked.CompareExchange(ref owner.originalQueue, queue, IntPtr.Zero);
+            return prior == IntPtr.Zero || prior == queue;
+        }
+
+        [AOT.MonoPInvokeCallback(typeof(Joined))]
+        static bool IsJoined(IntPtr context, IntPtr actual)
+        {
+            var owner = active;
+            return context == OwnerContext && owner != null && actual != IntPtr.Zero &&
+                Volatile.Read(ref owner.token) == actual;
+        }
+
+        internal void Join(IntPtr completed) { Volatile.Write(ref token, completed); }
 
         public void Dispose()
         {
+            if (active == this) active = null;
             if (Binding != IntPtr.Zero) Marshal.FreeHGlobal(Binding);
             Binding = IntPtr.Zero;
             if (module != IntPtr.Zero) FreeLibrary(module);
