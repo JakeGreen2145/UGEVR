@@ -715,9 +715,9 @@ namespace Ugevr
             int pipelineChanges = coordinator.Chokepoint.PipelineChangeCount;
             bool sourceHdrpCustomNow = hdrpFrameSettingsScanner != null &&
                                        hdrpFrameSettingsScanner.IsCustomRenderingSettingsEnabled(camera);
-            bool hdrpCustomFlippedOn = !scannedSourceHdrpCustomEnabled && sourceHdrpCustomNow;
+            bool hdrpCustomChanged = scannedSourceHdrpCustomEnabled != sourceHdrpCustomNow;
             if (hasScannedCamera && scannedCameraId == id &&
-                scannedPipelineChangeCount == pipelineChanges && !hdrpCustomFlippedOn)
+                scannedPipelineChangeCount == pipelineChanges && !hdrpCustomChanged)
                 return;
             hasScannedCamera = true;
             scannedCameraId = id;
@@ -769,20 +769,21 @@ namespace Ugevr
                 return;
             int pipelineChanges = coordinator.Chokepoint.PipelineChangeCount;
             bool customNow = hdrpFrameSettingsScanner.IsCustomRenderingSettingsEnabled(eyeCamera);
-            bool customFlippedOn = !scannedHdrpEyeCustomEnabled[eyeIndex] && customNow;
+            bool customChanged = scannedHdrpEyeCustomEnabled[eyeIndex] != customNow;
+            bool customTurnedOff = scannedHdrpEyeCustomEnabled[eyeIndex] && !customNow;
             bool cameraReplaced = hasScannedHdrpEyeCamera[eyeIndex] && scannedHdrpEyeCameraIds[eyeIndex] != eyeId;
 
             if (hasScannedHdrpEyeCamera[eyeIndex] &&
                 !cameraReplaced &&
                 scannedHdrpEyePipelineChanges[eyeIndex] == pipelineChanges &&
-                !customFlippedOn)
+                !customChanged)
                 return;
 
-            if (cameraReplaced)
+            if (cameraReplaced || customTurnedOff)
             {
-                // Evict all old HdrpFrameSettings targets so the retired private eye camera's
-                // HDAdditionalCameraData is never touched again, then re-register the active source
-                // camera (if any) before registering the replacement eye camera.
+                // Evict all old HdrpFrameSettings targets so retired or customRenderingSettings=false
+                // private eye cameras are never mutated by later scopes, then re-register the active
+                // source camera (if any) before registering the current eye camera.
                 postFx.RemoveTargetsByKind(PostFxTargetKind.HdrpFrameSettings);
                 hasScannedHdrpEyeCamera[0] = false;
                 hasScannedHdrpEyeCamera[1] = false;

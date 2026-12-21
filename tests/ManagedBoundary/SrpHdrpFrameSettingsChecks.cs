@@ -418,6 +418,67 @@ static class SrpHdrpFrameSettingsChecks
                 check(eyeLeftV2Hd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.SSR),
                     "Replacement private eye camera FrameSettings restored on dispose");
             }
+
+            // 9. Regression: customRenderingSettings toggled true -> false -> true on the SAME private eye camera
+            //    evicts targets when turned OFF (never mutating unused bits or reporting active suppression)
+            //    and re-registers cleanly when turned back ON.
+            var toggleSourceCam = new Camera { enabled = true, cullingMask = -1, nearClipPlane = 0.05f, farClipPlane = 250f };
+            var toggleSourceHd = new MockHDAdditionalCameraData
+            {
+                customRenderingSettings = false,
+                renderingPathCustomFrameSettings = new MockFrameSettings { Bits = fullHazardBits }
+            };
+            var toggleEyeCam = new Camera { enabled = false, cullingMask = -1, nearClipPlane = 0.05f, farClipPlane = 250f };
+            var toggleEyeHd = new MockHDAdditionalCameraData
+            {
+                customRenderingSettings = true,
+                renderingPathCustomFrameSettings = new MockFrameSettings { Bits = fullHazardBits }
+            };
+            var toggleScanner = new SrpHdrpFrameSettingsScanner(
+                typeof(MockHDAdditionalCameraData),
+                c => ReferenceEquals(c, toggleSourceCam) ? (object)toggleSourceHd :
+                     ReferenceEquals(c, toggleEyeCam) ? (object)toggleEyeHd : null);
+
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(cfg, targets, null, null, null, null, null, 120, toggleScanner))
+            {
+                // Phase 1: true -> suppressed
+                using (var pair1 = host.BeginPair(1, toggleSourceCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var l1 = host.BeginEye(0, toggleEyeCam, 1, 80f, 4, 0UL, true, false))
+                {
+                    check(host.HasActiveHdrpFrameSettingsNeutralization &&
+                          !toggleEyeHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.SSR),
+                        "Phase 1 (true): private eye FrameSettings suppressed");
+                }
+                check(toggleEyeHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.SSR),
+                    "Phase 1 (true): private eye FrameSettings restored");
+
+                // Phase 2: true -> false -> targets evicted, unused bits untouched, HasActiveHdrpFrameSettingsNeutralization == false
+                toggleEyeHd.customRenderingSettings = false;
+                toggleEyeHd.renderingPathCustomFrameSettings.ThrowOnDisableField = MockFrameSettingsField.SSR;
+                using (var pair2 = host.BeginPair(2, toggleSourceCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var l2 = host.BeginEye(0, toggleEyeCam, 2, 80f, 4, 0UL, true, false))
+                {
+                    check(l2.Active && !host.Faulted,
+                        "Phase 2 (false): evicted eye targets do not touch unused FrameSettings bits");
+                    check(!host.HasActiveHdrpFrameSettingsNeutralization,
+                        "Phase 2 (false): HasActiveHdrpFrameSettingsNeutralization is false when customRenderingSettings turned off");
+                    check(toggleEyeHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.SSR),
+                        "Phase 2 (false): unused SSR bit remains untouched");
+                }
+
+                // Phase 3: false -> true -> re-scanned and suppressed cleanly again
+                toggleEyeHd.renderingPathCustomFrameSettings.ThrowOnDisableField = MockFrameSettingsField.LitShaderMode;
+                toggleEyeHd.customRenderingSettings = true;
+                using (var pair3 = host.BeginPair(3, toggleSourceCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var l3 = host.BeginEye(0, toggleEyeCam, 3, 80f, 4, 0UL, true, false))
+                {
+                    check(host.HasActiveHdrpFrameSettingsNeutralization &&
+                          !toggleEyeHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.SSR),
+                        "Phase 3 (true again): private eye FrameSettings re-scanned and suppressed");
+                }
+                check(toggleEyeHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.SSR),
+                    "Phase 3 (true again): private eye FrameSettings restored on dispose");
+            }
         }
         finally
         {
