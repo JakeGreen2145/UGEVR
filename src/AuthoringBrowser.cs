@@ -240,7 +240,8 @@ namespace Ugevr
                         if (pathMatches && wanted.ComponentType == type && ++Count == 1)
                             Match = new AuthoringHandle(owner, root, scene, component, wanted);
                     }
-                    else Record(root, scene, component, new AuthoringSelector(sceneName, segments, type));
+                    else if (objectsFound == null)
+                        Record(root, scene, component, new AuthoringSelector(sceneName, segments, type));
                 }
 
                 var transform = node.transform;
