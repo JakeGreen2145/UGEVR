@@ -43,6 +43,8 @@ public:
     bool Prepare(vr::IVRCompositor& compositor, LUID adapter, uint32_t sceneProcess,
                  uint64_t processCreated, OpenVRFrame source) noexcept;
     Result StartPrepared(uint32_t priorPresent, PresentLookup lookup, void* lookupContext) noexcept;
+    // Same-client diagnostic only. No independent association is inferred.
+    Result StartSceneDiagnostic(uint32_t priorPresent) noexcept;
     Result Finish(Evidence& evidence) noexcept;
     bool HasViews() const noexcept { return runtime != nullptr; }
     bool ReleaseUnqueued(vr::IVRCompositor* confirmed) noexcept;

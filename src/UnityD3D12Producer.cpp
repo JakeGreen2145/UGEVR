@@ -120,12 +120,11 @@ struct Recorder {
             auto* texture = textures[eye].Get();
             states[eye] = {texture, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET};
             device->CreateRenderTargetView(texture, nullptr, rtv);
-            if (readback) {
 #ifdef UGEVR_FIXTURE_GEOMETRY
-                if (!RecordGeometry(rtv, eye)) return false;
+            if (!RecordGeometry(rtv, eye)) return false;
 #else
+            if (readback) {
                 commands->ClearRenderTargetView(rtv, colors[eye], 0, nullptr);
-#endif
             } else {
                 const auto desc = texture->GetDesc();
                 if (desc.Width < 3 || desc.Width > LONG_MAX || desc.Height > LONG_MAX) return false;
@@ -140,6 +139,7 @@ struct Recorder {
                     commands->ClearRenderTargetView(rtv, color, 1, &rect);
                 }
             }
+#endif
             rtv.ptr += increment;
             if (readback && !RecordReadback(eye)) return false;
         }

@@ -1,0 +1,182 @@
+#include "../../src/OpenVRD3D12Mirror.h"
+#include <cstring>
+#include <cwchar>
+
+using namespace ugevr::d3d12;
+
+namespace {
+constexpr wchar_t loaderPath[] =
+    LR"(X:\UGEVR\private-runtime-candidates\SteamVR-il2cpp-provider-free\bin\win64\openvr_api.dll)";
+constexpr char serial[] = "unityvr-diagnostic-simulated-hmd-001";
+constexpr char appKey[] = "system.generated.d3d12openvrfixture.exe";
+
+struct Scene {
+    bool attempted{}, initCalled{}, entered{}, closing{}, copyQueued{}, captureTerminal{}, baselineRead{};
+    DWORD issuer{};
+    HANDLE file{INVALID_HANDLE_VALUE};
+    HMODULE loader{};
+    uint32_t token{}, baseline{};
+    decltype(&vr::VR_GetInitToken) readToken{};
+    decltype(&vr::VR_ShutdownInternal) shutdown{};
+    vr::IVRCompositor* compositor{};
+    OpenVRD3D12Mirror mirror;
+    OpenVRD3D12Mirror::Evidence evidence{};
+};
+
+// Keep unresolved runtime and mirror state alive through process teardown.
+Scene& State() {
+    static auto* state = new Scene;
+    return *state;
+}
+
+template<class Function>
+Function Symbol(HMODULE module, const char* name) noexcept {
+    return reinterpret_cast<Function>(GetProcAddress(module, name));
+}
+
+bool Current(const Scene& state) noexcept {
+    return state.entered && !state.closing && state.token && state.readToken() == state.token;
+}
+
+bool OnIssuer(const Scene& state) noexcept {
+    return state.issuer == GetCurrentThreadId();
+}
+
+bool Timing(vr::IVRCompositor& compositor, uint32_t& index) noexcept {
+    vr::Compositor_FrameTiming timing{};
+    timing.m_nSize = sizeof(timing);
+    if (!compositor.GetFrameTiming(&timing) || !timing.m_nFrameIndex) return false;
+    index = timing.m_nFrameIndex;
+    return true;
+}
+}
+
+#define SCENE extern "C" __declspec(dllexport)
+
+SCENE void* UgevrSceneOpen(const wchar_t* path) {
+    auto& state = State();
+    if (state.attempted || !path || _wcsicmp(path, loaderPath)) return nullptr;
+    state.attempted = true;
+    state.issuer = GetCurrentThreadId();
+    state.file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                             FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    BY_HANDLE_FILE_INFORMATION info{};
+    wchar_t canonical[1024]{};
+    if (state.file == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(state.file, &info) ||
+        info.nNumberOfLinks != 1 || (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
+        return nullptr;
+    const auto size = GetFinalPathNameByHandleW(state.file, canonical, ARRAYSIZE(canonical), FILE_NAME_NORMALIZED);
+    if (size < 4 || size >= ARRAYSIZE(canonical) || std::wcsncmp(canonical, LR"(\\?\)", 4) ||
+        _wcsicmp(canonical + 4, loaderPath)) return nullptr;
+    state.loader = LoadLibraryExW(loaderPath, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!state.loader) return nullptr;
+    const auto loaded = GetModuleFileNameW(state.loader, canonical, ARRAYSIZE(canonical));
+    if (!loaded || loaded >= ARRAYSIZE(canonical) || _wcsicmp(canonical, loaderPath)) return nullptr;
+    const auto init = Symbol<decltype(&vr::VR_InitInternal2)>(state.loader, "VR_InitInternal2");
+    const auto generic = Symbol<decltype(&vr::VR_GetGenericInterface)>(state.loader, "VR_GetGenericInterface");
+    state.readToken = Symbol<decltype(state.readToken)>(state.loader, "VR_GetInitToken");
+    state.shutdown = Symbol<decltype(state.shutdown)>(state.loader, "VR_ShutdownInternal");
+    if (!init || !generic || !state.readToken || !state.shutdown) return nullptr;
+    vr::EVRInitError error = vr::VRInitError_Unknown;
+    state.initCalled = true;
+    state.token = init(&error, vr::VRApplication_Scene, nullptr);
+    if (error != vr::VRInitError_None || !state.token || state.readToken() != state.token) return nullptr;
+    state.entered = true;
+    const auto getInterface = [&](const char* version) -> void* {
+        error = vr::VRInitError_Unknown;
+        auto* result = generic(version, &error);
+        return error == vr::VRInitError_None ? result : nullptr;
+    };
+    auto* system = static_cast<vr::IVRSystem*>(getInterface(vr::IVRSystem_Version));
+    auto* apps = static_cast<vr::IVRApplications*>(getInterface(vr::IVRApplications_Version));
+    auto* compositor = static_cast<vr::IVRCompositor*>(getInterface(vr::IVRCompositor_Version));
+    char actualSerial[128]{}, actualKey[128]{};
+    vr::ETrackedPropertyError property = vr::TrackedProp_Success;
+    if (!system || !apps || !compositor ||
+        apps->GetApplicationKeyByProcessId(GetCurrentProcessId(), actualKey, sizeof(actualKey)) != vr::VRApplicationError_None ||
+        std::memcmp(actualKey, appKey, sizeof(appKey)) ||
+        system->GetStringTrackedDeviceProperty(vr::k_unTrackedDeviceIndex_Hmd, vr::Prop_SerialNumber_String,
+            actualSerial, sizeof(actualSerial), &property) != sizeof(serial) || property != vr::TrackedProp_Success ||
+        std::memcmp(actualSerial, serial, sizeof(serial)) || !Current(state)) return nullptr;
+    state.compositor = compositor;
+    return compositor;
+}
+
+SCENE void* UgevrSceneCurrent() {
+    const auto& state = State();
+    return Current(state) ? state.compositor : nullptr;
+}
+
+SCENE int UgevrScenePace() {
+    auto& state = State();
+    if (!OnIssuer(state) || !Current(state) || !state.compositor) return 0;
+    vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount]{};
+    const auto result = state.compositor->WaitGetPoses(poses, vr::k_unMaxTrackedDeviceCount, nullptr, 0);
+    const auto& pose = poses[vr::k_unTrackedDeviceIndex_Hmd];
+    return result == vr::VRCompositorError_None && pose.bPoseIsValid && pose.bDeviceIsConnected &&
+           Current(state) && state.compositor->GetCurrentSceneFocusProcess() == GetCurrentProcessId();
+}
+
+SCENE int UgevrSceneArm(ID3D12Device* device, const OpenVRFrame* frame) {
+    auto& state = State();
+    if (!OnIssuer(state) || !Current(state) || !state.compositor || !device || !frame || state.mirror.HasViews())
+        return 0;
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return 0;
+    if (!state.baselineRead) {
+        (void)Timing(*state.compositor, state.baseline);
+        state.baselineRead = true;
+    }
+    const auto ticks = (uint64_t{created.dwHighDateTime} << 32) | created.dwLowDateTime;
+    return state.mirror.Prepare(*state.compositor, device->GetAdapterLuid(), GetCurrentProcessId(), ticks, *frame);
+}
+
+struct SceneMirrorReceipt {
+    uint32_t width, height, priorPresent, present, afterCopies, afterRead, leftFormat, rightFormat, pid;
+    uint64_t processCreated, openingQpc, closingQpc, qpcFrequency;
+};
+static_assert(sizeof(SceneMirrorReceipt) == 72);
+
+SCENE int UgevrSceneObserve(SceneMirrorReceipt* receipt) {
+    auto& state = State();
+    using Result = OpenVRD3D12Mirror::Result;
+    if (!OnIssuer(state) || !Current(state) || !state.mirror.HasViews() || state.captureTerminal ||
+        !receipt) return -1;
+    if (!state.copyQueued) {
+        uint32_t index{};
+        if (!Timing(*state.compositor, index) || index <= state.baseline) return 0;
+        const auto queued = state.mirror.StartSceneDiagnostic(state.baseline);
+        if (queued != Result::Pending) return 0;
+        state.copyQueued = true;
+    }
+    const auto result = state.mirror.Finish(state.evidence);
+    if (result == Result::Pending) return 0;
+    if (result == Result::Held) return -2;
+    state.copyQueued = false;
+    state.captureTerminal = true;
+    if (result != Result::Complete) return -1;
+    const auto& eye = state.evidence;
+    *receipt = {eye.width, eye.height, state.baseline, eye.presentedIndex, eye.afterCopies, eye.afterRead,
+                static_cast<uint32_t>(eye.formats[0]), static_cast<uint32_t>(eye.formats[1]), eye.process, eye.processCreated,
+                eye.openingQpc, eye.closingQpc, eye.qpcFrequency};
+    return 1;
+}
+
+SCENE int UgevrSceneRead(unsigned eye, uint8_t* pixels, unsigned length) {
+    const auto& state = State();
+    if (!OnIssuer(state) || eye > 1 || !pixels || !length || state.evidence.pixels[eye].size() != length) return 0;
+    std::memcpy(pixels, state.evidence.pixels[eye].data(), length);
+    return 1;
+}
+
+SCENE int UgevrSceneClose() {
+    auto& state = State();
+    if (!OnIssuer(state)) return 0;
+    if (!state.initCalled) return 1;
+    if (!Current(state) || state.copyQueued ||
+        !state.mirror.ReleaseUnqueued(state.compositor)) return 0;
+    state.closing = true;
+    if (state.compositor) state.compositor->ClearLastSubmittedFrame();
+    state.shutdown();
+    return state.readToken() != state.token;
+}

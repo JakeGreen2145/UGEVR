@@ -2,9 +2,11 @@
 param(
     [Parameter(Mandatory)][string]$Root,
     [switch]$Geometry,
+    [switch]$Scene,
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\6000.0.64f1\Editor\Unity.exe'
 )
 $ErrorActionPreference = 'Stop'
+if ($Scene -and !$Geometry) { throw 'Scene requires the geometry producer' }
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $rootPath = [IO.Path]::GetFullPath($Root)
 if ($rootPath -notmatch '^X:\\' -or (Test-Path -LiteralPath $rootPath)) { throw 'Choose a fresh X: project root' }
@@ -37,17 +39,26 @@ Copy-Item -LiteralPath "$PSScriptRoot\BuildFixture.cs" -Destination "$rootPath\A
 foreach ($name in 'UnityD3D12Scheduler','UnityD3D12OpenXR','UnityD3D12OpenVROwner','UnityD3D12OpenVRFixtureHost','UnityD3D12FixtureTextures') {
     Copy-Item -LiteralPath "$repo\src\$name.cs" -Destination "$rootPath\Assets"
 }
+if ($Scene) {
+    Copy-Item -LiteralPath "$PSScriptRoot\SceneEntry.cs" -Destination "$rootPath\Assets"
+    '-define:UGEVR_FIXTURE_SCENE' | Set-Content -Encoding ASCII "$rootPath\Assets\csc.rsp"
+}
 $oldInclude, $oldLib = $env:INCLUDE, $env:LIB
 $winrt = Join-Path (Split-Path $tools.Include.Split(';')[-1] -Parent) 'winrt'
 $sources = 'UnityD3D12Plugin','UnityD3D12Adapter','D3D12Transfer','OpenVRD3D12Submission','UnityD3D12Producer',
     'UnityD3D12OpenXR','OpenXRFrame','OpenXRD3D12Frame','OpenXRD3D12Instance','OpenXRD3D12Session' |
     ForEach-Object { "$repo\src\$_.cpp" }
+$sceneLibraries = @()
+if ($Scene) {
+    $sources += @("$PSScriptRoot\SceneClient.cpp", "$repo\src\OpenVRD3D12Mirror.cpp")
+    $sceneLibraries = @('d3d11.lib','dxgi.lib')
+}
 Push-Location -LiteralPath $native
 try {
     $env:INCLUDE = "$($tools.Include);$winrt"
     $env:LIB = $tools.Lib
     [string[]]$defines = if ($Geometry) { @('/DUGEVR_FIXTURE_GEOMETRY') } else { @() }
-    & $tools.Compiler @defines /nologo /EHsc /std:c++17 /W4 /WX /O2 /MT "/I$api" /LD /FeUgevrUnityD3D12.dll @sources /link /Brepro
+    & $tools.Compiler @defines /nologo /EHsc /std:c++17 /W4 /WX /O2 /MT "/I$api" /LD /FeUgevrUnityD3D12.dll @sources /link /Brepro @sceneLibraries
     if ($LASTEXITCODE) { throw 'Native fixture build failed' }
     Copy-Item -LiteralPath 'UgevrUnityD3D12.dll' -Destination "$rootPath\Assets\Plugins\x86_64"
 } finally {
@@ -61,9 +72,11 @@ foreach ($folder in 'Assets','Packages','ProjectSettings') {
         $inputs[$file.FullName.Substring($rootPath.Length + 1)] = (Get-FileHash -LiteralPath $file.FullName).Hash
     }
 }
+$modes = @('allocation-only', $(if ($Geometry) { 'geometry-readback-only' } else { 'pattern-readback-only' }))
+if ($Scene) { $modes += 'single-scene-geometry' }
 [ordered]@{
     editor = $editorFile.FullName; editorSha256 = $editorHash; headers = $headers
     project = $project.FullName; inputs = $inputs; compiler = $tools.Compiler
     compilerSha256 = (Get-FileHash -LiteralPath $tools.Compiler).Hash
-    executeMethod = 'BuildFixture.Build'; runtimeAuthorized = $false; modes = @('allocation-only', $(if ($Geometry) { 'geometry-readback-only' } else { 'pattern-readback-only' }))
+    executeMethod = 'BuildFixture.Build'; runtimeAuthorized = $false; modes = $modes
 } | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 "$rootPath\build-inputs.json"

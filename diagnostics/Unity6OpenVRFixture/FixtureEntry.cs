@@ -14,6 +14,9 @@ public sealed class FixtureEntry : MonoBehaviour
     string evidence;
     UnityD3D12FixtureTextures textures;
     Scheduler.Frame frame;
+#if UGEVR_FIXTURE_SCENE
+    SceneEntry scene;
+#endif
 
     void Awake()
     {
@@ -22,7 +25,12 @@ public sealed class FixtureEntry : MonoBehaviour
             var args = Environment.GetCommandLineArgs();
             pattern = Array.IndexOf(args, "-ugevr-d3d12-pattern") >= 0;
             bool allocation = Array.IndexOf(args, "-ugevr-d3d12-allocate") >= 0;
-            if (Array.IndexOf(args, "-ugevr-d3d12-openvr") >= 0 || pattern == allocation)
+            bool openVrScene = Array.IndexOf(args, "-ugevr-d3d12-openvr-scene") >= 0;
+#if !UGEVR_FIXTURE_SCENE
+            if (openVrScene) throw new InvalidOperationException("Scene fixture was not built");
+#endif
+            if (Array.IndexOf(args, "-ugevr-d3d12-openvr") >= 0 ||
+                (pattern ? 1 : 0) + (allocation ? 1 : 0) + (openVrScene ? 1 : 0) != 1)
             {
                 End("REFUSED peer and consumer retirement are unverified or fixture mode is ambiguous", 2);
                 return;
@@ -35,6 +43,9 @@ public sealed class FixtureEntry : MonoBehaviour
                 End("REFUSED expected Unity 6000.0.64f1 Mono Built-in D3D12 Windows player", 2);
                 return;
             }
+#if UGEVR_FIXTURE_SCENE
+            if (openVrScene) scene = new SceneEntry(args);
+#endif
             if (pattern) evidence = Output(args);
             UnityD3D12OpenVRFixtureHost.EnrollIssuer();
             deadline = Stopwatch.StartNew();
@@ -63,6 +74,29 @@ public sealed class FixtureEntry : MonoBehaviour
     void Update()
     {
         if (finished) return;
+#if UGEVR_FIXTURE_SCENE
+        if (scene != null)
+        {
+            try
+            {
+                string result = scene.Step();
+                if (result != null) End(result, 0);
+            }
+            catch (Exception error)
+            {
+                bool closed;
+                try { closed = scene.CloseAfterFailure(); }
+                catch (Exception) { closed = false; }
+                if (closed) End("SCENE_REFUSED " + error.Message, 2);
+                else
+                {
+                    finished = true;
+                    UnityEngine.Debug.LogError("UGEVR_D3D12_FIXTURE SCENE_HELD " + error.Message);
+                }
+            }
+            return;
+        }
+#endif
         try
         {
             if (deadline.Elapsed.TotalSeconds >= 15)

@@ -125,9 +125,14 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::StartPrepared(uint32_t priorPresent
     return Queue(priorPresent, lookup, lookupContext);
 }
 
+OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::StartSceneDiagnostic(uint32_t priorPresent) noexcept {
+    if (tagsOnly) return Result::Refused;
+    return Queue(priorPresent, nullptr, nullptr);
+}
+
 OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Queue(uint32_t priorPresent,
     PresentLookup lookup, void* lookupContext) noexcept {
-    if (!runtime || copied || (!tagsOnly && !lookup)) return Result::Refused;
+    if (!runtime || copied) return Result::Refused;
     uint32_t expectedPresent{};
     if (lookup && (!lookup(lookupContext, &expectedPresent) || expectedPresent <= priorPresent))
         return Result::Refused;
