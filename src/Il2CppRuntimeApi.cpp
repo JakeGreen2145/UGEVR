@@ -28,16 +28,54 @@ size_t StripDllSuffixLength(const char* text) noexcept {
     return len;
 }
 
-bool SafeReadPointer(const void* address, void** outPtr) noexcept {
-    if (!address || !outPtr) return false;
+Il2CppRuntimeStatus SafeInspectAndReadCachedPtr(
+    const Il2CppRuntimeExports& exports,
+    Il2CppClass* unityObjectClass,
+    size_t cachedPtrOffset,
+    Il2CppObject* object,
+    void** outNativePtr) noexcept {
     __try {
-        void* value = nullptr;
-        std::memcpy(&value, address, sizeof(void*));
-        *outPtr = value;
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        *outPtr = nullptr;
-        return false;
+        Il2CppClass* objClass = exports.object_get_class(object);
+        if (!objClass) {
+            return Il2CppRuntimeStatus::NotUnityObject;
+        }
+
+        bool isUnityObject = (objClass == unityObjectClass);
+        if (!isUnityObject) {
+            if (exports.class_is_subclass_of) {
+                isUnityObject = exports.class_is_subclass_of(objClass, unityObjectClass, false);
+            } else if (exports.class_get_parent) {
+                Il2CppClass* current = exports.class_get_parent(objClass);
+                for (int depth = 0; current && depth < Il2CppRuntimeApi::kMaxInheritanceDepth; ++depth) {
+                    if (current == unityObjectClass) {
+                        isUnityObject = true;
+                        break;
+                    }
+                    Il2CppClass* next = exports.class_get_parent(current);
+                    if (next == current) break;
+                    current = next;
+                }
+            } else {
+                return Il2CppRuntimeStatus::MissingExport;
+            }
+        }
+
+        if (!isUnityObject) {
+            return Il2CppRuntimeStatus::NotUnityObject;
+        }
+
+        const uint8_t* ptrAddress = reinterpret_cast<const uint8_t*>(object) + cachedPtrOffset;
+        void* nativePtr = nullptr;
+        std::memcpy(&nativePtr, ptrAddress, sizeof(void*));
+        *outNativePtr = nativePtr;
+        return nativePtr != nullptr ? Il2CppRuntimeStatus::Ok : Il2CppRuntimeStatus::DestroyedObject;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
+                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
+                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
+                    ? EXCEPTION_EXECUTE_HANDLER
+                    : EXCEPTION_CONTINUE_SEARCH) {
+        *outNativePtr = nullptr;
+        return Il2CppRuntimeStatus::ReadFault;
     }
 }
 
@@ -401,26 +439,12 @@ Il2CppRuntimeStatus Il2CppRuntimeApi::TryReadCachedNativePtr(
         }
     }
 
-    Il2CppClass* objClass = exports_.object_get_class(object);
-    if (!objClass) return Il2CppRuntimeStatus::NotUnityObject;
-
-    bool isUnityObject = false;
-    const Il2CppRuntimeStatus subStatus = IsSubclassOf(objClass, unityObjectClass_, &isUnityObject);
-    if (subStatus != Il2CppRuntimeStatus::Ok) {
-        return subStatus;
-    }
-    if (!isUnityObject) {
-        return Il2CppRuntimeStatus::NotUnityObject;
-    }
-
-    const uint8_t* ptrAddress = reinterpret_cast<const uint8_t*>(object) + cachedPtrOffset_;
-    void* nativePtr = nullptr;
-    if (!SafeReadPointer(ptrAddress, &nativePtr)) {
-        return Il2CppRuntimeStatus::DestroyedObject;
-    }
-
-    *outNativePtr = nativePtr;
-    return nativePtr != nullptr ? Il2CppRuntimeStatus::Ok : Il2CppRuntimeStatus::DestroyedObject;
+    return SafeInspectAndReadCachedPtr(
+        exports_,
+        unityObjectClass_,
+        cachedPtrOffset_,
+        object,
+        outNativePtr);
 }
 
 Il2CppRuntimeStatus Il2CppRuntimeApi::IsUnityObjectAlive(

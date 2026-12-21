@@ -121,6 +121,57 @@ int TestFullRuntime(HMODULE mod) {
     // Null object reports DestroyedObject / alive = false.
     if (api.IsUnityObjectAlive(nullptr, &alive) != Il2CppRuntimeStatus::Ok || alive) return 28;
 
+    // SEH protection: unreadable PAGE_NOACCESS object, corrupted klass pointer, and page-straddling m_CachedPtr.
+    {
+        void* noAccessPage = VirtualAlloc(nullptr, 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
+        if (!noAccessPage) return 70;
+
+        nativePtr = reinterpret_cast<void*>(static_cast<uintptr_t>(0x1234u));
+        if (api.TryReadCachedNativePtr(reinterpret_cast<Il2CppObject*>(noAccessPage), &nativePtr) != Il2CppRuntimeStatus::ReadFault ||
+            nativePtr != nullptr) {
+            VirtualFree(noAccessPage, 0u, MEM_RELEASE);
+            return 71;
+        }
+        alive = true;
+        if (api.IsUnityObjectAlive(reinterpret_cast<Il2CppObject*>(noAccessPage), &alive) != Il2CppRuntimeStatus::ReadFault || alive) {
+            VirtualFree(noAccessPage, 0u, MEM_RELEASE);
+            return 72;
+        }
+
+        // Readable object header whose klass points into PAGE_NOACCESS memory (faults during inheritance check).
+        struct alignas(8) FakeCorruptObject {
+            void* klass;
+            void* monitor;
+            void* cachedPtr;
+        };
+        FakeCorruptObject corruptObj{noAccessPage, nullptr, ctrl.GetNativeCameraSentinel()};
+        if (api.TryReadCachedNativePtr(reinterpret_cast<Il2CppObject*>(&corruptObj), &nativePtr) != Il2CppRuntimeStatus::ReadFault ||
+            nativePtr != nullptr) {
+            VirtualFree(noAccessPage, 0u, MEM_RELEASE);
+            return 73;
+        }
+        VirtualFree(noAccessPage, 0u, MEM_RELEASE);
+
+        // Two-page guard: readable Camera header at end of page 0, unreadable m_CachedPtr at start of page 1.
+        void* twoPages = VirtualAlloc(nullptr, 8192u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!twoPages) return 74;
+        DWORD oldProtect = 0u;
+        if (!VirtualProtect(reinterpret_cast<uint8_t*>(twoPages) + 4096u, 4096u, PAGE_NOACCESS, &oldProtect)) {
+            VirtualFree(twoPages, 0u, MEM_RELEASE);
+            return 75;
+        }
+        uint8_t* straddleObj = reinterpret_cast<uint8_t*>(twoPages) + 4096u - 16u;
+        std::memcpy(straddleObj, &camClass, sizeof(void*));
+        void* zeroMonitor = nullptr;
+        std::memcpy(straddleObj + 8u, &zeroMonitor, sizeof(void*));
+        if (api.TryReadCachedNativePtr(reinterpret_cast<Il2CppObject*>(straddleObj), &nativePtr) != Il2CppRuntimeStatus::ReadFault ||
+            nativePtr != nullptr) {
+            VirtualFree(twoPages, 0u, MEM_RELEASE);
+            return 76;
+        }
+        VirtualFree(twoPages, 0u, MEM_RELEASE);
+    }
+
     // Instance & static field reads/writes.
     FieldInfo* fovField = nullptr;
     if (api.FindField(camClass, "m_FieldOfView", &fovField, false) != Il2CppRuntimeStatus::Ok) return 29;
@@ -251,6 +302,29 @@ int TestStrippedExportsFallback(HMODULE mod) {
     if (api.TryReadCachedNativePtr(liveCam, &nativePtr) != Il2CppRuntimeStatus::Ok ||
         nativePtr != ctrl.GetNativeCameraSentinel()) return 107;
     if (api.TryReadCachedNativePtr(plainObj, &nativePtr) != Il2CppRuntimeStatus::NotUnityObject) return 108;
+
+    // SEH protection on stripped parent-chain fallback path (no il2cpp_class_is_subclass_of).
+    {
+        void* noAccessPage = VirtualAlloc(nullptr, 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
+        if (!noAccessPage) return 115;
+        if (api.TryReadCachedNativePtr(reinterpret_cast<Il2CppObject*>(noAccessPage), &nativePtr) != Il2CppRuntimeStatus::ReadFault ||
+            nativePtr != nullptr) {
+            VirtualFree(noAccessPage, 0u, MEM_RELEASE);
+            return 116;
+        }
+        struct alignas(8) FakeCorruptObject {
+            void* klass;
+            void* monitor;
+            void* cachedPtr;
+        };
+        FakeCorruptObject corruptObj{noAccessPage, nullptr, ctrl.GetNativeCameraSentinel()};
+        if (api.TryReadCachedNativePtr(reinterpret_cast<Il2CppObject*>(&corruptObj), &nativePtr) != Il2CppRuntimeStatus::ReadFault ||
+            nativePtr != nullptr) {
+            VirtualFree(noAccessPage, 0u, MEM_RELEASE);
+            return 117;
+        }
+        VirtualFree(noAccessPage, 0u, MEM_RELEASE);
+    }
 
     // Exception formatting must fall back to exception class namespace + name when il2cpp_format_exception is stripped.
     Il2CppClass* camClass = nullptr;

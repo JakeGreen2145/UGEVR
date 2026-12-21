@@ -76,6 +76,7 @@ enum class Il2CppRuntimeStatus : int32_t {
     ManagedException = 8,
     BufferTooSmall = 9,
     InvalidFieldOffset = 10,
+    ReadFault = 11,
 };
 
 enum class Il2CppGcHandleKind : int32_t {

@@ -37,6 +37,7 @@ namespace Ugevr.Il2Cpp
         ManagedException = 8,
         BufferTooSmall = 9,
         InvalidFieldOffset = 10,
+        ReadFault = 11,
     }
 
     public enum Il2CppGcHandleKind : int
