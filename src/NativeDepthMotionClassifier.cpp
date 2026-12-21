@@ -21,6 +21,11 @@ DepthMotionClassifier::DepthMotionClassifier(const ClassifierConfig& config) noe
 
 void DepthMotionClassifier::Configure(const ClassifierConfig& config) noexcept {
     config_ = config;
+    if (inFrame_) {
+        auto* candidate = hasBoundDsv_ ? FindOrAddDepth(boundDsv_) : nullptr;
+        boundDepthIndex_ = candidate ? static_cast<int32_t>(candidate - depthCandidates_.data()) : kInvalidCandidateIndex;
+        boundMotionCandidateIndices_.fill(kUnresolvedCandidateIndex);
+    }
 }
 
 void DepthMotionClassifier::ResetHistory() noexcept {
@@ -39,7 +44,9 @@ void DepthMotionClassifier::BeginFrame(uint64_t frameNumber, uint32_t eyeIndex) 
     depthCount_ = 0;
     motionCount_ = 0;
     boundRtvCount_ = 0;
+    boundMotionRtvCount_ = 0;
     boundDsv_ = {};
+    boundDepthIndex_ = kInvalidCandidateIndex;
     hasBoundDsv_ = false;
     boundViewportW_ = 0;
     boundViewportH_ = 0;
@@ -149,19 +156,27 @@ void DepthMotionClassifier::OnBindTargets(
     if (!inFrame_) return;
 
     boundRtvCount_ = std::min<uint32_t>(rtvCount, static_cast<uint32_t>(kMaxBoundRtvs));
+    boundMotionRtvCount_ = 0;
     for (uint32_t i = 0; i < boundRtvCount_; ++i) {
         boundRtvs_[i] = rtvs ? rtvs[i] : TargetMetrics{};
+        if (boundRtvs_[i].resourceId && IsMotionVectorFormat(static_cast<DXGI_FORMAT>(boundRtvs_[i].dxgiFormat))) {
+            boundMotionRtvIndices_[boundMotionRtvCount_] = static_cast<uint8_t>(i);
+            boundMotionCandidateIndices_[boundMotionRtvCount_] = kUnresolvedCandidateIndex;
+            ++boundMotionRtvCount_;
+        }
     }
     if (dsv && dsv->resourceId) {
         boundDsv_ = *dsv;
         hasBoundDsv_ = true;
         auto* candidate = FindOrAddDepth(*dsv);
+        boundDepthIndex_ = candidate ? static_cast<int32_t>(candidate - depthCandidates_.data()) : kInvalidCandidateIndex;
         if (candidate) {
             candidate->maxViewportWidth = std::max(candidate->maxViewportWidth, viewportWidth);
             candidate->maxViewportHeight = std::max(candidate->maxViewportHeight, viewportHeight);
         }
     } else {
         boundDsv_ = {};
+        boundDepthIndex_ = kInvalidCandidateIndex;
         hasBoundDsv_ = false;
     }
     boundViewportW_ = viewportWidth;
@@ -178,34 +193,35 @@ void DepthMotionClassifier::OnDraw(uint32_t vertexOrIndexCount, uint32_t instanc
 
     const bool fullscreen = IsFullscreenQuadOrTriangle(vertexOrIndexCount, instanceCount);
 
-    if (hasBoundDsv_) {
-        if (auto* depth = FindOrAddDepth(boundDsv_)) {
-            depth->totalDrawCalls++;
-            if (boundRtvCount_ == 0) {
-                depth->depthOnlyDrawCalls++;
-            } else {
-                depth->colorBoundDrawCalls++;
-            }
-            if (!fullscreen) {
-                depth->sceneDrawCalls++;
-            }
-            if (currentDepthFunc_ == DepthCompareOp::Greater ||
-                currentDepthFunc_ == DepthCompareOp::GreaterEqual) {
-                depth->reverseVotes++;
-            } else if (currentDepthFunc_ == DepthCompareOp::Less ||
-                       currentDepthFunc_ == DepthCompareOp::LessEqual) {
-                depth->forwardVotes++;
-            }
+    if (boundDepthIndex_ >= 0 && static_cast<size_t>(boundDepthIndex_) < depthCount_) {
+        auto* depth = &depthCandidates_[static_cast<size_t>(boundDepthIndex_)];
+        depth->totalDrawCalls++;
+        if (boundRtvCount_ == 0) {
+            depth->depthOnlyDrawCalls++;
+        } else {
+            depth->colorBoundDrawCalls++;
+        }
+        if (!fullscreen) {
+            depth->sceneDrawCalls++;
+        }
+        if (currentDepthFunc_ == DepthCompareOp::Greater ||
+            currentDepthFunc_ == DepthCompareOp::GreaterEqual) {
+            depth->reverseVotes++;
+        } else if (currentDepthFunc_ == DepthCompareOp::Less ||
+                   currentDepthFunc_ == DepthCompareOp::LessEqual) {
+            depth->forwardVotes++;
         }
     }
 
-    for (uint32_t i = 0; i < boundRtvCount_; ++i) {
-        const auto& rtv = boundRtvs_[i];
-        const auto format = static_cast<DXGI_FORMAT>(rtv.dxgiFormat);
-        if (!IsMotionVectorFormat(format)) continue;
-
-        auto* motion = FindOrAddMotion(rtv);
-        if (!motion) continue;
+    for (uint32_t m = 0; m < boundMotionRtvCount_; ++m) {
+        int32_t candidateIndex = boundMotionCandidateIndices_[m];
+        if (candidateIndex == kUnresolvedCandidateIndex) {
+            auto* resolved = FindOrAddMotion(boundRtvs_[boundMotionRtvIndices_[m]]);
+            candidateIndex = resolved ? static_cast<int32_t>(resolved - motionCandidates_.data()) : kInvalidCandidateIndex;
+            boundMotionCandidateIndices_[m] = candidateIndex;
+        }
+        if (candidateIndex < 0 || static_cast<size_t>(candidateIndex) >= motionCount_) continue;
+        auto* motion = &motionCandidates_[static_cast<size_t>(candidateIndex)];
 
         motion->drawCalls++;
         if (fullscreen) {
@@ -256,7 +272,9 @@ CapturePassKind DepthMotionClassifier::ClassifyCurrentPass() const noexcept {
         return CapturePassKind::MotionVector;
     }
 
-    const auto* depth = FindDepth(boundDsv_.resourceId);
+    const auto* depth = (boundDepthIndex_ >= 0 && static_cast<size_t>(boundDepthIndex_) < depthCount_)
+        ? &depthCandidates_[static_cast<size_t>(boundDepthIndex_)]
+        : nullptr;
     if (depth && depth->clearCount >= 2 && depth->sceneDrawCalls >= config_.minSceneDrawCalls &&
         boundRtvCount_ == 1) {
         // A second clear on the eye depth buffer after opaque geometry is typically a UI/overlay pass.
@@ -441,6 +459,8 @@ FrameClassificationResult DepthMotionClassifier::EndFrame() noexcept {
     }
 
     inFrame_ = false;
+    boundDepthIndex_ = kInvalidCandidateIndex;
+    boundMotionRtvCount_ = 0;
     lastResult_[currentEye_] = result;
     return result;
 }

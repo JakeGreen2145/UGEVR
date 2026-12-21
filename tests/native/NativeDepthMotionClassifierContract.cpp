@@ -283,6 +283,47 @@ void TestOpenXrDepthAndSpaceWarpHandoff() {
     Check(!BuildSpaceWarpLayerInfo(depth, mv, badDelta, depthChain, mvChain, 0, rect, mvRect, sw), "Reject NaN delta position");
 }
 
+void TestCopySafetyMidFrame() {
+    ClassifierConfig cfg{};
+    cfg.expectedWidth = 1920;
+    cfg.expectedHeight = 1080;
+    cfg.minSceneDrawCalls = 2;
+
+    DepthMotionClassifier original(cfg);
+    original.BeginFrame(10, 0);
+
+    TargetMetrics dsv{};
+    dsv.resourceId = 0xD001;
+    dsv.width = 1920;
+    dsv.height = 1080;
+    dsv.dxgiFormat = static_cast<uint32_t>(DXGI_FORMAT_D32_FLOAT);
+    dsv.arraySize = 1;
+
+    TargetMetrics mv{};
+    mv.resourceId = 0xA001;
+    mv.width = 1920;
+    mv.height = 1080;
+    mv.dxgiFormat = static_cast<uint32_t>(DXGI_FORMAT_R16G16_FLOAT);
+    mv.arraySize = 1;
+
+    original.OnClearDepth(dsv, 0.0f);
+    original.OnBindTargets(&mv, 1, &dsv, 1920, 1080);
+    original.OnDepthFunc(DepthCompareOp::GreaterEqual);
+    original.OnDraw(3, 1);
+
+    // Copy mid-frame after targets are bound and first motion candidate is resolved.
+    DepthMotionClassifier copy = original;
+    copy.OnDraw(120, 1);
+    copy.OnDraw(240, 1);
+
+    const auto origResult = original.EndFrame();
+    const auto copyResult = copy.EndFrame();
+    Check(origResult.depth.valid == 0 && origResult.motionVectors.drawCalls == 1,
+          "Draws on a copied classifier never mutate the original instance");
+    Check(copyResult.depth.valid == 1 && copyResult.depth.sceneDrawCalls == 2 && copyResult.motionVectors.drawCalls == 3,
+          "Copied classifier updates its own depth and motion candidate storage");
+}
+
 } // namespace
 
 int main() {
@@ -291,6 +332,7 @@ int main() {
     TestUrpHdrpReverseZAndMotionVectors();
     TestCustomSrpHalfResMotionAndSinglePassStereo();
     TestOpenXrDepthAndSpaceWarpHandoff();
+    TestCopySafetyMidFrame();
     std::printf("NativeDepthMotionClassifierContract: ALL PASSED\n");
     return 0;
 }
