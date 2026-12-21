@@ -232,7 +232,8 @@ UnityD3D12Producer::~UnityD3D12Producer() {
 }
 
 ProducerState UnityD3D12Producer::Start(IUnityGraphicsD3D12v7* api, ID3D12Device* device,
-                                       ID3D12CommandQueue* queue, OpenVRFrame frame, const Stereo& pair, bool readback) noexcept {
+                                       ID3D12CommandQueue* queue, OpenVRFrame frame, const Stereo& pair, bool readback,
+                                       vr::IVRCompositor* explicitTiming, int* timingCode) noexcept {
     if (pending || !frame.generation || !frame.number || !frame.revision || (!readback && !ValidOpenVRPattern(frame))) return ProducerState::Refused;
     pending.reset(new (std::nothrow) Pending);
     if (!pending) return ProducerState::Refused;
@@ -246,7 +247,12 @@ ProducerState UnityD3D12Producer::Start(IUnityGraphicsD3D12v7* api, ID3D12Device
         pending.reset();
         return ProducerState::Refused;
     }
-    const auto result = flight.Start();
+    const auto result = flight.Start([&] {
+        if (!explicitTiming) return true;
+        const auto code = explicitTiming->SubmitExplicitTimingData();
+        if (timingCode) *timingCode = static_cast<int>(code);
+        return code == vr::VRCompositorError_None;
+    });
     if (result == ProducerState::Refused) pending.reset();
     return result;
 }

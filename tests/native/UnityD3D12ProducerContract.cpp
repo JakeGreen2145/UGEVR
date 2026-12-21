@@ -54,6 +54,18 @@ static void AllocationContract() {
 
 int main() {
     AllocationContract();
+    ProducerFlight<InertRecorder> explicitTiming;
+    unsigned called = 0;
+    const auto beforeExecute = [&] {
+        CHECK(explicitTiming.driver.records == 1 && explicitTiming.driver.executions == 0);
+        ++called;
+        return true;
+    };
+    CHECK(explicitTiming.Start(beforeExecute) == ProducerState::Pending && called == 1);
+    CHECK(explicitTiming.Start(beforeExecute) == ProducerState::Pending && called == 1);
+    ProducerFlight<InertRecorder> refusedTiming;
+    CHECK(refusedTiming.Start([] { return false; }) == ProducerState::Refused);
+    CHECK(refusedTiming.driver.executions == 0 && refusedTiming.Releasable());
     ProducerFlight<InertRecorder> flight;
     CHECK(flight.Poll(true) == ProducerState::Empty);
     flight.driver.returned = 7;

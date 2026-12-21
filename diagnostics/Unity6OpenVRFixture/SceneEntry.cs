@@ -40,6 +40,10 @@ internal sealed class SceneEntry
     }
     [DllImport(Plugin, ExactSpelling = true)]
     static extern int UgevrScenePace();
+    [DllImport(Plugin, ExactSpelling = true)]
+    static extern int UgevrSceneEnableExplicitTiming();
+    [DllImport(Plugin, ExactSpelling = true)]
+    static extern int UgevrSceneTimingReceipt(ulong frame, out int code);
 
     [StructLayout(LayoutKind.Sequential)]
     struct InputStatus
@@ -116,6 +120,8 @@ internal sealed class SceneEntry
     int consecutive;
     bool handoff;
     readonly bool compound;
+    readonly bool explicitTiming;
+    Presentation beforeWait;
     readonly string simulatorConfig;
     bool poseCommanded, handCommanded;
 
@@ -141,6 +147,8 @@ internal sealed class SceneEntry
 
     void PacePair()
     {
+        if (explicitTiming)
+            Require(UgevrScenePresentation(out beforeWait) == 1, "pre-wait timing unavailable");
         Require(UgevrScenePace() == 1, "simulator pose refused");
         if (!compound) return;
         Require(UgevrSceneInteraction(out input) == 1, "private simulator pose/input sample refused");
@@ -210,6 +218,7 @@ internal sealed class SceneEntry
             args[11] == "-ugevr-openvr-nonce" && Regex.IsMatch(args[12], "\\A[0-9a-f]{32}\\z"), "exact Scene argv");
         nonce = args[12];
         compound = Env("UGEVR_D3D12_COMPOUND") == "1";
+        explicitTiming = compound && Env("UGEVR_D3D12_TIMING_NONCE") == nonce;
         Require(nonce == Env("UGEVR_OPENVR_FIXTURE_NONCE"), "fixture nonce");
         string scope = Full(Env("UGEVR_OPENVR_FIXTURE_SCOPE"));
         Require(Regex.IsMatch(Path.GetFileName(scope), "\\Aopenvr-[0-9a-f]{32}\\z"), "private scope name");
@@ -376,6 +385,17 @@ internal sealed class SceneEntry
             {
                 Presentation presentation;
                 Require(UgevrScenePresentation(out presentation) == 1, "warmup presentation unavailable");
+                if (explicitTiming)
+                {
+                    int timingCode = -1;
+                    if (frame.Number > 1)
+                        Require(UgevrSceneTimingReceipt(frame.Number, out timingCode) == 1 &&
+                            timingCode == 0, "explicit timing receipt refused");
+                    UnityEngine.Debug.Log(String.Format(CultureInfo.InvariantCulture,
+                        "UGEVR_D3D12_TIMING frame={0} explicitCode={1} preValid={2} preIndex={3} prePresents={4} preTime={5:R} postValid={6} postIndex={7} postPresents={8} postTime={9:R}",
+                        frame.Number, timingCode, beforeWait.Timing, beforeWait.Index, beforeWait.Presents, beforeWait.SystemTime,
+                        presentation.Timing, presentation.Index, presentation.Presents, presentation.SystemTime));
+                }
                 SampleTiming(presentation);
                 bool ready = presentation.Ready(readyHighWater);
                 if (ready) readyHighWater = presentation.Index;
@@ -422,6 +442,8 @@ internal sealed class SceneEntry
             Require(Scheduler.ParkWarmup(frame), "warmup custody transfer refused");
             textures = UnityD3D12FixtureTextures.Allocate(next.Generation);
             Require(textures != null, "typed Scene textures");
+            if (explicitTiming && next.Number == 2)
+                Require(UgevrSceneEnableExplicitTiming() == 1, "explicit timing mode refused");
             frame = next;
             PacePair();
             submitted = false;

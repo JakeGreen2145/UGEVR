@@ -6,6 +6,9 @@
 using namespace ugevr::d3d12;
 
 namespace {
+std::atomic<vr::IVRCompositor*> explicitTimingRuntime{};
+std::atomic<uint64_t> explicitTimingFrame{};
+std::atomic<int> explicitTimingCode{-1};
 constexpr wchar_t loaderPath[] =
     LR"(X:\UGEVR\private-runtime-candidates\SteamVR-il2cpp-provider-free\bin\win64\openvr_api.dll)";
 constexpr char serial[] = "unityvr-diagnostic-simulated-hmd-001";
@@ -49,7 +52,33 @@ bool OnIssuer(const Scene& state) noexcept {
 
 }
 
+bool SceneUsesExplicitTiming(vr::IVRCompositor* compositor) noexcept {
+    return compositor && explicitTimingRuntime.load(std::memory_order_acquire) == compositor;
+}
+
+void SceneRecordTiming(OpenVRFrame frame, int code) noexcept {
+    explicitTimingCode.store(code, std::memory_order_relaxed);
+    explicitTimingFrame.store(frame.number, std::memory_order_release);
+}
+
 #define SCENE extern "C" __declspec(dllexport)
+
+SCENE int UgevrSceneEnableExplicitTiming() {
+    auto& state = State();
+    if (!OnIssuer(state) || !Current(state) || !state.compositor ||
+        explicitTimingRuntime.load(std::memory_order_relaxed)) return 0;
+    state.compositor->SetExplicitTimingMode(vr::VRCompositorTimingMode_Explicit_RuntimePerformsPostPresentHandoff);
+    explicitTimingRuntime.store(state.compositor, std::memory_order_release);
+    return Current(state) ? 1 : 0;
+}
+
+SCENE int UgevrSceneTimingReceipt(uint64_t frame, int* code) {
+    auto& state = State();
+    if (!code || !OnIssuer(state) || !Current(state) ||
+        explicitTimingFrame.load(std::memory_order_acquire) != frame) return 0;
+    *code = explicitTimingCode.load(std::memory_order_relaxed);
+    return 1;
+}
 
 SCENE void* UgevrSceneOpen(const wchar_t* path) {
     auto& state = State();
@@ -269,6 +298,7 @@ SCENE int UgevrSceneClose() {
     if (!Current(state) || state.copyQueued ||
         !state.mirror.ReleaseUnqueued(state.compositor)) return 0;
     state.closing = true;
+    explicitTimingRuntime.store(nullptr, std::memory_order_release);
     if (state.compositor) state.compositor->ClearLastSubmittedFrame();
     state.shutdown();
     return state.readToken() != state.token;

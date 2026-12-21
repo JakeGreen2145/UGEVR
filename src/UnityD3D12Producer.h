@@ -14,7 +14,10 @@ enum class ProducerState { Empty, Refused, Pending, Ready, Stale, Uncertain };
 template<class Driver>
 class ProducerFlight final {
 public:
-    ProducerState Start() noexcept {
+    ProducerState Start() noexcept { return Start([] { return true; }); }
+
+    template<class BeforeExecute>
+    ProducerState Start(BeforeExecute beforeExecute) noexcept {
         if (state != ProducerState::Empty) return state;
         if (!driver.Current()) return state = ProducerState::Refused;
         const auto before = driver.Completed();
@@ -23,6 +26,7 @@ public:
         if (!next || next == UINT64_MAX || next <= before || !driver.Record() || !driver.Current())
             return state = ProducerState::Refused;
 
+        if (!beforeExecute()) return state = ProducerState::Refused;
         // ExecuteCommandList may have accepted work even if its receipt is invalid.
         state = ProducerState::Uncertain;
         const auto value = driver.Execute();
@@ -64,7 +68,8 @@ public:
     UnityD3D12Producer& operator=(const UnityD3D12Producer&) = delete;
 
     ProducerState Start(IUnityGraphicsD3D12v7* api, ID3D12Device* device,
-                        ID3D12CommandQueue* queue, OpenVRFrame frame, const Stereo& pair, bool readback = false) noexcept;
+                        ID3D12CommandQueue* queue, OpenVRFrame frame, const Stereo& pair, bool readback = false,
+                        vr::IVRCompositor* explicitTiming = nullptr, int* timingCode = nullptr) noexcept;
     ProducerState Poll(IUnityGraphicsD3D12v7* api, ID3D12Device* device,
                        ID3D12CommandQueue* queue, OpenVRFrame frame, Stereo* ready) noexcept;
     bool Read(OpenVRFrame frame, uint8_t* left, uint8_t* right, unsigned bytes,

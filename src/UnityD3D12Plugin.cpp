@@ -9,6 +9,10 @@
 #include <wrl/client.h>
 
 using namespace ugevr::d3d12;
+#ifdef UGEVR_FIXTURE_SCENE
+bool SceneUsesExplicitTiming(vr::IVRCompositor*) noexcept;
+void SceneRecordTiming(OpenVRFrame, int) noexcept;
+#endif
 
 namespace {
 std::mutex mutex;
@@ -88,7 +92,15 @@ Result RenderOpenVR(int id) {
     if (!submission) submission.emplace(adapter->Device(), queue, frame.generation, runtimeLease);
     Stereo ready{};
     if (!status.inFlight && ticket->pattern) {
+#ifdef UGEVR_FIXTURE_SCENE
+        int timing = -1;
+        const bool explicitTiming = SceneUsesExplicitTiming(runtime);
+        const auto result = producer.Start(adapter->V7(), adapter->Device(), queue, frame, ticket->pair,
+                                           false, explicitTiming ? runtime : nullptr, &timing);
+        if (explicitTiming) SceneRecordTiming(frame, timing);
+#else
         const auto result = producer.Start(adapter->V7(), adapter->Device(), queue, frame, ticket->pair);
+#endif
         producing = result == ProducerState::Pending;
         if (producing) return Result::Queued;
         return result == ProducerState::Uncertain ? Result::SignalFailed : Result::RecordingFailed;
