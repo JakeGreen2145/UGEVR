@@ -95,7 +95,10 @@ public:
     bool IsInitialized() const noexcept { return initialized_; }
     Il2CppCameraAbiMode AbiMode() const noexcept { return abiMode_; }
     bool SupportsMultiCameraEnumeration() const noexcept;
-    bool SupportsMainCameraFallback() const noexcept { return getMain_ != nullptr; }
+    bool SupportsMainCameraFallback() const noexcept {
+        return getMain_ != nullptr &&
+               (abiMode_ == Il2CppCameraAbiMode::Marshalled6000 || cameraClass_ != nullptr);
+    }
     uint32_t ScratchArrayCapacity() const noexcept { return scratchCapacity_; }
     uint32_t ScratchArrayAllocations() const noexcept { return scratchAllocations_; }
 

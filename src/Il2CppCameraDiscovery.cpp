@@ -420,12 +420,12 @@ void Il2CppCameraDiscovery::ClassifyAndSelect(Il2CppCameraDiscoverySnapshot& sna
 bool Il2CppCameraDiscovery::ValidateManagedCamera(Il2CppObject* camObj, void** outNativePtr) const noexcept {
     if (!outNativePtr) return false;
     *outNativePtr = nullptr;
-    if (!api_ || !camObj) return false;
+    if (!api_ || !camObj || !cameraClass_) return false;
     void* nativePtr = nullptr;
     if (api_->TryReadCachedNativePtr(camObj, &nativePtr) != Il2CppRuntimeStatus::Ok || !nativePtr) {
         return false;
     }
-    if (cameraClass_ && !SafeCheckCameraSubclass(api_->Exports(), camObj, cameraClass_)) {
+    if (!SafeCheckCameraSubclass(api_->Exports(), camObj, cameraClass_)) {
         return false;
     }
     *outNativePtr = nativePtr;

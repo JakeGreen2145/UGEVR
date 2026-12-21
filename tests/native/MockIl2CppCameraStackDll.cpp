@@ -118,6 +118,7 @@ void* gMainCameraSlot = nullptr; // managed ptr in 2018-2023, native ptr in 6000
 std::vector<MockIl2CppArray*> gAllocatedArrays;
 uint32_t gNextGcHandle = 1u;
 std::unordered_map<uint32_t, void*> gGcHandles;
+bool gHideCameraClass = false;
 
 void SetWide(MockString& s, const wchar_t* text) {
     s.header.klass = &gSystemObjectClass;
@@ -156,6 +157,7 @@ void ResetScene() {
     gAllocatedArrays.clear();
     gGcHandles.clear();
     gNextGcHandle = 1u;
+    gHideCameraClass = false;
     gActiveCameraList.clear();
 
     gNotACamera.header.klass = &gTransformClass;
@@ -233,6 +235,7 @@ MOCK_EXPORT void* __cdecl MockCamStack_GetManagedCamera(int32_t idx) { return &g
 MOCK_EXPORT void* __cdecl MockCamStack_GetNativeCamera(int32_t idx) { return &gNativeCams[idx]; }
 MOCK_EXPORT void* __cdecl MockCamStack_GetNonCameraObject() { return &gNotACamera; }
 MOCK_EXPORT void __cdecl MockCamStack_SetMainRawPointer(void* raw) { gMainCameraSlot = raw; }
+MOCK_EXPORT void __cdecl MockCamStack_SetHideCameraClass(int32_t hide) { gHideCameraClass = (hide != 0); }
 MOCK_EXPORT void __cdecl MockCamStack_SetMainIndex(int32_t idx) {
     if (idx < 0) {
         gMainCameraSlot = nullptr;
@@ -266,6 +269,7 @@ MOCK_EXPORT const MockImage* __cdecl il2cpp_assembly_get_image(const MockAssembl
 MOCK_EXPORT const char* __cdecl il2cpp_image_get_name(const MockImage* img) { return img ? img->name : nullptr; }
 MOCK_EXPORT MockClass* __cdecl il2cpp_class_from_name(const MockImage* img, const char* ns, const char* name) {
     if (!img || !name) return nullptr;
+    if (gHideCameraClass && std::strcmp(name, "Camera") == 0) return nullptr;
     const char* expectNs = ns ? ns : "";
     for (size_t i = 0u; i < img->classCount; ++i) {
         if (std::strcmp(img->classes[i]->ns, expectNs) == 0 && std::strcmp(img->classes[i]->name, name) == 0) {

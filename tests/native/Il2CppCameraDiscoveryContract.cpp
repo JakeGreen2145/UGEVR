@@ -15,6 +15,7 @@ struct StackControls {
     void* (*GetNonCameraObject)() = nullptr;
     void (*SetMainIndex)(int32_t) = nullptr;
     void (*SetMainRawPointer)(void*) = nullptr;
+    void (*SetHideCameraClass)(int32_t) = nullptr;
     void (*AppendExtraCameras)(int32_t) = nullptr;
     void (*AppendRawPointer)(void*) = nullptr;
     int32_t (*GetActiveGcHandles)() = nullptr;
@@ -34,6 +35,7 @@ bool LoadControls(HMODULE m, StackControls& c) {
            LoadFn(m, "MockCamStack_GetNonCameraObject", c.GetNonCameraObject) &&
            LoadFn(m, "MockCamStack_SetMainIndex", c.SetMainIndex) &&
            LoadFn(m, "MockCamStack_SetMainRawPointer", c.SetMainRawPointer) &&
+           LoadFn(m, "MockCamStack_SetHideCameraClass", c.SetHideCameraClass) &&
            LoadFn(m, "MockCamStack_AppendExtraCameras", c.AppendExtraCameras) &&
            LoadFn(m, "MockCamStack_AppendRawPointer", c.AppendRawPointer) &&
            LoadFn(m, "MockCamStack_GetActiveGcHandles", c.GetActiveGcHandles);
@@ -186,6 +188,20 @@ int TestStrippedMainCameraFallback(HMODULE mod) {
         snap.inspectedCameraCount != 0u ||
         snap.skippedInvalidCount != 1u) {
         return 91;
+    }
+
+    // Missing UnityEngine.Camera class metadata MUST fail closed (never inspect unverified managed fallback objects).
+    ctrl.Reset();
+    ctrl.SetMainIndex(2);
+    ctrl.SetHideCameraClass(1);
+    Il2CppCameraDiscovery missingClassDiscovery;
+    if (missingClassDiscovery.Initialize(runtimeApi) != Il2CppRuntimeStatus::MissingExport ||
+        missingClassDiscovery.IsInitialized() ||
+        missingClassDiscovery.SupportsMainCameraFallback()) {
+        return 92;
+    }
+    if (missingClassDiscovery.Discover(snap) != Il2CppRuntimeStatus::NotInitialized) {
+        return 93;
     }
     return 0;
 }
