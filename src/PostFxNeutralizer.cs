@@ -506,6 +506,21 @@ namespace Ugevr
         }
     }
 
+    // Exception thrown when both a scope acquisition failure and a cleanup failure occur,
+    // preserving both exceptions cleanly on net35 and modern .NET targets.
+    public sealed class PostFxScopeException : Exception
+    {
+        public Exception PrimaryException { get; }
+        public Exception CleanupException { get; }
+
+        public PostFxScopeException(string message, Exception primaryException, Exception cleanupException)
+            : base(message, primaryException ?? cleanupException)
+        {
+            PrimaryException = primaryException;
+            CleanupException = cleanupException;
+        }
+    }
+
     // Reversible, zero-allocation hot-path VR post-processing neutralizer.
     // Detects and suppresses VR-breaking full-screen post-FX across Built-in, URP,
     // HDRP, and Custom SRPs, restoring exact original state on scope exit while
@@ -534,10 +549,12 @@ namespace Ugevr
         public struct Scope : IDisposable
         {
             PostFxNeutralizer owner;
+            readonly long generation;
 
-            internal Scope(PostFxNeutralizer owner)
+            internal Scope(PostFxNeutralizer owner, long generation)
             {
                 this.owner = owner;
+                this.generation = generation;
             }
 
             public void Dispose()
@@ -546,7 +563,7 @@ namespace Ugevr
                 {
                     var current = owner;
                     owner = null;
-                    current.EndScope();
+                    current.EndScopeFromDispose(generation);
                 }
             }
         }
@@ -559,6 +576,7 @@ namespace Ugevr
 
         PostFxHazardKind enabledMask;
         bool inScope;
+        long scopeGeneration;
 
         public PostFxSignatureCatalog Catalog => catalog;
         public PostFxHazardKind EnabledHazards
@@ -684,6 +702,7 @@ namespace Ugevr
             if (inScope)
                 throw new InvalidOperationException("Nested PostFxNeutralizer scope is not supported.");
             inScope = true;
+            long generation = ++scopeGeneration;
 
             try
             {
@@ -695,9 +714,11 @@ namespace Ugevr
 
                     if (entry.Accessor.GetActive(entry.Target))
                     {
-                        entry.Accessor.SetActive(entry.Target, false);
+                        // Record restoration intent before mutating so a setter that
+                        // mutates and then throws is still rolled back during cleanup.
                         entry.SuppressedInScope = true;
                         toggles[i] = entry;
+                        entry.Accessor.SetActive(entry.Target, false);
                     }
                 }
 
@@ -710,62 +731,104 @@ namespace Ugevr
                     float current = entry.Material.GetFloat(entry.PropertyName);
                     if (current != 0f)
                     {
+                        // Record saved value and restoration intent before mutating.
                         entry.SavedValue = current;
-                        entry.Material.SetFloat(entry.PropertyName, 0f);
                         entry.SuppressedInScope = true;
                         materialParams[i] = entry;
+                        entry.Material.SetFloat(entry.PropertyName, 0f);
                     }
                 }
 
-                return new Scope(this);
+                return new Scope(this, generation);
             }
-            catch
+            catch (Exception primary)
             {
-                EndScope();
+                Exception cleanup = EndScopeCore();
+                if (cleanup != null)
+                {
+                    throw new PostFxScopeException(
+                        "PostFxNeutralizer scope acquisition failed and cleanup also threw.",
+                        primary,
+                        cleanup);
+                }
                 throw;
             }
         }
 
-        void EndScope()
+        void EndScopeFromDispose(long generation)
         {
-            if (!inScope) return;
+            // Reject stale or copied Scope structs from earlier acquisitions.
+            if (!inScope || generation != scopeGeneration)
+                return;
+            Exception cleanup = EndScopeCore();
+            if (cleanup != null)
+                throw cleanup;
+        }
+
+        Exception EndScopeCore()
+        {
+            if (!inScope) return null;
             inScope = false;
+
+            Exception firstCleanupException = null;
+
+            // Restore in strict reverse acquisition order (material params, then toggles),
+            // isolating each entry so one throwing restore never skips remaining entries.
+            for (int i = materialParams.Count - 1; i >= 0; --i)
+            {
+                var entry = materialParams[i];
+                if (!entry.SuppressedInScope) continue;
+                entry.SuppressedInScope = false;
+                materialParams[i] = entry;
+
+                try
+                {
+                    if (entry.Material.GetFloat(entry.PropertyName) != 0f)
+                    {
+                        entry.GameMutated = true;
+                        materialParams[i] = entry;
+                    }
+                    else
+                    {
+                        entry.Material.SetFloat(entry.PropertyName, entry.SavedValue);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (firstCleanupException == null)
+                        firstCleanupException = ex;
+                }
+            }
 
             for (int i = toggles.Count - 1; i >= 0; --i)
             {
                 var entry = toggles[i];
                 if (!entry.SuppressedInScope) continue;
                 entry.SuppressedInScope = false;
-
-                // If the game externally re-enabled the effect during the render pass,
-                // relinquish ownership permanently instead of clobbering the game's state.
-                if (entry.Accessor.GetActive(entry.Target))
-                {
-                    entry.GameMutated = true;
-                }
-                else
-                {
-                    entry.Accessor.SetActive(entry.Target, true);
-                }
                 toggles[i] = entry;
+
+                try
+                {
+                    // If the game externally re-enabled the effect during the render pass,
+                    // relinquish ownership permanently instead of clobbering the game's state.
+                    if (entry.Accessor.GetActive(entry.Target))
+                    {
+                        entry.GameMutated = true;
+                        toggles[i] = entry;
+                    }
+                    else
+                    {
+                        entry.Accessor.SetActive(entry.Target, true);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (firstCleanupException == null)
+                        firstCleanupException = ex;
+                }
             }
 
-            for (int i = materialParams.Count - 1; i >= 0; --i)
-            {
-                var entry = materialParams[i];
-                if (!entry.SuppressedInScope) continue;
-                entry.SuppressedInScope = false;
-
-                if (entry.Material.GetFloat(entry.PropertyName) != 0f)
-                {
-                    entry.GameMutated = true;
-                }
-                else
-                {
-                    entry.Material.SetFloat(entry.PropertyName, entry.SavedValue);
-                }
-                materialParams[i] = entry;
-            }
+            return firstCleanupException;
         }
 
         public PostFxNeutralizationReport GetReport()

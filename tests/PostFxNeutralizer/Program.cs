@@ -214,13 +214,141 @@ static class Program
         Assert(after == before, "Expected 0 B hot-path allocations across 1,000 scope toggles, got " + (after - before));
     }
 
+    sealed class ThrowingVignetteBehaviour
+    {
+        bool state = true;
+        public bool ThrowAfterMutateOnDisable;
+        public bool ThrowOnEnable;
+        public List<string> OrderLog;
+        public string Label;
+
+        public bool enabled
+        {
+            get => state;
+            set
+            {
+                state = value;
+                if (value && OrderLog != null) OrderLog.Add("restore:" + Label);
+                if (!value && ThrowAfterMutateOnDisable)
+                    throw new InvalidOperationException("Disable threw after mutating state");
+                if (value && ThrowOnEnable)
+                    throw new InvalidOperationException("Enable threw during restore");
+            }
+        }
+    }
+
+    static void TestThrowingSetterRollsBackMutatedAndPriorEntries()
+    {
+        var first = new ThrowingVignetteBehaviour { Label = "first" };
+        var second = new ThrowingVignetteBehaviour { Label = "second", ThrowAfterMutateOnDisable = true };
+        var neutralizer = new PostFxNeutralizer(PostFxHazardKind.DefaultVrBreaking);
+        neutralizer.RegisterTarget(first);
+        neutralizer.RegisterTarget(second);
+
+        bool threw = false;
+        try
+        {
+            using (neutralizer.BeginScope()) { }
+        }
+        catch (InvalidOperationException ex)
+        {
+            threw = ex.Message.Contains("Disable threw");
+        }
+
+        Assert(threw, "Primary setter exception propagated");
+        Assert(!neutralizer.IsInScope, "Neutralizer exited scope after failure");
+        Assert(first.enabled, "Earlier entry restored after setter failure");
+        Assert(second.enabled, "Mutated-then-threw entry also restored because intent was recorded before mutation");
+    }
+
+    static void TestIndependentReverseOrderRestoreAndCombinedFailure()
+    {
+        var log = new List<string>();
+        var first = new ThrowingVignetteBehaviour { Label = "first", OrderLog = log };
+        var second = new ThrowingVignetteBehaviour { Label = "second", ThrowOnEnable = true, OrderLog = log };
+        var third = new ThrowingVignetteBehaviour { Label = "third", OrderLog = log };
+
+        var neutralizer = new PostFxNeutralizer(PostFxHazardKind.DefaultVrBreaking);
+        neutralizer.RegisterTarget(first);
+        neutralizer.RegisterTarget(second);
+        neutralizer.RegisterTarget(third);
+
+        bool cleanupThrew = false;
+        try
+        {
+            using (neutralizer.BeginScope())
+            {
+                Assert(!first.enabled && !second.enabled && !third.enabled, "All three suppressed");
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            cleanupThrew = ex.Message.Contains("Enable threw");
+        }
+
+        Assert(cleanupThrew, "Cleanup exception propagated on Dispose");
+        Assert(first.enabled && third.enabled, "Both non-throwing entries restored despite middle throw");
+        Assert(log.Count == 3 && log[0] == "restore:third" && log[1] == "restore:second" && log[2] == "restore:first",
+            "Entries restored in strict reverse acquisition order");
+
+        // Combined primary + cleanup failure: both exceptions preserved via PostFxScopeException
+        var a = new ThrowingVignetteBehaviour { Label = "a", ThrowOnEnable = true };
+        var b = new ThrowingVignetteBehaviour { Label = "b", ThrowAfterMutateOnDisable = true };
+        var combinedNeutralizer = new PostFxNeutralizer(PostFxHazardKind.DefaultVrBreaking);
+        combinedNeutralizer.RegisterTarget(a);
+        combinedNeutralizer.RegisterTarget(b);
+
+        PostFxScopeException combined = null;
+        try
+        {
+            using (combinedNeutralizer.BeginScope()) { }
+        }
+        catch (PostFxScopeException ex)
+        {
+            combined = ex;
+        }
+
+        Assert(combined != null, "Combined failure threw PostFxScopeException");
+        Assert(combined.PrimaryException != null && combined.PrimaryException.Message.Contains("Disable threw"),
+            "Primary exception preserved");
+        Assert(combined.CleanupException != null && combined.CleanupException.Message.Contains("Enable threw"),
+            "Cleanup exception preserved");
+        Assert(b.enabled, "Second entry still restored despite first throwing on restore");
+    }
+
+    static void TestStaleCopiedScopeCannotEndLaterScope()
+    {
+        var vignette = new UnityEngine.Rendering.Universal.Vignette { active = true };
+        var neutralizer = new PostFxNeutralizer(PostFxHazardKind.DefaultVrBreaking);
+        neutralizer.RegisterTarget(vignette);
+
+        var scope1 = neutralizer.BeginScope();
+        var staleCopy = scope1; // Struct copy holding generation 1
+        Assert(!vignette.active, "Scope 1 suppressed vignette");
+        scope1.Dispose();
+        Assert(vignette.active && !neutralizer.IsInScope, "Scope 1 restored vignette");
+
+        using (var scope2 = neutralizer.BeginScope())
+        {
+            Assert(!vignette.active && neutralizer.IsInScope, "Scope 2 active");
+            // Disposing stale copy from generation 1 MUST NOT end scope 2!
+            staleCopy.Dispose();
+            Assert(!vignette.active && neutralizer.IsInScope, "Stale Scope.Dispose() ignored during Scope 2");
+        }
+
+        Assert(vignette.active && !neutralizer.IsInScope, "Scope 2 properly restored on its own Dispose");
+    }
+
     static int Main()
     {
         TestSignatureCatalogAndFalsePositiveSafety();
         TestCrossPipelineSuppressionAndExactRestore();
         TestGameMutationRelinquishesOwnership();
+        TestThrowingSetterRollsBackMutatedAndPriorEntries();
+        TestIndependentReverseOrderRestoreAndCombinedFailure();
+        TestStaleCopiedScopeCannotEndLaterScope();
         TestZeroAllocationHotPath();
-        Console.WriteLine("PostFxNeutralizer tests passed (URP/HDRP/PPv2/CustomSRP/Material + 0 B hot-path allocations).");
+        Console.WriteLine("PostFxNeutralizer tests passed (URP/HDRP/PPv2/CustomSRP/Material + exception/stale-scope safety + 0 B hot-path allocations).");
         return 0;
     }
 }
