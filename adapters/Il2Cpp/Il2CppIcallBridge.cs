@@ -459,10 +459,14 @@ namespace Ugevr.Il2Cpp
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         delegate Il2CppStatus ObjOutIntFn(IntPtr obj, out int result);
 
+        const int DisposingBit = unchecked((int)0x80000000);
+        const int ActiveCountMask = 0x7FFFFFFF;
+        static readonly uint DiagnosticsNativeSize = (uint)Marshal.SizeOf<Il2CppBridgeDiagnosticsNative>();
+
         readonly object lifecycleGate = new object();
         IntPtr library;
-        int activeCalls;
-        bool disposing;
+        // Bit 31: disposing or unloaded. Bits 0..30: active native call count.
+        int callState;
         readonly BindModuleFn bindModule;
         readonly DrainFn drain;
         readonly ReadDiagFn readDiag;
@@ -541,21 +545,30 @@ namespace Ugevr.Il2Cpp
 
         bool TryEnterNativeCall()
         {
-            lock (lifecycleGate)
+            int state = Volatile.Read(ref callState);
+            while (true)
             {
-                if (disposing || library == IntPtr.Zero) return false;
-                activeCalls++;
-                return true;
+                if ((state & DisposingBit) != 0)
+                    return false;
+                int next = state + 1;
+                if ((next & DisposingBit) != 0)
+                    return false;
+                int prev = Interlocked.CompareExchange(ref callState, next, state);
+                if (prev == state)
+                    return true;
+                state = prev;
             }
         }
 
         void ExitNativeCall()
         {
-            lock (lifecycleGate)
+            int remaining = Interlocked.Decrement(ref callState);
+            if (remaining == DisposingBit)
             {
-                activeCalls--;
-                if (disposing && activeCalls == 0)
+                lock (lifecycleGate)
+                {
                     Monitor.PulseAll(lifecycleGate);
+                }
             }
         }
 
@@ -591,7 +604,7 @@ namespace Ugevr.Il2Cpp
             if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
             try
             {
-                return readDiag(out diagnostics, (uint)Marshal.SizeOf<Il2CppBridgeDiagnosticsNative>());
+                return readDiag(out diagnostics, DiagnosticsNativeSize);
             }
             finally
             {
@@ -810,15 +823,17 @@ namespace Ugevr.Il2Cpp
             IntPtr handleToFree;
             lock (lifecycleGate)
             {
-                if (library == IntPtr.Zero || disposing) return;
-                disposing = true;
-                while (activeCalls > 0)
+                if (library == IntPtr.Zero) return;
+                int prev = Interlocked.Or(ref callState, DisposingBit);
+                if ((prev & DisposingBit) != 0) return;
+
+                while ((Volatile.Read(ref callState) & ActiveCountMask) != 0)
                     Monitor.Wait(lifecycleGate);
 
                 var status = drain();
                 if (status == Il2CppStatus.Busy || status == Il2CppStatus.WrongThread)
                 {
-                    disposing = false;
+                    Interlocked.And(ref callState, ~DisposingBit);
                     Monitor.PulseAll(lifecycleGate);
                     throw new InvalidOperationException("Cannot unload native bridge while active or off the owner thread: " + status);
                 }
