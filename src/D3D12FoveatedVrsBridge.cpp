@@ -103,6 +103,9 @@ D3D12FoveatedVrsBridge::D3D12FoveatedVrsBridge(
       uploader_(device, capabilitiesOverride) {}
 
 void D3D12FoveatedVrsBridge::InvalidateEye(uint32_t eye) noexcept {
+    if (eyeUploadFence_[eye] != 0 && lastCompletedFence_ < eyeUploadFence_[eye]) {
+        uploader_.InvalidateEye(eye);
+    }
     eyeSri_[eye].Reset();
     eyeKey_[eye] = {};
     eyeUploadFence_[eye] = 0;
@@ -172,17 +175,9 @@ bool D3D12FoveatedVrsBridge::PrepareEye(
         return true;
     }
 
-    // If a prior upload for this eye has not yet retired (e.g. its command list
-    // was discarded without submission), drop the uploader's cached texture state
-    // so the retry starts from a fresh COPY_DEST texture with valid barriers.
-    const bool priorUploadUnretired =
-        eyeUploadFence_[eye] != 0 && lastCompletedFence_ < eyeUploadFence_[eye];
-
-    // Invalidate before attempting a new upload so any failure never leaves a stale SRI bound.
+    // Invalidate before attempting a new upload so any failure never leaves a stale SRI bound
+    // and any unretired prior upload drops the uploader's cached texture state.
     InvalidateEye(eye);
-    if (priorUploadUnretired) {
-        uploader_.InvalidateEye(eye);
-    }
 
     FoveationConfig cfg{};
     cfg.preset = preset_;
