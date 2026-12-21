@@ -16,10 +16,43 @@ namespace Ugevr
         readonly RenderTexture[] targets = new RenderTexture[2];
         readonly IntPtr[] resources = new IntPtr[2];
         readonly TrackingOrigin origin = new TrackingOrigin();
+        readonly Camera.CameraCallback onPreRender, onPostRender;
         long token;
         int width, height, screenWidth, screenHeight, mirror, lastFrame = -1;
         StereoCadence cadence;
         bool busy, disposed;
+        Camera drawEye;
+        RenderTexture drawTarget;
+        Matrix4x4 drawProjection, drawView, drawCulling;
+        int drawMask, drawBefore, drawAfter;
+        Color drawClear;
+
+        internal AlternatingEyeSpectator()
+        {
+            onPreRender = OnPreRender;
+            onPostRender = OnPostRender;
+        }
+
+        bool DrawUnchanged()
+        {
+            return drawEye && !drawEye.enabled && drawEye.targetTexture == drawTarget &&
+                drawEye.stereoTargetEye == StereoTargetEyeMask.None && drawEye.clearFlags == CameraClearFlags.SolidColor &&
+                UnityValue.Same(drawEye.rect, new Rect(0, 0, 1, 1)) && drawEye.cullingMask == drawMask &&
+                UnityValue.Same(drawEye.backgroundColor, drawClear) &&
+                UnityValue.Same(drawEye.projectionMatrix, drawProjection) &&
+                UnityValue.Same(drawEye.worldToCameraMatrix, drawView) &&
+                UnityValue.Same(drawEye.cullingMatrix, drawCulling);
+        }
+
+        void OnPreRender(Camera camera)
+        {
+            if (camera == drawEye) drawBefore = DrawUnchanged() ? drawBefore + 1 : -10;
+        }
+
+        void OnPostRender(Camera camera)
+        {
+            if (camera == drawEye) drawAfter = DrawUnchanged() ? drawAfter + 1 : -10;
+        }
 
         internal StereoMirrorFrame? Tick(Camera desktop, StereoCadence mode, int selectedEye,
             int targetWidth, int targetHeight, Func<RigidPose> sampleHead, Func<int, StereoOptics.Eye> optics)
@@ -172,30 +205,29 @@ namespace Ugevr
                 eye.ResetWorldToCameraMatrix();
                 eye.projectionMatrix = projection;
                 eye.ResetCullingMatrix();
-                var view = eye.worldToCameraMatrix;
-                var culling = eye.cullingMatrix;
-                int mask = eye.cullingMask;
-                Color clear = eye.backgroundColor;
-                Func<bool> unchanged = () => eye && !eye.enabled && eye.targetTexture == target &&
-                    eye.stereoTargetEye == StereoTargetEyeMask.None && eye.clearFlags == CameraClearFlags.SolidColor &&
-                    UnityValue.Same(eye.rect, new Rect(0, 0, 1, 1)) && eye.cullingMask == mask && UnityValue.Same(eye.backgroundColor, clear) &&
-                    UnityValue.Same(eye.projectionMatrix, projection) && UnityValue.Same(eye.worldToCameraMatrix, view) &&
-                    UnityValue.Same(eye.cullingMatrix, culling);
-                int before = 0, after = 0;
-                Camera.CameraCallback pre = camera => { if (camera == eye) before = unchanged() ? before + 1 : -10; };
-                Camera.CameraCallback post = camera => { if (camera == eye) after = unchanged() ? after + 1 : -10; };
-                Camera.onPreRender += pre;
-                Camera.onPostRender += post;
+                drawEye = eye;
+                drawTarget = target;
+                drawProjection = projection;
+                drawView = eye.worldToCameraMatrix;
+                drawCulling = eye.cullingMatrix;
+                drawMask = eye.cullingMask;
+                drawClear = eye.backgroundColor;
+                drawBefore = 0;
+                drawAfter = 0;
+                Camera.onPreRender += onPreRender;
+                Camera.onPostRender += onPostRender;
                 try
                 {
                     eye.Render();
-                    if (before != 1 || after != 1 || !unchanged())
+                    if (drawBefore != 1 || drawAfter != 1 || !DrawUnchanged())
                         throw new InvalidOperationException("Eye render or camera state changed");
                 }
                 finally
                 {
-                    Camera.onPreRender -= pre;
-                    Camera.onPostRender -= post;
+                    Camera.onPreRender -= onPreRender;
+                    Camera.onPostRender -= onPostRender;
+                    drawEye = null;
+                    drawTarget = null;
                 }
             }
             finally

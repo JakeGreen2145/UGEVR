@@ -244,9 +244,12 @@ namespace Ugevr
         }
         object Current() {return current.GetValue(null,null);}
         bool Added(object d) {return d!=null && (bool)added.GetValue(d,null);}
+        readonly object[] queueArgs = new object[] { null, null, -1.0 };
+        object[] layoutArgs;
         string LayoutDefinition()
         {
-            var value=load.Invoke(null,new object[]{layoutName});return value==null?null:(string)toJson.Invoke(value,null);
+            if (layoutArgs == null) layoutArgs = new object[] { layoutName };
+            var value=load.Invoke(null,layoutArgs);return value==null?null:(string)toJson.Invoke(value,null);
         }
         void Subscribe()
         {
@@ -380,11 +383,15 @@ namespace Ugevr
         }
         public void QueueCancel(bool west,bool east,double moveX,double moveY,double lookX,double lookY)
         {if(!cancelState)throw new InvalidOperationException("Select the explicit cancel state backend.");QueueState(west,moveX,moveY,lookX,lookY,east);}
+        static bool ValidStick(double value)
+        {
+            return !Double.IsNaN(value) && !Double.IsInfinity(value) && Math.Abs(value) <= 1.0;
+        }
         void QueueState(bool down,double x,double y,double lookX,double lookY,bool east=false,bool south=false,double rightTrigger=0,bool pause=false)
         {
             CheckGameplayDevices();
             if(!HasOwnedDevice || !Added(owned) || layoutConflict || LayoutDefinition()!=definition) throw new InvalidOperationException("Owned device or layout changed.");
-            foreach(double value in new[]{x,y,lookX,lookY}) if(Double.IsNaN(value) || Double.IsInfinity(value) || Math.Abs(value)>1) throw new ArgumentException("Invalid stick state.");
+            if(!ValidStick(x) || !ValidStick(y) || !ValidStick(lookX) || !ValidStick(lookY)) throw new ArgumentException("Invalid stick state.");
             if(!(rightTrigger>=0 && rightTrigger<=1) || (rightTrigger!=0 && triggerState==null))
                 throw new ArgumentException("Invalid or unsupported right trigger.");
             bool neutral=!pause && rightTrigger==0 && !down && !east && !south && x==0 && y==0 && lookX==0 && lookY==0;
@@ -393,7 +400,9 @@ namespace Ugevr
             object state=Activator.CreateInstance(stateType),v=Activator.CreateInstance(vectorType);buttons.SetValue(state,(down?buttonMask:0u)|(east?eastMask:0u)|(south?southMask:0u)|(pause?startMask:0u));vx.SetValue(v,(float)x);vy.SetValue(v,(float)y);leftStick.SetValue(state,v);
             if(dualState) {object look=Activator.CreateInstance(vectorType);vx.SetValue(look,(float)lookX);vy.SetValue(look,(float)lookY);rightStick.SetValue(state,look);}
             if(triggerState!=null) triggerState.SetValue(state,(float)rightTrigger);
-            queue.Invoke(null,new[]{owned,state,(object)(-1.0)});
+            queueArgs[0]=owned;queueArgs[1]=state;
+            try { queue.Invoke(null,queueArgs); }
+            finally { queueArgs[0]=null;queueArgs[1]=null; }
         }
         public void Remove()
         {
