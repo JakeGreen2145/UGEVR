@@ -10,6 +10,7 @@ void* const token = reinterpret_cast<void*>(0x300);
 OpenVROwner owner{};
 OpenVRFrame frame{};
 bool delivered, submitted, copyPending, requirePoll, polling;
+unsigned pins;
 auto* const pollToken = reinterpret_cast<void*>(0x301);
 
 void UNITY_INTERFACE_API Deliver(int id, void* data) {
@@ -90,10 +91,22 @@ RenderRequest UNITY_INTERFACE_API UgevrD3D12Poll(uint64_t current) {
     return {Deliver, 0x12345, pollToken};
 }
 
-void* UNITY_INTERFACE_API UgevrD3D12TextureIdentity(uint64_t current, ID3D12Resource* texture) {
+void* UNITY_INTERFACE_API UgevrD3D12PinTexture(uint64_t current, ID3D12Resource* texture) {
     auto address = reinterpret_cast<uintptr_t>(texture);
     if (current != generation || !address) return nullptr;
+    ++pins;
     return reinterpret_cast<void*>(address == 11 ? uintptr_t{1} : address);
 }
 
-extern "C" __declspec(dllexport) void TestRequirePoll() { requirePoll = true; }
+
+void UNITY_INTERFACE_API UgevrD3D12UnpinTexture(void* identity) {
+    if (identity && pins) --pins;
+}
+
+RenderRequest UNITY_INTERFACE_API UgevrD3D12PatternOpenVR(
+    const OpenVRFrame* request, const Stereo* pair, const OpenVROwner* callbacks) {
+    requirePoll = true;
+    return UgevrD3D12OpenVR(request, pair, callbacks);
+}
+
+extern "C" __declspec(dllexport) unsigned TestPins() { return pins; }

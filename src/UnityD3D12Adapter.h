@@ -1,6 +1,8 @@
 #pragma once
 #include "D3D12Transfer.h"
+#include <dxgi.h>
 #include <IUnityGraphics.h>
+#include <IUnityGraphicsD3D12.h>
 #include <optional>
 
 namespace ugevr::d3d12 {
@@ -21,6 +23,7 @@ public:
     // Borrow only after Check, inside the serialized render event.
     ID3D12Device* Device() const noexcept { return device; }
     ID3D12CommandQueue* Queue() const noexcept { return queue; }
+    IUnityGraphicsD3D12v7* V7() const noexcept { return static_cast<IUnityGraphicsD3D12v7*>(table); }
     Result Check(int event, uint64_t generation) noexcept;
 private:
     Result Invalidate(Result reason) noexcept;

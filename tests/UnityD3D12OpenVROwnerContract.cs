@@ -11,7 +11,7 @@ using Scheduler = Ugevr.UnityD3D12Scheduler;
 static partial class Contract
 {
     const string OwnerFixture = "UgevrUnityD3D12.dll";
-    [DllImport(OwnerFixture)] static extern void TestRequirePoll();
+    [DllImport(OwnerFixture)] static extern uint TestPins();
     [DllImport(OwnerFixture)] static extern IntPtr TestCurrent(ulong number, UIntPtr queue);
     [DllImport(OwnerFixture)]
     [return: MarshalAs(UnmanagedType.I1)]
@@ -141,10 +141,14 @@ static partial class Contract
         int wrappers = 0;
         Func<int, Scheduler.Texture> texture = value =>
             new Scheduler.Texture(new IntPtr(value), Scheduler.State.CopySource);
+        bool pattern = true;
         Func<int, int, Func<IDisposable>, bool> submit = (left, offset, retain) =>
             Host.Queue(frame, compositor, texture(left), texture(offset), texture(offset + 1), texture(offset + 2),
-                       retain, () => compositor, joinedTokens.Contains, proof => retired);
+                       retain, () => compositor, joinedTokens.Contains, proof => retired, pattern);
 
+        Throws<InvalidOperationException>(() => submit(1, 2, () => { ++wrappers; return new Lease(); }));
+        Check(wrappers == 0 && TestPins() == 0);
+        Host.EnrollIssuer();
         var firstLease = new Lease();
         Lease overlapping = null;
         Func<IDisposable> constructOverlap = () =>
@@ -152,15 +156,15 @@ static partial class Contract
             ++wrappers;
             return overlapping = new Lease();
         };
-        TestRequirePoll();
         Check(submit(1, 2, () =>
         {
+            Check(TestPins() == 4);
             ++wrappers;
-            Check(!submit(11, 5, constructOverlap));
+            Check(!submit(11, 5, constructOverlap) && TestPins() == 4);
             return firstLease;
         }));
-        Check(!submit(11, 5, constructOverlap));
-        Check(!submit(1, 1, constructOverlap));
+        Check(TestPins() == 0 && !submit(11, 5, constructOverlap));
+        Check(!submit(1, 1, constructOverlap) && TestPins() == 0);
 
         Exception wrongThread = null;
         Exception wrongSchedulerThread = null;
@@ -185,7 +189,8 @@ static partial class Contract
         Check(!submit(11, 5, constructOverlap) && wrappers == 1);
         retired = true;
         Check(Scheduler.TryDrain(false) && firstLease.Released && overlapping == null);
-        Check(submit(11, 5, constructOverlap));
+        pattern = false;
+        Check(submit(11, 5, constructOverlap) && TestPins() == 0);
         Check(wrappers == 2);
         joinedTokens.Add(Deliver().Token);
         Check(Scheduler.TryDrain(false) && overlapping.Released);

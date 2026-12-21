@@ -109,7 +109,7 @@ namespace Ugevr
         }
 
         internal bool Queue(Scheduler.Texture left, Scheduler.Texture right,
-            Scheduler.Texture first, Scheduler.Texture second)
+            Scheduler.Texture first, Scheduler.Texture second, bool pattern = false)
         {
             RequireIssuer();
             if (attempted || !resources.Held) return false;
@@ -125,7 +125,7 @@ namespace Ugevr
                 // owns a reference to this object until both proofs and drain.
                 Marshal.StructureToPtr(callbacks, native, false);
                 handedOff = true;
-                return Scheduler.SubmitOwnedOpenVR(frame, native, resources, left, right, first, second);
+                return Scheduler.SubmitOwnedOpenVR(frame, native, resources, left, right, first, second, pattern);
             }
             finally
             {

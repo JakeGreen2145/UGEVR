@@ -15,6 +15,11 @@ try {
     & $tools.Compiler /nologo /std:c++17 /EHsc /W4 /WX /MD "/I$headersPath" /LD /FeUgevrUnityD3D12.dll `
         "$repo\tests\native/UnityD3D12OpenVROwnerFixture.cpp"
     if ($LASTEXITCODE) { throw 'OpenVR owner native fixture compilation failed.' }
+    & $tools.Compiler /nologo /std:c++17 /EHsc /W4 /WX /MD "/I$headersPath" /FeProducerContract.exe `
+        "$repo\tests\native\UnityD3D12ProducerContract.cpp"
+    if ($LASTEXITCODE) { throw 'V7 producer contract compilation failed.' }
+    & ./ProducerContract.exe
+    if ($LASTEXITCODE) { throw 'V7 producer inert contract refused.' }
     & "$env:windir/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /platform:x64 /warnaserror /out:Scheduler.exe `
         "$repo\src\UnityD3D12Scheduler.cs" "$repo\src\UnityD3D12OpenXR.cs" "$repo\src\UnityD3D12OpenVROwner.cs" `
         "$repo\tests\UnityD3D12SchedulerContract.cs" "$repo\tests\UnityD3D12OpenXRContract.cs" `

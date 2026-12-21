@@ -87,6 +87,8 @@ namespace Ugevr
         [DllImport(Library, ExactSpelling = true)]
         static extern Request UgevrD3D12OpenVR(ref Frame frame, ref Stereo pair, IntPtr owner);
         [DllImport(Library, ExactSpelling = true)]
+        static extern Request UgevrD3D12PatternOpenVR(ref Frame frame, ref Stereo pair, IntPtr owner);
+        [DllImport(Library, ExactSpelling = true)]
         internal static extern Outcome UgevrD3D12Outcome();
 
         const string Library = "UgevrUnityD3D12.dll";
@@ -257,13 +259,13 @@ namespace Ugevr
         }
 
         internal static bool SubmitOwnedOpenVR(Frame frame, IntPtr owner, Resources resources,
-            Texture left, Texture right, Texture first, Texture second)
+            Texture left, Texture right, Texture first, Texture second, bool pattern = false)
         {
-            return Start(frame.Generation, resources, left, right, first, second, frame, owner);
+            return Start(frame.Generation, resources, left, right, first, second, frame, owner, pattern);
         }
 
         static bool Start(ulong generation, Resources resources, Texture left, Texture right,
-            Texture target, Texture? secondTarget, Frame? submission, IntPtr owner)
+            Texture target, Texture? secondTarget, Frame? submission, IntPtr owner, bool pattern = false)
         {
             if (resources == null || !resources.Held || ReferenceEquals(resources, lease)) return false;
             try { Enter(); }
@@ -282,8 +284,9 @@ namespace Ugevr
                 using (var commands = new CommandBuffer())
                 {
                     var frame = submission.GetValueOrDefault();
-                    var request = submission.HasValue ? UgevrD3D12OpenVR(ref frame, ref pair, owner)
-                                                      : UgevrD3D12Copy(generation, ref pair);
+                    var request = pattern ? UgevrD3D12PatternOpenVR(ref frame, ref pair, owner) :
+                        submission.HasValue ? UgevrD3D12OpenVR(ref frame, ref pair, owner) :
+                        UgevrD3D12Copy(generation, ref pair);
                     if (request.Callback == IntPtr.Zero) return false;
                     lease = resources;
                     resources = null;
