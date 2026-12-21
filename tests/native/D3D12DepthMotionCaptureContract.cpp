@@ -245,11 +245,11 @@ void TestD3D12PreClearDepthAndMotionCapture() {
     Check(snap.depthCapturedBeforeClear, "D3D12 depth snapshotted before UI clear");
     Check(snap.depthDesc.Width == kW && snap.depthDesc.Height == kH, "D3D12 depth dimensions");
     Check(snap.motionViewFormat == DXGI_FORMAT_R16G16_FLOAT, "D3D12 RG16F motion format");
-    Check(capture.InFlightSourceCount() == 2, "Both copied sources retained until GPU fence retirement");
+    Check(capture.InFlightResourceCount() == 4, "Both source and destination refs retained until GPU fence retirement");
 
     warp.ExecuteAndWait(cmd.Get());
-    Check(capture.RetireCompleted(0) == 2, "Earlier fence value does not retire fence-1 copies");
-    Check(capture.RetireCompleted(1) == 0, "Fence-1 completion retires all copied source refs");
+    Check(capture.RetireCompleted(0) == 4, "Earlier fence value does not retire fence-1 copies");
+    Check(capture.RetireCompleted(1) == 0, "Fence-1 completion retires all copied source and destination refs");
 
     // Readback captured depth snapshot -> must be 0.625f at center!
     float capturedDepth = 0.0f;
@@ -392,15 +392,15 @@ void TestD3D12SubresourceSliceAndReleasedOwnerBeforeEndEye() {
 
     auto snap = capture.EndEye(cmd.Get(), 42);
     Check(snap.HasDepth() && snap.HasMotionVectors(), "D3D12 captured slice 1 mip 1 after owner released sources");
-    Check(capture.InFlightSourceCount() == 2, "In-flight queue retains released sources through GPU execution");
+    Check(capture.InFlightResourceCount() == 4, "In-flight queue retains released sources and destinations through GPU execution");
     Check(snap.depthDesc.Width == kMipW && snap.depthDesc.Height == kMipH, "D3D12 snapshot depth matches mip 1 (32x24)");
     Check(snap.depthSubresource.mipSlice == 1 && snap.depthSubresource.firstArraySlice == 1, "D3D12 depth subresource metadata");
     Check(snap.motionDesc.Width == kMipW && snap.motionDesc.Height == kMipH, "D3D12 snapshot motion matches mip 1 (32x24)");
     Check(snap.motionSubresource.mipSlice == 1 && snap.motionSubresource.firstArraySlice == 1, "D3D12 motion subresource metadata");
 
     warp.ExecuteAndWait(cmd.Get());
-    Check(capture.RetireCompleted(41) == 2, "Fence 41 keeps fence-42 sources alive");
-    Check(capture.RetireCompleted(42) == 0, "Fence 42 retires released sources cleanly");
+    Check(capture.RetireCompleted(41) == 4, "Fence 41 keeps fence-42 resources alive");
+    Check(capture.RetireCompleted(42) == 0, "Fence 42 retires released sources and destinations cleanly");
 
     float depthVal = 0.0f;
     ReadbackTexture(warp, snap.depthResource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, &depthVal, sizeof(float), kMipW / 2, kMipH / 2);
@@ -485,8 +485,15 @@ void TestD3D12PerSubresourceBarriersAndSplitRefusal() {
     capture.BeginEye(10, 0);
     capture.OnOMSetRenderTargets(1, &colorRtv, FALSE, &dsvUnknown);
     for (int i = 0; i < 3; ++i) capture.OnDraw(12, 1);
-    auto unknownSnap = capture.EndEye(cmd.Get());
+    auto unknownSnap = capture.EndEye(cmd.Get(), 100);
     Check(!unknownSnap.HasDepth(), "Refuse capture when subresource state is unknown");
+
+    // 1b. Zero completionFenceValue -> MUST be rejected!
+    capture.BeginEye(10, 0);
+    capture.OnOMSetRenderTargets(1, &colorRtv, FALSE, &dsvSlice1Mip1);
+    for (int i = 0; i < 3; ++i) capture.OnDraw(12, 1);
+    auto zeroFenceSnap = capture.EndEye(cmd.Get(), 0);
+    Check(!zeroFenceSnap.HasDepth(), "Reject EndEye with completionFenceValue == 0");
 
     // 2. Transition ONLY subresource 0 (slice 0 mip 0) to PIXEL_SHADER_RESOURCE;
     //    subresource 3 (slice 1 mip 1) stays in DEPTH_WRITE and must still capture cleanly!
@@ -500,7 +507,7 @@ void TestD3D12PerSubresourceBarriersAndSplitRefusal() {
     capture.BeginEye(11, 0);
     capture.OnOMSetRenderTargets(1, &colorRtv, FALSE, &dsvSlice1Mip1);
     for (int i = 0; i < 3; ++i) capture.OnDraw(12, 1);
-    auto perSubSnap = capture.EndEye(cmd.Get());
+    auto perSubSnap = capture.EndEye(cmd.Get(), 101);
     Check(perSubSnap.HasDepth(), "Per-subresource tracking keeps subresource 3 in DEPTH_WRITE despite subresource 0 transition");
 
     // 3. Pending split barrier (BEGIN_ONLY) on subresource 3 -> capture MUST refuse!
@@ -514,7 +521,7 @@ void TestD3D12PerSubresourceBarriersAndSplitRefusal() {
     capture.BeginEye(12, 0);
     capture.OnOMSetRenderTargets(1, &colorRtv, FALSE, &dsvSlice1Mip1);
     for (int i = 0; i < 3; ++i) capture.OnDraw(12, 1);
-    auto splitSnap = capture.EndEye(cmd.Get());
+    auto splitSnap = capture.EndEye(cmd.Get(), 102);
     Check(!splitSnap.HasDepth(), "Refuse capture while split barrier (BEGIN_ONLY) is pending on subresource");
 
     // 4. Complete split barrier (END_ONLY) -> capture succeeds again!
@@ -526,13 +533,59 @@ void TestD3D12PerSubresourceBarriersAndSplitRefusal() {
     capture.BeginEye(13, 0);
     capture.OnOMSetRenderTargets(1, &colorRtv, FALSE, &dsvSlice1Mip1);
     for (int i = 0; i < 3; ++i) capture.OnDraw(12, 1);
-    auto afterSplitSnap = capture.EndEye(cmd.Get());
+    auto afterSplitSnap = capture.EndEye(cmd.Get(), 103);
     Check(afterSplitSnap.HasDepth(), "Capture resumes after split barrier END_ONLY completes");
+
+    // 5. Destination replacement regression: record a larger-resolution eye capture on the
+    //    same eye slot BEFORE retiring fence 103 -> earlier destination resource MUST stay
+    //    alive in the retirement queue until RetireCompleted(103)!
+    ComPtr<ID3D12Resource> earlierDest = afterSplitSnap.depthResource;
+    afterSplitSnap = {};
+    perSubSnap = {};
+    auto bigColor = CreateTex2D(warp.device.Get(), kBaseW, kBaseH, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    auto bigDepth = CreateTex2D(warp.device.Get(), kBaseW, kBaseH, DXGI_FORMAT_R32_TYPELESS,
+                                D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE, &depthClear);
+    D3D12_DESCRIPTOR_HEAP_DESC bigRtvHeapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC bigDsvHeapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    ComPtr<ID3D12DescriptorHeap> bigRtvHeap, bigDsvHeap;
+    Check(SUCCEEDED(warp.device->CreateDescriptorHeap(&bigRtvHeapDesc, IID_PPV_ARGS(&bigRtvHeap))), "bigRtvHeap");
+    Check(SUCCEEDED(warp.device->CreateDescriptorHeap(&bigDsvHeapDesc, IID_PPV_ARGS(&bigDsvHeap))), "bigDsvHeap");
+    D3D12_CPU_DESCRIPTOR_HANDLE bigColorRtv = bigRtvHeap->GetCPUDescriptorHandleForHeapStart();
+    D3D12_CPU_DESCRIPTOR_HANDLE bigDepthDsv = bigDsvHeap->GetCPUDescriptorHandleForHeapStart();
+    D3D12_DEPTH_STENCIL_VIEW_DESC bigDsvDesc{};
+    bigDsvDesc.Format = DXGI_FORMAT_D32_FLOAT;
+    bigDsvDesc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+    warp.device->CreateRenderTargetView(bigColor.Get(), nullptr, bigColorRtv);
+    warp.device->CreateDepthStencilView(bigDepth.Get(), &bigDsvDesc, bigDepthDsv);
+
+    cfg.expectedWidth = kBaseW;
+    cfg.expectedHeight = kBaseH;
+    capture.Configure(cfg);
+    capture.OnCreateResourceState(bigColor.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+    capture.OnCreateResourceState(bigDepth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    capture.OnCreateRenderTargetView(bigColor.Get(), nullptr, bigColorRtv);
+    capture.OnCreateDepthStencilView(bigDepth.Get(), &bigDsvDesc, bigDepthDsv);
+
+    capture.BeginEye(14, 0);
+    capture.OnOMSetRenderTargets(1, &bigColorRtv, FALSE, &bigDepthDsv);
+    for (int i = 0; i < 3; ++i) capture.OnDraw(12, 1);
+    auto replacedSnap = capture.EndEye(cmd.Get(), 104);
+    Check(replacedSnap.HasDepth() && replacedSnap.depthResource.Get() != earlierDest.Get(),
+          "Cached destination texture replaced on resolution change");
+    // Even though cached destination was replaced and local snap cleared, earlierDest is
+    // still retained by the retirement queue (refCount > 1) until fence 103 retires!
+    Check(RefCount(earlierDest.Get()) > 1, "Replaced destination stays alive in retirement queue before RetireCompleted(103)");
 
     warp.ExecuteAndWait(cmd.Get());
     float depthVal = 0.0f;
-    ReadbackTexture(warp, afterSplitSnap.depthResource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, &depthVal, sizeof(float), kMipW / 2, kMipH / 2);
-    Check(std::fabs(depthVal - 0.5f) < 1e-4f, "Readback after per-subresource + split-barrier completion equals 0.5f");
+    ReadbackTexture(warp, earlierDest.Get(), D3D12_RESOURCE_STATE_COPY_DEST, &depthVal, sizeof(float), kMipW / 2, kMipH / 2);
+    Check(std::fabs(depthVal - 0.5f) < 1e-4f, "Readback after per-subresource + split-barrier + replacement equals 0.5f");
+
+    capture.RetireCompleted(103);
+    Check(RefCount(earlierDest.Get()) == 1, "Replaced destination released once fence 103 retires");
+    capture.RetireCompleted(104);
+    Check(capture.InFlightResourceCount() == 0, "All in-flight resources retired at fence 104");
 }
 
 } // namespace

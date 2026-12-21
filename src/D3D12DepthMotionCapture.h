@@ -98,17 +98,18 @@ public:
 
     // Records final barrier-safe snapshot copies onto `cmdList` for the winning
     // depth (if not already snapshotted before a clear) and motion-vector targets.
-    // Source resources copied onto `cmdList` are retained in the GPU in-flight
+    // `completionFenceValue` MUST be non-zero; passing 0 is rejected.
+    // Both copied source AND destination resources are retained in the GPU in-flight
     // retirement queue tagged with `completionFenceValue` until RetireCompleted()
     // is called with a fence value >= `completionFenceValue` (or Reset() after GPU drain).
     [[nodiscard]] CapturedD3D12Snapshot EndEye(
         ID3D12GraphicsCommandList* cmdList,
-        uint64_t completionFenceValue = 0) noexcept;
+        uint64_t completionFenceValue) noexcept;
 
-    // Releases all copied source resources whose GPU work completed at or before
-    // `completedFenceValue`. Returns the number of source references still retained.
+    // Releases all copied source and destination resources whose GPU work completed
+    // at or before `completedFenceValue`. Returns the count still retained.
     size_t RetireCompleted(uint64_t completedFenceValue) noexcept;
-    [[nodiscard]] size_t InFlightSourceCount() const noexcept { return inFlightSources_.size(); }
+    [[nodiscard]] size_t InFlightResourceCount() const noexcept { return inFlightResources_.size(); }
 
 private:
     struct DescriptorBinding {
@@ -215,7 +216,7 @@ private:
 
     std::unordered_map<SIZE_T, DescriptorBinding> rtvTable_;
     std::unordered_map<SIZE_T, DescriptorBinding> dsvTable_;
-    struct InFlightSource {
+    struct InFlightResource {
         uint64_t fenceValue = 0;
         Microsoft::WRL::ComPtr<ID3D12Resource> resource;
     };
@@ -223,8 +224,8 @@ private:
     std::unordered_map<ID3D12Resource*, TrackedState> defaultResourceStates_;
     std::unordered_map<SubresourceKey, TrackedState, SubresourceKeyHash> subresourceStates_;
     std::vector<ID3D12Resource*> deferredStateEvictions_;
-    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> eyeCopiedSources_;
-    std::vector<InFlightSource> inFlightSources_;
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> eyeCopiedResources_;
+    std::vector<InFlightResource> inFlightResources_;
 
     bool inEye_ = false;
     uint64_t frameNumber_ = 0;
