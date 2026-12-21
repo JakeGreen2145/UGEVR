@@ -76,20 +76,18 @@ namespace Ugevr
             return data;
         }
 
-        public bool AllowPostProcessingWhenNeutralized { get; set; }
-
         bool Eligible(Camera selected,Camera child)
         {
             var data=GetAdditionalData(selected,ref cachedBaseCamera,ref cachedBaseData);
             if(data==null) return ReferenceEquals(child,null);
-            if(!isBaseRenderType(data) || (!AllowPostProcessingWhenNeutralized && getPost(data)) ||
+            if(!isBaseRenderType(data) || getPost(data) ||
                !(getStack(data) is IList cameras)) return false;
             if(ReferenceEquals(child,null)) return cameras.Count==0;
             if(child==null || cameras.Count!=1 || !ReferenceEquals(cameras[0],child) ||
                !ViewmodelPass.Compatible(selected,child) || getClearDepth==null) return false;
             var extra=GetAdditionalData(child,ref cachedOverlayCamera,ref cachedOverlayData);
             return extra!=null && isOverlayRenderType(extra) &&
-                   getClearDepth(extra) && (AllowPostProcessingWhenNeutralized || !getPost(extra));
+                   getClearDepth(extra) && !getPost(extra);
         }
 
         void Begin<T>(T context,Camera rendering) { Observe(rendering,0); }

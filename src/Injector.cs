@@ -770,8 +770,6 @@ public partial class Injector : BaseUnityPlugin
             if(srpConfig.Enabled)
             {
                 srpCoordinator=SrpCoordinatorRuntimeHost.CreateForUnity(srpConfig,msg=>Logger.LogWarning(msg));
-                if(universal!=null && srpConfig.NeutralizePostFx)
-                    universal.AllowPostProcessingWhenNeutralized=true;
                 Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx="+srpConfig.NeutralizePostFx+
                     " sharedCulling="+srpConfig.SharedStereoCulling+" shadowReuse="+srpConfig.StereoShadowReuse);
             }

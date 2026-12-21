@@ -175,13 +175,22 @@ namespace Ugevr
         {
             SrpCoordinatorRuntimeHost owner;
             SrpStereoPipelineCoordinator.EyeScope scope;
+            readonly bool hasCullingSink;
+            readonly bool hasShadowSink;
             public readonly bool Active;
             public readonly int EyeIndex;
 
-            internal EyeLease(SrpCoordinatorRuntimeHost owner, SrpStereoPipelineCoordinator.EyeScope scope, int eyeIndex)
+            internal EyeLease(
+                SrpCoordinatorRuntimeHost owner,
+                SrpStereoPipelineCoordinator.EyeScope scope,
+                int eyeIndex,
+                bool hasCullingSink,
+                bool hasShadowSink)
             {
                 this.owner = owner;
                 this.scope = scope;
+                this.hasCullingSink = hasCullingSink;
+                this.hasShadowSink = hasShadowSink;
                 Active = true;
                 EyeIndex = eyeIndex;
             }
@@ -189,7 +198,9 @@ namespace Ugevr
             public void CommitLeftEyeIfAuthorized()
             {
                 if (!Active || owner == null || EyeIndex != 0) return;
-                owner.CommitLeftEyeIfAuthorized(scope.CullDecision.Action, scope.ShadowDecision.Action);
+                owner.CommitLeftEyeIfAuthorized(
+                    hasCullingSink ? scope.CullDecision.Action : StereoCullAction.FallbackPerEyeCull,
+                    hasShadowSink ? scope.ShadowDecision.Action : ShadowEyeAction.FallbackRenderPerEye);
             }
 
             public void Dispose()
@@ -224,6 +235,9 @@ namespace Ugevr
         public UnityCameraCullingSink CullingSink => cullingSink;
         public bool Faulted => faulted;
         public bool Active => !disposed && !faulted && config.Enabled;
+        // Camera MonoBehaviour scanning alone cannot verify URP Volume / RendererFeature
+        // neutralization; keep URP's strict post-processing refusal active until verified.
+        public bool HasVerifiedUrpPostFxNeutralization => false;
         public string LastFaultMessage { get; private set; }
 
         public static SrpCoordinatorRuntimeHost CreateForUnity(
@@ -314,7 +328,8 @@ namespace Ugevr
             int cascadeCount,
             ulong lightStateHash,
             bool shadowsEnabled,
-            bool disableOcclusionCulling)
+            bool disableOcclusionCulling,
+            ISrpShadowCascadeSink shadowSink = null)
         {
             if (!Active || !pairActive || camera == null)
                 return default(EyeLease);
@@ -324,13 +339,18 @@ namespace Ugevr
                 bool occlusion = !disableOcclusionCulling && camera.useOcclusionCulling;
                 int clampedCascades = cascadeCount < 0 ? 0 :
                     (cascadeCount > StereoShadowCascadePlanner.MaxCascades ? StereoShadowCascadePlanner.MaxCascades : cascadeCount);
+
+                // Gate shadow reuse strictly on an actual capture/consumption sink path
+                // with a non-zero light-state fingerprint so ordinary renders never emit
+                // false shadow-reuse receipts.
+                bool shadowPathWired = config.StereoShadowReuse && shadowSink != null && lightStateHash != 0UL;
                 var shadowState = new ShadowStateFingerprint(
                     frameCount,
                     camera.cullingMask,
                     clampedCascades,
                     shadowDistance,
                     lightStateHash,
-                    shadowsEnabled);
+                    shadowsEnabled && shadowPathWired);
 
                 ISrpCullingParametersSink sink = null;
                 if (config.SharedStereoCulling)
@@ -347,8 +367,8 @@ namespace Ugevr
                     occlusion,
                     shadowState,
                     sink,
-                    null);
-                return new EyeLease(this, scope, eyeIndex);
+                    shadowPathWired ? shadowSink : null);
+                return new EyeLease(this, scope, eyeIndex, sink != null, shadowPathWired);
             }
             catch (Exception ex)
             {
