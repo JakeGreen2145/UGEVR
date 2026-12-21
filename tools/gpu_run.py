@@ -124,24 +124,41 @@ def _has_percentiles(frame_time: dict[str, Any] | None) -> bool:
     )
 
 
-def _snapshot_artifact_files(artifact_dir: Path | None) -> dict[Path, tuple[int, int]]:
-    """Snapshot (mtime_ns, size) of candidate frame-time files before a run starts."""
-    snapshot: dict[Path, tuple[int, int]] = {}
+def _file_prefix_sha256(path: Path, limit: int | None = None) -> str:
+    digest = hashlib.sha256()
+    remaining = limit
+    with path.open("rb") as handle:
+        while remaining is None or remaining > 0:
+            chunk_size = 65536 if remaining is None else min(65536, remaining)
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                break
+            digest.update(chunk)
+            if remaining is not None:
+                remaining -= len(chunk)
+    return digest.hexdigest()
+
+
+def _snapshot_artifact_files(artifact_dir: Path | None) -> dict[Path, tuple[int, int, str | None]]:
+    """Snapshot (mtime_ns, size, sha256) of candidate frame-time files before a run starts."""
+    snapshot: dict[Path, tuple[int, int, str | None]] = {}
     if artifact_dir is None or not artifact_dir.is_dir():
         return snapshot
     for path in artifact_dir.rglob("*"):
         if not path.is_file():
             continue
-        if path.name == FRAME_TIME_METRICS_FILENAME or path.suffix.lower() in {".log", ".txt"}:
+        is_log = path.suffix.lower() in {".log", ".txt"}
+        if path.name == FRAME_TIME_METRICS_FILENAME or is_log:
             try:
                 st = path.stat()
-                snapshot[path.resolve()] = (st.st_mtime_ns, st.st_size)
+                digest = _file_prefix_sha256(path) if (is_log and st.st_size > 0) else None
+                snapshot[path.resolve()] = (st.st_mtime_ns, st.st_size, digest)
             except OSError:
                 continue
     return snapshot
 
 
-def _is_fresh_artifact(path: Path, pre_run_snapshot: dict[Path, tuple[int, int]] | None) -> bool:
+def _is_fresh_artifact(path: Path, pre_run_snapshot: dict[Path, tuple[int, int, str | None]] | None) -> bool:
     if pre_run_snapshot is None:
         return True
     try:
@@ -151,7 +168,7 @@ def _is_fresh_artifact(path: Path, pre_run_snapshot: dict[Path, tuple[int, int]]
     prev = pre_run_snapshot.get(path.resolve())
     if prev is None:
         return True
-    return (st.st_mtime_ns, st.st_size) != prev
+    return (st.st_mtime_ns, st.st_size) != (prev[0], prev[1])
 
 
 def extract_frame_time_baseline(
@@ -159,7 +176,7 @@ def extract_frame_time_baseline(
     metrics_data: Any = None,
     artifact_dir: Path | None = None,
     run_metrics_path: Path | None = None,
-    pre_run_snapshot: dict[Path, tuple[int, int]] | None = None,
+    pre_run_snapshot: dict[Path, tuple[int, int, str | None]] | None = None,
     command_output: str = "",
     preparsed_output: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
@@ -230,8 +247,17 @@ def extract_frame_time_baseline(
             try:
                 prev = pre_run_snapshot.get(log_file.resolve()) if pre_run_snapshot is not None else None
                 prev_size = prev[1] if prev is not None else 0
+                prev_sha = prev[2] if prev is not None else None
                 cur_size = log_file.stat().st_size
-                start_offset = prev_size if (prev_size > 0 and cur_size >= prev_size) else 0
+                if (
+                    prev_size > 0
+                    and cur_size >= prev_size
+                    and prev_sha is not None
+                    and _file_prefix_sha256(log_file, limit=prev_size) == prev_sha
+                ):
+                    start_offset = prev_size
+                else:
+                    start_offset = 0
                 with log_file.open("rb") as handle:
                     if start_offset > 0:
                         handle.seek(start_offset)

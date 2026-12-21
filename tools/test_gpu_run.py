@@ -499,6 +499,27 @@ class GpuRunTests(unittest.TestCase):
         self.assertIsNotNone(report_append_fresh["frame_time"])
         self.assertEqual(report_append_fresh["frame_time"]["fps"], 120.0)
 
+        # Case 5: New run replaces (rewrites) the log file with a longer file whose baseline is near offset 0
+        # -> prefix SHA-256 mismatch forces scanning from offset 0 and attributes 144 FPS.
+        padding = "x" * (log_path.stat().st_size + 256)
+        report_replaced = gpu_run.run_gpu_job(
+            repo=self.repo,
+            command=[
+                sys.executable,
+                "-c",
+                f"open({str(log_path)!r}, 'w', encoding='utf-8').write("
+                "'FRAME_TIME_BASELINE sample_count=300 fps=144.00 avg_ms=6.94 p50_ms=6.90 p95_ms=7.20 p99_ms=7.60\\n' + "
+                f"{padding!r} + '\\n')",
+            ],
+            request_id="gpu-reused-replaced",
+            game_dir=self.game_copy,
+            artifact_dir=art,
+            queue_path=self.queue_path,
+        )
+        self.assertTrue(report_replaced["ok"], report_replaced)
+        self.assertIsNotNone(report_replaced["frame_time"])
+        self.assertEqual(report_replaced["frame_time"]["fps"], 144.0)
+
 
 if __name__ == "__main__":
     unittest.main()
