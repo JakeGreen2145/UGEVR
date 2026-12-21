@@ -22,7 +22,8 @@ bool D3D11Session::Create(XrInstance owner, XrSystemId system, ID3D11Device* gra
     if (instance || status.stopped || status.reason != Stage::None) return false;
     if (!owner || !system || !graphics || !width || !height ||
         width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
-        (format != DXGI_FORMAT_R8G8B8A8_UNORM && format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
+        (format != DXGI_FORMAT_UNKNOWN && format != DXGI_FORMAT_R8G8B8A8_UNORM &&
+         format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
          format != DXGI_FORMAT_B8G8R8A8_UNORM && format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) ||
         !xr.requirements || !xr.create || !xr.formats || !xr.createSpace || !xr.createColor || !xr.poll ||
         !xr.begin || !xr.end || !xr.destroyColor || !xr.destroySpace || !xr.destroy)
@@ -46,7 +47,30 @@ bool D3D11Session::Create(XrInstance owner, XrSystemId system, ID3D11Device* gra
     if (result != XR_SUCCESS) return Retire(Stage::Session, result);
 
     if (!session) return Retire(Stage::Session, XR_ERROR_RUNTIME_FAILURE);
-    if (scene != SceneColor::Exact && format == DXGI_FORMAT_R8G8B8A8_UNORM) {
+    if (format == DXGI_FORMAT_UNKNOWN) {
+        // Select only exact formats supported by the stereo copy path.
+        constexpr DXGI_FORMAT preferred[] = {
+            DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM,
+            DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_UNORM,
+        };
+        size_t best = std::size(preferred);
+        try {
+            result = detail::Require(int64_t{}, [&](uint32_t n, uint32_t* count, int64_t* out) {
+                return xr.formats(session, n, count, out);
+            }, [&](int64_t value) {
+                for (size_t rank = 0; rank < best; ++rank) {
+                    if (value == preferred[rank]) {
+                        best = rank;
+                        break;
+                    }
+                }
+                return best == 0;
+            }, XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED);
+        } catch (const std::bad_alloc&) { result = XR_ERROR_OUT_OF_MEMORY; }
+        if (result == XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED && best < std::size(preferred))
+            result = XR_SUCCESS;
+        if (result == XR_SUCCESS) format = preferred[best];
+    } else if (scene != SceneColor::Exact && format == DXGI_FORMAT_R8G8B8A8_UNORM) {
         // Prefer a byte copy even if the runtime lists sRGB first. Remember
         // the first convertible format while looking for an exact match.
         DXGI_FORMAT fallback = DXGI_FORMAT_UNKNOWN;

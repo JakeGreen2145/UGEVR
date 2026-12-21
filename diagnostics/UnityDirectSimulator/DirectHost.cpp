@@ -111,7 +111,7 @@ struct Renderer final : StereoSource {
     HRESULT createResult = S_OK;
     std::array<std::array<Position, 2>, 2> projected{};
 
-    bool Create(ID3D11Device* device, uint32_t w, uint32_t h) {
+    bool Create(ID3D11Device* device, uint32_t w, uint32_t h, DXGI_FORMAT format) {
         if (w < 128 || h < 128 || w > 2048 || h > 2048) {
             createResult = E_INVALIDARG;
             return false;
@@ -122,7 +122,7 @@ struct Renderer final : StereoSource {
         device->GetImmediateContext(&immediate);
         createResult = immediate ? immediate.As(&context) : E_POINTER;
         if (FAILED(createResult)) return false;
-        const D3D11_TEXTURE2D_DESC desc{w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM,
+        const D3D11_TEXTURE2D_DESC desc{w, h, 1, 1, format,
             {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
         for (unsigned eye = 0; eye < 2; ++eye) {
             createResult = device->CreateTexture2D(&desc, nullptr, &textures[eye]);
@@ -327,13 +327,16 @@ bool OpenGraph() {
         renderer.width = status.width;
         renderer.height = status.height;
         if (status.width < 128 || status.width > 2048 || status.height < 128 || status.height > 2048) return false;
-    } else if (!renderer.Create(device.Get(), status.width, status.height))
-        return InitRefused("D3D11 eye target creation", XR_SUCCESS, 0, renderer.createResult);
-    if (!instance->CreateSession(device.Get(), DXGI_FORMAT_B8G8R8A8_UNORM)) {
+    }
+    const auto requestedFormat = steamXR && !srp ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_B8G8R8A8_UNORM;
+    if (!instance->CreateSession(device.Get(), requestedFormat)) {
         const auto* failure = instance->Session();
         return InitRefused(failure ? SessionFailureCall(failure->reason) : "CreateSession",
                            failure ? failure->failure.value_or(XR_ERROR_RUNTIME_FAILURE) : XR_ERROR_RUNTIME_FAILURE);
     }
+    const auto selectedFormat = DirectSimulatorAccess::Stereo(*instance).format;
+    if (!srp && !renderer.Create(device.Get(), status.width, status.height, selectedFormat))
+        return InitRefused("D3D11 eye target creation", XR_SUCCESS, 0, renderer.createResult);
     if (steamXR && !instance->AttachInput(std::make_unique<Actions>(get, ActionMailbox::Receive, &actions))) {
         const auto* failure = instance->Session();
         return InitRefused("OpenXR action attachment",
