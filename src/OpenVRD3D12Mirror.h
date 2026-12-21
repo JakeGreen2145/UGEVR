@@ -72,6 +72,7 @@ public:
         CaptureStage firstRefusal{};
         int32_t queryResult{}, deviceStatus{}, mapResult{};
         uint32_t openingIndex{}, afterCopiesIndex{}, gpuReadyIndex{}, afterReadIndex{}, tagsReadMask{};
+        uint32_t attempt{}, firstAttempt{};
         uint64_t openingQpc{}, afterCopiesQpc{}, gpuReadyQpc{}, afterReadQpc{}, qpcFrequency{};
         std::array<uint8_t, 24> observedTags{}, expectedTags{};
     };
@@ -123,9 +124,13 @@ private:
     Result Queue(uint32_t priorPresent, PresentLookup lookup, void* lookupContext) noexcept;
     bool Snapshot(uint32_t& index) const noexcept;
     void Release() noexcept;
+    bool ReadSceneEyes(Evidence&) noexcept;
 
     void Remember(CaptureStage stage) noexcept {
-        if (sceneDiagnostic && diagnostic.firstRefusal == CaptureStage::None) diagnostic.firstRefusal = stage;
+        if (sceneDiagnostic && diagnostic.firstRefusal == CaptureStage::None) {
+            diagnostic.firstRefusal = stage;
+            diagnostic.firstAttempt = diagnostic.attempt;
+        }
     }
 
     PrepareDiagnostic prepare{};

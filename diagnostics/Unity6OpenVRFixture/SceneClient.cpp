@@ -42,13 +42,7 @@ bool OnIssuer(const Scene& state) noexcept {
     return state.issuer == GetCurrentThreadId();
 }
 
-bool Timing(vr::IVRCompositor& compositor, uint32_t& index) noexcept {
-    vr::Compositor_FrameTiming timing{};
-    timing.m_nSize = sizeof(timing);
-    if (!compositor.GetFrameTiming(&timing) || !timing.m_nFrameIndex || !timing.m_nNumFramePresents) return false;
-    index = timing.m_nFrameIndex;
-    return true;
-}
+
 }
 
 #define SCENE extern "C" __declspec(dllexport)
@@ -135,7 +129,27 @@ SCENE int UgevrScenePace() {
            Current(state) && state.compositor->GetCurrentSceneFocusProcess() == GetCurrentProcessId();
 }
 
-SCENE int UgevrSceneArm(ID3D12Device* device, const OpenVRFrame* frame) {
+struct ScenePresentation {
+    uint32_t timing, pid, focus, renderer, canRender, index, presents;
+    float grid, fade;
+};
+
+SCENE int UgevrScenePresentation(ScenePresentation* output) {
+    auto& state = State();
+    if (!output || !OnIssuer(state) || !Current(state) || !state.compositor) return 0;
+    auto& compositor = *state.compositor;
+    vr::Compositor_FrameTiming timing{};
+    timing.m_nSize = sizeof(timing);
+    const auto valid = compositor.GetFrameTiming(&timing);
+    *output = {valid ? 1u : 0u, GetCurrentProcessId(), compositor.GetCurrentSceneFocusProcess(),
+               compositor.GetLastFrameRenderer(), compositor.CanRenderScene() ? 1u : 0u,
+               valid ? timing.m_nFrameIndex : 0u, valid ? timing.m_nNumFramePresents : 0u,
+               compositor.GetCurrentGridAlpha(), compositor.GetCurrentFadeColor().a};
+    return Current(state);
+}
+
+SCENE int UgevrSceneArm(ID3D12Device* device, const OpenVRFrame* frame, uint32_t minimumPresent,
+                       uint32_t* baseline) {
     auto& state = State();
     if (!OnIssuer(state) || !Current(state) || !state.compositor || !device || !frame || state.mirror.HasViews())
         return 0;
@@ -143,11 +157,16 @@ SCENE int UgevrSceneArm(ID3D12Device* device, const OpenVRFrame* frame) {
     if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return 0;
     // Only the scored frame may arm, after this process's warmup is
     // actually presented and before the scored request is queued.
-    if (frame->number != 17 || state.baselineRead ||
-        state.compositor->GetCurrentSceneFocusProcess() != GetCurrentProcessId() ||
-        state.compositor->GetLastFrameRenderer() != GetCurrentProcessId() ||
-        !Timing(*state.compositor, state.baseline)) return 0;
+    ScenePresentation presentation{};
+    if (!baseline || !minimumPresent || frame->number != SceneScoredFrame || state.baselineRead ||
+        !UgevrScenePresentation(&presentation) || !presentation.timing || !presentation.canRender ||
+        !presentation.presents || presentation.index < minimumPresent ||
+        presentation.focus != presentation.pid || presentation.renderer != presentation.pid ||
+        !(presentation.grid >= 0 && presentation.grid <= .01f && presentation.fade >= 0 && presentation.fade <= .01f))
+        return 0;
     state.baselineRead = true;
+    state.baseline = presentation.index;
+    *baseline = state.baseline;
     const auto ticks = (uint64_t{created.dwHighDateTime} << 32) | created.dwLowDateTime;
     return state.mirror.PrepareSceneDiagnostic(*state.compositor, device->GetAdapterLuid(), GetCurrentProcessId(), ticks, *frame) ? 1 : -1;
 }
@@ -165,8 +184,12 @@ SCENE int UgevrSceneObserve(SceneMirrorReceipt* receipt) {
         !receipt) return -1;
     bool queuedNow = false;
     if (!state.copyQueued) {
-        uint32_t index{};
-        if (!Timing(*state.compositor, index) || index <= state.baseline) return 0;
+        ScenePresentation presentation{};
+        if (!UgevrScenePresentation(&presentation) || !presentation.timing || !presentation.canRender ||
+            !presentation.presents || presentation.index <= state.baseline ||
+            presentation.focus != presentation.pid || presentation.renderer != presentation.pid ||
+            !(presentation.grid >= 0 && presentation.grid <= .01f && presentation.fade >= 0 && presentation.fade <= .01f))
+            return 0;
         const auto queued = state.mirror.StartSceneDiagnostic(state.baseline);
         if (queued != Result::Pending) return 0;
         state.copyQueued = true;
@@ -189,7 +212,7 @@ SCENE int UgevrSceneObserve(SceneMirrorReceipt* receipt) {
 
 SCENE int UgevrSceneReadCapture(OpenVRD3D12Mirror::CaptureDiagnostic* output) {
     const auto& state = State();
-    static_assert(sizeof(OpenVRD3D12Mirror::CaptureDiagnostic) == 128);
+    static_assert(sizeof(OpenVRD3D12Mirror::CaptureDiagnostic) == 136);
     if (!output || !OnIssuer(state)) return 0;
     *output = state.mirror.LastCapture();
     return 1;

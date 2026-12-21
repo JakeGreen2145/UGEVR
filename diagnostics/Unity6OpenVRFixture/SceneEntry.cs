@@ -40,7 +40,19 @@ internal sealed class SceneEntry
     [DllImport(Plugin, ExactSpelling = true)]
     static extern int UgevrScenePace();
     [DllImport(Plugin, ExactSpelling = true)]
-    static extern int UgevrSceneArm(IntPtr device, ref Scheduler.Frame frame);
+    static extern int UgevrSceneArm(IntPtr device, ref Scheduler.Frame frame, uint minimumPresent, out uint baseline);
+    [StructLayout(LayoutKind.Sequential)]
+    struct Presentation
+    {
+        internal uint Timing, Pid, Focus, Renderer, CanRender, Index, Presents;
+        internal float Grid, Fade;
+        internal bool Ready(uint prior) => Timing == 1 && Pid != 0 && Focus == Pid && Renderer == Pid &&
+            CanRender == 1 && Index > prior && Presents != 0 &&
+            Grid >= 0 && Grid <= .01f && Fade >= 0 && Fade <= .01f;
+    }
+
+    [DllImport(Plugin, ExactSpelling = true)]
+    static extern int UgevrScenePresentation(out Presentation presentation);
     [StructLayout(LayoutKind.Sequential)]
     struct MirrorReceipt
     {
@@ -60,7 +72,7 @@ internal sealed class SceneEntry
     {
         internal CaptureStage FirstRefusal;
         internal int QueryResult, DeviceStatus, MapResult;
-        internal uint OpeningIndex, AfterCopiesIndex, GpuReadyIndex, AfterReadIndex, TagsReadMask;
+        internal uint OpeningIndex, AfterCopiesIndex, GpuReadyIndex, AfterReadIndex, TagsReadMask, Attempt, FirstAttempt;
         internal ulong OpeningQpc, AfterCopiesQpc, GpuReadyQpc, AfterReadQpc, QpcFrequency;
         [MarshalAs(UnmanagedType.ByValArray, SizeConst = 24)] internal byte[] Observed;
         [MarshalAs(UnmanagedType.ByValArray, SizeConst = 24)] internal byte[] Expected;
@@ -84,7 +96,13 @@ internal sealed class SceneEntry
     IntPtr compositor;
     UnityD3D12OpenVROwner.Binding binding;
     bool attempted, submitted, openAttempted, captureReported;
-    Stopwatch warmupPresentation;
+    const ulong ScoredFrame = 65;
+    const int MinimumWarmups = 24, MinimumWarmupMs = 1800, WarmupSpacingMs = 33, RequiredFreshRows = 4;
+    Stopwatch warmupClock, scoredClock;
+    long lastWarmupMs;
+    uint readyHighWater, priorPresent;
+    int consecutive;
+    bool handoff;
 
     internal SceneEntry(string[] args)
     {
@@ -175,10 +193,10 @@ internal sealed class SceneEntry
         }
         UnityEngine.Debug.Log(String.Format(CultureInfo.InvariantCulture,
             "UGEVR_D3D12_SCENE mirror_capture first={0} opening={1} afterCopies={2} gpuReady={3} afterRead={4} " +
-            "qpc={5},{6},{7},{8} frequency={9} query=0x{10:X8} device=0x{11:X8} map=0x{12:X8} mask=0x{13:X2} tags={14}",
+            "qpc={5},{6},{7},{8} frequency={9} query=0x{10:X8} device=0x{11:X8} map=0x{12:X8} mask=0x{13:X2} tags={14} attempt={15} firstAttempt={16}",
             d.FirstRefusal, d.OpeningIndex, d.AfterCopiesIndex, d.GpuReadyIndex, d.AfterReadIndex,
             d.OpeningQpc, d.AfterCopiesQpc, d.GpuReadyQpc, d.AfterReadQpc, d.QpcFrequency,
-            d.QueryResult, d.DeviceStatus, d.MapResult, d.TagsReadMask, String.Join(",", tags)));
+            d.QueryResult, d.DeviceStatus, d.MapResult, d.TagsReadMask, String.Join(",", tags), d.Attempt, d.FirstAttempt));
     }
 
     // Returns null while pending. Never drain or dispose this pair after queue
@@ -193,7 +211,7 @@ internal sealed class SceneEntry
             if (!openAttempted)
             {
                 if (state.Generation == 0 || state.Result != Scheduler.Result.Ready) return null;
-                frame = new Scheduler.Frame { Generation = state.Generation, Number = 16, Revision = 1 };
+                frame = new Scheduler.Frame { Generation = state.Generation, Number = 1, Revision = 1 };
                 Require(frame.Generation <= 254, "frame tag generation");
                 textures = UnityD3D12FixtureTextures.Allocate(frame.Generation);
                 Require(textures != null, "typed Scene textures");
@@ -222,6 +240,7 @@ internal sealed class SceneEntry
             if (!ModuleObserved()) return null;
             Require(UgevrScenePace() == 1, "simulator pose refused");
             attempted = true;
+            warmupClock = Stopwatch.StartNew();
             Require(textures.Queue(frame, compositor, UgevrSceneCurrent, _ => false, _ => false), "geometry ticket refused");
             return null;
         }
@@ -243,41 +262,84 @@ internal sealed class SceneEntry
             Require(state.Result == Scheduler.Result.Complete && outcome.Transfer == Scheduler.Result.Complete &&
                 outcome.Status == Scheduler.Submission.Submitted && outcome.Left == 0 && outcome.Right == 0, "eye submission refused");
             submitted = true;
-
+            if (frame.Number < ScoredFrame)
+            {
+                Presentation presentation;
+                Require(UgevrScenePresentation(out presentation) == 1, "warmup presentation unavailable");
+                bool ready = presentation.Ready(readyHighWater);
+                if (ready) readyHighWater = presentation.Index;
+                consecutive = ready ? consecutive + 1 : 0;
+                lastWarmupMs = warmupClock.ElapsedMilliseconds;
+                UnityEngine.Debug.Log(String.Format(CultureInfo.InvariantCulture,
+                    "UGEVR_D3D12_SCENE warmup nonce={0} generation={1} frame={2} elapsedMs={3} timing={4} pid={5} " +
+                    "focus={6} renderer={7} canRender={8} index={9} presents={10} grid={11:R} fade={12:R} ready={13}",
+                    nonce, frame.Generation, frame.Number, lastWarmupMs, presentation.Timing, presentation.Pid,
+                    presentation.Focus, presentation.Renderer, presentation.CanRender, presentation.Index,
+                    presentation.Presents, presentation.Grid, presentation.Fade, ready ? 1 : 0));
+            }
+            else scoredClock = Stopwatch.StartNew();
         }
 
-        if (frame.Number == 16)
+        if (frame.Number < ScoredFrame)
         {
-            if (warmupPresentation == null) warmupPresentation = Stopwatch.StartNew();
-            var actual = UnityD3D12OpenVROwner.UgevrD3D12OpenVRBinding(frame.Generation);
-            Require(actual.Device == binding.Device && actual.Queue == binding.Queue, "Scene device or queue changed");
-            var scored = frame;
-            scored.Number = 17;
-            int preparation = UgevrSceneArm(binding.Device, ref scored);
-            if (preparation == 0 && warmupPresentation.Elapsed.TotalSeconds < 2) return null;
-            if (preparation != 0) ReportPrepare();
-            if (preparation != 1)
+            bool readyToScore = frame.Number >= MinimumWarmups && lastWarmupMs >= MinimumWarmupMs &&
+                consecutive >= RequiredFreshRows;
+            if (!readyToScore && frame.Number == ScoredFrame - 1)
             {
                 Require(UgevrSceneClose() == 1, "Scene shutdown held");
-                return preparation == 0 ? "SCENE_SUBMIT_ONLY no positive pre-submit baseline" :
-                    "SCENE_SUBMIT_ONLY matched mirror setup refused";
+                return "SCENE_SUBMIT_ONLY paced warmup did not reach presentation readiness";
+            }
+            if (!readyToScore && warmupClock.ElapsedMilliseconds < lastWarmupMs + WarmupSpacingMs) return null;
+
+            var actual = UnityD3D12OpenVROwner.UgevrD3D12OpenVRBinding(frame.Generation);
+            Require(actual.Device == binding.Device && actual.Queue == binding.Queue, "Scene device or queue changed");
+            var next = frame;
+            next.Number = readyToScore ? ScoredFrame : frame.Number + 1;
+            if (readyToScore)
+            {
+                int preparation = UgevrSceneArm(binding.Device, ref next, readyHighWater, out priorPresent);
+                if (preparation != 0) ReportPrepare();
+                if (preparation != 1)
+                {
+                    Require(UgevrSceneClose() == 1, "Scene shutdown held");
+                    return preparation == 0 ? "SCENE_SUBMIT_ONLY ready warmup baseline changed before arm" :
+                        "SCENE_SUBMIT_ONLY matched mirror setup refused";
+                }
             }
 
             Require(Scheduler.ParkWarmup(frame), "warmup custody transfer refused");
-            // The prior canonical identities are still reserved and both
-            // native and managed owners retain their original resources.
-            textures = UnityD3D12FixtureTextures.Allocate(scored.Generation);
-            Require(textures != null, "typed scored Scene textures");
-            Require(UgevrScenePace() == 1, "scored Scene pace refused");
-            frame = scored;
+            textures = UnityD3D12FixtureTextures.Allocate(next.Generation);
+            Require(textures != null, "typed Scene textures");
+            Require(UgevrScenePace() == 1, "Scene pace refused");
+            frame = next;
             submitted = false;
-            Require(textures.Queue(frame, compositor, UgevrSceneCurrent, _ => false, _ => false), "scored geometry ticket refused");
+            Require(textures.Queue(frame, compositor, UgevrSceneCurrent, _ => false, _ => false), "paced geometry ticket refused");
             return null;
+        }
+
+        long elapsed = scoredClock.ElapsedMilliseconds;
+        if (!handoff)
+        {
+            if (elapsed < 22) return null;
+            Presentation timing;
+            Require(UgevrScenePresentation(out timing) == 1, "scored presentation unavailable");
+            if (!timing.Ready(priorPresent) && elapsed < 66) return null;
+            Require(UgevrScenePace() == 1, "scored wait-only handoff refused");
+            UnityEngine.Debug.Log(String.Format(CultureInfo.InvariantCulture,
+                "UGEVR_D3D12_SCENE handoff nonce={0} generation={1} frame=65 priorPresent={2} wait=0",
+                nonce, frame.Generation, priorPresent));
+            handoff = true;
         }
 
         MirrorReceipt receipt;
         int result = UgevrSceneObserve(out receipt);
-        if (result == 0) return null;
+        if (result == 0)
+        {
+            if (scoredClock.ElapsedMilliseconds < 250) return null;
+            ReportCapture();
+            Require(UgevrSceneClose() == 1, "Scene shutdown held");
+            return "SCENE_SUBMIT_ONLY scored presentation deadline";
+        }
         ReportCapture();
         Require(result != -2, "mirror copy custody held");
         if (result == 1)
@@ -308,7 +370,7 @@ internal sealed class SceneEntry
     internal bool CloseAfterFailure()
     {
         if (!openAttempted) return true;
-        if (submitted && frame.Number == 17) ReportCapture();
+        if (submitted && frame.Number == ScoredFrame) ReportCapture();
         var status = Scheduler.Read();
         return !status.Outstanding && !status.InFlight && UgevrSceneClose() == 1;
     }

@@ -2,6 +2,7 @@
 #include "UnityD3D12Plugin.h"
 #include "UnityD3D12OpenXRState.h"
 #include "UnityD3D12Producer.h"
+#include "OpenVRD3D12Pattern.h"
 #include "UnityD3D12FixtureAllocation.h"
 #include <new>
 #include <mutex>
@@ -23,8 +24,9 @@ uint64_t xrGeneration;
 std::optional<XRState> xr;
 OpenVRLease runtimeLease;
 #ifdef UGEVR_FIXTURE_SCENE
-// The fixture has one parking slot. Never release it or reuse its textures.
-OpenVRLease* parkedWarmup;
+// Bounded process-lifetime custody; no retirement or reuse is inferred.
+std::array<OpenVRLease*, SceneWarmupCap> parkedWarmups{};
+unsigned warmupsParked;
 #endif
 UnityD3D12Producer producer;
 bool producing;
@@ -325,15 +327,16 @@ bool UNITY_INTERFACE_API UgevrD3D12ParkWarmup(const OpenVRFrame* frame, void* fi
     std::lock_guard lock(mutex);
     // All render events serialize here; requests are single-outstanding and
     // the last exact callback must have completed the successful warmup.
-    if (!frame || frame->number != 16 || frame->revision != 1 || !(*frame == outcome.frame) ||
-        !finalToken || reinterpret_cast<uintptr_t>(finalToken) != lastToken || parkedWarmup ||
+    if (!frame || warmupsParked >= parkedWarmups.size() || frame->number != uint64_t{warmupsParked} + 1 ||
+        frame->revision != 1 || !(*frame == outcome.frame) ||
+        !finalToken || reinterpret_cast<uintptr_t>(finalToken) != lastToken ||
         stopped || !adapter || frame->generation != status.generation || xr || probeFrame ||
         ticket || producing || status.callbackOutstanding || status.inFlight || status.retirementRequired ||
         !status.ownerPending || status.result != Result::Complete || outcome.transfer != Result::Complete ||
         outcome.status != SubmissionStatus::Submitted || outcome.left || outcome.right) return false;
     std::unique_ptr<OpenVRLease> storage(new (std::nothrow) OpenVRLease);
     if (!storage || !runtimeLease.Park(*frame, *storage)) return false;
-    parkedWarmup = storage.release();
+    parkedWarmups[warmupsParked++] = storage.release();
     submission.reset();
     queuedRuntime = nullptr;
     owner = {};
@@ -427,7 +430,7 @@ void UNITY_INTERFACE_API UnityPluginUnload() {
         Invalidate(Result::InvalidBinding);
         safe = !status.ownerPending && !status.callbackOutstanding && !status.retirementRequired;
 #ifdef UGEVR_FIXTURE_SCENE
-        safe = safe && !parkedWarmup;
+        safe = safe && !warmupsParked;
 #endif
         status.eventId = -1;
         registry = nullptr;

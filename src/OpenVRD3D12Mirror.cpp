@@ -194,6 +194,15 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::StartSceneDiagnostic(uint32_t prior
 OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Queue(uint32_t priorPresent,
     PresentLookup lookup, void* lookupContext) noexcept {
     if (!runtime || copied) return Result::Refused;
+    if (sceneDiagnostic) {
+        if (diagnostic.attempt == UINT32_MAX) return Result::Refused;
+        const auto previous = diagnostic;
+        diagnostic = {};
+        diagnostic.attempt = previous.attempt + 1;
+        diagnostic.firstAttempt = previous.firstAttempt;
+        diagnostic.firstRefusal = previous.firstRefusal;
+        diagnostic.expectedTags = previous.expectedTags;
+    }
     const auto deviceStatus = device->GetDeviceRemovedReason();
     if (sceneDiagnostic) diagnostic.deviceStatus = deviceStatus;
     if (FAILED(deviceStatus)) {
@@ -248,6 +257,57 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Queue(uint32_t priorPresent,
     return Result::Pending;
 }
 
+bool OpenVRD3D12Mirror::ReadSceneEyes(Evidence& captured) noexcept {
+    struct Mappings {
+        ID3D11DeviceContext* context;
+        ID3D11Texture2D* textures[2]{};
+        D3D11_MAPPED_SUBRESOURCE subresources[2]{};
+        ~Mappings() {
+            for (auto* texture : textures) if (texture) context->Unmap(texture, 0);
+        }
+    } maps{context.Get()};
+    for (unsigned eye = 0; eye < 2; ++eye) {
+        auto& map = maps.subresources[eye];
+        diagnostic.mapResult = context->Map(staging[eye].Get(), 0, D3D11_MAP_READ, 0, &map);
+        if (FAILED(diagnostic.mapResult)) {
+            diagnostic.deviceStatus = device->GetDeviceRemovedReason();
+            Remember(CaptureStage::Map);
+            return false;
+        }
+        maps.textures[eye] = staging[eye].Get();
+        const auto* raw = static_cast<const uint8_t*>(map.pData);
+        if (!raw || map.RowPitch < width * 4) {
+            Remember(CaptureStage::MapLayout);
+            return false;
+        }
+        const bool bgra = format[eye] == DXGI_FORMAT_B8G8R8A8_UNORM || format[eye] == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        for (unsigned band = 0; band < 3; ++band) {
+            const auto slot = eye * 3 + band;
+            const auto x = (2 * band + 1) * width / 6;
+            const auto* pixel = raw + static_cast<size_t>(height / 2) * map.RowPitch + x * 4;
+            auto& source = captured.rgba[eye][band];
+            CopyMirrorRgbaRow(pixel, source.data(), 1, bgra);
+            std::memcpy(diagnostic.observedTags.data() + slot * 4, source.data(), 4);
+            diagnostic.tagsReadMask |= 1u << slot;
+        }
+    }
+    if (!MatchPixels(sourceFrame, captured)) {
+        Remember(CaptureStage::Tags);
+        return false;
+    }
+    // Both tags must match in the same mappings that supply the full images.
+    // The caller still requires the original present after all rows and unmaps.
+    for (unsigned eye = 0; eye < 2; ++eye) {
+        const auto& map = maps.subresources[eye];
+        const auto* raw = static_cast<const uint8_t*>(map.pData);
+        const bool bgra = format[eye] == DXGI_FORMAT_B8G8R8A8_UNORM || format[eye] == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        for (unsigned row = 0; row < height; ++row)
+            CopyMirrorRgbaRow(raw + static_cast<size_t>(row) * map.RowPitch,
+                             cpuPixels[eye].data() + static_cast<size_t>(row) * width * 4, width, bgra);
+    }
+    return true;
+}
+
 OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept {
     if (!copied || !runtime) return Result::Refused;
     BOOL done = FALSE;
@@ -273,11 +333,11 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
         diagnostic.gpuReadyIndex = index;
         if (!uncertain && !accepted) Remember(sampled ? CaptureStage::GpuReadyIndex : CaptureStage::GpuReadySnapshot);
     }
-    for (unsigned eye = 0; accepted && eye < 2; ++eye) {
+    if (sceneDiagnostic && accepted) accepted = ReadSceneEyes(captured);
+    for (unsigned eye = 0; !sceneDiagnostic && accepted && eye < 2; ++eye) {
         auto& pixels = cpuPixels[eye];
         D3D11_MAPPED_SUBRESOURCE bytes{};
         const auto map = context->Map(staging[eye].Get(), 0, D3D11_MAP_READ, 0, &bytes);
-        if (sceneDiagnostic) diagnostic.mapResult = map;
         if (FAILED(map)) {
             Remember(CaptureStage::Map);
             accepted = false;
@@ -305,19 +365,16 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
                 const auto column = (2 * band + 1) * width / 6;
                 const auto* sample = pixels.data() + (static_cast<size_t>(height / 2) * width + column) * 4;
                 captured.rgba[eye][band] = {sample[0], sample[1], sample[2], sample[3]};
-                if (sceneDiagnostic) {
-                    const auto slot = eye * 3 + band;
-                    std::memcpy(diagnostic.observedTags.data() + slot * 4, sample, 4);
-                    diagnostic.tagsReadMask |= 1u << slot;
-                }
             }
         }
         context->Unmap(staging[eye].Get(), 0);
     }
-    if (accepted) {
+    if (accepted || (sceneDiagnostic && diagnostic.tagsReadMask)) {
         const bool readValid = Snapshot(captured.afterRead);
-        accepted = readValid && frame == captured.afterRead;
-        if (!accepted) Remember(readValid ? CaptureStage::AfterReadIndex : CaptureStage::AfterReadSnapshot);
+        if (!readValid || frame != captured.afterRead) {
+            Remember(readValid ? CaptureStage::AfterReadIndex : CaptureStage::AfterReadSnapshot);
+            accepted = false;
+        }
         if (sceneDiagnostic) diagnostic.afterReadIndex = captured.afterRead;
     }
     if (accepted && !MatchPixels(sourceFrame, captured)) {

@@ -4,6 +4,9 @@
 
 namespace ugevr::d3d12 {
 
+constexpr unsigned SceneWarmupCap = 64;
+constexpr unsigned SceneScoredFrame = SceneWarmupCap + 1;
+
 inline bool ValidOpenVRPattern(OpenVRFrame frame) noexcept {
     return frame.generation > 0 && frame.generation <= 254 &&
            frame.number > 0 && frame.number <= 250 && frame.revision > 0;

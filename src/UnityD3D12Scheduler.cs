@@ -347,7 +347,8 @@ namespace Ugevr
         }
 
 #if UGEVR_FIXTURE_SCENE
-        static Resources parkedWarmup;
+        static readonly Resources[] parkedWarmups = new Resources[64];
+        static int warmupsParked;
 
         [DllImport(Library, ExactSpelling = true)]
         [return: MarshalAs(UnmanagedType.I1)]
@@ -358,12 +359,12 @@ namespace Ugevr
             Enter();
             try
             {
-                if (stopping || xrActive || lease == null || parkedWarmup != null ||
-                    frame.Generation != ownerGeneration || token == IntPtr.Zero ||
+                if (stopping || xrActive || lease == null || warmupsParked >= parkedWarmups.Length ||
+                    frame.Number != (ulong)warmupsParked + 1 || frame.Generation != ownerGeneration || token == IntPtr.Zero ||
                     !UgevrD3D12ParkWarmup(ref frame, token)) return false;
                 // Keep the allocation, custody claim and complete managed
                 // callback lineage rooted through process teardown as well.
-                parkedWarmup = lease;
+                parkedWarmups[warmupsParked++] = lease;
                 lease = null;
                 token = IntPtr.Zero;
                 ownerGeneration = 0;
