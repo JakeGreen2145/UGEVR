@@ -24,6 +24,12 @@ try
         ["--exe", path, "--session-dir", session, "--prepared", "true", "--game-id", first.GameId,
          "--storage-root", profiles, "--wait-for-render", "true"]), "tile uses the prepared launch route and selected profile");
 
+    var comfort = DesktopLaunchReview.UnavailableComfort;
+    Check(comfort.Select(setting => setting.Name).SequenceEqual(["Turning mode", "Movement reference"]) &&
+        comfort[0].Help.Contains("local turn input", StringComparison.Ordinal) &&
+        comfort[1].Help.Contains("local movement input", StringComparison.Ordinal),
+        "prepared launch exposes individual help for both unavailable comfort settings");
+
     var build = new string('a', 64);
     var old = DesktopLaunchReview.Resolve(profiles, first, build);
     var store = new ProfileStore(profiles, first.GameId);

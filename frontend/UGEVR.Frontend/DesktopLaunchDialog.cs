@@ -30,15 +30,24 @@ internal sealed class DesktopLaunchDialog : Form
             foreach (var descriptor in ProfileModel.Settings.Values.Where(setting => setting.Apply == requirement))
             {
                 var value = profile.Values[descriptor.Name];
-                var row = new TextBox { Width = 550, ReadOnly = true, Text = $"{descriptor.Name}   {value.Value}   ({value.Source})",
-                    AccessibleName = descriptor.Name, BackColor = Color.FromArgb(43, 44, 47), ForeColor = Color.WhiteSmoke };
-                string description = $"{descriptor.Type}. Default {descriptor.DefaultValue}. Source: {value.Source}.";
-                row.AccessibleDescription = description;
-                help.SetToolTip(row, description);
-                row.Enter += (_, _) => help.Show(description, row, 0, row.Height, 3500);
-                row.Leave += (_, _) => help.Hide(row);
-                list.Controls.Add(row);
+                AddSettingRow(descriptor.Name, $"{value.Value}   ({value.Source})",
+                    $"{descriptor.Type}. Default {descriptor.DefaultValue}. Source: {value.Source}.");
             }
+        }
+        list.Controls.Add(new Label { AutoSize = true, Text = "Pre-launch comfort" });
+        list.Controls.Add(new Label { AutoSize = true, Text = "This launch route has no gameplay input adapter for these settings." });
+        foreach (var setting in DesktopLaunchReview.UnavailableComfort)
+            AddSettingRow(setting.Name, "Unavailable (game controls input)", setting.Help);
+
+        void AddSettingRow(string name, string value, string description)
+        {
+            var row = new TextBox { Width = 550, ReadOnly = true, Text = $"{name}   {value}",
+                AccessibleName = name, AccessibleDescription = description,
+                BackColor = Color.FromArgb(43, 44, 47), ForeColor = Color.WhiteSmoke };
+            help.SetToolTip(row, description);
+            row.Enter += (_, _) => help.Show(description, row, 0, row.Height, 3500);
+            row.Leave += (_, _) => help.Hide(row);
+            list.Controls.Add(row);
         }
         var footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft,
             AutoSize = true, Padding = new(8) };
