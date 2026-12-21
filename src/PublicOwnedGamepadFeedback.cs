@@ -26,6 +26,7 @@ namespace Ugevr
     public sealed partial class PublicOwnedGamepad
     {
         Feedback feedback;
+        PropertyInfo deviceIdProperty;
         partial void EndFeedback()
         {
             if(feedback!=null) feedback.Close("ownership_lost");
@@ -42,7 +43,8 @@ namespace Ugevr
                        !(bool)enabled.GetValue(owned,null) || (string)layout.GetValue(owned,null)!=layoutName ||
                        (string)serial.GetValue(description.GetValue(owned,null),null)!=identity) return 0;
                     CheckGameplayDevices();
-                    return (int)Property(padType,"deviceId",false,typeof(int)).GetValue(owned,null);
+                    var prop = deviceIdProperty ?? (deviceIdProperty = Property(padType,"deviceId",false,typeof(int)));
+                    return (int)prop.GetValue(owned,null);
                 }
                 catch {return 0;}
             }
@@ -64,6 +66,7 @@ namespace Ugevr
             readonly PublicOwnedGamepad owner;
             readonly GamepadFeedbackContext selected;
             readonly IOwnedFeedbackOutput output;
+            readonly float[] speedsBuffer=new float[2];
             EventInfo commands;
             Delegate handler;
             bool left,right;
@@ -156,16 +159,16 @@ namespace Ugevr
                     Tick(selected);
                     if(!Active) return null;
                     if(Marshal.ReadInt32(command,4)!=16) {Reject();return null;}
-                    var speeds=new float[2];
-                    Marshal.Copy(new IntPtr(command.ToInt64()+8),speeds,0,2);
-                    if(!Finite(speeds[0]) || !Finite(speeds[1])) {Reject();return null;}
+                    Marshal.Copy(new IntPtr(command.ToInt64()+8),speedsBuffer,0,2);
+                    float leftSpeed=speedsBuffer[0], rightSpeed=speedsBuffer[1];
+                    if(!Finite(leftSpeed) || !Finite(rightSpeed)) {Reject();return null;}
                     ++Accepted;
                     Conversion="low_left_high_right";
                     if(output!=null)
                     {
                         OutputStatus="idle";
-                        Apply(FeedbackHand.Left,speeds[0],80,ref left);
-                        if(Active) Apply(FeedbackHand.Right,speeds[1],160,ref right);
+                        Apply(FeedbackHand.Left,leftSpeed,80,ref left);
+                        if(Active) Apply(FeedbackHand.Right,rightSpeed,160,ref right);
                     }
                 }
                 catch {Close("command_failed");}
