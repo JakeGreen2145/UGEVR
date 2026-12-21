@@ -8,14 +8,87 @@ namespace Ugevr
     // Narrow public adapter for the two inspected UGUI builds. No guessed shader names.
     internal sealed class CanonicalUguiPanelClipAccess : IPanelClipAccess
     {
+        static readonly MethodInfo BindGetterMethod =
+            typeof(CanonicalUguiPanelClipAccess).GetMethod("BindGetterGeneric", BindingFlags.Static | BindingFlags.NonPublic);
+        sealed class CachedBindings
+        {
+            public readonly Assembly Assembly;
+            public readonly Type Image, Text, GraphicType, Mask, RectMask, Clippable, MaterialModifier, MeshModifier;
+            public readonly Func<object, Canvas> GraphicCanvas;
+            public readonly Func<object, CanvasRenderer> GraphicRenderer;
+            public readonly Func<object, RectTransform> GraphicRect;
+            public readonly Func<object, bool> GraphicActive;
+            public readonly Func<object, Material> ImageMaterial, TextMaterial;
+            public readonly Func<Material> DefaultGraphicMaterial;
+            public readonly Func<CanvasRenderer, float> InheritedAlpha;
+            public readonly Func<CanvasRenderer, Vector2> Softness;
+
+            public CachedBindings(Assembly assembly)
+            {
+                Assembly = assembly;
+                Image = PublicType(assembly, "Image");
+                Text = PublicType(assembly, "Text");
+                GraphicType = PublicType(assembly, "Graphic");
+                Mask = PublicType(assembly, "Mask");
+                RectMask = PublicType(assembly, "RectMask2D");
+                Clippable = PublicType(assembly, "IClippable");
+                MaterialModifier = PublicType(assembly, "IMaterialModifier");
+                MeshModifier = PublicType(assembly, "IMeshModifier");
+                if (!GraphicType.IsAssignableFrom(Image) || !GraphicType.IsAssignableFrom(Text) ||
+                    !typeof(Component).IsAssignableFrom(GraphicType) || !Clippable.IsInterface ||
+                    !MaterialModifier.IsInterface || !MeshModifier.IsInterface)
+                    throw new InvalidOperationException("panel_clip_public_type_shape_unknown");
+                GraphicCanvas = BindGetter<Canvas>(GraphicType, Getter(GraphicType, "canvas", typeof(Canvas), false));
+                GraphicRenderer = BindGetter<CanvasRenderer>(GraphicType, Getter(GraphicType, "canvasRenderer", typeof(CanvasRenderer), false));
+                GraphicRect = BindGetter<RectTransform>(GraphicType, Getter(GraphicType, "rectTransform", typeof(RectTransform), false));
+                GraphicActive = BindGetter<bool>(GraphicType, Getter(GraphicType, "isActiveAndEnabled", typeof(bool), false));
+                ImageMaterial = BindGetter<Material>(Image, Getter(Image, "material", typeof(Material), false));
+                TextMaterial = BindGetter<Material>(Text, Getter(Text, "material", typeof(Material), false));
+                var defaultMatGetter = Getter(GraphicType, "defaultGraphicMaterial", typeof(Material), true);
+                DefaultGraphicMaterial = (Func<Material>)Delegate.CreateDelegate(typeof(Func<Material>), defaultMatGetter);
+                var inherited = NativeUiStateDiagnostics.FindCachedFloatMethod(typeof(CanvasRenderer), "GetInheritedAlpha");
+                if (inherited != null)
+                    InheritedAlpha = (Func<CanvasRenderer, float>)Delegate.CreateDelegate(typeof(Func<CanvasRenderer, float>), inherited);
+                var property = typeof(CanvasRenderer).GetProperty("clippingSoftness", BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+                if (property != null)
+                {
+                    var softness = property.GetGetMethod();
+                    if (softness == null || softness.IsVirtual || softness.ReturnType != typeof(Vector2) || softness.GetParameters().Length != 0)
+                        throw new InvalidOperationException("panel_clip_softness_api_shape_unknown");
+                    Softness = (Func<CanvasRenderer, Vector2>)Delegate.CreateDelegate(typeof(Func<CanvasRenderer, Vector2>), softness);
+                }
+            }
+        }
+        static volatile CachedBindings cachedBindings;
+
+        static Func<object, TResult> BindGetter<TResult>(Type instanceType, MethodInfo getter)
+        {
+            var binder = BindGetterMethod.MakeGenericMethod(instanceType, typeof(TResult));
+            return (Func<object, TResult>)binder.Invoke(null, new object[] { getter });
+        }
+
+        static Func<object, TResult> BindGetterGeneric<TInstance, TResult>(MethodInfo getter)
+        {
+            var typed = (Func<TInstance, TResult>)Delegate.CreateDelegate(typeof(Func<TInstance, TResult>), getter);
+            return delegate(object target) { return typed((TInstance)target); };
+        }
+
+        static CachedBindings ResolveBindings(Assembly assembly)
+        {
+            var cached = cachedBindings;
+            if (cached != null && cached.Assembly == assembly) return cached;
+            var created = new CachedBindings(assembly);
+            cachedBindings = created;
+            return created;
+        }
+
         readonly Canvas[] roots;
         readonly Material defaultMaterial;
         readonly Shader defaultShader;
-        readonly MethodInfo inherited,softness;
-        readonly Type image,text,graphicType,mask,rectMask,clippable,materialModifier,meshModifier;
-        readonly MethodInfo graphicCanvas,graphicRenderer,graphicRect,graphicActive,imageMaterial,textMaterial;
-        public bool InheritedAlphaAvailable {get {return inherited!=null;}}
-        public bool SoftnessAvailable {get {return softness!=null;}}
+        readonly CachedBindings bindings;
+        readonly Vector3[] corners = new Vector3[4];
+        public bool InheritedAlphaAvailable {get {return bindings.InheritedAlpha!=null;}}
+        public bool SoftnessAvailable {get {return bindings.Softness!=null;}}
         internal static bool SupportedBuild(Guid value)
         {return value==new Guid("77113f89-90f5-421e-9612-be5b86cac085")||value==new Guid("576a1661-0fc3-4a1a-9fd2-ae2d01246769");}
         public CanonicalUguiPanelClipAccess(Canvas[] roots) : this(roots,FindUgui(),SupportedBuild) {}
@@ -42,32 +115,21 @@ namespace Ugevr
             if(!inspectedBuild(assembly.ManifestModule.ModuleVersionId))throw new InvalidOperationException("panel_clip_uninspected_ugui_build");
             if(roots==null||roots.Length==0)throw new InvalidOperationException("panel_clip_empty_roots");
             if(roots.Length>64)throw new InvalidOperationException("panel_clip_root_limit_exceeded");
-            image=PublicType(assembly,"Image");text=PublicType(assembly,"Text");graphicType=PublicType(assembly,"Graphic");
-            mask=PublicType(assembly,"Mask");rectMask=PublicType(assembly,"RectMask2D");clippable=PublicType(assembly,"IClippable");materialModifier=PublicType(assembly,"IMaterialModifier");meshModifier=PublicType(assembly,"IMeshModifier");
-            if(!graphicType.IsAssignableFrom(image)||!graphicType.IsAssignableFrom(text)||!typeof(Component).IsAssignableFrom(graphicType)||!clippable.IsInterface||!materialModifier.IsInterface||!meshModifier.IsInterface)throw new InvalidOperationException("panel_clip_public_type_shape_unknown");
-            graphicCanvas=Getter(graphicType,"canvas",typeof(Canvas),false);graphicRenderer=Getter(graphicType,"canvasRenderer",typeof(CanvasRenderer),false);graphicRect=Getter(graphicType,"rectTransform",typeof(RectTransform),false);graphicActive=Getter(graphicType,"isActiveAndEnabled",typeof(bool),false);
-            imageMaterial=Getter(image,"material",typeof(Material),false);textMaterial=Getter(text,"material",typeof(Material),false);
+            bindings=ResolveBindings(assembly);
             this.roots=(Canvas[])roots.Clone();
-            defaultMaterial=(Material)Getter(graphicType,"defaultGraphicMaterial",typeof(Material),true).Invoke(null,null);
+            defaultMaterial=bindings.DefaultGraphicMaterial();
             if(defaultMaterial==null||defaultMaterial.shader==null)throw new InvalidOperationException("panel_clip_default_material_unavailable");
             defaultShader=defaultMaterial.shader;
-            inherited=NativeUiStateDiagnostics.FindCachedFloatMethod(typeof(CanvasRenderer),"GetInheritedAlpha");
-            var property=typeof(CanvasRenderer).GetProperty("clippingSoftness",BindingFlags.Public|BindingFlags.Instance|BindingFlags.DeclaredOnly);
-            if(property!=null)
-            {
-                softness=property.GetGetMethod();
-                if(softness==null||softness.IsVirtual||softness.ReturnType!=typeof(Vector2)||softness.GetParameters().Length!=0)throw new InvalidOperationException("panel_clip_softness_api_shape_unknown");
-            }
         }
         static void Add(List<object> inventory,object value)
         {if(inventory.Count==UiPanelClipScope.MaximumComponents)throw new InvalidOperationException("panel_clip_component_limit");inventory.Add(value);}
-        static Rect Bounds(RectTransform rect,RectTransform root)
+        Rect Bounds(RectTransform rect,RectTransform root)
         {
-            var corners=new Vector3[4];rect.GetWorldCorners(corners);
+            rect.GetWorldCorners(corners);
             float minX=Single.PositiveInfinity,minY=Single.PositiveInfinity,maxX=Single.NegativeInfinity,maxY=Single.NegativeInfinity;
-            foreach(var corner in corners)
+            for(int i=0;i<4;++i)
             {
-                var p=root.InverseTransformPoint(corner);
+                var p=root.InverseTransformPoint(corners[i]);
                 if(Single.IsNaN(p.x)||Single.IsInfinity(p.x)||Single.IsNaN(p.y)||Single.IsInfinity(p.y)||Single.IsNaN(p.z)||Single.IsInfinity(p.z))throw new InvalidOperationException("panel_clip_nonfinite_canvas_corner");
                 minX=Math.Min(minX,p.x);maxX=Math.Max(maxX,p.x);minY=Math.Min(minY,p.y);maxY=Math.Max(maxY,p.y);
             }
@@ -76,11 +138,14 @@ namespace Ugevr
         static void Pose(List<float> placement,Transform root)
         {
             var p=root.position;var q=root.rotation;var s=root.localScale;var m=root.localToWorldMatrix;
-            placement.AddRange(new[]{p.x,p.y,p.z,q.x,q.y,q.z,q.w,s.x,s.y,s.z});
+            placement.Add(p.x);placement.Add(p.y);placement.Add(p.z);
+            placement.Add(q.x);placement.Add(q.y);placement.Add(q.z);placement.Add(q.w);
+            placement.Add(s.x);placement.Add(s.y);placement.Add(s.z);
             for(int i=0;i<16;++i)placement.Add(m[i]);
         }
         public PanelClipSnapshot Capture(bool borrowed)
         {
+            var b=bindings;
             var inventory=new List<object>();var nodes=new List<PanelClipNode>();var placement=new List<float>();var seen=new HashSet<int>();
             foreach(var canvas in roots)
             {
@@ -95,7 +160,7 @@ namespace Ugevr
                     var components=ancestor.GetComponents<Component>();
                     if(components.Length>UiPanelClipScope.MaximumComponents-inventory.Count)throw new InvalidOperationException("panel_clip_ancestor_component_limit");
                     foreach(var c in components)
-                    {if(c==null||mask.IsInstanceOfType(c)||rectMask.IsInstanceOfType(c))throw new InvalidOperationException("panel_clip_unknown_or_masked_ancestor");Add(inventory,c);}
+                    {if(c==null||b.Mask.IsInstanceOfType(c)||b.RectMask.IsInstanceOfType(c))throw new InvalidOperationException("panel_clip_unknown_or_masked_ancestor");Add(inventory,c);}
                     ancestor=ancestor.parent;
                 }
                 // Unity allocates the complete array first; this is an inspection bound,
@@ -108,10 +173,10 @@ namespace Ugevr
                     if(c==null)throw new InvalidOperationException("panel_clip_unknown_component_slot");
                     Add(inventory,c);
                     if(!c.gameObject.activeInHierarchy||!c.gameObject.activeSelf)throw new InvalidOperationException("panel_clip_inactive_descendant");
-                    if(mask.IsInstanceOfType(c)||rectMask.IsInstanceOfType(c)||(c is Canvas && c!=canvas))throw new InvalidOperationException("panel_clip_mask_or_nested_canvas");
-                    bool graphic=graphicType.IsInstanceOfType(c);
-                    if(graphic&&(c.GetType()!=image&&c.GetType()!=text))throw new InvalidOperationException("panel_clip_custom_graphic");
-                    if((clippable.IsInstanceOfType(c)||materialModifier.IsInstanceOfType(c)||meshModifier.IsInstanceOfType(c))&&!graphic)throw new InvalidOperationException("panel_clip_custom_clipping_material_or_mesh_path");
+                    if(b.Mask.IsInstanceOfType(c)||b.RectMask.IsInstanceOfType(c)||(c is Canvas && c!=canvas))throw new InvalidOperationException("panel_clip_mask_or_nested_canvas");
+                    bool graphic=b.GraphicType.IsInstanceOfType(c);
+                    if(graphic&&(c.GetType()!=b.Image&&c.GetType()!=b.Text))throw new InvalidOperationException("panel_clip_custom_graphic");
+                    if((b.Clippable.IsInstanceOfType(c)||b.MaterialModifier.IsInstanceOfType(c)||b.MeshModifier.IsInstanceOfType(c))&&!graphic)throw new InvalidOperationException("panel_clip_custom_clipping_material_or_mesh_path");
                     var renderer=c as CanvasRenderer;if(renderer!=null)renderers.Add(renderer);
                 }
                 Rect panel=root.rect;Rect converted=Bounds(root,root);
@@ -122,18 +187,18 @@ namespace Ugevr
                     if(renderer.GetType()!=typeof(CanvasRenderer)||!seen.Add(renderer.GetInstanceID()))throw new InvalidOperationException("panel_clip_duplicate_or_custom_renderer");
                     Component graphic=null;var attached=renderer.GetComponents<Component>();
                     if(attached.Length>64)throw new InvalidOperationException("panel_clip_renderer_component_limit");
-                    foreach(var c in attached){if(c==null)throw new InvalidOperationException("panel_clip_unknown_attached_component");Add(inventory,c);if(mask.IsInstanceOfType(c)||rectMask.IsInstanceOfType(c)||(meshModifier.IsInstanceOfType(c)||materialModifier.IsInstanceOfType(c)||clippable.IsInstanceOfType(c))&&!graphicType.IsInstanceOfType(c))throw new InvalidOperationException("panel_clip_attached_mask_or_custom_path");if(graphicType.IsInstanceOfType(c)){if(graphic!=null)throw new InvalidOperationException("panel_clip_multiple_graphics");graphic=c;}}
-                    if(graphic==null||(graphic.GetType()!=image&&graphic.GetType()!=text)||!(bool)graphicActive.Invoke(graphic,null)||(Canvas)graphicCanvas.Invoke(graphic,null)!=canvas||(CanvasRenderer)graphicRenderer.Invoke(graphic,null)!=renderer||(Material)(graphic.GetType()==image?imageMaterial:textMaterial).Invoke(graphic,null)!=defaultMaterial)throw new InvalidOperationException("panel_clip_noncanonical_graphic_or_material");
-                    var rect=(RectTransform)graphicRect.Invoke(graphic,null);if(rect==null)throw new InvalidOperationException("panel_clip_child_rectangle_missing");
+                    foreach(var c in attached){if(c==null)throw new InvalidOperationException("panel_clip_unknown_attached_component");Add(inventory,c);if(b.Mask.IsInstanceOfType(c)||b.RectMask.IsInstanceOfType(c)||(b.MeshModifier.IsInstanceOfType(c)||b.MaterialModifier.IsInstanceOfType(c)||b.Clippable.IsInstanceOfType(c))&&!b.GraphicType.IsInstanceOfType(c))throw new InvalidOperationException("panel_clip_attached_mask_or_custom_path");if(b.GraphicType.IsInstanceOfType(c)){if(graphic!=null)throw new InvalidOperationException("panel_clip_multiple_graphics");graphic=c;}}
+                    if(graphic==null||(graphic.GetType()!=b.Image&&graphic.GetType()!=b.Text)||!b.GraphicActive(graphic)||b.GraphicCanvas(graphic)!=canvas||b.GraphicRenderer(graphic)!=renderer||(graphic.GetType()==b.Image?b.ImageMaterial:b.TextMaterial)(graphic)!=defaultMaterial)throw new InvalidOperationException("panel_clip_noncanonical_graphic_or_material");
+                    var rect=b.GraphicRect(graphic);if(rect==null)throw new InvalidOperationException("panel_clip_child_rectangle_missing");
                     int count=renderer.materialCount,pops=renderer.popMaterialCount;
                     if(count<0||count>UiPanelClipScope.MaximumMaterialSlots||pops<0||pops>UiPanelClipScope.MaximumMaterialSlots)throw new InvalidOperationException("panel_clip_material_slot_limit");
                     var materials=new object[count];var shaders=new object[count];var popMaterials=new object[pops];var materialIds=new int[count];var shaderIds=new int[count];var popIds=new int[pops];
                     for(int i=0;i<count;++i){var material=renderer.GetMaterial(i);materials[i]=material;shaders[i]=material==null?null:material.shader;if(material!=defaultMaterial||material.shader!=defaultShader)throw new InvalidOperationException("panel_clip_custom_render_material_or_shader");materialIds[i]=material.GetInstanceID();shaderIds[i]=defaultShader.GetInstanceID();}
                     for(int i=0;i<pops;++i){var material=renderer.GetPopMaterial(i);popMaterials[i]=material;popIds[i]=material==null?0:material.GetInstanceID();}
                     var node=new PanelClipNode {Renderer=renderer,Root=canvas,Parent=rect.parent,Graphic=graphic,ChildRect=rect,RendererObject=renderer.gameObject,RendererId=renderer.GetInstanceID(),RootId=canvas.GetInstanceID(),GraphicId=graphic.GetInstanceID(),ChildRectId=rect.GetInstanceID(),Panel=panel,ConvertedPanel=converted,Child=Bounds(rect,root),Clip=renderer.hasRectClipping,Cull=renderer.cull,Color=renderer.GetColor(),Alpha=renderer.GetAlpha(),Materials=materials,Shaders=shaders,PopMaterials=popMaterials,MaterialIds=materialIds,ShaderIds=shaderIds,PopMaterialIds=popIds,Pop=renderer.hasPopInstruction};
-                    if(inherited!=null)node.InheritedAlpha=(float)inherited.Invoke(renderer,null);
-                    if(softness!=null)node.Softness=(Vector2)softness.Invoke(renderer,null);
-                    node.ParentId=(Transform)node.Parent==null?0:((Transform)node.Parent).GetInstanceID();node.RendererObjectId=((GameObject)node.RendererObject).GetInstanceID();node.CanonicalGraphic=graphic.GetType()==image?"Image":"Text";
+                    if(b.InheritedAlpha!=null)node.InheritedAlpha=b.InheritedAlpha(renderer);
+                    if(b.Softness!=null)node.Softness=b.Softness(renderer);
+                    node.ParentId=(Transform)node.Parent==null?0:((Transform)node.Parent).GetInstanceID();node.RendererObjectId=((GameObject)node.RendererObject).GetInstanceID();node.CanonicalGraphic=graphic.GetType()==b.Image?"Image":"Text";
                     nodes.Add(node);
                 }
             }
