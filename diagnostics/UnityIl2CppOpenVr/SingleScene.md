@@ -72,6 +72,9 @@ canonical installed SteamVR root, not the derived private runtime.
 python -B scene_finalize.py snapshot $installed $baseline
 ```
 
+Bind the independently reviewed canonical installation path as
+`installedSteamvrRoot`. The supervisor rejects overlap with the private
+runtime, repeats the inventory and checks the client digest before startup.
 Bind the baseline path and printed digest as `installedSteamvrBaseline` and
 `installedSteamvrBaselineSha256` in the reviewed activation. Also bind
 `runtimeClientSha256` from the reviewed private packet's checkedCore.client.
@@ -97,3 +100,20 @@ from the original logs and process observations. It runs the matrix
 verifier before creating receipt.json. Retain its printed digest separately
 for [matrix replay](README.md). The Mono D3D12 diagnostic cannot use this
 finalizer.
+
+The portable receipt adds six originals to the historical 13 or 15 pins.
+Replay compares the installed snapshots across the original Job interval
+and joins the handoff, runtime observations, independent disposition and
+compact measurements. Historical receipts retain their original scope.
+
+To exercise migration offline on Windows, set `UGEVR_TEST_HISTORY` to an
+original audit directory and `UGEVR_TEST_HISTORY_SHA256` to its independently
+retained receipt digest. Run from the repository root with X-drive TEMP and TMP.
+
+```powershell
+python -B -m unittest discover -s diagnostics/UnityIl2CppOpenVr
+```
+
+The test adapts copies in a disposable directory, uses synthetic installation
+and cleanup records and checks the CLI plus a swapped baseline refusal.
+It does not add matrix evidence.

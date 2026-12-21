@@ -666,6 +666,9 @@ def main():
     # Record signals without an asynchronous exception between a launch and its custody guard.
     for signum in (signal.SIGINT, signal.SIGBREAK):
         signal.signal(signum, note_interrupt)
+    if launch["sceneProfile"] == "il2cpp-d3d11":
+        from scene_finalize import admit_installation
+        originals["installed-steamvr-baseline.json"] = admit_installation(launch, packet, runtime)
     check_active()
     execute(packet, runtime, scope, out, player, package, originals, scene, expected)
 

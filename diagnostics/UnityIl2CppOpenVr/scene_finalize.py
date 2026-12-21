@@ -1,6 +1,6 @@
 """Compare two independently pinned SteamVR inventories and seal a completed IL2CPP Scene."""
 import argparse
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import stat
@@ -11,11 +11,7 @@ from single_scene import exact_x, file_sha, read_pin, utc, write_atomic_json
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from diagnostics import il2cpp_openvr_stack_evidence as evidence
-from diagnostics.il2cpp_openvr_stack_evidence import require, sha, read_local
-
-
-CORE = ("steamxr_win64.json", "bin/win64/openxr_loader.dll", "bin/vrclient_x64.dll",
-        "bin/win64/vrserver.exe", "bin/win64/vrmonitor.exe", "bin/win64/vrcompositor.exe")
+from diagnostics.il2cpp_openvr_stack_evidence import CORE, compare, read_local, require, runtime_summary, sha
 
 
 def snapshot(root):
@@ -51,46 +47,28 @@ def snapshot(root):
                 saveAggregate=dict(files=save_count, bytes=save_bytes))
 
 
-def compare(before, after, job):
-    fields = {"observedUtc", "root", "files", "core", "metadataSha256", "saveAggregate"}
-    require(set(before) == set(after) == fields and set(before["core"]) == set(CORE) and
-            before["files"] >= len(CORE) and evidence.is_sha(before["metadataSha256"]) and
-            all(evidence.is_sha(v) for v in before["core"].values()) and
-            all(before[k] == after[k] for k in fields - {"observedUtc"}),
-            "Installed metadata, core hashes or save aggregate changed")
-    start, end = datetime.fromisoformat(job["started_at"]), datetime.fromisoformat(job["finished_at"])
-    require(datetime.fromisoformat(before["observedUtc"]) < start < end <
-            datetime.fromisoformat(after["observedUtc"]), "Snapshots do not bracket the original runtime Job")
-
-
-def runtime_summary(observations, before, handoff, player_hash):
-    final = observations["finalInventory"]
-    player = observations["player"]
-    modules = player["modules"]
-    require(observations["nonce"] == handoff["nonce"] and
-            observations["appKey"] == handoff["appKey"] == evidence.APP_KEY and
-            final["loadedDrivers"] == ["unityvrtest"] and final["serial"] == evidence.SERIAL and
-            final["gracefulExit"] is True and final["serverPid"] == before["processes"]["server"]["pid"],
-            "Final server, Scene or driver differs")
-    # Historical replay uses originalSteamUntouched to mean installed pre/post equality only.
-    return dict(provider="unityvrtest", serial=final["serial"], appKey=handoff["appKey"],
-                preLaunchInventory=True, runtimeStopped=True, scopeBefore=[], scopeAfter=[],
-                originalSteamUntouched=True, serverPid=final["serverPid"],
-                compositorPid=before["processes"]["compositor"]["pid"],
-                playerPid=player["pid"], playerCreationUtc=player["creationUtc"], playerSha256=player_hash,
-                loadedOpenVrSha256=modules["openvr_api.dll"]["sha256"],
-                loadedBridgeSha256=modules["unityvrrenderbridge.dll"]["sha256"],
-                loadedVrClientSha256=modules["vrclient_x64.dll"]["sha256"],
-                serverLog=final["log"], serverLogSha256=final["logSha256"].lower(),
-                config=final["config"], runtime=final["runtime"], driver=final["driverPath"])
-
-
 def keep(path, data):
     if path.exists():
         require(read_local(path.parent, path, len(data)) == data, "Retained original differs")
     else:
         with path.open("xb") as stream:
             stream.write(data)
+
+
+def admit_installation(launch, packet, runtime):
+    installed = Path(launch["installedSteamvrRoot"])
+    require(installed.is_absolute() and installed.resolve(strict=True) == installed and
+            not installed.is_relative_to(runtime) and not runtime.is_relative_to(installed),
+            "Installed and private roots must be distinct")
+    path = exact_x(launch["installedSteamvrBaseline"])
+    baseline = read_pin(path, launch["installedSteamvrBaselineSha256"])
+    current = snapshot(installed)
+    require(baseline["root"] == str(installed) and
+            datetime.fromisoformat(baseline["observedUtc"]) <= datetime.now(timezone.utc) and
+            baseline == dict(current, observedUtc=baseline["observedUtc"]) and
+            baseline["core"]["bin/vrclient_x64.dll"] == launch["runtimeClientSha256"]
+            == packet["checkedCore"]["client"]["sha256"].lower(), "Installed baseline or client changed")
+    return path, launch["installedSteamvrBaselineSha256"]
 
 
 def finalize(root, launch, disposition_sha, compact_sha, after_sha):
@@ -101,7 +79,7 @@ def finalize(root, launch, disposition_sha, compact_sha, after_sha):
             scene_capture.cleanup(root, disposition, disposition_sha, compact_sha, verify_removed=True),
             "Scene refused or cleanup incomplete")
     pipeline = disposition["pipeline"]
-    originals = evidence.original_names(pipeline)
+    originals = evidence.original_names(pipeline) | evidence.SCENE_ORIGINALS
     player = exact_x(launch["player"])
     project = player.parent.parent
     package = read_pin(root / "package.json", launch["packageSha256"])
@@ -114,7 +92,7 @@ def finalize(root, launch, disposition_sha, compact_sha, after_sha):
             and launch["appKey"] == handoff["appKey"] and launch["playerSha256"] == package["player"][evidence.EXE]
             and compact["metrics"] == evidence.json_object(read_local(root, root / "mirror-metrics.json", 1 << 20)),
             "Activation, original handoff or mirror measurements changed")
-    baseline = read_pin(exact_x(launch["installedSteamvrBaseline"]), launch["installedSteamvrBaselineSha256"])
+    baseline = read_pin(root / "installed-steamvr-baseline.json", launch["installedSteamvrBaselineSha256"])
     post = read_pin(exact_x(root / "installed-steamvr-postflight.json"), after_sha)
     compare(baseline, post, read_pin(root / "runtime-job.json", disposition["runtimeJobSha256"]))
     require(baseline["core"]["bin/vrclient_x64.dll"]
@@ -132,7 +110,7 @@ def finalize(root, launch, disposition_sha, compact_sha, after_sha):
                    installedPostflightSha256=after_sha, dispositionSha256=disposition_sha,
                    compactSha256=compact_sha)
     keep(root / "runtime.json", (json.dumps(runtime, indent=2) + "\n").encode())
-    receipt = dict(route=dict(evidence.ROUTE, pipeline=pipeline), nonce=handoff["nonce"],
+    receipt = dict(installedSteamvrRoot=launch["installedSteamvrRoot"], route=dict(evidence.ROUTE, pipeline=pipeline), nonce=handoff["nonce"],
                    project=str(project), source=package["source"], editorPath=build["argv"][0],
                    runtimeClientSha256=launch["runtimeClientSha256"],
                    pins={name: evidence.digest_file(root, root / name) for name in sorted(originals)})

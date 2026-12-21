@@ -1,6 +1,7 @@
 """Strict replay for the authored Unity 2019 IL2CPP D3D11 OpenVR fixture."""
 import argparse
 from datetime import datetime
+import os
 import hashlib
 import json
 from pathlib import Path, PureWindowsPath
@@ -537,11 +538,97 @@ def original_names(pipeline):
     return names
 
 
+CORE = ("steamxr_win64.json", "bin/win64/openxr_loader.dll", "bin/vrclient_x64.dll",
+        "bin/win64/vrserver.exe", "bin/win64/vrmonitor.exe", "bin/win64/vrcompositor.exe")
+
+
+def compare(before, after, job):
+    fields = {"observedUtc", "root", "files", "core", "metadataSha256", "saveAggregate"}
+    require(set(before) == set(after) == fields and set(before["core"]) == set(CORE) and
+            before["files"] >= len(CORE) and is_sha(before["metadataSha256"]) and
+            all(is_sha(v) for v in before["core"].values()) and
+            all(before[k] == after[k] for k in fields - {"observedUtc"}),
+            "Installed metadata, core hashes or save aggregate changed")
+    start, end = datetime.fromisoformat(job["started_at"]), datetime.fromisoformat(job["finished_at"])
+    require(datetime.fromisoformat(before["observedUtc"]) < start < end <
+            datetime.fromisoformat(after["observedUtc"]), "Snapshots do not bracket the original runtime Job")
+
+
+def runtime_summary(observations, before, handoff, player_hash):
+    final = observations["finalInventory"]
+    player = observations["player"]
+    modules = player["modules"]
+    require(observations["nonce"] == handoff["nonce"] and
+            observations["appKey"] == handoff["appKey"] == APP_KEY and
+            final["loadedDrivers"] == ["unityvrtest"] and final["serial"] == SERIAL and
+            final["gracefulExit"] is True and final["serverPid"] == before["processes"]["server"]["pid"],
+            "Final server, Scene or driver differs")
+    # Historical replay uses originalSteamUntouched to mean installed pre/post equality only.
+    return dict(provider="unityvrtest", serial=final["serial"], appKey=handoff["appKey"],
+                preLaunchInventory=True, runtimeStopped=True, scopeBefore=[], scopeAfter=[],
+                originalSteamUntouched=True, serverPid=final["serverPid"],
+                compositorPid=before["processes"]["compositor"]["pid"],
+                playerPid=player["pid"], playerCreationUtc=player["creationUtc"], playerSha256=player_hash,
+                loadedOpenVrSha256=modules["openvr_api.dll"]["sha256"],
+                loadedBridgeSha256=modules["unityvrrenderbridge.dll"]["sha256"],
+                loadedVrClientSha256=modules["vrclient_x64.dll"]["sha256"],
+                serverLog=final["log"], serverLogSha256=final["logSha256"].lower(),
+                config=final["config"], runtime=final["runtime"], driver=final["driverPath"])
+
+
+SCENE_ORIGINALS = {"installed-steamvr-baseline.json", "installed-steamvr-postflight.json",
+                   "independent-player-disposition.json", "scene-capture-compact.json",
+                   "runtime-observations.json", "handoff.json"}
+
+
+def verify_scene_originals(loaded, receipt, runtime, pipeline):
+    def row(name):
+        return json_object(loaded[name + ".json"])
+
+    before = row("installed-steamvr-baseline")
+    after = row("installed-steamvr-postflight")
+    compare(before, after, row("runtime-job"))
+    installed = Path(receipt["installedSteamvrRoot"])
+    private = Path(runtime["runtime"])
+    require(before["root"] == str(installed) and installed.is_absolute() and
+            installed.name.casefold() == "steamvr" and not installed.is_relative_to(private)
+            and not private.is_relative_to(installed) and
+            before["core"]["bin/vrclient_x64.dll"] == receipt["runtimeClientSha256"],
+            "Installed SteamVR identity differs")
+    pins = receipt["pins"]
+    disposition = row("independent-player-disposition")
+    compact = row("scene-capture-compact")
+    handoff = row("handoff")
+    for key, name in (("playerJob", "player-job.json"), ("runtimeJob", "runtime-job.json"),
+                      ("runtimeAfter", "runtime-after.json"), ("handoff", "handoff.json"),
+                      ("runtimeObservations", "runtime-observations.json"), ("playerLog", "player.log")):
+        require(disposition[key + "Sha256"] == pins[name], "Disposition original differs")
+    require(disposition["writerAbsent"] is True and type(disposition["supervisorExit"]) is int
+            and disposition["supervisorExit"] == 0 and disposition["pipeline"] == pipeline
+            and disposition["sceneProfile"] == handoff["sceneProfile"] == compact["sceneProfile"] == "il2cpp-d3d11"
+            and compact["dispositionSha256"] == pins["independent-player-disposition.json"]
+            and compact["eyes"] == disposition["eyes"] and compact["refusal"] is None
+            and compact["metrics"] == row("mirror-metrics") and handoff["nonce"] == receipt["nonce"]
+            and handoff["playerArgv"] == row("player-job")["argv"]
+            and handoff["admittedPrefixSha256"].lower() == pins["server-prefix.log"],
+            "Capture or original Scene handoff differs")
+    summary = runtime_summary(row("runtime-observations"), row("runtime-before"), handoff,
+                              row("package")["player"][EXE])
+    summary.update(installedBaselineSha256=pins["installed-steamvr-baseline.json"],
+                   installedPostflightSha256=pins["installed-steamvr-postflight.json"],
+                   dispositionSha256=pins["independent-player-disposition.json"],
+                   compactSha256=pins["scene-capture-compact.json"])
+    require(runtime == summary, "Original Scene provenance differs")
+
+
 def verify_receipt(base, receipt, pipeline):
     """Run the same checks before publishing a seal and when replaying one."""
     names = original_names(pipeline)
     route = dict(ROUTE, pipeline=pipeline)
-    require(set(receipt) == {"route", "nonce", "project", "source", "pins", "editorPath", "runtimeClientSha256"} and
+    portable = "installedSteamvrRoot" in receipt
+    if portable:
+        names |= SCENE_ORIGINALS
+    require(set(receipt) - {"installedSteamvrRoot"} == {"route", "nonce", "project", "source", "pins", "editorPath", "runtimeClientSha256"} and
             receipt["route"] == route and re.fullmatch(r"[0-9a-f]{40}", receipt["source"]),
             "Unsupported IL2CPP evidence route")
     nonce = receipt["nonce"]
@@ -579,6 +666,10 @@ def verify_receipt(base, receipt, pipeline):
     metrics = pixels(evidence["captures"], expected)
     require(evidence["metrics"] == metrics, "Changed mirror metrics")
     runtime = json_object(loaded["runtime.json"])
+    if portable:
+        verify_scene_originals(loaded, receipt, runtime, pipeline)
+    else:
+        require("installedBaselineSha256" not in runtime, "Missing portable Scene provenance")
     server_log = Path(runtime["serverLog"])
     config = Path(runtime["config"])
     require(server_log == config.parent / "logs" / "vrserver.txt" and
@@ -590,7 +681,7 @@ def verify_receipt(base, receipt, pipeline):
                    package, player, runtime_client_sha256=receipt["runtimeClientSha256"])
     runtime_custody(loaded, runtime, player_phase, pid, original)
     verify_inventory(runtime, pid, player, original)
-    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(CHECKER),
+    subprocess.run([str(Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"), "-NoProfile", "-NonInteractive", "-File", str(CHECKER),
                     "-Log", str(server_log), "-ServerPid", str(runtime["serverPid"]), "-Config", str(config),
                     "-Runtime", runtime["runtime"], "-Driver", runtime["driver"], "-RequireExit",
                     "-ExpectedSha256", runtime["serverLogSha256"]],
