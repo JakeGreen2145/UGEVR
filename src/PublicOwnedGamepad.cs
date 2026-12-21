@@ -10,7 +10,7 @@ namespace Ugevr
     public sealed partial class PublicOwnedGamepad : IOwnedDualCancelGamepad
     {
         partial void EndFeedback();
-        delegate void ReadVectorDelegate(object stickControl, out float x, out float y);
+        internal delegate void ReadVectorDelegate(object stickControl, out float x, out float y);
         delegate void QueueStateDelegate(object device, uint buttonBits, float leftX, float leftY, float rightX, float rightY, float trigger);
         static readonly MethodInfo BindStaticMethod = typeof(PublicOwnedGamepad).GetMethod("BindStaticGeneric", BindingFlags.Static | BindingFlags.NonPublic);
         static readonly MethodInfo BindStaticEnumerableMethod = typeof(PublicOwnedGamepad).GetMethod("BindStaticEnumerableGeneric", BindingFlags.Static | BindingFlags.NonPublic);
@@ -278,7 +278,7 @@ namespace Ugevr
         {return (Func<object,float>)BindFloatMethod.MakeGenericMethod(instanceType).Invoke(null,new object[]{getter});}
         static Func<object,float> BindFloatGeneric<TInstance>(MethodInfo getter)
         {var typed=(Func<TInstance,float>)Delegate.CreateDelegate(typeof(Func<TInstance,float>),getter);return delegate(object target) { return typed((TInstance)target); };}
-        static ReadVectorDelegate TryBindReadVector(Type stickType,MethodInfo readVector,Type vectorType,FieldInfo vx,FieldInfo vy)
+        internal static ReadVectorDelegate TryBindReadVector(Type stickType,MethodInfo readVector,Type vectorType,FieldInfo vx,FieldInfo vy)
         {
             try
             {
@@ -287,9 +287,16 @@ namespace Ugevr
                     typeof(PublicOwnedGamepad).Module,true);
                 var il=method.GetILGenerator();
                 var vec=il.DeclareLocal(vectorType);
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass,stickType);
-                il.Emit(OpCodes.Callvirt,readVector);
+                if(readVector.IsStatic)
+                {
+                    il.Emit(OpCodes.Call,readVector);
+                }
+                else
+                {
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Castclass,stickType);
+                    il.Emit(OpCodes.Callvirt,readVector);
+                }
                 il.Emit(OpCodes.Stloc,vec);
                 il.Emit(OpCodes.Ldarg_1);
                 il.Emit(OpCodes.Ldloca,vec);
