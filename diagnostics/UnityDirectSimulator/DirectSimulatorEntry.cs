@@ -83,7 +83,9 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     bool running;
     string observerBinding;
     bool steamXR;
+#if ENABLE_IL2CPP && !UNITY_EDITOR
     readonly System.Diagnostics.Stopwatch submitClock = new System.Diagnostics.Stopwatch();
+#endif
     string metricsPath, steamConfig;
     bool commandedPose, commandedHand;
     long previousDisplay;
@@ -165,11 +167,13 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             srp = new DirectSrpEyes(pipeline, eyeSettings as IAuthoredEyeSettings, marker, steamXR);
 #endif
             Debug.Log("UGEVR_DIRECT_SIMULATOR host=Unity2019.4.31f1 backend=" + backend + " pipeline=" + pipeline + " api=D3D11");
-            if (steamXR && backend == "IL2CPP")
+#if ENABLE_IL2CPP && !UNITY_EDITOR
+            if (steamXR)
             {
                 Debug.Log("UGEVR_STEAMXR route=" + pipeline + " backend=" + backend + " api=D3D11");
                 submitClock.Start();
             }
+#endif
             running = true;
             deadline = Time.realtimeSinceStartup + 30;
             if (!observed) Issue();
