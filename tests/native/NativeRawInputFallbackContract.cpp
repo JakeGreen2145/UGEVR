@@ -357,6 +357,58 @@ void TestGetRawInputBufferFairPhysicalInterleaving() {
     Check(sawPhysMulti && sawSynthMulti, "Multi-slot GetRawInputBuffer delivered both physical and synthetic inputs");
 }
 
+void TestPoppedHandleBackpressurePreservesDelayedReleaseReads() {
+    RawInputFallbackConfig cfg{};
+    NativeRawInputFallback raw(cfg, MakeFakeDispatch());
+
+    // 1. Pop W-down and W-up handles, then saturate poppedTable_ to kMaxQueuedEvents
+    //    without calling GetRawInputData yet.
+    RawInputVrSnapshot snap{};
+    snap.left.connected = true;
+    snap.left.thumbstickY = 1.0f;
+    raw.UpdateVrState(snap);
+    const HRAWINPUT wDownHandle = raw.PopSyntheticHandle();
+    Check(wDownHandle != nullptr, "Popped W-down handle");
+
+    snap.left.thumbstickY = 0.0f;
+    raw.UpdateVrState(snap);
+    const HRAWINPUT wUpHandle = raw.PopSyntheticHandle();
+    Check(wUpHandle != nullptr, "Popped W-up release handle");
+
+    std::vector<HRAWINPUT> fillerHandles;
+    fillerHandles.reserve(NativeRawInputFallback::kMaxQueuedEvents);
+    bool toggleE = true;
+    while (fillerHandles.size() + 2u < NativeRawInputFallback::kMaxQueuedEvents) {
+        snap.left.primaryButton = toggleE;
+        toggleE = !toggleE;
+        raw.UpdateVrState(snap);
+        HRAWINPUT h = raw.PopSyntheticHandle();
+        Check(h != nullptr, "Popped filler handle before capacity");
+        fillerHandles.push_back(h);
+    }
+
+    // 2. Queue one more event while poppedTable_ is at capacity.
+    snap.left.primaryButton = toggleE;
+    raw.UpdateVrState(snap);
+    Check(raw.PendingEventCount() == 1u, "Extra event remains queued at poppedTable_ capacity");
+    Check(raw.PopSyntheticHandle() == nullptr,
+          "PopSyntheticHandle applies backpressure instead of wiping outstanding handles");
+    Check(raw.PendingEventCount() == 1u, "Queued event preserved after backpressure refusal");
+
+    // 3. Delayed GetRawInputData read on the earlier W-up release handle still succeeds!
+    RAWINPUT ri{};
+    UINT sz = sizeof(ri);
+    const UINT got = raw.GetRawInputData(wUpHandle, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER));
+    Check(got == sizeof(RAWINPUT) && ri.header.dwType == RIM_TYPEKEYBOARD &&
+          ri.data.keyboard.VKey == 'W' && (ri.data.keyboard.Flags & RI_KEY_BREAK) != 0,
+          "Delayed GetRawInputData read preserved W-up release event at capacity");
+
+    // 4. Freeing one popped slot immediately unblocks PopSyntheticHandle for the queued event.
+    const HRAWINPUT unblocked = raw.PopSyntheticHandle();
+    Check(unblocked != nullptr && raw.PendingEventCount() == 0u,
+          "Reading a popped handle unblocks backpressure for pending queue");
+}
+
 } // namespace
 
 int main() {
@@ -365,6 +417,7 @@ int main() {
     TestKeyboardMouseButtonsAndStuckReleaseOnDisconnectAnd6Dof();
     TestQueueOverflowPreservesReleaseEvents();
     TestGetRawInputBufferFairPhysicalInterleaving();
+    TestPoppedHandleBackpressurePreservesDelayedReleaseReads();
     std::printf("NativeRawInputFallbackContract: ALL PASSED\n");
     return 0;
 }

@@ -157,7 +157,6 @@ private:
     static bool IsPureMouseMove(const RAWINPUT& ri) noexcept;
     bool MakeRoomForEventLocked(bool isReleaseEvent) noexcept;
     HRAWINPUT AllocateSyntheticHandleLocked() noexcept;
-    void ClearPoppedTableLocked() noexcept;
     void InsertPoppedLocked(HRAWINPUT handle, const RAWINPUT& data) noexcept;
     int FindPoppedIndexLocked(HRAWINPUT handle) const noexcept;
     void ErasePoppedAtLocked(size_t idx) noexcept;

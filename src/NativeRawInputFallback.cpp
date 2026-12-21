@@ -79,17 +79,7 @@ void NativeRawInputFallback::SetSixDofSuppression(uint32_t suppressionMask) noex
     pendingCount_.store(queue_.size(), std::memory_order_release);
 }
 
-void NativeRawInputFallback::ClearPoppedTableLocked() noexcept {
-    for (auto& slot : poppedTable_) {
-        slot.handle = nullptr;
-    }
-    poppedCount_ = 0;
-}
-
 void NativeRawInputFallback::InsertPoppedLocked(HRAWINPUT handle, const RAWINPUT& data) noexcept {
-    if (poppedCount_ >= kMaxQueuedEvents) {
-        ClearPoppedTableLocked();
-    }
     size_t idx = PoppedIndex(handle);
     while (poppedTable_[idx].handle != nullptr && poppedTable_[idx].handle != handle) {
         idx = (idx + 1u) & kPoppedTableMask;
@@ -414,7 +404,7 @@ uint32_t NativeRawInputFallback::UpdateVrState(const RawInputVrSnapshot& snapsho
 
 HRAWINPUT NativeRawInputFallback::PopSyntheticHandle() noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (queue_.empty()) return nullptr;
+    if (queue_.empty() || poppedCount_ >= kMaxQueuedEvents) return nullptr;
     const QueuedEvent ev = queue_.front();
     queue_.pop_front();
     pendingCount_.store(queue_.size(), std::memory_order_release);
