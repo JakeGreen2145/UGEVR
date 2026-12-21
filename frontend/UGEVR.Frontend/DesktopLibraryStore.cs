@@ -27,9 +27,7 @@ internal sealed class DesktopLibraryStore(string path)
             state.Games.Any(game => game is null || string.IsNullOrEmpty(game.Executable) ||
                 !Path.IsPathFullyQualified(game.Executable) || Path.GetFullPath(game.Executable) != game.Executable ||
                 !Path.GetExtension(game.Executable).Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
-                game.GameId is null || !game.GameId.StartsWith("assigned:", StringComparison.Ordinal) ||
-                !Guid.TryParseExact(game.GameId["assigned:".Length..], "D", out var id) ||
-                game.GameId != "assigned:" + id.ToString("D")) ||
+                !ValidIdentity(game.GameId)) ||
             state.Games.Select(game => game.Executable).Distinct(StringComparer.OrdinalIgnoreCase).Count() != state.Games.Length ||
             state.Games.Select(game => game.GameId).Distinct(StringComparer.Ordinal).Count() != state.Games.Length ||
             state.Selected != null && !state.Games.Any(game => game.Executable == state.Selected))
@@ -37,7 +35,17 @@ internal sealed class DesktopLibraryStore(string path)
         return state;
     }
 
-    internal LibraryGame Select(string executable, bool add)
+    static bool ValidIdentity(string? value)
+    {
+        if (value == null) return false;
+        if (value.StartsWith("steam:", StringComparison.Ordinal))
+            return SteamGameDiscovery.TryAppId(value["steam:".Length..], out _);
+        return value.StartsWith("assigned:", StringComparison.Ordinal) &&
+            Guid.TryParseExact(value["assigned:".Length..], "D", out var id) &&
+            value == "assigned:" + id.ToString("D");
+    }
+
+    internal LibraryGame Select(string executable, bool add, string? discoveredGameId = null)
     {
         if (!Path.IsPathFullyQualified(executable) || Path.GetFullPath(executable) != executable ||
             !Path.GetExtension(executable).Equals(".exe", StringComparison.OrdinalIgnoreCase))
@@ -52,7 +60,10 @@ internal sealed class DesktopLibraryStore(string path)
         if (game == null)
         {
             if (!add || state.Games.Length >= 256) throw new InvalidOperationException("The game cannot be added to this library.");
-            game = new(Path.GetFullPath(executable), "assigned:" + Guid.NewGuid().ToString("D"));
+            string identity = discoveredGameId ?? "assigned:" + Guid.NewGuid().ToString("D");
+            if (!ValidIdentity(identity) || state.Games.Any(entry => entry.GameId == identity))
+                throw new InvalidOperationException("This Steam game is already linked to another saved executable.");
+            game = new(Path.GetFullPath(executable), identity);
             state = state with { Games = [.. state.Games, game] };
         }
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";

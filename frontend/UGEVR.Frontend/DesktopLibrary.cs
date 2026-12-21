@@ -32,6 +32,7 @@ internal static partial class Program
         bool busy;
 
         readonly Dictionary<string, Button> tiles = new(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, SteamUnityGame> discovered = new(StringComparer.OrdinalIgnoreCase);
 
         internal DesktopLibrary()
         {
@@ -58,6 +59,11 @@ internal static partial class Program
             edit.Click += (_, _) => EditSelectedProfile();
             profiles.Click += async (_, _) => await OpenProfiles();
             launch.Click += async (_, _) => await LaunchSelected();
+            Shown += async (_, _) => await LoadSteamGames();
+            Disposed += (_, _) =>
+            {
+                foreach (var tile in tiles.Values) tile.Image?.Dispose();
+            };
             try
             {
                 var saved = library.Read();
@@ -111,6 +117,49 @@ internal static partial class Program
             }
         }
 
+        static string? SteamRoot()
+        {
+            var injected = Environment.GetEnvironmentVariable("UGEVR_STEAM_ROOT");
+            if (injected != null) return injected;
+            try
+            {
+                using var userKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam", writable: false);
+                if (userKey?.GetValue("SteamPath") is string path && Path.IsPathFullyQualified(path)) return path;
+            }
+            catch (Exception error) when (SteamGameDiscovery.Unavailable(error)) { }
+            var programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            return string.IsNullOrEmpty(programs) ? null : Path.Combine(programs, "Steam");
+        }
+
+        async Task LoadSteamGames()
+        {
+            try
+            {
+                var detected = await Task.Run(() => SteamGameDiscovery.Discover(SteamRoot()));
+                if (IsDisposed) return;
+                var saved = library.Read().Games;
+                foreach (var game in detected)
+                {
+                    if (IsDisposed) return;
+                    if (saved.Any(entry => entry.GameId == game.GameId &&
+                        !string.Equals(entry.Executable, game.Executable, StringComparison.OrdinalIgnoreCase))) continue;
+                    discovered[game.Executable] = game;
+                    var tile = AddTile(new LibraryGame(game.Executable, game.GameId));
+                    tile.Text = Display(game.Name);
+                    var artwork = await Task.Run(() => SteamTileArtwork.Load(game));
+                    if (artwork == null) continue;
+                    if (IsDisposed || tile.IsDisposed) { artwork.Dispose(); return; }
+                    tile.Image = artwork;
+                    tile.ImageAlign = ContentAlignment.MiddleLeft;
+                    tile.TextImageRelation = TextImageRelation.ImageBeforeText;
+                }
+            }
+            catch (Exception error) when (IsLibraryError(error))
+            {
+                // Manual entries and the executable picker remain usable.
+                if (!IsDisposed && selected == null && !busy) status.Text = "Steam library unavailable. Use Add game to select a player.";
+            }
+        }
         Button AddTile(LibraryGame game)
         {
             if (tiles.TryGetValue(game.Executable, out var existing)) return existing;
@@ -126,7 +175,8 @@ internal static partial class Program
                 if (busy) return;
                 try
                 {
-                    selected = library.Select(game.Executable, add: false);
+                    bool steam = discovered.TryGetValue(game.Executable, out var match);
+                    selected = library.Select(game.Executable, add: steam, discoveredGameId: match?.GameId);
                     ShowSelection();
                     await LaunchSelected();
                 }
