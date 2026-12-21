@@ -16,8 +16,10 @@ namespace Ugevr
             public ulong Generation, Frame, Pairs;
             public string Kind, Value;
         }
+        static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
         readonly Entry[] entries=new Entry[Capacity];
-        readonly string destination,runId;
+        readonly StringBuilder flushBuilder=new StringBuilder(2048);
+        readonly string destination,runId,pidText,startUtcText,freqText,mvidText;
         readonly int pid;
         readonly DateTime startUtc=DateTime.UtcNow;
         readonly long origin=Stopwatch.GetTimestamp();
@@ -34,6 +36,11 @@ namespace Ugevr
             destination=Path.Combine(directory,"injector-timeline.yaml");
             this.runId=runId;
             this.pid=pid;
+            var inv=CultureInfo.InvariantCulture;
+            pidText=pid.ToString(inv);
+            startUtcText=startUtc.ToString("o",inv);
+            freqText=Stopwatch.Frequency.ToString(inv);
+            mvidText=typeof(SessionTimeline).Module.ModuleVersionId.ToString();
         }
         internal string CaptureCorrelationJson(long revision)
         {
@@ -78,20 +85,32 @@ namespace Ugevr
             try
             {
                 var inv=CultureInfo.InvariantCulture;
-                var body=new StringBuilder();
-                body.AppendFormat(inv,"schema_version: 1\nrun_id: '{0}'\nprocess_id: {1}\nclock: 'stopwatch'\nstart_utc: '{2}'\nticks_per_second: {3}\n",
-                    runId,pid,startUtc.ToString("o",inv),Stopwatch.Frequency);
-                body.AppendFormat(inv,"capture_correlation_version: 1\nadapter_mvid: '{0}'\nruntime: 'openvr'\ncompositor_timing: null\nstreaming_timing: null\n",
-                    typeof(SessionTimeline).Module.ModuleVersionId);
-                body.AppendFormat(inv,"capacity: {0}\ntotal: {1}\ndropped: {2}\nwrite_failures: {3}\nevents:\n",
-                    Capacity,total,Dropped,failures);
+                var body=flushBuilder;
+                body.Length=0;
+                body.Append("schema_version: 1\nrun_id: '").Append(runId)
+                    .Append("'\nprocess_id: ").Append(pidText)
+                    .Append("\nclock: 'stopwatch'\nstart_utc: '").Append(startUtcText)
+                    .Append("'\nticks_per_second: ").Append(freqText)
+                    .Append("\ncapture_correlation_version: 1\nadapter_mvid: '").Append(mvidText)
+                    .Append("'\nruntime: 'openvr'\ncompositor_timing: null\nstreaming_timing: null\ncapacity: 128\ntotal: ")
+                    .Append(total.ToString(inv))
+                    .Append("\ndropped: ").Append(Dropped.ToString(inv))
+                    .Append("\nwrite_failures: ").Append(failures.ToString(inv))
+                    .Append("\nevents:\n");
                 for(long n=Dropped;n<total;n++)
                 {
                     Entry e=entries[n%Capacity];
-                    body.AppendFormat(inv,"  - sequence: {0}\n    ticks: {1}\n    kind: '{2}'\n    value: '{3}'\n    generation: {4}\n    frame: {5}\n    submitted_pairs: {6}\n    revision: {7}\n",
-                        e.Sequence,e.Ticks,e.Kind,e.Value,e.Generation,e.Frame,e.Pairs,e.Revision);
+                    body.Append("  - sequence: ").Append(e.Sequence.ToString(inv))
+                        .Append("\n    ticks: ").Append(e.Ticks.ToString(inv))
+                        .Append("\n    kind: '").Append(e.Kind)
+                        .Append("'\n    value: '").Append(e.Value)
+                        .Append("'\n    generation: ").Append(e.Generation.ToString(inv))
+                        .Append("\n    frame: ").Append(e.Frame.ToString(inv))
+                        .Append("\n    submitted_pairs: ").Append(e.Pairs.ToString(inv))
+                        .Append("\n    revision: ").Append(e.Revision.ToString(inv))
+                        .Append('\n');
                 }
-                File.WriteAllText(tmp,body.ToString(),new UTF8Encoding(false));
+                File.WriteAllText(tmp,body.ToString(),Utf8NoBom);
                 // No retries on the frame thread. A later heartbeat retries a dirty snapshot.
                 if(File.Exists(destination)) File.Replace(tmp,destination,null);
                 else File.Move(tmp,destination);
