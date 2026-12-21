@@ -1408,7 +1408,10 @@ public partial class Injector : BaseUnityPlugin
                 if(poseAcknowledged) ++poseWaitHits;
             }
             if(poseAcknowledged)
+            {
                 havePoseDiag = GetNativeFrameDiagnostics(out poseDiag, NativeFrameDiagnosticsSize)!=0;
+                poseAcknowledged = havePoseDiag && poseDiag.CompletedPoseGeneration==generation && poseDiag.CompletedPoseFrame==frameId;
+            }
         }
         int waitError=poseAcknowledged && havePoseDiag ? poseDiag.PoseWaitError : 0;
         int poseBridgeStatus=poseAcknowledged && havePoseDiag ? poseDiag.Status : 0;
