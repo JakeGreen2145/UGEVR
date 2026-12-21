@@ -115,6 +115,7 @@ void D3D12DepthMotionCapture::ClearEyeState() noexcept {
     boundDsv_ = {};
     earlyDepthSnapshotted_ = false;
     earlyDepthCookie_ = 0;
+    eyeCopiedSources_.clear();
     for (ID3D12Resource* res : deferredStateEvictions_) {
         defaultResourceStates_.erase(res);
         for (auto it = subresourceStates_.begin(); it != subresourceStates_.end(); ) {
@@ -132,6 +133,7 @@ void D3D12DepthMotionCapture::Reset() noexcept {
     dsvTable_.clear();
     defaultResourceStates_.clear();
     subresourceStates_.clear();
+    inFlightSources_.clear();
     for (int i = 0; i < 2; ++i) {
         depthSnapshot_[i].Reset();
         depthSnapshotDesc_[i] = {};
@@ -545,7 +547,9 @@ bool D3D12DepthMotionCapture::RecordSnapshotCopy(
         }
     }
 
-    return SUCCEEDED(device_->GetDeviceRemovedReason());
+    if (FAILED(device_->GetDeviceRemovedReason())) return false;
+    eyeCopiedSources_.emplace_back(source);
+    return true;
 }
 
 void D3D12DepthMotionCapture::OnClearDepthStencilView(
@@ -646,7 +650,9 @@ uint32_t D3D12DepthMotionCapture::ScoreMotion(const MotionEntry& e, uintptr_t wi
     return score;
 }
 
-CapturedD3D12Snapshot D3D12DepthMotionCapture::EndEye(ID3D12GraphicsCommandList* cmdList) noexcept {
+CapturedD3D12Snapshot D3D12DepthMotionCapture::EndEye(
+    ID3D12GraphicsCommandList* cmdList,
+    uint64_t completionFenceValue) noexcept {
     CapturedD3D12Snapshot snapshot{};
     if (!inEye_) return snapshot;
 
@@ -703,9 +709,28 @@ CapturedD3D12Snapshot D3D12DepthMotionCapture::EndEye(ID3D12GraphicsCommandList*
         }
     }
 
+    // Transfer ownership of all source resources copied onto `cmdList` into the
+    // GPU in-flight retirement queue so they remain alive through GPU execution.
+    for (auto& copied : eyeCopiedSources_) {
+        if (copied) {
+            inFlightSources_.push_back(InFlightSource{completionFenceValue, std::move(copied)});
+        }
+    }
+    eyeCopiedSources_.clear();
+
     inEye_ = false;
-    ClearEyeState(); // Release all per-eye retained COM references.
+    ClearEyeState(); // Release non-copied per-eye candidate references.
     return snapshot;
+}
+
+size_t D3D12DepthMotionCapture::RetireCompleted(uint64_t completedFenceValue) noexcept {
+    inFlightSources_.erase(
+        std::remove_if(inFlightSources_.begin(), inFlightSources_.end(),
+            [completedFenceValue](const InFlightSource& entry) {
+                return entry.fenceValue <= completedFenceValue;
+            }),
+        inFlightSources_.end());
+    return inFlightSources_.size();
 }
 
 } // namespace ugevr::d3d12

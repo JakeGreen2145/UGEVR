@@ -98,8 +98,17 @@ public:
 
     // Records final barrier-safe snapshot copies onto `cmdList` for the winning
     // depth (if not already snapshotted before a clear) and motion-vector targets.
-    // Releases all per-eye retained COM references before returning.
-    [[nodiscard]] CapturedD3D12Snapshot EndEye(ID3D12GraphicsCommandList* cmdList) noexcept;
+    // Source resources copied onto `cmdList` are retained in the GPU in-flight
+    // retirement queue tagged with `completionFenceValue` until RetireCompleted()
+    // is called with a fence value >= `completionFenceValue` (or Reset() after GPU drain).
+    [[nodiscard]] CapturedD3D12Snapshot EndEye(
+        ID3D12GraphicsCommandList* cmdList,
+        uint64_t completionFenceValue = 0) noexcept;
+
+    // Releases all copied source resources whose GPU work completed at or before
+    // `completedFenceValue`. Returns the number of source references still retained.
+    size_t RetireCompleted(uint64_t completedFenceValue) noexcept;
+    [[nodiscard]] size_t InFlightSourceCount() const noexcept { return inFlightSources_.size(); }
 
 private:
     struct DescriptorBinding {
@@ -206,9 +215,16 @@ private:
 
     std::unordered_map<SIZE_T, DescriptorBinding> rtvTable_;
     std::unordered_map<SIZE_T, DescriptorBinding> dsvTable_;
+    struct InFlightSource {
+        uint64_t fenceValue = 0;
+        Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+    };
+
     std::unordered_map<ID3D12Resource*, TrackedState> defaultResourceStates_;
     std::unordered_map<SubresourceKey, TrackedState, SubresourceKeyHash> subresourceStates_;
     std::vector<ID3D12Resource*> deferredStateEvictions_;
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> eyeCopiedSources_;
+    std::vector<InFlightSource> inFlightSources_;
 
     bool inEye_ = false;
     uint64_t frameNumber_ = 0;

@@ -238,15 +238,18 @@ void TestD3D12PreClearDepthAndMotionCapture() {
     capture.OnClearDepthStencilView(cmd.Get(), sceneDsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f);
     cmd->ClearDepthStencilView(sceneDsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);
 
-    auto snap = capture.EndEye(cmd.Get());
+    auto snap = capture.EndEye(cmd.Get(), 1);
     Check(snap.HasDepth(), "D3D12 depth snapshot recorded");
     Check(snap.HasMotionVectors(), "D3D12 motion vector snapshot recorded");
     Check(snap.depthReversedZ, "D3D12 reverse-Z detected");
     Check(snap.depthCapturedBeforeClear, "D3D12 depth snapshotted before UI clear");
     Check(snap.depthDesc.Width == kW && snap.depthDesc.Height == kH, "D3D12 depth dimensions");
     Check(snap.motionViewFormat == DXGI_FORMAT_R16G16_FLOAT, "D3D12 RG16F motion format");
+    Check(capture.InFlightSourceCount() == 2, "Both copied sources retained until GPU fence retirement");
 
     warp.ExecuteAndWait(cmd.Get());
+    Check(capture.RetireCompleted(0) == 2, "Earlier fence value does not retire fence-1 copies");
+    Check(capture.RetireCompleted(1) == 0, "Fence-1 completion retires all copied source refs");
 
     // Readback captured depth snapshot -> must be 0.625f at center!
     float capturedDepth = 0.0f;
@@ -378,23 +381,26 @@ void TestD3D12SubresourceSliceAndReleasedOwnerBeforeEndEye() {
     capture.OnOMSetRenderTargets(1, &mv1Rtv, FALSE, &dsv1Handle);
     capture.OnDraw(3, 1);
 
-    // Unbind and release owner's ComPtrs before EndEye() -> per-eye retention prevents UAF!
+    // Unbind and release owner's LAST ComPtrs before EndEye() and BEFORE GPU execution!
+    // Capture's per-eye retention + GPU in-flight retirement queue must keep both sources
+    // alive all the way through command-list execution and fence completion.
     capture.OnOMSetRenderTargets(0, nullptr, FALSE, nullptr);
     capture.OnDestroyResource(depthArr.Get());
     capture.OnDestroyResource(mvArr.Get());
-    auto keepAliveForGpuExec1 = depthArr; // D3D12 requires resource live until GPU command list finishes executing
-    auto keepAliveForGpuExec2 = mvArr;
     depthArr.Reset();
     mvArr.Reset();
 
-    auto snap = capture.EndEye(cmd.Get());
-    Check(snap.HasDepth() && snap.HasMotionVectors(), "D3D12 captured slice 1 mip 1 after descriptor eviction");
+    auto snap = capture.EndEye(cmd.Get(), 42);
+    Check(snap.HasDepth() && snap.HasMotionVectors(), "D3D12 captured slice 1 mip 1 after owner released sources");
+    Check(capture.InFlightSourceCount() == 2, "In-flight queue retains released sources through GPU execution");
     Check(snap.depthDesc.Width == kMipW && snap.depthDesc.Height == kMipH, "D3D12 snapshot depth matches mip 1 (32x24)");
     Check(snap.depthSubresource.mipSlice == 1 && snap.depthSubresource.firstArraySlice == 1, "D3D12 depth subresource metadata");
     Check(snap.motionDesc.Width == kMipW && snap.motionDesc.Height == kMipH, "D3D12 snapshot motion matches mip 1 (32x24)");
     Check(snap.motionSubresource.mipSlice == 1 && snap.motionSubresource.firstArraySlice == 1, "D3D12 motion subresource metadata");
 
     warp.ExecuteAndWait(cmd.Get());
+    Check(capture.RetireCompleted(41) == 2, "Fence 41 keeps fence-42 sources alive");
+    Check(capture.RetireCompleted(42) == 0, "Fence 42 retires released sources cleanly");
 
     float depthVal = 0.0f;
     ReadbackTexture(warp, snap.depthResource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, &depthVal, sizeof(float), kMipW / 2, kMipH / 2);
