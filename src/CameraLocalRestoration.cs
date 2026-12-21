@@ -136,6 +136,14 @@ namespace Ugevr
             saved.ValidFields |= FieldWorldPos | FieldWorldRot;
         }
 
+        internal void ReleaseEngineReferences()
+        {
+            camera = null;
+            saved.Transform = null; saved.Parent = null;
+            before.Transform = null; before.Parent = null;
+            after.Transform = null; after.Parent = null;
+        }
+
         static float[] V(Vector3 v) { return new[] { v.x, v.y, v.z }; }
         static float[] Q(Quaternion q) { return new[] { q.x, q.y, q.z, q.w }; }
 

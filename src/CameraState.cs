@@ -88,6 +88,10 @@ namespace Ugevr
                         throw new InvalidOperationException("Guarded camera restoration admission refused: "+localRestoration.AdmissionRefusal);
                     }
                 }
+                else if(pooledLocalRestoration!=null)
+                {
+                    pooledLocalRestoration.ReleaseEngineReferences();
+                }
                 if(diagnostic!=null)diagnostic.ObserveSavedWorld(position,rotation);
                 target=camera.targetTexture; projection=camera.projectionMatrix;
                 view=camera.worldToCameraMatrix; rect=camera.rect;
@@ -137,6 +141,7 @@ namespace Ugevr
                 this.diagnostic=null;
                 this.failureEvidence=null;
                 this.target=null;
+                if(pooledLocalRestoration!=null) pooledLocalRestoration.ReleaseEngineReferences();
                 throw;
             }
         }
@@ -225,6 +230,7 @@ namespace Ugevr
                 diagnostic=null;
                 failureEvidence=null;
                 target=null;
+                if(pooledLocalRestoration!=null) pooledLocalRestoration.ReleaseEngineReferences();
             }
         }
         void DisposeStandard()
