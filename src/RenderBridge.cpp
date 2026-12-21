@@ -162,16 +162,15 @@ struct Runtime {
         compositor=vr::VRCompositor(); return compositor!=nullptr;
 #endif
     }
-    int Wait(vr::TrackedDevicePose_t* poses) {
+    int Wait(vr::TrackedDevicePose_t* hmdPose) {
 #ifdef UGEVR_NATIVE_CONTRACT_TEST
         ++testWaitCalls;
         SetEvent(testWaitEntered); WaitForSingleObject(testWaitRelease,5000);
-        poses[0].bPoseIsValid=testPoseValid; poses[0].bDeviceIsConnected=true;
-        for(int i=0;i<3;++i) poses[0].mDeviceToAbsoluteTracking.m[i][i]=1;
+        hmdPose->bPoseIsValid=testPoseValid; hmdPose->bDeviceIsConnected=true;
+        for(int i=0;i<3;++i) hmdPose->mDeviceToAbsoluteTracking.m[i][i]=1;
         return testWaitError;
 #else
-        vr::TrackedDevicePose_t gamePoses[vr::k_unMaxTrackedDeviceCount]{};
-        return compositor->WaitGetPoses(poses,vr::k_unMaxTrackedDeviceCount,gamePoses,vr::k_unMaxTrackedDeviceCount);
+        return compositor->WaitGetPoses(hmdPose,1,nullptr,0);
 #endif
     }
     int Submit(vr::EVREye eye, void* texture) {
@@ -711,7 +710,7 @@ static void __stdcall RenderEvent(int eventId) {
         if(FAILED(removed)) { Reject(BridgeDeviceRemoved); return; }
         const uint64_t generation=diag.generation, frame=diag.frame, revision=diag.textureRevision;
         lastWaitGeneration=generation; lastWaitFrame=frame;
-        vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount]{};
+        vr::TrackedDevicePose_t hmdPose{};
         renderStage=10;
         // Do not hold the producer mutex during the runtime pacing call. Updates
         // invalidate this result, and COM refs remain owned until a render event.
@@ -720,23 +719,23 @@ static void __stdcall RenderEvent(int eventId) {
         fixturePoseReused=fixtureHandoffAvailable && fixtureHandoffGeneration==generation &&
                           fixtureHandoffFrame+1==frame;
         fixtureHandoffAvailable=false;
-        if(fixturePoseReused) poses[0]=fixtureHandoffPose;
+        if(fixturePoseReused) hmdPose=fixtureHandoffPose;
         else
 #endif
         {
-            lock.unlock(); error=runtime.Wait(poses); lock.lock();
+            lock.unlock(); error=runtime.Wait(&hmdPose); lock.lock();
         }
         diag.poseWaitError=error;
         diag.completedPoseGeneration=generation; diag.completedPoseFrame=frame;
         renderStage=11;
         if(generation!=diag.generation || frame!=diag.frame || revision!=diag.textureRevision || !requestedValid) { Reject(BridgeStaleFrame); return; }
         if(error!=vr::VRCompositorError_None) { Reject(error); return; }
-        bool valid=poses[0].bPoseIsValid && poses[0].bDeviceIsConnected;
-        for(const auto& row:poses[0].mDeviceToAbsoluteTracking.m) for(float value:row) valid=valid && std::isfinite(value);
+        bool valid=hmdPose.bPoseIsValid && hmdPose.bDeviceIsConnected;
+        for(const auto& row:hmdPose.mDeviceToAbsoluteTracking.m) for(float value:row) valid=valid && std::isfinite(value);
         if(!valid) { Reject(BridgeInvalidPose); return; }
         waitedGeneration=generation; waitedFrame=frame; waitedRevision=revision;
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
-        for(unsigned i=0;i<12;++i) fixturePose[i]=poses[0].mDeviceToAbsoluteTracking.m[i/4][i%4];
+        for(unsigned i=0;i<12;++i) fixturePose[i]=hmdPose.mDeviceToAbsoluteTracking.m[i/4][i%4];
 #endif
         poseReady=true; diag.status=BridgeOk; return;
     }
@@ -750,9 +749,9 @@ static void __stdcall RenderEvent(int eventId) {
         }
         // Yield the previous presentation after the owner-thread pacing gate.
         // The returned pose is reserved for the exact next scored pair.
-        vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount]{};
+        vr::TrackedDevicePose_t hmdPose{};
         lock.unlock();
-        const int result=runtime.Wait(poses);
+        const int result=runtime.Wait(&hmdPose);
         lock.lock();
         if(diag.generation!=generation || diag.frame!=frame || diag.textureRevision!=revision || !requestedValid) {
             Reject(BridgeStaleFrame); return;
@@ -761,7 +760,7 @@ static void __stdcall RenderEvent(int eventId) {
         fixtureHandoffFrame=frame;
         fixtureHandoffError=result;
         fixtureHandoffAvailable=result==0;
-        if(fixtureHandoffAvailable) fixtureHandoffPose=poses[0];
+        if(fixtureHandoffAvailable) fixtureHandoffPose=hmdPose;
         if(result!=0) Reject(result);
         return;
     }

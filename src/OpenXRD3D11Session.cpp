@@ -209,7 +209,9 @@ void D3D11Session::Transition(XrSessionState next) {
 
 bool D3D11Session::Poll() {
     if (!binding.session) return false;
-    XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
+    XrEventDataBuffer event;
+    event.type = XR_TYPE_EVENT_DATA_BUFFER;
+    event.next = nullptr;
     auto result = xr.poll(instance, &event);
     if (result == XR_EVENT_UNAVAILABLE) return false;
     if (result != XR_SUCCESS) return Retire(Stage::Poll, result);
