@@ -81,46 +81,91 @@ def _clear_dir(path: Path) -> None:
 
 
 @contextmanager
-def isolated_saves(save_dir: Path, seed_dir: Path | None = None) -> Iterator[dict[str, Any]]:
-    """Back up `save_dir`, run with a disposable copy, then restore & verify SHA-256."""
+def isolated_saves(
+    save_dir: Path,
+    seed_dir: Path | None = None,
+    *,
+    require_explicit_allow: bool = False,
+) -> Iterator[dict[str, Any]]:
+    """Back up `save_dir`, run with a disposable copy, then restore & verify SHA-256.
+
+    Safety invariants:
+    - Never clears `save_dir` until the full backup has been copied and SHA-256 verified.
+    - When `require_explicit_allow=True`, restoration is blocked by default until the caller
+      sets `state["restore_allowed"] = True` after verifying Job teardown and empty process
+      inventory; any exception during execution or inventory unwinds safely without touching
+      `save_dir`.
+    - Preserves `backup_root` by default (even on BaseException / KeyboardInterrupt) and only
+      deletes it after a validated restore (or if `save_dir` was never displaced and is intact).
+    """
     save_dir = save_dir.resolve()
     existed = save_dir.exists()
     before_manifest = _tree_manifest(save_dir)
     backup_root = Path(tempfile.mkdtemp(prefix="ugevr-save-backup-"))
     backup_dir = backup_root / "original"
+    displaced = False
+    created_new = False
     state: dict[str, Any] = {
         "enabled": True,
         "save_dir": str(save_dir),
         "pre_files": len(before_manifest),
         "restored": False,
         "error": None,
+        "backup_preserved": None,
+        "restore_allowed": not require_explicit_allow,
+        "block_restore_reason": None,
     }
     try:
         if existed:
             _copy_tree_contents(save_dir, backup_dir)
+            backup_manifest = _tree_manifest(backup_dir)
+            if backup_manifest != before_manifest:
+                raise OSError("initial save backup manifest mismatch; refusing to displace live saves")
             _clear_dir(save_dir)
+            displaced = True
         else:
             save_dir.mkdir(parents=True, exist_ok=True)
+            created_new = True
         if seed_dir is not None and seed_dir.is_dir():
             _copy_tree_contents(seed_dir, save_dir)
         yield state
     finally:
+        # Default to preserving the verified backup until restore is positively validated.
+        delete_backup = False
         try:
-            if existed:
-                _clear_dir(save_dir)
-                if backup_dir.exists():
-                    _copy_tree_contents(backup_dir, save_dir)
-            elif save_dir.exists():
-                shutil.rmtree(save_dir)
-            after_manifest = _tree_manifest(save_dir)
-            if after_manifest == before_manifest and (save_dir.exists() == existed):
-                state["restored"] = True
+            block_reason = state.get("block_restore_reason")
+            if not displaced and not created_new:
+                # Live saves were never cleared or created; leave save_dir untouched.
+                after_manifest = _tree_manifest(save_dir)
+                if after_manifest == before_manifest and (save_dir.exists() == existed):
+                    state["restored"] = True
+                    delete_backup = True
+                else:
+                    state["error"] = "save directory changed before displacement completed"
+            elif block_reason:
+                state["error"] = f"save restore blocked: {block_reason}"
+            elif not state.get("restore_allowed"):
+                state["error"] = "save restore blocked: post-run teardown/inventory check did not complete"
             else:
-                state["error"] = "save directory manifest mismatch after restore"
+                if existed:
+                    _clear_dir(save_dir)
+                    if backup_dir.exists():
+                        _copy_tree_contents(backup_dir, save_dir)
+                elif save_dir.exists():
+                    shutil.rmtree(save_dir)
+                after_manifest = _tree_manifest(save_dir)
+                if after_manifest == before_manifest and (save_dir.exists() == existed):
+                    state["restored"] = True
+                    delete_backup = True
+                else:
+                    state["error"] = "save directory manifest mismatch after restore"
         except OSError as exc:
             state["error"] = f"save restore failed: {exc}"
         finally:
-            shutil.rmtree(backup_root, ignore_errors=True)
+            if delete_backup:
+                shutil.rmtree(backup_root, ignore_errors=True)
+            elif backup_root.exists():
+                state["backup_preserved"] = str(backup_root)
 
 
 def purge_raw_dumps(artifact_dir: Path) -> dict[str, int]:
@@ -142,7 +187,11 @@ def purge_raw_dumps(artifact_dir: Path) -> dict[str, int]:
 
 
 def find_stray_processes(names: Sequence[str]) -> list[str]:
-    """Return any watched process names currently running."""
+    """Return any watched process names currently running.
+
+    Raises OSError if the OS process inventory command exits nonzero so callers
+    never mistake a failed scan for an empty process list.
+    """
     wanted = {n.lower() for n in names if n.strip()}
     if not wanted:
         return []
@@ -154,12 +203,18 @@ def find_stray_processes(names: Sequence[str]) -> list[str]:
             text=True,
             check=False,
         )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise OSError(f"tasklist process inventory failed (exit {proc.returncode}): {detail}")
         for line in proc.stdout.splitlines():
             parts = [p.strip().strip('"') for p in line.split(",")]
             if parts and parts[0].lower() in wanted:
                 found.add(parts[0])
     else:
         proc = subprocess.run(["ps", "-A", "-o", "comm="], capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise OSError(f"ps process inventory failed (exit {proc.returncode}): {detail}")
         for line in proc.stdout.splitlines():
             name = line.strip()
             if name.lower() in wanted:
@@ -178,6 +233,9 @@ def _run_in_job_object(argv: Sequence[str], cwd: Path, timeout_s: int) -> dict[s
     error: str | None = None
 
     if os.name == "nt":
+        import msvcrt
+        import threading
+
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
         class _IO_COUNTERS(ctypes.Structure):
@@ -209,12 +267,112 @@ def _run_in_job_object(argv: Sequence[str], cwd: Path, timeout_s: int) -> dict[s
                 ("PeakJobMemoryUsed", ctypes.c_size_t),
             ]
 
+        class _BASIC_ACCOUNTING(ctypes.Structure):
+            _fields_ = [
+                ("TotalUserTime", ctypes.c_int64),
+                ("TotalKernelTime", ctypes.c_int64),
+                ("ThisPeriodTotalUserTime", ctypes.c_int64),
+                ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+                ("TotalPageFaultCount", wintypes.DWORD),
+                ("TotalProcesses", wintypes.DWORD),
+                ("ActiveProcesses", wintypes.DWORD),
+                ("TotalTerminatedProcesses", wintypes.DWORD),
+            ]
+
+        class _SECURITY_ATTRIBUTES(ctypes.Structure):
+            _fields_ = [
+                ("nLength", wintypes.DWORD),
+                ("lpSecurityDescriptor", wintypes.LPVOID),
+                ("bInheritHandle", wintypes.BOOL),
+            ]
+
+        class _STARTUPINFOW(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("lpReserved", wintypes.LPWSTR),
+                ("lpDesktop", wintypes.LPWSTR),
+                ("lpTitle", wintypes.LPWSTR),
+                ("dwX", wintypes.DWORD),
+                ("dwY", wintypes.DWORD),
+                ("dwXSize", wintypes.DWORD),
+                ("dwYSize", wintypes.DWORD),
+                ("dwXCountChars", wintypes.DWORD),
+                ("dwYCountChars", wintypes.DWORD),
+                ("dwFillAttribute", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD),
+                ("wShowWindow", wintypes.WORD),
+                ("cbReserved2", wintypes.WORD),
+                ("lpReserved2", ctypes.c_void_p),
+                ("hStdInput", wintypes.HANDLE),
+                ("hStdOutput", wintypes.HANDLE),
+                ("hStdError", wintypes.HANDLE),
+            ]
+
+        class _PROCESS_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("hProcess", wintypes.HANDLE),
+                ("hThread", wintypes.HANDLE),
+                ("dwProcessId", wintypes.DWORD),
+                ("dwThreadId", wintypes.DWORD),
+            ]
+
+        kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.QueryInformationJobObject.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)
+        ]
+        kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.TerminateJobObject.restype = wintypes.BOOL
+        kernel32.CreatePipe.argtypes = [
+            ctypes.POINTER(wintypes.HANDLE), ctypes.POINTER(wintypes.HANDLE),
+            ctypes.POINTER(_SECURITY_ATTRIBUTES), wintypes.DWORD,
+        ]
+        kernel32.CreatePipe.restype = wintypes.BOOL
+        kernel32.SetHandleInformation.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD]
+        kernel32.SetHandleInformation.restype = wintypes.BOOL
+        kernel32.CreateProcessW.argtypes = [
+            wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.LPVOID, wintypes.LPVOID,
+            wintypes.BOOL, wintypes.DWORD, wintypes.LPVOID, wintypes.LPCWSTR,
+            ctypes.POINTER(_STARTUPINFOW), ctypes.POINTER(_PROCESS_INFORMATION),
+        ]
+        kernel32.CreateProcessW.restype = wintypes.BOOL
+        kernel32.ResumeThread.argtypes = [wintypes.HANDLE]
+        kernel32.ResumeThread.restype = wintypes.DWORD
+        kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.TerminateProcess.restype = wintypes.BOOL
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+        JobObjectBasicAccountingInformation = 1
         JobObjectExtendedLimitInformation = 9
+        CREATE_SUSPENDED = 0x00000004
+        STARTF_USESTDHANDLES = 0x00000100
+        HANDLE_FLAG_INHERIT = 0x00000001
+        WAIT_OBJECT_0 = 0x00000000
+        WAIT_TIMEOUT = 0x00000102
 
         job = kernel32.CreateJobObjectW(None, None)
         if not job:
             raise OSError(f"CreateJobObjectW failed: {ctypes.get_last_error()}")
+
+        read_pipe = wintypes.HANDLE()
+        write_pipe = wintypes.HANDLE()
+        pi = _PROCESS_INFORMATION()
+        proc_started = False
+        read_chunks: list[bytes] = []
+        reader_thread: threading.Thread | None = None
+        read_fd: int | None = None
+
         try:
             info = _EXTENDED_LIMIT()
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -223,28 +381,129 @@ def _run_in_job_object(argv: Sequence[str], cwd: Path, timeout_s: int) -> dict[s
             ):
                 raise OSError(f"SetInformationJobObject failed: {ctypes.get_last_error()}")
 
-            proc = subprocess.Popen(
-                list(argv),
-                cwd=str(cwd),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+            sa = _SECURITY_ATTRIBUTES(ctypes.sizeof(_SECURITY_ATTRIBUTES), None, True)
+            if not kernel32.CreatePipe(ctypes.byref(read_pipe), ctypes.byref(write_pipe), ctypes.byref(sa), 0):
+                raise OSError(f"CreatePipe failed: {ctypes.get_last_error()}")
+            if not kernel32.SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0):
+                raise OSError(f"SetHandleInformation failed: {ctypes.get_last_error()}")
+
+            si = _STARTUPINFOW()
+            si.cb = ctypes.sizeof(_STARTUPINFOW)
+            si.dwFlags = STARTF_USESTDHANDLES
+            si.hStdInput = None
+            si.hStdOutput = write_pipe
+            si.hStdError = write_pipe
+
+            cmdline = ctypes.create_unicode_buffer(subprocess.list2cmdline(list(argv)))
+            created = kernel32.CreateProcessW(
+                None,
+                cmdline,
+                None,
+                None,
+                True,
+                CREATE_SUSPENDED,
+                None,
+                str(cwd),
+                ctypes.byref(si),
+                ctypes.byref(pi),
             )
-            kernel32.AssignProcessToJobObject(job, int(proc._handle))
-            try:
-                output, _ = proc.communicate(timeout=timeout_s)
-                exit_code = int(proc.returncode)
-            except subprocess.TimeoutExpired:
+            if not created:
+                raise OSError(f"CreateProcessW failed: {ctypes.get_last_error()}")
+            proc_started = True
+
+            # Parent no longer needs the child's write end of the pipe.
+            kernel32.CloseHandle(write_pipe)
+            write_pipe = wintypes.HANDLE()
+
+            # Atomically bind the suspended process to the Job Object before any instruction runs.
+            if not kernel32.AssignProcessToJobObject(job, pi.hProcess):
+                assign_err = ctypes.get_last_error()
+                kernel32.TerminateProcess(pi.hProcess, 1)
+                raise OSError(f"AssignProcessToJobObject failed: {assign_err}")
+
+            read_fd = msvcrt.open_osfhandle(int(read_pipe.value), os.O_RDONLY)
+            read_pipe = wintypes.HANDLE()  # ownership transferred to read_fd
+
+            def _drain_pipe(fd: int) -> None:
+                try:
+                    while True:
+                        chunk = os.read(fd, 8192)
+                        if not chunk:
+                            break
+                        read_chunks.append(chunk)
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+
+            reader_thread = threading.Thread(target=_drain_pipe, args=(read_fd,), daemon=True)
+            reader_thread.start()
+            read_fd = None
+
+            if kernel32.ResumeThread(pi.hThread) == 0xFFFFFFFF:
+                resume_err = ctypes.get_last_error()
+                kernel32.TerminateJobObject(job, 1)
+                raise OSError(f"ResumeThread failed: {resume_err}")
+
+            wait_ms = max(1, int(timeout_s * 1000))
+            wait_res = kernel32.WaitForSingleObject(pi.hProcess, wait_ms)
+            if wait_res == WAIT_TIMEOUT:
                 timed_out = True
                 kernel32.TerminateJobObject(job, 1)
-                output, _ = proc.communicate(timeout=10)
+                kernel32.WaitForSingleObject(pi.hProcess, 10_000)
                 error = f"timed out after {timeout_s}s"
+            elif wait_res == WAIT_OBJECT_0:
+                code = wintypes.DWORD()
+                if kernel32.GetExitCodeProcess(pi.hProcess, ctypes.byref(code)):
+                    exit_code = int(code.value)
+                else:
+                    error = f"GetExitCodeProcess failed: {ctypes.get_last_error()}"
+            else:
+                error = f"WaitForSingleObject failed: {wait_res} (last_error={ctypes.get_last_error()})"
+        except OSError as exc:
+            error = str(exc)
         finally:
+            if write_pipe.value:
+                kernel32.CloseHandle(write_pipe)
+            if read_pipe.value:
+                kernel32.CloseHandle(read_pipe)
+            if read_fd is not None:
+                try:
+                    os.close(read_fd)
+                except OSError:
+                    pass
+
+            # Terminate any remaining descendants in the Job Object and verify ActiveProcesses == 0.
             kernel32.TerminateJobObject(job, 0)
+            acct = _BASIC_ACCOUNTING()
+            ret_len = wintypes.DWORD()
+            drained = False
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if kernel32.QueryInformationJobObject(
+                    job, JobObjectBasicAccountingInformation, ctypes.byref(acct), ctypes.sizeof(acct), ctypes.byref(ret_len)
+                ):
+                    if acct.ActiveProcesses == 0:
+                        drained = True
+                        break
+                time.sleep(0.05)
+
+            if proc_started:
+                if pi.hThread:
+                    kernel32.CloseHandle(pi.hThread)
+                if pi.hProcess:
+                    kernel32.CloseHandle(pi.hProcess)
             kernel32.CloseHandle(job)
-            teardown_ok = True
+
+            if reader_thread is not None:
+                reader_thread.join(timeout=2.0)
+            output = b"".join(read_chunks).decode("utf-8", errors="replace")
+            teardown_ok = drained
+            if not drained and error is None:
+                error = f"Job Object failed to drain (ActiveProcesses={acct.ActiveProcesses})"
     else:
         proc = subprocess.Popen(
             list(argv),
@@ -272,7 +531,29 @@ def _run_in_job_object(argv: Sequence[str], cwd: Path, timeout_s: int) -> dict[s
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            teardown_ok = True
+            except OSError:
+                pass
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            drained = False
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    try:
+                        os.killpg(proc.pid, 0)
+                    except ProcessLookupError:
+                        drained = True
+                        break
+                    except PermissionError:
+                        # Process group still has a live member we cannot signal.
+                        pass
+                time.sleep(0.05)
+            teardown_ok = drained
+            if not drained and error is None:
+                error = f"POSIX process group {proc.pid} failed to drain"
 
     return {
         "exit_code": exit_code,
@@ -463,35 +744,75 @@ def run_gpu_job(
             "errors": [str(claim_payload.get("error", "claim did not grant GPU lease"))],
         }
 
-    # 3. Execute under disposable save isolation + Win32 Job Object teardown
-    run_res: dict[str, Any] = {}
+    # 3. Execute under disposable save isolation + Win32 Job Object teardown.
+    # Restore is blocked by default until positive Job accounting + empty stray inventory pass.
+    run_res: dict[str, Any] = {
+        "ok": False,
+        "exit_code": None,
+        "timed_out": False,
+        "duration_s": 0.0,
+        "teardown_method": "win32_job_object" if os.name == "nt" else "posix_process_group",
+        "teardown_ok": False,
+        "error": None,
+        "output_tail": "",
+    }
     metrics_data: Any = None
     save_state: dict[str, Any] | None = None
+    stray: list[str] = []
+    stray_error: str | None = None
 
     @contextmanager
     def _noop() -> Iterator[None]:
         yield None
 
-    save_ctx = isolated_saves(save_dir, save_seed_dir) if save_dir is not None else _noop()
+    save_ctx = (
+        isolated_saves(save_dir, save_seed_dir, require_explicit_allow=True)
+        if save_dir is not None
+        else _noop()
+    )
     with save_ctx as ctx_state:
         save_state = ctx_state
-        run_res = _run_in_job_object(command, cwd=repo, timeout_s=timeout_s)
+        try:
+            run_res = _run_in_job_object(command, cwd=repo, timeout_s=timeout_s)
+        except Exception as exc:
+            run_res["error"] = f"runner failed: {exc}"
+            if ctx_state is not None:
+                ctx_state["block_restore_reason"] = run_res["error"]
+        else:
+            try:
+                stray = find_stray_processes(watch_processes)
+            except OSError as exc:
+                stray_error = str(exc)
+            if ctx_state is not None:
+                block_reasons: list[str] = []
+                if not run_res["teardown_ok"]:
+                    block_reasons.append("Job Object teardown did not drain")
+                if stray_error:
+                    block_reasons.append(stray_error)
+                if stray:
+                    block_reasons.append(f"stray processes remain: {', '.join(stray)}")
+                if block_reasons:
+                    ctx_state["block_restore_reason"] = "; ".join(block_reasons)
+                else:
+                    ctx_state["restore_allowed"] = True
 
     rails["teardown_method"] = run_res["teardown_method"]
     rails["teardown_ok"] = run_res["teardown_ok"]
     if not run_res["ok"]:
         errors.append(run_res["error"] or f"command exited {run_res['exit_code']}")
 
-    if save_state is not None:
-        rails["save_restored"] = bool(save_state["restored"])
-        if not save_state["restored"]:
-            errors.append(save_state.get("error") or "save restoration failed")
-
-    # 4. Verify zero stray processes
-    stray = find_stray_processes(watch_processes)
     rails["stray_processes"] = stray
+    if stray_error:
+        errors.append(stray_error)
     if stray:
         errors.append(f"stray processes remain: {', '.join(stray)}")
+
+    if save_state is not None:
+        rails["save_restored"] = bool(save_state["restored"])
+        if save_state.get("backup_preserved"):
+            rails["backup_preserved"] = save_state["backup_preserved"]
+        if not save_state["restored"]:
+            errors.append(save_state.get("error") or "save restoration failed")
 
     # 5. Read metrics if provided, then purge raw .bmp/.depth/.raw dumps
     if metrics_json is not None and metrics_json.is_file():
@@ -507,6 +828,7 @@ def run_gpu_job(
         bool(rails["teardown_ok"])
         and (rails["save_restored"] in (True, "skipped"))
         and not stray
+        and stray_error is None
     )
     all_ok = bool(run_res["ok"]) and cleanup_ok and not errors
 
