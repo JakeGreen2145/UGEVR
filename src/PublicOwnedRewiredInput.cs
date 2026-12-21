@@ -365,7 +365,8 @@ namespace Ugevr
             bool found=false;
             foreach(object item in items)
             {
-                if(++count>limit) throw new InvalidOperationException("Public collection query bound exceeded.");
+                if(item==null || count==limit) throw new InvalidOperationException("Public collection bound/null exceeded.");
+                ++count;
                 if(System.Object.ReferenceEquals(item,target)) found=true;
             }
             return found;
