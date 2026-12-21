@@ -339,6 +339,50 @@ static class Program
         Assert(vignette.active && !neutralizer.IsInScope, "Scope 2 properly restored on its own Dispose");
     }
 
+    sealed class ReentrantVignetteBehaviour
+    {
+        bool state = true;
+        public Action OnRestore;
+        public bool enabled
+        {
+            get => state;
+            set
+            {
+                state = value;
+                if (value && OnRestore != null) OnRestore();
+            }
+        }
+    }
+
+    static void TestReentrantCallbackDuringRestoreIsGuarded()
+    {
+        var first = new MoonSRP.MoonVignetteBehaviour { enabled = true };
+        var reentrant = new ReentrantVignetteBehaviour();
+        var neutralizer = new PostFxNeutralizer(PostFxHazardKind.DefaultVrBreaking);
+        neutralizer.RegisterTarget(first);
+        neutralizer.RegisterTarget(reentrant);
+
+        bool beginBlocked = false;
+        bool clearBlocked = false;
+        reentrant.OnRestore = () =>
+        {
+            try { neutralizer.BeginScope(); }
+            catch (InvalidOperationException) { beginBlocked = true; }
+            try { neutralizer.Clear(); }
+            catch (InvalidOperationException) { clearBlocked = true; }
+        };
+
+        using (neutralizer.BeginScope())
+        {
+            Assert(!first.enabled && !reentrant.enabled, "Both suppressed");
+        }
+
+        Assert(beginBlocked, "Re-entrant BeginScope() blocked while EndScopeCore() is still restoring");
+        Assert(clearBlocked, "Re-entrant Clear() blocked while EndScopeCore() is still restoring");
+        Assert(!neutralizer.IsInScope, "inScope released after EndScopeCore() finished");
+        Assert(first.enabled && reentrant.enabled, "Both entries restored cleanly");
+    }
+
     static int Main()
     {
         TestSignatureCatalogAndFalsePositiveSafety();
@@ -347,8 +391,9 @@ static class Program
         TestThrowingSetterRollsBackMutatedAndPriorEntries();
         TestIndependentReverseOrderRestoreAndCombinedFailure();
         TestStaleCopiedScopeCannotEndLaterScope();
+        TestReentrantCallbackDuringRestoreIsGuarded();
         TestZeroAllocationHotPath();
-        Console.WriteLine("PostFxNeutralizer tests passed (URP/HDRP/PPv2/CustomSRP/Material + exception/stale-scope safety + 0 B hot-path allocations).");
+        Console.WriteLine("PostFxNeutralizer tests passed (URP/HDRP/PPv2/CustomSRP/Material + exception/stale-scope/reentrancy safety + 0 B hot-path allocations).");
         return 0;
     }
 }

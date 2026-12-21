@@ -576,6 +576,7 @@ namespace Ugevr
 
         PostFxHazardKind enabledMask;
         bool inScope;
+        bool endingScope;
         long scopeGeneration;
 
         public PostFxSignatureCatalog Catalog => catalog;
@@ -767,65 +768,74 @@ namespace Ugevr
 
         Exception EndScopeCore()
         {
-            if (!inScope) return null;
-            inScope = false;
+            if (!inScope || endingScope) return null;
+            endingScope = true;
 
             Exception firstCleanupException = null;
 
-            // Restore in strict reverse acquisition order (material params, then toggles),
-            // isolating each entry so one throwing restore never skips remaining entries.
-            for (int i = materialParams.Count - 1; i >= 0; --i)
+            try
             {
-                var entry = materialParams[i];
-                if (!entry.SuppressedInScope) continue;
-                entry.SuppressedInScope = false;
-                materialParams[i] = entry;
-
-                try
+                // Restore in strict reverse acquisition order (material params, then toggles),
+                // keeping inScope = true throughout so re-entrant callbacks cannot call
+                // BeginScope() or Clear() while the loops are iterating.
+                for (int i = materialParams.Count - 1; i >= 0; --i)
                 {
-                    if (entry.Material.GetFloat(entry.PropertyName) != 0f)
+                    var entry = materialParams[i];
+                    if (!entry.SuppressedInScope) continue;
+                    entry.SuppressedInScope = false;
+                    materialParams[i] = entry;
+
+                    try
                     {
-                        entry.GameMutated = true;
-                        materialParams[i] = entry;
+                        if (entry.Material.GetFloat(entry.PropertyName) != 0f)
+                        {
+                            entry.GameMutated = true;
+                            materialParams[i] = entry;
+                        }
+                        else
+                        {
+                            entry.Material.SetFloat(entry.PropertyName, entry.SavedValue);
+                        }
                     }
-                    else
+                    catch (Exception ex)
                     {
-                        entry.Material.SetFloat(entry.PropertyName, entry.SavedValue);
+                        if (firstCleanupException == null)
+                            firstCleanupException = ex;
                     }
                 }
-                catch (Exception ex)
+
+                for (int i = toggles.Count - 1; i >= 0; --i)
                 {
-                    if (firstCleanupException == null)
-                        firstCleanupException = ex;
+                    var entry = toggles[i];
+                    if (!entry.SuppressedInScope) continue;
+                    entry.SuppressedInScope = false;
+                    toggles[i] = entry;
+
+                    try
+                    {
+                        // If the game externally re-enabled the effect during the render pass,
+                        // relinquish ownership permanently instead of clobbering the game's state.
+                        if (entry.Accessor.GetActive(entry.Target))
+                        {
+                            entry.GameMutated = true;
+                            toggles[i] = entry;
+                        }
+                        else
+                        {
+                            entry.Accessor.SetActive(entry.Target, true);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        if (firstCleanupException == null)
+                            firstCleanupException = ex;
+                    }
                 }
             }
-
-            for (int i = toggles.Count - 1; i >= 0; --i)
+            finally
             {
-                var entry = toggles[i];
-                if (!entry.SuppressedInScope) continue;
-                entry.SuppressedInScope = false;
-                toggles[i] = entry;
-
-                try
-                {
-                    // If the game externally re-enabled the effect during the render pass,
-                    // relinquish ownership permanently instead of clobbering the game's state.
-                    if (entry.Accessor.GetActive(entry.Target))
-                    {
-                        entry.GameMutated = true;
-                        toggles[i] = entry;
-                    }
-                    else
-                    {
-                        entry.Accessor.SetActive(entry.Target, true);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    if (firstCleanupException == null)
-                        firstCleanupException = ex;
-                }
+                endingScope = false;
+                inScope = false;
             }
 
             return firstCleanupException;
