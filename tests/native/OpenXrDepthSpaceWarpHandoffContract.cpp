@@ -85,22 +85,34 @@ void TestWarpSpaceWarpConversionAndOpenXrChaining() {
     D3D11SpaceWarpMotionConverter converter;
     Check(converter.Initialize(device.Get()), "Converter Initialize");
 
-    // 1. First frame without prevDepth -> succeeds with dz=0 and outFrameSkip=true.
+    // 1. Default fail-closed: even with prevDepth provided, if hasVerifiedSameSurfaceDepthHistory
+    //    is false (default), converter MUST set outFrameSkip=true and NOT claim SpaceWarpRgba16F!
+    MotionVectorCaptureDescriptor mvUnverified{};
+    bool unverifiedSkip = false;
+    SpaceWarpConvertOptions opts{}; // hasVerifiedSameSurfaceDepthHistory == false by default
+    Check(converter.Convert(device.Get(), ctx.Get(), mvTex.Get(), currDepth.Get(), prevDepth.Get(),
+                            swArray.Get(), 0, opts, mvUnverified, unverifiedSkip),
+          "Unverified history convert succeeds in fail-closed mode");
+    Check(unverifiedSkip, "Unverified depth history sets outFrameSkip=true");
+    Check(mvUnverified.encoding == MotionVectorEncoding::Unknown && !IsSpaceWarpCompatibleMotion(mvUnverified),
+          "Unverified depth history does NOT claim SpaceWarpRgba16F");
+
+    // 1b. Missing prevDepth with verified flag still fails closed (outFrameSkip=true, Unknown).
+    opts.hasVerifiedSameSurfaceDepthHistory = true;
     MotionVectorCaptureDescriptor mvFirst{};
     bool firstSkip = false;
-    SpaceWarpConvertOptions opts{};
     Check(converter.Convert(device.Get(), ctx.Get(), mvTex.Get(), currDepth.Get(), nullptr,
                             swArray.Get(), 0, opts, mvFirst, firstSkip), "First-frame convert without prevDepth");
     Check(firstSkip, "First frame without prevDepth signals frameSkip=true");
-    Check(IsSpaceWarpCompatibleMotion(mvFirst), "Converted descriptor is SpaceWarp-compatible");
+    Check(!IsSpaceWarpCompatibleMotion(mvFirst), "First frame without prevDepth does not claim SpaceWarpRgba16F");
 
-    // 2. Second frame with prevDepth -> computes exact RGB NDC delta (0.25, 0.50, 0.25, 0.0) on slice 1!
+    // 2. Verified continuous same-surface depth history -> computes exact RGB NDC delta (0.25, 0.50, 0.10, 0.0) on slice 1!
     MotionVectorCaptureDescriptor mvSecond{};
     bool secondSkip = true;
     Check(converter.Convert(device.Get(), ctx.Get(), mvTex.Get(), currDepth.Get(), prevDepth.Get(),
-                            swArray.Get(), 1, opts, mvSecond, secondSkip), "Second-frame convert with prevDepth");
-    Check(!secondSkip, "Second frame with prevDepth signals frameSkip=false");
-    Check(IsSpaceWarpCompatibleMotion(mvSecond), "Second converted descriptor is SpaceWarp-compatible");
+                            swArray.Get(), 1, opts, mvSecond, secondSkip), "Second-frame convert with verified prevDepth");
+    Check(!secondSkip, "Verified depth history signals frameSkip=false");
+    Check(IsSpaceWarpCompatibleMotion(mvSecond), "Verified converted descriptor is SpaceWarp-compatible");
 
     // Verify Unity immediate-context viewport was restored untouched!
     UINT vpCount = 1;

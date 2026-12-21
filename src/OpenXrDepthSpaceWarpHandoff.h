@@ -14,6 +14,10 @@ struct SpaceWarpConvertOptions {
     float scaleX = 2.0f;           // UV [0,1] delta -> NDC [-1,1] delta
     float scaleY = 2.0f;
     float maxDepthDelta = 0.15f;   // Reject disocclusion jumps |currZ - prevZ| > maxDepthDelta -> dz = 0
+    // Fail-closed by default: caller/pipeline must explicitly attest continuous
+    // same-surface depth history (no camera cut/teleport/unverified reprojection)
+    // before the output is marked SpaceWarpRgba16F with outFrameSkip = false.
+    bool hasVerifiedSameSurfaceDepthHistory = false;
 };
 
 // Converts Unity 2-channel screen-space motion vectors (RG16F/RG32F/RG16_SNORM)

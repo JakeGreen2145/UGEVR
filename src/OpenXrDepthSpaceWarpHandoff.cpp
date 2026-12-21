@@ -260,13 +260,15 @@ bool D3D11SpaceWarpMotionConverter::Convert(
     }
     if (FAILED(device->CreateRenderTargetView(destRgba16f, &rtvDesc, &dstRtv))) return false;
 
+    const bool verifiedHistory = options.hasVerifiedSameSurfaceDepthHistory && usePrevDepth;
+
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(deferred_->Map(paramsCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
     ConvertParams params{};
     params.scaleX = options.scaleX;
     params.scaleY = options.flipY ? -options.scaleY : options.scaleY;
     params.signMul = options.invertMotionSign ? -1.0f : 1.0f;
-    params.hasPrevDepth = usePrevDepth ? 1.0f : 0.0f;
+    params.hasPrevDepth = verifiedHistory ? 1.0f : 0.0f;
     params.invWidth = 1.0f / static_cast<float>(dstDesc.Width);
     params.invHeight = 1.0f / static_cast<float>(dstDesc.Height);
     params.maxDepthDelta = options.maxDepthDelta;
@@ -274,7 +276,7 @@ bool D3D11SpaceWarpMotionConverter::Convert(
     deferred_->Unmap(paramsCb_.Get(), 0);
 
     deferred_->CopySubresourceRegion(currDepthScratch_.Get(), 0, 0, 0, 0, currDepth, 0, nullptr);
-    if (usePrevDepth) {
+    if (verifiedHistory) {
         deferred_->CopySubresourceRegion(prevDepthScratch_.Get(), 0, 0, 0, 0, prevDepth, 0, nullptr);
     }
 
@@ -289,7 +291,7 @@ bool D3D11SpaceWarpMotionConverter::Convert(
     ID3D11ShaderResourceView* srvs[3] = {
         mvSrv.Get(),
         currDepthSrv_.Get(),
-        usePrevDepth ? prevDepthSrv_.Get() : currDepthSrv_.Get(),
+        verifiedHistory ? prevDepthSrv_.Get() : currDepthSrv_.Get(),
     };
     deferred_->PSSetShaderResources(0, 3, srvs);
     deferred_->OMSetRenderTargets(1, dstRtv.GetAddressOf(), nullptr);
@@ -315,11 +317,15 @@ bool D3D11SpaceWarpMotionConverter::Convert(
     outDescriptor.target.sampleCount = 1;
     outDescriptor.target.dxgiFormat = static_cast<uint32_t>(DXGI_FORMAT_R16G16B16A16_FLOAT);
     outDescriptor.target.bindFlags = ugevr::depth::BindRenderTarget | ugevr::depth::BindShaderResource;
-    outDescriptor.encoding = ugevr::depth::MotionVectorEncoding::SpaceWarpRgba16F;
+    // Only mark as verified SpaceWarpRgba16F when same-surface depth history is
+    // explicitly verified; otherwise fail-closed (Unknown + outFrameSkip = true).
+    outDescriptor.encoding = verifiedHistory
+        ? ugevr::depth::MotionVectorEncoding::SpaceWarpRgba16F
+        : ugevr::depth::MotionVectorEncoding::Unknown;
     outDescriptor.scaleX = options.scaleX;
     outDescriptor.scaleY = options.scaleY;
     outDescriptor.valid = 1;
-    outFrameSkip = !usePrevDepth;
+    outFrameSkip = !verifiedHistory;
     return true;
 }
 
