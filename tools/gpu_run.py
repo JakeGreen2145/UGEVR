@@ -18,6 +18,7 @@ from ctypes import wintypes
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -45,9 +46,9 @@ def _as_float(value: Any) -> float | None:
         return None
     try:
         num = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    if num != num or num in (float("inf"), float("-inf")):
+    if not math.isfinite(num):
         return None
     return num
 
@@ -55,9 +56,17 @@ def _as_float(value: Any) -> float | None:
 def _as_int(value: Any) -> int | None:
     if isinstance(value, bool) or value is None:
         return None
-    try:
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            return None
         return int(value)
-    except (TypeError, ValueError):
+    try:
+        if isinstance(value, str):
+            return int(value.strip())
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -115,14 +124,46 @@ def _has_percentiles(frame_time: dict[str, Any] | None) -> bool:
     )
 
 
+def _snapshot_artifact_files(artifact_dir: Path | None) -> dict[Path, tuple[int, int]]:
+    """Snapshot (mtime_ns, size) of candidate frame-time files before a run starts."""
+    snapshot: dict[Path, tuple[int, int]] = {}
+    if artifact_dir is None or not artifact_dir.is_dir():
+        return snapshot
+    for path in artifact_dir.rglob("*"):
+        if not path.is_file():
+            continue
+        if path.name == FRAME_TIME_METRICS_FILENAME or path.suffix.lower() in {".log", ".txt"}:
+            try:
+                st = path.stat()
+                snapshot[path.resolve()] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                continue
+    return snapshot
+
+
+def _is_fresh_artifact(path: Path, pre_run_snapshot: dict[Path, tuple[int, int]] | None) -> bool:
+    if pre_run_snapshot is None:
+        return True
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    prev = pre_run_snapshot.get(path.resolve())
+    if prev is None:
+        return True
+    return (st.st_mtime_ns, st.st_size) != prev
+
+
 def extract_frame_time_baseline(
     *,
     metrics_data: Any = None,
     artifact_dir: Path | None = None,
+    run_metrics_path: Path | None = None,
+    pre_run_snapshot: dict[Path, tuple[int, int]] | None = None,
     command_output: str = "",
     preparsed_output: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Extract normalized FPS / frame-time baseline metrics from run artifacts or logs."""
+    """Extract normalized FPS / frame-time baseline metrics from current-run artifacts or logs."""
     fallback_metrics: dict[str, Any] | None = None
 
     if isinstance(metrics_data, dict):
@@ -135,13 +176,34 @@ def extract_frame_time_baseline(
             return direct
         fallback_metrics = direct
 
+    # 1. Run-specific metrics file exported via UGEVR_FRAME_TIME_METRICS_PATH.
+    if run_metrics_path is not None and run_metrics_path.is_file():
+        try:
+            payload = json.loads(run_metrics_path.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError):
+            payload = None
+        source = (
+            run_metrics_path.relative_to(artifact_dir).as_posix()
+            if artifact_dir is not None and artifact_dir in run_metrics_path.parents
+            else run_metrics_path.name
+        )
+        normalized = _normalize_frame_time(payload, source=source)
+        if normalized is not None:
+            return normalized
+
+    # 2. Current-run stdout/stderr (always belongs to this run; preferred over generic files).
+    from_stdout = preparsed_output if preparsed_output is not None else parse_frame_time_log(command_output, source="stdout")
+    if from_stdout is not None:
+        return from_stdout
+
+    # 3. Freshly created/updated default frame-time-baseline.json under artifact_dir.
     if artifact_dir is not None and artifact_dir.is_dir():
         candidates: list[Path] = []
         root_file = artifact_dir / FRAME_TIME_METRICS_FILENAME
-        if root_file.is_file():
+        if root_file.is_file() and _is_fresh_artifact(root_file, pre_run_snapshot):
             candidates.append(root_file)
         for path in sorted(artifact_dir.rglob(FRAME_TIME_METRICS_FILENAME)):
-            if path.is_file() and path not in candidates:
+            if path.is_file() and path not in candidates and _is_fresh_artifact(path, pre_run_snapshot):
                 candidates.append(path)
         for candidate in candidates:
             try:
@@ -152,13 +214,12 @@ def extract_frame_time_baseline(
             if normalized is not None:
                 return normalized
 
-    from_stdout = preparsed_output if preparsed_output is not None else parse_frame_time_log(command_output, source="stdout")
-    if from_stdout is not None:
-        return from_stdout
-
-    if artifact_dir is not None and artifact_dir.is_dir():
+        # 4. Freshly created/updated .log/.txt files under artifact_dir.
         log_files = sorted(
-            (p for p in artifact_dir.rglob("*") if p.is_file() and p.suffix.lower() in {".log", ".txt"}),
+            (
+                p for p in artifact_dir.rglob("*")
+                if p.is_file() and p.suffix.lower() in {".log", ".txt"} and _is_fresh_artifact(p, pre_run_snapshot)
+            ),
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
@@ -942,12 +1003,18 @@ def run_gpu_job(
         yield None
 
     child_env: dict[str, str] | None = None
+    run_frame_time_path: Path | None = None
+    pre_run_artifact_snapshot = _snapshot_artifact_files(artifact_dir)
     if artifact_dir is not None:
+        safe_req = re.sub(r"[^A-Za-z0-9_.-]+", "_", req_id)
+        run_frame_time_path = artifact_dir.resolve() / f"frame-time-baseline-{safe_req}.json"
+        if run_frame_time_path.exists():
+            try:
+                run_frame_time_path.unlink()
+            except OSError:
+                pass
         child_env = os.environ.copy()
-        child_env.setdefault(
-            FRAME_TIME_METRICS_ENV,
-            str(artifact_dir.resolve() / FRAME_TIME_METRICS_FILENAME),
-        )
+        child_env.setdefault(FRAME_TIME_METRICS_ENV, str(run_frame_time_path))
 
     save_ctx = (
         isolated_saves(save_dir, save_seed_dir, require_explicit_allow=True)
@@ -1005,11 +1072,17 @@ def run_gpu_job(
         except (OSError, json.JSONDecodeError) as exc:
             errors.append(f"failed reading metrics JSON: {exc}")
 
-    frame_time_data = extract_frame_time_baseline(
-        metrics_data=metrics_data,
-        artifact_dir=artifact_dir,
-        preparsed_output=run_res.get("frame_time_from_output"),
-    )
+    frame_time_data: dict[str, Any] | None = None
+    try:
+        frame_time_data = extract_frame_time_baseline(
+            metrics_data=metrics_data,
+            artifact_dir=artifact_dir,
+            run_metrics_path=run_frame_time_path,
+            pre_run_snapshot=pre_run_artifact_snapshot,
+            preparsed_output=run_res.get("frame_time_from_output"),
+        )
+    except Exception as exc:
+        errors.append(f"failed extracting frame-time baseline: {exc}")
 
     if artifact_dir is not None and not keep_raw:
         rails["raw_purged"] = purge_raw_dumps(artifact_dir)

@@ -390,6 +390,80 @@ class GpuRunTests(unittest.TestCase):
             md,
         )
 
+    def test_non_finite_sample_count_never_strands_gpu_lease(self):
+        art = self.root / "ft-nonfinite"
+        art.mkdir()
+        metrics_file = art / "metrics.json"
+        # JSON allows 1e999 in Python's json.loads (parsed as float('inf')).
+        metrics_file.write_text(
+            '{"fps": 90.0, "avg_ms": 11.11, "p50_ms": 11.0, "p95_ms": 12.0, "p99_ms": 13.0, "sample_count": 1e999}',
+            encoding="utf-8",
+        )
+        self.assertIsNone(gpu_run._as_int(float("inf")))
+        self.assertIsNone(gpu_run._as_int(float("nan")))
+        self.assertIsNone(gpu_run._as_int(1e999))
+
+        report = gpu_run.run_gpu_job(
+            repo=self.repo,
+            command=[sys.executable, "-c", "print('ok')"],
+            request_id="gpu-nonfinite-1",
+            game_dir=self.game_copy,
+            artifact_dir=art,
+            metrics_json=metrics_file,
+            queue_path=self.queue_path,
+        )
+        self.assertTrue(report["ok"], report)
+        self.assertFalse(report["lease_held"])
+        self.assertIsNotNone(report["frame_time"])
+        self.assertIsNone(report["frame_time"]["sample_count"])
+        queue_state = json.loads(self.queue_path.read_text(encoding="utf-8"))
+        self.assertIsNone(queue_state["lease"])
+
+    def test_reused_artifact_dir_ignores_stale_baseline_and_prefers_current_run(self):
+        art = self.root / "ft-reused"
+        art.mkdir()
+        # Pre-existing stale baseline and log from an earlier run in the same directory.
+        (art / "frame-time-baseline.json").write_text(
+            json.dumps({
+                "fps": 30.0, "avg_ms": 33.33, "p50_ms": 33.0, "p95_ms": 35.0, "p99_ms": 40.0, "sample_count": 50,
+            }),
+            encoding="utf-8",
+        )
+        (art / "LogOutput.log").write_text(
+            "FRAME_TIME_BASELINE sample_count=50 fps=30.00 avg_ms=33.33 p50_ms=33.00 p95_ms=35.00 p99_ms=40.00\n",
+            encoding="utf-8",
+        )
+
+        # Case 1: New run emits no frame-time data -> must NOT attribute stale 30 FPS.
+        report_none = gpu_run.run_gpu_job(
+            repo=self.repo,
+            command=[sys.executable, "-c", "print('no metrics')"],
+            request_id="gpu-reused-none",
+            game_dir=self.game_copy,
+            artifact_dir=art,
+            queue_path=self.queue_path,
+        )
+        self.assertTrue(report_none["ok"], report_none)
+        self.assertIsNone(report_none["frame_time"])
+
+        # Case 2: New run emits current stdout FRAME_TIME_BASELINE -> must attribute 90 FPS, not stale 30 FPS.
+        report_stdout = gpu_run.run_gpu_job(
+            repo=self.repo,
+            command=[
+                sys.executable,
+                "-c",
+                "print('FRAME_TIME_BASELINE sample_count=120 fps=90.00 avg_ms=11.11 p50_ms=11.00 p95_ms=11.90 p99_ms=12.50')",
+            ],
+            request_id="gpu-reused-stdout",
+            game_dir=self.game_copy,
+            artifact_dir=art,
+            queue_path=self.queue_path,
+        )
+        self.assertTrue(report_stdout["ok"], report_stdout)
+        self.assertIsNotNone(report_stdout["frame_time"])
+        self.assertEqual(report_stdout["frame_time"]["fps"], 90.0)
+        self.assertEqual(report_stdout["frame_time"]["source"], "stdout")
+
 
 if __name__ == "__main__":
     unittest.main()
