@@ -24,8 +24,17 @@ struct D3D12Instance::State : detail::InstanceCore<D3D12Graphics> {
 
 thread_local D3D12Instance::State* D3D12Instance::retired = nullptr;
 
-D3D12Instance::D3D12Instance(uint64_t& lastGeneration)
-    : counter(lastGeneration), state(std::make_unique<State>()) {}
+bool D3D12Instance::IsDepthHandoffEnvEnabled() noexcept {
+    wchar_t value[8]{};
+    const DWORD len = GetEnvironmentVariableW(L"UGEVR_OPENXR_DEPTH_HANDOFF", value, static_cast<DWORD>(std::size(value)));
+    return len == 1 && value[0] == L'1';
+}
+
+D3D12Instance::D3D12Instance(uint64_t& lastGeneration, bool requestDepthHandoff)
+    : counter(lastGeneration), state(std::make_unique<State>()) {
+    state->requestDepth = requestDepthHandoff;
+    state->requestSpaceWarp = requestDepthHandoff;
+}
 
 D3D12Instance::~D3D12Instance() {
     // Transfer the whole ownership chain without allocating during shutdown.
@@ -63,7 +72,8 @@ bool D3D12Instance::CreateSession(ID3D12Device* device, ID3D12CommandQueue* queu
     if (!state->status.ready || state->session) return false;
     auto& session = state->session.emplace(state->api, counter);
     return session.Create(state->instance, state->system, device, queue,
-                          state->status.width, state->status.height, format);
+                          state->status.width, state->status.height, format,
+                          state->depthEnabled, state->spaceWarpEnabled);
 }
 
 bool D3D12Instance::AttachInput(std::unique_ptr<SessionInput> input) noexcept {

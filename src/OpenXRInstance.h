@@ -16,6 +16,7 @@ struct InstanceStatus {
     DWORD loaderError = ERROR_SUCCESS;
     uint32_t width = 0, height = 0;
     bool ready = false, stopped = false;
+    bool depthEnabled = false, spaceWarpEnabled = false;
 };
 
 namespace detail {
@@ -64,6 +65,8 @@ struct InstanceCore {
     typename Graphics::Dispatch api{};
     bool requestDepth = false;
     bool depthEnabled = false;
+    bool requestSpaceWarp = false;
+    bool spaceWarpEnabled = false;
 
     InstanceCore() = default;
     InstanceCore(const InstanceCore&) = delete;
@@ -132,26 +135,37 @@ struct InstanceCore {
         PFN_xrCreateInstance create{};
         if (!bind(extensions, "xrEnumerateInstanceExtensionProperties") ||
             !bind(create, "xrCreateInstance")) return false;
-        const char* names[] = {Graphics::extension, XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME};
+        const char* enabledNames[3]{};
         bool graphicsFound = false;
+        depthEnabled = false;
+        spaceWarpEnabled = false;
         auto result = Require(XrExtensionProperties{XR_TYPE_EXTENSION_PROPERTIES},
             [&](uint32_t n, uint32_t* count, XrExtensionProperties* out) {
                 return extensions(nullptr, n, count, out);
             }, [&](const auto& p) {
-                if (std::strncmp(p.extensionName, names[0], XR_MAX_EXTENSION_NAME_SIZE) == 0)
+                if (std::strncmp(p.extensionName, Graphics::extension, XR_MAX_EXTENSION_NAME_SIZE) == 0)
                     graphicsFound = true;
-                if (requestDepth && std::strncmp(p.extensionName, names[1], XR_MAX_EXTENSION_NAME_SIZE) == 0)
+                if (requestDepth && std::strncmp(p.extensionName, XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME, XR_MAX_EXTENSION_NAME_SIZE) == 0)
                     depthEnabled = true;
-                return graphicsFound && (!requestDepth || depthEnabled);
+                if (requestSpaceWarp && std::strncmp(p.extensionName, XR_FB_SPACE_WARP_EXTENSION_NAME, XR_MAX_EXTENSION_NAME_SIZE) == 0)
+                    spaceWarpEnabled = true;
+                return graphicsFound && (!requestDepth || depthEnabled) && (!requestSpaceWarp || spaceWarpEnabled);
             }, XR_ERROR_EXTENSION_NOT_PRESENT);
-        // Depth is optional. A runtime with only the graphics extension stays color-only.
+        // Depth and SpaceWarp are optional. A runtime with only the graphics extension stays color-only.
         if (result == XR_ERROR_EXTENSION_NOT_PRESENT && graphicsFound) result = XR_SUCCESS;
         if (result != XR_SUCCESS) return Fail("xrEnumerateInstanceExtensionProperties", result);
 
+        uint32_t enabledCount = 0;
+        enabledNames[enabledCount++] = Graphics::extension;
+        if (depthEnabled) enabledNames[enabledCount++] = XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME;
+        if (spaceWarpEnabled) enabledNames[enabledCount++] = XR_FB_SPACE_WARP_EXTENSION_NAME;
+        status.depthEnabled = depthEnabled;
+        status.spaceWarpEnabled = spaceWarpEnabled;
+
         XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
         info.applicationInfo = {"UGEVR", 1, "", 0, XR_API_VERSION_1_0};
-        info.enabledExtensionCount = depthEnabled ? 2 : 1;
-        info.enabledExtensionNames = names;
+        info.enabledExtensionCount = enabledCount;
+        info.enabledExtensionNames = enabledNames;
         XrInstance handle{};
         result = create(&info, &handle);
         if (XR_SUCCEEDED(result)) instance = handle;

@@ -31,6 +31,8 @@ struct D3D12SessionStatus {
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
     std::optional<d3d12::Result> fence;
     bool stopped = false;
+    bool depthExtensionEnabled = false;
+    bool spaceWarpExtensionEnabled = false;
     D3D12Restart restart = D3D12Restart::None;
     D3D12Stage reason = D3D12Stage::None;
     std::optional<XrResult> failure, destroyColor, destroySpace, destroySession, destroyInput, endSession;
@@ -46,7 +48,9 @@ public:
     D3D12Session& operator=(const D3D12Session&) = delete;
 
     [[nodiscard]] bool Create(XrInstance, XrSystemId, ID3D12Device*, ID3D12CommandQueue*, uint32_t width,
-                              uint32_t height, DXGI_FORMAT);
+                              uint32_t height, DXGI_FORMAT,
+                              bool depthExtensionEnabled = false,
+                              bool spaceWarpExtensionEnabled = false);
     [[nodiscard]] bool AttachInput(std::unique_ptr<SessionInput>) noexcept;
     [[nodiscard]] XrResult SampleInput(const Frame&) noexcept;
     void FailInput(const Frame&, XrResult) noexcept;
