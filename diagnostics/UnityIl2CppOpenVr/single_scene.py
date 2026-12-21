@@ -113,8 +113,25 @@ def manifest_files(root):
     return files
 
 
+def inventory_paths(packet):
+    """Match Assert-SteamVRDriverInventory.ps1 before starting the private monitor."""
+    scope = Path(packet["scope"])
+    config = Path(packet["settings"]).parent
+    log = Path(packet["logDirectory"]) / "vrserver.txt"
+    providers = packet["externalDriverDirectories"]
+    require(len(providers) == 1, "Expected one diagnostic driver")
+    provider = Path(providers[0])
+    # Windows Path equality folds case. The reader checks the actual config parent case-sensitively.
+    require(re.fullmatch(r"openvr-[a-f0-9]{32}", scope.name) and
+            config.parent.name == scope.name and config == scope / "config" and
+            log == scope / "logs/vrserver.txt" and provider.name.casefold() == "driver",
+            "Expected private openvr-<32 lowercase hex> scope, sibling config/logs and diagnostic driver")
+    return config, log, provider / "bin/win64/driver_unityvrtest.dll"
+
+
 def static_inputs(packet, *, fresh):
     check_space()
+    inventory_paths(packet)
     runtime = exact_x(packet["derivedRuntime"])
     scope = exact_x(packet["scope"])
     logs = exact_x(packet["logDirectory"])
@@ -217,15 +234,14 @@ def private_roles(win, job, runtime):
 
 
 def inventory(packet, original, *, completed=False):
-    server_log = Path(packet["logDirectory"]) / "vrserver.txt"
+    config, server_log, driver = inventory_paths(packet)
     values = dict(
         UGEVR_AUDIT_SCRIPT=packet["inventoryReader"]["path"],
         UGEVR_AUDIT_LOG=str(server_log),
         UGEVR_AUDIT_PID=str(original["server"]["pid"]),
-        UGEVR_AUDIT_CONFIG=str(Path(packet["settings"]).parent),
+        UGEVR_AUDIT_CONFIG=str(config),
         UGEVR_AUDIT_RUNTIME=packet["derivedRuntime"],
-        UGEVR_AUDIT_DRIVER=str(Path(packet["externalDriverDirectories"][0]) /
-                               "bin/win64/driver_unityvrtest.dll"),
+        UGEVR_AUDIT_DRIVER=str(driver),
         UGEVR_AUDIT_FINISHED=file_sha(server_log) if completed else "",
     )
     command = (

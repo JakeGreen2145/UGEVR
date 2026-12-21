@@ -11,6 +11,11 @@ runtime packet before running it. Supply the original build and child evidence
 and independently compare the installed SteamVR baseline before and after the
 run. Keep the supervisor alive until its original Jobs are reconciled.
 
+Use a fresh directory named `openvr-` followed by exactly 32 lowercase
+hexadecimal digits. Keep `config/steamvr.vrsettings` and `logs/vrserver.txt`
+under that same directory. The sole provider directory must end in `driver`.
+The offline check enforces the live inventory reader's path rules.
+
 ## Scene contract
 
 The activation binds the runtime packet, this supervisor and `scene_job.py`

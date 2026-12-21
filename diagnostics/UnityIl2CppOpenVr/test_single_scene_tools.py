@@ -12,6 +12,30 @@ import single_scene
 
 
 class SceneProfileTest(unittest.TestCase):
+    def test_inventory_reader_layout_before_runtime_access(self):
+        scope = Path("X:/private") / ("openvr-" + "a0" * 16)
+
+        def packet(base):
+            return dict(scope=str(base), settings=str(base / "config/steamvr.vrsettings"),
+                        logDirectory=str(base / "logs"), externalDriverDirectories=["X:/hmd/driver"])
+
+        valid = packet(scope)
+        self.assertEqual(single_scene.inventory_paths(valid), (
+            scope / "config", scope / "logs/vrserver.txt", Path("X:/hmd/driver/bin/win64/driver_unityvrtest.dll")))
+        invalid = [packet(scope.with_name(name)) for name in (
+            "openvr-mono-scene-41748f56-r2", "openvr-integrated-a5cdfc5d", scope.name.upper(),
+            scope.name[:-1], scope.name + "0", "openvr-" + "g"*32)]
+        invalid.extend([dict(valid, settings=str(scope / "other/steamvr.vrsettings")),
+                        dict(valid, settings=valid["settings"].upper()),
+                        dict(valid, logDirectory="X:/other/logs"),
+                        dict(valid, externalDriverDirectories=["X:/hmd/other"])])
+        for item in invalid:
+            with self.subTest(item=item), patch.object(single_scene, "check_space"), patch.object(
+                    single_scene, "exact_x") as access, self.assertRaisesRegex(RuntimeError, "private openvr"):
+                single_scene.static_inputs(item, fresh=True)
+            access.assert_not_called()
+
+
     def check_profile(self, profile):
         exe, graphics, flag, bridge = single_scene.SCENE_PROFILES[profile]
         runtime = Path("X:/runtime")
