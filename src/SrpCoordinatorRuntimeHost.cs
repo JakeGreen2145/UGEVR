@@ -240,6 +240,7 @@ namespace Ugevr
         readonly PostFxNeutralizer postFx;
         readonly SrpVolumePostFxScanner volumeScanner;
         readonly SrpRendererFeatureScanner rendererFeatureScanner;
+        readonly SrpHdrpFrameSettingsScanner hdrpFrameSettingsScanner;
         readonly SrpLightFingerprintProvider lightFingerprintProvider;
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
         readonly List<MonoBehaviour> scratchBehaviours = new List<MonoBehaviour>(16);
@@ -262,6 +263,7 @@ namespace Ugevr
         bool hasScannedCamera;
         SrpVolumeScanSummary lastVolumeScan;
         SrpRendererFeatureScanSummary lastRendererFeatureScan;
+        SrpHdrpFrameSettingsScanSummary lastHdrpFrameSettingsScan;
         ISrpRightEyeCullConsumer activeRightEyeCullConsumer;
         UnityShadowCascadeSink activeUnityShadowSink;
 
@@ -272,6 +274,7 @@ namespace Ugevr
         public SrpLightFingerprintProvider LightFingerprintProvider => lightFingerprintProvider;
         public SrpVolumeScanSummary LastVolumeScan => lastVolumeScan;
         public SrpRendererFeatureScanSummary LastRendererFeatureScan => lastRendererFeatureScan;
+        public SrpHdrpFrameSettingsScanSummary LastHdrpFrameSettingsScan => lastHdrpFrameSettingsScan;
         public bool Faulted => faulted;
         public bool Active => !disposed && !faulted && config.Enabled;
 
@@ -302,6 +305,17 @@ namespace Ugevr
             postFx.CountActiveSuppressedByKind(PostFxTargetKind.RendererFeature) > 0 &&
             postFx.GetReport().GameMutatedCount == 0;
 
+        // Diagnostic indicator: true only when at least one HDRP FrameSettings hazard bit
+        // is actually suppressed inside the current eye scope without mutations.
+        public bool HasActiveHdrpFrameSettingsNeutralization =>
+            Active &&
+            lastHdrpFrameSettingsScan.Succeeded &&
+            coordinator.IsEyeActive &&
+            postFx != null &&
+            postFx.IsInScope &&
+            postFx.CountActiveSuppressedByKind(PostFxTargetKind.HdrpFrameSettings) > 0 &&
+            postFx.GetReport().GameMutatedCount == 0;
+
         public string LastFaultMessage { get; private set; }
 
         public static SrpCoordinatorRuntimeHost CreateForUnity(
@@ -314,8 +328,9 @@ namespace Ugevr
             var chokepoint = SrpDispatchChokepoint.CreateForUnity();
             var scanner = config.NeutralizePostFx ? SrpVolumePostFxScanner.CreateForUnity() : null;
             var featureScanner = config.NeutralizePostFx ? SrpRendererFeatureScanner.CreateForUnity() : null;
+            var hdrpScanner = config.NeutralizePostFx ? SrpHdrpFrameSettingsScanner.CreateForUnity() : null;
             var lightProvider = config.StereoShadowReuse ? SrpLightFingerprintProvider.CreateForUnity() : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, lightProvider, logWarning, logInfo, checkpointIntervalPairs);
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, lightProvider, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -326,11 +341,12 @@ namespace Ugevr
             SrpLightFingerprintProvider lightFingerprintProvider = null,
             SrpRendererFeatureScanner rendererFeatureScanner = null,
             Action<string> logInfo = null,
-            int checkpointIntervalPairs = 120)
+            int checkpointIntervalPairs = 120,
+            SrpHdrpFrameSettingsScanner hdrpFrameSettingsScanner = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = new SrpDispatchChokepoint(targets);
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, lightFingerprintProvider, logWarning, logInfo, checkpointIntervalPairs);
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, lightFingerprintProvider, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         SrpCoordinatorRuntimeHost(
@@ -338,6 +354,7 @@ namespace Ugevr
             SrpDispatchChokepoint chokepoint,
             SrpVolumePostFxScanner volumeScanner,
             SrpRendererFeatureScanner rendererFeatureScanner,
+            SrpHdrpFrameSettingsScanner hdrpFrameSettingsScanner,
             SrpLightFingerprintProvider lightFingerprintProvider,
             Action<string> logWarning,
             Action<string> logInfo,
@@ -346,6 +363,7 @@ namespace Ugevr
             this.config = config;
             this.volumeScanner = volumeScanner;
             this.rendererFeatureScanner = rendererFeatureScanner;
+            this.hdrpFrameSettingsScanner = hdrpFrameSettingsScanner;
             this.lightFingerprintProvider = lightFingerprintProvider;
             this.logWarning = logWarning;
             this.logInfo = logInfo;
@@ -567,7 +585,8 @@ namespace Ugevr
                 rollbackCount,
                 faultCount,
                 choke.EventCount,
-                choke.PipelineChangeCount);
+                choke.PipelineChangeCount,
+                lastHdrpFrameSettingsScan.TargetsRegistered);
             return true;
         }
 
@@ -711,6 +730,10 @@ namespace Ugevr
             lastRendererFeatureScan = rendererFeatureScanner != null
                 ? rendererFeatureScanner.ScanAndRegister(camera, postFx)
                 : default(SrpRendererFeatureScanSummary);
+
+            lastHdrpFrameSettingsScan = hdrpFrameSettingsScanner != null
+                ? hdrpFrameSettingsScanner.ScanAndRegister(camera, postFx)
+                : default(SrpHdrpFrameSettingsScanSummary);
         }
 
         public void InvalidatePostFxScan()
@@ -718,6 +741,7 @@ namespace Ugevr
             hasScannedCamera = false;
             lastVolumeScan = default(SrpVolumeScanSummary);
             lastRendererFeatureScan = default(SrpRendererFeatureScanSummary);
+            lastHdrpFrameSettingsScan = default(SrpHdrpFrameSettingsScanSummary);
         }
 
         void TripFault(string stage, Exception ex)
@@ -731,6 +755,7 @@ namespace Ugevr
             ReleaseActiveShadowCapture();
             lastVolumeScan = default(SrpVolumeScanSummary);
             lastRendererFeatureScan = default(SrpRendererFeatureScanSummary);
+            lastHdrpFrameSettingsScan = default(SrpHdrpFrameSettingsScanSummary);
             LastFaultMessage = stage + ": " + ex.Message;
             try { coordinator.Dispose(); }
             catch { }
