@@ -215,6 +215,9 @@ def extract_frame_time_baseline(
                 return normalized
 
         # 4. Freshly created/updated .log/.txt files under artifact_dir.
+        # For pre-existing log files that were appended to during this run, read
+        # only the newly appended bytes from the pre-run byte offset so old lines
+        # cannot be misattributed to the current run.
         log_files = sorted(
             (
                 p for p in artifact_dir.rglob("*")
@@ -225,7 +228,15 @@ def extract_frame_time_baseline(
         )
         for log_file in log_files:
             try:
-                text = log_file.read_text(encoding="utf-8-sig", errors="replace")
+                prev = pre_run_snapshot.get(log_file.resolve()) if pre_run_snapshot is not None else None
+                prev_size = prev[1] if prev is not None else 0
+                cur_size = log_file.stat().st_size
+                start_offset = prev_size if (prev_size > 0 and cur_size >= prev_size) else 0
+                with log_file.open("rb") as handle:
+                    if start_offset > 0:
+                        handle.seek(start_offset)
+                    raw_bytes = handle.read()
+                text = raw_bytes.decode("utf-8-sig", errors="replace")
             except OSError:
                 continue
             parsed = parse_frame_time_log(text, source=log_file.relative_to(artifact_dir).as_posix())

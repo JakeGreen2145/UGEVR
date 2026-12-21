@@ -464,6 +464,41 @@ class GpuRunTests(unittest.TestCase):
         self.assertEqual(report_stdout["frame_time"]["fps"], 90.0)
         self.assertEqual(report_stdout["frame_time"]["source"], "stdout")
 
+        # Case 3: New run appends an unrelated line to the pre-existing log file -> must NOT attribute old 30 FPS.
+        log_path = art / "LogOutput.log"
+        report_append_noise = gpu_run.run_gpu_job(
+            repo=self.repo,
+            command=[
+                sys.executable,
+                "-c",
+                f"open({str(log_path)!r}, 'a', encoding='utf-8').write('unrelated runtime line\\n')",
+            ],
+            request_id="gpu-reused-append-noise",
+            game_dir=self.game_copy,
+            artifact_dir=art,
+            queue_path=self.queue_path,
+        )
+        self.assertTrue(report_append_noise["ok"], report_append_noise)
+        self.assertIsNone(report_append_noise["frame_time"])
+
+        # Case 4: New run appends a fresh FRAME_TIME_BASELINE to the same log file -> must attribute 120 FPS.
+        report_append_fresh = gpu_run.run_gpu_job(
+            repo=self.repo,
+            command=[
+                sys.executable,
+                "-c",
+                f"open({str(log_path)!r}, 'a', encoding='utf-8').write("
+                "'FRAME_TIME_BASELINE sample_count=240 fps=120.00 avg_ms=8.33 p50_ms=8.30 p95_ms=8.90 p99_ms=9.40\\n')",
+            ],
+            request_id="gpu-reused-append-fresh",
+            game_dir=self.game_copy,
+            artifact_dir=art,
+            queue_path=self.queue_path,
+        )
+        self.assertTrue(report_append_fresh["ok"], report_append_fresh)
+        self.assertIsNotNone(report_append_fresh["frame_time"])
+        self.assertEqual(report_append_fresh["frame_time"]["fps"], 120.0)
+
 
 if __name__ == "__main__":
     unittest.main()
