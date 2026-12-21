@@ -79,11 +79,21 @@ int main() {
           "Diagnostics reflect active 6DOF suppression masks");
     Check(diag.pendingRawInputEvents >= 1u, "KeyboardMouseOnly queued RawInput W event");
 
-    // 4. Reset restores fail-closed Disabled state and clears 6DOF suppression.
+    // 4. Reset restores fail-closed Disabled state, clears 6DOF suppression, and
+    //    forgets the cached VR controller sample so re-enabling does not replay held inputs.
     reset();
     Check(readDiag(&diag) == UGEVR_INPUT_OK && diag.profile == 0u &&
           diag.activeXInputSuppressionMask == 0u && diag.activeRawInputSuppressionMask == 0u,
           "Reset restores Disabled profile and clears suppression masks");
+    const uint64_t pendingAfterReset = diag.pendingRawInputEvents;
+
+    // Re-enable KeyboardMouseOnly without feeding a new VR controller sample:
+    // the previously held left stick (W) and right trigger (LMB) must NOT replay.
+    Check(setProfile(UGEVR_INPUT_ABI_VERSION, 2u) == UGEVR_INPUT_OK, "Re-enable KeyboardMouseOnly after Reset");
+    Check(readDiag(&diag) == UGEVR_INPUT_OK && diag.profile == 2u, "Diagnostics report re-enabled profile");
+    Check(diag.pendingRawInputEvents == pendingAfterReset,
+          "Re-enabling after Reset without a fresh sample does not replay held inputs");
+    reset();
 
     FreeLibrary(mod);
     std::printf("UniversalNativeInputAbiContract: ALL PASSED\n");

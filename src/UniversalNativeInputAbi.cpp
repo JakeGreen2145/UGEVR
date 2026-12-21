@@ -140,10 +140,7 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrInput_ReadDiagnostics(
 
 extern "C" __declspec(dllexport) void __cdecl UgevrInput_Reset() noexcept {
     try {
-        UniversalInputConfig cfg{};
-        cfg.profile = UniversalInputRoutingProfile::Disabled;
-        Coordinator().Configure(cfg);
-        Coordinator().SetSixDofOwnership(SixDofAttachmentOwnership{});
+        Coordinator().Reset();
     } catch (...) {
     }
 }
