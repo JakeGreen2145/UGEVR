@@ -13,6 +13,9 @@ public:
     static SessionDispatch& Dispatch(D3D11Instance& xr) noexcept { return xr.core.api; }
     static XrInstance Instance(const D3D11Instance& xr) noexcept { return xr.core.instance; }
     static void StopSession(D3D11Instance& xr) noexcept { if (xr.session) xr.session->Stop(); }
+    static void AllowRuntimeSharedColorCopy(D3D11Instance& xr) noexcept {
+        xr.session->binding.runtimeSharedColorCopy = true;
+    }
     static RunningStereo Stereo(const D3D11Instance& xr) noexcept {
         return xr.session ? xr.session->binding : RunningStereo{};
     }
@@ -399,6 +402,7 @@ bool OpenGraph() {
         return InitRefused(failure ? SessionFailureCall(failure->reason) : "CreateSession",
                            failure ? failure->failure.value_or(XR_ERROR_RUNTIME_FAILURE) : XR_ERROR_RUNTIME_FAILURE);
     }
+    if (steamXR && !srp) DirectSimulatorAccess::AllowRuntimeSharedColorCopy(*instance);
     const auto selectedFormat = DirectSimulatorAccess::Stereo(*instance).format;
     if (!srp && !renderer.Create(device.Get(), status.width, status.height, selectedFormat))
         return InitRefused("D3D11 eye target creation", XR_SUCCESS, 0, renderer.createResult);

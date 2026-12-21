@@ -201,7 +201,7 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
         }
     }
     transfer = CopyStereoD3D11(owner.device, eyes.left, eyes.right, target, eyes.encoding,
-        owner.format, owner.fallback != SceneColor::Exact ? &conversion : nullptr);
+        owner.format, owner.fallback != SceneColor::Exact ? &conversion : nullptr, owner.runtimeSharedColorCopy);
     if (transfer != TransferResult::CopiesIssued) return false;
     if (owner.depth) {
         const auto& z = eyes.depth;

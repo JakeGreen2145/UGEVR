@@ -59,6 +59,6 @@ bool MatchesStorage(DXGI_FORMAT storage, DXGI_FORMAT negotiated) noexcept;
 [[nodiscard]] TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice,
     ID3D11Texture2D* left, ID3D11Texture2D* right, ID3D11Texture2D* waitedImage,
     EyeEncoding encoding = EyeEncoding::Typed, DXGI_FORMAT negotiated = DXGI_FORMAT_UNKNOWN,
-    SrgbTransfer* conversion = nullptr) noexcept;
+    SrgbTransfer* conversion = nullptr, bool runtimeSharedColorCopy = false) noexcept;
 
 }
