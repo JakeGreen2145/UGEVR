@@ -184,6 +184,13 @@ RenderRequest UNITY_INTERFACE_API UgevrD3D12OpenVR(const OpenVRFrame* frame, con
     return frame && pair ? Request(frame->generation, pair, frame, host) : RenderRequest{};
 }
 
+OpenVRBinding UNITY_INTERFACE_API UgevrD3D12OpenVRBinding(uint64_t generation) {
+    std::lock_guard lock(mutex);
+    if (!generation || generation != status.generation || !adapter || stopped || xr ||
+        status.retirementRequired || !adapter->Device() || !adapter->Queue()) return {};
+    return {adapter->Device(), adapter->Queue()};
+}
+
 OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome() {
     std::lock_guard lock(mutex);
     return outcome;

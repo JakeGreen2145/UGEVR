@@ -23,6 +23,12 @@ struct OpenVROwner {
     bool (*retired)(void*, OpenVRFrame);
 };
 
+// Opaque identities, borrowed only for comparison by the host.
+struct OpenVRBinding {
+    ID3D12Device* device;
+    ID3D12CommandQueue* queue;
+};
+
 struct OpenVROutcome {
     OpenVRFrame frame;
     SubmissionStatus status;
@@ -55,5 +61,6 @@ UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12Drain(bool stop);
 UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12OpenVR(
     const ugevr::d3d12::OpenVRFrame* frame, const ugevr::d3d12::Stereo* pair,
     const ugevr::d3d12::OpenVROwner* owner);
+UGEVR_PLUGIN ugevr::d3d12::OpenVRBinding UNITY_INTERFACE_API UgevrD3D12OpenVRBinding(uint64_t generation);
 UGEVR_PLUGIN ugevr::d3d12::OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome();
 #undef UGEVR_PLUGIN

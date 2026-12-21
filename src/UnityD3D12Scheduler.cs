@@ -189,7 +189,12 @@ namespace Ugevr
         {
             if (resources == null) throw new ArgumentNullException("resources");
             if (ReferenceEquals(resources, lease)) return false; // Still owned by the earlier copy.
-            Enter();
+            try { Enter(); }
+            catch
+            {
+                resources.Dispose(); // No native request or Unity callback was issued.
+                throw;
+            }
             try
             {
                 if (stopping || lease != null || generation == 0 || !left.Present || !right.Present ||
