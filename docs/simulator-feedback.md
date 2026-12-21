@@ -431,6 +431,7 @@ during testing. This local guard does not isolate remote services.
 
 Before considering an M5 save transaction, obtain a separate, original
 approval for the dedicated Windows test account and its resolved LocalLow.
+The smoke launcher requires the title-specific approval and its pinned digest before it reads the live save fixture. Steam account ownership and cloud isolation still require separate evidence.
 Keep the approval JSON and reviewed seed staged outside the Windows user
 profile tree. The JSON has five fields:
 
@@ -494,7 +495,7 @@ has changed, preserve both trees for inspection.
 Prerequisites include the simulator driver, Release VRProbe, Python 3.12 with the verifier dependencies, PowerShell 7 for deployment, SteamVR, an extracted development distribution and this workstation's configured external bitmap root. The fixtures directory contains Firewatch and OuterWilds subdirectories. Use the same populated controller storage root as the verified launch. Run only the affected game.
 
 ```powershell
-powershell.exe -NoProfile -File scripts/Invoke-SimulatedSmoke.ps1 -Game Firewatch -Fixtures X:/Projects/UnityVRInjector/test-games -Package dist/UGEVR-smoke130 -Store evidence/matrix129/store
+powershell.exe -NoProfile -File scripts/Invoke-SimulatedSmoke.ps1 -Game Firewatch -Fixtures X:/Projects/UnityVRInjector/test-games -Package dist/UGEVR-smoke130 -Store evidence/matrix129/store -DisposableProfileApproval X:/private/approval.json -DisposableProfileApprovalSha256 <approved-sha256>
 ```
 
 The total Python worker deadline defaults to 600 seconds. Set `-WorkerTimeoutSeconds` to 1–86400 to change it. The clock includes imports, gameplay and audits. Staging, simulator startup and final PowerShell cleanup are measured separately in the overall elapsed time.

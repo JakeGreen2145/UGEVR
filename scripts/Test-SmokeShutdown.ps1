@@ -68,7 +68,11 @@ function Assert-Route($Runner,$Case,$Expected) {
             if ($Case -eq 'nopin') { $null=& "$scripts/Test-HeadsetProfiles.ps1" -Profile quest3 }
             else { $null=& "$scripts/Test-HeadsetProfiles.ps1" -Profile quest3 -ExpectedInputSha256 $expectedPins }
         } else {
-            $out=& "$scripts/Invoke-SimulatedSmoke.ps1" -Game Firewatch -Fixtures $sandbox -Package $sandbox -Store $sandbox
+            $approvalArgs=@{}
+            if ($Case -ne 'noapproval') {
+                $approvalArgs=@{DisposableProfileApproval="$sandbox/approval.json";DisposableProfileApprovalSha256='b'*64}
+            }
+            $out=& "$scripts/Invoke-SimulatedSmoke.ps1" -Game Firewatch -Fixtures $sandbox -Package $sandbox -Store $sandbox @approvalArgs
             $report=$out | ConvertFrom-Json
             $failed=!$report.passed
         }
@@ -149,7 +153,12 @@ if ($case -eq 'partial') { throw 'Failed after token' }
 'startup'
 '@
     Write-Fixture 'scripts/SmokeSaveIsolation.ps1' @'
+function Assert-SmokeDisposableProfile($Game,$Approval,$ApprovalSha256) {
+    if ($Game -ne 'Firewatch' -or $Approval -ne "$sandbox/approval.json" -or
+        $ApprovalSha256 -cne ('b'*64) -or $case -eq 'badapproval') { throw 'Disposable profile refusal' }
+}
 function Invoke-SmokeSaveIsolation($Action,$Game,$Run) {
+    if ($case -in 'noapproval','badapproval') { $events.Add('unexpected-save-read') }
     if ($Action -ne 'preflight') { $events.Add($Action) }
     if ($Action -eq 'prepare' -and $case -eq 'save') { throw 'Fixture refusal' }
     @{fixture='fake';saveHashes=1}
@@ -202,6 +211,8 @@ if ($Runner -eq 'profiles') {
     Assert-Route profiles nopin ''
     Assert-Route profiles pose 'start,Admit,refuse'
     Assert-Route profiles afterpose 'start,Admit,Check,probe'
+    Assert-Route game noapproval ''
+    Assert-Route game badapproval ''
     Assert-Route game save 'start,Admit,prepare,restore,refuse'
     $configured=Join-Path $sandbox 'UGEVR/raw-bmp-root.txt'
     $stamp=Join-Path $sandbox 'UGEVR/raw-bmp-prune.json'
