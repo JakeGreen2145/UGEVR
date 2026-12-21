@@ -8,20 +8,39 @@ namespace Ugevr
     // the desktop projection, including on a failed eye render.
     internal sealed class CameraFieldOfViewScope : IDisposable
     {
-        static readonly System.Reflection.PropertyInfo physical =
-            typeof(Camera).GetProperty("usePhysicalProperties");
-        readonly Camera camera;
-        readonly float original;
+        static readonly Func<Camera, bool> getUsePhysicalProperties = BindPhysicalGetter();
+        Camera camera;
+        float original;
         float expected;
+        bool active;
+
+        static Func<Camera, bool> BindPhysicalGetter()
+        {
+            var property = typeof(Camera).GetProperty("usePhysicalProperties");
+            var getter = property == null ? null : property.GetGetMethod(false);
+            if (getter == null || getter.IsStatic || getter.ReturnType != typeof(bool)) return null;
+            return (Func<Camera, bool>)Delegate.CreateDelegate(typeof(Func<Camera, bool>), getter);
+        }
+
+        public CameraFieldOfViewScope() {}
 
         public CameraFieldOfViewScope(Camera camera)
         {
-            this.camera=camera;
-            if(physical!=null && (bool)physical.GetValue(camera,null))
+            Begin(camera);
+        }
+
+        public CameraFieldOfViewScope Begin(Camera target)
+        {
+            if (active) throw new InvalidOperationException("Nested camera FOV override.");
+            if (getUsePhysicalProperties != null && getUsePhysicalProperties(target))
                 throw new InvalidOperationException("Eye FOV override cannot borrow a physical lens.");
-            original=expected=camera.fieldOfView;
-            if(!(original>0 && original<180))
+            float fov = target.fieldOfView;
+            if (!(fov > 0 && fov < 180))
                 throw new InvalidOperationException("Invalid desktop camera FOV.");
+            camera = target;
+            original = expected = fov;
+            active = true;
+            return this;
         }
 
         public void Apply(EyeFrustum eye)
@@ -40,17 +59,26 @@ namespace Ugevr
 
         void Check()
         {
-            if(camera==null || camera.fieldOfView!=expected)
+            if(!active || camera==null || camera.fieldOfView!=expected)
                 throw new InvalidOperationException("Camera FOV changed outside the eye override.");
         }
 
         public void Dispose()
         {
-            Check();
-            if(expected==original) return;
-            camera.fieldOfView=original;
-            expected=original;
-            Check();
+            if(!active) return;
+            try
+            {
+                Check();
+                if(expected==original) return;
+                camera.fieldOfView=original;
+                expected=original;
+                Check();
+            }
+            finally
+            {
+                active=false;
+                camera=null;
+            }
         }
     }
 }

@@ -205,8 +205,9 @@ internal sealed class SceneEntry
 
     static bool HudVisible(byte[] pixels, uint width, uint height)
     {
-        // The green recenter HUD is away from the center tags and geometry fiducials.
-        int index = checked((int)(((height * 9 / 64) * width + width / 2) * 4));
+        // The source HUD center is y=9/64. OpenVR Submit reverses its V bounds.
+        uint row = height - 1 - height * 9 / 64;
+        int index = checked((int)((row * width + width / 2) * 4));
         return pixels[index] == 0 && pixels[index + 1] == 255 && pixels[index + 2] == 0 &&
             pixels[index + 3] == 255;
     }

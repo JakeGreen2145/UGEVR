@@ -24,8 +24,17 @@ struct D3D12Instance::State : detail::InstanceCore<D3D12Graphics> {
 
 thread_local D3D12Instance::State* D3D12Instance::retired = nullptr;
 
-D3D12Instance::D3D12Instance(uint64_t& lastGeneration)
-    : counter(lastGeneration), state(std::make_unique<State>()) {}
+bool D3D12Instance::IsDepthHandoffEnvEnabled() noexcept {
+    wchar_t value[8]{};
+    const DWORD len = GetEnvironmentVariableW(L"UGEVR_OPENXR_DEPTH_HANDOFF", value, static_cast<DWORD>(std::size(value)));
+    return len == 1 && value[0] == L'1';
+}
+
+D3D12Instance::D3D12Instance(uint64_t& lastGeneration, bool requestDepthHandoff)
+    : counter(lastGeneration), state(std::make_unique<State>()) {
+    state->requestDepth = requestDepthHandoff;
+    state->requestSpaceWarp = requestDepthHandoff;
+}
 
 D3D12Instance::~D3D12Instance() {
     // Transfer the whole ownership chain without allocating during shutdown.
@@ -63,14 +72,35 @@ bool D3D12Instance::CreateSession(ID3D12Device* device, ID3D12CommandQueue* queu
     if (!state->status.ready || state->session) return false;
     auto& session = state->session.emplace(state->api, counter);
     return session.Create(state->instance, state->system, device, queue,
-                          state->status.width, state->status.height, format);
+                          state->status.width, state->status.height, format,
+                          state->depthEnabled, state->spaceWarpEnabled);
+}
+
+bool D3D12Instance::AttachInput(std::unique_ptr<SessionInput> input) noexcept {
+    return state->session && state->session->AttachInput(std::move(input));
+}
+
+XrResult D3D12Instance::SampleInput(const Frame& frame) noexcept {
+    return state->session ? state->session->SampleInput(frame) : XR_ERROR_SESSION_NOT_RUNNING;
+}
+
+void D3D12Instance::FailInput(const Frame& frame, XrResult result) noexcept {
+    if (state->session) state->session->FailInput(frame, result);
+}
+
+bool D3D12Instance::RequestExit(PFN_xrGetInstanceProcAddr get) noexcept {
+    PFN_xrVoidFunction request{};
+    return state->session && get && get(state->instance, "xrRequestExitSession", &request) == XR_SUCCESS &&
+        request && state->session->RequestExit(detail::Function<PFN_xrRequestExitSession>(request));
 }
 
 bool D3D12Instance::Poll() { return state->status.ready && state->session && state->session->Poll(); }
 
-Report D3D12Instance::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& views) noexcept {
+Report D3D12Instance::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& views,
+                              bool* positionTracked) noexcept {
+    if (positionTracked) *positionTracked = false;
     if (!state->session) return {{generation, number, 0}};
-    auto report = state->session->Predict(generation, number, views);
+    auto report = state->session->Predict(generation, number, views, positionTracked);
     return report;
 }
 

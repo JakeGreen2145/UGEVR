@@ -24,24 +24,48 @@ internal static partial class Program
             throw new IOException("Session changed while preparing the preview. Review again.");
 
         preferences.Field("Saved revisions", Display($"global {plan["global_revision"]}, personal {plan["personal_revision"]}"));
-        var fields = plan.Keys.Where(k => k.StartsWith("desired_", StringComparison.Ordinal)).Order().ToArray();
-        if (fields.Length == 0) throw new FormatException("Empty profile plan.");
-        foreach (var key in fields)
+        var liveFields = new List<string>();
+        var restartFields = new List<string>();
+        int desiredCount = 0;
+        foreach (var key in plan.Keys)
         {
+            if (!key.StartsWith("desired_", StringComparison.Ordinal)) continue;
+            desiredCount++;
             var field = key["desired_".Length..];
-            var current = plan["current_" + field];
-            var source = plan[field + "_source"];
-            var change = plan[field + "_pending"] == "true" ? plan[field + "_apply"] : "unchanged";
-            var label = field switch
-            {
-                "spectator_mode" => "Rendering.Spectator",
-                "eye_near_clip_limit_meters" => "Rendering.EyeNearClipLimitMeters",
-                "pose_completion_wait_ms" => "Rendering.PoseCompletionWaitMs",
-                "render_scale" => "Rendering.RenderScale",
-                _ => field.Replace('_', '.')
-            };
-            preferences.Field(Display(label), Display($"current {current}, saved {plan[key]} ({source}, {change})"));
+            var apply = plan[field + "_apply"];
+            if (apply == "live") liveFields.Add(key);
+            else if (apply == "restart") restartFields.Add(key);
         }
+        if (desiredCount == 0) throw new FormatException("Empty profile plan.");
+        liveFields.Sort(StringComparer.Ordinal);
+        restartFields.Sort(StringComparer.Ordinal);
+        void PrintGroup(string heading, List<string> group, bool isRestart)
+        {
+            if (group.Count == 0) return;
+            Console.WriteLine(heading);
+            foreach (var key in group)
+            {
+                var field = key["desired_".Length..];
+                var current = plan["current_" + field];
+                var source = plan[field + "_source"];
+                var pending = plan[field + "_pending"] == "true";
+                var label = field switch
+                {
+                    "spectator_mode" => "Rendering.Spectator",
+                    "eye_near_clip_limit_meters" => "Rendering.EyeNearClipLimitMeters",
+                    "pose_completion_wait_ms" => "Rendering.PoseCompletionWaitMs",
+                    "render_scale" => "Rendering.RenderScale",
+                    _ => field.Replace('_', '.')
+                };
+                var saved = pending
+                    ? isRestart || plan["operation_result"] == "restart_required"
+                        ? "Saved for next launch" : "Saved, awaiting live apply"
+                    : "Saved, matches current session";
+                preferences.Field(Display(label), Display($"Current session {current} | {saved} {plan[key]} ({source})"));
+            }
+        }
+        PrintGroup("Live", liveFields, isRestart: false);
+        PrintGroup("Requires game restart", restartFields, isRestart: true);
         switch (plan["operation_result"])
         {
             case "unchanged":

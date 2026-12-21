@@ -18,6 +18,7 @@ public partial class Injector
         internal readonly V5RenderTransport Transport;
         readonly EngineCallbacks.OpenXRReservation reservation = new EngineCallbacks.OpenXRReservation();
         readonly string loader;
+        readonly SrpCoordinatorRuntimeHost coordinatorHost;
         CameraLifetime selection;
         long token;
         V5CameraBinding eyes;
@@ -26,9 +27,10 @@ public partial class Injector
         internal ulong Revision { get { return eyes == null ? 0 : eyes.Revision; } }
         internal bool Started, Closed;
 
-        internal V5Lease(string path, bool resolve4x, int scaleMilli)
+        internal V5Lease(string path, bool resolve4x, int scaleMilli, SrpCoordinatorRuntimeHost coordinatorHost = null)
         {
             loader = path;
+            this.coordinatorHost = coordinatorHost;
             Transport = new V5RenderTransport(GL.IssuePluginEvent, resolve4x, scaleMilli);
         }
 
@@ -81,7 +83,10 @@ public partial class Injector
                 eyes = new V5CameraBinding(Transport, camera,
                     delegate { return stillOwned() && selection.Valid(token); }, Allocate,
                     delegate(RenderTexture target) { if (target.IsCreated()) target.Release(); Destroy(target); },
-                    delegate { return (int)Screen.fullScreenMode; });
+                    delegate { return (int)Screen.fullScreenMode; })
+                {
+                    CoordinatorHost = coordinatorHost
+                };
                 eyes.Bind(width, height);
             }
             if (!ReferenceEquals(selection.Current, camera)) throw new InvalidOperationException("Desktop camera changed.");
@@ -129,7 +134,8 @@ public partial class Injector
                 throw new NotSupportedException("Requires Unity 2019.4.31f1 x64 Mono Built-in linear D3D12.");
             if (!File.Exists(path) || !File.Exists(plugin)) throw new FileNotFoundException("Missing V5 plugin or explicit loader.");
             RequireV5Ownership();
-            v5 = retainedV5 = new V5Lease(path, resolve4x, scaleMilli);
+            InitializeSrpCoordinator();
+            v5 = retainedV5 = new V5Lease(path, resolve4x, scaleMilli, srpCoordinator);
             v5.Start();
             Logger.LogInfo(resolve4x ? "UGEVR_V5_MONO starting 4x MSAA" : "UGEVR_V5_MONO starting");
         }
@@ -139,6 +145,14 @@ public partial class Injector
             StopV5Mono();
         }
         return true;
+    }
+
+    Func<bool> CreateV5OwnershipCheck(Camera boundCamera)
+    {
+        return delegate {
+            RequireV5Ownership();
+            return ReferenceEquals(SelectCamera(), boundCamera);
+        };
     }
 
     void PumpV5Mono()
@@ -151,10 +165,10 @@ public partial class Injector
             RequireV5Ownership();
             var selected = SelectCamera();
             var previous = v5.Revision;
-            bool retired = v5.Tick(selected, delegate {
-                RequireV5Ownership();
-                return ReferenceEquals(SelectCamera(), selected);
-            });
+            // V5Lease only captures stillOwned when creating its V5CameraBinding.
+            // Keep closure creation in a separate method so C# does not hoist a
+            // display class into PumpV5Mono on steady-state frames.
+            bool retired = v5.Tick(selected, previous != 0 ? null : CreateV5OwnershipCheck(selected));
             if (previous != 0 && v5.Revision != previous)
                 Logger.LogInfo("UGEVR_V5_MONO rebound revision=" + v5.Revision + " pairs=" + v5.Pairs);
             if (v5.Revision != previous)
@@ -196,6 +210,7 @@ public partial class Injector
                 {
                     Logger.LogInfo("UGEVR_V5_MONO drained pairs=" + v5.Pairs);
                     retainedV5 = v5 = null;
+                    DisposeSrpCoordinator();
                     return;
                 }
                 if (v5CleanupTicks > 1 && isActiveAndEnabled) break;

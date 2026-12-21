@@ -39,7 +39,8 @@ public partial class Injector
                 throw new FileNotFoundException("Missing explicit OpenXR loader or packaged D3D11 host.");
             ExistingXr.RequireInactive();
             BindPoseHost();
-            openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true);
+            InitializeSrpCoordinator();
+            openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true) { CoordinatorHost = srpCoordinator };
             StartPairedActions();
             StartOpenXRPoseHost();
             Logger.LogInfo("OpenXR Built-in D3D11 selected. Automatic desktop camera, one unit per metre.");
@@ -106,15 +107,7 @@ public partial class Injector
                 }
                 catch (OpenXRD3D11Scheduler.HostFailed failure) { status = failure.Snapshot; }
             }
-            if (stopXR || restartedXR || !SessionLost(status))
-                throw new InvalidOperationException("OpenXR restart refused. Restart the player. " + status);
-            restartedXR = true;
-            ClosePairedActions(true);
-            ClosePoseHost();
-            Logger.LogInfo("OpenXR session lost. Attempting one replacement. " + status);
-            openXR = openXR.Replace(FlushOpenXR, final => VerifyReplacement(status, final));
-            StartPairedActions();
-            StartOpenXRPoseHost();
+            ReplaceOpenXR(status);
         }
         catch (Exception error)
         {
@@ -128,8 +121,24 @@ public partial class Injector
         }
     }
 
+    // Separate method so the lambda capturing `status` does not hoist a closure
+    // display class allocation to the entry of PumpOpenXR() on every frame.
+    void ReplaceOpenXR(Host.Status status)
+    {
+        if (stopXR || restartedXR || !SessionLost(status))
+            throw new InvalidOperationException("OpenXR restart refused. Restart the player. " + status);
+        restartedXR = true;
+        ClosePairedActions(true);
+        ClosePoseHost();
+        Logger.LogInfo("OpenXR session lost. Attempting one replacement. " + status);
+        openXR = openXR.Replace(FlushOpenXR, final => VerifyReplacement(status, final));
+        StartPairedActions();
+        StartOpenXRPoseHost();
+    }
+
     void StopOpenXR()
     {
+        FlushFrameTimeBaseline(System.Diagnostics.Stopwatch.GetTimestamp(), true);
 #if UGEVR_V5_MONO
         if (v5Selected) { StopV5Mono(); return; }
 #endif
@@ -151,6 +160,8 @@ public partial class Injector
             OpenXRD3D11Host.Status status;
             if (!openXR.Read(out status)) throw new InvalidOperationException("Missing final host status.");
             retainedXR = null;
+            if (openXR != null) openXR.CoordinatorHost = null;
+            DisposeSrpCoordinator();
             LogCleanup(status);
         }
         catch (Exception error) { Logger.LogError("OpenXR cleanup failed. " + error); }

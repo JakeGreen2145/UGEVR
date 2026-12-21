@@ -15,12 +15,24 @@ namespace Ugevr
         const int NodeLimit=8192,ComponentLimit=1024,ComponentsPerNode=32,AncestorLimit=8;
         const int SelectorRootLimit=16,FilteredSubtreeLimit=256,MetadataCacheLimit=256,OutputContextLimit=64;
         static readonly string[] Phases={"snapshot","applied-left","after-render-left","applied-right","after-render-right","direct-restoration","camera-restored-before-rebuild","final-rebuild"};
+        static readonly string[] EmptyStrings=new string[0];
+        static readonly string[] TextNames={"enabled","text","font","fontSize","fontStyle","alignment","supportRichText","resizeTextForBestFit","resizeTextMinSize","resizeTextMaxSize","horizontalOverflow","verticalOverflow","lineSpacing"};
+        static readonly string[] TmpNames={"enabled","text","font","fontSize","fontStyle","alignment","enableAutoSizing","fontSizeMin","fontSizeMax","enableWordWrapping","overflowMode","characterSpacing","wordSpacing","lineSpacing"};
+        static readonly string[] LinearLayoutNames={"enabled","padding","childAlignment","spacing","childControlWidth","childControlHeight","childForceExpandWidth","childForceExpandHeight","childScaleWidth","childScaleHeight"};
+        static readonly string[] GridLayoutNames={"enabled","padding","childAlignment","cellSize","spacing","startCorner","startAxis","constraint","constraintCount"};
+        static readonly string[] ContentSizeFitterNames={"enabled","horizontalFit","verticalFit"};
+        static readonly string[] AspectRatioFitterNames={"enabled","aspectMode","aspectRatio"};
+        static readonly MethodInfo BindGetterMethod=typeof(UiLayoutDiagnostics).GetMethod("BindGetterGeneric",BindingFlags.Static|BindingFlags.NonPublic);
         readonly Dictionary<int,Node> nodes=new Dictionary<int,Node>();
         readonly List<Node> snapshotNodes=new List<Node>();
         readonly List<Entry> entries=new List<Entry>();
+        readonly List<Component> componentBuffer=new List<Component>(16);
+        readonly List<string> typesBuffer=new List<string>(8);
         static readonly Dictionary<Type,Schema> metadata=new Dictionary<Type,Schema>();
         static readonly object metadataLock=new object();
         static readonly Unavailable absentProperty=new Unavailable {Reason="property absent"};
+        static readonly Unavailable queryFailed=new Unavailable {Reason="cached input query failed"};
+        static readonly Unavailable unsupportedValue=new Unavailable {Reason="unsupported cached value type"};
         readonly Dictionary<int,List<Node>> children=new Dictionary<int,List<Node>>();
         readonly List<int> requestedRoots=new List<int>();
         readonly HashSet<int> admitted=new HashSet<int>();
@@ -29,10 +41,10 @@ namespace Ugevr
         string selectorError;
         bool admissionFinished;
         public bool Filtered {get;private set;}
-        sealed class Schema {public string[] Names;public PropertyInfo[] Properties;}
-        sealed class Node {public int Id,Parent;public string Name;public Transform ParentTransform;public RectTransform Rect;public Canvas Root;public string[] Types=new string[0];public readonly List<Entry> Entries=new List<Entry>();}
-        sealed class Entry {public Component Component;public RectTransform Rect;public Canvas Root;public string Type;public int Id;public PropertyInfo[] Properties;public string[] Names;public readonly Sample[] Samples=new Sample[8];}
-        sealed class Sample {public bool Destroyed;public object[] Values;public Vector2 Size;public Vector3 Anchored;public float CanvasScale;public string CanvasMode;}
+        sealed class Schema {public string[] Names;public Func<object,object>[] Getters;}
+        sealed class Node {public int Id,Parent;public string Name;public Transform ParentTransform;public RectTransform Rect;public Canvas Root;public string[] Types=EmptyStrings;public List<Entry> Entries;}
+        sealed class Entry {public Component Component;public RectTransform Rect;public Canvas Root;public string Type;public int Id;public Func<object,object>[] Getters;public string[] Names;public readonly Sample[] Samples=new Sample[8];}
+        struct Sample {public bool Captured,Destroyed;public object[] Values;public Vector2 Size;public Vector3 Anchored;public float CanvasScale;public string CanvasMode;}
         sealed class Asset {public int Id;}
         sealed class Unavailable {public string Reason;}
         public int ComponentCount {get {return entries.Count;}}
@@ -102,21 +114,50 @@ namespace Ugevr
             if(!admitted.Add(node.Id) || node.Rect==null) return;
             try
             {
-                ++inventoryQueries;Component[] components=node.Rect.GetComponents<Component>();
-                var types=new List<string>();
-                for(int i=0;i<components.Length;++i)
+                ++inventoryQueries;componentBuffer.Clear();node.Rect.GetComponents(componentBuffer);
+                typesBuffer.Clear();
+                for(int i=0;i<componentBuffer.Count;++i)
                 {
-                    if(i>=ComponentsPerNode) {droppedComponents+=components.Length-i;break;}
-                    Component component=components[i];if(component==null) continue;
-                    Type type=component.GetType();types.Add(type.FullName);
+                    if(i>=ComponentsPerNode) {droppedComponents+=componentBuffer.Count-i;break;}
+                    Component component=componentBuffer[i];if(component==null) continue;
+                    Type type=component.GetType();typesBuffer.Add(type.FullName);
                     Schema schema=SchemaFor(type);if(schema==null) continue;
                     if(entries.Count>=ComponentLimit) {++droppedComponents;continue;}
-                    var entry=new Entry {Component=component,Rect=node.Rect,Root=node.Root,Type=type.FullName,Id=component.GetInstanceID(),Names=schema.Names,Properties=schema.Properties};
-                    entries.Add(entry);node.Entries.Add(entry);
+                    var entry=new Entry {Component=component,Rect=node.Rect,Root=node.Root,Type=type.FullName,Id=component.GetInstanceID(),Names=schema.Names,Getters=schema.Getters};
+                    entries.Add(entry);
+                    if(node.Entries==null) node.Entries=new List<Entry>(2);
+                    node.Entries.Add(entry);
                 }
-                node.Types=types.ToArray();
+                node.Types=typesBuffer.Count==0?EmptyStrings:typesBuffer.ToArray();
             }
-            catch {++queryErrors;node.Types=new string[0];}
+            catch {++queryErrors;node.Types=EmptyStrings;}
+            finally {componentBuffer.Clear();typesBuffer.Clear();}
+        }
+        static Func<object,object> BindGetter(Type instanceType,PropertyInfo property)
+        {
+            MethodInfo getter=property.GetGetMethod(false);
+            if(getter==null || getter.IsStatic) return delegate(object target) { return property.GetValue(target,null); };
+            try
+            {
+                var binder=BindGetterMethod.MakeGenericMethod(instanceType,getter.ReturnType);
+                return (Func<object,object>)binder.Invoke(null,new object[]{getter});
+            }
+            catch { return delegate(object target) { return property.GetValue(target,null); }; }
+        }
+        static Func<object,object> BindGetterGeneric<TInstance,TResult>(MethodInfo getter)
+        {
+            var typed=(Func<TInstance,TResult>)Delegate.CreateDelegate(typeof(Func<TInstance,TResult>),getter);
+            return delegate(object target) { return typed((TInstance)target); };
+        }
+        static string RenderModeName(RenderMode mode)
+        {
+            switch(mode)
+            {
+                case RenderMode.ScreenSpaceOverlay: return "ScreenSpaceOverlay";
+                case RenderMode.ScreenSpaceCamera: return "ScreenSpaceCamera";
+                case RenderMode.WorldSpace: return "WorldSpace";
+                default: return mode.ToString();
+            }
         }
         Schema SchemaFor(Type type)
         {
@@ -125,13 +166,14 @@ namespace Ugevr
             ++metadataMisses;string[] names=InputNames(type);schema=null;
             if(names!=null)
             {
-                var selected=new PropertyInfo[names.Length];
+                var selected=new Func<object,object>[names.Length];
                 for(int j=0;j<names.Length;++j)
                 {
                     PropertyInfo candidate=type.GetProperty(names[j],BindingFlags.Public|BindingFlags.Instance);
-                    if(candidate!=null && candidate.GetIndexParameters().Length==0 && candidate.CanRead && TrustedAssembly(candidate.DeclaringType.Assembly.GetName().Name)) selected[j]=candidate;
+                    if(candidate!=null && candidate.GetIndexParameters().Length==0 && candidate.CanRead && TrustedAssembly(candidate.DeclaringType.Assembly.GetName().Name))
+                        selected[j]=BindGetter(type,candidate);
                 }
-                schema=new Schema {Names=names,Properties=selected};
+                schema=new Schema {Names=names,Getters=selected};
             }
             lock(metadataLock) if(metadata.Count<MetadataCacheLimit && !metadata.ContainsKey(type)) metadata.Add(type,schema);
             return schema;
@@ -145,18 +187,15 @@ namespace Ugevr
             string name=type.FullName;
             if(name!="UnityEngine.UI.Text" && name!="TMPro.TextMeshProUGUI" && name!="TMPro.TextMeshPro" && name!="UnityEngine.UI.HorizontalLayoutGroup" && name!="UnityEngine.UI.VerticalLayoutGroup" && name!="UnityEngine.UI.GridLayoutGroup" && name!="UnityEngine.UI.ContentSizeFitter" && name!="UnityEngine.UI.AspectRatioFitter") return null;
             string assembly=type.Assembly.GetName().Name;
-            if(type.FullName=="UnityEngine.UI.Text" && assembly=="UnityEngine.UI")
-                return new[]{"enabled","text","font","fontSize","fontStyle","alignment","supportRichText","resizeTextForBestFit","resizeTextMinSize","resizeTextMaxSize","horizontalOverflow","verticalOverflow","lineSpacing"};
-            if((type.FullName=="TMPro.TextMeshProUGUI" || type.FullName=="TMPro.TextMeshPro") && (assembly=="Unity.TextMeshPro" || assembly=="TextMeshPro"))
-                return new[]{"enabled","text","font","fontSize","fontStyle","alignment","enableAutoSizing","fontSizeMin","fontSizeMax","enableWordWrapping","overflowMode","characterSpacing","wordSpacing","lineSpacing"};
+            if(type.FullName=="UnityEngine.UI.Text" && assembly=="UnityEngine.UI") return TextNames;
+            if((type.FullName=="TMPro.TextMeshProUGUI" || type.FullName=="TMPro.TextMeshPro") && (assembly=="Unity.TextMeshPro" || assembly=="TextMeshPro")) return TmpNames;
             if(assembly!="UnityEngine.UI") return null;
             switch(type.FullName)
             {
-                case "UnityEngine.UI.HorizontalLayoutGroup":case "UnityEngine.UI.VerticalLayoutGroup":
-                    return new[]{"enabled","padding","childAlignment","spacing","childControlWidth","childControlHeight","childForceExpandWidth","childForceExpandHeight","childScaleWidth","childScaleHeight"};
-                case "UnityEngine.UI.GridLayoutGroup":return new[]{"enabled","padding","childAlignment","cellSize","spacing","startCorner","startAxis","constraint","constraintCount"};
-                case "UnityEngine.UI.ContentSizeFitter":return new[]{"enabled","horizontalFit","verticalFit"};
-                case "UnityEngine.UI.AspectRatioFitter":return new[]{"enabled","aspectMode","aspectRatio"};
+                case "UnityEngine.UI.HorizontalLayoutGroup":case "UnityEngine.UI.VerticalLayoutGroup": return LinearLayoutNames;
+                case "UnityEngine.UI.GridLayoutGroup": return GridLayoutNames;
+                case "UnityEngine.UI.ContentSizeFitter": return ContentSizeFitterNames;
+                case "UnityEngine.UI.AspectRatioFitter": return AspectRatioFitterNames;
             }
             return null;
         }
@@ -165,20 +204,21 @@ namespace Ugevr
             if(phase<0 || phase>=Phases.Length) throw new ArgumentOutOfRangeException("phase");
             foreach(Entry entry in entries)
             {
-                var sample=new Sample {Destroyed=entry.Component==null || entry.Rect==null};entry.Samples[phase]=sample;
-                if(sample.Destroyed) continue;
+                var sample=new Sample {Captured=true,Destroyed=entry.Component==null || entry.Rect==null};
+                if(sample.Destroyed) {entry.Samples[phase]=sample;continue;}
                 sample.Values=new object[entry.Names.Length];
                 for(int i=0;i<sample.Values.Length;++i)
                 {
-                    try {if(entry.Properties[i]==null) sample.Values[i]=absentProperty;else {++getterReads;sample.Values[i]=Freeze(entry.Properties[i].GetValue(entry.Component,null));}}
-                    catch {++queryErrors;sample.Values[i]=new Unavailable {Reason="cached input query failed"};}
+                    try {if(entry.Getters[i]==null) sample.Values[i]=absentProperty;else {++getterReads;sample.Values[i]=Freeze(entry.Getters[i](entry.Component));}}
+                    catch {++queryErrors;sample.Values[i]=queryFailed;}
                 }
                 try
                 {
                     sample.Size=entry.Rect.sizeDelta;sample.Anchored=entry.Rect.anchoredPosition3D;
-                    sample.CanvasMode=entry.Root==null?null:entry.Root.renderMode.ToString();sample.CanvasScale=entry.Root==null?0:entry.Root.scaleFactor;
+                    sample.CanvasMode=entry.Root==null?null:RenderModeName(entry.Root.renderMode);sample.CanvasScale=entry.Root==null?0:entry.Root.scaleFactor;
                 }
                 catch {++queryErrors;}
+                entry.Samples[phase]=sample;
             }
         }
         static object Freeze(object value)
@@ -187,7 +227,7 @@ namespace Ugevr
             if(value==null || value is string || value is bool || value is int || value is float || value is double || value.GetType().IsEnum || value is Vector2) return value;
             var padding=value as RectOffset;
             if(padding!=null && value.GetType()==typeof(RectOffset)) return new[]{padding.left,padding.right,padding.top,padding.bottom};
-            return new Unavailable {Reason="unsupported cached value type"};
+            return unsupportedValue;
         }
         static string Quote(string value)
         {
@@ -226,13 +266,14 @@ namespace Ugevr
                 if(count++>0) text.Append(',');text.Append("{\"rectId\":").Append(node.Id).Append(",\"admitted\":").Append(admitted.Contains(node.Id)?"true":"false").Append(",\"name\":").Append(Quote(node.Name)).Append(",\"parentRectId\":").Append(node.Parent).Append(",\"componentTypes\":[");
                 for(int i=0;i<node.Types.Length;++i) {if(i>0) text.Append(',');text.Append(Quote(node.Types[i]));}
                 text.Append("],\"knownEngineInputs\":[");
+                if(node.Entries!=null)
                 for(int i=0;i<node.Entries.Count;++i)
                 {
                     if(i>0) text.Append(',');Entry entry=node.Entries[i];text.Append("{\"componentId\":").Append(entry.Id).Append(",\"type\":").Append(Quote(entry.Type)).Append(",\"phases\":{");
                     for(int p=0;p<Phases.Length;++p)
                     {
                         if(p>0) text.Append(',');text.Append(Quote(Phases[p])).Append(':');Sample sample=entry.Samples[p];
-                        if(sample==null) {text.Append("null");continue;}
+                        if(!sample.Captured) {text.Append("null");continue;}
                         text.Append("{\"destroyed\":").Append(sample.Destroyed?"true":"false");
                         if(!sample.Destroyed)
                         {
@@ -289,7 +330,7 @@ namespace Ugevr
             var text=new StringBuilder("{\"contextLimit\":").Append(OutputContextLimit).Append(",\"contexts\":[");int count=0,dropped=0;
             foreach(Node node in snapshotNodes)
             {
-                if(node.Entries.Count==0) continue;
+                if(node.Entries==null || node.Entries.Count==0) continue;
                 if(count>=OutputContextLimit) {++dropped;continue;}
                 if(count++>0) text.Append(',');text.Append(Context(node.Id));
             }

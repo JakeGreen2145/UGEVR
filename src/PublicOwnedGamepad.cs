@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Reflection;
+using System.Reflection.Emit;
 
 namespace Ugevr
 {
@@ -9,9 +10,28 @@ namespace Ugevr
     public sealed partial class PublicOwnedGamepad : IOwnedDualCancelGamepad
     {
         partial void EndFeedback();
+        internal delegate void ReadVectorDelegate(object stickControl, out float x, out float y);
+        delegate void QueueStateDelegate(object device, uint buttonBits, float leftX, float leftY, float rightX, float rightY, float trigger);
+        static readonly MethodInfo BindStaticMethod = typeof(PublicOwnedGamepad).GetMethod("BindStaticGeneric", BindingFlags.Static | BindingFlags.NonPublic);
+        static readonly MethodInfo BindStaticEnumerableMethod = typeof(PublicOwnedGamepad).GetMethod("BindStaticEnumerableGeneric", BindingFlags.Static | BindingFlags.NonPublic);
+        static readonly MethodInfo BindStaticStringToObjectMethod = typeof(PublicOwnedGamepad).GetMethod("BindStaticStringToObjectGeneric", BindingFlags.Static | BindingFlags.NonPublic);
+        static readonly MethodInfo BindInstanceMethod = typeof(PublicOwnedGamepad).GetMethod("BindInstanceGeneric", BindingFlags.Static | BindingFlags.NonPublic);
+        static readonly MethodInfo BindStringMethod = typeof(PublicOwnedGamepad).GetMethod("BindStringGeneric", BindingFlags.Static | BindingFlags.NonPublic);
+        static readonly MethodInfo BindBoolMethod = typeof(PublicOwnedGamepad).GetMethod("BindBoolGeneric", BindingFlags.Static | BindingFlags.NonPublic);
+        static readonly MethodInfo BindFloatMethod = typeof(PublicOwnedGamepad).GetMethod("BindFloatGeneric", BindingFlags.Static | BindingFlags.NonPublic);
         readonly string unavailable;
         readonly Type padType,stateType,descriptionType,vectorType;
         readonly PropertyInfo current,added,enabled,layout,description,serial,devices,selectedButton,stick,pressed;
+        readonly Func<object> getCurrent;
+        readonly Func<IEnumerable> getDevices;
+        readonly Func<string,object> invokeLoad;
+        readonly Func<object,string> getLayout,invokeToJson;
+        readonly Func<object,object> getSelectedButton,getStick,getLookStick,getTriggerControl,getEastButton,getStartButton,getSouthButton;
+        readonly Func<object,bool> getAdded,getEnabled,getPressed;
+        readonly Func<object,float> invokeReadTrigger;
+        readonly ReadVectorDelegate invokeReadVector;
+        readonly QueueStateDelegate invokeQueueState;
+        readonly object reusableState,reusableLeftVec,reusableRightVec;
         readonly MethodInfo register,load,removeLayout,add,remove,makeCurrent,queue,readVector,toJson;
         readonly FieldInfo buttons,leftStick,vx,vy;
         readonly PropertyInfo lookStick;
@@ -76,7 +96,7 @@ namespace Ugevr
                     else
                     {
                         int count=0;
-                        foreach(object device in (IEnumerable)devices.GetValue(null,null))
+                        foreach(object device in getDevices())
                         {
                             if(++count>256) {GameplayRefusal="gamepad_inventory_unconfirmed";break;}
                             if(padType.IsInstanceOfType(device) && !Object.ReferenceEquals(device,owned))
@@ -205,6 +225,149 @@ namespace Ugevr
             if(queue.ReturnType!=typeof(void) || qp.Length!=3 || qp[0].ParameterType!=device || qp[1].ParameterType!=stateType || qp[2].ParameterType!=typeof(double)) throw new InvalidOperationException("Public typed queue shape changed.");
             deviceChanges=hub.GetEvent("onDeviceChange",BindingFlags.Public|BindingFlags.Static);layoutChanges=hub.GetEvent("onLayoutChange",BindingFlags.Public|BindingFlags.Static);
             if(deviceChanges==null || layoutChanges==null) throw new InvalidOperationException("Public ownership observers unavailable.");
+            getCurrent=BindStatic(current.GetGetMethod(false),padType);
+            getDevices=BindStaticEnumerable(devices.GetGetMethod(false),devices.PropertyType);
+            getLayout=BindString(layout.GetGetMethod(false),device);
+            invokeLoad=BindStaticStringToObject(load,load.ReturnType);
+            invokeToJson=BindString(toJson,load.ReturnType);
+            getSelectedButton=BindInstance(selectedButton.GetGetMethod(false),padType,button);
+            getStick=BindInstance(stick.GetGetMethod(false),padType,stickType);
+            if(lookStick!=null) getLookStick=BindInstance(lookStick.GetGetMethod(false),padType,stickType);
+            if(triggerControl!=null) getTriggerControl=BindInstance(triggerControl.GetGetMethod(false),padType,button);
+            if(eastButton!=null) getEastButton=BindInstance(eastButton.GetGetMethod(false),padType,button);
+            if(startButton!=null) getStartButton=BindInstance(startButton.GetGetMethod(false),padType,button);
+            if(southButton!=null) getSouthButton=BindInstance(southButton.GetGetMethod(false),padType,button);
+            getAdded=BindBool(added.GetGetMethod(false),device);
+            getEnabled=BindBool(enabled.GetGetMethod(false),device);
+            getPressed=BindBool(pressed.GetGetMethod(false),button);
+            if(readTrigger!=null) invokeReadTrigger=BindFloat(readTrigger,button);
+            invokeReadVector=TryBindReadVector(stickType,readVector,vectorType,vx,vy);
+            invokeQueueState=TryBindQueueState(device,stateType,vectorType,buttons,leftStick,rightStick,triggerState,vx,vy,queue);
+            if(invokeQueueState==null)
+            {
+                reusableState=Activator.CreateInstance(stateType);
+                reusableLeftVec=Activator.CreateInstance(vectorType);
+                if(dualState) reusableRightVec=Activator.CreateInstance(vectorType);
+            }
+        }
+        static Func<object> BindStatic(MethodInfo getter,Type resultType)
+        {return (Func<object>)BindStaticMethod.MakeGenericMethod(resultType).Invoke(null,new object[]{getter});}
+        static Func<object> BindStaticGeneric<TResult>(MethodInfo getter) where TResult : class
+        {var typed=(Func<TResult>)Delegate.CreateDelegate(typeof(Func<TResult>),getter);return delegate { return typed(); };}
+        static Func<IEnumerable> BindStaticEnumerable(MethodInfo getter,Type resultType)
+        {return (Func<IEnumerable>)BindStaticEnumerableMethod.MakeGenericMethod(resultType).Invoke(null,new object[]{getter});}
+        static Func<IEnumerable> BindStaticEnumerableGeneric<TResult>(MethodInfo getter) where TResult : IEnumerable
+        {var typed=(Func<TResult>)Delegate.CreateDelegate(typeof(Func<TResult>),getter);return delegate { return typed(); };}
+        static Func<string,object> BindStaticStringToObject(MethodInfo method,Type resultType)
+        {return (Func<string,object>)BindStaticStringToObjectMethod.MakeGenericMethod(resultType).Invoke(null,new object[]{method});}
+        static Func<string,object> BindStaticStringToObjectGeneric<TResult>(MethodInfo method) where TResult : class
+        {var typed=(Func<string,TResult>)Delegate.CreateDelegate(typeof(Func<string,TResult>),method);return delegate(string arg) { return typed(arg); };}
+        static Func<object,object> BindInstance(MethodInfo getter,Type instanceType,Type resultType)
+        {return (Func<object,object>)BindInstanceMethod.MakeGenericMethod(instanceType,resultType).Invoke(null,new object[]{getter});}
+        static Func<object,object> BindInstanceGeneric<TInstance,TResult>(MethodInfo getter) where TResult : class
+        {var typed=(Func<TInstance,TResult>)Delegate.CreateDelegate(typeof(Func<TInstance,TResult>),getter);return delegate(object target) { return typed((TInstance)target); };}
+        static Func<object,string> BindString(MethodInfo getter,Type instanceType)
+        {return (Func<object,string>)BindStringMethod.MakeGenericMethod(instanceType).Invoke(null,new object[]{getter});}
+        static Func<object,string> BindStringGeneric<TInstance>(MethodInfo getter)
+        {var typed=(Func<TInstance,string>)Delegate.CreateDelegate(typeof(Func<TInstance,string>),getter);return delegate(object target) { return typed((TInstance)target); };}
+        static Func<object,bool> BindBool(MethodInfo getter,Type instanceType)
+        {return (Func<object,bool>)BindBoolMethod.MakeGenericMethod(instanceType).Invoke(null,new object[]{getter});}
+        static Func<object,bool> BindBoolGeneric<TInstance>(MethodInfo getter)
+        {var typed=(Func<TInstance,bool>)Delegate.CreateDelegate(typeof(Func<TInstance,bool>),getter);return delegate(object target) { return typed((TInstance)target); };}
+        static Func<object,float> BindFloat(MethodInfo getter,Type instanceType)
+        {return (Func<object,float>)BindFloatMethod.MakeGenericMethod(instanceType).Invoke(null,new object[]{getter});}
+        static Func<object,float> BindFloatGeneric<TInstance>(MethodInfo getter)
+        {var typed=(Func<TInstance,float>)Delegate.CreateDelegate(typeof(Func<TInstance,float>),getter);return delegate(object target) { return typed((TInstance)target); };}
+        internal static ReadVectorDelegate TryBindReadVector(Type stickType,MethodInfo readVector,Type vectorType,FieldInfo vx,FieldInfo vy)
+        {
+            try
+            {
+                var method=new DynamicMethod("UgevrReadVector",typeof(void),
+                    new[]{typeof(object),typeof(float).MakeByRefType(),typeof(float).MakeByRefType()},
+                    typeof(PublicOwnedGamepad).Module,true);
+                var il=method.GetILGenerator();
+                var vec=il.DeclareLocal(vectorType);
+                if(readVector.IsStatic)
+                {
+                    il.Emit(OpCodes.Call,readVector);
+                }
+                else
+                {
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Castclass,stickType);
+                    il.Emit(OpCodes.Callvirt,readVector);
+                }
+                il.Emit(OpCodes.Stloc,vec);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Ldloca,vec);
+                il.Emit(OpCodes.Ldfld,vx);
+                il.Emit(OpCodes.Stind_R4);
+                il.Emit(OpCodes.Ldarg_2);
+                il.Emit(OpCodes.Ldloca,vec);
+                il.Emit(OpCodes.Ldfld,vy);
+                il.Emit(OpCodes.Stind_R4);
+                il.Emit(OpCodes.Ret);
+                return (ReadVectorDelegate)method.CreateDelegate(typeof(ReadVectorDelegate));
+            }
+            catch { return null; }
+        }
+        static QueueStateDelegate TryBindQueueState(Type deviceType,Type stateType,Type vectorType,
+            FieldInfo buttons,FieldInfo leftStick,FieldInfo rightStick,FieldInfo triggerState,
+            FieldInfo vx,FieldInfo vy,MethodInfo queue)
+        {
+            try
+            {
+                var method=new DynamicMethod("UgevrQueueState",typeof(void),
+                    new[]{typeof(object),typeof(uint),typeof(float),typeof(float),typeof(float),typeof(float),typeof(float)},
+                    typeof(PublicOwnedGamepad).Module,true);
+                var il=method.GetILGenerator();
+                var state=il.DeclareLocal(stateType);
+                var vec=il.DeclareLocal(vectorType);
+                il.Emit(OpCodes.Ldloca,state);
+                il.Emit(OpCodes.Initobj,stateType);
+                il.Emit(OpCodes.Ldloca,state);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Stfld,buttons);
+                il.Emit(OpCodes.Ldloca,vec);
+                il.Emit(OpCodes.Initobj,vectorType);
+                il.Emit(OpCodes.Ldloca,vec);
+                il.Emit(OpCodes.Ldarg_2);
+                il.Emit(OpCodes.Stfld,vx);
+                il.Emit(OpCodes.Ldloca,vec);
+                il.Emit(OpCodes.Ldarg_3);
+                il.Emit(OpCodes.Stfld,vy);
+                il.Emit(OpCodes.Ldloca,state);
+                il.Emit(OpCodes.Ldloc,vec);
+                il.Emit(OpCodes.Stfld,leftStick);
+                if(rightStick!=null)
+                {
+                    il.Emit(OpCodes.Ldloca,vec);
+                    il.Emit(OpCodes.Initobj,vectorType);
+                    il.Emit(OpCodes.Ldloca,vec);
+                    il.Emit(OpCodes.Ldarg_S,(byte)4);
+                    il.Emit(OpCodes.Stfld,vx);
+                    il.Emit(OpCodes.Ldloca,vec);
+                    il.Emit(OpCodes.Ldarg_S,(byte)5);
+                    il.Emit(OpCodes.Stfld,vy);
+                    il.Emit(OpCodes.Ldloca,state);
+                    il.Emit(OpCodes.Ldloc,vec);
+                    il.Emit(OpCodes.Stfld,rightStick);
+                }
+                if(triggerState!=null)
+                {
+                    il.Emit(OpCodes.Ldloca,state);
+                    il.Emit(OpCodes.Ldarg_S,(byte)6);
+                    il.Emit(OpCodes.Stfld,triggerState);
+                }
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Castclass,deviceType);
+                il.Emit(OpCodes.Ldloc,state);
+                il.Emit(OpCodes.Ldc_R8,-1.0);
+                il.Emit(OpCodes.Call,queue);
+                il.Emit(OpCodes.Ret);
+                return (QueueStateDelegate)method.CreateDelegate(typeof(QueueStateDelegate));
+            }
+            catch { return null; }
         }
         public static IOwnedGamepad Unavailable(string reason) {return new PublicOwnedGamepad(reason);}
         public static IOwnedGamepad Create(string prefix,OwnedGamepadButton target)
@@ -242,11 +405,12 @@ namespace Ugevr
             var m=type.GetMethod(name,BindingFlags.Public|(isStatic?BindingFlags.Static:BindingFlags.Instance),null,parameters,null);
             if(m==null || m.ReturnType!=result || m.IsStatic!=isStatic || (token!=0 && m.MetadataToken!=token)) throw new InvalidOperationException("Public method shape changed.");return m;
         }
-        object Current() {return current.GetValue(null,null);}
-        bool Added(object d) {return d!=null && (bool)added.GetValue(d,null);}
+        object Current() {return getCurrent();}
+        bool Added(object d) {return d!=null && getAdded(d);}
+        readonly object[] queueArgs = new object[] { null, null, -1.0 };
         string LayoutDefinition()
         {
-            var value=load.Invoke(null,new object[]{layoutName});return value==null?null:(string)toJson.Invoke(value,null);
+            var value=invokeLoad(layoutName);return value==null?null:invokeToJson(value);
         }
         void Subscribe()
         {
@@ -314,9 +478,9 @@ namespace Ugevr
                 stage="verify_added";
                 if(!Added(owned)) throw new InvalidOperationException("Game removed the owned device.");
                 stage="verify_enabled";
-                if(!(bool)enabled.GetValue(owned,null)) throw new InvalidOperationException("Game disabled the owned device.");
+                if(!getEnabled(owned)) throw new InvalidOperationException("Game disabled the owned device.");
                 stage="verify_device_layout";
-                if((string)layout.GetValue(owned,null)!=layoutName) throw new InvalidOperationException("Owned layout mismatch.");
+                if(getLayout(owned)!=layoutName) throw new InvalidOperationException("Owned layout mismatch.");
                 stage="verify_current";
                 CheckGameplayDevices();
                 object actual=Current();
@@ -339,14 +503,23 @@ namespace Ugevr
                 throw;
             }
         }
+        void ReadStick(object axis,out float x,out float y)
+        {
+            if(invokeReadVector!=null) { invokeReadVector(axis,out x,out y); return; }
+            object v=readVector.Invoke(axis,null);
+            x=(float)vx.GetValue(v);
+            y=(float)vy.GetValue(v);
+        }
         public OwnedPadState Read()
         {
             var s=new OwnedPadState();if(!HasOwnedDevice) return s;
             s.Added=Added(owned);if(!s.Added) return s;
-            s.Enabled=(bool)enabled.GetValue(owned,null);s.Current=Object.ReferenceEquals(Current(),owned);
+            s.Enabled=getEnabled(owned);s.Current=Object.ReferenceEquals(Current(),owned);
             if(!s.Current) currentConflict=true;
-            object button=selectedButton.GetValue(owned,null),axis=stick.GetValue(owned,null),v=readVector.Invoke(axis,null);
-            s.ButtonDown=(bool)pressed.GetValue(button,null);s.X=(float)vx.GetValue(v);s.Y=(float)vy.GetValue(v);return s;
+            object button=getSelectedButton(owned),axis=getStick(owned);
+            s.ButtonDown=getPressed(button);
+            float sx,sy;ReadStick(axis,out sx,out sy);
+            s.X=sx;s.Y=sy;return s;
         }
         public void Queue(bool down,double x,double y)
         {QueueState(down,x,y,0,0);}
@@ -355,15 +528,16 @@ namespace Ugevr
             if(!dualState) throw new InvalidOperationException("Select the explicit dual state backend.");
             CheckGameplayDevices();
             var result=new OwnedDualPadState {Pad=Read()};if(!result.Pad.Added) return result;
-            if(triggerControl!=null)
+            if(getTriggerControl!=null)
             {
-                result.RightTrigger=(float)readTrigger.Invoke(triggerControl.GetValue(owned,null),null);
+                result.RightTrigger=invokeReadTrigger(getTriggerControl(owned));
                 if(!(result.RightTrigger>=0 && result.RightTrigger<=1)) throw new InvalidOperationException("Invalid analog trigger readback.");
             }
-            if(eastButton!=null && southButton!=null)result.EastDown=(bool)pressed.GetValue(eastButton.GetValue(owned,null),null);
-            if(startButton!=null)result.StartDown=(bool)pressed.GetValue(startButton.GetValue(owned,null),null);
-            if(southButton!=null)result.SouthDown=(bool)pressed.GetValue(southButton.GetValue(owned,null),null);
-            object value=readVector.Invoke(lookStick.GetValue(owned,null),null);result.LookX=(float)vx.GetValue(value);result.LookY=(float)vy.GetValue(value);return result;
+            if(getEastButton!=null && getSouthButton!=null)result.EastDown=getPressed(getEastButton(owned));
+            if(getStartButton!=null)result.StartDown=getPressed(getStartButton(owned));
+            if(getSouthButton!=null)result.SouthDown=getPressed(getSouthButton(owned));
+            float lx,ly;ReadStick(getLookStick(owned),out lx,out ly);
+            result.LookX=lx;result.LookY=ly;return result;
         }
         public void QueueDual(bool down,double moveX,double moveY,double lookX,double lookY,bool south=false,bool east=false,double rightTrigger=0,bool pause=false)
         {
@@ -376,24 +550,36 @@ namespace Ugevr
         public OwnedDualCancelPadState ReadCancel()
         {
             if(!cancelState)throw new InvalidOperationException("Select the explicit cancel state backend.");
-            var result=new OwnedDualCancelPadState {Dual=ReadDual()};if(result.Dual.Pad.Added)result.EastDown=(bool)pressed.GetValue(eastButton.GetValue(owned,null),null);return result;
+            var result=new OwnedDualCancelPadState {Dual=ReadDual()};if(result.Dual.Pad.Added)result.EastDown=getPressed(getEastButton(owned));return result;
         }
         public void QueueCancel(bool west,bool east,double moveX,double moveY,double lookX,double lookY)
         {if(!cancelState)throw new InvalidOperationException("Select the explicit cancel state backend.");QueueState(west,moveX,moveY,lookX,lookY,east);}
+        static bool ValidStick(double value)
+        {
+            return !Double.IsNaN(value) && !Double.IsInfinity(value) && Math.Abs(value) <= 1.0;
+        }
         void QueueState(bool down,double x,double y,double lookX,double lookY,bool east=false,bool south=false,double rightTrigger=0,bool pause=false)
         {
             CheckGameplayDevices();
             if(!HasOwnedDevice || !Added(owned) || layoutConflict || LayoutDefinition()!=definition) throw new InvalidOperationException("Owned device or layout changed.");
-            foreach(double value in new[]{x,y,lookX,lookY}) if(Double.IsNaN(value) || Double.IsInfinity(value) || Math.Abs(value)>1) throw new ArgumentException("Invalid stick state.");
+            if(!ValidStick(x) || !ValidStick(y) || !ValidStick(lookX) || !ValidStick(lookY)) throw new ArgumentException("Invalid stick state.");
             if(!(rightTrigger>=0 && rightTrigger<=1) || (rightTrigger!=0 && triggerState==null))
                 throw new ArgumentException("Invalid or unsupported right trigger.");
             bool neutral=!pause && rightTrigger==0 && !down && !east && !south && x==0 && y==0 && lookX==0 && lookY==0;
             if(!Object.ReferenceEquals(Current(),owned)) currentConflict=true;
-            if(!neutral && (!(bool)enabled.GetValue(owned,null) || !Object.ReferenceEquals(Current(),owned))) {currentConflict=true;throw new InvalidOperationException("Current gamepad ownership changed.");}
-            object state=Activator.CreateInstance(stateType),v=Activator.CreateInstance(vectorType);buttons.SetValue(state,(down?buttonMask:0u)|(east?eastMask:0u)|(south?southMask:0u)|(pause?startMask:0u));vx.SetValue(v,(float)x);vy.SetValue(v,(float)y);leftStick.SetValue(state,v);
-            if(dualState) {object look=Activator.CreateInstance(vectorType);vx.SetValue(look,(float)lookX);vy.SetValue(look,(float)lookY);rightStick.SetValue(state,look);}
+            if(!neutral && (!getEnabled(owned) || !Object.ReferenceEquals(Current(),owned))) {currentConflict=true;throw new InvalidOperationException("Current gamepad ownership changed.");}
+            uint buttonBits=(down?buttonMask:0u)|(east?eastMask:0u)|(south?southMask:0u)|(pause?startMask:0u);
+            if(invokeQueueState!=null)
+            {
+                invokeQueueState(owned,buttonBits,(float)x,(float)y,(float)lookX,(float)lookY,(float)rightTrigger);
+                return;
+            }
+            object state=reusableState,v=reusableLeftVec;buttons.SetValue(state,buttonBits);vx.SetValue(v,(float)x);vy.SetValue(v,(float)y);leftStick.SetValue(state,v);
+            if(dualState) {object look=reusableRightVec;vx.SetValue(look,(float)lookX);vy.SetValue(look,(float)lookY);rightStick.SetValue(state,look);}
             if(triggerState!=null) triggerState.SetValue(state,(float)rightTrigger);
-            queue.Invoke(null,new[]{owned,state,(object)(-1.0)});
+            queueArgs[0]=owned;queueArgs[1]=state;
+            try { queue.Invoke(null,queueArgs); }
+            finally { queueArgs[0]=null;queueArgs[1]=null; }
         }
         public void Remove()
         {
@@ -406,15 +592,15 @@ namespace Ugevr
                 removed=true;
                 // Gamepad.OnRemoved clears current only if it was this device. Never overwrite another current.
                 CurrentRestoration="not_required";
-                if(wasCurrent && !currentConflict && Current()==null && prior!=null && Added(prior) && (bool)enabled.GetValue(prior,null))
+                if(wasCurrent && !currentConflict && Current()==null && prior!=null && Added(prior) && getEnabled(prior))
                 {makeCurrent.Invoke(prior,null);CurrentRestoration=Object.ReferenceEquals(Current(),prior)?"prior_restored":"external_current_preserved";}
                 else if(currentConflict || Current()!=null) CurrentRestoration="external_current_preserved";
                 else if(prior!=null) CurrentRestoration="prior_unavailable";
                 bool other=false;int count=0;
-                foreach(object d in (IEnumerable)devices.GetValue(null,null))
+                foreach(object d in getDevices())
                 {
                     if(++count>256) {other=true;break;}
-                    if((string)layout.GetValue(d,null)==layoutName) {other=true;break;}
+                    if(getLayout(d)==layoutName) {other=true;break;}
                 }
                 if(registered && !layoutConflict && !other && definition!=null && LayoutDefinition()==definition) {++LayoutRemovalAttempts;removeLayout.Invoke(null,new object[]{layoutName});registered=false;}
                 CleanupStatus=(registered?"device_removed_layout_preserved":"owned_device_and_layout_removed")+";current="+CurrentRestoration+

@@ -12,10 +12,11 @@ namespace Ugevr
     public sealed class OverlayCanvasScope : IDisposable
     {
         const int RootLimit=64,RectLimit=8192;
-        readonly List<CanvasState> canvases=new List<CanvasState>();
-        readonly List<CanvasState> inactiveCanvases=new List<CanvasState>();
+        readonly List<CanvasState> canvases;
+        List<CanvasState> inactiveCanvases;
         List<Renderer> worldRenderers;
         readonly List<RectState> rects;
+        readonly RectBuffer sampleBuffer;
         CameraLocalRestoration guardedCache;
         RectState guardedCameraRect,guardedParentRect;
         int guardedCameraWriteAttempts,guardedParentWriteAttempts,guardedFinalWriteAttempts,guardedCameraLayoutAttempts,guardedParentLayoutAttempts;
@@ -81,16 +82,15 @@ namespace Ugevr
             b.Append("    "+label+": [");
             for(int i=0;i<values.Length;++i){if(i>0)b.Append(", ");float v=values[i];string text=((double)v).ToString("R",CultureInfo.InvariantCulture);b.Append(Single.IsNaN(v)||Single.IsInfinity(v)?"'"+text+"'":text);}b.Append("]\n");
         }
-        readonly List<string> errors=new List<string>();
-        readonly List<string> rectMismatches=new List<string>();
+        List<string> errors;
+        List<string> rectMismatches;
         readonly UiLayoutDiagnostics layoutInputs;
         DesktopLayoutFlush desktopLayoutFlush;
         CameraCurrentScope currentCameraRestoration;
-        readonly List<int> layoutContextIds=new List<int>();
+        List<int> layoutContextIds;
         string layoutDiagnosticError;
-        readonly CanvasSample[][] appliedEyes=new CanvasSample[2][];
-        readonly CanvasSample[][] afterRenderEyes=new CanvasSample[2][];
-        readonly List<string> geometryChanges=new List<string>();
+        CanvasSample[] appliedEye0,appliedEye1,afterRenderEye0,afterRenderEye1;
+        List<string> geometryChanges;
         readonly List<GameObject> isolatedObjects;
         readonly Camera camera;
         readonly bool includeLayers;
@@ -164,7 +164,7 @@ namespace Ugevr
             depth=OverlayPanelGeometry.SliceDepth(commonHead,eye,PlaneDistance,allowOblique,out normal);
             return OverlayPanelGeometry.SlicePoint(commonHead,eye.Position,PlaneDistance);
         }
-        public string RestorationError { get { return String.Join("; ",errors.ToArray()); } }
+        public string RestorationError { get { return errors==null || errors.Count==0 ? "" : String.Join("; ",errors.ToArray()); } }
         public void EnableWallTiming() {if(applied || layerLease!=null) throw new InvalidOperationException("Enable timing before UI layer selection.");wallTiming=new OverlayWallTiming();}
         public void RenderGameEye(int eye)
         {try {if(wallTiming==null) camera.Render();else wallTiming.Render(camera,eye,false);} finally {if(nativeUiState!=null) nativeUiState.Capture(eye==0?1:3);}}
@@ -188,7 +188,7 @@ namespace Ugevr
         void ReportPanelClipConflicts()
         {if(panelClip!=null)while(reportedPanelClipConflicts<panelClip.Conflicts){++reportedPanelClipConflicts;Conflict(panelClip.LastError);}}
 
-        sealed class CanvasState
+        internal sealed class CanvasState
         {
             public Canvas Canvas;
             public string Name;
@@ -208,6 +208,9 @@ namespace Ugevr
         // restoration verification and failure evidence still read its snapshots.
         internal sealed class RectBuffer : IDisposable
         {
+            internal readonly List<CanvasState> Canvases=new List<CanvasState>();
+            internal readonly List<CanvasState> InactiveCanvases=new List<CanvasState>();
+            internal readonly CanvasSample[][] SampleSlots=new CanvasSample[4][];
             internal readonly List<RectState> Active=new List<RectState>();
             internal readonly HashSet<int> Seen=new HashSet<int>();
             internal readonly HashSet<int> InactiveSeen=new HashSet<int>();
@@ -216,13 +219,32 @@ namespace Ugevr
             internal readonly List<CanvasRenderer> Renderers=new List<CanvasRenderer>();
             internal readonly List<Canvas> Nested=new List<Canvas>();
             internal readonly List<RectTransform> Descendants=new List<RectTransform>();
+            internal readonly List<GameObject> IsolatedObjects=new List<GameObject>();
+            internal readonly List<Component> ContextComponents=new List<Component>();
+            internal readonly StringBuilder ContextBuffer=new StringBuilder(512);
             readonly Stack<RectState> free=new Stack<RectState>();
+            readonly Stack<CanvasState> freeCanvases=new Stack<CanvasState>();
             bool leased;
             internal RectBuffer Begin()
             {
                 if(leased) throw new InvalidOperationException("Overlay snapshot buffer already in use.");
                 leased=true;
                 return this;
+            }
+            internal CanvasState RentCanvas(List<CanvasState> target)
+            {
+                if(!leased) throw new InvalidOperationException("Overlay snapshot buffer is not leased.");
+                var state=freeCanvases.Count==0?new CanvasState():freeCanvases.Pop();
+                target.Add(state);
+                return state;
+            }
+            internal CanvasSample[] RentSamples(int slot,int count)
+            {
+                if(!leased) throw new InvalidOperationException("Overlay snapshot buffer is not leased.");
+                CanvasSample[] samples=SampleSlots[slot];
+                if(samples==null || samples.Length!=count)
+                    SampleSlots[slot]=samples=new CanvasSample[count];
+                return samples;
             }
             internal RectState Rent()
             {
@@ -237,13 +259,35 @@ namespace Ugevr
                 // A refused hierarchy must not set the retained capacity forever.
                 if(results.Capacity>RectLimit) results.Capacity=0;
             }
+            void ReleaseCanvases(List<CanvasState> list)
+            {
+                for(int i=0;i<list.Count;++i)
+                {
+                    var state=list[i];
+                    state.Canvas=null;
+                    state.Name=null;
+                    state.WorldCamera=null;
+                    state.Root=null;
+                    state.OriginalUiContext=null;
+                    freeCanvases.Push(state);
+                }
+                list.Clear();
+            }
             public void Dispose()
             {
+                for(int i=0;i<SampleSlots.Length;++i)
+                    if(SampleSlots[i]!=null) Array.Clear(SampleSlots[i],0,SampleSlots[i].Length);
+                ReleaseCanvases(Canvases);
+                ReleaseCanvases(InactiveCanvases);
                 Release(Renderers);
                 Release(WorldRenderers);
                 InactiveSeen.Clear();
                 Release(Nested);
                 Release(Descendants);
+                Release(IsolatedObjects);
+                Release(ContextComponents);
+                ContextBuffer.Length=0;
+                if(ContextBuffer.Capacity>4096) ContextBuffer.Capacity=512;
                 foreach(var state in Active)
                 {
                     state.Rect=null;
@@ -276,8 +320,10 @@ namespace Ugevr
         internal OverlayCanvasScope(Camera camera,double unitsPerMeter,double planeDistanceMeters,bool includeLayers,double panelWidthMeters,bool captureLayoutInputs,string layoutInputRootRectIds,bool captureNativeUiState,int nativeUiRendererLimit,UiPanelClipping panelClipping,Func<Canvas[],UiPanelClipScope> clipFactory,bool captureUiGraphicDetails=false,RectBuffer buffer=null,bool depthSliceOnly=false)
         {
             // A depth slice needs the renderer mask, but never borrows object layers.
-            if(!depthSliceOnly) isolatedObjects=new List<GameObject>();
+            if(!depthSliceOnly) isolatedObjects=buffer==null?new List<GameObject>():buffer.IsolatedObjects;
+            canvases=buffer==null?new List<CanvasState>():buffer.Canvases;
             rects=buffer==null?new List<RectState>():buffer.Active;
+            sampleBuffer=buffer;
             if(captureLayoutInputs) layoutInputs=new UiLayoutDiagnostics(layoutInputRootRectIds);
             if(captureNativeUiState) nativeUiState=new NativeUiStateDiagnostics(camera,nativeUiRendererLimit,captureUiGraphicDetails);
             this.camera=camera; this.includeLayers=includeLayers;
@@ -292,6 +338,8 @@ namespace Ugevr
             var seen=buffer==null?new HashSet<int>():buffer.Seen;
             var inactiveSeen=buffer?.InactiveSeen??new HashSet<int>();
             worldRenderers=buffer?.WorldRenderers;
+            contextComponents=buffer?.ContextComponents;
+            contextBuffer=buffer?.ContextBuffer;
             var renderers=buffer?.Renderers??new List<CanvasRenderer>();
             var nestedCanvases=buffer?.Nested??new List<Canvas>();
             var descendants=buffer?.Descendants??new List<RectTransform>();
@@ -310,11 +358,13 @@ namespace Ugevr
                         throw new InvalidOperationException("Overlay "+canvas.name+" needs an explicit parent adapter: only positive uniform parent scale is supported by the common panel.");
                     parentScale=scale.x;
                 }
-                canvases.Add(new CanvasState {Canvas=canvas,Name=canvas.name,Id=canvas.GetInstanceID(),Mode=canvas.renderMode,
-                    WorldCamera=canvas.worldCamera,Distance=canvas.planeDistance,ScaleFactor=canvas.scaleFactor,ReferencePixels=canvas.referencePixelsPerUnit,
-                    SortingOrder=canvas.sortingOrder,SortingLayer=canvas.sortingLayerID,TargetDisplay=canvas.targetDisplay,
-                    OverrideSorting=canvas.overrideSorting,PixelPerfect=canvas.pixelPerfect,OverridePixelPerfect=canvas.overridePixelPerfect,ShaderChannels=canvas.additionalShaderChannels,
-                    Root=root,Width=root.rect.width,Height=root.rect.height,Pivot=root.pivot,ParentScale=parentScale,OriginalUiContext=UiContext(canvas)});
+                var state=buffer==null?new CanvasState():buffer.RentCanvas(canvases);
+                if(buffer==null) canvases.Add(state);
+                state.Canvas=canvas;state.Name=canvas.name;state.Id=canvas.GetInstanceID();state.Mode=canvas.renderMode;
+                state.WorldCamera=canvas.worldCamera;state.Distance=canvas.planeDistance;state.ScaleFactor=canvas.scaleFactor;state.ReferencePixels=canvas.referencePixelsPerUnit;
+                state.SortingOrder=canvas.sortingOrder;state.SortingLayer=canvas.sortingLayerID;state.TargetDisplay=canvas.targetDisplay;
+                state.OverrideSorting=canvas.overrideSorting;state.PixelPerfect=canvas.pixelPerfect;state.OverridePixelPerfect=canvas.overridePixelPerfect;state.ShaderChannels=canvas.additionalShaderChannels;
+                state.Root=root;state.Width=root.rect.width;state.Height=root.rect.height;state.Pivot=root.pivot;state.ParentScale=parentScale;state.OriginalUiContext=UiContext(canvas);
                 OverlayLayerMask|=1<<canvas.gameObject.layer;
                 isolatedObjects?.Add(canvas.gameObject);
                 if(nativeUiState!=null)nativeUiState.RegisterGraphicRoot(canvases[canvases.Count-1].Id,root);
@@ -335,10 +385,13 @@ namespace Ugevr
                         {
                             if(inactiveSeen.Add(nested.GetInstanceID()))
                             {
-                                if(inactiveCanvases.Count==RootLimit) throw new InvalidOperationException("Overlay UI exceeds 64 protected inactive canvas boundaries; use an explicit UI adapter.");
+                                if(inactiveCanvases!=null && inactiveCanvases.Count==RootLimit) throw new InvalidOperationException("Overlay UI exceeds 64 protected inactive canvas boundaries; use an explicit UI adapter.");
                                 if(HasActiveWorldRenderer(nested))
                                     throw new InvalidOperationException("Inactive canvas "+BoundedName(nested.name)+" contains an active world renderer; its hierarchy needs an explicit UI adapter.");
-                                inactiveCanvases.Add(SnapshotInactiveCanvas(nested));
+                                if(inactiveCanvases==null) inactiveCanvases=buffer==null?new List<CanvasState>():buffer.InactiveCanvases;
+                                var inactiveState=buffer==null?new CanvasState():buffer.RentCanvas(inactiveCanvases);
+                                if(buffer==null) inactiveCanvases.Add(inactiveState);
+                                SnapshotInactiveCanvas(nested,inactiveState);
                             }
                         }
                         else
@@ -405,7 +458,8 @@ namespace Ugevr
             if (canvases.Count==0) return;
             if(panelClip!=null)panelClip.RecordPanelPlacement();
             if(eye>=0 && eye<2) CaptureLayoutPhase(eye==0?1:3);
-            if (eye>=0 && eye<2) appliedEyes[eye]=SampleCanvases();
+            if (eye==0) appliedEye0=SampleCanvases(0);
+            else if (eye==1) appliedEye1=SampleCanvases(1);
         }
         public void SetDesktopLayoutFlush(DesktopLayoutFlush evidence) {desktopLayoutFlush=evidence;}
         public void SetCommonHead(RigidPose head) {if (applied) throw new InvalidOperationException("Common panel pose cannot change between eyes.");commonHead=head;commonHeadSet=true;}
@@ -430,7 +484,8 @@ namespace Ugevr
         public void ValidateInactiveCanvases(string stage)
         {
             if (opacityLease!=null) opacityLease.VerifyApplied();
-            foreach(CanvasState state in inactiveCanvases)
+            if(inactiveCanvases!=null)
+                foreach(CanvasState state in inactiveCanvases)
             {
                 Canvas canvas=state.Canvas;
                 if(canvas==null) continue;
@@ -448,10 +503,14 @@ namespace Ugevr
         {
             if (eye<0 || eye>1 || !applied) return;
             CaptureLayoutPhase(eye==0?2:4);
-            afterRenderEyes[eye]=SampleCanvases();
-            if (!SameSamples(afterRenderEyes[eye],appliedEyes[eye]))
+            var after=SampleCanvases(eye==0?2:3);
+            var appliedEye=eye==0?appliedEye0:appliedEye1;
+            if (eye==0) afterRenderEye0=after;
+            else afterRenderEye1=after;
+            if (!SameSamples(after,appliedEye))
             {
                 ++UnexpectedGeometryChanges;
+                if (geometryChanges==null) geometryChanges=new List<string>(2);
                 if (geometryChanges.Count<2) geometryChanges.Add("eye "+eye+" canvas state changed during Camera.Render; compare appliedEyes and afterRenderEyes.");
             }
         }
@@ -495,14 +554,10 @@ namespace Ugevr
             if (opacityLease!=null) opacityLease.Apply();
         }
 
-        void Attempt(Action action,string name)
-        {
-            try { action(); }
-            catch (Exception error) { Conflict(name+": "+error.Message); }
-        }
         void Conflict(string text)
         {
             ++RestorationConflicts;
+            if (errors==null) errors=new List<string>();
             if (errors.Count<64) errors.Add(text.Length>256?text.Substring(0,256):text);
         }
         public void Dispose()
@@ -540,7 +595,8 @@ namespace Ugevr
                 foreach(string error in layerLease.Errors) Conflict(error);
             }
             long rebuildStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
-            Attempt(delegate { Canvas.ForceUpdateCanvases(); },"restore canvas geometry");
+            try { Canvas.ForceUpdateCanvases(); }
+            catch (Exception error) { Conflict("restore canvas geometry: "+error.Message); }
             if(wallTiming!=null) wallTiming.RestoreRebuildTicks=OverlayWallTiming.Timestamp()-rebuildStart;
             long restoreStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
             foreach (RectState state in rects)
@@ -561,14 +617,20 @@ namespace Ugevr
             foreach (CanvasState state in canvases)
             {
                 if (state.Canvas==null) continue;
-                Attempt(delegate {
+                try
+                {
                     Canvas canvas=state.Canvas;
                     if (canvas.renderMode!=state.Mode || canvas.worldCamera!=state.WorldCamera || canvas.planeDistance!=state.Distance ||
                         !SettingsMatch(canvas,state))
                         Conflict(state.Name+" canvas did not retain its restored values.");
-                },state.Name+" verify restoration");
+                }
+                catch (Exception error) { Conflict(state.Name+" verify restoration: "+error.Message); }
             }
-            if (camera!=null) Attempt(delegate {camera.cullingMask=OriginalMask;},"restore camera UI layers");
+            if (camera!=null)
+            {
+                try { camera.cullingMask=OriginalMask; }
+                catch (Exception error) { Conflict("restore camera UI layers: "+error.Message); }
+            }
             CaptureLayoutPhase(5);
         }
         static bool SettingsMatch(Canvas canvas,CanvasState state)
@@ -596,23 +658,29 @@ namespace Ugevr
             SetCanvas(state," scale factor",(c,s)=>c.scaleFactor=s.ScaleFactor);
             SetCanvas(state," reference pixels",(c,s)=>c.referencePixelsPerUnit=s.ReferencePixels);
         }
-        // Keep captured setters out of the traversal loops. Otherwise the compiler
-        // allocates a closure even for each unchanged or unrelated descendant.
+        // Avoid delegate/closure allocations and diagnostic string formatting
+        // on the happy path when restoring rectangles.
         void RestoreRect(RectState state,RectTransform rect)
         {
-            Attempt(delegate {NoteGuardedLayoutWrite(state);rect.anchorMin=state.AnchorMin;NoteGuardedLayoutReturned(state);},"rect anchor min");
-            Attempt(delegate {NoteGuardedLayoutWrite(state);rect.anchorMax=state.AnchorMax;NoteGuardedLayoutReturned(state);},"rect anchor max");
-            Attempt(delegate {NoteGuardedLayoutWrite(state);rect.pivot=state.Pivot;NoteGuardedLayoutReturned(state);},"rect pivot");
-            Attempt(delegate {NoteGuardedLayoutWrite(state);rect.sizeDelta=state.Size;NoteGuardedLayoutReturned(state);},"rect size");
-            Attempt(delegate {NoteGuardedWrite(state,false);rect.localRotation=state.LocalRotation;NoteGuardedWriteReturned(state,false);},"rect rotation");
-            Attempt(delegate {NoteGuardedWrite(state,false);rect.localScale=state.LocalScale;NoteGuardedWriteReturned(state,false);},"rect scale");
+            try { NoteGuardedLayoutWrite(state); rect.anchorMin=state.AnchorMin; NoteGuardedLayoutReturned(state); }
+            catch (Exception error) { Conflict("rect anchor min: "+error.Message); }
+            try { NoteGuardedLayoutWrite(state); rect.anchorMax=state.AnchorMax; NoteGuardedLayoutReturned(state); }
+            catch (Exception error) { Conflict("rect anchor max: "+error.Message); }
+            try { NoteGuardedLayoutWrite(state); rect.pivot=state.Pivot; NoteGuardedLayoutReturned(state); }
+            catch (Exception error) { Conflict("rect pivot: "+error.Message); }
+            try { NoteGuardedLayoutWrite(state); rect.sizeDelta=state.Size; NoteGuardedLayoutReturned(state); }
+            catch (Exception error) { Conflict("rect size: "+error.Message); }
+            try { NoteGuardedWrite(state,false); rect.localRotation=state.LocalRotation; NoteGuardedWriteReturned(state,false); }
+            catch (Exception error) { Conflict("rect rotation: "+error.Message); }
+            try { NoteGuardedWrite(state,false); rect.localScale=state.LocalScale; NoteGuardedWriteReturned(state,false); }
+            catch (Exception error) { Conflict("rect scale: "+error.Message); }
             // Anchored and local position are coupled. Assigning local XY after
             // anchored XY subtracts the anchor reference again and loses bits.
             // Restore the authoritative anchored value once, including Z.
-            Attempt(delegate {NoteGuardedWrite(state,false);rect.anchoredPosition3D=state.AnchoredPosition;NoteGuardedWriteReturned(state,false);},"rect anchored position");
-            Attempt(delegate {
-                VerifyRect(state,rect);
-            },"verify rect restoration "+state.DiagnosticName());
+            try { NoteGuardedWrite(state,false); rect.anchoredPosition3D=state.AnchoredPosition; NoteGuardedWriteReturned(state,false); }
+            catch (Exception error) { Conflict("rect anchored position: "+error.Message); }
+            try { VerifyRect(state,rect); }
+            catch (Exception error) { Conflict("verify rect restoration "+state.DiagnosticName()+": "+error.Message); }
         }
         void RestoreCameraRect(RectState state,RectTransform cameraRect)
         {
@@ -620,8 +688,10 @@ namespace Ugevr
             // restored local UI values. World-to-local float cancellation
             // can lose a small anchored offset. Restore its saved canonical
             // local pose last; no changed local value is accepted as roundoff.
-            Attempt(delegate {NoteGuardedWrite(state,true);cameraRect.localRotation=state.LocalRotation;NoteGuardedWriteReturned(state,true);},"final selected camera rect rotation "+state.DiagnosticName());
-            Attempt(delegate {NoteGuardedWrite(state,true);cameraRect.anchoredPosition3D=state.AnchoredPosition;NoteGuardedWriteReturned(state,true);},"final selected camera rect anchored position "+state.DiagnosticName());
+            try { NoteGuardedWrite(state,true); cameraRect.localRotation=state.LocalRotation; NoteGuardedWriteReturned(state,true); }
+            catch (Exception error) { Conflict("final selected camera rect rotation "+state.DiagnosticName()+": "+error.Message); }
+            try { NoteGuardedWrite(state,true); cameraRect.anchoredPosition3D=state.AnchoredPosition; NoteGuardedWriteReturned(state,true); }
+            catch (Exception error) { Conflict("final selected camera rect anchored position "+state.DiagnosticName()+": "+error.Message); }
             ++SelectedCameraRectRestorations;
         }
         void CaptureLayoutPhase(int phase)
@@ -632,14 +702,19 @@ namespace Ugevr
         }
         void NoteLayoutContext(int rectId)
         {
-            if(layoutInputs!=null && layoutContextIds.Count<64 && !layoutContextIds.Contains(rectId)) layoutContextIds.Add(rectId);
+            if(layoutInputs!=null)
+            {
+                if(layoutContextIds==null) layoutContextIds=new List<int>();
+                if(layoutContextIds.Count<64 && !layoutContextIds.Contains(rectId)) layoutContextIds.Add(rectId);
+            }
         }
-        static CanvasState SnapshotInactiveCanvas(Canvas canvas)
+        static void SnapshotInactiveCanvas(Canvas canvas,CanvasState state)
         {
-            return new CanvasState {Canvas=canvas,Name=canvas.name,Id=canvas.GetInstanceID(),Mode=canvas.renderMode,
-                WorldCamera=canvas.worldCamera,Distance=canvas.planeDistance,ScaleFactor=canvas.scaleFactor,ReferencePixels=canvas.referencePixelsPerUnit,
-                SortingOrder=canvas.sortingOrder,SortingLayer=canvas.sortingLayerID,TargetDisplay=canvas.targetDisplay,
-                OverrideSorting=canvas.overrideSorting,PixelPerfect=canvas.pixelPerfect,OverridePixelPerfect=canvas.overridePixelPerfect,ShaderChannels=canvas.additionalShaderChannels};
+            state.Canvas=canvas;state.Name=canvas.name;state.Id=canvas.GetInstanceID();state.Mode=canvas.renderMode;
+            state.WorldCamera=canvas.worldCamera;state.Distance=canvas.planeDistance;state.ScaleFactor=canvas.scaleFactor;state.ReferencePixels=canvas.referencePixelsPerUnit;
+            state.SortingOrder=canvas.sortingOrder;state.SortingLayer=canvas.sortingLayerID;state.TargetDisplay=canvas.targetDisplay;
+            state.OverrideSorting=canvas.overrideSorting;state.PixelPerfect=canvas.pixelPerfect;state.OverridePixelPerfect=canvas.overridePixelPerfect;state.ShaderChannels=canvas.additionalShaderChannels;
+            state.Root=null;state.Width=0;state.Height=0;state.ParentScale=0;state.Pivot=default(Vector2);state.OriginalUiContext=null;
         }
         bool HasActiveWorldRenderer(Canvas canvas)
         {
@@ -681,10 +756,15 @@ namespace Ugevr
             }
             CaptureLayoutPhase(6);
             long rebuildStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
-            Attempt(delegate {Canvas.ForceUpdateCanvases();},"final desktop canvas rebuild");
+            try { Canvas.ForceUpdateCanvases(); }
+            catch (Exception error) { Conflict("final desktop canvas rebuild: "+error.Message); }
             if(wallTiming!=null) wallTiming.DesktopRebuildTicks=OverlayWallTiming.Timestamp()-rebuildStart;
             CaptureLayoutPhase(7);
-            if(layerLease!=null) Attempt(delegate {layerLease.ValidateExclusive("after desktop restoration");},"isolated UI layer exclusivity after desktop restoration");
+            if(layerLease!=null)
+            {
+                try { layerLease.ValidateExclusive("after desktop restoration"); }
+                catch (Exception error) { Conflict("isolated UI layer exclusivity after desktop restoration: "+error.Message); }
+            }
             long verifyStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
             foreach(RectState state in rects)
             {
@@ -694,7 +774,11 @@ namespace Ugevr
             }
             if(wallTiming!=null) wallTiming.RectVerifyTicks=OverlayWallTiming.Timestamp()-verifyStart;
             if(panelClip!=null){panelClip.ObserveDesktop();ReportPanelClipConflicts();}
-            if(opacityLease!=null) Attempt(opacityLease.VerifyRestored,"final captured HUD opacity");
+            if(opacityLease!=null)
+            {
+                try { opacityLease.VerifyRestored(); }
+                catch (Exception error) { Conflict("final captured HUD opacity: "+error.Message); }
+            }
         }
         static string Quote(string value)
         {
@@ -720,48 +804,239 @@ namespace Ugevr
         static string Number(float value) { return Single.IsNaN(value) || Single.IsInfinity(value)?"null":value.ToString("R",CultureInfo.InvariantCulture); }
         static readonly string[] ScalerFields={"enabled","uiScaleMode","referenceResolution","screenMatchMode","matchWidthOrHeight","scaleFactor","referencePixelsPerUnit","dynamicPixelsPerUnit"};
         static readonly string[] RaycasterFields={"enabled","ignoreReversedGraphics","blockingObjects","blockingMask","eventCamera"};
+        sealed class CachedUiProperties
+        {
+            static readonly Action<object,StringBuilder> WriteNull=delegate(object unused,StringBuilder sb) {sb.Append("null");};
+            static readonly MethodInfo BoolBinder=typeof(CachedUiProperties).GetMethod("BindBool",BindingFlags.Static|BindingFlags.NonPublic);
+            static readonly MethodInfo FloatBinder=typeof(CachedUiProperties).GetMethod("BindFloat",BindingFlags.Static|BindingFlags.NonPublic);
+            static readonly MethodInfo IntBinder=typeof(CachedUiProperties).GetMethod("BindInt",BindingFlags.Static|BindingFlags.NonPublic);
+            static readonly MethodInfo StringBinder=typeof(CachedUiProperties).GetMethod("BindString",BindingFlags.Static|BindingFlags.NonPublic);
+            static readonly MethodInfo UnityObjectBinder=typeof(CachedUiProperties).GetMethod("BindUnityObject",BindingFlags.Static|BindingFlags.NonPublic);
+            static readonly MethodInfo EnumBinder=typeof(CachedUiProperties).GetMethod("BindEnum",BindingFlags.Static|BindingFlags.NonPublic);
+            static readonly MethodInfo Vector2Binder=typeof(CachedUiProperties).GetMethod("BindVector2",BindingFlags.Static|BindingFlags.NonPublic);
+
+            public readonly Type Type;
+            public readonly string FullName;
+            public readonly string[] Prefixes;
+            public readonly Action<object,StringBuilder>[] Writers;
+            public CachedUiProperties(Type type,string fullName,string[] names)
+            {
+                Type=type;
+                FullName=fullName;
+                Prefixes=new string[names.Length];
+                Writers=new Action<object,StringBuilder>[names.Length];
+                for(int i=0;i<names.Length;++i)
+                {
+                    Prefixes[i]=",\""+names[i]+"\":";
+                    try
+                    {
+                        PropertyInfo property=type.GetProperty(names[i],BindingFlags.Public|BindingFlags.Instance);
+                        Writers[i]=BindWriter(property);
+                    }
+                    catch { Writers[i]=WriteNull; }
+                }
+            }
+
+            static Action<object,StringBuilder> BindWriter(PropertyInfo property)
+            {
+                if(property==null) return WriteNull;
+                MethodInfo getter=property.GetGetMethod(false);
+                if(getter!=null && !getter.IsStatic && getter.GetParameters().Length==0 && !getter.DeclaringType.IsValueType)
+                {
+                    try
+                    {
+                        Type ret=getter.ReturnType;
+                        if(ret==typeof(bool))
+                            return (Action<object,StringBuilder>)BoolBinder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
+                        if(ret==typeof(float))
+                            return (Action<object,StringBuilder>)FloatBinder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
+                        if(ret==typeof(int))
+                            return (Action<object,StringBuilder>)IntBinder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
+                        if(ret==typeof(string))
+                            return (Action<object,StringBuilder>)StringBinder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
+                        if(typeof(UnityEngine.Object).IsAssignableFrom(ret))
+                            return (Action<object,StringBuilder>)UnityObjectBinder.MakeGenericMethod(getter.DeclaringType,ret).Invoke(null,new object[]{getter});
+                        if(ret.IsEnum)
+                            return (Action<object,StringBuilder>)EnumBinder.MakeGenericMethod(getter.DeclaringType,ret).Invoke(null,new object[]{getter});
+                        if(ret==typeof(Vector2))
+                            return (Action<object,StringBuilder>)Vector2Binder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
+                    }
+                    catch { /* Fall back to PropertyInfo.GetValue below. */ }
+                }
+                return delegate(object component,StringBuilder sb)
+                {
+                    object value=property.GetValue(component,null);
+                    var engineObject=value as UnityEngine.Object;
+                    AppendQuoted(sb,value==null?null:engineObject!=null?engineObject.name:Convert.ToString(value,CultureInfo.InvariantCulture));
+                };
+            }
+
+            static Action<object,StringBuilder> BindBool<TInstance>(MethodInfo getter)
+            {
+                var typed=(Func<TInstance,bool>)Delegate.CreateDelegate(typeof(Func<TInstance,bool>),getter);
+                return delegate(object c,StringBuilder sb) { sb.Append(typed((TInstance)c)?"\"True\"":"\"False\""); };
+            }
+            static void AppendInt(StringBuilder sb,int value)
+            {
+                if(value==0) { sb.Append('0'); return; }
+                uint mag;
+                if(value<0) { sb.Append('-'); mag=(uint)(-(long)value); }
+                else mag=(uint)value;
+                int start=sb.Length;
+                while(mag!=0)
+                {
+                    uint q=mag/10;
+                    sb.Append((char)('0'+(mag-q*10)));
+                    mag=q;
+                }
+                for(int lo=start,hi=sb.Length-1;lo<hi;++lo,--hi)
+                {
+                    char tmp=sb[lo];
+                    sb[lo]=sb[hi];
+                    sb[hi]=tmp;
+                }
+            }
+            static Action<object,StringBuilder> BindFloat<TInstance>(MethodInfo getter)
+            {
+                var typed=(Func<TInstance,float>)Delegate.CreateDelegate(typeof(Func<TInstance,float>),getter);
+                return delegate(object c,StringBuilder sb)
+                {
+                    float v=typed((TInstance)c);
+                    if(v>=-999999f && v<=999999f)
+                    {
+                        int iv=(int)v;
+                        if(v==iv && (iv!=0 || 1f/v>0f))
+                        {
+                            sb.Append('"');
+                            AppendInt(sb,iv);
+                            sb.Append('"');
+                            return;
+                        }
+                        if(v==0.5f) { sb.Append("\"0.5\""); return; }
+                    }
+                    AppendQuoted(sb,v.ToString(CultureInfo.InvariantCulture));
+                };
+            }
+            static Action<object,StringBuilder> BindInt<TInstance>(MethodInfo getter)
+            {
+                var typed=(Func<TInstance,int>)Delegate.CreateDelegate(typeof(Func<TInstance,int>),getter);
+                return delegate(object c,StringBuilder sb) { sb.Append('"'); AppendInt(sb,typed((TInstance)c)); sb.Append('"'); };
+            }
+            static Action<object,StringBuilder> BindString<TInstance>(MethodInfo getter)
+            {
+                var typed=(Func<TInstance,string>)Delegate.CreateDelegate(typeof(Func<TInstance,string>),getter);
+                return delegate(object c,StringBuilder sb) { AppendQuoted(sb,typed((TInstance)c)); };
+            }
+            static Action<object,StringBuilder> BindUnityObject<TInstance,TResult>(MethodInfo getter) where TResult : UnityEngine.Object
+            {
+                var typed=(Func<TInstance,TResult>)Delegate.CreateDelegate(typeof(Func<TInstance,TResult>),getter);
+                return delegate(object c,StringBuilder sb)
+                {
+                    TResult obj=typed((TInstance)c);
+                    AppendQuoted(sb,obj==null?null:obj.name);
+                };
+            }
+            static Action<object,StringBuilder> BindEnum<TInstance,TEnum>(MethodInfo getter) where TEnum : struct
+            {
+                var typed=(Func<TInstance,TEnum>)Delegate.CreateDelegate(typeof(Func<TInstance,TEnum>),getter);
+                var table=new Dictionary<TEnum,string>();
+                foreach(TEnum val in Enum.GetValues(typeof(TEnum)))
+                {
+                    if(!table.ContainsKey(val))
+                        table.Add(val,Quote(Convert.ToString(val,CultureInfo.InvariantCulture)));
+                }
+                return delegate(object c,StringBuilder sb)
+                {
+                    TEnum val=typed((TInstance)c);
+                    string formatted;
+                    if(table.TryGetValue(val,out formatted)) sb.Append(formatted);
+                    else AppendQuoted(sb,Convert.ToString(val,CultureInfo.InvariantCulture));
+                };
+            }
+            static Action<object,StringBuilder> BindVector2<TInstance>(MethodInfo getter)
+            {
+                var typed=(Func<TInstance,Vector2>)Delegate.CreateDelegate(typeof(Func<TInstance,Vector2>),getter);
+                return delegate(object c,StringBuilder sb) { AppendQuoted(sb,typed((TInstance)c).ToString()); };
+            }
+        }
+        static volatile CachedUiProperties cachedScalerProperties;
+        static volatile CachedUiProperties cachedRaycasterProperties;
+        static CachedUiProperties ResolveUiProperties(Type componentType,bool isScaler)
+        {
+            CachedUiProperties cached=isScaler?cachedScalerProperties:cachedRaycasterProperties;
+            if(cached!=null && cached.Type==componentType) return cached;
+            string fullName=isScaler?"UnityEngine.UI.CanvasScaler":"UnityEngine.UI.GraphicRaycaster";
+            var created=new CachedUiProperties(componentType,fullName,isScaler?ScalerFields:RaycasterFields);
+            if(isScaler) cachedScalerProperties=created;
+            else cachedRaycasterProperties=created;
+            return created;
+        }
+        static bool EqualsBuilder(StringBuilder sb,string value)
+        {
+            if(value==null || sb.Length!=value.Length) return false;
+            for(int i=0;i<value.Length;++i) if(sb[i]!=value[i]) return false;
+            return true;
+        }
         StringBuilder contextBuffer;
-        string UiContext(Canvas canvas)
+        List<Component> contextComponents;
+        string UiContext(Canvas canvas,string previous=null)
         {
             // Reuse scratch space within this pair, never observations. Detach
             // while calling engine getters so nested reads cannot overwrite it.
-            StringBuilder text=null;int scanned=0;
-            foreach(Component component in canvas.GetComponents<Component>())
+            var components=contextComponents??new List<Component>();
+            contextComponents=null;
+            StringBuilder text=null;
+            try
             {
-                if(++scanned>64) break;
-                if(component==null) continue;
-                string type=component.GetType().FullName;
-                string[] properties;
-                if(type=="UnityEngine.UI.CanvasScaler") properties=ScalerFields;
-                else if(type=="UnityEngine.UI.GraphicRaycaster") properties=RaycasterFields;
-                else continue;
-                if(text==null)
+                canvas.GetComponents(components);
+                int limit=Math.Min(components.Count,64);
+                CachedUiProperties scalerCache=cachedScalerProperties;
+                CachedUiProperties raycasterCache=cachedRaycasterProperties;
+                for(int c=0;c<limit;++c)
                 {
-                    text=contextBuffer??new StringBuilder(512);
-                    contextBuffer=null;
-                    text.Length=0;
-                    text.Append('[');
-                }
-                else text.Append(',');
-                text.Append("{\"type\":\"").Append(type).Append('"');
-                foreach(string name in properties)
-                {
-                    text.Append(",\"").Append(name).Append("\":");
-                    try
+                    Component component=components[c];
+                    if(component==null) continue;
+                    Type componentType=component.GetType();
+                    CachedUiProperties resolved;
+                    if(scalerCache!=null && scalerCache.Type==componentType) resolved=scalerCache;
+                    else if(raycasterCache!=null && raycasterCache.Type==componentType) resolved=raycasterCache;
+                    else
                     {
-                        PropertyInfo property=component.GetType().GetProperty(name,BindingFlags.Public|BindingFlags.Instance);
-                        object value=property==null?null:property.GetValue(component,null);
-                        var engineObject=value as UnityEngine.Object;
-                        AppendQuoted(text,value==null?null:engineObject!=null?engineObject.name:Convert.ToString(value,CultureInfo.InvariantCulture));
+                        string type=componentType.FullName;
+                        if(type=="UnityEngine.UI.CanvasScaler") resolved=scalerCache=ResolveUiProperties(componentType,true);
+                        else if(type=="UnityEngine.UI.GraphicRaycaster") resolved=raycasterCache=ResolveUiProperties(componentType,false);
+                        else continue;
                     }
-                    catch {text.Append("null");}
+                    if(text==null)
+                    {
+                        text=contextBuffer??new StringBuilder(512);
+                        contextBuffer=null;
+                        text.Length=0;
+                        text.Append('[');
+                    }
+                    else text.Append(',');
+                    text.Append("{\"type\":\"").Append(resolved.FullName).Append('"');
+                    string[] prefixes=resolved.Prefixes;
+                    Action<object,StringBuilder>[] writers=resolved.Writers;
+                    for(int i=0;i<writers.Length;++i)
+                    {
+                        text.Append(prefixes[i]);
+                        try { writers[i](component,text); }
+                        catch { text.Append("null"); }
+                    }
+                    text.Append('}');
                 }
-                text.Append('}');
+                if(text==null) return "[]";
+                text.Append(']');
+                string result=EqualsBuilder(text,previous)?previous:text.ToString();
+                if(text.Capacity<=4096) contextBuffer=text;
+                return result;
             }
-            if(text==null) return "[]";
-            string result=text.Append(']').ToString();
-            if(text.Capacity<=4096) contextBuffer=text;
-            return result;
+            finally
+            {
+                components.Clear();
+                if(components.Capacity<=256) contextComponents=components;
+            }
         }
         static bool Exact(Vector2 a,Vector2 b) {return a.x==b.x && a.y==b.y;}
         static bool Exact(Vector3 a,Vector3 b) {return a.x==b.x && a.y==b.y && a.z==b.z;}
@@ -847,6 +1122,7 @@ namespace Ugevr
             accepted&=finite;
             if (accepted) ++DerivedPositionRoundoff;
             else Conflict("Rect "+name+" id="+state.Id+" "+field+" expected="+Numbers(expected)+" observed="+Numbers(observed)+" maxDelta="+delta);
+            if (rectMismatches==null) rectMismatches=new List<string>();
             if (rectMismatches.Count<64) rectMismatches.Add("{\"name\":"+Quote(name)+",\"instanceId\":"+state.Id+",\"field\":"+Quote(field)+
                 ",\"verificationPhase\":"+Quote(verificationPhase)+",\"expected\":"+Numbers(expected)+",\"observed\":"+Numbers(observed)+",\"finite\":"+(finite?"true":"false")+
                 ",\"maxAbsoluteDelta\":"+delta+",\"acceptedTolerance\":"+tolerance.ToString("R",CultureInfo.InvariantCulture)+",\"acceptedDerivedRoundoff\":"+(accepted?"true":"false")+"}");
@@ -877,6 +1153,7 @@ namespace Ugevr
             string delta=finite?maximum.ToString("R",CultureInfo.InvariantCulture):"null";
             if (accepted) ++RotationRoundoff;
             else Conflict("Rect "+name+" id="+state.Id+" localRotation expected="+Numbers(expected)+" observed="+Numbers(observed)+" unit="+unit+" maxDelta="+delta);
+            if (rectMismatches==null) rectMismatches=new List<string>();
             if (rectMismatches.Count<64) rectMismatches.Add("{\"name\":"+Quote(name)+",\"instanceId\":"+state.Id+",\"field\":\"localRotation\",\"expected\":"+Numbers(expected)+
                 ",\"verificationPhase\":"+Quote(verificationPhase)+",\"observed\":"+Numbers(observed)+",\"finite\":"+(finite?"true":"false")+",\"unitQuaternion\":"+(unit?"true":"false")+
                 ",\"expectedNormSquared\":"+(finite?expectedNorm.ToString("R",CultureInfo.InvariantCulture):"null")+
@@ -887,7 +1164,7 @@ namespace Ugevr
         static string Vector(Vector3 v) { return "["+Number(v.x)+","+Number(v.y)+","+Number(v.z)+"]"; }
         // Freeze Unity values at each observation. Avoid formatting every float
         // on frames that never request a report, and never reread restored roots.
-        struct CanvasSample
+        internal struct CanvasSample
         {
             public bool Present,HasRoot;
             public RenderMode Mode;
@@ -918,17 +1195,18 @@ namespace Ugevr
             for(int i=0;i<a.Length;++i) if(!a[i].Same(b[i])) return false;
             return true;
         }
-        CanvasSample[] SampleCanvases()
+        CanvasSample[] SampleCanvases(int slot)
         {
-            var samples=new CanvasSample[canvases.Count];
-            for(int i=0;i<samples.Length;++i)
+            int count=canvases.Count;
+            var samples=sampleBuffer==null?new CanvasSample[count]:sampleBuffer.RentSamples(slot,count);
+            for(int i=0;i<count;++i)
             {
                 Canvas canvas=canvases[i].Canvas;
-                if(canvas==null) continue;
+                if(canvas==null) { samples[i]=default(CanvasSample); continue; }
                 RectTransform root=canvas.transform as RectTransform;
                 Camera world=canvas.worldCamera;
                 var sample=new CanvasSample {Present=true,Mode=canvas.renderMode,CameraName=world==null?null:world.name,
-                    Distance=canvas.planeDistance,Scale=canvas.scaleFactor,Context=UiContext(canvas),Pixel=canvas.pixelRect};
+                    Distance=canvas.planeDistance,Scale=canvas.scaleFactor,Context=UiContext(canvas,canvases[i].OriginalUiContext),Pixel=canvas.pixelRect};
                 if(root!=null)
                 {
                     sample.HasRoot=true;
@@ -978,7 +1256,7 @@ namespace Ugevr
                 .Append(",\"matchingCanvasSettings\":").Append(matchingCanvasSettings)
                 .Append(",\"isolatedLayer\":").Append(layerLease==null?-1:layerLease.Layer)
                 .Append(",\"isolatedObjectCount\":").Append(layerLease==null?0:layerLease.ObjectCount)
-                .Append(",\"protectedInactiveCanvasCount\":").Append(inactiveCanvases.Count)
+                .Append(",\"protectedInactiveCanvasCount\":").Append(inactiveCanvases==null?0:inactiveCanvases.Count)
                 .Append(",\"inactiveCanvasValidationPasses\":").Append(InactiveCanvasValidationPasses)
                 .Append(",\"originalMask\":").Append(OriginalMask).Append(",\"appliedMask\":").Append(AppliedMask)
                 .Append(",\"overlayLayerMask\":").Append(OverlayLayerMask).Append(",\"excludedOverlayLayers\":").Append(OverlayLayerMask & ~AppliedMask)
@@ -987,10 +1265,12 @@ namespace Ugevr
                 .Append(",\"restorationConflicts\":").Append(RestorationConflicts).Append(",\"derivedPositionRoundoff\":").Append(DerivedPositionRoundoff)
                 .Append(",\"selectedCameraRectRestorations\":").Append(SelectedCameraRectRestorations)
                 .Append(",\"rotationRoundoff\":").Append(RotationRoundoff).Append(",\"unexpectedGeometryChanges\":").Append(UnexpectedGeometryChanges).Append(",\"geometryChangeNotes\":[");
-            for(int i=0;i<geometryChanges.Count;++i) {if(i>0)text.Append(',');text.Append(Quote(geometryChanges[i]));}
+            if(geometryChanges!=null)
+                for(int i=0;i<geometryChanges.Count;++i) {if(i>0)text.Append(',');text.Append(Quote(geometryChanges[i]));}
             text.Append("],\"errors\":[");
-            for (int i=0;i<errors.Count;++i) { if (i>0) text.Append(','); text.Append(Quote(errors[i])); }
-            text.Append("],\"rectMismatches\":[").Append(String.Join(",",rectMismatches.ToArray())).Append("],\"selectedRoots\":[");
+            if(errors!=null)
+                for (int i=0;i<errors.Count;++i) { if (i>0) text.Append(','); text.Append(Quote(errors[i])); }
+            text.Append("],\"rectMismatches\":[").Append(rectMismatches==null?"":String.Join(",",rectMismatches.ToArray())).Append("],\"selectedRoots\":[");
             for (int i=0;i<canvases.Count;++i)
             {
                 if (i>0) text.Append(','); var state=canvases[i];
@@ -1011,11 +1291,13 @@ namespace Ugevr
             {
                 text.Append("{\"summary\":").Append(layoutInputs.Summary()).Append(",\"selection\":").Append(layoutInputs.Selection())
                     .Append(",\"selectedContexts\":").Append(layoutInputs.SelectedContexts()).Append(",\"error\":").Append(Quote(layoutDiagnosticError)).Append(",\"mismatchContexts\":[");
-                for(int i=0;i<layoutContextIds.Count;++i) {if(i>0) text.Append(',');text.Append(layoutInputs.Context(layoutContextIds[i]));}
+                if(layoutContextIds!=null)
+                    for(int i=0;i<layoutContextIds.Count;++i) {if(i>0) text.Append(',');text.Append(layoutInputs.Context(layoutContextIds[i]));}
                 text.Append("]}");
             }
             text.Append(",\"protectedInactiveCanvases\":[");
-            for(int i=0;i<inactiveCanvases.Count;++i)
+            if(inactiveCanvases!=null)
+                for(int i=0;i<inactiveCanvases.Count;++i)
             {
                 if(i>0) text.Append(',');var state=inactiveCanvases[i];var canvas=state.Canvas;
                 text.Append("{\"name\":").Append(Quote(state.Name)).Append(",\"instanceId\":").Append(state.Id)
@@ -1024,8 +1306,8 @@ namespace Ugevr
                     .Append(",\"activeAfterRestore\":").Append(canvas!=null && canvas.isActiveAndEnabled?"true":"false")
                     .Append(",\"settingsRetained\":").Append(canvas==null?"null":CanvasSettingsEqual(state)?"true":"false").Append('}');
             }
-            return text.Append("],\"appliedEyes\":[").Append(AppliedCanvasJson(appliedEyes[0])).Append(',').Append(AppliedCanvasJson(appliedEyes[1]))
-                .Append("],\"afterRenderEyes\":[").Append(AppliedCanvasJson(afterRenderEyes[0])).Append(',').Append(AppliedCanvasJson(afterRenderEyes[1])).Append("]}").ToString();
+            return text.Append("],\"appliedEyes\":[").Append(AppliedCanvasJson(appliedEye0)).Append(',').Append(AppliedCanvasJson(appliedEye1))
+                .Append("],\"afterRenderEyes\":[").Append(AppliedCanvasJson(afterRenderEye0)).Append(',').Append(AppliedCanvasJson(afterRenderEye1)).Append("]}").ToString();
         }
     }
 }

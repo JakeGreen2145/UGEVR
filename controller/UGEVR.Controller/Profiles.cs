@@ -11,7 +11,16 @@ public sealed record ProfileSetting(string Name, ProfileValueType Type, ApplyReq
 public sealed record ProfileValue(string Value, string Source);
 public sealed record ProfileLayer(long Revision, IReadOnlyDictionary<string, string> Values);
 public sealed record ProfileResolution(IReadOnlyDictionary<string, ProfileValue> Values,
-    IReadOnlyDictionary<string, string> Metadata, long GlobalRevision, long PersonalRevision);
+    IReadOnlyDictionary<string, string> Metadata, long GlobalRevision, long PersonalRevision)
+{
+    public string LaunchDigest(string gameId, string build) => Convert.ToHexStringLower(SHA256.HashData(
+        System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            gameId, build, GlobalRevision, PersonalRevision,
+            Values = Values.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+            Metadata = Metadata.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray()
+        })));
+}
 public sealed record ProfileResetEntry(string Key, string Stored, ProfileValue Before, ProfileValue After);
 
 public static class ProfileModel
@@ -48,37 +57,64 @@ public static class ProfileModel
 
     public static string Validate(string key, string value)
     {
-        if (value.Any(char.IsControl)) throw new FormatException("Profile values cannot contain control characters.");
+        for (int i = 0; i < value.Length; ++i)
+            if (char.IsControl(value[i])) throw new FormatException("Profile values cannot contain control characters.");
         return Settings.TryGetValue(key, out var setting) ? setting.Validate(value) : throw new FormatException("Unsupported profile setting: " + key);
     }
 
     public static ProfileLayer Parse(string content)
     {
         if (Encoding.UTF8.GetByteCount(content) > 65536) throw new FormatException("Profile settings exceed 64 KiB.");
-        if (content.Any(c => char.IsControl(c) && c is not ('\r' or '\n' or '\t'))) throw new FormatException("Profile text contains unsupported control characters.");
+        for (int i = 0; i < content.Length; ++i)
+        {
+            char c = content[i];
+            if (char.IsControl(c) && c is not ('\r' or '\n' or '\t'))
+                throw new FormatException("Profile text contains unsupported control characters.");
+        }
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         string? section = null; var sections = new HashSet<string>(StringComparer.Ordinal); long revision = 0; bool revisionSeen = false;
-        foreach (var raw in content.TrimStart('\uFEFF').Split('\n'))
+        var remaining = content.AsSpan().TrimStart('\uFEFF');
+        const string revisionPrefix = "# UGEVR profile revision: ";
+        while (true)
         {
-            var line = raw.Trim();
-            const string revisionPrefix = "# UGEVR profile revision: ";
+            int newline = remaining.IndexOf('\n');
+            ReadOnlySpan<char> line;
+            bool last;
+            if (newline >= 0)
+            {
+                line = remaining[..newline].Trim();
+                remaining = remaining[(newline + 1)..];
+                last = false;
+            }
+            else
+            {
+                line = remaining.Trim();
+                last = true;
+            }
+
             if (line.StartsWith(revisionPrefix, StringComparison.Ordinal))
             {
                 if (revisionSeen || !long.TryParse(line[revisionPrefix.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out revision) || revision < 0)
                     throw new FormatException("Invalid or duplicate profile revision.");
-                revisionSeen = true; continue;
+                revisionSeen = true;
             }
-            if (line.Length == 0 || line.StartsWith('#') || line.StartsWith(';')) continue;
-            if (line.StartsWith('[') && line.EndsWith(']'))
+            else if (line.Length != 0 && line[0] != '#' && line[0] != ';')
             {
-                section = line[1..^1];
-                if (section is not ("Tracking" or "Rendering") || !sections.Add(section)) throw new FormatException("Unsupported or duplicate profile section.");
-                continue;
+                if (line[0] == '[' && line[^1] == ']')
+                {
+                    section = line[1..^1].ToString();
+                    if (section is not ("Tracking" or "Rendering") || !sections.Add(section)) throw new FormatException("Unsupported or duplicate profile section.");
+                }
+                else
+                {
+                    var equal = line.IndexOf('=');
+                    if (section == null || equal <= 0) throw new FormatException("Expected [Tracking] or [Rendering] and key=value settings.");
+                    var key = section + "." + line[..equal].Trim().ToString();
+                    if (!values.TryAdd(key, Validate(key, line[(equal + 1)..].Trim().ToString()))) throw new FormatException("Duplicate profile setting: " + key);
+                }
             }
-            var equal = line.IndexOf('=');
-            if (section == null || equal <= 0) throw new FormatException("Expected [Tracking] or [Rendering] and key=value settings.");
-            var key = section + "." + line[..equal].Trim();
-            if (!values.TryAdd(key, Validate(key, line[(equal + 1)..].Trim()))) throw new FormatException("Duplicate profile setting: " + key);
+
+            if (last) break;
         }
         return new(revision, new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(values));
     }
@@ -86,26 +122,33 @@ public static class ProfileModel
     public static string Serialize(ProfileLayer layer)
     {
         if (layer.Revision < 0) throw new FormatException("Invalid profile revision.");
-        var text = new StringBuilder("# UGEVR profile revision: " + layer.Revision.ToString(CultureInfo.InvariantCulture) + "\n");
-        string? section = null;
-        foreach (var pair in layer.Values.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        var text = new StringBuilder(128);
+        text.Append("# UGEVR profile revision: ").Append(layer.Revision.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        var pairs = new List<KeyValuePair<string, string>>(layer.Values.Count);
+        foreach (var pair in layer.Values) pairs.Add(pair);
+        pairs.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.Key, b.Key));
+        ReadOnlySpan<char> section = default;
+        for (int i = 0; i < pairs.Count; ++i)
         {
+            var pair = pairs[i];
             var value = Validate(pair.Key, pair.Value);
             int dot = pair.Key.IndexOf('.');
-            string next = pair.Key[..dot];
-            if (section != next)
+            var next = pair.Key.AsSpan(0, dot);
+            if (!section.SequenceEqual(next))
             {
                 section = next;
                 text.Append('[').Append(section).Append("]\n");
             }
-            text.Append(pair.Key[(dot + 1)..]).Append('=').Append(value).Append('\n');
+            text.Append(pair.Key.AsSpan(dot + 1)).Append('=').Append(value).Append('\n');
         }
         return text.ToString();
     }
 
     public static IReadOnlyDictionary<string, ProfileValue> Resolve(params (string Source, ProfileLayer Layer)[] layers)
     {
-        var result = Settings.ToDictionary(pair => pair.Key, pair => new ProfileValue(pair.Value.DefaultValue, "built_in"), StringComparer.Ordinal);
+        var result = new Dictionary<string, ProfileValue>(Settings.Count, StringComparer.Ordinal);
+        foreach (var pair in Settings)
+            result.Add(pair.Key, new ProfileValue(pair.Value.DefaultValue, "built_in"));
         foreach (var (source, layer) in layers)
             foreach (var pair in layer.Values) result[pair.Key] = new(Validate(pair.Key, pair.Value), source);
         return new System.Collections.ObjectModel.ReadOnlyDictionary<string, ProfileValue>(result);
@@ -121,12 +164,31 @@ public sealed class ProfileStore
     {
         if (!ValidGameId(gameId)) throw new ArgumentException("Use steam:POSITIVE_APP_ID or assigned:LOWERCASE_GUID for --game-id.");
         Root = Path.GetFullPath(root); GameId = gameId;
-        var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(gameId))).ToLowerInvariant();
+        Span<byte> utf8 = stackalloc byte[64];
+        int byteCount = Encoding.UTF8.GetBytes(gameId.AsSpan(), utf8);
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(utf8[..byteCount], hash);
+        var digest = Convert.ToHexStringLower(hash);
         GameDirectory = Path.Combine(Root, "games", digest); CheckPath(GameDirectory);
     }
-    static bool ValidGameId(string id) => id.StartsWith("steam:", StringComparison.Ordinal)
-        ? uint.TryParse(id[6..], NumberStyles.None, CultureInfo.InvariantCulture, out var app) && app > 0 && app.ToString(CultureInfo.InvariantCulture) == id[6..]
-        : id.StartsWith("assigned:", StringComparison.Ordinal) && Guid.TryParseExact(id[9..], "D", out var guid) && guid != Guid.Empty && guid.ToString("D") == id[9..];
+    static bool ValidGameId(string id)
+    {
+        Span<char> formatted = stackalloc char[36];
+        if (id.StartsWith("steam:", StringComparison.Ordinal))
+        {
+            var suffix = id.AsSpan(6);
+            return uint.TryParse(suffix, NumberStyles.None, CultureInfo.InvariantCulture, out var app) &&
+                app > 0 && app.TryFormat(formatted, out int written, default, CultureInfo.InvariantCulture) &&
+                formatted[..written].SequenceEqual(suffix);
+        }
+        if (id.StartsWith("assigned:", StringComparison.Ordinal))
+        {
+            var suffix = id.AsSpan(9);
+            return Guid.TryParseExact(suffix, "D", out var guid) && guid != Guid.Empty &&
+                guid.TryFormat(formatted, out int written, "D") && formatted[..written].SequenceEqual(suffix);
+        }
+        return false;
+    }
     public static void CheckPath(string path)
     {
         bool leaf = true;
@@ -141,20 +203,26 @@ public sealed class ProfileStore
             leaf = false;
         }
     }
-    static ProfileLayer Empty() => new(0, new Dictionary<string, string>());
+    static readonly ProfileLayer EmptyLayer = new(0, new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(new Dictionary<string, string>()));
+    static ProfileLayer Empty() => EmptyLayer;
     public static ProfileLayer Read(string file)
     {
         CheckPath(file);
         if (Directory.Exists(file)) throw new IOException("Profile settings path is a directory.");
         if (!File.Exists(file)) return Empty();
-        return ProfileModel.Parse(ReadRawText(file));
+        return ProfileModel.Parse(ReadRawTextChecked(file));
     }
+    static readonly UTF8Encoding StrictUtf8 = new(false, true);
     internal static string ReadRawText(string file)
     {
         CheckPath(file);
+        return ReadRawTextChecked(file);
+    }
+    static string ReadRawTextChecked(string file)
+    {
         using var stream = OpenRead(file);
         if (stream.Length > 65536) throw new FormatException("Profile settings exceed 64 KiB.");
-        using var reader = new StreamReader(stream, new UTF8Encoding(false, true), false);
+        using var reader = new StreamReader(stream, StrictUtf8, false);
         return reader.ReadToEnd();
     }
     static FileStream OpenRead(string file)
@@ -182,11 +250,13 @@ public sealed class ProfileStore
             if (Directory.Exists(directory)) throw new FormatException("Shared profile directory needs profile.yaml identity metadata.");
             return new() { ["shared_profile"] = "absent", ["build_evidence"] = "unverified" };
         }
-        return ValidateMetadata(FlatYaml.Parse(ReadRawText(metadata).TrimStart('\uFEFF')), requestedBuild);
+        return ValidateMetadata(FlatYaml.Parse(ReadRawTextChecked(metadata).TrimStart('\uFEFF')), requestedBuild);
     }
     internal Dictionary<string, string> ValidateMetadata(Dictionary<string, string> data, string? requestedBuild)
     {
-        if (data.Keys.Any(key => key is not ("schema_version" or "profile_id" or "game_id" or "build_sha256"))) throw new FormatException("Unsupported profile metadata field.");
+        foreach (var key in data.Keys)
+            if (key is not ("schema_version" or "profile_id" or "game_id" or "build_sha256"))
+                throw new FormatException("Unsupported profile metadata field.");
         if (data.GetValueOrDefault("schema_version") != "1") throw new FormatException("Unsupported profile schema version.");
         if (!Guid.TryParseExact(data.GetValueOrDefault("profile_id"), "D", out var profile) || profile == Guid.Empty || profile.ToString("D") != data.GetValueOrDefault("profile_id")) throw new FormatException("Invalid profile ID.");
         if (data.GetValueOrDefault("game_id") != GameId) throw new FormatException("Shared profile game identity mismatch.");
@@ -196,7 +266,16 @@ public sealed class ProfileStore
         if (build != null && requestedBuild != null && build != requestedBuild) throw new FormatException("Shared profile build changed; revalidation is required.");
         return new() { ["shared_profile"] = profile.ToString("D"), ["build_evidence"] = build == null || requestedBuild == null ? "unverified" : "fingerprint_match_not_runtime_validation" };
     }
-    public static bool ValidHash(string value) => value.Length == 64 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    public static bool ValidHash(string value)
+    {
+        if (value.Length != 64) return false;
+        for (int i = 0; i < 64; ++i)
+        {
+            char c = value[i];
+            if (c is not (>= '0' and <= '9' or >= 'a' and <= 'f')) return false;
+        }
+        return true;
+    }
     public (long Revision, string? Previous, ProfileValue Before, ProfileValue After) PreviewEdit(
         string scope, string key, string? value)
     {
@@ -225,8 +304,12 @@ public sealed class ProfileStore
         var before = ProfileModel.Resolve(("global", global), ("shared", shared), ("personal", personal));
         var after = ProfileModel.Resolve(("global", scope == "global" ? Empty() : global), ("shared", shared),
             ("personal", scope == "personal" ? Empty() : personal));
-        return (layer.Revision, layer.Values.OrderBy(pair => pair.Key, StringComparer.Ordinal)
-            .Select(pair => new ProfileResetEntry(pair.Key, pair.Value, before[pair.Key], after[pair.Key])).ToArray());
+        var entries = new ProfileResetEntry[layer.Values.Count];
+        int index = 0;
+        foreach (var pair in layer.Values)
+            entries[index++] = new ProfileResetEntry(pair.Key, pair.Value, before[pair.Key], after[pair.Key]);
+        Array.Sort(entries, static (a, b) => StringComparer.Ordinal.Compare(a.Key, b.Key));
+        return (layer.Revision, entries);
     }
 
     public long ResetReviewedScope(string scope, long expectedRevision, IReadOnlyList<ProfileResetEntry> expectedEntries)
@@ -271,7 +354,7 @@ public sealed class ProfileStore
         if (!reset && (key == null || value == null)) throw new ArgumentException("Saving a setting requires --setting and --value.");
         var file = ScopeFile(scope);
         using var lease = LockScope(file);
-        CheckPath(file); var old = Read(file);
+        var old = Read(file);
         if (old.Revision != expectedRevision) throw new InvalidOperationException("Stale profile edit; read the current scope revision first.");
         var values = new Dictionary<string, string>(old.Values, StringComparer.Ordinal);
         if (reset) { if (key == null) values.Clear(); else values.Remove(key); }
@@ -279,6 +362,21 @@ public sealed class ProfileStore
         return WriteLayer(file, old.Revision, values);
     }
 
+    internal void SaveLiveSettings(long expectedRevision, IReadOnlyDictionary<string, string> changes)
+    {
+        var file = ScopeFile("personal");
+        using var lease = LockScope(file);
+        var old = Read(file);
+        if (old.Revision != expectedRevision) throw new InvalidOperationException("Stale profile edit; review the live values again.");
+        var values = new Dictionary<string, string>(old.Values, StringComparer.Ordinal);
+        foreach (var pair in changes)
+        {
+            if (!ProfileModel.Settings.TryGetValue(pair.Key, out var descriptor) || descriptor.Apply != ApplyRequirement.Live)
+                throw new ArgumentException("Quick Settings can save only live profile settings.");
+            values[pair.Key] = ProfileModel.Validate(pair.Key, pair.Value);
+        }
+        WriteLayer(file, old.Revision, values);
+    }
     static FileStream LockScope(string file)
     {
         CheckPath(file);
@@ -301,7 +399,7 @@ internal static class ProfileCli
     public static int Run(string[] args)
     {
         if (args.Length == 0) throw new ArgumentException("Use profile validate|resolve|save|reset|export|inspect-package|import|rollback|inspect-uevr|convert-uevr.");
-        var action = args[0]; var o = new Options(args.Skip(1).ToArray());
+        var action = args[0]; var o = new Options(args[1..]);
         if (action == "inspect-lua-request") o.Allow("storage-root", "game-id", "build-sha256", "profile-id", "archive", "host-id");
         else if (action == "issue-lua-request") o.Allow("storage-root", "game-id", "build-sha256", "profile-id", "archive", "host-id", "expected-plan");
         else if (action == "inspect-components") o.Allow("storage-root", "game-id", "build-sha256", "archive");
@@ -351,6 +449,7 @@ internal static class ProfileCli
         {
             if (o.Has("scope") || o.Has("setting") || o.Has("value") || o.Has("expected-revision")) throw new ArgumentException("Read-only profile commands cannot edit a scope.");
             var resolved = store.Resolve(o.Has("session-config") ? o.Required("session-config") : null, build);
+            if (build != null) output["launch_profile_sha256"] = resolved.LaunchDigest(store.GameId, build);
             foreach (var pair in resolved.Metadata) output[pair.Key] = pair.Value;
             output["shared_profile_directory"] = Path.Combine(store.GameDirectory, "shared");
             foreach (var pair in resolved.Values)

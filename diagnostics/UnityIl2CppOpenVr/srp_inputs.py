@@ -63,15 +63,24 @@ def inspect(cache, pipeline):
     return dict(pipeline=pipeline, version=VERSION, packages=selected)
 
 
-def stage(project, cache, approved):
+def stage(project, cache, approved, direct=False):
     pipeline = approved["pipeline"]
     for drive, floor in (("C:/", 10), ("X:/", 50)):
         require(shutil.disk_usage(drive).free >= floor << 30, "Storage gate")
     checked = inspect(cache, pipeline)
     require(checked == approved, "Exact approved package bytes changed")
     require(project.drive.casefold() == "x:" and project.is_absolute(), "Expected X: project")
-    require((project / "inputs.json").is_file() and not (project / "Library").exists() and
+    marker = project / ("build-inputs.json" if direct else "inputs.json")
+    require(marker.is_file() and not (project / "Library").exists() and
             not (project / "Player").exists(), "Expected unimported prepared project")
+    if direct:
+        direct_stage = json.loads(read_local(project, marker, 128 << 10))
+        expected_define = b"-define:UGEVR_DIRECT_SRP"
+        if direct_stage.get("directMonoSrp") is True:
+            expected_define += b",UGEVR_STEAMXR_MONO_SRP"
+        require(direct_stage["directSrp"] is True and
+                read_local(project, project / "Assets/csc.rsp", 128).strip() == expected_define,
+                "Expected opt-in direct SRP fixture")
     private = project / "PinnedPackages"
     private.mkdir()
     allowed = set(checked["packages"])
@@ -108,12 +117,13 @@ if __name__ == "__main__":
     parser.add_argument("pipeline", choices=CLASSES)
     parser.add_argument("--project", type=Path)
     parser.add_argument("--approved", type=Path)
+    parser.add_argument("--direct", action="store_true")
     args = parser.parse_args()
     if args.project:
         require(args.approved, "Stage needs an independently reviewed exact input report")
         approved = json.loads(read_local(args.approved.parent, args.approved, 128 << 10))
         require(approved["pipeline"] == args.pipeline, "Mismatched approved pipeline")
-        stage(args.project, args.cache, approved)
+        stage(args.project, args.cache, approved, args.direct)
     else:
-        require(not args.approved, "Inspection cannot stage packages")
+        require(not args.approved and not args.direct, "Inspection cannot stage packages")
         print(json.dumps(inspect(args.cache, args.pipeline), indent=2))

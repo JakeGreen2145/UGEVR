@@ -8,6 +8,16 @@ namespace Ugevr
     public static class OpenVrRewiredRightReader
     {
         public const string ObservedTriggerModel="Oculus Quest2 (Right Controller)";
+        static readonly uint ControllerStateSize=(uint)Marshal.SizeOf(typeof(VRControllerState_t));
+        static readonly int[] ObservedExpected={2,3,3,0,0};
+        [ThreadStatic] static StringBuilder textBuffer;
+        static bool Finite(float v) {return !Single.IsNaN(v) && !Single.IsInfinity(v);}
+        static bool FiniteMatrix(HmdMatrix34_t m)
+        {
+            return Finite(m.m0) && Finite(m.m1) && Finite(m.m2) && Finite(m.m3) &&
+                   Finite(m.m4) && Finite(m.m5) && Finite(m.m6) && Finite(m.m7) &&
+                   Finite(m.m8) && Finite(m.m9) && Finite(m.m10) && Finite(m.m11);
+        }
         public static RewiredRightSample Read(CVRSystem system,string profile)
         {
             if(profile==PublicOwnedRewiredInput.Profile) return Read(system);
@@ -26,9 +36,8 @@ namespace Ugevr
             bool modelAvailable=ObservedText(system,index,ETrackedDeviceProperty.Prop_ModelNumber_String,out model);
             sample.UnavailableReason="initial_right_context_changed";if(!ObservedContext(system,index)) return sample;
             var state=new VRControllerState_t();var pose=new TrackedDevicePose_t();sample.UnavailableReason="joint_pose_state_unavailable";
-            if(!system.GetControllerStateWithPose(ETrackingUniverseOrigin.TrackingUniverseStanding,index,ref state,(uint)Marshal.SizeOf(typeof(VRControllerState_t)),ref pose) || !pose.bDeviceIsConnected || !pose.bPoseIsValid) return sample;
-            var m=pose.mDeviceToAbsoluteTracking;
-            foreach(float value in new[]{m.m0,m.m1,m.m2,m.m3,m.m4,m.m5,m.m6,m.m7,m.m8,m.m9,m.m10,m.m11}) if(Single.IsNaN(value) || Single.IsInfinity(value)) return sample;
+            if(!system.GetControllerStateWithPose(ETrackingUniverseOrigin.TrackingUniverseStanding,index,ref state,ControllerStateSize,ref pose) || !pose.bDeviceIsConnected || !pose.bPoseIsValid) return sample;
+            if(!FiniteMatrix(pose.mDeviceToAbsoluteTracking)) return sample;
             // A valid role-scoped joint poll can expose application-view properties for the
             // next read. It never repairs this read's unsuccessful initial identity bracket.
             sample.UnavailableReason="initial_identity_unavailable";if(!serialAvailable || !modelAvailable) return sample;
@@ -48,18 +57,17 @@ namespace Ugevr
         {return index<OpenVR.k_unMaxTrackedDeviceCount && system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.RightHand)==index && system.GetTrackedDeviceClass(index)==ETrackedDeviceClass.Controller && system.GetControllerRoleForTrackedDeviceIndex(index)==ETrackedControllerRole.RightHand;}
         static bool ObservedSignature(CVRSystem system,uint index)
         {
-            int[] expected={2,3,3,0,0};
             for(int axis=0;axis<5;++axis)
             {
                 var error=ETrackedPropertyError.TrackedProp_Success;
                 int kind=system.GetInt32TrackedDeviceProperty(index,(ETrackedDeviceProperty)((int)ETrackedDeviceProperty.Prop_Axis0Type_Int32+axis),ref error);
-                if(error!=ETrackedPropertyError.TrackedProp_Success || kind!=expected[axis]) return false;
+                if(error!=ETrackedPropertyError.TrackedProp_Success || kind!=ObservedExpected[axis]) return false;
             }
             return true;
         }
         static bool ObservedText(CVRSystem system,uint index,ETrackedDeviceProperty property,out string result)
         {
-            result=null;var text=new StringBuilder(257);var error=ETrackedPropertyError.TrackedProp_Success;
+            result=null;var text=textBuffer??(textBuffer=new StringBuilder(257));text.Length=0;var error=ETrackedPropertyError.TrackedProp_Success;
             uint needed=system.GetStringTrackedDeviceProperty(index,property,text,257,ref error);
             if(error!=ETrackedPropertyError.TrackedProp_Success || needed==0 || needed>257 || text.Length==0 || text.Length>256) return false;
             result=text.ToString();return true;
@@ -74,9 +82,8 @@ namespace Ugevr
             // Query joint state before properties that some application contexts expose only after a poll.
             // No sample is published until all metadata, identity and post-poll role guards pass.
             var state=new VRControllerState_t();var pose=new TrackedDevicePose_t();sample.UnavailableReason="joint_pose_state_unavailable";
-            if(!system.GetControllerStateWithPose(ETrackingUniverseOrigin.TrackingUniverseStanding,index,ref state,(uint)Marshal.SizeOf(typeof(VRControllerState_t)),ref pose) || !pose.bDeviceIsConnected || !pose.bPoseIsValid) return sample;
-            var m=pose.mDeviceToAbsoluteTracking;
-            foreach(float poseValue in new[]{m.m0,m.m1,m.m2,m.m3,m.m4,m.m5,m.m6,m.m7,m.m8,m.m9,m.m10,m.m11}) if(Single.IsNaN(poseValue) || Single.IsInfinity(poseValue)) return sample;
+            if(!system.GetControllerStateWithPose(ETrackingUniverseOrigin.TrackingUniverseStanding,index,ref state,ControllerStateSize,ref pose) || !pose.bDeviceIsConnected || !pose.bPoseIsValid) return sample;
+            if(!FiniteMatrix(pose.mDeviceToAbsoluteTracking)) return sample;
             int trigger=-1;
             for(int axis=0;axis<5;++axis)
             {
@@ -88,7 +95,7 @@ namespace Ugevr
                 if(kind==(int)EVRControllerAxisType.k_eControllerAxis_Trigger) {if(trigger!=-1) {sample.UnavailableReason="trigger_axis_ambiguous";return sample;}trigger=axis;}
             }
             sample.UnavailableReason="trigger_axis_unavailable";if(trigger<1) return sample;
-            var serial=new StringBuilder(257);ETrackedPropertyError serialError=ETrackedPropertyError.TrackedProp_Success;
+            var serial=textBuffer??(textBuffer=new StringBuilder(257));serial.Length=0;ETrackedPropertyError serialError=ETrackedPropertyError.TrackedProp_Success;
             uint needed=system.GetStringTrackedDeviceProperty(index,ETrackedDeviceProperty.Prop_SerialNumber_String,serial,257,ref serialError);
             sample.UnavailableReason="identity_unavailable";if(serialError!=ETrackedPropertyError.TrackedProp_Success || needed==0 || needed>257 || serial.Length==0 || serial.Length>256) return sample;
             if(system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.RightHand)!=index || system.GetControllerRoleForTrackedDeviceIndex(index)!=ETrackedControllerRole.RightHand) return sample;

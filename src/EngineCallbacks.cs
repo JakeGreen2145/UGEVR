@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Threading;
 
 namespace Ugevr
@@ -8,8 +9,10 @@ namespace Ugevr
     internal sealed class EngineCallbacks
     {
         Thread owner;
+        bool running;
+        readonly StringBuilder statusBuilder = new StringBuilder(160);
         public int ThreadId { get { return owner==null ? 0 : owner.ManagedThreadId; } }
-        public bool Running { get { return State=="running" && Thread.CurrentThread==owner; } }
+        public bool Running { get { return running && Thread.CurrentThread==owner; } }
         public bool Ready { get { return Running && Updates>=2; } }
         public string State { get; private set; }
         public long Epoch { get; private set; }
@@ -70,6 +73,7 @@ namespace Ugevr
             ++Epoch;
             Updates=EndFrames=0;
             State="running";
+            running=true;
         }
 
         public bool Resume()
@@ -83,6 +87,7 @@ namespace Ugevr
         {
             if(!Running) return false;
             State="suspended";
+            running=false;
             return true;
         }
 
@@ -90,6 +95,7 @@ namespace Ugevr
         {
             if(Thread.CurrentThread!=owner || State=="stopped") return false;
             State="stopped";
+            running=false;
             return true;
         }
 
@@ -109,9 +115,16 @@ namespace Ugevr
 
         public string Status()
         {
-            return string.Format(CultureInfo.InvariantCulture,
-                "engine_callback_state: {0}\nengine_callback_epoch: {1}\nengine_update_count: {2}\nengine_end_frame_count: {3}\nengine_thread_id: {4}\n",
-                State,Epoch,Updates,EndFrames,ThreadId);
+            var inv=CultureInfo.InvariantCulture;
+            var sb=statusBuilder;
+            sb.Length=0;
+            sb.Append("engine_callback_state: ").Append(State)
+              .Append("\nengine_callback_epoch: ").Append(Epoch.ToString(inv))
+              .Append("\nengine_update_count: ").Append(Updates.ToString(inv))
+              .Append("\nengine_end_frame_count: ").Append(EndFrames.ToString(inv))
+              .Append("\nengine_thread_id: ").Append(ThreadId.ToString(inv))
+              .Append('\n');
+            return sb.ToString();
         }
     }
 }

@@ -164,7 +164,7 @@ namespace Ugevr
             readonly List<AuthoringHandle> objectsFound;
             readonly List<string> path = new List<string>();
             int objects, components;
-            internal readonly List<AuthoringSelector> Entries = new List<AuthoringSelector>();
+            internal readonly List<AuthoringSelector> Entries;
             internal int Count;
             internal AuthoringHandle Match;
 
@@ -173,6 +173,7 @@ namespace Ugevr
                 this.owner = owner;
                 this.wanted = wanted;
                 this.objectsFound = objectsFound;
+                if (wanted == null && objectsFound == null) Entries = new List<AuthoringSelector>();
             }
 
             internal AuthoringStatus Run(GameObject[] roots)
@@ -207,21 +208,40 @@ namespace Ugevr
                 if (name == null) return AuthoringStatus.Unavailable;
                 if (name.Length > MaxText) return AuthoringStatus.LimitExceeded;
                 path.Add(name);
-                var segments = path.ToArray();
-                Record(root, scene, node, new AuthoringSelector(sceneName, segments));
+                bool resolveOnly = wanted != null && objectsFound == null;
+                bool pathMatches = false;
+                string[] segments = null;
+                if (resolveOnly)
+                {
+                    pathMatches = wanted.MatchesPath(sceneName, path);
+                    if (pathMatches && wanted.ComponentType == null && ++Count == 1)
+                        Match = new AuthoringHandle(owner, root, scene, node, wanted);
+                }
+                else
+                {
+                    segments = path.ToArray();
+                    Record(root, scene, node, new AuthoringSelector(sceneName, segments));
+                }
 
                 // These Mono versions expose component enumeration as one bulk read per object.
                 var attached = node.GetComponents<Component>();
                 if (attached.Length > MaxComponents - components) return AuthoringStatus.LimitExceeded;
                 components += attached.Length;
-                foreach (var component in attached)
+                for (int c = 0; c < attached.Length; ++c)
                 {
+                    var component = attached[c];
                     if (ReferenceEquals(component, null)) return AuthoringStatus.Unavailable;
                     if (component == null) return AuthoringStatus.Destroyed;
                     string type = component.GetType().AssemblyQualifiedName;
                     if (string.IsNullOrEmpty(type)) return AuthoringStatus.Unavailable;
                     if (type.Length > MaxText) return AuthoringStatus.LimitExceeded;
-                    Record(root, scene, component, new AuthoringSelector(sceneName, segments, type));
+                    if (resolveOnly)
+                    {
+                        if (pathMatches && wanted.ComponentType == type && ++Count == 1)
+                            Match = new AuthoringHandle(owner, root, scene, component, wanted);
+                    }
+                    else if (objectsFound == null)
+                        Record(root, scene, component, new AuthoringSelector(sceneName, segments, type));
                 }
 
                 var transform = node.transform;

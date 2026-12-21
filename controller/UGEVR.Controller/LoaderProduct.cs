@@ -25,13 +25,28 @@ internal sealed partial class PlayerInspection
         ["BepInEx/core/MonoMod.RuntimeDetour.dll"] = "40e49bb314391cd7bddc2644f8553eeba92c194b940836b103df16955c464e0c",
         ["BepInEx/core/MonoMod.Utils.dll"] = "9d1495f147ac93c4f81f84538c1a326e8f8a6aefc78d6289d798f3ce1162c5e9",
     };
+    static readonly string[] StartupFileNames =
+    [
+        "BepInEx", "winhttp.dll", "doorstop_config.ini", ".doorstop_version", "MelonLoader", "dotnet/coreclr.dll"
+    ];
+    static readonly string[] ForeignLoaderPaths =
+    [
+        "MelonLoader/MelonLoader.dll", "version.dll", "winmm.dll", "dxgi.dll", "d3d11.dll"
+    ];
+    static readonly string[] DisallowedPayloadNames =
+    [
+        "UnityPlayer.dll", "GameAssembly.dll", "Mono", "MonoBleedingEdge"
+    ];
     const string Injector = "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll";
     const string MonoProduct = "BepInEx_win_x64_5.4.23.5";
     LoaderProduct product = new("incomplete", null, [], []);
 
-    internal static bool HasStartupFiles(string root) =>
-        new[] { "BepInEx", "winhttp.dll", "doorstop_config.ini", ".doorstop_version", "MelonLoader", "dotnet/coreclr.dll" }
-            .Any(name => Path.Exists(Path.Combine(root, name)));
+    internal static bool HasStartupFiles(string root)
+    {
+        for (int i = 0; i < StartupFileNames.Length; ++i)
+            if (Path.Exists(Path.Combine(root, StartupFileNames[i]))) return true;
+        return false;
+    }
 
     string IntendedProduct(EngineAdapterFacts adapter) => adapter.Route switch
     {
@@ -44,19 +59,61 @@ internal sealed partial class PlayerInspection
     LoaderProduct ReadProduct()
     {
         var core = Entries(Path.Combine(root, "BepInEx", "core"));
-        var extra = core.Select(Relative).Where(p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-            && !MonoLoader.ContainsKey(p)).ToArray();
-        ArtifactFacts Read(string path) => artifacts.FirstOrDefault(a => a.Path.Equals(path, StringComparison.OrdinalIgnoreCase))
-            ?? Inspect(path, "loader_product", "bytes");
-        var files = MonoLoader.Keys.Select(Read).ToArray();
-        var foreign = new[] { "MelonLoader/MelonLoader.dll", "version.dll", "winmm.dll", "dxgi.dll", "d3d11.dll" }
-            .Select(Read).Where(f => f.State != "absent").Select(f => f.Path).ToArray();
-        bool v5 = files.Any(f => f.State != "absent" && f.Path.StartsWith("BepInEx/core/BepInEx.", StringComparison.OrdinalIgnoreCase));
-        bool v6 = extra.Any(p => p.EndsWith("/BepInEx.Core.dll", StringComparison.OrdinalIgnoreCase)
-            || p.Contains("/Il2CppInterop.", StringComparison.OrdinalIgnoreCase)
-            || p.EndsWith("/BepInEx.Unity.IL2CPP.dll", StringComparison.OrdinalIgnoreCase))
-            || Read("BepInEx/interop/UnityEngine.CoreModule.dll").State != "absent"
-            || Read("dotnet/coreclr.dll").State != "absent";
+        var extraList = new List<string>();
+        for (int i = 0; i < core.Length; ++i)
+        {
+            string rel = Relative(core[i]);
+            if (rel.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && !MonoLoader.ContainsKey(rel))
+                extraList.Add(rel);
+        }
+        var extra = extraList.Count == 0 ? [] : extraList.ToArray();
+
+        var byPath = new Dictionary<string, ArtifactFacts>(artifacts.Count, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < artifacts.Count; ++i)
+            byPath.TryAdd(artifacts[i].Path, artifacts[i]);
+
+        ArtifactFacts Read(string path)
+        {
+            if (byPath.TryGetValue(path, out var existing)) return existing;
+            var inspected = Inspect(path, "loader_product", "bytes");
+            byPath.TryAdd(inspected.Path, inspected);
+            return inspected;
+        }
+
+        var files = new ArtifactFacts[MonoLoader.Count];
+        int fileIndex = 0;
+        bool v5 = false;
+        foreach (var key in MonoLoader.Keys)
+        {
+            var f = Read(key);
+            files[fileIndex++] = f;
+            if (!v5 && f.State != "absent" && f.Path.StartsWith("BepInEx/core/BepInEx.", StringComparison.OrdinalIgnoreCase))
+                v5 = true;
+        }
+
+        var foreignList = new List<string>();
+        for (int i = 0; i < ForeignLoaderPaths.Length; ++i)
+        {
+            var f = Read(ForeignLoaderPaths[i]);
+            if (f.State != "absent") foreignList.Add(f.Path);
+        }
+        var foreign = foreignList.Count == 0 ? [] : foreignList.ToArray();
+
+        bool v6 = false;
+        for (int i = 0; i < extra.Length; ++i)
+        {
+            string p = extra[i];
+            if (p.EndsWith("/BepInEx.Core.dll", StringComparison.OrdinalIgnoreCase)
+                || p.Contains("/Il2CppInterop.", StringComparison.OrdinalIgnoreCase)
+                || p.EndsWith("/BepInEx.Unity.IL2CPP.dll", StringComparison.OrdinalIgnoreCase))
+            {
+                v6 = true;
+                break;
+            }
+        }
+        if (!v6)
+            v6 = Read("BepInEx/interop/UnityEngine.CoreModule.dll").State != "absent"
+                || Read("dotnet/coreclr.dll").State != "absent";
         bool plugin = Read(Injector).State != "absent";
         if (!discoveryComplete) return new("incomplete", null, [], []);
         if (foreign.Length != 0 || (v6 && (v5 || plugin))) return new("mixed_or_foreign", null, [], foreign);
@@ -68,18 +125,49 @@ internal sealed partial class PlayerInspection
                 ? "diagnostic_pins_only" : "partial_or_unknown", probe.DiagnosticLoader,
                 probe.MissingLoaderFiles, probe.UnverifiedLoaderFiles);
         }
-        var plugins = Entries(Path.Combine(root, "BepInEx", "plugins")).Select(Relative)
-            .Where(p => !p.Equals("BepInEx/plugins/UnityVRInjector", StringComparison.OrdinalIgnoreCase));
-        var unknown = plugins.Concat(Entries(Path.Combine(root, "BepInEx", "patchers")).Select(Relative))
-            .Concat(Entries(Path.Combine(root, "BepInEx", "plugins", "UnityVRInjector")).Select(Relative)
-                .Where(p => !p.Equals(Injector, StringComparison.OrdinalIgnoreCase))).Take(8).ToArray();
+        var pluginEntries = Entries(Path.Combine(root, "BepInEx", "plugins"));
+        var patcherEntries = Entries(Path.Combine(root, "BepInEx", "patchers"));
+        var injectorDirEntries = Entries(Path.Combine(root, "BepInEx", "plugins", "UnityVRInjector"));
         if (!discoveryComplete) return new("incomplete", null, [], []);
-        if (unknown.Length != 0) return new("mixed_or_foreign", null, [], unknown);
-        if (!plugin && extra.Length == 0 && files.All(f => f.State == "absent"))
+        var unknownList = new List<string>(8);
+        for (int i = 0; i < pluginEntries.Length && unknownList.Count < 8; ++i)
+        {
+            string rel = Relative(pluginEntries[i]);
+            if (!rel.Equals("BepInEx/plugins/UnityVRInjector", StringComparison.OrdinalIgnoreCase))
+                unknownList.Add(rel);
+        }
+        for (int i = 0; i < patcherEntries.Length && unknownList.Count < 8; ++i)
+            unknownList.Add(Relative(patcherEntries[i]));
+        for (int i = 0; i < injectorDirEntries.Length && unknownList.Count < 8; ++i)
+        {
+            string rel = Relative(injectorDirEntries[i]);
+            if (!rel.Equals(Injector, StringComparison.OrdinalIgnoreCase))
+                unknownList.Add(rel);
+        }
+        if (unknownList.Count != 0) return new("mixed_or_foreign", null, [], unknownList.ToArray());
+
+        bool allAbsent = true;
+        var missingList = new List<string>();
+        var mismatchList = new List<string>();
+        for (int i = 0; i < files.Length; ++i)
+        {
+            var f = files[i];
+            if (f.State == "absent")
+            {
+                missingList.Add(f.Path);
+            }
+            else
+            {
+                allAbsent = false;
+                if (f.State != "observed" || f.Sha256 != MonoLoader[f.Path])
+                    mismatchList.Add(f.Path);
+            }
+        }
+        if (!plugin && extra.Length == 0 && allAbsent)
             return new("absent", null, [], []);
-        string[] missing = files.Where(f => f.State == "absent").Select(f => f.Path).ToArray();
-        string[] mismatch = files.Where(f => f.State != "absent" &&
-            (f.State != "observed" || f.Sha256 != MonoLoader[f.Path])).Select(f => f.Path).Concat(extra).ToArray();
+        if (extra.Length != 0) mismatchList.AddRange(extra);
+        string[] missing = missingList.Count == 0 ? [] : missingList.ToArray();
+        string[] mismatch = mismatchList.Count == 0 ? [] : mismatchList.ToArray();
         return new(missing.Length == 0 && mismatch.Length == 0 ? "mono_pinned" : "partial_or_unknown",
                    MonoProduct, missing, mismatch);
     }
@@ -90,11 +178,29 @@ internal sealed partial class PlayerInspection
         LoaderProduct loader;
         try
         {
-            if (distribution && probe.Entries(directory).Select(Path.GetFileName).Any(name =>
-                name != null && (name.EndsWith("_Data", StringComparison.OrdinalIgnoreCase) ||
-                new[] { "UnityPlayer.dll", "GameAssembly.dll", "Mono", "MonoBleedingEdge" }
-                    .Contains(name, StringComparer.OrdinalIgnoreCase))))
-                throw new InvalidOperationException("Loader preflight refused player backend files in the distribution.");
+            if (distribution)
+            {
+                var dirEntries = probe.Entries(directory);
+                for (int i = 0; i < dirEntries.Length; ++i)
+                {
+                    var name = Path.GetFileName(dirEntries[i]);
+                    if (name == null) continue;
+                    bool disallowed = name.EndsWith("_Data", StringComparison.OrdinalIgnoreCase);
+                    if (!disallowed)
+                    {
+                        for (int j = 0; j < DisallowedPayloadNames.Length; ++j)
+                        {
+                            if (name.Equals(DisallowedPayloadNames[j], StringComparison.OrdinalIgnoreCase))
+                            {
+                                disallowed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (disallowed)
+                        throw new InvalidOperationException("Loader preflight refused player backend files in the distribution.");
+                }
+            }
             loader = probe.ReadProduct();
             if (loader.State == "mono_pinned" &&
                 probe.Inspect(Injector, "injector", "pe") is { State: "observed", Pe.Managed.AssemblyName: "UnityVRInjector" })

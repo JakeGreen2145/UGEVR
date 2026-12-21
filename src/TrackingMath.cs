@@ -119,15 +119,27 @@ namespace Ugevr
         public static RigidPose FromOpenVr(double[] m)
         {
             if (m == null || m.Length != 12) throw new ArgumentException("Expected a 3x4 matrix.");
-            for (int i = 0; i < m.Length; ++i)
-                if (Double.IsNaN(m[i]) || Double.IsInfinity(m[i])) throw new ArgumentException("Nonfinite pose.");
-            double a=m[0], b=m[1], c=-m[2], d=m[4], e=m[5], f=-m[6], g=-m[8], h=-m[9], j=m[10];
+            return FromOpenVr(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11]);
+        }
+
+        static bool NonFinite(double v) { return Double.IsNaN(v) || Double.IsInfinity(v); }
+
+        public static RigidPose FromOpenVr(
+            double m0, double m1, double m2, double m3,
+            double m4, double m5, double m6, double m7,
+            double m8, double m9, double m10, double m11)
+        {
+            if (NonFinite(m0) || NonFinite(m1) || NonFinite(m2) || NonFinite(m3) ||
+                NonFinite(m4) || NonFinite(m5) || NonFinite(m6) || NonFinite(m7) ||
+                NonFinite(m8) || NonFinite(m9) || NonFinite(m10) || NonFinite(m11))
+                throw new ArgumentException("Nonfinite pose.");
+            double a=m0, b=m1, c=-m2, d=m4, e=m5, f=-m6, g=-m8, h=-m9, j=m10;
             double x, y, z, w, s;
             if (a+e+j > 0) { s=Math.Sqrt(a+e+j+1)*2; w=s/4; x=(h-f)/s; y=(c-g)/s; z=(d-b)/s; }
             else if (a>e && a>j) { s=Math.Sqrt(1+a-e-j)*2; w=(h-f)/s; x=s/4; y=(b+d)/s; z=(c+g)/s; }
             else if (e>j) { s=Math.Sqrt(1+e-a-j)*2; w=(c-g)/s; x=(b+d)/s; y=s/4; z=(f+h)/s; }
             else { s=Math.Sqrt(1+j-a-e)*2; w=(d-b)/s; x=(c+g)/s; y=(f+h)/s; z=s/4; }
-            return new RigidPose(new Position(m[3], m[7], -m[11]), new Orientation(x,y,z,w));
+            return new RigidPose(new Position(m3, m7, -m11), new Orientation(x,y,z,w));
         }
     }
 }

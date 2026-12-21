@@ -47,13 +47,17 @@ namespace Ugevr
             }
         }
 
+        static readonly uint InputOriginInfoSize = (uint)Marshal.SizeOf(typeof(InputOriginInfo_t));
         readonly CVRInput input;
         readonly CVRSystem system;
         readonly Selection selected;
+        readonly string actionOutPrefix;
         readonly Func<Selection, bool> ownsActions;
         readonly Func<GamepadFeedbackContext> current;
         readonly Func<long> clock;
         readonly long[] until = new long[2];
+        readonly ulong[] originsBuffer = new ulong[OpenVR.k_unMaxActionOriginCount];
+        readonly StringBuilder serialBuffer = new StringBuilder(257);
         bool retired;
         internal Result Last { get; private set; }
         internal EVRInputError? Error { get; private set; }
@@ -64,6 +68,7 @@ namespace Ugevr
             this.input = input;
             this.system = system;
             this.selected = selected;
+            actionOutPrefix = selected.SetPath == null ? null : selected.SetPath + "/out/";
             this.ownsActions = ownsActions;
             this.current = current;
             this.clock = clock ?? Stopwatch.GetTimestamp;
@@ -84,7 +89,7 @@ namespace Ugevr
         bool Valid(Route route, string source)
         {
             return route.SourcePath == source && route.Source != 0 && route.Action != 0 &&
-                Named(route.ActionPath, selected.SetPath + "/out/", OpenVR.k_unMaxActionNameLength) &&
+                actionOutPrefix != null && Named(route.ActionPath, actionOutPrefix, OpenVR.k_unMaxActionNameLength) &&
                 route.Index != OpenVR.k_unTrackedDeviceIndex_Hmd &&
                 route.Index < OpenVR.k_unMaxTrackedDeviceCount && !String.IsNullOrEmpty(route.Serial);
         }
@@ -130,13 +135,13 @@ namespace Ugevr
                 return BindingCheck.SourceHandle;
 
             // Only dedicated single-origin outputs qualify. A path lookup alone cannot prove routing.
-            var origins = new ulong[OpenVR.k_unMaxActionOriginCount];
-            if (!Ok(input.GetActionOrigins(selected.Set, action, origins))) return BindingCheck.OriginQuery;
-            if (origins[0] == 0) return BindingCheck.MissingOrigin;
-            for (int i = 1; i < origins.Length; i++)
-                if (origins[i] != 0) return BindingCheck.MultipleOrigins;
+            Array.Clear(originsBuffer, 0, originsBuffer.Length);
+            if (!Ok(input.GetActionOrigins(selected.Set, action, originsBuffer))) return BindingCheck.OriginQuery;
+            if (originsBuffer[0] == 0) return BindingCheck.MissingOrigin;
+            for (int i = 1; i < originsBuffer.Length; i++)
+                if (originsBuffer[i] != 0) return BindingCheck.MultipleOrigins;
             var info = new InputOriginInfo_t();
-            if (!Ok(input.GetOriginTrackedDeviceInfo(origins[0], ref info, (uint)Marshal.SizeOf(typeof(InputOriginInfo_t)))))
+            if (!Ok(input.GetOriginTrackedDeviceInfo(originsBuffer[0], ref info, InputOriginInfoSize)))
                 return BindingCheck.OriginInfo;
             if (info.devicePath != source) return BindingCheck.OriginSource;
             if (info.trackedDeviceIndex != route.Index) return BindingCheck.OriginIndex;
@@ -158,6 +163,14 @@ namespace Ugevr
             return true;
         }
 
+        static bool EqualsString(StringBuilder builder, string expected)
+        {
+            if (expected == null || builder.Length != expected.Length) return false;
+            for (int i = 0; i < expected.Length; ++i)
+                if (builder[i] != expected[i]) return false;
+            return true;
+        }
+
         bool Connected(Route route, ETrackedControllerRole role)
         {
             uint index = route.Index;
@@ -165,12 +178,12 @@ namespace Ugevr
                 system.GetControllerRoleForTrackedDeviceIndex(index) != role ||
                 system.GetTrackedDeviceClass(index) != ETrackedDeviceClass.Controller ||
                 !system.IsTrackedDeviceConnected(index)) return false;
-            var serial = new StringBuilder(257);
+            serialBuffer.Length = 0;
             var error = ETrackedPropertyError.TrackedProp_Success;
             uint count = system.GetStringTrackedDeviceProperty(index, ETrackedDeviceProperty.Prop_SerialNumber_String,
-                serial, 257, ref error);
+                serialBuffer, 257, ref error);
             return error == ETrackedPropertyError.TrackedProp_Success && count > 1 && count <= 257 &&
-                serial.ToString() == route.Serial;
+                EqualsString(serialBuffer, route.Serial);
         }
 
         bool Retire(Result result)

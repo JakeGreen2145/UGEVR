@@ -73,7 +73,7 @@ namespace Ugevr
             if(parsed==Guid.Empty || String.IsNullOrEmpty(sessionDirectory) || !Path.IsPathRooted(sessionDirectory) || processId<=0 || frequency<20 || frequency>Int64.MaxValue/16 || read==null)
                 throw new ArgumentException("Observation needs an absolute owned session, process and bounded clock.");
             directory=Path.Combine(Path.GetFullPath(sessionDirectory),"UnityVR-evidence");this.runId=parsed.ToString("D");this.processId=processId;this.frequency=frequency;
-            this.paired=paired;prefix=paired?"rewired-pair-source":"rewired-source";maximumRecordBytes=paired?RewiredPairSourceObservation.MaximumRecordBytes:MaximumRecordBytes;
+            this.paired=paired;prefix=paired?"rewired-pair-source":"rewired-source";requestPath=Path.Combine(directory,prefix+"-request");maximumRecordBytes=paired?RewiredPairSourceObservation.MaximumRecordBytes:MaximumRecordBytes;
             interval=(frequency+19)/20;this.read=read;ownerThread=Thread.CurrentThread.ManagedThreadId;Status="waiting_request";Reason=LastError="";
             RejectReparse(directory);
             // Existing claims survive component recreation and consume the same launch budget.
@@ -87,7 +87,8 @@ namespace Ugevr
             }
             if(File.Exists(Request)) startupRequest=ReadRequest(Request);
         }
-        string Request {get {return Path.Combine(directory,prefix+"-request");}}
+        readonly string requestPath;
+        string Request {get {return requestPath;}}
         string Claim(int number) {return Path.Combine(directory,prefix+"-request.claimed-"+number);}
         string Result(int number) {return Path.Combine(directory,prefix+"-window-"+number+".yaml");}
         static bool FiniteTick(long tick) {return tick>=0;}

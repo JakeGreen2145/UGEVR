@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Ugevr;
@@ -35,6 +36,101 @@ public partial class Injector
         if (!ok) throw new Exception(message);
     }
 
+    void CheckQuickProfileInput()
+    {
+        var camera = new Camera();
+        Camera.allCameras = new[] { camera };
+        pendingCamera = cameras.Select(camera);
+        var head = new RigidPose(new Position(0, 0, 0), Orientation.Yaw(0));
+        var pointer = new ControlledPanelPointer { Exclusive = true, Source = 3, OriginEpoch = 2, Aim = head };
+        ReadControlledPanelPointer read = (g, f, h) =>
+        {
+            pointer.Generation = g;
+            pointer.Frame = f;
+            return pointer;
+        };
+        var optics = new StereoOptics(system);
+        void Step(bool down)
+        {
+            pointer.Down = down;
+            ++frameId;
+            now += .01;
+            SamplePanel(head, ETrackingResult.Running_OK);
+            if (panelSample.HasValue) CommitPanelSample(cameras.Select(camera), head);
+            DrawPanel(optics, head);
+        }
+        panelThread = Thread.CurrentThread;
+        Check(OpenControlledPanel(read), "open controller panel");
+        Step(true);
+        Step(false);
+        Step(true);
+        Check(panel.Pressed == PanelAction.Profiles, "aim presses the Live target");
+        Step(false);
+        Check(panel.Visible && panel.EditingProfile, "releasing Live opens the profile page");
+        var path = Path.Combine(directory, "quick-profile-request");
+        var request = File.ReadAllText(path).Split('|');
+        Check(request[2] == "review", "Live page requests profile review");
+        File.Delete(path);
+        File.WriteAllText(Path.Combine(directory, "quick-profile-response"),
+            request[1] + "|unchanged|" + new string('a', 64) + "|false|1|0|false|1|0");
+        Step(false);
+        Check(panel.CanToggleTilt && panel.ProfileStatus == "LIVE MATCHES SAVED" &&
+            panel.ProfileValues == "TILT NOW OFF  SAVED OFF" && panel.ProfileScale == "WORLD SCALE NOW 1  SAVED 1" &&
+            panel.ProfileSlot == "LOADED SLOT NOW 0  SAVED 0", "open page consumes the matching review");
+        void Choose(float x, float y, PanelAction expected, string operation, string response)
+        {
+            pointer.Aim = new RigidPose(new Position(x, y, 0), Orientation.Yaw(0));
+            Step(true);
+            Check(panel.Pressed == expected, "aim selects " + operation);
+            Step(false);
+            var outgoing = File.ReadAllText(path).Split('|');
+            Check(outgoing[2] == operation, "release sends " + operation);
+            File.Delete(path);
+            File.WriteAllText(Path.Combine(directory, "quick-profile-response"), outgoing[1] + response);
+            Thread.Sleep(220);
+            Step(false);
+        }
+        Choose(.06f, -.055f, PanelAction.ScaleUp, "scale-up", "|applied");
+        Check(panel.ProfileStatus == "LIVE APPLIED", "world scale receipt consumed");
+        Choose(-.21f, -.005f, PanelAction.ReviewProfile, "review",
+            "|live_pending|" + new string('b', 64) + "|false|1.1|0|false|1|0");
+        Choose(.21f, -.055f, PanelAction.NextSlot, "slot-next", "|applied");
+        Check(panel.ProfileStatus == "LIVE APPLIED", "loaded slot receipt consumed");
+        Choose(.19f, .073f, PanelAction.ShowRestart, "restart",
+            "|restart|restart_required|auto|auto|plugin|0.05|25,0,0|50,0,0|0,0,0|0,0,0|0,0,0|0,0,0");
+        Check(panel.EditingRestart && panel.RestartRows.Length == 5 &&
+            panel.RestartRows[1] == "NEAR CLIP  LOADED PLUGIN  SAVED 0.05" &&
+            panel.RestartRows[2] == "SLOT 1 POS  LOADED 25,0,0  SAVED 50,0,0",
+            "restart rows show loaded and saved values from the controller");
+        pointer.Aim = new RigidPose(new Position(0, .036, 0), Orientation.Yaw(0));
+        Step(false);
+        Check(panel.RestartFocus == 1 && panel.ProfileHelp == "NEAR CLIP APPLIES AT NEXT LAUNCH",
+            "laser focus shows help for the exact restart row");
+        var footerInk = new Color32(255, 164, 104, 255);
+        var footerVisible = false;
+        for (int i = 0; i < 16 * RecenterPanel.Width; i++)
+            footerVisible |= Material.last.mainTexture.visible[i] == footerInk;
+        Check(footerVisible, "focus help is actually painted in the stereo surface footer");
+        Step(true);
+        Check(panel.Pressed == PanelAction.None, "restart rows cannot accept a press");
+        Step(false);
+        Check(!File.Exists(path), "clicking a restart row cannot issue a command");
+        Choose(-.21f, -.055f, PanelAction.ShowLive, "review",
+            "|restart_required|" + new string('c', 64) + "|false|1.1|1|false|1|0");
+        pointer.Aim = new RigidPose(new Position(.06, -.055, 0), Orientation.Yaw(0));
+        Step(false);
+        Check(!panel.EditingRestart && panel.ProfileFocus == PanelAction.ScaleUp && panel.Hover == PanelAction.None &&
+            panel.ProfileHelp == "MIXED PLAN NEEDS A GAME RESTART", "blocked live control explains mixed plan on focus");
+        pointer.Aim = new RigidPose(new Position(.295, 0, 0), Orientation.Yaw(0));
+        Step(false);
+        Check(panel.ProfileHelp == null, "help clears on laser exit");
+        pointer.Aim = new RigidPose(new Position(.21, -.005, 0), Orientation.Yaw(0));
+        Step(true);
+        Check(panel.Pressed == PanelAction.Close, "profile page has a reachable Close target");
+        Step(false);
+        Check(!panel.Visible && !panel.EditingProfile && panelReader == null, "Close clears profile input and ownership");
+        Console.WriteLine("PASS controller Live selection, matching response, and Close");
+    }
     public void CheckPanel()
     {
         var prior = RenderTexture.active = new RenderTexture();

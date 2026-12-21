@@ -2,7 +2,7 @@ using System;
 
 namespace Ugevr
 {
-    internal enum PanelAction { None, Recenter, Close, PreviewFixed, PreviewFollow, Apply, Cancel }
+    internal enum PanelAction { None, Recenter, Close, PreviewFixed, PreviewFollow, Apply, Cancel, Profiles, ReviewProfile, ApplyProfile, SaveProfile, ToggleTilt, ScaleDown, ScaleUp, NextSlot, PreviousDetails, NextDetails, ShowRestart, ShowLive }
     public enum ControlledPanelNavigation { None, Left, Right, Up, Down, Submit, Back }
 
     // The host draws the same layout it points at. Origin is the panel center,
@@ -18,6 +18,161 @@ namespace Ugevr
         public PanelAction Hover { get; private set; }
         public PanelAction Pressed { get; private set; }
         internal double ScaledPixelsPerMeter { get; private set; } = PixelsPerMeter;
+        internal bool ProfileAvailable { get; set; }
+        internal bool EditingProfile { get; set; }
+        internal bool CanApplyProfile { get; set; }
+        internal bool CanSaveTilt { get; set; }
+        internal bool CanToggleTilt { get; set; }
+        internal bool CanScaleDown { get; set; }
+        internal bool CanScaleUp { get; set; }
+        internal string ProfileStatus = "", ProfileValues = "", ProfileScale = "", ProfileSlot = "";
+        internal bool EditingRestart { get; private set; }
+        internal bool ProfileRequestPending { get; set; }
+        internal string[] RestartRows { get; set; }
+        internal string ProfileHelp { get; private set; }
+        internal PanelAction ProfileFocus { get; private set; }
+        internal int RestartFocus { get; private set; } = -1;
+        internal const int ProfileButtonWidth = 130, ProfileButtonHeight = 44;
+        internal const int RestartTabLeft = 440, RestartTabTop = 5, RestartTabHeight = 44;
+        internal const int RestartRowTop = 38, RestartRowHeight = 18, RestartButtonTop = 135;
+        internal static int ProfileButtonLeft(int index) { return Margin + 140 * (index % 4); }
+        internal static int ProfileButtonTop(int index) { return 85 + 50 * (index / 4); }
+
+        static PanelAction LiveFocusAtPixel(int x, int y)
+        {
+            for (int index = 0; index < 8; ++index)
+            {
+                int left = ProfileButtonLeft(index), top = ProfileButtonTop(index);
+                if (x < left || x >= left + ProfileButtonWidth || y < top || y >= top + ProfileButtonHeight) continue;
+                switch (index)
+                {
+                    case 0: return PanelAction.ReviewProfile;
+                    case 1: return PanelAction.ApplyProfile;
+                    case 2: return PanelAction.SaveProfile;
+                    case 3: return PanelAction.Close;
+                    case 4: return PanelAction.ToggleTilt;
+                    case 5: return PanelAction.ScaleDown;
+                    case 6: return PanelAction.ScaleUp;
+                    default: return PanelAction.NextSlot;
+                }
+            }
+            return PanelAction.None;
+        }
+
+        internal static PanelAction ProfileAtPixel(int x, int y, bool canApply, bool canSave, bool canToggle,
+            bool canScaleDown, bool canScaleUp)
+        {
+            PanelAction action = LiveFocusAtPixel(x, y);
+            if (action == PanelAction.ApplyProfile && !canApply || action == PanelAction.SaveProfile && !canSave ||
+                (action == PanelAction.NextSlot || action == PanelAction.ToggleTilt) && !canToggle ||
+                action == PanelAction.ScaleDown && !canScaleDown || action == PanelAction.ScaleUp && !canScaleUp)
+                return PanelAction.None;
+            return action;
+        }
+
+        internal static string RestartRowHelp(int row)
+        {
+            switch (row)
+            {
+                case 0: return "RENDER SCALE APPLIES AT NEXT LAUNCH";
+                case 1: return "NEAR CLIP APPLIES AT NEXT LAUNCH";
+                default: return "EDIT STORED SLOT POSITION ON DESKTOP";
+            }
+        }
+
+        PanelAction HitProfile(int x, int y)
+        {
+            if (EditingRestart)
+            {
+                if (x >= Margin && x < Width - Margin && y >= RestartRowTop &&
+                    y < RestartRowTop + 5 * RestartRowHeight && RestartRows != null)
+                {
+                    RestartFocus = (y - RestartRowTop) / RestartRowHeight;
+                    ProfileHelp = RestartRowHelp(RestartFocus);
+                }
+                if (y >= RestartButtonTop && y < RestartButtonTop + ProfileButtonHeight)
+                {
+                    if (x >= ProfileButtonLeft(0) && x < ProfileButtonLeft(0) + ProfileButtonWidth)
+                        ProfileFocus = PanelAction.ShowLive;
+                    else if (x >= ProfileButtonLeft(1) && x < ProfileButtonLeft(1) + ProfileButtonWidth)
+                        ProfileFocus = PanelAction.ReviewProfile;
+                    else if (x >= ProfileButtonLeft(3) && x < ProfileButtonLeft(3) + ProfileButtonWidth)
+                        ProfileFocus = PanelAction.Close;
+                }
+                return ProfileRequestPending && ProfileFocus != PanelAction.Close ? PanelAction.None : ProfileFocus;
+            }
+
+            if (x >= RestartTabLeft && x < RestartTabLeft + ProfileButtonWidth &&
+                y >= RestartTabTop && y < RestartTabTop + RestartTabHeight)
+            {
+                ProfileFocus = PanelAction.ShowRestart;
+                return ProfileRequestPending ? PanelAction.None : ProfileFocus;
+            }
+
+            ProfileFocus = LiveFocusAtPixel(x, y);
+            switch (ProfileFocus)
+            {
+                case PanelAction.ToggleTilt: ProfileHelp = "RETAIN OR LEVEL GAME PITCH AND ROLL"; break;
+                case PanelAction.ScaleDown:
+                case PanelAction.ScaleUp: ProfileHelp = "STEP WORLD UNITS PER PHYSICAL METER"; break;
+                case PanelAction.NextSlot: ProfileHelp = "SWITCH LOADED SLOT WITHOUT EDITING IT"; break;
+                case PanelAction.ApplyProfile: ProfileHelp = "APPLY THE REVIEWED LIVE SETTINGS"; break;
+                case PanelAction.SaveProfile: ProfileHelp = "SAVE ACKNOWLEDGED LIVE VALUES"; break;
+            }
+            var action = ProfileAtPixel(x, y, CanApplyProfile, CanSaveTilt, CanToggleTilt, CanScaleDown, CanScaleUp);
+            if (ProfileRequestPending && action != PanelAction.Close) action = PanelAction.None;
+            if (action == PanelAction.None && !string.IsNullOrEmpty(ProfileHelp))
+            {
+                if (ProfileRequestPending) ProfileHelp = "WAIT FOR THE CONTROLLER RESPONSE";
+                else if (ProfileStatus == "REQUIRES GAME RESTART") ProfileHelp = "MIXED PLAN NEEDS A GAME RESTART";
+                else if (ProfileFocus == PanelAction.SaveProfile) ProfileHelp = "SAVE UNAVAILABLE FOR CURRENT VALUES";
+                else if (ProfileFocus == PanelAction.ApplyProfile) ProfileHelp = "NO REVIEWED LIVE PLAN TO APPLY";
+                else if (CanToggleTilt) ProfileHelp = "SCALE STEP UNAVAILABLE AT THIS VALUE";
+                else ProfileHelp = "REVIEW CURRENT SETTINGS FIRST";
+            }
+            return action;
+        }
+        const int DetailRows = 6, DetailColumns = 45;
+        internal const int DetailButtonTop = 138, DetailButtonHeight = 42, DetailButtonWidth = 176;
+        internal static int DetailButtonLeft(int index) { return Margin + index * 192; }
+        string[] detailLines;
+        internal bool ShowingDetails { get { return detailLines != null; } }
+        internal int DetailPage { get; private set; }
+        internal int DetailPageCount { get { return (detailLines.Length + DetailRows - 1) / DetailRows; } }
+        internal string[] DetailLines { get { return detailLines; } }
+
+        internal void OpenDetails(string[] lines)
+        {
+            var wrapped = new System.Collections.Generic.List<string>();
+            foreach (string line in lines)
+            {
+                string upper = line.ToUpperInvariant();
+                for (int start = 0; start < upper.Length; start += DetailColumns)
+                    wrapped.Add(upper.Substring(start, Math.Min(DetailColumns, upper.Length - start)));
+            }
+            detailLines = wrapped.ToArray();
+            DetailPage = 0;
+        }
+
+        internal string DetailLine(int row)
+        {
+            int index = DetailPage * DetailRows + row;
+            return row < DetailRows && index < detailLines.Length ? detailLines[index] : "";
+        }
+
+        internal PanelAction DetailAtPixel(int x, int y)
+        {
+            if (y < DetailButtonTop || y >= DetailButtonTop + DetailButtonHeight) return PanelAction.None;
+            for (int index = 0; index < 3; index++)
+            {
+                int left = DetailButtonLeft(index);
+                if (x < left || x >= left + DetailButtonWidth) continue;
+                if (index == 0) return DetailPage > 0 ? PanelAction.PreviousDetails : PanelAction.None;
+                if (index == 1) return DetailPage + 1 < DetailPageCount ? PanelAction.NextDetails : PanelAction.None;
+                return PanelAction.Close;
+            }
+            return PanelAction.None;
+        }
         long generation, source, frame;
         bool held, contextPress, navigationArmed;
 
@@ -35,6 +190,13 @@ namespace Ugevr
         {
             Visible=false;
             EditingPlacement=false;
+            EditingProfile=ProfileAvailable=EditingRestart=ProfileRequestPending=false;
+            ProfileFocus=PanelAction.None;
+            ProfileHelp=null;
+            RestartFocus=-1;
+            RestartRows=null;
+            detailLines=null;
+            DetailPage=0;
             NavigatingPlacement=false;
             contextPress=false;
             navigationArmed=false;
@@ -107,9 +269,17 @@ namespace Ugevr
 
         PanelAction Hit(RigidPose aim)
         {
+            ProfileFocus=PanelAction.None;
+            ProfileHelp=null;
+            RestartFocus=-1;
             int x,y;
             if (!TryRayPixel(Anchor,ScaledPixelsPerMeter,aim,out x,out y)) return PanelAction.None;
-            return EditingPlacement ? PlacementAtPixel(x,y) : AtPixel(x,y);
+            if (ShowingDetails) return DetailAtPixel(x,y);
+            if (EditingPlacement) return PlacementAtPixel(x,y);
+            if (EditingProfile) return HitProfile(x,y);
+            if (ProfileAvailable && y >= Margin && y < Height - Margin &&
+                x >= 220 && x < Split - Margin) return PanelAction.Profiles;
+            return AtPixel(x,y);
         }
 
         internal static bool TryRayPixel(RigidPose anchor,double pixelsPerMeter,RigidPose aim,out int x,out int y)
@@ -169,6 +339,33 @@ namespace Ugevr
             if (action == PanelAction.PreviewFixed || action == PanelAction.PreviewFollow)
             {
                 Hover=Pressed=PanelAction.None;
+                return action;
+            }
+            if (ShowingDetails && (action == PanelAction.PreviousDetails || action == PanelAction.NextDetails))
+            {
+                DetailPage += action == PanelAction.NextDetails ? 1 : -1;
+                Hover = Pressed = PanelAction.None;
+                return action;
+            }
+            if (action == PanelAction.Profiles)
+            {
+                EditingProfile = true;
+                Hover = Pressed = PanelAction.None;
+                return action;
+            }
+            if (EditingProfile && (action == PanelAction.ShowRestart || action == PanelAction.ShowLive))
+            {
+                EditingRestart = action == PanelAction.ShowRestart;
+                ProfileFocus = Hover = Pressed = PanelAction.None;
+                ProfileHelp = null;
+                RestartFocus = -1;
+                return action;
+            }
+            if (EditingProfile && (action == PanelAction.ReviewProfile || action == PanelAction.ApplyProfile ||
+                action == PanelAction.SaveProfile || action == PanelAction.ToggleTilt ||
+                action == PanelAction.ScaleDown || action == PanelAction.ScaleUp || action == PanelAction.NextSlot))
+            {
+                Hover = Pressed = PanelAction.None;
                 return action;
             }
             Close();

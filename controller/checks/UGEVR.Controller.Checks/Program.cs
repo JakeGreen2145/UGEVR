@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Text.Json;
 
 if (args is [var executable, "child", "provider-fixture", var scenario] && Path.IsPathFullyQualified(executable))
@@ -81,7 +81,8 @@ if (args.FirstOrDefault() == "child")
         if (mode != "missing")
         {
             if (enabled && producer.AcknowledgedRevision > 0 && mode is "advancing" or "render-paused") submitted++;
-            producer.Publish(DateTime.UtcNow, "controlled-child", true, !initializationFailed && mode != "legacy-error", enabled && !initializationFailed && mode is not ("legacy-error" or "render-paused"), submitted, true);
+            bool headsetAvailable = mode != "headset-loss" || !File.Exists(Path.Combine(directory, "headset-disconnected"));
+            producer.Publish(DateTime.UtcNow, "controlled-child", true, headsetAvailable && !initializationFailed && mode != "legacy-error", headsetAvailable && enabled && !initializationFailed && mode is not ("legacy-error" or "render-paused"), submitted, true);
             if (stale)
             {
                 // Simulate a stalled producer. Never expose a fresh heartbeat,
@@ -134,6 +135,131 @@ async Task<(string Directory, int Code, string Output)> Launch(string mode, para
     var directory = Path.Combine(root, mode + "-" + Guid.NewGuid().ToString("N")); owned.Add(directory);
     var list = new List<string> { "launch", "--exe", ProviderChecks.AppHost, "--session-dir", directory, "--prepared", "true", "--game-arg", "child", "--game-arg", mode, "--timeout-seconds", "2" };
     list.AddRange(extra); var result = await Cli(list.ToArray()); return (directory, result.Code, result.Output);
+}
+async Task CheckDesktopSession()
+{
+    var live = await Launch("advancing");
+    Require(live.Code == 0, live.Code == 0 ? "start desktop session fixture" : "desktop fixture refused: " + live.Code + " " + live.Output);
+    var runLine = live.Output.Split('\n').Single(line => line.StartsWith("run_id: ", StringComparison.Ordinal));
+    var run = JsonSerializer.Deserialize<string>(runLine["run_id: ".Length..]);
+    string[] identity = ["--session-dir", live.Directory, "--expected-run-id", run, "--timeout-seconds", "3"];
+    var off = await Cli(["disable", ..identity, "--expected-command-revision", "0"]);
+    Require(off.Code == 0 && Field(off.Output, "rendering_active", "false") &&
+        Field(off.Output, "process_alive", "true") && Field(off.Output, "acknowledged_revision", "1"),
+        "desktop disable keeps the owned process alive");
+    var stale = await Cli(["configure", ..identity, "--enabled", "true", "--expected-command-revision", "0"]);
+    var status = await Cli("status", "--session-dir", live.Directory);
+    Require(stale.Code == 2 && Field(status.Output, "last_command_revision", "1") &&
+        Field(status.Output, "rendering_requested", "false"), "stale resume leaves disable intact");
+    var on = await Cli(["configure", ..identity, "--enabled", "true", "--expected-command-revision", "1",
+        "--wait-for-render", "true"]);
+    Require(on.Code == 0 && Field(on.Output, "rendering_active", "true") &&
+        Field(on.Output, "acknowledged_revision", "2") && on.Output.Contains("injector_sample_utc_ticks"),
+        "guarded resume waits for fresh submissions on the same session");
+    await Cli("stop", "--session-dir", live.Directory, "--force", "true", "--timeout-seconds", "3");
+}
+async Task CheckQuickProfile()
+{
+    string[] profile = ["--storage-root", Path.Combine(root, "quick-profile"), "--game-id", "steam:304"];
+    Task<(int Code, string Output)> Save(string key, string value, string revision) =>
+        Cli(["profile", "save", ..profile, "--scope", "personal", "--setting", key, "--value", value,
+            "--expected-revision", revision]);
+    Require((await Save("Tracking.RetainGamePitchAndRoll", "false", "0")).Code == 0 &&
+        (await Save("Tracking.CameraPreset1", "25,0,0", "1")).Code == 0, "prepare Quick Settings profile and loaded slot");
+    var launched = await Launch("profile", [..profile, "--wait-for-render", "true", "--render-scale", "auto"]);
+    Require(launched.Code == 0, "launch Quick Settings synthetic child: " + launched.Code);
+    var run = JsonSerializer.Deserialize<string>(launched.Output.Split('\n')
+        .Single(line => line.StartsWith("run_id: ", StringComparison.Ordinal))["run_id: ".Length..]);
+    async Task<string[]> Request(string action, string digest)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var path = Path.Combine(launched.Directory, "quick-profile-request");
+        File.WriteAllText(path + ".tmp", $"{run}|{id}|{action}|{digest}");
+        File.Move(path + ".tmp", path);
+        var response = Path.Combine(launched.Directory, "quick-profile-response");
+        var until = DateTime.UtcNow.AddSeconds(5);
+        do
+        {
+            if (File.Exists(response))
+            {
+                var fields = File.ReadAllText(response).Split('|');
+                if (fields[0] == id) return fields[1..];
+            }
+            await Task.Delay(100);
+        } while (DateTime.UtcNow < until);
+        throw new TimeoutException("No Quick Settings response for " + action);
+    }
+
+    var review = await Request("review", "-");
+    Require(review is ["unchanged", _, "false", "1", "0", "false", "1", "0"], "review current and saved live values");
+    Require((await Request("toggle", review[1])) is ["applied"], "tilt toggle waits for acknowledgment");
+    review = await Request("review", "-");
+    Require((await Request("scale-up", review[1])) is ["applied"], "world scale step waits for acknowledgment");
+    review = await Request("review", "-");
+    Require((await Request("slot-next", review[1])) is ["applied"], "loaded camera slot switch waits for acknowledgment");
+    review = await Request("review", "-");
+    var status = await Cli("status", "--session-dir", launched.Directory);
+    Require(review is ["live_pending", _, "true", "1.1", "1", "false", "1", "0"] &&
+        Field(status.Output, "camera_offset", "1:25,0,0"), "live values diverge from saved values and slot uses the loaded offset");
+    Require((await Request("save", review[1])) is ["saved"], "save all acknowledged live values atomically");
+    review = await Request("review", "-");
+    var resolved = await Cli(["profile", "resolve", ..profile]);
+    Require(review is ["unchanged", _, "true", "1.1", "1", "true", "1.1", "1"] &&
+        Field(resolved.Output, "personal_revision", "3") &&
+        Field(resolved.Output, "Tracking_CameraPreset1", "25,0,0"), "one profile revision preserves the stored slot position");
+    Require((await Request("scale-down", review[1])) is ["applied"], "world scale can step down");
+    review = await Request("review", "-");
+    Require(review is ["live_pending", _, "true", "1", "1", "true", "1.1", "1"] &&
+        (await Request("apply", review[1])) is ["applied"], "apply the reviewed live plan");
+    review = await Request("review", "-");
+    Require((await Save("Tracking.CameraPreset1", "50,0,0", "3")).Code == 0 &&
+        (await Save("Tracking.RetainGamePitchAndRoll", "false", "4")).Code == 0, "stage mixed plan");
+    Require((await Request("apply", review[1])) is ["stale"], "refuse an outdated plan");
+    review = await Request("review", "-");
+    Require(review is ["restart_required", _, "true", "1.1", "1", "false", "1.1", "1"] &&
+        (await Request("apply", review[1])) is ["restart_required"] &&
+        (await Request("slot-next", review[1])) is ["restart_required"] &&
+        (await Request("scale-up", review[1])) is ["restart_required"], "refuse the entire mixed plan and preserve the live values");
+    Require((await Save("Rendering.EyeNearClipLimitMeters", "0.05", "5")).Code == 0, "stage saved near clip");
+    var restart = await Request("restart", "-");
+    Require(restart is ["restart", "restart_required", "auto", "auto", "plugin", "0.05",
+        "25,0,0", "50,0,0", "0,0,0", "0,0,0", "0,0,0", "0,0,0"], "review the five loaded and saved restart fields");
+    Require(Field((await Cli("status", "--session-dir", launched.Directory)).Output, "last_command_revision", "5"),
+        "restart review does not issue a live command");
+    await Cli("stop", "--session-dir", launched.Directory, "--force", "true", "--timeout-seconds", "3");
+}
+
+async Task CheckDesktopHeadsetLoss()
+{
+    var live = await Launch("headset-loss");
+    Require(live.Code == 0, "start desktop headset fixture");
+    var marker = Path.Combine(live.Directory, "headset-disconnected");
+    var statusArgs = new[] { "status", "--session-dir", live.Directory };
+    async Task<string> Observe(string ready)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        do
+        {
+            var status = await Cli(statusArgs);
+            if (status.Code == 0 && Field(status.Output, "runtime_ready", ready) &&
+                Field(status.Output, "injector_status", "fresh")) return status.Output;
+            await Task.Delay(50);
+        } while (DateTime.UtcNow < deadline);
+        throw new TimeoutException("Headset fixture readiness did not change.");
+    }
+    var initial = await Observe("true");
+    File.WriteAllText(marker, "");
+    var lost = await Observe("false");
+    Require(Field(lost, "rendering_active", "false") && Field(lost, "process_alive", "true"),
+        "headset loss keeps the exact game alive and reports rendering unavailable");
+    File.Delete(marker);
+    var recovered = await Observe("true");
+    Require(Field(recovered, "rendering_active", "true") &&
+        initial.Split('\n').Single(line => line.StartsWith("run_id: ", StringComparison.Ordinal)) ==
+        recovered.Split('\n').Single(line => line.StartsWith("run_id: ", StringComparison.Ordinal)),
+        "headset recovery reconnects the same session without a restart");
+    Require((await Cli("stop", "--session-dir", live.Directory, "--force", "true", "--timeout-seconds", "3")).Code == 0,
+        "clean up synthetic headset fixture");
 }
 async Task CheckSnapshot()
 {
@@ -714,6 +840,17 @@ async Task CheckPoseWait()
 }
 try
 {
+    if (args.ElementAtOrDefault(1) == "--quick-profile-only")
+    {
+        await CheckQuickProfile();
+        return 0;
+    }
+    if (args.ElementAtOrDefault(1) == "--desktop-session-only")
+    {
+        await CheckDesktopSession();
+        await CheckDesktopHeadsetLoss();
+        return 0;
+    }
     if (args.ElementAtOrDefault(1) == "--snapshot-only")
     {
         await CheckSnapshot();
@@ -1240,6 +1377,8 @@ try
         Require(failure.Code == 4 && Field(failure.Output, "injector_status", expected) && Field(failure.Output, "runtime_ready", "false"), mode + " handshake cannot pass launch gate");
         await Cli("stop", "--session-dir", failure.Directory, "--force", "true", "--timeout-seconds", "3");
     }
+    await CheckQuickProfile();
+    await CheckDesktopSession();
     foreach (var mode in new[] { "advancing", "render-paused", "frozen" })
     {
         var live = await Launch(mode);

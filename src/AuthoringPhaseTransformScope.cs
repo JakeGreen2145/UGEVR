@@ -139,18 +139,18 @@ namespace Ugevr
             catch (Exception error) { operation = error; throw; }
             finally
             {
-                var failures = new List<Exception>();
+                List<Exception> failures = null;
                 try
                 {
                     if (!SameParent(target, parent))
                         throw new InvalidOperationException("Phase target or parent changed.");
                 }
-                catch (Exception error) { failures.Add(error); }
-                if (failures.Count == 0)
+                catch (Exception error) { (failures ?? (failures = new List<Exception>())).Add(error); }
+                if (failures == null)
                 {
                     bool finalFlag = savedFlag;
                     try { if (!target.hasChanged) finalFlag = false; }
-                    catch (Exception error) { failures.Add(error); }
+                    catch (Exception error) { (failures ?? (failures = new List<Exception>())).Add(error); }
                     if (positionAttempted)
                     {
                         try
@@ -163,7 +163,7 @@ namespace Ugevr
                                 if (!Same(target.localPosition, savedPosition)) throw new InvalidOperationException("Phase position not restored.");
                             }
                         }
-                        catch (Exception error) { failures.Add(error); }
+                        catch (Exception error) { (failures ?? (failures = new List<Exception>())).Add(error); }
                     }
                     if (rotationAttempted)
                     {
@@ -178,15 +178,15 @@ namespace Ugevr
                                     throw new InvalidOperationException("Phase rotation not restored.");
                             }
                         }
-                        catch (Exception error) { failures.Add(error); }
+                        catch (Exception error) { (failures ?? (failures = new List<Exception>())).Add(error); }
                     }
-                    if (failures.Count == 0)
+                    if (failures == null)
                     {
                         try { target.hasChanged = finalFlag || !Same(target.localScale, savedScale); }
-                        catch (Exception error) { failures.Add(error); }
+                        catch (Exception error) { (failures ?? (failures = new List<Exception>())).Add(error); }
                     }
                 }
-                if (failures.Count != 0)
+                if (failures != null)
                     throw new AuthoringPhaseRestorationException(operation, failures);
             }
         }

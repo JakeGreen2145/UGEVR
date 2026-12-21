@@ -47,6 +47,12 @@ namespace Ugevr
         readonly Type hub,dataType,definitionType,axisType,identifierType,runtimeAxesType,calibrationType,editorMapType,controllerType,controllerBase,runtimeMapType,controllerEnum,elementEnum,poleEnum,rangeEnum,entryType;
         readonly object manager,data,global,players,player,playerControllers,playerMaps;
         readonly EventInfo inputUpdate;
+        readonly Func<bool> getIsReady;
+        readonly Func<object> getGlobalControllers,getGlobalPlayers;
+        readonly Func<object,bool> getOwnedEnabled,getMapEnabled;
+        readonly Action<object,int,float> setAxisValue;
+        Func<object,object> getManagerUserData,getSystemPlayer,getPlayerControllers,getPlayerMaps,getCustomControllers,getLastActiveController;
+        Func<object,int,float> ownedGetAxisRaw,playerGetAxisRaw;
         readonly bool pinned;
         object definition,editorMap,owned,runtimeMap;
         object[] editorEntries;
@@ -111,6 +117,12 @@ namespace Ugevr
             M(controllerType,"SetAxisValue",0x0600088e,typeof(void),typeof(int),typeof(float));
             M(controllerBase,"get_tag",0x06000728,typeof(string));
             M(controllerBase,"get_enabled",0x06000724,typeof(bool));M(runtimeMapType,"get_enabled",0x06001e2b,typeof(bool));
+            getIsReady=BindStaticBoolGetter(hub,"isReady");
+            getGlobalControllers=BindStaticObjectGetter(hub,"controllers");
+            getGlobalPlayers=BindStaticObjectGetter(hub,"players");
+            getOwnedEnabled=BindBoolGetter(controllerBase,M(controllerBase,"get_enabled",0x06000724,typeof(bool)));
+            getMapEnabled=BindBoolGetter(runtimeMapType,M(runtimeMapType,"get_enabled",0x06001e2b,typeof(bool)));
+            setAxisValue=BindActionIntFloat(controllerType,M(controllerType,"SetAxisValue",0x0600088e,typeof(void),typeof(int),typeof(float)));
             if(M(runtimeMapType,"set_enabled",0x06001e2c,typeof(void),typeof(bool)).IsVirtual) throw new RewiredOperationException("resolve_runtime_map_enabled","virtual_map_enabled_setter_unsupported");
             M(runtimeAxesType,"GetAxisIndexById",0x06000836,typeof(int),typeof(int));M(calibrationType,"ToXmlString",0x06001cb5,typeof(string));
             string[] axisFields={"elementIdentifierId","name","range","invert","deadZone","zero","min","max","doNotCalibrateRange","sensitivityType","sensitivity","sensitivityCurve","axisInfo"};
@@ -194,6 +206,88 @@ namespace Ugevr
             try {return method.Invoke(target,values);}
             catch(Exception error) {throw new RewiredOperationException("invoke_public_method_"+name,"public_method_exception",error);}
         }
+        static Func<bool> BindStaticBoolGetter(Type owner,string name)
+        {
+            PropertyInfo property=owner.GetProperty(name,BindingFlags.Public|BindingFlags.Static|BindingFlags.DeclaredOnly);
+            MethodInfo getter=property!=null && property.GetIndexParameters().Length==0?property.GetGetMethod(false):null;
+            if(getter==null) throw new RewiredOperationException("read_public_static_"+name,"public_property_shape_unavailable");
+            if(getter.ReturnType==typeof(bool))
+            {
+                var typed=(Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),getter);
+                return delegate
+                {
+                    try {return typed();}
+                    catch(Exception error) {throw new RewiredOperationException("read_public_static_"+name,"public_property_exception",error);}
+                };
+            }
+            return delegate
+            {
+                try {return (bool)property.GetValue(null,null);}
+                catch(Exception error) {throw new RewiredOperationException("read_public_static_"+name,"public_property_exception",error);}
+            };
+        }
+        static Func<object> BindStaticObjectGetter(Type owner,string name)
+        {
+            PropertyInfo property=owner.GetProperty(name,BindingFlags.Public|BindingFlags.Static|BindingFlags.DeclaredOnly);
+            MethodInfo getter=property!=null && property.GetIndexParameters().Length==0?property.GetGetMethod(false):null;
+            if(getter==null) throw new RewiredOperationException("read_public_static_"+name,"public_property_shape_unavailable");
+            if(!getter.ReturnType.IsValueType)
+            {
+                var binder=typeof(PublicOwnedRewiredInput).GetMethod("BindStaticObjectGetterGeneric",BindingFlags.Static|BindingFlags.NonPublic);
+                var bound=(Func<object>)binder.MakeGenericMethod(getter.ReturnType).Invoke(null,new object[]{getter});
+                return delegate
+                {
+                    try {return bound();}
+                    catch(Exception error) {throw new RewiredOperationException("read_public_static_"+name,"public_property_exception",error);}
+                };
+            }
+            return delegate
+            {
+                try {return property.GetValue(null,null);}
+                catch(Exception error) {throw new RewiredOperationException("read_public_static_"+name,"public_property_exception",error);}
+            };
+        }
+        static Func<object> BindStaticObjectGetterGeneric<TResult>(MethodInfo getter) where TResult : class
+        {
+            var typed=(Func<TResult>)Delegate.CreateDelegate(typeof(Func<TResult>),getter);
+            return delegate {return typed();};
+        }
+        static Func<object,bool> BindBoolGetter(Type owner,MethodInfo getter)
+        {
+            var binder=typeof(PublicOwnedRewiredInput).GetMethod("BindBoolGetterGeneric",BindingFlags.Static|BindingFlags.NonPublic);
+            return (Func<object,bool>)binder.MakeGenericMethod(owner).Invoke(null,new object[]{getter});
+        }
+        static Func<object,bool> BindBoolGetterGeneric<TInstance>(MethodInfo getter)
+        {
+            var typed=(Func<TInstance,bool>)Delegate.CreateDelegate(typeof(Func<TInstance,bool>),getter);
+            return delegate(object target) {return typed((TInstance)target);};
+        }
+        static Action<object,int,float> BindActionIntFloat(Type owner,MethodInfo method)
+        {
+            var binder=typeof(PublicOwnedRewiredInput).GetMethod("BindActionIntFloatGeneric",BindingFlags.Static|BindingFlags.NonPublic);
+            return (Action<object,int,float>)binder.MakeGenericMethod(owner).Invoke(null,new object[]{method});
+        }
+        static Action<object,int,float> BindActionIntFloatGeneric<TInstance>(MethodInfo method)
+        {
+            var typed=(Action<TInstance,int,float>)Delegate.CreateDelegate(typeof(Action<TInstance,int,float>),method);
+            return delegate(object target,int axis,float value) {typed((TInstance)target,axis,value);};
+        }
+        static readonly MethodInfo FuncIntFloatBinder =
+            typeof(PublicOwnedRewiredInput).GetMethod("BindFuncIntFloatGeneric",BindingFlags.Static|BindingFlags.NonPublic);
+        static Func<object,int,float> BindFuncIntFloat(Type owner,MethodInfo method)
+        {
+            return (Func<object,int,float>)FuncIntFloatBinder.MakeGenericMethod(owner).Invoke(null,new object[]{method});
+        }
+        static Func<object,int,float> BindFuncIntFloatGeneric<TInstance>(MethodInfo method)
+        {
+            var typed=(Func<TInstance,int,float>)Delegate.CreateDelegate(typeof(Func<TInstance,int,float>),method);
+            return delegate(object target,int arg) {return typed((TInstance)target,arg);};
+        }
+        static Func<object,object> BindObjectGetterGeneric<TInstance,TResult>(MethodInfo getter) where TResult : class
+        {
+            var typed=(Func<TInstance,TResult>)Delegate.CreateDelegate(typeof(Func<TInstance,TResult>),getter);
+            return delegate(object target) {return typed((TInstance)target);};
+        }
         static object StaticValue(Type owner,string name)
         {
             PropertyInfo property=owner.GetProperty(name,BindingFlags.Public|BindingFlags.Static|BindingFlags.DeclaredOnly);
@@ -202,33 +296,80 @@ namespace Ugevr
         }
         // Per-adapter metadata only. Never cache the owner, the value returned
         // by a getter, or an ownership check across input updates.
-        readonly Dictionary<Type,Dictionary<string,MemberInfo>> readers =
-            new Dictionary<Type,Dictionary<string,MemberInfo>>();
+        readonly Dictionary<Type,Dictionary<string,Func<object,object>>> readers =
+            new Dictionary<Type,Dictionary<string,Func<object,object>>>();
+        static readonly MethodInfo ObjectGetterBinder =
+            typeof(PublicOwnedRewiredInput).GetMethod("BindObjectGetterGeneric",BindingFlags.Static|BindingFlags.NonPublic);
 
-        object PublicValue(object target,string name)
+        Func<object,object> GetPublicReader(object target,string name)
         {
             if(target==null) throw new RewiredOperationException("read_public_member_"+name,"public_owner_unavailable");
             Type type=target.GetType();
-            Dictionary<string,MemberInfo> byName;
+            Dictionary<string,Func<object,object>> byName;
             if(!readers.TryGetValue(type,out byName))
             {
-                byName=new Dictionary<string,MemberInfo>(StringComparer.Ordinal);
+                byName=new Dictionary<string,Func<object,object>>(StringComparer.Ordinal);
                 readers.Add(type,byName);
             }
-            MemberInfo member;
-            if(!byName.TryGetValue(name,out member))
+            Func<object,object> reader;
+            if(!byName.TryGetValue(name,out reader))
             {
                 var candidate=type.GetProperty(name,BindingFlags.Public|BindingFlags.Instance);
-                if(candidate!=null && candidate.GetGetMethod(false)!=null && candidate.GetIndexParameters().Length==0)
-                    member=candidate;
-                else member=type.GetField(name,BindingFlags.Public|BindingFlags.Instance);
-                if(member==null) throw new RewiredOperationException("read_public_member_"+name,"public_member_unavailable");
-                byName.Add(name,member);
+                MethodInfo getter=candidate!=null && candidate.GetIndexParameters().Length==0?candidate.GetGetMethod(false):null;
+                if(getter!=null)
+                {
+                    if(!type.IsValueType && !getter.ReturnType.IsValueType)
+                    {
+                        var bound=(Func<object,object>)ObjectGetterBinder.MakeGenericMethod(getter.DeclaringType,getter.ReturnType).Invoke(null,new object[]{getter});
+                        reader=delegate(object instance)
+                        {
+                            try {return bound(instance);}
+                            catch(Exception error) {throw new RewiredOperationException("read_public_member_"+name,"public_property_exception",error);}
+                        };
+                    }
+                    else
+                    {
+                        PropertyInfo prop=candidate;
+                        reader=delegate(object instance)
+                        {
+                            try {return prop.GetValue(instance,null);}
+                            catch(Exception error) {throw new RewiredOperationException("read_public_member_"+name,"public_property_exception",error);}
+                        };
+                    }
+                }
+                else
+                {
+                    FieldInfo field=type.GetField(name,BindingFlags.Public|BindingFlags.Instance);
+                    if(field==null) throw new RewiredOperationException("read_public_member_"+name,"public_member_unavailable");
+                    reader=delegate(object instance)
+                    {
+                        try {return field.GetValue(instance);}
+                        catch(Exception error) {throw new RewiredOperationException("read_public_member_"+name,"public_field_exception",error);}
+                    };
+                }
+                byName.Add(name,reader);
             }
-            var property=member as PropertyInfo;
-            if(property!=null)
-                try {return property.GetValue(target,null);}catch(Exception error){throw new RewiredOperationException("read_public_member_"+name,"public_property_exception",error);}
-            try {return ((FieldInfo)member).GetValue(target);}catch(Exception error){throw new RewiredOperationException("read_public_member_"+name,"public_field_exception",error);}
+            return reader;
+        }
+
+        object PublicValue(object target,string name)
+        {
+            return GetPublicReader(target,name)(target);
+        }
+
+        static bool ContainsBounded(object source,int limit,object target)
+        {
+            var items=source as IEnumerable;
+            if(items==null) throw new InvalidOperationException("Public collection unavailable.");
+            int count=0;
+            bool found=false;
+            foreach(object item in items)
+            {
+                if(item==null || count==limit) throw new InvalidOperationException("Public collection bound/null exceeded.");
+                ++count;
+                if(System.Object.ReferenceEquals(item,target)) found=true;
+            }
+            return found;
         }
         static object[] Bounded(object values,int bound)
         {
@@ -496,8 +637,8 @@ namespace Ugevr
             if(getter==null || (pinned && getter.MetadataToken!=0x06002390)) throw new InvalidOperationException("Map getter changed.");var result=new List<object>();
             foreach(object map in Bounded(getter.Invoke(maps,null),1024)) if(Convert.ToInt32(PublicValue(map,"controllerType"))==20 && Convert.ToInt32(PublicValue(map,"controllerId"))==ownedId) result.Add(map);return result.ToArray();
         }
-        bool OwnedEnabled() {return (bool)M(controllerBase,"get_enabled",0x06000724,typeof(bool)).Invoke(owned,null);}
-        bool MapEnabled() {return (bool)M(runtimeMapType,"get_enabled",0x06001e2b,typeof(bool)).Invoke(runtimeMap,null);}
+        bool OwnedEnabled() {return getOwnedEnabled(owned);}
+        bool MapEnabled() {return getMapEnabled(runtimeMap);}
         void RequireRuntimeMapAdmission()
         {
             if(runtimeMap.GetType()!=hub.Assembly.GetType("Rewired.CustomControllerMap",true) || Convert.ToInt32(PublicValue(runtimeMap,"controllerType"))!=20 || Convert.ToInt32(PublicValue(runtimeMap,"controllerId"))!=ownedId || Convert.ToInt32(PublicValue(runtimeMap,"categoryId"))!=0 || Convert.ToInt32(PublicValue(runtimeMap,"layoutId"))!=0 || Convert.ToInt32(PublicValue(runtimeMap,"sourceMapId"))!=Convert.ToInt32(PublicValue(editorMap,"id")))
@@ -562,73 +703,171 @@ namespace Ugevr
             }
             snapshotDomain="complete";return new RewiredOwnershipSnapshot {Nodes=nodes.ToArray(),Values=text.ToString()};
         }
+        double[] desiredBuffer;
+        double[] zeroValues;
+
+        double[] ZeroValues()
+        {
+            if(zeroValues==null || zeroValues.Length!=channels.Count) zeroValues=new double[channels.Count];
+            return zeroValues;
+        }
+
+        static void RequireAxis(double value)
+        {
+            if(Double.IsNaN(value) || Double.IsInfinity(value) || Math.Abs(value)>1)
+                throw new ArgumentException("Invalid raw desired channel.");
+        }
+        static void RequireTrigger(double value)
+        {
+            if(Double.IsNaN(value) || Double.IsInfinity(value) || value<0 || value>1)
+                throw new ArgumentException("Invalid raw desired channel.");
+        }
+        void RequireDesiredHeader(double expires)
+        {
+            CheckThread();
+            if(Double.IsNaN(expires) || Double.IsInfinity(expires))
+                throw new ArgumentException("Invalid complete desired state.");
+        }
+        double[] EnsureDesiredBuffer()
+        {
+            if(desiredBuffer==null || desiredBuffer.Length!=channels.Count) desiredBuffer=new double[channels.Count];
+            return desiredBuffer;
+        }
         public void SetDesired(double x,double y,double trigger,double expires)
         {
             if(channels!=RewiredChannelDescriptor.Legacy) throw new InvalidOperationException("Use the typed five-channel contract.");
-            SetDesiredValues(new[]{x,y,trigger},expires);
+            RequireDesiredHeader(expires);
+            RequireAxis(x);RequireAxis(y);RequireTrigger(trigger);
+            var buf=EnsureDesiredBuffer();
+            buf[0]=x;buf[1]=y;buf[2]=trigger;
+            desired=buf;this.expires=expires;
         }
         public void SetDesired(RewiredFiveValues values,double expires)
         {
             if(!values.Valid) throw new ArgumentException("Valid paired controller values required.");
             if(channels==RewiredChannelDescriptor.WithMenu)
-                SetDesiredValues(new[]{values.MoveX,values.MoveY,values.LookX,values.LookY,values.Trigger,
-                    values.Confirm?1d:0d,values.Pause?1d:0d,values.UiX??values.MoveX,values.UiY??values.MoveY},expires);
+            {
+                double uiX=values.UiX??values.MoveX, uiY=values.UiY??values.MoveY;
+                RequireDesiredHeader(expires);
+                RequireAxis(values.MoveX);RequireAxis(values.MoveY);RequireAxis(values.LookX);RequireAxis(values.LookY);
+                RequireTrigger(values.Trigger);RequireAxis(uiX);RequireAxis(uiY);
+                var buf=EnsureDesiredBuffer();
+                buf[0]=values.MoveX;buf[1]=values.MoveY;buf[2]=values.LookX;buf[3]=values.LookY;buf[4]=values.Trigger;
+                buf[5]=values.Confirm?1d:0d;buf[6]=values.Pause?1d:0d;buf[7]=uiX;buf[8]=uiY;
+                desired=buf;this.expires=expires;
+            }
             else if(channels==RewiredChannelDescriptor.WithPause)
-                SetDesiredValues(new[]{values.MoveX,values.MoveY,values.LookX,values.LookY,values.Trigger,values.Confirm?1d:0d,values.Pause?1d:0d},expires);
+            {
+                RequireDesiredHeader(expires);
+                RequireAxis(values.MoveX);RequireAxis(values.MoveY);RequireAxis(values.LookX);RequireAxis(values.LookY);
+                RequireTrigger(values.Trigger);
+                var buf=EnsureDesiredBuffer();
+                buf[0]=values.MoveX;buf[1]=values.MoveY;buf[2]=values.LookX;buf[3]=values.LookY;buf[4]=values.Trigger;
+                buf[5]=values.Confirm?1d:0d;buf[6]=values.Pause?1d:0d;
+                desired=buf;this.expires=expires;
+            }
             else if(channels==RewiredChannelDescriptor.WithConfirm && !values.Pause)
-                SetDesiredValues(new[]{values.MoveX,values.MoveY,values.LookX,values.LookY,values.Trigger,values.Confirm?1d:0d},expires);
+            {
+                RequireDesiredHeader(expires);
+                RequireAxis(values.MoveX);RequireAxis(values.MoveY);RequireAxis(values.LookX);RequireAxis(values.LookY);
+                RequireTrigger(values.Trigger);
+                var buf=EnsureDesiredBuffer();
+                buf[0]=values.MoveX;buf[1]=values.MoveY;buf[2]=values.LookX;buf[3]=values.LookY;buf[4]=values.Trigger;
+                buf[5]=values.Confirm?1d:0d;
+                desired=buf;this.expires=expires;
+            }
             else if(channels==RewiredChannelDescriptor.Five && !values.Confirm && !values.Pause)
-                SetDesiredValues(new[]{values.MoveX,values.MoveY,values.LookX,values.LookY,values.Trigger},expires);
+            {
+                RequireDesiredHeader(expires);
+                RequireAxis(values.MoveX);RequireAxis(values.MoveY);RequireAxis(values.LookX);RequireAxis(values.LookY);
+                RequireTrigger(values.Trigger);
+                var buf=EnsureDesiredBuffer();
+                buf[0]=values.MoveX;buf[1]=values.MoveY;buf[2]=values.LookX;buf[3]=values.LookY;buf[4]=values.Trigger;
+                desired=buf;this.expires=expires;
+            }
             else throw new ArgumentException("Unexpected paired controller shape.");
-        }
-        void SetDesiredValues(double[] values,double expires)
-        {
-            CheckThread();if(Double.IsNaN(expires) || Double.IsInfinity(expires) || values.Length!=channels.Count) throw new ArgumentException("Invalid complete desired state.");
-            for(int i=0;i<values.Length;++i) if(Double.IsNaN(values[i]) || Double.IsInfinity(values[i]) || Math.Abs(values[i])>1 || i==(channels==RewiredChannelDescriptor.Legacy?2:4) && values[i]<0) throw new ArgumentException("Invalid raw desired channel.");
-            // Both SetDesired overloads pass a newly allocated, private array.
-            desired=values;this.expires=expires;
         }
         bool? ReadbackBool(RewiredActionReadback result,int bit,Func<bool> read)
         {try {return read();}catch {result.FailedFields|=1u<<bit;return null;}}
-        double? ReadbackAxis(RewiredActionReadback result,int bit,Func<float> read)
-        {try {float value=read();if(Single.IsNaN(value) || Single.IsInfinity(value)) {result.FailedFields|=1u<<bit;result.NonfiniteFields|=1u<<bit;return null;}return value;}catch {result.FailedFields|=1u<<bit;return null;}}
+        double? ReadbackOwnedAxis(RewiredActionReadback result,int bit,int axisIndex)
+        {
+            try
+            {
+                var fn=ownedGetAxisRaw;
+                if(fn==null) fn=ownedGetAxisRaw=BindFuncIntFloat(runtimeAxesType,M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)));
+                float value=fn(owned,axisIndex);
+                if(Single.IsNaN(value) || Single.IsInfinity(value)) {result.FailedFields|=1u<<bit;result.NonfiniteFields|=1u<<bit;return null;}
+                return value;
+            }
+            catch {result.FailedFields|=1u<<bit;return null;}
+        }
+        double? ReadbackPlayerAxis(RewiredActionReadback result,int bit,int actionId)
+        {
+            try
+            {
+                var fn=playerGetAxisRaw;
+                if(fn==null)
+                {
+                    Type playerType=player.GetType();
+                    fn=playerGetAxisRaw=BindFuncIntFloat(playerType,M(playerType,"GetAxisRaw",0x060021f9,typeof(float),typeof(int)));
+                }
+                float value=fn(player,actionId);
+                if(Single.IsNaN(value) || Single.IsInfinity(value)) {result.FailedFields|=1u<<bit;result.NonfiniteFields|=1u<<bit;return null;}
+                return value;
+            }
+            catch {result.FailedFields|=1u<<bit;return null;}
+        }
+        bool? ReadbackLastActiveMatchesOwned(RewiredActionReadback result,int bit)
+        {
+            try
+            {
+                var fn=getLastActiveController;
+                if(fn==null)
+                {
+                    MethodInfo m=M(global.GetType(),"GetLastActiveController",0x06002847,controllerBase);
+                    fn=getLastActiveController=(Func<object,object>)ObjectGetterBinder.MakeGenericMethod(m.DeclaringType,m.ReturnType).Invoke(null,new object[]{m});
+                }
+                return System.Object.ReferenceEquals(owned,fn(global));
+            }
+            catch {result.FailedFields|=1u<<bit;return null;}
+        }
         public RewiredActionReadback CaptureReadback()
         {
             var result=new RewiredActionReadback {ChannelCount=channels.Count};
             try {CheckThread();CheckCurrentContext();if(owned==null || deviceRemoved || runtimeMap==null) throw new InvalidOperationException();}
             catch {result.FailedFields=(1u<<(3+2*channels.Count))-1;return result;}
             result.MapEnabled=ReadbackBool(result,0,MapEnabled);result.ControllerEnabled=ReadbackBool(result,1,OwnedEnabled);
-            result.OwnedAxis0=ReadbackAxis(result,2,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{0});});
-            result.OwnedAxis1=ReadbackAxis(result,3,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{1});});
-            result.OwnedAxis2=ReadbackAxis(result,4,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{2});});
-            result.PlayerAction31=ReadbackAxis(result,5,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{31});});
-            result.PlayerAction32=ReadbackAxis(result,6,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{32});});
-            result.PlayerAction36=ReadbackAxis(result,7,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{36});});
+            result.OwnedAxis0=ReadbackOwnedAxis(result,2,0);
+            result.OwnedAxis1=ReadbackOwnedAxis(result,3,1);
+            result.OwnedAxis2=ReadbackOwnedAxis(result,4,2);
+            result.PlayerAction31=ReadbackPlayerAxis(result,5,31);
+            result.PlayerAction32=ReadbackPlayerAxis(result,6,32);
+            result.PlayerAction36=ReadbackPlayerAxis(result,7,36);
             if(channels.Count>=5)
             {
-                result.OwnedAxis3=ReadbackAxis(result,9,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{3});});
-                result.OwnedAxis4=ReadbackAxis(result,10,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{4});});
-                result.PlayerAction29=ReadbackAxis(result,11,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{29});});
-                result.PlayerAction30=ReadbackAxis(result,12,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{30});});
+                result.OwnedAxis3=ReadbackOwnedAxis(result,9,3);
+                result.OwnedAxis4=ReadbackOwnedAxis(result,10,4);
+                result.PlayerAction29=ReadbackPlayerAxis(result,11,29);
+                result.PlayerAction30=ReadbackPlayerAxis(result,12,30);
             }
             if(channels.Count>=6)
             {
-                result.OwnedAxis5=ReadbackAxis(result,13,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{5});});
-                result.PlayerAction23=ReadbackAxis(result,14,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{23});});
+                result.OwnedAxis5=ReadbackOwnedAxis(result,13,5);
+                result.PlayerAction23=ReadbackPlayerAxis(result,14,23);
             }
             if(channels.Count>=7)
             {
-                result.OwnedAxis6=ReadbackAxis(result,15,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{6});});
-                result.PlayerAction33=ReadbackAxis(result,16,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{33});});
+                result.OwnedAxis6=ReadbackOwnedAxis(result,15,6);
+                result.PlayerAction33=ReadbackPlayerAxis(result,16,33);
             }
             if(channels==RewiredChannelDescriptor.WithMenu)
             {
-                result.OwnedAxis7=ReadbackAxis(result,17,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{7});});
-                result.PlayerAction17=ReadbackAxis(result,18,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{17});});
-                result.OwnedAxis8=ReadbackAxis(result,19,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{8});});
-                result.PlayerAction18=ReadbackAxis(result,20,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{18});});
+                result.OwnedAxis7=ReadbackOwnedAxis(result,17,7);
+                result.PlayerAction17=ReadbackPlayerAxis(result,18,17);
+                result.OwnedAxis8=ReadbackOwnedAxis(result,19,8);
+                result.PlayerAction18=ReadbackPlayerAxis(result,20,18);
             }
-            result.LastActiveMatchesOwned=ReadbackBool(result,8,delegate {return System.Object.ReferenceEquals(owned,M(global.GetType(),"GetLastActiveController",0x06002847,controllerBase).Invoke(global,null));});
+            result.LastActiveMatchesOwned=ReadbackLastActiveMatchesOwned(result,8);
             return result;
         }
         void ContextFailure(string category)
@@ -638,15 +877,23 @@ namespace Ugevr
             if(contextLost) throw new RewiredOperationException("runtime_context","runtime_context_already_lost");
             try
             {
-                if(!(bool)StaticValue(hub,"isReady")) ContextFailure("runtime_not_ready");
+                if(!getIsReady()) ContextFailure("runtime_not_ready");
                 var behaviour=manager as Behaviour;
                 if(behaviour==null || !behaviour.isActiveAndEnabled) ContextFailure("active_manager_unavailable");
-                if(!System.Object.ReferenceEquals(PublicValue(manager,"userData"),data)) ContextFailure("manager_data_changed");
-                if(!System.Object.ReferenceEquals(StaticValue(hub,"controllers"),global)) ContextFailure("global_controller_helper_changed");
-                if(!System.Object.ReferenceEquals(StaticValue(hub,"players"),players)) ContextFailure("global_player_helper_changed");
-                if(!System.Object.ReferenceEquals(PublicValue(players,"SystemPlayer"),player)) ContextFailure("system_player_changed");
-                if(!System.Object.ReferenceEquals(PublicValue(player,"controllers"),playerControllers) || !System.Object.ReferenceEquals(PublicValue(playerControllers,"maps"),playerMaps)) ContextFailure("system_player_helpers_changed");
-                if(owned!=null && !deviceRemoved && !Contains(CustomDevices(),owned)) ContextFailure("owned_device_missing_from_current_context");
+                var readUserData=getManagerUserData??(getManagerUserData=GetPublicReader(manager,"userData"));
+                if(!System.Object.ReferenceEquals(readUserData(manager),data)) ContextFailure("manager_data_changed");
+                if(!System.Object.ReferenceEquals(getGlobalControllers(),global)) ContextFailure("global_controller_helper_changed");
+                if(!System.Object.ReferenceEquals(getGlobalPlayers(),players)) ContextFailure("global_player_helper_changed");
+                var readSystemPlayer=getSystemPlayer??(getSystemPlayer=GetPublicReader(players,"SystemPlayer"));
+                if(!System.Object.ReferenceEquals(readSystemPlayer(players),player)) ContextFailure("system_player_changed");
+                var readPlayerControllers=getPlayerControllers??(getPlayerControllers=GetPublicReader(player,"controllers"));
+                var readPlayerMaps=getPlayerMaps??(getPlayerMaps=GetPublicReader(playerControllers,"maps"));
+                if(!System.Object.ReferenceEquals(readPlayerControllers(player),playerControllers) || !System.Object.ReferenceEquals(readPlayerMaps(playerControllers),playerMaps)) ContextFailure("system_player_helpers_changed");
+                if(owned!=null && !deviceRemoved)
+                {
+                    var readCustom=getCustomControllers??(getCustomControllers=GetPublicReader(global,"CustomControllers"));
+                    if(!ContainsBounded(readCustom(global),64,owned)) ContextFailure("owned_device_missing_from_current_context");
+                }
             }
             catch(Exception error)
             {
@@ -718,11 +965,16 @@ namespace Ugevr
                 if(!FeedAllowed(true,!String.IsNullOrEmpty(FaultReason),checkedAt,lastCallbackAt,expires))
                 {
                     RejectFeed(true,checkedAt);
-                    values=new double[channels.Count];
+                    values=ZeroValues();
                 }
                 else lastFeedAt=checkedAt;
             }
-            for(int i=0;i<channels.Count;++i) Call(owned,"SetAxisValue",0x0600088e,typeof(void),new[]{typeof(int),typeof(float)},i,(float)values[i]);
+            try
+            {
+                for(int i=0;i<channels.Count;++i)
+                    setAxisValue(owned,i,(float)values[i]);
+            }
+            catch(Exception error) {throw new RewiredOperationException("invoke_public_method_SetAxisValue","public_method_exception",error);}
         }
         void OnInputUpdate()
         {
@@ -741,7 +993,7 @@ namespace Ugevr
                 if(!FeedAllowed(focus,!String.IsNullOrEmpty(FaultReason),now,lastFeedAt,expires))
                 {
                     stage="callback_neutral_apply";
-                    Apply(new double[channels.Count]);
+                    Apply(ZeroValues());
                     RejectFeed(focus,now);
                     return;
                 }
@@ -754,7 +1006,7 @@ namespace Ugevr
             {
                 RememberFailure(error,stage=="callback_snapshot"?stage+"_"+snapshotDomain:stage);
                 if(String.IsNullOrEmpty(FaultReason)) FaultReason="owned_content_or_public_feed_changed";
-                if(ownerThread==System.Threading.Thread.CurrentThread.ManagedThreadId) try {Apply(new double[channels.Count]);}catch(Exception neutralError) {RememberCleanupFailure(neutralError,"callback_fault_neutral_apply");}
+                if(ownerThread==System.Threading.Thread.CurrentThread.ManagedThreadId) try {Apply(ZeroValues());}catch(Exception neutralError) {RememberCleanupFailure(neutralError,"callback_fault_neutral_apply");}
             }
         }
         void RememberFailure(Exception error,string stage)
@@ -773,7 +1025,7 @@ namespace Ugevr
             stage="cleanup_unsubscribe";
             if(subscribed) {inputUpdate.RemoveEventHandler(null,handler);subscribed=false;}
             stage="cleanup_neutral_apply";
-            try {Apply(new double[channels.Count]);}catch(Exception error) {RememberCleanupFailure(error,stage);CleanupStatus="neutral_release_unconfirmed";return;}
+            try {Apply(ZeroValues());}catch(Exception error) {RememberCleanupFailure(error,stage);CleanupStatus="neutral_release_unconfirmed";return;}
             if(ambiguous) {CleanupStatus="creation_outcome_unknown_preserved";return;}
             if(!deviceRemoved)
             {

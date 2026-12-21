@@ -33,9 +33,11 @@ try {
     $env:LIB = $tools.Lib
     $flags = '/nologo','/EHsc','/std:c++17','/W4','/WX','/O2','/MD','/I.'
     $adapter = (Join-Path $repo 'src\UnityD3D12Adapter.cpp'), (Join-Path $repo 'src\D3D12Transfer.cpp')
-    $xr = 'OpenXRFrame','OpenXRD3D12Frame','OpenXRD3D12Instance','OpenXRD3D12Session','UnityD3D12OpenXR' |
+    $vrs = 'FoveatedShadingRateImage','D3D12ShadingRateImageUploader','D3D12FoveatedVrsBridge' |
         ForEach-Object { Join-Path $repo "src\$_.cpp" }
-    & $tools.Compiler @flags /LD /FeUgevrUnityD3D12.dll @xr @adapter (Join-Path $repo 'src\UnityD3D12Plugin.cpp') (Join-Path $repo 'src\OpenVRD3D12Submission.cpp') `
+    $xr = 'OpenXRFrame','OpenXRD3D12Frame','OpenXRD3D12Instance','OpenXRD3D12Session','OpenXRActions','UnityD3D12OpenXR' |
+        ForEach-Object { Join-Path $repo "src\$_.cpp" }
+    & $tools.Compiler @flags /LD /FeUgevrUnityD3D12.dll @xr @adapter @vrs (Join-Path $repo 'src\UnityD3D12Plugin.cpp') (Join-Path $repo 'src\OpenVRD3D12Submission.cpp') `
         (Join-Path $repo 'src\UnityD3D12Producer.cpp')
     if ($LASTEXITCODE -ne 0) { throw 'Unity plugin compilation failed.' }
     $tests = 'Adapter','Plugin'

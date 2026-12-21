@@ -25,10 +25,14 @@ internal static partial class Program
                 return ResetProfileScope(store, scope);
             }
             var resolved = store.Resolve(null, null);
-            foreach (var (key, descriptor) in ProfileModel.Settings)
+            foreach (var requirement in new[] { ApplyRequirement.Live, ApplyRequirement.Restart })
             {
-                var current = resolved.Values[key];
-                preferences.Field(key, $"{current.Value} ({current.Source}, {descriptor.Apply}) | {descriptor.Type}, default {descriptor.DefaultValue}");
+                Console.WriteLine(requirement == ApplyRequirement.Live ? "Live" : "Requires game restart");
+                foreach (var (key, descriptor) in ProfileModel.Settings.Where(entry => entry.Value.Apply == requirement))
+                {
+                    var saved = resolved.Values[key];
+                    preferences.Field(key, $"Saved {saved.Value} ({saved.Source}) | {descriptor.Type}, default {descriptor.DefaultValue}");
+                }
             }
             Console.WriteLine("Eye near clip limit in meters: plugin, 0 to preserve the game plane, or 0.01 through 1. Game presets disable the cap.");
             Console.WriteLine("To edit one setting, add --setting KEY and either --value VALUE or --reset true.");
@@ -45,7 +49,7 @@ internal static partial class Program
         preferences.Field("Edit", $"{scope} revision {preview.Revision}, {preview.Previous ?? "unset"} to {value ?? "unset"}");
         preferences.Field("Effective", $"{preview.Before.Value} ({preview.Before.Source}) to {preview.After.Value} ({preview.After.Source})");
         preferences.Field("Application", ProfileModel.Settings[name].Apply == ApplyRequirement.Restart
-            ? "Restart required for a changed value" : "Review separately before applying in a running session");
+            ? "Restart required for a changed value" : "A running session must acknowledge a separate live apply");
         if (preview.Previous == value)
         {
             Console.WriteLine("No change. Nothing written.");

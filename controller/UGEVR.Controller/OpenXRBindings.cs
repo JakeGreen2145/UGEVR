@@ -12,6 +12,12 @@ public sealed record OpenXRHandBindings(string Primary, bool SwapTriggerAndSquee
 public sealed record OpenXRProfileBindings(OpenXRProfile Profile, OpenXRBindingScope Source,
     OpenXRHandBindings Left, OpenXRHandBindings Right)
 {
+    static readonly OpenXRProfileBindings TouchDefaults = new(
+        OpenXRProfile.Touch, OpenXRBindingScope.BuiltIn, new("x/click"), new("a/click"));
+    static readonly OpenXRProfileBindings IndexDefaults = new(
+        OpenXRProfile.Index, OpenXRBindingScope.BuiltIn, new("a/click"), new("a/click"));
+    static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+
     internal static string ProfilePath(OpenXRProfile profile) => profile switch
     {
         OpenXRProfile.Touch => "/interaction_profiles/oculus/touch_controller",
@@ -19,12 +25,19 @@ public sealed record OpenXRProfileBindings(OpenXRProfile Profile, OpenXRBindingS
         _ => throw new ArgumentOutOfRangeException(nameof(profile))
     };
 
-    internal static OpenXRProfileBindings Defaults(OpenXRProfile profile)
+    internal static string ProfileFileName(OpenXRProfile profile) => profile switch
     {
-        _ = ProfilePath(profile);
-        return new(profile, OpenXRBindingScope.BuiltIn,
-            new(profile == OpenXRProfile.Touch ? "x/click" : "a/click"), new("a/click"));
-    }
+        OpenXRProfile.Touch => "_interaction_profiles_oculus_touch_controller.json",
+        OpenXRProfile.Index => "_interaction_profiles_valve_index_controller.json",
+        _ => throw new ArgumentOutOfRangeException(nameof(profile))
+    };
+
+    internal static OpenXRProfileBindings Defaults(OpenXRProfile profile) => profile switch
+    {
+        OpenXRProfile.Touch => TouchDefaults,
+        OpenXRProfile.Index => IndexDefaults,
+        _ => throw new ArgumentOutOfRangeException(nameof(profile))
+    };
 
     // Matches ActionBindings in OpenXRActions.h. Only complete, validated
     // choices cross this boundary. Paths from disk never reach native code.
@@ -45,39 +58,54 @@ public sealed record OpenXRProfileBindings(OpenXRProfile Profile, OpenXRBindingS
         }
     }
 
-    private IEnumerable<(string action, string path)> Rows()
+    readonly record struct EncodedRow(string action, string path);
+
+    static void WriteHandRows(EncodedRow[] rows, int offset, string prefix, OpenXRHandBindings hand)
     {
-        foreach (var (side, hand) in new[] { ("left", Left), ("right", Right) })
-        {
-            string prefix = $"/user/hand/{side}/input/";
-            yield return ("stick", prefix + "thumbstick");
-            yield return ("trigger", prefix + (hand.SwapTriggerAndSqueeze ? "squeeze/value" : "trigger/value"));
-            yield return ("squeeze", prefix + (hand.SwapTriggerAndSqueeze ? "trigger/value" : "squeeze/value"));
-            yield return ("primary", prefix + hand.Primary);
-            yield return ("aim", prefix + "aim/pose");
-            yield return ("grip", prefix + "grip/pose");
-        }
+        rows[offset] = new("stick", prefix + "thumbstick");
+        rows[offset + 1] = new("trigger", prefix + (hand.SwapTriggerAndSqueeze ? "squeeze/value" : "trigger/value"));
+        rows[offset + 2] = new("squeeze", prefix + (hand.SwapTriggerAndSqueeze ? "trigger/value" : "squeeze/value"));
+        rows[offset + 3] = new("primary", prefix + hand.Primary);
+        rows[offset + 4] = new("aim", prefix + "aim/pose");
+        rows[offset + 5] = new("grip", prefix + "grip/pose");
+    }
+
+    static bool MatchesHandPaths(Dictionary<(string Side, string Action), string> paths, string side, string prefix, OpenXRHandBindings hand) =>
+        paths.TryGetValue((side, "stick"), out var stick) && stick == prefix + "thumbstick" &&
+        paths.TryGetValue((side, "trigger"), out var trigger) && trigger == prefix + (hand.SwapTriggerAndSqueeze ? "squeeze/value" : "trigger/value") &&
+        paths.TryGetValue((side, "squeeze"), out var squeeze) && squeeze == prefix + (hand.SwapTriggerAndSqueeze ? "trigger/value" : "squeeze/value") &&
+        paths.TryGetValue((side, "primary"), out var primary) && primary == prefix + hand.Primary &&
+        paths.TryGetValue((side, "aim"), out var aim) && aim == prefix + "aim/pose" &&
+        paths.TryGetValue((side, "grip"), out var grip) && grip == prefix + "grip/pose";
+
+    static int CountProperties(JsonElement element)
+    {
+        int count = 0;
+        foreach (var _ in element.EnumerateObject()) count++;
+        return count;
     }
 
     internal string Encode()
     {
         _ = NativeFlags;
-        return JsonSerializer.Serialize(new { bindings = Rows().Select(row => new { row.action, row.path }) },
-            new JsonSerializerOptions { WriteIndented = true }) + "\n";
+        var rows = new EncodedRow[12];
+        WriteHandRows(rows, 0, "/user/hand/left/input/", Left);
+        WriteHandRows(rows, 6, "/user/hand/right/input/", Right);
+        return JsonSerializer.Serialize(new { bindings = rows }, IndentedJson) + "\n";
     }
 
     internal static OpenXRProfileBindings Parse(string text, OpenXRProfile profile, OpenXRBindingScope source)
     {
         using var doc = JsonDocument.Parse(text, new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 4 });
         var root = doc.RootElement;
-        if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 1 ||
+        if (root.ValueKind != JsonValueKind.Object || CountProperties(root) != 1 ||
             !root.TryGetProperty("bindings", out var entries) || entries.ValueKind != JsonValueKind.Array ||
             entries.GetArrayLength() != 12) throw new FormatException("Expected twelve hand bindings.");
 
-        var paths = new Dictionary<(string Side, string Action), string>();
+        var paths = new Dictionary<(string Side, string Action), string>(12);
         foreach (var row in entries.EnumerateArray())
         {
-            if (row.ValueKind != JsonValueKind.Object || row.EnumerateObject().Count() != 2 ||
+            if (row.ValueKind != JsonValueKind.Object || CountProperties(row) != 2 ||
                 !row.TryGetProperty("action", out var action) || action.ValueKind != JsonValueKind.String ||
                 !row.TryGetProperty("path", out var path) || path.ValueKind != JsonValueKind.String)
                 throw new FormatException("Expected action and path strings.");
@@ -88,17 +116,19 @@ public sealed record OpenXRProfileBindings(OpenXRProfile Profile, OpenXRBindingS
             if (!paths.TryAdd((side, action.GetString()!), full))
                 throw new FormatException("Duplicate action on one hand.");
         }
-        OpenXRHandBindings Hand(string side)
+        OpenXRHandBindings Hand(string side, string prefix)
         {
             if (!paths.TryGetValue((side, "primary"), out var primary) ||
                 !paths.TryGetValue((side, "trigger"), out var trigger)) throw new FormatException("Missing hand action.");
-            string prefix = $"/user/hand/{side}/input/";
             return new(primary[prefix.Length..], trigger == prefix + "squeeze/value");
         }
-        var result = new OpenXRProfileBindings(profile, source, Hand("left"), Hand("right"));
+        var result = new OpenXRProfileBindings(profile, source,
+            Hand("left", "/user/hand/left/input/"), Hand("right", "/user/hand/right/input/"));
         _ = result.NativeFlags;
         // Validate the entire set, including paired scalar swaps and fixed poses.
-        if (!result.Rows().ToHashSet().SetEquals(paths.Select(p => (p.Key.Action, p.Value))))
+        if (paths.Count != 12 ||
+            !MatchesHandPaths(paths, "left", "/user/hand/left/input/", result.Left) ||
+            !MatchesHandPaths(paths, "right", "/user/hand/right/input/", result.Right))
             throw new FormatException("Unsupported or incomplete binding set.");
         return result;
     }
@@ -125,7 +155,7 @@ public sealed class OpenXRBindingStore(ProfileStore store)
             OpenXRBindingScope.Personal => Path.Combine(store.GameDirectory, "personal"),
             _ => throw new ArgumentOutOfRangeException(nameof(scope))
         };
-        return Path.Combine(directory, "openxr", OpenXRProfileBindings.ProfilePath(profile).Replace('/', '_') + ".json");
+        return Path.Combine(directory, "openxr", OpenXRProfileBindings.ProfileFileName(profile));
     }
 
     private OpenXRProfileBindings? Read(OpenXRProfile profile, OpenXRBindingScope scope)

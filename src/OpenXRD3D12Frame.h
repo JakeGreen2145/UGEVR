@@ -1,6 +1,7 @@
 #pragma once
 #include "OpenXRFrame.h"
 #include "D3D12Transfer.h"
+#include "NativeDepthMotionContract.h"
 #ifndef XR_USE_GRAPHICS_API_D3D12
 #define XR_USE_GRAPHICS_API_D3D12
 #endif
@@ -28,6 +29,27 @@ struct D3D12RunningStereo {
     XrSwapchain color;
     XrGraphicsBindingD3D12KHR graphics;
     XrEnvironmentBlendMode blend;
+    DXGI_FORMAT runtimeFormat = DXGI_FORMAT_UNKNOWN;
+    bool depthExtensionEnabled = false;
+    bool spaceWarpExtensionEnabled = false;
+};
+
+struct D3D12ProjectionExtensions {
+    // Explicit session ownership and current-frame swapchain image release
+    // attestation; EndFrame refuses pNext attachment on any mismatch.
+    XrSession ownerSession = XR_NULL_HANDLE;
+    XrTime frameDisplayTime = 0;
+    bool depthImageReleasedForFrame = false;
+    bool motionImageReleasedForFrame = false;
+    bool enableDepthLayer = false;
+    bool enableSpaceWarp = false;
+    XrSwapchain depthSwapchain = XR_NULL_HANDLE;
+    XrSwapchain motionSwapchain = XR_NULL_HANDLE;
+    XrRect2Di depthRect{};
+    XrRect2Di motionRect{};
+    ugevr::depth::DepthCaptureDescriptor depth[2]{};
+    ugevr::depth::MotionVectorCaptureDescriptor motion[2]{};
+    ugevr::depth::SpaceWarpPoseDelta appSpaceDelta{};
 };
 
 struct D3D12Eyes {
@@ -39,11 +61,17 @@ struct D3D12StereoSource {
     virtual ~D3D12StereoSource() = default;
     // Borrowed through Finish. Submit eye work on the session queue first. Return {} if the predicted pair is unavailable.
     virtual D3D12Eyes Render(const Frame&, const std::array<XrView, 2>&) noexcept = 0;
+    virtual bool IsStaged() const noexcept { return false; }
+    // Opt-in hook for verified depth / SpaceWarp projection layer extensions.
+    // Default returns false (color-only submission).
+    virtual bool FillProjectionExtensions(const Frame&, D3D12ProjectionExtensions&) noexcept { return false; }
 };
 
 // Opt in only after producer completion and exclusive handoff. Both eyes
 // must be private COPY_SOURCE textures with no render-target flags.
-struct D3D12StagedSource : D3D12StereoSource {};
+struct D3D12StagedSource : D3D12StereoSource {
+    bool IsStaged() const noexcept override final { return true; }
+};
 
 struct D3D12StereoReport {
     Report protocol;
@@ -59,10 +87,12 @@ public:
           copy(binding.graphics.device, binding.graphics.queue, generation) {}
     [[nodiscard]] XrResult Initialize();
     [[nodiscard]] D3D12StereoReport Run(uint64_t generation, uint64_t number, D3D12StereoSource&) noexcept;
-    [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&) noexcept;
+    [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&,
+                                 bool* positionTracked = nullptr) noexcept;
     [[nodiscard]] D3D12StereoReport Finish(const Frame&, D3D12StereoSource*) noexcept;
     // Keep the swapchain alive while Pending or SignalFailed. Poll again on the owner.
     [[nodiscard]] d3d12::Result Stop() noexcept { loop.Stop(); return copy.Poll(); }
+    void AbandonPrediction() noexcept { loop.Abandon(); }
     [[nodiscard]] d3d12::Result Poll() noexcept { return copy.Poll(); }
 private:
     int32_t WaitFrame(int64_t&, bool&) noexcept override;
@@ -79,7 +109,9 @@ private:
     FrameLoop loop;
     d3d12::Transfer copy;
     std::vector<XrSwapchainImageD3D12KHR> images;
+    std::vector<XrExtent2Di> imageExtents;
     std::array<XrView, 2> views{};
+    bool trackedPosition{};
     XrExtent2Di extent{};
     D3D12StereoSource* source = nullptr;
     std::optional<uint32_t> acquired;

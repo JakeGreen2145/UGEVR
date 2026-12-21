@@ -15,12 +15,23 @@ namespace Ugevr
         sealed class Entry {public CanvasRenderer Renderer;public int Id,RootId;public string Name;public readonly Sample[] Samples=new Sample[PhaseCount];}
         struct Sample {public bool Captured,Destroyed;public bool? Cull,RectClipping;public float? LocalAlpha,InheritedAlpha;public int Errors,Nonfinite;}
         struct Context {public bool Captured;public int? ActiveTexture,CurrentCamera,CurrentTarget,SelectedTarget;public int Errors;}
+        static readonly Func<CanvasRenderer,float> cachedInheritedAlpha;
+        static readonly bool cachedAlphaLookupFailed;
+        static NativeUiStateDiagnostics()
+        {
+            try
+            {
+                MethodInfo method=FindCachedFloatMethod(typeof(CanvasRenderer),"GetInheritedAlpha");
+                if(method!=null) cachedInheritedAlpha=(Func<CanvasRenderer,float>)Delegate.CreateDelegate(typeof(Func<CanvasRenderer,float>),method);
+            }
+            catch {cachedAlphaLookupFailed=true;}
+        }
         readonly List<Entry> entries=new List<Entry>();
         readonly HashSet<int> seen=new HashSet<int>();
         readonly Context[] contexts=new Context[PhaseCount];
         readonly Camera camera;
         readonly int rendererLimit,admissionOccurrenceLimit;
-        readonly MethodInfo inheritedAlpha;
+        readonly Func<CanvasRenderer,float> inheritedAlpha;
         readonly bool alphaLookupFailed;
         readonly NativeUiGraphicDiagnostics graphics;
         int encountered,dropped,duplicates,admissionErrors,rendererQueries,contextQueries;
@@ -37,8 +48,8 @@ namespace Ugevr
             admissionOccurrenceLimit=this.rendererLimit*8;
             this.camera=camera;
             if(captureGraphicDetails) graphics=new NativeUiGraphicDiagnostics();
-            try {inheritedAlpha=FindCachedFloatMethod(typeof(CanvasRenderer),"GetInheritedAlpha");}
-            catch {alphaLookupFailed=true;}
+            inheritedAlpha=cachedInheritedAlpha;
+            alphaLookupFailed=cachedAlphaLookupFailed;
         }
         public void RegisterGraphicRoot(int rootId,RectTransform root) {if(graphics!=null)graphics.RegisterRoot(rootId,root);}
         public static MethodInfo FindCachedFloatMethod(Type type,string name)
@@ -81,7 +92,7 @@ namespace Ugevr
                 try {++rendererQueries;sample.RectClipping=entry.Renderer.hasRectClipping;} catch {++sample.Errors;}
                 try {++rendererQueries;sample.LocalAlpha=entry.Renderer.GetAlpha();if(!Finite(sample.LocalAlpha.Value)) ++sample.Nonfinite;} catch {++sample.Errors;}
                 if(inheritedAlpha!=null)
-                    try {++rendererQueries;sample.InheritedAlpha=(float)inheritedAlpha.Invoke(entry.Renderer,null);if(!Finite(sample.InheritedAlpha.Value)) ++sample.Nonfinite;} catch {++sample.Errors;}
+                    try {++rendererQueries;sample.InheritedAlpha=inheritedAlpha(entry.Renderer);if(!Finite(sample.InheritedAlpha.Value)) ++sample.Nonfinite;} catch {++sample.Errors;}
                 entry.Samples[phase]=sample;
             }
             if(graphics!=null)graphics.Capture(phase);

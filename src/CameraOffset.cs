@@ -11,17 +11,19 @@ namespace Ugevr
         public static readonly CameraOffset Default = new CameraOffset("0", 0, 0, 0);
         public readonly string Slot;
         public readonly int X, Y, Z;
+        readonly string millimeters, text;
 
         CameraOffset(string slot, int x, int y, int z)
         {
             Slot = slot; X = x; Y = y; Z = z;
+            millimeters = x.ToString(CultureInfo.InvariantCulture) + "," +
+                y.ToString(CultureInfo.InvariantCulture) + "," +
+                z.ToString(CultureInfo.InvariantCulture);
+            text = slot + ":" + millimeters;
         }
 
-        public string Millimeters
-        {
-            get { return String.Format(CultureInfo.InvariantCulture, "{0},{1},{2}", X, Y, Z); }
-        }
-        public override string ToString() { return Slot + ":" + Millimeters; }
+        public string Millimeters { get { return millimeters; } }
+        public override string ToString() { return text; }
 
         public static CameraOffset[] ReadSlots(string snapshot)
         {
@@ -55,13 +57,20 @@ namespace Ugevr
 
         public static CameraOffset Parse(string value)
         {
-            string[] pair = value.Split(':');
-            if (pair.Length != 2) throw new FormatException("Expected camera slot and offset.");
-            string slot = pair[0];
+            int colon = value.IndexOf(':');
+            if (colon < 0 || value.IndexOf(':', colon + 1) >= 0)
+                throw new FormatException("Expected camera slot and offset.");
+            string slot = value.Substring(0, colon);
             if (slot != "custom") ValidateSlot(slot);
-            string[] xyz = pair[1].Split(',');
-            if (xyz.Length != 3) throw new FormatException("Expected camera offset X,Y,Z in millimeters.");
-            var offset = new CameraOffset(slot, Component(xyz[0]), Component(xyz[1]), Component(xyz[2]));
+            int start = colon + 1;
+            int c1 = value.IndexOf(',', start);
+            int c2 = c1 >= 0 ? value.IndexOf(',', c1 + 1) : -1;
+            if (c1 < 0 || c2 < 0 || value.IndexOf(',', c2 + 1) >= 0)
+                throw new FormatException("Expected camera offset X,Y,Z in millimeters.");
+            int x = Component(value.Substring(start, c1 - start));
+            int y = Component(value.Substring(c1 + 1, c2 - c1 - 1));
+            int z = Component(value.Substring(c2 + 1));
+            var offset = new CameraOffset(slot, x, y, z);
             if (slot == "0" && (offset.X != 0 || offset.Y != 0 || offset.Z != 0))
                 throw new FormatException("Original viewpoint must have zero offset.");
             return offset;

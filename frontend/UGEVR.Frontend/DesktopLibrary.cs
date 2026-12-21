@@ -1,0 +1,416 @@
+#if WINDOWS
+using System.ComponentModel;
+using System.Drawing;
+using System.Text.Json;
+using System.Windows.Forms;
+using UGEVR.Controller;
+
+namespace UGEVR.Frontend;
+
+internal static partial class Program
+{
+    static int ShowDesktopLibrary()
+    {
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        using var library = new DesktopLibrary();
+        Application.Run(library);
+        return 0;
+    }
+
+    internal sealed partial class DesktopLibrary : Form
+    {
+        readonly FlowLayoutPanel games = new() { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(16) };
+        readonly Button add = new() { Text = "Add game", AutoSize = true, BackColor = Color.FromArgb(255, 164, 104), ForeColor = Color.Black };
+        readonly Label status = new() { AutoSize = true, MaximumSize = new Size(740, 0), Padding = new Padding(16, 8, 16, 8) };
+        readonly string DataRoot;
+        readonly DesktopLibraryStore library;
+        readonly Func<string[], bool, Func<string, string, IReadOnlyList<string>, string?>?, Task<int>> launchPrepared;
+        readonly Button edit = new() { Text = "Edit profile", AutoSize = true, Enabled = false };
+        readonly Button launch = new() { Text = "Launch in VR", AutoSize = true, Enabled = false };
+        LibraryGame? selected;
+        string? sessionDirectory;
+        bool busy;
+
+        readonly Dictionary<string, Button> tiles = new(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, SteamUnityGame> discovered = new(StringComparer.OrdinalIgnoreCase);
+        readonly CancellationTokenSource libraryLifetime = new();
+
+        internal DesktopLibrary() : this(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR"), Launch) { }
+
+        internal DesktopLibrary(string dataRoot,
+            Func<string[], bool, Func<string, string, IReadOnlyList<string>, string?>?, Task<int>> launchPrepared)
+        {
+            DataRoot = dataRoot;
+            library = new(Path.Combine(dataRoot, "Frontend", "library.json"));
+            this.launchPrepared = launchPrepared;
+            Text = "UGEVR";
+            ClientSize = new Size(800, 520);
+            MinimumSize = new Size(640, 400);
+            BackColor = Color.FromArgb(22, 23, 25);
+            ForeColor = Color.WhiteSmoke;
+            var header = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 56, Padding = new Padding(16, 8, 16, 8) };
+            header.Controls.Add(new Label { Text = "Game library", AutoSize = true, Padding = new Padding(0, 6, 16, 0) });
+            header.Controls.Add(add);
+            header.Controls.Add(edit);
+            header.Controls.Add(profiles);
+            header.Controls.Add(launch);
+            status.Text = "Choose a game executable to inspect.";
+            var footer = new Panel { Dock = DockStyle.Bottom, AutoSize = true };
+            footer.Controls.Add(status);
+            AddSessionBar(footer);
+            Controls.Add(games);
+            Controls.Add(footer);
+            Controls.Add(header);
+            add.Click += async (_, _) => await AddGame();
+            edit.Click += (_, _) => EditSelectedProfile();
+            profiles.Click += async (_, _) => await OpenProfiles();
+            launch.Click += async (_, _) => await LaunchSelected();
+            Shown += async (_, _) => await LoadSteamGames();
+            Disposed += (_, _) =>
+            {
+                libraryLifetime.Cancel();
+                libraryLifetime.Dispose();
+                foreach (var tile in tiles.Values) tile.Image?.Dispose();
+            };
+            try
+            {
+                var saved = library.Read();
+                games.SuspendLayout();
+                try
+                {
+                    foreach (var game in saved.Games) AddTile(game);
+                }
+                finally { games.ResumeLayout(); }
+                selected = saved.Games.SingleOrDefault(game => game.Executable == saved.Selected);
+                ShowSelection();
+            }
+            catch (Exception error) when (IsLibraryError(error)) { ShowError(error); }
+        }
+
+        async Task AddGame()
+        {
+            using var picker = new OpenFileDialog { Title = "Choose game executable", Filter = "Executables (*.exe)|*.exe", CheckFileExists = true };
+            if (picker.ShowDialog(this) != DialogResult.OK) return;
+            string path = picker.FileName;
+            add.Enabled = false;
+            status.Text = "Inspecting game…";
+            try
+            {
+                var (exit, output) = await Query("inspect", "--game-exe", path, "--format", "json");
+                if (IsDisposed) return;
+                using var document = JsonDocument.Parse(output);
+                var report = document.RootElement;
+                if (exit != 0)
+                {
+                    string reason = report.TryGetProperty("reason_code", out var code) ? code.ToString() : "file inspection incomplete";
+                    status.Text = $"Could not inspect this executable ({Display(reason)}). Check the selected player path and read access.";
+                    return;
+                }
+                if (report.GetProperty("schema_version").GetInt32() != 1 ||
+                    report.GetProperty("command").GetString() != "inspect")
+                    throw new FormatException("Unexpected game inspection response.");
+                bool complete = report.GetProperty("evidence_complete").GetBoolean();
+                string summary = complete ? "File inspection complete. Runtime support is unverified." :
+                    "File inventory is incomplete. Check game files and permissions.";
+                selected = library.Select(path, add: true);
+                AddTile(selected).Focus();
+                ShowSelection(summary);
+            }
+            catch (Win32Exception)
+            {
+                if (!IsDisposed) status.Text = "Could not start the controller. Check that .NET 10 is installed and dotnet is available on PATH.";
+            }
+            catch (Exception error) when (IsLibraryError(error))
+            {
+                if (!IsDisposed) status.Text = "Inspection failed. " + Display(error.Message);
+            }
+            finally
+            {
+                if (!IsDisposed) add.Enabled = true;
+            }
+        }
+
+        static string? SteamRoot()
+        {
+            var injected = Environment.GetEnvironmentVariable("UGEVR_STEAM_ROOT");
+            if (injected != null) return injected;
+            try
+            {
+                using var userKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam", writable: false);
+                if (userKey?.GetValue("SteamPath") is string path && Path.IsPathFullyQualified(path)) return path;
+            }
+            catch (Exception error) when (SteamGameDiscovery.Unavailable(error)) { }
+            var programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            return string.IsNullOrEmpty(programs) ? null : Path.Combine(programs, "Steam");
+        }
+
+        // Single-owner handoff so a decoded Bitmap is disposed on the thread pool
+        // even if the WinForms message loop exits while artwork is in flight.
+        sealed class ArtworkSlot
+        {
+            Bitmap? bitmap;
+            int closed;
+
+            internal void Store(Bitmap? value)
+            {
+                if (value == null) return;
+                Interlocked.Exchange(ref bitmap, value);
+                if (Volatile.Read(ref closed) != 0)
+                    Interlocked.Exchange(ref bitmap, null)?.Dispose();
+            }
+
+            internal Bitmap? Take()
+            {
+                if (Interlocked.Exchange(ref closed, 1) != 0) return null;
+                return Interlocked.Exchange(ref bitmap, null);
+            }
+
+            internal void Dispose()
+            {
+                Interlocked.Exchange(ref closed, 1);
+                Interlocked.Exchange(ref bitmap, null)?.Dispose();
+            }
+        }
+
+        async Task LoadSteamGames()
+        {
+            var token = libraryLifetime.Token;
+            var inFlight = new List<Task<(Button Tile, ArtworkSlot Slot, CancellationTokenRegistration Registration)>>();
+            try
+            {
+                var detected = await Task.Run(() => SteamGameDiscovery.Discover(SteamRoot()), token);
+                if (IsDisposed || token.IsCancellationRequested) return;
+                var saved = library.Read().Games;
+                var savedByGameId = new Dictionary<string, string?>(saved.Length, StringComparer.Ordinal);
+                foreach (var entry in saved)
+                    savedByGameId[entry.GameId] = savedByGameId.TryGetValue(entry.GameId, out var existing) &&
+                        !string.Equals(existing, entry.Executable, StringComparison.OrdinalIgnoreCase)
+                        ? null : entry.Executable;
+
+                var pendingArtwork = new List<(SteamUnityGame Game, Button Tile)>(detected.Length);
+                games.SuspendLayout();
+                try
+                {
+                    foreach (var game in detected)
+                    {
+                        if (savedByGameId.TryGetValue(game.GameId, out var savedExe) &&
+                            (savedExe == null || !string.Equals(savedExe, game.Executable, StringComparison.OrdinalIgnoreCase)))
+                            continue;
+                        discovered[game.Executable] = game;
+                        var tile = AddTile(new LibraryGame(game.Executable, game.GameId));
+                        tile.Text = Display(game.Name);
+                        pendingArtwork.Add((game, tile));
+                    }
+                }
+                finally { games.ResumeLayout(); }
+
+                int maxConcurrency = Math.Clamp(Environment.ProcessorCount, 1, 4);
+                int next = 0;
+                while (next < pendingArtwork.Count || inFlight.Count > 0)
+                {
+                    if (IsDisposed || token.IsCancellationRequested) return;
+                    while (next < pendingArtwork.Count && inFlight.Count < maxConcurrency)
+                    {
+                        var (game, tile) = pendingArtwork[next++];
+                        var slot = new ArtworkSlot();
+                        var registration = token.Register(slot.Dispose);
+                        inFlight.Add(Task.Run(() =>
+                        {
+                            if (!token.IsCancellationRequested)
+                                slot.Store(SteamTileArtwork.Load(game));
+                            return (tile, slot, registration);
+                        }, CancellationToken.None));
+                    }
+                    var completed = await Task.WhenAny(inFlight);
+                    inFlight.Remove(completed);
+                    var (targetTile, completedSlot, completedRegistration) = await completed;
+                    completedRegistration.Dispose();
+                    var artwork = completedSlot.Take();
+                    if (artwork == null) continue;
+                    if (IsDisposed || targetTile.IsDisposed || token.IsCancellationRequested)
+                    {
+                        artwork.Dispose();
+                        return;
+                    }
+                    targetTile.Image?.Dispose();
+                    targetTile.Image = artwork;
+                    targetTile.ImageAlign = ContentAlignment.MiddleLeft;
+                    targetTile.TextImageRelation = TextImageRelation.ImageBeforeText;
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception error) when (IsLibraryError(error))
+            {
+                // Manual entries and the executable picker remain usable.
+                if (!IsDisposed && selected == null && !busy) status.Text = "Steam library unavailable. Use Add game to select a player.";
+            }
+            finally
+            {
+                foreach (var task in inFlight)
+                    _ = task.ContinueWith(
+                        static t =>
+                        {
+                            if (!t.IsCompletedSuccessfully) return;
+                            t.Result.Registration.Dispose();
+                            t.Result.Slot.Dispose();
+                        },
+                        CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+        }
+        Button AddTile(LibraryGame game)
+        {
+            if (tiles.TryGetValue(game.Executable, out var existing)) return existing;
+            var tile = new Button
+            {
+                Text = Display(Path.GetFileNameWithoutExtension(game.Executable)), Size = new Size(220, 88),
+                BackColor = Color.FromArgb(43, 44, 47), ForeColor = Color.WhiteSmoke,
+                UseVisualStyleBackColor = false, Margin = new Padding(8)
+            };
+            tile.AccessibleDescription = "Open the launch review for this game.";
+            tile.Click += async (_, _) =>
+            {
+                if (busy) return;
+                try
+                {
+                    bool steam = discovered.TryGetValue(game.Executable, out var match);
+                    selected = library.Select(game.Executable, add: steam, discoveredGameId: match?.GameId);
+                    ShowSelection();
+                    await LaunchSelected();
+                }
+                catch (Exception error) when (IsLibraryError(error))
+                {
+                    if (!IsDisposed) ShowError(error);
+                }
+                finally
+                {
+                    if (!tile.IsDisposed && tile.CanFocus) tile.Focus();
+                }
+            };
+            tiles.Add(game.Executable, tile);
+            games.Controls.Add(tile);
+            return tile;
+        }
+
+        void ShowSelection(string? summary = null)
+        {
+            action = null;
+            toggleVr.Enabled = false;
+            profiles.Enabled = edit.Enabled = launch.Enabled = selected != null && !busy;
+            if (selected != null)
+                status.Text = Display(Path.GetFileName(selected.Executable)) + Environment.NewLine +
+                    (summary ?? "Launch in VR requires a prepared player.");
+        }
+
+        internal static bool IsLibraryError(Exception error) =>
+            error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException
+                or FormatException or ArgumentException or KeyNotFoundException or Win32Exception;
+
+        void ShowError(Exception error) => status.Text = Display(error.Message);
+
+        void EditSelectedProfile()
+        {
+            if (selected == null) return;
+            try
+            {
+                var store = new ProfileStore(Path.Combine(DataRoot, "profiles"), selected.GameId);
+                using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(560, 155),
+                    StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+                    MinimizeBox = false, MaximizeBox = false };
+                var setting = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
+                var descriptors = ProfileModel.Settings.Values.OrderBy(entry => entry.Apply).ThenBy(entry => entry.Name).ToArray();
+                foreach (var descriptor in descriptors)
+                    setting.Items.Add($"{(descriptor.Apply == ApplyRequirement.Live ? "Live" : "Requires game restart")} · {descriptor.Name}");
+                var value = new TextBox { Dock = DockStyle.Top, AccessibleName = "Saved value" };
+                var save = new Button { Text = "Save profile", Dock = DockStyle.Bottom };
+                var resolved = store.Resolve(null, null);
+                setting.SelectedIndexChanged += (_, _) => value.Text = resolved.Values[descriptors[setting.SelectedIndex].Name].Value;
+                dialog.Controls.Add(value);
+                dialog.Controls.Add(setting);
+                dialog.Controls.Add(save);
+                setting.SelectedIndex = 0;
+                save.Click += (_, _) =>
+                {
+                    try
+                    {
+                        const string scope = "personal";
+                        string key = descriptors[setting.SelectedIndex].Name;
+                        string next = ProfileModel.Validate(key, value.Text);
+                        var preview = store.PreviewEdit(scope, key, next);
+                        if (MessageBox.Show(dialog, $"{key}: {preview.Before.Value} → {preview.After.Value}\nSave for this game profile?",
+                            "Review profile change", MessageBoxButtons.OKCancel, MessageBoxIcon.Question,
+                            MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+                        if (store.PreviewEdit(scope, key, next) != preview)
+                            throw new IOException("The profile changed during review. Review the change again.");
+                        store.Edit(scope, preview.Revision, key, next, false);
+                        dialog.DialogResult = DialogResult.OK;
+                    }
+                    catch (Exception error) when (IsLibraryError(error))
+                    {
+                        MessageBox.Show(dialog, Display(error.Message), "Could not save profile");
+                    }
+                };
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                    ShowSelection("Profile saved. Running sessions keep their current settings.");
+            }
+            catch (Exception error) when (IsLibraryError(error)) { ShowError(error); }
+        }
+
+        async Task LaunchSelected()
+        {
+            if (selected is not { } game || busy) return;
+            busy = true;
+            add.Enabled = false;
+            ShowSelection("Checking the prepared player…");
+            try
+            {
+                if (sessionDirectory != null)
+                {
+                    var prior = await ReadStatus(sessionDirectory, null);
+                    if (prior.GetValueOrDefault("cleanup_complete") != "true")
+                        throw new IOException("The previous launch is still running or awaiting cleanup. Check its session before trying again.");
+                    sessionDirectory = null;
+                }
+                var directory = Path.Combine(DataRoot, "sessions", Guid.NewGuid().ToString("D"));
+                var profilesRoot = Path.Combine(DataRoot, "profiles");
+                var arguments = DesktopLaunchReview.Arguments(game, directory, profilesRoot);
+                int result = await launchPrepared(arguments, false, (executable, build, diagnostics) =>
+                {
+                    if (IsDisposed) return null;
+                    var resolved = DesktopLaunchReview.Resolve(profilesRoot, game, build);
+                    using var review = new DesktopLaunchDialog(executable, resolved, diagnostics);
+                    if (review.ShowDialog(this) != DialogResult.OK) return null;
+                    if (!DesktopLaunchReview.Matches(resolved, DesktopLaunchReview.Resolve(profilesRoot, game, build)))
+                        throw new IOException("The profile changed during review. Reopen Launch in VR.");
+                    ProfileStore.CheckPath(profilesRoot);
+                    Directory.CreateDirectory(profilesRoot);
+                    sessionDirectory = directory;
+                    return resolved.LaunchDigest(game.GameId, build);
+                });
+                if (IsDisposed) return;
+                ShowSelection(result == 0 ? "VR session is rendering." : result == 2 && sessionDirectory == null
+                    ? "Launch cancelled." : $"Launch did not confirm rendering. Check session {directory}.");
+            }
+            catch (ControllerLaunchRefusal error)
+            {
+                // The completed controller refused. If its durable session directory
+                // exists (or cannot be inspected), ownership still needs reconciliation.
+                if (sessionDirectory is { } pending && DesktopLibraryStore.IsMissingSessionDirectory(pending))
+                    sessionDirectory = null;
+                if (!IsDisposed) ShowError(error);
+            }
+            catch (Exception error) when (IsLibraryError(error))
+            {
+                if (!IsDisposed) ShowError(error);
+            }
+            finally
+            {
+                busy = false;
+                if (!IsDisposed) add.Enabled = true;
+                if (!IsDisposed) profiles.Enabled = edit.Enabled = launch.Enabled = selected != null;
+            }
+        }
+    }
+}
+#endif

@@ -49,28 +49,41 @@ namespace Ugevr
             if(timing!=null) result.QueryWallTicks=OverlayWallTiming.Timestamp()-start;
             result.DiscoveredGameObjectCount=discovered.Length;
             start=timing==null?0:OverlayWallTiming.Timestamp();
+            int scanned=0,loaded=0;
+            uint usedMask=0;
+            int[] counts=result.counts;
             try
             {
-                foreach(GameObject gameObject in discovered)
+                for(int i=0;i<discovered.Length;++i)
                 {
-                    if(result.ScannedGameObjects>=scanLimit)
+                    if(scanned>=scanLimit)
+                    {
+                        result.ScannedGameObjects=scanned;result.LoadedSceneObjects=loaded;result.UsedMask=usedMask;
                         throw new OverlayLayerSelectionException("UI layer selection exceeds the configured "+scanLimit.ToString(CultureInfo.InvariantCulture)+" GameObject inspection limit; inventory is incomplete.",result,requestedLayer);
-                    ++result.ScannedGameObjects;
+                    }
+                    ++scanned;
+                    var gameObject=(GameObject)discovered[i];
                     if(gameObject==null) continue;
                     var scene=gameObject.scene;
                     if(!scene.IsValid() || !scene.isLoaded) continue;
                     int layer=gameObject.layer;
-                    if(layer<0 || layer>31) throw new OverlayLayerSelectionException("Loaded scene object has an invalid layer.",result,requestedLayer);
-                    ++result.counts[layer]; ++result.LoadedSceneObjects; result.UsedMask|=1u<<layer;
+                    if(layer<0 || layer>31)
+                    {
+                        result.ScannedGameObjects=scanned;result.LoadedSceneObjects=loaded;result.UsedMask=usedMask;
+                        throw new OverlayLayerSelectionException("Loaded scene object has an invalid layer.",result,requestedLayer);
+                    }
+                    ++counts[layer]; ++loaded; usedMask|=1u<<layer;
                 }
+                result.ScannedGameObjects=scanned;result.LoadedSceneObjects=loaded;result.UsedMask=usedMask;
                 result.Complete=true;return result;
             }
             finally
             {
+                result.ScannedGameObjects=scanned;result.LoadedSceneObjects=loaded;result.UsedMask=usedMask;
                 if(timing!=null)
                 {
                     result.InspectionWallTicks=OverlayWallTiming.Timestamp()-start;
-                    timing.RecordScan("inventory",discovered.Length,result.ScannedGameObjects,result.Complete,result.QueryWallTicks,result.InspectionWallTicks);
+                    timing.RecordScan("inventory",discovered.Length,scanned,result.Complete,result.QueryWallTicks,result.InspectionWallTicks);
                 }
             }
         }

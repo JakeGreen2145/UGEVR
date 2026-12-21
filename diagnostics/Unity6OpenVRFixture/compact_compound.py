@@ -3,17 +3,24 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import stat
 import sys
 
 
+def linked(info):
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
 def file_bytes(path, maximum):
-    stat = path.stat()
-    if (path.is_symlink() or path.is_junction() or not path.is_file() or
-            stat.st_nlink != 1 or stat.st_size > maximum):
+    info = path.lstat()
+    if (linked(info) or not stat.S_ISREG(info.st_mode) or
+            info.st_nlink != 1 or info.st_size > maximum):
         raise ValueError(f"unexpected evidence file: {path.name}")
     with path.open("rb") as stream:
         data = stream.read(maximum + 1)
-    if len(data) != stat.st_size:
+    if len(data) != info.st_size:
         raise ValueError(f"evidence size changed: {path.name}")
     return data
 
@@ -21,7 +28,7 @@ def file_bytes(path, maximum):
 def compact(root):
     root = root.absolute()
     if root.drive.upper() != "X:" or any(
-        directory.is_junction() or directory.is_symlink() for directory in (root, *root.parents)
+        linked(directory.lstat()) for directory in (root, *root.parents)
     ):
         raise ValueError("expected an ordinary private X audit")
 
@@ -46,7 +53,7 @@ def compact(root):
             not math.isclose(numbers[0] * numbers[4], 1000, rel_tol=1e-9)):
         raise ValueError("compound cadence metrics refused")
     mirrors = root / "mirrors"
-    if mirrors.is_junction() or mirrors.is_symlink() or {p.name for p in mirrors.iterdir()} != {
+    if linked(mirrors.lstat()) or {p.name for p in mirrors.iterdir()} != {
         "scene.json", "left.rgba", "right.rgba"
     }:
         raise ValueError("unexpected mirror inventory")
@@ -57,7 +64,9 @@ def compact(root):
             type(width) is not int or type(height) is not int or not 6 <= width <= 2048 or not 4 <= height <= 2048):
         raise ValueError("original compound stereo bracket refused")
     caps = {}
-    offset = ((height * 9 // 64) * width + width // 2) * 4
+    # The native Scene Submit reverses V. Match the original player sample.
+    row = height - 1 - height * 9 // 64
+    offset = (row * width + width // 2) * 4
     for name in ("left.rgba", "right.rgba"):
         path = mirrors / name
         data = file_bytes(path, width * height * 4)

@@ -41,14 +41,32 @@ internal sealed record EvidenceVersion(string Artifact, string Source, string Va
 // Reads data from one opened file. It never loads an assembly or native module.
 internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget, bool inspectInterop = false)
 {
-    static readonly HashSet<string> ExportMarkers = new(StringComparer.Ordinal)
-    { "UnityMain", "mono_get_root_domain", "mono_runtime_invoke", "mono_thread_attach", "mono_jit_init_version", "il2cpp_domain_get", "il2cpp_runtime_invoke", "il2cpp_thread_attach" };
+    readonly byte[] exportBuffer = new byte[256];
+    static string? MatchExportMarker(ReadOnlySpan<byte> name) => name.Length switch
+    {
+        9 => name.SequenceEqual("UnityMain"u8) ? "UnityMain" : null,
+        17 => name.SequenceEqual("il2cpp_domain_get"u8) ? "il2cpp_domain_get" : null,
+        18 => name.SequenceEqual("mono_thread_attach"u8) ? "mono_thread_attach" : null,
+        19 => name.SequenceEqual("mono_runtime_invoke"u8) ? "mono_runtime_invoke" : null,
+        20 => name.SequenceEqual("mono_get_root_domain"u8) ? "mono_get_root_domain"
+            : name.SequenceEqual("il2cpp_thread_attach"u8) ? "il2cpp_thread_attach" : null,
+        21 => name.SequenceEqual("mono_jit_init_version"u8) ? "mono_jit_init_version"
+            : name.SequenceEqual("il2cpp_runtime_invoke"u8) ? "il2cpp_runtime_invoke" : null,
+        _ => null
+    };
     internal static bool PipelineName(string name) => name is "Unity.RenderPipelines.Universal.Runtime" or "Unity.RenderPipelines.HighDefinition.Runtime" or "Unity.RenderPipelines.Core.Runtime";
     byte[] Read(long offset, int count)
     {
         budget.Check(count);
         if (offset < 0 || count < 0 || offset > file.Length - count) throw new InspectionRefusal("truncated_or_invalid_offset");
         byte[] bytes = new byte[count];file.Position = offset;file.ReadExactly(bytes);return bytes;
+    }
+    void ReadInto(long offset, Span<byte> destination)
+    {
+        budget.Check(destination.Length);
+        if (offset < 0 || offset > file.Length - destination.Length) throw new InspectionRefusal("truncated_or_invalid_offset");
+        file.Position = offset;
+        file.ReadExactly(destination);
     }
     static ushort U16(byte[] b, int i) => (ushort)(b[i] | b[i + 1] << 8);
     static uint U32(byte[] b, int i) => (uint)(b[i] | b[i + 1] << 8 | b[i + 2] << 16 | b[i + 3] << 24);
@@ -101,16 +119,25 @@ internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget,
         throw new InspectionRefusal("rva_outside_backed_section");
     }
     byte[] Rva(PEHeaders h, uint rva, int count) => Read(Offset(h, rva, count), count);
-    string ExportName(PEHeaders h, uint rva)
+    string? ExportNameIfMarker(PEHeaders h, uint rva)
     {
         long offset = Offset(h, rva, 1);
         int available = (int)Math.Min(256, file.Length - offset);
-        foreach (var section in h.SectionHeaders)
+        var sections = h.SectionHeaders;
+        for (int s = 0; s < sections.Length; ++s)
+        {
+            var section = sections[s];
             if (offset >= section.PointerToRawData && offset < (long)section.PointerToRawData + section.SizeOfRawData)
                 available = Math.Min(available, checked((int)((long)section.PointerToRawData + section.SizeOfRawData - offset)));
-        var bytes = Read(offset, available);int end = Array.IndexOf(bytes, (byte)0);
-        if (end < 0 || bytes.Take(end).Any(b => b > 127)) throw new InspectionRefusal("export_name_bound_or_encoding");
-        return Encoding.ASCII.GetString(bytes, 0, end);
+        }
+        var span = exportBuffer.AsSpan(0, available);
+        ReadInto(offset, span);
+        int end = span.IndexOf((byte)0);
+        if (end < 0) throw new InspectionRefusal("export_name_bound_or_encoding");
+        for (int i = 0; i < end; ++i)
+            if (span[i] > 127) throw new InspectionRefusal("export_name_bound_or_encoding");
+        if (end < 9 || end > 21) return null;
+        return MatchExportMarker(span[..end]);
     }
     string[] Exports(PEHeaders h)
     {
@@ -124,10 +151,13 @@ internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget,
         var names = Rva(h, U32(table, 32), checked((int)count * 4));
         var ordinals = Rva(h, U32(table, 36), checked((int)count * 2));
         var functions = Rva(h, U32(table, 28), checked((int)functionCount * 4));
+        var sections = h.SectionHeaders;
+        uint imageSize = (uint)h.PEHeader!.SizeOfImage;
         var retained = new SortedSet<string>(StringComparer.Ordinal);
+        int lastSection = 0;
         for (int i = 0; i < count; ++i)
         {
-            budget.Check();string name = ExportName(h, U32(names, i * 4));
+            budget.Check();string? name = ExportNameIfMarker(h, U32(names, i * 4));
             int ordinal=U16(ordinals,i*2);
             if(ordinal>=functionCount)throw new InspectionRefusal("export_ordinal_out_of_range");
             uint address=U32(functions,ordinal*4);
@@ -135,11 +165,32 @@ internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget,
             // Exported data may legitimately occupy a zero-filled virtual section.
             // The table address must belong to the image; retained API markers also
             // require a file-backed address, without claiming callable code.
-            bool inImage = h.SectionHeaders.Any(section => (long)address >= section.VirtualAddress &&
-                (long)address - section.VirtualAddress < Math.Max(section.VirtualSize, section.SizeOfRawData) &&
-                address < (uint)h.PEHeader!.SizeOfImage);
+            bool inImage = false;
+            if (address < imageSize && sections.Length > 0)
+            {
+                var cached = sections[lastSection];
+                if ((long)address >= cached.VirtualAddress &&
+                    (long)address - cached.VirtualAddress < Math.Max(cached.VirtualSize, cached.SizeOfRawData))
+                {
+                    inImage = true;
+                }
+                else
+                {
+                    for (int s = 0; s < sections.Length; ++s)
+                    {
+                        var section = sections[s];
+                        if ((long)address >= section.VirtualAddress &&
+                            (long)address - section.VirtualAddress < Math.Max(section.VirtualSize, section.SizeOfRawData))
+                        {
+                            lastSection = s;
+                            inImage = true;
+                            break;
+                        }
+                    }
+                }
+            }
             if (!inImage) throw new InspectionRefusal("export_address_outside_image");
-            if (ExportMarkers.Contains(name)) { _ = Offset(h,address,1);retained.Add(name); }
+            if (name != null) { _ = Offset(h,address,1);retained.Add(name); }
         }
         return retained.ToArray(); // Named table entries are not callable-implementation proof.
     }
@@ -179,7 +230,7 @@ internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget,
             cursor = (cursor + 2 + 3) & ~3;
             if (U16(bytes,4)!=0 || valueLength < 52 || cursor > block - 52 || valueLength>block-cursor || U32(bytes, cursor) != 0xfeef04bd) throw new InspectionRefusal("fixed_version_info_invalid");
             uint ms = U32(bytes, cursor + 16), ls = U32(bytes, cursor + 20);
-            versions.Add(string.Join('.', new[] { ms >> 16, ms & 65535, ls >> 16, ls & 65535 }.Select(v => v.ToString(CultureInfo.InvariantCulture))));
+            versions.Add(FormattableString.Invariant($"{ms >> 16}.{ms & 65535}.{ls >> 16}.{ls & 65535}"));
         }
         return versions.ToArray();
     }
@@ -191,7 +242,13 @@ internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget,
         var reader = pe.GetMetadataReader();
         if (!reader.IsAssembly || reader.GetHeapSize(HeapIndex.String) > 1048576 || reader.AssemblyReferences.Count > 512) throw new InspectionRefusal("managed_metadata_shape_or_count_bound");
         string Text(StringHandle handle)
-        {string s = reader.GetString(handle);if (s.Length > 256 || s.Any(char.IsControl)) throw new InspectionRefusal("metadata_string_bound_or_encoding");return s;}
+        {
+            string s = reader.GetString(handle);
+            if (s.Length > 256) throw new InspectionRefusal("metadata_string_bound_or_encoding");
+            for (int i = 0; i < s.Length; ++i)
+                if (char.IsControl(s[i])) throw new InspectionRefusal("metadata_string_bound_or_encoding");
+            return s;
+        }
         var assembly = reader.GetAssemblyDefinition();string identity = Text(assembly.Name);
         var references = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var handle in reader.AssemblyReferences)
@@ -259,6 +316,7 @@ internal sealed partial class PlayerInspection
     readonly InspectionBudget budget = new();
     readonly List<ArtifactFacts> artifacts = [];
     readonly List<string> issues = [];
+    readonly byte[] hashBuffer = new byte[65536];
     readonly string executable, root;
     bool discoveryComplete = true;
     public PlayerInspection(string path)
@@ -288,15 +346,17 @@ internal sealed partial class PlayerInspection
             length = stream.Length;
             if (length > InspectionBudget.MaximumFileBytes) return Add(new(Relative(path), role, "refused", length, ReasonCode: "artifact_size_exceeded"));
             var before = new FileInfo(path);long originalLength = before.Length;DateTime originalTime = before.LastWriteTimeUtc;
-            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);var buffer = new byte[65536];
+            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             while (stream.Position < stream.Length)
             {
-                budget.Check();int count=(int)Math.Min(buffer.Length,Math.Min(stream.Length-stream.Position,budget.Remaining));
+                budget.Check();int count=(int)Math.Min(hashBuffer.Length,Math.Min(stream.Length-stream.Position,budget.Remaining));
                 if(count==0)throw new InspectionRefusal("total_read_budget_exceeded");
-                int read=stream.Read(buffer,0,count);if(read==0)throw new EndOfStreamException();
-                budget.Check(read);sha.AppendData(buffer.AsSpan(0,read));
+                int read=stream.Read(hashBuffer,0,count);if(read==0)throw new EndOfStreamException();
+                budget.Check(read);sha.AppendData(hashBuffer.AsSpan(0,read));
             }
-            hash = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
+            Span<byte> digest = stackalloc byte[32];
+            sha.GetHashAndReset(digest);
+            hash = Convert.ToHexStringLower(digest);
             var parser = new PlayerFileReader(stream, budget, role == "interop_wrapper_candidate");PeFileFacts? pe = null;int? metadata = null;
             if (format == "pe") pe = parser.Pe();else if (format == "il2cpp") metadata = parser.Il2CppHeader();
             var after = new FileInfo(path);
@@ -398,9 +458,11 @@ internal sealed partial class PlayerInspection
         };
         return (report, mainOk && discoveryComplete ? 0 : 2);
     }
+    [GeneratedRegex(@"^([0-9]+\.[0-9]+\.[0-9]+)([abfp][0-9]+)?(?:\.[0-9]+)?(?:\+[^\r\n]*)?$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex VersionPattern();
     static EvidenceVersion VersionEvidence(string artifact,string source,string text)
     {
-        var match=Regex.Match(text,@"^([0-9]+\.[0-9]+\.[0-9]+)([abfp][0-9]+)?(?:\.[0-9]+)?(?:\+[^\r\n]*)?$",RegexOptions.CultureInvariant|RegexOptions.NonBacktracking);
+        var match=VersionPattern().Match(text);
         bool usable = match.Success && match.Groups[1].Value != "0.0.0";
         return new(artifact,source,text,usable?match.Groups[1].Value:null,usable&&match.Groups[2].Success?match.Groups[2].Value:null);
     }
@@ -427,19 +489,18 @@ internal static class PlayerInspectionCli
     }
     static void Yaml(JsonElement element,StringBuilder output,int indent)
     {
-        string pad=new(' ',indent);
-        bool Scalar(JsonElement value)=>value.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array) || value.ValueKind==JsonValueKind.Array&&value.GetArrayLength()==0 || value.ValueKind==JsonValueKind.Object&&!value.EnumerateObject().Any();
+        static bool Scalar(JsonElement value)=>value.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array) || value.ValueKind==JsonValueKind.Array&&value.GetArrayLength()==0 || value.ValueKind==JsonValueKind.Object&&!value.EnumerateObject().MoveNext();
         if(element.ValueKind==JsonValueKind.Object)
             foreach(var property in element.EnumerateObject())
             {
-                output.Append(pad).Append(property.Name).Append(':');
+                output.Append(' ',indent).Append(property.Name).Append(':');
                 if(Scalar(property.Value))output.Append(' ').Append(property.Value.GetRawText()).Append('\n');
                 else {output.Append('\n');Yaml(property.Value,output,indent+2);}
             }
         else if(element.ValueKind==JsonValueKind.Array)
             foreach(var item in element.EnumerateArray())
             {
-                output.Append(pad).Append('-');
+                output.Append(' ',indent).Append('-');
                 if(Scalar(item))output.Append(' ').Append(item.GetRawText()).Append('\n');
                 else {output.Append('\n');Yaml(item,output,indent+2);}
             }

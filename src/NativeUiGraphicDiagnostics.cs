@@ -25,9 +25,22 @@ namespace Ugevr
         readonly bool[] captured=new bool[NativeUiStateDiagnostics.PhaseCount];
         readonly int[] omittedPhaseRows=new int[NativeUiStateDiagnostics.PhaseCount];
         readonly GraphicAccess access;
+        readonly Vector3[] cornersBuffer=new Vector3[4];
+        readonly Vector3[] localBuffer=new Vector3[4];
+        readonly List<Component> componentScratch=new List<Component>(16);
+        readonly StringBuilder sampleBuffer=new StringBuilder(512);
         int drops,errors,queries,nonfinite,stringTruncations,componentDrops;
         long slotDrops;
-        public NativeUiGraphicDiagnostics() : this(FindUgui(),CanonicalUguiPanelClipAccess.SupportedBuild) {}
+        static volatile GraphicAccess cachedDefaultAccess;
+        public NativeUiGraphicDiagnostics()
+        {
+            var assembly=FindUgui();
+            var cached=cachedDefaultAccess;
+            if(cached!=null && ReferenceEquals(cached.Assembly,assembly)) {access=cached;return;}
+            var created=new GraphicAccess(assembly,CanonicalUguiPanelClipAccess.SupportedBuild);
+            cachedDefaultAccess=created;
+            access=created;
+        }
         internal NativeUiGraphicDiagnostics(Assembly assembly,Func<Guid,bool> supported)
         {access=new GraphicAccess(assembly,supported);}
         static Assembly FindUgui()
@@ -39,9 +52,12 @@ namespace Ugevr
         }
         sealed class GraphicAccess
         {
-            public Type Graphic,Image,Text;public MethodInfo Color,Sprite;public string Unavailable;
+            static readonly MethodInfo BindGetterMethod=typeof(GraphicAccess).GetMethod("BindGetterGeneric",BindingFlags.Static|BindingFlags.NonPublic);
+            public readonly Assembly Assembly;
+            public Type Graphic,Image,Text;public Func<object,Color> Color;public Func<object,Sprite> Sprite;public string Unavailable;
             public GraphicAccess(Assembly assembly,Func<Guid,bool> supported)
             {
+                Assembly=assembly;
                 try
                 {
                     if(assembly==null || !supported(assembly.ManifestModule.ModuleVersionId)) {Unavailable="ugui_build_not_inspected_or_ambiguous";return;}
@@ -49,12 +65,19 @@ namespace Ugevr
                     if(Graphic==null || Image==null || Text==null || !Graphic.IsPublic || !Image.IsPublic || !Text.IsPublic
                        || !typeof(Component).IsAssignableFrom(Graphic) || !Graphic.IsAssignableFrom(Image) || !Graphic.IsAssignableFrom(Text))
                         throw new InvalidOperationException();
-                    Color=Getter(Graphic,"color",typeof(Color));Sprite=Getter(Image,"sprite",typeof(Sprite));
+                    var colorMethod=Getter(Graphic,"color",typeof(Color));
+                    var spriteMethod=Getter(Image,"sprite",typeof(Sprite));
                     if(Image.GetProperty("color").GetGetMethod().DeclaringType!=Graphic || Text.GetProperty("color").GetGetMethod().DeclaringType!=Graphic)
                         throw new InvalidOperationException();
+                    Color=BindGetter<Color>(Graphic,colorMethod);
+                    Sprite=BindGetter<Sprite>(Image,spriteMethod);
                 }
-                catch {Graphic=null;Image=null;Text=null;Unavailable="inspected_public_getter_shape_unavailable";}
+                catch {Graphic=null;Image=null;Text=null;Color=null;Sprite=null;Unavailable="inspected_public_getter_shape_unavailable";}
             }
+            static Func<object,TResult> BindGetter<TResult>(Type instanceType,MethodInfo getter)
+            {return (Func<object,TResult>)BindGetterMethod.MakeGenericMethod(instanceType,typeof(TResult)).Invoke(null,new object[]{getter});}
+            static Func<object,TResult> BindGetterGeneric<TInstance,TResult>(MethodInfo getter)
+            {var typed=(Func<TInstance,TResult>)Delegate.CreateDelegate(typeof(Func<TInstance,TResult>),getter);return delegate(object target) { return typed((TInstance)target); };}
             static MethodInfo Getter(Type type,string name,Type result)
             {
                 var property=type.GetProperty(name,BindingFlags.Public|BindingFlags.Instance|BindingFlags.DeclaredOnly);
@@ -66,8 +89,6 @@ namespace Ugevr
                 return getter;
             }
         }
-        T Read<T>(Func<T> getter) {++queries;return getter();}
-        string Query(Func<string> getter) {try {return getter();}catch {++errors;return "null";}}
         public void RegisterRoot(int rootId,RectTransform root)
         {
             if(byRoot.ContainsKey(rootId))return;
@@ -84,50 +105,69 @@ namespace Ugevr
             var entry=new Entry {Renderer=renderer,RendererId=rendererId,Root=root};entries.Add(entry);++root.Admitted;
             try
             {
-                entry.Rect=Read(()=>renderer.gameObject.transform as RectTransform);
-                if(entry.Rect!=null)entry.RectId=Read(()=>entry.Rect.GetInstanceID());
+                ++queries;entry.Rect=renderer.gameObject.transform as RectTransform;
+                if(entry.Rect!=null) {++queries;entry.RectId=entry.Rect.GetInstanceID();}
                 if(access.Graphic==null) {entry.Unavailable=access.Unavailable;return;}
-                Component[] components=Read(()=>renderer.GetComponents<Component>());entry.ComponentCount=components.Length;
-                if(components.Length>ComponentLimit) {componentDrops+=components.Length-ComponentLimit;entry.Unavailable="component_inventory_exceeds16";return;}
-                foreach(var component in components)if(component!=null && access.Graphic.IsAssignableFrom(component.GetType()))
+                componentScratch.Clear();
+                ++queries;renderer.GetComponents(componentScratch);entry.ComponentCount=componentScratch.Count;
+                if(componentScratch.Count>ComponentLimit) {componentDrops+=componentScratch.Count-ComponentLimit;entry.Unavailable="component_inventory_exceeds16";return;}
+                for(int i=0;i<componentScratch.Count;++i)
                 {
-                    if(entry.Graphic!=null) {entry.Graphic=null;entry.Unavailable="multiple_graphics_on_renderer_object";return;}
-                    entry.Graphic=component;
+                    var component=componentScratch[i];
+                    if(component!=null && access.Graphic.IsAssignableFrom(component.GetType()))
+                    {
+                        if(entry.Graphic!=null) {entry.Graphic=null;entry.Unavailable="multiple_graphics_on_renderer_object";return;}
+                        entry.Graphic=component;
+                    }
                 }
                 if(entry.Graphic==null) {entry.Unavailable="no_graphic_on_renderer_object";return;}
-                entry.GraphicId=Read(()=>entry.Graphic.GetInstanceID());entry.Type=entry.Graphic.GetType().FullName;
+                ++queries;entry.GraphicId=entry.Graphic.GetInstanceID();entry.Type=entry.Graphic.GetType().FullName;
                 if(entry.Type.Length>StringLimit){entry.Type=entry.Type.Substring(0,StringLimit);++stringTruncations;}
                 if(entry.Graphic.GetType()!=access.Image && entry.Graphic.GetType()!=access.Text)entry.Unavailable="custom_graphic_getters_not_invoked";
             }
             catch {++errors;entry.Unavailable="admission_query_failed";}
+            finally {componentScratch.Clear();}
         }
         public void Capture(int phase)
         {
             if(phase<0 || phase>=captured.Length)throw new ArgumentOutOfRangeException("phase");
             if(captured[phase])return;captured[phase]=true;
             int characters=0;
+            var b=sampleBuffer;
             for(int index=0;index<entries.Count;++index)
             {
                 var entry=entries[index];
                 int startErrors=errors,startNonfinite=nonfinite,startQueries=queries;
                 long startDrops=slotDrops;
-                var b=new StringBuilder("{\"destroyed\":").Append(entry.Renderer==null?"true":"false");
+                b.Length=0;
+                b.Append("{\"destroyed\":").Append(entry.Renderer==null?"true":"false");
                 if(entry.Renderer!=null)
                 {
-                    b.Append(",\"rendererObjectId\":").Append(Query(()=>Id(Read(()=>entry.Renderer.gameObject))))
-                     .Append(",\"activeSelf\":").Append(Query(()=>Flag(Read(()=>entry.Renderer.gameObject.activeSelf))))
-                     .Append(",\"activeInHierarchy\":").Append(Query(()=>Flag(Read(()=>entry.Renderer.gameObject.activeInHierarchy))))
-                     .Append(",\"rect\":").Append(Query(()=>Geometry(entry)))
-                     .Append(",\"rendererColor\":").Append(Query(()=>ColorValue(Read(()=>entry.Renderer.GetColor()))))
-                     .Append(",\"materialCount\":").Append(Materials(entry.Renderer,false))
+                    b.Append(",\"rendererObjectId\":");
+                    try {++queries;b.Append(Id(entry.Renderer.gameObject));} catch {++errors;b.Append("null");}
+                    b.Append(",\"activeSelf\":");
+                    try {++queries;b.Append(Flag(entry.Renderer.gameObject.activeSelf));} catch {++errors;b.Append("null");}
+                    b.Append(",\"activeInHierarchy\":");
+                    try {++queries;b.Append(Flag(entry.Renderer.gameObject.activeInHierarchy));} catch {++errors;b.Append("null");}
+                    b.Append(",\"rect\":");
+                    try {b.Append(Geometry(entry));} catch {++errors;b.Append("null");}
+                    b.Append(",\"rendererColor\":");
+                    try {++queries;b.Append(ColorValue(entry.Renderer.GetColor()));} catch {++errors;b.Append("null");}
+                    b.Append(",\"materialCount\":").Append(Materials(entry.Renderer,false))
                      .Append(",\"popMaterialCount\":").Append(Materials(entry.Renderer,true))
-                     .Append(",\"hasPopInstruction\":").Append(Query(()=>Flag(Read(()=>entry.Renderer.hasPopInstruction))));
+                     .Append(",\"hasPopInstruction\":");
+                    try {++queries;b.Append(Flag(entry.Renderer.hasPopInstruction));} catch {++errors;b.Append("null");}
                     if(entry.Unavailable==null && entry.Graphic!=null)
                     {
-                        b.Append(",\"graphicActive\":").Append(Query(()=>Flag(Read(()=>((Behaviour)entry.Graphic).isActiveAndEnabled))))
-                         .Append(",\"graphicColor\":").Append(Query(()=>ColorValue(Read(()=>(Color)access.Color.Invoke(entry.Graphic,null)))));
+                        b.Append(",\"graphicActive\":");
+                        try {++queries;b.Append(Flag(((Behaviour)entry.Graphic).isActiveAndEnabled));} catch {++errors;b.Append("null");}
+                        b.Append(",\"graphicColor\":");
+                        try {++queries;b.Append(ColorValue(access.Color(entry.Graphic)));} catch {++errors;b.Append("null");}
                         if(entry.Graphic.GetType()==access.Image)
-                            b.Append(",\"imageSprite\":").Append(Query(()=>SpriteValue(Read(()=>(Sprite)access.Sprite.Invoke(entry.Graphic,null)))));
+                        {
+                            b.Append(",\"imageSprite\":");
+                            try {++queries;b.Append(SpriteValue(access.Sprite(entry.Graphic)));} catch {++errors;b.Append("null");}
+                        }
                     }
                 }
                 b.Append(",\"queryErrors\":").Append(errors-startErrors).Append(",\"readOperationAttempts\":").Append(queries-startQueries)
@@ -135,46 +175,73 @@ namespace Ugevr
                 if(b.Length>PhaseCharacterLimit-characters) {omittedPhaseRows[phase]=entries.Count-index;break;}
                 entry.Samples[phase]=b.ToString();characters+=b.Length;
             }
+            b.Length=0;
         }
         string Geometry(Entry entry)
         {
             if(entry.Rect==null || entry.Root.Rect==null)return "null";
-            Transform parent=Read(()=>entry.Rect.parent);
-            var corners=new Vector3[4];Read(()=>{entry.Rect.GetWorldCorners(corners);return 0;});
-            var local=new Vector3[4];for(int i=0;i<4;++i){int j=i;local[i]=Read(()=>entry.Root.Rect.InverseTransformPoint(corners[j]));}
-            return "{\"parentId\":"+Id(parent)+",\"rootRectId\":"+Id(entry.Root.Rect)+",\"childRect\":"+RectValue(Read(()=>entry.Rect.rect))
-                +",\"rootRect\":"+RectValue(Read(()=>entry.Root.Rect.rect))+",\"anchoredPosition3D\":"+Vector(Read(()=>entry.Rect.anchoredPosition3D))
-                +",\"anchorMin\":"+Vector(Read(()=>entry.Rect.anchorMin))+",\"anchorMax\":"+Vector(Read(()=>entry.Rect.anchorMax))
-                +",\"pivot\":"+Vector(Read(()=>entry.Rect.pivot))+",\"sizeDelta\":"+Vector(Read(()=>entry.Rect.sizeDelta))
+            ++queries;Transform parent=entry.Rect.parent;
+            var corners=cornersBuffer;++queries;entry.Rect.GetWorldCorners(corners);
+            var local=localBuffer;for(int i=0;i<4;++i){++queries;local[i]=entry.Root.Rect.InverseTransformPoint(corners[i]);}
+            string parentId=Id(parent);
+            string rootRectId=Id(entry.Root.Rect);
+            ++queries;string childRect=RectValue(entry.Rect.rect);
+            ++queries;string rootRect=RectValue(entry.Root.Rect.rect);
+            ++queries;string anchored=Vector(entry.Rect.anchoredPosition3D);
+            ++queries;string anchorMin=Vector(entry.Rect.anchorMin);
+            ++queries;string anchorMax=Vector(entry.Rect.anchorMax);
+            ++queries;string pivot=Vector(entry.Rect.pivot);
+            ++queries;string sizeDelta=Vector(entry.Rect.sizeDelta);
+            return "{\"parentId\":"+parentId+",\"rootRectId\":"+rootRectId+",\"childRect\":"+childRect
+                +",\"rootRect\":"+rootRect+",\"anchoredPosition3D\":"+anchored
+                +",\"anchorMin\":"+anchorMin+",\"anchorMax\":"+anchorMax
+                +",\"pivot\":"+pivot+",\"sizeDelta\":"+sizeDelta
                 +",\"worldCorners\":"+Corners(corners)+",\"rootLocalCorners\":"+Corners(local)+"}";
         }
         string Materials(CanvasRenderer renderer,bool pop)
         {
-            return Query(()=>
+            try
             {
-                int count=pop?Read(()=>renderer.popMaterialCount):Read(()=>renderer.materialCount);
+                ++queries;int count=pop?renderer.popMaterialCount:renderer.materialCount;
                 if(count<0)throw new InvalidOperationException();
                 slotDrops+=Math.Max(0,count-MaterialSlotLimit);
                 var b=new StringBuilder("{\"count\":").Append(count).Append(",\"slots\":[");
                 for(int i=0;i<count && i<MaterialSlotLimit;++i)
                 {
-                    int slot=i;if(i>0)b.Append(',');
-                    b.Append(Query(()=>MaterialValue(pop?Read(()=>renderer.GetPopMaterial(slot)):Read(()=>renderer.GetMaterial(slot)))));
+                    if(i>0)b.Append(',');
+                    try {++queries;b.Append(MaterialValue(pop?renderer.GetPopMaterial(i):renderer.GetMaterial(i)));}
+                    catch {++errors;b.Append("null");}
                 }
                 return b.Append("]}").ToString();
-            });
+            }
+            catch {++errors;return "null";}
         }
         string MaterialValue(Material material)
         {
             if(material==null)return "null";
-            return "{\"material\":"+Asset(material)+",\"shader\":"+Query(()=>Asset(Read(()=>material.shader)))
-                   +",\"materialMainTexture\":"+Query(()=>Asset(Read(()=>material.mainTexture)))+"}";
+            string mat=Asset(material);
+            string shader;
+            try {++queries;shader=Asset(material.shader);} catch {++errors;shader="null";}
+            string tex;
+            try {++queries;tex=Asset(material.mainTexture);} catch {++errors;tex="null";}
+            return "{\"material\":"+mat+",\"shader\":"+shader+",\"materialMainTexture\":"+tex+"}";
         }
         string SpriteValue(Sprite sprite)
-        {return sprite==null?"null":"{\"sprite\":"+Asset(sprite)+",\"texture\":"+Query(()=>Asset(Read(()=>sprite.texture)))+"}";}
+        {
+            if(sprite==null)return "null";
+            string sp=Asset(sprite);
+            string tex;
+            try {++queries;tex=Asset(sprite.texture);} catch {++errors;tex="null";}
+            return "{\"sprite\":"+sp+",\"texture\":"+tex+"}";
+        }
         string Asset(UnityEngine.Object value)
-        {return value==null?"null":"{\"id\":"+Id(value)+",\"name\":"+Text(Read(()=>value.name))+"}";}
-        string Id(UnityEngine.Object value) {return value==null?"null":Read(()=>value.GetInstanceID()).ToString(CultureInfo.InvariantCulture);}
+        {
+            if(value==null)return "null";
+            string id=Id(value);
+            ++queries;string name=value.name;
+            return "{\"id\":"+id+",\"name\":"+Text(name)+"}";
+        }
+        string Id(UnityEngine.Object value) {if(value==null)return "null";++queries;return value.GetInstanceID().ToString(CultureInfo.InvariantCulture);}
         static string Flag(bool value) {return value?"true":"false";}
         string Number(float value) {if(Single.IsNaN(value)||Single.IsInfinity(value)){++nonfinite;return "null";}return value.ToString("R",CultureInfo.InvariantCulture);}
         string Vector(Vector2 value) {return "["+Number(value.x)+","+Number(value.y)+"]";}

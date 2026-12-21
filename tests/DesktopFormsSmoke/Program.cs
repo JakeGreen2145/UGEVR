@@ -1,0 +1,181 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using UGEVR.Controller;
+using UGEVR.Frontend;
+using Frontend = UGEVR.Frontend.Program;
+
+static class DesktopFormsSmoke
+{
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    static extern nint SendMessage(nint window, uint message, nint key, nint flags);
+
+    [DllImport("user32.dll")]
+    static extern uint GetGuiResources(nint process, uint kind);
+
+    [STAThread]
+    static int Main()
+    {
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        using var anchor = new Form { Text = "Desktop UI smoke", ClientSize = new(220, 100) };
+        using var process = Process.GetCurrentProcess();
+        var root = Directory.CreateTempSubdirectory("ugevr-winforms-smoke-");
+        Exception? failure = null;
+        anchor.Shown += async (_, _) =>
+        {
+            try
+            {
+                string steam = Path.Combine(root.FullName, "Steam");
+                string exe = StageSteam(steam);
+                Environment.SetEnvironmentVariable("UGEVR_STEAM_ROOT", steam);
+                await Exercise(root.FullName, exe);
+                uint gdi = GetGuiResources(process.Handle, 0);
+                uint user = GetGuiResources(process.Handle, 1);
+                Check(gdi > 0 && user > 0, "GUI resource counters are available");
+                for (int repeat = 0; repeat < 3; repeat++) await Exercise(root.FullName, exe);
+                Check(GetGuiResources(process.Handle, 0) <= gdi, "GDI handle count grew after form disposal");
+                Check(GetGuiResources(process.Handle, 1) <= user, "USER handle count grew after form disposal");
+            }
+            catch (Exception error) { failure = error; }
+            finally { anchor.Close(); }
+        };
+        try { Application.Run(anchor); }
+        finally { root.Delete(recursive: true); }
+        if (failure != null) { Console.Error.WriteLine(failure); return 1; }
+        Console.WriteLine("PASS WinForms STA layout, keyboard launch and focus restoration, help, artwork and disposal");
+        return 0;
+    }
+
+    static async Task Exercise(string root, string executable)
+    {
+        string build = new('a', 64);
+        Exception? modalFailure = null;
+        int reviews = 0;
+        Frontend.DesktopLibrary? library = null;
+        using var form = new Frontend.DesktopLibrary(root, (args, retry, approve) =>
+        {
+            Check(!retry && args[1] == executable && approve != null, "tile must use the prepared launch path");
+            reviews++;
+            library!.BeginInvoke(() =>
+            {
+                var dialog = Application.OpenForms.OfType<DesktopLaunchDialog>().SingleOrDefault();
+                try
+                {
+                    Check(dialog != null && dialog.Owner == library, "Space must open an owned launch review");
+                    CheckLayout(dialog!);
+                    var controls = Descendants(dialog!).ToArray();
+                    var help = (ToolTip)typeof(DesktopLaunchDialog)
+                        .GetField("help", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dialog)!;
+                    var header = controls.OfType<Label>().Single(label => label.Text.Contains("Launch profile"));
+                    Check(help.GetToolTip(header) == "", "launch profile heading has no tooltip");
+                    var settings = controls.OfType<TextBox>().Where(row => row.AccessibleName != null).ToArray();
+                    Check(settings.Length == ProfileModel.Settings.Count + DesktopLaunchReview.UnavailableComfort.Count,
+                        "launch review contains all profile and comfort settings");
+                    foreach (var setting in settings)
+                    {
+                        Check(help.GetToolTip(setting) == setting.AccessibleDescription &&
+                            !string.IsNullOrWhiteSpace(help.GetToolTip(setting)), "individual setting has pointer help");
+                    }
+                    var scale = settings[0];
+                    Check(scale.TabStop && scale.Focus() && scale.Focused, "setting help row is keyboard focusable");
+                }
+                catch (Exception error) { modalFailure = error; }
+                finally { dialog?.CancelButton?.PerformClick(); }
+            });
+            Check(approve!(executable, build, ["Synthetic launch inspection"]) == null, "cancel must never approve launch");
+            return Task.FromResult(2);
+        });
+        library = form;
+        form.Show();
+        await Until(() => Descendants(form).OfType<Button>().Any(button => button.Text == "Artwork" && button.Image != null)
+            && Descendants(form).OfType<Button>().Any(button => button.Text == "Missing")
+            && Descendants(form).OfType<Button>().Any(button => button.Text == "Corrupt"), "Steam tiles");
+        CheckLayout(form);
+        var buttons = Descendants(form).OfType<Button>().ToArray();
+        var tile = buttons.Single(button => button.Text == "Artwork");
+        var image = (Bitmap)tile.Image!;
+        Check(image.Width is > 0 and <= 72 && image.Height is > 0 and <= 78, "artwork is bounded");
+        foreach (var fallback in buttons.Where(button => button.Text is "Missing" or "Corrupt"))
+            Check(fallback.Image == null && fallback.BackColor == Color.FromArgb(43, 44, 47), "fallback retains charcoal tile");
+
+        form.Activate();
+        Check(tile.Focus() && tile.Focused, "tile can receive keyboard focus");
+        SendMessage(tile.Handle, 0x0100, (nint)Keys.Space, 1);
+        SendMessage(tile.Handle, 0x0101, (nint)Keys.Space, unchecked((nint)0xC0000001));
+        await Until(() => reviews == 1 && tile.Focused, "focus restoration after cancel");
+        if (modalFailure != null) throw modalFailure;
+        Check(!Directory.Exists(Path.Combine(root, "sessions")), "cancelled review created no session");
+        using (var profiles = new Frontend.DesktopProfiles(new LibraryGame(executable, "steam:100"), build, Path.Combine(root, "profiles")))
+        {
+            profiles.Show(form);
+            await Until(() => Descendants(profiles).OfType<TextBox>()
+                .Any(box => box.Text.Contains("Personal revision:", StringComparison.Ordinal)), "controller-backed profile binding");
+            CheckLayout(profiles);
+            profiles.Close();
+        }
+        form.Close();
+        form.Dispose();
+        try { _ = image.GetPixel(0, 0); }
+        catch (ArgumentException) { return; }
+        throw new InvalidOperationException("Tile bitmap is still readable after library disposal.");
+    }
+
+    static void CheckLayout(Form form)
+    {
+        foreach (Control control in form.Controls)
+            if (control.Visible && control is not Label { Text.Length: 0 })
+                Check(control.Width > 0 && control.Height > 0 && form.ClientRectangle.Contains(control.Bounds),
+                    $"{form.GetType().Name} has clipped or empty {control.GetType().Name}");
+    }
+
+    static IEnumerable<Control> Descendants(Control owner)
+    {
+        foreach (Control child in owner.Controls)
+        {
+            yield return child;
+            foreach (var descendant in Descendants(child)) yield return descendant;
+        }
+    }
+
+    static async Task Until(Func<bool> condition, string step)
+    {
+        var timeout = Stopwatch.StartNew();
+        while (!condition())
+        {
+            Check(timeout.Elapsed < TimeSpan.FromSeconds(12), "Timed out waiting for " + step);
+            await Task.Delay(15);
+        }
+    }
+
+    static string StageSteam(string root)
+    {
+        string apps = Path.Combine(root, "steamapps");
+        string cache = Path.Combine(root, "appcache", "librarycache");
+        Directory.CreateDirectory(apps);
+        Directory.CreateDirectory(cache);
+        File.WriteAllText(Path.Combine(apps, "libraryfolders.vdf"), "\"libraryfolders\" { }");
+        string first = "";
+        foreach (var (id, name) in new[] { (100, "Artwork"), (101, "Missing"), (102, "Corrupt") })
+        {
+            var install = Path.Combine(apps, "common", name);
+            Directory.CreateDirectory(Path.Combine(install, name + "_Data"));
+            var exe = Path.Combine(install, name + ".exe");
+            File.WriteAllText(exe, "Inert Unity marker");
+            File.WriteAllText(Path.Combine(install, "UnityPlayer.dll"), "Inert Unity marker");
+            File.WriteAllText(Path.Combine(apps, $"appmanifest_{id}.acf"),
+                $"\"AppState\" {{ \"appid\" \"{id}\" \"name\" \"{name}\" \"installdir\" \"{name}\" \"StateFlags\" \"4\" }}");
+            if (id == 100) first = exe;
+        }
+        using var bitmap = new Bitmap(80, 40);
+        bitmap.Save(Path.Combine(cache, "100_library_600x900.jpg"), System.Drawing.Imaging.ImageFormat.Jpeg);
+        File.WriteAllText(Path.Combine(cache, "102_library_600x900.jpg"), "Corrupt JPEG");
+        return first;
+    }
+
+    static void Check(bool value, string reason)
+    {
+        if (!value) throw new InvalidOperationException(reason);
+    }
+}

@@ -10,7 +10,7 @@ static bool OnDevice(ID3D12DeviceChild* child, ID3D12Device* expected) noexcept 
     return SUCCEEDED(child->GetDevice(IID_PPV_ARGS(&owner))) && owner.Get() == expected;
 }
 
-static Result Validate(ID3D12Device* device, const Texture* textures, unsigned count, bool staged) noexcept {
+static Result Validate(ID3D12Device* device, const Texture* textures, unsigned count, bool staged, DXGI_FORMAT runtimeFormat) noexcept {
     D3D12_RESOURCE_DESC first{};
     for (unsigned i = 0; i < count; ++i) {
         auto* resource = textures[i].resource;
@@ -22,15 +22,24 @@ static Result Validate(ID3D12Device* device, const Texture* textures, unsigned c
         const auto desc = resource->GetDesc();
         const bool input = staged && i < 2;
         if (input && textures[i].state != D3D12_RESOURCE_STATE_COPY_SOURCE) return Result::InvalidState;
+        const bool runtimeCopy = runtimeFormat != DXGI_FORMAT_UNKNOWN && count == 3 && !staged;
         if (i == 0) first = desc;
+        const bool rgba = runtimeFormat == DXGI_FORMAT_R8G8B8A8_UNORM || runtimeFormat == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        const auto typeless = rgba ? DXGI_FORMAT_R8G8B8A8_TYPELESS : DXGI_FORMAT_B8G8R8A8_TYPELESS;
+        if (runtimeCopy && i == 0) first.Format = runtimeFormat;
+        const bool matchesFormat = runtimeCopy
+            ? desc.Format == runtimeFormat || desc.Format == typeless
+            : desc.Format == first.Format;
+        const auto flags = input ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        const bool matchesFlags = desc.Flags == flags ||
+            (runtimeCopy && desc.Flags == (flags | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS));
         if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
             desc.DepthOrArraySize != (i == 2 && count == 3 ? 2 : 1) ||
             desc.MipLevels != 1 || desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality ||
             desc.Layout != D3D12_TEXTURE_LAYOUT_UNKNOWN ||
-            desc.Flags != (input ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) ||
-            desc.Width != first.Width || desc.Height != first.Height || desc.Format != first.Format ||
-            (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
-             desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB))
+            !matchesFlags || !matchesFormat || desc.Width != first.Width || desc.Height != first.Height ||
+            (first.Format != DXGI_FORMAT_R8G8B8A8_UNORM && first.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
+             first.Format != DXGI_FORMAT_B8G8R8A8_UNORM && first.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB))
             return Result::InvalidTexture;
 
         switch (textures[i].state) {
@@ -46,14 +55,21 @@ static Result Validate(ID3D12Device* device, const Texture* textures, unsigned c
     return Result::Ready;
 }
 
-static void Transition(ID3D12GraphicsCommandList* list, Texture texture,
-                       D3D12_RESOURCE_STATES copyState, bool restore) noexcept {
-    if (texture.state == copyState) return;
-    D3D12_RESOURCE_BARRIER barrier{};
-    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    barrier.Transition = {texture.resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-        restore ? copyState : texture.state, restore ? texture.state : copyState};
-    list->ResourceBarrier(1, &barrier);
+static void TransitionBatch(ID3D12GraphicsCommandList* list, const Texture* textures,
+                            unsigned count, bool restore, bool shaderRead = false) noexcept {
+    D3D12_RESOURCE_BARRIER batch[4]{};
+    unsigned n = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto copyState = i < 2 ? D3D12_RESOURCE_STATE_COPY_SOURCE : D3D12_RESOURCE_STATE_COPY_DEST;
+        const auto resourceState = restore && shaderRead && i >= 2
+            ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : textures[i].state;
+        if (resourceState == copyState) continue;
+        auto& barrier = batch[n++];
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition = {textures[i].resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+            restore ? copyState : resourceState, restore ? resourceState : copyState};
+    }
+    if (n) list->ResourceBarrier(n, batch);
 }
 
 struct Transfer::Flight {
@@ -105,19 +121,25 @@ Result Transfer::Poll() noexcept {
 }
 
 Result Transfer::Copy(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair) noexcept {
-    return Record(producer, generation, pair, false, false);
+    return Record(producer, generation, pair, false);
 }
 
 Result Transfer::CopyToShaderRead(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair) noexcept {
     if (!pair.secondTarget.resource) return Result::InvalidTexture;
-    return Record(producer, generation, pair, false, true);
+    return Record(producer, generation, pair, false, DXGI_FORMAT_UNKNOWN, true);
+}
+
+Result Transfer::CopyXR(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair,
+                        DXGI_FORMAT runtimeFormat) noexcept {
+    return Record(producer, generation, pair, false, runtimeFormat);
 }
 
 Result Transfer::CopyStaged(uint64_t generation, const Stereo& pair) noexcept {
-    return Record(nullptr, generation, pair, true, false);
+    return Record(nullptr, generation, pair, true);
 }
 
-Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair, bool staged, bool shaderRead) noexcept {
+Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair, bool staged,
+                        DXGI_FORMAT runtimeFormat, bool shaderRead) noexcept {
     if (!flight) return Result::InvalidBinding;
     if (generation != generationId) return Result::StaleGeneration;
     auto& f = *flight;
@@ -126,7 +148,7 @@ Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const
     if (status != Result::Ready && status != Result::Complete) return status;
     const Texture textures[] = {pair.left, pair.right, pair.target, pair.secondTarget};
     const unsigned count = pair.secondTarget.resource ? 4 : 3;
-    const auto valid = Validate(f.device.Get(), textures, count, staged);
+    const auto valid = Validate(f.device.Get(), textures, count, staged, runtimeFormat);
     if (valid != Result::Ready) return valid;
 
     // Poll has proved that the previous commands no longer use this allocator.
@@ -142,15 +164,7 @@ Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const
         return Result::RecordingFailed;
     }
     auto* list = f.list.Get();
-    const auto barriers = [&](bool restore) {
-        for (unsigned i = 0; i < count; ++i) {
-            auto texture = textures[i];
-            if (restore && shaderRead && i >= 2) texture.state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-            Transition(list, texture, i < 2 ? D3D12_RESOURCE_STATE_COPY_SOURCE :
-                D3D12_RESOURCE_STATE_COPY_DEST, restore);
-        }
-    };
-    barriers(false);
+    TransitionBatch(list, textures, count, false);
     for (unsigned eye = 0; eye < 2; ++eye) {
         D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
         src.Type = dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -159,7 +173,7 @@ Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const
         dst.SubresourceIndex = count == 3 ? eye : 0;
         list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     }
-    barriers(true);
+    TransitionBatch(list, textures, count, true, shaderRead);
     if (FAILED(list->Close())) {
         // A list that failed Close cannot be reset.
         f.list.Reset();

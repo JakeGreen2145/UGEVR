@@ -7,7 +7,9 @@ namespace ugevr::openxr {
 // Single-use, serialized on one thread, including deferred cleanup.
 class D3D12Instance final {
 public:
-    explicit D3D12Instance(uint64_t& lastGeneration);
+    // Opt-in via UGEVR_OPENXR_DEPTH_HANDOFF=1 (default OFF).
+    [[nodiscard]] static bool IsDepthHandoffEnvEnabled() noexcept;
+    explicit D3D12Instance(uint64_t& lastGeneration, bool requestDepthHandoff = IsDepthHandoffEnvEnabled());
     ~D3D12Instance();
     D3D12Instance(const D3D12Instance&) = delete;
     D3D12Instance& operator=(const D3D12Instance&) = delete;
@@ -16,8 +18,13 @@ public:
     [[nodiscard]] bool Open(PFN_xrGetInstanceProcAddr, PFN_xrDestroyInstance destroyExport);
     [[nodiscard]] bool Load(const wchar_t* trustedAbsoluteLoaderPath);
     [[nodiscard]] bool CreateSession(ID3D12Device*, ID3D12CommandQueue*, DXGI_FORMAT);
+    [[nodiscard]] bool AttachInput(std::unique_ptr<SessionInput>) noexcept;
+    [[nodiscard]] XrResult SampleInput(const Frame&) noexcept;
+    void FailInput(const Frame&, XrResult) noexcept;
+    [[nodiscard]] bool RequestExit(PFN_xrGetInstanceProcAddr) noexcept;
     [[nodiscard]] bool Poll();
-    [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&) noexcept;
+    [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&,
+                                 bool* positionTracked = nullptr) noexcept;
     [[nodiscard]] D3D12StereoReport Finish(const Frame&, D3D12StereoSource*) noexcept;
     [[nodiscard]] d3d12::Result Fence() noexcept;
     [[nodiscard]] D3D12StereoReport Run(uint64_t generation, uint64_t number, D3D12StereoSource&) noexcept;

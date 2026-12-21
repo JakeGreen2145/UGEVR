@@ -7,6 +7,7 @@ namespace Ugevr
     // renders. This does not establish a native UI or desktop fidelity fix.
     public sealed class CameraCurrentScope : IDisposable
     {
+        public static readonly CameraCurrentScope Disabled = new CameraCurrentScope(null, false);
         readonly bool enabled;
         readonly Camera selected,prior;
         Camera ui;
@@ -46,9 +47,9 @@ namespace Ugevr
         }
         public void Dispose()
         {
-            if(disposed) return;
+            if(!enabled || disposed) return;
             disposed=true;
-            if(!enabled || !armed) return;
+            if(!armed) return;
             if(prior==null || selected==null) {Outcome="prior_destroyed";Conflict=true;return;}
             Camera after;
             try {++GetterAttempts;after=Camera.current;}

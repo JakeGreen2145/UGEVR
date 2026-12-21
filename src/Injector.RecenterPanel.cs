@@ -152,6 +152,7 @@ public partial class Injector
     ControlledPanelPointer? panelSample;
     readonly RecenterPanel panel = new RecenterPanel();
     RecenterPanelStereo panelStereo;
+    string[] panelAuthoringLines;
     ControlledPanelPlacement panelPlacement;
     ulong panelGeneration, panelRecoveryFrame, panelAimBlockedFrame;
     long panelOrigin, panelSource, panelEditRevision;
@@ -293,6 +294,7 @@ public partial class Injector
         panelAimBlockedFrame = frameId;
         menuPanelOpen = false;
         panelReader = null;
+        panelAuthoringLines = null;
         panelEditingPlacement = false;
         panelNavigation = false;
         panelWristGaze = false;
@@ -444,15 +446,50 @@ public partial class Injector
             else
             {
                 panelSuspended = false;
+                if (panelAuthoringLines != null) panel.OpenDetails(panelAuthoringLines);
                 if (panelNavigation) panel.StartPlacementNavigation(panelPlacement);
             }
             return;
         }
         panel.Move(anchor);
+        var quickProfiles = session.QuickProfiles;
+        panel.ProfileAvailable = !panel.ShowingDetails && quickProfiles != null && !panelEditingPlacement && !panelNavigation && !panelWristGaze;
+        if (panel.ProfileAvailable && panel.EditingProfile)
+        {
+            quickProfiles.Poll();
+            panel.ProfileStatus = quickProfiles.Status;
+            panel.ProfileRequestPending = quickProfiles.Pending;
+            panel.RestartRows = quickProfiles.RestartRows;
+            panel.ProfileValues = quickProfiles.Values;
+            panel.ProfileScale = quickProfiles.ScaleValues;
+            panel.ProfileSlot = quickProfiles.SlotValues;
+            panel.CanScaleDown = quickProfiles.CanScaleDown;
+            panel.CanScaleUp = quickProfiles.CanScaleUp;
+            panel.CanApplyProfile = quickProfiles.CanApply;
+            panel.CanSaveTilt = quickProfiles.CanSave;
+            panel.CanToggleTilt = quickProfiles.CanToggle;
+        }
         var action = panelNavigation
             ? panel.Navigate((long)generation, pointer.Source, (long)frameId, pointer.Navigation, panelTime)
             : panel.Sample((long)generation, pointer.Source, (long)frameId,
                 true, pointer.Aim, pointer.Down, pointer.ContextDown, panelTime, poseCommands);
+        if (panel.ProfileAvailable)
+        {
+            if (action == PanelAction.Profiles || action == PanelAction.ShowLive) quickProfiles.Send("review");
+            else if (action == PanelAction.ShowRestart || action == PanelAction.ReviewProfile && panel.EditingRestart)
+            {
+                quickProfiles.Send("restart");
+                panel.RestartRows = quickProfiles.RestartRows;
+                panel.ProfileStatus = quickProfiles.Status;
+            }
+            else if (action == PanelAction.ReviewProfile) quickProfiles.Send("review");
+            else if (action == PanelAction.ApplyProfile) quickProfiles.Send("apply");
+            else if (action == PanelAction.SaveProfile) quickProfiles.Send("save");
+            else if (action == PanelAction.ToggleTilt) quickProfiles.Send("toggle");
+            else if (action == PanelAction.ScaleDown) quickProfiles.Send("scale-down");
+            else if (action == PanelAction.ScaleUp) quickProfiles.Send("scale-up");
+            else if (action == PanelAction.NextSlot) quickProfiles.Send("slot-next");
+        }
         if (panelEditingPlacement)
         {
             if (action == PanelAction.Apply)

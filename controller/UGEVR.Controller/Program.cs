@@ -73,7 +73,7 @@ internal static partial class Program
 
     private static async Task<int> Launch(Options o)
     {
-        o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config", "expected-adapter-sha256", "snapshot-camera");
+        o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config", "expected-adapter-sha256", "snapshot-camera", "expected-profile-sha256");
         bool waitForRender = o.Boolean("wait-for-render", false);
         if (o.All("game-arg").Any(arg => arg.StartsWith("-ugevrOpenXR", StringComparison.OrdinalIgnoreCase)
             || arg.Equals("-ugevrDepth", StringComparison.OrdinalIgnoreCase)
@@ -144,6 +144,9 @@ internal static partial class Program
             SetTracking("CameraPreset2", "40,0,-80");
             SetTracking("CameraPreset3", "-30,25,50");
         }
+        if (o.Has("expected-profile-sha256") && (!o.Has("game-id") || !o.Has("storage-root") ||
+            !ProfileStore.ValidHash(o.Required("expected-profile-sha256"))))
+            throw new ArgumentException("A reviewed profile digest requires a valid digest, game ID and profile store.");
         if (o.Has("game-id") || o.Has("storage-root") || o.Has("session-config"))
         {
             var store = new ProfileStore(o.Required("storage-root"), o.Required("game-id"));
@@ -155,6 +158,13 @@ internal static partial class Program
                 throw new ArgumentException("Profile game ID conflicts with --steam-app-id.");
             string? overlay = o.Has("session-config") ? o.Required("session-config") : null;
             var profile = store.Resolve(overlay, launch["executable_sha256"]);
+            if (o.Has("expected-profile-sha256"))
+            {
+                var actual = profile.LaunchDigest(store.GameId, launch["executable_sha256"]);
+                if (o.Required("expected-profile-sha256") != actual)
+                    throw new InvalidOperationException("The launch profile changed. Review the effective settings before launching.");
+                launch["launch_profile_sha256"] = actual;
+            }
             launch["profile_binding"] = ProfileBinding(store, overlay);
             launch["profile_game_id"] = store.GameId;
             launch["profile_global_revision"] = Number(profile.GlobalRevision);
@@ -300,6 +310,9 @@ internal static partial class Program
             foreach (var argument in o.All("game-arg")) start.ArgumentList.Add(argument);
             start.Environment["UGEVR_SESSION_ID"] = session["run_id"];
             start.Environment["UGEVR_SESSION_DIRECTORY"] = directory;
+            var quickProfiles = QuickProfileOptions(o, directory, session);
+            start.Environment.Remove("UGEVR_QUICK_PROFILE");
+            if (quickProfiles != null) start.Environment["UGEVR_QUICK_PROFILE"] = "1";
             start.Environment.Remove("UGEVR_SNAPSHOT_CAMERA");
             if (session.GetValueOrDefault("snapshot_camera") == "true")
                 start.Environment["UGEVR_SNAPSHOT_CAMERA"] = session["profile_game_id"] + "|" + session["executable_sha256"];
@@ -356,6 +369,7 @@ internal static partial class Program
             session["process_start_utc_ticks"] = Number(game.StartTime.ToUniversalTime().Ticks);
             session["state"] = "waiting_for_injector"; FlatYaml.Write(SessionPath(directory), session);
             bool gracefulRequested = false;
+            Task? quickProfileOperation = null;
             while (!game.HasExited)
             {
                 var stopPath = Path.Combine(directory, "stop-request.yaml");
@@ -379,6 +393,9 @@ internal static partial class Program
                     }
                     else session["state"] = view["runtime_ready"] == "true" && view["engine_ready"] == "true" ? "active" : "waiting_for_injector";
                 }
+                if (session["state"] == "active" && quickProfiles != null &&
+                    (quickProfileOperation == null || quickProfileOperation.IsCompleted))
+                    quickProfileOperation = ServiceQuickProfile(directory, new(session), quickProfiles);
                 FlatYaml.Write(SessionPath(directory), session);
                 await Task.Delay(200);
             }
@@ -572,6 +589,7 @@ internal static partial class Program
             CheckCalibration(producer, view, ack);
             foreach (var field in new[] { "unity_version", "engine_ready", "runtime", "runtime_ready", "rendering_active", "submitted_pairs", "acknowledged_revision" }) view[field] = producer.GetValueOrDefault(field, "");
             view["injector_error"] = producer.GetValueOrDefault("last_error", ""); view["injector_status"] = "fresh";
+            view["injector_sample_utc_ticks"] = Number(modifiedUtc.Ticks);
             var initializationError = producer.GetValueOrDefault("initialization_error", "");
             view["initialization_error"] = initializationError;
             if (initializationError.Length > 0)
@@ -686,7 +704,9 @@ internal static partial class Program
         o.Allow("session-dir");
         var directory = DirectoryPath(o);
         var view = View(directory);
-        view["last_command_revision"] = Number(LastCommand(Path.Combine(directory, "command.txt")).Revision);
+        var last = LastCommand(Path.Combine(directory, "command.txt"));
+        view["last_command_revision"] = Number(last.Revision);
+        view["rendering_requested"] = last.Disabled ? "false" : "true";
         CheckRun(ReadSession(directory), view["run_id"]);
         FlatYaml.Print(view);
         return 0;
@@ -738,14 +758,16 @@ internal static partial class Program
             throw new InvalidOperationException("Session run changed. Review current status before retrying.");
     }
 
-    private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true, Options? apply = null)
+    private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true, Options? apply = null, Options? quickReview = null)
     {
         o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "panel-placement", "wait-for-render", "expected-run-id", "expected-command-revision");
         bool guarded = o.Has("expected-command-revision");
-        if (guarded && (!o.Has("expected-run-id") || (enabled &&
+        bool guardedResume = guarded && enabled && recenter == null &&
+            !new[] { "retain-game-tilt", "panel-placement", "camera-preset", "camera-offset-mm", "units-per-meter" }.Any(o.Has);
+        if (guarded && (!o.Has("expected-run-id") || (enabled && !guardedResume && quickReview == null &&
             (o.Has("retain-game-tilt") == o.Has("panel-placement") || o.Has("camera-preset") || o.Has("camera-offset-mm") ||
              o.Has("units-per-meter") || recenter != null || o.Has("wait-for-render")))))
-            throw new ArgumentException("A revision guard requires --expected-run-id and a disable, tilt-only or panel-placement-only command.");
+            throw new ArgumentException("A revision guard requires --expected-run-id and a disable, resume, tilt-only or panel-placement-only command.");
         bool waitForRender = o.Boolean("wait-for-render", false);
         if (waitForRender && !enabled) throw new ArgumentException("Render wait requires enabled rendering.");
         if (recenter is not (null or "false") && !IsRecenter(recenter)) throw new ArgumentException("Unsupported recenter operation.");
@@ -787,9 +809,9 @@ internal static partial class Program
             if (guarded && enabled)
             {
                 var view = View(directory, locked);
-                if (locked["owned_process"] != "true" || prior.Disabled || !LaunchReady(view) || view["injector_status"] != "fresh" ||
-                    view["rendering_active"] != "true" || view["acknowledged_revision"] != Number(prior.Revision))
-                    throw new InvalidOperationException("Guarded changes require an owned session with active rendering and no pending command.");
+                if (locked["owned_process"] != "true" || prior.Disabled != guardedResume || !LaunchReady(view) || view["injector_status"] != "fresh" ||
+                    view["rendering_active"] != (guardedResume ? "false" : "true") || view["acknowledged_revision"] != Number(prior.Revision))
+                    throw new InvalidOperationException("Guarded changes require an owned session in the expected rendering state and no pending command.");
             }
             if (enabled && prior.Disabled && prior.Revision > queuedAt)
                 throw new InvalidOperationException("A disable superseded the queued enable. Retry explicitly to resume.");
@@ -802,6 +824,13 @@ internal static partial class Program
                     view["rendering_active"] != "true" || !view.ContainsKey("panel_placement") ||
                     view["acknowledged_revision"] != Number(prior.Revision))
                     throw new InvalidOperationException("Panel placement requires a rendering session with placement support and no pending command.");
+            }
+            if (quickReview != null)
+            {
+                var snapshot = Preview(quickReview);
+                if (snapshot["run_id"] != session["run_id"] ||
+                    snapshot["plan_sha256"] != quickReview.Required("expected-plan"))
+                    throw new InvalidOperationException("Quick Settings review is stale.");
             }
             if (apply != null)
             {
@@ -852,7 +881,7 @@ internal static partial class Program
                 {
                     // Stop's internal drain should return immediately. For public commands
                     // keep the last matching receipt if a later observation is unavailable.
-                    if (!emit) return 0;
+                    if (!emit && apply == null && quickReview == null) return 0;
                     for (int retry = 0; !waitForRender && retry < 5 && AwaitSupervisor(view) &&
                          DateTime.UtcNow.AddMilliseconds(100) < deadline; ++retry)
                     {

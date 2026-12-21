@@ -28,8 +28,10 @@ namespace Ugevr
         delegate void RecordEvent(CommandBuffer commands, IntPtr callback, int ticket, IntPtr token);
         readonly RecordEvent record;
         readonly Action<CommandBuffer> execute;
+        readonly Host.Issue issueDelegate;
         readonly Host host;
         readonly ColorSpace? scene;
+        CommandBuffer activeCommands, reusableCommands;
         Texture bootstrap;
         RenderTexture left, right;
         bool active, stopping, released;
@@ -54,6 +56,7 @@ namespace Ugevr
                 typeof(RecordEvent), typeof(IntPtr), typeof(int), typeof(IntPtr));
             execute = (Action<CommandBuffer>)Bind(typeof(Graphics), "ExecuteCommandBuffer", true,
                 typeof(Action<CommandBuffer>), typeof(CommandBuffer));
+            issueDelegate = IssueActive;
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11)
                 throw new NotSupportedException("OpenXR D3D11 requires Unity running on Direct3D 11.");
             if (!deviceTexture) throw new ArgumentException("A live D3D11 bootstrap texture is required.");
@@ -80,6 +83,11 @@ namespace Ugevr
             if (!eye || !eye.IsCreated() || eye.width != prediction.Width || eye.height != prediction.Height)
                 return IntPtr.Zero;
             return eye.GetNativeTexturePtr();
+        }
+
+        void IssueActive(IntPtr callback, int ticket, IntPtr data)
+        {
+            record(activeCommands, callback, ticket, data);
         }
 
         void TickAndExecute(CommandBuffer commands, Host.Issue issue)
@@ -158,13 +166,16 @@ namespace Ugevr
             active = true;
             try
             {
-                using (var commands = new CommandBuffer())
+                if (reusableCommands == null) reusableCommands = new CommandBuffer();
+                else reusableCommands.Clear();
+                activeCommands = reusableCommands;
+                try
                 {
-                    Host.Issue issue = (callback, ticket, data) => record(commands, callback, ticket, data);
-                    var result = RecordFrame(commands, issue, render);
-                    TickAndExecute(commands, issue);
+                    var result = RecordFrame(reusableCommands, issueDelegate, render);
+                    TickAndExecute(reusableCommands, issueDelegate);
                     return result;
                 }
+                finally { activeCommands = null; }
             }
             catch
             {
@@ -199,13 +210,23 @@ namespace Ugevr
                     finalStatus = status;
                     released = true;
                     bootstrap = left = right = null;
+                    if (reusableCommands != null)
+                    {
+                        reusableCommands.Dispose();
+                        reusableCommands = null;
+                    }
                     return true;
                 }
                 using (var commands = new CommandBuffer())
                 {
-                    if (!host.Stop((callback, ticket, data) => record(commands, callback, ticket, data)))
-                        throw new InvalidOperationException("OpenXR stop refused. Keep host and plugin resident.");
-                    execute(commands);
+                    activeCommands = commands;
+                    try
+                    {
+                        if (!host.Stop(issueDelegate))
+                            throw new InvalidOperationException("OpenXR stop refused. Keep host and plugin resident.");
+                        execute(commands);
+                    }
+                    finally { activeCommands = null; }
                 }
                 return false;
             }

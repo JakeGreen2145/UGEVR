@@ -1,0 +1,288 @@
+#if WINDOWS
+using System.Text.Json;
+using System.Windows.Forms;
+using UGEVR.Controller;
+
+namespace UGEVR.Frontend;
+
+internal static partial class Program
+{
+    internal sealed partial class DesktopLibrary
+    {
+        readonly Button profiles = new() { Text = "Profiles", AutoSize = true, Enabled = false };
+
+        async Task OpenProfiles()
+        {
+            if (busy || selected is not { } game) return;
+            busy = true;
+            add.Enabled = false;
+            ShowSelection("Checking profile compatibility…");
+            try
+            {
+                var build = await ProfileBuild(game.Executable);
+                if (IsDisposed) return;
+                using var dialog = new DesktopProfiles(game, build, Path.Combine(DataRoot, "profiles"));
+                dialog.ShowDialog(this);
+                ShowSelection();
+            }
+            catch (Exception error) when (IsLibraryError(error))
+            {
+                if (!IsDisposed) ShowError(error);
+            }
+            finally
+            {
+                busy = false;
+                if (!IsDisposed)
+                {
+                    add.Enabled = true;
+                    profiles.Enabled = edit.Enabled = launch.Enabled = selected != null;
+                }
+            }
+        }
+    }
+
+    static async Task<string> ProfileBuild(string executable)
+    {
+        var (exit, text) = await Query("inspect", "--game-exe", executable, "--format", "json");
+        using var document = JsonDocument.Parse(text);
+        var report = document.RootElement;
+        if (exit != 0 || report.GetProperty("schema_version").GetInt32() != 1 ||
+            report.GetProperty("command").GetString() != "inspect" ||
+            !report.GetProperty("evidence_complete").GetBoolean() ||
+            !report.GetProperty("selected_executable").TryGetProperty("sha256", out var digest) ||
+            digest.GetString() is not { } hash || !ProfileStore.ValidHash(hash))
+            throw new IOException("Profile packages require complete inspection of the selected game build.");
+        return hash;
+    }
+
+    internal sealed class DesktopProfiles : Form
+    {
+        readonly record struct SettingDisplayKey(string Name, string Key, string SourceKey);
+
+        static readonly SettingDisplayKey[] LiveSettingKeys = BuildSettingDisplayKeys(ApplyRequirement.Live);
+        static readonly SettingDisplayKey[] RestartSettingKeys = BuildSettingDisplayKeys(ApplyRequirement.Restart);
+
+        static SettingDisplayKey[] BuildSettingDisplayKeys(ApplyRequirement requirement)
+        {
+            var list = new List<SettingDisplayKey>();
+            foreach (var setting in ProfileModel.Settings.Values)
+            {
+                if (setting.Apply == requirement)
+                {
+                    var key = setting.Name.Replace('.', '_');
+                    list.Add(new(setting.Name, key, key + "_source"));
+                }
+            }
+            return list.ToArray();
+        }
+
+        const string ConvertedSetting = "OpenXR_ResolutionScale";
+        readonly LibraryGame game;
+        readonly string build, root;
+        readonly FlowLayoutPanel commands = new() { Dock = DockStyle.Top, AutoSize = true };
+        readonly TextBox details = new() { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
+        readonly TextBox rollbackId = new() { Width = 430, AccessibleName = "Rollback ID", PlaceholderText = "Rollback ID" };
+        readonly Label notice = new() { AutoSize = true, Dock = DockStyle.Bottom };
+        string? sharedProfile;
+        bool pending;
+
+        internal DesktopProfiles(LibraryGame game, string build, string root)
+        {
+            this.game = game;
+            this.build = build;
+            this.root = root;
+            Text = "Profiles · " + Display(Path.GetFileNameWithoutExtension(game.Executable));
+            StartPosition = FormStartPosition.CenterParent;
+            ClientSize = new(760, 460);
+            MinimumSize = new(620, 360);
+            Controls.Add(details);
+            Controls.Add(notice);
+            Controls.Add(commands);
+            Add("Review", Review);
+            Add("Import", Import);
+            Add("Export shared", Export);
+            Add("Convert UEVR", Convert);
+            Add("Rollback", Rollback);
+            commands.Controls.Add(rollbackId);
+            Shown += async (_, _) => await Perform(Review);
+            FormClosing += (_, args) => args.Cancel = pending;
+        }
+
+        void Add(string label, Func<Task> operation)
+        {
+            var button = new Button { Text = label, AutoSize = true };
+            button.Click += async (_, _) => await Perform(operation);
+            commands.Controls.Add(button);
+        }
+
+        async Task Perform(Func<Task> operation)
+        {
+            if (pending) return;
+            pending = true;
+            commands.Enabled = false;
+            notice.Text = "";
+            try { await operation(); }
+            catch (Exception error) when (DesktopLibrary.IsLibraryError(error))
+            {
+                notice.Text = Display(error.Message);
+            }
+            finally
+            {
+                pending = false;
+                commands.Enabled = true;
+            }
+        }
+
+        async Task<Dictionary<string, string>> Profile(string operation, string[] options, bool useStore = true)
+        {
+            string[] scope = useStore ? ["--storage-root", root] : [];
+            var (exit, text) = await Query(["profile", operation, "--game-id", game.GameId, "--build-sha256", build, .. scope, .. options]);
+            var result = FlatYaml.Parse(text);
+            if (exit != 0) throw new IOException(result.GetValueOrDefault("error", "Profile operation refused."));
+            if (result.GetValueOrDefault("schema_version") != "1" || result.GetValueOrDefault("game_id") != game.GameId ||
+                result.GetValueOrDefault("operation") != operation || result.GetValueOrDefault("runtime_applied") != "false")
+                throw new IOException("Unexpected profile receipt.");
+            return result;
+        }
+
+        async Task Review()
+        {
+            var profile = await Profile("resolve", []);
+            sharedProfile = profile.GetValueOrDefault("shared_profile");
+            var lines = new List<string> {
+                "Selected launch profile for " + Display(Path.GetFileName(game.Executable)),
+                "Shared profile: " + Display(sharedProfile ?? "absent"),
+                "Personal revision: " + Display(profile["personal_revision"])
+            };
+            lines.Add("");
+            lines.Add("Live");
+            foreach (var item in LiveSettingKeys)
+                lines.Add(Display($"{item.Name}: {profile[item.Key]} ({profile[item.SourceKey]})"));
+            lines.Add("");
+            lines.Add("Requires game restart");
+            foreach (var item in RestartSettingKeys)
+                lines.Add(Display($"{item.Name}: {profile[item.Key]} ({profile[item.SourceKey]})"));
+            details.Lines = lines.ToArray();
+        }
+
+        bool Confirm(string title, string summary)
+        {
+            using var review = new Form {
+                Text = title, ClientSize = new(680, 340), StartPosition = FormStartPosition.CenterParent,
+                MinimizeBox = false, MaximizeBox = false
+            };
+            var body = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Text = summary };
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft };
+            var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
+            var confirm = new Button { Text = "Confirm", AutoSize = true, DialogResult = DialogResult.OK };
+            actions.Controls.Add(cancel);
+            actions.Controls.Add(confirm);
+            review.Controls.Add(body);
+            review.Controls.Add(actions);
+            review.CancelButton = cancel;
+            review.Shown += (_, _) => cancel.Focus();
+            return review.ShowDialog(this) == DialogResult.OK;
+        }
+        async Task VerifyBuild()
+        {
+            if (await ProfileBuild(game.Executable) != build)
+                throw new IOException("The selected game build changed. Reopen Profiles to review it again.");
+        }
+
+        async Task Import()
+        {
+            using var picker = new OpenFileDialog { Filter = "Profile packages (*.zip)|*.zip", CheckFileExists = true };
+            if (picker.ShowDialog(this) != DialogResult.OK) return;
+            string[] options = ["--archive", picker.FileName];
+            var plan = await Profile("inspect-package", options);
+            if (plan["build_sha256"] != build || plan["package_schema_version"] is not ("1" or "2") ||
+                plan["change"] is not ("install" or "replace" or "unchanged"))
+                throw new IOException("Unexpected package review.");
+            var lines = new List<string> {
+                $"Package: {Display(picker.FileName)}", $"Game: {game.GameId}", $"Build: {build}",
+                $"Shared profile: {Display(plan["shared_profile"])}", $"Operation: {plan["change"]}",
+                "Shared settings only. Personal overrides remain in effect. Running sessions keep their current values."
+            };
+            var incomingKeys = new List<string>();
+            foreach (var key in plan.Keys)
+                if (key.StartsWith("incoming_", StringComparison.Ordinal)) incomingKeys.Add(key);
+            incomingKeys.Sort(StringComparer.Ordinal);
+            foreach (var key in incomingKeys)
+            {
+                var name = key["incoming_".Length..];
+                lines.Add(Display($"{name}: {plan["current_" + name]} → {plan[key]} ({plan[name + "_apply"]})"));
+            }
+            if (plan["package_schema_version"] == "2")
+            {
+                lines.Add("This package can contain executable components. Settings import authorizes no execution.");
+                foreach (var pair in plan)
+                    if (pair.Key.EndsWith("_sha256", StringComparison.Ordinal) || pair.Key == "executable_components")
+                        lines.Add(Display($"{pair.Key}: {pair.Value}"));
+            }
+            else if (plan["executable_components"] != "none") throw new IOException("Unexpected executable package contents.");
+            details.Lines = lines.ToArray();
+            if (plan["change"] == "unchanged") { notice.Text = "Shared settings already match."; return; }
+            if (!Confirm("Import shared settings", string.Join(Environment.NewLine, lines))) return;
+            await VerifyBuild();
+            var receipt = await Profile("import", [..options, "--expected-plan", plan["plan_sha256"]]);
+            if (receipt["config_sha256"] != plan["config_sha256"] || receipt["shared_profile"] != plan["shared_profile"] ||
+                plan["package_schema_version"] == "2" && (receipt["package_sha256"] != plan["package_sha256"] ||
+                    receipt["execution_authorized"] != "false"))
+                throw new IOException("Unexpected import receipt. Review installed settings before retrying.");
+            if (receipt.TryGetValue("rollback_id", out var id)) rollbackId.Text = id;
+            await Review();
+            notice.Text = "Shared settings imported.";
+        }
+
+        async Task Export()
+        {
+            using var picker = new SaveFileDialog { Filter = "Profile packages (*.zip)|*.zip", DefaultExt = "zip", AddExtension = true };
+            if (picker.ShowDialog(this) != DialogResult.OK ||
+                !Confirm("Export shared settings", $"Create a settings package at {Display(picker.FileName)}?")) return;
+            await VerifyBuild();
+            await Profile("export", ["--archive", picker.FileName]);
+            notice.Text = "Shared settings package created.";
+        }
+
+        async Task Convert()
+        {
+            using var source = new OpenFileDialog { Filter = "UEVR configuration (*.txt;*.ini)|*.txt;*.ini|All files (*.*)|*.*",
+                CheckFileExists = true };
+            if (source.ShowDialog(this) != DialogResult.OK) return;
+            using var target = new SaveFileDialog { Filter = "Profile packages (*.zip)|*.zip", DefaultExt = "zip", AddExtension = true };
+            if (target.ShowDialog(this) != DialogResult.OK) return;
+            var profile = await Profile("resolve", []);
+            var installed = profile.GetValueOrDefault("shared_profile");
+            var id = installed is null or "absent" ? game.GameId["assigned:".Length..] : installed;
+            string[] options = ["--profile-id", id, "--uevr-config", source.FileName, "--select-setting", ConvertedSetting,
+                "--archive", target.FileName];
+            var plan = await Profile("inspect-uevr", options, useStore: false);
+            if (plan["build_sha256"] != build || plan["source_setting"] != ConvertedSetting ||
+                plan["executable_components"] != "none") throw new IOException("Unexpected conversion review.");
+            var summary = $"Source: {Display(source.FileName)}\nZIP: {Display(target.FileName)}\n" +
+                $"{ConvertedSetting} → {Display(plan["target_setting"])} = {Display(plan["target_value"])}\n" +
+                $"Excluded settings: {Display(plan["unsupported_settings"])}";
+            details.Text = summary;
+            if (!Confirm("Convert reviewed UEVR setting", summary)) return;
+            await VerifyBuild();
+            var receipt = await Profile("convert-uevr", [..options, "--expected-plan", plan["plan_sha256"]], useStore: false);
+            if (receipt["plan_sha256"] != plan["plan_sha256"] || receipt["config_sha256"] != plan["config_sha256"])
+                throw new IOException("Unexpected conversion receipt. Inspect the ZIP before retrying.");
+            notice.Text = "Settings package created. Use Import to review and install it.";
+        }
+
+        async Task Rollback()
+        {
+            var id = rollbackId.Text.Trim();
+            if (!ProfileStore.ValidHash(id)) throw new ArgumentException("Enter the rollback ID from the import receipt.");
+            if (!Confirm("Restore previous shared settings",
+                $"Restore the shared settings for {Display(Path.GetFileName(game.Executable))} using rollback ID {id}?")) return;
+            await VerifyBuild();
+            var receipt = await Profile("rollback", ["--rollback-id", id]);
+            if (receipt["rollback_id"] != id || receipt["build_sha256"] != build) throw new IOException("Unexpected rollback receipt.");
+            await Review();
+            notice.Text = "Previous shared settings restored.";
+        }
+    }
+}
+#endif

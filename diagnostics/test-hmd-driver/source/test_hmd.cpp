@@ -9,6 +9,7 @@
 #include <sstream>
 #include <string>
 #include "test_hands.h"
+#include "vsync_clock.h"
 
 namespace {
 constexpr char kSerial[] = "unityvr-diagnostic-simulated-hmd-001";
@@ -40,6 +41,7 @@ class SimulatedHmd final : public vr::ITrackedDeviceServerDriver, public vr::IVR
     std::string last_line_;
     std::wstring privatePose_;
     DisplayProfile display{1024,1024,90,64,0,"DIAGNOSTIC SIMULATED HMD"};
+    ugevr::test_hmd::VsyncClock vsync_;
 public:
     bool Configure(bool record) {
         privatePose_.clear();
@@ -87,13 +89,26 @@ public:
             vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD requested five degrees outward per eye.");
         }
         vr::VRServerDriverHost()->SetDisplayEyeToHead(index_,left,right);
+        if(!vsync_.Start(display.hz,
+            [](double offsetSeconds) {
+                if(auto* host=vr::VRServerDriverHost()) host->VsyncEvent(offsetSeconds);
+            },
+            []() {
+                auto* host=vr::VRServerDriverHost();
+                return !host || host->IsExiting();
+            })) {
+            vsync_.Stop();
+            index_=vr::k_unTrackedDeviceIndexInvalid;
+            vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD failed to start vsync clock.");
+            return vr::VRInitError_Driver_Failed;
+        }
         vr::VRDriverLog()->Log(privatePose_.empty()
             ? "DIAGNOSTIC SIMULATED HMD activated. Pose file: " TEST_HMD_POSE_PATH
             : "DIAGNOSTIC SIMULATED HMD activated. Pose file: private VR_CONFIG_PATH pose.txt");
         RunFrame(false);
         return vr::VRInitError_None;
     }
-    void Deactivate() override { index_=vr::k_unTrackedDeviceIndexInvalid; }
+    void Deactivate() override { vsync_.Stop(); index_=vr::k_unTrackedDeviceIndexInvalid; }
     void EnterStandby() override {}
     void* GetComponent(const char* name) override {
         return name && std::strcmp(name,vr::IVRDisplayComponent_Version)==0 ? static_cast<vr::IVRDisplayComponent*>(this):nullptr;

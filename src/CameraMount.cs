@@ -23,14 +23,24 @@ namespace Ugevr
     public sealed class CameraMount
     {
         static readonly HashSet<Camera> borrowedCameras = new HashSet<Camera>();
+        static readonly string TransformTypeName = typeof(Transform).AssemblyQualifiedName;
+        static readonly string[] PathKeys = BuildPathKeys();
         readonly Thread thread;
         readonly AuthoringBrowser browser;
         readonly string game, build;
         readonly string selectorRole;
         readonly long selectorRevision, mountRevision;
+        readonly string selectorRevisionText, mountRevisionText;
         readonly AuthoringSelector selector;
         readonly RigidPose calibration;
         readonly Func<IDictionary<string, string>> loadSelector, loadMount;
+
+        static string[] BuildPathKeys()
+        {
+            var keys = new string[AuthoringSelector.MaxDepth];
+            for (int i = 0; i < keys.Length; ++i) keys[i] = "path_" + Number(i);
+            return keys;
+        }
         AuthoringHandle attached;
         long lastFrame = -1;
         bool retired, composing, rendering;
@@ -63,6 +73,8 @@ namespace Ugevr
             this.selectorRole = selectorRole;
             selectorRevision = expectedSelectorRevision;
             mountRevision = expectedMountRevision;
+            selectorRevisionText = Number(expectedSelectorRevision);
+            mountRevisionText = Number(expectedMountRevision);
             selector = ReadSelector(reviewedSelector);
             calibration = ReadMount(reviewedMount);
             loadSelector = loadCurrentSelector;
@@ -286,7 +298,7 @@ namespace Ugevr
         {
             try
             {
-                if (selector.Matches(ReadSelector(loadSelector())))
+                if (MatchesSelector(loadSelector()))
                 {
                     var current = ReadMount(loadMount());
                     if (calibration.Position.Equals(current.Position) &&
@@ -306,10 +318,18 @@ namespace Ugevr
             return false;
         }
 
+        bool MatchesSelector(IDictionary<string, string> values)
+        {
+            RequireIdentity(values);
+            if (Get(values, "revision") != selectorRevisionText)
+                throw new FormatException("Stale mount selector revision.");
+            return MatchesTarget(values, selectorRole == null ? 7 : 8, selector);
+        }
+
         AuthoringSelector ReadSelector(IDictionary<string, string> values)
         {
             RequireIdentity(values);
-            if (Get(values, "revision") != Number(selectorRevision))
+            if (Get(values, "revision") != selectorRevisionText)
                 throw new FormatException("Stale mount selector revision.");
             return ReadTarget(values, selectorRole == null ? 7 : 8);
         }
@@ -318,15 +338,16 @@ namespace Ugevr
         {
             RequireIdentity(values);
             if (Get(values, "kind") != "camera_mount" ||
-                Get(values, "selector_revision") != Number(selectorRevision) ||
-                Get(values, "revision") != Number(mountRevision) ||
-                !selector.Matches(ReadTarget(values, selectorRole == null ? 11 : 12)))
+                Get(values, "selector_revision") != selectorRevisionText ||
+                Get(values, "revision") != mountRevisionText ||
+                !MatchesTarget(values, selectorRole == null ? 11 : 12, selector))
                 throw new FormatException("Saved camera mount does not match the reviewed selection.");
-            var p = Vector(Get(values, "offset_world"), 3);
-            var q = Vector(Get(values, "rotation_xyzw"), 4);
-            if (Math.Abs(q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3] - 1) > .000001)
+            double px, py, pz, qx, qy, qz, qw;
+            ParseVector3(Get(values, "offset_world"), out px, out py, out pz);
+            ParseVector4(Get(values, "rotation_xyzw"), out qx, out qy, out qz, out qw);
+            if (Math.Abs(qx*qx + qy*qy + qz*qz + qw*qw - 1) > .000001)
                 throw new FormatException("Mount calibration rotation must have unit length.");
-            return new RigidPose(new Position(p[0], p[1], p[2]), new Orientation(q[0], q[1], q[2], q[3]));
+            return new RigidPose(new Position(px, py, pz), new Orientation(qx, qy, qz, qw));
         }
 
         void RequireIdentity(IDictionary<string, string> values)
@@ -337,6 +358,30 @@ namespace Ugevr
                 throw new FormatException("Camera mount game or build identity differs.");
         }
 
+        static bool MatchesTarget(IDictionary<string, string> values, int fixedFields, AuthoringSelector expected)
+        {
+            string countText = Get(values, "path_count");
+            int count;
+            string component = Get(values, "component_type");
+            if (!int.TryParse(countText, NumberStyles.None, CultureInfo.InvariantCulture, out count) ||
+                count < 1 || count > AuthoringSelector.MaxDepth || countText != Number(count) ||
+                values.Count != fixedFields + count ||
+                (component != "" && component != TransformTypeName))
+                throw new FormatException("Expected an exact GameObject or built-in Transform mount selector.");
+            string sceneName = Get(values, "scene_name");
+            if (string.IsNullOrEmpty(sceneName) || sceneName.Length > AuthoringSelector.MaxText)
+                throw new ArgumentException("Invalid scene, path or component type.");
+            bool matches = expected.Matches(sceneName, component == "" ? null : component, count);
+            for (int i = 0; i < count; ++i)
+            {
+                string segment = Get(values, PathKeys[i]);
+                if (segment.Length > AuthoringSelector.MaxText)
+                    throw new ArgumentException("Invalid path segment.");
+                if (matches && segment != expected.Segment(i)) matches = false;
+            }
+            return matches;
+        }
+
         static AuthoringSelector ReadTarget(IDictionary<string, string> values, int fixedFields)
         {
             string countText = Get(values, "path_count");
@@ -345,10 +390,10 @@ namespace Ugevr
             if (!int.TryParse(countText, NumberStyles.None, CultureInfo.InvariantCulture, out count) ||
                 count < 1 || count > AuthoringSelector.MaxDepth || countText != Number(count) ||
                 values.Count != fixedFields + count ||
-                (component != "" && component != typeof(Transform).AssemblyQualifiedName))
+                (component != "" && component != TransformTypeName))
                 throw new FormatException("Expected an exact GameObject or built-in Transform mount selector.");
             var path = new string[count];
-            for (int i = 0; i < count; ++i) path[i] = Get(values, "path_" + Number(i));
+            for (int i = 0; i < count; ++i) path[i] = Get(values, PathKeys[i]);
             return new AuthoringSelector(Get(values, "scene_name"), path, component == "" ? null : component);
         }
 
@@ -376,16 +421,37 @@ namespace Ugevr
                    Math.Abs(p.Z) <= float.MaxValue;
         }
 
-        static double[] Vector(string value, int length)
+        static double ParseComponent(string value, int start, int length)
         {
-            var parts = value.Split(',');
-            if (parts.Length != length) throw new FormatException("Wrong mount calibration vector length.");
-            var result = new double[length];
-            for (int i = 0; i < length; ++i)
-                if (!double.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out result[i]) ||
-                    !(Math.Abs(result[i]) <= float.MaxValue))
-                    throw new FormatException("Invalid mount calibration number.");
-            return result;
+            double parsed;
+            if (!double.TryParse(value.Substring(start, length), NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) ||
+                !(Math.Abs(parsed) <= float.MaxValue))
+                throw new FormatException("Invalid mount calibration number.");
+            return parsed;
+        }
+
+        static void ParseVector3(string value, out double x, out double y, out double z)
+        {
+            int c1 = value.IndexOf(',');
+            int c2 = c1 >= 0 ? value.IndexOf(',', c1 + 1) : -1;
+            if (c1 < 0 || c2 < 0 || value.IndexOf(',', c2 + 1) >= 0)
+                throw new FormatException("Wrong mount calibration vector length.");
+            x = ParseComponent(value, 0, c1);
+            y = ParseComponent(value, c1 + 1, c2 - c1 - 1);
+            z = ParseComponent(value, c2 + 1, value.Length - c2 - 1);
+        }
+
+        static void ParseVector4(string value, out double x, out double y, out double z, out double w)
+        {
+            int c1 = value.IndexOf(',');
+            int c2 = c1 >= 0 ? value.IndexOf(',', c1 + 1) : -1;
+            int c3 = c2 >= 0 ? value.IndexOf(',', c2 + 1) : -1;
+            if (c1 < 0 || c2 < 0 || c3 < 0 || value.IndexOf(',', c3 + 1) >= 0)
+                throw new FormatException("Wrong mount calibration vector length.");
+            x = ParseComponent(value, 0, c1);
+            y = ParseComponent(value, c1 + 1, c2 - c1 - 1);
+            z = ParseComponent(value, c2 + 1, c3 - c2 - 1);
+            w = ParseComponent(value, c3 + 1, value.Length - c3 - 1);
         }
     }
 }

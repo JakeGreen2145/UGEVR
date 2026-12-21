@@ -53,6 +53,17 @@ class Program
             Console.WriteLine("Eye culling checks passed: " + checks);
             return;
         }
+        if (args.Length == 1 && args[0] == "--srp-coordinator")
+        {
+            SrpCoordinatorRuntimeHostChecks.Run(Assert);
+            SrpVolumePostFxChecks.Run(Assert);
+            SrpLightFingerprintAndShadowSinkChecks.Run(Assert);
+            SrpBuiltInAndRendererFeatureChecks.Run(Assert);
+            SrpCoordinatorDiagnosticsChecks.Run(Assert);
+            SrpCombinedPostFxRescanChecks.Run(Assert);
+            Console.WriteLine("SRP coordinator, volume, light/shadow, Built-in, renderer-feature & diagnostics checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--eye-target-recovery")
         {
             EyeTargetRecoveryChecks.Run(Assert);
@@ -163,6 +174,13 @@ class Program
         CameraLifetimeChecks.Run(Assert);
         BaseMotionChecks();
         EyeCullingChecks.Run(Assert);
+        SrpCoordinatorRuntimeHostChecks.Run(Assert);
+        SrpVolumePostFxChecks.Run(Assert);
+        SrpLightFingerprintAndShadowSinkChecks.Run(Assert);
+        SrpBuiltInAndRendererFeatureChecks.Run(Assert);
+        SrpCoordinatorDiagnosticsChecks.Run(Assert);
+        SrpCombinedPostFxRescanChecks.Run(Assert);
+        NativeInputCoordinatorBridgeChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
         CooperativeHudConfirmChecks.Run(Assert);

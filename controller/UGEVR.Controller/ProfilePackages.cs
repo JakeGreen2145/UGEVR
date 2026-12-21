@@ -12,13 +12,34 @@ internal static partial class ProfilePackages
     const string Config = "config.txt";
     static readonly UTF8Encoding Utf8 = new(false, true);
 
-    static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
-    static string Hash(string text) => Hash(Utf8.GetBytes(text));
+    static string Hash(ReadOnlySpan<byte> bytes)
+    {
+        Span<byte> digest = stackalloc byte[32];
+        SHA256.HashData(bytes, digest);
+        return Convert.ToHexStringLower(digest);
+    }
+
+    static string Hash(string text)
+    {
+        int maxBytes = Utf8.GetMaxByteCount(text.Length);
+        if (maxBytes <= 512)
+        {
+            Span<byte> utf8 = stackalloc byte[512];
+            int written = Utf8.GetBytes(text, utf8);
+            return Hash(utf8[..written]);
+        }
+        return Hash(Utf8.GetBytes(text).AsSpan());
+    }
 
     sealed record Package(Dictionary<string, string> Metadata, string Settings, Component[]? Components = null,
         string? ArchiveDigest = null, string? ArchiveLayout = null)
     {
-        public string Digest => Hash(Settings);
+        string? cachedDigest;
+        string? cachedDigestSettings;
+
+        public string Digest => ReferenceEquals(cachedDigestSettings, Settings)
+            ? cachedDigest!
+            : (cachedDigest = Hash(cachedDigestSettings = Settings));
 
         public byte[] ManifestBytes()
         {
@@ -35,13 +56,15 @@ internal static partial class ProfilePackages
             return Utf8.GetBytes(FlatYaml.Encode(manifest));
         }
 
-        public byte[] Encode()
+        public byte[] Encode() => Encode(ManifestBytes(), Utf8.GetBytes(Settings));
+
+        public byte[] Encode(byte[] manifestBytes, byte[] configBytes)
         {
             using var buffer = new MemoryStream();
             using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
             {
-                Write(zip, Manifest, ManifestBytes());
-                Write(zip, Config, Utf8.GetBytes(Settings));
+                Write(zip, Manifest, manifestBytes);
+                Write(zip, Config, configBytes);
                 if (Components != null)
                     foreach (var component in Components)
                         Write(zip, ComponentPaths[component.Kind], component.Bytes);
@@ -116,10 +139,12 @@ internal static partial class ProfilePackages
         var package = new Package(Identity(store, identity["shared_profile"], build), ProfileModel.Serialize(settings),
             components, components == null ? null : Hash(bytes));
         if (package.Digest != digest) throw new FormatException("Profile settings hash mismatch.");
-        if (bytes.AsSpan().SequenceEqual(package.Encode())) return package;
+        var canonicalManifest = package.ManifestBytes();
+        var canonicalConfig = Utf8.GetBytes(package.Settings);
+        if (bytes.AsSpan().SequenceEqual(package.Encode(canonicalManifest, canonicalConfig))) return package;
         if (version == "2") throw new FormatException("Expected an unmodified controller v2 profile ZIP.");
-        if (!manifestBytes.AsSpan().SequenceEqual(package.ManifestBytes()) ||
-            !configBytes.AsSpan().SequenceEqual(Utf8.GetBytes(package.Settings)))
+        if (!manifestBytes.AsSpan().SequenceEqual(canonicalManifest) ||
+            !configBytes.AsSpan().SequenceEqual(canonicalConfig))
             throw new FormatException("Repacked settings require canonical manifest and config payloads.");
         ValidateSettingsEnvelope(bytes, zip, manifestEntry, manifestBytes, configEntry, configBytes, root);
         return package with { ArchiveDigest = Hash(bytes), ArchiveLayout = root.Length == 0 ? "flat" : "single-root" };
@@ -216,8 +241,12 @@ internal static partial class ProfilePackages
                 throw new FormatException($"No differing installed shared value for {key}. Inspect again.");
             values[key] = value;
         }
-        bool unchanged = current.Values.Count == values.Count &&
-            values.All(pair => current.Values.GetValueOrDefault(pair.Key) == pair.Value);
+        bool unchanged = current.Values.Count == values.Count;
+        if (unchanged)
+        {
+            foreach (var pair in values)
+                if (current.Values.GetValueOrDefault(pair.Key) != pair.Value) { unchanged = false; break; }
+        }
         var result = package with
         {
             Settings = unchanged ? previous : ProfileModel.Serialize(new(checked(current.Revision + 1), values))
@@ -337,6 +366,30 @@ internal static partial class ProfilePackages
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var unsupported = new List<string>();
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        static bool IsValidUevrKey(string name)
+        {
+            if (name.Length is 0 or > 128) return false;
+            for (int j = 0; j < name.Length; j++)
+            {
+                char c = name[j];
+                if (!char.IsAsciiLetterOrDigit(c) && c is not ('_' or '.' or '-')) return false;
+            }
+            return true;
+        }
+        static bool ContainsControl(string text)
+        {
+            for (int j = 0; j < text.Length; j++)
+                if (char.IsControl(text[j])) return true;
+            return false;
+        }
+        static bool IsDecimalToken(string text)
+        {
+            if (text.Length == 0) return false;
+            for (int j = 0; j < text.Length; j++)
+                if (!char.IsAsciiDigit(text[j]) && text[j] != '.') return false;
+            return true;
+        }
+
         var lines = Utf8.GetString(bytes).Split('\n');
         for (int i = 0; i < lines.Length; i++)
         {
@@ -344,7 +397,7 @@ internal static partial class ProfilePackages
             if (line.Length == 0) continue;
             var equal = line.IndexOf('=');
             var name = equal < 0 ? "" : line[..equal];
-            if (name.Length is 0 or > 128 || name.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '.' or '-')))
+            if (!IsValidUevrKey(name))
                 throw new FormatException($"Unsupported UEVR config syntax on line {i + 1}. Expected a flat key=value entry.");
             if (!seen.Add(name))
                 throw new FormatException($"Conflicting duplicate UEVR setting on line {i + 1}: {name}.");
@@ -353,12 +406,12 @@ internal static partial class ProfilePackages
             {
                 if (selected == null)
                     throw new FormatException($"Unsupported UEVR setting on line {i + 1}: {name}.");
-                if (value.Length == 0 || value.Any(char.IsControl))
+                if (value.Length == 0 || ContainsControl(value))
                     throw new FormatException($"Malformed UEVR value on line {i + 1}: {name}.");
                 unsupported.Add(name);
                 continue;
             }
-            if (value.Length == 0 || value.Any(c => !char.IsAsciiDigit(c) && c != '.'))
+            if (!IsDecimalToken(value))
                 throw new FormatException($"Invalid {key} on line {i + 1}. Expected an invariant decimal.");
             try { values.Add(target, ProfileModel.Validate(target, value)); }
             catch (ArgumentException error)
@@ -369,7 +422,7 @@ internal static partial class ProfilePackages
         if (values.Count == 0) throw new FormatException($"UEVR config must contain {key}.");
 
         var package = new Package(metadata, ProfileModel.Serialize(new ProfileLayer(0, values)));
-        var sourceHash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        var sourceHash = Hash(bytes);
         var planFields = new Dictionary<string, string>
         {
             ["operation"] = "uevr-conversion-v1", ["source_sha256"] = sourceHash,
@@ -396,17 +449,27 @@ internal static partial class ProfilePackages
         {
             output["archive_path"] = destination!;
             output["unsupported_count"] = unsupported.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            output["unsupported_settings"] = string.Join(", ", unsupported.Order(StringComparer.Ordinal));
+            unsupported.Sort(StringComparer.Ordinal);
+            output["unsupported_settings"] = string.Join(", ", unsupported);
         }
     }
 
     public static void Run(ProfileStore store, string action, string archive, string build,
         Dictionary<string, string> output, string? expected, string? keepShared, Options options)
     {
-        var keep = keepShared == null ? [] : keepShared.Split(',').Order(StringComparer.Ordinal).ToArray();
-        if (keep.Any(key => !ProfileModel.Settings.ContainsKey(key)) ||
-            keep.Distinct(StringComparer.Ordinal).Count() != keep.Length)
-            throw new ArgumentException("--keep-shared requires distinct canonical setting names separated by commas.");
+        string[] keep;
+        if (keepShared == null) keep = [];
+        else
+        {
+            keep = keepShared.Split(',');
+            Array.Sort(keep, StringComparer.Ordinal);
+            for (int i = 0; i < keep.Length; i++)
+            {
+                if (!ProfileModel.Settings.ContainsKey(keep[i]) ||
+                    (i > 0 && string.Equals(keep[i], keep[i - 1], StringComparison.Ordinal)))
+                    throw new ArgumentException("--keep-shared requires distinct canonical setting names separated by commas.");
+            }
+        }
         if (keep.Length != 0 && action == "import" && expected == null)
             throw new ArgumentException("Keeping shared settings requires --expected-plan from inspect-package.");
         var path = ArchivePath(archive);

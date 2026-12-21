@@ -28,6 +28,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11DepthStencilState> write;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> scratch;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sample;
+    DXGI_FORMAT scratchFormat = DXGI_FORMAT_UNKNOWN;
+    UINT scratchWidth = 0, scratchHeight = 0;
 };
 
 // One per running generation. Never cache a Unity eye or runtime image.
@@ -47,6 +49,8 @@ private:
     bool byteCopy = false;
     bool repack = false;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> packed;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> packedRtvs[2];
+    UINT packedWidth = 0, packedHeight = 0;
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vertex;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> pixel;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> deferred;
@@ -59,6 +63,6 @@ bool MatchesStorage(DXGI_FORMAT storage, DXGI_FORMAT negotiated) noexcept;
 [[nodiscard]] TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice,
     ID3D11Texture2D* left, ID3D11Texture2D* right, ID3D11Texture2D* waitedImage,
     EyeEncoding encoding = EyeEncoding::Typed, DXGI_FORMAT negotiated = DXGI_FORMAT_UNKNOWN,
-    SrgbTransfer* conversion = nullptr) noexcept;
+    SrgbTransfer* conversion = nullptr, bool runtimeSharedColorCopy = false) noexcept;
 
 }

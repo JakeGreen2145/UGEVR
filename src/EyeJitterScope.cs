@@ -7,28 +7,54 @@ namespace Ugevr
     // length, depth mapping or obliqueness is not a jitter sample.
     internal sealed class EyeJitterScope : IDisposable
     {
-        readonly Camera camera;
-        readonly Matrix4x4 desktop;
-        readonly float dx,dy;
+        Camera camera;
+        readonly Camera.CameraCallback observeCallback;
+        Matrix4x4 desktop;
+        float dx,dy;
         Matrix4x4 stable,jittered;
         bool watching,changed,borrowed,disposed;
         int callbacks;
 
+        internal EyeJitterScope()
+        {
+            observeCallback=Observe;
+            disposed=true;
+        }
+
         public EyeJitterScope(Camera camera,int width,int height)
         {
-            this.camera=camera;
-            int sourceWidth=camera.pixelWidth,sourceHeight=camera.pixelHeight;
+            observeCallback=Observe;
+            Initialize(camera,width,height);
+        }
+
+        internal EyeJitterScope Begin(Camera camera,int width,int height)
+        {
+            if(!disposed) throw new InvalidOperationException("An eye jitter pass cannot overlap.");
+            Initialize(camera,width,height);
+            return this;
+        }
+
+        void Initialize(Camera targetCamera,int width,int height)
+        {
+            int sourceWidth=targetCamera.pixelWidth,sourceHeight=targetCamera.pixelHeight;
             if(sourceWidth<=0 || sourceHeight<=0 || width<=0 || height<=0)
                 throw new InvalidOperationException("Projection jitter requires positive desktop and eye dimensions.");
-            desktop=camera.nonJitteredProjectionMatrix;
-            var sample=camera.projectionMatrix;
-            RequirePerspective(desktop);
+            var baseMatrix=targetCamera.nonJitteredProjectionMatrix;
+            var sample=targetCamera.projectionMatrix;
+            RequirePerspective(baseMatrix);
             RequirePerspective(sample);
             for(int i=0;i<16;i++)
-                if(i!=8 && i!=9 && desktop[i]!=sample[i])
+                if(i!=8 && i!=9 && baseMatrix[i]!=sample[i])
                     throw new InvalidOperationException("Desktop projection differs outside the two perspective jitter terms.");
-            dx=Scale(sample[0,2],desktop[0,2],sourceWidth,width);
-            dy=Scale(sample[1,2],desktop[1,2],sourceHeight,height);
+            dx=Scale(sample[0,2],baseMatrix[0,2],sourceWidth,width);
+            dy=Scale(sample[1,2],baseMatrix[1,2],sourceHeight,height);
+            camera=targetCamera;
+            desktop=baseMatrix;
+            watching=false;
+            changed=false;
+            borrowed=false;
+            disposed=false;
+            callbacks=0;
         }
 
         static float Scale(float sample,float baseline,int source,int target)
@@ -69,7 +95,7 @@ namespace Ugevr
             camera.nonJitteredProjectionMatrix=stable;
             callbacks=0;
             changed=false;
-            Camera.onPreRender+=Observe;
+            Camera.onPreRender+=observeCallback;
             watching=true;
         }
 
@@ -92,7 +118,7 @@ namespace Ugevr
         void Stop()
         {
             if(!watching) return;
-            Camera.onPreRender-=Observe;
+            Camera.onPreRender-=observeCallback;
             watching=false;
         }
 
@@ -111,6 +137,8 @@ namespace Ugevr
             Stop();
             // CameraState restores the regular projection first.
             if(borrowed && camera!=null) camera.nonJitteredProjectionMatrix=desktop;
+            camera=null;
+            borrowed=false;
         }
     }
 }

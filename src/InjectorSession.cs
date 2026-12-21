@@ -23,10 +23,18 @@ namespace Ugevr
     // Flat protocol only. No YAML library, dynamic code, file inclusion or object binding.
     public sealed class InjectorSession
     {
+        static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
+        static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
         internal EngineCallbacks Callbacks { get; set; }
         readonly string directory;
+        readonly string commandPath;
+        readonly string statusPath;
         readonly string runId;
+        readonly string processIdText;
         readonly int processId;
+        byte[] commandBuffer;
+        string lastIgnoredCommand;
+        long lastIgnoredRevision;
         DateTime nextPoll = DateTime.MinValue, nextStatus = DateTime.MinValue;
         public long AcknowledgedRevision;
         long cancelledRevision;
@@ -112,6 +120,7 @@ namespace Ugevr
         public string LastError = "";
         // Terminal setup failure survives warning replacement and command acknowledgments.
         public string InitializationError = "";
+        internal QuickProfileClient QuickProfiles { get; private set; }
         public bool Available { get { return directory != null; } }
         public InjectorSession(string runId, string directory, int processId)
         {
@@ -121,7 +130,11 @@ namespace Ugevr
                 throw new ArgumentException("A session needs a GUID and an absolute directory.");
             this.runId = parsed.ToString("D");
             this.directory = Path.GetFullPath(directory);
+            this.commandPath = Path.Combine(this.directory, "command.txt");
+            this.statusPath = Path.Combine(this.directory, "injector-status.yaml");
             this.processId = processId;
+            this.processIdText = processId.ToString(CultureInfo.InvariantCulture);
+            if (Environment.GetEnvironmentVariable("UGEVR_QUICK_PROFILE") == "1") QuickProfiles = new QuickProfileClient(this.directory, this.runId);
             Directory.CreateDirectory(this.directory);
             timeline=new SessionTimeline(this.directory,this.runId,processId);
             string camera = Environment.GetEnvironmentVariable(CameraOffset.EnvironmentKey);
@@ -138,11 +151,10 @@ namespace Ugevr
 
         string ReadCommand()
         {
-            string path=Path.Combine(directory,"command.txt");
-            if (!File.Exists(path)) return null;
-            byte[] bytes=new byte[4097];
+            if (!File.Exists(commandPath)) return null;
+            byte[] bytes = commandBuffer ?? (commandBuffer = new byte[4097]);
             int count=0;
-            using (var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete))
+            using (var input=new FileStream(commandPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete))
             {
                 while (count<bytes.Length)
                 {
@@ -152,7 +164,7 @@ namespace Ugevr
                 }
             }
             if (count>4096) throw new FormatException("Command exceeds 4096 bytes.");
-            return new UTF8Encoding(false,true).GetString(bytes,0,count);
+            return StrictUtf8.GetString(bytes,0,count);
         }
 
         public SessionCommand Poll(DateTime now)
@@ -173,6 +185,8 @@ namespace Ugevr
                     content=ReadCommand();
                 }
                 if (content==null) return null;
+                if (lastIgnoredCommand!=null && String.Equals(content,lastIgnoredCommand,StringComparison.Ordinal) &&
+                    !IsPendingRevision(lastIgnoredRevision)) return null;
                 string[] lines=content.Split('\n');
                 string id = null, revision = null, enabled = null, recenter = null, camera = null;
                 string units=null, tilt=null, panelPlacement=null;
@@ -200,7 +214,8 @@ namespace Ugevr
                 long number;
                 if (!Int64.TryParse(revision, NumberStyles.None, CultureInfo.InvariantCulture, out number) || number <= 0)
                     throw new FormatException("Revision must be a positive integer.");
-                if (!IsPendingRevision(number)) return null;
+                if (!IsPendingRevision(number)) { lastIgnoredCommand=content; lastIgnoredRevision=number; return null; }
+                lastIgnoredCommand=null; lastIgnoredRevision=0;
                 bool active;
                 if (enabled == "true") active=true; else if (enabled == "false") active=false; else throw new FormatException("enabled must be true or false.");
                 if (recenter != null && recenter != "true" && recenter != "position" && recenter != "yaw" && recenter != "height" && recenter != "false"
@@ -263,7 +278,28 @@ namespace Ugevr
             AcknowledgedRevision=command.Revision;
             LastError="";
         }
-        static string Scalar(string value) { return "'" + (value ?? "").Replace("'", "''").Replace("\r", " ").Replace("\n", " ") + "'"; }
+        static string Scalar(string value)
+        {
+            var sb = new StringBuilder((value == null ? 0 : value.Length) + 2);
+            AppendScalar(sb, value);
+            return sb.ToString();
+        }
+        static void AppendScalar(StringBuilder sb, string value)
+        {
+            sb.Append('\'');
+            if (value != null)
+            {
+                for (int i = 0; i < value.Length; ++i)
+                {
+                    char c = value[i];
+                    if (c == '\'') sb.Append("''");
+                    else if (c == '\r' || c == '\n') sb.Append(' ');
+                    else sb.Append(c);
+                }
+            }
+            sb.Append('\'');
+        }
+        readonly StringBuilder statusBuilder = new StringBuilder(1024);
         readonly SessionTimeline timeline;
         internal string CaptureCorrelationJson()
         {
@@ -296,39 +332,52 @@ namespace Ugevr
             timeline.Flush();
             nextStatus=now.AddSeconds(1);
             if (LastError.StartsWith("status: ")) LastError="";
-            string body = "schema_version: 1\nrun_id: " + Scalar(runId) + "\nprocess_id: " + processId.ToString(CultureInfo.InvariantCulture) +
-                "\nunity_version: " + Scalar(unityVersion) + "\nengine_ready: " + engineReady.ToString().ToLowerInvariant() +
-                "\nruntime: 'openvr'\nruntime_ready: " + runtimeReady.ToString().ToLowerInvariant() +
-                "\nrendering_active: " + renderingActive.ToString().ToLowerInvariant() +
-                "\nsubmitted_pairs: " + submittedPairs.ToString(CultureInfo.InvariantCulture) +
-                "\nacknowledged_revision: " + AcknowledgedRevision.ToString(CultureInfo.InvariantCulture) +
-                (cancelledRevision>AcknowledgedRevision ? "\ncancelled_revision: " + cancelledRevision.ToString(CultureInfo.InvariantCulture) : "") +
-                "\nlast_error: " + Scalar(LastError) +
-                "\ninitialization_error: " + Scalar(InitializationError) + "\n";
-            body+=String.Format(CultureInfo.InvariantCulture,
-                "timeline_total: {0}\ntimeline_written: {1}\ntimeline_dropped: {2}\ntimeline_write_failures: {3}\n",
-                timeline.Total,timeline.Written,timeline.Dropped,timeline.Failures);
-            if (Callbacks!=null) body+=Callbacks.Status();
-            if (GameplayInputState!=null) body+="gameplay_input_state: "+Scalar(GameplayInputState)+"\n";
+            var sb = statusBuilder;
+            sb.Length = 0;
+            sb.Append("schema_version: 1\nrun_id: "); AppendScalar(sb, runId);
+            sb.Append("\nprocess_id: ").Append(processIdText)
+              .Append("\nunity_version: "); AppendScalar(sb, unityVersion);
+            sb.Append("\nengine_ready: ").Append(engineReady ? "true" : "false")
+              .Append("\nruntime: 'openvr'\nruntime_ready: ").Append(runtimeReady ? "true" : "false")
+              .Append("\nrendering_active: ").Append(renderingActive ? "true" : "false")
+              .Append("\nsubmitted_pairs: ").Append(submittedPairs.ToString(CultureInfo.InvariantCulture))
+              .Append("\nacknowledged_revision: ").Append(AcknowledgedRevision.ToString(CultureInfo.InvariantCulture));
+            if (cancelledRevision>AcknowledgedRevision)
+                sb.Append("\ncancelled_revision: ").Append(cancelledRevision.ToString(CultureInfo.InvariantCulture));
+            sb.Append("\nlast_error: "); AppendScalar(sb, LastError);
+            sb.Append("\ninitialization_error: "); AppendScalar(sb, InitializationError);
+            sb.Append("\ntimeline_total: ").Append(timeline.Total.ToString(CultureInfo.InvariantCulture))
+              .Append("\ntimeline_written: ").Append(timeline.Written.ToString(CultureInfo.InvariantCulture))
+              .Append("\ntimeline_dropped: ").Append(timeline.Dropped.ToString(CultureInfo.InvariantCulture))
+              .Append("\ntimeline_write_failures: ").Append(timeline.Failures.ToString(CultureInfo.InvariantCulture))
+              .Append('\n');
+            if (Callbacks!=null) sb.Append(Callbacks.Status());
+            if (GameplayInputState!=null) { sb.Append("gameplay_input_state: "); AppendScalar(sb, GameplayInputState); sb.Append('\n'); }
             if (CameraShortcutCount.HasValue)
-                body+="camera_shortcut_count: "+CameraShortcutCount.Value.ToString(CultureInfo.InvariantCulture)+"\n"+
-                    "startup_camera_offset: "+Scalar(startupCamera.ToString())+"\n";
-            if (SpectatorMode != null) body+="spectator_mode: "+Scalar(SpectatorMode)+"\n";
-            body+="panel_placement: "+Scalar(PanelPlacementSettings.FormatDefault(AppliedPanelPlacement))+"\n";
+            {
+                sb.Append("camera_shortcut_count: ").Append(CameraShortcutCount.Value.ToString(CultureInfo.InvariantCulture))
+                  .Append("\nstartup_camera_offset: "); AppendScalar(sb, startupCamera.ToString()); sb.Append('\n');
+            }
+            if (SpectatorMode != null) { sb.Append("spectator_mode: "); AppendScalar(sb, SpectatorMode); sb.Append('\n'); }
+            sb.Append("panel_placement: "); AppendScalar(sb, PanelPlacementSettings.FormatDefault(AppliedPanelPlacement)); sb.Append('\n');
             if (EyeNearClipLimitMeters != null)
-                body+="eye_near_clip_limit_meters: "+Scalar(EyeNearClipLimitMeters)+"\n";
+            { sb.Append("eye_near_clip_limit_meters: "); AppendScalar(sb, EyeNearClipLimitMeters); sb.Append('\n'); }
             if (PoseCompletionWaitMs.HasValue)
-                body+="pose_completion_wait_ms: "+PoseCompletionWaitMs.Value.ToString(CultureInfo.InvariantCulture)+"\n";
-            body+=trackingStatus+liveTrackingStatus+"camera_offset: "+Scalar(AppliedCamera.ToString())+"\n";
+                sb.Append("pose_completion_wait_ms: ").Append(PoseCompletionWaitMs.Value.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append(trackingStatus).Append(liveTrackingStatus)
+              .Append("camera_offset: "); AppendScalar(sb, AppliedCamera.ToString()); sb.Append('\n');
             if (calibrationStatus!=null)
-                body+=calibrationStatus+"calibration_camera_selection: "+
-                    calibrationCameraSelection.ToString(CultureInfo.InvariantCulture)+"\n";
-            if (AppliedGamePreset.Length!=0) body+="game_preset: "+Scalar(AppliedGamePreset)+"\n";
-            if (AppliedRenderPreset.Length!=0) body+="render_preset: "+Scalar(AppliedRenderPreset)+"\n";
+                sb.Append(calibrationStatus).Append("calibration_camera_selection: ")
+                  .Append(calibrationCameraSelection.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            if (AppliedGamePreset.Length!=0) { sb.Append("game_preset: "); AppendScalar(sb, AppliedGamePreset); sb.Append('\n'); }
+            if (AppliedRenderPreset.Length!=0) { sb.Append("render_preset: "); AppendScalar(sb, AppliedRenderPreset); sb.Append('\n'); }
             if (EyeTarget!=null)
-                body+=String.Format(CultureInfo.InvariantCulture,
-                    "render_scale: '{0}'\nrecommended_width: {1}\nrecommended_height: {2}\neye_width: {3}\neye_height: {4}\n",
-                    EyeTarget.Scale,EyeTarget.RecommendedWidth,EyeTarget.RecommendedHeight,EyeTarget.Width,EyeTarget.Height);
+                sb.Append("render_scale: '").Append(EyeTarget.Scale)
+                  .Append("'\nrecommended_width: ").Append(EyeTarget.RecommendedWidth.ToString(CultureInfo.InvariantCulture))
+                  .Append("\nrecommended_height: ").Append(EyeTarget.RecommendedHeight.ToString(CultureInfo.InvariantCulture))
+                  .Append("\neye_width: ").Append(EyeTarget.Width.ToString(CultureInfo.InvariantCulture))
+                  .Append("\neye_height: ").Append(EyeTarget.Height.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            string body = sb.ToString();
             if (Files!=null)
             {
                 string error=Files.Publish(body);
@@ -342,10 +391,10 @@ namespace Ugevr
         }
         void WriteStatus(string body)
         {
-            string destination=Path.Combine(directory,"injector-status.yaml"), temporary=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
+            string destination=statusPath, temporary=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
             try
             {
-                File.WriteAllText(temporary,body,new UTF8Encoding(false));
+                File.WriteAllText(temporary,body,Utf8NoBom);
                 ReplaceStatus(temporary,destination);
             }
             finally { try { if (File.Exists(temporary)) File.Delete(temporary); } catch { } }
@@ -374,6 +423,7 @@ namespace Ugevr
     {
         readonly Func<string> read;
         readonly Action<string> write;
+        readonly WaitCallback readCallback, writeCallback;
         readonly object gate=new object();
         bool reading,writing;
         long maxReadTicks,maxWriteTicks;
@@ -389,6 +439,7 @@ namespace Ugevr
         internal SessionFiles(Func<string> read,Action<string> write)
         {
             this.read=read; this.write=write;
+            readCallback=Read; writeCallback=Write;
         }
 
         internal bool Poll(bool due,out string content)
@@ -403,7 +454,7 @@ namespace Ugevr
                     throw error;
                 }
                 if(!due || reading) return false;
-                reading=ThreadPool.QueueUserWorkItem(Read);
+                reading=ThreadPool.QueueUserWorkItem(readCallback);
                 return reading;
             }
         }
@@ -431,7 +482,7 @@ namespace Ugevr
                 // A newer full heartbeat supersedes an unsent snapshot. Never
                 // let a slow earlier write replace a later acknowledgement.
                 pending=body;
-                if(!writing) writing=ThreadPool.QueueUserWorkItem(Write);
+                if(!writing) writing=ThreadPool.QueueUserWorkItem(writeCallback);
                 if(!writing) return "Cannot queue status writer.";
                 string error=writeError; writeError=null;
                 return error;
@@ -471,6 +522,158 @@ namespace Ugevr
             {
                 if(writing) Monitor.Wait(gate,timeoutMs);
                 return !writing && pending==null && writeError==null;
+            }
+        }
+    }
+    internal sealed class QuickProfileClient
+    {
+        readonly string requestPath, responsePath, run;
+        string pending, digest;
+        DateTime nextPoll, deadline;
+        internal string Status = "REVIEW LIVE";
+        internal string Values = "", ScaleValues = "", SlotValues = "";
+        internal string[] RestartRows { get; private set; }
+        internal bool Pending { get { return pending != null; } }
+        internal bool CanApply { get; private set; }
+        internal bool CanSave { get; private set; }
+        internal bool CanToggle { get; private set; }
+        internal bool CanScaleUp { get; private set; }
+        internal bool CanScaleDown { get; private set; }
+
+        internal QuickProfileClient(string directory, string run)
+        {
+            requestPath = Path.Combine(directory, "quick-profile-request");
+            responsePath = Path.Combine(directory, "quick-profile-response");
+            this.run = run;
+        }
+
+        internal void Send(string action)
+        {
+            if (pending != null || (action == "apply" && !CanApply) || (action == "save" && !CanSave) || (action == "toggle" && !CanToggle) || (action == "slot-next" && !CanToggle) ||
+                (action == "scale-up" && !CanScaleUp) || (action == "scale-down" && !CanScaleDown)) return;
+            var id = Guid.NewGuid().ToString("N");
+            var temp = requestPath + "." + id;
+            try
+            {
+                File.WriteAllText(temp, run + "|" + id + "|" + action + "|" + ((action == "review" || action == "restart") ? "-" : digest));
+                File.Move(temp, requestPath);
+                pending = id;
+                if (action == "restart") RestartRows = null;
+                deadline = DateTime.UtcNow.AddSeconds(8);
+                Status = "PENDING";
+                CanApply = CanSave = CanToggle = CanScaleUp = CanScaleDown = false;
+            }
+            catch (IOException) { Status = "UNAVAILABLE"; }
+            catch (UnauthorizedAccessException) { Status = "UNAVAILABLE"; }
+            finally
+            {
+                try { File.Delete(temp); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        static bool ReadScale(string value, out float scale)
+        {
+            return float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out scale) &&
+                scale > 0 && !float.IsInfinity(scale);
+        }
+
+        static string ScaleText(float scale) { return scale.ToString("G4", CultureInfo.InvariantCulture); }
+
+        static bool IsSlot(string value, bool custom)
+        {
+            return value == "0" || value == "1" || value == "2" || value == "3" || (custom && value == "custom");
+        }
+        static string[] ReadRestartRows(string[] response)
+        {
+            if (response[2] != "restart_required" && response[2] != "live_pending" && response[2] != "unchanged")
+                return null;
+            var labels = new[] { "RENDER SCALE", "NEAR CLIP", "SLOT 1 POS", "SLOT 2 POS", "SLOT 3 POS" };
+            var rows = new string[labels.Length];
+            try
+            {
+                for (int i = 0; i < labels.Length; i++)
+                {
+                    string current = RestartValue(i, response[3 + 2 * i]);
+                    string saved = RestartValue(i, response[4 + 2 * i]);
+                    if (current == null || saved == null) return null;
+                    rows[i] = labels[i] + "  LOADED " + current + "  SAVED " + saved;
+                }
+            }
+            catch (ArgumentException) { return null; }
+            catch (FormatException) { return null; }
+            return rows;
+        }
+
+        static string RestartValue(int setting, string value)
+        {
+            if (setting >= 2) return CameraOffset.Parse("custom:" + value).Millimeters;
+            if (value == "plugin" || (setting == 0 && value == "auto")) return value.ToUpperInvariant();
+            float number;
+            return float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out number) &&
+                number >= 0 && !float.IsInfinity(number) ? ScaleText(number) : null;
+        }
+        internal void Poll()
+        {
+            if (pending == null) return;
+            var now = DateTime.UtcNow;
+            if (now < nextPoll) return;
+            nextPoll = now.AddMilliseconds(200);
+            try
+            {
+                var info = new FileInfo(responsePath);
+                if (info.Exists && info.Length <= 256 && (info.Attributes & FileAttributes.ReparsePoint) == 0)
+                {
+                    var response = File.ReadAllText(responsePath).Split('|');
+                    if (response.Length >= 2 && response[0] == pending)
+                    {
+                        pending = null;
+                        float scale, savedScale;
+                        if (response.Length == 13 && response[1] == "restart")
+                        {
+                            RestartRows = ReadRestartRows(response);
+                            Status = RestartRows == null ? "UNAVAILABLE" :
+                                response[2] == "restart_required" ? "SAVED CHANGES REQUIRE RESTART" : "LOADED AND SAVED SETTINGS";
+                            return;
+                        }
+                        if (response.Length == 9 && (response[1] == "live_pending" || response[1] == "unchanged" ||
+                            response[1] == "restart_required") && response[2].Length == 64 &&
+                            (response[3] == "true" || response[3] == "false") &&
+                            (response[6] == "true" || response[6] == "false") &&
+                            ReadScale(response[4], out scale) && ReadScale(response[7], out savedScale) && IsSlot(response[5], true) && IsSlot(response[8], false))
+                        {
+                            // The wire layout is status, digest, three current fields, then three saved fields.
+                            digest = response[2];
+                            Values = "TILT NOW " + (response[3] == "true" ? "ON" : "OFF") +
+                                "  SAVED " + (response[6] == "true" ? "ON" : "OFF");
+                            ScaleValues = "WORLD SCALE NOW " + ScaleText(scale) + "  SAVED " + ScaleText(savedScale);
+                            SlotValues = "LOADED SLOT NOW " + response[5].ToUpperInvariant() + "  SAVED " + response[8];
+                            CanApply = response[1] == "live_pending";
+                            CanToggle = response[1] == "unchanged" || CanApply;
+                            CanSave = CanApply && response[5] != "custom";
+                            CanScaleDown = CanToggle && scale > .1f;
+                            CanScaleUp = CanToggle && scale < 10f;
+                            Status = response[1] == "restart_required" ? "REQUIRES GAME RESTART" :
+                                CanApply ? "LIVE CHANGES PENDING" : "LIVE MATCHES SAVED";
+                        }
+                        else
+                        {
+                            Values = ScaleValues = SlotValues = "";
+                            Status = response[1] == "applied" ? "LIVE APPLIED" :
+                                response[1] == "saved" ? "LIVE SETTINGS SAVED" : "REVIEW AGAIN";
+                        }
+                        return;
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            if (now >= deadline)
+            {
+                pending = null;
+                Values = ScaleValues = SlotValues = "";
+                Status = "RESULT UNKNOWN";
             }
         }
     }

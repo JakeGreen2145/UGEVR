@@ -9,12 +9,15 @@ namespace Ugevr
     // when the user selects this Unity 2019 Mono route.
     internal sealed class UniversalCameraPass
     {
-        readonly PropertyInfo current;
-        readonly EventInfo begin,end;
-        readonly Delegate onBegin,onEnd;
+        readonly Func<object> getCurrentPipeline;
+        readonly Action addBegin,removeBegin,addEnd,removeEnd;
         readonly Type additional;
-        readonly PropertyInfo renderType,stack,post,clearDepth;
+        readonly Func<object,object> getStack;
+        readonly Func<object,bool> isBaseRenderType,isOverlayRenderType,getPost,getClearDepth;
+        Camera cachedBaseCamera,cachedOverlayCamera;
+        Component cachedBaseData,cachedOverlayData;
         Camera overlay;
+        readonly CameraState viewmodelState=new CameraState();
         CameraState overlayState;
         Matrix4x4 overlayProjection;
         int overlayMask;
@@ -30,19 +33,27 @@ namespace Ugevr
         {
             if(Application.unityVersion!="2019.4.31f1")
                 throw new InvalidOperationException("The URP 7 camera route requires Unity 2019.4.31f1.");
-            current=typeof(UnityEngine.Rendering.GraphicsSettings).GetProperty("currentRenderPipeline");
+            var current=typeof(UnityEngine.Rendering.GraphicsSettings).GetProperty("currentRenderPipeline");
             var manager=typeof(Camera).Assembly.GetType("UnityEngine.Rendering.RenderPipelineManager",true);
-            begin=manager.GetEvent("beginCameraRendering");
-            end=manager.GetEvent("endCameraRendering");
-            onBegin=Bind(begin,"Begin");
-            onEnd=Bind(end,"End");
+            var begin=manager.GetEvent("beginCameraRendering");
+            var end=manager.GetEvent("endCameraRendering");
+            var onBegin=Bind(begin,"Begin");
+            var onEnd=Bind(end,"End");
+            SrpReflection.BindStaticEvent(begin,onBegin,out addBegin,out removeBegin);
+            SrpReflection.BindStaticEvent(end,onEnd,out addEnd,out removeEnd);
             additional=Type.GetType("UnityEngine.Rendering.Universal.UniversalAdditionalCameraData, Unity.RenderPipelines.Universal.Runtime",true);
-            renderType=additional.GetProperty("renderType");
-            stack=additional.GetProperty("cameraStack");
-            clearDepth=additional.GetProperty("clearDepth");
-            post=additional.GetProperty("renderPostProcessing");
+            var renderType=additional.GetProperty("renderType");
+            var stack=additional.GetProperty("cameraStack");
+            var clearDepth=additional.GetProperty("clearDepth");
+            var post=additional.GetProperty("renderPostProcessing");
             if(current==null || renderType==null || stack==null || post==null)
                 throw new InvalidOperationException("Missing URP camera or pipeline settings.");
+            getCurrentPipeline=SrpReflection.BindStaticObjectGetter(current);
+            getStack=SrpReflection.BindObjectGetter(additional,stack);
+            getPost=SrpReflection.BindGetter<bool>(additional,post);
+            if(clearDepth!=null) getClearDepth=SrpReflection.BindGetter<bool>(additional,clearDepth);
+            isBaseRenderType=SrpReflection.BindEnumEquals(additional,renderType,Enum.Parse(renderType.PropertyType,"Base"));
+            isOverlayRenderType=SrpReflection.BindEnumEquals(additional,renderType,Enum.Parse(renderType.PropertyType,"Overlay"));
         }
 
         Delegate Bind(EventInfo hook,string name)
@@ -56,18 +67,27 @@ namespace Ugevr
             return Delegate.CreateDelegate(hook.EventHandlerType,this,method.MakeGenericMethod(args[0].ParameterType));
         }
 
+        Component GetAdditionalData(Camera target,ref Camera cachedCamera,ref Component cachedData)
+        {
+            if(cachedCamera==target && cachedData!=null) return cachedData;
+            var data=target.GetComponent(additional);
+            cachedCamera=target;
+            cachedData=data;
+            return data;
+        }
+
         bool Eligible(Camera selected,Camera child)
         {
-            var data=selected.GetComponent(additional);
+            var data=GetAdditionalData(selected,ref cachedBaseCamera,ref cachedBaseData);
             if(data==null) return ReferenceEquals(child,null);
-            if(renderType.GetValue(data,null).ToString()!="Base" || (bool)post.GetValue(data,null) ||
-               !(stack.GetValue(data,null) is IList cameras)) return false;
+            if(!isBaseRenderType(data) || getPost(data) ||
+               !(getStack(data) is IList cameras)) return false;
             if(ReferenceEquals(child,null)) return cameras.Count==0;
             if(child==null || cameras.Count!=1 || !ReferenceEquals(cameras[0],child) ||
-               !ViewmodelPass.Compatible(selected,child) || clearDepth==null) return false;
-            var extra=child.GetComponent(additional);
-            return extra!=null && renderType.GetValue(extra,null).ToString()=="Overlay" &&
-                   (bool)clearDepth.GetValue(extra,null) && !(bool)post.GetValue(extra,null);
+               !ViewmodelPass.Compatible(selected,child) || getClearDepth==null) return false;
+            var extra=GetAdditionalData(child,ref cachedOverlayCamera,ref cachedOverlayData);
+            return extra!=null && isOverlayRenderType(extra) &&
+                   getClearDepth(extra) && !getPost(extra);
         }
 
         void Begin<T>(T context,Camera rendering) { Observe(rendering,0); }
@@ -90,7 +110,7 @@ namespace Ugevr
         bool Matches()
         {
             if(camera==null || target==null || camera.targetTexture!=target ||
-               !ReferenceEquals(current.GetValue(null,null),asset)) return false;
+               !ReferenceEquals(getCurrentPipeline(),asset)) return false;
             var v=camera.worldToCameraMatrix;
             var p=camera.projectionMatrix;
             for(int i=0;i<16;i++) if(v[i]!=view[i] || p[i]!=projection[i]) return false;
@@ -107,7 +127,7 @@ namespace Ugevr
 
         public object Select()
         {
-            var pipeline=current.GetValue(null,null);
+            var pipeline=getCurrentPipeline();
             if(pipeline==null || pipeline.GetType().Assembly!=additional.Assembly ||
                pipeline.GetType().FullName!="UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset")
                 throw new InvalidOperationException("Expected an active Universal Render Pipeline asset.");
@@ -125,7 +145,7 @@ namespace Ugevr
             if(!CameraLifetime.DesktopCandidate(child) || selected==null || !Eligible(selected,child))
                 throw new InvalidOperationException("Expected one aligned URP depth-clearing overlay without post-processing.");
             var desktop=child.rect;
-            using(var restore=CameraState.ForViewmodel(child))
+            using(var restore=viewmodelState.BeginForViewmodel(child))
             {
                 // Equal pixel rectangles prevent URP from rescaling the overlay projection.
                 child.targetTexture=selected.targetTexture;
@@ -155,14 +175,14 @@ namespace Ugevr
                 asset=pipeline; camera=selected; target=selected.targetTexture;
                 view=selected.worldToCameraMatrix; projection=selected.projectionMatrix;
                 evidence=sample; changed=false; phase=0;
-                begin.AddEventHandler(null,onBegin);
+                addBegin();
                 try
                 {
-                    end.AddEventHandler(null,onEnd);
+                    addEnd();
                     try { camera.Render(); }
-                    finally { end.RemoveEventHandler(null,onEnd); }
+                    finally { removeEnd(); }
                 }
-                finally { begin.RemoveEventHandler(null,onBegin); }
+                finally { removeBegin(); }
                 if(changed || phase!=(child==null?2:4) || !Matches() || !Eligible(selected,child))
                     throw new InvalidOperationException("URP eye camera callbacks missing, nested or changed during render.");
             }

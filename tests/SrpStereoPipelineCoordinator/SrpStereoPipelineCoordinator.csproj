@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/CameraOffset.cs" Link="CameraOffset.cs" />
+    <Compile Include="../../src/TrackingMath.cs" Link="TrackingMath.cs" />
+    <Compile Include="../../src/EyeProjection.cs" Link="EyeProjection.cs" />
+    <Compile Include="../../src/SrpReflection.cs" Link="SrpReflection.cs" />
+    <Compile Include="../../src/SrpDispatchChokepoint.cs" Link="SrpDispatchChokepoint.cs" />
+    <Compile Include="../../src/PostFxNeutralizer.cs" Link="PostFxNeutralizer.cs" />
+    <Compile Include="../../src/SharedStereoCulling.cs" Link="SharedStereoCulling.cs" />
+    <Compile Include="../../src/StereoShadowPassReuse.cs" Link="StereoShadowPassReuse.cs" />
+    <Compile Include="../../src/SrpStereoPipelineCoordinator.cs" Link="SrpStereoPipelineCoordinator.cs" />
+  </ItemGroup>
+</Project>

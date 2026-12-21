@@ -38,6 +38,23 @@ if (browser.Resolve(approvedRoots, savedSelector, out handle) == AuthoringStatus
 
 Supply a stable array of approved GameObjects for each call, including every relevant root in the intended scope. Each root starts its own path. Descendants include inactive children. No parent, global registry or other scene is searched. Repeated roots can produce ambiguity. A GameObject row has a null ComponentType. Component rows identify cameras and game-specific player scripts by type. The host must supply player semantics. Reads use scene validity, load state and name, object name, transforms, attached components, Unity null checks and CLR type identity. No script property inspection, method invocation, value editing or tracing is provided.
 
+## Inspect a pointed object in VR
+
+On a supported controlled-panel route, a trusted host can pass its exact laser hit
+and explicitly approved roots to `injector.OpenControlledAuthoringDetails(reader,
+browser, approvedRoots, pointedObject, out details)` on the Unity thread. The
+host owns the trigger edge and the exclusive panel pointer. The injector does
+not discover a game pointer or cast across unapproved scene roots. See
+[controlled panel input](recenter-panel.md) for the route, focus and ownership
+requirements.
+
+The Details panel shows the captured scene, literal path segments, component
+types and structural binding limits. It pages through the identity and a bounded
+component summary. The bitmap font renders uppercase and substitutes unsupported
+glyphs. The returned snapshot retains exact names and component type strings.
+Its revision is a sequence within this browser instance, not a saved selector,
+script or gameplay binding revision. Opening this read-only view grants no
+component execution or editing capability.
 ## Inspect the selected camera
 
 Browsing lists camera component types. To compare candidate cameras before

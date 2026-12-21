@@ -20,9 +20,15 @@ XrResult D3D12Frame::Initialize() {
         reinterpret_cast<XrSwapchainImageBaseHeader*>(table.data()));
     if (result != XR_SUCCESS) return result;
     if (written != count) return XR_ERROR_RUNTIME_FAILURE;
-    for (const auto& image : table)
+    std::vector<XrExtent2Di> extents;
+    extents.reserve(count);
+    for (const auto& image : table) {
         if (!image.texture) return XR_ERROR_RUNTIME_FAILURE;
+        const auto desc = image.texture->GetDesc();
+        extents.push_back({static_cast<int32_t>(desc.Width), static_cast<int32_t>(desc.Height)});
+    }
     images.swap(table);
+    imageExtents.swap(extents);
     return XR_SUCCESS;
 }
 
@@ -33,10 +39,15 @@ D3D12StereoReport D3D12Frame::Run(uint64_t generation, uint64_t number, D3D12Ste
     return Finish(report.frame, &producer);
 }
 
-Report D3D12Frame::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& predicted) noexcept {
+Report D3D12Frame::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& predicted,
+                           bool* positionTracked) noexcept {
+    if (positionTracked) *positionTracked = false;
     if (images.empty()) return {{generation, number, 0}};
     auto report = loop.Predict(generation, number);
-    if (report.outcome == Outcome::Predicted) predicted = views;
+    if (report.outcome == Outcome::Predicted) {
+        predicted = views;
+        if (positionTracked) *positionTracked = trackedPosition;
+    }
     return report;
 }
 
@@ -79,6 +90,7 @@ int32_t D3D12Frame::LocateStereo(const Frame& frame, bool& valid) noexcept {
     auto result = xr.locate(owner.session, &info, &state, 2, &count, views.data());
     constexpr auto required = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
     valid = result == XR_SUCCESS && count == 2 && (state.viewStateFlags & required) == required;
+    trackedPosition = valid && (state.viewStateFlags & XR_VIEW_STATE_POSITION_TRACKED_BIT) != 0;
     return result;
 }
 
@@ -113,13 +125,12 @@ bool D3D12Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
     // XR_KHR_D3D12_enable orders release on the binding queue. Copy enqueues
     // both restores before returning. Its fence guards reuse and destruction.
     const d3d12::Stereo pair{eyes.left, eyes.right, {target, D3D12_RESOURCE_STATE_RENDER_TARGET}};
-    if (dynamic_cast<D3D12StagedSource*>(source))
+    if (source->IsStaged())
         transfer = copy.CopyStaged(frame.generation, pair);
     else
-        transfer = copy.Copy(eyes.producer, frame.generation, pair);
+        transfer = copy.CopyXR(eyes.producer, frame.generation, pair, owner.runtimeFormat);
     if (transfer != d3d12::Result::Queued) return false;
-    const auto desc = target->GetDesc();
-    extent = {static_cast<int32_t>(desc.Width), static_cast<int32_t>(desc.Height)};
+    extent = imageExtents[index];
     return true;
 }
 
@@ -133,10 +144,60 @@ int32_t D3D12Frame::EndFrame(const Frame& frame, bool project) noexcept {
     if (!project) return xr.end(owner.session, &info);
 
     XrCompositionLayerProjectionView pair[2]{};
+    XrCompositionLayerDepthInfoKHR depthInfos[2]{};
+    XrCompositionLayerSpaceWarpInfoFB spaceWarpInfos[2]{};
     for (uint32_t i = 0; i < 2; ++i) {
         pair[i] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, nullptr, views[i].pose,
             views[i].fov, {owner.color, {{0, 0}, extent}, i}};
     }
+
+    if ((owner.depthExtensionEnabled || owner.spaceWarpExtensionEnabled) && source) {
+        D3D12ProjectionExtensions ext{};
+        if (source->FillProjectionExtensions(frame, ext) &&
+            ext.ownerSession == owner.session &&
+            ext.frameDisplayTime == frame.displayTime) {
+            bool depthReady = owner.depthExtensionEnabled &&
+                              ext.enableDepthLayer &&
+                              ext.depthImageReleasedForFrame;
+            if (depthReady) {
+                for (uint32_t i = 0; i < 2; ++i) {
+                    if (!ugevr::depth::BuildDepthLayerInfo(
+                            ext.depth[i], ext.depthSwapchain, i, ext.depthRect, depthInfos[i])) {
+                        depthReady = false;
+                        break;
+                    }
+                }
+            }
+            bool spaceWarpReady = owner.spaceWarpExtensionEnabled &&
+                                  ext.enableSpaceWarp &&
+                                  ext.depthImageReleasedForFrame &&
+                                  ext.motionImageReleasedForFrame;
+            if (spaceWarpReady) {
+                for (uint32_t i = 0; i < 2; ++i) {
+                    if (!ugevr::depth::BuildSpaceWarpLayerInfo(
+                            ext.depth[i], ext.motion[i], ext.appSpaceDelta,
+                            ext.depthSwapchain, ext.motionSwapchain, i,
+                            ext.depthRect, ext.motionRect, spaceWarpInfos[i])) {
+                        spaceWarpReady = false;
+                        break;
+                    }
+                }
+            }
+            for (uint32_t i = 0; i < 2; ++i) {
+                const void* tail = nullptr;
+                if (spaceWarpReady) {
+                    spaceWarpInfos[i].next = tail;
+                    tail = &spaceWarpInfos[i];
+                }
+                if (depthReady) {
+                    depthInfos[i].next = tail;
+                    tail = &depthInfos[i];
+                }
+                pair[i].next = tail;
+            }
+        }
+    }
+
     XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr,
         0, owner.space, 2, pair};
     const auto* base = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer);

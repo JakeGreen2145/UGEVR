@@ -46,7 +46,7 @@ if ($Scene) {
 $oldInclude, $oldLib = $env:INCLUDE, $env:LIB
 $winrt = Join-Path (Split-Path $tools.Include.Split(';')[-1] -Parent) 'winrt'
 $sources = 'UnityD3D12Plugin','UnityD3D12Adapter','D3D12Transfer','OpenVRD3D12Submission','UnityD3D12Producer',
-    'UnityD3D12OpenXR','OpenXRFrame','OpenXRD3D12Frame','OpenXRD3D12Instance','OpenXRD3D12Session' |
+    'UnityD3D12OpenXR','OpenXRFrame','OpenXRD3D12Frame','OpenXRD3D12Instance','OpenXRD3D12Session','OpenXRActions' |
     ForEach-Object { "$repo\src\$_.cpp" }
 $sceneLibraries = @()
 if ($Scene) {

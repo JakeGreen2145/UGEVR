@@ -47,10 +47,20 @@ namespace Ugevr
 
         public static Camera Fallback(Camera[] candidates)
         {
+            return candidates==null ? null : Fallback(candidates,candidates.Length);
+        }
+
+        public static Camera Fallback(Camera[] candidates,int count)
+        {
+            if(candidates==null) return null;
+            int limit=count<candidates.Length ? count : candidates.Length;
             Camera selected=null;
-            foreach(Camera candidate in candidates)
+            for(int i=0;i<limit;++i)
+            {
+                Camera candidate=candidates[i];
                 if(DesktopCandidate(candidate) && (selected==null || candidate.depth>selected.depth))
                     selected=candidate;
+            }
             return selected;
         }
 

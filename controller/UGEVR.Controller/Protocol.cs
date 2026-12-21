@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Text;
 using System.Text.Json;
 
 namespace UGEVR.Controller;
@@ -28,6 +30,9 @@ internal sealed class Options
 
 internal static class FlatYaml
 {
+    static readonly SearchValues<char> UnsupportedScalarChars = SearchValues.Create("{}[]#&*!|>");
+    static readonly UTF8Encoding Utf8NoBom = new(false);
+
     // The version 1 protocol permits only a flat scalar mapping, not general YAML.
     public static Dictionary<string, string> Read(string path)
     {
@@ -57,33 +62,72 @@ internal static class FlatYaml
         using var reader = new StreamReader(stream);
         return Parse(reader.ReadToEnd());
     }
+    private static bool ValidKey(ReadOnlySpan<char> key)
+    {
+        for (int i = 0; i < key.Length; ++i)
+        {
+            char c = key[i];
+            if (!char.IsAsciiLetterOrDigit(c) && c != '_') return false;
+        }
+        return true;
+    }
+
     public static Dictionary<string, string> Parse(string text)
     {
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var line in text.Split('\n').Select(line => line.TrimEnd('\r')))
+        var remaining = text.AsSpan();
+        while (true)
         {
-            if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#')) continue;
-            var split = line.IndexOf(':');
-            if (split <= 0 || char.IsWhiteSpace(line[0])) throw new FormatException("Expected flat YAML mapping.");
-            var key = line[..split]; var scalar = line[(split + 1)..].Trim();
-            if (!key.All(c => char.IsAsciiLetterOrDigit(c) || c == '_') || scalar.Length == 0) throw new FormatException("Invalid protocol key or scalar.");
-            string value;
-            if (scalar.StartsWith('"')) value = JsonSerializer.Deserialize<string>(scalar) ?? "";
-            else if (scalar.StartsWith('\''))
+            int newline = remaining.IndexOf('\n');
+            ReadOnlySpan<char> line;
+            bool last;
+            if (newline >= 0)
             {
-                if (scalar.Length < 2 || !scalar.EndsWith('\'')) throw new FormatException("Invalid single quoted YAML string.");
-                value = scalar[1..^1].Replace("''", "'");
+                line = remaining[..newline].TrimEnd('\r');
+                remaining = remaining[(newline + 1)..];
+                last = false;
             }
             else
             {
-                if (scalar.IndexOfAny(['{', '}', '[', ']', '#', '&', '*', '!', '|', '>']) >= 0) throw new FormatException("Unsupported YAML scalar syntax.");
-                value = scalar;
+                line = remaining.TrimEnd('\r');
+                last = true;
             }
-            if (!result.TryAdd(key, value)) throw new FormatException("Duplicate protocol key: " + key);
+
+            if (!line.IsWhiteSpace() && line[0] != '#')
+            {
+                var split = line.IndexOf(':');
+                if (split <= 0 || char.IsWhiteSpace(line[0])) throw new FormatException("Expected flat YAML mapping.");
+                var key = line[..split];
+                var scalar = line[(split + 1)..].Trim();
+                if (!ValidKey(key) || scalar.Length == 0) throw new FormatException("Invalid protocol key or scalar.");
+                string value;
+                if (scalar[0] == '"') value = JsonSerializer.Deserialize<string>(scalar) ?? "";
+                else if (scalar[0] == '\'')
+                {
+                    if (scalar.Length < 2 || scalar[^1] != '\'') throw new FormatException("Invalid single quoted YAML string.");
+                    var inner = scalar[1..^1];
+                    value = inner.ToString();
+                    if (inner.Contains("''", StringComparison.Ordinal)) value = value.Replace("''", "'");
+                }
+                else
+                {
+                    if (scalar.ContainsAny(UnsupportedScalarChars)) throw new FormatException("Unsupported YAML scalar syntax.");
+                    value = scalar.ToString();
+                }
+                if (!result.TryAdd(key.ToString(), value)) throw new FormatException("Duplicate protocol key: " + key.ToString());
+            }
+
+            if (last) break;
         }
         return result;
     }
-    internal static string Encode(Dictionary<string, string> values) => string.Concat(values.Select(pair => pair.Key + ": " + JsonSerializer.Serialize(pair.Value) + "\n"));
+    internal static string Encode(Dictionary<string, string> values)
+    {
+        var sb = new StringBuilder(values.Count * 32);
+        foreach (var pair in values)
+            sb.Append(pair.Key).Append(": ").Append(JsonSerializer.Serialize(pair.Value)).Append('\n');
+        return sb.ToString();
+    }
     public static void Print(Dictionary<string, string> values) => Console.Write(Encode(values));
     public static void Write(string path, Dictionary<string, string> values) => AtomicText(path, Encode(values));
     public static void AtomicText(string path, string content)
@@ -91,7 +135,7 @@ internal static class FlatYaml
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temporary, content, new System.Text.UTF8Encoding(false));
+            File.WriteAllText(temporary, content, Utf8NoBom);
             for (int attempt = 0; ; attempt++)
             {
                 try { File.Move(temporary, path, overwrite: true); break; }

@@ -39,6 +39,21 @@ public static class BuildOpenVrHighDefinition
         EditorUtility.SetDirty(asset);
         GraphicsSettings.renderPipelineAsset = asset;
         AssetDatabase.SaveAssets();
+#if UGEVR_DIRECT_SRP
+        BuildDirectIl2Cpp.BuildScene("HDRP", typeof(AuthoredHdrpEye), () => SrpPackages.Require("HDRP", "post"), DirectMono());
+#else
         BuildOpenVrIl2Cpp.BuildScene("HDRP", typeof(AuthoredHdrpEye), () => SrpPackages.Require("HDRP", "post"));
+#endif
     }
+
+#if UGEVR_DIRECT_SRP
+    static bool DirectMono()
+    {
+#if UGEVR_STEAMXR_MONO_SRP
+        return true;
+#else
+        return false;
+#endif
+    }
+#endif
 }
