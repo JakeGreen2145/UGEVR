@@ -276,7 +276,8 @@ def disposable_profile_preflight(purpose, approval_file, approval_sha256):
 
     low = canonical_profile_path(approval["local_low"])
     require(low == actual_low, "Windows Known Folder LocalLow differs from approval")
-    # The fixture is a separately staged seed, never a path inside a user profile.
+    # Exclude the profile tree containing the approved account. The pinned
+    # approval binds the exact external seed path.
     seed = canonical_profile_path(approval["seed"])
     require(not seed.is_relative_to(profile_root), "Seed must be staged outside the profile tree")
     relative, name, expected = FIXTURES[game]
