@@ -7,6 +7,15 @@ namespace UGEVR.Controller;
 internal static partial class Program
 {
     private static readonly CancellationTokenSource Cancellation = new();
+
+    private static string HashFileSha256Lower(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
+        Span<byte> digest = stackalloc byte[32];
+        System.Security.Cryptography.SHA256.HashData(stream, digest);
+        return Convert.ToHexStringLower(digest);
+    }
+
     public static async Task<int> Main(string[] args)
     {
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; Cancellation.Cancel(); };
@@ -113,7 +122,7 @@ internal static partial class Program
             ["pose_completion_wait_ms_source"] = "plugin",
             ["requested_render_preset"] = renderPreset,
             ["prepared_mode"] = prepared ? "true" : "false", ["deployment_restored"] = prepared ? "not_applicable" : "false",
-            ["executable_sha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(executable))).ToLowerInvariant(),
+            ["executable_sha256"] = HashFileSha256Lower(executable),
             ["cleanup_complete"] = "false"
         };
         if (o.Has("provider-exe"))
