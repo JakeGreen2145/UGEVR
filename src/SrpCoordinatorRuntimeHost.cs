@@ -261,9 +261,12 @@ namespace Ugevr
         int scannedCameraId;
         int scannedPipelineChangeCount;
         bool hasScannedCamera;
+        bool scannedSourceHdrpCustomEnabled;
+        Camera scannedSourceCamera;
         readonly int[] scannedHdrpEyeCameraIds = new int[2];
         readonly int[] scannedHdrpEyePipelineChanges = new int[2];
         readonly bool[] hasScannedHdrpEyeCamera = new bool[2];
+        readonly bool[] scannedHdrpEyeCustomEnabled = new bool[2];
         SrpVolumeScanSummary lastVolumeScan;
         SrpRendererFeatureScanSummary lastRendererFeatureScan;
         SrpHdrpFrameSettingsScanSummary lastHdrpFrameSettingsScan;
@@ -710,13 +713,21 @@ namespace Ugevr
             coordinator.Chokepoint.PollPipelineChange();
             int id = camera.GetInstanceID();
             int pipelineChanges = coordinator.Chokepoint.PipelineChangeCount;
-            if (hasScannedCamera && scannedCameraId == id && scannedPipelineChangeCount == pipelineChanges)
+            bool sourceHdrpCustomNow = hdrpFrameSettingsScanner != null &&
+                                       hdrpFrameSettingsScanner.IsCustomRenderingSettingsEnabled(camera);
+            bool hdrpCustomFlippedOn = !scannedSourceHdrpCustomEnabled && sourceHdrpCustomNow;
+            if (hasScannedCamera && scannedCameraId == id &&
+                scannedPipelineChangeCount == pipelineChanges && !hdrpCustomFlippedOn)
                 return;
             hasScannedCamera = true;
             scannedCameraId = id;
+            scannedSourceCamera = camera;
             scannedPipelineChangeCount = pipelineChanges;
+            scannedSourceHdrpCustomEnabled = sourceHdrpCustomNow;
             hasScannedHdrpEyeCamera[0] = false;
             hasScannedHdrpEyeCamera[1] = false;
+            scannedHdrpEyeCustomEnabled[0] = false;
+            scannedHdrpEyeCustomEnabled[1] = false;
             postFx.Clear();
 
             scratchBehaviours.Clear();
@@ -745,6 +756,8 @@ namespace Ugevr
         // When HDRP renders via private eye cameras (HighDefinitionCameraPass.eyes[eye])
         // distinct from the desktop source camera, scan and register the private eye camera's
         // HDAdditionalCameraData before BeginEye() enters PostFxNeutralizer.BeginScope().
+        // Automatically rescans if customRenderingSettings flips false -> true, and evicts
+        // retired private eye FrameSettings registrations if an eye camera is replaced.
         void EnsureEyeHdrpFrameSettingsScanned(int eyeIndex, Camera eyeCamera)
         {
             if (hdrpFrameSettingsScanner == null || postFx == null || eyeCamera == null)
@@ -755,14 +768,35 @@ namespace Ugevr
             if (hasScannedCamera && eyeId == scannedCameraId)
                 return;
             int pipelineChanges = coordinator.Chokepoint.PipelineChangeCount;
+            bool customNow = hdrpFrameSettingsScanner.IsCustomRenderingSettingsEnabled(eyeCamera);
+            bool customFlippedOn = !scannedHdrpEyeCustomEnabled[eyeIndex] && customNow;
+            bool cameraReplaced = hasScannedHdrpEyeCamera[eyeIndex] && scannedHdrpEyeCameraIds[eyeIndex] != eyeId;
+
             if (hasScannedHdrpEyeCamera[eyeIndex] &&
-                scannedHdrpEyeCameraIds[eyeIndex] == eyeId &&
-                scannedHdrpEyePipelineChanges[eyeIndex] == pipelineChanges)
+                !cameraReplaced &&
+                scannedHdrpEyePipelineChanges[eyeIndex] == pipelineChanges &&
+                !customFlippedOn)
                 return;
+
+            if (cameraReplaced)
+            {
+                // Evict all old HdrpFrameSettings targets so the retired private eye camera's
+                // HDAdditionalCameraData is never touched again, then re-register the active source
+                // camera (if any) before registering the replacement eye camera.
+                postFx.RemoveTargetsByKind(PostFxTargetKind.HdrpFrameSettings);
+                hasScannedHdrpEyeCamera[0] = false;
+                hasScannedHdrpEyeCamera[1] = false;
+                scannedHdrpEyeCustomEnabled[0] = false;
+                scannedHdrpEyeCustomEnabled[1] = false;
+                lastHdrpFrameSettingsScan = scannedSourceCamera != null
+                    ? hdrpFrameSettingsScanner.ScanAndRegister(scannedSourceCamera, postFx)
+                    : default(SrpHdrpFrameSettingsScanSummary);
+            }
 
             hasScannedHdrpEyeCamera[eyeIndex] = true;
             scannedHdrpEyeCameraIds[eyeIndex] = eyeId;
             scannedHdrpEyePipelineChanges[eyeIndex] = pipelineChanges;
+            scannedHdrpEyeCustomEnabled[eyeIndex] = customNow;
 
             var eyeScan = hdrpFrameSettingsScanner.ScanAndRegister(eyeCamera, postFx);
             if (eyeScan.Succeeded && eyeScan.TargetsRegistered > 0)
@@ -778,8 +812,12 @@ namespace Ugevr
         public void InvalidatePostFxScan()
         {
             hasScannedCamera = false;
+            scannedSourceCamera = null;
+            scannedSourceHdrpCustomEnabled = false;
             hasScannedHdrpEyeCamera[0] = false;
             hasScannedHdrpEyeCamera[1] = false;
+            scannedHdrpEyeCustomEnabled[0] = false;
+            scannedHdrpEyeCustomEnabled[1] = false;
             lastVolumeScan = default(SrpVolumeScanSummary);
             lastRendererFeatureScan = default(SrpRendererFeatureScanSummary);
             lastHdrpFrameSettingsScan = default(SrpHdrpFrameSettingsScanSummary);

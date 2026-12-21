@@ -344,6 +344,80 @@ static class SrpHdrpFrameSettingsChecks
                 check(afterPrivate == beforePrivate,
                     "Expected 0 B allocated across 1,000 private-eye HDRP FrameSettings pairs, got " + (afterPrivate - beforePrivate));
             }
+
+            // 7. Regression: customRenderingSettings flipped false -> true on the SAME camera rescans and suppresses cleanly
+            var flipCam = new Camera { enabled = true, cullingMask = -1, nearClipPlane = 0.05f, farClipPlane = 250f };
+            var flipHd = new MockHDAdditionalCameraData
+            {
+                customRenderingSettings = false,
+                renderingPathCustomFrameSettings = new MockFrameSettings { Bits = fullHazardBits }
+            };
+            var flipScanner = new SrpHdrpFrameSettingsScanner(typeof(MockHDAdditionalCameraData), _ => flipHd);
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(cfg, targets, null, null, null, null, null, 120, flipScanner))
+            {
+                // Pair 1: customRenderingSettings is false -> 0 targets registered
+                using (var pair1 = host.BeginPair(1, flipCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var l1 = host.BeginEye(0, flipCam, 1, 80f, 4, 0UL, true, false))
+                {
+                    check(host.LastHdrpFrameSettingsScan.TargetsRegistered == 0 && !host.HasActiveHdrpFrameSettingsNeutralization,
+                        "Pair 1 with customRenderingSettings=false registers 0 targets");
+                }
+
+                // Pair 2: customRenderingSettings flips true on the SAME camera -> must rescan and suppress!
+                flipHd.customRenderingSettings = true;
+                using (var pair2 = host.BeginPair(2, flipCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var l2 = host.BeginEye(0, flipCam, 2, 80f, 4, 0UL, true, false))
+                {
+                    check(host.HasActiveHdrpFrameSettingsNeutralization &&
+                          !flipHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.MotionBlur) &&
+                          !flipHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.SSR),
+                        "Flipping customRenderingSettings false -> true on same camera triggers rescan and suppresses FrameSettings");
+                }
+                check(flipHd.renderingPathCustomFrameSettings.Bits == fullHazardBits,
+                    "Flipped camera FrameSettings restored cleanly on dispose");
+            }
+
+            // 8. Regression: replacing a private eye camera evicts old eye camera registrations so retired eye is never touched
+            var replacedEyeLeftV2 = new Camera { enabled = false, cullingMask = -1, nearClipPlane = 0.05f, farClipPlane = 250f };
+            var eyeLeftV2Hd = new MockHDAdditionalCameraData
+            {
+                customRenderingSettings = true,
+                renderingPathCustomFrameSettings = new MockFrameSettings { Bits = fullHazardBits }
+            };
+            var replaceScanner = new SrpHdrpFrameSettingsScanner(
+                typeof(MockHDAdditionalCameraData),
+                c => ReferenceEquals(c, sourceCam) ? (object)sourceHd :
+                     ReferenceEquals(c, privateEyeLeft) ? (object)eyeLeftHd :
+                     ReferenceEquals(c, replacedEyeLeftV2) ? (object)eyeLeftV2Hd : null);
+
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(cfg, targets, null, null, null, null, null, 120, replaceScanner))
+            {
+                // Pair 1: uses privateEyeLeft
+                eyeLeftHd.customRenderingSettings = true;
+                eyeLeftHd.renderingPathCustomFrameSettings = new MockFrameSettings { Bits = fullHazardBits };
+                using (var pair1 = host.BeginPair(1, sourceCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var l1 = host.BeginEye(0, privateEyeLeft, 1, 80f, 4, 0UL, true, false))
+                {
+                    check(!eyeLeftHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.SSR),
+                        "Initial private eye camera suppressed");
+                }
+
+                // Pair 2: privateEyeLeft is retired (arm ThrowOnDisable on it to prove it is NEVER touched again!)
+                // and replaced by replacedEyeLeftV2.
+                eyeLeftHd.renderingPathCustomFrameSettings.ThrowOnDisableField = MockFrameSettingsField.SSR;
+                using (var pair2 = host.BeginPair(2, sourceCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var l2 = host.BeginEye(0, replacedEyeLeftV2, 2, 80f, 4, 0UL, true, false))
+                {
+                    check(l2.Active && !host.Faulted,
+                        "Retired private eye camera was evicted and never touched when replaced");
+                    check(eyeLeftHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.SSR),
+                        "Retired private eye camera bits untouched");
+                    check(!eyeLeftV2Hd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.SSR),
+                        "Replacement private eye camera FrameSettings suppressed cleanly");
+                }
+                check(eyeLeftV2Hd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.SSR),
+                    "Replacement private eye camera FrameSettings restored on dispose");
+            }
         }
         finally
         {

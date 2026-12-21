@@ -90,6 +90,20 @@ namespace Ugevr
         public bool IsBindingValid => getCameraData != null && getCustomRenderingSettings != null && fieldBindings.Length > 0;
         public int BoundHazardFieldCount => fieldBindings.Length;
 
+        public bool IsCustomRenderingSettingsEnabled(Camera camera)
+        {
+            if (camera == null || !IsBindingValid) return false;
+            try
+            {
+                object hdData = getCameraData(camera);
+                return hdData != null && getCustomRenderingSettings(hdData);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public static SrpHdrpFrameSettingsScanner CreateForUnity()
         {
             var type = Type.GetType(HdrpCameraDataTypeName, false);

@@ -717,6 +717,30 @@ namespace Ugevr
             materialParams.Clear();
         }
 
+        public int RemoveTargetsByKind(PostFxTargetKind kind)
+        {
+            if (inScope)
+                throw new InvalidOperationException("Cannot remove targets from PostFxNeutralizer while a scope is active.");
+            if (kind == PostFxTargetKind.ShaderMaterial)
+            {
+                int removedMat = materialParams.Count;
+                materialParams.Clear();
+                return removedMat;
+            }
+
+            int removed = 0;
+            for (int i = toggles.Count - 1; i >= 0; --i)
+            {
+                var acc = toggles[i].Accessor;
+                if (acc != null && acc.Kind == kind)
+                {
+                    toggles.RemoveAt(i);
+                    ++removed;
+                }
+            }
+            return removed;
+        }
+
         public Scope BeginScope()
         {
             if (inScope)
