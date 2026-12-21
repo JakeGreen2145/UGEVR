@@ -567,14 +567,21 @@ namespace Ugevr
         double[] desiredBuffer;
         double[] zeroValues;
 
-        void WriteDesiredValues(double expires)
+        static void RequireAxis(double value)
         {
-            CheckThread();if(Double.IsNaN(expires) || Double.IsInfinity(expires)) throw new ArgumentException("Invalid complete desired state.");
-            int triggerIndex=channels==RewiredChannelDescriptor.Legacy?2:4;
-            for(int i=0;i<desiredBuffer.Length;++i)
-                if(Double.IsNaN(desiredBuffer[i]) || Double.IsInfinity(desiredBuffer[i]) || Math.Abs(desiredBuffer[i])>1 || (i==triggerIndex && desiredBuffer[i]<0))
-                    throw new ArgumentException("Invalid raw desired channel.");
-            desired=desiredBuffer;this.expires=expires;
+            if(Double.IsNaN(value) || Double.IsInfinity(value) || Math.Abs(value)>1)
+                throw new ArgumentException("Invalid raw desired channel.");
+        }
+        static void RequireTrigger(double value)
+        {
+            if(Double.IsNaN(value) || Double.IsInfinity(value) || value<0 || value>1)
+                throw new ArgumentException("Invalid raw desired channel.");
+        }
+        void RequireDesiredHeader(double expires)
+        {
+            CheckThread();
+            if(Double.IsNaN(expires) || Double.IsInfinity(expires))
+                throw new ArgumentException("Invalid complete desired state.");
         }
         double[] EnsureDesiredBuffer()
         {
@@ -584,46 +591,54 @@ namespace Ugevr
         public void SetDesired(double x,double y,double trigger,double expires)
         {
             if(channels!=RewiredChannelDescriptor.Legacy) throw new InvalidOperationException("Use the typed five-channel contract.");
+            RequireDesiredHeader(expires);
+            RequireAxis(x);RequireAxis(y);RequireTrigger(trigger);
             var buf=EnsureDesiredBuffer();
-            double p0=buf[0],p1=buf[1],p2=buf[2];
             buf[0]=x;buf[1]=y;buf[2]=trigger;
-            try { WriteDesiredValues(expires); }
-            catch { buf[0]=p0;buf[1]=p1;buf[2]=p2;throw; }
+            desired=buf;this.expires=expires;
         }
         public void SetDesired(RewiredFiveValues values,double expires)
         {
             if(!values.Valid) throw new ArgumentException("Valid paired controller values required.");
-            var buf=EnsureDesiredBuffer();
             if(channels==RewiredChannelDescriptor.WithMenu)
             {
-                double b0=buf[0],b1=buf[1],b2=buf[2],b3=buf[3],b4=buf[4],b5=buf[5],b6=buf[6],b7=buf[7],b8=buf[8];
+                double uiX=values.UiX??values.MoveX, uiY=values.UiY??values.MoveY;
+                RequireDesiredHeader(expires);
+                RequireAxis(values.MoveX);RequireAxis(values.MoveY);RequireAxis(values.LookX);RequireAxis(values.LookY);
+                RequireTrigger(values.Trigger);RequireAxis(uiX);RequireAxis(uiY);
+                var buf=EnsureDesiredBuffer();
                 buf[0]=values.MoveX;buf[1]=values.MoveY;buf[2]=values.LookX;buf[3]=values.LookY;buf[4]=values.Trigger;
-                buf[5]=values.Confirm?1d:0d;buf[6]=values.Pause?1d:0d;buf[7]=values.UiX??values.MoveX;buf[8]=values.UiY??values.MoveY;
-                try { WriteDesiredValues(expires); }
-                catch { buf[0]=b0;buf[1]=b1;buf[2]=b2;buf[3]=b3;buf[4]=b4;buf[5]=b5;buf[6]=b6;buf[7]=b7;buf[8]=b8;throw; }
+                buf[5]=values.Confirm?1d:0d;buf[6]=values.Pause?1d:0d;buf[7]=uiX;buf[8]=uiY;
+                desired=buf;this.expires=expires;
             }
             else if(channels==RewiredChannelDescriptor.WithPause)
             {
-                double b0=buf[0],b1=buf[1],b2=buf[2],b3=buf[3],b4=buf[4],b5=buf[5],b6=buf[6];
+                RequireDesiredHeader(expires);
+                RequireAxis(values.MoveX);RequireAxis(values.MoveY);RequireAxis(values.LookX);RequireAxis(values.LookY);
+                RequireTrigger(values.Trigger);
+                var buf=EnsureDesiredBuffer();
                 buf[0]=values.MoveX;buf[1]=values.MoveY;buf[2]=values.LookX;buf[3]=values.LookY;buf[4]=values.Trigger;
                 buf[5]=values.Confirm?1d:0d;buf[6]=values.Pause?1d:0d;
-                try { WriteDesiredValues(expires); }
-                catch { buf[0]=b0;buf[1]=b1;buf[2]=b2;buf[3]=b3;buf[4]=b4;buf[5]=b5;buf[6]=b6;throw; }
+                desired=buf;this.expires=expires;
             }
             else if(channels==RewiredChannelDescriptor.WithConfirm && !values.Pause)
             {
-                double b0=buf[0],b1=buf[1],b2=buf[2],b3=buf[3],b4=buf[4],b5=buf[5];
+                RequireDesiredHeader(expires);
+                RequireAxis(values.MoveX);RequireAxis(values.MoveY);RequireAxis(values.LookX);RequireAxis(values.LookY);
+                RequireTrigger(values.Trigger);
+                var buf=EnsureDesiredBuffer();
                 buf[0]=values.MoveX;buf[1]=values.MoveY;buf[2]=values.LookX;buf[3]=values.LookY;buf[4]=values.Trigger;
                 buf[5]=values.Confirm?1d:0d;
-                try { WriteDesiredValues(expires); }
-                catch { buf[0]=b0;buf[1]=b1;buf[2]=b2;buf[3]=b3;buf[4]=b4;buf[5]=b5;throw; }
+                desired=buf;this.expires=expires;
             }
             else if(channels==RewiredChannelDescriptor.Five && !values.Confirm && !values.Pause)
             {
-                double b0=buf[0],b1=buf[1],b2=buf[2],b3=buf[3],b4=buf[4];
+                RequireDesiredHeader(expires);
+                RequireAxis(values.MoveX);RequireAxis(values.MoveY);RequireAxis(values.LookX);RequireAxis(values.LookY);
+                RequireTrigger(values.Trigger);
+                var buf=EnsureDesiredBuffer();
                 buf[0]=values.MoveX;buf[1]=values.MoveY;buf[2]=values.LookX;buf[3]=values.LookY;buf[4]=values.Trigger;
-                try { WriteDesiredValues(expires); }
-                catch { buf[0]=b0;buf[1]=b1;buf[2]=b2;buf[3]=b3;buf[4]=b4;throw; }
+                desired=buf;this.expires=expires;
             }
             else throw new ArgumentException("Unexpected paired controller shape.");
         }
