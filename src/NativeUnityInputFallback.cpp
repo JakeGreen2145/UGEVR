@@ -74,27 +74,54 @@ float NativeUnityInputFallback::StepSmoothedAxis(
 
 int NativeUnityInputFallback::ResolveAxisSlot(const char* name) noexcept {
     if (!name) return -1;
-    if (std::strcmp(name, "Horizontal") == 0) return AxisHorizontal;
-    if (std::strcmp(name, "Vertical") == 0) return AxisVertical;
-    if (std::strcmp(name, "Mouse X") == 0) return AxisMouseX;
-    if (std::strcmp(name, "Mouse Y") == 0) return AxisMouseY;
-    if (std::strcmp(name, "RightStickX") == 0 || std::strcmp(name, "LookX") == 0) return AxisRightStickX;
-    if (std::strcmp(name, "RightStickY") == 0 || std::strcmp(name, "LookY") == 0) return AxisRightStickY;
-    return -1;
+    switch (name[0]) {
+    case 'H':
+        return std::strcmp(name, "Horizontal") == 0 ? AxisHorizontal : -1;
+    case 'V':
+        return std::strcmp(name, "Vertical") == 0 ? AxisVertical : -1;
+    case 'M':
+        if (std::strcmp(name, "Mouse X") == 0) return AxisMouseX;
+        if (std::strcmp(name, "Mouse Y") == 0) return AxisMouseY;
+        return -1;
+    case 'R':
+        if (std::strcmp(name, "RightStickX") == 0) return AxisRightStickX;
+        if (std::strcmp(name, "RightStickY") == 0) return AxisRightStickY;
+        return -1;
+    case 'L':
+        if (std::strcmp(name, "LookX") == 0) return AxisRightStickX;
+        if (std::strcmp(name, "LookY") == 0) return AxisRightStickY;
+        return -1;
+    default:
+        return -1;
+    }
 }
 
 int NativeUnityInputFallback::ResolveButtonSlot(const char* name) noexcept {
     if (!name) return -1;
-    if (std::strcmp(name, "Fire1") == 0) return BtnFire1;
-    if (std::strcmp(name, "Fire2") == 0) return BtnFire2;
-    if (std::strcmp(name, "Jump") == 0) return BtnJump;
-    if (std::strcmp(name, "Submit") == 0) return BtnSubmit;
-    if (std::strcmp(name, "Cancel") == 0) return BtnCancel;
-    if (std::strcmp(name, "Crouch") == 0) return BtnCrouch;
-    if (std::strcmp(name, "Sprint") == 0) return BtnSprint;
-    if (std::strcmp(name, "Interact") == 0 || std::strcmp(name, "Use") == 0) return BtnInteract;
-    if (std::strcmp(name, "Reload") == 0) return BtnReload;
-    return -1;
+    switch (name[0]) {
+    case 'F':
+        if (std::strcmp(name, "Fire1") == 0) return BtnFire1;
+        if (std::strcmp(name, "Fire2") == 0) return BtnFire2;
+        return -1;
+    case 'J':
+        return std::strcmp(name, "Jump") == 0 ? BtnJump : -1;
+    case 'S':
+        if (std::strcmp(name, "Submit") == 0) return BtnSubmit;
+        if (std::strcmp(name, "Sprint") == 0) return BtnSprint;
+        return -1;
+    case 'C':
+        if (std::strcmp(name, "Cancel") == 0) return BtnCancel;
+        if (std::strcmp(name, "Crouch") == 0) return BtnCrouch;
+        return -1;
+    case 'I':
+        return std::strcmp(name, "Interact") == 0 ? BtnInteract : -1;
+    case 'U':
+        return std::strcmp(name, "Use") == 0 ? BtnInteract : -1;
+    case 'R':
+        return std::strcmp(name, "Reload") == 0 ? BtnReload : -1;
+    default:
+        return -1;
+    }
 }
 
 int NativeUnityInputFallback::ResolveKeySlot(int32_t keyCode) noexcept {
@@ -273,8 +300,8 @@ bool NativeUnityInputFallback::GetKeyUp(int32_t unityKeyCode) const noexcept {
 }
 
 float NativeUnityInputFallback::MergeAxis(float physicalValue, const char* axisName) const noexcept {
-    const float vrVal = GetAxis(axisName);
     const int slot = ResolveAxisSlot(axisName);
+    const float vrVal = slot >= 0 ? smoothAxes_[static_cast<size_t>(slot)] : 0.0f;
     if (slot == AxisMouseX || slot == AxisMouseY) {
         return physicalValue + vrVal;
     }
@@ -282,8 +309,8 @@ float NativeUnityInputFallback::MergeAxis(float physicalValue, const char* axisN
 }
 
 float NativeUnityInputFallback::MergeAxisRaw(float physicalValue, const char* axisName) const noexcept {
-    const float vrVal = GetAxisRaw(axisName);
     const int slot = ResolveAxisSlot(axisName);
+    const float vrVal = slot >= 0 ? rawAxes_[static_cast<size_t>(slot)] : 0.0f;
     if (slot == AxisMouseX || slot == AxisMouseY) {
         return physicalValue + vrVal;
     }
