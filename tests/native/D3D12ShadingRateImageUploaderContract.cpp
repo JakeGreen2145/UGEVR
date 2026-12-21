@@ -7,6 +7,7 @@
 
 using Microsoft::WRL::ComPtr;
 using namespace ugevr::vrs;
+using ugevr::depth::CapturePassKind;
 
 namespace {
 
@@ -20,6 +21,26 @@ void Check(bool cond, const char* msg) {
 ULONG RefCount(IUnknown* obj) {
     obj->AddRef();
     return obj->Release();
+}
+
+struct SinkSpy {
+    int setRateCalls = 0;
+    int setImageCalls = 0;
+    ID3D12Resource* lastImage = nullptr;
+};
+
+VrsCommandSink MakeSpySink(SinkSpy& spy) {
+    VrsCommandSink s{};
+    s.context = &spy;
+    s.setShadingRate = [](void* ctx, D3D12_SHADING_RATE, const D3D12_SHADING_RATE_COMBINER*) {
+        static_cast<SinkSpy*>(ctx)->setRateCalls++;
+    };
+    s.setShadingRateImage = [](void* ctx, ID3D12Resource* img) {
+        auto* sp = static_cast<SinkSpy*>(ctx);
+        sp->setImageCalls++;
+        sp->lastImage = img;
+    };
+    return s;
 }
 
 struct WarpD3D12 {
@@ -52,48 +73,91 @@ struct WarpD3D12 {
     }
 };
 
-void TestD3D12SriUploadReadbackAndFenceRetirement() {
+void TestD3D12SriUploadCapabilityGatingAndDrawFenceLifetime() {
     WarpD3D12 warp;
 
     // QueryCapabilities succeeds cleanly without crashing regardless of WARP tier.
-    const auto caps = D3D12ShadingRateImageUploader::QueryCapabilities(warp.device.Get());
-    (void)caps;
+    const auto realCaps = D3D12ShadingRateImageUploader::QueryCapabilities(warp.device.Get());
+    (void)realCaps;
 
     const XrFovf symFov{-0.8f, 0.8f, 0.8f, -0.8f};
     GazeSample centerGaze{};
     centerGaze.valid = true;
     centerGaze.pose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
 
-    FoveationConfig cfg{};
-    cfg.preset = FoveationPreset::Balanced;
-    cfg.tileSize = 16;
-    cfg.allow4x4Outer = true;
-    ShadingRateImagePlan plan{};
-    Check(GenerateShadingRateImage(512, 512, symFov, centerGaze, cfg, plan), "Generate 32x32 SRI plan");
+    FoveationConfig cfg4x4{};
+    cfg4x4.preset = FoveationPreset::Balanced;
+    cfg4x4.tileSize = 16;
+    cfg4x4.allow4x4Outer = true;
+    ShadingRateImagePlan plan4x4{};
+    Check(GenerateShadingRateImage(512, 512, symFov, centerGaze, cfg4x4, plan4x4), "Generate 32x32 4x4 SRI plan");
 
-    D3D12ShadingRateImageUploader uploader(warp.device.Get());
+    FoveationConfig cfg2x2 = cfg4x4;
+    cfg2x2.allow4x4Outer = false;
+    ShadingRateImagePlan plan2x2{};
+    Check(GenerateShadingRateImage(512, 512, symFov, centerGaze, cfg2x2, plan2x2), "Generate 32x32 2x2 SRI plan");
+
     ComPtr<ID3D12CommandAllocator> alloc;
     ComPtr<ID3D12GraphicsCommandList> cmd;
     Check(SUCCEEDED(warp.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc))), "alloc");
     Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&cmd))), "cmd");
 
-    // 1. Reject completionFenceValue == 0.
+    // 1. Capability gating when Tier-2 VRS is unsupported:
+    //    - ApplyForPass MUST return false with ZERO VRS commands even on UI reset!
+    //    - Upload MUST reject 4x4 rates when additionalShadingRatesSupported == false,
+    //      while accepting 2x2-only plans.
+    D3D12VrsCapabilities noTier2Caps{};
+    noTier2Caps.tier = D3D12_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
+    noTier2Caps.tileSize = 0;
+    noTier2Caps.additionalShadingRatesSupported = false;
+    noTier2Caps.tier2Supported = false;
+    D3D12ShadingRateImageUploader unsupportedUploader(warp.device.Get(), &noTier2Caps);
+
+    ComPtr<ID3D12Resource> tmpSri;
+    Check(!unsupportedUploader.Upload(cmd.Get(), plan4x4, 0, 1, tmpSri),
+          "Reject 4x4 SRI when additionalShadingRatesSupported == false");
+    Check(unsupportedUploader.Upload(cmd.Get(), plan2x2, 0, 1, tmpSri) && tmpSri,
+          "Accept 2x2-only SRI when additionalShadingRatesSupported == false");
+
+    SinkSpy unsupportedSpy{};
+    auto unsupportedSink = MakeSpySink(unsupportedSpy);
+    Check(!unsupportedUploader.ApplyForPass(nullptr, tmpSri.Get(), CapturePassKind::SceneOpaque,
+                                            FoveationPreset::Balanced, 2, &unsupportedSink),
+          "ApplyForPass SceneOpaque returns false when Tier-2 unsupported");
+    Check(!unsupportedUploader.ApplyForPass(nullptr, nullptr, CapturePassKind::UiOverlay,
+                                            FoveationPreset::Balanced, 0, &unsupportedSink),
+          "ApplyForPass UiOverlay reset returns false when Tier-2 unsupported");
+    Check(unsupportedSpy.setRateCalls == 0 && unsupportedSpy.setImageCalls == 0,
+          "Zero VRS commands issued when Tier-2 unsupported");
+
+    // 2. Full Tier-2 VRS + 4x4 uploader: upload, bind at draw fence 12, then resize BEFORE draw fence 12 retires!
+    D3D12VrsCapabilities fullCaps{};
+    fullCaps.tier = D3D12_VARIABLE_SHADING_RATE_TIER_2;
+    fullCaps.tileSize = 16;
+    fullCaps.additionalShadingRatesSupported = true;
+    fullCaps.tier2Supported = true;
+    D3D12ShadingRateImageUploader uploader(warp.device.Get(), &fullCaps);
+
+    // Reject completionFenceValue == 0 on Upload and drawCompletionFenceValue == 0 on ApplyForPass bind.
     ComPtr<ID3D12Resource> sri;
-    Check(!uploader.Upload(cmd.Get(), plan, 0, 0, sri) && !sri, "Reject zero completionFenceValue");
+    Check(!uploader.Upload(cmd.Get(), plan4x4, 0, 0, sri) && !sri, "Reject zero upload completionFenceValue");
+    Check(uploader.Upload(cmd.Get(), plan4x4, 0, 7, sri) && sri, "Upload 32x32 4x4 SRI at upload fence 7");
 
-    // 2. Upload 32x32 R8_UINT SRI at fence 7.
-    Check(uploader.Upload(cmd.Get(), plan, 0, 7, sri) && sri, "Upload 32x32 SRI at fence 7");
-    Check(uploader.InFlightResourceCount() == 2, "Retains staging + destination resources");
+    SinkSpy spy{};
+    auto sink = MakeSpySink(spy);
+    Check(!uploader.ApplyForPass(nullptr, sri.Get(), CapturePassKind::SceneOpaque,
+                                 FoveationPreset::Balanced, 0, &sink),
+          "Reject zero drawCompletionFenceValue when binding SRI");
+    Check(uploader.ApplyForPass(nullptr, sri.Get(), CapturePassKind::SceneOpaque,
+                                FoveationPreset::Balanced, 12, &sink) &&
+          spy.lastImage == sri.Get(),
+          "Bind 32x32 SRI for SceneOpaque at draw fence 12");
+    Check(uploader.ApplyForPass(nullptr, sri.Get(), CapturePassKind::UiOverlay,
+                                FoveationPreset::Balanced, 0, &sink) &&
+          spy.lastImage == nullptr,
+          "Reset VRS to 1x1 (null SRI) on UiOverlay pass");
 
-    // 3. Replace SRI with a 16x16 resolution BEFORE retiring fence 7 -> earlier SRI stays alive!
-    ShadingRateImagePlan smallerPlan{};
-    Check(GenerateShadingRateImage(256, 256, symFov, centerGaze, cfg, smallerPlan), "Generate 16x16 SRI plan");
-    ComPtr<ID3D12Resource> sri2;
-    Check(uploader.Upload(cmd.Get(), smallerPlan, 0, 8, sri2) && sri2 && sri2.Get() != sri.Get(),
-          "Upload 16x16 replacement SRI at fence 8");
-    Check(RefCount(sri.Get()) > 1, "Earlier 32x32 SRI stays alive in retirement queue before fence 7");
-
-    // Execute GPU upload and read back the 32x32 SRI texture from SHADING_RATE_SOURCE!
+    // Execute GPU upload for fence 7 and verify exact byte-for-byte readback of 32x32 4x4 SRI!
     const auto desc = sri->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
     UINT64 rbBytes = 0;
@@ -125,27 +189,44 @@ void TestD3D12SriUploadReadbackAndFenceRetirement() {
     void* mapped = nullptr;
     Check(SUCCEEDED(readback->Map(0, nullptr, &mapped)), "Map readback");
     const auto* bytes = static_cast<const uint8_t*>(mapped);
-    for (uint32_t y = 0; y < plan.tilesHeight; ++y) {
+    for (uint32_t y = 0; y < plan4x4.tilesHeight; ++y) {
         const auto* row = bytes + static_cast<size_t>(y) * fp.Footprint.RowPitch;
-        for (uint32_t x = 0; x < plan.tilesWidth; ++x) {
-            Check(row[x] == plan.tiles[static_cast<size_t>(y) * plan.tilesWidth + x],
+        for (uint32_t x = 0; x < plan4x4.tilesWidth; ++x) {
+            Check(row[x] == plan4x4.tiles[static_cast<size_t>(y) * plan4x4.tilesWidth + x],
                   "GPU SRI byte matches CPU plan");
         }
     }
     const D3D12_RANGE written{};
     readback->Unmap(0, &written);
 
-    // 4. Retire fence 7 -> releases earlier 32x32 SRI; fence 8 -> empties queue.
-    Check(uploader.RetireCompleted(6) == 4, "Fence 6 keeps fence 7 and 8 resources alive");
-    Check(uploader.RetireCompleted(7) == 2, "Fence 7 retires earlier 32x32 SRI + staging");
-    Check(RefCount(sri.Get()) == 1, "Earlier 32x32 SRI has only caller ref after fence 7");
-    Check(uploader.RetireCompleted(8) == 0, "Fence 8 retires all remaining resources");
+    // Now simulate upload fence 7 completed, then a resize replaces the cached eye SRI at
+    // upload fence 8 on a fresh command list, and fence 8 completes — sri MUST STILL stay
+    // alive because draw fence 12 has not retired yet!
+    uploader.RetireCompleted(7);
+    ComPtr<ID3D12CommandAllocator> alloc2;
+    ComPtr<ID3D12GraphicsCommandList> cmd2;
+    Check(SUCCEEDED(warp.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc2))), "alloc2");
+    Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc2.Get(), nullptr, IID_PPV_ARGS(&cmd2))), "cmd2");
+
+    ShadingRateImagePlan smallerPlan{};
+    Check(GenerateShadingRateImage(256, 256, symFov, centerGaze, cfg4x4, smallerPlan), "Generate 16x16 SRI plan");
+    ComPtr<ID3D12Resource> sri2;
+    Check(uploader.Upload(cmd2.Get(), smallerPlan, 0, 8, sri2) && sri2 && sri2.Get() != sri.Get(),
+          "Replace cached eye SRI with 16x16 resize at fence 8");
+    warp.ExecuteAndWait(cmd2.Get());
+    uploader.RetireCompleted(8);
+    Check(RefCount(sri.Get()) > 1, "Bound 32x32 SRI stays alive after upload fence 7 + resize fence 8 until draw fence 12");
+
+    // Retire draw fence 12 -> releases bound 32x32 SRI cleanly!
+    Check(uploader.RetireCompleted(11) == 1, "Fence 11 still keeps draw-fence-12 SRI alive");
+    Check(uploader.RetireCompleted(12) == 0, "Fence 12 retires draw-bound SRI cleanly");
+    Check(RefCount(sri.Get()) == 1, "Earlier 32x32 SRI has only caller ref after draw fence 12");
 }
 
 } // namespace
 
 int main() {
-    TestD3D12SriUploadReadbackAndFenceRetirement();
+    TestD3D12SriUploadCapabilityGatingAndDrawFenceLifetime();
     std::printf("D3D12ShadingRateImageUploaderContract: ALL PASSED\n");
     return 0;
 }

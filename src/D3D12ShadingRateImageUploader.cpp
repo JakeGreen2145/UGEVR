@@ -6,8 +6,11 @@ namespace ugevr::vrs {
 
 using Microsoft::WRL::ComPtr;
 
-D3D12ShadingRateImageUploader::D3D12ShadingRateImageUploader(ID3D12Device* device) noexcept
-    : device_(device) {}
+D3D12ShadingRateImageUploader::D3D12ShadingRateImageUploader(
+    ID3D12Device* device,
+    const D3D12VrsCapabilities* capabilitiesOverride) noexcept
+    : device_(device),
+      caps_(capabilitiesOverride ? *capabilitiesOverride : QueryCapabilities(device)) {}
 
 D3D12VrsCapabilities D3D12ShadingRateImageUploader::QueryCapabilities(ID3D12Device* device) noexcept {
     D3D12VrsCapabilities caps{};
@@ -22,6 +25,28 @@ D3D12VrsCapabilities D3D12ShadingRateImageUploader::QueryCapabilities(ID3D12Devi
     caps.tier2Supported = (opts6.VariableShadingRateTier >= D3D12_VARIABLE_SHADING_RATE_TIER_2) &&
                           (opts6.ShadingRateImageTileSize >= 4);
     return caps;
+}
+
+bool D3D12ShadingRateImageUploader::ValidatePlanRates(
+    const ShadingRateImagePlan& plan,
+    const D3D12VrsCapabilities& caps) noexcept {
+    for (uint8_t rate : plan.tiles) {
+        switch (rate) {
+        case D3D12_SHADING_RATE_1X1:
+        case D3D12_SHADING_RATE_1X2:
+        case D3D12_SHADING_RATE_2X1:
+        case D3D12_SHADING_RATE_2X2:
+            break;
+        case D3D12_SHADING_RATE_2X4:
+        case D3D12_SHADING_RATE_4X2:
+        case D3D12_SHADING_RATE_4X4:
+            if (!caps.additionalShadingRatesSupported) return false;
+            break;
+        default:
+            return false;
+        }
+    }
+    return true;
 }
 
 bool D3D12ShadingRateImageUploader::EnsureEyeTexture(
@@ -72,6 +97,7 @@ bool D3D12ShadingRateImageUploader::Upload(
     if (static_cast<uint64_t>(plan.tilesWidth) * static_cast<uint64_t>(plan.tilesHeight) != plan.tiles.size()) {
         return false;
     }
+    if (!ValidatePlanRates(plan, caps_)) return false;
     if (FAILED(device_->GetDeviceRemovedReason())) return false;
 
     auto& slot = eyes_[eyeIndex & 1u];
@@ -147,23 +173,45 @@ bool D3D12ShadingRateImageUploader::Upload(
     return true;
 }
 
-void D3D12ShadingRateImageUploader::ApplyForPass(
+bool D3D12ShadingRateImageUploader::ApplyForPass(
     ID3D12GraphicsCommandList5* cmdList5,
     ID3D12Resource* sri,
     ugevr::depth::CapturePassKind passKind,
-    FoveationPreset preset) noexcept {
-    if (!cmdList5) return;
+    FoveationPreset preset,
+    uint64_t drawCompletionFenceValue,
+    const VrsCommandSink* sinkOverride) noexcept {
+    // Gate ALL shading-rate commands (including UI reset) on queried Tier-2 VRS support.
+    if (!caps_.tier2Supported) return false;
+    const bool useSink = sinkOverride && sinkOverride->setShadingRate && sinkOverride->setShadingRateImage;
+    if (!useSink && !cmdList5) return false;
+
     if (sri && ShouldApplyFoveatedVrs(passKind, preset)) {
+        if (drawCompletionFenceValue == 0) return false;
         const D3D12_SHADING_RATE_COMBINER combiners[2] = {
             D3D12_SHADING_RATE_COMBINER_PASSTHROUGH,
             D3D12_SHADING_RATE_COMBINER_OVERRIDE,
         };
-        cmdList5->RSSetShadingRate(D3D12_SHADING_RATE_1X1, combiners);
-        cmdList5->RSSetShadingRateImage(sri);
+        if (useSink) {
+            sinkOverride->setShadingRate(sinkOverride->context, D3D12_SHADING_RATE_1X1, combiners);
+            sinkOverride->setShadingRateImage(sinkOverride->context, sri);
+        } else {
+            cmdList5->RSSetShadingRate(D3D12_SHADING_RATE_1X1, combiners);
+            cmdList5->RSSetShadingRateImage(sri);
+        }
+        // Keep the bound SRI alive through drawCompletionFenceValue even if the
+        // cached eye texture is replaced by a resize after uploadFenceValue completes.
+        inFlightResources_.push_back(InFlightResource{drawCompletionFenceValue, sri});
+        return true;
+    }
+
+    if (useSink) {
+        sinkOverride->setShadingRateImage(sinkOverride->context, nullptr);
+        sinkOverride->setShadingRate(sinkOverride->context, D3D12_SHADING_RATE_1X1, nullptr);
     } else {
         cmdList5->RSSetShadingRateImage(nullptr);
         cmdList5->RSSetShadingRate(D3D12_SHADING_RATE_1X1, nullptr);
     }
+    return true;
 }
 
 size_t D3D12ShadingRateImageUploader::RetireCompleted(uint64_t completedFenceValue) noexcept {
