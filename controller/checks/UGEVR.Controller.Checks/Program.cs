@@ -157,6 +157,58 @@ async Task CheckDesktopSession()
         "guarded resume waits for fresh submissions on the same session");
     await Cli("stop", "--session-dir", live.Directory, "--force", "true", "--timeout-seconds", "3");
 }
+async Task CheckQuickProfile()
+{
+    string[] profile = ["--storage-root", Path.Combine(root, "quick-profile"), "--game-id", "steam:304"];
+    Task<(int Code, string Output)> Save(string key, string value, string revision) =>
+        Cli(["profile", "save", ..profile, "--scope", "personal", "--setting", key, "--value", value,
+            "--expected-revision", revision]);
+    Require((await Save("Tracking.RetainGamePitchAndRoll", "false", "0")).Code == 0, "prepare Quick Settings profile");
+    var launched = await Launch("profile", [..profile, "--wait-for-render", "true", "--render-scale", "auto"]);
+    Require(launched.Code == 0, "launch Quick Settings synthetic child: " + launched.Code);
+    var run = JsonSerializer.Deserialize<string>(launched.Output.Split('\n')
+        .Single(line => line.StartsWith("run_id: ", StringComparison.Ordinal))["run_id: ".Length..]);
+    async Task<string[]> Request(string action, string digest)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var path = Path.Combine(launched.Directory, "quick-profile-request");
+        File.WriteAllText(path + ".tmp", $"{run}|{id}|{action}|{digest}");
+        File.Move(path + ".tmp", path);
+        var response = Path.Combine(launched.Directory, "quick-profile-response");
+        var until = DateTime.UtcNow.AddSeconds(5);
+        do
+        {
+            if (File.Exists(response))
+            {
+                var fields = File.ReadAllText(response).Split('|');
+                if (fields[0] == id) return fields[1..];
+            }
+            await Task.Delay(100);
+        } while (DateTime.UtcNow < until);
+        throw new TimeoutException("No Quick Settings response for " + action);
+    }
+
+    var review = await Request("review", "-");
+    Require(review is ["unchanged", _, "false", "false"], "Quick Settings shows current and saved tilt");
+    Require((await Request("toggle", review[1])) is ["applied"], "Quick Settings toggle waits for acknowledgment");
+    review = await Request("review", "-");
+    Require(review is ["live_pending", _, "true", "false"], "Quick Settings shows live and saved divergence");
+    Require((await Request("save", review[1])) is ["saved"], "Quick Settings saves acknowledged tilt");
+    review = await Request("review", "-");
+    Require(review is ["unchanged", _, "true", "true"], "Quick Settings shows saved tilt");
+    Require((await Request("toggle", review[1])) is ["applied"], "Quick Settings toggles away from saved value");
+    var pending = await Request("review", "-");
+    Require(pending is ["live_pending", _, "false", "true"] &&
+        (await Request("apply", pending[1])) is ["applied"], "Quick Settings applies reviewed saved tilt");
+    review = await Request("review", "-");
+    Require((await Save("Tracking.CameraPreset1", "50,0,0", "2")).Code == 0 &&
+        (await Save("Tracking.RetainGamePitchAndRoll", "false", "3")).Code == 0, "stage mixed plan");
+    Require((await Request("apply", review[1])) is ["stale"], "Quick Settings refuses an outdated plan");
+    review = await Request("review", "-");
+    Require(review is ["restart_required", _, "true", "false"] &&
+        (await Request("apply", review[1])) is ["restart_required"], "Quick Settings refuses the entire mixed plan");
+    await Cli("stop", "--session-dir", launched.Directory, "--force", "true", "--timeout-seconds", "3");
+}
 async Task CheckSnapshot()
 {
     var inherited = Environment.GetEnvironmentVariable("UGEVR_SNAPSHOT_CAMERA");
@@ -736,6 +788,11 @@ async Task CheckPoseWait()
 }
 try
 {
+    if (args.ElementAtOrDefault(1) == "--quick-profile-only")
+    {
+        await CheckQuickProfile();
+        return 0;
+    }
     if (args.ElementAtOrDefault(1) == "--desktop-session-only")
     {
         await CheckDesktopSession();
@@ -1267,6 +1324,7 @@ try
         Require(failure.Code == 4 && Field(failure.Output, "injector_status", expected) && Field(failure.Output, "runtime_ready", "false"), mode + " handshake cannot pass launch gate");
         await Cli("stop", "--session-dir", failure.Directory, "--force", "true", "--timeout-seconds", "3");
     }
+    await CheckQuickProfile();
     await CheckDesktopSession();
     foreach (var mode in new[] { "advancing", "render-paused", "frozen" })
     {

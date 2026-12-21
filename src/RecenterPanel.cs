@@ -2,7 +2,7 @@ using System;
 
 namespace Ugevr
 {
-    internal enum PanelAction { None, Recenter, Close, PreviewFixed, PreviewFollow, Apply, Cancel }
+    internal enum PanelAction { None, Recenter, Close, PreviewFixed, PreviewFollow, Apply, Cancel, Profiles, ReviewProfile, ApplyProfile, SaveTilt, ToggleTilt }
     public enum ControlledPanelNavigation { None, Left, Right, Up, Down, Submit, Back }
 
     // The host draws the same layout it points at. Origin is the panel center,
@@ -18,6 +18,34 @@ namespace Ugevr
         public PanelAction Hover { get; private set; }
         public PanelAction Pressed { get; private set; }
         internal double ScaledPixelsPerMeter { get; private set; } = PixelsPerMeter;
+        internal bool ProfileAvailable { get; set; }
+        internal bool EditingProfile { get; set; }
+        internal bool CanApplyProfile { get; set; }
+        internal bool CanSaveTilt { get; set; }
+        internal bool CanToggleTilt { get; set; }
+        internal string ProfileStatus = "", ProfileValues = "";
+        internal const int ProfileButtonTop = 85;
+        internal const int ProfileButtonWidth = 104;
+        internal static int ProfileButtonLeft(int index) { return Margin + 114 * index; }
+        internal static PanelAction ProfileAtPixel(int x, int y, bool canApply, bool canSave, bool canToggle = false)
+        {
+            if (y < ProfileButtonTop || y >= Height - Margin) return PanelAction.None;
+            for (int index = 0; index < 5; ++index)
+            {
+                int left = ProfileButtonLeft(index);
+                if (x < left || x >= left + ProfileButtonWidth) continue;
+                switch (index)
+                {
+                    case 0: return PanelAction.ReviewProfile;
+                    case 1: return canApply ? PanelAction.ApplyProfile : PanelAction.None;
+                    case 2: return canSave ? PanelAction.SaveTilt : PanelAction.None;
+                    case 3: return canToggle ? PanelAction.ToggleTilt : PanelAction.None;
+                    default: return PanelAction.Close;
+                }
+            }
+            return PanelAction.None;
+        }
+
         long generation, source, frame;
         bool held, contextPress, navigationArmed;
 
@@ -35,6 +63,7 @@ namespace Ugevr
         {
             Visible=false;
             EditingPlacement=false;
+            EditingProfile=ProfileAvailable=false;
             NavigatingPlacement=false;
             contextPress=false;
             navigationArmed=false;
@@ -109,7 +138,11 @@ namespace Ugevr
         {
             int x,y;
             if (!TryRayPixel(Anchor,ScaledPixelsPerMeter,aim,out x,out y)) return PanelAction.None;
-            return EditingPlacement ? PlacementAtPixel(x,y) : AtPixel(x,y);
+            if (EditingPlacement) return PlacementAtPixel(x,y);
+            if (EditingProfile) return ProfileAtPixel(x,y,CanApplyProfile,CanSaveTilt,CanToggleTilt);
+            if (ProfileAvailable && y >= Margin && y < Height - Margin &&
+                x >= 220 && x < Split - Margin) return PanelAction.Profiles;
+            return AtPixel(x,y);
         }
 
         internal static bool TryRayPixel(RigidPose anchor,double pixelsPerMeter,RigidPose aim,out int x,out int y)

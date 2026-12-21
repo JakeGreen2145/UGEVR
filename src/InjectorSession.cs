@@ -120,6 +120,7 @@ namespace Ugevr
         public string LastError = "";
         // Terminal setup failure survives warning replacement and command acknowledgments.
         public string InitializationError = "";
+        internal QuickProfileClient QuickProfiles { get; private set; }
         public bool Available { get { return directory != null; } }
         public InjectorSession(string runId, string directory, int processId)
         {
@@ -133,6 +134,7 @@ namespace Ugevr
             this.statusPath = Path.Combine(this.directory, "injector-status.yaml");
             this.processId = processId;
             this.processIdText = processId.ToString(CultureInfo.InvariantCulture);
+            if (Environment.GetEnvironmentVariable("UGEVR_QUICK_PROFILE") == "1") QuickProfiles = new QuickProfileClient(this.directory, this.runId);
             Directory.CreateDirectory(this.directory);
             timeline=new SessionTimeline(this.directory,this.runId,processId);
             string camera = Environment.GetEnvironmentVariable(CameraOffset.EnvironmentKey);
@@ -520,6 +522,98 @@ namespace Ugevr
             {
                 if(writing) Monitor.Wait(gate,timeoutMs);
                 return !writing && pending==null && writeError==null;
+            }
+        }
+    }
+    internal sealed class QuickProfileClient
+    {
+        readonly string directory, run;
+        string pending, digest;
+        DateTime nextPoll, deadline;
+        internal string Status = "REVIEW LIVE";
+        internal string Values = "";
+        internal bool CanApply { get; private set; }
+        internal bool CanSave { get; private set; }
+        internal bool CanToggle { get; private set; }
+
+        internal QuickProfileClient(string directory, string run)
+        {
+            this.directory = directory;
+            this.run = run;
+        }
+
+        internal void Send(string action)
+        {
+            if (pending != null || (action == "apply" && !CanApply) || (action == "save" && !CanSave) || (action == "toggle" && !CanToggle)) return;
+            var id = Guid.NewGuid().ToString("N");
+            var path = Path.Combine(directory, "quick-profile-request");
+            var temp = path + "." + id;
+            try
+            {
+                File.WriteAllText(temp, run + "|" + id + "|" + action + "|" + (action == "review" ? "-" : digest));
+                File.Move(temp, path);
+                pending = id;
+                deadline = DateTime.UtcNow.AddSeconds(8);
+                Status = "PENDING";
+                CanApply = CanSave = CanToggle = false;
+            }
+            catch (IOException) { Status = "UNAVAILABLE"; }
+            catch (UnauthorizedAccessException) { Status = "UNAVAILABLE"; }
+            finally
+            {
+                try { File.Delete(temp); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        internal void Poll()
+        {
+            var now = DateTime.UtcNow;
+            if (pending == null || now < nextPoll) return;
+            nextPoll = now.AddMilliseconds(200);
+            var path = Path.Combine(directory, "quick-profile-response");
+            try
+            {
+                var info = new FileInfo(path);
+                if (info.Exists && info.Length <= 192 && (info.Attributes & FileAttributes.ReparsePoint) == 0)
+                {
+                    var response = File.ReadAllText(path).Split('|');
+                    if (response.Length >= 2 && response[0] == pending)
+                    {
+                        pending = null;
+                        if (response.Length == 5 && (response[1] == "live_pending" || response[1] == "unchanged" ||
+                            response[1] == "restart_required" || response[1] == "desktop_required") && response[2].Length == 64 &&
+                            (response[3] == "true" || response[3] == "false") &&
+                            (response[4] == "true" || response[4] == "false"))
+                        {
+                            digest = response[2];
+                            Values = "TILT NOW " + (response[3] == "true" ? "ON" : "OFF") +
+                                "  SAVED " + (response[4] == "true" ? "ON" : "OFF");
+                            CanApply = response[1] == "live_pending";
+                            CanToggle = response[1] == "unchanged" || CanApply;
+                            CanSave = CanApply && response[3] != response[4];
+                            Status = response[1] == "restart_required" ? "REQUIRES GAME RESTART" :
+                                response[1] == "desktop_required" ? "REVIEW ON DESKTOP" :
+                                CanApply ? "LIVE CHANGES PENDING" : "LIVE MATCHES SAVED";
+                        }
+                        else
+                        {
+                            Values = "";
+                            Status = response[1] == "applied" ? "LIVE APPLIED" :
+                                response[1] == "saved" ? "TILT SAVED" : "REVIEW AGAIN";
+                        }
+                        return;
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            if (now >= deadline)
+            {
+                pending = null;
+                Values = "";
+                Status = "RESULT UNKNOWN";
             }
         }
     }

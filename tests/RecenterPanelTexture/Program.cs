@@ -33,6 +33,7 @@ static void ReadLabel(Color32[] image, string expected, int left, int top, int s
             "99,20,8,20,99" => 'X', "127,65,65,65,62" => 'D',
             "126,1,14,1,126" => 'W', "31,40,72,40,31" => 'A',
             "127,72,72,72,48" => 'P', "96,16,15,16,96" => 'Y',
+            "124,2,1,2,124" => 'V', "0,0,0,0,0" => ' ',
             _ => throw new Exception("unknown glyph " + string.Join(",", columns))
         };
     }
@@ -48,7 +49,7 @@ for (int y = 0; y < 200; ++y)
     for (int x = 0; x < 600; ++x)
     {
         var color = Pixel(idle, x, y);
-        if (color.a != 255 || (color == background) != (RecenterPanel.AtPixel(x, y) == None))
+        if (color.a != 255 || (RecenterPanel.AtPixel(x, y) == None && color != background))
             throw new Exception($"layout at {x},{y}");
     }
 Check(panel.Render(None, Close) == texture && texture.uploads == 1, "orphan press");
@@ -62,7 +63,8 @@ foreach (var button in new[] { Recenter, Close })
     panel.Render(button, button);
     var down = texture.visible;
     int sample = button == Recenter ? 35 : 435;
-    Check(Pixel(idle, sample, 40) != Pixel(hot, sample, 40) &&
+    int border = button == Recenter ? 22 : 422;
+    Check(Pixel(idle, border, 40) != Pixel(hot, border, 40) &&
           Pixel(down, sample, 40) != Pixel(hot, sample, 40) &&
           Pixel(down, sample, 40) != Pixel(idle, sample, 40), "indistinct states");
     for (int y = 0; y < 200; ++y)
@@ -74,7 +76,7 @@ foreach (var button in new[] { Recenter, Close })
     {
         var white = new Color32(248, 252, 255, 255);
         bool rec = image == down && button == Recenter, close = image == down && button == Close;
-        ReadLabel(image, "RECENTER", 69, rec ? 115 : 111, 6, rec ? background : white);
+        ReadLabel(image, "RECENTER VIEW", 56, rec ? 122 : 118, 4, background);
         ReadLabel(image, "CLOSE", 442, close ? 122 : 118, 4, close ? background : white);
     }
 }
@@ -87,22 +89,23 @@ using (var surface = new RecenterPanelTexture())
     var head = new RigidPose(new Position(0, 0, 0), Orientation.Yaw(0));
     Check(model.Open(1, 9, 0, head), "open");
     int frame = 0;
-    var hotFill = new Color32(14, 77, 87, 255);
-    var pressFill = new Color32(255, 203, 93, 255);
-    var neutral = Pixel(idle, 35, 40);
+    var hotFill = new Color32(248, 252, 255, 255);
+    var pressFill = hotFill;
+    var neutral = Pixel(idle, 22, 40);
+    var neutralClose = Pixel(idle, 422, 40);
     void Aim(int x, bool held, Color32 left, Color32 right)
     {
         var ray = new RigidPose(head.Position, Orientation.Yaw(Math.Atan((x + .5 - 300) / 1000)));
         Check(model.Sample(1, 9, ++frame, true, ray, held, 1, commands) == None && model.Visible,
               "unexpected action during sweep");
         var data = surface.Render(model.Hover, model.Pressed).visible;
-        Check(Pixel(data, 35, 40) == left && Pixel(data, 435, 40) == right, "ray feedback at " + x);
+        Check(Pixel(data, 22, 40) == left && Pixel(data, 422, 40) == right, "ray feedback at " + x);
     }
-    Aim(20, true, hotFill, neutral);       // opening press is held
-    Aim(20, false, hotFill, neutral);
-    Aim(399, true, pressFill, neutral);
-    Aim(400, true, neutral, neutral);      // entering the gap cancels the press
-    Aim(419, true, neutral, neutral);
+    Aim(20, true, hotFill, neutralClose);       // opening press is held
+    Aim(20, false, hotFill, neutralClose);
+    Aim(399, true, pressFill, neutralClose);
+    Aim(400, true, neutral, neutralClose);      // entering the gap cancels the press
+    Aim(419, true, neutral, neutralClose);
     Aim(420, true, neutral, hotFill);      // no press transfer across the gap
     Aim(579, false, neutral, hotFill);
     Aim(579, true, neutral, pressFill);
@@ -138,6 +141,26 @@ using (var settings = new RecenterPanelTexture())
     Check(settings.Render(None,None).visible.AsSpan().SequenceEqual(idle), "settings texture bleeds into normal panel");
 }
 
+using (var profiles = new RecenterPanelTexture())
+{
+    var model = new RecenterPanel { ProfileAvailable = true, EditingProfile = true,
+        ProfileStatus = "REQUIRES GAME RESTART", ProfileValues = "TILT NOW OFF  SAVED ON" };
+    var blocked = profiles.Render(None, None, panel: model);
+    Check(RecenterPanel.ProfileAtPixel(20, 85, false, false) == ReviewProfile &&
+        RecenterPanel.ProfileAtPixel(125, 85, true, true) == None &&
+        RecenterPanel.ProfileAtPixel(134, 85, false, true) == None &&
+        RecenterPanel.ProfileAtPixel(248, 85, true, false) == None &&
+        RecenterPanel.ProfileAtPixel(476, 179, false, false) == Close &&
+        RecenterPanel.ProfileAtPixel(476, 180, true, true) == None, "bounded and unavailable profile controls");
+    int uploads = blocked.uploads;
+    model.CanApplyProfile = true;
+    model.CanSaveTilt = true;
+    model.ProfileStatus = "LIVE CHANGES PENDING";
+    Check(profiles.Render(ApplyProfile, None, panel: model).uploads == uploads + 1 &&
+        Pixel(blocked.visible, 134, 85) == new Color32(248, 252, 255, 255) &&
+        RecenterPanel.ProfileAtPixel(134, 85, true, true) == ApplyProfile &&
+        RecenterPanel.ProfileAtPixel(248, 85, true, true) == SaveTilt, "enabled controls and focus");
+}
 texture.fail = true;
 try { panel.Render(None, None); throw new Exception("missed upload failure"); }
 catch (InvalidOperationException) {}

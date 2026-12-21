@@ -449,10 +449,28 @@ public partial class Injector
             return;
         }
         panel.Move(anchor);
+        var quickProfiles = session.QuickProfiles;
+        panel.ProfileAvailable = quickProfiles != null && !panelEditingPlacement && !panelNavigation && !panelWristGaze;
+        if (panel.ProfileAvailable && panel.EditingProfile)
+        {
+            quickProfiles.Poll();
+            panel.ProfileStatus = quickProfiles.Status;
+            panel.ProfileValues = quickProfiles.Values;
+            panel.CanApplyProfile = quickProfiles.CanApply;
+            panel.CanSaveTilt = quickProfiles.CanSave;
+            panel.CanToggleTilt = quickProfiles.CanToggle;
+        }
         var action = panelNavigation
             ? panel.Navigate((long)generation, pointer.Source, (long)frameId, pointer.Navigation, panelTime)
             : panel.Sample((long)generation, pointer.Source, (long)frameId,
                 true, pointer.Aim, pointer.Down, pointer.ContextDown, panelTime, poseCommands);
+        if (panel.ProfileAvailable)
+        {
+            if (action == PanelAction.Profiles || action == PanelAction.ReviewProfile) quickProfiles.Send("review");
+            else if (action == PanelAction.ApplyProfile) quickProfiles.Send("apply");
+            else if (action == PanelAction.SaveTilt) quickProfiles.Send("save");
+            else if (action == PanelAction.ToggleTilt) quickProfiles.Send("toggle");
+        }
         if (panelEditingPlacement)
         {
             if (action == PanelAction.Apply)
