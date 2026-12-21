@@ -770,6 +770,7 @@ public partial class Injector : BaseUnityPlugin
             if(srpConfig.Enabled)
             {
                 srpCoordinator=SrpCoordinatorRuntimeHost.CreateForUnity(srpConfig,msg=>Logger.LogWarning(msg));
+                if(highDefinition!=null) highDefinition.CoordinatorHost=srpCoordinator;
                 Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx="+srpConfig.NeutralizePostFx+
                     " sharedCulling="+srpConfig.SharedStereoCulling+" shadowReuse="+srpConfig.StereoShadowReuse);
             }
@@ -1255,7 +1256,7 @@ public partial class Injector : BaseUnityPlugin
         ResetPanel();
         ResetDisplayTransitions();
         if (!active || quitting) ClosePoseHost();
-        if(highDefinition!=null) highDefinition.Dispose();
+        if(highDefinition!=null) { highDefinition.CoordinatorHost=null; highDefinition.Dispose(); }
         if(srpCoordinator!=null && (!active || quitting)) { srpCoordinator.Dispose(); srpCoordinator=null; }
         if(outerTaa!=null)
         {
@@ -1737,7 +1738,7 @@ public partial class Injector : BaseUnityPlugin
                 using(taa==null?default(StereoTaaHistory.Pass):taa.BeginEye(i,beforeRenderProjection[i]))
                 using(eyeHdr==null?default(EyeHdrOverride.Draw):eyeHdr.Begin(camera))
                 using(var script=singleViewScript==null?default(SingleViewScript.Draw):singleViewScript.Begin(camera))
-                using(var srpEye=srpPair.Active?srpCoordinator.BeginEye(i,camera,Time.frameCount,
+                using(var srpEye=(srpPair.Active && highDefinition==null)?srpCoordinator.BeginEye(i,camera,Time.frameCount,
                     QualitySettings.shadowDistance,QualitySettings.shadowCascades,0UL,QualitySettings.shadows!=ShadowQuality.Disable,disableOcclusionCulling):default(SrpCoordinatorRuntimeHost.EyeLease))
                 {
                     if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i);

@@ -116,6 +116,7 @@
     <Compile Include="../../src/SharedStereoCulling.cs" Link="SharedStereoCulling.cs" />
     <Compile Include="../../src/StereoShadowPassReuse.cs" Link="StereoShadowPassReuse.cs" />
     <Compile Include="../../src/SrpStereoPipelineCoordinator.cs" Link="SrpStereoPipelineCoordinator.cs" />
+    <Compile Include="../../src/SrpVolumePostFxScanner.cs" Link="SrpVolumePostFxScanner.cs" />
     <Compile Include="../../src/SrpCoordinatorRuntimeHost.cs" Link="SrpCoordinatorRuntimeHost.cs" />
   </ItemGroup>
 </Project>

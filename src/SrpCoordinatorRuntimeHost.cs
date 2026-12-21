@@ -226,6 +226,7 @@ namespace Ugevr
         readonly SrpCoordinatorConfig config;
         readonly SrpStereoPipelineCoordinator coordinator;
         readonly PostFxNeutralizer postFx;
+        readonly SrpVolumePostFxScanner volumeScanner;
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
         readonly List<MonoBehaviour> scratchBehaviours = new List<MonoBehaviour>(16);
         readonly Action<string> logWarning;
@@ -236,17 +237,33 @@ namespace Ugevr
         long pairGeneration;
         int scannedCameraId;
         bool hasScannedCamera;
+        SrpVolumeScanSummary lastVolumeScan;
         ISrpRightEyeCullConsumer activeRightEyeCullConsumer;
 
         public SrpCoordinatorConfig Config => config;
         public SrpStereoPipelineCoordinator Coordinator => coordinator;
         public PostFxNeutralizer PostFx => postFx;
         public UnityCameraCullingSink CullingSink => cullingSink;
+        public SrpVolumeScanSummary LastVolumeScan => lastVolumeScan;
         public bool Faulted => faulted;
         public bool Active => !disposed && !faulted && config.Enabled;
-        // Camera MonoBehaviour scanning alone cannot verify URP Volume / RendererFeature
-        // neutralization; keep URP's strict post-processing refusal active until verified.
+
+        // Keep URP post-processing refusal conservatively fail-closed: camera-ID-cached
+        // Volume scanning cannot guarantee scene-wide dynamic Volume or RendererFeature coverage.
         public bool HasVerifiedUrpPostFxNeutralization => false;
+
+        // Diagnostic indicator: true only when at least one non-empty Volume profile with
+        // registered hazards is actively suppressed inside the current eye scope without mutations.
+        public bool HasActiveVolumeNeutralization =>
+            Active &&
+            lastVolumeScan.Succeeded &&
+            lastVolumeScan.ProfilesScanned > 0 &&
+            lastVolumeScan.HazardsRegistered > 0 &&
+            coordinator.IsEyeActive &&
+            postFx != null &&
+            postFx.IsInScope &&
+            postFx.GetReport().GameMutatedCount == 0;
+
         public string LastFaultMessage { get; private set; }
 
         public static SrpCoordinatorRuntimeHost CreateForUnity(
@@ -255,28 +272,32 @@ namespace Ugevr
         {
             if (!config.Enabled) return null;
             var chokepoint = SrpDispatchChokepoint.CreateForUnity();
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, logWarning);
+            var scanner = config.NeutralizePostFx ? SrpVolumePostFxScanner.CreateForUnity() : null;
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, logWarning);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
             SrpCoordinatorConfig config,
             SrpBindingTargets targets,
-            Action<string> logWarning = null)
+            Action<string> logWarning = null,
+            SrpVolumePostFxScanner volumeScanner = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = new SrpDispatchChokepoint(targets);
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, logWarning);
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, logWarning);
         }
 
         SrpCoordinatorRuntimeHost(
             SrpCoordinatorConfig config,
             SrpDispatchChokepoint chokepoint,
+            SrpVolumePostFxScanner volumeScanner,
             Action<string> logWarning)
         {
             this.config = config;
+            this.volumeScanner = volumeScanner;
             this.logWarning = logWarning;
             postFx = config.NeutralizePostFx
-                ? new PostFxNeutralizer(PostFxHazardKind.DefaultVrBreaking)
+                ? new PostFxNeutralizer(SrpVolumePostFxScanner.DefaultVolumeHazards)
                 : null;
             var options = new SrpStereoCoordinatorOptions
             {
@@ -474,6 +495,16 @@ namespace Ugevr
                     postFx.RegisterTarget(comp);
             }
             scratchBehaviours.Clear();
+
+            lastVolumeScan = volumeScanner != null
+                ? volumeScanner.ScanAndRegister(postFx)
+                : default(SrpVolumeScanSummary);
+        }
+
+        public void InvalidatePostFxScan()
+        {
+            hasScannedCamera = false;
+            lastVolumeScan = default(SrpVolumeScanSummary);
         }
 
         void TripFault(string stage, Exception ex)
@@ -481,6 +512,8 @@ namespace Ugevr
             if (faulted) return;
             faulted = true;
             pairActive = false;
+            activeRightEyeCullConsumer = null;
+            lastVolumeScan = default(SrpVolumeScanSummary);
             LastFaultMessage = stage + ": " + ex.Message;
             try { coordinator.Dispose(); }
             catch { }
