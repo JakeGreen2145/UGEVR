@@ -13,13 +13,24 @@ internal sealed record HostedCapability(string WrapperStatus, string Reason, str
 
     internal static HostedCapability Describe(InteropMethod[] rows)
     {
-        if (rows.Length == 0 || rows.All(m => m.Body == "unknown"))
+        if (rows.Length == 0)
             return new("unavailable", "core_wrapper_unavailable",
                 "Check the interop_wrapper_candidate artifact and supply the readable CoreModule interop for this build.", rows);
-        if (rows.Any(m => m.Body is "not_observed" or "throwing_stub" or "no_il_body" or "ambiguous"))
+        bool allUnknown = true, hasGap = false, hasNonRuntimeInvoke = false;
+        for (int i = 0; i < rows.Length; ++i)
+        {
+            string body = rows[i].Body;
+            if (body != "unknown") allUnknown = false;
+            if (body is "not_observed" or "throwing_stub" or "no_il_body" or "ambiguous") hasGap = true;
+            if (body != "runtime_invoke_marker") hasNonRuntimeInvoke = true;
+        }
+        if (allUnknown)
+            return new("unavailable", "core_wrapper_unavailable",
+                "Check the interop_wrapper_candidate artifact and supply the readable CoreModule interop for this build.", rows);
+        if (hasGap)
             return new("unavailable", "required_wrapper_gap",
                 "Inspect the missing, ambiguous or stub signatures below. Check stripping and rebuild the controlled player with the required APIs retained before regenerating interop.", rows);
-        if (rows.Any(m => m.Body != "runtime_invoke_marker"))
+        if (hasNonRuntimeInvoke)
             return new("unverified", "invocation_not_established",
                 "Inspect the generated implementations. A delegate, fallback or unrecognized body cannot confirm the required invocation.", rows);
         return new("supported", "wrapper_markers_observed",
@@ -30,13 +41,25 @@ internal sealed record HostedCapability(string WrapperStatus, string Reason, str
 internal sealed record HostedCapabilities(HostedCapability RenderTargets, HostedCapability ObjectLifetime,
     HostedCapability RenderScheduler, HostedCapability SceneCallbacks)
 {
-    internal static HostedCapabilities Describe(InteropSurface surface) => new(
-        HostedCapability.Describe(surface.RenderTargets),
-        HostedCapability.Describe(surface.Objects),
-        HostedCapability.Describe(surface.Methods.Where(m =>
-            m.Signature.Contains("UnityEngine.Rendering.CommandBuffer", StringComparison.Ordinal)).ToArray()),
-        HostedCapability.Describe(surface.Methods.Where(m =>
-            m.Signature.Contains("UnityEngine.SceneManagement.SceneManager::", StringComparison.Ordinal)).ToArray()));
+    internal static HostedCapabilities Describe(InteropSurface surface)
+    {
+        var methods = surface.Methods;
+        var scheduler = new List<InteropMethod>();
+        var scene = new List<InteropMethod>();
+        for (int i = 0; i < methods.Length; ++i)
+        {
+            var m = methods[i];
+            if (m.Signature.Contains("UnityEngine.Rendering.CommandBuffer", StringComparison.Ordinal))
+                scheduler.Add(m);
+            if (m.Signature.Contains("UnityEngine.SceneManagement.SceneManager::", StringComparison.Ordinal))
+                scene.Add(m);
+        }
+        return new(
+            HostedCapability.Describe(surface.RenderTargets),
+            HostedCapability.Describe(surface.Objects),
+            HostedCapability.Describe(scheduler.ToArray()),
+            HostedCapability.Describe(scene.ToArray()));
+    }
 }
 
 internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataState, int? MetadataHeaderVersion, bool PartialInterop,
@@ -142,17 +165,22 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
         {
             budget.Check();
             var type = reader.GetTypeDefinition(handle);
-            if ((type.Attributes & TypeAttributes.VisibilityMask) != TypeAttributes.Public ||
-                type.GetGenericParameters().Count != 0) continue;
-            bool engine = reader.StringComparer.Equals(type.Namespace, "UnityEngine");
-            bool camera = engine && reader.StringComparer.Equals(type.Name, "Camera");
-            bool unityObject = engine && reader.StringComparer.Equals(type.Name, "Object");
-            bool graphics = engine && reader.StringComparer.Equals(type.Name, "Graphics");
-            bool commandBuffer = reader.StringComparer.Equals(type.Namespace, "UnityEngine.Rendering") &&
-                reader.StringComparer.Equals(type.Name, "CommandBuffer");
-            if (!camera && !unityObject && !graphics && !commandBuffer) continue;
-            if (commandBuffer) { buffer = handle; bufferTypes++; }
-            if (graphics) graphicsTypes++;
+            if ((type.Attributes & TypeAttributes.VisibilityMask) != TypeAttributes.Public)
+                continue;
+            int kind;
+            if (reader.StringComparer.Equals(type.Name, "Camera"))
+                kind = reader.StringComparer.Equals(type.Namespace, "UnityEngine") ? 1 : 0;
+            else if (reader.StringComparer.Equals(type.Name, "Object"))
+                kind = reader.StringComparer.Equals(type.Namespace, "UnityEngine") ? 2 : 0;
+            else if (reader.StringComparer.Equals(type.Name, "Graphics"))
+                kind = reader.StringComparer.Equals(type.Namespace, "UnityEngine") ? 3 : 0;
+            else if (reader.StringComparer.Equals(type.Name, "CommandBuffer"))
+                kind = reader.StringComparer.Equals(type.Namespace, "UnityEngine.Rendering") ? 4 : 0;
+            else
+                continue;
+            if (kind == 0 || type.GetGenericParameters().Count != 0) continue;
+            if (kind == 4) { buffer = handle; bufferTypes++; }
+            else if (kind == 3) graphicsTypes++;
             foreach (var methodHandle in type.GetMethods())
             {
                 if (++methods > 4096) throw new InspectionRefusal("engine_method_count_bound");
@@ -164,35 +192,50 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
                 // Default calling convention, no generic or explicit-this parameters.
                 if (signature.Length < 3 || signature.ReadByte() != (isStatic ? 0 : 0x20)) continue;
                 int arguments = signature.ReadCompressedInteger();
-                if (camera && !isStatic && arguments == 0 && reader.StringComparer.Equals(method.Name, "Render") &&
-                    signature.ReadByte() == (byte)SignatureTypeCode.Void && signature.RemainingBytes == 0)
-                    found.Add("camera_render");
-                if (camera && isStatic && arguments == 0 && reader.StringComparer.Equals(method.Name, "get_main") &&
-                    LocalClass(ref signature, handle) && signature.RemainingBytes == 0)
-                    found.Add("camera_main");
-                if (unityObject && isStatic && arguments == 2 && reader.StringComparer.Equals(method.Name, "op_Equality") &&
-                    signature.ReadByte() == (byte)SignatureTypeCode.Boolean &&
-                    LocalClass(ref signature, handle) && LocalClass(ref signature, handle) && signature.RemainingBytes == 0)
-                    found.Add("object_equality");
-                if (commandBuffer && !isStatic && arguments == 3 &&
-                    reader.StringComparer.Equals(method.Name, "IssuePluginEventAndData") &&
-                    signature.RemainingBytes == 4 && signature.ReadByte() == (byte)SignatureTypeCode.Void &&
-                    signature.ReadByte() == (byte)SignatureTypeCode.IntPtr &&
-                    signature.ReadByte() == (byte)SignatureTypeCode.Int32 &&
-                    signature.ReadByte() == (byte)SignatureTypeCode.IntPtr)
-                    found.Add("issue_plugin_event_and_data");
-                if (graphics && isStatic && arguments == 1 && reader.StringComparer.Equals(method.Name, "ExecuteCommandBuffer") &&
-                    signature.ReadByte() == (byte)SignatureTypeCode.Void && signature.ReadByte() == 0x12)
+                switch (kind)
                 {
-                    var argument = signature.ReadTypeHandle();
-                    if (signature.RemainingBytes == 0) executeArguments.Add(argument);
+                    case 1:
+                        if (!isStatic && arguments == 0 && reader.StringComparer.Equals(method.Name, "Render") &&
+                            signature.ReadByte() == (byte)SignatureTypeCode.Void && signature.RemainingBytes == 0)
+                            found.Add("camera_render");
+                        else if (isStatic && arguments == 0 && reader.StringComparer.Equals(method.Name, "get_main") &&
+                            LocalClass(ref signature, handle) && signature.RemainingBytes == 0)
+                            found.Add("camera_main");
+                        break;
+                    case 2:
+                        if (isStatic && arguments == 2 && reader.StringComparer.Equals(method.Name, "op_Equality") &&
+                            signature.ReadByte() == (byte)SignatureTypeCode.Boolean &&
+                            LocalClass(ref signature, handle) && LocalClass(ref signature, handle) && signature.RemainingBytes == 0)
+                            found.Add("object_equality");
+                        break;
+                    case 3:
+                        if (isStatic && arguments == 1 && reader.StringComparer.Equals(method.Name, "ExecuteCommandBuffer") &&
+                            signature.ReadByte() == (byte)SignatureTypeCode.Void && signature.ReadByte() == 0x12)
+                        {
+                            var argument = signature.ReadTypeHandle();
+                            if (signature.RemainingBytes == 0) executeArguments.Add(argument);
+                        }
+                        break;
+                    case 4:
+                        if (!isStatic && arguments == 3 &&
+                            reader.StringComparer.Equals(method.Name, "IssuePluginEventAndData") &&
+                            signature.RemainingBytes == 4 && signature.ReadByte() == (byte)SignatureTypeCode.Void &&
+                            signature.ReadByte() == (byte)SignatureTypeCode.IntPtr &&
+                            signature.ReadByte() == (byte)SignatureTypeCode.Int32 &&
+                            signature.ReadByte() == (byte)SignatureTypeCode.IntPtr)
+                            found.Add("issue_plugin_event_and_data");
+                        break;
                 }
             }
         }
         // Type definitions may appear in either order. Require the local buffer identity.
         if (bufferTypes != 1) found.Remove("issue_plugin_event_and_data");
         else if (graphicsTypes == 1 && executeArguments.Contains(buffer)) found.Add("execute_command_buffer");
-        return found.Order(StringComparer.Ordinal).ToArray();
+        if (found.Count == 0) return [];
+        var ordered = new string[found.Count];
+        found.CopyTo(ordered);
+        Array.Sort(ordered, StringComparer.Ordinal);
+        return ordered;
     }
 
     // ECMA-335 ELEMENT_TYPE_CLASS followed by a TypeDefOrRef coded index.
@@ -204,15 +247,61 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
     {
         WrapperFacts Surface(string role, string[] required)
         {
-            var sources = artifacts.Where(a => a.Role == role && a.Pe?.Managed?.AssemblyName == "UnityEngine.CoreModule").ToArray();
+            List<ArtifactFacts>? matched = null;
+            for (int i = 0; i < artifacts.Count; ++i)
+            {
+                var a = artifacts[i];
+                if (a.Role == role && a.Pe?.Managed?.AssemblyName == "UnityEngine.CoreModule")
+                    (matched ??= new List<ArtifactFacts>(2)).Add(a);
+            }
+            if (matched == null)
+                return new([], (string[])required.Clone(), []);
+
+            var sourcePaths = new string[matched.Count];
+            for (int i = 0; i < matched.Count; ++i) sourcePaths[i] = matched[i].Path;
+
             // Never combine partial definitions from duplicate assemblies.
-            string[] observed = sources.Length == 1 ? sources[0].Pe!.Managed!.EngineMethods.Intersect(required).ToArray() : [];
-            return new(observed, required.Except(observed).ToArray(), sources.Select(a => a.Path).ToArray());
+            if (matched.Count != 1)
+                return new([], (string[])required.Clone(), sourcePaths);
+
+            var engineMethods = matched[0].Pe!.Managed!.EngineMethods;
+            var observedList = new List<string>(required.Length);
+            for (int i = 0; i < engineMethods.Length; ++i)
+            {
+                string method = engineMethods[i];
+                if (Array.IndexOf(required, method) >= 0 && !observedList.Contains(method))
+                    observedList.Add(method);
+            }
+            var observed = observedList.Count == 0 ? [] : observedList.ToArray();
+            var missingList = new List<string>(required.Length - observed.Length);
+            for (int i = 0; i < required.Length; ++i)
+            {
+                if (Array.IndexOf(observed, required[i]) < 0)
+                    missingList.Add(required[i]);
+            }
+            return new(observed, missingList.Count == 0 ? [] : missingList.ToArray(), sourcePaths);
         }
         var managed = Surface("managed_inventory", Required);
         var generated = Surface("interop_wrapper_candidate", Required);
-        var markers = artifacts.Where(a => a.Role is "mono_runtime_candidate" or "il2cpp_native_candidate")
-            .SelectMany(a => a.Pe?.RetainedExportNames ?? []).Distinct().Order(StringComparer.Ordinal).ToArray();
+        var markerSet = new SortedSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < artifacts.Count; ++i)
+        {
+            var a = artifacts[i];
+            if (a.Role is not ("mono_runtime_candidate" or "il2cpp_native_candidate")) continue;
+            var names = a.Pe?.RetainedExportNames;
+            if (names == null) continue;
+            for (int j = 0; j < names.Length; ++j) markerSet.Add(names[j]);
+        }
+        string[] markers;
+        if (markerSet.Count == 0)
+        {
+            markers = [];
+        }
+        else
+        {
+            markers = new string[markerSet.Count];
+            markerSet.CopyTo(markers);
+        }
         var (route, action) = (image, mono, il2cpp) switch
         {
             (null, _, _) => ("unknown", "Select a readable Unity player executable."),
@@ -238,12 +327,43 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
             _ => ("mono_candidate", "Validate startup, recurring callbacks and stereo output on this exact build.")
         };
         // Relative paths and content only. Local configuration is not a binary dependency.
-        var inputs = artifacts.Where(a => a.State == "observed" && !a.Path.EndsWith(".cfg", StringComparison.OrdinalIgnoreCase)
-            && !a.Path.EndsWith(".ini", StringComparison.OrdinalIgnoreCase))
-            .OrderBy(a => a.Path, StringComparer.Ordinal).Select(a => new { a.Path, a.Role, a.Sha256 });
-        string? fingerprint = complete && image != null
-            ? Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { Version = 1, Inputs = inputs })))
-            : null;
+        string? fingerprint = null;
+        if (complete && image != null)
+        {
+            var observedInputs = new List<ArtifactFacts>(artifacts.Count);
+            for (int i = 0; i < artifacts.Count; ++i)
+            {
+                var a = artifacts[i];
+                if (a.State == "observed" &&
+                    !a.Path.EndsWith(".cfg", StringComparison.OrdinalIgnoreCase) &&
+                    !a.Path.EndsWith(".ini", StringComparison.OrdinalIgnoreCase))
+                {
+                    observedInputs.Add(a);
+                }
+            }
+            observedInputs.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.Path, b.Path));
+            using var buffer = new MemoryStream(Math.Max(128, observedInputs.Count * 128));
+            using (var writer = new Utf8JsonWriter(buffer))
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("Version", 1);
+                writer.WriteStartArray("Inputs");
+                for (int i = 0; i < observedInputs.Count; ++i)
+                {
+                    var a = observedInputs[i];
+                    writer.WriteStartObject();
+                    writer.WriteString("Path", a.Path);
+                    writer.WriteString("Role", a.Role);
+                    writer.WriteString("Sha256", a.Sha256);
+                    writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+                writer.WriteEndObject();
+            }
+            Span<byte> digest = stackalloc byte[32];
+            SHA256.HashData(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), digest);
+            fingerprint = Convert.ToHexStringLower(digest);
+        }
         return new(route, action, fingerprint, managed, generated, markers, Surface("managed_inventory", Scheduler), il2cpp);
     }
 }
