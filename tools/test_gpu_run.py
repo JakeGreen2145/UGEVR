@@ -321,6 +321,75 @@ class GpuRunTests(unittest.TestCase):
         finally:
             shutil.rmtree(preserved_path, ignore_errors=True)
 
+    def test_extract_frame_time_baseline_from_json_and_logs(self):
+        art = self.root / "ft-artifacts"
+        art.mkdir()
+        (art / "frame-time-baseline.json").write_text(
+            json.dumps({
+                "avg_ms": 11.11,
+                "fps": 90.01,
+                "p50_ms": 11.05,
+                "p95_ms": 12.20,
+                "p99_ms": 13.45,
+                "sample_count": 300,
+                "total_samples": 1200,
+            }),
+            encoding="utf-8",
+        )
+        extracted = gpu_run.extract_frame_time_baseline(artifact_dir=art)
+        self.assertIsNotNone(extracted)
+        self.assertEqual(extracted["fps"], 90.01)
+        self.assertEqual(extracted["avg_ms"], 11.11)
+        self.assertEqual(extracted["p50_ms"], 11.05)
+        self.assertEqual(extracted["p95_ms"], 12.2)
+        self.assertEqual(extracted["p99_ms"], 13.45)
+        self.assertEqual(extracted["sample_count"], 300)
+        summary = gpu_run.format_frame_time_summary(extracted)
+        self.assertEqual(
+            summary,
+            "90.01 FPS | avg 11.11 / p50 11.05 / p95 12.20 / p99 13.45 ms (300 samples)",
+        )
+
+        # Log fallback picks the latest FRAME_TIME_BASELINE line
+        log_text = (
+            "[Info   : Unity] FRAME_TIME_BASELINE sample_count=60 fps=60.00 avg_ms=16.67 p50_ms=16.50 p95_ms=18.00 p99_ms=19.50\n"
+            "[Info   : Unity] FRAME_TIME_BASELINE sample_count=240 total_samples=300 fps=89.50 avg_ms=11.17 p50_ms=11.10 p95_ms=11.90 p99_ms=12.80\n"
+        )
+        parsed = gpu_run.parse_frame_time_log(log_text, source="LogOutput.log")
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["sample_count"], 240)
+        self.assertEqual(parsed["total_samples"], 300)
+        self.assertEqual(parsed["fps"], 89.5)
+        self.assertEqual(parsed["p99_ms"], 12.8)
+
+    def test_gpu_run_exports_env_path_and_formats_frame_time_in_markdown(self):
+        art = self.root / "ft-run-artifacts"
+        art.mkdir()
+        script = (
+            "import os, json; from pathlib import Path; "
+            "p = Path(os.environ['UGEVR_FRAME_TIME_METRICS_PATH']); "
+            "p.write_text(json.dumps({"
+            "'fps': 72.0, 'avg_ms': 13.89, 'p50_ms': 13.80, 'p95_ms': 14.50, 'p99_ms': 15.25, 'sample_count': 180"
+            "}), encoding='utf-8')"
+        )
+        report = gpu_run.run_gpu_job(
+            repo=self.repo,
+            command=[sys.executable, "-c", script],
+            request_id="gpu-ft-1",
+            game_dir=self.game_copy,
+            artifact_dir=art,
+            queue_path=self.queue_path,
+        )
+        self.assertTrue(report["ok"], report)
+        self.assertIsNotNone(report["frame_time"])
+        self.assertEqual(report["frame_time"]["fps"], 72.0)
+        self.assertEqual(report["frame_time"]["p95_ms"], 14.5)
+        md = gpu_run.format_markdown(report)
+        self.assertIn(
+            "72.00 FPS | avg 13.89 / p50 13.80 / p95 14.50 / p99 15.25 ms (180 samples)",
+            md,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
