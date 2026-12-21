@@ -247,6 +247,9 @@ namespace Ugevr
         bool eyeLeaseActive;
         long pairGeneration;
         long eyeLeaseGeneration;
+        long pairsStarted;
+        long rollbackCount;
+        long faultCount;
         int scannedCameraId;
         bool hasScannedCamera;
         SrpVolumeScanSummary lastVolumeScan;
@@ -369,6 +372,7 @@ namespace Ugevr
                 if (activeRightEyeCullConsumer == null)
                     coordinator.CullSession.Invalidate();
                 pairActive = true;
+                ++pairsStarted;
                 return new PairLease(this, ++pairGeneration, true);
             }
             catch (Exception ex)
@@ -495,9 +499,56 @@ namespace Ugevr
             catch (Exception ex)
             {
                 eyeLeaseActive = false;
+                ++rollbackCount;
                 TripFault("BeginEye", ex);
                 return default(EyeLease);
             }
+        }
+
+        // Zero-allocation snapshot of all coordinator, scanner, Post-FX, culling,
+        // shadow-reuse, and fault/rollback telemetry. Returns false after Dispose().
+        public bool TryReadDiagnostics(out SrpCoordinatorDiagnostics snapshot)
+        {
+            if (disposed)
+            {
+                snapshot = default(SrpCoordinatorDiagnostics);
+                return false;
+            }
+
+            var postReport = postFx != null ? postFx.GetReport() : default(PostFxNeutralizationReport);
+            var choke = coordinator.Chokepoint;
+            var cull = coordinator.CullSession;
+            var shadow = coordinator.ShadowController;
+
+            snapshot = new SrpCoordinatorDiagnostics(
+                choke.Descriptor.Kind,
+                Active,
+                faulted,
+                lastVolumeScan.VolumesInspected,
+                lastVolumeScan.ProfilesScanned,
+                lastVolumeScan.HazardsRegistered,
+                lastRendererFeatureScan.FeaturesInspected,
+                lastRendererFeatureScan.HazardsRegistered,
+                postReport.RegisteredTargets,
+                postReport.ActiveSuppressed,
+                postReport.GameMutatedCount,
+                pairsStarted,
+                cull.SharedCullHits,
+                cull.Fallbacks,
+                shadow.ShadowPassesSaved,
+                shadow.FallbackCount,
+                rollbackCount,
+                faultCount,
+                choke.EventCount,
+                choke.PipelineChangeCount);
+            return true;
+        }
+
+        // Zero-allocation cadence check for periodic checkpoint logging (first pair and every intervalPairs).
+        public bool ShouldLogCheckpoint(long pairNumber, int intervalPairs = 120)
+        {
+            if (disposed || pairNumber <= 0 || intervalPairs <= 0) return false;
+            return pairNumber == 1 || (pairNumber % intervalPairs) == 0;
         }
 
         bool IsCurrentEyeLease(long generation)
@@ -624,6 +675,7 @@ namespace Ugevr
 
         void TripFault(string stage, Exception ex)
         {
+            ++faultCount;
             if (faulted) return;
             faulted = true;
             pairActive = false;

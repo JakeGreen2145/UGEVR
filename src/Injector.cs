@@ -297,6 +297,9 @@ public partial class Injector : BaseUnityPlugin
         if (highDefinition != null) highDefinition.CoordinatorHost = null;
         if (srpCoordinator != null)
         {
+            SrpCoordinatorDiagnostics diag;
+            if (srpCoordinator.TryReadDiagnostics(out diag))
+                Logger.LogInfo(SrpCoordinatorDiagnostics.FormatLine(diag));
             srpCoordinator.Dispose();
             srpCoordinator = null;
         }
@@ -1892,6 +1895,12 @@ public partial class Injector : BaseUnityPlugin
         skippedSkewedPairs=0;
         pendingCamera=selection;
         if (overlays!=null && overlays.UnexpectedGeometryChanges>0 && ReportDue()) Report("UI_RENDER_STATE_CHANGED count="+overlays.UnexpectedGeometryChanges+"; inspect appliedEyes/afterRenderEyes before claiming UI stereo correctness.");
+        if (srpCoordinator!=null && srpCoordinator.ShouldLogCheckpoint((long)submittedPairs+1))
+        {
+            SrpCoordinatorDiagnostics srpDiag;
+            if (srpCoordinator.TryReadDiagnostics(out srpDiag))
+                Logger.LogInfo(SrpCoordinatorDiagnostics.FormatLine(srpDiag));
+        }
         if(measurePair) pairTiming.Restored=Stopwatch.GetTimestamp();
         // Unity may recreate a texture in place during Camera.Render. A new
         // native resource must never inherit the pose of the previous pair.
