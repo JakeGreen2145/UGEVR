@@ -29,11 +29,11 @@ for generation, warmup, elapsed, green in ((1, 48, 1900, 97), (2, 16, 410, 204))
     if generation == 1:
         ticket += 1
         ROWS.append(f"observation generation=1 frame=3 nativeFrame={native_frame} ticket={ticket} before={present} after={present} "
-                    "sourceGreen=97,97 mirrorGreen=25,25 result=-33")
+                    "gpuComplete=1 sourceGreen=97,97 mirrorGreen=25,25 result=-33")
         present += 1
     ticket += 1
     ROWS.append(f"observation generation={generation} frame={frame} nativeFrame={native_frame} ticket={ticket} "
-                f"before={present} after={present} sourceGreen={green},{green} mirrorGreen={green},{green} result=0")
+                f"before={present} after={present} gpuComplete=1 sourceGreen={green},{green} mirrorGreen={green},{green} result=0")
     drain_revision = revision + 1
     ROWS += [f"mirror generation={generation} frame={frame} nativeFrame={native_frame} revision={revision} "
              f"ticket={ticket} present={present}",
@@ -103,6 +103,7 @@ class Il2CppOpenVrEvidence(unittest.TestCase):
         mutations = (
             (7, "before=104", "before=103"),
             (7, "after=104", "after=105"),
+            (7, "gpuComplete=1", "gpuComplete=0"),
             (7, "mirrorGreen=97,97", "mirrorGreen=25,97"),
             (7, "result=0", "result=-33"),
             (8, "ticket=2", "ticket=1"),

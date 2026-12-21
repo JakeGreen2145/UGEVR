@@ -96,7 +96,7 @@ def records(log, nonce, *, player_pid=None):
         while index < len(rows) and rows[index].startswith("observation "):
             row = re.fullmatch(rf"observation generation={generation} frame={frame} nativeFrame={native_frame} "
                                r"ticket=([1-9]\d*) before=([1-9]\d*) after=(\d+) "
-                               r"sourceGreen=(\d+),(\d+) mirrorGreen=(\d+),(\d+) result=(0|-32|-33)", rows[index])
+                               r"gpuComplete=1 sourceGreen=(\d+),(\d+) mirrorGreen=(\d+),(\d+) result=(0|-32|-33)", rows[index])
             require(row is not None and accepted is None, "Unexpected observation after acceptance or wrong frame")
             ticket, first, last, sl, sr, ml, mr, status = map(int, row.groups())
             observation_count += 1

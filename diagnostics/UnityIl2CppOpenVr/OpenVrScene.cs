@@ -19,6 +19,7 @@ public sealed class OpenVrScene : MonoBehaviour
     [DllImport(Bridge)] static extern int OpenVrFixturePresentation([Out] uint[] values, [Out] float[] opacity);
     [DllImport(Bridge)] static extern int ReadFixtureHandoff(ulong generation, ulong frame);
     [DllImport(Bridge)] static extern int ReadFixtureMirrorObservation(ulong ticket, [Out] uint[] values, uint count);
+    [DllImport(Bridge)] static extern int FixtureMirrorCopiesReleased(ulong ticket);
     [DllImport(Bridge)] static extern IntPtr GetRenderEventFunc();
     [DllImport(Bridge)] static extern void SetEyeTextures(IntPtr left, IntPtr right);
     [DllImport(Bridge)] static extern void SetFrameState(ulong generation, ulong frame);
@@ -47,13 +48,13 @@ public sealed class OpenVrScene : MonoBehaviour
         public int Status, Wait, Left, Right;
     }
 
-    enum Step { Idle, Pose, Submit, Settle, Observe, Mirror, Drain, Held, Closed }
+    enum Step { Idle, Pose, Submit, Settle, Observe, Mirror, ReconcileCopies, Drain, Held, Closed }
     public Camera desktop;
     readonly RenderTexture[] targets = new RenderTexture[2];
     readonly List<RenderTexture> retired = new List<RenderTexture>(16);
     readonly HashSet<IntPtr> ownedTextures = new HashSet<IntPtr>();
     readonly IntPtr[] textureIdentity = new IntPtr[2];
-    readonly uint[] mirrorObservation = new uint[6];
+    readonly uint[] mirrorObservation = new uint[7];
     readonly Optics[] optics = new Optics[2];
     readonly float[] sample = new float[12];
     readonly double[] pose = new double[12];
@@ -73,7 +74,7 @@ public sealed class OpenVrScene : MonoBehaviour
     int warmupFirstMs, warmupPairs, consecutiveReady, settledEngineFrame;
     int settledStartMs, settledCaptureMs;
     uint previousPresentation, observedPresent, observeAfter;
-    int captureStartMs, readbackCalls, observations;
+    int captureStartMs, readbackCalls, observations, reconcileStartMs;
     bool mirrorRefused;
     IntPtr callback;
     Thread writer;
@@ -388,15 +389,20 @@ public sealed class OpenVrScene : MonoBehaviour
             observedPresent = before;
             observations++;
             Record("observation generation={0} frame={1} nativeFrame={2} ticket={3} before={4} after={5} " +
-                "sourceGreen={6},{7} mirrorGreen={8},{9} result={10}", generation, frame, nativeFrame, ticket,
-                before, after, mirrorObservation[2], mirrorObservation[3], mirrorObservation[4],
-                mirrorObservation[5], writeResult);
+                "gpuComplete={6} sourceGreen={7},{8} mirrorGreen={9},{10} result={11}",
+                generation, frame, nativeFrame, ticket, before, after, mirrorObservation[6],
+                mirrorObservation[2], mirrorObservation[3], mirrorObservation[4], mirrorObservation[5], writeResult);
+        }
+        if (writeResult == -35) {
+            reconcileStartMs = NowMs();
+            step = Step.ReconcileCopies;
+            return;
         }
         if (writeResult == -31 || writeResult == -32 || writeResult == -33) {
             step = Step.Observe;
             return;
         }
-        if (writeResult != 0 || before == 0 || before != after || !InFocus() || presentation[3] < before ||
+        if (writeResult != 0 || mirrorObservation[6] != 1 || before == 0 || before != after || !InFocus() || presentation[3] < before ||
             NowMs() - captureStartMs >= 3000) {
             StopMirrors("unqualified-readback");
             return;
@@ -405,6 +411,17 @@ public sealed class OpenVrScene : MonoBehaviour
             generation, frame, nativeFrame, revision, ticket, before);
         GL.IssuePluginEvent(callback, 3);
         step = Step.Drain;
+    }
+
+    void ReconcileCopies()
+    {
+        if (FixtureMirrorCopiesReleased(ticket) == 1) {
+            Record("copies-reconciled generation={0} frame={1} ticket={2}", generation, frame, ticket);
+            StopMirrors("gpu-copy-deadline");
+            return;
+        }
+        Require(NowMs() - reconcileStartMs < 500, "mirror copy completion unproved");
+        GL.IssuePluginEvent(callback, 5);
     }
 
     void LateUpdate()
@@ -438,6 +455,8 @@ public sealed class OpenVrScene : MonoBehaviour
                 ObserveNextPresentation();
             } else if (step == Step.Mirror && writer.Join(0)) {
                 FinishCapture(d);
+            } else if (step == Step.ReconcileCopies) {
+                ReconcileCopies();
             } else if (step == Step.Drain && d.Drained == generation) {
                 Require(d.Status == -16 && d.Revision > revision, "native drain failed");
                 armed = false;

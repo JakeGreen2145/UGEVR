@@ -7,7 +7,9 @@ enum FixtureMirrorResult {
     FixtureMirrorNoPresent = -31,
     FixtureMirrorChangedPresent = -32,
     FixtureMirrorWrongCode = -33,
-    FixtureMirrorInvalid = -34
+    FixtureMirrorInvalid = -34,
+    FixtureMirrorCopiesHeld = -35,
+    FixtureMirrorLateCompletion = -36
 };
 
 struct FixtureEyeCode {

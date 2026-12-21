@@ -77,3 +77,20 @@ fixture allows up to twelve distinct observations and three seconds,
 without submitting another frame. Replay binds the accepted observation
 and exact timing index to both original mirror pixels, including the
 original signed disparity checks.
+
+## GPU copy bracket
+
+The first frame-coded capture had the right pixels but the compositor
+timing index advanced around every pair of synchronous mirror readbacks.
+Acquire and retain both mirror views and create both staging textures
+before reading the opening index. Queue both copies on Unity's original
+D3D11 immediate context, end one event query and flush. Only an observed
+query completion allows the closing, focused compositor timing readback to
+qualify. Map and convert the immutable staging pixels after that readback,
+with nonblocking Map. Source texture rechecks and independent per-eye replay
+still apply.
+
+A query deadline refuses the capture and retains both views, staging
+textures, context and original query. Only the original render thread may
+reconcile observed completion. If its bounded reconciliation cannot prove
+completion, the fixture holds custody and cannot drain as a successful run.
