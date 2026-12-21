@@ -48,6 +48,13 @@ namespace Ugevr
             swapped = leftHanded;
         }
 
+        static string HandIdentity(uint profile, bool physicalRight)
+        {
+            if (profile == 1) return physicalRight ? "xr:1:right" : "xr:1:left";
+            if (profile == 2) return physicalRight ? "xr:2:right" : "xr:2:left";
+            return "xr:" + profile + (physicalRight ? ":right" : ":left");
+        }
+
         static LegacyHandSample Hand(ActionHand hand, bool right, bool swapped, uint profile, uint packet)
         {
             // Logical slots, never tracked-device indices for use in an OpenVR call.
@@ -56,7 +63,7 @@ namespace Ugevr
             if (hand.Trigger >= .8f) mask |= 1UL << (int)EVRButtonId.k_EButton_Axis1;
             return new LegacyHandSample {
                 Available = true, Packet = packet, Index = physicalRight ? 1u : 0u,
-                Identity = "xr:" + profile + (physicalRight ? ":right" : ":left"),
+                Identity = HandIdentity(profile, physicalRight),
                 Role = right ? ETrackedControllerRole.RightHand : ETrackedControllerRole.LeftHand,
                 Axis0Type = (int)EVRControllerAxisType.k_eControllerAxis_Joystick,
                 X = hand.X, Y = hand.Y, Trigger = hand.Trigger, Pressed = mask
