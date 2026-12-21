@@ -1,5 +1,6 @@
 """Short routes for the two pinned simulator builds. No deployment or runtime ownership."""
 import hashlib
+from io import BytesIO
 import json
 import re
 from itertools import groupby
@@ -558,13 +559,18 @@ def pair(folder, label):
 def check_title(folder, fire, headset=None):
     label, camera = ("prime", "Main Camera") if fire else ("expedition", "Camera")
     frame = int((folder / (label+".frame")).read_text())
-    path = folder / "UnityVR-evidence" / f"capture-diagnostics-{frame}.json"
+    images = folder / "UnityVR-evidence"
+    path = images / f"capture-diagnostics-{frame}.json"
     details = json.loads(path.read_bytes())
     require(details["applicationFocused"] is True and details["selectedCamera"] == camera,
             "Expected focused title camera")
-    for eye, pixels in enumerate(pair(folder, label)):
-        selected(pixels, eye, fire, (details.get("screenWidth"), details.get("screenHeight")), headset)
-    return frame
+    left = (images / f"eye-0-{frame}.png").read_bytes()
+    screen = (details.get("screenWidth"), details.get("screenHeight"))
+    with Image.open(BytesIO(left)) as image:
+        selected(np.asarray(image.convert("RGB")), 0, fire, screen, headset)
+    with Image.open(images / f"eye-1-{frame}.png") as image:
+        selected(np.asarray(image.convert("RGB")), 1, fire, screen, headset)
+    return frame, hashlib.sha256(left).hexdigest()
 
 
 def capture(folder, label):
@@ -596,7 +602,7 @@ def firewatch(run):
     args = ["-Controller", run.controller, "-GameLog", run.log]
     script = "Test-SimulatedFirewatchContinue"
     run.script(script, *args)
-    n = check_title(run.folder, True, run.details.get("headset"))
+    n, inspected_sha256 = check_title(run.folder, True, run.details.get("headset"))
     run.ready()
     if run.test_tracking_loss:
         args.append("-TestTrackingPause" if run.test_tracking_pause else "-TestTrackingLoss")
@@ -604,7 +610,8 @@ def firewatch(run):
             args.append("-TestTrackingF8")
         if run.test_tracking_disable:
             args.append("-TestTrackingDisable")
-    run.script(script, *args, "-HighlightedContinueFrame", n, timeout=105 if run.test_tracking_loss else 95)
+    run.script(script, *args, "-HighlightedContinueFrame", n,
+               "-HighlightedContinueSha256", inspected_sha256, timeout=105 if run.test_tracking_loss else 95)
     metrics, walk = firewatch_movement(run.folder)
     if run.pause_comparison:
         if run.resize_for_timing:
