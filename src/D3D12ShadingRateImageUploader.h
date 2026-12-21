@@ -32,6 +32,9 @@ public:
     explicit D3D12ShadingRateImageUploader(
         ID3D12Device* device,
         const D3D12VrsCapabilities* capabilitiesOverride = nullptr) noexcept;
+    // Precondition: caller MUST drain all submitted GPU work referencing
+    // uploaded/bound SRIs and staging buffers before destroying the uploader.
+    // Destroying unmaps and releases all pooled and in-flight resources immediately.
     ~D3D12ShadingRateImageUploader() noexcept;
     D3D12ShadingRateImageUploader(const D3D12ShadingRateImageUploader&) = delete;
     D3D12ShadingRateImageUploader& operator=(const D3D12ShadingRateImageUploader&) = delete;
@@ -68,6 +71,11 @@ public:
     // Releases staging buffers and destination/bound SRIs whose GPU fence completed.
     size_t RetireCompleted(uint64_t completedFenceValue) noexcept;
     [[nodiscard]] size_t InFlightResourceCount() const noexcept { return inFlightResources_.size(); }
+    [[nodiscard]] size_t PendingRetirementCount() const noexcept { return inFlightResources_.size(); }
+    [[nodiscard]] size_t PooledStagingBufferCount() const noexcept { return freeStagingBuffers_.size(); }
+    // Precondition: caller MUST drain all submitted GPU work referencing
+    // uploaded/bound SRIs and staging buffers before calling Reset().
+    // Unmaps and releases all pooled and in-flight resources immediately.
     void Reset() noexcept;
 
 private:

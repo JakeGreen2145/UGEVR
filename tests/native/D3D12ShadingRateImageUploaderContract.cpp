@@ -244,10 +244,74 @@ void TestD3D12SriUploadCapabilityGatingAndDrawFenceLifetime() {
     Check(RefCount(sri.Get()) == 1, "Earlier 32x32 SRI has only caller ref after draw fence 12");
 }
 
+void TestStagingPoolReuseAndResetAfterGpuDrain() {
+    WarpD3D12 warp;
+
+    D3D12VrsCapabilities fullCaps{};
+    fullCaps.tier = D3D12_VARIABLE_SHADING_RATE_TIER_2;
+    fullCaps.tileSize = 16;
+    fullCaps.additionalShadingRatesSupported = true;
+    fullCaps.tier2Supported = true;
+    D3D12ShadingRateImageUploader uploader(warp.device.Get(), &fullCaps);
+
+    const XrFovf symFov{-0.8f, 0.8f, 0.8f, -0.8f};
+    GazeSample centerGaze{};
+    centerGaze.valid = true;
+    centerGaze.pose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
+    FoveationConfig cfg{};
+    cfg.preset = FoveationPreset::Balanced;
+    cfg.tileSize = 16;
+    cfg.allow4x4Outer = true;
+    ShadingRateImagePlan plan{};
+    Check(GenerateShadingRateImage(512, 512, symFov, centerGaze, cfg, plan), "Generate 32x32 SRI plan");
+
+    // 1. Upload at fence 20, execute & wait, retire -> staging buffer recycled into pool.
+    ComPtr<ID3D12CommandAllocator> alloc1;
+    ComPtr<ID3D12GraphicsCommandList> cmd1;
+    Check(SUCCEEDED(warp.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc1))), "alloc1");
+    Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc1.Get(), nullptr, IID_PPV_ARGS(&cmd1))), "cmd1");
+    ComPtr<ID3D12Resource> sri1;
+    Check(uploader.Upload(cmd1.Get(), plan, 0, 20, sri1) && sri1, "Initial upload at fence 20");
+    warp.ExecuteAndWait(cmd1.Get());
+    Check(uploader.RetireCompleted(20) == 0, "Retire fence 20 clears in-flight list");
+    Check(uploader.PooledStagingBufferCount() == 1, "Completed staging buffer recycled into pool");
+
+    // 2. Second upload at fence 21 reuses the pooled staging buffer; drain GPU without
+    //    calling RetireCompleted(21), then Reset() with pending work.
+    ComPtr<ID3D12CommandAllocator> alloc2;
+    ComPtr<ID3D12GraphicsCommandList> cmd2;
+    Check(SUCCEEDED(warp.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc2))), "alloc2");
+    Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc2.Get(), nullptr, IID_PPV_ARGS(&cmd2))), "cmd2");
+    ComPtr<ID3D12Resource> sri2;
+    Check(uploader.Upload(cmd2.Get(), plan, 0, 21, sri2) && sri2, "Second upload at fence 21 reuses pooled staging buffer");
+    Check(uploader.PooledStagingBufferCount() == 0 && uploader.PendingRetirementCount() > 0,
+          "Pooled staging buffer checked out into in-flight queue");
+    warp.ExecuteAndWait(cmd2.Get());
+
+    sri1.Reset();
+    uploader.Reset();
+    Check(uploader.PendingRetirementCount() == 0 && uploader.PooledStagingBufferCount() == 0,
+          "Reset after GPU drain clears all pending and pooled resources");
+    Check(RefCount(sri2.Get()) == 1, "Reset releases all internal references to prior SRI without leaks");
+
+    // 3. Clean re-upload after Reset succeeds and produces a fresh eye SRI texture.
+    ComPtr<ID3D12CommandAllocator> alloc3;
+    ComPtr<ID3D12GraphicsCommandList> cmd3;
+    Check(SUCCEEDED(warp.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc3))), "alloc3");
+    Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc3.Get(), nullptr, IID_PPV_ARGS(&cmd3))), "cmd3");
+    ComPtr<ID3D12Resource> sri3;
+    Check(uploader.Upload(cmd3.Get(), plan, 0, 22, sri3) && sri3 && sri3.Get() != sri2.Get(),
+          "Clean re-upload after Reset allocates fresh SRI");
+    warp.ExecuteAndWait(cmd3.Get());
+    Check(uploader.RetireCompleted(22) == 0 && uploader.PooledStagingBufferCount() == 1,
+          "Post-Reset upload retires and recycles cleanly");
+}
+
 } // namespace
 
 int main() {
     TestD3D12SriUploadCapabilityGatingAndDrawFenceLifetime();
+    TestStagingPoolReuseAndResetAfterGpuDrain();
     std::printf("D3D12ShadingRateImageUploaderContract: ALL PASSED\n");
     return 0;
 }
