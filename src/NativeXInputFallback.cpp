@@ -33,7 +33,13 @@ bool GamepadEqual(const XINPUT_GAMEPAD& a, const XINPUT_GAMEPAD& b) noexcept {
 NativeXInputFallback::NativeXInputFallback(
     const XInputFallbackConfig& config,
     const RealXInputDispatch& realDispatch) noexcept
-    : config_(config), real_(realDispatch) {}
+    : config_(config), real_(realDispatch) {
+    RefreshCachedVrPadLocked();
+}
+
+void NativeXInputFallback::RefreshCachedVrPadLocked() noexcept {
+    cachedCanonicalVrPad_ = SynthesizeGamepad(vrState_, config_, true);
+}
 
 void NativeXInputFallback::ClearHapticsLocked() noexcept {
     if (haptics_.active || haptics_.leftAmplitude != 0.0f || haptics_.rightAmplitude != 0.0f) {
@@ -42,6 +48,7 @@ void NativeXInputFallback::ClearHapticsLocked() noexcept {
         haptics_.active = false;
         haptics_.sequence++;
     }
+    hapticsActive_.store(false, std::memory_order_release);
 }
 
 void NativeXInputFallback::Configure(const XInputFallbackConfig& config) noexcept {
@@ -51,6 +58,7 @@ void NativeXInputFallback::Configure(const XInputFallbackConfig& config) noexcep
         ClearHapticsLocked();
     }
     config_ = config;
+    RefreshCachedVrPadLocked();
 }
 
 void NativeXInputFallback::SetRealDispatch(const RealXInputDispatch& realDispatch) noexcept {
@@ -60,7 +68,10 @@ void NativeXInputFallback::SetRealDispatch(const RealXInputDispatch& realDispatc
 
 void NativeXInputFallback::SetSixDofSuppression(uint32_t suppressionMask) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
-    config_.sixDofSuppressionMask = suppressionMask;
+    if (config_.sixDofSuppressionMask != suppressionMask) {
+        config_.sixDofSuppressionMask = suppressionMask;
+        RefreshCachedVrPadLocked();
+    }
 }
 
 void NativeXInputFallback::UpdateVrState(const VrControllerPairState& state) noexcept {
@@ -69,6 +80,7 @@ void NativeXInputFallback::UpdateVrState(const VrControllerPairState& state) noe
     if (!state.left.connected && !state.right.connected) {
         ClearHapticsLocked();
     }
+    RefreshCachedVrPadLocked();
 }
 
 SHORT NativeXInputFallback::FloatAxisToShort(float value, float deadzone) noexcept {
@@ -205,12 +217,39 @@ DWORD NativeXInputFallback::GetStateInternal(DWORD dwUserIndex, XINPUT_STATE* pS
 
     XInputFallbackConfig cfg{};
     RealXInputDispatch real{};
-    VrControllerPairState vr{};
+    XINPUT_GAMEPAD canonicalVrPad{};
+    bool rightMenuActive = false;
+    bool vrActive = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         cfg = config_;
         real = real_;
-        vr = vrState_;
+        vrActive = vrState_.left.connected || vrState_.right.connected;
+        if (cfg.mode == XInputFallbackMode::Disabled || dwUserIndex != cfg.targetUserIndex || !vrActive) {
+            if (dwUserIndex == cfg.targetUserIndex && (cfg.mode == XInputFallbackMode::Disabled || !vrActive)) {
+                ClearHapticsLocked();
+            }
+        } else if (cfg.mode == XInputFallbackMode::OverrideSlot) {
+            canonicalVrPad = cachedCanonicalVrPad_;
+            XINPUT_GAMEPAD returnedPad = canonicalVrPad;
+            if (!includeGuide && (returnedPad.wButtons & kXInputGuideButton)) {
+                returnedPad.wButtons = static_cast<WORD>(returnedPad.wButtons & ~kXInputGuideButton);
+                if (vrState_.right.connected && vrState_.right.menuButton) {
+                    returnedPad.wButtons |= XINPUT_GAMEPAD_BACK;
+                }
+            }
+            if (!hasLastSynthesized_ || !GamepadEqual(lastSynthesized_, canonicalVrPad)) {
+                packetNumber_++;
+                lastSynthesized_ = canonicalVrPad;
+                hasLastSynthesized_ = true;
+            }
+            pState->dwPacketNumber = packetNumber_;
+            pState->Gamepad = returnedPad;
+            return ERROR_SUCCESS;
+        } else {
+            canonicalVrPad = cachedCanonicalVrPad_;
+            rightMenuActive = vrState_.right.connected && vrState_.right.menuButton;
+        }
     }
 
     const auto callReal = [&](XINPUT_STATE* out, bool preferEx) -> DWORD {
@@ -220,36 +259,27 @@ DWORD NativeXInputFallback::GetStateInternal(DWORD dwUserIndex, XINPUT_STATE* pS
         return ERROR_DEVICE_NOT_CONNECTED;
     };
 
-    const bool vrActive = vr.left.connected || vr.right.connected;
     if (cfg.mode == XInputFallbackMode::Disabled || dwUserIndex != cfg.targetUserIndex || !vrActive) {
-        if (dwUserIndex == cfg.targetUserIndex && (cfg.mode == XInputFallbackMode::Disabled || !vrActive)) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            ClearHapticsLocked();
-        }
         return callReal(pState, includeGuide);
     }
 
     XINPUT_STATE phys{};
-    DWORD physResult = ERROR_DEVICE_NOT_CONNECTED;
-    if (cfg.mode != XInputFallbackMode::OverrideSlot) {
-        // In MergeWithPhysical mode, always poll the same canonical physical source
-        // (preferring getStateEx when available) so alternating GetState / GetStateEx
-        // compares identical physical inputs against the shared packet cache.
-        const bool preferEx = (cfg.mode == XInputFallbackMode::MergeWithPhysical) ? true : includeGuide;
-        physResult = callReal(&phys, preferEx);
-        if (cfg.mode == XInputFallbackMode::FallbackWhenUnplugged && physResult == ERROR_SUCCESS) {
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                ClearHapticsLocked();
-            }
-            *pState = phys;
-            return ERROR_SUCCESS;
+    // In MergeWithPhysical mode, always poll the same canonical physical source
+    // (preferring getStateEx when available) so alternating GetState / GetStateEx
+    // compares identical physical inputs against the shared packet cache.
+    const bool preferEx = (cfg.mode == XInputFallbackMode::MergeWithPhysical) ? true : includeGuide;
+    const DWORD physResult = callReal(&phys, preferEx);
+    if (cfg.mode == XInputFallbackMode::FallbackWhenUnplugged && physResult == ERROR_SUCCESS) {
+        if (hapticsActive_.load(std::memory_order_acquire)) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ClearHapticsLocked();
         }
+        *pState = phys;
+        return ERROR_SUCCESS;
     }
 
     // Track packet changes against the canonical unmasked state (including Guide)
     // so alternating GetState / GetStateEx calls while Guide is held do not churn dwPacketNumber.
-    const XINPUT_GAMEPAD canonicalVrPad = SynthesizeGamepad(vr, cfg, true);
     const XINPUT_GAMEPAD canonicalPad =
         (cfg.mode == XInputFallbackMode::MergeWithPhysical && physResult == ERROR_SUCCESS)
             ? MergeGamepads(phys.Gamepad, canonicalVrPad)
@@ -258,7 +288,7 @@ DWORD NativeXInputFallback::GetStateInternal(DWORD dwUserIndex, XINPUT_STATE* pS
     XINPUT_GAMEPAD returnedPad = canonicalPad;
     if (!includeGuide && (returnedPad.wButtons & kXInputGuideButton)) {
         returnedPad.wButtons = static_cast<WORD>(returnedPad.wButtons & ~kXInputGuideButton);
-        if (vr.right.connected && vr.right.menuButton) {
+        if (rightMenuActive) {
             returnedPad.wButtons |= XINPUT_GAMEPAD_BACK;
         }
     }
@@ -286,13 +316,12 @@ DWORD NativeXInputFallback::SetState(DWORD dwUserIndex, XINPUT_VIBRATION* pVibra
         cfg = config_;
         real = real_;
         vrActive = vrState_.left.connected || vrState_.right.connected;
+        if (dwUserIndex == cfg.targetUserIndex && (cfg.mode == XInputFallbackMode::Disabled || !vrActive)) {
+            ClearHapticsLocked();
+        }
     }
 
     if (cfg.mode == XInputFallbackMode::Disabled || dwUserIndex != cfg.targetUserIndex || !vrActive) {
-        if (dwUserIndex == cfg.targetUserIndex && (cfg.mode == XInputFallbackMode::Disabled || !vrActive)) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            ClearHapticsLocked();
-        }
         return real.setState ? real.setState(dwUserIndex, pVibration) : ERROR_DEVICE_NOT_CONNECTED;
     }
 
@@ -323,6 +352,7 @@ DWORD NativeXInputFallback::SetState(DWORD dwUserIndex, XINPUT_VIBRATION* pVibra
         haptics_.rightAmplitude = static_cast<float>(pVibration->wRightMotorSpeed) / 65535.0f;
         haptics_.active = (pVibration->wLeftMotorSpeed > 0 || pVibration->wRightMotorSpeed > 0);
         haptics_.sequence++;
+        hapticsActive_.store(haptics_.active, std::memory_order_release);
     }
     return ERROR_SUCCESS;
 }
