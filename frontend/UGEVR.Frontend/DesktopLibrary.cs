@@ -120,15 +120,24 @@ internal static partial class Program
                 BackColor = Color.FromArgb(43, 44, 47), ForeColor = Color.WhiteSmoke,
                 UseVisualStyleBackColor = false, Margin = new Padding(8)
             };
-            tile.Click += (_, _) =>
+            tile.AccessibleDescription = "Open the launch review for this game.";
+            tile.Click += async (_, _) =>
             {
                 if (busy) return;
                 try
                 {
                     selected = library.Select(game.Executable, add: false);
                     ShowSelection();
+                    await LaunchSelected();
                 }
-                catch (Exception error) when (IsLibraryError(error)) { ShowError(error); }
+                catch (Exception error) when (IsLibraryError(error))
+                {
+                    if (!IsDisposed) ShowError(error);
+                }
+                finally
+                {
+                    if (!tile.IsDisposed && tile.CanFocus) tile.Focus();
+                }
             };
             tiles.Add(game.Executable, tile);
             games.Controls.Add(tile);
