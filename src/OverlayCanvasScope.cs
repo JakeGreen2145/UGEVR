@@ -495,11 +495,6 @@ namespace Ugevr
             if (opacityLease!=null) opacityLease.Apply();
         }
 
-        void Attempt(Action action,string name)
-        {
-            try { action(); }
-            catch (Exception error) { Conflict(name+": "+error.Message); }
-        }
         void Conflict(string text)
         {
             ++RestorationConflicts;
@@ -540,7 +535,8 @@ namespace Ugevr
                 foreach(string error in layerLease.Errors) Conflict(error);
             }
             long rebuildStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
-            Attempt(delegate { Canvas.ForceUpdateCanvases(); },"restore canvas geometry");
+            try { Canvas.ForceUpdateCanvases(); }
+            catch (Exception error) { Conflict("restore canvas geometry: "+error.Message); }
             if(wallTiming!=null) wallTiming.RestoreRebuildTicks=OverlayWallTiming.Timestamp()-rebuildStart;
             long restoreStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
             foreach (RectState state in rects)
@@ -561,14 +557,20 @@ namespace Ugevr
             foreach (CanvasState state in canvases)
             {
                 if (state.Canvas==null) continue;
-                Attempt(delegate {
+                try
+                {
                     Canvas canvas=state.Canvas;
                     if (canvas.renderMode!=state.Mode || canvas.worldCamera!=state.WorldCamera || canvas.planeDistance!=state.Distance ||
                         !SettingsMatch(canvas,state))
                         Conflict(state.Name+" canvas did not retain its restored values.");
-                },state.Name+" verify restoration");
+                }
+                catch (Exception error) { Conflict(state.Name+" verify restoration: "+error.Message); }
             }
-            if (camera!=null) Attempt(delegate {camera.cullingMask=OriginalMask;},"restore camera UI layers");
+            if (camera!=null)
+            {
+                try { camera.cullingMask=OriginalMask; }
+                catch (Exception error) { Conflict("restore camera UI layers: "+error.Message); }
+            }
             CaptureLayoutPhase(5);
         }
         static bool SettingsMatch(Canvas canvas,CanvasState state)
@@ -596,23 +598,29 @@ namespace Ugevr
             SetCanvas(state," scale factor",(c,s)=>c.scaleFactor=s.ScaleFactor);
             SetCanvas(state," reference pixels",(c,s)=>c.referencePixelsPerUnit=s.ReferencePixels);
         }
-        // Keep captured setters out of the traversal loops. Otherwise the compiler
-        // allocates a closure even for each unchanged or unrelated descendant.
+        // Avoid delegate/closure allocations and diagnostic string formatting
+        // on the happy path when restoring rectangles.
         void RestoreRect(RectState state,RectTransform rect)
         {
-            Attempt(delegate {NoteGuardedLayoutWrite(state);rect.anchorMin=state.AnchorMin;NoteGuardedLayoutReturned(state);},"rect anchor min");
-            Attempt(delegate {NoteGuardedLayoutWrite(state);rect.anchorMax=state.AnchorMax;NoteGuardedLayoutReturned(state);},"rect anchor max");
-            Attempt(delegate {NoteGuardedLayoutWrite(state);rect.pivot=state.Pivot;NoteGuardedLayoutReturned(state);},"rect pivot");
-            Attempt(delegate {NoteGuardedLayoutWrite(state);rect.sizeDelta=state.Size;NoteGuardedLayoutReturned(state);},"rect size");
-            Attempt(delegate {NoteGuardedWrite(state,false);rect.localRotation=state.LocalRotation;NoteGuardedWriteReturned(state,false);},"rect rotation");
-            Attempt(delegate {NoteGuardedWrite(state,false);rect.localScale=state.LocalScale;NoteGuardedWriteReturned(state,false);},"rect scale");
+            try { NoteGuardedLayoutWrite(state); rect.anchorMin=state.AnchorMin; NoteGuardedLayoutReturned(state); }
+            catch (Exception error) { Conflict("rect anchor min: "+error.Message); }
+            try { NoteGuardedLayoutWrite(state); rect.anchorMax=state.AnchorMax; NoteGuardedLayoutReturned(state); }
+            catch (Exception error) { Conflict("rect anchor max: "+error.Message); }
+            try { NoteGuardedLayoutWrite(state); rect.pivot=state.Pivot; NoteGuardedLayoutReturned(state); }
+            catch (Exception error) { Conflict("rect pivot: "+error.Message); }
+            try { NoteGuardedLayoutWrite(state); rect.sizeDelta=state.Size; NoteGuardedLayoutReturned(state); }
+            catch (Exception error) { Conflict("rect size: "+error.Message); }
+            try { NoteGuardedWrite(state,false); rect.localRotation=state.LocalRotation; NoteGuardedWriteReturned(state,false); }
+            catch (Exception error) { Conflict("rect rotation: "+error.Message); }
+            try { NoteGuardedWrite(state,false); rect.localScale=state.LocalScale; NoteGuardedWriteReturned(state,false); }
+            catch (Exception error) { Conflict("rect scale: "+error.Message); }
             // Anchored and local position are coupled. Assigning local XY after
             // anchored XY subtracts the anchor reference again and loses bits.
             // Restore the authoritative anchored value once, including Z.
-            Attempt(delegate {NoteGuardedWrite(state,false);rect.anchoredPosition3D=state.AnchoredPosition;NoteGuardedWriteReturned(state,false);},"rect anchored position");
-            Attempt(delegate {
-                VerifyRect(state,rect);
-            },"verify rect restoration "+state.DiagnosticName());
+            try { NoteGuardedWrite(state,false); rect.anchoredPosition3D=state.AnchoredPosition; NoteGuardedWriteReturned(state,false); }
+            catch (Exception error) { Conflict("rect anchored position: "+error.Message); }
+            try { VerifyRect(state,rect); }
+            catch (Exception error) { Conflict("verify rect restoration "+state.DiagnosticName()+": "+error.Message); }
         }
         void RestoreCameraRect(RectState state,RectTransform cameraRect)
         {
@@ -620,8 +628,10 @@ namespace Ugevr
             // restored local UI values. World-to-local float cancellation
             // can lose a small anchored offset. Restore its saved canonical
             // local pose last; no changed local value is accepted as roundoff.
-            Attempt(delegate {NoteGuardedWrite(state,true);cameraRect.localRotation=state.LocalRotation;NoteGuardedWriteReturned(state,true);},"final selected camera rect rotation "+state.DiagnosticName());
-            Attempt(delegate {NoteGuardedWrite(state,true);cameraRect.anchoredPosition3D=state.AnchoredPosition;NoteGuardedWriteReturned(state,true);},"final selected camera rect anchored position "+state.DiagnosticName());
+            try { NoteGuardedWrite(state,true); cameraRect.localRotation=state.LocalRotation; NoteGuardedWriteReturned(state,true); }
+            catch (Exception error) { Conflict("final selected camera rect rotation "+state.DiagnosticName()+": "+error.Message); }
+            try { NoteGuardedWrite(state,true); cameraRect.anchoredPosition3D=state.AnchoredPosition; NoteGuardedWriteReturned(state,true); }
+            catch (Exception error) { Conflict("final selected camera rect anchored position "+state.DiagnosticName()+": "+error.Message); }
             ++SelectedCameraRectRestorations;
         }
         void CaptureLayoutPhase(int phase)
@@ -681,10 +691,15 @@ namespace Ugevr
             }
             CaptureLayoutPhase(6);
             long rebuildStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
-            Attempt(delegate {Canvas.ForceUpdateCanvases();},"final desktop canvas rebuild");
+            try { Canvas.ForceUpdateCanvases(); }
+            catch (Exception error) { Conflict("final desktop canvas rebuild: "+error.Message); }
             if(wallTiming!=null) wallTiming.DesktopRebuildTicks=OverlayWallTiming.Timestamp()-rebuildStart;
             CaptureLayoutPhase(7);
-            if(layerLease!=null) Attempt(delegate {layerLease.ValidateExclusive("after desktop restoration");},"isolated UI layer exclusivity after desktop restoration");
+            if(layerLease!=null)
+            {
+                try { layerLease.ValidateExclusive("after desktop restoration"); }
+                catch (Exception error) { Conflict("isolated UI layer exclusivity after desktop restoration: "+error.Message); }
+            }
             long verifyStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
             foreach(RectState state in rects)
             {
@@ -694,7 +709,11 @@ namespace Ugevr
             }
             if(wallTiming!=null) wallTiming.RectVerifyTicks=OverlayWallTiming.Timestamp()-verifyStart;
             if(panelClip!=null){panelClip.ObserveDesktop();ReportPanelClipConflicts();}
-            if(opacityLease!=null) Attempt(opacityLease.VerifyRestored,"final captured HUD opacity");
+            if(opacityLease!=null)
+            {
+                try { opacityLease.VerifyRestored(); }
+                catch (Exception error) { Conflict("final captured HUD opacity: "+error.Message); }
+            }
         }
         static string Quote(string value)
         {
@@ -720,6 +739,29 @@ namespace Ugevr
         static string Number(float value) { return Single.IsNaN(value) || Single.IsInfinity(value)?"null":value.ToString("R",CultureInfo.InvariantCulture); }
         static readonly string[] ScalerFields={"enabled","uiScaleMode","referenceResolution","screenMatchMode","matchWidthOrHeight","scaleFactor","referencePixelsPerUnit","dynamicPixelsPerUnit"};
         static readonly string[] RaycasterFields={"enabled","ignoreReversedGraphics","blockingObjects","blockingMask","eventCamera"};
+        sealed class CachedUiProperties
+        {
+            public readonly Type Type;
+            public readonly PropertyInfo[] Properties;
+            public CachedUiProperties(Type type,string[] names)
+            {
+                Type=type;
+                Properties=new PropertyInfo[names.Length];
+                for(int i=0;i<names.Length;++i)
+                    Properties[i]=type.GetProperty(names[i],BindingFlags.Public|BindingFlags.Instance);
+            }
+        }
+        static volatile CachedUiProperties cachedScalerProperties;
+        static volatile CachedUiProperties cachedRaycasterProperties;
+        static PropertyInfo[] ResolveUiProperties(Type componentType,bool isScaler)
+        {
+            CachedUiProperties cached=isScaler?cachedScalerProperties:cachedRaycasterProperties;
+            if(cached!=null && cached.Type==componentType) return cached.Properties;
+            var created=new CachedUiProperties(componentType,isScaler?ScalerFields:RaycasterFields);
+            if(isScaler) cachedScalerProperties=created;
+            else cachedRaycasterProperties=created;
+            return created.Properties;
+        }
         StringBuilder contextBuffer;
         string UiContext(Canvas canvas)
         {
@@ -730,10 +772,12 @@ namespace Ugevr
             {
                 if(++scanned>64) break;
                 if(component==null) continue;
-                string type=component.GetType().FullName;
-                string[] properties;
-                if(type=="UnityEngine.UI.CanvasScaler") properties=ScalerFields;
-                else if(type=="UnityEngine.UI.GraphicRaycaster") properties=RaycasterFields;
+                Type componentType=component.GetType();
+                string type=componentType.FullName;
+                string[] names;
+                PropertyInfo[] resolved;
+                if(type=="UnityEngine.UI.CanvasScaler") {names=ScalerFields;resolved=ResolveUiProperties(componentType,true);}
+                else if(type=="UnityEngine.UI.GraphicRaycaster") {names=RaycasterFields;resolved=ResolveUiProperties(componentType,false);}
                 else continue;
                 if(text==null)
                 {
@@ -744,12 +788,12 @@ namespace Ugevr
                 }
                 else text.Append(',');
                 text.Append("{\"type\":\"").Append(type).Append('"');
-                foreach(string name in properties)
+                for(int i=0;i<names.Length;++i)
                 {
-                    text.Append(",\"").Append(name).Append("\":");
+                    text.Append(",\"").Append(names[i]).Append("\":");
                     try
                     {
-                        PropertyInfo property=component.GetType().GetProperty(name,BindingFlags.Public|BindingFlags.Instance);
+                        PropertyInfo property=resolved[i];
                         object value=property==null?null:property.GetValue(component,null);
                         var engineObject=value as UnityEngine.Object;
                         AppendQuoted(text,value==null?null:engineObject!=null?engineObject.name:Convert.ToString(value,CultureInfo.InvariantCulture));
