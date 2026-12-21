@@ -150,6 +150,11 @@ RenderRequest Request(uint64_t generation, const Stereo* pair, const OpenVRFrame
 }
 }
 
+SteamXRStatus UNITY_INTERFACE_API UgevrD3D12SteamXRStatus() {
+    std::lock_guard lock(mutex);
+    return xr && xr->steam ? xr->steam->status : SteamXRStatus{};
+}
+
 XRStatus UNITY_INTERFACE_API UgevrD3D12XRStatus() {
     std::lock_guard lock(mutex);
     return xr ? xr->report : XRStatus{};
@@ -160,7 +165,7 @@ RenderRequest UNITY_INTERFACE_API UgevrD3D12XR(uint64_t generation, XRStep step,
     std::lock_guard lock(mutex);
     if (status.eventId < 0 || status.callbackOutstanding || status.inFlight ||
         status.retirementRequired || lastToken == UINTPTR_MAX) return {};
-    if (step == XRStep::Start) {
+    if (step == XRStep::Start || step == XRStep::StartSteam) {
         if (stopped || !generation || generation != status.generation || status.ownerPending ||
             !host || !host->get || !host->destroy || !host->access || !host->joined) return {};
         xr.emplace(generation, *host);

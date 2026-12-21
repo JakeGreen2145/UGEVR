@@ -122,7 +122,7 @@ bool D3D12Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
     if (dynamic_cast<D3D12StagedSource*>(source))
         transfer = copy.CopyStaged(frame.generation, pair);
     else
-        transfer = copy.Copy(eyes.producer, frame.generation, pair);
+        transfer = copy.CopyXR(eyes.producer, frame.generation, pair, owner.runtimeFormat);
     if (transfer != d3d12::Result::Queued) return false;
     extent = imageExtents[index];
     return true;

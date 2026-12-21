@@ -28,6 +28,7 @@ struct D3D12RunningStereo {
     XrSwapchain color;
     XrGraphicsBindingD3D12KHR graphics;
     XrEnvironmentBlendMode blend;
+    DXGI_FORMAT runtimeFormat = DXGI_FORMAT_UNKNOWN;
 };
 
 struct D3D12Eyes {
