@@ -24,14 +24,25 @@ internal static partial class Program
             throw new IOException("Session changed while preparing the preview. Review again.");
 
         preferences.Field("Saved revisions", Display($"global {plan["global_revision"]}, personal {plan["personal_revision"]}"));
-        var fields = plan.Keys.Where(k => k.StartsWith("desired_", StringComparison.Ordinal)).Order().ToArray();
-        if (fields.Length == 0) throw new FormatException("Empty profile plan.");
-        foreach (var requirement in new[] { ApplyRequirement.Live, ApplyRequirement.Restart })
+        var liveFields = new List<string>();
+        var restartFields = new List<string>();
+        int desiredCount = 0;
+        foreach (var key in plan.Keys)
         {
-            var apply = requirement.ToString().ToLowerInvariant();
-            var group = fields.Where(key => plan[key["desired_".Length..] + "_apply"] == apply).ToArray();
-            if (group.Length == 0) continue;
-            Console.WriteLine(requirement == ApplyRequirement.Live ? "Live" : "Requires game restart");
+            if (!key.StartsWith("desired_", StringComparison.Ordinal)) continue;
+            desiredCount++;
+            var field = key["desired_".Length..];
+            var apply = plan[field + "_apply"];
+            if (apply == "live") liveFields.Add(key);
+            else if (apply == "restart") restartFields.Add(key);
+        }
+        if (desiredCount == 0) throw new FormatException("Empty profile plan.");
+        liveFields.Sort(StringComparer.Ordinal);
+        restartFields.Sort(StringComparer.Ordinal);
+        void PrintGroup(string heading, List<string> group, bool isRestart)
+        {
+            if (group.Count == 0) return;
+            Console.WriteLine(heading);
             foreach (var key in group)
             {
                 var field = key["desired_".Length..];
@@ -47,12 +58,14 @@ internal static partial class Program
                     _ => field.Replace('_', '.')
                 };
                 var saved = pending
-                    ? requirement == ApplyRequirement.Restart || plan["operation_result"] == "restart_required"
+                    ? isRestart || plan["operation_result"] == "restart_required"
                         ? "Saved for next launch" : "Saved, awaiting live apply"
                     : "Saved, matches current session";
                 preferences.Field(Display(label), Display($"Current session {current} | {saved} {plan[key]} ({source})"));
             }
         }
+        PrintGroup("Live", liveFields, isRestart: false);
+        PrintGroup("Requires game restart", restartFields, isRestart: true);
         switch (plan["operation_result"])
         {
             case "unchanged":

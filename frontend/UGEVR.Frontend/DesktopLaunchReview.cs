@@ -22,6 +22,16 @@ internal static class DesktopLaunchReview
 
     internal static bool Matches(ProfileResolution reviewed, ProfileResolution current) =>
         reviewed.GlobalRevision == current.GlobalRevision && reviewed.PersonalRevision == current.PersonalRevision &&
-        reviewed.Values.OrderBy(pair => pair.Key).SequenceEqual(current.Values.OrderBy(pair => pair.Key)) &&
-        reviewed.Metadata.OrderBy(pair => pair.Key).SequenceEqual(current.Metadata.OrderBy(pair => pair.Key));
+        DictionariesEqual(reviewed.Values, current.Values) &&
+        DictionariesEqual(reviewed.Metadata, current.Metadata);
+
+    static bool DictionariesEqual<TValue>(IReadOnlyDictionary<string, TValue> left, IReadOnlyDictionary<string, TValue> right)
+    {
+        if (left.Count != right.Count) return false;
+        var comparer = EqualityComparer<TValue>.Default;
+        foreach (var pair in left)
+            if (!right.TryGetValue(pair.Key, out var other) || !comparer.Equals(pair.Value, other))
+                return false;
+        return true;
+    }
 }
