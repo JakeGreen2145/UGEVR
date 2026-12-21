@@ -27,9 +27,64 @@ namespace Ugevr
     {
         Feedback feedback;
         PropertyInfo deviceIdProperty;
+        Func<object,int> getDeviceId;
+        Func<object,string> getSerial;
         partial void EndFeedback()
         {
             if(feedback!=null) feedback.Close("ownership_lost");
+        }
+
+        static Func<object,int> BindIntProperty(PropertyInfo prop)
+        {
+            try
+            {
+                var getter=prop.GetGetMethod(false);
+                if(getter!=null && !getter.IsStatic)
+                {
+                    var dm=new DynamicMethod("UgevrGetInt_"+prop.Name,typeof(int),new[]{typeof(object)},typeof(PublicOwnedGamepad),true);
+                    var il=dm.GetILGenerator();
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Castclass,getter.DeclaringType);
+                    il.Emit(OpCodes.Callvirt,getter);
+                    il.Emit(OpCodes.Ret);
+                    return (Func<object,int>)dm.CreateDelegate(typeof(Func<object,int>));
+                }
+            }
+            catch {}
+            return target=>(int)prop.GetValue(target,null);
+        }
+
+        internal static Func<object,string> BindDescriptionSerial(PropertyInfo descriptionProp,PropertyInfo serialProp)
+        {
+            try
+            {
+                var descGetter=descriptionProp.GetGetMethod(false);
+                var serialGetter=serialProp.GetGetMethod(false);
+                if(descGetter!=null && !descGetter.IsStatic && serialGetter!=null && !serialGetter.IsStatic)
+                {
+                    var descType=descGetter.ReturnType;
+                    var dm=new DynamicMethod("UgevrGetDeviceSerial",typeof(string),new[]{typeof(object)},typeof(PublicOwnedGamepad),true);
+                    var il=dm.GetILGenerator();
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Castclass,descGetter.DeclaringType);
+                    il.Emit(OpCodes.Callvirt,descGetter);
+                    if(descType.IsValueType)
+                    {
+                        var local=il.DeclareLocal(descType);
+                        il.Emit(OpCodes.Stloc,local);
+                        il.Emit(OpCodes.Ldloca,local);
+                        il.Emit(OpCodes.Call,serialGetter);
+                    }
+                    else
+                    {
+                        il.Emit(OpCodes.Callvirt,serialGetter);
+                    }
+                    il.Emit(OpCodes.Ret);
+                    return (Func<object,string>)dm.CreateDelegate(typeof(Func<object,string>));
+                }
+            }
+            catch {}
+            return target=>(string)serialProp.GetValue(descriptionProp.GetValue(target,null),null);
         }
 
         public int FeedbackDeviceId
@@ -40,11 +95,17 @@ namespace Ugevr
                 {
                     if(!HasOwnedDevice || AddFailures!=0 || CleanupStatus!="owned_device_added" ||
                        currentConflict || layoutConflict || !Added(owned) || !Object.ReferenceEquals(Current(),owned) ||
-                       !(bool)enabled.GetValue(owned,null) || (string)layout.GetValue(owned,null)!=layoutName ||
-                       (string)serial.GetValue(description.GetValue(owned,null),null)!=identity) return 0;
+                       !getEnabled(owned) || getLayout(owned)!=layoutName) return 0;
+                    var readSerial = getSerial ?? (getSerial = BindDescriptionSerial(description,serial));
+                    if(readSerial(owned)!=identity) return 0;
                     CheckGameplayDevices();
-                    var prop = deviceIdProperty ?? (deviceIdProperty = Property(padType,"deviceId",false,typeof(int)));
-                    return (int)prop.GetValue(owned,null);
+                    var readId = getDeviceId;
+                    if(readId==null)
+                    {
+                        var prop = deviceIdProperty ?? (deviceIdProperty = Property(padType,"deviceId",false,typeof(int)));
+                        readId = getDeviceId = BindIntProperty(prop);
+                    }
+                    return readId(owned);
                 }
                 catch {return 0;}
             }

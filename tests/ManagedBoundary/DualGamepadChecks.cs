@@ -218,8 +218,35 @@ static partial class DualGamepadChecks
         finally { owner.Remove(); }
     }
 
+    sealed class ConstantSerialDescription
+    {
+        public string serial => "spoofed-identity";
+    }
+
+    sealed class NullableDescriptionDevice
+    {
+        public ConstantSerialDescription description { get; set; }
+    }
+
+    static void NullDescriptionSerialCheck(Action<bool,string> check)
+    {
+        var descProp = typeof(NullableDescriptionDevice).GetProperty("description");
+        var serialProp = typeof(ConstantSerialDescription).GetProperty("serial");
+        var readSerial = PublicOwnedGamepad.BindDescriptionSerial(descProp, serialProp);
+        var validDevice = new NullableDescriptionDevice { description = new ConstantSerialDescription() };
+        check(readSerial(validDevice) == "spoofed-identity",
+            "BindDescriptionSerial reads serial from non-null reference-type description");
+        var nullDevice = new NullableDescriptionDevice { description = null };
+        bool threwNullRef = false;
+        try { _ = readSerial(nullDevice); }
+        catch (NullReferenceException) { threwNullRef = true; }
+        check(threwNullRef,
+            "BindDescriptionSerial enforces null-receiver check via callvirt when reference-type description is null");
+    }
+
     public static void Run(Action<bool,string> check)
     {
+        NullDescriptionSerialCheck(check);
         TriggerInteractChecks(check);
         PulseChecks(check);
         ShortcutGameplayTrace(check);
