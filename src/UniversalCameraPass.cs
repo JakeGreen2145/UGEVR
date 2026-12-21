@@ -17,6 +17,7 @@ namespace Ugevr
         Camera cachedBaseCamera,cachedOverlayCamera;
         Component cachedBaseData,cachedOverlayData;
         Camera overlay;
+        readonly CameraState viewmodelState=new CameraState();
         CameraState overlayState;
         Matrix4x4 overlayProjection;
         int overlayMask;
@@ -144,7 +145,7 @@ namespace Ugevr
             if(!CameraLifetime.DesktopCandidate(child) || selected==null || !Eligible(selected,child))
                 throw new InvalidOperationException("Expected one aligned URP depth-clearing overlay without post-processing.");
             var desktop=child.rect;
-            using(var restore=CameraState.ForViewmodel(child))
+            using(var restore=viewmodelState.BeginForViewmodel(child))
             {
                 // Equal pixel rectangles prevent URP from rescaling the overlay projection.
                 child.targetTexture=selected.targetTexture;

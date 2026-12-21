@@ -63,8 +63,8 @@ namespace Ugevr
             public string Error;
         }
 
-        readonly Camera camera;
-        readonly bool guarded;
+        Camera camera;
+        bool guarded;
         Snapshot saved, before, after;
         Vector3 ownedPosition;
         Quaternion ownedRotation;
@@ -95,21 +95,53 @@ namespace Ugevr
             throw new ArgumentException("Rendering.CameraTransformRestoration must be world, local-with-world-fallback or guarded-local.");
         }
 
+        internal CameraLocalRestoration() {}
+
         public CameraLocalRestoration(Camera camera, Vector3 position, Quaternion rotation)
             : this(camera, position, rotation, false) {}
 
         public CameraLocalRestoration(Camera camera, Vector3 position, Quaternion rotation, bool guarded)
         {
+            Reset(camera, position, rotation, guarded);
+        }
+
+        internal void Reset(Camera camera, Vector3 position, Quaternion rotation, bool guarded)
+        {
             this.camera = camera;
             this.guarded = guarded;
+            before = default(Snapshot);
+            after = default(Snapshot);
+            ownedPosition = default(Vector3);
+            ownedRotation = default(Quaternion);
+            ownedLocalPosition = default(Vector3);
+            ownedLocalRotation = default(Quaternion);
+            ownedLocalRead = false;
+            hasOwnedPose = false;
+            ownedQueryFailed = false;
+            ownedPositionRead = false;
+            ownedRotationRead = false;
+            ownedPositionEqual = null;
+            ownedRotationEqual = null;
             AppliedSpace = "not_attempted";
             Refusal = "not_evaluated";
             PostContext = "not_evaluated";
             Failure = "none";
+            RestoreReturned = false;
+            AlreadyRestoredNoWrite = false;
+            LocalRotationNormalized = false;
+            LocalRotationRounded = false;
             saved = Capture();
             saved.WorldPosition = position;
             saved.WorldRotation = rotation;
             saved.ValidFields |= FieldWorldPos | FieldWorldRot;
+        }
+
+        internal void ReleaseEngineReferences()
+        {
+            camera = null;
+            saved.Transform = null; saved.Parent = null;
+            before.Transform = null; before.Parent = null;
+            after.Transform = null; after.Parent = null;
         }
 
         static float[] V(Vector3 v) { return new[] { v.x, v.y, v.z }; }
