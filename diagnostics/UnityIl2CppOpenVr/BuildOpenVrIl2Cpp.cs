@@ -7,14 +7,16 @@ using UnityEngine.Rendering;
 
 public static class BuildOpenVrIl2Cpp
 {
-    public static void Build()
+    public static void Build() { BuildScene("Built-in"); }
+
+    internal static void BuildScene(string pipeline, Type settings = null, Action verifyPackages = null)
     {
         const BuildTarget target = BuildTarget.StandaloneWindows64;
         const BuildTargetGroup group = BuildTargetGroup.Standalone;
         if (!Application.isBatchMode || Application.unityVersion != "2019.4.31f1" ||
             EditorUserBuildSettings.activeBuildTarget != target ||
-            SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11 || GraphicsSettings.currentRenderPipeline != null)
-            throw new InvalidOperationException("Expected the pinned Built-in D3D11 editor");
+            SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11 || SrpEyePass.Identify(GraphicsSettings.renderPipelineAsset) != pipeline)
+            throw new InvalidOperationException("Expected the pinned D3D11 editor and selected pipeline");
         PlayerSettings.productName = "UGEVR IL2CPP OpenVR Fixture";
         PlayerSettings.SetScriptingBackend(group, ScriptingImplementation.IL2CPP);
         PlayerSettings.SetManagedStrippingLevel(group, ManagedStrippingLevel.Low);
@@ -35,9 +37,14 @@ public static class BuildOpenVrIl2Cpp
         var camera = new GameObject("Desktop", typeof(Camera));
         camera.tag = "MainCamera";
         fixture.desktop = camera.GetComponent<Camera>();
-        var shader = Shader.Find("Unlit/Color");
-        if (!shader || !shader.isSupported) throw new InvalidOperationException("Unlit shader unavailable");
+        fixture.pipeline = pipeline;
+        if (settings != null) fixture.settings = (MonoBehaviour)fixture.gameObject.AddComponent(settings);
+        var shader = Shader.Find(pipeline == "HDRP" ? "HDRP/Unlit" :
+                                     pipeline == "URP" ? "Universal Render Pipeline/Unlit" : "Unlit/Color");
+        if (!shader || !shader.isSupported) throw new InvalidOperationException("Pipeline unlit shader unavailable");
         var material = new Material(shader) { color = Color.white };
+        if (pipeline == "HDRP") material.SetColor("_UnlitColor", Color.white);
+        if (pipeline == "URP") material.SetColor("_BaseColor", Color.white);
         AssetDatabase.CreateAsset(material, "Assets/Marker.mat");
         var marker = GameObject.CreatePrimitive(PrimitiveType.Cube);
         marker.transform.position = new Vector3(.03f, .02f, .75f);
@@ -49,5 +56,9 @@ public static class BuildOpenVrIl2Cpp
         if (report.summary.result != BuildResult.Succeeded ||
             PlayerSettings.GetScriptingBackend(group) != ScriptingImplementation.IL2CPP)
             throw new InvalidOperationException("IL2CPP scene build failed");
+        if (verifyPackages != null) {
+            Debug.Log("UGEVR_SRP_BUILD_SUCCESS pipeline=" + pipeline + " backend=IL2CPP api=D3D11");
+            verifyPackages();
+        }
     }
 }

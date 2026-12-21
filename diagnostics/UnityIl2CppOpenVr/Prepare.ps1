@@ -22,7 +22,7 @@ $native = New-Item -ItemType Directory -Path "$root/native"
 $plugins = New-Item -ItemType Directory -Path "$root/Assets/Plugins/x86_64"
 $editor = New-Item -ItemType Directory -Path "$root/Assets/Editor"
 $null = New-Item -ItemType Directory -Path "$root/Packages","$root/ProjectSettings"
-Copy-Item -LiteralPath "$PSScriptRoot/OpenVrScene.cs" -Destination "$root/Assets"
+Copy-Item -LiteralPath "$PSScriptRoot/OpenVrScene.cs","$PSScriptRoot/SrpEyePass.cs" -Destination "$root/Assets"
 foreach ($name in 'TrackingMath.cs', 'CameraOffset.cs', 'EyeProjection.cs') {
     Copy-Item -LiteralPath "$repo/src/$name" -Destination "$root/Assets"
 }
@@ -61,7 +61,7 @@ try {
     $sources = Get-ChildItem -LiteralPath "$root/Assets" -Filter '*.cs' | ForEach-Object FullName
     & $csc /nologo /warnaserror /platform:x64 /target:library /define:UNITY_STANDALONE_WIN,ENABLE_IL2CPP /out:player-reference.dll @refs @sources
     if ($LASTEXITCODE) { throw 'AOT source reference compile failed.' }
-    & $csc /nologo /warnaserror /platform:x64 /target:library /define:UNITY_EDITOR /out:editor-reference.dll @refs "/r:$managed/UnityEditor.dll" @sources "$root\Assets\Editor\BuildOpenVrIl2Cpp.cs"
+    & $csc /nologo /warnaserror /platform:x64 /target:library /define:UNITY_EDITOR /out:editor-reference.dll /r:player-reference.dll @refs "/r:$managed/UnityEditor.dll" "$root\Assets\Editor\BuildOpenVrIl2Cpp.cs"
     if ($LASTEXITCODE) { throw 'Editor reference compile failed.' }
     $files = @($tools.Compiler,$dumpbin,$csc,$EditorPath,"$PSScriptRoot/Prepare.ps1","$PSScriptRoot/SceneClient.cpp",
         "$repo/src/RenderBridge.cpp","$repo/src/NativeFrameContract.h","$repo/src/EyeGpuTiming.h","$PSScriptRoot/FixtureMirrorMatch.h","$PSScriptRoot/FixtureMirrorMatchTests.cpp",

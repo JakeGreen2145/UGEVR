@@ -134,3 +134,35 @@ distinguish missing focus, fade, unavailable timing, an unchanged
 index, and zero presentations. These are scheduling observations. The
 native GPU bracket and independent pixel replay remain the evidence for
 what the compositor mirrors contained.
+
+## Version-pinned URP and HDRP successors
+
+Use srp_inputs.py to inspect the X: cache and retain independently reviewed
+7.7.1 package-tree hashes. Prepare creates the private project first.
+Run srp_inputs.py <cache> URP --project <project> --approved <exact JSON>,
+or select HDRP and its own input report. The tool verifies the complete
+closure, creates a private copy and replaces only the private project
+manifest. It does not start the package manager, editor, runtime or player.
+Inspect srp-stage.json and x64 reference receipts before either editor build.
+Use BuildOpenVrUniversal.Build or BuildOpenVrHighDefinition.Build in a
+separate root, with the authored D3D11 editor flags above. Require the
+actual original lock and exact selected local package source before and
+after BuildPlayer. Keep the shared X: UPM cache read-only.
+
+The player binds the actual pipeline asset type and exact assembly. The
+per-eye camera settings are authored and typed by pipeline; URP uses a
+feature-free base camera and HDRP disables temporal AA and dynamic
+resolution on each separate private camera. Both eyes must independently
+run one ordered begin/end sequence. A foreign callback, missing callback or
+camera/target/projection change aborts before native submission. The
+pre-existing Built-in replay remains strict. SRP eye-order checks have pure
+offline coverage; actual package import, editor build and separate runtime
+stereo acceptance remain outstanding for these variants.
+
+Use an explicit `--pipeline URP` or `--pipeline HDRP` for compact and replay.
+The separately pinned SRP stage and package lock join the original
+pre-build, native-success, managed-success and post-build editor rows.
+HDRP requires the direct builtin JSONSerialize module. Both scored eyes
+carry the exact native frame and one common Unity frame in their ordered
+callback records. These records precede the paced native submit and do
+not substitute for either compositor mirror.

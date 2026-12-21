@@ -16,6 +16,8 @@ EXE = "Il2CppOpenVr.exe"
 DATA = "Il2CppOpenVr_Data"
 APP_KEY = "system.generated.il2cppopenvr.exe"
 SERIAL = "unityvr-diagnostic-simulated-hmd-001"
+BUILD_METHOD = {"Built-in": "BuildOpenVrIl2Cpp.Build", "URP": "BuildOpenVrUniversal.Build",
+                "HDRP": "BuildOpenVrHighDefinition.Build"}
 ROUTE = dict(backend="IL2CPP", pipeline="Built-in", graphics="D3D11", runtime="OpenVR", unity="2019.4.31f1")
 PLAYER_FILES = (EXE, "UnityPlayer.dll", "GameAssembly.dll",
                 f"{DATA}/il2cpp_data/Metadata/global-metadata.dat",
@@ -50,12 +52,14 @@ def save(path, value):
         out.write("\n")
 
 
-def records(log, nonce, *, player_pid=None):
+def records(log, nonce, *, player_pid=None, pipeline="Built-in"):
+    require(pipeline in BUILD_METHOD, "Unknown IL2CPP OpenVR pipeline")
     require(type(nonce) is str and re.fullmatch(r"[a-f0-9]{32}", nonce), "Invalid run nonce")
     rows = [line.removeprefix(PREFIX) for line in log.splitlines() if line.startswith(PREFIX)]
-    host = ("host unity=2019.4.31f1 backend=IL2CPP pipeline=Built-in api=D3D11 "
+    host = (f"host unity=2019.4.31f1 backend=IL2CPP pipeline={pipeline} api=D3D11 "
             f"runtime=OpenVR nonce={nonce}")
-    require(36 <= len(rows) <= 154 and rows[0] == host and rows[-1] == "closed restored=yes",
+    extra_eye_rows = 48 if pipeline != "Built-in" else 0
+    require(36 <= len(rows) <= 154 + extra_eye_rows and rows[0] == host and rows[-1] == "closed restored=yes",
             "Missing bounded stream, warmup or terminal records")
     cursor = iter(rows[1:-1])
 
@@ -91,6 +95,7 @@ def records(log, nonce, *, player_pid=None):
 
     drain_revision = prior_ticket = native_frame = frame = previous_present = 0
     captures = []
+    previous_engine_frame = 0
     for generation in (1, 2):
         warmup, end_frame, elapsed, focus, renderer, steady = map(int, read(
             rf"warmup generation={generation} pairs=([1-9]\d*) nativeFrame=([1-9]\d*) "
@@ -111,11 +116,19 @@ def records(log, nonce, *, player_pid=None):
             native_frame += 1
             revision += 1
             source_pose = "wait" if code == 1 else "handoff"
+            key = f"generation={generation} frame={frame} nativeFrame={native_frame}"
+            if pipeline != "Built-in":
+                engine_frame, = map(int, read(
+                    rf"srp {key} eye=0 engineFrame=([1-9]\d*) order=begin,end",
+                    "Missing exact SRP left-eye callbacks"))
+                require(engine_frame > previous_engine_frame, "Reused SRP engine frame")
+                read(rf"srp {key} eye=1 engineFrame={engine_frame} order=begin,end",
+                     "Missing exact SRP right-eye callbacks")
+                previous_engine_frame = engine_frame
             submitted, = map(int, read(
                 rf"pair generation={generation} frame={frame} nativeFrame={native_frame} revision={revision} "
                 rf"code={code} pose={source_pose} submitPresent=([1-9]\d*) left=0 right=0",
                 "Wrong source pose, repeated code, reused storage or invalid stereo submit"))
-            key = f"generation={generation} frame={frame} nativeFrame={native_frame}"
             started, _, _ = presentation(key, "submit", submitted, previous_present)
             yielded, _, yield_gate = presentation(key, "yield", submitted, previous_present)
             acknowledged, current, gate = presentation(key, "ack", submitted, previous_present)
@@ -266,9 +279,9 @@ def pixels(captures, expected):
     return dict(pairs=len(expected), stereoDisparityObserved=True, compositorSource="OpenVR D3D11 mirror")
 
 
-def compact(base, log, nonce):
+def compact(base, log, nonce, *, pipeline="Built-in"):
     raw_dir = base / "mirrors"
-    expected = records(log, nonce)
+    expected = records(log, nonce, pipeline=pipeline)
     captures = []
     originals = []
     for entry in expected:
@@ -451,12 +464,69 @@ def verify_inventory(runtime, pid, executable, log_bytes):
             0 <= active < rows[0].start() < exit_record, "No exact simulated OpenVR client connection")
 
 
-def replay(base, *, receipt_sha256):
-    """Return only the authored IL2CPP Built-in D3D11 OpenVR result from a reviewed seal."""
+def check_srp_inputs(project, pipeline, stage_raw, lock_raw, editor_log):
+    from diagnostics.UnityIl2CppOpenVr import srp_inputs
+
+    require(stage_raw == read_local(project, project / "srp-stage.json", 128 << 10) and
+            lock_raw == read_local(project, project / "Packages" / "packages-lock.json", 1 << 20),
+            "Original SRP stage/lock bytes changed")
+    stage = json_object(stage_raw)
+    lock = json_object(lock_raw)["dependencies"]
+    allowed = set(srp_inputs.CORE + srp_inputs.CLASSES[pipeline][1])
+    require(stage["pipeline"] == pipeline and stage["version"] == srp_inputs.VERSION and
+            set(stage["packages"]) == allowed and set(lock) >= allowed, "SRP identity or closure changed")
+    builder = srp_inputs.CLASSES[pipeline][0]
+    stage_set = {"Packages/manifest.json", f"Assets/Editor/{builder}", "Assets/Editor/SrpPackages.cs",
+                 f"Assets/Authored{pipeline.title()}Eye.cs"}
+    require(set(stage["stage"]) == stage_set and all(
+        is_sha(expected) and digest_file(project, project / name) == expected
+        for name, expected in stage["stage"].items()), "Private SRP manifest or source changed")
+    if pipeline == "HDRP":
+        module = srp_inputs.HDRP_JSON_MODULE
+        manifest = json_object(read_local(project, project / "Packages" / "manifest.json", 128 << 10))
+        require(manifest["dependencies"].get(module) == "1.0.0" and
+                lock.get(module) == dict(version="1.0.0", depth=0, source="builtin", dependencies={}),
+                "HDRP requires the direct Unity JSONSerialize module")
+    for name, row in lock.items():
+        if name not in allowed:
+            require((name == "com.unity.ugui" or name.startswith("com.unity.modules.")) and
+                    row["source"] == "builtin" and row["version"] == "1.0.0", "Unexpected lock package")
+            continue
+        target = project / "PinnedPackages" / name
+        value = row["version"]
+        require(row["source"] == "local" and type(value) is str and value.startswith("file:"),
+                "Unexpected package resolver source")
+        resolved = Path(value.removeprefix("file:"))
+        if not resolved.is_absolute():
+            resolved = project / "Packages" / resolved
+        require(resolved.resolve(strict=True) == target and
+                srp_inputs.capture(target, name, allowed) == stage["packages"][name],
+                "Unexpected resolved package tree")
+    lines = editor_log.decode("utf-8", errors="replace").splitlines()
+    native = "DisplayProgressNotification: Build Successful"
+    managed = f"UGEVR_SRP_BUILD_SUCCESS pipeline={pipeline} backend=IL2CPP api=D3D11"
+    relevant = [(i, line) for i, line in enumerate(lines) if line.startswith(("UGEVR_SRP_PACKAGE ", "UGEVR_SRP_BUILD_SUCCESS "))]
+    require(lines.count(native) == 1 and lines.count(managed) == 1, "Missing unique SRP build success boundary")
+    require(len(relevant) == 2 * len(allowed) + 1, "Missing paired editor package observations")
+    middle, marker = relevant[len(allowed)]
+    require(marker == managed and relevant[len(allowed) - 1][0] < lines.index(native) < middle,
+            "Original package phases do not straddle successful build")
+    for phase, rows in (("pre", relevant[:len(allowed)]), ("post", relevant[len(allowed) + 1:])):
+        observed = sorted(f"UGEVR_SRP_PACKAGE {phase} {name} {srp_inputs.VERSION} "
+                          f"{project / 'PinnedPackages' / name}" for name in allowed)
+        require(sorted(line.replace("/", "\\") for _, line in rows) == observed,
+                f"Wrong {phase}-build SRP package observations")
+
+
+
+def replay(base, *, receipt_sha256, pipeline="Built-in"):
+    """Replay one explicitly chosen authored IL2CPP pipeline from an independently pinned seal."""
+    require(pipeline in BUILD_METHOD, "Unknown IL2CPP OpenVR pipeline")
+    route = dict(ROUTE, pipeline=pipeline)
     base = Path(base).resolve(strict=True)
     receipt = json_object(read_pinned(base, "receipt.json", receipt_sha256))
     require(set(receipt) == {"route", "nonce", "project", "source", "pins", "editorPath", "runtimeClientSha256"} and
-            receipt["route"] == ROUTE and re.fullmatch(r"[0-9a-f]{40}", receipt["source"]),
+            receipt["route"] == route and re.fullmatch(r"[0-9a-f]{40}", receipt["source"]),
             "Unsupported IL2CPP evidence route")
     nonce = receipt["nonce"]
     project = Path(receipt["project"])
@@ -465,6 +535,8 @@ def replay(base, *, receipt_sha256):
     names = {"package.json", "build-job.json", "player-job.json", "player.log", "mirror-metrics.json",
              "runtime.json", "runtime-before.json", "runtime-job.json", "runtime-after.json",
              "server-prefix.log", "bootstrap-settings.json", "pose.txt", "player-module-observations.json"}
+    if pipeline != "Built-in":
+        names |= {"srp-stage.json", "packages-lock.json"}
     require(type(pins) is dict and set(pins) == names, "Missing independent original pins")
     loaded = {name: read_pinned(base, name, pins[name], 8 << 20 if name in ("player.log", "server-prefix.log") else 1 << 20)
               for name in names}
@@ -472,7 +544,7 @@ def replay(base, *, receipt_sha256):
     player = project / "Player" / EXE
     editor = receipt["editorPath"]
     editor_argv = [editor, "-batchmode", "-force-d3d11", "-quit", "-projectPath", str(project),
-                   "-buildTarget", "Win64", "-executeMethod", "BuildOpenVrIl2Cpp.Build",
+                   "-buildTarget", "Win64", "-executeMethod", BUILD_METHOD[pipeline],
                    "-logFile", str(project / "editor.log")]
     job(json_object(loaded["build-job.json"]), editor_argv, project, 1800, 630)
     player_phase = json_object(loaded["player-job.json"])
@@ -485,11 +557,13 @@ def replay(base, *, receipt_sha256):
     require(sha(editor_log) == package["editorLog"] and b"NullGfxDevice:" not in editor_log and
             b"Direct3D:" in editor_log and b"Launched and connected shader compiler UnityShaderCompiler.exe" in editor_log,
             "Missing actual D3D11 editor shader compilation")
+    if pipeline != "Built-in":
+        check_srp_inputs(project, pipeline, loaded["srp-stage.json"], loaded["packages-lock.json"], editor_log)
     log = loaded["player.log"].decode("utf-8")
     require(re.search(r"^Initialize engine version: 2019\.4\.31f1 \(bd5abf232a62\)", log, re.M) and
             re.search(r"^Direct3D:\s+Version:\s+Direct3D 11\.", log, re.M) and "Mono path[0]" not in log,
             "Missing effective AOT/D3D11 player observations")
-    expected = records(log, nonce, player_pid=pid)
+    expected = records(log, nonce, player_pid=pid, pipeline=pipeline)
     evidence = json_object(loaded["mirror-metrics.json"])
     metrics = pixels(evidence["captures"], expected)
     require(evidence["metrics"] == metrics, "Changed mirror metrics")
@@ -510,7 +584,7 @@ def replay(base, *, receipt_sha256):
                     "-Runtime", runtime["runtime"], "-Driver", runtime["driver"], "-RequireExit",
                     "-ExpectedSha256", runtime["serverLogSha256"]],
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=60, check=True)
-    return dict(ROUTE, source=receipt["source"], playerSha256=package["player"][EXE], submittedPairs=expected[-1]["frame"],
+    return dict(route, source=receipt["source"], playerSha256=package["player"][EXE], submittedPairs=expected[-1]["frame"],
                 generations=2, simulatorOnlyQualified=True, **metrics)
 
 
@@ -536,17 +610,19 @@ if __name__ == "__main__":
     compact_parser = actions.add_parser("compact")
     compact_parser.add_argument("base", type=Path)
     compact_parser.add_argument("nonce")
+    compact_parser.add_argument("--pipeline", choices=BUILD_METHOD, default="Built-in")
     replay_parser = actions.add_parser("replay")
     replay_parser.add_argument("base", type=Path)
     replay_parser.add_argument("receipt_sha256")
+    replay_parser.add_argument("--pipeline", choices=BUILD_METHOD, default="Built-in")
     args = parser.parse_args()
     if args.action == "package":
         seal_package(args.project, args.output)
     elif args.action == "compact":
         log = read_local(args.base, args.base / "player.log", 8 << 20).decode("utf-8")
-        evidence, originals = compact(args.base, log, args.nonce)
+        evidence, originals = compact(args.base, log, args.nonce, pipeline=args.pipeline)
         save(args.base / "mirror-metrics.json", evidence)
         for image in originals:
             image.unlink()
     else:
-        print(json.dumps(replay(args.base, receipt_sha256=args.receipt_sha256)))
+        print(json.dumps(replay(args.base, receipt_sha256=args.receipt_sha256, pipeline=args.pipeline)))

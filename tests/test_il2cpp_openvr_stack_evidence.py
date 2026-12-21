@@ -1,5 +1,6 @@
 import copy
 import struct
+import tempfile
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -176,6 +177,112 @@ class Il2CppOpenVrEvidence(unittest.TestCase):
                     valid[:54] + valid[54:58] * 10000):
             with self.subTest(length=len(raw)), self.assertRaises(ValueError):
                 evidence.sample_bmp(raw)
+
+    def test_srp_requires_typed_eye_pair_before_each_paced_submit(self):
+        for pipeline in ("URP", "HDRP"):
+            with self.subTest(pipeline=pipeline):
+                rows = [ROWS[0].replace("pipeline=Built-in", f"pipeline={pipeline}")]
+                eye_rows = []
+                for engine_frame, row in enumerate(ROWS[1:], start=1):
+                    if row.startswith("pair "):
+                        key = " ".join(row.split()[1:4])
+                        eye_rows.append(len(rows))
+                        rows.extend(f"srp {key} eye={eye} engineFrame={engine_frame} order=begin,end"
+                                    for eye in (0, 1))
+                    rows.append(row)
+                self.assertEqual([pair["frame"] for pair in evidence.records(trace(rows), NONCE, pipeline=pipeline)], [4, 7])
+                with self.assertRaises(ValueError):
+                    evidence.records(trace(rows), NONCE)
+                first, second = eye_rows[:2]
+                for index, field, replacement in (
+                    (first + 1, "eye=1", "eye=0"),
+                    (first + 1, "nativeFrame=49", "nativeFrame=48"),
+                    (first, "order=begin,end", "order=end,begin"),
+                ):
+                    changed = rows.copy()
+                    self.assertIn(field, changed[index])
+                    changed[index] = changed[index].replace(field, replacement)
+                    with self.assertRaises(ValueError):
+                        evidence.records(trace(changed), NONCE, pipeline=pipeline)
+                changed = rows.copy()
+                prior_engine_frame = rows[first].split("engineFrame=", 1)[1].split()[0]
+                current_engine_frame = rows[second].split("engineFrame=", 1)[1].split()[0]
+                for index in (second, second + 1):
+                    changed[index] = changed[index].replace(f"engineFrame={current_engine_frame} ",
+                                                            f"engineFrame={prior_engine_frame} ")
+                with self.assertRaisesRegex(ValueError, "Reused SRP engine frame"):
+                    evidence.records(trace(changed), NONCE, pipeline=pipeline)
+
+    def test_srp_selected_package_trees_and_original_lock(self):
+        from diagnostics.UnityIl2CppOpenVr import srp_inputs
+
+        for route, (builder, variants) in srp_inputs.CLASSES.items():
+            with self.subTest(route=route), tempfile.TemporaryDirectory() as scratch:
+                project = Path(scratch).resolve()
+                names = set(srp_inputs.CORE + variants)
+                package_rows = {}
+                lock = {}
+                for name in sorted(names):
+                    path = project / "PinnedPackages" / name
+                    path.mkdir(parents=True)
+                    (path / "package.json").write_text(json.dumps(dict(name=name, version="7.7.1")))
+                    (path / "fixture.cs").write_text("original bytes")
+                    package_rows[name] = srp_inputs.capture(path, name, names)
+                    lock[name] = dict(source="local", version="file:" + path.as_posix())
+                modules = {}
+                if route == "HDRP":
+                    module = srp_inputs.HDRP_JSON_MODULE
+                    modules[module] = "1.0.0"
+                    lock[module] = dict(version="1.0.0", depth=0, source="builtin", dependencies={})
+                files = ("Packages/manifest.json", "Assets/Editor/" + builder,
+                         "Assets/Editor/SrpPackages.cs", f"Assets/Authored{route.title()}Eye.cs")
+                observed = {}
+                for name in files:
+                    path = project / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    raw = json.dumps(dict(dependencies=modules)).encode() if name == files[0] else b"original bytes"
+                    path.write_bytes(raw)
+                    observed[name] = evidence.sha(raw)
+                stage = dict(pipeline=route, version="7.7.1", packages=package_rows, stage=observed)
+                stage_raw = json.dumps(stage).encode()
+                lock_raw = json.dumps(dict(dependencies=lock)).encode()
+                (project / "srp-stage.json").write_bytes(stage_raw)
+                lock_path = project / "Packages/packages-lock.json"
+                lock_path.write_bytes(lock_raw)
+                pre, post = ([f"UGEVR_SRP_PACKAGE {phase} {name} 7.7.1 {project / 'PinnedPackages' / name}"
+                              for name in sorted(names)] for phase in ("pre", "post"))
+                native = "DisplayProgressNotification: Build Successful"
+                success = f"UGEVR_SRP_BUILD_SUCCESS pipeline={route} backend=IL2CPP api=D3D11"
+                log = "\n".join(pre + [native, success] + post).encode()
+                evidence.check_srp_inputs(project, route, stage_raw, lock_raw, log)
+                if route == "HDRP":
+                    for changed_module in (None, dict(lock[module], source="local"),
+                                           dict(lock[module], depth=1), dict(lock[module], version="2.0.0")):
+                        changed = copy.deepcopy(lock)
+                        if changed_module is None:
+                            del changed[module]
+                        else:
+                            changed[module] = changed_module
+                        raw = json.dumps(dict(dependencies=changed)).encode()
+                        lock_path.write_bytes(raw)
+                        with self.assertRaisesRegex(ValueError, "direct Unity JSONSerialize"):
+                            evidence.check_srp_inputs(project, route, stage_raw, raw, log)
+                    lock_path.write_bytes(lock_raw)
+                for rows in (pre, pre * 2, pre + [native, success] + pre, pre + post + [native, success],
+                             pre + [success, native] + post, pre + [native, success] + post * 2,
+                             pre + [native, native, success] + post):
+                    with self.assertRaises(ValueError):
+                        evidence.check_srp_inputs(project, route, stage_raw, lock_raw, "\n".join(rows).encode())
+                changed = copy.deepcopy(lock)
+                changed[next(iter(names))]["source"] = "registry"
+                wrong_raw = json.dumps(dict(dependencies=changed)).encode()
+                lock_path.write_bytes(wrong_raw)
+                with self.assertRaises(ValueError):
+                    evidence.check_srp_inputs(project, route, stage_raw, wrong_raw, log)
+                lock_path.write_bytes(lock_raw)
+                (project / "PinnedPackages" / next(iter(names)) / "fixture.cs").write_text("changed bytes")
+                with self.assertRaises(ValueError):
+                    evidence.check_srp_inputs(project, route, stage_raw, lock_raw, log)
 
     def test_exact_server_route(self):
         runtime = dict(provider="unityvrtest", serial=evidence.SERIAL, appKey=evidence.APP_KEY,

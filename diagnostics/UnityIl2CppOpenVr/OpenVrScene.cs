@@ -54,6 +54,10 @@ public sealed class OpenVrScene : MonoBehaviour
 
     enum Step { Idle, Pose, Submit, Present, Settle, Mirror, ReconcileCopies, Drain, Held, Closed }
     public Camera desktop;
+    public string pipeline = "Built-in";
+    public MonoBehaviour settings;
+    IAuthoredEyeSettings eyeSettings;
+    SrpEyePass srp;
     readonly RenderTexture[] targets = new RenderTexture[2];
     readonly List<RenderTexture> retired = new List<RenderTexture>(16);
     readonly HashSet<IntPtr> ownedTextures = new HashSet<IntPtr>();
@@ -67,7 +71,7 @@ public sealed class OpenVrScene : MonoBehaviour
     readonly float[] initialPose = new float[12];
     readonly TrackingOrigin origin = new TrackingOrigin();
     Step step;
-    Camera eye;
+    Camera eye, secondEye;
     Vector3 anchor;
     Quaternion rotation;
     RenderTexture desktopTarget;
@@ -129,7 +133,12 @@ public sealed class OpenVrScene : MonoBehaviour
                 "exact fixture opt-in required");
             Require(Application.unityVersion == "2019.4.31f1" &&
                 SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11 &&
-                GraphicsSettings.currentRenderPipeline == null && IntPtr.Size == 8, "unsupported engine route");
+                SrpEyePass.Identify() == pipeline && IntPtr.Size == 8, "unsupported engine route");
+            if (pipeline != "Built-in") {
+                eyeSettings = settings as IAuthoredEyeSettings;
+                Require(eyeSettings != null && eyeSettings.Pipeline == pipeline, "missing exact authored SRP settings");
+                srp = new SrpEyePass(pipeline);
+            }
             string scope = Full(Environment.GetEnvironmentVariable("UGEVR_OPENVR_FIXTURE_SCOPE"));
             string runtime = Full(Environment.GetEnvironmentVariable("UGEVR_OPENVR_FIXTURE_RUNTIME"));
             Require(Regex.IsMatch(Path.GetFileName(scope), "\\Aopenvr-[0-9a-f]{32}\\z") &&
@@ -152,6 +161,10 @@ public sealed class OpenVrScene : MonoBehaviour
             scene = desktop.gameObject.scene.handle;
             eye = new GameObject("Private eye", typeof(Camera)).GetComponent<Camera>();
             eye.enabled = false;
+            if (srp != null) {
+                secondEye = new GameObject("Private right eye", typeof(Camera)).GetComponent<Camera>();
+                secondEye.enabled = false;
+            }
             callback = GetRenderEventFunc();
             Require(callback != IntPtr.Zero && OpenVrFixtureOpen() == 1, "private OpenVR scene admission refused");
             opened = true;
@@ -160,7 +173,7 @@ public sealed class OpenVrScene : MonoBehaviour
                 CheckOptics(optics[i], i);
             }
             deadline = Time.realtimeSinceStartup + 40;
-            Record("host unity=2019.4.31f1 backend=IL2CPP pipeline=Built-in api=D3D11 runtime=OpenVR nonce={0}", argv[12]);
+            Record("host unity=2019.4.31f1 backend=IL2CPP pipeline={0} api=D3D11 runtime=OpenVR nonce={1}", pipeline, argv[12]);
             Arm();
         } catch (Exception error) { Fail(error); }
     }
@@ -249,6 +262,7 @@ public sealed class OpenVrScene : MonoBehaviour
             new Orientation(rotation.x, rotation.y, rotation.z, rotation.w));
         for (int i = 0; i < 2; ++i) {
             AssertDesktop();
+            Camera eye = i == 1 && secondEye != null ? secondEye : this.eye;
             eye.CopyFrom(desktop);
             eye.enabled = false;
             try {
@@ -263,6 +277,7 @@ public sealed class OpenVrScene : MonoBehaviour
                 eye.backgroundColor = warming ? new Color(generation == 1 ? .74f : .9f, (warmupPairs + 1) / 256f,
                         generation == 1 ? .9f : .74f) :
                     i == 0 ? new Color(high, code, tag) : new Color(tag, code, high);
+                if (eyeSettings != null) eyeSettings.Configure(eye, eye.backgroundColor);
                 var view = TrackingMath.ComposeEye(game, head, optics[i].Pose(), origin, 1, true);
                 var p = view.Position;
                 var q = view.Rotation;
@@ -273,7 +288,13 @@ public sealed class OpenVrScene : MonoBehaviour
                     desktop.nearClipPlane, desktop.farClipPlane);
                 eye.projectionMatrix = Matrix4x4.Frustum((float)f.Left, (float)f.Right,
                     (float)f.Bottom, (float)f.Top, (float)f.Near, (float)f.Far);
-                eye.Render();
+                if (srp == null) eye.Render();
+                else {
+                    srp.Render(eye);
+                    if (!warming)
+                        Record("srp generation={0} frame={1} nativeFrame={2} eye={3} engineFrame={4} order=begin,end",
+                            generation, frame, nativeFrame, i, Time.frameCount);
+                }
             } finally {
                 eye.targetTexture = null;
                 eye.ResetProjectionMatrix();
@@ -519,6 +540,7 @@ public sealed class OpenVrScene : MonoBehaviour
                     }
                     retired.Clear();
                     Destroy(eye.gameObject);
+                    if (secondEye != null) Destroy(secondEye.gameObject);
                     step = Step.Closed;
                     Record(mirrorRefused ? "closed refused=yes" : "closed restored=yes");
                     Application.Quit(mirrorRefused ? 1 : 0);
