@@ -1,6 +1,8 @@
 #include "../../src/UniversalNativeInputCoordinator.h"
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 
 using namespace ugevr::input;
 
@@ -122,11 +124,62 @@ void TestSynchronizedSixDofArbitrationAcrossAllThreeBackends() {
           "Unity suppresses Fire1 with clean Up edge while keeping Vertical locomotion");
 }
 
+void TestConcurrentRoutingOwnershipAndFrameLatchSerialization() {
+    UniversalInputConfig cfg{};
+    cfg.profile = UniversalInputRoutingProfile::Disabled;
+    UniversalNativeInputCoordinator coord(cfg);
+
+    VrControllerPairState vr{};
+    vr.left.connected = true;
+    vr.left.thumbstickY = 1.0f;
+    vr.right.connected = true;
+    vr.right.trigger = 1.0f;
+
+    std::atomic<bool> stop{false};
+    std::atomic<bool> sawInvariantViolation{false};
+
+    // Thread A rapidly switches between (Disabled, no ownership) and
+    // (GamepadFirst + managedRightTrigger). In BOTH configurations, Fire1 MUST
+    // NEVER be true (Disabled turns Unity off; GamepadFirst+managedRightTrigger suppresses Fire1).
+    // If BeginUnityFrame could run between ApplyEffectiveConfigsLocked's Configure()
+    // and SetSixDofOwnership(), it would momentarily see enabled=true with managedRightTrigger=false
+    // and latch Fire1=true!
+    std::thread configThread([&]() {
+        for (int i = 0; i < 4000; ++i) {
+            UniversalInputConfig disabledCfg{};
+            disabledCfg.profile = UniversalInputRoutingProfile::Disabled;
+            coord.Configure(disabledCfg);
+            coord.SetSixDofOwnership(SixDofAttachmentOwnership{});
+
+            SixDofAttachmentOwnership armed{};
+            armed.rightHandAttached = true;
+            armed.managedRightTrigger = true;
+            coord.SetSixDofOwnership(armed);
+            coord.SetRoutingProfile(UniversalInputRoutingProfile::GamepadFirst);
+        }
+        stop.store(true, std::memory_order_release);
+    });
+
+    while (!stop.load(std::memory_order_acquire)) {
+        coord.UpdateVrControllers(vr, 0.016f);
+        coord.BeginUnityFrame(0.016f);
+        if (coord.UnityInput().GetButton("Fire1")) {
+            sawInvariantViolation.store(true, std::memory_order_relaxed);
+            break;
+        }
+    }
+
+    configThread.join();
+    Check(!sawInvariantViolation.load(),
+          "BeginUnityFrame never observed torn config/ownership state under concurrent switches");
+}
+
 } // namespace
 
 int main() {
     TestRoutingProfilesAndProfileSwitching();
     TestSynchronizedSixDofArbitrationAcrossAllThreeBackends();
+    TestConcurrentRoutingOwnershipAndFrameLatchSerialization();
     std::printf("UniversalNativeInputCoordinatorContract: ALL PASSED\n");
     return 0;
 }

@@ -111,6 +111,7 @@ void UniversalNativeInputCoordinator::SetSixDofOwnership(const SixDofAttachmentO
 void UniversalNativeInputCoordinator::UpdateVrControllers(
     const VrControllerPairState& state,
     float deltaSeconds) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
     xinput_.UpdateVrState(state);
 
     RawInputVrSnapshot rawSnap{};
@@ -123,17 +124,16 @@ void UniversalNativeInputCoordinator::UpdateVrControllers(
 }
 
 void UniversalNativeInputCoordinator::BeginUnityFrame(float deltaSeconds) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
     unityInput_.BeginUnityFrame(deltaSeconds);
 }
 
 UniversalInputDiagnostics UniversalNativeInputCoordinator::Diagnostics() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
     UniversalInputDiagnostics diag{};
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        diag.profile = config_.profile;
-        diag.activeXInputSuppressionMask = effectiveXInputSuppression_;
-        diag.activeRawInputSuppressionMask = effectiveRawInputSuppression_;
-    }
+    diag.profile = config_.profile;
+    diag.activeXInputSuppressionMask = effectiveXInputSuppression_;
+    diag.activeRawInputSuppressionMask = effectiveRawInputSuppression_;
     diag.pendingRawInputEvents = rawInput_.PendingEventCount();
     diag.latestHaptics = xinput_.LatestHaptics();
     return diag;
