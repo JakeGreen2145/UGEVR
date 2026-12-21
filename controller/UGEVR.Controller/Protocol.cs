@@ -72,6 +72,28 @@ internal static class FlatYaml
         return true;
     }
 
+    static bool IsPlainJsonReadScalar(ReadOnlySpan<char> inner)
+    {
+        for (int i = 0; i < inner.Length; ++i)
+        {
+            char c = inner[i];
+            if (c < 0x20 || c > 0x7E || c == '"' || c == '\\')
+                return false;
+        }
+        return true;
+    }
+
+    static bool IsPlainJsonWriteScalar(string value)
+    {
+        for (int i = 0; i < value.Length; ++i)
+        {
+            char c = value[i];
+            if (c < 0x20 || c > 0x7E || c is '"' or '\\' or '<' or '>' or '&' or '\'' or '+' or '`')
+                return false;
+        }
+        return true;
+    }
+
     public static Dictionary<string, string> Parse(string text)
     {
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -101,7 +123,13 @@ internal static class FlatYaml
                 var scalar = line[(split + 1)..].Trim();
                 if (!ValidKey(key) || scalar.Length == 0) throw new FormatException("Invalid protocol key or scalar.");
                 string value;
-                if (scalar[0] == '"') value = JsonSerializer.Deserialize<string>(scalar) ?? "";
+                if (scalar[0] == '"')
+                {
+                    if (scalar.Length >= 2 && scalar[^1] == '"' && IsPlainJsonReadScalar(scalar[1..^1]))
+                        value = scalar[1..^1].ToString();
+                    else
+                        value = JsonSerializer.Deserialize<string>(scalar) ?? "";
+                }
                 else if (scalar[0] == '\'')
                 {
                     if (scalar.Length < 2 || scalar[^1] != '\'') throw new FormatException("Invalid single quoted YAML string.");
@@ -125,7 +153,14 @@ internal static class FlatYaml
     {
         var sb = new StringBuilder(values.Count * 32);
         foreach (var pair in values)
-            sb.Append(pair.Key).Append(": ").Append(JsonSerializer.Serialize(pair.Value)).Append('\n');
+        {
+            sb.Append(pair.Key).Append(": ");
+            if (pair.Value != null && IsPlainJsonWriteScalar(pair.Value))
+                sb.Append('"').Append(pair.Value).Append('"');
+            else
+                sb.Append(JsonSerializer.Serialize(pair.Value));
+            sb.Append('\n');
+        }
         return sb.ToString();
     }
     public static void Print(Dictionary<string, string> values) => Console.Write(Encode(values));
