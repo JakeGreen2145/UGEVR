@@ -531,7 +531,29 @@ def _run_in_job_object(argv: Sequence[str], cwd: Path, timeout_s: int) -> dict[s
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            teardown_ok = True
+            except OSError:
+                pass
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            drained = False
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    try:
+                        os.killpg(proc.pid, 0)
+                    except ProcessLookupError:
+                        drained = True
+                        break
+                    except PermissionError:
+                        # Process group still has a live member we cannot signal.
+                        pass
+                time.sleep(0.05)
+            teardown_ok = drained
+            if not drained and error is None:
+                error = f"POSIX process group {proc.pid} failed to drain"
 
     return {
         "exit_code": exit_code,
