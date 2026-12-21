@@ -177,21 +177,30 @@ namespace Ugevr.Il2Cpp
             result = IntPtr.Zero;
             exceptionMessage = null;
             if (_disposed || _handle == IntPtr.Zero) return Il2CppRuntimeStatus.NotInitialized;
-            var buffer = _exceptionBuffer ?? (_exceptionBuffer = new byte[1024]);
-            var status = (Il2CppRuntimeStatus)UgevrIl2CppRuntime_InvokeNoArgs(
-                _handle,
-                methodInfo,
-                instance,
-                out result,
-                buffer,
-                buffer.Length);
-            if (status == Il2CppRuntimeStatus.ManagedException)
+            var buffer = _exceptionBuffer;
+            _exceptionBuffer = null;
+            if (buffer == null) buffer = new byte[1024];
+            try
             {
-                int nullIdx = Array.IndexOf(buffer, (byte)0);
-                int len = nullIdx >= 0 ? nullIdx : buffer.Length;
-                exceptionMessage = len > 0 ? Encoding.UTF8.GetString(buffer, 0, len) : "ManagedException";
+                var status = (Il2CppRuntimeStatus)UgevrIl2CppRuntime_InvokeNoArgs(
+                    _handle,
+                    methodInfo,
+                    instance,
+                    out result,
+                    buffer,
+                    buffer.Length);
+                if (status == Il2CppRuntimeStatus.ManagedException)
+                {
+                    int nullIdx = Array.IndexOf(buffer, (byte)0);
+                    int len = nullIdx >= 0 ? nullIdx : buffer.Length;
+                    exceptionMessage = len > 0 ? Encoding.UTF8.GetString(buffer, 0, len) : "ManagedException";
+                }
+                return status;
             }
-            return status;
+            finally
+            {
+                _exceptionBuffer = buffer;
+            }
         }
 
         public Il2CppRuntimeStatus CreateGcHandle(IntPtr il2CppObject, Il2CppGcHandleKind kind, out uint gcHandle)
@@ -481,6 +490,20 @@ namespace Ugevr.Il2Cpp
             return status == Il2CppRuntimeStatus.Ok && method != IntPtr.Zero;
         }
 
+        private static byte[] RentScratch4()
+        {
+            var buffer = _scratch4;
+            _scratch4 = null;
+            return buffer ?? new byte[4];
+        }
+
+        private static byte[] RentScratchPtr()
+        {
+            var buffer = _scratchPtr;
+            _scratchPtr = null;
+            return buffer ?? new byte[IntPtr.Size];
+        }
+
         public bool TryReadInt32Field(IntPtr il2CppObject, IntPtr fieldInfo, out int value, out Il2CppRuntimeStatus status)
         {
             value = 0;
@@ -494,11 +517,18 @@ namespace Ugevr.Il2Cpp
                 status = Il2CppRuntimeStatus.InvalidArgument;
                 return false;
             }
-            var buffer = _scratch4 ?? (_scratch4 = new byte[4]);
-            status = _backend.ReadFieldBytes(il2CppObject, fieldInfo, buffer);
-            if (status != Il2CppRuntimeStatus.Ok) return false;
-            value = BitConverter.ToInt32(buffer, 0);
-            return true;
+            var buffer = RentScratch4();
+            try
+            {
+                status = _backend.ReadFieldBytes(il2CppObject, fieldInfo, buffer);
+                if (status != Il2CppRuntimeStatus.Ok) return false;
+                value = BitConverter.ToInt32(buffer, 0);
+                return true;
+            }
+            finally
+            {
+                _scratch4 = buffer;
+            }
         }
 
         public bool TryWriteInt32Field(IntPtr il2CppObject, IntPtr fieldInfo, int value, out Il2CppRuntimeStatus status)
@@ -513,10 +543,17 @@ namespace Ugevr.Il2Cpp
                 status = Il2CppRuntimeStatus.InvalidArgument;
                 return false;
             }
-            var buffer = _scratch4 ?? (_scratch4 = new byte[4]);
-            BitConverter.TryWriteBytes(buffer, value);
-            status = _backend.WriteFieldBytes(il2CppObject, fieldInfo, buffer);
-            return status == Il2CppRuntimeStatus.Ok;
+            var buffer = RentScratch4();
+            try
+            {
+                BitConverter.TryWriteBytes(buffer, value);
+                status = _backend.WriteFieldBytes(il2CppObject, fieldInfo, buffer);
+                return status == Il2CppRuntimeStatus.Ok;
+            }
+            finally
+            {
+                _scratch4 = buffer;
+            }
         }
 
         public bool TryReadSingleField(IntPtr il2CppObject, IntPtr fieldInfo, out float value, out Il2CppRuntimeStatus status)
@@ -532,11 +569,18 @@ namespace Ugevr.Il2Cpp
                 status = Il2CppRuntimeStatus.InvalidArgument;
                 return false;
             }
-            var buffer = _scratch4 ?? (_scratch4 = new byte[4]);
-            status = _backend.ReadFieldBytes(il2CppObject, fieldInfo, buffer);
-            if (status != Il2CppRuntimeStatus.Ok) return false;
-            value = BitConverter.ToSingle(buffer, 0);
-            return true;
+            var buffer = RentScratch4();
+            try
+            {
+                status = _backend.ReadFieldBytes(il2CppObject, fieldInfo, buffer);
+                if (status != Il2CppRuntimeStatus.Ok) return false;
+                value = BitConverter.ToSingle(buffer, 0);
+                return true;
+            }
+            finally
+            {
+                _scratch4 = buffer;
+            }
         }
 
         public bool TryWriteSingleField(IntPtr il2CppObject, IntPtr fieldInfo, float value, out Il2CppRuntimeStatus status)
@@ -551,10 +595,17 @@ namespace Ugevr.Il2Cpp
                 status = Il2CppRuntimeStatus.InvalidArgument;
                 return false;
             }
-            var buffer = _scratch4 ?? (_scratch4 = new byte[4]);
-            BitConverter.TryWriteBytes(buffer, value);
-            status = _backend.WriteFieldBytes(il2CppObject, fieldInfo, buffer);
-            return status == Il2CppRuntimeStatus.Ok;
+            var buffer = RentScratch4();
+            try
+            {
+                BitConverter.TryWriteBytes(buffer, value);
+                status = _backend.WriteFieldBytes(il2CppObject, fieldInfo, buffer);
+                return status == Il2CppRuntimeStatus.Ok;
+            }
+            finally
+            {
+                _scratch4 = buffer;
+            }
         }
 
         public bool TryReadIntPtrField(IntPtr il2CppObject, IntPtr fieldInfo, out IntPtr value, out Il2CppRuntimeStatus status)
@@ -570,13 +621,20 @@ namespace Ugevr.Il2Cpp
                 status = Il2CppRuntimeStatus.InvalidArgument;
                 return false;
             }
-            var buffer = _scratchPtr ?? (_scratchPtr = new byte[IntPtr.Size]);
-            status = _backend.ReadFieldBytes(il2CppObject, fieldInfo, buffer);
-            if (status != Il2CppRuntimeStatus.Ok) return false;
-            value = IntPtr.Size == 8
-                ? new IntPtr(BitConverter.ToInt64(buffer, 0))
-                : new IntPtr(BitConverter.ToInt32(buffer, 0));
-            return true;
+            var buffer = RentScratchPtr();
+            try
+            {
+                status = _backend.ReadFieldBytes(il2CppObject, fieldInfo, buffer);
+                if (status != Il2CppRuntimeStatus.Ok) return false;
+                value = IntPtr.Size == 8
+                    ? new IntPtr(BitConverter.ToInt64(buffer, 0))
+                    : new IntPtr(BitConverter.ToInt32(buffer, 0));
+                return true;
+            }
+            finally
+            {
+                _scratchPtr = buffer;
+            }
         }
 
         public bool TryInvokeNoArgs(

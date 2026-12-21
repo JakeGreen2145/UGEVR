@@ -24,6 +24,7 @@ internal static class Program
         public readonly Dictionary<IntPtr, IntPtr> NativePtrs = new Dictionary<IntPtr, IntPtr>();
         public readonly HashSet<IntPtr> NonUnityObjects = new HashSet<IntPtr>();
         public readonly Dictionary<IntPtr, byte[]> FieldStorage = new Dictionary<IntPtr, byte[]>();
+        public Action<IntPtr> AfterReadField;
         private readonly Dictionary<uint, IntPtr> _gcHandles = new Dictionary<uint, IntPtr>();
         private uint _nextHandle = 1u;
 
@@ -107,6 +108,7 @@ internal static class Program
                 return Il2CppRuntimeStatus.NotFound;
             }
             Buffer.BlockCopy(stored, 0, buffer, 0, buffer.Length);
+            AfterReadField?.Invoke(fieldInfo);
             return Il2CppRuntimeStatus.Ok;
         }
 
@@ -208,6 +210,54 @@ internal static class Program
             Assert(resolver.TryFindField(camClass, "m_Depth", out IntPtr depthField, out status), "Expected depth field");
             Assert(resolver.TryWriteInt32Field(liveCam, depthField, 12, out status), "Write int32 field");
             Assert(resolver.TryReadInt32Field(liveCam, depthField, out int depth, out status) && depth == 12, "Read int32 field");
+
+            // Verify reentrant same-thread calls do not clobber outer call scratch buffers.
+            Assert(resolver.TryFindField(camClass, "m_CachedPtr", out IntPtr cachedPtrField, out status), "Expected cachedPtr field");
+            var otherPtrField = new IntPtr(0x2004);
+            fake.FieldStorage[cachedPtrField] = IntPtr.Size == 8
+                ? BitConverter.GetBytes(0x1122334455667788L)
+                : BitConverter.GetBytes(0x11223344);
+            fake.FieldStorage[otherPtrField] = IntPtr.Size == 8
+                ? BitConverter.GetBytes(0x7766554433221100L)
+                : BitConverter.GetBytes(0x77665544);
+
+            bool reentrantRead4Ran = false;
+            bool reentrantReadPtrRan = false;
+            fake.AfterReadField = field =>
+            {
+                if (field == depthField)
+                {
+                    reentrantRead4Ran = true;
+                    Assert(resolver.TryReadSingleField(liveCam, fovField, out float nestedFov, out var nestedStatus) &&
+                           nestedStatus == Il2CppRuntimeStatus.Ok && Math.Abs(nestedFov - 88.5f) < 1e-4f,
+                        "Reentrant float read failed");
+                }
+                else if (field == cachedPtrField)
+                {
+                    reentrantReadPtrRan = true;
+                    Assert(resolver.TryReadIntPtrField(liveCam, otherPtrField, out IntPtr nestedPtr, out var nestedStatus) &&
+                           nestedStatus == Il2CppRuntimeStatus.Ok &&
+                           nestedPtr == (IntPtr.Size == 8 ? new IntPtr(0x7766554433221100L) : new IntPtr(0x77665544)),
+                        "Reentrant IntPtr read failed");
+                }
+            };
+            try
+            {
+                Assert(resolver.TryReadInt32Field(liveCam, depthField, out int outerDepth, out status) &&
+                       status == Il2CppRuntimeStatus.Ok && outerDepth == 12,
+                    "Outer int32 read was clobbered by reentrant call");
+                Assert(reentrantRead4Ran, "Expected reentrant 4-byte scratch test to run");
+
+                var expectedOuterPtr = IntPtr.Size == 8 ? new IntPtr(0x1122334455667788L) : new IntPtr(0x11223344);
+                Assert(resolver.TryReadIntPtrField(liveCam, cachedPtrField, out IntPtr outerPtr, out status) &&
+                       status == Il2CppRuntimeStatus.Ok && outerPtr == expectedOuterPtr,
+                    "Outer IntPtr read was clobbered by reentrant call");
+                Assert(reentrantReadPtrRan, "Expected reentrant IntPtr scratch test to run");
+            }
+            finally
+            {
+                fake.AfterReadField = null;
+            }
 
             Assert(resolver.TryFindMethod(camClass, "get_main", 0, out IntPtr getMain, out status), "Expected get_main");
             Assert(resolver.TryInvokeNoArgs(getMain, IntPtr.Zero, out IntPtr invokedResult, out string exMsg, out status) &&
