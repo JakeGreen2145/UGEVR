@@ -41,7 +41,18 @@ namespace Ugevr
     {
         public const int MaximumRenderers=8192,MaximumComponents=65536,MaximumMaterialSlots=8;
         const int DiagnosticRenderers=64,MaximumDiagnosticCharacters=262144,MaximumObservations=8;
-        struct Observation { public string Phase; public PanelClipSnapshot Snapshot; }
+        struct DiagnosticNode
+        {
+            public int RendererId,RootId,GraphicId,ChildRectId,ParentId,RendererObjectId,MaterialCount,PopMaterialCount;
+            public bool IsText,Clip,Cull,Pop;
+            public Rect Panel,ConvertedPanel,Child;
+            public Color Color;
+            public float Alpha;
+            public float? InheritedAlpha;
+            public Vector2? Softness;
+            public int[] MaterialIds,ShaderIds,PopMaterialIds;
+        }
+        struct Observation { public string Phase; public int RendererCount; public DiagnosticNode[] Nodes; }
         int droppedObservations,observationCount;
         readonly IPanelClipAccess access;
         readonly PanelClipSnapshot initial;
@@ -174,14 +185,14 @@ namespace Ugevr
             }
             text.Append(']');
         }
-        static string FormatObservation(string phase,PanelClipSnapshot value)
+        static string FormatObservation(Observation observation)
         {
-            var text=new StringBuilder("{\"phase\":\"").Append(phase).Append("\",\"rendererCount\":").Append(value.Nodes.Length).Append(",\"droppedDetailedRenderers\":").Append(Math.Max(0,value.Nodes.Length-DiagnosticRenderers)).Append(",\"renderers\":[");
-            int limit=Math.Min(DiagnosticRenderers,value.Nodes.Length);
-            for(int i=0;i<limit;++i)
+            var text=new StringBuilder("{\"phase\":\"").Append(observation.Phase).Append("\",\"rendererCount\":").Append(observation.RendererCount).Append(",\"droppedDetailedRenderers\":").Append(Math.Max(0,observation.RendererCount-DiagnosticRenderers)).Append(",\"renderers\":[");
+            var nodes=observation.Nodes;
+            for(int i=0;i<nodes.Length;++i)
             {
-                if(i!=0)text.Append(',');var n=value.Nodes[i];
-                text.Append("{\"rendererId\":").Append(n.RendererId).Append(",\"rootId\":").Append(n.RootId).Append(",\"graphicId\":").Append(n.GraphicId).Append(",\"childRectId\":").Append(n.ChildRectId).Append(",\"parentId\":").Append(n.ParentId).Append(",\"rendererObjectId\":").Append(n.RendererObjectId).Append(",\"canonicalGraphic\":\"").Append(n.CanonicalGraphic=="Text"?"Text":"Image").Append("\",\"activityChecked\":true").Append(",\"panelRootLocalRectangle\":");
+                if(i!=0)text.Append(',');var n=nodes[i];
+                text.Append("{\"rendererId\":").Append(n.RendererId).Append(",\"rootId\":").Append(n.RootId).Append(",\"graphicId\":").Append(n.GraphicId).Append(",\"childRectId\":").Append(n.ChildRectId).Append(",\"parentId\":").Append(n.ParentId).Append(",\"rendererObjectId\":").Append(n.RendererObjectId).Append(",\"canonicalGraphic\":\"").Append(n.IsText?"Text":"Image").Append("\",\"activityChecked\":true").Append(",\"panelRootLocalRectangle\":");
                 AppendRect(text,n.Panel);
                 text.Append(",\"convertedPanelRootLocalRectangle\":");
                 AppendRect(text,n.ConvertedPanel);
@@ -196,13 +207,13 @@ namespace Ugevr
                 text.Append(",\"softness\":");
                 if(n.Softness.HasValue) { text.Append('['); AppendFloat(text,n.Softness.Value.x); text.Append(','); AppendFloat(text,n.Softness.Value.y); text.Append(']'); }
                 else text.Append("null");
-                text.Append(",\"materialCount\":").Append(n.Materials.Length).Append(",\"materialIds\":");
+                text.Append(",\"materialCount\":").Append(n.MaterialCount).Append(",\"materialIds\":");
                 AppendIds(text,n.MaterialIds);
                 text.Append(",\"shaderIds\":");
                 AppendIds(text,n.ShaderIds);
                 text.Append(",\"popMaterialIds\":");
                 AppendIds(text,n.PopMaterialIds);
-                text.Append(",\"popMaterialCount\":").Append(n.PopMaterials.Length).Append(",\"hasPopInstruction\":").Append(n.Pop?"true":"false").Append('}');
+                text.Append(",\"popMaterialCount\":").Append(n.PopMaterialCount).Append(",\"hasPopInstruction\":").Append(n.Pop?"true":"false").Append('}');
             }
             return text.Append("]}").ToString();
         }
@@ -214,7 +225,24 @@ namespace Ugevr
                 if(a.Cull!=b.Cull||a.Alpha!=b.Alpha||a.Color.r!=b.Color.r||a.Color.g!=b.Color.g||a.Color.b!=b.Color.b||a.Color.a!=b.Color.a||a.InheritedAlpha!=b.InheritedAlpha)Conflict("panel_clip_unrelated_public_fields_changed_preserved");
             }
             if(observationCount==MaximumObservations){++droppedObservations;return;}
-            observations[observationCount++]=new Observation {Phase=phase,Snapshot=value};
+            // Retain only the bounded <=64 diagnostic fields so the full snapshot
+            // (up to 8,192 nodes, component inventory, and engine refs) can be collected immediately.
+            int limit=Math.Min(DiagnosticRenderers,value.Nodes.Length);
+            var bounded=new DiagnosticNode[limit];
+            for(int i=0;i<limit;++i)
+            {
+                var n=value.Nodes[i];
+                bounded[i]=new DiagnosticNode
+                {
+                    RendererId=n.RendererId,RootId=n.RootId,GraphicId=n.GraphicId,ChildRectId=n.ChildRectId,
+                    ParentId=n.ParentId,RendererObjectId=n.RendererObjectId,IsText=n.CanonicalGraphic=="Text",
+                    Panel=n.Panel,ConvertedPanel=n.ConvertedPanel,Child=n.Child,Clip=n.Clip,Cull=n.Cull,
+                    Color=n.Color,Alpha=n.Alpha,InheritedAlpha=n.InheritedAlpha,Softness=n.Softness,
+                    MaterialCount=n.Materials.Length,MaterialIds=n.MaterialIds,ShaderIds=n.ShaderIds,
+                    PopMaterialIds=n.PopMaterialIds,PopMaterialCount=n.PopMaterials.Length,Pop=n.Pop
+                };
+            }
+            observations[observationCount++]=new Observation {Phase=phase,RendererCount=value.Nodes.Length,Nodes=bounded};
         }
         public string DiagnosticJson()
         {
@@ -222,7 +250,7 @@ namespace Ugevr
             int totalLength=0,extraDropped=0;
             for(int i=0;i<observationCount;++i)
             {
-                string record=FormatObservation(observations[i].Phase,observations[i].Snapshot);
+                string record=FormatObservation(observations[i]);
                 if(totalLength+record.Length>MaximumDiagnosticCharacters){++extraDropped;continue;}
                 totalLength+=record.Length;
                 formatted.Add(record);
