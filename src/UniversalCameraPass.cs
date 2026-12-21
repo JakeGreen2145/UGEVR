@@ -14,6 +14,7 @@ namespace Ugevr
         readonly Delegate onBegin,onEnd;
         readonly Type additional;
         readonly PropertyInfo renderType,stack,post,clearDepth;
+        readonly object baseRenderType,overlayRenderType;
         Camera overlay;
         CameraState overlayState;
         Matrix4x4 overlayProjection;
@@ -43,6 +44,8 @@ namespace Ugevr
             post=additional.GetProperty("renderPostProcessing");
             if(current==null || renderType==null || stack==null || post==null)
                 throw new InvalidOperationException("Missing URP camera or pipeline settings.");
+            baseRenderType=Enum.Parse(renderType.PropertyType,"Base");
+            overlayRenderType=Enum.Parse(renderType.PropertyType,"Overlay");
         }
 
         Delegate Bind(EventInfo hook,string name)
@@ -60,13 +63,13 @@ namespace Ugevr
         {
             var data=selected.GetComponent(additional);
             if(data==null) return ReferenceEquals(child,null);
-            if(renderType.GetValue(data,null).ToString()!="Base" || (bool)post.GetValue(data,null) ||
+            if(!Equals(renderType.GetValue(data,null),baseRenderType) || (bool)post.GetValue(data,null) ||
                !(stack.GetValue(data,null) is IList cameras)) return false;
             if(ReferenceEquals(child,null)) return cameras.Count==0;
             if(child==null || cameras.Count!=1 || !ReferenceEquals(cameras[0],child) ||
                !ViewmodelPass.Compatible(selected,child) || clearDepth==null) return false;
             var extra=child.GetComponent(additional);
-            return extra!=null && renderType.GetValue(extra,null).ToString()=="Overlay" &&
+            return extra!=null && Equals(renderType.GetValue(extra,null),overlayRenderType) &&
                    (bool)clearDepth.GetValue(extra,null) && !(bool)post.GetValue(extra,null);
         }
 
