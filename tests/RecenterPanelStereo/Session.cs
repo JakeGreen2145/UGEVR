@@ -15,6 +15,24 @@ public partial class Injector
     {
         Environment.SetEnvironmentVariable(CameraOffset.EnvironmentKey, null);
         Environment.SetEnvironmentVariable(CameraMotionSettings.EnvironmentKey, null);
+        if (args is ["--quick-profile-only"])
+        {
+            string folder = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory,
+                "quick-panel-" + Guid.NewGuid().ToString("N"))).FullName;
+            var old = Environment.GetEnvironmentVariable("UGEVR_QUICK_PROFILE");
+            try
+            {
+                Environment.SetEnvironmentVariable("UGEVR_QUICK_PROFILE", "1");
+                var injector = new Injector(folder, profile: true, controller: null);
+                using (injector.cameras) injector.CheckQuickProfileInput();
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("UGEVR_QUICK_PROFILE", old);
+                Directory.Delete(folder, true);
+            }
+            return;
+        }
         foreach (bool profile in new[] { false, true })
         {
             string directory = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory,

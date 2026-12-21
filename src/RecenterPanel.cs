@@ -204,6 +204,18 @@ namespace Ugevr
                 Hover=Pressed=PanelAction.None;
                 return action;
             }
+            if (action == PanelAction.Profiles)
+            {
+                EditingProfile = true;
+                Hover = Pressed = PanelAction.None;
+                return action;
+            }
+            if (EditingProfile && (action == PanelAction.ReviewProfile || action == PanelAction.ApplyProfile ||
+                action == PanelAction.SaveTilt || action == PanelAction.ToggleTilt))
+            {
+                Hover = Pressed = PanelAction.None;
+                return action;
+            }
             Close();
             if (action==PanelAction.Recenter)
             {
