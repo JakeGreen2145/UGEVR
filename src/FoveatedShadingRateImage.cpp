@@ -128,16 +128,32 @@ bool GenerateShadingRateImage(
     const FoveationConfig& config,
     ShadingRateImagePlan& outPlan) noexcept {
     outPlan = {};
-    if (renderWidth == 0 || renderHeight == 0) return false;
+    if (renderWidth == 0 || renderHeight == 0 ||
+        renderWidth > kMaxRenderTargetDimension || renderHeight > kMaxRenderTargetDimension) {
+        return false;
+    }
     if (!IsValidTileSize(config.tileSize) || !IsValidFov(eyeFov)) return false;
 
-    const uint32_t tilesW = (renderWidth + config.tileSize - 1u) / config.tileSize;
-    const uint32_t tilesH = (renderHeight + config.tileSize - 1u) / config.tileSize;
+    // Overflow-safe uint64_t ceil-div and explicit tile-count cap before allocating.
+    const uint64_t tilesW64 = (static_cast<uint64_t>(renderWidth) + config.tileSize - 1ull) / config.tileSize;
+    const uint64_t tilesH64 = (static_cast<uint64_t>(renderHeight) + config.tileSize - 1ull) / config.tileSize;
+    if (tilesW64 == 0 || tilesH64 == 0 || tilesW64 > kMaxShadingRateTiles / tilesH64) {
+        return false;
+    }
+    const uint32_t tilesW = static_cast<uint32_t>(tilesW64);
+    const uint32_t tilesH = static_cast<uint32_t>(tilesH64);
+    const size_t totalTileCount = static_cast<size_t>(tilesW64 * tilesH64);
+
+    try {
+        outPlan.tiles.assign(totalTileCount, kShadingRate1x1);
+    } catch (...) {
+        outPlan = {};
+        return false;
+    }
     outPlan.tilesWidth = tilesW;
     outPlan.tilesHeight = tilesH;
     outPlan.tileSize = config.tileSize;
     outPlan.center = ResolveEyeFoveationCenter(gaze, eyeFov, config.mode);
-    outPlan.tiles.assign(static_cast<size_t>(tilesW) * static_cast<size_t>(tilesH), kShadingRate1x1);
 
     if (config.preset == FoveationPreset::Off) {
         outPlan.estimatedShadingCostRatio = 1.0f;

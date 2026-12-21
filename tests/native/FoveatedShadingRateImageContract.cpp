@@ -96,11 +96,20 @@ void TestShadingRateImageGenerationAndPresets() {
     Check(GenerateShadingRateImage(256, 256, symFov, centerGaze, cfg, off), "Generate Off SRI");
     Check(off.estimatedShadingCostRatio == 1.0f && off.tiles[0] == kShadingRate1x1, "Off preset is uniform 1x1");
 
-    // 5. Invalid inputs rejected cleanly.
+    // 5. Invalid inputs, uint32_t overflow, and oversized dimensions rejected cleanly.
     cfg.tileSize = 12; // non-power-of-two
     Check(!GenerateShadingRateImage(256, 256, symFov, centerGaze, cfg, off), "Reject non-POT tile size");
     cfg.tileSize = 16;
     Check(!GenerateShadingRateImage(0, 256, symFov, centerGaze, cfg, off), "Reject zero width");
+    Check(!GenerateShadingRateImage(UINT32_MAX, 1080, symFov, centerGaze, cfg, off) && off.tiles.empty(),
+          "Reject UINT32_MAX width overflow without returning empty success");
+    Check(!GenerateShadingRateImage(1920, UINT32_MAX, symFov, centerGaze, cfg, off) && off.tiles.empty(),
+          "Reject UINT32_MAX height overflow");
+    Check(!GenerateShadingRateImage(kMaxRenderTargetDimension + 1u, 1080, symFov, centerGaze, cfg, off),
+          "Reject oversized width > kMaxRenderTargetDimension");
+    cfg.tileSize = 4; // 16384x16384 / 4x4 = 16M tiles > kMaxShadingRateTiles (1M)
+    Check(!GenerateShadingRateImage(kMaxRenderTargetDimension, kMaxRenderTargetDimension, symFov, centerGaze, cfg, off),
+          "Reject tile count exceeding kMaxShadingRateTiles cap");
 }
 
 void TestUiAndHudPassPreservationGating() {

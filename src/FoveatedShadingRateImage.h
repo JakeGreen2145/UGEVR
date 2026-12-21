@@ -10,6 +10,9 @@ namespace ugevr::vrs {
 constexpr uint8_t kShadingRate1x1 = 0x0u;
 constexpr uint8_t kShadingRate2x2 = 0x5u;
 constexpr uint8_t kShadingRate4x4 = 0xAu;
+// D3D12 maximum Texture2D dimension (D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION) and tile cap.
+constexpr uint32_t kMaxRenderTargetDimension = 16384u;
+constexpr size_t kMaxShadingRateTiles = 1u << 20; // 1 MiB max R8_UINT SRI buffer
 
 enum class FoveationPreset : uint32_t {
     Off = 0,
