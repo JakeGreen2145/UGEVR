@@ -135,6 +135,7 @@ internal static class InteropInspection
             var type = reader.GetTypeDefinition(handle);
             if ((type.Attributes & TypeAttributes.VisibilityMask) != TypeAttributes.Public ||
                 type.GetGenericParameters().Count != 0) continue;
+            if (!reader.StringComparer.StartsWith(type.Namespace, "UnityEngine")) continue;
             string owner = Text(reader, type.Namespace) + "." + Text(reader, type.Name);
             if (!Owners.Contains(owner)) continue;
             foreach (var member in type.GetMethods())
@@ -143,21 +144,32 @@ internal static class InteropInspection
                 var method = reader.GetMethodDefinition(member);
                 if ((method.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Public) continue;
                 var blob = reader.GetBlobReader(method.Signature);
-                bool isStatic = method.Attributes.HasFlag(MethodAttributes.Static);
+                bool isStatic = (method.Attributes & MethodAttributes.Static) != 0;
                 if (blob.ReadByte() != (isStatic ? 0 : 0x20)) continue;
                 int arity = blob.ReadCompressedInteger();
                 if (arity > 3 && !(arity == 5 && owner == "UnityEngine.RenderTexture" &&
                                    reader.StringComparer.Equals(method.Name, ".ctor"))) continue;
                 var result = TypeName(reader, ref blob);
                 if (result == null) continue;
-                var args = new string?[arity];
-                for (int i = 0; i < arity; i++)
+                string signature;
+                if (arity == 0)
                 {
-                    args[i] = TypeName(reader, ref blob);
-                    if (args[i] == null) break;
+                    if (blob.RemainingBytes != 0) continue;
+                    signature = $"{result} {owner}::{Text(reader, method.Name)}()";
                 }
-                if (blob.RemainingBytes != 0 || args.Contains(null)) continue;
-                string signature = $"{result} {owner}::{Text(reader, method.Name)}({string.Join(",", args)})";
+                else
+                {
+                    var args = new string[arity];
+                    bool valid = true;
+                    for (int i = 0; i < arity; i++)
+                    {
+                        var arg = TypeName(reader, ref blob);
+                        if (arg == null) { valid = false; break; }
+                        args[i] = arg;
+                    }
+                    if (!valid || blob.RemainingBytes != 0) continue;
+                    signature = $"{result} {owner}::{Text(reader, method.Name)}({string.Join(",", args)})";
+                }
                 if (!Signatures.TryGetValue(signature, out bool expected) &&
                     !Targets.TryGetValue(signature, out expected) && !Objects.TryGetValue(signature, out expected)) continue;
                 if (expected != isStatic) continue;
