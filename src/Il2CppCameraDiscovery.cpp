@@ -107,6 +107,36 @@ bool SafeZeroArrayElements(
     }
 }
 
+bool SafeCheckCameraSubclass(
+    const Il2CppRuntimeExports& exports,
+    Il2CppObject* camObj,
+    Il2CppClass* cameraClass) noexcept {
+    if (!camObj || !cameraClass || !exports.object_get_class) return false;
+    __try {
+        Il2CppClass* objClass = exports.object_get_class(camObj);
+        if (!objClass) return false;
+        if (objClass == cameraClass) return true;
+        if (exports.class_is_subclass_of) {
+            return exports.class_is_subclass_of(objClass, cameraClass, false);
+        }
+        if (!exports.class_get_parent) return false;
+        Il2CppClass* current = exports.class_get_parent(objClass);
+        for (int depth = 0; current && depth < Il2CppRuntimeApi::kMaxInheritanceDepth; ++depth) {
+            if (current == cameraClass) return true;
+            Il2CppClass* next = exports.class_get_parent(current);
+            if (next == current) break;
+            current = next;
+        }
+        return false;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
+                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
+                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
+                    ? EXCEPTION_EXECUTE_HANDLER
+                    : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
+}
+
 void CopyWideToAscii64(const std::wstring& wide, char (&dest)[64]) noexcept {
     const size_t n = std::min<size_t>(wide.size(), 63u);
     for (size_t i = 0u; i < n; ++i) {
@@ -387,9 +417,23 @@ void Il2CppCameraDiscovery::ClassifyAndSelect(Il2CppCameraDiscoverySnapshot& sna
     }
 }
 
+bool Il2CppCameraDiscovery::ValidateManagedCamera(Il2CppObject* camObj, void** outNativePtr) const noexcept {
+    if (!outNativePtr) return false;
+    *outNativePtr = nullptr;
+    if (!api_ || !camObj) return false;
+    void* nativePtr = nullptr;
+    if (api_->TryReadCachedNativePtr(camObj, &nativePtr) != Il2CppRuntimeStatus::Ok || !nativePtr) {
+        return false;
+    }
+    if (cameraClass_ && !SafeCheckCameraSubclass(api_->Exports(), camObj, cameraClass_)) {
+        return false;
+    }
+    *outNativePtr = nativePtr;
+    return true;
+}
+
 Il2CppRuntimeStatus Il2CppCameraDiscovery::Discover(Il2CppCameraDiscoverySnapshot& outSnapshot) noexcept {
-    outSnapshot = {};
-    outSnapshot.abiMode = abiMode_;
+    outSnapshot.ResetForReuse(abiMode_);
     if (!initialized_ || !api_) {
         return Il2CppRuntimeStatus::NotInitialized;
     }
@@ -423,7 +467,9 @@ Il2CppRuntimeStatus Il2CppCameraDiscovery::Discover(Il2CppCameraDiscoverySnapsho
                     ? std::min<uint32_t>(static_cast<uint32_t>(rawWritten), safeCap)
                     : 0u;
 
-                outSnapshot.cameras.reserve(written);
+                if (outSnapshot.cameras.capacity() < written) {
+                    outSnapshot.cameras.reserve(written);
+                }
                 for (uint32_t i = 0u; i < written; ++i) {
                     Il2CppObject* camObj = nullptr;
                     if (!SafeReadArrayElement(scratchArray, arrayDataOffset_, i, &camObj) || !camObj) {
@@ -432,20 +478,9 @@ Il2CppRuntimeStatus Il2CppCameraDiscovery::Discover(Il2CppCameraDiscoverySnapsho
                     }
 
                     void* nativePtr = nullptr;
-                    if (api_->TryReadCachedNativePtr(camObj, &nativePtr) != Il2CppRuntimeStatus::Ok || !nativePtr) {
+                    if (!ValidateManagedCamera(camObj, &nativePtr)) {
                         ++outSnapshot.skippedInvalidCount;
                         continue;
-                    }
-
-                    if (cameraClass_ && api_->Exports().object_get_class) {
-                        Il2CppClass* objClass = api_->Exports().object_get_class(camObj);
-                        bool isCamera = false;
-                        if (!objClass ||
-                            api_->IsSubclassOf(objClass, cameraClass_, &isCamera) != Il2CppRuntimeStatus::Ok ||
-                            !isCamera) {
-                            ++outSnapshot.skippedInvalidCount;
-                            continue;
-                        }
                     }
 
                     Il2CppCameraInfo info{};
@@ -464,7 +499,7 @@ Il2CppRuntimeStatus Il2CppCameraDiscovery::Discover(Il2CppCameraDiscoverySnapsho
                 } else {
                     auto* camObj = reinterpret_cast<Il2CppObject*>(mainCameraRaw);
                     void* nativePtr = nullptr;
-                    if (api_->TryReadCachedNativePtr(camObj, &nativePtr) == Il2CppRuntimeStatus::Ok && nativePtr) {
+                    if (ValidateManagedCamera(camObj, &nativePtr)) {
                         Il2CppCameraInfo info{};
                         InspectCameraHandle(camObj, nativePtr, mainCameraRaw, info);
                         outSnapshot.cameras.push_back(info);

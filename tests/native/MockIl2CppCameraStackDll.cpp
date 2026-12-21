@@ -231,6 +231,8 @@ MOCK_EXPORT void __cdecl MockCamStack_Reset() { ResetScene(); }
 MOCK_EXPORT void __cdecl MockCamStack_ResetCameraList() { ResetCameraList(); }
 MOCK_EXPORT void* __cdecl MockCamStack_GetManagedCamera(int32_t idx) { return &gManagedCams[idx]; }
 MOCK_EXPORT void* __cdecl MockCamStack_GetNativeCamera(int32_t idx) { return &gNativeCams[idx]; }
+MOCK_EXPORT void* __cdecl MockCamStack_GetNonCameraObject() { return &gNotACamera; }
+MOCK_EXPORT void __cdecl MockCamStack_SetMainRawPointer(void* raw) { gMainCameraSlot = raw; }
 MOCK_EXPORT void __cdecl MockCamStack_SetMainIndex(int32_t idx) {
     if (idx < 0) {
         gMainCameraSlot = nullptr;

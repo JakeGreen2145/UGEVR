@@ -12,7 +12,9 @@ struct StackControls {
     void (*ResetCameraList)() = nullptr;
     void* (*GetManagedCamera)(int32_t) = nullptr;
     void* (*GetNativeCamera)(int32_t) = nullptr;
+    void* (*GetNonCameraObject)() = nullptr;
     void (*SetMainIndex)(int32_t) = nullptr;
+    void (*SetMainRawPointer)(void*) = nullptr;
     void (*AppendExtraCameras)(int32_t) = nullptr;
     void (*AppendRawPointer)(void*) = nullptr;
     int32_t (*GetActiveGcHandles)() = nullptr;
@@ -29,7 +31,9 @@ bool LoadControls(HMODULE m, StackControls& c) {
            LoadFn(m, "MockCamStack_ResetCameraList", c.ResetCameraList) &&
            LoadFn(m, "MockCamStack_GetManagedCamera", c.GetManagedCamera) &&
            LoadFn(m, "MockCamStack_GetNativeCamera", c.GetNativeCamera) &&
+           LoadFn(m, "MockCamStack_GetNonCameraObject", c.GetNonCameraObject) &&
            LoadFn(m, "MockCamStack_SetMainIndex", c.SetMainIndex) &&
+           LoadFn(m, "MockCamStack_SetMainRawPointer", c.SetMainRawPointer) &&
            LoadFn(m, "MockCamStack_AppendExtraCameras", c.AppendExtraCameras) &&
            LoadFn(m, "MockCamStack_AppendRawPointer", c.AppendRawPointer) &&
            LoadFn(m, "MockCamStack_GetActiveGcHandles", c.GetActiveGcHandles);
@@ -82,29 +86,32 @@ int TestDirect2021Stack(HMODULE mod) {
     if (snap.cameras[3].role != Il2CppCameraRole::ViewmodelOverlay) return 25;
     if (snap.cameras[4].role != Il2CppCameraRole::Inactive) return 26;
 
-    // Steady-state zero-allocation check: calling Discover() again must NOT reallocate scratch array!
+    // Steady-state zero-allocation check: reusing snap must preserve BOTH scratchArrayAllocations AND snap.cameras heap capacity!
     ctrl.ResetCameraList();
-    Il2CppCameraDiscoverySnapshot snap2{};
-    if (discovery.Discover(snap2) != Il2CppRuntimeStatus::Ok) return 27;
-    if (snap2.scratchArrayAllocations != 1u) return 28;
-    if (discovery.ScratchArrayCapacity() < 8u) return 29;
+    const size_t capBefore = snap.cameras.capacity();
+    const Il2CppCameraInfo* dataBefore = snap.cameras.data();
+    if (capBefore < 5u || !dataBefore) return 27;
+    if (discovery.Discover(snap) != Il2CppRuntimeStatus::Ok) return 28;
+    if (snap.scratchArrayAllocations != 1u) return 29;
+    if (snap.cameras.capacity() != capBefore || snap.cameras.data() != dataBefore) return 30;
+    if (discovery.ScratchArrayCapacity() < 8u) return 31;
 
     // Growth check: adding > 8 cameras grows scratch array once and stays valid.
     ctrl.AppendExtraCameras(6);
     Il2CppCameraDiscoverySnapshot snap3{};
-    if (discovery.Discover(snap3) != Il2CppRuntimeStatus::Ok) return 30;
-    if (snap3.scratchArrayAllocations != 2u || snap3.reportedCameraCount != 13u) return 31;
+    if (discovery.Discover(snap3) != Il2CppRuntimeStatus::Ok) return 32;
+    if (snap3.scratchArrayAllocations != 2u || snap3.reportedCameraCount != 13u) return 33;
 
     // Misconfigured Camera.main (pointing at offscreen minimap RT #0) must STILL lose to PlayerWorldCam (#2)!
     ctrl.ResetCameraList();
     ctrl.SetMainIndex(0);
     Il2CppCameraDiscoverySnapshot snap4{};
-    if (discovery.Discover(snap4) != Il2CppRuntimeStatus::Ok) return 32;
-    if (!snap4.PrimaryCamera() || snap4.PrimaryCamera()->managedObject != ctrl.GetManagedCamera(2)) return 33;
+    if (discovery.Discover(snap4) != Il2CppRuntimeStatus::Ok) return 34;
+    if (!snap4.PrimaryCamera() || snap4.PrimaryCamera()->managedObject != ctrl.GetManagedCamera(2)) return 35;
 
     // Reset releases GC handle cleanly with zero leaks.
     discovery.Reset();
-    if (ctrl.GetActiveGcHandles() != 0) return 34;
+    if (ctrl.GetActiveGcHandles() != 0) return 36;
     return 0;
 }
 
@@ -159,6 +166,26 @@ int TestStrippedMainCameraFallback(HMODULE mod) {
         snap.PrimaryCamera()->managedObject != ctrl.GetManagedCamera(2) ||
         snap.PrimaryCamera()->name[0] != '\0') { // Object::GetName stripped -> empty name cleanly
         return 87;
+    }
+
+    // Wrong-type Camera.main fallback (valid live UnityEngine.Transform, NOT a Camera) MUST be rejected!
+    ctrl.SetMainRawPointer(ctrl.GetNonCameraObject());
+    if (discovery.Discover(snap) != Il2CppRuntimeStatus::Ok) return 88;
+    if (snap.PrimaryCamera() != nullptr || snap.inspectedCameraCount != 0u || snap.skippedInvalidCount != 1u) {
+        return 89;
+    }
+
+    // Unreadable PAGE_NOACCESS Camera.main fallback MUST be caught by SEH and skipped cleanly!
+    void* noAccess = VirtualAlloc(nullptr, 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
+    if (!noAccess) return 90;
+    ctrl.SetMainRawPointer(noAccess);
+    const Il2CppRuntimeStatus noAccessStatus = discovery.Discover(snap);
+    VirtualFree(noAccess, 0u, MEM_RELEASE);
+    if (noAccessStatus != Il2CppRuntimeStatus::Ok ||
+        snap.PrimaryCamera() != nullptr ||
+        snap.inspectedCameraCount != 0u ||
+        snap.skippedInvalidCount != 1u) {
+        return 91;
     }
     return 0;
 }

@@ -60,6 +60,18 @@ struct Il2CppCameraDiscoverySnapshot {
         }
         return &cameras[static_cast<size_t>(primaryIndex)];
     }
+
+    void ResetForReuse(Il2CppCameraAbiMode mode) noexcept {
+        abiMode = mode;
+        usedGetAllCameras = false;
+        usedMainCameraFallback = false;
+        reportedCameraCount = 0u;
+        inspectedCameraCount = 0u;
+        skippedInvalidCount = 0u;
+        scratchArrayAllocations = 0u;
+        primaryIndex = -1;
+        cameras.clear();
+    }
 };
 
 class Il2CppCameraDiscovery final {
@@ -105,6 +117,7 @@ private:
     using GetStringFn = Il2CppString* (*)(void*);
 
     bool EnsureScratchArray(uint32_t requiredCount) noexcept;
+    bool ValidateManagedCamera(Il2CppObject* camObj, void** outNativePtr) const noexcept;
     void InspectCameraHandle(
         Il2CppObject* managedObject,
         void* nativePtr,
