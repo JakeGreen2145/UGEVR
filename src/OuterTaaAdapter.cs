@@ -15,7 +15,7 @@ namespace Ugevr
         readonly Type type;
         readonly FieldInfo slot,texture,reset;
         readonly FieldInfo smaa,fxaa,profile;
-        readonly PropertyInfo active,smaaActive,fxaaActive;
+        readonly Func<object,bool> active,smaaActive,fxaaActive;
         readonly List<Component> componentScratch=new List<Component>(4);
         readonly StereoTaaHistory history;
         ulong lastFrame,historyPairs;
@@ -39,9 +39,12 @@ namespace Ugevr
             profile=type.GetField("profile");
             texture=slot.FieldType.GetField("m_HistoryTexture",flags);
             reset=slot.FieldType.GetField("m_ResetHistory",flags);
-            active=slot.FieldType.GetProperty("active");
-            smaaActive=smaa==null?null:smaa.FieldType.GetProperty("active");
-            fxaaActive=fxaa==null?null:fxaa.FieldType.GetProperty("active");
+            var activeProp=slot.FieldType.GetProperty("active");
+            active=activeProp==null?null:SrpReflection.BindGetter<bool>(slot.FieldType,activeProp);
+            var smaaActiveProp=smaa==null?null:smaa.FieldType.GetProperty("active");
+            smaaActive=smaaActiveProp==null?null:SrpReflection.BindGetter<bool>(smaa.FieldType,smaaActiveProp);
+            var fxaaActiveProp=fxaa==null?null:fxaa.FieldType.GetProperty("active");
+            fxaaActive=fxaaActiveProp==null?null:SrpReflection.BindGetter<bool>(fxaa.FieldType,fxaaActiveProp);
         }
 
         public StereoTaaHistory Select(Camera camera,ulong generation,ulong frame,int width,int height)
@@ -66,7 +69,7 @@ namespace Ugevr
             var desktop=selected==null?null:slot.GetValue(selected);
             // Never turn on TAA or create an effect on a loading camera.
             if(desktop==null || (RenderTexture)texture.GetValue(desktop)==null ||
-               (bool)reset.GetValue(desktop) || !(bool)active.GetValue(desktop,null))
+               (bool)reset.GetValue(desktop) || active==null || !active(desktop))
             {
                 Dispose();
                 return null;
@@ -77,10 +80,11 @@ namespace Ugevr
             return history;
         }
 
-        bool Enabled(FieldInfo field,PropertyInfo activeProperty)
+        bool Enabled(FieldInfo field,Func<object,bool> activeGetter)
         {
+            if(field==null || activeGetter==null) return false;
             var value=field.GetValue(observed);
-            return value!=null && activeProperty!=null && (bool)activeProperty.GetValue(value,null);
+            return value!=null && activeGetter(value);
         }
 
         // Capture-only. Read the retained effect flags before restoring the

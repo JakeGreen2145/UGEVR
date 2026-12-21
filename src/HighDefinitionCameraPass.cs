@@ -114,11 +114,11 @@ namespace Ugevr
         // Bind only when the selected game camera actually requests TAA.
         sealed class TemporalHistory
         {
-            readonly MethodInfo lookup,previous,current;
+            readonly Func<Camera,int,object> lookup;
+            readonly Func<object,int,object> previous,current;
             readonly FieldInfo jitter,reset;
+            readonly int slot;
             readonly int[] lastFrame=new int[2];
-            readonly object[] lookupArgs=new object[]{null,0};
-            readonly object[] slotArgs;
             readonly object[] written=new object[2],read=new object[2];
             Vector4 leftJitter;
 
@@ -126,22 +126,22 @@ namespace Ugevr
             {
                 const string ns="UnityEngine.Rendering.HighDefinition.";
                 var type=assembly.GetType(ns+"HDCamera",true);
-                lookup=type.GetMethod("GetOrCreate",new[]{typeof(Camera),typeof(int)});
-                previous=type.GetMethod("GetPreviousFrameRT",new[]{typeof(int)});
-                current=type.GetMethod("GetCurrentFrameRT",new[]{typeof(int)});
+                var lookupMethod=type.GetMethod("GetOrCreate",new[]{typeof(Camera),typeof(int)});
+                var previousMethod=type.GetMethod("GetPreviousFrameRT",new[]{typeof(int)});
+                var currentMethod=type.GetMethod("GetCurrentFrameRT",new[]{typeof(int)});
                 jitter=type.GetField("taaJitter");
                 reset=type.GetField("resetPostProcessingHistory",BindingFlags.NonPublic|BindingFlags.Instance);
-                int slot=Convert.ToInt32(Enum.Parse(assembly.GetType(ns+"HDCameraFrameHistoryType",true),"TemporalAntialiasing"));
-                slotArgs=new object[]{slot};
-                if(lookup==null || previous==null || current==null || jitter==null)
+                slot=Convert.ToInt32(Enum.Parse(assembly.GetType(ns+"HDCameraFrameHistoryType",true),"TemporalAntialiasing"));
+                if(lookupMethod==null || previousMethod==null || currentMethod==null || jitter==null)
                     throw new InvalidOperationException("HDRP TAA history API unavailable.");
+                lookup=SrpReflection.BindStaticArgIntFunc<Camera>(lookupMethod);
+                previous=SrpReflection.BindInstanceIntFunc(type,previousMethod);
+                current=SrpReflection.BindInstanceIntFunc(type,currentMethod);
             }
 
             object LookupCamera(Camera camera)
             {
-                lookupArgs[0]=camera;
-                try { return lookup.Invoke(null,lookupArgs); }
-                finally { lookupArgs[0]=null; }
+                return lookup(camera,0);
             }
 
             // Object motion only describes the immediately preceding Unity
@@ -161,8 +161,8 @@ namespace Ugevr
                 if(UnityValue.Same(offset, Vector4.zero) || (eye==1 && !UnityValue.Same(leftJitter, offset)))
                     throw new InvalidOperationException("HDRP eye jitter missing or out of phase.");
                 if(eye==0) leftJitter=offset;
-                var before=previous.Invoke(hd,slotArgs);
-                var after=current.Invoke(hd,slotArgs);
+                var before=previous(hd,slot);
+                var after=current(hd,slot);
                 if(before==null || after==null || ReferenceEquals(before,after) ||
                    (written[eye]!=null && !ReferenceEquals(written[eye],before)) ||
                    ReferenceEquals(before,written[1-eye]) || ReferenceEquals(after,written[1-eye]) ||

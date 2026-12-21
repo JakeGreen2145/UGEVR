@@ -15,9 +15,13 @@ static class Program
         public FakeRenderType RenderType { get; set; }
         public System.Collections.Generic.List<object> CameraStack { get; set; }
         public int CopiedValue;
+        public object SlotTarget;
         public void CopyTo(FakeCameraData other) { other.CopiedValue = CopiedValue; }
+        public object GetSlot(int slot) { return slot == 7 ? SlotTarget : null; }
     }
 
+    static FakeCameraData LookupCamera(string key, int pass) { return pass == 0 && key == "cam" ? lookupResult : null; }
+    static FakeCameraData lookupResult;
     static int eventCalls;
     static void OnEvent(int a, string b) { eventCalls += a; }
 
@@ -31,13 +35,17 @@ static class Program
         var pipelineObj = new object();
         CurrentPipeline = pipelineObj;
         var stackList = new System.Collections.Generic.List<object>();
-        var data = new FakeCameraData { HasCustomRender = true, RenderType = FakeRenderType.Base, CameraStack = stackList, CopiedValue = 42 };
+        var slotObj = new object();
+        var data = new FakeCameraData { HasCustomRender = true, RenderType = FakeRenderType.Base, CameraStack = stackList, CopiedValue = 42, SlotTarget = slotObj };
+        lookupResult = data;
         var dst = new FakeCameraData();
         var getPipeline = SrpReflection.BindStaticObjectGetter(typeof(Program).GetProperty("CurrentPipeline", BindingFlags.Static | BindingFlags.Public));
         var getCustom = SrpReflection.BindGetter<bool>(typeof(FakeCameraData), typeof(FakeCameraData).GetProperty("HasCustomRender"));
         var getStack = SrpReflection.BindObjectGetter(typeof(FakeCameraData), typeof(FakeCameraData).GetProperty("CameraStack"));
         var isBase = SrpReflection.BindEnumEquals(typeof(FakeCameraData), typeof(FakeCameraData).GetProperty("RenderType"), FakeRenderType.Base);
         var isOverlay = SrpReflection.BindEnumEquals(typeof(FakeCameraData), typeof(FakeCameraData).GetProperty("RenderType"), FakeRenderType.Overlay);
+        var lookupCam = SrpReflection.BindStaticArgIntFunc<string>(typeof(Program).GetMethod("LookupCamera", BindingFlags.Static | BindingFlags.NonPublic));
+        var getSlot = SrpReflection.BindInstanceIntFunc(typeof(FakeCameraData), typeof(FakeCameraData).GetMethod("GetSlot"));
         var copyTo = SrpReflection.BindSameTypeAction(typeof(FakeCameraData), typeof(FakeCameraData).GetMethod("CopyTo"));
 
         // Warm up JIT + verify semantics
@@ -54,6 +62,10 @@ static class Program
             throw new InvalidOperationException("Object getter mismatch");
         if (!isBase(data) || isOverlay(data))
             throw new InvalidOperationException("Enum equals mismatch");
+        if (!ReferenceEquals(lookupCam("cam", 0), data))
+            throw new InvalidOperationException("Static arg int func mismatch");
+        if (!ReferenceEquals(getSlot(data, 7), slotObj))
+            throw new InvalidOperationException("Instance int func mismatch");
         copyTo(data, dst);
         if (dst.CopiedValue != 42)
             throw new InvalidOperationException("CopyTo binding mismatch");
@@ -66,6 +78,8 @@ static class Program
             if (!getCustom(data)) throw new InvalidOperationException("Unexpected false");
             if (!ReferenceEquals(getStack(data), stackList)) throw new InvalidOperationException("Unexpected stack");
             if (!isBase(data) || isOverlay(data)) throw new InvalidOperationException("Unexpected enum");
+            if (!ReferenceEquals(lookupCam("cam", 0), data)) throw new InvalidOperationException("Unexpected lookup");
+            if (!ReferenceEquals(getSlot(data, 7), slotObj)) throw new InvalidOperationException("Unexpected slot");
             copyTo(data, dst);
         }
         long allocAfter = GC.GetAllocatedBytesForCurrentThread();
