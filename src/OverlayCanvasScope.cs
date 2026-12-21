@@ -777,19 +777,23 @@ namespace Ugevr
                 MethodInfo getter=property.GetGetMethod(false);
                 if(getter!=null && !getter.IsStatic && getter.GetParameters().Length==0 && !getter.DeclaringType.IsValueType)
                 {
-                    Type ret=getter.ReturnType;
-                    if(ret==typeof(bool))
-                        return (Action<object,StringBuilder>)BoolBinder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
-                    if(ret==typeof(float))
-                        return (Action<object,StringBuilder>)FloatBinder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
-                    if(ret==typeof(int))
-                        return (Action<object,StringBuilder>)IntBinder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
-                    if(ret==typeof(string))
-                        return (Action<object,StringBuilder>)StringBinder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
-                    if(typeof(UnityEngine.Object).IsAssignableFrom(ret))
-                        return (Action<object,StringBuilder>)UnityObjectBinder.MakeGenericMethod(getter.DeclaringType,ret).Invoke(null,new object[]{getter});
-                    if(ret.IsEnum)
-                        return (Action<object,StringBuilder>)EnumBinder.MakeGenericMethod(getter.DeclaringType,ret).Invoke(null,new object[]{getter});
+                    try
+                    {
+                        Type ret=getter.ReturnType;
+                        if(ret==typeof(bool))
+                            return (Action<object,StringBuilder>)BoolBinder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
+                        if(ret==typeof(float))
+                            return (Action<object,StringBuilder>)FloatBinder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
+                        if(ret==typeof(int))
+                            return (Action<object,StringBuilder>)IntBinder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
+                        if(ret==typeof(string))
+                            return (Action<object,StringBuilder>)StringBinder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
+                        if(typeof(UnityEngine.Object).IsAssignableFrom(ret))
+                            return (Action<object,StringBuilder>)UnityObjectBinder.MakeGenericMethod(getter.DeclaringType,ret).Invoke(null,new object[]{getter});
+                        if(ret.IsEnum)
+                            return (Action<object,StringBuilder>)EnumBinder.MakeGenericMethod(getter.DeclaringType,ret).Invoke(null,new object[]{getter});
+                    }
+                    catch { /* Fall back to PropertyInfo.GetValue below. */ }
                 }
                 return delegate(object component,StringBuilder sb)
                 {
