@@ -240,6 +240,7 @@ namespace Ugevr
         readonly PostFxNeutralizer postFx;
         readonly SrpVolumePostFxScanner volumeScanner;
         readonly SrpRendererFeatureScanner rendererFeatureScanner;
+        readonly SrpHdrpFrameSettingsScanner hdrpFrameSettingsScanner;
         readonly SrpLightFingerprintProvider lightFingerprintProvider;
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
         readonly List<MonoBehaviour> scratchBehaviours = new List<MonoBehaviour>(16);
@@ -260,8 +261,15 @@ namespace Ugevr
         int scannedCameraId;
         int scannedPipelineChangeCount;
         bool hasScannedCamera;
+        bool scannedSourceHdrpCustomEnabled;
+        Camera scannedSourceCamera;
+        readonly int[] scannedHdrpEyeCameraIds = new int[2];
+        readonly int[] scannedHdrpEyePipelineChanges = new int[2];
+        readonly bool[] hasScannedHdrpEyeCamera = new bool[2];
+        readonly bool[] scannedHdrpEyeCustomEnabled = new bool[2];
         SrpVolumeScanSummary lastVolumeScan;
         SrpRendererFeatureScanSummary lastRendererFeatureScan;
+        SrpHdrpFrameSettingsScanSummary lastHdrpFrameSettingsScan;
         ISrpRightEyeCullConsumer activeRightEyeCullConsumer;
         UnityShadowCascadeSink activeUnityShadowSink;
 
@@ -272,6 +280,7 @@ namespace Ugevr
         public SrpLightFingerprintProvider LightFingerprintProvider => lightFingerprintProvider;
         public SrpVolumeScanSummary LastVolumeScan => lastVolumeScan;
         public SrpRendererFeatureScanSummary LastRendererFeatureScan => lastRendererFeatureScan;
+        public SrpHdrpFrameSettingsScanSummary LastHdrpFrameSettingsScan => lastHdrpFrameSettingsScan;
         public bool Faulted => faulted;
         public bool Active => !disposed && !faulted && config.Enabled;
 
@@ -302,6 +311,17 @@ namespace Ugevr
             postFx.CountActiveSuppressedByKind(PostFxTargetKind.RendererFeature) > 0 &&
             postFx.GetReport().GameMutatedCount == 0;
 
+        // Diagnostic indicator: true only when at least one HDRP FrameSettings hazard bit
+        // is actually suppressed inside the current eye scope without mutations.
+        public bool HasActiveHdrpFrameSettingsNeutralization =>
+            Active &&
+            lastHdrpFrameSettingsScan.Succeeded &&
+            coordinator.IsEyeActive &&
+            postFx != null &&
+            postFx.IsInScope &&
+            postFx.CountActiveSuppressedByKind(PostFxTargetKind.HdrpFrameSettings) > 0 &&
+            postFx.GetReport().GameMutatedCount == 0;
+
         public string LastFaultMessage { get; private set; }
 
         public static SrpCoordinatorRuntimeHost CreateForUnity(
@@ -314,8 +334,9 @@ namespace Ugevr
             var chokepoint = SrpDispatchChokepoint.CreateForUnity();
             var scanner = config.NeutralizePostFx ? SrpVolumePostFxScanner.CreateForUnity() : null;
             var featureScanner = config.NeutralizePostFx ? SrpRendererFeatureScanner.CreateForUnity() : null;
+            var hdrpScanner = config.NeutralizePostFx ? SrpHdrpFrameSettingsScanner.CreateForUnity() : null;
             var lightProvider = config.StereoShadowReuse ? SrpLightFingerprintProvider.CreateForUnity() : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, lightProvider, logWarning, logInfo, checkpointIntervalPairs);
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, lightProvider, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -326,11 +347,12 @@ namespace Ugevr
             SrpLightFingerprintProvider lightFingerprintProvider = null,
             SrpRendererFeatureScanner rendererFeatureScanner = null,
             Action<string> logInfo = null,
-            int checkpointIntervalPairs = 120)
+            int checkpointIntervalPairs = 120,
+            SrpHdrpFrameSettingsScanner hdrpFrameSettingsScanner = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = new SrpDispatchChokepoint(targets);
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, lightFingerprintProvider, logWarning, logInfo, checkpointIntervalPairs);
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, lightFingerprintProvider, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         SrpCoordinatorRuntimeHost(
@@ -338,6 +360,7 @@ namespace Ugevr
             SrpDispatchChokepoint chokepoint,
             SrpVolumePostFxScanner volumeScanner,
             SrpRendererFeatureScanner rendererFeatureScanner,
+            SrpHdrpFrameSettingsScanner hdrpFrameSettingsScanner,
             SrpLightFingerprintProvider lightFingerprintProvider,
             Action<string> logWarning,
             Action<string> logInfo,
@@ -346,6 +369,7 @@ namespace Ugevr
             this.config = config;
             this.volumeScanner = volumeScanner;
             this.rendererFeatureScanner = rendererFeatureScanner;
+            this.hdrpFrameSettingsScanner = hdrpFrameSettingsScanner;
             this.lightFingerprintProvider = lightFingerprintProvider;
             this.logWarning = logWarning;
             this.logInfo = logInfo;
@@ -426,6 +450,7 @@ namespace Ugevr
 
             try
             {
+                EnsureEyeHdrpFrameSettingsScanned(eyeIndex, camera);
                 bool occlusion = !disableOcclusionCulling && camera.useOcclusionCulling;
                 int clampedCascades = cascadeCount < 0 ? 0 :
                     (cascadeCount > StereoShadowCascadePlanner.MaxCascades ? StereoShadowCascadePlanner.MaxCascades : cascadeCount);
@@ -567,7 +592,8 @@ namespace Ugevr
                 rollbackCount,
                 faultCount,
                 choke.EventCount,
-                choke.PipelineChangeCount);
+                choke.PipelineChangeCount,
+                lastHdrpFrameSettingsScan.TargetsRegistered);
             return true;
         }
 
@@ -687,11 +713,21 @@ namespace Ugevr
             coordinator.Chokepoint.PollPipelineChange();
             int id = camera.GetInstanceID();
             int pipelineChanges = coordinator.Chokepoint.PipelineChangeCount;
-            if (hasScannedCamera && scannedCameraId == id && scannedPipelineChangeCount == pipelineChanges)
+            bool sourceHdrpCustomNow = hdrpFrameSettingsScanner != null &&
+                                       hdrpFrameSettingsScanner.IsCustomRenderingSettingsEnabled(camera);
+            bool hdrpCustomChanged = scannedSourceHdrpCustomEnabled != sourceHdrpCustomNow;
+            if (hasScannedCamera && scannedCameraId == id &&
+                scannedPipelineChangeCount == pipelineChanges && !hdrpCustomChanged)
                 return;
             hasScannedCamera = true;
             scannedCameraId = id;
+            scannedSourceCamera = camera;
             scannedPipelineChangeCount = pipelineChanges;
+            scannedSourceHdrpCustomEnabled = sourceHdrpCustomNow;
+            hasScannedHdrpEyeCamera[0] = false;
+            hasScannedHdrpEyeCamera[1] = false;
+            scannedHdrpEyeCustomEnabled[0] = false;
+            scannedHdrpEyeCustomEnabled[1] = false;
             postFx.Clear();
 
             scratchBehaviours.Clear();
@@ -711,13 +747,81 @@ namespace Ugevr
             lastRendererFeatureScan = rendererFeatureScanner != null
                 ? rendererFeatureScanner.ScanAndRegister(camera, postFx)
                 : default(SrpRendererFeatureScanSummary);
+
+            lastHdrpFrameSettingsScan = hdrpFrameSettingsScanner != null
+                ? hdrpFrameSettingsScanner.ScanAndRegister(camera, postFx)
+                : default(SrpHdrpFrameSettingsScanSummary);
+        }
+
+        // When HDRP renders via private eye cameras (HighDefinitionCameraPass.eyes[eye])
+        // distinct from the desktop source camera, scan and register the private eye camera's
+        // HDAdditionalCameraData before BeginEye() enters PostFxNeutralizer.BeginScope().
+        // Automatically rescans if customRenderingSettings flips false -> true, and evicts
+        // retired private eye FrameSettings registrations if an eye camera is replaced.
+        void EnsureEyeHdrpFrameSettingsScanned(int eyeIndex, Camera eyeCamera)
+        {
+            if (hdrpFrameSettingsScanner == null || postFx == null || eyeCamera == null)
+                return;
+            if (eyeIndex != 0 && eyeIndex != 1)
+                return;
+            int eyeId = eyeCamera.GetInstanceID();
+            if (hasScannedCamera && eyeId == scannedCameraId)
+                return;
+            int pipelineChanges = coordinator.Chokepoint.PipelineChangeCount;
+            bool customNow = hdrpFrameSettingsScanner.IsCustomRenderingSettingsEnabled(eyeCamera);
+            bool customChanged = scannedHdrpEyeCustomEnabled[eyeIndex] != customNow;
+            bool customTurnedOff = scannedHdrpEyeCustomEnabled[eyeIndex] && !customNow;
+            bool cameraReplaced = hasScannedHdrpEyeCamera[eyeIndex] && scannedHdrpEyeCameraIds[eyeIndex] != eyeId;
+
+            if (hasScannedHdrpEyeCamera[eyeIndex] &&
+                !cameraReplaced &&
+                scannedHdrpEyePipelineChanges[eyeIndex] == pipelineChanges &&
+                !customChanged)
+                return;
+
+            if (cameraReplaced || customTurnedOff)
+            {
+                // Evict all old HdrpFrameSettings targets so retired or customRenderingSettings=false
+                // private eye cameras are never mutated by later scopes, then re-register the active
+                // source camera (if any) before registering the current eye camera.
+                postFx.RemoveTargetsByKind(PostFxTargetKind.HdrpFrameSettings);
+                hasScannedHdrpEyeCamera[0] = false;
+                hasScannedHdrpEyeCamera[1] = false;
+                scannedHdrpEyeCustomEnabled[0] = false;
+                scannedHdrpEyeCustomEnabled[1] = false;
+                lastHdrpFrameSettingsScan = scannedSourceCamera != null
+                    ? hdrpFrameSettingsScanner.ScanAndRegister(scannedSourceCamera, postFx)
+                    : default(SrpHdrpFrameSettingsScanSummary);
+            }
+
+            hasScannedHdrpEyeCamera[eyeIndex] = true;
+            scannedHdrpEyeCameraIds[eyeIndex] = eyeId;
+            scannedHdrpEyePipelineChanges[eyeIndex] = pipelineChanges;
+            scannedHdrpEyeCustomEnabled[eyeIndex] = customNow;
+
+            var eyeScan = hdrpFrameSettingsScanner.ScanAndRegister(eyeCamera, postFx);
+            if (eyeScan.Succeeded && eyeScan.TargetsRegistered > 0)
+            {
+                lastHdrpFrameSettingsScan = new SrpHdrpFrameSettingsScanSummary(
+                    lastHdrpFrameSettingsScan.CamerasInspected + eyeScan.CamerasInspected,
+                    lastHdrpFrameSettingsScan.FieldsInspected + eyeScan.FieldsInspected,
+                    lastHdrpFrameSettingsScan.TargetsRegistered + eyeScan.TargetsRegistered,
+                    true);
+            }
         }
 
         public void InvalidatePostFxScan()
         {
             hasScannedCamera = false;
+            scannedSourceCamera = null;
+            scannedSourceHdrpCustomEnabled = false;
+            hasScannedHdrpEyeCamera[0] = false;
+            hasScannedHdrpEyeCamera[1] = false;
+            scannedHdrpEyeCustomEnabled[0] = false;
+            scannedHdrpEyeCustomEnabled[1] = false;
             lastVolumeScan = default(SrpVolumeScanSummary);
             lastRendererFeatureScan = default(SrpRendererFeatureScanSummary);
+            lastHdrpFrameSettingsScan = default(SrpHdrpFrameSettingsScanSummary);
         }
 
         void TripFault(string stage, Exception ex)
@@ -731,6 +835,7 @@ namespace Ugevr
             ReleaseActiveShadowCapture();
             lastVolumeScan = default(SrpVolumeScanSummary);
             lastRendererFeatureScan = default(SrpRendererFeatureScanSummary);
+            lastHdrpFrameSettingsScan = default(SrpHdrpFrameSettingsScanSummary);
             LastFaultMessage = stage + ": " + ex.Message;
             try { coordinator.Dispose(); }
             catch { }
