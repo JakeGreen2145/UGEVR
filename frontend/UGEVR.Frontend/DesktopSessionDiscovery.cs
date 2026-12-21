@@ -14,36 +14,40 @@ internal static class DesktopSessionDiscovery
     internal static async IAsyncEnumerable<(string Directory, Dictionary<string, string> Receipt)> Find(
         string root, LibraryGame game, Func<bool> cancelled)
     {
-        if (cancelled()) yield break;
-        string[] directories = await Task.Run(() =>
+        IEnumerator<string>? enumerator = null;
+        try
         {
-            var matched = new List<string>();
-            foreach (var directory in Directory.EnumerateDirectories(root))
-                if (Guid.TryParseExact(Path.GetFileName(directory), "D", out _))
-                    matched.Add(directory);
-            return matched.ToArray();
-        });
-
-        for (int offset = 0; offset < directories.Length; offset += BatchSize)
-        {
-            if (cancelled()) yield break;
-            int end = Math.Min(offset + BatchSize, directories.Length);
-            var batch = await Task.Run(() => InspectBatch(directories, offset, end, game));
-            foreach (var item in batch)
+            while (true)
             {
                 if (cancelled()) yield break;
-                yield return item;
+                var (batch, hasMore) = await Task.Run(() =>
+                {
+                    enumerator ??= Directory.EnumerateDirectories(root).GetEnumerator();
+                    return InspectNextBatch(enumerator, game);
+                });
+                foreach (var item in batch)
+                {
+                    if (cancelled()) yield break;
+                    yield return item;
+                }
+                if (!hasMore) yield break;
             }
+        }
+        finally
+        {
+            enumerator?.Dispose();
         }
     }
 
-    static List<(string Directory, Dictionary<string, string> Receipt)> InspectBatch(
-        string[] directories, int start, int end, LibraryGame game)
+    static (List<(string Directory, Dictionary<string, string> Receipt)> Matches, bool HasMore) InspectNextBatch(
+        IEnumerator<string> enumerator, LibraryGame game)
     {
         var matches = new List<(string Directory, Dictionary<string, string> Receipt)>();
-        for (int i = start; i < end; ++i)
+        for (int examined = 0; examined < BatchSize; ++examined)
         {
-            var directory = directories[i];
+            if (!enumerator.MoveNext()) return (matches, false);
+            var directory = enumerator.Current;
+            if (!Guid.TryParseExact(Path.GetFileName(directory), "D", out _)) continue;
             var receipt = Path.Combine(directory, "session.yaml");
             var info = new FileInfo(receipt);
             if (!info.Exists) continue;
@@ -68,6 +72,6 @@ internal static class DesktopSessionDiscovery
                 string.Equals(saved.GetValueOrDefault("executable"), game.Executable, StringComparison.OrdinalIgnoreCase))
                 matches.Add((directory, saved));
         }
-        return matches;
+        return (matches, true);
     }
 }
