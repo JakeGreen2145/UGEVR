@@ -453,7 +453,7 @@ bool Close(Result& result) {
     result.sessionDestroy = code(state->destroySession);
     result.instance = code(instance->Status().destroyInstance);
     const bool graphClosed = state->state == XR_SESSION_STATE_EXITING && state->restart == Restart::Exit &&
-        !state->failure && !result.color && !result.space && !result.sessionDestroy &&
+        !state->failure && (!steamXR || state->destroyInput == XR_SUCCESS) && !result.color && !result.space && !result.sessionDestroy &&
         !result.instance;
     result.drained = graphClosed ? (steamXR ? 1 : drained()) : 0;
     return result.drained == 1;
