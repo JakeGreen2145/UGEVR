@@ -6,5 +6,6 @@
   <ItemGroup>
     <Compile Include="../../src/AuthoringSelector.cs" Link="AuthoringSelector.cs" />
     <Compile Include="../../src/AuthoringBrowser.cs" Link="AuthoringBrowser.cs" />
+    <Compile Include="../../src/AuthoringSelectionDetails.cs" Link="AuthoringSelectionDetails.cs" />
   </ItemGroup>
 </Project>

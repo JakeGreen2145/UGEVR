@@ -28,6 +28,29 @@ var worker = new Thread(() =>
 worker.Start();
 worker.Join();
 Check(UnityEngine.Object.Reads == 0);
+Check(new AuthoringBrowser(main).SnapshotPointedObject(roots, child, out var disabledDetails) == Disabled && disabledDetails == null);
+var detailsWorker = new Thread(() =>
+{
+    Check(browser.SnapshotPointedObject(roots, child, out var wrongThread) == WrongThread && wrongThread == null);
+});
+detailsWorker.Start();
+detailsWorker.Join();
+Check(UnityEngine.Object.Reads == 0);
+Check(browser.SnapshotPointedObject(roots, child, out var details) == Unique);
+Check(details.SnapshotRevision == 1 && details.Selector.SceneName == "Map" &&
+      details.Selector.Path.SequenceEqual(new[] { "World", "A/B" }) &&
+      details.ComponentTypes.Contains(typeof(Player).AssemblyQualifiedName));
+var escapedComponents = details.ComponentTypes;
+escapedComponents[0] = "changed";
+Check(details.ComponentTypes[0] != "changed");
+var outside = new GameObject("A/B") { Id = child.Id };
+Check(browser.SnapshotPointedObject(roots, outside, out var foreign) == Missing && foreign == null);
+root.transform.Children.Add(outside);
+Check(browser.SnapshotPointedObject(roots, child, out var ambiguousDetails) == Ambiguous && ambiguousDetails == null);
+root.transform.Children.RemoveAt(1);
+Check(browser.SnapshotPointedObject(new[] { root, child }, child, out var overlapping) == Ambiguous && overlapping == null);
+Check(browser.SnapshotPointedObject(roots, child, out var secondDetails) == Unique && secondDetails.SnapshotRevision == 2);
+Console.WriteLine("PASS scoped exact selection, immutable details, and snapshot revisions");
 Check(browser.Browse(roots, out var rows) == Complete && rows.Length == 5);
 string build = new string('a', 64);
 Check(browser.Snapshot(roots, "steam:383870", build, out var yaml) == Complete);
