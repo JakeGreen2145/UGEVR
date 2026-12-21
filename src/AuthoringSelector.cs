@@ -1,5 +1,6 @@
 #nullable disable
 using System;
+using System.Collections.Generic;
 
 namespace Ugevr
 {
@@ -34,5 +35,20 @@ namespace Ugevr
                 if (path[i] != other.path[i]) return false;
             return true;
         }
+
+        internal bool MatchesPath(string sceneName, List<string> segments)
+        {
+            if (SceneName != sceneName || path.Length != segments.Count) return false;
+            for (int i = 0; i < path.Length; ++i)
+                if (path[i] != segments[i]) return false;
+            return true;
+        }
+
+        internal bool Matches(string sceneName, string componentType, int count)
+        {
+            return SceneName == sceneName && ComponentType == componentType && path.Length == count;
+        }
+
+        internal string Segment(int index) { return path[index]; }
     }
 }
