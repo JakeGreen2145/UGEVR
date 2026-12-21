@@ -1,3 +1,4 @@
+using System.IO.Enumeration;
 using System.Security.Cryptography;
 using System.Text;
 using System.Runtime.InteropServices;
@@ -29,20 +30,56 @@ internal static class ChartFiles
         ["Ugevr.HostedStereo.dll"] = "3b96a249b2f630d021c3512a4f71389a2787277c5cd91a53d9c8402066be5a41"
     };
 
+    static readonly EnumerationOptions RawDirectoryEnumeration = new()
+    {
+        AttributesToSkip = 0,
+        IgnoreInaccessible = false,
+        RecurseSubdirectories = false
+    };
+
+    static readonly string[] MutableLogFiles = ["BepInEx/LogOutput.log", "BepInEx/ErrorLog.log"];
+
     internal static string Absolute(string path)
     {
-        if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\") || path.Skip(2).Contains(':'))
+        if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\") ||
+            (path.Length > 2 && path.AsSpan(2).IndexOf(':') >= 0))
             throw new ArgumentException("Use a local absolute chart path.");
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        if (Path.GetDirectoryName(full) == null || full.Split('\\').Any(p => p.EndsWith(' ') || p.EndsWith('.')))
+        if (Path.GetDirectoryName(full) == null || HasTrailingSpaceOrDotSegment(full))
             throw new ArgumentException("Use an unambiguous chart directory.");
         return full;
+    }
+
+    static bool HasTrailingSpaceOrDotSegment(string full)
+    {
+        ReadOnlySpan<char> span = full.AsSpan();
+        int start = 0;
+        for (int i = 0; i <= span.Length; i++)
+        {
+            if (i == span.Length || span[i] == '\\')
+            {
+                if (i > start)
+                {
+                    char last = span[i - 1];
+                    if (last == ' ' || last == '.') return true;
+                }
+                start = i + 1;
+            }
+        }
+        return false;
+    }
+
+    static bool ContainsControlChar(string value)
+    {
+        for (int i = 0; i < value.Length; i++)
+            if (char.IsControl(value[i])) return true;
+        return false;
     }
 
     internal static void CheckPath(string path)
     {
         for (var p = path; p != null; p = Path.GetDirectoryName(p))
-            if (File.GetAttributes(p).HasFlag(FileAttributes.ReparsePoint))
+            if ((File.GetAttributes(p) & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("Chart paths cannot cross links or junctions.");
     }
 
@@ -51,19 +88,31 @@ internal static class ChartFiles
         CheckPath(root);
         var entries = new SortedDictionary<string, string>(StringComparer.Ordinal);
         long remaining = 256L << 20;
-        void Visit(string folder)
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] hashBuffer = new byte[65536];
+        Span<byte> digest = stackalloc byte[32];
+
+        void Visit(string folder, string relativePrefix, Span<byte> digest)
         {
-            foreach (var path in Directory.EnumerateFileSystemEntries(folder))
+            var enumerable = new FileSystemEnumerable<(string FullPath, string Name, FileAttributes Attributes)>(
+                folder,
+                (ref FileSystemEntry entry) => (
+                    entry.ToFullPath(),
+                    relativePrefix.Length == 0
+                        ? entry.FileName.ToString()
+                        : string.Concat(relativePrefix, "/", entry.FileName),
+                    entry.Attributes),
+                RawDirectoryEnumeration);
+
+            foreach (var (path, name, attributes) in enumerable)
             {
-                string name = Path.GetRelativePath(root, path).Replace('\\', '/');
-                var attributes = File.GetAttributes(path);
-                if (attributes.HasFlag(FileAttributes.ReparsePoint) || entries.Count >= 450 ||
-                    name.Length > 160 || name.Any(char.IsControl))
+                if ((attributes & FileAttributes.ReparsePoint) != 0 || entries.Count >= 450 ||
+                    name.Length > 160 || ContainsControlChar(name))
                     throw new IOException("Unexpected chart entry or reparse point: " + name);
-                if (attributes.HasFlag(FileAttributes.Directory))
+                if ((attributes & FileAttributes.Directory) != 0)
                 {
                     entries.Add(name, "-");
-                    Visit(path);
+                    Visit(path, name, digest);
                 }
                 else
                 {
@@ -74,16 +123,40 @@ internal static class ChartFiles
                         entries.Add(name, "mutable");
                         continue;
                     }
-                    using var stream = File.OpenRead(path);
+                    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                        bufferSize: 4096, FileOptions.SequentialScan);
                     if (!GetFileInformationByHandle(stream.SafeFileHandle, out var id) || id.Links != 1)
                         throw new IOException("Unavailable file identity or hard link: " + name);
                     if ((remaining -= stream.Length) < 0) throw new IOException("Chart inventory exceeds limit.");
-                    entries.Add(name, Convert.ToHexStringLower(SHA256.HashData(stream)));
+                    int bytesRead;
+                    while ((bytesRead = stream.Read(hashBuffer, 0, hashBuffer.Length)) > 0)
+                        hasher.AppendData(hashBuffer, 0, bytesRead);
+                    hasher.GetHashAndReset(digest);
+                    entries.Add(name, Convert.ToHexStringLower(digest));
                 }
             }
         }
-        Visit(root);
+        Visit(root, string.Empty, digest);
         return entries;
+    }
+
+    static void AppendUtf8(IncrementalHash hasher, string value, Span<byte> buffer)
+    {
+        if (Encoding.UTF8.GetMaxByteCount(value.Length) <= buffer.Length)
+        {
+            int written = Encoding.UTF8.GetBytes(value, buffer);
+            hasher.AppendData(buffer[..written]);
+        }
+        else
+        {
+            hasher.AppendData(Encoding.UTF8.GetBytes(value));
+        }
+    }
+
+    static bool IsSameOrInside(string session, string root)
+    {
+        if (!session.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return false;
+        return session.Length == root.Length || session[root.Length] == Path.DirectorySeparatorChar;
     }
 
     static void RemovePayload(IDictionary<string, string> inventory, string prefix, bool receiver)
@@ -99,7 +172,7 @@ internal static class ChartFiles
         var entries = Inventory(root, live);
         if (source || finished)
         {
-            foreach (var name in new[] { "BepInEx/LogOutput.log", "BepInEx/ErrorLog.log" })
+            foreach (var name in MutableLogFiles)
                 if (entries.TryGetValue(name, out var value) && value != "-") entries.Remove(name);
         }
         if (!source)
@@ -110,8 +183,18 @@ internal static class ChartFiles
         }
         if (finished && (!entries.Remove(Cache, out var cache) || cache == "-"))
             throw new IOException("Missing loader cache.");
-        var text = string.Concat(entries.Select(p => $"{p.Key}\t{p.Value}\n"));
-        string digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> utf8Buffer = stackalloc byte[512];
+        foreach (var (key, value) in entries)
+        {
+            AppendUtf8(hasher, key, utf8Buffer);
+            hasher.AppendData("\t"u8);
+            AppendUtf8(hasher, value, utf8Buffer);
+            hasher.AppendData("\n"u8);
+        }
+        Span<byte> digestBytes = stackalloc byte[32];
+        hasher.GetHashAndReset(digestBytes);
+        string digest = Convert.ToHexStringLower(digestBytes);
         if (digest != (finished ? After : Chart))
             throw new IOException("Unavailable chart: player, loader, configuration or retained interop differs from d967fdd.");
         return entries;
@@ -133,10 +216,9 @@ internal static class ChartFiles
     {
         string parent = Path.GetDirectoryName(session) ?? throw new IOException("Missing session parent.");
         CheckPath(parent);
-        foreach (var root in new[] { Path.GetDirectoryName(source)!, source, payload })
-            if (session.Equals(root, StringComparison.OrdinalIgnoreCase) ||
-                session.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                throw new IOException("Keep the session outside the original chart project and payload.");
+        string sourceParent = Path.GetDirectoryName(source)!;
+        if (IsSameOrInside(session, sourceParent) || IsSameOrInside(session, source) || IsSameOrInside(session, payload))
+            throw new IOException("Keep the session outside the original chart project and payload.");
         if (Path.Exists(session)) throw new IOException("Use a fresh session directory.");
         VerifyPayload(payload, receiver);
         var entries = Verify(source, true, false);
