@@ -51,6 +51,8 @@ namespace Ugevr
         readonly Func<object> getGlobalControllers,getGlobalPlayers;
         readonly Func<object,bool> getOwnedEnabled,getMapEnabled;
         readonly Action<object,int,float> setAxisValue;
+        Func<object,object> getManagerUserData,getSystemPlayer,getPlayerControllers,getPlayerMaps,getCustomControllers,getLastActiveController;
+        Func<object,int,float> ownedGetAxisRaw,playerGetAxisRaw;
         readonly bool pinned;
         object definition,editorMap,owned,runtimeMap;
         object[] editorEntries;
@@ -270,6 +272,17 @@ namespace Ugevr
             var typed=(Action<TInstance,int,float>)Delegate.CreateDelegate(typeof(Action<TInstance,int,float>),method);
             return delegate(object target,int axis,float value) {typed((TInstance)target,axis,value);};
         }
+        static readonly MethodInfo FuncIntFloatBinder =
+            typeof(PublicOwnedRewiredInput).GetMethod("BindFuncIntFloatGeneric",BindingFlags.Static|BindingFlags.NonPublic);
+        static Func<object,int,float> BindFuncIntFloat(Type owner,MethodInfo method)
+        {
+            return (Func<object,int,float>)FuncIntFloatBinder.MakeGenericMethod(owner).Invoke(null,new object[]{method});
+        }
+        static Func<object,int,float> BindFuncIntFloatGeneric<TInstance>(MethodInfo method)
+        {
+            var typed=(Func<TInstance,int,float>)Delegate.CreateDelegate(typeof(Func<TInstance,int,float>),method);
+            return delegate(object target,int arg) {return typed((TInstance)target,arg);};
+        }
         static Func<object,object> BindObjectGetterGeneric<TInstance,TResult>(MethodInfo getter) where TResult : class
         {
             var typed=(Func<TInstance,TResult>)Delegate.CreateDelegate(typeof(Func<TInstance,TResult>),getter);
@@ -288,7 +301,7 @@ namespace Ugevr
         static readonly MethodInfo ObjectGetterBinder =
             typeof(PublicOwnedRewiredInput).GetMethod("BindObjectGetterGeneric",BindingFlags.Static|BindingFlags.NonPublic);
 
-        object PublicValue(object target,string name)
+        Func<object,object> GetPublicReader(object target,string name)
         {
             if(target==null) throw new RewiredOperationException("read_public_member_"+name,"public_owner_unavailable");
             Type type=target.GetType();
@@ -336,7 +349,26 @@ namespace Ugevr
                 }
                 byName.Add(name,reader);
             }
-            return reader(target);
+            return reader;
+        }
+
+        object PublicValue(object target,string name)
+        {
+            return GetPublicReader(target,name)(target);
+        }
+
+        static bool ContainsBounded(object source,int limit,object target)
+        {
+            var items=source as IEnumerable;
+            if(items==null) throw new InvalidOperationException("Public collection unavailable.");
+            int count=0;
+            bool found=false;
+            foreach(object item in items)
+            {
+                if(++count>limit) throw new InvalidOperationException("Public collection query bound exceeded.");
+                if(System.Object.ReferenceEquals(item,target)) found=true;
+            }
+            return found;
         }
         static object[] Bounded(object values,int bound)
         {
@@ -756,45 +788,85 @@ namespace Ugevr
         }
         bool? ReadbackBool(RewiredActionReadback result,int bit,Func<bool> read)
         {try {return read();}catch {result.FailedFields|=1u<<bit;return null;}}
-        double? ReadbackAxis(RewiredActionReadback result,int bit,Func<float> read)
-        {try {float value=read();if(Single.IsNaN(value) || Single.IsInfinity(value)) {result.FailedFields|=1u<<bit;result.NonfiniteFields|=1u<<bit;return null;}return value;}catch {result.FailedFields|=1u<<bit;return null;}}
+        double? ReadbackOwnedAxis(RewiredActionReadback result,int bit,int axisIndex)
+        {
+            try
+            {
+                var fn=ownedGetAxisRaw;
+                if(fn==null) fn=ownedGetAxisRaw=BindFuncIntFloat(runtimeAxesType,M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)));
+                float value=fn(owned,axisIndex);
+                if(Single.IsNaN(value) || Single.IsInfinity(value)) {result.FailedFields|=1u<<bit;result.NonfiniteFields|=1u<<bit;return null;}
+                return value;
+            }
+            catch {result.FailedFields|=1u<<bit;return null;}
+        }
+        double? ReadbackPlayerAxis(RewiredActionReadback result,int bit,int actionId)
+        {
+            try
+            {
+                var fn=playerGetAxisRaw;
+                if(fn==null)
+                {
+                    Type playerType=player.GetType();
+                    fn=playerGetAxisRaw=BindFuncIntFloat(playerType,M(playerType,"GetAxisRaw",0x060021f9,typeof(float),typeof(int)));
+                }
+                float value=fn(player,actionId);
+                if(Single.IsNaN(value) || Single.IsInfinity(value)) {result.FailedFields|=1u<<bit;result.NonfiniteFields|=1u<<bit;return null;}
+                return value;
+            }
+            catch {result.FailedFields|=1u<<bit;return null;}
+        }
+        bool? ReadbackLastActiveMatchesOwned(RewiredActionReadback result,int bit)
+        {
+            try
+            {
+                var fn=getLastActiveController;
+                if(fn==null)
+                {
+                    MethodInfo m=M(global.GetType(),"GetLastActiveController",0x06002847,controllerBase);
+                    fn=getLastActiveController=(Func<object,object>)ObjectGetterBinder.MakeGenericMethod(m.DeclaringType,m.ReturnType).Invoke(null,new object[]{m});
+                }
+                return System.Object.ReferenceEquals(owned,fn(global));
+            }
+            catch {result.FailedFields|=1u<<bit;return null;}
+        }
         public RewiredActionReadback CaptureReadback()
         {
             var result=new RewiredActionReadback {ChannelCount=channels.Count};
             try {CheckThread();CheckCurrentContext();if(owned==null || deviceRemoved || runtimeMap==null) throw new InvalidOperationException();}
             catch {result.FailedFields=(1u<<(3+2*channels.Count))-1;return result;}
             result.MapEnabled=ReadbackBool(result,0,MapEnabled);result.ControllerEnabled=ReadbackBool(result,1,OwnedEnabled);
-            result.OwnedAxis0=ReadbackAxis(result,2,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{0});});
-            result.OwnedAxis1=ReadbackAxis(result,3,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{1});});
-            result.OwnedAxis2=ReadbackAxis(result,4,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{2});});
-            result.PlayerAction31=ReadbackAxis(result,5,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{31});});
-            result.PlayerAction32=ReadbackAxis(result,6,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{32});});
-            result.PlayerAction36=ReadbackAxis(result,7,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{36});});
+            result.OwnedAxis0=ReadbackOwnedAxis(result,2,0);
+            result.OwnedAxis1=ReadbackOwnedAxis(result,3,1);
+            result.OwnedAxis2=ReadbackOwnedAxis(result,4,2);
+            result.PlayerAction31=ReadbackPlayerAxis(result,5,31);
+            result.PlayerAction32=ReadbackPlayerAxis(result,6,32);
+            result.PlayerAction36=ReadbackPlayerAxis(result,7,36);
             if(channels.Count>=5)
             {
-                result.OwnedAxis3=ReadbackAxis(result,9,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{3});});
-                result.OwnedAxis4=ReadbackAxis(result,10,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{4});});
-                result.PlayerAction29=ReadbackAxis(result,11,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{29});});
-                result.PlayerAction30=ReadbackAxis(result,12,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{30});});
+                result.OwnedAxis3=ReadbackOwnedAxis(result,9,3);
+                result.OwnedAxis4=ReadbackOwnedAxis(result,10,4);
+                result.PlayerAction29=ReadbackPlayerAxis(result,11,29);
+                result.PlayerAction30=ReadbackPlayerAxis(result,12,30);
             }
             if(channels.Count>=6)
             {
-                result.OwnedAxis5=ReadbackAxis(result,13,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{5});});
-                result.PlayerAction23=ReadbackAxis(result,14,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{23});});
+                result.OwnedAxis5=ReadbackOwnedAxis(result,13,5);
+                result.PlayerAction23=ReadbackPlayerAxis(result,14,23);
             }
             if(channels.Count>=7)
             {
-                result.OwnedAxis6=ReadbackAxis(result,15,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{6});});
-                result.PlayerAction33=ReadbackAxis(result,16,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{33});});
+                result.OwnedAxis6=ReadbackOwnedAxis(result,15,6);
+                result.PlayerAction33=ReadbackPlayerAxis(result,16,33);
             }
             if(channels==RewiredChannelDescriptor.WithMenu)
             {
-                result.OwnedAxis7=ReadbackAxis(result,17,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{7});});
-                result.PlayerAction17=ReadbackAxis(result,18,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{17});});
-                result.OwnedAxis8=ReadbackAxis(result,19,delegate {return (float)M(runtimeAxesType,"GetAxisRaw",0x06000839,typeof(float),typeof(int)).Invoke(owned,new object[]{8});});
-                result.PlayerAction18=ReadbackAxis(result,20,delegate {return (float)M(player.GetType(),"GetAxisRaw",0x060021f9,typeof(float),typeof(int)).Invoke(player,new object[]{18});});
+                result.OwnedAxis7=ReadbackOwnedAxis(result,17,7);
+                result.PlayerAction17=ReadbackPlayerAxis(result,18,17);
+                result.OwnedAxis8=ReadbackOwnedAxis(result,19,8);
+                result.PlayerAction18=ReadbackPlayerAxis(result,20,18);
             }
-            result.LastActiveMatchesOwned=ReadbackBool(result,8,delegate {return System.Object.ReferenceEquals(owned,M(global.GetType(),"GetLastActiveController",0x06002847,controllerBase).Invoke(global,null));});
+            result.LastActiveMatchesOwned=ReadbackLastActiveMatchesOwned(result,8);
             return result;
         }
         void ContextFailure(string category)
@@ -807,12 +879,20 @@ namespace Ugevr
                 if(!getIsReady()) ContextFailure("runtime_not_ready");
                 var behaviour=manager as Behaviour;
                 if(behaviour==null || !behaviour.isActiveAndEnabled) ContextFailure("active_manager_unavailable");
-                if(!System.Object.ReferenceEquals(PublicValue(manager,"userData"),data)) ContextFailure("manager_data_changed");
+                var readUserData=getManagerUserData??(getManagerUserData=GetPublicReader(manager,"userData"));
+                if(!System.Object.ReferenceEquals(readUserData(manager),data)) ContextFailure("manager_data_changed");
                 if(!System.Object.ReferenceEquals(getGlobalControllers(),global)) ContextFailure("global_controller_helper_changed");
                 if(!System.Object.ReferenceEquals(getGlobalPlayers(),players)) ContextFailure("global_player_helper_changed");
-                if(!System.Object.ReferenceEquals(PublicValue(players,"SystemPlayer"),player)) ContextFailure("system_player_changed");
-                if(!System.Object.ReferenceEquals(PublicValue(player,"controllers"),playerControllers) || !System.Object.ReferenceEquals(PublicValue(playerControllers,"maps"),playerMaps)) ContextFailure("system_player_helpers_changed");
-                if(owned!=null && !deviceRemoved && !Contains(CustomDevices(),owned)) ContextFailure("owned_device_missing_from_current_context");
+                var readSystemPlayer=getSystemPlayer??(getSystemPlayer=GetPublicReader(players,"SystemPlayer"));
+                if(!System.Object.ReferenceEquals(readSystemPlayer(players),player)) ContextFailure("system_player_changed");
+                var readPlayerControllers=getPlayerControllers??(getPlayerControllers=GetPublicReader(player,"controllers"));
+                var readPlayerMaps=getPlayerMaps??(getPlayerMaps=GetPublicReader(playerControllers,"maps"));
+                if(!System.Object.ReferenceEquals(readPlayerControllers(player),playerControllers) || !System.Object.ReferenceEquals(readPlayerMaps(playerControllers),playerMaps)) ContextFailure("system_player_helpers_changed");
+                if(owned!=null && !deviceRemoved)
+                {
+                    var readCustom=getCustomControllers??(getCustomControllers=GetPublicReader(global,"CustomControllers"));
+                    if(!ContainsBounded(readCustom(global),64,owned)) ContextFailure("owned_device_missing_from_current_context");
+                }
             }
             catch(Exception error)
             {
