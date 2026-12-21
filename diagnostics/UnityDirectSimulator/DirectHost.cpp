@@ -1,6 +1,7 @@
 #include "../../src/OpenXRD3D11Instance.h"
 #include "../../src/OpenXRD3D11Handoff.h"
 #include "Projection.h"
+#include "../../src/OpenXRActionMailbox.h"
 #include <d3d11_1.h>
 #include <mutex>
 #include <string>
@@ -52,7 +53,7 @@ bool AwaitObserver(Check check) {
     } while (GetTickCount64() - started < 3000);
     return false;
 }
-constexpr unsigned frameCount = 5;
+constexpr unsigned frameCount = 5, steamFrameCount = 90;
 constexpr uint32_t jointCapacity = 4096 * 2048;
 
 struct Result {
@@ -65,6 +66,16 @@ struct Result {
     int32_t color, space, sessionDestroy, instance, drained;
 };
 static_assert(sizeof(Result) == 112);
+
+bool steamXR{};
+ActionMailbox actions;
+struct SteamSample {
+    float headX{}, relativeX{}, trigger{};
+    uint32_t active{}, moved{}, recentered{}, released{};
+};
+SteamSample sample{};
+bool headAnchored{}, armed{}, heldTrigger{};
+XrVector3f headAnchor{};
 
 struct Renderer final : StereoSource {
     ComPtr<ID3D11DeviceContext1> context;
@@ -95,11 +106,39 @@ struct Renderer final : StereoSource {
         else context->ClearRenderTargetView(targets[eye].Get(), rgba);
     }
 
-    bool Locate(const std::array<XrView, 2>& views) noexcept {
+    bool Locate(const std::array<XrView, 2>& views, const Frame* keyed = nullptr) noexcept {
         const auto left = views[0].pose.position, right = views[1].pose.position;
         const XrVector3f center{(left.x + right.x) / 2, (left.y + right.y) / 2, (left.z + right.z) / 2};
-        const XrVector3f world[] = {{center.x, center.y + .13f, center.z - .6f},
-                                    {center.x, center.y - .52f, center.z - 2.4f}};
+        auto origin = center;
+        if (steamXR) {
+            if (!headAnchored) { headAnchor = center; headAnchored = true; }
+            const auto input = actions.active;
+            sample.headX = center.x;
+            sample.relativeX = center.x - headAnchor.x;
+            const bool same = keyed && ActionMailbox::Same(input.frame, *keyed);
+            sample.active = same;
+            sample.trigger = same ? input.hands[1].trigger : 0.f;
+            sample.moved |= std::abs(sample.relativeX) >= .05f;
+            if (same && sample.trigger < .25f) {
+                armed = true;
+                if (heldTrigger) sample.released = 1;
+                heldTrigger = false;
+            }
+            if (same && armed && !heldTrigger && sample.trigger > .65f) {
+                heldTrigger = true;
+                armed = false;
+                if (sample.moved) {
+                    sample.recentered = 1;
+                    sample.released = 0;
+                    headAnchor = center;
+                    sample.relativeX = 0;
+                }
+            }
+            if (!same) { armed = false; heldTrigger = false; }
+            origin = headAnchor;
+        }
+        const XrVector3f world[] = {{origin.x, origin.y + .13f, origin.z - .6f},
+                                    {origin.x, origin.y - .52f, origin.z - 2.4f}};
         for (unsigned eye = 0; eye < 2; ++eye) {
             for (unsigned marker = 0; marker < 2; ++marker) {
                 if (!Project(views[eye], world[marker], projected[eye][marker])) return false;
@@ -108,10 +147,15 @@ struct Renderer final : StereoSource {
         return true;
     }
 
-    Eyes Render(const Frame&, const std::array<XrView, 2>& views) noexcept override {
-        if (!Locate(views)) return {};
+    Eyes Render(const Frame& frame, const std::array<XrView, 2>& views) noexcept override {
+        if (!Locate(views, &frame)) return {};
         for (unsigned eye = 0; eye < 2; ++eye) {
             Clear(eye, Background(sequence, eye));
+            if (steamXR) {
+                const D3D11_RECT hud{static_cast<LONG>(width * 3 / 8), static_cast<LONG>(height / 16),
+                                     static_cast<LONG>(width * 5 / 8), static_cast<LONG>(height / 8)};
+                Clear(eye, sample.recentered && sample.released ? Pixel{0, 255, 0, 255} : Pixel{0, 0, 255, 255}, &hud);
+            }
             for (unsigned marker = 0; marker < 2; ++marker) {
                 const auto& point = projected[eye][marker];
                 const auto x = static_cast<LONG>(point[0] * width);
@@ -194,6 +238,11 @@ bool LoadRuntime() {
     if (!module) return false;
     const auto loaded = GetModuleFileNameW(module, actual, ARRAYSIZE(actual));
     if (!loaded || loaded >= ARRAYSIZE(actual) || _wcsicmp(actual, path.c_str())) return false;
+    if (steamXR) {
+        get = Export<PFN_xrGetInstanceProcAddr>("xrGetInstanceProcAddr");
+        destroy = Export<PFN_xrDestroyInstance>("xrDestroyInstance");
+        return OriginalModule(get) && OriginalModule(destroy);
+    }
     const auto negotiate = Export<Negotiate>("xrNegotiateLoaderRuntimeInterface");
     destroy = Export<PFN_xrDestroyInstance>("xrDestroyInstance");
     take = Export<TakeJoint>("UgevrTakeJoint");
@@ -218,7 +267,7 @@ bool LoadRuntime() {
 }
 
 bool OpenGraph() {
-    if ((!module && !LoadRuntime()) || !get || !destroy || !take || !drained) return false;
+    if ((!module && !LoadRuntime()) || !get || !destroy || (!steamXR && (!take || !drained))) return false;
     if (observerMode) {
         if (generation >= observers.size()) return false;
         const auto& peer = observers[generation];
@@ -234,6 +283,7 @@ bool OpenGraph() {
         if (status.width < 128 || status.width > 2048 || status.height < 128 || status.height > 2048) return false;
     } else if (!renderer.Create(device.Get(), status.width, status.height)) return false;
     if (!instance->CreateSession(device.Get(), DXGI_FORMAT_B8G8R8A8_UNORM)) return false;
+    if (steamXR) return instance->AttachInput(std::make_unique<Actions>(get, ActionMailbox::Receive, &actions));
     joint.resize(jointCapacity);
     return true;
 }
@@ -270,7 +320,7 @@ bool Close(Result& result) {
     const bool graphClosed = state->state == XR_SESSION_STATE_EXITING && state->restart == Restart::Exit &&
         !state->failure && !result.color && !result.space && !result.sessionDestroy &&
         !result.instance;
-    result.drained = graphClosed ? drained() : 0;
+    result.drained = graphClosed ? (steamXR ? 1 : drained()) : 0;
     return result.drained == 1;
 }
 
@@ -304,10 +354,20 @@ Result Run(Result result) {
         return result;
     }
     if (!Poll() || !instance->Session() || instance->Session()->state != XR_SESSION_STATE_FOCUSED) {
+        if (steamXR && instance->Session() && !instance->Session()->failure &&
+            instance->Session()->restart != Restart::Exit) {
+            result.phase = 5;
+            return result;
+        }
         result.failure = 2;
         return result;
     }
     if (!generation || generation > 2) {
+        if (steamXR && instance->Session() && !instance->Session()->failure &&
+            instance->Session()->restart != Restart::Exit) {
+            result.phase = 5;
+            return result;
+        }
         result.failure = 2;
         return result;
     }
@@ -345,6 +405,19 @@ Result ScoreFrame(Result result, const StereoReport& frame, uint64_t number) {
     result.session = reinterpret_cast<uint64_t>(binding.session);
     result.swapchain = reinterpret_cast<uint64_t>(binding.color);
     result.image = *frame.index;
+    if (steamXR) {
+        prior = result.time;
+        result.generation = static_cast<uint32_t>(generation);
+        result.sequence = static_cast<uint32_t>(number);
+        result.width = renderer.width;
+        result.height = renderer.height;
+        result.phase = 1;
+        if (number == steamFrameCount) {
+            if (!Close(result)) result.failure = 6;
+            else result.phase = 2;
+        }
+        return result;
+    }
     jointHeld = true;
     uint32_t requiredWidth{}, requiredHeight{};
     if (take(result.session, result.time - 1, result.swapchain, result.image, nullptr, 0,
@@ -433,10 +506,29 @@ DIRECT bool UgevrDirectConfigure(const wchar_t* absoluteRuntime, ID3D11Texture2D
     return configured = device != nullptr;
 }
 
+DIRECT bool UgevrSteamXRConfigure(const wchar_t* absoluteLoader, ID3D11Texture2D* anchorTexture) {
+    std::lock_guard lock(gate);
+    if (configured || !absoluteLoader || !anchorTexture || _wcsnicmp(absoluteLoader, LR"(X:\)", 3)) return false;
+    const auto* name = std::wcsrchr(absoluteLoader, 92);
+    if (!name || _wcsicmp(name + 1, L"openxr_loader.dll")) return false;
+    try { path = absoluteLoader; }
+    catch (...) { return false; }
+    anchorTexture->GetDevice(&device);
+    steamXR = configured = device != nullptr;
+    return configured;
+}
+
+DIRECT bool UgevrSteamXRRead(SteamSample* result) {
+    std::lock_guard lock(gate);
+    if (!steamXR || !result || pending || running) return false;
+    *result = sample;
+    return true;
+}
+
 DIRECT bool UgevrDirectObservers(uint64_t first, uint32_t firstPid, uint64_t firstCreation,
                                  uint64_t second, uint32_t secondPid, uint64_t secondCreation) {
     std::lock_guard lock(gate);
-    if (!configured || srp || observerMode || pending || running || generation ||
+    if (!configured || steamXR || srp || observerMode || pending || running || generation ||
         !first || second <= first || !firstPid || !secondPid || firstPid == secondPid ||
         !firstCreation || !secondCreation || firstPid == GetCurrentProcessId() ||
         secondPid == GetCurrentProcessId()) return false;
@@ -456,7 +548,7 @@ DIRECT bool UgevrDirectQueue() {
 
 DIRECT bool UgevrDirectEnableSrp() {
     std::lock_guard lock(gate);
-    if (!configured || pending || running || issuer || srp || observerMode) return false;
+    if (!configured || pending || running || issuer || srp || observerMode || steamXR) return false;
     return srp = true;
 }
 

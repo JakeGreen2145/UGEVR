@@ -49,7 +49,7 @@ if ($Srp) {
     '-define:UGEVR_DIRECT_SRP' | Set-Content -Encoding ASCII "$path/Assets/csc.rsp"
     $symbols += ',UGEVR_DIRECT_SRP'
 }
-$sources = 'OpenXRD3D11Transfer','OpenXRFrame','OpenXRD3D11Frame','OpenXRD3D11Session','OpenXRD3D11Instance' |
+$sources = 'OpenXRActions','OpenXRD3D11Transfer','OpenXRFrame','OpenXRD3D11Frame','OpenXRD3D11Session','OpenXRD3D11Instance' |
     ForEach-Object { "$repo/src/$_.cpp" }
 $oldInclude, $oldLib = $env:INCLUDE, $env:LIB
 Push-Location -LiteralPath "$path/native-build"

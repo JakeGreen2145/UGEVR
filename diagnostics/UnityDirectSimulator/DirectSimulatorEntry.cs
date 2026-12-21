@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -28,6 +29,18 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     static extern bool UgevrDirectConfigure(string path, IntPtr anchor);
     [DllImport(Plugin, ExactSpelling = true)]
     static extern IntPtr UgevrDirectEvent();
+    [StructLayout(LayoutKind.Sequential)]
+    struct SteamSample
+    {
+        internal float HeadX, RelativeX, Trigger;
+        internal uint Active, Moved, Recentered, Released;
+    }
+    [DllImport(Plugin, ExactSpelling = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    static extern bool UgevrSteamXRConfigure(string loader, IntPtr anchor);
+    [DllImport(Plugin, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    static extern bool UgevrSteamXRRead(out SteamSample input);
     [DllImport(Plugin, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.I1)]
     static extern bool UgevrDirectObservers(ulong first, uint firstPid, ulong firstCreation,
@@ -56,6 +69,13 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     uint generation = 1, sequence;
     bool running;
     string observerBinding;
+    bool steamXR;
+    string metricsPath, steamConfig;
+    bool commandedPose, commandedHand;
+    long previousDisplay;
+    readonly List<double> displayIntervals = new List<double>(89);
+    const string SteamManifest = @"C:\Program Files (x86)\Steam\steamapps\common\SteamVR\steamxr_win64.json";
+    const string SteamLoaderDigest = "6E3D17B5AE139B964612ACFDC1A188FC8823539F8BA0DE2BC6693206DFAE8AE3C";
 
     void Start()
     {
@@ -73,8 +93,9 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             bool observed = false;
 #else
             bool observed = args.Length == 14 && args[10] == "-ugevr-joint-observer";
+            steamXR = args.Length == 12 && args[10] == "-ugevr-steamxr-compound";
 #endif
-            Require((observed || (args.Length == 12 && args[10] == entry)) &&
+            Require((steamXR || observed || (args.Length == 12 && args[10] == entry)) &&
                 args[1] == "-force-d3d11" && args[2] == "-screen-fullscreen" &&
                 args[3] == "0" && args[4] == "-screen-width" && args[5] == "640" && args[6] == "-screen-height" &&
                 args[7] == "480" && args[8] == "-logFile", "exact opt-in arguments");
@@ -97,18 +118,20 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
 #endif
             string runtime = args[11];
             OrdinaryXParent(runtime);
-            Require(Path.GetFileName(runtime) == "openxr_simulator.dll" && File.Exists(runtime) &&
+            Require(Path.GetFileName(runtime) == (steamXR ? "openxr_loader.dll" : "openxr_simulator.dll") && File.Exists(runtime) &&
                 (File.GetAttributes(runtime) & FileAttributes.ReparsePoint) == 0, "ordinary exact simulator path");
             OrdinaryXParent(args[9]);
             string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
             OrdinaryXParent(Path.Combine(local, "runtime-config"));
             Require(Directory.GetFileSystemEntries(local).Length == 0, "fresh simulator local configuration directory");
             Require(String.IsNullOrEmpty(Environment.GetEnvironmentVariable("OPENXR_SIMULATOR_CONFIG")) &&
-                String.IsNullOrEmpty(Environment.GetEnvironmentVariable("XR_RUNTIME_JSON")) &&
+                (steamXR ? Environment.GetEnvironmentVariable("XR_RUNTIME_JSON") == SteamManifest :
+                    String.IsNullOrEmpty(Environment.GetEnvironmentVariable("XR_RUNTIME_JSON"))) &&
                 String.IsNullOrEmpty(Environment.GetEnvironmentVariable("XR_API_LAYER_PATH")) &&
                 String.IsNullOrEmpty(Environment.GetEnvironmentVariable("XR_ENABLE_API_LAYERS")), "ambient configuration refused");
 
-            string digest = observed ? args[12] : Digest;
+            if (steamXR) VerifySteamEnvironment(args[9]);
+            string digest = steamXR ? SteamLoaderDigest : observed ? args[12] : Digest;
             if (observed)
             {
                 observerBinding = args[13];
@@ -118,7 +141,10 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             using (var hash = SHA256.Create())
                 Require(BitConverter.ToString(hash.ComputeHash(lockedRuntime)).Replace("-", "") == digest, "reviewed simulator bytes");
             anchor = new RenderTexture(1, 1, 0, RenderTextureFormat.ARGB32);
-            Require(anchor.Create() && UgevrDirectConfigure(runtime, anchor.GetNativeTexturePtr()), "D3D11 anchor");
+            Require(anchor.Create(), "D3D11 anchor");
+            var native = anchor.GetNativeTexturePtr();
+            Require(steamXR ? UgevrSteamXRConfigure(runtime, native) : UgevrDirectConfigure(runtime, native),
+                "D3D11 fixture configuration");
             callback = UgevrDirectEvent();
             Require(callback != IntPtr.Zero, "render callback");
 #if UGEVR_DIRECT_SRP
@@ -175,6 +201,11 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
                 Refuse("native failure " + result.Failure + " drained=" + result.Drained, held);
                 return;
             }
+            if (steamXR)
+            {
+                ReadSteam(result);
+                return;
+            }
             Require(result.Generation == generation && result.Sequence == sequence + 1 && result.Sequence <= 5 && result.Session != 0 && result.Swapchain != 0 &&
                 result.Time > 0 && result.Width > 0 && result.Height > 0 &&
                 result.Near > result.Far + 1 && result.Far > 0, "joint receipt");
@@ -215,6 +246,90 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             else Issue();
         }
         catch (Exception error) { Refuse(error.Message, true); }
+    }
+
+    void VerifySteamEnvironment(string log)
+    {
+        string config = Environment.GetEnvironmentVariable("VR_CONFIG_PATH");
+        OrdinaryXParent(Path.Combine(config, "steamvr.vrsettings"));
+        var scope = Directory.GetParent(config);
+        string root = Path.GetDirectoryName(SteamManifest);
+        Require(config == Path.Combine(scope.FullName, "config") &&
+            System.Text.RegularExpressions.Regex.IsMatch(scope.Name, @"\Aopenvr-[a-f0-9]{32}\z") &&
+            Environment.GetEnvironmentVariable("VR_OVERRIDE") == root &&
+            Environment.GetEnvironmentVariable("VR_LOG_PATH") == Path.Combine(scope.FullName, "logs") &&
+            Environment.GetEnvironmentVariable("VR_PATHREG_OVERRIDE") == Path.Combine(scope.FullName, "openvrpaths.vrpath"),
+            "exact private SteamVR process paths");
+        steamConfig = config;
+        Require(!File.Exists(Path.Combine(steamConfig, "pose.txt")) &&
+            !File.Exists(Path.Combine(steamConfig, "hands.txt")), "fresh private simulator command paths");
+        metricsPath = Path.Combine(Path.GetDirectoryName(log), "metrics.json");
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    static extern ulong GetTickCount64();
+
+    void WriteSteamCommand(string name, string text)
+    {
+        string path = Path.Combine(steamConfig, name);
+        string temp = path + ".new";
+        using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            byte[] data = System.Text.Encoding.ASCII.GetBytes(text + Environment.NewLine);
+            stream.Write(data, 0, data.Length);
+            stream.Flush(true);
+        }
+        File.Move(temp, path);
+    }
+
+    double Percentile(double fraction)
+    {
+        return displayIntervals[(int)Math.Ceiling(fraction * displayIntervals.Count) - 1];
+    }
+
+    void ReadSteam(Result result)
+    {
+        if (result.Phase == 5) { Issue(); return; }
+        Require(result.Generation == 1 && result.Sequence == sequence + 1 && result.Sequence <= 90 &&
+            result.Session != 0 && result.Swapchain != 0 && result.Time > previousDisplay &&
+            result.Width > 0 && result.Height > 0, "exact original SteamXR submission");
+        SteamSample input;
+        Require(UgevrSteamXRRead(out input), "missing original SteamXR input sample");
+        if (!commandedPose)
+        {
+            WriteSteamCommand("pose.txt", "0.15 1.7 0 0 0 0");
+            commandedPose = true;
+        }
+        else if (!commandedHand && input.Moved == 1 && input.Active == 1 && input.Trigger < .25f)
+        {
+            WriteSteamCommand("hands.txt", GetTickCount64().ToString(CultureInfo.InvariantCulture) + " 600 0 0 0 0 1 0 0");
+            commandedHand = true;
+        }
+        sequence = result.Sequence;
+        if (previousDisplay != 0) displayIntervals.Add((result.Time - previousDisplay) / 1000000.0);
+        previousDisplay = result.Time;
+        Debug.Log(String.Format(CultureInfo.InvariantCulture,
+            "UGEVR_STEAMXR submit frame={0} session={1} swapchain={2} image={3} display={4} width={5} height={6} headX={7:R} relativeX={8:R} trigger={9:R} active={10} moved={11} recentered={12} released={13}",
+            sequence, result.Session, result.Swapchain, result.Image, result.Time, result.Width, result.Height,
+            input.HeadX, input.RelativeX, input.Trigger, input.Active, input.Moved, input.Recentered, input.Released));
+        if (result.Phase != 2) { Issue(); return; }
+        Require(sequence == 90 && result.Drained == 1 && result.Color == 0 &&
+            result.Space == 0 && result.SessionDestroy == 0 && result.Instance == 0, "complete SteamXR graph drain");
+        displayIntervals.Sort();
+        double sum = 0;
+        foreach (double interval in displayIntervals) sum += interval;
+        double average = sum / displayIntervals.Count;
+        var bytes = System.Text.Encoding.ASCII.GetBytes(String.Format(CultureInfo.InvariantCulture,
+            "{{\"avg_ms\":{0:R},\"p50_ms\":{1:R},\"p95_ms\":{2:R},\"p99_ms\":{3:R},\"fps\":{4:R},\"sample_count\":{5}," +
+            "\"basis\":\"OpenXR predicted display cadence\",\"pose\":{6},\"recenter\":{7},\"stereoMirrorVerified\":false}}",
+            average, Percentile(.50), Percentile(.95), Percentile(.99), 1000 / average,
+            displayIntervals.Count, input.Moved == 1 ? "true" : "false",
+            input.Recentered == 1 && input.Released == 1 ? "true" : "false"));
+        using (var stream = new FileStream(metricsPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            stream.Write(bytes, 0, bytes.Length);
+        running = false;
+        Debug.Log("UGEVR_STEAMXR DRAINED submission and input telemetry; mirror not verified");
+        Application.Quit(input.Moved == 1 && input.Recentered == 1 && input.Released == 1 ? 0 : 2);
     }
 
     void Issue()
