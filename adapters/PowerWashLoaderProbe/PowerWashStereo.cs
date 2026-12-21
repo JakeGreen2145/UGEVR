@@ -15,7 +15,7 @@ using CameraCallback = Il2CppSystem.Action<UnityEngine.Rendering.ScriptableRende
 
 namespace Ugevr.PowerWash
 {
-    [BepInPlugin("ugevr.powerwash.stereo", "UGEVR PowerWash Stereo", "1.0.1")]
+    [BepInPlugin("ugevr.powerwash.stereo", "UGEVR PowerWash Stereo", "1.0.2")]
     [BepInProcess(PowerWashIdentity.Executable)]
     public sealed class PowerWashStereo : BasePlugin
     {
@@ -25,7 +25,7 @@ namespace Ugevr.PowerWash
         {
             try
             {
-                Log.LogInfo("UGEVR_POWERWASH load version=1.0.1 argv=win32");
+                Log.LogInfo("UGEVR_POWERWASH load version=1.0.2 argv=win32");
                 var args = PowerWashIdentity.ReadProcessArguments();
                 var stereo = PowerWashIdentity.ReadNonce(args, "-ugevr-powerwash-stereo");
                 var pipeline = PowerWashIdentity.ReadNonce(args, "-ugevr-powerwash-pipeline-probe");
@@ -88,11 +88,13 @@ namespace Ugevr.PowerWash
         readonly bool stereo;
         readonly Action<object> log;
         RenderPipelineAsset asset;
+        Camera desktop;
+        int desktopScene;
         Camera watched;
         RenderTexture watchedTarget;
         CameraCallback begin, end;
         int observed, renderFrame;
-        bool mismatch, opened, armed, failed, pipelineLogged;
+        bool mismatch, opened, armed, failed;
         Step step;
         ulong frame;
         double deadline, firstSubmit, lastSubmit, nextCameraNotice;
@@ -157,24 +159,28 @@ namespace Ugevr.PowerWash
         {
             Require(Application.unityVersion == "2020.3.48f1" &&
                 SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11, "unexpected Unity version or graphics API");
-            var source = Camera.main;
-            if (!source || !source.isActiveAndEnabled || source.targetTexture)
-            {
-                if (Now >= nextCameraNotice)
-                {
-                    nextCameraNotice = Now + 5;
-                    Report("waiting=main_camera scene=" + UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle);
-                }
-                return;
-            }
             asset = GraphicsSettings.currentRenderPipeline;
             bool universal = asset && asset.TryCast<UniversalRenderPipelineAsset>() != null;
-            if (!pipelineLogged)
+            string pipeline = universal ? "URP" : asset ? "OtherSRP" : "Built-in";
+            var main = Camera.main;
+            var cameras = Camera.allCameras;
+            var source = SelectDesktop(main, cameras);
+            if (source || Now >= nextCameraNotice)
             {
-                pipelineLogged = true;
-                Report("camera=" + source.GetInstanceID() + " scene=" + source.gameObject.scene.handle + " pipeline=" +
-                    (universal ? "URP" : asset ? "OtherSRP" : "Built-in") + " api=D3D11");
+                nextCameraNotice = Now + 5;
+                Report("camera_inventory count=" + cameras.Count + " pipeline=" + pipeline + " api=D3D11");
+                foreach (var camera in cameras)
+                    if (camera)
+                        Report(FormattableString.Invariant(
+                            $"camera_candidate id={camera.GetInstanceID()} name={LogValue(camera.name)} tag={LogValue(camera.tag)} depth={camera.depth:R} eligible={DesktopCandidate(camera)}"));
+                if (!source)
+                    Report("waiting=unique_desktop_camera scene=" + UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle);
             }
+            if (!source) return;
+            desktop = source;
+            desktopScene = source.gameObject.scene.handle;
+            Report("camera=" + desktop.GetInstanceID() + " scene=" + desktopScene + " pipeline=" + pipeline +
+                " api=D3D11 selection=" + (main == desktop ? "tagged" : "inventory"));
             if (!stereo) { step = Step.Done; return; }
             Require(universal, "expected active UniversalRenderPipelineAsset for stereo");
             RequireNoGameXr();
@@ -205,6 +211,39 @@ namespace Ugevr.PowerWash
                 Require(Native.OpenVrFixtureEye(i, out optics[i]) == 1, "missing runtime eye optics");
             Report("runtime=OpenVR simulated=verified output=private_base_camera hud=unverified");
             BeginPair();
+        }
+
+        static string LogValue(string value) => value == null ? "-" :
+            value.Replace("\r", "\\r").Replace("\n", "\\n");
+
+        static bool DesktopCandidate(Camera camera)
+        {
+            if (!camera || !camera.isActiveAndEnabled || camera.cameraType != CameraType.Game ||
+                camera.targetTexture || camera.targetDisplay != 0 || camera.pixelWidth <= 0 || camera.pixelHeight <= 0 ||
+                float.IsNaN(camera.depth) || float.IsInfinity(camera.depth)) return false;
+            var data = camera.GetComponent<UniversalAdditionalCameraData>();
+            return !data || data.renderType == CameraRenderType.Base;
+        }
+
+        static Camera SelectDesktop(Camera main, IEnumerable<Camera> cameras)
+        {
+            if (DesktopCandidate(main)) return main;
+            Camera best = null;
+            long area = 0;
+            bool tied = false;
+            foreach (var camera in cameras)
+            {
+                if (!DesktopCandidate(camera)) continue;
+                long pixels = (long)camera.pixelWidth * camera.pixelHeight;
+                if (!best || pixels > area || (pixels == area && camera.depth > best.depth))
+                {
+                    best = camera;
+                    area = pixels;
+                    tied = false;
+                }
+                else if (pixels == area && camera.depth == best.depth && camera != best) tied = true;
+            }
+            return tied ? null : best;
         }
 
         static void RequireNoGameXr()
@@ -252,8 +291,8 @@ namespace Ugevr.PowerWash
             Require(Native.ReadFixturePose(Generation, frame, head, 12) == 1, "render-owner HMD pose");
             RequireNoGameXr();
             Require(SamePipeline(GraphicsSettings.currentRenderPipeline, asset), "active pipeline changed");
-            var source = Camera.main;
-            Require(source && source.isActiveAndEnabled && !source.targetTexture, "desktop camera unavailable");
+            var source = desktop;
+            Require(DesktopCandidate(source) && source.gameObject.scene.handle == desktopScene, "original desktop camera unavailable");
             var sourceData = source.GetComponent<UniversalAdditionalCameraData>();
             Require(!sourceData || sourceData.renderType == CameraRenderType.Base, "desktop camera changed to an overlay");
             Array.Copy(head, headMatrix, head.Length);
@@ -296,7 +335,7 @@ namespace Ugevr.PowerWash
                 }
                 Require(pair[i].GetNativeTexturePtr() == pointers[i], "eye storage changed");
             }
-            Require(Camera.main == source && !source.targetTexture &&
+            Require(DesktopCandidate(source) && source.gameObject.scene.handle == desktopScene &&
                 source.transform.position.Equals(p) && source.transform.rotation.Equals(q), "desktop ownership changed");
             Issue(Step.Submit, 1);
         }
