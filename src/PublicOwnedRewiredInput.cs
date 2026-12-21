@@ -562,31 +562,85 @@ namespace Ugevr
             }
             snapshotDomain="complete";return new RewiredOwnershipSnapshot {Nodes=nodes.ToArray(),Values=text.ToString()};
         }
+        readonly object[] setAxisArgs=new object[2];
+        MethodInfo setAxisValueMethod;
+        double[] desiredBuffer;
+        double[] zeroValues;
+
+        static void RequireAxis(double value)
+        {
+            if(Double.IsNaN(value) || Double.IsInfinity(value) || Math.Abs(value)>1)
+                throw new ArgumentException("Invalid raw desired channel.");
+        }
+        static void RequireTrigger(double value)
+        {
+            if(Double.IsNaN(value) || Double.IsInfinity(value) || value<0 || value>1)
+                throw new ArgumentException("Invalid raw desired channel.");
+        }
+        void RequireDesiredHeader(double expires)
+        {
+            CheckThread();
+            if(Double.IsNaN(expires) || Double.IsInfinity(expires))
+                throw new ArgumentException("Invalid complete desired state.");
+        }
+        double[] EnsureDesiredBuffer()
+        {
+            if(desiredBuffer==null || desiredBuffer.Length!=channels.Count) desiredBuffer=new double[channels.Count];
+            return desiredBuffer;
+        }
         public void SetDesired(double x,double y,double trigger,double expires)
         {
             if(channels!=RewiredChannelDescriptor.Legacy) throw new InvalidOperationException("Use the typed five-channel contract.");
-            SetDesiredValues(new[]{x,y,trigger},expires);
+            RequireDesiredHeader(expires);
+            RequireAxis(x);RequireAxis(y);RequireTrigger(trigger);
+            var buf=EnsureDesiredBuffer();
+            buf[0]=x;buf[1]=y;buf[2]=trigger;
+            desired=buf;this.expires=expires;
         }
         public void SetDesired(RewiredFiveValues values,double expires)
         {
             if(!values.Valid) throw new ArgumentException("Valid paired controller values required.");
             if(channels==RewiredChannelDescriptor.WithMenu)
-                SetDesiredValues(new[]{values.MoveX,values.MoveY,values.LookX,values.LookY,values.Trigger,
-                    values.Confirm?1d:0d,values.Pause?1d:0d,values.UiX??values.MoveX,values.UiY??values.MoveY},expires);
+            {
+                double uiX=values.UiX??values.MoveX, uiY=values.UiY??values.MoveY;
+                RequireDesiredHeader(expires);
+                RequireAxis(values.MoveX);RequireAxis(values.MoveY);RequireAxis(values.LookX);RequireAxis(values.LookY);
+                RequireTrigger(values.Trigger);RequireAxis(uiX);RequireAxis(uiY);
+                var buf=EnsureDesiredBuffer();
+                buf[0]=values.MoveX;buf[1]=values.MoveY;buf[2]=values.LookX;buf[3]=values.LookY;buf[4]=values.Trigger;
+                buf[5]=values.Confirm?1d:0d;buf[6]=values.Pause?1d:0d;buf[7]=uiX;buf[8]=uiY;
+                desired=buf;this.expires=expires;
+            }
             else if(channels==RewiredChannelDescriptor.WithPause)
-                SetDesiredValues(new[]{values.MoveX,values.MoveY,values.LookX,values.LookY,values.Trigger,values.Confirm?1d:0d,values.Pause?1d:0d},expires);
+            {
+                RequireDesiredHeader(expires);
+                RequireAxis(values.MoveX);RequireAxis(values.MoveY);RequireAxis(values.LookX);RequireAxis(values.LookY);
+                RequireTrigger(values.Trigger);
+                var buf=EnsureDesiredBuffer();
+                buf[0]=values.MoveX;buf[1]=values.MoveY;buf[2]=values.LookX;buf[3]=values.LookY;buf[4]=values.Trigger;
+                buf[5]=values.Confirm?1d:0d;buf[6]=values.Pause?1d:0d;
+                desired=buf;this.expires=expires;
+            }
             else if(channels==RewiredChannelDescriptor.WithConfirm && !values.Pause)
-                SetDesiredValues(new[]{values.MoveX,values.MoveY,values.LookX,values.LookY,values.Trigger,values.Confirm?1d:0d},expires);
+            {
+                RequireDesiredHeader(expires);
+                RequireAxis(values.MoveX);RequireAxis(values.MoveY);RequireAxis(values.LookX);RequireAxis(values.LookY);
+                RequireTrigger(values.Trigger);
+                var buf=EnsureDesiredBuffer();
+                buf[0]=values.MoveX;buf[1]=values.MoveY;buf[2]=values.LookX;buf[3]=values.LookY;buf[4]=values.Trigger;
+                buf[5]=values.Confirm?1d:0d;
+                desired=buf;this.expires=expires;
+            }
             else if(channels==RewiredChannelDescriptor.Five && !values.Confirm && !values.Pause)
-                SetDesiredValues(new[]{values.MoveX,values.MoveY,values.LookX,values.LookY,values.Trigger},expires);
+            {
+                RequireDesiredHeader(expires);
+                RequireAxis(values.MoveX);RequireAxis(values.MoveY);RequireAxis(values.LookX);RequireAxis(values.LookY);
+                RequireTrigger(values.Trigger);
+                var buf=EnsureDesiredBuffer();
+                buf[0]=values.MoveX;buf[1]=values.MoveY;buf[2]=values.LookX;buf[3]=values.LookY;buf[4]=values.Trigger;
+                desired=buf;this.expires=expires;
+            }
             else throw new ArgumentException("Unexpected paired controller shape.");
-        }
-        void SetDesiredValues(double[] values,double expires)
-        {
-            CheckThread();if(Double.IsNaN(expires) || Double.IsInfinity(expires) || values.Length!=channels.Count) throw new ArgumentException("Invalid complete desired state.");
-            for(int i=0;i<values.Length;++i) if(Double.IsNaN(values[i]) || Double.IsInfinity(values[i]) || Math.Abs(values[i])>1 || i==(channels==RewiredChannelDescriptor.Legacy?2:4) && values[i]<0) throw new ArgumentException("Invalid raw desired channel.");
-            // Both SetDesired overloads pass a newly allocated, private array.
-            desired=values;this.expires=expires;
         }
         bool? ReadbackBool(RewiredActionReadback result,int bit,Func<bool> read)
         {try {return read();}catch {result.FailedFields|=1u<<bit;return null;}}
@@ -718,11 +772,24 @@ namespace Ugevr
                 if(!FeedAllowed(true,!String.IsNullOrEmpty(FaultReason),checkedAt,lastCallbackAt,expires))
                 {
                     RejectFeed(true,checkedAt);
-                    values=new double[channels.Count];
+                    if(zeroValues==null || zeroValues.Length!=channels.Count) zeroValues=new double[channels.Count];
+                    values=zeroValues;
                 }
                 else lastFeedAt=checkedAt;
             }
-            for(int i=0;i<channels.Count;++i) Call(owned,"SetAxisValue",0x0600088e,typeof(void),new[]{typeof(int),typeof(float)},i,(float)values[i]);
+            if(setAxisValueMethod==null)
+                setAxisValueMethod=M(owned.GetType(),"SetAxisValue",0x0600088e,typeof(void),typeof(int),typeof(float));
+            try
+            {
+                for(int i=0;i<channels.Count;++i)
+                {
+                    setAxisArgs[0]=i;
+                    setAxisArgs[1]=(float)values[i];
+                    setAxisValueMethod.Invoke(owned,setAxisArgs);
+                }
+            }
+            catch(Exception error) {throw new RewiredOperationException("invoke_public_method_SetAxisValue","public_method_exception",error);}
+            finally { setAxisArgs[0]=null;setAxisArgs[1]=null; }
         }
         void OnInputUpdate()
         {

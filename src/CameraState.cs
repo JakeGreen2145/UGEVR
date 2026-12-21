@@ -15,6 +15,7 @@ namespace Ugevr
         readonly bool automaticProjection, automaticView;
         Matrix4x4 savedCulling,eyeCulling;
         readonly bool inspectCulling;
+        Camera.CameraCallback observeCullingCallback;
         bool borrowedCulling,automaticCulling,ambiguousCulling,watchingCulling,cullingChanged;
         int eyeCallbacks;
         readonly Rect rect;
@@ -122,7 +123,8 @@ namespace Ugevr
             cullingChanged=false;
             if(watchBuiltIn && !watchingCulling)
             {
-                Camera.onPreRender+=ObserveCulling;
+                if(observeCullingCallback==null) observeCullingCallback=ObserveCulling;
+                Camera.onPreRender+=observeCullingCallback;
                 watchingCulling=true;
             }
         }
@@ -145,7 +147,7 @@ namespace Ugevr
         void StopWatchingCulling()
         {
             if(!watchingCulling) return;
-            Camera.onPreRender-=ObserveCulling;
+            Camera.onPreRender-=observeCullingCallback;
             watchingCulling=false;
         }
         void RestoreCulling()
