@@ -8,6 +8,14 @@ internal sealed record DesktopLibraryState(LibraryGame[] Games, string? Selected
 
 internal sealed class DesktopLibraryStore(string path)
 {
+    internal static bool IsMissingSessionDirectory(string path)
+    {
+        try { _ = File.GetAttributes(path); return false; }
+        catch (FileNotFoundException) { return true; }
+        catch (DirectoryNotFoundException) { return true; }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
     internal DesktopLibraryState Read()
     {
         if (!File.Exists(path)) return new([], null);

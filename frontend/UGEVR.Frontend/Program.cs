@@ -436,6 +436,8 @@ internal static partial class Program
         { return "exited or inaccessible"; }
     }
 
+    sealed class ControllerLaunchRefusal(string message) : IOException(message);
+
     static async Task<int> Launch(string[] arguments, bool retry, Func<string, bool>? approvePrepared = null)
     {
         var options = new Options(arguments);
@@ -538,7 +540,11 @@ internal static partial class Program
             Console.WriteLine("Provider launch cancelled. Check session status for handoff ownership and cleanup.");
             return 130;
         }
-        if (result.TryGetValue("error", out var error)) throw new IOException(error);
+        if (result.TryGetValue("error", out var error))
+        {
+            if (exit == 2 && result.Count == 1) throw new ControllerLaunchRefusal(error);
+            throw new IOException(error);
+        }
         if (!Guid.TryParseExact(result.GetValueOrDefault("run_id"), "D", out _) ||
             !string.Equals(result["executable"], exe, StringComparison.OrdinalIgnoreCase) ||
             result.GetValueOrDefault("retry_of_run_id") != target?.Run ||

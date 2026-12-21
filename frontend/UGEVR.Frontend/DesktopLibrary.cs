@@ -225,6 +225,14 @@ internal static partial class Program
                 ShowSelection(result == 0 ? "VR session is rendering." : result == 2 && sessionDirectory == null
                     ? "Launch cancelled." : $"Launch did not confirm rendering. Check session {directory}.");
             }
+            catch (ControllerLaunchRefusal error)
+            {
+                // The completed controller refused. If its durable session directory
+                // exists (or cannot be inspected), ownership still needs reconciliation.
+                if (sessionDirectory is { } pending && DesktopLibraryStore.IsMissingSessionDirectory(pending))
+                    sessionDirectory = null;
+                if (!IsDisposed) ShowError(error);
+            }
             catch (Exception error) when (IsLibraryError(error))
             {
                 if (!IsDisposed) ShowError(error);
