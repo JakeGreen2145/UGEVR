@@ -10,11 +10,20 @@ from diagnostics import il2cpp_openvr_stack_evidence as evidence
 
 NONCE = "15" * 16
 ROWS = [f"host unity=2019.4.31f1 backend=IL2CPP pipeline=Built-in api=D3D11 runtime=OpenVR nonce={NONCE}"]
-for generation, revision in ((1, 1), (2, 3)):
+native_frame = 0
+for generation, revision, warmup, elapsed in ((1, 1, 48, 1900), (2, 3, 16, 410)):
+    native_frame += warmup
+    ROWS.append(f"warmup generation={generation} pairs={warmup} nativeFrame={native_frame} elapsedMs={elapsed} "
+                "focus=34 renderer=34 consecutive=8")
     for frame in range(3 * generation - 2, 3 * generation + 1):
-        ROWS.append(f"pair generation={generation} frame={frame} revision={revision} left=0 right=0")
-    ROWS += [f"mirror generation={generation} frame={frame} revision={revision} ticket={generation}",
-             f"drain generation={generation} frame={frame} revision={revision + 1}"]
+        native_frame += 1
+        ROWS.append(f"pair generation={generation} frame={frame} nativeFrame={native_frame} revision={revision} left=0 right=0")
+    ROWS.append(f"settled generation={generation} frame={frame} nativeFrame={native_frame} handoff=wait-only "
+                f"elapsedMs=190 engineFrames=4 priorPresent={generation * 100} present={generation * 100 + 3} "
+                "presents=3 focus=34 renderer=34")
+    ROWS += [f"mirror generation={generation} frame={frame} nativeFrame={native_frame} revision={revision} "
+             f"ticket={generation} present={generation * 100 + 4}",
+             f"drain generation={generation} frame={frame} nativeFrame={native_frame} revision={revision + 1}"]
 ROWS.append("closed restored=yes")
 
 
@@ -56,9 +65,25 @@ class Il2CppOpenVrEvidence(unittest.TestCase):
         for rows in (ROWS[:-1], ROWS[:5] + ROWS[6:], ROWS[:2] + [ROWS[1]] + ROWS[3:],
                      [ROWS[0].replace("OpenVR", "OpenXR")] + ROWS[1:],
                      [ROWS[0].replace("IL2CPP", "Mono")] + ROWS[1:],
-                     ROWS[:6] + [ROWS[6].replace("revision=3", "revision=1")] + ROWS[7:]):
+                     ROWS[:9] + [ROWS[9].replace("revision=3", "revision=1")] + ROWS[10:]):
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 evidence.records(trace(rows), NONCE)
+
+    def test_rejects_fade_race_proxies_and_no_handoff(self):
+        for row, old, new in ((1, "elapsedMs=1900", "elapsedMs=31"),
+                              (1, "renderer=34", "renderer=87"),
+                              (1, "consecutive=8", "consecutive=3"),
+                              (5, "handoff=wait-only", "handoff=none"),
+                              (5, "elapsedMs=190", "elapsedMs=20"),
+                              (5, "engineFrames=4", "engineFrames=2"),
+                              (5, "present=103", "present=100"),
+                              (6, "nativeFrame=51", "nativeFrame=52")):
+            wrong = ROWS.copy()
+            wrong[row] = wrong[row].replace(old, new)
+            with self.subTest(row=row, old=old), self.assertRaises(ValueError):
+                evidence.records(trace(wrong), NONCE, player_pid=34)
+        with self.assertRaises(ValueError):
+            evidence.records(trace(), NONCE, player_pid=87)
 
     def test_stale_swapped_intervening_and_flat_mirrors(self):
         expected, captures = fixture()

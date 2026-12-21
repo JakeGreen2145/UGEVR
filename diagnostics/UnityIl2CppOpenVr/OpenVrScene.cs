@@ -16,6 +16,8 @@ public sealed class OpenVrScene : MonoBehaviour
     [DllImport(Bridge)] static extern int OpenVrFixtureOpen();
     [DllImport(Bridge)] static extern int OpenVrFixtureEye(int eye, out Optics optics);
     [DllImport(Bridge)] static extern void OpenVrFixtureClose();
+    [DllImport(Bridge)] static extern int OpenVrFixturePresentation([Out] uint[] values, [Out] float[] opacity);
+    [DllImport(Bridge)] static extern int ReadFixtureHandoff(ulong generation, ulong frame);
     [DllImport(Bridge)] static extern IntPtr GetRenderEventFunc();
     [DllImport(Bridge)] static extern void SetEyeTextures(IntPtr left, IntPtr right);
     [DllImport(Bridge)] static extern void SetFrameState(ulong generation, ulong frame);
@@ -44,13 +46,15 @@ public sealed class OpenVrScene : MonoBehaviour
         public int Status, Wait, Left, Right;
     }
 
-    enum Step { Idle, Pose, Submit, Mirror, Drain, Held, Closed }
+    enum Step { Idle, Pose, Submit, Settle, Mirror, Drain, Held, Closed }
     public Camera desktop;
     readonly RenderTexture[] targets = new RenderTexture[2];
     readonly List<RenderTexture> retired = new List<RenderTexture>(4);
     readonly Optics[] optics = new Optics[2];
     readonly float[] sample = new float[12];
     readonly double[] pose = new double[12];
+    readonly uint[] presentation = new uint[6];
+    readonly float[] opacity = new float[2];
     readonly float[] initialPose = new float[12];
     readonly TrackingOrigin origin = new TrackingOrigin();
     Step step;
@@ -60,7 +64,11 @@ public sealed class OpenVrScene : MonoBehaviour
     RenderTexture desktopTarget;
     bool desktopEnabled, opened, armed;
     int desktopId, scene;
-    ulong generation = 1, frame, revision, ticket;
+    ulong generation = 1, frame, nativeFrame, revision, ticket;
+    bool warming, handoff;
+    int warmupFirstMs, warmupPairs, consecutiveReady, settledEngineFrame;
+    int settledStartMs, settledCaptureMs;
+    uint previousPresentation;
     IntPtr callback;
     Thread writer;
     int writeResult;
@@ -141,7 +149,7 @@ public sealed class OpenVrScene : MonoBehaviour
                 Require(OpenVrFixtureEye(i, out optics[i]) == 1, "missing eye calibration");
                 CheckOptics(optics[i], i);
             }
-            deadline = Time.realtimeSinceStartup + 25;
+            deadline = Time.realtimeSinceStartup + 40;
             Record("host unity=2019.4.31f1 backend=IL2CPP pipeline=Built-in api=D3D11 runtime=OpenVR nonce={0}", argv[12]);
             Arm();
         } catch (Exception error) { Fail(error); }
@@ -184,21 +192,25 @@ public sealed class OpenVrScene : MonoBehaviour
         Require(left != IntPtr.Zero && right != IntPtr.Zero && left != right, "invalid eye identities");
         armed = true;
         SetEyeTextures(left, right);
+        warming = true;
+        warmupFirstMs = NowMs();
+        warmupPairs = consecutiveReady = 0;
         BeginPair();
     }
 
     void BeginPair()
     {
-        frame++;
-        SetFrameState(generation, frame);
+        nativeFrame++;
+        if (!warming) frame++;
+        SetFrameState(generation, nativeFrame);
         GL.IssuePluginEvent(callback, 0);
         step = Step.Pose;
     }
 
     void Render()
     {
-        Require(ReadFixturePose(generation, frame, sample, 12) == 1, "invalid original render pose");
-        if (frame == 1) Array.Copy(sample, initialPose, sample.Length);
+        Require(ReadFixturePose(generation, nativeFrame, sample, 12) == 1, "invalid original render pose");
+        if (nativeFrame == 1) Array.Copy(sample, initialPose, sample.Length);
         for (int i = 0; i < pose.Length; ++i) {
             Require(Near(sample[i], initialPose[i], .001f), "nonstationary simulator pose");
             pose[i] = sample[i];
@@ -216,7 +228,10 @@ public sealed class OpenVrScene : MonoBehaviour
                 eye.rect = new Rect(0, 0, 1, 1);
                 eye.clearFlags = CameraClearFlags.SolidColor;
                 float code = (.1f + .14f * ((int)frame - 1));
-                eye.backgroundColor = i == 0 ? new Color(.9f, code, .04f) : new Color(.04f, code, .9f);
+                // Purple warmup traffic cannot satisfy either authored eye code.
+                eye.backgroundColor = warming ? new Color(generation == 1 ? .74f : .9f, (warmupPairs + 1) / 256f,
+                        generation == 1 ? .9f : .74f) :
+                    i == 0 ? new Color(.9f, code, .04f) : new Color(.04f, code, .9f);
                 var view = TrackingMath.ComposeEye(game, head, optics[i].Pose(), origin, 1, true);
                 var p = view.Position;
                 var q = view.Rotation;
@@ -242,7 +257,7 @@ public sealed class OpenVrScene : MonoBehaviour
     {
         string name = frame.ToString(CultureInfo.InvariantCulture);
         ticket = BeginDeferredMirrorCapture(Path.Combine(capture, name + "-L.bmp"),
-            Path.Combine(capture, name + "-R.bmp"), generation, frame);
+            Path.Combine(capture, name + "-R.bmp"), generation, nativeFrame);
         Require(ticket > 0, "mirror capture refused");
         GL.IssuePluginEvent(callback, 2);
         var owned = ticket;
@@ -250,6 +265,64 @@ public sealed class OpenVrScene : MonoBehaviour
         writer.IsBackground = true;
         writer.Start();
         step = Step.Mirror;
+    }
+
+    static int NowMs() { return (int)(Time.realtimeSinceStartup * 1000); }
+
+    bool InFocus()
+    {
+        return OpenVrFixturePresentation(presentation, opacity) == 1 && presentation[0] != 0 &&
+            presentation[0] == presentation[1] && presentation[0] == presentation[2] && presentation[5] == 1 &&
+            presentation[3] != 0 && opacity[0] >= 0 && opacity[0] <= .01f && opacity[1] >= 0 && opacity[1] <= .01f;
+    }
+
+    void AfterWarmupPair()
+    {
+        warmupPairs++;
+        bool focused = InFocus();
+        consecutiveReady = focused ? consecutiveReady + 1 : 0;
+        int elapsed = NowMs() - warmupFirstMs;
+        if (warmupPairs >= (generation == 1 ? 24 : 8) && elapsed >= (generation == 1 ? 1800 : 400) &&
+            consecutiveReady >= 4) {
+            warming = false;
+            Record("warmup generation={0} pairs={1} nativeFrame={2} elapsedMs={3} focus={4} renderer={5} consecutive={6}",
+                generation, warmupPairs, nativeFrame, elapsed, presentation[1], presentation[2], consecutiveReady);
+        } else {
+            Require(warmupPairs < 240 && elapsed < 10000, "compositor warmup could not acquire stable focus");
+        }
+        BeginPair();
+    }
+
+    void StartSettling()
+    {
+        Require(InFocus(), "compositor focus lost before handoff");
+        previousPresentation = presentation[3];
+        handoff = false;
+        settledStartMs = NowMs();
+        GL.IssuePluginEvent(callback, 4);
+        step = Step.Settle;
+    }
+
+    void Settle()
+    {
+        int now = NowMs();
+        Require(now - settledStartMs < 2500, "compositor did not present settled scene");
+        int result = ReadFixtureHandoff(generation, nativeFrame);
+        Require(result >= 0, "compositor wait-only handoff failed");
+        if (result == 0) return;
+        if (!handoff) {
+            handoff = true;
+            settledCaptureMs = now;
+            settledEngineFrame = Time.frameCount;
+        }
+        if (now - settledCaptureMs < 180 || Time.frameCount - settledEngineFrame < 3 ||
+            !InFocus() || presentation[3] <= previousPresentation || presentation[4] == 0) return;
+        Record("settled generation={0} frame={1} nativeFrame={2} handoff=wait-only elapsedMs={3} engineFrames={4} " +
+            "priorPresent={5} present={6} presents={7} focus={8} renderer={9}",
+            generation, frame, nativeFrame, now - settledCaptureMs, Time.frameCount - settledEngineFrame,
+            previousPresentation, presentation[3], presentation[4], presentation[1], presentation[2]);
+        previousPresentation = presentation[3];
+        Capture();
     }
 
     void LateUpdate()
@@ -262,21 +335,30 @@ public sealed class OpenVrScene : MonoBehaviour
             uint size = (uint)Marshal.SizeOf(typeof(Diagnostics));
             Require(GetNativeFrameDiagnostics(out d, size) == 1 && d.Size == size && d.Version == 1 &&
                 d.Rejected == 0, "bridge diagnostic refusal");
-            if (step == Step.Pose && d.PoseGeneration == generation && d.PoseFrame == frame) {
+            if (step == Step.Pose && d.PoseGeneration == generation && d.PoseFrame == nativeFrame) {
                 Require(d.Wait == 0 && d.Status == 0 && d.Revision > 0 && (revision == 0 || revision == d.Revision),
                     "pose acknowledgement changed");
                 revision = d.Revision;
                 Render();
-            } else if (step == Step.Submit && d.SubmitGeneration == generation && d.SubmitFrame == frame) {
-                Require(d.Status == 0 && d.Left == 0 && d.Right == 0 && d.Pairs == frame && d.Revision == revision,
+            } else if (step == Step.Submit && d.SubmitGeneration == generation && d.SubmitFrame == nativeFrame) {
+                Require(d.Status == 0 && d.Left == 0 && d.Right == 0 && d.Pairs == nativeFrame && d.Revision == revision,
                     "two-eye submit acknowledgement failed");
-                Record("pair generation={0} frame={1} revision={2} left=0 right=0", generation, frame, revision);
-                if (frame % 3 == 0) Capture(); else BeginPair();
+                if (warming) {
+                    AfterWarmupPair();
+                } else {
+                    Record("pair generation={0} frame={1} nativeFrame={2} revision={3} left=0 right=0",
+                        generation, frame, nativeFrame, revision);
+                    if (frame % 3 == 0) StartSettling(); else BeginPair();
+                }
+            } else if (step == Step.Settle) {
+                Settle();
             } else if (step == Step.Mirror && writer.Join(0)) {
                 writer = null;
                 Require(writeResult == 0 && d.Status == 0 && d.SubmitGeneration == generation &&
-                    d.SubmitFrame == frame && d.Pairs == frame && d.Revision == revision, "mirror association changed");
-                Record("mirror generation={0} frame={1} revision={2} ticket={3}", generation, frame, revision, ticket);
+                    d.SubmitFrame == nativeFrame && d.Pairs == nativeFrame && d.Revision == revision &&
+                    InFocus() && presentation[3] >= previousPresentation, "mirror association or focus changed");
+                Record("mirror generation={0} frame={1} nativeFrame={2} revision={3} ticket={4} present={5}",
+                    generation, frame, nativeFrame, revision, ticket, presentation[3]);
                 GL.IssuePluginEvent(callback, 3);
                 step = Step.Drain;
             } else if (step == Step.Drain && d.Drained == generation) {
@@ -286,7 +368,7 @@ public sealed class OpenVrScene : MonoBehaviour
                     retired.Add(targets[i]);
                     targets[i] = null;
                 }
-                Record("drain generation={0} frame={1} revision={2}", generation, frame, d.Revision);
+                Record("drain generation={0} frame={1} nativeFrame={2} revision={3}", generation, frame, nativeFrame, d.Revision);
                 if (generation == 1) {
                     generation++;
                     revision = 0;

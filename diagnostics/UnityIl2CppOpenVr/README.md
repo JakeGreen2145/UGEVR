@@ -42,3 +42,20 @@ limited to the parallel simulator, pipeline and native bridges it used.
 
 No external OpenXR, physical headset, installed game, or other render
 pipeline is qualified by this fixture.
+
+## Compositor readiness
+
+The short first run submitted valid eye textures while SteamVR was still
+transitioning the scene. This successor streams a separate colored warmup
+before both stereo generations. It requires the fixture PID to own focus
+and the last rendered frame, four focused observations, no reported grid
+or foreground fade and a minimum warmup time. Warmup output is visually
+distinct from either scored eye. Each scored pair keeps the original
+frame-specific eye colors.
+
+At logical pairs 3 and 6 the fixture asks the render thread for one
+WaitGetPoses-only handoff. It submits no intervening frame. Capture waits
+for an advancing compositor timing record, a presentation, at least three
+engine frames and 180 milliseconds of settling. It rechecks focus after
+readback. These checks do not substitute for decoding distinct frame codes
+and signed stereo geometry in both original compositor mirrors.

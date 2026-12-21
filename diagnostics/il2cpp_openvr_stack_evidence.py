@@ -50,31 +50,56 @@ def save(path, value):
         out.write("\n")
 
 
-def records(log, nonce):
+def records(log, nonce, *, player_pid=None):
     require(type(nonce) is str and re.fullmatch(r"[a-f0-9]{32}", nonce), "Invalid run nonce")
     rows = [line.removeprefix(PREFIX) for line in log.splitlines() if line.startswith(PREFIX)]
     host = ("host unity=2019.4.31f1 backend=IL2CPP pipeline=Built-in api=D3D11 "
             f"runtime=OpenVR nonce={nonce}")
-    require(len(rows) == 12 and rows[0] == host and rows[-1] == "closed restored=yes",
-            "Missing original host, stereo, or terminal records")
-    index, drain_revision, prior_ticket = 1, 0, 0
+    require(len(rows) == 16 and rows[0] == host and rows[-1] == "closed restored=yes",
+            "Missing original host, warmup, settle, or terminal records")
+    index, drain_revision, prior_ticket, native_frame, previous_present = 1, 0, 0, 0, 0
     captures = []
     for generation in (1, 2):
+        row = re.fullmatch(rf"warmup generation={generation} pairs=([1-9]\d*) nativeFrame=([1-9]\d*) "
+                           r"elapsedMs=([1-9]\d*) focus=([1-9]\d*) renderer=([1-9]\d*) consecutive=([1-9]\d*)",
+                           rows[index])
+        require(row is not None, "Missing compositor warmup")
+        warmup, end_frame, elapsed, focus, renderer, steady = map(int, row.groups())
+        if player_pid is None:
+            player_pid = focus
+        require(type(player_pid) is int and 1 <= player_pid < 2**31 and focus == renderer == player_pid and
+                (24 if generation == 1 else 8) <= warmup <= 240 and end_frame == native_frame + warmup and
+                (1800 if generation == 1 else 400) <= elapsed < 10000 and 4 <= steady <= warmup,
+                "Invalid warmed compositor focus or native frame continuity")
+        native_frame = end_frame
+        index += 1
         revision = None
         for frame in range(generation * 3 - 2, generation * 3 + 1):
-            row = re.fullmatch(rf"pair generation={generation} frame={frame} revision=([1-9]\d*) left=0 right=0",
-                               rows[index])
+            native_frame += 1
+            row = re.fullmatch(rf"pair generation={generation} frame={frame} nativeFrame={native_frame} "
+                               r"revision=([1-9]\d*) left=0 right=0", rows[index])
             require(row is not None, "Invalid, reordered or partial stereo submit")
             seen = int(row[1])
             require(seen > drain_revision and (revision is None or seen == revision), "Changed eye storage")
             revision = seen
             index += 1
-        row = re.fullmatch(rf"mirror generation={generation} frame={frame} revision={revision} ticket=([1-9]\d*)",
-                           rows[index])
-        require(row is not None and int(row[1]) > prior_ticket, "Unbound mirror capture")
-        prior_ticket = int(row[1])
-        captures.append(dict(generation=generation, frame=frame, revision=revision, ticket=prior_ticket))
-        row = re.fullmatch(rf"drain generation={generation} frame={frame} revision=([1-9]\d*)", rows[index + 1])
+        row = re.fullmatch(rf"settled generation={generation} frame={frame} nativeFrame={native_frame} handoff=wait-only "
+                           r"elapsedMs=([1-9]\d*) engineFrames=([1-9]\d*) priorPresent=([1-9]\d*) "
+                           r"present=([1-9]\d*) presents=([1-9]\d*) "
+                           rf"focus={player_pid} renderer={player_pid}", rows[index])
+        require(row is not None, "Missing wait-only compositor settle")
+        elapsed, engine_frames, before, presented, _ = map(int, row.groups())
+        require(180 <= elapsed < 2500 and engine_frames >= 3 and previous_present < before < presented,
+                "Compositor did not advance after the exact handoff")
+        index += 1
+        row = re.fullmatch(rf"mirror generation={generation} frame={frame} nativeFrame={native_frame} revision={revision} "
+                           r"ticket=([1-9]\d*) present=([1-9]\d*)", rows[index])
+        require(row is not None and int(row[1]) > prior_ticket and int(row[2]) >= presented, "Unbound mirror capture")
+        prior_ticket, previous_present = map(int, row.groups())
+        captures.append(dict(generation=generation, frame=frame, revision=revision, ticket=prior_ticket,
+                             nativeFrame=native_frame, present=previous_present))
+        row = re.fullmatch(rf"drain generation={generation} frame={frame} nativeFrame={native_frame} revision=([1-9]\d*)",
+                           rows[index + 1])
         require(row is not None and int(row[1]) == revision + 1, "Invalid native bridge drain")
         drain_revision = int(row[1])
         index += 2
@@ -396,7 +421,7 @@ def replay(base, *, receipt_sha256):
     require(re.search(r"^Initialize engine version: 2019\.4\.31f1 \(bd5abf232a62\)", log, re.M) and
             re.search(r"^Direct3D:\s+Version:\s+Direct3D 11\.", log, re.M) and "Mono path[0]" not in log,
             "Missing effective AOT/D3D11 player observations")
-    expected = records(log, nonce)
+    expected = records(log, nonce, player_pid=pid)
     evidence = json_object(loaded["mirror-metrics.json"])
     metrics = pixels(evidence["captures"], expected)
     require(evidence["metrics"] == metrics, "Changed mirror metrics")

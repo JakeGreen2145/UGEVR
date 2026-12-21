@@ -48,6 +48,25 @@ extern "C" __declspec(dllexport) int OpenVrFixtureEye(int eye, Eye* output)
     return 1;
 }
 
+extern "C" __declspec(dllexport) int OpenVrFixturePresentation(uint32_t* values, float* opacity)
+{
+    if (!opened || !values || !opacity) return 0;
+    auto* compositor = vr::VRCompositor();
+    if (!compositor) return 0;
+    vr::Compositor_FrameTiming timing{};
+    timing.m_nSize = sizeof(timing);
+    if (!compositor->GetFrameTiming(&timing)) return 0;
+    values[0] = GetCurrentProcessId();
+    values[1] = compositor->GetCurrentSceneFocusProcess();
+    values[2] = compositor->GetLastFrameRenderer();
+    values[3] = timing.m_nFrameIndex;
+    values[4] = timing.m_nNumFramePresents;
+    values[5] = compositor->CanRenderScene() ? 1 : 0;
+    opacity[0] = compositor->GetCurrentGridAlpha();
+    opacity[1] = compositor->GetCurrentFadeColor().a;
+    return 1;
+}
+
 extern "C" __declspec(dllexport) void OpenVrFixtureClose()
 {
     if (!opened) return;

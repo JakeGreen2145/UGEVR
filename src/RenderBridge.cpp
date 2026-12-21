@@ -74,6 +74,8 @@ static uint64_t lastWaitGeneration{}, lastWaitFrame{};
 static bool requestedValid{}, poseReady{};
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
 static float fixturePose[12]{};
+static uint64_t fixtureHandoffGeneration{}, fixtureHandoffFrame{};
+static int fixtureHandoffError=BridgeNotReady;
 #endif
 static std::condition_variable poseCompletion;
 static DWORD renderThread{};
@@ -212,6 +214,11 @@ EXPORT int WaitForPoseCompletion(uint64_t generation,uint64_t frame,int timeoutM
     return current() && completed();
 }
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
+EXPORT int ReadFixtureHandoff(uint64_t generation,uint64_t frame) {
+    std::lock_guard<std::mutex> lock(stateMutex);
+    if(fixtureHandoffGeneration!=generation || fixtureHandoffFrame!=frame) return 0;
+    return fixtureHandoffError==0 ? 1 : -1;
+}
 EXPORT int ReadFixturePose(uint64_t generation,uint64_t frame,float* output,uint32_t count) {
     std::lock_guard<std::mutex> lock(stateMutex);
     if(!output || count!=12 || !requestedValid || !poseReady || generation!=waitedGeneration ||
@@ -403,7 +410,12 @@ static void CaptureMirror(Runtime& runtime) {
 }
 static void __stdcall RenderEvent(int eventId) {
     std::unique_lock<std::mutex> lock(stateMutex);
-    if(eventId<0 || eventId>3) { Reject(BridgeUnknownEvent); return; }
+#ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
+    constexpr int finalEvent=4;
+#else
+    constexpr int finalEvent=3;
+#endif
+    if(eventId<0 || eventId>finalEvent) { Reject(BridgeUnknownEvent); return; }
     const DWORD thread=GetCurrentThreadId();
     if(renderThread && renderThread!=thread) { Reject(BridgeWrongRenderThread); return; }
     renderThread=thread;
@@ -468,6 +480,32 @@ static void __stdcall RenderEvent(int eventId) {
 #endif
         poseReady=true; diag.status=BridgeOk; return;
     }
+#ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
+    if(eventId==4) {
+        const auto generation=diag.generation, frame=diag.frame, revision=diag.textureRevision;
+        if(diag.completedSubmitGeneration!=generation || diag.completedSubmitFrame!=frame ||
+           diag.status!=BridgeOk || diag.leftSubmitError || diag.rightSubmitError ||
+           (fixtureHandoffGeneration==generation && fixtureHandoffFrame==frame)) {
+            Reject(BridgeStaleFrame); return;
+        }
+        // Explicitly yield the previous companion presentation using the next
+        // runtime wait. The fixture never submits into this new runtime frame.
+        vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount]{};
+        lock.unlock();
+        const int result=runtime.Wait(poses);
+        lock.lock();
+        if(diag.generation!=generation || diag.frame!=frame || diag.textureRevision!=revision || !requestedValid) {
+            Reject(BridgeStaleFrame); return;
+        }
+        fixtureHandoffGeneration=generation;
+        fixtureHandoffFrame=frame;
+        fixtureHandoffError=result;
+        if(result!=0) Reject(result);
+        return;
+    }
+    if(eventId==2 && (fixtureHandoffGeneration!=diag.generation || fixtureHandoffFrame!=diag.frame ||
+                      fixtureHandoffError!=0)) { Reject(BridgeStaleFrame); return; }
+#endif
     if(eventId==2) { CaptureMirror(runtime); return; }
     if(!poseReady || waitedGeneration!=diag.generation || waitedFrame!=diag.frame || waitedRevision!=diag.textureRevision) { Reject(BridgeStaleFrame); return; }
     // Consume even a partially failed pair. Retrying one eye under this pose
