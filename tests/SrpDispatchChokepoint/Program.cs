@@ -60,6 +60,7 @@ static class Program
         public static event Action<FakeScriptableRenderContext, List<FakeCamera>> endContextRendering;
         public static event Action<FakeScriptableRenderContext, FakeCamera> beginCameraRendering;
         public static event Action<FakeScriptableRenderContext, FakeCamera> endCameraRendering;
+        public static event Action activeRenderPipelineTypeChanged;
 
         public static void FireContextBegin(FakeScriptableRenderContext ctx, List<FakeCamera> cams)
             => beginContextRendering?.Invoke(ctx, cams);
@@ -69,10 +70,15 @@ static class Program
             => beginCameraRendering?.Invoke(ctx, cam);
         public static void FireCameraEnd(FakeScriptableRenderContext ctx, FakeCamera cam)
             => endCameraRendering?.Invoke(ctx, cam);
+        public static void FirePipelineTypeChanged()
+            => activeRenderPipelineTypeChanged?.Invoke();
 
-        public static bool HasAnySubscribers =>
+        public static bool HasRenderCallbacks =>
             beginContextRendering != null || endContextRendering != null ||
             beginCameraRendering != null || endCameraRendering != null;
+
+        public static bool HasAnySubscribers =>
+            HasRenderCallbacks || activeRenderPipelineTypeChanged != null;
     }
 
     // Unity 2019-2022 style RenderPipelineManager (frame array callbacks + camera callbacks)
@@ -132,7 +138,8 @@ static class Program
             choke.SetListener(e => events.Add(e));
             choke.Attach();
 
-            Assert(!FakeUnity6RenderPipelineManager.HasAnySubscribers, "Built-in must not subscribe SRP events");
+            Assert(!FakeUnity6RenderPipelineManager.HasRenderCallbacks, "Built-in must not subscribe SRP render callbacks");
+            Assert(FakeUnity6RenderPipelineManager.HasAnySubscribers, "Built-in still listens to activeRenderPipelineTypeChanged");
             Assert(FakeCamera.onPreRender != null && FakeCamera.onPostRender != null, "Built-in subscribed Camera callbacks");
 
             var cam = new FakeCamera { Name = "Main" };
@@ -207,10 +214,11 @@ static class Program
             FakeGraphicsSettings.currentRenderPipeline = moon;
             Assert(choke.RefreshDescriptor() && choke.Descriptor.Kind == RenderPipelineKind.CustomSrp, "MoonSRP swap");
 
-            // Hot-swap back to Built-in: hooks must migrate cleanly from SRP to Camera.onPreRender/onPostRender
+            // Hot-swap back to Built-in via activeRenderPipelineTypeChanged (no manual RefreshDescriptor, no old SRP callbacks)
             FakeGraphicsSettings.currentRenderPipeline = null;
-            Assert(choke.RefreshDescriptor() && choke.Descriptor.Kind == RenderPipelineKind.BuiltIn, "Built-in swap");
-            Assert(!FakeUnity6RenderPipelineManager.HasAnySubscribers, "SRP hooks detached after swap to Built-in");
+            FakeUnity6RenderPipelineManager.FirePipelineTypeChanged();
+            Assert(choke.Descriptor.Kind == RenderPipelineKind.BuiltIn, "Built-in swap via activeRenderPipelineTypeChanged");
+            Assert(!FakeUnity6RenderPipelineManager.HasRenderCallbacks, "SRP render hooks detached after swap to Built-in");
             Assert(FakeCamera.onPreRender != null, "Built-in hooks attached after swap");
         }
 
@@ -325,15 +333,106 @@ static class Program
         }
     }
 
+    static void TestAutomaticBuiltInSrpRecoveryWithoutOldCallbacks()
+    {
+        FakeCamera.ResetCallbacks();
+        FakeGraphicsSettings.currentRenderPipeline = null;
+        var events = new List<SrpDispatchEvent>();
+
+        using (var choke = new SrpDispatchChokepoint(new SrpBindingTargets
+        {
+            GraphicsSettingsType = typeof(FakeGraphicsSettings),
+            RenderPipelineManagerType = typeof(FakeUnity6RenderPipelineManager),
+            CameraType = typeof(FakeCamera)
+        }))
+        {
+            Assert(choke.HasPipelineTypeChangedEvent, "Unity 6 exposes activeRenderPipelineTypeChanged");
+            choke.SetListener(e => events.Add(e));
+            choke.Attach();
+
+            // Built-in -> URP switch: old Built-in callbacks NEVER fire again, and caller does NOT call RefreshDescriptor().
+            var urp = new UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset();
+            FakeGraphicsSettings.currentRenderPipeline = urp;
+            FakeUnity6RenderPipelineManager.FirePipelineTypeChanged();
+
+            Assert(FakeCamera.onPreRender == null && FakeCamera.onPostRender == null, "Built-in hooks detached automatically");
+            Assert(FakeUnity6RenderPipelineManager.HasRenderCallbacks, "SRP hooks attached automatically");
+
+            var ctx = new FakeScriptableRenderContext { NativePtr = new IntPtr(0xCAFE) };
+            var cam = new FakeCamera { Name = "Main" };
+            FakeUnity6RenderPipelineManager.FireCameraBegin(ctx, cam);
+            FakeUnity6RenderPipelineManager.FireCameraEnd(ctx, cam);
+            Assert(events.Count == 2 && events[0].PipelineKind == RenderPipelineKind.Universal, "URP events delivered after automatic switch");
+
+            // URP -> Built-in switch: old SRP callbacks NEVER fire again, and caller does NOT call RefreshDescriptor().
+            FakeGraphicsSettings.currentRenderPipeline = null;
+            FakeUnity6RenderPipelineManager.FirePipelineTypeChanged();
+
+            Assert(!FakeUnity6RenderPipelineManager.HasRenderCallbacks, "SRP render hooks detached automatically");
+            Assert(FakeCamera.onPreRender != null && FakeCamera.onPostRender != null, "Built-in hooks re-attached automatically");
+
+            FakeCamera.onPreRender(cam);
+            FakeCamera.onPostRender(cam);
+            Assert(events.Count == 4 && events[2].PipelineKind == RenderPipelineKind.BuiltIn, "Built-in events delivered after automatic switch back");
+        }
+
+        Assert(!FakeUnity6RenderPipelineManager.HasAnySubscribers, "All hooks including activeRenderPipelineTypeChanged detached on Dispose");
+    }
+
+    static void TestPollPipelineChangeFallbackWhenEventAbsent()
+    {
+        FakeCamera.ResetCallbacks();
+        FakeLegacyGraphicsSettings.renderPipelineAsset = null;
+        var events = new List<SrpDispatchEvent>();
+
+        using (var choke = new SrpDispatchChokepoint(new SrpBindingTargets
+        {
+            GraphicsSettingsType = typeof(FakeLegacyGraphicsSettings),
+            RenderPipelineManagerType = typeof(FakeUnity2019RenderPipelineManager),
+            CameraType = typeof(FakeCamera)
+        }))
+        {
+            Assert(!choke.HasPipelineTypeChangedEvent, "Unity 2019 has no activeRenderPipelineTypeChanged");
+            choke.SetListener(e => events.Add(e));
+            choke.Attach();
+
+            // Built-in -> Custom SRP switch without firing old Built-in callbacks; recovered via PollPipelineChange().
+            var pine = new PineDraw.PineRenderPipelineAsset();
+            FakeLegacyGraphicsSettings.renderPipelineAsset = pine;
+            Assert(choke.PollPipelineChange(), "PollPipelineChange detected Built-in -> CustomSrp");
+            Assert(!choke.PollPipelineChange(), "Second poll with unchanged asset returns false");
+            Assert(FakeCamera.onPreRender == null && FakeUnity2019RenderPipelineManager.HasAnySubscribers, "Hooks migrated to 2019 SRP");
+
+            var ctx = new FakeScriptableRenderContext();
+            var cam = new FakeCamera { Name = "Eye" };
+            FakeUnity2019RenderPipelineManager.FireCameraBegin(ctx, cam);
+            FakeUnity2019RenderPipelineManager.FireCameraEnd(ctx, cam);
+            Assert(events.Count == 2 && events[0].PipelineKind == RenderPipelineKind.CustomSrp, "CustomSrp events received");
+
+            // Verify 0 B allocation on steady-state PollPipelineChange()
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1000; ++i)
+            {
+                if (choke.PollPipelineChange()) throw new InvalidOperationException("Unexpected change");
+            }
+            long after = GC.GetAllocatedBytesForCurrentThread();
+            Assert(after == before, "Expected 0 B allocated in PollPipelineChange(), got " + (after - before));
+        }
+
+        Assert(!FakeUnity2019RenderPipelineManager.HasAnySubscribers, "2019 hooks detached");
+    }
+
     static int Main()
     {
         TestClassifier();
         TestBuiltInDispatch();
         TestUnity6UrpHdrpAndCustomSrpHotSwap();
+        TestAutomaticBuiltInSrpRecoveryWithoutOldCallbacks();
         TestUnity2019FrameArrayAndLegacyProperty();
+        TestPollPipelineChangeFallbackWhenEventAbsent();
         TestExceptionIsolation();
         TestZeroAllocationHotPath();
-        Console.WriteLine("SrpDispatchChokepoint tests passed (all 4 pipelines + hot-swap + 0 B hot-path allocations).");
+        Console.WriteLine("SrpDispatchChokepoint tests passed (all 4 pipelines + automatic Built-in<->SRP recovery + 0 B hot-path allocations).");
         return 0;
     }
 }

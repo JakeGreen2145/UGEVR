@@ -58,6 +58,7 @@ namespace Ugevr
         public bool HasCameraCallbacks { get; }
         public bool HasContextCallbacks { get; }
         public bool HasFrameCallbacks { get; }
+        public bool HasPipelineTypeChangedEvent { get; }
 
         public SrpPipelineDescriptor(
             RenderPipelineKind kind,
@@ -66,7 +67,8 @@ namespace Ugevr
             bool usesScriptableRenderContext,
             bool hasCameraCallbacks,
             bool hasContextCallbacks,
-            bool hasFrameCallbacks)
+            bool hasFrameCallbacks,
+            bool hasPipelineTypeChangedEvent = false)
         {
             Kind = kind;
             AssetTypeName = assetTypeName;
@@ -75,6 +77,7 @@ namespace Ugevr
             HasCameraCallbacks = hasCameraCallbacks;
             HasContextCallbacks = hasContextCallbacks;
             HasFrameCallbacks = hasFrameCallbacks;
+            HasPipelineTypeChangedEvent = hasPipelineTypeChangedEvent;
         }
     }
 
@@ -154,11 +157,13 @@ namespace Ugevr
         readonly Action addSrpFrameEnd, removeSrpFrameEnd;
         readonly Action addBuiltInPreRender, removeBuiltInPreRender;
         readonly Action addBuiltInPostRender, removeBuiltInPostRender;
+        readonly Action addPipelineTypeChanged, removePipelineTypeChanged;
 
         readonly bool hasSrpCameraHooks;
         readonly bool hasSrpContextHooks;
         readonly bool hasSrpFrameHooks;
         readonly bool hasBuiltInHooks;
+        readonly bool hasPipelineTypeChangedHook;
 
         Action<SrpDispatchEvent> listener;
         Action<Exception> faultListener;
@@ -169,6 +174,7 @@ namespace Ugevr
         bool attached;
         bool attachedSrp;
         bool attachedBuiltIn;
+        bool attachedPipelineTypeChanged;
         bool disposed;
 
         long sequence;
@@ -190,6 +196,7 @@ namespace Ugevr
         }
 
         public bool IsAttached => attached;
+        public bool HasPipelineTypeChangedEvent => hasPipelineTypeChangedHook;
         public long EventCount => sequence;
         public int ActiveDepth => activeDepth;
         public int MaxObservedDepth => maxObservedDepth;
@@ -248,6 +255,11 @@ namespace Ugevr
                         out addSrpFrameEnd,
                         out removeSrpFrameEnd);
                 }
+
+                hasPipelineTypeChangedHook = TryBindPipelineTypeChanged(
+                    targets.RenderPipelineManagerType,
+                    out addPipelineTypeChanged,
+                    out removePipelineTypeChanged);
             }
 
             if (targets.CameraType != null)
@@ -288,7 +300,8 @@ namespace Ugevr
                 isSrp,
                 isSrp ? hasSrpCameraHooks : hasBuiltInHooks,
                 isSrp && hasSrpContextHooks,
-                isSrp && hasSrpFrameHooks);
+                isSrp && hasSrpFrameHooks,
+                hasPipelineTypeChangedHook);
 
             if (changed)
             {
@@ -300,12 +313,23 @@ namespace Ugevr
             return changed;
         }
 
+        // Per-frame zero-allocation poll for Unity versions prior to 2021.2 that do not
+        // expose RenderPipelineManager.activeRenderPipelineTypeChanged. Safe to call every
+        // frame regardless of version; returns true if a Built-in <-> SRP or asset swap
+        // occurred and hooks were reconciled.
+        public bool PollPipelineChange()
+        {
+            if (disposed) return false;
+            return RefreshDescriptor();
+        }
+
         public void Attach()
         {
             if (disposed) throw new ObjectDisposedException("SrpDispatchChokepoint");
             RefreshDescriptor();
             if (attached) return;
             attached = true;
+            AttachPipelineTypeChangedHook();
             ReconcileAttachedHooks();
         }
 
@@ -313,6 +337,7 @@ namespace Ugevr
         {
             if (!attached) return;
             attached = false;
+            DetachPipelineTypeChangedHook();
             DetachSrpHooks();
             DetachBuiltInHooks();
             activeDepth = 0;
@@ -381,6 +406,40 @@ namespace Ugevr
             {
                 removeSrpFrameEnd();
                 removeSrpFrameBegin();
+            }
+        }
+
+        void AttachPipelineTypeChangedHook()
+        {
+            if (attachedPipelineTypeChanged || !hasPipelineTypeChangedHook) return;
+            addPipelineTypeChanged();
+            attachedPipelineTypeChanged = true;
+        }
+
+        void DetachPipelineTypeChangedHook()
+        {
+            if (!attachedPipelineTypeChanged) return;
+            attachedPipelineTypeChanged = false;
+            removePipelineTypeChanged();
+        }
+
+        void OnPipelineTypeChanged()
+        {
+            if (!attached || disposed) return;
+            try
+            {
+                RefreshDescriptor();
+            }
+            catch (Exception ex)
+            {
+                ++faultCount;
+                lastException = ex;
+                var onFault = faultListener;
+                if (onFault != null)
+                {
+                    try { onFault(ex); }
+                    catch { }
+                }
             }
         }
 
@@ -614,6 +673,25 @@ namespace Ugevr
             if (handlerType == typeof(Action<TContext, TCamera[]>))
                 return callback;
             return Delegate.CreateDelegate(handlerType, callback.Target, callback.Method);
+        }
+
+        bool TryBindPipelineTypeChanged(
+            Type managerType,
+            out Action add,
+            out Action remove)
+        {
+            add = remove = null;
+            var ev = managerType.GetEvent("activeRenderPipelineTypeChanged", BindingFlags.Static | BindingFlags.Public);
+            if (ev == null) return false;
+            var invoke = ev.EventHandlerType.GetMethod("Invoke");
+            if (invoke == null || invoke.GetParameters().Length != 0) return false;
+
+            Action handler = OnPipelineTypeChanged;
+            Delegate typed = ev.EventHandlerType == typeof(Action)
+                ? (Delegate)handler
+                : Delegate.CreateDelegate(ev.EventHandlerType, handler.Target, handler.Method);
+            SrpReflection.BindStaticEvent(ev, typed, out add, out remove);
+            return true;
         }
 
         bool TryBindBuiltInCameraPair(
