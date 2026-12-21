@@ -49,6 +49,11 @@ static class RewiredRuntimeChecks
         check(active.Complete && active.Reason=="source_expired_or_clock_invalid" && !healthy.NeedsCleanup && active.AddAttempts==1 && active.RemoveAttempts==1,"A resumed policy preserves expiry and removes only its owned resources without extending the deadline or creating another window");
         Rewired.ReInput.Reset();clock=0;var owner=new Rewired.InputManager_Base();healthy=new PublicOwnedRewiredInput(typeof(Rewired.ReInput).Assembly,owner,()=>clock,()=>true,false);healthy.Add();healthy.SetDesired(.6,0,.7,1);clock=.1;Rewired.ReInput.Pulse();var retained=Rewired.ReInput.controllers.CustomControllers[0];Rewired.ReInput.Reset();clock=.2;healthy.Remove();
         check(healthy.NeedsCleanup && healthy.CleanupStatus=="neutral_release_unconfirmed" && retained.Values[2]>.6 && Rewired.ReInput.Data.Definitions.Count==0,"Teardown checks current public context even when no later policy/monitor tick occurred after reset");
+        Rewired.ReInput.Reset();clock=0;var nullTailAdapter=new PublicOwnedRewiredInput(typeof(Rewired.ReInput).Assembly,new Rewired.InputManager_Base(),()=>clock,()=>true,false);var nullTailPolicy=new RewiredInputDiagnostic(()=>nullTailAdapter,15,.2,"refuse");nullTailPolicy.Tick(true,true,1,Sample(),0);
+        clock=.05;Rewired.ReInput.Pulse();
+        Rewired.ReInput.controllers.CustomControllers.Add(null);
+        clock=.08;nullTailPolicy.Tick(true,true,1,Sample(),clock);
+        check(nullTailPolicy.Complete && nullTailPolicy.Failure!=null && nullTailPolicy.Failure.Category=="public_context_read_failed","CustomControllers containing a null entry after the owned controller is rejected by CheckCurrentContext");
         Rewired.ReInput.Reset();
     }
 }
