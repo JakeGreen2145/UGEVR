@@ -1,8 +1,9 @@
 import json
 import unittest
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 
 from diagnostics.steamxr_child_environment import MANIFEST, readiness, staged_environment
+from diagnostics.steamxr_evidence import VALVE
 
 
 class SteamXrChildEnvironmentTests(unittest.TestCase):
@@ -25,6 +26,11 @@ class SteamXrChildEnvironmentTests(unittest.TestCase):
         return staged_environment(
             parent, self.scope, json.dumps(self.registry).encode(), self.manifest, self.provider,
         )
+
+    def test_player_and_launcher_require_the_same_valve_loader_digest(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "diagnostics/UnityDirectSimulator/DirectSimulatorEntry.cs").read_text(encoding="utf-8")
+        self.assertIn(f'SteamLoaderDigest = "{VALVE["loader"].upper()}";', source)
 
     def test_child_only_exact_binding(self):
         parent = {"xr_runtime_json": "ambient", "XR_ENABLE_API_LAYERS": "ambient", "Vr_Override": "ambient", "PATH": "keep"}
