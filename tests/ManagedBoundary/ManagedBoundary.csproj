@@ -123,5 +123,7 @@
     <Compile Include="../../src/SrpCoordinatorDiagnostics.cs" Link="SrpCoordinatorDiagnostics.cs" />
     <Compile Include="../../src/SrpCoordinatorRuntimeHost.cs" Link="SrpCoordinatorRuntimeHost.cs" />
     <Compile Include="../../src/NativeInputCoordinatorBridge.cs" Link="NativeInputCoordinatorBridge.cs" />
+    <Compile Include="../../src/NativeInputRuntimeHost.cs" Link="NativeInputRuntimeHost.cs" />
+    <Compile Include="../../src/NativeInputOpenVrSource.cs" Link="NativeInputOpenVrSource.cs" />
   </ItemGroup>
 </Project>
