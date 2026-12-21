@@ -7,7 +7,9 @@ namespace ugevr::openxr {
 // Single-use, serialized on one thread, including deferred cleanup.
 class D3D12Instance final {
 public:
-    explicit D3D12Instance(uint64_t& lastGeneration);
+    // Opt-in via UGEVR_OPENXR_DEPTH_HANDOFF=1 (default OFF).
+    [[nodiscard]] static bool IsDepthHandoffEnvEnabled() noexcept;
+    explicit D3D12Instance(uint64_t& lastGeneration, bool requestDepthHandoff = IsDepthHandoffEnvEnabled());
     ~D3D12Instance();
     D3D12Instance(const D3D12Instance&) = delete;
     D3D12Instance& operator=(const D3D12Instance&) = delete;

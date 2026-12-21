@@ -1,6 +1,7 @@
 #pragma once
 #include "OpenXRFrame.h"
 #include "D3D12Transfer.h"
+#include "NativeDepthMotionContract.h"
 #ifndef XR_USE_GRAPHICS_API_D3D12
 #define XR_USE_GRAPHICS_API_D3D12
 #endif
@@ -29,6 +30,26 @@ struct D3D12RunningStereo {
     XrGraphicsBindingD3D12KHR graphics;
     XrEnvironmentBlendMode blend;
     DXGI_FORMAT runtimeFormat = DXGI_FORMAT_UNKNOWN;
+    bool depthExtensionEnabled = false;
+    bool spaceWarpExtensionEnabled = false;
+};
+
+struct D3D12ProjectionExtensions {
+    // Explicit session ownership and current-frame swapchain image release
+    // attestation; EndFrame refuses pNext attachment on any mismatch.
+    XrSession ownerSession = XR_NULL_HANDLE;
+    XrTime frameDisplayTime = 0;
+    bool depthImageReleasedForFrame = false;
+    bool motionImageReleasedForFrame = false;
+    bool enableDepthLayer = false;
+    bool enableSpaceWarp = false;
+    XrSwapchain depthSwapchain = XR_NULL_HANDLE;
+    XrSwapchain motionSwapchain = XR_NULL_HANDLE;
+    XrRect2Di depthRect{};
+    XrRect2Di motionRect{};
+    ugevr::depth::DepthCaptureDescriptor depth[2]{};
+    ugevr::depth::MotionVectorCaptureDescriptor motion[2]{};
+    ugevr::depth::SpaceWarpPoseDelta appSpaceDelta{};
 };
 
 struct D3D12Eyes {
@@ -41,6 +62,9 @@ struct D3D12StereoSource {
     // Borrowed through Finish. Submit eye work on the session queue first. Return {} if the predicted pair is unavailable.
     virtual D3D12Eyes Render(const Frame&, const std::array<XrView, 2>&) noexcept = 0;
     virtual bool IsStaged() const noexcept { return false; }
+    // Opt-in hook for verified depth / SpaceWarp projection layer extensions.
+    // Default returns false (color-only submission).
+    virtual bool FillProjectionExtensions(const Frame&, D3D12ProjectionExtensions&) noexcept { return false; }
 };
 
 // Opt in only after producer completion and exclusive handoff. Both eyes

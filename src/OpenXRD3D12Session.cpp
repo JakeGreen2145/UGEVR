@@ -102,7 +102,8 @@ bool D3D12Session::Collect(XrInstance owner, D3D12SessionStatus& result) noexcep
 }
 
 bool D3D12Session::Create(XrInstance owner, XrSystemId system, ID3D12Device* graphics,
-                          ID3D12CommandQueue* queue, uint32_t width, uint32_t height, DXGI_FORMAT format) {
+                          ID3D12CommandQueue* queue, uint32_t width, uint32_t height, DXGI_FORMAT format,
+                          bool depthExtensionEnabled, bool spaceWarpExtensionEnabled) {
     if (instance || status.stopped || status.reason != D3D12Stage::None) return false;
     if (!owner || !system || !graphics || !queue || !width || !height ||
         width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
@@ -132,6 +133,10 @@ bool D3D12Session::Create(XrInstance owner, XrSystemId system, ID3D12Device* gra
     resources->queue = queue;
     auto& binding = resources->binding;
     binding.blend = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+    binding.depthExtensionEnabled = depthExtensionEnabled;
+    binding.spaceWarpExtensionEnabled = spaceWarpExtensionEnabled;
+    status.depthExtensionEnabled = depthExtensionEnabled;
+    status.spaceWarpExtensionEnabled = spaceWarpExtensionEnabled;
     binding.graphics = {XR_TYPE_GRAPHICS_BINDING_D3D12_KHR, nullptr, graphics, queue};
     XrSessionCreateInfo info{XR_TYPE_SESSION_CREATE_INFO, &binding.graphics, 0, system};
     XrSession session{};

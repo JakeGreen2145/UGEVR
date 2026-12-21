@@ -144,10 +144,60 @@ int32_t D3D12Frame::EndFrame(const Frame& frame, bool project) noexcept {
     if (!project) return xr.end(owner.session, &info);
 
     XrCompositionLayerProjectionView pair[2]{};
+    XrCompositionLayerDepthInfoKHR depthInfos[2]{};
+    XrCompositionLayerSpaceWarpInfoFB spaceWarpInfos[2]{};
     for (uint32_t i = 0; i < 2; ++i) {
         pair[i] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, nullptr, views[i].pose,
             views[i].fov, {owner.color, {{0, 0}, extent}, i}};
     }
+
+    if ((owner.depthExtensionEnabled || owner.spaceWarpExtensionEnabled) && source) {
+        D3D12ProjectionExtensions ext{};
+        if (source->FillProjectionExtensions(frame, ext) &&
+            ext.ownerSession == owner.session &&
+            ext.frameDisplayTime == frame.displayTime) {
+            bool depthReady = owner.depthExtensionEnabled &&
+                              ext.enableDepthLayer &&
+                              ext.depthImageReleasedForFrame;
+            if (depthReady) {
+                for (uint32_t i = 0; i < 2; ++i) {
+                    if (!ugevr::depth::BuildDepthLayerInfo(
+                            ext.depth[i], ext.depthSwapchain, i, ext.depthRect, depthInfos[i])) {
+                        depthReady = false;
+                        break;
+                    }
+                }
+            }
+            bool spaceWarpReady = owner.spaceWarpExtensionEnabled &&
+                                  ext.enableSpaceWarp &&
+                                  ext.depthImageReleasedForFrame &&
+                                  ext.motionImageReleasedForFrame;
+            if (spaceWarpReady) {
+                for (uint32_t i = 0; i < 2; ++i) {
+                    if (!ugevr::depth::BuildSpaceWarpLayerInfo(
+                            ext.depth[i], ext.motion[i], ext.appSpaceDelta,
+                            ext.depthSwapchain, ext.motionSwapchain, i,
+                            ext.depthRect, ext.motionRect, spaceWarpInfos[i])) {
+                        spaceWarpReady = false;
+                        break;
+                    }
+                }
+            }
+            for (uint32_t i = 0; i < 2; ++i) {
+                const void* tail = nullptr;
+                if (spaceWarpReady) {
+                    spaceWarpInfos[i].next = tail;
+                    tail = &spaceWarpInfos[i];
+                }
+                if (depthReady) {
+                    depthInfos[i].next = tail;
+                    tail = &depthInfos[i];
+                }
+                pair[i].next = tail;
+            }
+        }
+    }
+
     XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr,
         0, owner.space, 2, pair};
     const auto* base = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer);
