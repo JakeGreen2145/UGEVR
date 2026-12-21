@@ -3,6 +3,43 @@
 #include <cstdio>
 #include <algorithm>
 
+static bool CopySrgbMirrorTagsOnWarp() {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                                D3D11_SDK_VERSION, &device, nullptr, &context))) return false;
+    constexpr std::array<uint8_t, 24> pixels{
+        1, 2, 3, 255, 255, 2, 17, 255, 4, 5, 6, 255,
+        255, 2, 18, 255, 7, 8, 9, 255, 255, 2, 19, 255};
+    const D3D11_TEXTURE2D_DESC sourceDesc{6, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_TYPELESS, {1, 0},
+        D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D11_SUBRESOURCE_DATA initial{pixels.data(), static_cast<UINT>(pixels.size()), 0};
+    ComPtr<ID3D11Texture2D> source, staging;
+    if (FAILED(device->CreateTexture2D(&sourceDesc, &initial, &source))) return false;
+    D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
+    viewDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    viewDesc.Texture2D.MipLevels = 1;
+    ComPtr<ID3D11ShaderResourceView> view;
+    if (FAILED(device->CreateShaderResourceView(source.Get(), &viewDesc, &view))) return false;
+    const D3D11_TEXTURE2D_DESC stagingDesc{3, 1, 1, 1, sourceDesc.Format, {1, 0},
+        D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
+    if (FAILED(device->CreateTexture2D(&stagingDesc, nullptr, &staging))) return false;
+    for (UINT band = 0; band < 3; ++band) {
+        const UINT x = 2 * band + 1;
+        const D3D11_BOX region{x, 0, 0, x + 1, 1, 1};
+        context->CopySubresourceRegion(staging.Get(), 0, band, 0, 0, source.Get(), 0, &region);
+    }
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+    constexpr std::array<uint8_t, 12> expected{255, 2, 17, 255, 255, 2, 18, 255, 255, 2, 19, 255};
+    const bool matches = mapped.pData && mapped.RowPitch >= expected.size() &&
+        std::equal(expected.begin(), expected.end(), static_cast<const uint8_t*>(mapped.pData));
+    context->Unmap(staging.Get(), 0);
+    return matches;
+}
+
 int main() {
     using namespace ugevr::d3d12;
     if (!(CompatibleMirrorView(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB))) return 30;
@@ -12,6 +49,13 @@ int main() {
     if (!(!CompatibleMirrorView(DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB))) return 30;
     if (!(!CompatibleMirrorView(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_TYPELESS))) return 30;
     if (!(!CompatibleMirrorView(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UINT))) return 30;
+    if (!ObserverMirrorView(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) ||
+        !ObserverMirrorView(DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM) ||
+        !ObserverMirrorView(DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM) ||
+        ObserverMirrorView(DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) ||
+        ObserverMirrorView(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM) ||
+        ObserverMirrorView(DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)) return 34;
+    if (!CopySrgbMirrorTagsOnWarp()) return 35;
     using MirrorResult = OpenVRD3D12Mirror::Result;
     using namespace std::chrono;
     auto now = steady_clock::time_point{};

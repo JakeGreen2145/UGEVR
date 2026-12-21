@@ -26,6 +26,11 @@ inline bool CompatibleMirrorView(DXGI_FORMAT texture, DXGI_FORMAT view) noexcept
     }
 }
 
+inline bool ObserverMirrorView(DXGI_FORMAT texture, DXGI_FORMAT view) noexcept {
+    return (texture == view && (view == DXGI_FORMAT_R8G8B8A8_UNORM || view == DXGI_FORMAT_B8G8R8A8_UNORM)) ||
+        (texture == DXGI_FORMAT_R8G8B8A8_TYPELESS && view == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+}
+
 // Bound the optional in-call polling window without changing the GPU query's
 // own deadline. Pending keeps its original custody and is never a retry.
 template<class Poll, class Now, class Yield>

@@ -125,7 +125,7 @@ def verify(root, capture_sha256, reference_sha256, submit_sha256, present_sha256
     formats = capture["formats"]
     if (capture["storage"] != "RGBA8" or type(formats) is not dict or
             set(formats) != {"left", "right"} or formats != reference["formats"] or
-            any(type(value) is not int or value not in (28, 87) for value in formats.values())):
+            any(type(value) is not int or value not in (28, 29, 87) for value in formats.values())):
         raise ValueError("invalid active mirror format")
     pins, projected = capture["eyes"], reference["projected"]
     if (type(pins) is not dict or type(projected) is not dict or

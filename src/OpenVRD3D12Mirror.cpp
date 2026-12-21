@@ -159,7 +159,9 @@ bool OpenVRD3D12Mirror::Prepare(vr::IVRCompositor& compositor, LUID adapter,
             return refuse(Stage::Layout);
         const auto legacyFormat = desc.Format == view.Format &&
             (view.Format == DXGI_FORMAT_R8G8B8A8_UNORM || view.Format == DXGI_FORMAT_B8G8R8A8_UNORM);
-        if (!(allowCompatibleStorage ? CompatibleMirrorView(desc.Format, view.Format) : legacyFormat))
+        const auto supportedFormat = sample ? ObserverMirrorView(desc.Format, view.Format) :
+            (allowCompatibleStorage ? CompatibleMirrorView(desc.Format, view.Format) : legacyFormat);
+        if (!supportedFormat)
             return refuse(Stage::Format);
         if (eye && (width != desc.Width || height != desc.Height)) return refuse(Stage::EyeExtent);
         width = desc.Width;

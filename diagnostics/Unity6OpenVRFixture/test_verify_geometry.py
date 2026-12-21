@@ -39,14 +39,15 @@ class GeometryReplay(unittest.TestCase):
                 return hashlib.sha256(data).hexdigest()
 
             def replay(actual, reference, capture_key=key, tag_key=key, capture_formats=formats,
-                       after_read=None, after_copies=None, submitted=None, mapping=None, reference_key=key):
+                       after_read=None, after_copies=None, submitted=None, mapping=None, reference_key=key,
+                       reference_formats=formats, observer_changes=None):
                 eye_hashes = {eye: write(eye + ".rgba", image(points, eye, tag_key)) for eye, points in actual.items()}
                 present = capture_key["present"]
                 capture = dict(key=capture_key, pid=123, processCreated=456, width=width, height=height, eyes=eye_hashes,
                                formats=capture_formats, storage="RGBA8",
                                afterCopies=present if after_copies is None else after_copies,
                                afterRead=present if after_read is None else after_read)
-                projected = dict(key=reference_key, width=width, height=height, projected=reference, formats=formats)
+                projected = dict(key=reference_key, width=width, height=height, projected=reference, formats=reference_formats)
                 submit_key = {name: value for name, value in reference_key.items() if name != "present"}
                 submit = dict(key=submit_key, pid=123, processCreated=456, status="Submitted", left=0, right=0)
                 submit_hash = write("submit.json", json.dumps(dict(submit, **(submitted or {}))).encode())
@@ -57,7 +58,7 @@ class GeometryReplay(unittest.TestCase):
                                     left=[[255, 2, 17 + i, 255] for i in range(3)],
                                     right=[[2, 255, 19 - i, 255] for i in range(3)]))
                 observed = dict(key=reference_key, pid=123, processCreated=456, submitSha256=submit_hash,
-                                observer=observer)
+                                observer=dict(observer, **(observer_changes or {})))
                 return verify(root, write("capture.json", json.dumps(capture).encode()),
                               write("reference.json", json.dumps(projected).encode()), submit_hash,
                               write("present.json", json.dumps(dict(observed, **(mapping or {}))).encode()))
@@ -66,6 +67,12 @@ class GeometryReplay(unittest.TestCase):
             evidence = replay(original, original)
             self.assertEqual(evidence["signedDisparityPx"], dict(near=7, far=3))
             self.assertFalse(evidence["openVRQualified"])
+            srgb = dict(left=29, right=29)
+            self.assertEqual(replay(original, original, capture_formats=srgb, reference_formats=srgb), evidence)
+            for unsupported in (27, 91):
+                wrong_formats = dict(left=unsupported, right=unsupported)
+                with self.subTest(format=unsupported), self.assertRaisesRegex(ValueError, "active mirror format"):
+                    replay(original, original, capture_formats=wrong_formats, reference_formats=wrong_formats)
             with self.assertRaisesRegex(ValueError, "disagrees with projection"):
                 replay(dict(left=right, right=left), original)
             with self.assertRaisesRegex(ValueError, "frame differ"):
@@ -96,6 +103,13 @@ class GeometryReplay(unittest.TestCase):
                     replay(original, original, out_of_range, reference_key=out_of_range)
             with self.assertRaisesRegex(ValueError, "independent observer receipt"):
                 replay(original, original, mapping={"observer": {}})
+            for observer_changes in (dict(pid=123), dict(priorPresent=80), dict(afterCopies=81)):
+                with self.subTest(observer=observer_changes), self.assertRaisesRegex(ValueError, "observer custody or timing"):
+                    replay(original, original, observer_changes=observer_changes)
+            crossed = dict(left=[[2, 255, 19 - i, 255] for i in range(3)],
+                           right=[[255, 2, 17 + i, 255] for i in range(3)])
+            with self.assertRaisesRegex(ValueError, "wrong independent observer tag"):
+                replay(original, original, observer_changes=dict(tags=crossed))
             flat = dict(left=left, right=left)
             with self.assertRaisesRegex(ValueError, "signed depth-dependent"):
                 replay(flat, flat)
