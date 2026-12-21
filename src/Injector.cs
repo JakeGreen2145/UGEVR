@@ -71,6 +71,7 @@ public partial class Injector : BaseUnityPlugin
     bool captureOpaqueLeft;
     string renderScale;
     readonly OverlayCanvasScope.RectBuffer overlayRects=new OverlayCanvasScope.RectBuffer();
+    readonly CameraState pairCameraState=new CameraState();
     readonly EyeCaptureWriter captureWriter = new EyeCaptureWriter();
     bool earlyPose,mirrorQueued;
     int poseCompletionWaitMs;
@@ -1573,7 +1574,7 @@ public partial class Injector : BaseUnityPlugin
         if(overlays!=null && overlays.UiMask!=0) currentContext.AllowUiCamera(overlayCamera);
         if(currentContext.Conflict) throw new InvalidOperationException("Camera current experiment failed before borrow: "+currentContext.Outcome);
         using (var jitter=useDesktopJitter?(eyeJitter ?? (eyeJitter=new EyeJitterScope())).Begin(camera,eyes[0].width,eyes[0].height):null)
-        using (var restore=new CameraState(camera,cameraPoseDetails,cameraTransformRestoration,guardedFailure,useEyeCullingMatrix))
+        using (var restore=pairCameraState.Begin(camera,cameraPoseDetails,cameraTransformRestoration,guardedFailure,useEyeCullingMatrix))
         using (overlays)
         using (eyeView=refineEyeView && pairCaptureEnabled?new EyeView(camera,overlays!=null && overlays.DepthSlice && overlays.UiMask!=0 ? overlayCamera : null,universal==null && highDefinition==null):null)
         using (var eyeFov=matchEyeFov ? new CameraFieldOfViewScope(camera) : null)
