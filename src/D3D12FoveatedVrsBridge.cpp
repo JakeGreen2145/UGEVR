@@ -1,0 +1,194 @@
+#include "D3D12FoveatedVrsBridge.h"
+#include <cstring>
+#include <cwchar>
+#include <vector>
+#include <windows.h>
+
+namespace ugevr::vrs {
+
+namespace {
+
+bool EqualsIgnoreCaseAscii(const wchar_t* a, const wchar_t* b) noexcept {
+    if (!a || !b) return false;
+    return _wcsicmp(a, b) == 0;
+}
+
+} // namespace
+
+FoveationPreset ParseVrsModeString(const wchar_t* text) noexcept {
+    if (!text || !text[0]) return FoveationPreset::Off;
+    if (EqualsIgnoreCaseAscii(text, L"conservative")) return FoveationPreset::Conservative;
+    if (EqualsIgnoreCaseAscii(text, L"balanced")) return FoveationPreset::Balanced;
+    if (EqualsIgnoreCaseAscii(text, L"performance")) return FoveationPreset::Performance;
+    return FoveationPreset::Off;
+}
+
+FoveationPreset ReadVrsModeFromEnvironment() noexcept {
+    wchar_t value[32]{};
+    const DWORD len = GetEnvironmentVariableW(
+        L"UGEVR_D3D12_VRS_MODE", value, static_cast<DWORD>(std::size(value)));
+    if (len == 0 || len >= std::size(value)) return FoveationPreset::Off;
+    return ParseVrsModeString(value);
+}
+
+EyeGazeNegotiationResult NegotiateOpenXrEyeGaze(
+    FoveationPreset preset,
+    PFN_xrEnumerateInstanceExtensionProperties enumerateExtensions,
+    PFN_xrGetSystemProperties getSystemProperties,
+    XrInstance instance,
+    XrSystemId systemId) noexcept {
+    EyeGazeNegotiationResult result{};
+    if (preset == FoveationPreset::Off || !enumerateExtensions) return result;
+
+    uint32_t count = 0;
+    if (enumerateExtensions(nullptr, 0, &count, nullptr) != XR_SUCCESS || count == 0 || count > 65536) {
+        return result;
+    }
+
+    std::vector<XrExtensionProperties> props;
+    try {
+        props.assign(count, XrExtensionProperties{XR_TYPE_EXTENSION_PROPERTIES});
+    } catch (...) {
+        return result;
+    }
+
+    uint32_t written = 0;
+    if (enumerateExtensions(nullptr, count, &written, props.data()) != XR_SUCCESS || written > count) {
+        return result;
+    }
+    for (uint32_t i = 0; i < written; ++i) {
+        if (std::strncmp(props[i].extensionName, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME,
+                         XR_MAX_EXTENSION_NAME_SIZE) == 0) {
+            result.extensionAdvertised = true;
+            break;
+        }
+    }
+    if (!result.extensionAdvertised) return result;
+
+    if (!getSystemProperties || instance == XR_NULL_HANDLE || systemId == XR_NULL_SYSTEM_ID) {
+        return result;
+    }
+
+    XrSystemEyeGazeInteractionPropertiesEXT gazeProps{XR_TYPE_SYSTEM_EYE_GAZE_INTERACTION_PROPERTIES_EXT};
+    XrSystemProperties sysProps{XR_TYPE_SYSTEM_PROPERTIES};
+    sysProps.next = &gazeProps;
+    if (getSystemProperties(instance, systemId, &sysProps) == XR_SUCCESS &&
+        gazeProps.supportsEyeGazeInteraction == XR_TRUE) {
+        result.systemSupported = true;
+        result.active = true;
+    }
+    return result;
+}
+
+D3D12FoveatedVrsBridge::D3D12FoveatedVrsBridge(
+    ID3D12Device* device,
+    FoveationPreset preset,
+    const D3D12VrsCapabilities* capabilitiesOverride) noexcept
+    : preset_(preset),
+      uploader_(device, capabilitiesOverride) {}
+
+void D3D12FoveatedVrsBridge::SetPreset(FoveationPreset preset) noexcept {
+    preset_ = preset;
+    if (preset_ == FoveationPreset::Off) {
+        eyeSri_[0].Reset();
+        eyeSri_[1].Reset();
+        eyeUsedEtfr_[0] = eyeUsedEtfr_[1] = false;
+        estimatedCost_[0] = estimatedCost_[1] = 1.0f;
+    }
+}
+
+void D3D12FoveatedVrsBridge::SetEyeGazeNegotiation(const EyeGazeNegotiationResult& negotiation) noexcept {
+    eyeGaze_ = negotiation;
+}
+
+bool D3D12FoveatedVrsBridge::IsActive() const noexcept {
+    const auto& caps = uploader_.Capabilities();
+    return preset_ != FoveationPreset::Off && caps.tier2Supported && caps.tileSize >= 4;
+}
+
+bool D3D12FoveatedVrsBridge::PrepareEye(
+    ID3D12GraphicsCommandList* cmdList,
+    uint32_t eyeIndex,
+    uint32_t renderWidth,
+    uint32_t renderHeight,
+    const XrFovf& eyeFov,
+    const GazeSample& gaze,
+    uint64_t uploadCompletionFenceValue) noexcept {
+    if (!IsActive() || !cmdList || uploadCompletionFenceValue == 0) return false;
+
+    const auto& caps = uploader_.Capabilities();
+    FoveationConfig cfg{};
+    cfg.preset = preset_;
+    cfg.mode = eyeGaze_.active ? FoveationMode::EyeTrackedWithFfrFallback : FoveationMode::FixedFoveated;
+    cfg.tileSize = caps.tileSize;
+    cfg.allow4x4Outer = caps.additionalShadingRatesSupported;
+
+    ShadingRateImagePlan plan{};
+    if (!GenerateShadingRateImage(renderWidth, renderHeight, eyeFov, gaze, cfg, plan)) {
+        return false;
+    }
+
+    const uint32_t eye = eyeIndex & 1u;
+    Microsoft::WRL::ComPtr<ID3D12Resource> uploaded;
+    if (!uploader_.Upload(cmdList, plan, eye, uploadCompletionFenceValue, uploaded) || !uploaded) {
+        return false;
+    }
+
+    eyeSri_[eye] = std::move(uploaded);
+    eyeUsedEtfr_[eye] = plan.center.usedEyeTracking;
+    estimatedCost_[eye] = plan.estimatedShadingCostRatio;
+    return true;
+}
+
+bool D3D12FoveatedVrsBridge::ApplyForPass(
+    ID3D12GraphicsCommandList5* cmdList5,
+    uint32_t eyeIndex,
+    ugevr::depth::CapturePassKind passKind,
+    uint64_t drawCompletionFenceValue,
+    const VrsCommandSink* sinkOverride) noexcept {
+    // Fail-closed: when preset is Off or Tier-2 VRS is unsupported, issue zero commands.
+    if (!IsActive()) return false;
+
+    const uint32_t eye = eyeIndex & 1u;
+    ID3D12Resource* sri = eyeSri_[eye].Get();
+    if (ShouldApplyFoveatedVrs(passKind, preset_)) {
+        if (!sri || drawCompletionFenceValue == 0) return false;
+        return uploader_.ApplyForPass(cmdList5, sri, passKind, preset_, drawCompletionFenceValue, sinkOverride);
+    }
+
+    // UI/overlay, post-process, motion-vector, and shadow passes ALWAYS force 1x1 full rate.
+    return uploader_.ApplyForPass(cmdList5, nullptr, passKind, preset_, 0, sinkOverride);
+}
+
+ID3D12Resource* D3D12FoveatedVrsBridge::PreparedSri(uint32_t eyeIndex) const noexcept {
+    return eyeSri_[eyeIndex & 1u].Get();
+}
+
+size_t D3D12FoveatedVrsBridge::RetireCompleted(uint64_t completedFenceValue) noexcept {
+    return uploader_.RetireCompleted(completedFenceValue);
+}
+
+void D3D12FoveatedVrsBridge::Reset() noexcept {
+    eyeSri_[0].Reset();
+    eyeSri_[1].Reset();
+    eyeUsedEtfr_[0] = eyeUsedEtfr_[1] = false;
+    estimatedCost_[0] = estimatedCost_[1] = 1.0f;
+    uploader_.Reset();
+}
+
+D3D12FoveatedVrsBridgeStatus D3D12FoveatedVrsBridge::Status() const noexcept {
+    D3D12FoveatedVrsBridgeStatus s{};
+    s.preset = preset_;
+    s.capabilities = uploader_.Capabilities();
+    s.eyeGaze = eyeGaze_;
+    s.active = IsActive();
+    for (int i = 0; i < 2; ++i) {
+        s.eyePrepared[i] = eyeSri_[i] != nullptr;
+        s.eyeUsedEtfr[i] = eyeUsedEtfr_[i];
+        s.estimatedShadingCostRatio[i] = estimatedCost_[i];
+    }
+    s.inFlightResources = uploader_.InFlightResourceCount();
+    return s;
+}
+
+} // namespace ugevr::vrs
