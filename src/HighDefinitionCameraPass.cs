@@ -8,12 +8,15 @@ namespace Ugevr
     // Never render the desktop camera into either history.
     internal sealed class HighDefinitionCameraPass : IDisposable
     {
+        static readonly object BoxedTrue = true;
         readonly PropertyInfo current,custom;
         readonly EventInfo begin,end;
         readonly Delegate onBegin,onEnd;
         readonly Type additional;
         readonly MethodInfo copy;
         readonly FieldInfo persistent,dynamicResolution,passthrough,antialiasing;
+        readonly object taaMode,noneMode;
+        readonly object[] copyArgs=new object[1];
         readonly FieldInfo[] extra;
         readonly Camera[] eyes=new Camera[2];
         readonly RenderTexture[] targets=new RenderTexture[2];
@@ -43,6 +46,8 @@ namespace Ugevr
             dynamicResolution=Field("allowDynamicResolution");
             passthrough=Field("fullscreenPassthrough");
             antialiasing=Field("antialiasing");
+            taaMode=Enum.Parse(antialiasing.FieldType,"TemporalAntialiasing");
+            noneMode=Enum.Parse(antialiasing.FieldType,"None");
             custom=additional.GetProperty("hasCustomRender");
             // HDAdditionalCameraData.CopyTo omits these settings in 7.7.1.
             extra=new[]{Field("taaSharpenStrength"),Field("stopNaNs"),Field("SMAAQuality"),Field("flipYMode"),
@@ -106,7 +111,8 @@ namespace Ugevr
             readonly MethodInfo lookup,previous,current;
             readonly FieldInfo jitter,reset;
             readonly int[] lastFrame=new int[2];
-            readonly int slot;
+            readonly object[] lookupArgs=new object[]{null,0};
+            readonly object[] slotArgs;
             readonly object[] written=new object[2],read=new object[2];
             Vector4 leftJitter;
 
@@ -119,9 +125,17 @@ namespace Ugevr
                 current=type.GetMethod("GetCurrentFrameRT",new[]{typeof(int)});
                 jitter=type.GetField("taaJitter");
                 reset=type.GetField("resetPostProcessingHistory",BindingFlags.NonPublic|BindingFlags.Instance);
-                slot=Convert.ToInt32(Enum.Parse(assembly.GetType(ns+"HDCameraFrameHistoryType",true),"TemporalAntialiasing"));
+                int slot=Convert.ToInt32(Enum.Parse(assembly.GetType(ns+"HDCameraFrameHistoryType",true),"TemporalAntialiasing"));
+                slotArgs=new object[]{slot};
                 if(lookup==null || previous==null || current==null || jitter==null)
                     throw new InvalidOperationException("HDRP TAA history API unavailable.");
+            }
+
+            object LookupCamera(Camera camera)
+            {
+                lookupArgs[0]=camera;
+                try { return lookup.Invoke(null,lookupArgs); }
+                finally { lookupArgs[0]=null; }
             }
 
             // Object motion only describes the immediately preceding Unity
@@ -131,19 +145,18 @@ namespace Ugevr
             {
                 if(reset==null) throw new InvalidOperationException("HDRP post-process reset unavailable.");
                 if(written[eye]!=null && unchecked(Time.frameCount-lastFrame[eye])!=1)
-                    reset.SetValue(lookup.Invoke(null,new object[]{camera,0}),true);
+                    reset.SetValue(LookupCamera(camera),BoxedTrue);
             }
 
             public void Check(Camera camera,int eye)
             {
-                var hd=lookup.Invoke(null,new object[]{camera,0});
+                var hd=LookupCamera(camera);
                 var offset=(Vector4)jitter.GetValue(hd);
                 if(UnityValue.Same(offset, Vector4.zero) || (eye==1 && !UnityValue.Same(leftJitter, offset)))
                     throw new InvalidOperationException("HDRP eye jitter missing or out of phase.");
                 if(eye==0) leftJitter=offset;
-                var args=new object[]{slot};
-                var before=previous.Invoke(hd,args);
-                var after=current.Invoke(hd,args);
+                var before=previous.Invoke(hd,slotArgs);
+                var after=current.Invoke(hd,slotArgs);
                 if(before==null || after==null || ReferenceEquals(before,after) ||
                    (written[eye]!=null && !ReferenceEquals(written[eye],before)) ||
                    ReferenceEquals(before,written[1-eye]) || ReferenceEquals(after,written[1-eye]) ||
@@ -177,10 +190,10 @@ namespace Ugevr
                 if(source==null || source.targetTexture==null || !ReferenceEquals(Select(),pipeline))
                     throw new InvalidOperationException("HDRP source, target or pipeline changed.");
                 var data=source.GetComponent(additional);
-                var mode=data==null?null:antialiasing.GetValue(data).ToString();
-                bool taa=mode=="TemporalAntialiasing";
+                var mode=data==null?null:antialiasing.GetValue(data);
+                bool taa=Equals(mode,taaMode);
                 if(data==null || (bool)custom.GetValue(data,null) || (bool)dynamicResolution.GetValue(data) ||
-                   (bool)passthrough.GetValue(data) || (!taa && mode!="None"))
+                   (bool)passthrough.GetValue(data) || (!taa && !Equals(mode,noneMode)))
                     throw new InvalidOperationException("HDRP requires standard HD camera data with None or TAA and without dynamic resolution or passthrough.");
                 if(owner!=source || !ReferenceEquals(asset,pipeline) || usingTaa!=taa ||
                    (!ReferenceEquals(targets[eye],null) && targets[eye]!=source.targetTexture))
@@ -208,9 +221,15 @@ namespace Ugevr
                 camera.projectionMatrix=projection=source.projectionMatrix;
                 camera.ResetCullingMatrix();
                 var hd=camera.GetComponent(additional);
-                copy.Invoke(data,new object[]{hd});
-                foreach(var field in extra) field.SetValue(hd,field.GetValue(data));
-                persistent.SetValue(hd,true);
+                copyArgs[0]=hd;
+                try { copy.Invoke(data,copyArgs); }
+                finally { copyArgs[0]=null; }
+                for(int i=0;i<extra.Length;i++)
+                {
+                    var field=extra[i];
+                    field.SetValue(hd,field.GetValue(data));
+                }
+                persistent.SetValue(hd,BoxedTrue);
                 if(taa && ResetHistoryOnFrameGap) temporal.Prepare(camera,eye);
                 phase=0; changed=false; evidence=sample;
                 begin.AddEventHandler(null,onBegin);
