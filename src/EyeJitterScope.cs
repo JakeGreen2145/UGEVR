@@ -8,6 +8,7 @@ namespace Ugevr
     internal sealed class EyeJitterScope : IDisposable
     {
         readonly Camera camera;
+        readonly Camera.CameraCallback observeCallback;
         readonly Matrix4x4 desktop;
         readonly float dx,dy;
         Matrix4x4 stable,jittered;
@@ -17,6 +18,7 @@ namespace Ugevr
         public EyeJitterScope(Camera camera,int width,int height)
         {
             this.camera=camera;
+            this.observeCallback=Observe;
             int sourceWidth=camera.pixelWidth,sourceHeight=camera.pixelHeight;
             if(sourceWidth<=0 || sourceHeight<=0 || width<=0 || height<=0)
                 throw new InvalidOperationException("Projection jitter requires positive desktop and eye dimensions.");
@@ -69,7 +71,7 @@ namespace Ugevr
             camera.nonJitteredProjectionMatrix=stable;
             callbacks=0;
             changed=false;
-            Camera.onPreRender+=Observe;
+            Camera.onPreRender+=observeCallback;
             watching=true;
         }
 
@@ -92,7 +94,7 @@ namespace Ugevr
         void Stop()
         {
             if(!watching) return;
-            Camera.onPreRender-=Observe;
+            Camera.onPreRender-=observeCallback;
             watching=false;
         }
 

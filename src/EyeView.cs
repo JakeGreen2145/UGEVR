@@ -18,6 +18,7 @@ namespace Ugevr
         internal int SliceEye = -1;
 
         readonly bool builtIn;
+        readonly Camera.CameraCallback observeCallback;
         internal EyeView(Camera camera, Camera slice = null, bool builtIn = true)
         {
             this.camera = camera;
@@ -30,7 +31,11 @@ namespace Ugevr
                 sliceReads = new int[2];
             }
             this.builtIn=builtIn;
-            if(builtIn) Camera.onPreRender += Observe;
+            if(builtIn)
+            {
+                observeCallback = Observe;
+                Camera.onPreRender += observeCallback;
+            }
         }
 
         internal void Observe(Camera rendering)
@@ -51,7 +56,7 @@ namespace Ugevr
             ++reads[Eye];
         }
 
-        public void Dispose() { if(builtIn) Camera.onPreRender -= Observe; }
+        public void Dispose() { if(builtIn) Camera.onPreRender -= observeCallback; }
 
         internal string Json()
         {

@@ -75,6 +75,8 @@ static std::atomic<int> renderStage{0}, mirrorStatus{-1};
 static NativeFrameDiagnostics diag=[] { NativeFrameDiagnostics value{}; value.size=sizeof(value); value.version=1; value.status=BridgeNotReady; value.poseWaitError=BridgeNotReady; value.leftSubmitError=value.rightSubmitError=BridgeNotReady; return value; }();
 static uint64_t waitedGeneration{}, waitedFrame{}, waitedRevision{};
 static uint64_t lastWaitGeneration{}, lastWaitFrame{};
+static uint64_t validatedTextureRevision{};
+static bool validatedTextureOk{};
 static bool requestedValid{}, poseReady{};
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
 static float fixturePose[12]{};
@@ -191,6 +193,14 @@ static void ReleaseRetired() {
 }
 static bool ValidTextures(ID3D11Device** output) {
     if(!textures[0] || !textures[1] || textures[0]==textures[1]) return false;
+    if(validatedTextureRevision==diag.textureRevision && diag.textureRevision!=0) {
+        if(!validatedTextureOk) return false;
+        ID3D11Device* left=nullptr;
+        textures[0]->GetDevice(&left);
+        if(!left) return false;
+        *output=left;
+        return true;
+    }
     ID3D11Device* left=nullptr; ID3D11Device* right=nullptr;
     textures[0]->GetDevice(&left); textures[1]->GetDevice(&right);
     bool valid=left && right && left==right;
@@ -206,6 +216,8 @@ static bool ValidTextures(ID3D11Device** output) {
             format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || format==DXGI_FORMAT_B8G8R8A8_TYPELESS);
     }
     valid=valid && desc[0].Width==desc[1].Width && desc[0].Height==desc[1].Height && desc[0].Format==desc[1].Format;
+    validatedTextureRevision=diag.textureRevision;
+    validatedTextureOk=valid;
     if(right) right->Release();
     if(!valid) { if(left) left->Release(); return false; }
     *output=left; return true;
