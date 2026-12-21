@@ -49,6 +49,7 @@ public:
                               uint32_t height, DXGI_FORMAT);
     [[nodiscard]] bool AttachInput(std::unique_ptr<SessionInput>) noexcept;
     [[nodiscard]] XrResult SampleInput(const Frame&) noexcept;
+    void FailInput(const Frame&, XrResult) noexcept;
     // Advance pending retirement, then consume at most one event. False also while draining.
     [[nodiscard]] bool Poll();
     // Issuer only, between frames. Continue polling for STOPPING and EndSession.

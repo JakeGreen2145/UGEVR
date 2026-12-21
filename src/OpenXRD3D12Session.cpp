@@ -275,6 +275,17 @@ XrResult D3D12Session::SampleInput(const Frame& frame) noexcept {
     return resources->input->Sample(frame);
 }
 
+void D3D12Session::FailInput(const Frame& frame, XrResult result) noexcept {
+    if (!resources || !resources->frame) return;
+    if (result == XR_ERROR_INSTANCE_LOST || result == XR_ERROR_SESSION_LOST ||
+        result == XR_ERROR_SESSION_NOT_RUNNING || result == XR_ERROR_HANDLE_INVALID) {
+        resources->frame->AbandonPrediction();
+    } else {
+        (void)Finish(frame, nullptr);
+    }
+    if (!status.stopped) (void)Retire(D3D12Stage::Frame, result);
+}
+
 bool D3D12Session::RequestExit(PFN_xrRequestExitSession request) noexcept {
     if (!request || !resources || !status.generation || status.draining || status.stopped ||
         resources->exitRequested || !resources->projected || Fence() != d3d12::Result::Complete) return false;

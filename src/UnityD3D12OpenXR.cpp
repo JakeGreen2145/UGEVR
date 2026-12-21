@@ -168,8 +168,8 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         if (steam->focused) {
             const auto result = instance->SampleInput(report.frame);
             if (result != XR_SUCCESS && result != XR_SESSION_NOT_FOCUSED) {
-                const auto empty = instance->Finish(report.frame, nullptr);
-                report.outcome = empty.protocol.outcome;
+                instance->FailInput(report.frame, result);
+                report.outcome = openxr::Outcome::LossPending;
                 report.failure = result;
                 return Stop();
             }
