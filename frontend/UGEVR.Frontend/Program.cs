@@ -450,7 +450,7 @@ internal static partial class Program
 
     sealed class ControllerLaunchRefusal(string message) : IOException(message);
 
-    static async Task<int> Launch(string[] arguments, bool retry, Func<string, string, IReadOnlyList<string>, bool>? approvePrepared = null)
+    static async Task<int> Launch(string[] arguments, bool retry, Func<string, string, IReadOnlyList<string>, string?>? approvePrepared = null)
     {
         var options = new Options(arguments);
         if (options.Has("retry-run-id"))
@@ -526,12 +526,13 @@ internal static partial class Program
         if (approvePrepared != null && (!prepared || retry || provider != null))
             throw new InvalidOperationException("Desktop launch requires a prepared player.");
         bool approved;
+        string? profileDigest = null;
         if (approvePrepared == null)
         {
             Console.WriteLine($"Type {confirmation} to launch once. Enter cancels.");
             approved = Console.ReadLine() == confirmation;
         }
-        else approved = approvePrepared(exe, build, details!);
+        else approved = (profileDigest = approvePrepared(exe, build, details!)) != null;
         if (!approved)
         {
             Console.WriteLine("Cancelled. No launch requested.");
@@ -545,6 +546,7 @@ internal static partial class Program
         }
         else if (!options.Has("expected-adapter-sha256"))
             arguments = [.. arguments, "--expected-adapter-sha256", fingerprint!];
+        if (profileDigest != null) arguments = [.. arguments, "--expected-profile-sha256", profileDigest];
         var (exit, text) = provider == null
             ? await Query(timeout + 20, ["launch", .. arguments])
             : await QueryProviderLaunch(provider, timeout, arguments);
@@ -564,6 +566,7 @@ internal static partial class Program
             result.GetValueOrDefault("retry_of_run_id") != target?.Run ||
             (target != null && result["run_id"] == target.Run) ||
             (target == null && result.GetValueOrDefault("adapter_inputs_sha256") != fingerprint) ||
+            (profileDigest != null && result.GetValueOrDefault("launch_profile_sha256") != profileDigest) ||
             (provider != null && (!provider.Matches(result) || (exit == 0 && !HasProviderOwnership(result)))))
             throw new IOException("Unconfirmed launch identity. Inspect the new session before another attempt.");
         Console.WriteLine("New launch result");

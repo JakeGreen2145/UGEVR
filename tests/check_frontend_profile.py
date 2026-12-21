@@ -117,6 +117,35 @@ class ProfileReview(unittest.TestCase):
             state = yaml.safe_load(self.call(CLI, "profile", "resolve", *selection))
             self.assertEqual((state["personal_revision"], state["Tracking_BaseYHalfLifeMs"]), ("2", "120"))
 
+    def test_launch_profile_digest(self):
+        import hashlib
+        with tempfile.TemporaryDirectory(prefix="UGEVR launch review ") as root:
+            session = Path(root) / "session"
+            store = Path(root) / "profiles"
+            store.mkdir()
+            selection = ["--storage-root", store, "--game-id", "steam:123"]
+            build = hashlib.sha256(CHILD.read_bytes()).hexdigest()
+
+            def digest():
+                return yaml.safe_load(self.call(CLI, "profile", "resolve", *selection,
+                                                "--build-sha256", build))["launch_profile_sha256"]
+
+            args = [CLI, "launch", "--exe", CHILD, "--prepared", "true", "--game-arg", "child",
+                    "--game-arg", "frontend-profile", "--session-dir", session, *selection,
+                    "--timeout-seconds", "10", "--expected-profile-sha256"]
+            stale = digest()
+            self.call(CLI, "profile", "save", *selection, "--scope", "personal",
+                      "--setting", "Tracking.UnitsPerMeter", "--value", "2", "--expected-revision", "0")
+            self.assertIn("launch profile changed", self.call(*args, stale, expected=2))
+            self.assertFalse(session.exists())
+            fresh = digest()
+            try:
+                result = yaml.safe_load(self.call(*args, fresh))
+                self.assertEqual(fresh, result["launch_profile_sha256"])
+                self.assertEqual("2", result["Tracking_UnitsPerMeter"])
+            finally:
+                if (session / "session.yaml").exists():
+                    self.call(CLI, "stop", "--session-dir", session, "--force", "true", "--timeout-seconds", "5")
     def test_live_acknowledgment_failure(self):
         with tempfile.TemporaryDirectory(prefix="UGEVR pending ") as root:
             session = Path(root) / "session"

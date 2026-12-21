@@ -219,16 +219,16 @@ internal static partial class Program
                 var arguments = DesktopLaunchReview.Arguments(game, directory, profilesRoot);
                 int result = await Launch(arguments, retry: false, approvePrepared: (executable, build, diagnostics) =>
                 {
-                    if (IsDisposed) return false;
+                    if (IsDisposed) return null;
                     var resolved = DesktopLaunchReview.Resolve(profilesRoot, game, build);
                     using var review = new DesktopLaunchDialog(executable, resolved, diagnostics);
-                    if (review.ShowDialog(this) != DialogResult.OK) return false;
+                    if (review.ShowDialog(this) != DialogResult.OK) return null;
                     if (!DesktopLaunchReview.Matches(resolved, DesktopLaunchReview.Resolve(profilesRoot, game, build)))
                         throw new IOException("The profile changed during review. Reopen Launch in VR.");
                     ProfileStore.CheckPath(profilesRoot);
                     Directory.CreateDirectory(profilesRoot);
                     sessionDirectory = directory;
-                    return true;
+                    return resolved.LaunchDigest(game.GameId, build);
                 });
                 if (IsDisposed) return;
                 ShowSelection(result == 0 ? "VR session is rendering." : result == 2 && sessionDirectory == null

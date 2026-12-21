@@ -11,7 +11,16 @@ public sealed record ProfileSetting(string Name, ProfileValueType Type, ApplyReq
 public sealed record ProfileValue(string Value, string Source);
 public sealed record ProfileLayer(long Revision, IReadOnlyDictionary<string, string> Values);
 public sealed record ProfileResolution(IReadOnlyDictionary<string, ProfileValue> Values,
-    IReadOnlyDictionary<string, string> Metadata, long GlobalRevision, long PersonalRevision);
+    IReadOnlyDictionary<string, string> Metadata, long GlobalRevision, long PersonalRevision)
+{
+    public string LaunchDigest(string gameId, string build) => Convert.ToHexStringLower(SHA256.HashData(
+        System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            gameId, build, GlobalRevision, PersonalRevision,
+            Values = Values.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+            Metadata = Metadata.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray()
+        })));
+}
 public sealed record ProfileResetEntry(string Key, string Stored, ProfileValue Before, ProfileValue After);
 
 public static class ProfileModel
@@ -351,6 +360,7 @@ internal static class ProfileCli
         {
             if (o.Has("scope") || o.Has("setting") || o.Has("value") || o.Has("expected-revision")) throw new ArgumentException("Read-only profile commands cannot edit a scope.");
             var resolved = store.Resolve(o.Has("session-config") ? o.Required("session-config") : null, build);
+            if (build != null) output["launch_profile_sha256"] = resolved.LaunchDigest(store.GameId, build);
             foreach (var pair in resolved.Metadata) output[pair.Key] = pair.Value;
             output["shared_profile_directory"] = Path.Combine(store.GameDirectory, "shared");
             foreach (var pair in resolved.Values)
