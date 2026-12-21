@@ -81,15 +81,22 @@ def _clear_dir(path: Path) -> None:
 
 
 @contextmanager
-def isolated_saves(save_dir: Path, seed_dir: Path | None = None) -> Iterator[dict[str, Any]]:
+def isolated_saves(
+    save_dir: Path,
+    seed_dir: Path | None = None,
+    *,
+    require_explicit_allow: bool = False,
+) -> Iterator[dict[str, Any]]:
     """Back up `save_dir`, run with a disposable copy, then restore & verify SHA-256.
 
     Safety invariants:
     - Never clears `save_dir` until the full backup has been copied and SHA-256 verified.
-    - Refuses to overwrite `save_dir` if the caller sets `state["block_restore_reason"]`
-      (e.g., Job teardown failed or stray processes remain).
-    - Never deletes `backup_root` unless restoration and SHA-256 verification succeed
-      (or `save_dir` was never displaced).
+    - When `require_explicit_allow=True`, restoration is blocked by default until the caller
+      sets `state["restore_allowed"] = True` after verifying Job teardown and empty process
+      inventory; any exception during execution or inventory unwinds safely without touching
+      `save_dir`.
+    - Preserves `backup_root` by default (even on BaseException / KeyboardInterrupt) and only
+      deletes it after a validated restore (or if `save_dir` was never displaced and is intact).
     """
     save_dir = save_dir.resolve()
     existed = save_dir.exists()
@@ -105,6 +112,7 @@ def isolated_saves(save_dir: Path, seed_dir: Path | None = None) -> Iterator[dic
         "restored": False,
         "error": None,
         "backup_preserved": None,
+        "restore_allowed": not require_explicit_allow,
         "block_restore_reason": None,
     }
     try:
@@ -122,7 +130,8 @@ def isolated_saves(save_dir: Path, seed_dir: Path | None = None) -> Iterator[dic
             _copy_tree_contents(seed_dir, save_dir)
         yield state
     finally:
-        keep_backup = False
+        # Default to preserving the verified backup until restore is positively validated.
+        delete_backup = False
         try:
             block_reason = state.get("block_restore_reason")
             if not displaced and not created_new:
@@ -130,12 +139,13 @@ def isolated_saves(save_dir: Path, seed_dir: Path | None = None) -> Iterator[dic
                 after_manifest = _tree_manifest(save_dir)
                 if after_manifest == before_manifest and (save_dir.exists() == existed):
                     state["restored"] = True
+                    delete_backup = True
                 else:
                     state["error"] = "save directory changed before displacement completed"
-                    keep_backup = True
             elif block_reason:
                 state["error"] = f"save restore blocked: {block_reason}"
-                keep_backup = True
+            elif not state.get("restore_allowed"):
+                state["error"] = "save restore blocked: post-run teardown/inventory check did not complete"
             else:
                 if existed:
                     _clear_dir(save_dir)
@@ -146,17 +156,16 @@ def isolated_saves(save_dir: Path, seed_dir: Path | None = None) -> Iterator[dic
                 after_manifest = _tree_manifest(save_dir)
                 if after_manifest == before_manifest and (save_dir.exists() == existed):
                     state["restored"] = True
+                    delete_backup = True
                 else:
                     state["error"] = "save directory manifest mismatch after restore"
-                    keep_backup = True
         except OSError as exc:
             state["error"] = f"save restore failed: {exc}"
-            keep_backup = True
         finally:
-            if keep_backup and backup_root.exists():
-                state["backup_preserved"] = str(backup_root)
-            else:
+            if delete_backup:
                 shutil.rmtree(backup_root, ignore_errors=True)
+            elif backup_root.exists():
+                state["backup_preserved"] = str(backup_root)
 
 
 def purge_raw_dumps(artifact_dir: Path) -> dict[str, int]:
@@ -178,7 +187,11 @@ def purge_raw_dumps(artifact_dir: Path) -> dict[str, int]:
 
 
 def find_stray_processes(names: Sequence[str]) -> list[str]:
-    """Return any watched process names currently running."""
+    """Return any watched process names currently running.
+
+    Raises OSError if the OS process inventory command exits nonzero so callers
+    never mistake a failed scan for an empty process list.
+    """
     wanted = {n.lower() for n in names if n.strip()}
     if not wanted:
         return []
@@ -190,12 +203,18 @@ def find_stray_processes(names: Sequence[str]) -> list[str]:
             text=True,
             check=False,
         )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise OSError(f"tasklist process inventory failed (exit {proc.returncode}): {detail}")
         for line in proc.stdout.splitlines():
             parts = [p.strip().strip('"') for p in line.split(",")]
             if parts and parts[0].lower() in wanted:
                 found.add(parts[0])
     else:
         proc = subprocess.run(["ps", "-A", "-o", "comm="], capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise OSError(f"ps process inventory failed (exit {proc.returncode}): {detail}")
         for line in proc.stdout.splitlines():
             name = line.strip()
             if name.lower() in wanted:
@@ -703,30 +722,57 @@ def run_gpu_job(
             "errors": [str(claim_payload.get("error", "claim did not grant GPU lease"))],
         }
 
-    # 3. Execute under disposable save isolation + Win32 Job Object teardown
-    # Verify Job teardown and zero stray processes BEFORE restoring saves.
-    run_res: dict[str, Any] = {}
+    # 3. Execute under disposable save isolation + Win32 Job Object teardown.
+    # Restore is blocked by default until positive Job accounting + empty stray inventory pass.
+    run_res: dict[str, Any] = {
+        "ok": False,
+        "exit_code": None,
+        "timed_out": False,
+        "duration_s": 0.0,
+        "teardown_method": "win32_job_object" if os.name == "nt" else "posix_process_group",
+        "teardown_ok": False,
+        "error": None,
+        "output_tail": "",
+    }
     metrics_data: Any = None
     save_state: dict[str, Any] | None = None
     stray: list[str] = []
+    stray_error: str | None = None
 
     @contextmanager
     def _noop() -> Iterator[None]:
         yield None
 
-    save_ctx = isolated_saves(save_dir, save_seed_dir) if save_dir is not None else _noop()
+    save_ctx = (
+        isolated_saves(save_dir, save_seed_dir, require_explicit_allow=True)
+        if save_dir is not None
+        else _noop()
+    )
     with save_ctx as ctx_state:
         save_state = ctx_state
-        run_res = _run_in_job_object(command, cwd=repo, timeout_s=timeout_s)
-        stray = find_stray_processes(watch_processes)
-        if ctx_state is not None:
-            block_reasons: list[str] = []
-            if not run_res["teardown_ok"]:
-                block_reasons.append("Job Object teardown did not drain")
-            if stray:
-                block_reasons.append(f"stray processes remain: {', '.join(stray)}")
-            if block_reasons:
-                ctx_state["block_restore_reason"] = "; ".join(block_reasons)
+        try:
+            run_res = _run_in_job_object(command, cwd=repo, timeout_s=timeout_s)
+        except Exception as exc:
+            run_res["error"] = f"runner failed: {exc}"
+            if ctx_state is not None:
+                ctx_state["block_restore_reason"] = run_res["error"]
+        else:
+            try:
+                stray = find_stray_processes(watch_processes)
+            except OSError as exc:
+                stray_error = str(exc)
+            if ctx_state is not None:
+                block_reasons: list[str] = []
+                if not run_res["teardown_ok"]:
+                    block_reasons.append("Job Object teardown did not drain")
+                if stray_error:
+                    block_reasons.append(stray_error)
+                if stray:
+                    block_reasons.append(f"stray processes remain: {', '.join(stray)}")
+                if block_reasons:
+                    ctx_state["block_restore_reason"] = "; ".join(block_reasons)
+                else:
+                    ctx_state["restore_allowed"] = True
 
     rails["teardown_method"] = run_res["teardown_method"]
     rails["teardown_ok"] = run_res["teardown_ok"]
@@ -734,6 +780,8 @@ def run_gpu_job(
         errors.append(run_res["error"] or f"command exited {run_res['exit_code']}")
 
     rails["stray_processes"] = stray
+    if stray_error:
+        errors.append(stray_error)
     if stray:
         errors.append(f"stray processes remain: {', '.join(stray)}")
 
@@ -758,6 +806,7 @@ def run_gpu_job(
         bool(rails["teardown_ok"])
         and (rails["save_restored"] in (True, "skipped"))
         and not stray
+        and stray_error is None
     )
     all_ok = bool(run_res["ok"]) and cleanup_ok and not errors
 
