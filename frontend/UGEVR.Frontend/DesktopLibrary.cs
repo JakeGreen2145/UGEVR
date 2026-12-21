@@ -34,6 +34,7 @@ internal static partial class Program
 
         readonly Dictionary<string, Button> tiles = new(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, SteamUnityGame> discovered = new(StringComparer.OrdinalIgnoreCase);
+        readonly CancellationTokenSource libraryLifetime = new();
 
         internal DesktopLibrary() : this(
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR"), Launch) { }
@@ -69,12 +70,19 @@ internal static partial class Program
             Shown += async (_, _) => await LoadSteamGames();
             Disposed += (_, _) =>
             {
+                libraryLifetime.Cancel();
+                libraryLifetime.Dispose();
                 foreach (var tile in tiles.Values) tile.Image?.Dispose();
             };
             try
             {
                 var saved = library.Read();
-                foreach (var game in saved.Games) AddTile(game);
+                games.SuspendLayout();
+                try
+                {
+                    foreach (var game in saved.Games) AddTile(game);
+                }
+                finally { games.ResumeLayout(); }
                 selected = saved.Games.SingleOrDefault(game => game.Executable == saved.Selected);
                 ShowSelection();
             }
@@ -138,33 +146,117 @@ internal static partial class Program
             return string.IsNullOrEmpty(programs) ? null : Path.Combine(programs, "Steam");
         }
 
+        // Single-owner handoff so a decoded Bitmap is disposed on the thread pool
+        // even if the WinForms message loop exits while artwork is in flight.
+        sealed class ArtworkSlot
+        {
+            Bitmap? bitmap;
+            int closed;
+
+            internal void Store(Bitmap? value)
+            {
+                if (value == null) return;
+                Interlocked.Exchange(ref bitmap, value);
+                if (Volatile.Read(ref closed) != 0)
+                    Interlocked.Exchange(ref bitmap, null)?.Dispose();
+            }
+
+            internal Bitmap? Take()
+            {
+                if (Interlocked.Exchange(ref closed, 1) != 0) return null;
+                return Interlocked.Exchange(ref bitmap, null);
+            }
+
+            internal void Dispose()
+            {
+                Interlocked.Exchange(ref closed, 1);
+                Interlocked.Exchange(ref bitmap, null)?.Dispose();
+            }
+        }
+
         async Task LoadSteamGames()
         {
+            var token = libraryLifetime.Token;
+            var inFlight = new List<Task<(Button Tile, ArtworkSlot Slot, CancellationTokenRegistration Registration)>>();
             try
             {
-                var detected = await Task.Run(() => SteamGameDiscovery.Discover(SteamRoot()));
-                if (IsDisposed) return;
+                var detected = await Task.Run(() => SteamGameDiscovery.Discover(SteamRoot()), token);
+                if (IsDisposed || token.IsCancellationRequested) return;
                 var saved = library.Read().Games;
-                foreach (var game in detected)
+                var savedByGameId = new Dictionary<string, string?>(saved.Length, StringComparer.Ordinal);
+                foreach (var entry in saved)
+                    savedByGameId[entry.GameId] = savedByGameId.TryGetValue(entry.GameId, out var existing) &&
+                        !string.Equals(existing, entry.Executable, StringComparison.OrdinalIgnoreCase)
+                        ? null : entry.Executable;
+
+                var pendingArtwork = new List<(SteamUnityGame Game, Button Tile)>(detected.Length);
+                games.SuspendLayout();
+                try
                 {
-                    if (IsDisposed) return;
-                    if (saved.Any(entry => entry.GameId == game.GameId &&
-                        !string.Equals(entry.Executable, game.Executable, StringComparison.OrdinalIgnoreCase))) continue;
-                    discovered[game.Executable] = game;
-                    var tile = AddTile(new LibraryGame(game.Executable, game.GameId));
-                    tile.Text = Display(game.Name);
-                    var artwork = await Task.Run(() => SteamTileArtwork.Load(game));
+                    foreach (var game in detected)
+                    {
+                        if (savedByGameId.TryGetValue(game.GameId, out var savedExe) &&
+                            (savedExe == null || !string.Equals(savedExe, game.Executable, StringComparison.OrdinalIgnoreCase)))
+                            continue;
+                        discovered[game.Executable] = game;
+                        var tile = AddTile(new LibraryGame(game.Executable, game.GameId));
+                        tile.Text = Display(game.Name);
+                        pendingArtwork.Add((game, tile));
+                    }
+                }
+                finally { games.ResumeLayout(); }
+
+                int maxConcurrency = Math.Clamp(Environment.ProcessorCount, 1, 4);
+                int next = 0;
+                while (next < pendingArtwork.Count || inFlight.Count > 0)
+                {
+                    if (IsDisposed || token.IsCancellationRequested) return;
+                    while (next < pendingArtwork.Count && inFlight.Count < maxConcurrency)
+                    {
+                        var (game, tile) = pendingArtwork[next++];
+                        var slot = new ArtworkSlot();
+                        var registration = token.Register(slot.Dispose);
+                        inFlight.Add(Task.Run(() =>
+                        {
+                            if (!token.IsCancellationRequested)
+                                slot.Store(SteamTileArtwork.Load(game));
+                            return (tile, slot, registration);
+                        }, CancellationToken.None));
+                    }
+                    var completed = await Task.WhenAny(inFlight);
+                    inFlight.Remove(completed);
+                    var (targetTile, completedSlot, completedRegistration) = await completed;
+                    completedRegistration.Dispose();
+                    var artwork = completedSlot.Take();
                     if (artwork == null) continue;
-                    if (IsDisposed || tile.IsDisposed) { artwork.Dispose(); return; }
-                    tile.Image = artwork;
-                    tile.ImageAlign = ContentAlignment.MiddleLeft;
-                    tile.TextImageRelation = TextImageRelation.ImageBeforeText;
+                    if (IsDisposed || targetTile.IsDisposed || token.IsCancellationRequested)
+                    {
+                        artwork.Dispose();
+                        return;
+                    }
+                    targetTile.Image?.Dispose();
+                    targetTile.Image = artwork;
+                    targetTile.ImageAlign = ContentAlignment.MiddleLeft;
+                    targetTile.TextImageRelation = TextImageRelation.ImageBeforeText;
                 }
             }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception error) when (IsLibraryError(error))
             {
                 // Manual entries and the executable picker remain usable.
                 if (!IsDisposed && selected == null && !busy) status.Text = "Steam library unavailable. Use Add game to select a player.";
+            }
+            finally
+            {
+                foreach (var task in inFlight)
+                    _ = task.ContinueWith(
+                        static t =>
+                        {
+                            if (!t.IsCompletedSuccessfully) return;
+                            t.Result.Registration.Dispose();
+                            t.Result.Slot.Dispose();
+                        },
+                        CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
         }
         Button AddTile(LibraryGame game)
