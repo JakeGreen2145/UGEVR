@@ -118,6 +118,7 @@ public:
 private:
     DWORD GetStateInternal(DWORD dwUserIndex, XINPUT_STATE* pState, bool includeGuide) noexcept;
     void ClearHapticsLocked() noexcept;
+    void RefreshCachedVrPadLocked() noexcept;
     static SHORT FloatAxisToShort(float value, float deadzone) noexcept;
     static BYTE FloatTriggerToByte(float value) noexcept;
     static XINPUT_GAMEPAD MergeGamepads(const XINPUT_GAMEPAD& physical, const XINPUT_GAMEPAD& vr) noexcept;
@@ -126,12 +127,14 @@ private:
     XInputFallbackConfig config_{};
     RealXInputDispatch real_{};
     VrControllerPairState vrState_{};
+    XINPUT_GAMEPAD cachedCanonicalVrPad_{};
 
     XINPUT_GAMEPAD lastSynthesized_{};
     bool hasLastSynthesized_ = false;
     DWORD packetNumber_ = 1;
 
     HapticVibrationState haptics_{};
+    std::atomic<bool> hapticsActive_{false};
 };
 
 } // namespace ugevr::input
