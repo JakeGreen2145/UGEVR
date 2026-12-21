@@ -92,11 +92,25 @@ void TestFallbackWhenUnpluggedAndPacketMonotonicity() {
     XINPUT_STATE st2{};
     Check(xinput.GetState(0, &st2) == ERROR_SUCCESS && st2.dwPacketNumber == firstPacket, "Packet number stable when unchanged");
 
-    // GetStateEx exposes Guide button bit and bumps packet number.
+    // GetStateEx exposes Guide button bit WITHOUT churning dwPacketNumber when input is unchanged.
     XINPUT_STATE stEx{};
     Check(xinput.GetStateEx(0, &stEx) == ERROR_SUCCESS, "GetStateEx succeeds");
     Check((stEx.Gamepad.wButtons & kXInputGuideButton) != 0, "Right menu -> Guide in GetStateEx");
-    Check(stEx.dwPacketNumber > firstPacket, "Packet number increments on change");
+    Check(stEx.dwPacketNumber == firstPacket, "Alternating GetState/GetStateEx does not churn dwPacketNumber");
+
+    // Alternating back to GetState and GetStateEx again keeps dwPacketNumber completely stable.
+    XINPUT_STATE st3{}, stEx2{};
+    Check(xinput.GetState(0, &st3) == ERROR_SUCCESS && st3.dwPacketNumber == firstPacket, "Back to GetState keeps packet stable");
+    Check((st3.Gamepad.wButtons & kXInputGuideButton) == 0 && (st3.Gamepad.wButtons & XINPUT_GAMEPAD_BACK) != 0,
+          "GetState masks Guide and exposes Back");
+    Check(xinput.GetStateEx(0, &stEx2) == ERROR_SUCCESS && stEx2.dwPacketNumber == firstPacket, "Back to GetStateEx keeps packet stable");
+
+    // Changing actual input MUST increment dwPacketNumber.
+    vr.right.primaryButton = false;
+    xinput.UpdateVrState(vr);
+    XINPUT_STATE stChanged{};
+    Check(xinput.GetState(0, &stChanged) == ERROR_SUCCESS && stChanged.dwPacketNumber > firstPacket,
+          "Actual input change increments dwPacketNumber");
 
     // Capabilities reports standard gamepad with vibration.
     XINPUT_CAPABILITIES caps{};
@@ -182,12 +196,55 @@ void TestSixDofArbitrationAndDpadChord() {
           "Non-suppressed channels keep working alongside 6DOF attachment");
 }
 
+void TestHapticsClearedOnDisconnectAndPhysicalSwitch() {
+    gPhys = {};
+    XInputFallbackConfig cfg{};
+    cfg.mode = XInputFallbackMode::FallbackWhenUnplugged;
+    NativeXInputFallback xinput(cfg, MakeFakeDispatch());
+
+    VrControllerPairState vr{};
+    vr.left.connected = true;
+    vr.right.connected = true;
+    xinput.UpdateVrState(vr);
+
+    // 1. Start rumble on VR fallback, then disconnect VR -> haptics must clear to zero!
+    XINPUT_VIBRATION vib{40000, 65535};
+    Check(xinput.SetState(0, &vib) == ERROR_SUCCESS, "VR rumble set");
+    Check(xinput.LatestHaptics().active && xinput.LatestHaptics().rightAmplitude > 0.99f, "VR rumble active");
+
+    VrControllerPairState disconnected{};
+    xinput.UpdateVrState(disconnected);
+    auto hap = xinput.LatestHaptics();
+    Check(!hap.active && hap.leftAmplitude == 0.0f && hap.rightAmplitude == 0.0f,
+          "Haptics cleared on VR disconnect");
+
+    // 2. Reconnect VR, start rumble, then plug in physical gamepad -> physical takes over & VR haptics clear!
+    xinput.UpdateVrState(vr);
+    Check(xinput.SetState(0, &vib) == ERROR_SUCCESS && xinput.LatestHaptics().active, "VR rumble active again");
+    gPhys.connected = true;
+    Check(xinput.SetState(0, &vib) == ERROR_SUCCESS && gPhys.setStateCalls == 1, "Physical SetState delegated");
+    hap = xinput.LatestHaptics();
+    Check(!hap.active && hap.leftAmplitude == 0.0f && hap.rightAmplitude == 0.0f,
+          "VR haptics cleared when switching to physical-only ownership");
+
+    // 3. OverrideSlot rumble -> switching mode to Disabled clears VR haptics!
+    cfg.mode = XInputFallbackMode::OverrideSlot;
+    xinput.Configure(cfg);
+    Check(xinput.SetState(0, &vib) == ERROR_SUCCESS && xinput.LatestHaptics().active, "OverrideSlot rumble active");
+    cfg.mode = XInputFallbackMode::Disabled;
+    xinput.Configure(cfg);
+    hap = xinput.LatestHaptics();
+    Check(!hap.active && hap.leftAmplitude == 0.0f && hap.rightAmplitude == 0.0f,
+          "VR haptics cleared when fallback is disabled");
+}
+
 } // namespace
 
 int main() {
     TestFallbackWhenUnpluggedAndPacketMonotonicity();
     TestPhysicalPassthroughAndMergeModes();
     TestSixDofArbitrationAndDpadChord();
+    TestHapticsClearedOnDisconnectAndPhysicalSwitch();
     std::printf("NativeXInputFallbackContract: ALL PASSED\n");
     return 0;
 }

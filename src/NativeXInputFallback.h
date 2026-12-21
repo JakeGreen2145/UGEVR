@@ -117,6 +117,7 @@ public:
 
 private:
     DWORD GetStateInternal(DWORD dwUserIndex, XINPUT_STATE* pState, bool includeGuide) noexcept;
+    void ClearHapticsLocked() noexcept;
     static SHORT FloatAxisToShort(float value, float deadzone) noexcept;
     static BYTE FloatTriggerToByte(float value) noexcept;
     static XINPUT_GAMEPAD MergeGamepads(const XINPUT_GAMEPAD& physical, const XINPUT_GAMEPAD& vr) noexcept;
