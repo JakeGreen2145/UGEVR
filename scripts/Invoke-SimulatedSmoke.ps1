@@ -24,6 +24,8 @@ $repo=Split-Path $PSScriptRoot -Parent
 $clock=[Diagnostics.Stopwatch]::StartNew()
 $lock=New-Object Threading.Mutex($false,'Local\UGEVR-Smoke')
 $owned=$false
+$savePhaseLock=New-Object Threading.Mutex($false,'Local\UGEVR-Smoke-SaveOperation')
+$savePhaseOwned=$false
 $boot=$null
 $admission=$null
 $workerAttempted=$false
@@ -97,6 +99,8 @@ try {
     $admission=& $inventory -Phase Admit -RunDirectory $base -Headset $target -RefusalBoot $boot
     if ($admission -isnot [string] -or $admission -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing admission hash' }
     $options+=@('--driver-admission',$admission)
+    try { $savePhaseOwned=$savePhaseLock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $savePhaseOwned=$true }
+    if (!$savePhaseOwned) { throw "A smoke save operation is active" }
     $phase=Join-Path $base "save-restore-prelaunch"
     $phaseStream=[IO.File]::Open($phase,[IO.FileMode]::CreateNew)
     try {
@@ -120,6 +124,9 @@ try {
 } catch {
     $result.failure=$_.Exception.Message
 } finally {
+    # Python restore takes the phase lock. Keep the outer launcher mutex through teardown.
+    if($savePhaseOwned){$savePhaseLock.ReleaseMutex()}
+    $savePhaseLock.Dispose()
     if($saveAttempted){
         try {
             $result.saveRecovery=Invoke-SmokeSaveIsolation -Action restore -Game $Game -Run $saveRun

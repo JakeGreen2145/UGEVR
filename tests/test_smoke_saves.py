@@ -1,4 +1,5 @@
 """Filesystem fault injection. No user profile, game, or SteamVR access."""
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -278,6 +279,7 @@ deployment_restored: "true"
             if have_stop:
                 self.write_wire(stop, self.STOP)
             with self.subTest(error=error), patch.object(saves, "__file__", str(self.base.parents[1] / "diagnostics/smoke_saves.py")), \
+                    patch.object(saves, "save_phase_mutex", side_effect=nullcontext), \
                     patch.object(saves, "windows_processes", return_value=rows), patch.object(saves, "account") as account:
                 if error:
                     with self.assertRaisesRegex(ValueError, error):
@@ -412,14 +414,25 @@ class SaveChecks(unittest.TestCase):
             f"def account(game):\n    guard = SaveIsolation(Path({str(root / 'LocalLow')!r}), "
             f"Path({str(root / 'fixtures')!r}), game)\n    guard.pin = {guard.pin!r}\n    return guard\n\n"
         ) + source[source.index("def restore_proof("):source.index("def account(")] + source[source.index("def main("):]
-        source = source[:source.index("def windows_processes(")] + """def windows_processes():
-    rows = [dict(ProcessId=os.getpid(), Name="python.exe", CommandLine="fixture")]
+        source = source.replace("UGEVR-Smoke-SaveOperation", "UGEVR-Smoke-SaveOperation-" + root.name)
+        # Keep the real census encoding but query only these two synthetic processes.
+        source = source.replace(
+            "Get-CimInstance Win32_Process |",
+            'Get-CimInstance Win32_Process -Filter \\"ProcessId={os.getpid()} OR ProcessId={os.getppid()}\\" |'
+        ).replace(
+            '        "$rows=@(Get-CimInstance',
+            '        f"$rows=@(Get-CimInstance'
+        )
+        source = source.replace(
+            "    return json.loads(result.stdout)",
+            """    rows = json.loads(result.stdout)
     if os.environ.get("TEST_BLOCK_RESTORE"):
-        rows.append(dict(ProcessId=0, Name="python.exe", CommandLine=os.environ["TEST_BLOCK_RESTORE"]))
-    return rows
-
-
-""" + source[source.index("def require_restore_scope("):]
+        command = os.environ["TEST_BLOCK_RESTORE"]
+        if os.environ.get("TEST_COPY_PARENT"):
+            command = next(row["CommandLine"] for row in rows if row["ProcessId"] == os.getppid())
+        rows.append(dict(ProcessId=0, Name="powershell.exe", CommandLine=command))
+    return rows"""
+        )
         (root / "diagnostics").mkdir()
         (root / "diagnostics/smoke_saves.py").write_text(source)
 
@@ -452,8 +465,26 @@ class SaveChecks(unittest.TestCase):
                                  capture_output=True, text=True, timeout=20)
         self.assertNotEqual(blocked.returncode, 0)
         self.assertEqual(saves.inventory(guard.pending), original_before)
-        result = ps(recovery)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        # An automatic launcher holding the phase mutex excludes a concurrent direct reader.
+        phase = "Local\\UGEVR-Smoke-SaveOperation-" + root.name
+        interleave = ps(f"$m = [Threading.Mutex]::new($false, '{phase}'); "
+                        "$null = $m.WaitOne(0); try { "
+                        f"& python -B diagnostics/smoke_saves.py restore Firewatch {RUN}; exit $LASTEXITCODE"
+                        " } finally { $m.ReleaseMutex(); $m.Dispose() }")
+        self.assertNotEqual(interleave.returncode, 0)
+        self.assertIn("save operation is active", interleave.stdout)
+        self.assertEqual(saves.inventory(guard.pending), original_before)
+
+        manual = ["powershell.exe", "-NoProfile", "-File", "scripts/Restore-SmokeSaves.ps1",
+                  "-Game", "Firewatch", "-Run", RUN]
+        manual_env = dict(os.environ, PSExecutionPolicyPreference="Bypass")
+        another = subprocess.run(manual, cwd=root, env=dict(manual_env, TEST_BLOCK_RESTORE=RUN, TEST_COPY_PARENT="1"),
+                                 capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(another.returncode, 0)
+        self.assertIn("scope occupied", another.stderr)
+        self.assertEqual(saves.inventory(guard.pending), original_before)
+        result = subprocess.run(manual, cwd=root, env=manual_env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertTrue((guard.live / "private").exists())
         guard.preflight()
         second_run = "smoke-" + "b"*32

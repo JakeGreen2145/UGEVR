@@ -489,7 +489,11 @@ When the game and worker have exited, use the original run name from the
 evidence directory or pending `owner.json`. For example, in a dedicated shell
 run `powershell.exe -NoProfile -File scripts/Restore-SmokeSaves.ps1 -Game Firewatch -Run smoke-<32 lowercase hex digits>`.
 Both wrappers and the Python restore command enforce the same check before
-opening the save account. A pre-launch rollback requires its retained marker.
+opening the save account. A separate save-operation mutex covers automatic
+preparation through worker exit, and the restore command holds it from proof
+through the save rename. Use the documented PowerShell invocation for manual
+recovery. Only its exact immediate wrapper is excluded from the census.
+A pre-launch rollback requires its retained marker.
 With an attempted launch or a pre-upgrade run with no marker, recovery requires
 the original controller launch and matching terminal stop receipts plus a fresh
 process census. A missing marker never establishes that launch did not occur.
