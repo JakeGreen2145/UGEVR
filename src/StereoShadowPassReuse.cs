@@ -304,6 +304,8 @@ namespace Ugevr
 
         bool pairActive;
         bool eyeScopeActive;
+        int activeEyeIndex = -1;
+        ShadowEyeAction activeEyeAction = ShadowEyeAction.FallbackRenderPerEye;
         bool leftCaptured;
         bool rightReused;
         long scopeGeneration;
@@ -340,6 +342,8 @@ namespace Ugevr
                 throw new InvalidOperationException("Nested stereo shadow eye scope is not supported.");
 
             eyeScopeActive = true;
+            activeEyeIndex = eyeIndex;
+            activeEyeAction = ShadowEyeAction.FallbackRenderPerEye;
             long gen = ++scopeGeneration;
 
             if (!pairActive)
@@ -353,6 +357,7 @@ namespace Ugevr
                 if (leftCaptured)
                     return new EyeScope(this, gen, RecordFallback("duplicate_left_eye"));
                 leftFingerprint = state;
+                activeEyeAction = ShadowEyeAction.RenderAndCapture;
                 return new EyeScope(this, gen, new ShadowEyeDecision(ShadowEyeAction.RenderAndCapture, 0));
             }
 
@@ -387,13 +392,15 @@ namespace Ugevr
 
             rightReused = true;
             ShadowPassesSaved++;
+            activeEyeAction = ShadowEyeAction.ReuseCapturedShadows;
             return new EyeScope(this, gen, new ShadowEyeDecision(ShadowEyeAction.ReuseCapturedShadows, activeShadowToken));
         }
 
         public ulong CommitLeftEyeShadowCapture()
         {
-            if (!pairActive || !eyeScopeActive || leftCaptured)
-                throw new InvalidOperationException("CommitLeftEyeShadowCapture requires an active un-captured Left eye scope.");
+            if (!pairActive || !eyeScopeActive || leftCaptured ||
+                activeEyeIndex != 0 || activeEyeAction != ShadowEyeAction.RenderAndCapture)
+                throw new InvalidOperationException("CommitLeftEyeShadowCapture requires an active Left eye scope authorized for RenderAndCapture.");
             leftCaptured = true;
             activeShadowToken = nextShadowToken++;
             return activeShadowToken;
@@ -412,6 +419,8 @@ namespace Ugevr
             if (!eyeScopeActive || generation != scopeGeneration)
                 return;
             eyeScopeActive = false;
+            activeEyeIndex = -1;
+            activeEyeAction = ShadowEyeAction.FallbackRenderPerEye;
         }
 
         void InvalidateCapture()

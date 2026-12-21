@@ -102,6 +102,30 @@ static class Program
             Assert(ctrl.IsEyeScopeActive, "Stale EyeScope.Dispose() ignored during later scope");
         }
         ctrl.EndStereoPair();
+
+        // 4. Right-eye fallback scope and unauthorized Left-eye fallback scope CANNOT commit a shadow capture token
+        ctrl.BeginStereoPair();
+        using (var rightOnly = ctrl.BeginEye(1, baseState))
+        {
+            Assert(rightOnly.Decision.Action == ShadowEyeAction.FallbackRenderPerEye, "Right-only falls back");
+            bool rejected = false;
+            try { ctrl.CommitLeftEyeShadowCapture(); }
+            catch (InvalidOperationException) { rejected = true; }
+            Assert(rejected, "Right-eye scope refused to commit shadow capture token");
+        }
+        ctrl.EndStereoPair();
+
+        var disabledShadows = new ShadowStateFingerprint(12, -1, 4, 80f, 0xCAFEUL, false);
+        ctrl.BeginStereoPair();
+        using (var leftDisabled = ctrl.BeginEye(0, disabledShadows))
+        {
+            Assert(leftDisabled.Decision.Action == ShadowEyeAction.FallbackRenderPerEye, "Disabled shadows fall back");
+            bool rejected = false;
+            try { ctrl.CommitLeftEyeShadowCapture(); }
+            catch (InvalidOperationException) { rejected = true; }
+            Assert(rejected, "Fallback Left-eye scope refused to commit shadow capture token");
+        }
+        ctrl.EndStereoPair();
     }
 
     static void TestZeroAllocationHotPath()
