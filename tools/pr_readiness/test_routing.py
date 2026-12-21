@@ -85,6 +85,31 @@ class Routing(unittest.TestCase):
         self.assertFalse(hasattr(r, "FEATURES"))
         self.assertFalse(hasattr(r, "STORED_REPLAY_DELTA"))
 
+    def test_known_gpu_fixtures_route_by_path_without_pr_or_sha_pins(self):
+        for path in ("diagnostics/UguiPointer/BuildPointerGame.cs", "diagnostics/UguiPointer/PointerGame.cs"):
+            with self.subTest(path=path):
+                s = dict(subject(path), pr=12345, head="1" * 40)
+                route = r.plan(s)
+                self.assertEqual(route["route"], "mixed")
+                self.assertEqual(route["exclusive"], ["ugui-pointer-visible-d3d11"])
+                self.assertIn("pointer", route["tests"])
+                self.assertIsNotNone(r.exclusive_test(s, digest(route), "ugui-pointer-visible-d3d11"))
+        for path in (
+            "adapters/UguiPointer/SyntheticUguiPointer.cs",
+            "tests/UguiPointer/Program.cs",
+            "diagnostics/UguiPointer/verify.py",
+        ):
+            with self.subTest(path=path):
+                route = r.plan(subject(path))
+                self.assertEqual(route["route"], "repo")
+                self.assertEqual(route["exclusive"], [])
+                self.assertIn("pointer", route["tests"])
+        for path in ("diagnostics/UnityOpenXR/OpenXRScaleProbe.cs", "src/OpenXRD3D11Depth.cs"):
+            with self.subTest(path=path):
+                route = r.plan(subject(path))
+                self.assertEqual(route["route"], "mixed")
+                self.assertEqual(route["exclusive"], ["openxr-depth"])
+
     def test_exclusive_test_honors_holds_and_plan_digest(self):
         gpu_s = subject(GPU)
         gpu_plan = r.plan(gpu_s)

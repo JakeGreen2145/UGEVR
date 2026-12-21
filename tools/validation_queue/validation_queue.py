@@ -318,17 +318,22 @@ def execute(state, args):
         lease = state["lease"]
         require(lease and lease["id"] == args.id, "active lease for this request required")
         if command == "release":
-            has_token = bool(getattr(args, "token", None))
-            if has_token:
+            if getattr(args, "token", None):
                 require(lease["token"] == args.token, "matching lease token required")
-            else:
-                require(args.cleanup_confirmed, "supply --token or --cleanup-confirmed to release a lease")
+            cleanup_receipt = getattr(args, "cleanup_receipt", None)
+            if cleanup_receipt:
+                evidence([cleanup_receipt])
+            require(args.cleanup_confirmed or bool(cleanup_receipt),
+                    "explicit cleanup confirmation (--cleanup-verified / --cleanup-confirmed or --cleanup-receipt) is required to release a lease")
             require(nonempty(args.reason), "release reason is required")
             status = "interrupted"
-            payload = {"summary": args.reason, "evidence_paths": args.evidence or [],
-                       "cleanup_confirmed": bool(args.cleanup_confirmed or has_token)}
-            if args.evidence:
-                evidence(args.evidence)
+            evidence_paths = list(args.evidence or [])
+            if cleanup_receipt and cleanup_receipt not in evidence_paths:
+                evidence_paths.append(cleanup_receipt)
+            if evidence_paths:
+                evidence(evidence_paths)
+            payload = {"summary": args.reason, "evidence_paths": evidence_paths,
+                       "cleanup_confirmed": True}
         elif command == "recover":
             require(lease["attempt"] == args.attempt, "active attempt number changed")
             require(args.cleanup_confirmed and nonempty(args.reason),
@@ -383,7 +388,8 @@ def parser():
     release = commands.add_parser("release")
     release.add_argument("id")
     release.add_argument("--token")
-    release.add_argument("--cleanup-confirmed", action="store_true")
+    release.add_argument("--cleanup-confirmed", "--cleanup-verified", dest="cleanup_confirmed", action="store_true")
+    release.add_argument("--cleanup-receipt")
     release.add_argument("--reason", required=True)
     release.add_argument("--evidence", action="append")
     recover = commands.add_parser("recover")

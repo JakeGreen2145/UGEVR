@@ -107,16 +107,29 @@ class QueueTests(unittest.TestCase):
         claim2 = self.cli("claim", "--repo", self.repo, "--worker", "w1", "--id", "job-1")
         self.assertTrue(claim2["claimed"])
 
-        # Release with token.
-        self.cli("release", "job-1", "--token", claim2["token"], "--reason", "aborted cleanly")
+        # Release refuses --token alone without explicit positive cleanup confirmation.
+        self.cli("release", "job-1", "--token", claim2["token"], "--reason", "missing cleanup", code=1)
+        self.assertEqual(self.cli("list")["lease"]["id"], "job-1")
+
+        # Release succeeds with explicit --cleanup-verified.
+        self.cli("release", "job-1", "--token", claim2["token"], "--cleanup-verified", "--reason", "aborted cleanly")
         self.assertIsNone(self.cli("list")["lease"])
         self.assertEqual(self.cli("inspect", "job-1")["item"]["status"], "interrupted")
+
+        # Release also succeeds with --cleanup-receipt and records it in evidence_paths.
+        self.cli("retry", "job-1", "--reason", "rerun with receipt")
+        claim2b = self.cli("claim", "--repo", self.repo, "--worker", "w1", "--id", "job-1")
+        self.assertTrue(claim2b["claimed"])
+        rel = self.cli("release", "job-1", "--token", claim2b["token"],
+                       "--cleanup-receipt", self.evidence, "--reason", "cleanup verified via receipt")
+        self.assertIsNone(self.cli("list")["lease"])
+        self.assertIn(str(self.evidence), rel["item"]["result"]["evidence_paths"])
 
         # Retry, re-claim, and recover with --cleanup-confirmed (lost token).
         self.cli("retry", "job-1", "--reason", "rerun")
         claim3 = self.cli("claim", "--repo", self.repo, "--worker", "w1", "--id", "job-1")
         self.assertTrue(claim3["claimed"])
-        self.cli("recover", "job-1", "--attempt", "3", "--cleanup-confirmed", "--reason", "worker exited")
+        self.cli("recover", "job-1", "--attempt", "4", "--cleanup-confirmed", "--reason", "worker exited")
         self.assertIsNone(self.cli("list")["lease"])
 
         # Retire a queued item.
