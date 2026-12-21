@@ -24,7 +24,8 @@ def require(ok, reason):
 
 def replay(raw, pipeline):
     require(pipeline in PIPELINES and 0 < len(raw) <= LOG_LIMIT, "invalid route or log size")
-    lines = raw.decode("utf-8-sig").splitlines()
+    # Unity 2019 appends a single space to Debug.Log text in the player log.
+    lines = [line.removesuffix(" ") for line in raw.decode("utf-8-sig").splitlines()]
     require(not any(line.startswith(("UGEVR_DIRECT_SIMULATOR HELD ", "UGEVR_DIRECT_SIMULATOR REFUSED ",
                                      "UGEVR_DIRECT_SIMULATOR SRP_ABORT ")) for line in lines), "player refused")
     trace = [line for line in lines if line.startswith((PREFIX + "route=", PREFIX + "submit ",

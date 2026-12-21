@@ -53,3 +53,7 @@ class SteamXRCompoundControls(unittest.TestCase):
         rows[1:1] = [warm + b"0 detached=yes", warm + b"1 detached=yes",
                      b"UGEVR_STEAMXR state=4 xrBeginSession=0"]
         self.assertEqual(replay(b"\n".join(rows), "URP")["applicationProjectionCount"], 90)
+
+    def test_accepts_original_unity_log_line_suffix(self):
+        log = b"\r\n".join(line + b" " for line in original("HDRP").splitlines())
+        self.assertEqual(replay(log, "HDRP")["applicationProjectionCount"], 90)
