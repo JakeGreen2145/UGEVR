@@ -142,6 +142,9 @@ public partial class Injector : BaseUnityPlugin
     SessionCommand pending;
     Func<string, bool> getKeyDown;
     Camera[] fallbackCameras = new Camera[8];
+    readonly RigidPose[] pairActualEyes = new RigidPose[2];
+    readonly Matrix4x4[] pairBeforeRenderProjection = new Matrix4x4[2];
+    string captureRequestPath;
     IntPtr renderEvent;
     IntPtr timingEvent;
     double[] gpuTimes;
@@ -611,6 +614,7 @@ public partial class Injector : BaseUnityPlugin
             evidenceDir=Path.Combine(String.IsNullOrEmpty(directory)?Paths.GameRootPath:directory,"UnityVR-evidence");
             if (String.IsNullOrEmpty(frameTimeMetricsPath) && (!String.IsNullOrEmpty(directory) || capturesEnabled))
                 frameTimeMetricsPath = Path.Combine(evidenceDir, FrameTimeTracker.DefaultMetricsFileName);
+            captureRequestPath=Path.Combine(evidenceDir,"capture-request");
             if (capturesEnabled)
             {
                 Directory.CreateDirectory(evidenceDir);
@@ -1462,10 +1466,12 @@ public partial class Injector : BaseUnityPlugin
         Quaternion baseRotation=camera.transform.rotation;
         RigidPose rawAnchor=new RigidPose(Position(basePosition),Rotation(baseRotation));
         RigidPose anchor=baseMotion==null?rawAnchor:baseMotion.Sample(rawAnchor,selection,generation,InputClock());
-        var actualEyes=new RigidPose[2];
-        var beforeRenderProjection=new Matrix4x4[2];
+        Array.Clear(pairActualEyes,0,2);
+        Array.Clear(pairBeforeRenderProjection,0,2);
+        var actualEyes=pairActualEyes;
+        var beforeRenderProjection=pairBeforeRenderProjection;
         long pairStartTicks=Stopwatch.GetTimestamp();
-        string request=Path.Combine(evidenceDir,"capture-request");
+        string request=captureRequestPath;
         var poseRequests=cameraPoseCaptureRequests;
         var poseDiagnostics=cameraPoseDiagnostics;
         CameraPoseCaptureRequest poseRequest=null;
@@ -1525,7 +1531,7 @@ public partial class Injector : BaseUnityPlugin
             }
             catch(OverlayLayerSelectionException selectionError) {WriteLayerFailureDiagnostic(selectionError);overlays.Dispose();throw;}
         }
-        var currentContext=new CameraCurrentScope(camera,restoreBorrowedCameraCurrent);
+        var currentContext=restoreBorrowedCameraCurrent?new CameraCurrentScope(camera,true):CameraCurrentScope.Disabled;
         EyeView eyeView=null;
         PanelSkewException skew=null;
         StereoOptics optics=default(StereoOptics);
