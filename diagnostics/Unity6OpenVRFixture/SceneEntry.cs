@@ -248,7 +248,9 @@ internal sealed class SceneEntry
         if (state.Outstanding) return null;
         if (state.InFlight)
         {
-            Require(UgevrScenePace() == 1 && Scheduler.Poll(), "Scene pace or callback refused");
+            // Keep the WaitGetPoses frame open while producer and copy fences advance.
+            // Another WaitGetPoses here would start a compositor frame before these eyes submit.
+            Require(Scheduler.Poll(), "Scene callback refused");
             return null;
         }
         if (!submitted)
