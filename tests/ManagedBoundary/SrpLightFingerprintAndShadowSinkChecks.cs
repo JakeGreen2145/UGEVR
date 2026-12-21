@@ -294,6 +294,34 @@ static class SrpLightFingerprintAndShadowSinkChecks
             check(!handoff.HasCapturedShadowMaps && handoff.ReleaseCalls > releasesBeforeDispose,
                 "Host Dispose() releases held captured shadow maps");
 
+            // 5. Stale copied right-eye EyeLease.Dispose() MUST NOT release a later pair's captured shadows
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(cfg, CreateTargets(), null, null, provider))
+            {
+                SrpCoordinatorRuntimeHost.EyeLease staleRightCopy;
+                using (var pair1 = host.BeginPair(54, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    using (var l = host.BeginEye(0, cam, 54, 80f, 4, 0UL, true, false, shadowSink)) { l.CommitLeftEyeIfAuthorized(); }
+                    var r = host.BeginEye(1, cam, 54, 80f, 4, 0UL, true, false, shadowSink);
+                    staleRightCopy = r; // Copy holding earlier right-eye lease generation
+                    r.Dispose();
+                }
+
+                int releasesBeforeStale = handoff.ReleaseCalls;
+                using (var pair2 = host.BeginPair(55, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    using (var l = host.BeginEye(0, cam, 55, 80f, 4, 0UL, true, false, shadowSink)) { l.CommitLeftEyeIfAuthorized(); }
+                    check(handoff.HasCapturedShadowMaps, "Pair 2 Left eye capture active");
+                    // Disposing stale right-eye copy from Pair 1 MUST be a complete no-op!
+                    staleRightCopy.Dispose();
+                    check(handoff.HasCapturedShadowMaps && handoff.ReleaseCalls == releasesBeforeStale,
+                        "Stale copied right-eye EyeLease.Dispose() did not release Pair 2's captured shadow maps");
+                    using (var r = host.BeginEye(1, cam, 55, 80f, 4, 0UL, true, false, shadowSink))
+                    {
+                        check(r.Active && !camData.renderShadows, "Pair 2 Right eye still reuses captured shadows cleanly");
+                    }
+                }
+            }
+
             camData.ThrowOnSetFalse = true;
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(cfg, CreateTargets(), null, null, provider))
             {

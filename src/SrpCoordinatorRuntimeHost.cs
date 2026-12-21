@@ -183,6 +183,7 @@ namespace Ugevr
         {
             SrpCoordinatorRuntimeHost owner;
             SrpStereoPipelineCoordinator.EyeScope scope;
+            readonly long generation;
             readonly bool hasCullingSink;
             readonly bool hasShadowSink;
             readonly UnityShadowCascadeSink unityShadowSink;
@@ -192,6 +193,7 @@ namespace Ugevr
             internal EyeLease(
                 SrpCoordinatorRuntimeHost owner,
                 SrpStereoPipelineCoordinator.EyeScope scope,
+                long generation,
                 int eyeIndex,
                 bool hasCullingSink,
                 bool hasShadowSink,
@@ -199,6 +201,7 @@ namespace Ugevr
             {
                 this.owner = owner;
                 this.scope = scope;
+                this.generation = generation;
                 this.hasCullingSink = hasCullingSink;
                 this.hasShadowSink = hasShadowSink;
                 this.unityShadowSink = unityShadowSink;
@@ -209,6 +212,7 @@ namespace Ugevr
             public void CommitLeftEyeIfAuthorized()
             {
                 if (!Active || owner == null || EyeIndex != 0) return;
+                if (!owner.IsCurrentEyeLease(generation)) return;
                 bool shadowCaptureOk = hasShadowSink &&
                     (unityShadowSink == null || unityShadowSink.CommitLeftEyeCapture());
                 owner.CommitLeftEyeIfAuthorized(
@@ -222,18 +226,7 @@ namespace Ugevr
                 {
                     var current = owner;
                     owner = null;
-                    try
-                    {
-                        if (EyeIndex == 1 && unityShadowSink != null)
-                        {
-                            if (unityShadowSink.HasActiveSnapshot)
-                                unityShadowSink.Restore();
-                            unityShadowSink.ReleaseCapturedShadows();
-                        }
-                    }
-                    catch (Exception ex) { current.TripFault("EndEyeShadowRestore", ex); }
-                    try { scope.Dispose(); }
-                    catch (Exception ex) { current.TripFault("EndEye", ex); }
+                    current.EndEye(generation, EyeIndex, ref scope, unityShadowSink);
                 }
             }
         }
@@ -250,7 +243,9 @@ namespace Ugevr
         bool disposed;
         bool faulted;
         bool pairActive;
+        bool eyeLeaseActive;
         long pairGeneration;
+        long eyeLeaseGeneration;
         int scannedCameraId;
         bool hasScannedCamera;
         SrpVolumeScanSummary lastVolumeScan;
@@ -486,12 +481,50 @@ namespace Ugevr
                     }
                 }
 
-                return new EyeLease(this, scope, eyeIndex, cullPathWired, shadowPathWired, unityShadowSink);
+                eyeLeaseActive = true;
+                long leaseGen = ++eyeLeaseGeneration;
+                return new EyeLease(this, scope, leaseGen, eyeIndex, cullPathWired, shadowPathWired, unityShadowSink);
             }
             catch (Exception ex)
             {
+                eyeLeaseActive = false;
                 TripFault("BeginEye", ex);
                 return default(EyeLease);
+            }
+        }
+
+        bool IsCurrentEyeLease(long generation)
+        {
+            return eyeLeaseActive && generation == eyeLeaseGeneration;
+        }
+
+        void EndEye(
+            long generation,
+            int eyeIndex,
+            ref SrpStereoPipelineCoordinator.EyeScope scope,
+            UnityShadowCascadeSink unityShadowSink)
+        {
+            // Ignore stale or copied EyeLease structs from earlier eyes/pairs.
+            if (!eyeLeaseActive || generation != eyeLeaseGeneration)
+                return;
+            try
+            {
+                try
+                {
+                    if (eyeIndex == 1 && unityShadowSink != null)
+                    {
+                        if (unityShadowSink.HasActiveSnapshot)
+                            unityShadowSink.Restore();
+                        unityShadowSink.ReleaseCapturedShadows();
+                    }
+                }
+                catch (Exception ex) { TripFault("EndEyeShadowRestore", ex); }
+                try { scope.Dispose(); }
+                catch (Exception ex) { TripFault("EndEye", ex); }
+            }
+            finally
+            {
+                eyeLeaseActive = false;
             }
         }
 
@@ -582,6 +615,7 @@ namespace Ugevr
             if (faulted) return;
             faulted = true;
             pairActive = false;
+            eyeLeaseActive = false;
             activeRightEyeCullConsumer = null;
             ReleaseActiveShadowCapture();
             lastVolumeScan = default(SrpVolumeScanSummary);
