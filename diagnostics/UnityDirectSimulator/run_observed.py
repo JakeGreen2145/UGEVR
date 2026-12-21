@@ -45,6 +45,8 @@ def x_path(path):
 
 
 def verify(log, observers, scene, creation):
+    if len(observers) != 2:
+        raise ValueError("expected exactly two observer transcripts")
     rows = [line[len(PREFIX):].removesuffix(" ") for line in log.splitlines() if line.startswith(PREFIX)]
     if len(rows) != 14 or rows[0] != "host=Unity2019.4.31f1 backend=Mono pipeline=Built-in api=D3D11":
         raise ValueError("incomplete or unexpected player log")

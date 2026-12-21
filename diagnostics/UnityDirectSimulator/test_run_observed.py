@@ -47,6 +47,10 @@ class ReplayTest(unittest.TestCase):
         text = " \r\n".join(log) + " \r\n"
         self.assertEqual(verify(text, observers, 1, 2)["jointFrames"], 10)
         self.assertFalse(verify(text, observers, 1, 2)["matrixQualified"])
+        for incomplete in ([], observers[:1]):
+            with self.subTest(observer_count=len(incomplete)):
+                with self.assertRaisesRegex(ValueError, "exactly two observer transcripts"):
+                    verify(text, incomplete, 1, 2)
         transcript, pid, connection = observers[1]
         with self.assertRaisesRegex(ValueError, "frame mismatch"):
             verify(text, [observers[0], (transcript.replace('"displayTime": 25', '"displayTime": 99'), pid, connection)], 1, 2)
