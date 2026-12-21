@@ -24,7 +24,9 @@ from an injected LateUpdate when a real main camera is available. Use
 private SteamVR simulator, original player Job and isolated saves.
 
 Stereo mode requires actual D3D11 and a typed URP asset with no active
-game XR loader. It renders two detached copies of the base camera,
+game XR loader. The plugin reads opt-in from the original Win32 process
+command line and reports load, opt-in, component attachment and first
+LateUpdate separately. It renders two detached copies of the base camera,
 requires the exact generated URP begin/end callbacks for each eye, and
 uses the existing D3D11 bridge under the app-key and simulator-serial
 checks. It keeps every eye texture to process exit and stops submission

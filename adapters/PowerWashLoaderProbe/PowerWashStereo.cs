@@ -7,7 +7,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using BepInEx;
 using BepInEx.IL2CPP;
-using UnhollowerRuntimeLib;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -16,7 +15,7 @@ using CameraCallback = Il2CppSystem.Action<UnityEngine.Rendering.ScriptableRende
 
 namespace Ugevr.PowerWash
 {
-    [BepInPlugin("ugevr.powerwash.stereo", "UGEVR PowerWash Stereo", "1.0.0")]
+    [BepInPlugin("ugevr.powerwash.stereo", "UGEVR PowerWash Stereo", "1.0.1")]
     [BepInProcess(PowerWashIdentity.Executable)]
     public sealed class PowerWashStereo : BasePlugin
     {
@@ -26,11 +25,17 @@ namespace Ugevr.PowerWash
         {
             try
             {
-                var args = Environment.GetCommandLineArgs();
+                Log.LogInfo("UGEVR_POWERWASH load version=1.0.1 argv=win32");
+                var args = PowerWashIdentity.ReadProcessArguments();
                 var stereo = PowerWashIdentity.ReadNonce(args, "-ugevr-powerwash-stereo");
                 var pipeline = PowerWashIdentity.ReadNonce(args, "-ugevr-powerwash-pipeline-probe");
-                if (stereo == null && pipeline == null) return;
+                if (stereo == null && pipeline == null)
+                {
+                    Log.LogInfo("UGEVR_POWERWASH inactive reason=missing_opt_in");
+                    return;
+                }
                 if (stereo != null && pipeline != null) throw new InvalidOperationException("multiple opt-in modes");
+                Log.LogInfo("UGEVR_POWERWASH opt_in mode=" + (stereo != null ? "stereo" : "pipeline"));
                 using (var process = Process.GetCurrentProcess())
                 {
                     var path = process.MainModule.FileName;
@@ -39,12 +44,10 @@ namespace Ugevr.PowerWash
                         throw new InvalidOperationException("requires an X: Windows x64 player");
                     PowerWashIdentity.RequireStagedImage(path);
                 }
-                ClassInjector.RegisterTypeInIl2Cpp<PowerWashStereoTick>();
-                var owner = new GameObject("UGEVR PowerWash Stereo Observer");
-                UnityEngine.Object.DontDestroyOnLoad(owner);
                 Run = new StereoRun(stereo ?? pipeline, stereo != null, Log.LogInfo);
-                if (!owner.AddComponent<PowerWashStereoTick>())
+                if (!AddComponent<PowerWashStereoTick>())
                     throw new InvalidOperationException("could not attach the IL2CPP observer");
+                Log.LogInfo("UGEVR_POWERWASH observer=attached");
             }
             catch (Exception error)
             {
@@ -59,6 +62,7 @@ namespace Ugevr.PowerWash
     public sealed class PowerWashStereoTick : MonoBehaviour
     {
         public PowerWashStereoTick(IntPtr pointer) : base(pointer) { }
+        public void Awake() => PowerWashStereo.Run?.ObserverAwake();
         public void LateUpdate() => PowerWashStereo.Run?.Tick();
         public void OnApplicationQuit() => PowerWashStereo.Run?.QuitObserved();
         public void OnDisable() => PowerWashStereo.Run?.QuitObserved();
@@ -91,7 +95,8 @@ namespace Ugevr.PowerWash
         bool mismatch, opened, armed, failed, pipelineLogged;
         Step step;
         ulong frame;
-        double deadline, firstSubmit, lastSubmit;
+        double deadline, firstSubmit, lastSubmit, nextCameraNotice;
+        bool firstTick;
         IntPtr render;
 
         internal StereoRun(string nonce, bool stereo, Action<object> log)
@@ -117,6 +122,11 @@ namespace Ugevr.PowerWash
             if (step == Step.Done || step == Step.Held) return;
             try
             {
+                if (!firstTick)
+                {
+                    firstTick = true;
+                    Report("observer=late_update");
+                }
                 Require(Now < deadline, "deadline for " + step);
                 switch (step)
                 {
@@ -141,12 +151,22 @@ namespace Ugevr.PowerWash
             }
         }
 
+        internal void ObserverAwake() => Report("observer=awake");
+
         void Discover()
         {
             Require(Application.unityVersion == "2020.3.48f1" &&
                 SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11, "unexpected Unity version or graphics API");
             var source = Camera.main;
-            if (!source || !source.isActiveAndEnabled || source.targetTexture) return;
+            if (!source || !source.isActiveAndEnabled || source.targetTexture)
+            {
+                if (Now >= nextCameraNotice)
+                {
+                    nextCameraNotice = Now + 5;
+                    Report("waiting=main_camera scene=" + UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle);
+                }
+                return;
+            }
             asset = GraphicsSettings.currentRenderPipeline;
             bool universal = asset && asset.TryCast<UniversalRenderPipelineAsset>() != null;
             if (!pipelineLogged)

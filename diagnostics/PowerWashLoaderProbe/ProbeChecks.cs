@@ -6,17 +6,22 @@ using Ugevr.PowerWash;
 internal static class ProbeChecks
 {
     const string Flag = "-ugevr-powerwash-loader-probe";
+    const string Stereo = "-ugevr-powerwash-stereo";
     const string Nonce = "0123456789abcdef0123456789abcdef";
 
     public static void Main(string[] args)
     {
         Check(PowerWashIdentity.ReadProbeNonce(new[] { "game" }) == null, "default off");
         Check(PowerWashIdentity.ReadProbeNonce(new[] { "game", Flag, Nonce }) == Nonce, "exact consent");
-        Refuses<ArgumentException>(() => PowerWashIdentity.ReadProbeNonce(new[] { Flag }), "missing nonce");
-        Refuses<ArgumentException>(() => PowerWashIdentity.ReadProbeNonce(new[] { Flag, Nonce, Flag, Nonce }),
+        Refuses<ArgumentException>(() => PowerWashIdentity.ReadProbeNonce(new[] { "game", Flag }), "missing nonce");
+        Refuses<ArgumentException>(() => PowerWashIdentity.ReadProbeNonce(new[] { "game", Flag, Nonce, Flag, Nonce }),
             "duplicate consent");
-        Refuses<ArgumentException>(() => PowerWashIdentity.ReadProbeNonce(new[] { Flag, Nonce.ToUpperInvariant() }),
+        Refuses<ArgumentException>(() => PowerWashIdentity.ReadProbeNonce(new[] { "game", Flag, Nonce.ToUpperInvariant() }),
             "noncanonical nonce");
+        Check(PowerWashIdentity.ReadNonce(new[] { Stereo, Nonce }, Stereo) == null, "executable position is not an opt-in");
+        var native = PowerWashIdentity.ReadProcessArguments();
+        Check(Array.IndexOf(native, "quoted path with spaces") >= 1 &&
+            PowerWashIdentity.ReadNonce(native, Stereo) == Nonce, "Win32 preserves quoted arguments and stereo opt-in");
         Refuses<InvalidDataException>(() => PowerWashIdentity.RequireStagedImage("WrongGame.exe"), "foreign player");
         string fixture = args[0];
         byte[] bytes = { 1, 2, 3 };

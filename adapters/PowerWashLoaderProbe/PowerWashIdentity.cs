@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 namespace Ugevr.PowerWash
@@ -9,6 +11,34 @@ namespace Ugevr.PowerWash
         internal const string Executable = "PowerWashSimulator.exe";
         const string OptIn = "-ugevr-powerwash-loader-probe";
 
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        static extern IntPtr GetCommandLineW();
+
+        [DllImport("shell32.dll", ExactSpelling = true, SetLastError = true)]
+        static extern IntPtr CommandLineToArgvW(IntPtr commandLine, out int count);
+
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        static extern IntPtr LocalFree(IntPtr memory);
+
+        internal static string[] ReadProcessArguments()
+        {
+            // BepInEx embeds Mono without launching a managed Main. Use the
+            // original Windows process command line for the opt-in.
+            IntPtr commandLine = GetCommandLineW();
+            if (commandLine == IntPtr.Zero) throw new InvalidOperationException("missing process command line");
+            IntPtr argv = CommandLineToArgvW(commandLine, out int count);
+            if (argv == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            try
+            {
+                if (count < 1 || count > 512) throw new ArgumentException("unexpected process argument count");
+                var result = new string[count];
+                for (int i = 0; i < count; ++i)
+                    result[i] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size));
+                return result;
+            }
+            finally { LocalFree(argv); }
+        }
+
         internal static string ReadProbeNonce(string[] arguments)
         {
             return ReadNonce(arguments, OptIn);
@@ -16,7 +46,7 @@ namespace Ugevr.PowerWash
 
         internal static string ReadNonce(string[] arguments, string option)
         {
-            int index = Array.IndexOf(arguments, option);
+            int index = arguments.Length > 1 ? Array.IndexOf(arguments, option, 1) : -1;
             if (index < 0) return null;
             if (index != Array.LastIndexOf(arguments, option) || index + 1 >= arguments.Length)
                 throw new ArgumentException("PowerWash opt-in requires one nonce.");
