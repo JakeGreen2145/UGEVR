@@ -107,6 +107,24 @@ SCENE void* UgevrSceneCurrent() {
     return Current(state) ? state.compositor : nullptr;
 }
 
+SCENE int UgevrSceneIdentity(uint32_t* pid, uint64_t* created) {
+    const auto& state = State();
+    FILETIME creation{}, exit{}, kernel{}, user{};
+    if (!pid || !created || !OnIssuer(state) || !Current(state) || !state.compositor ||
+        !GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user)) return 0;
+    *pid = GetCurrentProcessId();
+    *created = (uint64_t{creation.dwHighDateTime} << 32) | creation.dwLowDateTime;
+    return 1;
+}
+
+SCENE int UgevrSceneReadPrepare(OpenVRD3D12Mirror::PrepareDiagnostic* output) {
+    const auto& state = State();
+    static_assert(sizeof(OpenVRD3D12Mirror::PrepareDiagnostic) == 76);
+    if (!output || !OnIssuer(state)) return 0;
+    *output = state.mirror.LastPrepare();
+    return 1;
+}
+
 SCENE int UgevrScenePace() {
     auto& state = State();
     if (!OnIssuer(state) || !Current(state) || !state.compositor) return 0;
@@ -131,7 +149,7 @@ SCENE int UgevrSceneArm(ID3D12Device* device, const OpenVRFrame* frame) {
         !Timing(*state.compositor, state.baseline)) return 0;
     state.baselineRead = true;
     const auto ticks = (uint64_t{created.dwHighDateTime} << 32) | created.dwLowDateTime;
-    return state.mirror.Prepare(*state.compositor, device->GetAdapterLuid(), GetCurrentProcessId(), ticks, *frame) ? 1 : -1;
+    return state.mirror.PrepareSceneDiagnostic(*state.compositor, device->GetAdapterLuid(), GetCurrentProcessId(), ticks, *frame) ? 1 : -1;
 }
 
 struct SceneMirrorReceipt {

@@ -20,6 +20,24 @@ internal sealed class SceneEntry
     [DllImport(Plugin, ExactSpelling = true)]
     static extern IntPtr UgevrSceneCurrent();
     [DllImport(Plugin, ExactSpelling = true)]
+    static extern int UgevrSceneIdentity(out uint pid, out ulong created);
+    [DllImport(Plugin, ExactSpelling = true)]
+    static extern int UgevrSceneReadPrepare(out PrepareDiagnostic diagnostic);
+    enum PrepareStage
+    {
+        Ready, Preconditions, Factory, Adapter, Device, Clock, Query, CompositorView,
+        MissingResource, TextureInterface, TextureDevice, Layout, Format, EyeExtent,
+        Staging, AliasedEyes, CpuAllocation
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct PrepareDiagnostic
+    {
+        internal PrepareStage Stage;
+        internal int Eye, Hresult, Compositor;
+        internal uint Width, Height, TextureFormat, ViewFormat, Dimension, MostDetailedMip, ViewMips,
+            TextureMips, ArraySize, Samples, Quality, Usage, Bind, Cpu, Misc;
+    }
+    [DllImport(Plugin, ExactSpelling = true)]
     static extern int UgevrScenePace();
     [DllImport(Plugin, ExactSpelling = true)]
     static extern int UgevrSceneArm(IntPtr device, ref Scheduler.Frame frame);
@@ -37,7 +55,9 @@ internal sealed class SceneEntry
     [DllImport(Plugin, ExactSpelling = true)]
     static extern int UgevrSceneClose();
 
-    readonly string output, nonce;
+    readonly string output, nonce, moduleObservation;
+    string expectedModuleObservation;
+    Stopwatch moduleDeadline;
     readonly Stopwatch deadline = Stopwatch.StartNew();
     UnityD3D12FixtureTextures textures;
     Scheduler.Frame frame;
@@ -63,7 +83,10 @@ internal sealed class SceneEntry
         Same(Env("VR_LOG_PATH"), Path.Combine(scope, "logs"));
         string log = Full(args[9]);
         Require(Path.GetFileName(log) == "player.log", "private player log name");
-        output = Path.Combine(Path.GetDirectoryName(log), "mirrors");
+        string audit = Path.GetDirectoryName(log);
+        output = Path.Combine(audit, "mirrors");
+        moduleObservation = Path.Combine(audit, "module-observed.txt");
+        Require(!File.Exists(moduleObservation) && !Directory.Exists(moduleObservation), "stale module observation");
         for (var dir = new DirectoryInfo(output); dir != null; dir = dir.Parent)
             Require(dir.Exists && (dir.Attributes & FileAttributes.ReparsePoint) == 0, "ordinary mirror directory");
         Require(Directory.GetFileSystemEntries(output).Length == 0, "fresh mirror directory");
@@ -90,6 +113,34 @@ internal sealed class SceneEntry
         if (!value) throw new InvalidOperationException(reason);
     }
 
+    bool ModuleObserved()
+    {
+        if (moduleDeadline.Elapsed.TotalSeconds >= 5) throw new TimeoutException("live module observation not acknowledged");
+        if (!File.Exists(moduleObservation)) return false;
+        Require((File.GetAttributes(moduleObservation) & FileAttributes.ReparsePoint) == 0, "module observation reparse");
+        var expected = System.Text.Encoding.ASCII.GetBytes(expectedModuleObservation);
+        using (var stream = new FileStream(moduleObservation, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Require(stream.Length == expected.Length, "module observation length");
+            foreach (byte value in expected)
+                Require(stream.ReadByte() == value, "module observation identity");
+            Require(stream.ReadByte() == -1, "module observation trailing bytes");
+        }
+        return true;
+    }
+
+    static void ReportPrepare()
+    {
+        PrepareDiagnostic d;
+        Require(UgevrSceneReadPrepare(out d) == 1, "mirror preparation diagnostic unavailable");
+        UnityEngine.Debug.Log(String.Format(CultureInfo.InvariantCulture,
+            "UGEVR_D3D12_SCENE mirror_prepare stage={0} eye={1} hr=0x{2:X8} compositor={3} texture={4} srv={5} dim={6} " +
+            "extent={7}x{8} mostDetailedMip={9} viewMips={10} textureMips={11} array={12} samples={13}:{14} usage={15} bind={16} cpu={17} misc={18}",
+            d.Stage, d.Eye, d.Hresult, d.Compositor, d.TextureFormat, d.ViewFormat, d.Dimension,
+            d.Width, d.Height, d.MostDetailedMip, d.ViewMips, d.TextureMips, d.ArraySize, d.Samples, d.Quality,
+            d.Usage, d.Bind, d.Cpu, d.Misc));
+    }
+
     // Returns null while pending. Never drain or dispose this pair after queue
     // transfer. Even after an orderly shutdown, no consumer retirement is inferred.
     internal string Step()
@@ -99,25 +150,37 @@ internal sealed class SceneEntry
             throw new TimeoutException("Scene submission or mirror deadline");
         if (!attempted)
         {
-            if (state.Generation == 0 || state.Result != Scheduler.Result.Ready) return null;
-            frame = new Scheduler.Frame { Generation = state.Generation, Number = 16, Revision = 1 };
-            Require(frame.Generation <= 254, "frame tag generation");
-            textures = UnityD3D12FixtureTextures.Allocate(frame.Generation);
-            Require(textures != null, "typed Scene textures");
-            binding = UnityD3D12OpenVROwner.UgevrD3D12OpenVRBinding(frame.Generation);
-            Require(binding.Device != IntPtr.Zero && binding.Queue != IntPtr.Zero, "v7 direct binding");
-
-            string loader = Path.Combine(Runtime, "bin", "win64", "openvr_api.dll");
-            // The independently admitted runtime envelope also pins this file
-            // and client/server custody. These checks do not establish isolation.
-            using (var file = new FileStream(loader, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (var hash = SHA256.Create())
+            if (!openAttempted)
             {
-                Require(BitConverter.ToString(hash.ComputeHash(file)).Replace("-", "") == LoaderSha, "private loader bytes");
-                openAttempted = true;
-                compositor = UgevrSceneOpen(loader);
+                if (state.Generation == 0 || state.Result != Scheduler.Result.Ready) return null;
+                frame = new Scheduler.Frame { Generation = state.Generation, Number = 16, Revision = 1 };
+                Require(frame.Generation <= 254, "frame tag generation");
+                textures = UnityD3D12FixtureTextures.Allocate(frame.Generation);
+                Require(textures != null, "typed Scene textures");
+                binding = UnityD3D12OpenVROwner.UgevrD3D12OpenVRBinding(frame.Generation);
+                Require(binding.Device != IntPtr.Zero && binding.Queue != IntPtr.Zero, "v7 direct binding");
+
+                string loader = Path.Combine(Runtime, "bin", "win64", "openvr_api.dll");
+                // Controller admission separately establishes private runtime custody.
+                using (var file = new FileStream(loader, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var hash = SHA256.Create())
+                {
+                    Require(BitConverter.ToString(hash.ComputeHash(file)).Replace("-", "") == LoaderSha, "private loader bytes");
+                    openAttempted = true;
+                    compositor = UgevrSceneOpen(loader);
+                }
+                Require(compositor != IntPtr.Zero, "private Scene refused");
+                uint pid;
+                ulong created;
+                Require(UgevrSceneIdentity(out pid, out created) == 1 && pid > 0 && created > 0, "original Scene process identity");
+                expectedModuleObservation = String.Format(CultureInfo.InvariantCulture, "{0} {1} {2}\n", nonce, pid, created);
+                UnityEngine.Debug.Log(String.Format(CultureInfo.InvariantCulture,
+                    "UGEVR_D3D12_SCENE module_gate nonce={0} pid={1} created={2}", nonce, pid, created));
+                moduleDeadline = Stopwatch.StartNew();
             }
-            Require(compositor != IntPtr.Zero && UgevrScenePace() == 1, "private Scene or simulator pose refused");
+            Require(state.Generation == frame.Generation && UgevrSceneCurrent() == compositor, "Scene changed before observation");
+            if (!ModuleObserved()) return null;
+            Require(UgevrScenePace() == 1, "simulator pose refused");
             attempted = true;
             Require(textures.Queue(frame, compositor, UgevrSceneCurrent, _ => false, _ => false), "geometry ticket refused");
             return null;
@@ -152,6 +215,7 @@ internal sealed class SceneEntry
             scored.Number = 17;
             int preparation = UgevrSceneArm(binding.Device, ref scored);
             if (preparation == 0 && warmupPresentation.Elapsed.TotalSeconds < 2) return null;
+            if (preparation != 0) ReportPrepare();
             if (preparation != 1)
             {
                 Require(UgevrSceneClose() == 1, "Scene shutdown held");

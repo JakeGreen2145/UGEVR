@@ -5,6 +5,13 @@
 
 int main() {
     using namespace ugevr::d3d12;
+    if (!(CompatibleMirrorView(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB))) return 30;
+    if (!(CompatibleMirrorView(DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM))) return 30;
+    if (!(CompatibleMirrorView(DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB))) return 30;
+    if (!(!CompatibleMirrorView(DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM))) return 30;
+    if (!(!CompatibleMirrorView(DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB))) return 30;
+    if (!(!CompatibleMirrorView(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_TYPELESS))) return 30;
+    if (!(!CompatibleMirrorView(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UINT))) return 30;
     const OpenVRFrame frame{2, 17, 1}, stale{3, 17, 1};
     OpenVRD3D12Mirror::Evidence exact{123, 42, 42, 42, 456, 1, 2, 3, 4, 10000000, frame, 32, 32, {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM}, {}, {}};
     for (unsigned eye = 0; eye < 2; ++eye)

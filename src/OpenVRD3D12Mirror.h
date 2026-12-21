@@ -13,6 +13,19 @@ inline bool MirrorExtentSupported(uint32_t width, uint32_t height) noexcept {
     return width >= 6 && width <= 2048 && height >= 4 && height <= 2048;
 }
 
+inline bool CompatibleMirrorView(DXGI_FORMAT texture, DXGI_FORMAT view) noexcept {
+    switch (view) {
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        return texture == view || texture == DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        return texture == view || texture == DXGI_FORMAT_B8G8R8A8_TYPELESS;
+    default:
+        return false;
+    }
+}
+
 // Copies exactly width pixels. Pitch and buffer bounds are checked by the mapper.
 void CopyMirrorRgbaRow(const uint8_t* input, uint8_t* output, unsigned width, bool bgra) noexcept;
 
@@ -23,6 +36,19 @@ class OpenVRIndependentPresenter;
 class OpenVRD3D12Mirror final {
 public:
     enum class Result { Refused, Pending, Complete, Held };
+    enum class PrepareStage : int32_t {
+        Ready, Preconditions, Factory, Adapter, Device, Clock, Query, CompositorView,
+        MissingResource, TextureInterface, TextureDevice, Layout, Format, EyeExtent,
+        Staging, AliasedEyes, CpuAllocation
+    };
+    struct PrepareDiagnostic {
+        PrepareStage stage{};
+        int32_t eye{-1}, hresult{}, compositor{};
+        uint32_t width{}, height{}, textureFormat{}, viewFormat{}, dimension{}, mostDetailedMip{},
+            viewMips{}, textureMips{}, arraySize{}, samples{}, quality{}, usage{}, bind{}, cpu{}, misc{};
+    };
+    const PrepareDiagnostic& LastPrepare() const noexcept { return prepare; }
+
     struct Evidence {
         uint32_t process, presentedIndex, afterCopies, afterRead;
         uint64_t processCreated, queueBracketUs, fullBracketUs, openingQpc, closingQpc, qpcFrequency;
@@ -42,6 +68,7 @@ public:
     using PresentLookup = bool (*)(void*, uint32_t*);
     bool Prepare(vr::IVRCompositor& compositor, LUID adapter, uint32_t sceneProcess,
                  uint64_t processCreated, OpenVRFrame source) noexcept;
+    bool PrepareSceneDiagnostic(vr::IVRCompositor&, LUID, uint32_t, uint64_t, OpenVRFrame) noexcept;
     Result StartPrepared(uint32_t priorPresent, PresentLookup lookup, void* lookupContext) noexcept;
     // Same-client diagnostic only. No independent association is inferred.
     Result StartSceneDiagnostic(uint32_t priorPresent) noexcept;
@@ -61,11 +88,12 @@ public:
 private:
     friend class OpenVRIndependentPresenter;
     bool Prepare(vr::IVRCompositor& compositor, LUID adapter, uint32_t sceneProcess,
-                 uint64_t processCreated, OpenVRFrame source, bool tagsOnly) noexcept;
+                 uint64_t processCreated, OpenVRFrame source, bool tagsOnly, bool allowCompatibleStorage = false) noexcept;
     Result Queue(uint32_t priorPresent, PresentLookup lookup, void* lookupContext) noexcept;
     bool Snapshot(uint32_t& index) const noexcept;
     void Release() noexcept;
 
+    PrepareDiagnostic prepare{};
     vr::IVRCompositor* runtime = nullptr;
     ID3D11ShaderResourceView* views[2]{};
     Microsoft::WRL::ComPtr<ID3D11Device> device;
