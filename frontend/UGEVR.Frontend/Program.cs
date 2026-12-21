@@ -436,7 +436,9 @@ internal static partial class Program
         { return "exited or inaccessible"; }
     }
 
-    static async Task<int> Launch(string[] arguments, bool retry)
+    sealed class ControllerLaunchRefusal(string message) : IOException(message);
+
+    static async Task<int> Launch(string[] arguments, bool retry, Func<string, bool>? approvePrepared = null)
     {
         var options = new Options(arguments);
         if (options.Has("retry-run-id"))
@@ -507,8 +509,16 @@ internal static partial class Program
                 ? $"LAUNCH VIA {Path.GetFileName(provider.Path)} {Path.GetFileName(exe)}"
                 : $"RETRY VIA {Path.GetFileName(provider.Path)} {target.Run}";
         }
-        Console.WriteLine($"Type {confirmation} to launch once. Enter cancels.");
-        if (Console.ReadLine() != confirmation)
+        if (approvePrepared != null && (!prepared || retry || provider != null))
+            throw new InvalidOperationException("Desktop launch requires a prepared player.");
+        bool approved;
+        if (approvePrepared == null)
+        {
+            Console.WriteLine($"Type {confirmation} to launch once. Enter cancels.");
+            approved = Console.ReadLine() == confirmation;
+        }
+        else approved = approvePrepared(exe);
+        if (!approved)
         {
             Console.WriteLine("Cancelled. No launch requested.");
             return 2;
@@ -530,7 +540,11 @@ internal static partial class Program
             Console.WriteLine("Provider launch cancelled. Check session status for handoff ownership and cleanup.");
             return 130;
         }
-        if (result.TryGetValue("error", out var error)) throw new IOException(error);
+        if (result.TryGetValue("error", out var error))
+        {
+            if (exit == 2 && result.Count == 1) throw new ControllerLaunchRefusal(error);
+            throw new IOException(error);
+        }
         if (!Guid.TryParseExact(result.GetValueOrDefault("run_id"), "D", out _) ||
             !string.Equals(result["executable"], exe, StringComparison.OrdinalIgnoreCase) ||
             result.GetValueOrDefault("retry_of_run_id") != target?.Run ||
