@@ -75,7 +75,7 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     long previousDisplay;
     readonly List<double> displayIntervals = new List<double>(89);
     const string SteamManifest = @"C:\Program Files (x86)\Steam\steamapps\common\SteamVR\steamxr_win64.json";
-    const string SteamLoaderDigest = "6E3D17B5AE139B964612ACFDC1A188FC8823539F8BA0DE2BC6693206DFAE8AE3C";
+    const string SteamLoaderDigest = "6E3D17B5AE139B964612ACFDC1A188FC8823539F8BA0DE2BC6693206DFA8AE3C";
 
     void Start()
     {
