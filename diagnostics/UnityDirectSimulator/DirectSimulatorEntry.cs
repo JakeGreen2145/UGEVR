@@ -173,11 +173,34 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
         catch (Exception error) { Refuse(error.Message, running); }
     }
 
+    [DllImport(Plugin, ExactSpelling = true)]
+    static extern void UgevrSteamXRProgress(out int state, out int begin, out int firstWait);
+
+    int lastSteamState, lastSteamBegin = int.MaxValue, lastSteamWait = int.MaxValue;
+
+    static string SteamCall(int result)
+    {
+        if (result == int.MaxValue) return "not-called";
+        return result == int.MaxValue - 1 ? "entered" : result.ToString(CultureInfo.InvariantCulture);
+    }
+
+    void LogSteamProgress()
+    {
+        UgevrSteamXRProgress(out int state, out int begin, out int firstWait);
+        if (state == lastSteamState && begin == lastSteamBegin && firstWait == lastSteamWait) return;
+        Debug.Log("UGEVR_STEAMXR state=" + state + " xrBeginSession=" + SteamCall(begin) +
+            " firstXrWaitFrame=" + SteamCall(firstWait));
+        lastSteamState = state;
+        lastSteamBegin = begin;
+        lastSteamWait = firstWait;
+    }
+
     void Update()
     {
         if (!running) return;
         try
         {
+            if (steamXR) LogSteamProgress();
             if (Time.realtimeSinceStartup >= deadline)
             {
                 Refuse("callback exceeded deadline", true);

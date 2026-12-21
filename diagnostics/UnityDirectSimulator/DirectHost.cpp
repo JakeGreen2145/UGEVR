@@ -3,12 +3,14 @@
 #include "Projection.h"
 #include "../../src/OpenXRActionMailbox.h"
 #include <d3d11_1.h>
+#include <atomic>
 #include <mutex>
 #include <string>
 
 namespace ugevr::openxr {
 class DirectSimulatorAccess {
 public:
+    static SessionDispatch& Dispatch(D3D11Instance& xr) noexcept { return xr.core.api; }
     static XrInstance Instance(const D3D11Instance& xr) noexcept { return xr.core.instance; }
     static void StopSession(D3D11Instance& xr) noexcept { if (xr.session) xr.session->Stop(); }
     static RunningStereo Stereo(const D3D11Instance& xr) noexcept {
@@ -68,6 +70,28 @@ struct Result {
 static_assert(sizeof(Result) == 112);
 
 bool steamXR{};
+constexpr int32_t notCalled = INT32_MAX, inCall = INT32_MAX - 1;
+std::atomic<int32_t> steamState{}, steamBegin{notCalled}, steamFirstWait{notCalled};
+PFN_xrBeginSession originalBegin{};
+PFN_xrWaitFrame originalWait{};
+uint64_t steamAttempt{};
+bool steamWarmup{};
+
+XrResult XRAPI_CALL LogSteamBegin(XrSession session, const XrSessionBeginInfo* info) {
+    steamState.store(XR_SESSION_STATE_READY);
+    steamBegin.store(inCall);
+    const auto result = originalBegin(session, info);
+    steamBegin.store(result);
+    return result;
+}
+
+XrResult XRAPI_CALL LogSteamWait(XrSession session, const XrFrameWaitInfo* info, XrFrameState* state) {
+    const bool first = steamFirstWait.load() == notCalled;
+    if (first) steamFirstWait.store(inCall);
+    const auto result = originalWait(session, info, state);
+    if (first) steamFirstWait.store(result);
+    return result;
+}
 struct InitDiagnostic {
     const char* call{};
     int32_t xr{};
@@ -143,7 +167,7 @@ struct Renderer final : StereoSource {
         const auto left = views[0].pose.position, right = views[1].pose.position;
         const XrVector3f center{(left.x + right.x) / 2, (left.y + right.y) / 2, (left.z + right.z) / 2};
         auto origin = center;
-        if (steamXR) {
+        if (steamXR && !steamWarmup) {
             if (!headAnchored) { headAnchor = center; headAnchored = true; }
             const auto input = actions.active;
             sample.headX = center.x;
@@ -323,6 +347,13 @@ bool OpenGraph() {
                            failure.failure.value_or(XR_ERROR_RUNTIME_FAILURE), failure.loaderError);
     }
     const auto& status = instance->Status();
+    if (steamXR) {
+        auto& dispatch = DirectSimulatorAccess::Dispatch(*instance);
+        originalBegin = dispatch.begin;
+        originalWait = dispatch.frames.wait;
+        dispatch.begin = LogSteamBegin;
+        dispatch.frames.wait = LogSteamWait;
+    }
     if (srp) {
         renderer.width = status.width;
         renderer.height = status.height;
@@ -349,7 +380,9 @@ bool OpenGraph() {
 
 bool Poll() {
     for (unsigned i = 0; i < 16; ++i) {
-        if (!instance->Poll()) return true;
+        const bool handled = instance->Poll();
+        if (steamXR && instance->Session()) steamState.store(instance->Session()->state);
+        if (!handled) return true;
     }
     return false;
 }
@@ -423,18 +456,16 @@ Result Run(Result result) {
         }
         return result;
     }
-    if (!Poll() || !instance->Session() || instance->Session()->state != XR_SESSION_STATE_FOCUSED) {
-        if (steamXR && instance->Session() && !instance->Session()->failure &&
-            instance->Session()->restart != Restart::Exit) {
-            result.phase = 5;
-            return result;
-        }
-        result.failure = 2;
-        return result;
-    }
-    if (!generation || generation > 2) {
-        if (steamXR && instance->Session() && !instance->Session()->failure &&
-            instance->Session()->restart != Restart::Exit) {
+    const bool polled = Poll();
+    const auto* session = instance->Session();
+    const auto state = session ? session->state : XR_SESSION_STATE_UNKNOWN;
+    const bool focused = state == XR_SESSION_STATE_FOCUSED;
+    // After xrBeginSession the runtime may need frame traffic before granting focus.
+    const bool warmup = steamXR && !srp && (state == XR_SESSION_STATE_READY ||
+        state == XR_SESSION_STATE_SYNCHRONIZED || state == XR_SESSION_STATE_VISIBLE);
+    if (!polled || !session || session->restart != Restart::None || session->failure ||
+        (!focused && !warmup) || !generation || generation > 2) {
+        if (polled && steamXR && session && !session->failure && session->restart == Restart::None) {
             result.phase = 5;
             return result;
         }
@@ -462,7 +493,19 @@ Result Run(Result result) {
         result.phase = 4;
         return result;
     }
-    return ScoreFrame(result, instance->Run(generation, number, renderer), number);
+    steamWarmup = warmup;
+    const auto frame = instance->Run(generation, steamXR ? ++steamAttempt : number, renderer);
+    steamWarmup = false;
+    if (steamXR) {
+        const auto& protocol = frame.protocol;
+        const bool balancedEmpty = protocol.end == XR_SUCCESS && (protocol.outcome == Outcome::Skipped ||
+            (warmup && protocol.outcome == Outcome::ViewsUnavailable && protocol.locate == XR_SUCCESS));
+        if (balancedEmpty || (warmup && protocol.outcome == Outcome::Submitted)) {
+            result.phase = 5;
+            return result;
+        }
+    }
+    return ScoreFrame(result, frame, number);
 }
 
 Result ScoreFrame(Result result, const StereoReport& frame, uint64_t number) {
@@ -593,6 +636,12 @@ DIRECT bool UgevrDirectInitDiagnostic(InitDiagnostic* result) {
     if (!result || pending || running || !initDiagnostic.call) return false;
     *result = initDiagnostic;
     return true;
+}
+
+DIRECT void UgevrSteamXRProgress(int32_t* state, int32_t* begin, int32_t* firstWait) {
+    *state = steamState.load();
+    *begin = steamBegin.load();
+    *firstWait = steamFirstWait.load();
 }
 
 DIRECT bool UgevrSteamXRRead(SteamSample* result) {
