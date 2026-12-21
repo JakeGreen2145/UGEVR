@@ -42,5 +42,17 @@ int main() {
         callbacks.joined(callbacks.context, ticket) || callbacks.retired(callbacks.context, frame) ||
         unbound.Pace() || unbound.Shutdown({}, ticket) || unbound.Abort(nullptr, nullptr))
         return 9;
+    OpenVRMirrorCustody custody;
+    using Result = OpenVRD3D12Mirror::Result;
+    if (!custody.CanObserve()) return 10;
+    custody.Started(Result::Pending);
+    custody.Read(Result::Held);
+    if (!custody.Observing() || !custody.Held() || custody.CanObserve()) return 11;
+    custody.Reconciled(Result::Held);
+    if (!custody.Observing() || custody.CanObserve()) return 12;
+    custody.Reconciled(Result::Refused);
+    if (custody.Observing() || custody.CanObserve()) return 13;
+    custody.Started(Result::Pending);
+    if (custody.Observing() || custody.CanObserve()) return 14;
     std::puts("Spatial stereo/generation markers, abort eligibility and unarmed lifecycle refusals passed.");
 }

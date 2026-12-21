@@ -17,6 +17,33 @@ struct PrivateOpenVRPeer {
     bool (*consumerRetired)(void*, OpenVRFrame);
 };
 
+// A reconciled hold releases readback custody, never admission for a new copy.
+class OpenVRMirrorCustody final {
+public:
+    using Result = OpenVRD3D12Mirror::Result;
+    bool CanObserve() const noexcept { return state == State::Idle; }
+    bool Observing() const noexcept { return state == State::Pending || state == State::Held; }
+    bool Held() const noexcept { return state == State::Held; }
+
+    void Started(Result result) noexcept {
+        if (CanObserve() && result == Result::Pending) state = State::Pending;
+    }
+
+    void Read(Result result) noexcept {
+        if (state != State::Pending) return;
+        if (result == Result::Held) state = State::Held;
+        else if (result != Result::Pending) state = State::Finished;
+    }
+
+    void Reconciled(Result result) noexcept {
+        if (Held() && result != Result::Pending && result != Result::Held) state = State::Finished;
+    }
+
+private:
+    enum class State { Idle, Pending, Held, Finished };
+    State state = State::Idle;
+};
+
 // Finite one-frame transport. Keep the native owner and all textures alive on
 // uncertain cleanup. A restart needs a fresh admitted peer and frame owner.
 class OpenVRD3D12LiveOwner final {
@@ -57,27 +84,25 @@ public:
 
     OpenVRD3D12Mirror::Result Observe(OpenVROutcome outcome, uint32_t priorPresent, void* finalTicket) noexcept {
         std::lock_guard lock(mutex);
-        if (observing || observed || closing || !paced || !finalTicket || !JoinedLocked(finalTicket) || !IsCurrent() || !(outcome.frame == frame) ||
+        if (!observation.CanObserve() || closing || !paced || !finalTicket || !JoinedLocked(finalTicket) || !IsCurrent() || !(outcome.frame == frame) ||
             outcome.status != SubmissionStatus::Submitted || outcome.transfer != Result::Complete ||
             outcome.left || outcome.right) return OpenVRD3D12Mirror::Result::Refused;
         const auto result = mirror.Start(*compositor, device->GetAdapterLuid(), pid, priorPresent, frame);
-        observing = result == OpenVRD3D12Mirror::Result::Pending;
+        observation.Started(result);
         return result;
     }
 
     OpenVRD3D12Mirror::Result Read(OpenVRD3D12Mirror::Evidence& result) noexcept {
         std::lock_guard lock(mutex);
-        if (!observing) return OpenVRD3D12Mirror::Result::Refused;
-        if (mirrorHeld) return OpenVRD3D12Mirror::Result::Held;
+        if (!observation.Observing()) return OpenVRD3D12Mirror::Result::Refused;
+        if (observation.Held()) return OpenVRD3D12Mirror::Result::Held;
         if (!IsCurrent()) {
-            mirrorHeld = true;
+            observation.Read(OpenVRD3D12Mirror::Result::Held);
             mirror.InvalidateEvidence();
             return OpenVRD3D12Mirror::Result::Held;
         }
         const auto status = mirror.Finish(result);
-        mirrorHeld = status == OpenVRD3D12Mirror::Result::Held;
-        observing = status == OpenVRD3D12Mirror::Result::Pending || status == OpenVRD3D12Mirror::Result::Held;
-        observed = status == OpenVRD3D12Mirror::Result::Complete;
+        observation.Read(status);
         return status;
     }
 
@@ -85,20 +110,20 @@ public:
     // evidence is accepted after loss, timeout or an uncertain GPU query.
     bool ReconcileMirror() noexcept {
         std::lock_guard lock(mutex);
-        if (!observing) return true;
-        if (!mirrorHeld || !IsCurrent()) return false;
+        if (!observation.Observing()) return true;
+        if (!observation.Held() || !IsCurrent()) return false;
         mirror.InvalidateEvidence();
         OpenVRD3D12Mirror::Evidence discarded{};
         const auto result = mirror.Finish(discarded);
-        observing = result == OpenVRD3D12Mirror::Result::Pending || result == OpenVRD3D12Mirror::Result::Held;
-        return !observing;
+        observation.Reconciled(result);
+        return !observation.Observing();
     }
 
     // Separate consumer proof remains mandatory even after orderly shutdown
     // and the subsequent producer-queue fence.
     bool Shutdown(OpenVROutcome outcome, void* finalTicket) noexcept {
         std::lock_guard lock(mutex);
-        if (closing || observing || pacing || !(outcome.frame == frame) ||
+        if (closing || observation.Observing() || pacing || !(outcome.frame == frame) ||
             outcome.transfer != Result::Complete ||
             (outcome.status != SubmissionStatus::Submitted && outcome.status != SubmissionStatus::Rejected) ||
             !finalTicket || !JoinedLocked(finalTicket) || !IsCurrent() ||
@@ -112,7 +137,7 @@ public:
     // lineage and no native work. Ambiguous failures keep the owner held.
     bool Abort(const OpenVROutcome* outcome, void* finalTicket) noexcept {
         std::lock_guard lock(mutex);
-        if (closing || observing || pacing || !IsCurrent() || !proof.shutdown ||
+        if (closing || observation.Observing() || pacing || !IsCurrent() || !proof.shutdown ||
             !proof.noSubmitAndDrained || !JoinedLocked(finalTicket) ||
             !Abortable(frame, outcome, finalTicket) ||
             !proof.noSubmitAndDrained(proof.context, frame)) return false;
@@ -165,8 +190,8 @@ private:
     std::mutex mutex;
     OpenVRD3D12Mirror mirror;
     OpenVRD3D12ShutdownFence retirement;
-    bool mirrorHeld = false;
-    bool pacing = false, paced = false, failed = false, observing = false, observed = false, closing = false;
+    OpenVRMirrorCustody observation;
+    bool pacing = false, paced = false, failed = false, closing = false;
 };
 
 }
