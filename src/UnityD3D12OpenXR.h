@@ -24,6 +24,7 @@ struct SteamXRStatus {
     float head{}, relative{}, trigger{};
     uint32_t active{}, moved{}, recentered{}, released{};
     int32_t format{}, state{}, destroyInput{}, endSession{};
+    uint32_t positionTracked{};
     float originX{}, originY{}, originZ{};
 };
 

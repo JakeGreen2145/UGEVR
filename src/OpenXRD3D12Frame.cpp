@@ -39,10 +39,15 @@ D3D12StereoReport D3D12Frame::Run(uint64_t generation, uint64_t number, D3D12Ste
     return Finish(report.frame, &producer);
 }
 
-Report D3D12Frame::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& predicted) noexcept {
+Report D3D12Frame::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& predicted,
+                           bool* positionTracked) noexcept {
+    if (positionTracked) *positionTracked = false;
     if (images.empty()) return {{generation, number, 0}};
     auto report = loop.Predict(generation, number);
-    if (report.outcome == Outcome::Predicted) predicted = views;
+    if (report.outcome == Outcome::Predicted) {
+        predicted = views;
+        if (positionTracked) *positionTracked = trackedPosition;
+    }
     return report;
 }
 
@@ -85,6 +90,7 @@ int32_t D3D12Frame::LocateStereo(const Frame& frame, bool& valid) noexcept {
     auto result = xr.locate(owner.session, &info, &state, 2, &count, views.data());
     constexpr auto required = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
     valid = result == XR_SUCCESS && count == 2 && (state.viewStateFlags & required) == required;
+    trackedPosition = valid && (state.viewStateFlags & XR_VIEW_STATE_POSITION_TRACKED_BIT) != 0;
     return result;
 }
 

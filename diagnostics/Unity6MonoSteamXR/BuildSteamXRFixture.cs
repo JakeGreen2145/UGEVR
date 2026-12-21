@@ -10,6 +10,16 @@ public static class BuildSteamXRFixture
 {
     public static void Build()
     {
+        BuildPlayer(false);
+    }
+
+    public static void BuildIl2Cpp()
+    {
+        BuildPlayer(true);
+    }
+
+    static void BuildPlayer(bool il2cpp)
+    {
         const BuildTarget target = BuildTarget.StandaloneWindows64;
         if (!Application.isBatchMode || Application.unityVersion != "6000.0.64f1" ||
             SystemInfo.graphicsDeviceType != GraphicsDeviceType.Null ||
@@ -30,9 +40,12 @@ public static class BuildSteamXRFixture
             AssetDatabase.CreateAsset(marker, "Assets/SteamXRSrpMarker.mat");
         }
 
-        PlayerSettings.productName = "UGEVR Mono D3D12 SteamXR";
-        PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x);
-        PlayerSettings.SetManagedStrippingLevel(NamedBuildTarget.Standalone, ManagedStrippingLevel.Disabled);
+        string backend = il2cpp ? "IL2CPP" : "Mono";
+        PlayerSettings.productName = "UGEVR " + backend + " D3D12 SteamXR";
+        var scripting = il2cpp ? ScriptingImplementation.IL2CPP : ScriptingImplementation.Mono2x;
+        var stripping = il2cpp ? ManagedStrippingLevel.Low : ManagedStrippingLevel.Disabled;
+        PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, scripting);
+        PlayerSettings.SetManagedStrippingLevel(NamedBuildTarget.Standalone, stripping);
         PlayerSettings.SetUseDefaultGraphicsAPIs(target, false);
         PlayerSettings.SetGraphicsAPIs(target, new[]{ GraphicsDeviceType.Direct3D12 });
         PlayerSettings.graphicsJobs = false;
@@ -52,16 +65,21 @@ public static class BuildSteamXRFixture
         plugin.SaveAndReimport();
 
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-        var fixture = new GameObject("Mono D3D12 SteamXR").AddComponent<SteamXRFixtureEntry>();
+        var fixture = new GameObject(backend + " D3D12 SteamXR").AddComponent<SteamXRFixtureEntry>();
+        fixture.ConfigureBackend(il2cpp);
         if (pipeline) fixture.ConfigureSrp(pipelineName, pipeline, marker);
         const string scenePath = "Assets/SteamXRFixture.unity";
         if (!EditorSceneManager.SaveScene(scene, scenePath)) throw new InvalidOperationException("Cannot save fixture scene");
-        var result = BuildPipeline.BuildPlayer(new[]{ scenePath }, "Player/DirectSimulator.exe", target, BuildOptions.None);
+        var player = il2cpp ? "Player/DirectIl2Cpp.exe" : "Player/DirectSimulator.exe";
+        var result = BuildPipeline.BuildPlayer(new[]{ scenePath }, player, target, BuildOptions.None);
         if (result.summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded)
             throw new InvalidOperationException("SteamXR fixture Player build failed");
+        if (PlayerSettings.GetScriptingBackend(NamedBuildTarget.Standalone) != scripting ||
+            PlayerSettings.GetManagedStrippingLevel(NamedBuildTarget.Standalone) != stripping)
+            throw new InvalidOperationException("SteamXR scripting backend or stripping changed during build");
         if (pipeline && GraphicsSettings.defaultRenderPipeline != pipeline)
             throw new InvalidOperationException("Authored SRP changed during build");
-        Debug.Log("UGEVR_STEAMXR_D3D12_BUILD backend=Mono pipeline=" + (pipelineName ?? "Built-in") + " api=D3D12");
+        Debug.Log("UGEVR_STEAMXR_D3D12_BUILD backend=" + backend + " pipeline=" + (pipeline ? pipelineName : "Built-in") + " api=D3D12");
     }
 
     static RenderPipelineAsset MakePipeline(string pipeline)

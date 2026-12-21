@@ -60,7 +60,8 @@ public:
           copy(binding.graphics.device, binding.graphics.queue, generation) {}
     [[nodiscard]] XrResult Initialize();
     [[nodiscard]] D3D12StereoReport Run(uint64_t generation, uint64_t number, D3D12StereoSource&) noexcept;
-    [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&) noexcept;
+    [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&,
+                                 bool* positionTracked = nullptr) noexcept;
     [[nodiscard]] D3D12StereoReport Finish(const Frame&, D3D12StereoSource*) noexcept;
     // Keep the swapchain alive while Pending or SignalFailed. Poll again on the owner.
     [[nodiscard]] d3d12::Result Stop() noexcept { loop.Stop(); return copy.Poll(); }
@@ -83,6 +84,7 @@ private:
     std::vector<XrSwapchainImageD3D12KHR> images;
     std::vector<XrExtent2Di> imageExtents;
     std::array<XrView, 2> views{};
+    bool trackedPosition{};
     XrExtent2Di extent{};
     D3D12StereoSource* source = nullptr;
     std::optional<uint32_t> acquired;

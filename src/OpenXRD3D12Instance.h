@@ -21,7 +21,8 @@ public:
     void FailInput(const Frame&, XrResult) noexcept;
     [[nodiscard]] bool RequestExit(PFN_xrGetInstanceProcAddr) noexcept;
     [[nodiscard]] bool Poll();
-    [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&) noexcept;
+    [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&,
+                                 bool* positionTracked = nullptr) noexcept;
     [[nodiscard]] D3D12StereoReport Finish(const Frame&, D3D12StereoSource*) noexcept;
     [[nodiscard]] d3d12::Result Fence() noexcept;
     [[nodiscard]] D3D12StereoReport Run(uint64_t generation, uint64_t number, D3D12StereoSource&) noexcept;

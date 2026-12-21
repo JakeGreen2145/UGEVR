@@ -12,7 +12,9 @@ internal sealed class SteamXRSrpEyes : IDisposable
     readonly GameObject[] cues = new GameObject[3];
     readonly Material[] colors = new Material[3];
     Camera observing;
-    int begins, ends;
+    int observed;
+    ScriptableRenderContext observedContext;
+    bool changed;
     const int Layer = 29;
     const float Near = .05f, Far = 20f;
 
@@ -48,8 +50,20 @@ internal sealed class SteamXRSrpEyes : IDisposable
         SetColor(colors[1], Color.cyan);
     }
 
-    void Begin(ScriptableRenderContext _, Camera camera) { if (camera == observing) ++begins; }
-    void End(ScriptableRenderContext _, Camera camera) { if (camera == observing) ++ends; }
+    void Begin(ScriptableRenderContext context, Camera camera)
+    {
+        if (camera != observing) return;
+        if (observed != 0) changed = true;
+        observedContext = context;
+        ++observed;
+    }
+
+    void End(ScriptableRenderContext context, Camera camera)
+    {
+        if (camera != observing) return;
+        if (observed != 1 || !context.Equals(observedContext)) changed = true;
+        ++observed;
+    }
 
     internal void Render(Scheduler.XRStatus frame, int format, Vector3 xrOrigin, bool green,
                          out Scheduler.Texture left, out Scheduler.Texture right)
@@ -63,8 +77,12 @@ internal sealed class SteamXRSrpEyes : IDisposable
         SetColor(colors[2], green ? Color.green : Color.red);
         RenderEye(0, frame.Left, frame.Width, frame.Height, typed);
         RenderEye(1, frame.Right, frame.Width, frame.Height, typed);
-        left = new Scheduler.Texture(eyes[0].GetNativeTexturePtr(), Scheduler.State.RenderTarget);
-        right = new Scheduler.Texture(eyes[1].GetNativeTexturePtr(), Scheduler.State.RenderTarget);
+        var leftResource = eyes[0].GetNativeTexturePtr();
+        var rightResource = eyes[1].GetNativeTexturePtr();
+        if (leftResource == IntPtr.Zero || rightResource == IntPtr.Zero || leftResource == rightResource)
+            throw new InvalidOperationException("Expected distinct original eye resources");
+        left = new Scheduler.Texture(leftResource, Scheduler.State.RenderTarget);
+        right = new Scheduler.Texture(rightResource, Scheduler.State.RenderTarget);
     }
 
     void RenderEye(int index, Scheduler.XRView eye, uint width, uint height, GraphicsFormat format)
@@ -96,7 +114,8 @@ internal sealed class SteamXRSrpEyes : IDisposable
         var request = new RenderPipeline.StandardRequest { destination = eyeTarget };
         if (!RenderPipeline.SupportsRenderRequest(camera, request))
             throw new InvalidOperationException("SRP rejected explicit eye request");
-        begins = ends = 0;
+        changed = false;
+        observed = 0;
         observing = camera;
         RenderPipelineManager.beginCameraRendering += Begin;
         RenderPipelineManager.endCameraRendering += End;
@@ -107,7 +126,7 @@ internal sealed class SteamXRSrpEyes : IDisposable
             RenderPipelineManager.beginCameraRendering -= Begin;
             observing = null;
         }
-        if (begins != 1 || ends != 1 || camera.targetTexture != original)
+        if (changed || observed != 2 || camera.targetTexture != original)
             throw new InvalidOperationException("SRP eye callback or camera restoration mismatch");
     }
 
