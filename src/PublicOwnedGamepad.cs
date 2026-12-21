@@ -9,9 +9,14 @@ namespace Ugevr
     public sealed partial class PublicOwnedGamepad : IOwnedDualCancelGamepad
     {
         partial void EndFeedback();
+        static readonly MethodInfo BindStaticMethod = typeof(PublicOwnedGamepad).GetMethod("BindStaticGeneric", BindingFlags.Static | BindingFlags.NonPublic);
+        static readonly MethodInfo BindBoolMethod = typeof(PublicOwnedGamepad).GetMethod("BindBoolGeneric", BindingFlags.Static | BindingFlags.NonPublic);
         readonly string unavailable;
         readonly Type padType,stateType,descriptionType,vectorType;
         readonly PropertyInfo current,added,enabled,layout,description,serial,devices,selectedButton,stick,pressed;
+        readonly Func<object> getCurrent;
+        readonly Func<object,bool> getAdded,getEnabled,getPressed;
+        readonly object reusableState,reusableLeftVec,reusableRightVec;
         readonly MethodInfo register,load,removeLayout,add,remove,makeCurrent,queue,readVector,toJson;
         readonly FieldInfo buttons,leftStick,vx,vy;
         readonly PropertyInfo lookStick;
@@ -205,7 +210,22 @@ namespace Ugevr
             if(queue.ReturnType!=typeof(void) || qp.Length!=3 || qp[0].ParameterType!=device || qp[1].ParameterType!=stateType || qp[2].ParameterType!=typeof(double)) throw new InvalidOperationException("Public typed queue shape changed.");
             deviceChanges=hub.GetEvent("onDeviceChange",BindingFlags.Public|BindingFlags.Static);layoutChanges=hub.GetEvent("onLayoutChange",BindingFlags.Public|BindingFlags.Static);
             if(deviceChanges==null || layoutChanges==null) throw new InvalidOperationException("Public ownership observers unavailable.");
+            getCurrent=BindStatic(current.GetGetMethod(false),padType);
+            getAdded=BindBool(added.GetGetMethod(false),device);
+            getEnabled=BindBool(enabled.GetGetMethod(false),device);
+            getPressed=BindBool(pressed.GetGetMethod(false),button);
+            reusableState=Activator.CreateInstance(stateType);
+            reusableLeftVec=Activator.CreateInstance(vectorType);
+            if(dualState) reusableRightVec=Activator.CreateInstance(vectorType);
         }
+        static Func<object> BindStatic(MethodInfo getter,Type resultType)
+        {return (Func<object>)BindStaticMethod.MakeGenericMethod(resultType).Invoke(null,new object[]{getter});}
+        static Func<object> BindStaticGeneric<TResult>(MethodInfo getter) where TResult : class
+        {var typed=(Func<TResult>)Delegate.CreateDelegate(typeof(Func<TResult>),getter);return delegate { return typed(); };}
+        static Func<object,bool> BindBool(MethodInfo getter,Type instanceType)
+        {return (Func<object,bool>)BindBoolMethod.MakeGenericMethod(instanceType).Invoke(null,new object[]{getter});}
+        static Func<object,bool> BindBoolGeneric<TInstance>(MethodInfo getter)
+        {var typed=(Func<TInstance,bool>)Delegate.CreateDelegate(typeof(Func<TInstance,bool>),getter);return delegate(object target) { return typed((TInstance)target); };}
         public static IOwnedGamepad Unavailable(string reason) {return new PublicOwnedGamepad(reason);}
         public static IOwnedGamepad Create(string prefix,OwnedGamepadButton target)
         {return CreateBackend(prefix,target,false);}
@@ -242,8 +262,8 @@ namespace Ugevr
             var m=type.GetMethod(name,BindingFlags.Public|(isStatic?BindingFlags.Static:BindingFlags.Instance),null,parameters,null);
             if(m==null || m.ReturnType!=result || m.IsStatic!=isStatic || (token!=0 && m.MetadataToken!=token)) throw new InvalidOperationException("Public method shape changed.");return m;
         }
-        object Current() {return current.GetValue(null,null);}
-        bool Added(object d) {return d!=null && (bool)added.GetValue(d,null);}
+        object Current() {return getCurrent();}
+        bool Added(object d) {return d!=null && getAdded(d);}
         readonly object[] queueArgs = new object[] { null, null, -1.0 };
         object[] layoutArgs;
         string LayoutDefinition()
@@ -317,7 +337,7 @@ namespace Ugevr
                 stage="verify_added";
                 if(!Added(owned)) throw new InvalidOperationException("Game removed the owned device.");
                 stage="verify_enabled";
-                if(!(bool)enabled.GetValue(owned,null)) throw new InvalidOperationException("Game disabled the owned device.");
+                if(!getEnabled(owned)) throw new InvalidOperationException("Game disabled the owned device.");
                 stage="verify_device_layout";
                 if((string)layout.GetValue(owned,null)!=layoutName) throw new InvalidOperationException("Owned layout mismatch.");
                 stage="verify_current";
@@ -346,10 +366,10 @@ namespace Ugevr
         {
             var s=new OwnedPadState();if(!HasOwnedDevice) return s;
             s.Added=Added(owned);if(!s.Added) return s;
-            s.Enabled=(bool)enabled.GetValue(owned,null);s.Current=Object.ReferenceEquals(Current(),owned);
+            s.Enabled=getEnabled(owned);s.Current=Object.ReferenceEquals(Current(),owned);
             if(!s.Current) currentConflict=true;
             object button=selectedButton.GetValue(owned,null),axis=stick.GetValue(owned,null),v=readVector.Invoke(axis,null);
-            s.ButtonDown=(bool)pressed.GetValue(button,null);s.X=(float)vx.GetValue(v);s.Y=(float)vy.GetValue(v);return s;
+            s.ButtonDown=getPressed(button);s.X=(float)vx.GetValue(v);s.Y=(float)vy.GetValue(v);return s;
         }
         public void Queue(bool down,double x,double y)
         {QueueState(down,x,y,0,0);}
@@ -363,9 +383,9 @@ namespace Ugevr
                 result.RightTrigger=(float)readTrigger.Invoke(triggerControl.GetValue(owned,null),null);
                 if(!(result.RightTrigger>=0 && result.RightTrigger<=1)) throw new InvalidOperationException("Invalid analog trigger readback.");
             }
-            if(eastButton!=null && southButton!=null)result.EastDown=(bool)pressed.GetValue(eastButton.GetValue(owned,null),null);
-            if(startButton!=null)result.StartDown=(bool)pressed.GetValue(startButton.GetValue(owned,null),null);
-            if(southButton!=null)result.SouthDown=(bool)pressed.GetValue(southButton.GetValue(owned,null),null);
+            if(eastButton!=null && southButton!=null)result.EastDown=getPressed(eastButton.GetValue(owned,null));
+            if(startButton!=null)result.StartDown=getPressed(startButton.GetValue(owned,null));
+            if(southButton!=null)result.SouthDown=getPressed(southButton.GetValue(owned,null));
             object value=readVector.Invoke(lookStick.GetValue(owned,null),null);result.LookX=(float)vx.GetValue(value);result.LookY=(float)vy.GetValue(value);return result;
         }
         public void QueueDual(bool down,double moveX,double moveY,double lookX,double lookY,bool south=false,bool east=false,double rightTrigger=0,bool pause=false)
@@ -379,7 +399,7 @@ namespace Ugevr
         public OwnedDualCancelPadState ReadCancel()
         {
             if(!cancelState)throw new InvalidOperationException("Select the explicit cancel state backend.");
-            var result=new OwnedDualCancelPadState {Dual=ReadDual()};if(result.Dual.Pad.Added)result.EastDown=(bool)pressed.GetValue(eastButton.GetValue(owned,null),null);return result;
+            var result=new OwnedDualCancelPadState {Dual=ReadDual()};if(result.Dual.Pad.Added)result.EastDown=getPressed(eastButton.GetValue(owned,null));return result;
         }
         public void QueueCancel(bool west,bool east,double moveX,double moveY,double lookX,double lookY)
         {if(!cancelState)throw new InvalidOperationException("Select the explicit cancel state backend.");QueueState(west,moveX,moveY,lookX,lookY,east);}
@@ -396,9 +416,9 @@ namespace Ugevr
                 throw new ArgumentException("Invalid or unsupported right trigger.");
             bool neutral=!pause && rightTrigger==0 && !down && !east && !south && x==0 && y==0 && lookX==0 && lookY==0;
             if(!Object.ReferenceEquals(Current(),owned)) currentConflict=true;
-            if(!neutral && (!(bool)enabled.GetValue(owned,null) || !Object.ReferenceEquals(Current(),owned))) {currentConflict=true;throw new InvalidOperationException("Current gamepad ownership changed.");}
-            object state=Activator.CreateInstance(stateType),v=Activator.CreateInstance(vectorType);buttons.SetValue(state,(down?buttonMask:0u)|(east?eastMask:0u)|(south?southMask:0u)|(pause?startMask:0u));vx.SetValue(v,(float)x);vy.SetValue(v,(float)y);leftStick.SetValue(state,v);
-            if(dualState) {object look=Activator.CreateInstance(vectorType);vx.SetValue(look,(float)lookX);vy.SetValue(look,(float)lookY);rightStick.SetValue(state,look);}
+            if(!neutral && (!getEnabled(owned) || !Object.ReferenceEquals(Current(),owned))) {currentConflict=true;throw new InvalidOperationException("Current gamepad ownership changed.");}
+            object state=reusableState,v=reusableLeftVec;buttons.SetValue(state,(down?buttonMask:0u)|(east?eastMask:0u)|(south?southMask:0u)|(pause?startMask:0u));vx.SetValue(v,(float)x);vy.SetValue(v,(float)y);leftStick.SetValue(state,v);
+            if(dualState) {object look=reusableRightVec;vx.SetValue(look,(float)lookX);vy.SetValue(look,(float)lookY);rightStick.SetValue(state,look);}
             if(triggerState!=null) triggerState.SetValue(state,(float)rightTrigger);
             queueArgs[0]=owned;queueArgs[1]=state;
             try { queue.Invoke(null,queueArgs); }
