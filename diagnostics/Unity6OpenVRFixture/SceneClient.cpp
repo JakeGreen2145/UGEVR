@@ -1,4 +1,5 @@
 #include "../../src/OpenVRD3D12Mirror.h"
+#include "../../src/OpenVRD3D12SceneInteraction.h"
 #include <cstring>
 #include <cwchar>
 
@@ -19,6 +20,9 @@ struct Scene {
     decltype(&vr::VR_GetInitToken) readToken{};
     decltype(&vr::VR_ShutdownInternal) shutdown{};
     vr::IVRCompositor* compositor{};
+    vr::IVRSystem* system{};
+    SceneInteraction interaction;
+    float lastHeadX{};
     OpenVRD3D12Mirror mirror;
     OpenVRD3D12Mirror::Evidence evidence{};
 };
@@ -92,6 +96,7 @@ SCENE void* UgevrSceneOpen(const wchar_t* path) {
         system->GetStringTrackedDeviceProperty(vr::k_unTrackedDeviceIndex_Hmd, vr::Prop_SerialNumber_String,
             actualSerial, sizeof(actualSerial), &property) != sizeof(serial) || property != vr::TrackedProp_Success ||
         std::memcmp(actualSerial, serial, sizeof(serial)) || !Current(state)) return nullptr;
+    state.system = system;
     state.compositor = compositor;
     return compositor;
 }
@@ -125,13 +130,44 @@ SCENE int UgevrScenePace() {
     vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount]{};
     const auto result = state.compositor->WaitGetPoses(poses, vr::k_unMaxTrackedDeviceCount, nullptr, 0);
     const auto& pose = poses[vr::k_unTrackedDeviceIndex_Hmd];
+    if (result == vr::VRCompositorError_None && pose.bPoseIsValid)
+        state.lastHeadX = pose.mDeviceToAbsoluteTracking.m[0][3];
     return result == vr::VRCompositorError_None && pose.bPoseIsValid && pose.bDeviceIsConnected &&
            Current(state) && state.compositor->GetCurrentSceneFocusProcess() == GetCurrentProcessId();
+}
+
+struct SceneInputStatus {
+    float raw, relative;
+    uint32_t pressed, moved, recentered, released;
+};
+
+SCENE int UgevrSceneInteraction(SceneInputStatus* output) {
+    auto& state = State();
+    if (!output || !OnIssuer(state) || !Current(state) || !state.system ||
+        state.compositor->GetCurrentSceneFocusProcess() != GetCurrentProcessId()) return 0;
+    const auto index = state.system->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_RightHand);
+    constexpr char expected[] = "unityvr-diagnostic-right";
+    char actual[sizeof(expected)]{};
+    vr::ETrackedPropertyError error = vr::TrackedProp_Success;
+    vr::VRControllerState_t hand{};
+    if (index == vr::k_unTrackedDeviceIndexInvalid ||
+        state.system->GetStringTrackedDeviceProperty(index, vr::Prop_SerialNumber_String,
+            actual, sizeof(actual), &error) != sizeof(expected) ||
+        error != vr::TrackedProp_Success || std::memcmp(actual, expected, sizeof(expected)) ||
+        !state.system->GetControllerState(index, &hand, sizeof(hand))) return 0;
+    const bool pressed = (hand.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_SteamVR_Trigger)) != 0;
+    auto& interaction = state.interaction;
+    if (!interaction.Sample(state.lastHeadX, pressed)) return 0;
+    sceneVisual.store(interaction.Visual(), std::memory_order_release);
+    *output = {interaction.raw, interaction.relative, pressed, interaction.moved,
+               interaction.recentered, interaction.released};
+    return 1;
 }
 
 struct ScenePresentation {
     uint32_t timing, pid, focus, renderer, canRender, index, presents;
     float grid, fade;
+    double systemTime;
 };
 
 SCENE int UgevrScenePresentation(ScenePresentation* output) {
@@ -144,7 +180,8 @@ SCENE int UgevrScenePresentation(ScenePresentation* output) {
     *output = {valid ? 1u : 0u, GetCurrentProcessId(), compositor.GetCurrentSceneFocusProcess(),
                compositor.GetLastFrameRenderer(), compositor.CanRenderScene() ? 1u : 0u,
                valid ? timing.m_nFrameIndex : 0u, valid ? timing.m_nNumFramePresents : 0u,
-               compositor.GetCurrentGridAlpha(), compositor.GetCurrentFadeColor().a};
+               compositor.GetCurrentGridAlpha(), compositor.GetCurrentFadeColor().a,
+               valid ? timing.m_flSystemTimeInSeconds : 0.0};
     return Current(state);
 }
 

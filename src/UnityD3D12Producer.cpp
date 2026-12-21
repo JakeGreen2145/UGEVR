@@ -1,5 +1,8 @@
 #include "UnityD3D12Producer.h"
 #include "OpenVRD3D12Pattern.h"
+#ifdef UGEVR_FIXTURE_SCENE
+#include "OpenVRD3D12SceneInteraction.h"
+#endif
 #include <new>
 #include <cstring>
 
@@ -85,6 +88,17 @@ struct Recorder {
             commands->ClearRenderTargetView(rtv, color, 1, &tag);
         }
 
+        int poseShift = 0;
+#ifdef UGEVR_FIXTURE_SCENE
+        const int visual = sceneVisual.load(std::memory_order_acquire);
+        if (visual) {
+            poseShift = (visual & 31) - 13;
+            const float hud[] = {visual & 32 ? 0.f : 1.f, visual & 32 ? 1.f : 0.f, 0.f, 1.f};
+            const D3D12_RECT hudRect{25, 5, 39, 13};
+            commands->ClearRenderTargetView(rtv, hud, 1, &hudRect);
+        }
+#endif
+
         // Parallel pinhole cameras at x = +/- 1/4, with a 32 px focal length.
         // Rasterize four-pixel fiducials from two world points at depths 2 and 4.
         constexpr float points[][3] = {{0.f, .75f, 2.f}, {0.f, -1.5f, 4.f}};
@@ -92,7 +106,7 @@ struct Recorder {
         const float eyeX = eye ? .25f : -.25f;
         for (unsigned marker = 0; marker < 2; ++marker) {
             const auto& point = points[marker];
-            const auto x = static_cast<LONG>(32.f + 32.f * (point[0] - eyeX) / point[2]);
+            const auto x = static_cast<LONG>(32.f + 32.f * (point[0] - eyeX) / point[2]) - poseShift;
             const auto y = static_cast<LONG>(32.f - 32.f * point[1] / point[2]);
             const D3D12_RECT rect{x - 1, y - 1, x + 1, y + 1};
             commands->ClearRenderTargetView(rtv, colors[marker], 1, &rect);

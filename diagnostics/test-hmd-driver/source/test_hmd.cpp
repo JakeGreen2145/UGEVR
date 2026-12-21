@@ -38,9 +38,17 @@ class SimulatedHmd final : public vr::ITrackedDeviceServerDriver, public vr::IVR
     vr::DriverPose_t pose_{};
     ULONGLONG start_=0;
     std::string last_line_;
+    std::wstring privatePose_;
     DisplayProfile display{1024,1024,90,64,0,"DIAGNOSTIC SIMULATED HMD"};
 public:
     bool Configure(bool record) {
+        privatePose_.clear();
+        if (vr::VRSettings()->GetBool("driver_unityvrtest", "privatePoseCommand")) {
+            wchar_t config[MAX_PATH]{};
+            const auto length = GetEnvironmentVariableW(L"VR_CONFIG_PATH", config, MAX_PATH);
+            if (length < 4 || length >= MAX_PATH || _wcsnicmp(config, LR"(X:\)", 3)) return false;
+            privatePose_ = std::wstring(config) + LR"(\pose.txt)";
+        }
         int slot=vr::VRSettings()->GetInt32("driver_unityvrtest","profileSlot");
         if((record && slot!=0) || slot<0 || slot>static_cast<int>(_countof(profiles))) return false;
         if(slot) display=profiles[slot-1];
@@ -79,7 +87,9 @@ public:
             vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD requested five degrees outward per eye.");
         }
         vr::VRServerDriverHost()->SetDisplayEyeToHead(index_,left,right);
-        vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD activated. Pose file: " TEST_HMD_POSE_PATH);
+        vr::VRDriverLog()->Log(privatePose_.empty()
+            ? "DIAGNOSTIC SIMULATED HMD activated. Pose file: " TEST_HMD_POSE_PATH
+            : "DIAGNOSTIC SIMULATED HMD activated. Pose file: private VR_CONFIG_PATH pose.txt");
         RunFrame(false);
         return vr::VRInitError_None;
     }
@@ -92,7 +102,9 @@ public:
     vr::DriverPose_t GetPose() override { return pose_; }
     void RunFrame(bool trackingLost) {
         if(index_==vr::k_unTrackedDeviceIndexInvalid) return;
-        std::ifstream file(TEST_HMD_POSE_PATH);
+        std::ifstream file;
+        if (privatePose_.empty()) file.open(TEST_HMD_POSE_PATH);
+        else file.open(privatePose_.c_str());
         std::string line;
         if(std::getline(file,line) && line!=last_line_) {
             std::istringstream stream(line);

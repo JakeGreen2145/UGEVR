@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -39,6 +40,16 @@ internal sealed class SceneEntry
     }
     [DllImport(Plugin, ExactSpelling = true)]
     static extern int UgevrScenePace();
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct InputStatus
+    {
+        internal float Raw, Relative;
+        internal uint Pressed, Moved, Recentered, Released;
+    }
+
+    [DllImport(Plugin, ExactSpelling = true)]
+    static extern int UgevrSceneInteraction(out InputStatus input);
     [DllImport(Plugin, ExactSpelling = true)]
     static extern int UgevrSceneArm(IntPtr device, ref Scheduler.Frame frame, uint minimumPresent, out uint baseline);
     [StructLayout(LayoutKind.Sequential)]
@@ -46,6 +57,7 @@ internal sealed class SceneEntry
     {
         internal uint Timing, Pid, Focus, Renderer, CanRender, Index, Presents;
         internal float Grid, Fade;
+        internal double SystemTime;
         internal bool Ready(uint prior) => Timing == 1 && Pid != 0 && Focus == Pid && Renderer == Pid &&
             CanRender == 1 && Index > prior && Presents != 0 &&
             Grid >= 0 && Grid <= .01f && Fade >= 0 && Fade <= .01f;
@@ -103,6 +115,92 @@ internal sealed class SceneEntry
     uint readyHighWater, priorPresent;
     int consecutive;
     bool handoff;
+    readonly bool compound;
+    readonly string simulatorConfig;
+    bool poseCommanded, handCommanded;
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    static extern ulong GetTickCount64();
+
+    void Command(string name, string value)
+    {
+        string target = Path.Combine(simulatorConfig, name);
+        string temporary = target + "." + nonce + ".new";
+        using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            byte[] bytes = System.Text.Encoding.ASCII.GetBytes(value);
+            file.Write(bytes, 0, bytes.Length);
+            file.Flush(true);
+        }
+        File.Move(temporary, target);
+    }
+    readonly List<double> frameTimes = new List<double>(64);
+    uint timingIndex;
+    double timingTime;
+    InputStatus input;
+
+    void PacePair()
+    {
+        Require(UgevrScenePace() == 1, "simulator pose refused");
+        if (!compound) return;
+        Require(UgevrSceneInteraction(out input) == 1, "private simulator pose/input sample refused");
+        if (!poseCommanded)
+        {
+            Command("pose.txt", "0.15 1.7 0 0 0 0\n");
+            poseCommanded = true;
+        }
+        else if (input.Moved == 1 && !handCommanded)
+        {
+            Command("hands.txt", GetTickCount64().ToString(CultureInfo.InvariantCulture) +
+                " 400 0 0 0 0 1 0 0\n");
+            handCommanded = true;
+        }
+        UnityEngine.Debug.Log(String.Format(CultureInfo.InvariantCulture,
+            "UGEVR_D3D12_COMPOUND input frame={0} raw={1:R} relative={2:R} pressed={3} moved={4} recentered={5} released={6}",
+            frame.Number, input.Raw, input.Relative, input.Pressed, input.Moved, input.Recentered, input.Released));
+    }
+
+    void SampleTiming(Presentation row)
+    {
+        if (!compound || row.Timing != 1 || row.Renderer != row.Pid || row.Focus != row.Pid ||
+            row.CanRender != 1 || row.Index <= timingIndex || row.Presents == 0 ||
+            row.Grid < 0 || row.Grid > .01f || row.Fade < 0 || row.Fade > .01f ||
+            Double.IsNaN(row.SystemTime) || Double.IsInfinity(row.SystemTime) || row.SystemTime <= 0)
+            return;
+        if (timingIndex != 0 && row.SystemTime > timingTime)
+            frameTimes.Add((row.SystemTime - timingTime) * 1000);
+        timingIndex = row.Index;
+        timingTime = row.SystemTime;
+    }
+
+    static double Percentile(List<double> ordered, double probability)
+    {
+        return ordered[(int)Math.Ceiling(ordered.Count * probability) - 1];
+    }
+
+    void WriteMetrics()
+    {
+        frameTimes.Sort();
+        double sum = 0;
+        foreach (double sample in frameTimes) sum += sample;
+        double average = sum / frameTimes.Count;
+        byte[] data = System.Text.Encoding.ASCII.GetBytes(String.Format(CultureInfo.InvariantCulture,
+            "{{\"avg_ms\":{0:R},\"p50_ms\":{1:R},\"p95_ms\":{2:R},\"p99_ms\":{3:R},\"fps\":{4:R},\"sample_count\":{5}," +
+            "\"basis\":\"focused compositor sample intervals\",\"componentPassed\":true,\"matrixQualified\":false}}\n",
+            average, Percentile(frameTimes, .50), Percentile(frameTimes, .95), Percentile(frameTimes, .99),
+            1000 / average, frameTimes.Count));
+        using (var stream = new FileStream(Path.Combine(Path.GetDirectoryName(output), "metrics.json"),
+            FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            stream.Write(data, 0, data.Length);
+    }
+
+    static bool HudVisible(byte[] pixels, uint width, uint height)
+    {
+        // The green recenter HUD is away from the center tags and geometry fiducials.
+        int index = checked((int)(((height * 9 / 64) * width + width / 2) * 4));
+        return pixels[index] == 0 && pixels[index + 1] == 255 && pixels[index + 2] == 0 &&
+            pixels[index + 3] == 255;
+    }
 
     internal SceneEntry(string[] args)
     {
@@ -111,13 +209,23 @@ internal sealed class SceneEntry
             args[7] == "480" && args[8] == "-logFile" && args[10] == OptIn &&
             args[11] == "-ugevr-openvr-nonce" && Regex.IsMatch(args[12], "\\A[0-9a-f]{32}\\z"), "exact Scene argv");
         nonce = args[12];
+        compound = Env("UGEVR_D3D12_COMPOUND") == "1";
         Require(nonce == Env("UGEVR_OPENVR_FIXTURE_NONCE"), "fixture nonce");
         string scope = Full(Env("UGEVR_OPENVR_FIXTURE_SCOPE"));
         Require(Regex.IsMatch(Path.GetFileName(scope), "\\Aopenvr-[0-9a-f]{32}\\z"), "private scope name");
         Same(Env("UGEVR_OPENVR_FIXTURE_RUNTIME"), Runtime);
         Same(Env("VR_OVERRIDE"), Runtime);
         Same(Env("VR_PATHREG_OVERRIDE"), Path.Combine(scope, "openvrpaths.vrpath"));
-        Same(Env("VR_CONFIG_PATH"), Path.Combine(scope, "config"));
+        simulatorConfig = Path.Combine(scope, "config");
+        Same(Env("VR_CONFIG_PATH"), simulatorConfig);
+        if (compound)
+        {
+            Require(Env("UGEVR_D3D12_COMPOUND_NONCE") == nonce &&
+                !File.Exists(Path.Combine(simulatorConfig, "pose.txt")) &&
+                !File.Exists(Path.Combine(simulatorConfig, "hands.txt")), "fresh compound simulator commands");
+            for (var dir = new DirectoryInfo(simulatorConfig); dir != null; dir = dir.Parent)
+                Require(dir.Exists && (dir.Attributes & FileAttributes.ReparsePoint) == 0, "ordinary simulator configuration");
+        }
         Same(Env("VR_LOG_PATH"), Path.Combine(scope, "logs"));
         string log = Full(args[9]);
         Require(Path.GetFileName(log) == "player.log", "private player log name");
@@ -238,7 +346,7 @@ internal sealed class SceneEntry
             }
             Require(state.Generation == frame.Generation && UgevrSceneCurrent() == compositor, "Scene changed before observation");
             if (!ModuleObserved()) return null;
-            Require(UgevrScenePace() == 1, "simulator pose refused");
+            PacePair();
             attempted = true;
             warmupClock = Stopwatch.StartNew();
             Require(textures.Queue(frame, compositor, UgevrSceneCurrent, _ => false, _ => false), "geometry ticket refused");
@@ -268,6 +376,7 @@ internal sealed class SceneEntry
             {
                 Presentation presentation;
                 Require(UgevrScenePresentation(out presentation) == 1, "warmup presentation unavailable");
+                SampleTiming(presentation);
                 bool ready = presentation.Ready(readyHighWater);
                 if (ready) readyHighWater = presentation.Index;
                 consecutive = ready ? consecutive + 1 : 0;
@@ -285,7 +394,8 @@ internal sealed class SceneEntry
         if (frame.Number < ScoredFrame)
         {
             bool readyToScore = frame.Number >= MinimumWarmups && lastWarmupMs >= MinimumWarmupMs &&
-                consecutive >= RequiredFreshRows;
+                consecutive >= RequiredFreshRows &&
+                (!compound || input.Released == 1 && frameTimes.Count >= 8);
             if (!readyToScore && frame.Number == ScoredFrame - 1)
             {
                 Require(UgevrSceneClose() == 1, "Scene shutdown held");
@@ -312,8 +422,8 @@ internal sealed class SceneEntry
             Require(Scheduler.ParkWarmup(frame), "warmup custody transfer refused");
             textures = UnityD3D12FixtureTextures.Allocate(next.Generation);
             Require(textures != null, "typed Scene textures");
-            Require(UgevrScenePace() == 1, "Scene pace refused");
             frame = next;
+            PacePair();
             submitted = false;
             Require(textures.Queue(frame, compositor, UgevrSceneCurrent, _ => false, _ => false), "paced geometry ticket refused");
             return null;
@@ -350,10 +460,21 @@ internal sealed class SceneEntry
                 receipt.Present > receipt.PriorPresent && receipt.Present == receipt.AfterCopies &&
                 receipt.Present == receipt.AfterRead, "mirror bounds or bracket");
             var pixels = new byte[checked((int)(receipt.Width * receipt.Height * 4))];
+            byte[] left = compound ? new byte[pixels.Length] : null;
             for (uint eye = 0; eye < 2; ++eye)
             {
                 Require(UgevrSceneRead(eye, pixels, (uint)pixels.Length) == 1, "mirror eye read refused");
-                Write(eye == 0 ? "left.rgba" : "right.rgba", pixels);
+                if (compound)
+                {
+                    Require(HudVisible(pixels, receipt.Width, receipt.Height), "recenter HUD missing from compositor eye");
+                    if (eye == 0) Buffer.BlockCopy(pixels, 0, left, 0, pixels.Length);
+                }
+                else Write(eye == 0 ? "left.rgba" : "right.rgba", pixels);
+            }
+            if (compound)
+            {
+                Write("left.rgba", left);
+                Write("right.rgba", pixels);
             }
             Write("scene.json", System.Text.Encoding.ASCII.GetBytes(String.Format(CultureInfo.InvariantCulture,
                 "{{\"generation\":{0},\"frame\":{1},\"revision\":{2},\"present\":{3},\"width\":{4},\"height\":{5}," +
@@ -365,6 +486,7 @@ internal sealed class SceneEntry
                 receipt.AfterCopies, receipt.AfterRead, receipt.OpeningQpc, receipt.ClosingQpc, receipt.QpcFrequency)));
         }
         Require(UgevrSceneClose() == 1, "Scene shutdown held");
+        if (compound && result == 1) WriteMetrics();
         return result == 1 ? "SCENE_MIRROR_CAPTURED same-client only; consumer retirement unverified" :
             "SCENE_SUBMIT_ONLY mirror bracket or tags refused";
     }
