@@ -183,6 +183,7 @@ class Program
         SrpCombinedPostFxRescanChecks.Run(Assert);
         SrpHdrpFrameSettingsChecks.Run(Assert);
         NativeInputCoordinatorBridgeChecks.Run(Assert);
+        NativeInputRuntimeHostChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
         CooperativeHudConfirmChecks.Run(Assert);
