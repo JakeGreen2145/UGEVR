@@ -45,7 +45,7 @@ bool OnIssuer(const Scene& state) noexcept {
 bool Timing(vr::IVRCompositor& compositor, uint32_t& index) noexcept {
     vr::Compositor_FrameTiming timing{};
     timing.m_nSize = sizeof(timing);
-    if (!compositor.GetFrameTiming(&timing) || !timing.m_nFrameIndex) return false;
+    if (!compositor.GetFrameTiming(&timing) || !timing.m_nFrameIndex || !timing.m_nNumFramePresents) return false;
     index = timing.m_nFrameIndex;
     return true;
 }
@@ -123,12 +123,15 @@ SCENE int UgevrSceneArm(ID3D12Device* device, const OpenVRFrame* frame) {
         return 0;
     FILETIME created{}, exited{}, kernel{}, user{};
     if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return 0;
-    if (!state.baselineRead) {
-        (void)Timing(*state.compositor, state.baseline);
-        state.baselineRead = true;
-    }
+    // Only the scored frame may arm, after this process's warmup is
+    // actually presented and before the scored request is queued.
+    if (frame->number != 17 || state.baselineRead ||
+        state.compositor->GetCurrentSceneFocusProcess() != GetCurrentProcessId() ||
+        state.compositor->GetLastFrameRenderer() != GetCurrentProcessId() ||
+        !Timing(*state.compositor, state.baseline)) return 0;
+    state.baselineRead = true;
     const auto ticks = (uint64_t{created.dwHighDateTime} << 32) | created.dwLowDateTime;
-    return state.mirror.Prepare(*state.compositor, device->GetAdapterLuid(), GetCurrentProcessId(), ticks, *frame);
+    return state.mirror.Prepare(*state.compositor, device->GetAdapterLuid(), GetCurrentProcessId(), ticks, *frame) ? 1 : -1;
 }
 
 struct SceneMirrorReceipt {

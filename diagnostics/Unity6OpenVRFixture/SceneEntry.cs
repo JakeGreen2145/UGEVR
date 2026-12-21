@@ -41,8 +41,10 @@ internal sealed class SceneEntry
     readonly Stopwatch deadline = Stopwatch.StartNew();
     UnityD3D12FixtureTextures textures;
     Scheduler.Frame frame;
-    IntPtr compositor, device;
-    bool attempted, armed, submitted, openAttempted;
+    IntPtr compositor;
+    UnityD3D12OpenVROwner.Binding binding;
+    bool attempted, submitted, openAttempted;
+    Stopwatch warmupPresentation;
 
     internal SceneEntry(string[] args)
     {
@@ -98,13 +100,12 @@ internal sealed class SceneEntry
         if (!attempted)
         {
             if (state.Generation == 0 || state.Result != Scheduler.Result.Ready) return null;
-            frame = new Scheduler.Frame { Generation = state.Generation, Number = 17, Revision = 1 };
+            frame = new Scheduler.Frame { Generation = state.Generation, Number = 16, Revision = 1 };
             Require(frame.Generation <= 254, "frame tag generation");
             textures = UnityD3D12FixtureTextures.Allocate(frame.Generation);
             Require(textures != null, "typed Scene textures");
-            var binding = UnityD3D12OpenVROwner.UgevrD3D12OpenVRBinding(frame.Generation);
+            binding = UnityD3D12OpenVROwner.UgevrD3D12OpenVRBinding(frame.Generation);
             Require(binding.Device != IntPtr.Zero && binding.Queue != IntPtr.Zero, "v7 direct binding");
-            device = binding.Device;
 
             string loader = Path.Combine(Runtime, "bin", "win64", "openvr_api.dll");
             // The independently admitted runtime envelope also pins this file
@@ -117,7 +118,6 @@ internal sealed class SceneEntry
                 compositor = UgevrSceneOpen(loader);
             }
             Require(compositor != IntPtr.Zero && UgevrScenePace() == 1, "private Scene or simulator pose refused");
-            armed = UgevrSceneArm(binding.Device, ref frame) == 1;
             attempted = true;
             Require(textures.Queue(frame, compositor, UgevrSceneCurrent, _ => false, _ => false), "geometry ticket refused");
             return null;
@@ -140,13 +140,35 @@ internal sealed class SceneEntry
             Require(state.Result == Scheduler.Result.Complete && outcome.Transfer == Scheduler.Result.Complete &&
                 outcome.Status == Scheduler.Submission.Submitted && outcome.Left == 0 && outcome.Right == 0, "eye submission refused");
             submitted = true;
-            if (!armed) armed = UgevrSceneArm(device, ref frame) == 1;
+
         }
 
-        if (!armed)
+        if (frame.Number == 16)
         {
-            Require(UgevrSceneClose() == 1, "Scene shutdown held");
-            return "SCENE_SUBMITTED mirror unavailable; consumer retirement unverified";
+            if (warmupPresentation == null) warmupPresentation = Stopwatch.StartNew();
+            var actual = UnityD3D12OpenVROwner.UgevrD3D12OpenVRBinding(frame.Generation);
+            Require(actual.Device == binding.Device && actual.Queue == binding.Queue, "Scene device or queue changed");
+            var scored = frame;
+            scored.Number = 17;
+            int preparation = UgevrSceneArm(binding.Device, ref scored);
+            if (preparation == 0 && warmupPresentation.Elapsed.TotalSeconds < 2) return null;
+            if (preparation != 1)
+            {
+                Require(UgevrSceneClose() == 1, "Scene shutdown held");
+                return preparation == 0 ? "SCENE_SUBMIT_ONLY no positive pre-submit baseline" :
+                    "SCENE_SUBMIT_ONLY matched mirror setup refused";
+            }
+
+            Require(Scheduler.ParkWarmup(frame), "warmup custody transfer refused");
+            // The prior canonical identities are still reserved and both
+            // native and managed owners retain their original resources.
+            textures = UnityD3D12FixtureTextures.Allocate(scored.Generation);
+            Require(textures != null, "typed scored Scene textures");
+            Require(UgevrScenePace() == 1, "scored Scene pace refused");
+            frame = scored;
+            submitted = false;
+            Require(textures.Queue(frame, compositor, UgevrSceneCurrent, _ => false, _ => false), "scored geometry ticket refused");
+            return null;
         }
 
         MirrorReceipt receipt;
@@ -174,8 +196,8 @@ internal sealed class SceneEntry
                 receipt.AfterCopies, receipt.AfterRead, receipt.OpeningQpc, receipt.ClosingQpc, receipt.QpcFrequency)));
         }
         Require(UgevrSceneClose() == 1, "Scene shutdown held");
-        return result == 1 ? "SCENE_SUBMITTED same-client mirror; consumer retirement unverified" :
-            "SCENE_SUBMITTED mirror refused; consumer retirement unverified";
+        return result == 1 ? "SCENE_MIRROR_CAPTURED same-client only; consumer retirement unverified" :
+            "SCENE_SUBMIT_ONLY mirror bracket or tags refused";
     }
 
     internal bool CloseAfterFailure()

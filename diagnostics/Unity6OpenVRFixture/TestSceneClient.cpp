@@ -10,10 +10,13 @@ int wmain(int argc, wchar_t** argv) {
     const auto current = reinterpret_cast<void* (*)()>(GetProcAddress(fixture, "UgevrSceneCurrent"));
     const auto pace = reinterpret_cast<int (*)()>(GetProcAddress(fixture, "UgevrScenePace"));
     const auto close = reinterpret_cast<int (*)()>(GetProcAddress(fixture, "UgevrSceneClose"));
-    if (!open || !current || !pace || !close) return 3;
+    const auto park = reinterpret_cast<bool (*)(const void*, void*)>(GetProcAddress(fixture, "UgevrD3D12ParkWarmup"));
+    if (!open || !current || !pace || !close || !park) return 3;
+    const unsigned long long warmup[] = {1, 16, 1};
+    if (park(nullptr, nullptr) || park(warmup, reinterpret_cast<void*>(1))) return 5;
     if (open(nullptr) || open(L"X:\\wrong\\openvr_api.dll") || current() || pace() || close() ||
         GetModuleHandleW(L"openvr_api.dll") || GetModuleHandleW(L"vrclient_x64.dll")) return 4;
     FreeLibrary(fixture);
-    std::puts("Scene exports refuse absent or wrong loader without native OpenVR initialization.");
+    std::puts("Scene exports refuse absent or wrong loader and stale warmup parking without native initialization.");
     return 0;
 }

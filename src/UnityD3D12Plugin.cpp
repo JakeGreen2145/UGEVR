@@ -22,6 +22,10 @@ uintptr_t lastToken;
 uint64_t xrGeneration;
 std::optional<XRState> xr;
 OpenVRLease runtimeLease;
+#ifdef UGEVR_FIXTURE_SCENE
+// The fixture has one parking slot. Never release it or reuse its textures.
+OpenVRLease* parkedWarmup;
+#endif
 UnityD3D12Producer producer;
 bool producing;
 std::optional<OpenVRFrame> probeFrame;
@@ -316,6 +320,29 @@ void UNITY_INTERFACE_API UgevrD3D12ReleaseFixture(void* allocation) {
     delete static_cast<FixtureTextures*>(allocation);
 }
 
+#ifdef UGEVR_FIXTURE_SCENE
+bool UNITY_INTERFACE_API UgevrD3D12ParkWarmup(const OpenVRFrame* frame, void* finalToken) {
+    std::lock_guard lock(mutex);
+    // All render events serialize here; requests are single-outstanding and
+    // the last exact callback must have completed the successful warmup.
+    if (!frame || frame->number != 16 || frame->revision != 1 || !(*frame == outcome.frame) ||
+        !finalToken || reinterpret_cast<uintptr_t>(finalToken) != lastToken || parkedWarmup ||
+        stopped || !adapter || frame->generation != status.generation || xr || probeFrame ||
+        ticket || producing || status.callbackOutstanding || status.inFlight || status.retirementRequired ||
+        !status.ownerPending || status.result != Result::Complete || outcome.transfer != Result::Complete ||
+        outcome.status != SubmissionStatus::Submitted || outcome.left || outcome.right) return false;
+    std::unique_ptr<OpenVRLease> storage(new (std::nothrow) OpenVRLease);
+    if (!storage || !runtimeLease.Park(*frame, *storage)) return false;
+    parkedWarmup = storage.release();
+    submission.reset();
+    queuedRuntime = nullptr;
+    owner = {};
+    status.ownerPending = false;
+    status.result = Result::Ready;
+    return true;
+}
+#endif
+
 OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome() {
     std::lock_guard lock(mutex);
     return outcome;
@@ -399,6 +426,9 @@ void UNITY_INTERFACE_API UnityPluginUnload() {
         stopped = true;
         Invalidate(Result::InvalidBinding);
         safe = !status.ownerPending && !status.callbackOutstanding && !status.retirementRequired;
+#ifdef UGEVR_FIXTURE_SCENE
+        safe = safe && !parkedWarmup;
+#endif
         status.eventId = -1;
         registry = nullptr;
     }

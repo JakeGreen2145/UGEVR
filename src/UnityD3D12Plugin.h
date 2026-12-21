@@ -83,4 +83,8 @@ UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12AllocateFixture(
     uint64_t generation, ugevr::d3d12::FixtureAllocation* output);
 UGEVR_PLUGIN void UNITY_INTERFACE_API UgevrD3D12ReleaseFixture(void* owner);
 UGEVR_PLUGIN ugevr::d3d12::OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome();
+#ifdef UGEVR_FIXTURE_SCENE
+UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12ParkWarmup(
+    const ugevr::d3d12::OpenVRFrame*, void* finalToken);
+#endif
 #undef UGEVR_PLUGIN

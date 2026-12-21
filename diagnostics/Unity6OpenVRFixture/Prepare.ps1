@@ -58,6 +58,7 @@ try {
     $env:INCLUDE = "$($tools.Include);$winrt"
     $env:LIB = $tools.Lib
     [string[]]$defines = if ($Geometry) { @('/DUGEVR_FIXTURE_GEOMETRY') } else { @() }
+    if ($Scene) { $defines += '/DUGEVR_FIXTURE_SCENE' }
     & $tools.Compiler @defines /nologo /EHsc /std:c++17 /W4 /WX /O2 /MT "/I$api" /LD /FeUgevrUnityD3D12.dll @sources /link /Brepro @sceneLibraries
     if ($LASTEXITCODE) { throw 'Native fixture build failed' }
     Copy-Item -LiteralPath 'UgevrUnityD3D12.dll' -Destination "$rootPath\Assets\Plugins\x86_64"

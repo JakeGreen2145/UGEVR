@@ -346,6 +346,33 @@ namespace Ugevr
             finally { busy = false; }
         }
 
+#if UGEVR_FIXTURE_SCENE
+        static Resources parkedWarmup;
+
+        [DllImport(Library, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        static extern bool UgevrD3D12ParkWarmup(ref Frame frame, IntPtr finalToken);
+
+        internal static bool ParkWarmup(Frame frame)
+        {
+            Enter();
+            try
+            {
+                if (stopping || xrActive || lease == null || parkedWarmup != null ||
+                    frame.Generation != ownerGeneration || token == IntPtr.Zero ||
+                    !UgevrD3D12ParkWarmup(ref frame, token)) return false;
+                // Keep the allocation, custody claim and complete managed
+                // callback lineage rooted through process teardown as well.
+                parkedWarmup = lease;
+                lease = null;
+                token = IntPtr.Zero;
+                ownerGeneration = 0;
+                return true;
+            }
+            finally { busy = false; }
+        }
+#endif
+
         // Requires exclusive access to retired queues. Success does not join Unity callbacks.
         internal static bool TryDrain(bool stop)
         {
