@@ -244,6 +244,12 @@ bool OriginalModule(T address) noexcept {
 }
 
 XrResult XRAPI_CALL Resolve(XrInstance owner, const char* name, PFN_xrVoidFunction* target) {
+    // Use the pinned loader export for destruction, including startup rollback.
+    // A standard loader can return a different trampoline from instance lookup.
+    if (steamXR && owner && std::strcmp(name, "xrDestroyInstance") == 0) {
+        *target = detail::Function<PFN_xrVoidFunction>(destroy);
+        return XR_SUCCESS;
+    }
     const auto status = get(owner, name, target);
     if (status == XR_SUCCESS && (!OriginalModule(*target) ||
         (std::strcmp(name, "xrDestroyInstance") == 0 &&
