@@ -35,31 +35,41 @@ internal static partial class Program
         return (child.ExitCode, await output);
     }
 
-    static async Task<string?> Inspect(string path)
+    static async Task<string?> Inspect(string path, List<string>? details = null, Action<string>? recordBuild = null)
     {
+        void Line(string text)
+        {
+            if (details == null) Console.WriteLine(text);
+            else details.Add(text);
+        }
+        void Field(string name, string value, string? help = null)
+        {
+            if (details == null) preferences.Field(name, value, help);
+            else details.Add($"{name}: {value}");
+        }
         var (exit, text) = await Query("inspect", "--game-exe", path, "--format", "json");
         using var document = JsonDocument.Parse(text);
         var report = document.RootElement;
         if (report.GetProperty("schema_version").GetInt32() != 1 || report.GetProperty("command").GetString() != "inspect")
             throw new FormatException("Unsupported inspection report.");
-        Console.WriteLine("File inspection only. Runtime support and loader compatibility are unverified.");
+        Line("File inspection only. Runtime support and loader compatibility are unverified.");
         bool hasAdapter = report.TryGetProperty("engine_adapter", out var adapter) &&
                           adapter.ValueKind == JsonValueKind.Object;
         if (hasAdapter)
         {
-            preferences.Field("Adapter route", Display(adapter.GetProperty("route").GetString() ?? "unknown"),
+            Field("Adapter route", Display(adapter.GetProperty("route").GetString() ?? "unknown"),
                               "Engine adapter route from file evidence");
             if (adapter.TryGetProperty("openxr_scheduler", out var scheduler))
             {
                 var missing = scheduler.GetProperty("missing");
-                preferences.Field("OpenXR scheduler", scheduler.GetProperty("sources").GetArrayLength() != 1
+                Field("OpenXR scheduler", scheduler.GetProperty("sources").GetArrayLength() != 1
                     ? "CoreModule unavailable or ambiguous"
                     : missing.GetArrayLength() == 0 ? "Both declarations present, runtime unverified"
                     : "Missing " + string.Join(", ", missing.EnumerateArray().Select(item => item.GetString())));
             }
-            preferences.Field("Inputs SHA256", Display(adapter.GetProperty("inputs_sha256").GetString() ?? "unavailable"),
+            Field("Inputs SHA256", Display(adapter.GetProperty("inputs_sha256").GetString() ?? "unavailable"),
                               "Adapter input fingerprint (SHA-256)");
-            preferences.Field("Next step", Display(adapter.GetProperty("next_step").GetString() ?? "Review the inspection report."));
+            Field("Next step", Display(adapter.GetProperty("next_step").GetString() ?? "Review the inspection report."));
         }
         if (exit != 0)
         {
@@ -69,25 +79,27 @@ internal static partial class Program
                 reason = selected.GetProperty("reason_code").GetString() ?? selected.GetProperty("state").ToString();
             throw new IOException($"Inspection refused ({reason}). Check the selected player path and read access.");
         }
+        if (recordBuild != null && report.GetProperty("selected_executable").TryGetProperty("sha256", out var build))
+            recordBuild(build.GetString() ?? "");
         var pe = report.GetProperty("selected_executable").GetProperty("pe");
         var machine = pe.GetProperty("machine").GetString();
         var unity = report.GetProperty("unity").GetProperty("interpretation").GetString();
         var backend = report.GetProperty("backend").GetProperty("interpretation").GetString();
         var loader = report.GetProperty("loader").GetProperty("interpretation").GetString();
-        preferences.Field("Architecture", machine!, "Executable architecture");
-        preferences.Field("Engine", unity!, "Unity engine evidence");
-        preferences.Field("Backend", backend!, "Scripting backend evidence");
-        preferences.Field("Loader", loader!, "Loader evidence");
+        Field("Architecture", machine!, "Executable architecture");
+        Field("Engine", unity!, "Unity engine evidence");
+        Field("Backend", backend!, "Scripting backend evidence");
+        Field("Loader", loader!, "Loader evidence");
         if (!report.GetProperty("evidence_complete").GetBoolean())
-            Console.WriteLine("Inventory incomplete. Review inaccessible or refused files in the inspect report.");
+            Line("Inventory incomplete. Review inaccessible or refused files in the inspect report.");
         if (machine != "x64" || pe.GetProperty("image_kind").GetString() != "executable_image")
-            Console.WriteLine("Select the x64 player executable for the startup route.");
+            Line("Select the x64 player executable for the startup route.");
         if (unity != "unity_content_candidate" || pe.GetProperty("managed").ValueKind != JsonValueKind.Null)
-            Console.WriteLine("Check the actual Unity player path. Provider handoff requires a trusted cooperative launcher and a prepared player.");
+            Line("Check the actual Unity player path. Provider handoff requires a trusted cooperative launcher and a prepared player.");
         if (!hasAdapter && backend != "mono_content_candidate")
-            Console.WriteLine("Verify Mono player files before using this adapter.");
+            Line("Verify Mono player files before using this adapter.");
         if (loader != "no_known_artifacts_observed")
-            Console.WriteLine("Review existing loader ownership before deployment. No files were replaced.");
+            Line("Review existing loader ownership before deployment. No files were replaced.");
         if (!hasAdapter || adapter.GetProperty("route").GetString() != "mono_candidate" ||
             !report.GetProperty("evidence_complete").GetBoolean()) return null;
         var hash = adapter.GetProperty("inputs_sha256").GetString();
@@ -438,7 +450,7 @@ internal static partial class Program
 
     sealed class ControllerLaunchRefusal(string message) : IOException(message);
 
-    static async Task<int> Launch(string[] arguments, bool retry, Func<string, bool>? approvePrepared = null)
+    static async Task<int> Launch(string[] arguments, bool retry, Func<string, string, IReadOnlyList<string>, bool>? approvePrepared = null)
     {
         var options = new Options(arguments);
         if (options.Has("retry-run-id"))
@@ -456,6 +468,8 @@ internal static partial class Program
             ? ReviewProvider(options, Absolute("provider-exe"), exe, prepared) : null;
         int timeout = options.Integer("timeout-seconds", 30, 1, 300);
         string? fingerprint = null;
+        string build = "";
+        List<string>? details = approvePrepared == null ? null : new();
         Identity? target = null;
         if (retry)
         {
@@ -477,7 +491,7 @@ internal static partial class Program
             if (options.Has("retry-session-dir"))
                 throw new ArgumentException("Use retry-launch to select a previous session.");
             preferences.Field("Executable", exe);
-            fingerprint = await Inspect(exe) ??
+            fingerprint = await Inspect(exe, details, hash => build = hash) ??
                 throw new InvalidOperationException("Launch requires a complete Mono candidate inspection.");
             if (options.Has("expected-adapter-sha256") &&
                 !fingerprint.Equals(options.Required("expected-adapter-sha256"), StringComparison.OrdinalIgnoreCase))
@@ -517,7 +531,7 @@ internal static partial class Program
             Console.WriteLine($"Type {confirmation} to launch once. Enter cancels.");
             approved = Console.ReadLine() == confirmation;
         }
-        else approved = approvePrepared(exe);
+        else approved = approvePrepared(exe, build, details!);
         if (!approved)
         {
             Console.WriteLine("Cancelled. No launch requested.");
@@ -553,7 +567,7 @@ internal static partial class Program
             (provider != null && (!provider.Matches(result) || (exit == 0 && !HasProviderOwnership(result)))))
             throw new IOException("Unconfirmed launch identity. Inspect the new session before another attempt.");
         Console.WriteLine("New launch result");
-        ShowStatus(result);
+        if (approvePrepared == null) ShowStatus(result);
         if (exit == 4) Console.WriteLine("Readiness timed out. The new process may still be running. Check its session before retrying.");
         if (provider != null && exit == 4 &&
             HasProviderOwnership(result) && result.GetValueOrDefault("engine_ready") == "true")

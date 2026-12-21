@@ -41,10 +41,15 @@ class ProfileReview(unittest.TestCase):
             view = self.call(UI, "import-profile", *selection, reply="IMPORT steam:999\n")
             self.assertIn("2 -> 3", view)
             self.assertIn("UnitsPerMeter=2", config.read_text())
-            self.assertIn("Rollback ID", self.call(UI, "import-profile", *selection, reply="IMPORT steam:123\n"))
+            imported = self.call(UI, "import-profile", *selection, reply="IMPORT steam:123\n")
+            rollback_id = next(line.split()[-1] for line in imported.splitlines() if "Rollback ID" in line)
             self.assertIn("UnitsPerMeter=3", config.read_text())
             self.assertIn("unchanged", self.call(UI, "import-profile", *selection))
 
+            rolled = yaml.safe_load(self.call(CLI, "profile", "rollback", *selection[:-2],
+                                              "--rollback-id", rollback_id))
+            self.assertEqual(rollback_id, rolled["rollback_id"])
+            self.assertIn("UnitsPerMeter=2", config.read_text())
     def test_review_import_keep_shared(self):
         import hashlib
         import json
@@ -112,6 +117,28 @@ class ProfileReview(unittest.TestCase):
             state = yaml.safe_load(self.call(CLI, "profile", "resolve", *selection))
             self.assertEqual((state["personal_revision"], state["Tracking_BaseYHalfLifeMs"]), ("2", "120"))
 
+    def test_live_acknowledgment_failure(self):
+        with tempfile.TemporaryDirectory(prefix="UGEVR pending ") as root:
+            session = Path(root) / "session"
+            selection = ["--storage-root", Path(root) / "store", "--game-id", "steam:123"]
+            selection[1].mkdir()
+            try:
+                receipt = self.call(CLI, "launch", "--exe", CHILD, "--game-arg", "child",
+                                    "--game-arg", "noack", "--prepared", "true", "--session-dir", session,
+                                    "--render-scale", "auto", *selection, "--timeout-seconds", "10")
+                run = yaml.safe_load(receipt)["run_id"]
+                self.call(CLI, "profile", "save", *selection, "--scope", "personal",
+                          "--setting", "Tracking.UnitsPerMeter", "--value", "2", "--expected-revision", "0")
+                output = self.call(UI, "review-profile", "--session-dir", session, *selection,
+                                   reply=f"APPLY {run}\n", expected=4)
+                self.assertIn("Command pending", output)
+                self.assertNotIn("Settings acknowledged", output)
+                view = yaml.safe_load(self.call(CLI, "status", "--session-dir", session))
+                self.assertEqual("0", view["acknowledged_revision"])
+                self.assertEqual("1", view["last_command_revision"])
+            finally:
+                if (session / "session.yaml").exists():
+                    self.call(CLI, "stop", "--session-dir", session, "--force", "true", "--timeout-seconds", "5")
     def test_review(self):
         with tempfile.TemporaryDirectory(prefix="UGEVR profile ") as root:
             session = Path(root) / "session"
@@ -174,6 +201,18 @@ class ProfileReview(unittest.TestCase):
                     else:
                         self.fail("Fixture did not complete cleanup")
 
+
+            resumed = Path(root) / "next-session"
+            try:
+                view = yaml.safe_load(self.call(CLI, "launch", "--exe", CHILD, "--game-arg", "child",
+                                                "--game-arg", "frontend-profile", "--prepared", "true",
+                                                "--session-dir", resumed, *selection, "--timeout-seconds", "10"))
+                self.assertEqual("50,0,0", view["requested_Tracking_CameraPreset1"])
+                self.assertEqual("4", view["Tracking_UnitsPerMeter"])
+                self.assertNotEqual(yaml.safe_load((session / "session.yaml").read_bytes())["run_id"], view["run_id"])
+            finally:
+                if (resumed / "session.yaml").exists():
+                    self.call(CLI, "stop", "--session-dir", resumed, "--force", "true", "--timeout-seconds", "5")
 
 if __name__ == "__main__":
     unittest.main()

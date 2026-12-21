@@ -81,7 +81,8 @@ if (args.FirstOrDefault() == "child")
         if (mode != "missing")
         {
             if (enabled && producer.AcknowledgedRevision > 0 && mode is "advancing" or "render-paused") submitted++;
-            producer.Publish(DateTime.UtcNow, "controlled-child", true, !initializationFailed && mode != "legacy-error", enabled && !initializationFailed && mode is not ("legacy-error" or "render-paused"), submitted, true);
+            bool headsetAvailable = mode != "headset-loss" || !File.Exists(Path.Combine(directory, "headset-disconnected"));
+            producer.Publish(DateTime.UtcNow, "controlled-child", true, headsetAvailable && !initializationFailed && mode != "legacy-error", headsetAvailable && enabled && !initializationFailed && mode is not ("legacy-error" or "render-paused"), submitted, true);
             if (stale)
             {
                 // Simulate a stalled producer. Never expose a fresh heartbeat,
@@ -208,6 +209,39 @@ async Task CheckQuickProfile()
     Require(review is ["restart_required", _, "true", "false"] &&
         (await Request("apply", review[1])) is ["restart_required"], "Quick Settings refuses the entire mixed plan");
     await Cli("stop", "--session-dir", launched.Directory, "--force", "true", "--timeout-seconds", "3");
+}
+
+async Task CheckDesktopHeadsetLoss()
+{
+    var live = await Launch("headset-loss");
+    Require(live.Code == 0, "start desktop headset fixture");
+    var marker = Path.Combine(live.Directory, "headset-disconnected");
+    var statusArgs = new[] { "status", "--session-dir", live.Directory };
+    async Task<string> Observe(string ready)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        do
+        {
+            var status = await Cli(statusArgs);
+            if (status.Code == 0 && Field(status.Output, "runtime_ready", ready) &&
+                Field(status.Output, "injector_status", "fresh")) return status.Output;
+            await Task.Delay(50);
+        } while (DateTime.UtcNow < deadline);
+        throw new TimeoutException("Headset fixture readiness did not change.");
+    }
+    var initial = await Observe("true");
+    File.WriteAllText(marker, "");
+    var lost = await Observe("false");
+    Require(Field(lost, "rendering_active", "false") && Field(lost, "process_alive", "true"),
+        "headset loss keeps the exact game alive and reports rendering unavailable");
+    File.Delete(marker);
+    var recovered = await Observe("true");
+    Require(Field(recovered, "rendering_active", "true") &&
+        initial.Split('\n').Single(line => line.StartsWith("run_id: ", StringComparison.Ordinal)) ==
+        recovered.Split('\n').Single(line => line.StartsWith("run_id: ", StringComparison.Ordinal)),
+        "headset recovery reconnects the same session without a restart");
+    Require((await Cli("stop", "--session-dir", live.Directory, "--force", "true", "--timeout-seconds", "3")).Code == 0,
+        "clean up synthetic headset fixture");
 }
 async Task CheckSnapshot()
 {
@@ -796,6 +830,7 @@ try
     if (args.ElementAtOrDefault(1) == "--desktop-session-only")
     {
         await CheckDesktopSession();
+        await CheckDesktopHeadsetLoss();
         return 0;
     }
     if (args.ElementAtOrDefault(1) == "--snapshot-only")
