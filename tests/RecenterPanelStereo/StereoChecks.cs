@@ -72,11 +72,31 @@ public partial class Injector
         Check(request[2] == "review", "Live page requests profile review");
         File.Delete(path);
         File.WriteAllText(Path.Combine(directory, "quick-profile-response"),
-            request[1] + "|unchanged|" + new string('a', 64) + "|false|false");
+            request[1] + "|unchanged|" + new string('a', 64) + "|false|1|0|false|1|0");
         Step(false);
         Check(panel.CanToggleTilt && panel.ProfileStatus == "LIVE MATCHES SAVED" &&
-            panel.ProfileValues == "TILT NOW OFF  SAVED OFF", "open page consumes the matching review");
-        pointer.Aim = new RigidPose(new Position(.22, -.03, 0), Orientation.Yaw(0));
+            panel.ProfileValues == "TILT NOW OFF  SAVED OFF" && panel.ProfileScale == "WORLD SCALE NOW 1  SAVED 1" &&
+            panel.ProfileSlot == "LOADED SLOT NOW 0  SAVED 0", "open page consumes the matching review");
+        void Choose(float x, float y, PanelAction expected, string operation, string response)
+        {
+            pointer.Aim = new RigidPose(new Position(x, y, 0), Orientation.Yaw(0));
+            Step(true);
+            Check(panel.Pressed == expected, "aim selects " + operation);
+            Step(false);
+            var outgoing = File.ReadAllText(path).Split('|');
+            Check(outgoing[2] == operation, "release sends " + operation);
+            File.Delete(path);
+            File.WriteAllText(Path.Combine(directory, "quick-profile-response"), outgoing[1] + response);
+            Thread.Sleep(220);
+            Step(false);
+        }
+        Choose(.06f, -.055f, PanelAction.ScaleUp, "scale-up", "|applied");
+        Check(panel.ProfileStatus == "LIVE APPLIED", "world scale receipt consumed");
+        Choose(-.21f, -.005f, PanelAction.ReviewProfile, "review",
+            "|live_pending|" + new string('b', 64) + "|false|1.1|0|false|1|0");
+        Choose(.21f, -.055f, PanelAction.NextSlot, "slot-next", "|applied");
+        Check(panel.ProfileStatus == "LIVE APPLIED", "loaded slot receipt consumed");
+        pointer.Aim = new RigidPose(new Position(.21, -.005, 0), Orientation.Yaw(0));
         Step(true);
         Check(panel.Pressed == PanelAction.Close, "profile page has a reachable Close target");
         Step(false);

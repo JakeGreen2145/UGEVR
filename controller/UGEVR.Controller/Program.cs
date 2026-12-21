@@ -764,7 +764,7 @@ internal static partial class Program
         bool guarded = o.Has("expected-command-revision");
         bool guardedResume = guarded && enabled && recenter == null &&
             !new[] { "retain-game-tilt", "panel-placement", "camera-preset", "camera-offset-mm", "units-per-meter" }.Any(o.Has);
-        if (guarded && (!o.Has("expected-run-id") || (enabled && !guardedResume &&
+        if (guarded && (!o.Has("expected-run-id") || (enabled && !guardedResume && quickReview == null &&
             (o.Has("retain-game-tilt") == o.Has("panel-placement") || o.Has("camera-preset") || o.Has("camera-offset-mm") ||
              o.Has("units-per-meter") || recenter != null || o.Has("wait-for-render")))))
             throw new ArgumentException("A revision guard requires --expected-run-id and a disable, resume, tilt-only or panel-placement-only command.");

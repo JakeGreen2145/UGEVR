@@ -164,7 +164,8 @@ async Task CheckQuickProfile()
     Task<(int Code, string Output)> Save(string key, string value, string revision) =>
         Cli(["profile", "save", ..profile, "--scope", "personal", "--setting", key, "--value", value,
             "--expected-revision", revision]);
-    Require((await Save("Tracking.RetainGamePitchAndRoll", "false", "0")).Code == 0, "prepare Quick Settings profile");
+    Require((await Save("Tracking.RetainGamePitchAndRoll", "false", "0")).Code == 0 &&
+        (await Save("Tracking.CameraPreset1", "25,0,0", "1")).Code == 0, "prepare Quick Settings profile and loaded slot");
     var launched = await Launch("profile", [..profile, "--wait-for-render", "true", "--render-scale", "auto"]);
     Require(launched.Code == 0, "launch Quick Settings synthetic child: " + launched.Code);
     var run = JsonSerializer.Deserialize<string>(launched.Output.Split('\n')
@@ -190,24 +191,35 @@ async Task CheckQuickProfile()
     }
 
     var review = await Request("review", "-");
-    Require(review is ["unchanged", _, "false", "false"], "Quick Settings shows current and saved tilt");
-    Require((await Request("toggle", review[1])) is ["applied"], "Quick Settings toggle waits for acknowledgment");
+    Require(review is ["unchanged", _, "false", "1", "0", "false", "1", "0"], "review current and saved live values");
+    Require((await Request("toggle", review[1])) is ["applied"], "tilt toggle waits for acknowledgment");
     review = await Request("review", "-");
-    Require(review is ["live_pending", _, "true", "false"], "Quick Settings shows live and saved divergence");
-    Require((await Request("save", review[1])) is ["saved"], "Quick Settings saves acknowledged tilt");
+    Require((await Request("scale-up", review[1])) is ["applied"], "world scale step waits for acknowledgment");
     review = await Request("review", "-");
-    Require(review is ["unchanged", _, "true", "true"], "Quick Settings shows saved tilt");
-    Require((await Request("toggle", review[1])) is ["applied"], "Quick Settings toggles away from saved value");
-    var pending = await Request("review", "-");
-    Require(pending is ["live_pending", _, "false", "true"] &&
-        (await Request("apply", pending[1])) is ["applied"], "Quick Settings applies reviewed saved tilt");
+    Require((await Request("slot-next", review[1])) is ["applied"], "loaded camera slot switch waits for acknowledgment");
     review = await Request("review", "-");
-    Require((await Save("Tracking.CameraPreset1", "50,0,0", "2")).Code == 0 &&
-        (await Save("Tracking.RetainGamePitchAndRoll", "false", "3")).Code == 0, "stage mixed plan");
-    Require((await Request("apply", review[1])) is ["stale"], "Quick Settings refuses an outdated plan");
+    var status = await Cli("status", "--session-dir", launched.Directory);
+    Require(review is ["live_pending", _, "true", "1.1", "1", "false", "1", "0"] &&
+        Field(status.Output, "camera_offset", "1:25,0,0"), "live values diverge from saved values and slot uses the loaded offset");
+    Require((await Request("save", review[1])) is ["saved"], "save all acknowledged live values atomically");
     review = await Request("review", "-");
-    Require(review is ["restart_required", _, "true", "false"] &&
-        (await Request("apply", review[1])) is ["restart_required"], "Quick Settings refuses the entire mixed plan");
+    var resolved = await Cli(["profile", "resolve", ..profile]);
+    Require(review is ["unchanged", _, "true", "1.1", "1", "true", "1.1", "1"] &&
+        Field(resolved.Output, "personal_revision", "3") &&
+        Field(resolved.Output, "Tracking_CameraPreset1", "25,0,0"), "one profile revision preserves the stored slot position");
+    Require((await Request("scale-down", review[1])) is ["applied"], "world scale can step down");
+    review = await Request("review", "-");
+    Require(review is ["live_pending", _, "true", "1", "1", "true", "1.1", "1"] &&
+        (await Request("apply", review[1])) is ["applied"], "apply the reviewed live plan");
+    review = await Request("review", "-");
+    Require((await Save("Tracking.CameraPreset1", "50,0,0", "3")).Code == 0 &&
+        (await Save("Tracking.RetainGamePitchAndRoll", "false", "4")).Code == 0, "stage mixed plan");
+    Require((await Request("apply", review[1])) is ["stale"], "refuse an outdated plan");
+    review = await Request("review", "-");
+    Require(review is ["restart_required", _, "true", "1.1", "1", "false", "1.1", "1"] &&
+        (await Request("apply", review[1])) is ["restart_required"] &&
+        (await Request("slot-next", review[1])) is ["restart_required"] &&
+        (await Request("scale-up", review[1])) is ["restart_required"], "refuse the entire mixed plan and preserve the live values");
     await Cli("stop", "--session-dir", launched.Directory, "--force", "true", "--timeout-seconds", "3");
 }
 

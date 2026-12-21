@@ -2,7 +2,7 @@ using System;
 
 namespace Ugevr
 {
-    internal enum PanelAction { None, Recenter, Close, PreviewFixed, PreviewFollow, Apply, Cancel, Profiles, ReviewProfile, ApplyProfile, SaveTilt, ToggleTilt }
+    internal enum PanelAction { None, Recenter, Close, PreviewFixed, PreviewFollow, Apply, Cancel, Profiles, ReviewProfile, ApplyProfile, SaveProfile, ToggleTilt, ScaleDown, ScaleUp, NextSlot }
     public enum ControlledPanelNavigation { None, Left, Right, Up, Down, Submit, Back }
 
     // The host draws the same layout it points at. Origin is the panel center,
@@ -23,29 +23,33 @@ namespace Ugevr
         internal bool CanApplyProfile { get; set; }
         internal bool CanSaveTilt { get; set; }
         internal bool CanToggleTilt { get; set; }
-        internal string ProfileStatus = "", ProfileValues = "";
-        internal const int ProfileButtonTop = 85;
-        internal const int ProfileButtonWidth = 104;
-        internal static int ProfileButtonLeft(int index) { return Margin + 114 * index; }
-        internal static PanelAction ProfileAtPixel(int x, int y, bool canApply, bool canSave, bool canToggle = false)
+        internal bool CanScaleDown { get; set; }
+        internal bool CanScaleUp { get; set; }
+        internal string ProfileStatus = "", ProfileValues = "", ProfileScale = "", ProfileSlot = "";
+        internal const int ProfileButtonWidth = 130, ProfileButtonHeight = 44;
+        internal static int ProfileButtonLeft(int index) { return Margin + 140 * (index % 4); }
+        internal static int ProfileButtonTop(int index) { return 85 + 50 * (index / 4); }
+        internal static PanelAction ProfileAtPixel(int x, int y, bool canApply, bool canSave, bool canToggle,
+            bool canScaleDown, bool canScaleUp)
         {
-            if (y < ProfileButtonTop || y >= Height - Margin) return PanelAction.None;
-            for (int index = 0; index < 5; ++index)
+            for (int index = 0; index < 8; ++index)
             {
-                int left = ProfileButtonLeft(index);
-                if (x < left || x >= left + ProfileButtonWidth) continue;
+                int left = ProfileButtonLeft(index), top = ProfileButtonTop(index);
+                if (x < left || x >= left + ProfileButtonWidth || y < top || y >= top + ProfileButtonHeight) continue;
                 switch (index)
                 {
                     case 0: return PanelAction.ReviewProfile;
                     case 1: return canApply ? PanelAction.ApplyProfile : PanelAction.None;
-                    case 2: return canSave ? PanelAction.SaveTilt : PanelAction.None;
-                    case 3: return canToggle ? PanelAction.ToggleTilt : PanelAction.None;
-                    default: return PanelAction.Close;
+                    case 2: return canSave ? PanelAction.SaveProfile : PanelAction.None;
+                    case 3: return PanelAction.Close;
+                    case 4: return canToggle ? PanelAction.ToggleTilt : PanelAction.None;
+                    case 5: return canScaleDown ? PanelAction.ScaleDown : PanelAction.None;
+                    case 6: return canScaleUp ? PanelAction.ScaleUp : PanelAction.None;
+                    default: return canToggle ? PanelAction.NextSlot : PanelAction.None;
                 }
             }
             return PanelAction.None;
         }
-
         long generation, source, frame;
         bool held, contextPress, navigationArmed;
 
@@ -139,7 +143,7 @@ namespace Ugevr
             int x,y;
             if (!TryRayPixel(Anchor,ScaledPixelsPerMeter,aim,out x,out y)) return PanelAction.None;
             if (EditingPlacement) return PlacementAtPixel(x,y);
-            if (EditingProfile) return ProfileAtPixel(x,y,CanApplyProfile,CanSaveTilt,CanToggleTilt);
+            if (EditingProfile) return ProfileAtPixel(x,y,CanApplyProfile,CanSaveTilt,CanToggleTilt,CanScaleDown,CanScaleUp);
             if (ProfileAvailable && y >= Margin && y < Height - Margin &&
                 x >= 220 && x < Split - Margin) return PanelAction.Profiles;
             return AtPixel(x,y);
@@ -211,7 +215,8 @@ namespace Ugevr
                 return action;
             }
             if (EditingProfile && (action == PanelAction.ReviewProfile || action == PanelAction.ApplyProfile ||
-                action == PanelAction.SaveTilt || action == PanelAction.ToggleTilt))
+                action == PanelAction.SaveProfile || action == PanelAction.ToggleTilt ||
+                action == PanelAction.ScaleDown || action == PanelAction.ScaleUp || action == PanelAction.NextSlot))
             {
                 Hover = Pressed = PanelAction.None;
                 return action;

@@ -325,6 +325,22 @@ public sealed class ProfileStore
         return WriteLayer(file, old.Revision, values);
     }
 
+    internal void SaveLiveSettings(long expectedRevision, IReadOnlyDictionary<string, string> changes)
+    {
+        var file = ScopeFile("personal");
+        using var lease = LockScope(file);
+        CheckPath(file);
+        var old = Read(file);
+        if (old.Revision != expectedRevision) throw new InvalidOperationException("Stale profile edit; review the live values again.");
+        var values = new Dictionary<string, string>(old.Values, StringComparer.Ordinal);
+        foreach (var pair in changes)
+        {
+            if (!ProfileModel.Settings.TryGetValue(pair.Key, out var descriptor) || descriptor.Apply != ApplyRequirement.Live)
+                throw new ArgumentException("Quick Settings can save only live profile settings.");
+            values[pair.Key] = ProfileModel.Validate(pair.Key, pair.Value);
+        }
+        WriteLayer(file, old.Revision, values);
+    }
     static FileStream LockScope(string file)
     {
         CheckPath(file);
