@@ -1,0 +1,103 @@
+using System.Globalization;
+using System.Text;
+
+namespace Ugevr
+{
+    // Zero-allocation diagnostic snapshot of SrpCoordinatorRuntimeHost telemetry
+    // across Built-in, URP, HDRP, and Custom SRP paths.
+    public readonly struct SrpCoordinatorDiagnostics
+    {
+        public readonly RenderPipelineKind PipelineKind;
+        public readonly bool Active;
+        public readonly bool Faulted;
+        public readonly int VolumesInspected;
+        public readonly int VolumeProfilesScanned;
+        public readonly int VolumeHazardsRegistered;
+        public readonly int RendererFeaturesInspected;
+        public readonly int RendererFeatureHazardsRegistered;
+        public readonly int PostFxRegisteredTargets;
+        public readonly int PostFxActiveSuppressed;
+        public readonly int PostFxGameMutatedCount;
+        public readonly long PairsStarted;
+        public readonly long SharedCullHits;
+        public readonly long SharedCullFallbacks;
+        public readonly long ShadowPassesSaved;
+        public readonly long ShadowFallbacks;
+        public readonly long RollbackCount;
+        public readonly long FaultCount;
+        public readonly long DispatchEventCount;
+        public readonly int PipelineChangeCount;
+
+        public SrpCoordinatorDiagnostics(
+            RenderPipelineKind pipelineKind,
+            bool active,
+            bool faulted,
+            int volumesInspected,
+            int volumeProfilesScanned,
+            int volumeHazardsRegistered,
+            int rendererFeaturesInspected,
+            int rendererFeatureHazardsRegistered,
+            int postFxRegisteredTargets,
+            int postFxActiveSuppressed,
+            int postFxGameMutatedCount,
+            long pairsStarted,
+            long sharedCullHits,
+            long sharedCullFallbacks,
+            long shadowPassesSaved,
+            long shadowFallbacks,
+            long rollbackCount,
+            long faultCount,
+            long dispatchEventCount,
+            int pipelineChangeCount)
+        {
+            PipelineKind = pipelineKind;
+            Active = active;
+            Faulted = faulted;
+            VolumesInspected = volumesInspected;
+            VolumeProfilesScanned = volumeProfilesScanned;
+            VolumeHazardsRegistered = volumeHazardsRegistered;
+            RendererFeaturesInspected = rendererFeaturesInspected;
+            RendererFeatureHazardsRegistered = rendererFeatureHazardsRegistered;
+            PostFxRegisteredTargets = postFxRegisteredTargets;
+            PostFxActiveSuppressed = postFxActiveSuppressed;
+            PostFxGameMutatedCount = postFxGameMutatedCount;
+            PairsStarted = pairsStarted;
+            SharedCullHits = sharedCullHits;
+            SharedCullFallbacks = sharedCullFallbacks;
+            ShadowPassesSaved = shadowPassesSaved;
+            ShadowFallbacks = shadowFallbacks;
+            RollbackCount = rollbackCount;
+            FaultCount = faultCount;
+            DispatchEventCount = dispatchEventCount;
+            PipelineChangeCount = pipelineChangeCount;
+        }
+
+        // Formats a single-line structured diagnostic checkpoint string.
+        // Call only on startup, periodic checkpoints, or shutdown (never per-frame).
+        public static string FormatLine(SrpCoordinatorDiagnostics d)
+        {
+            var sb = new StringBuilder(256);
+            sb.Append("SRP_COORDINATOR_STATS pipeline=").Append(d.PipelineKind);
+            sb.Append(" active=").Append(d.Active ? "true" : "false");
+            sb.Append(" faulted=").Append(d.Faulted ? "true" : "false");
+            sb.Append(" pairs=").Append(d.PairsStarted.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" volumes=").Append(d.VolumesInspected.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" profiles=").Append(d.VolumeProfilesScanned.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" volHazards=").Append(d.VolumeHazardsRegistered.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" features=").Append(d.RendererFeaturesInspected.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" featHazards=").Append(d.RendererFeatureHazardsRegistered.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" postFxTargets=").Append(d.PostFxRegisteredTargets.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" postFxSuppressed=").Append(d.PostFxActiveSuppressed.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" postFxMutated=").Append(d.PostFxGameMutatedCount.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" cullHits=").Append(d.SharedCullHits.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" cullFallbacks=").Append(d.SharedCullFallbacks.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" shadowSaved=").Append(d.ShadowPassesSaved.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" shadowFallbacks=").Append(d.ShadowFallbacks.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" rollbacks=").Append(d.RollbackCount.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" faults=").Append(d.FaultCount.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" events=").Append(d.DispatchEventCount.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" pipelineChanges=").Append(d.PipelineChangeCount.ToString(CultureInfo.InvariantCulture));
+            return sb.ToString();
+        }
+    }
+}

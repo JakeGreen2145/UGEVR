@@ -286,7 +286,10 @@ public partial class Injector : BaseUnityPlugin
                 "Opt-in stereo shadow-pass reuse while EnableSrpCoordinator is active.").Value);
         if (srpConfig.Enabled)
         {
-            srpCoordinator = SrpCoordinatorRuntimeHost.CreateForUnity(srpConfig, msg => Logger.LogWarning(msg));
+            srpCoordinator = SrpCoordinatorRuntimeHost.CreateForUnity(
+                srpConfig,
+                msg => Logger.LogWarning(msg),
+                msg => Logger.LogInfo(msg));
             Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
                 " sharedCulling=" + srpConfig.SharedStereoCulling + " shadowReuse=" + srpConfig.StereoShadowReuse);
         }
@@ -297,6 +300,9 @@ public partial class Injector : BaseUnityPlugin
         if (highDefinition != null) highDefinition.CoordinatorHost = null;
         if (srpCoordinator != null)
         {
+            SrpCoordinatorDiagnostics diag;
+            if (srpCoordinator.TryReadDiagnostics(out diag))
+                Logger.LogInfo(SrpCoordinatorDiagnostics.FormatLine(diag));
             srpCoordinator.Dispose();
             srpCoordinator = null;
         }
