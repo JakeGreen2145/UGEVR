@@ -132,7 +132,7 @@ class ProfileReview(unittest.TestCase):
                 self.assertIn("already match", self.call(*review))
                 save(1, "Tracking.UnitsPerMeter", "2")
                 cancelled = self.call(*review, expected=2)
-                self.assertIn("saved 2 (personal, live)", cancelled)
+                self.assertIn("Saved, awaiting live apply 2 (personal)", cancelled)
                 self.assertIn("Cancelled", cancelled)
                 with subprocess.Popen(review, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as prompt:
                     deadline = Timer(20, prompt.kill)
@@ -158,7 +158,9 @@ class ProfileReview(unittest.TestCase):
                 save(4, "Tracking.UnitsPerMeter", "4")
                 restart = self.call(*review, reply=confirm, expected=4)
                 self.assertIn("Restart required", restart)
-                self.assertIn("current 3, saved 4", restart)
+                self.assertIn("Requires game restart", restart)
+                self.assertIn("Current session 3 | Saved for next launch 4", restart)
+                self.assertNotIn("Type APPLY", restart)
                 self.assertEqual(command.read_bytes(), before)
             finally:
                 if session.exists():
