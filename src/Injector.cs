@@ -1703,7 +1703,7 @@ public partial class Injector : BaseUnityPlugin
                 if(measurePair) GL.IssuePluginEvent(timingEvent,9+3*i);
                 var shadows=eyeShadows==null?null:eyeShadows.Begin(unitsPerMeter);
                 using(shadows)
-                using(taa==null?null:taa.BeginEye(i,beforeRenderProjection[i]))
+                using(taa==null?default(StereoTaaHistory.Pass):taa.BeginEye(i,beforeRenderProjection[i]))
                 using(eyeHdr==null?default(EyeHdrOverride.Draw):eyeHdr.Begin(camera))
                 using(var script=singleViewScript==null?null:singleViewScript.Begin(camera))
                 {

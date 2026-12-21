@@ -15,6 +15,10 @@ namespace Ugevr
         readonly Type type;
         readonly FieldInfo slot,texture,reset;
         readonly FieldInfo smaa,fxaa,profile;
+        readonly Func<object,object> getSlot,getSmaa,getFxaa;
+        readonly Func<object,UnityEngine.Object> getProfile;
+        readonly Func<object,RenderTexture> getTexture;
+        readonly Func<object,bool> getReset;
         readonly Func<object,bool> active,smaaActive,fxaaActive;
         readonly List<Component> componentScratch=new List<Component>(4);
         readonly StereoTaaHistory history;
@@ -45,6 +49,12 @@ namespace Ugevr
             smaaActive=smaaActiveProp==null?null:SrpReflection.BindGetter<bool>(smaa.FieldType,smaaActiveProp);
             var fxaaActiveProp=fxaa==null?null:fxaa.FieldType.GetProperty("active");
             fxaaActive=fxaaActiveProp==null?null:SrpReflection.BindGetter<bool>(fxaa.FieldType,fxaaActiveProp);
+            getSlot=StereoTaaHistory.TryBindFieldGetter<object>(type,slot);
+            getSmaa=StereoTaaHistory.TryBindFieldGetter<object>(type,smaa);
+            getFxaa=StereoTaaHistory.TryBindFieldGetter<object>(type,fxaa);
+            getProfile=StereoTaaHistory.TryBindFieldGetter<UnityEngine.Object>(type,profile);
+            getTexture=StereoTaaHistory.TryBindFieldGetter<RenderTexture>(slot.FieldType,texture);
+            getReset=StereoTaaHistory.TryBindFieldGetter<bool>(slot.FieldType,reset);
         }
 
         public StereoTaaHistory Select(Camera camera,ulong generation,ulong frame,int width,int height)
@@ -66,10 +76,10 @@ namespace Ugevr
             left=right=null;
             isolated=false;
             observed=selected;
-            var desktop=selected==null?null:slot.GetValue(selected);
+            var desktop=selected==null?null:(getSlot!=null?getSlot(selected):slot.GetValue(selected));
             // Never turn on TAA or create an effect on a loading camera.
-            if(desktop==null || (RenderTexture)texture.GetValue(desktop)==null ||
-               (bool)reset.GetValue(desktop) || active==null || !active(desktop))
+            if(desktop==null || (getTexture!=null?getTexture(desktop):(RenderTexture)texture.GetValue(desktop))==null ||
+               (getReset!=null?getReset(desktop):(bool)reset.GetValue(desktop)) || active==null || !active(desktop))
             {
                 Dispose();
                 return null;
@@ -80,10 +90,10 @@ namespace Ugevr
             return history;
         }
 
-        bool Enabled(FieldInfo field,Func<object,bool> activeGetter)
+        bool Enabled(FieldInfo field,Func<object,object> fieldGetter,Func<object,bool> activeGetter)
         {
             if(field==null || activeGetter==null) return false;
-            var value=field.GetValue(observed);
+            var value=fieldGetter!=null?fieldGetter(observed):field.GetValue(observed);
             return value!=null && activeGetter(value);
         }
 
@@ -94,9 +104,9 @@ namespace Ugevr
             string method="none";
             try
             {
-                if(observed!=null && observed.isActiveAndEnabled && (UnityEngine.Object)profile.GetValue(observed)!=null)
+                if(observed!=null && observed.isActiveAndEnabled && (getProfile!=null?getProfile(observed):(UnityEngine.Object)profile.GetValue(observed))!=null)
                 {
-                    bool temporal=Enabled(slot,active),spatial=Enabled(smaa,smaaActive),fast=Enabled(fxaa,fxaaActive);
+                    bool temporal=Enabled(slot,getSlot,active),spatial=Enabled(smaa,getSmaa,smaaActive),fast=Enabled(fxaa,getFxaa,fxaaActive);
                     method=(temporal && (spatial || fast)) || (spatial && fast) ? "ambiguous" :
                         temporal?"taa":spatial?"smaa":fast?"fxaa":"none";
                 }
