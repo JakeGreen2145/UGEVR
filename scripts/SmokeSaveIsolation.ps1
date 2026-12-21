@@ -1,4 +1,21 @@
 # Shared by the smoke runner and explicit crash recovery, under Local\UGEVR-Smoke.
+function Assert-SmokeDisposableProfile {
+    param([ValidateSet('Firewatch','OuterWilds')][string]$Game,
+          [string]$Approval, [string]$ApprovalSha256)
+
+    if (!$Approval -or $ApprovalSha256 -cnotmatch '\A[a-f0-9]{64}\z') {
+        throw 'An independently pinned disposable profile approval is required'
+    }
+    $action = if ($Game -eq 'Firewatch') {'firewatch-disposable-preflight'} else {'outer-wilds-disposable-preflight'}
+    $raw = & python -B "$PSScriptRoot/../diagnostics/smoke_saves.py" $action $Approval $ApprovalSha256
+    if ($LASTEXITCODE -or !$raw) { throw 'Disposable profile preflight refused' }
+    $receipt = $raw | ConvertFrom-Json
+    if ($receipt.verified -ne $true -or $receipt.scope -cne 'profile-and-staged-seed-only' -or
+        $receipt.approvalSha256 -cne $ApprovalSha256) {
+        throw 'Invalid disposable profile preflight receipt'
+    }
+}
+
 function Invoke-SmokeSaveIsolation {
     param([ValidateSet('preflight','prepare','restore')][string]$Action,
           [ValidateSet('Firewatch','OuterWilds')][string]$Game,

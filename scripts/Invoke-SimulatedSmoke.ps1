@@ -13,7 +13,9 @@ param(
     [switch]$TestTrackingPause,
     [switch]$TestTrackingF8,
     [switch]$TestTrackingDisable,
-    [switch]$ResizeForTiming
+    [switch]$ResizeForTiming,
+    [string]$DisposableProfileApproval,
+    [string]$DisposableProfileApprovalSha256
 )
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/SmokeSaveIsolation.ps1"
@@ -43,6 +45,7 @@ try {
     if (!$owned -or (Get-Process Firewatch,OuterWilds,vrmonitor,vrserver,vrcompositor -ErrorAction SilentlyContinue)) {
         throw 'A game, SteamVR or another scenario is active.'
     }
+    Assert-SmokeDisposableProfile -Game $Game -Approval $DisposableProfileApproval -ApprovalSha256 $DisposableProfileApprovalSha256
     $src=(Resolve-Path -LiteralPath "$Fixtures/$Game").ProviderPath
     $Package=(Resolve-Path -LiteralPath $Package).ProviderPath
     $Store=(Resolve-Path -LiteralPath $Store).ProviderPath
