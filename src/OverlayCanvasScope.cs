@@ -885,9 +885,15 @@ namespace Ugevr
             else cachedRaycasterProperties=created;
             return created;
         }
+        static bool EqualsBuilder(StringBuilder sb,string value)
+        {
+            if(value==null || sb.Length!=value.Length) return false;
+            for(int i=0;i<value.Length;++i) if(sb[i]!=value[i]) return false;
+            return true;
+        }
         StringBuilder contextBuffer;
         List<Component> contextComponents;
-        string UiContext(Canvas canvas)
+        string UiContext(Canvas canvas,string previous=null)
         {
             // Reuse scratch space within this pair, never observations. Detach
             // while calling engine getters so nested reads cannot overwrite it.
@@ -935,7 +941,8 @@ namespace Ugevr
                     text.Append('}');
                 }
                 if(text==null) return "[]";
-                string result=text.Append(']').ToString();
+                text.Append(']');
+                string result=EqualsBuilder(text,previous)?previous:text.ToString();
                 if(text.Capacity<=4096) contextBuffer=text;
                 return result;
             }
@@ -1112,7 +1119,7 @@ namespace Ugevr
                 RectTransform root=canvas.transform as RectTransform;
                 Camera world=canvas.worldCamera;
                 var sample=new CanvasSample {Present=true,Mode=canvas.renderMode,CameraName=world==null?null:world.name,
-                    Distance=canvas.planeDistance,Scale=canvas.scaleFactor,Context=UiContext(canvas),Pixel=canvas.pixelRect};
+                    Distance=canvas.planeDistance,Scale=canvas.scaleFactor,Context=UiContext(canvas,canvases[i].OriginalUiContext),Pixel=canvas.pixelRect};
                 if(root!=null)
                 {
                     sample.HasRoot=true;
