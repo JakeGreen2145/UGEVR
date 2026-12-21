@@ -47,14 +47,41 @@ def _centers(data, width):
     return {name: (x / size, y / size) for name, (x, y, size) in sums.items()}
 
 
-def _verify_tags(image, width, height, key, eye):
+def _tag(key, eye, band):
     generation, frame = key["generation"], key["frame"]
+    return (255, generation, frame + band, 255) if eye == "left" else (
+        generation, 255, frame + 2 - band, 255)
+
+
+def _observer(evidence, key, scene_pid):
+    required = {"pid", "processCreated", "priorPresent", "afterCopies", "afterRead",
+                "openingQpc", "closingQpc", "qpcFrequency", "tags"}
+    if type(evidence) is not dict or set(evidence) != required:
+        raise ValueError("missing independent observer receipt")
+    numeric = required - {"tags"}
+    if (any(type(evidence[field]) is not int or not 0 < evidence[field] < 2**64 - 1 for field in numeric)
+            or evidence["pid"] >= 2**32 or evidence["pid"] == scene_pid
+            or evidence["priorPresent"] >= key["present"]
+            or evidence["afterCopies"] != key["present"] or evidence["afterRead"] != key["present"]
+            or evidence["closingQpc"] < evidence["openingQpc"]
+            or evidence["closingQpc"] - evidence["openingQpc"] > 5 * evidence["qpcFrequency"]):
+        raise ValueError("invalid independent observer custody or timing")
+    tags = evidence["tags"]
+    if (type(tags) is not dict or set(tags) != {"left", "right"}
+            or any(type(tags[eye]) is not list or len(tags[eye]) != 3 for eye in tags)):
+        raise ValueError("missing independent observer tags")
+    for eye in tags:
+        for band, pixel in enumerate(tags[eye]):
+            if (type(pixel) is not list or any(type(v) is not int for v in pixel)
+                    or pixel != list(_tag(key, eye, band))):
+                raise ValueError("wrong independent observer tag")
+
+
+def _verify_tags(image, width, height, key, eye):
     for band in range(3):
         column = (2 * band + 1) * width // 6
         offset = (height // 2 * width + column) * 4
-        expected = (255, generation, frame + band, 255) if eye == "left" else (
-            generation, 255, frame + 2 - band, 255)
-        if image[offset:offset + 4] != bytes(expected):
+        if image[offset:offset + 4] != bytes(_tag(key, eye, band)):
             raise ValueError("wrong in-image frame or eye tag: " + eye)
 
 
@@ -82,11 +109,12 @@ def verify(root, capture_sha256, reference_sha256, submit_sha256, present_sha256
             any(type(v) is not int for v in submit["key"].values()) or submit["status"] != "Submitted" or
             any(type(submit[eye]) is not int or submit[eye] != 0 for eye in ("left", "right"))):
         raise ValueError("mirror capture differs from authenticated submission")
-    if (type(mapping) is not dict or set(mapping) != {"key", "pid", "processCreated", "submitSha256"} or
+    if (type(mapping) is not dict or set(mapping) != {"key", "pid", "processCreated", "submitSha256", "observer"} or
             type(mapping["pid"]) is not int or mapping["pid"] != pid or
             type(mapping["processCreated"]) is not int or mapping["processCreated"] != created or
             not _key(mapping["key"]) or mapping["key"] != capture["key"] or mapping["submitSha256"] != submit_sha256):
         raise ValueError("mirror capture differs from independent Submit-to-present mapping")
+    _observer(mapping["observer"], capture["key"], pid)
     if any(type(capture[name]) is not int or capture[name] != capture["key"]["present"]
            for name in ("afterCopies", "afterRead")):
         raise ValueError("mirror presentation changed during capture")

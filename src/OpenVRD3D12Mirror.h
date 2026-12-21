@@ -18,12 +18,14 @@ void CopyMirrorRgbaRow(const uint8_t* input, uint8_t* output, unsigned width, bo
 
 // The binding owner keeps the authenticated compositor alive until Finish.
 // The capture produces an observation only, never a D3D12 retirement proof.
+class OpenVRIndependentPresenter;
+
 class OpenVRD3D12Mirror final {
 public:
     enum class Result { Refused, Pending, Complete, Held };
     struct Evidence {
         uint32_t process, presentedIndex, afterCopies, afterRead;
-        uint64_t processCreated;
+        uint64_t processCreated, queueBracketUs, fullBracketUs, openingQpc, closingQpc, qpcFrequency;
         OpenVRFrame source;
         uint32_t width, height;
         std::array<DXGI_FORMAT, 2> formats;
@@ -38,9 +40,9 @@ public:
 
     // Read a pre-attested association without waiting or reentering the owner.
     using PresentLookup = bool (*)(void*, uint32_t*);
-    Result Start(vr::IVRCompositor& compositor, LUID adapter, uint32_t sceneProcess,
-                 uint64_t processCreated, uint32_t priorPresent, OpenVRFrame source,
-                 PresentLookup lookup, void* lookupContext) noexcept;
+    bool Prepare(vr::IVRCompositor& compositor, LUID adapter, uint32_t sceneProcess,
+                 uint64_t processCreated, OpenVRFrame source) noexcept;
+    Result StartPrepared(uint32_t priorPresent, PresentLookup lookup, void* lookupContext) noexcept;
     Result Finish(Evidence& evidence) noexcept;
     void InvalidateEvidence() noexcept { uncertain = true; }
 
@@ -53,6 +55,10 @@ public:
     }
 
 private:
+    friend class OpenVRIndependentPresenter;
+    bool Prepare(vr::IVRCompositor& compositor, LUID adapter, uint32_t sceneProcess,
+                 uint64_t processCreated, OpenVRFrame source, bool tagsOnly) noexcept;
+    Result Queue(uint32_t priorPresent, PresentLookup lookup, void* lookupContext) noexcept;
     bool Snapshot(uint32_t& index) const noexcept;
     void Release() noexcept;
 
@@ -67,7 +73,9 @@ private:
     uint32_t pid{}, frame{}, afterCopies{}, width{}, height{};
     uint64_t processCreated{};
     OpenVRFrame sourceFrame{};
-    std::chrono::steady_clock::time_point deadline;
+    std::chrono::steady_clock::time_point opening, deadline;
+    uint64_t queueBracketUs{}, openingQpc{}, qpcFrequency{};
+    bool tagsOnly = false;
     bool copied = false, uncertain = false;
 };
 

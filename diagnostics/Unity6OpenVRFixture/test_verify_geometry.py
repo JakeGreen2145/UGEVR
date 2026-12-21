@@ -50,7 +50,14 @@ class GeometryReplay(unittest.TestCase):
                 submit_key = {name: value for name, value in reference_key.items() if name != "present"}
                 submit = dict(key=submit_key, pid=123, processCreated=456, status="Submitted", left=0, right=0)
                 submit_hash = write("submit.json", json.dumps(dict(submit, **(submitted or {}))).encode())
-                observed = dict(key=reference_key, pid=123, processCreated=456, submitSha256=submit_hash)
+                present = reference_key["present"]
+                observer = dict(pid=124, processCreated=457, priorPresent=max(1, present - 1),
+                                afterCopies=present, afterRead=present, openingQpc=100, closingQpc=200,
+                                qpcFrequency=1000, tags=dict(
+                                    left=[[255, 2, 17 + i, 255] for i in range(3)],
+                                    right=[[2, 255, 19 - i, 255] for i in range(3)]))
+                observed = dict(key=reference_key, pid=123, processCreated=456, submitSha256=submit_hash,
+                                observer=observer)
                 return verify(root, write("capture.json", json.dumps(capture).encode()),
                               write("reference.json", json.dumps(projected).encode()), submit_hash,
                               write("present.json", json.dumps(dict(observed, **(mapping or {}))).encode()))
@@ -87,6 +94,8 @@ class GeometryReplay(unittest.TestCase):
                 out_of_range = dict(key, present=present)
                 with self.subTest(present=present), self.assertRaisesRegex(ValueError, "frame differ"):
                     replay(original, original, out_of_range, reference_key=out_of_range)
+            with self.assertRaisesRegex(ValueError, "independent observer receipt"):
+                replay(original, original, mapping={"observer": {}})
             flat = dict(left=left, right=left)
             with self.assertRaisesRegex(ValueError, "signed depth-dependent"):
                 replay(flat, flat)

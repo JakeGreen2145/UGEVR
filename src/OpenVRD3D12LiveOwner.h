@@ -4,6 +4,8 @@
 #include "OpenVRD3D12ShutdownFence.h"
 #include <mutex>
 #include <atomic>
+#include <memory>
+#include <utility>
 
 namespace ugevr::d3d12 {
 
@@ -95,8 +97,10 @@ private:
 class OpenVRD3D12LiveOwner final {
 public:
     OpenVRD3D12LiveOwner(OpenVRFrame frame, ID3D12Device* device, ID3D12CommandQueue* queue,
-        vr::IVRCompositor* compositor, OpenVRSceneIdentity scene, PrivateOpenVRPeer proof) noexcept
-        : frame(frame), device(device), queue(queue), compositor(compositor), scene(scene), proof(proof) {}
+        vr::IVRCompositor* compositor, OpenVRSceneIdentity scene, PrivateOpenVRPeer proof,
+        std::shared_ptr<const OpenVRPresentLatch> association = {}) noexcept
+        : frame(frame), device(device), queue(queue), compositor(compositor), scene(scene), proof(proof),
+          association(std::move(association)) {}
 
     OpenVROwner Callbacks() noexcept {
         return {this,
@@ -107,6 +111,12 @@ public:
             [](void* self, OpenVRFrame frame) {
                 return static_cast<OpenVRD3D12LiveOwner*>(self)->Retired(frame);
             }};
+    }
+
+    bool ArmMirror() noexcept {
+        std::lock_guard lock(mutex);
+        if (pacing || paced || closing || !association || !proof.present || !IsCurrent()) return false;
+        return mirror.Prepare(*compositor, device->GetAdapterLuid(), scene.pid, scene.created, frame);
     }
 
     // Private host calls before requesting a render ticket. The bounded owner
@@ -133,11 +143,13 @@ public:
         if (!observation.CanObserve() || closing || !paced || !finalTicket || !JoinedLocked(finalTicket) || !IsCurrent() || !(outcome.frame == frame) ||
             outcome.status != SubmissionStatus::Submitted || outcome.transfer != Result::Complete ||
             outcome.left || outcome.right) return OpenVRD3D12Mirror::Result::Refused;
-        if (!proof.present) return OpenVRD3D12Mirror::Result::Refused;
-        const auto result = mirror.Start(*compositor, device->GetAdapterLuid(), scene.pid, scene.created,
-            priorPresent, frame, [](void* context, uint32_t* present) {
+        if (!association || !proof.present) return OpenVRD3D12Mirror::Result::Refused;
+        const auto result = mirror.StartPrepared(priorPresent, [](void* context, uint32_t* present) {
                 auto& owner = *static_cast<OpenVRD3D12LiveOwner*>(context);
-                return owner.IsCurrent() && owner.proof.present(owner.proof.context, owner.scene, owner.frame, present);
+                uint32_t attested{};
+                return owner.IsCurrent() && owner.association->Lookup(owner.scene, owner.frame, present) &&
+                    owner.proof.present(owner.proof.context, owner.scene, owner.frame, &attested) &&
+                    *present == attested;
             }, this);
         observation.Started(result);
         return result;
@@ -238,6 +250,7 @@ private:
     vr::IVRCompositor* compositor;
     const OpenVRSceneIdentity scene;
     const PrivateOpenVRPeer proof;
+    const std::shared_ptr<const OpenVRPresentLatch> association;
     std::mutex mutex;
     OpenVRD3D12Mirror mirror;
     OpenVRD3D12ShutdownFence retirement;

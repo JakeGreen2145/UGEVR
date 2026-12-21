@@ -57,22 +57,33 @@ bool OpenVRD3D12Mirror::Snapshot(uint32_t& index) const noexcept {
     return true;
 }
 
-OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Start(vr::IVRCompositor& compositor, LUID adapter,
-    uint32_t sceneProcess, uint64_t created, uint32_t priorPresent, OpenVRFrame source,
-    PresentLookup lookup, void* lookupContext) noexcept {
-    if (runtime || !sceneProcess || !created || !lookup || !ValidOpenVRPattern(source)) return Result::Refused;
+bool OpenVRD3D12Mirror::Prepare(vr::IVRCompositor& compositor, LUID adapter,
+    uint32_t sceneProcess, uint64_t created, OpenVRFrame source) noexcept {
+    return Prepare(compositor, adapter, sceneProcess, created, source, false);
+}
+
+bool OpenVRD3D12Mirror::Prepare(vr::IVRCompositor& compositor, LUID adapter,
+    uint32_t sceneProcess, uint64_t created, OpenVRFrame source, bool sample) noexcept {
+    if (runtime || !sceneProcess || !created || !ValidOpenVRPattern(source)) return false;
     ComPtr<IDXGIFactory4> factory;
     ComPtr<IDXGIAdapter> matched;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) ||
         FAILED(factory->EnumAdapterByLuid(adapter, IID_PPV_ARGS(&matched))) ||
         FAILED(D3D11CreateDevice(matched.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
-                                 D3D11_SDK_VERSION, &device, nullptr, &context))) return Result::Refused;
+                                 D3D11_SDK_VERSION, &device, nullptr, &context))) return false;
     runtime = &compositor;
     pid = sceneProcess;
     processCreated = created;
     sourceFrame = source;
     uncertain = false;
-    const auto refuse = [&] { Release(); return Result::Refused; };
+    LARGE_INTEGER frequency{};
+    if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) {
+        Release();
+        return false;
+    }
+    qpcFrequency = static_cast<uint64_t>(frequency.QuadPart);
+    tagsOnly = sample;
+    const auto refuse = [&] { Release(); return false; };
     D3D11_QUERY_DESC captureFence{D3D11_QUERY_EVENT, 0};
     if (FAILED(device->CreateQuery(&captureFence, &fence))) return refuse();
 
@@ -99,21 +110,49 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Start(vr::IVRCompositor& compositor
         width = desc.Width;
         height = desc.Height;
         format[eye] = desc.Format;
-        const D3D11_TEXTURE2D_DESC one{width, height, 1, 1, desc.Format, {1, 0},
+        const D3D11_TEXTURE2D_DESC one{sample ? 3u : width, sample ? 1u : height, 1, 1, desc.Format, {1, 0},
                                       D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
         if (FAILED(device->CreateTexture2D(&one, nullptr, &staging[eye]))) return refuse();
     }
     if (views[0] == views[1] || sources[0].Get() == sources[1].Get()) return refuse();
     try {
-        for (auto& pixels : cpuPixels) pixels.resize(static_cast<size_t>(width) * height * 4);
+        if (!sample) for (auto& pixels : cpuPixels) pixels.resize(static_cast<size_t>(width) * height * 4);
     } catch (...) { return refuse(); }
+    return true;
+}
+
+OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::StartPrepared(uint32_t priorPresent,
+    PresentLookup lookup, void* lookupContext) noexcept {
+    if (!lookup || tagsOnly) return Result::Refused;
+    return Queue(priorPresent, lookup, lookupContext);
+}
+
+OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Queue(uint32_t priorPresent,
+    PresentLookup lookup, void* lookupContext) noexcept {
+    if (!runtime || copied || (!tagsOnly && !lookup)) return Result::Refused;
     uint32_t expectedPresent{};
-    if (!lookup(lookupContext, &expectedPresent) || expectedPresent <= priorPresent ||
-        !Snapshot(frame) || frame != expectedPresent) return refuse();
-    for (unsigned eye = 0; eye < 2; ++eye)
-        context->CopySubresourceRegion(staging[eye].Get(), 0, 0, 0, 0, sources[eye].Get(), 0, nullptr);
+    if (lookup && (!lookup(lookupContext, &expectedPresent) || expectedPresent <= priorPresent))
+        return Result::Refused;
+    LARGE_INTEGER stamp{};
+    if (!QueryPerformanceCounter(&stamp) || stamp.QuadPart <= 0) return Result::Refused;
+    openingQpc = static_cast<uint64_t>(stamp.QuadPart);
+    opening = std::chrono::steady_clock::now();
+    if (!Snapshot(frame) || frame <= priorPresent || (lookup && frame != expectedPresent)) return Result::Refused;
+    for (unsigned eye = 0; eye < 2; ++eye) {
+        if (!tagsOnly) {
+            context->CopySubresourceRegion(staging[eye].Get(), 0, 0, 0, 0, sources[eye].Get(), 0, nullptr);
+            continue;
+        }
+        for (unsigned band = 0; band < 3; ++band) {
+            const auto x = (2 * band + 1) * width / 6, y = height / 2;
+            const D3D11_BOX box{x, y, 0, x + 1, y + 1, 1};
+            context->CopySubresourceRegion(staging[eye].Get(), 0, band, 0, 0, sources[eye].Get(), 0, &box);
+        }
+    }
     afterCopies = 0;
     uncertain = !Snapshot(afterCopies) || afterCopies != frame;
+    queueBracketUs = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - opening).count();
     context->End(fence.Get());
     context->Flush();
     copied = true;
@@ -129,7 +168,7 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
     if (completed != S_OK || !done) return uncertain ? Result::Held : Result::Pending;
     copied = false;
     uint32_t index{};
-    Evidence captured{pid, frame, afterCopies, 0, processCreated, sourceFrame, width, height, {format[0], format[1]}, {}, {}};
+    Evidence captured{pid, frame, afterCopies, 0, processCreated, queueBracketUs, 0, openingQpc, 0, qpcFrequency, sourceFrame, width, height, {format[0], format[1]}, {}, {}};
     bool accepted = !uncertain && Snapshot(index) && frame == index;
     for (unsigned eye = 0; accepted && eye < 2; ++eye) {
         auto& pixels = cpuPixels[eye];
@@ -139,8 +178,13 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
             break;
         }
         const auto* p = static_cast<const uint8_t*>(bytes.pData);
-        if (!p || bytes.RowPitch < width * 4) accepted = false;
-        else {
+        if (!p || bytes.RowPitch < (tagsOnly ? 12u : width * 4)) accepted = false;
+        else if (tagsOnly) {
+            std::array<uint8_t, 12> row{};
+            CopyMirrorRgbaRow(p, row.data(), 3, format[eye] == DXGI_FORMAT_B8G8R8A8_UNORM);
+            for (unsigned band = 0; band < 3; ++band)
+                std::memcpy(captured.rgba[eye][band].data(), row.data() + band * 4, 4);
+        } else {
             const bool bgra = format[eye] == DXGI_FORMAT_B8G8R8A8_UNORM;
             for (unsigned row = 0; row < height; ++row) {
                 const auto* input = p + static_cast<size_t>(row) * bytes.RowPitch;
@@ -156,6 +200,12 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
         context->Unmap(staging[eye].Get(), 0);
     }
     accepted = accepted && Snapshot(captured.afterRead) && frame == captured.afterRead && MatchPixels(sourceFrame, captured);
+    LARGE_INTEGER stamp{};
+    accepted = accepted && QueryPerformanceCounter(&stamp) && stamp.QuadPart > 0 &&
+        static_cast<uint64_t>(stamp.QuadPart) >= openingQpc;
+    if (accepted) captured.closingQpc = static_cast<uint64_t>(stamp.QuadPart);
+    captured.fullBracketUs = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - opening).count();
     if (accepted) captured.pixels = std::move(cpuPixels);
     Release();
     if (!accepted) return Result::Refused;

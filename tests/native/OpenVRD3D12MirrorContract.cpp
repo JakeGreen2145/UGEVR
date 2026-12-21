@@ -1,12 +1,12 @@
 #include "../../src/OpenVRD3D12Mirror.h"
-#include "../../src/OpenVRD3D12LiveOwner.h"
+#include "../../src/OpenVRIndependentPresenter.h"
 #include <cstdio>
 #include <algorithm>
 
 int main() {
     using namespace ugevr::d3d12;
     const OpenVRFrame frame{2, 17, 1}, stale{3, 17, 1};
-    OpenVRD3D12Mirror::Evidence exact{123, 42, 42, 42, 456, frame, 32, 32, {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM}, {}, {}};
+    OpenVRD3D12Mirror::Evidence exact{123, 42, 42, 42, 456, 1, 2, 3, 4, 10000000, frame, 32, 32, {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM}, {}, {}};
     for (unsigned eye = 0; eye < 2; ++eye)
         for (unsigned band = 0; band < 3; ++band)
             exact.rgba[eye][band] = OpenVRPatternPixel(frame, eye, band);
@@ -88,5 +88,14 @@ int main() {
         !associations.Lookup(scene, frame, &present) || present != UINT32_MAX ||
         associations.Publish(scene, frame, 42) || associations.Lookup(scene, stale, &present) ||
         associations.Lookup({scene.pid, scene.created + 1}, frame, &present)) return 20;
-    std::puts("Spatial stereo/generation markers, abort eligibility unarmed lifecycle refusals and row conversion passed.");
+    OpenVRObserverTags tags;
+    if (!tags.Claim(scene, frame) ||
+        tags.Claim(scene, {frame.generation, frame.number, frame.revision + 1}) ||
+        tags.Claim({scene.pid, scene.created + 1}, {frame.generation, frame.number + 1, frame.revision}) ||
+        !tags.Claim(scene, {frame.generation, frame.number + 1, frame.revision})) return 21;
+    OpenVRIndependentPresenter unadmitted(scene, scene, frame, {}, nullptr, {});
+    OpenVRIndependentPresenter::Association association{};
+    if (unadmitted.Arm(tags) || unadmitted.Score({}) != OpenVRIndependentPresenter::Result::Refused ||
+        unadmitted.Read(association) != OpenVRIndependentPresenter::Result::Refused) return 22;
+    std::puts("Spatial stereo/generation markers, abort eligibility unarmed lifecycle refusals and row conversion and observer admission passed.");
 }
