@@ -114,7 +114,12 @@ private:
 
     std::array<TargetMetrics, kMaxBoundRtvs> boundRtvs_{};
     uint32_t boundRtvCount_ = 0;
+    std::array<uint8_t, kMaxBoundRtvs> boundMotionRtvIndices_{};
+    std::array<MotionCandidate*, kMaxBoundRtvs> boundMotionCandidates_{};
+    std::array<bool, kMaxBoundRtvs> boundMotionResolved_{};
+    uint32_t boundMotionRtvCount_ = 0;
     TargetMetrics boundDsv_{};
+    DepthCandidate* boundDepthCandidate_ = nullptr;
     bool hasBoundDsv_ = false;
     uint32_t boundViewportW_ = 0;
     uint32_t boundViewportH_ = 0;
