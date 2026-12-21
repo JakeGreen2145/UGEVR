@@ -1,6 +1,7 @@
 #include "../../src/OpenVRD3D12Mirror.h"
 #include "../../src/OpenVRD3D12LiveOwner.h"
 #include <cstdio>
+#include <algorithm>
 
 int main() {
     using namespace ugevr::d3d12;
@@ -54,5 +55,24 @@ int main() {
     if (custody.Observing() || custody.CanObserve()) return 13;
     custody.Started(Result::Pending);
     if (custody.Observing() || custody.CanObserve()) return 14;
-    std::puts("Spatial stereo/generation markers, abort eligibility and unarmed lifecycle refusals passed.");
+    if (MirrorExtentSupported(6, 3) || !MirrorExtentSupported(6, 4) ||
+        MirrorExtentSupported(2049, 4) || MirrorExtentSupported(5, 4)) return 15;
+    std::array<uint8_t, 39> input{}, output{};
+    for (unsigned i = 0; i < input.size(); ++i) input[i] = static_cast<uint8_t>(i);
+    for (unsigned width : {1u, 4u, 9u}) {
+        for (bool bgra : {false, true}) {
+            output.fill(255);
+            CopyMirrorRgbaRow(input.data() + 1, output.data() + 1, width, bgra);
+            for (unsigned c = 0; c < width * 4; ++c) {
+                const auto lane = c % 4;
+                const auto expected = bgra && (lane == 0 || lane == 2)
+                    ? input[1 + (c & ~3u) + (2 - lane)] : input[1 + c];
+                if (output[1 + c] != expected) return 16;
+            }
+            if (output.front() != 255 ||
+                !std::all_of(output.begin() + 1 + width * 4, output.end(),
+                             [](uint8_t value) { return value == 255; })) return 17;
+        }
+    }
+    std::puts("Spatial stereo/generation markers, abort eligibility unarmed lifecycle refusals and row conversion passed.");
 }

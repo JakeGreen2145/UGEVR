@@ -38,14 +38,19 @@ class GeometryReplay(unittest.TestCase):
                 (root / name).write_bytes(data)
                 return hashlib.sha256(data).hexdigest()
 
-            def replay(actual, reference, capture_key=key, tag_key=key, capture_formats=formats, after_read=None):
+            def replay(actual, reference, capture_key=key, tag_key=key, capture_formats=formats,
+                       after_read=None, after_copies=None, submitted=None):
                 eye_hashes = {eye: write(eye + ".rgba", image(points, eye, tag_key)) for eye, points in actual.items()}
                 present = capture_key["present"]
-                capture = dict(key=capture_key, width=width, height=height, eyes=eye_hashes, formats=capture_formats,
-                               storage="RGBA8", afterCopies=present, afterRead=present if after_read is None else after_read)
+                capture = dict(key=capture_key, pid=123, width=width, height=height, eyes=eye_hashes,
+                               formats=capture_formats, storage="RGBA8",
+                               afterCopies=present if after_copies is None else after_copies,
+                               afterRead=present if after_read is None else after_read)
                 projected = dict(key=key, width=width, height=height, projected=reference, formats=formats)
+                submit = dict(key=key, pid=123, status="Submitted", left=0, right=0)
                 return verify(root, write("capture.json", json.dumps(capture).encode()),
-                              write("reference.json", json.dumps(projected).encode()))
+                              write("reference.json", json.dumps(projected).encode()),
+                              write("submit.json", json.dumps(dict(submit, **(submitted or {}))).encode()))
 
             original = dict(left=left, right=right)
             evidence = replay(original, original)
@@ -63,6 +68,12 @@ class GeometryReplay(unittest.TestCase):
                 replay(original, original, capture_formats=dict(left=87, right=87))
             with self.assertRaisesRegex(ValueError, "presentation changed"):
                 replay(original, original, after_read=81)
+            with self.assertRaisesRegex(ValueError, "presentation changed"):
+                replay(original, original, after_copies=81)
+            for submitted in (dict(pid=321), dict(key=dict(key, frame=18)), dict(key=dict(key, revision=2)),
+                              dict(key=dict(key, present=81)), dict(right=102)):
+                with self.subTest(submitted=submitted), self.assertRaisesRegex(ValueError, "authenticated submission"):
+                    replay(original, original, submitted=submitted)
             flat = dict(left=left, right=left)
             with self.assertRaisesRegex(ValueError, "signed depth-dependent"):
                 replay(flat, flat)

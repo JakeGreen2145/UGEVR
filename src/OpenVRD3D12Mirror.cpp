@@ -1,8 +1,34 @@
 #include "OpenVRD3D12Mirror.h"
 #include <utility>
+#include <cstring>
+#include <emmintrin.h>
 
 namespace ugevr::d3d12 {
 using Microsoft::WRL::ComPtr;
+
+void CopyMirrorRgbaRow(const uint8_t* input, uint8_t* output, unsigned width, bool bgra) noexcept {
+    if (!bgra) {
+        std::memcpy(output, input, static_cast<size_t>(width) * 4);
+        return;
+    }
+
+    const auto redBlue = _mm_set1_epi32(0x00ff00ff);
+    const auto low = _mm_set1_epi32(0x000000ff);
+    const auto high = _mm_set1_epi32(0x00ff0000);
+    for (; width >= 4; width -= 4, input += 16, output += 16) {
+        const auto pixels = _mm_loadu_si128(reinterpret_cast<const __m128i*>(input));
+        const auto red = _mm_slli_epi32(_mm_and_si128(pixels, low), 16);
+        const auto blue = _mm_srli_epi32(_mm_and_si128(pixels, high), 16);
+        const auto greenAlpha = _mm_andnot_si128(redBlue, pixels);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(output), _mm_or_si128(greenAlpha, _mm_or_si128(red, blue)));
+    }
+    for (; width; --width, input += 4, output += 4) {
+        output[0] = input[2];
+        output[1] = input[1];
+        output[2] = input[0];
+        output[3] = input[3];
+    }
+}
 
 OpenVRD3D12Mirror::~OpenVRD3D12Mirror() {
     if (!copied) {
@@ -61,8 +87,8 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Start(vr::IVRCompositor& compositor
         sources[eye]->GetDesc(&desc);
         D3D11_SHADER_RESOURCE_VIEW_DESC view{};
         views[eye]->GetDesc(&view);
-        if (owner.Get() != device.Get() || desc.Width < 6 || desc.Width > 2048 || !desc.Height ||
-            desc.Height > 2048 || desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality ||
+        if (owner.Get() != device.Get() || !MirrorExtentSupported(desc.Width, desc.Height) ||
+            desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality ||
             desc.ArraySize != 1 || view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D ||
             view.Texture2D.MostDetailedMip != 0 || view.Format != desc.Format ||
             (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM))
@@ -76,6 +102,9 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Start(vr::IVRCompositor& compositor
         if (FAILED(device->CreateTexture2D(&one, nullptr, &staging[eye]))) return refuse();
     }
     if (views[0] == views[1] || sources[0].Get() == sources[1].Get()) return refuse();
+    try {
+        for (auto& pixels : cpuPixels) pixels.resize(static_cast<size_t>(width) * height * 4);
+    } catch (...) { return refuse(); }
     if (!Snapshot(frame) || frame <= priorPresent) return refuse();
     for (unsigned eye = 0; eye < 2; ++eye)
         context->CopySubresourceRegion(staging[eye].Get(), 0, 0, 0, 0, sources[eye].Get(), 0, nullptr);
@@ -99,9 +128,7 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
     Evidence captured{pid, frame, afterCopies, 0, sourceFrame, width, height, {format[0], format[1]}, {}, {}};
     bool accepted = !uncertain && Snapshot(index) && frame == index;
     for (unsigned eye = 0; accepted && eye < 2; ++eye) {
-        auto& pixels = captured.pixels[eye];
-        try { pixels.resize(static_cast<size_t>(width) * height * 4); }
-        catch (...) { accepted = false; break; }
+        auto& pixels = cpuPixels[eye];
         D3D11_MAPPED_SUBRESOURCE bytes{};
         if (FAILED(context->Map(staging[eye].Get(), 0, D3D11_MAP_READ, 0, &bytes))) {
             accepted = false;
@@ -114,12 +141,7 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
             for (unsigned row = 0; row < height; ++row) {
                 const auto* input = p + static_cast<size_t>(row) * bytes.RowPitch;
                 auto* output = pixels.data() + static_cast<size_t>(row) * width * 4;
-                for (unsigned column = 0; column < width; ++column, input += 4, output += 4) {
-                    output[0] = input[bgra ? 2 : 0];
-                    output[1] = input[1];
-                    output[2] = input[bgra ? 0 : 2];
-                    output[3] = input[3];
-                }
+                CopyMirrorRgbaRow(input, output, width, bgra);
             }
             for (unsigned band = 0; band < 3; ++band) {
                 const auto column = (2 * band + 1) * width / 6;
@@ -130,6 +152,7 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
         context->Unmap(staging[eye].Get(), 0);
     }
     accepted = accepted && Snapshot(captured.afterRead) && frame == captured.afterRead && MatchPixels(sourceFrame, captured);
+    if (accepted) captured.pixels = std::move(cpuPixels);
     Release();
     if (!accepted) return Result::Refused;
     evidence = std::move(captured);
@@ -142,6 +165,7 @@ void OpenVRD3D12Mirror::Release() noexcept {
         if (views[eye]) runtime->ReleaseMirrorTextureD3D11(views[eye]);
         views[eye] = nullptr;
         staging[eye].Reset();
+        cpuPixels[eye].clear();
     }
     runtime = nullptr;
     fence.Reset();

@@ -9,6 +9,13 @@
 
 namespace ugevr::d3d12 {
 
+inline bool MirrorExtentSupported(uint32_t width, uint32_t height) noexcept {
+    return width >= 6 && width <= 2048 && height >= 4 && height <= 2048;
+}
+
+// Copies exactly width pixels. Pitch and buffer bounds are checked by the mapper.
+void CopyMirrorRgbaRow(const uint8_t* input, uint8_t* output, unsigned width, bool bgra) noexcept;
+
 // The binding owner keeps the authenticated compositor alive until Finish.
 // The capture produces an observation only, never a D3D12 retirement proof.
 class OpenVRD3D12Mirror final {
@@ -52,6 +59,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Query> fence;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> sources[2], staging[2];
     DXGI_FORMAT format[2]{};
+    std::array<std::vector<uint8_t>, 2> cpuPixels;
     uint32_t pid{}, frame{}, afterCopies{}, width{}, height{};
     OpenVRFrame sourceFrame{};
     std::chrono::steady_clock::time_point deadline;

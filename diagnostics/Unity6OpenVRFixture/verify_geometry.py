@@ -58,17 +58,25 @@ def _verify_tags(image, width, height, key, eye):
             raise ValueError("wrong in-image frame or eye tag: " + eye)
 
 
-def verify(root, capture_sha256, reference_sha256):
+def verify(root, capture_sha256, reference_sha256, submit_sha256):
     """Check geometry only. Reference projections need an independent producer."""
     root = Path(root)
     capture = json.loads(_read(root / "capture.json", capture_sha256, 4096), object_pairs_hook=_fields)
     reference = json.loads(_read(root / "reference.json", reference_sha256, 4096), object_pairs_hook=_fields)
+    submit = json.loads(_read(root / "submit.json", submit_sha256, 4096), object_pairs_hook=_fields)
     if (type(capture) is not dict or type(reference) is not dict or
-            set(capture) != {"key", "width", "height", "eyes", "formats", "storage", "afterCopies", "afterRead"} or
+            set(capture) != {"key", "pid", "width", "height", "eyes", "formats", "storage", "afterCopies", "afterRead"} or
             set(reference) != {"key", "width", "height", "projected", "formats"} or
             not _key(capture["key"]) or capture["key"] != reference["key"] or
             not _key(reference["key"])):
         raise ValueError("geometry capture and independent projection frame differ")
+    pid = capture["pid"]
+    if (type(pid) is not int or not 0 < pid < 2**32 or type(submit) is not dict or
+            set(submit) != {"key", "pid", "status", "left", "right"} or
+            type(submit["pid"]) is not int or submit["pid"] != pid or
+            not _key(submit["key"]) or submit["key"] != capture["key"] or submit["status"] != "Submitted" or
+            any(type(submit[eye]) is not int or submit[eye] != 0 for eye in ("left", "right"))):
+        raise ValueError("mirror capture differs from authenticated submission")
     if any(type(capture[name]) is not int or capture[name] != capture["key"]["present"]
            for name in ("afterCopies", "afterRead")):
         raise ValueError("mirror presentation changed during capture")
@@ -104,7 +112,7 @@ def verify(root, capture_sha256, reference_sha256):
     if (not disparity["near"] > disparity["far"] + 1 or disparity["far"] < 1 or
             any(abs(observed["left"][name][1] - observed["right"][name][1]) > 1 for name in MARKERS)):
         raise ValueError("missing signed depth-dependent stereo disparity")
-    return {"key": capture["key"], "signedDisparityPx": disparity, "openVRQualified": False}
+    return {"key": capture["key"], "pid": pid, "signedDisparityPx": disparity, "openVRQualified": False}
 
 
 if __name__ == "__main__":
@@ -112,8 +120,9 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("--capture-sha256", required=True)
     parser.add_argument("--reference-sha256", required=True)
+    parser.add_argument("--submit-sha256", required=True)
     args = parser.parse_args()
     try:
-        print(json.dumps(verify(args.root, args.capture_sha256, args.reference_sha256)))
+        print(json.dumps(verify(args.root, args.capture_sha256, args.reference_sha256, args.submit_sha256)))
     except (OSError, ValueError) as error:
         parser.error(str(error))
