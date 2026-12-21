@@ -122,6 +122,7 @@ bool Stage(bool abort) {
     pair->operation = abort ? SrpStep::Abort : SrpStep::Stage;
     if (!abort) {
         const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_RESOURCE_BARRIER barriers[2]{};
         for (UINT i = 0; i < 2; ++i) {
             auto desc = pair->input[i]->GetDesc();
             desc.Flags = D3D12_RESOURCE_FLAG_NONE;
@@ -130,10 +131,9 @@ bool Stage(bool abort) {
             constexpr auto source = D3D12_RESOURCE_STATE_COPY_SOURCE;
             pair->states[i] = {pair->input[i].Get(), source, source};
             pair->stageList->CopyResource(pair->staged[i].Get(), pair->input[i].Get());
-            D3D12_RESOURCE_BARRIER barrier{};
-            barrier.Transition = {pair->staged[i].Get(), 0, D3D12_RESOURCE_STATE_COPY_DEST, source};
-            pair->stageList->ResourceBarrier(1, &barrier);
+            barriers[i].Transition = {pair->staged[i].Get(), 0, D3D12_RESOURCE_STATE_COPY_DEST, source};
         }
+        pair->stageList->ResourceBarrier(2, barriers);
     }
     if (FAILED(pair->stageList->Close()) || changed.load() || api->GetFrameFence() != pair->unityFence.Get())
         return false;

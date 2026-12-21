@@ -151,10 +151,12 @@ public partial class Injector
             RequireV5Ownership();
             var selected = SelectCamera();
             var previous = v5.Revision;
-            bool retired = v5.Tick(selected, delegate {
+            // V5Lease only captures stillOwned when creating its V5CameraBinding.
+            Func<bool> ownership = previous != 0 ? null : (Func<bool>)delegate {
                 RequireV5Ownership();
                 return ReferenceEquals(SelectCamera(), selected);
-            });
+            };
+            bool retired = v5.Tick(selected, ownership);
             if (previous != 0 && v5.Revision != previous)
                 Logger.LogInfo("UGEVR_V5_MONO rebound revision=" + v5.Revision + " pairs=" + v5.Pairs);
             if (v5.Revision != previous)
