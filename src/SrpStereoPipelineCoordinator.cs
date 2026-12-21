@@ -4,15 +4,19 @@ namespace Ugevr
 {
     public interface ISrpCullingParametersSink
     {
+        void BeginUpdate();
         void SetCullingPlaneCount(int count);
         void SetCullingPlane(int index, CullingPlane plane);
         void SetCullingMatrix(float[] columnMajor16);
+        void Restore();
     }
 
     public interface ISrpShadowCascadeSink
     {
+        void BeginUpdate();
         void SetCascadeCount(int count);
         void SetCascade(int cascadeIndex, StereoShadowCascade cascade);
+        void Restore();
     }
 
     public sealed class SrpStereoCoordinatorOptions
@@ -196,6 +200,8 @@ namespace Ugevr
         StereoShadowPassController.EyeScope activeShadowEyeScope;
         bool hasPostFxScope;
         PostFxNeutralizer.Scope activePostFxScope;
+        ISrpCullingParametersSink activeCullingSink;
+        ISrpShadowCascadeSink activeShadowSink;
 
         int eyeCameraBegins;
         int eyeCameraEnds;
@@ -331,6 +337,8 @@ namespace Ugevr
             eyeFrameBegins = false;
             hasShadowEyeScope = false;
             hasPostFxScope = false;
+            activeCullingSink = null;
+            activeShadowSink = null;
 
             try
             {
@@ -463,7 +471,9 @@ namespace Ugevr
 
         // Strict reverse acquisition order cleanup:
         //  1. PostFxNeutralizer.Scope.Dispose()
-        //  2. StereoShadowPassController.EyeScope.Dispose()
+        //  2. ISrpShadowCascadeSink.Restore()
+        //  3. StereoShadowPassController.EyeScope.Dispose()
+        //  4. ISrpCullingParametersSink.Restore()
         // Keeps eyeActive = true throughout so re-entrant callbacks cannot corrupt state.
         Exception EndEyeCore()
         {
@@ -496,10 +506,26 @@ namespace Ugevr
                     catch (Exception ex) { firstCleanup = ex; }
                 }
 
+                if (activeShadowSink != null)
+                {
+                    var sink = activeShadowSink;
+                    activeShadowSink = null;
+                    try { sink.Restore(); }
+                    catch (Exception ex) { if (firstCleanup == null) firstCleanup = ex; }
+                }
+
                 if (hasShadowEyeScope)
                 {
                     hasShadowEyeScope = false;
                     try { activeShadowEyeScope.Dispose(); }
+                    catch (Exception ex) { if (firstCleanup == null) firstCleanup = ex; }
+                }
+
+                if (activeCullingSink != null)
+                {
+                    var sink = activeCullingSink;
+                    activeCullingSink = null;
+                    try { sink.Restore(); }
                     catch (Exception ex) { if (firstCleanup == null) firstCleanup = ex; }
                 }
             }
@@ -516,6 +542,8 @@ namespace Ugevr
 
         void ApplyUnionFrustumToSink(StereoUnionFrustum union, ISrpCullingParametersSink sink)
         {
+            sink.BeginUpdate();
+            activeCullingSink = sink;
             sink.SetCullingPlaneCount(6);
             for (int i = 0; i < 6; ++i)
                 sink.SetCullingPlane(i, union.GetPlane(i));
@@ -525,6 +553,8 @@ namespace Ugevr
 
         void ApplyUnionCascadesToSink(ISrpShadowCascadeSink sink)
         {
+            sink.BeginUpdate();
+            activeShadowSink = sink;
             sink.SetCascadeCount(plannedCascadeCount);
             for (int i = 0; i < plannedCascadeCount; ++i)
                 sink.SetCascade(i, plannedCascades[i]);

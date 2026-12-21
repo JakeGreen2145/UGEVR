@@ -55,28 +55,87 @@ static class Program
 
     sealed class FakeCullingSink : ISrpCullingParametersSink
     {
-        public int PlaneCount;
+        public int PlaneCount = 4;
         public int MatrixWrites;
+        public int RestoreCount;
+        public float MatrixSentinel = 99f;
+
+        int savedPlaneCount;
+        float savedMatrixSentinel;
+
+        public void BeginUpdate()
+        {
+            savedPlaneCount = PlaneCount;
+            savedMatrixSentinel = MatrixSentinel;
+        }
+
         public void SetCullingPlaneCount(int count) { PlaneCount = count; }
         public void SetCullingPlane(int index, CullingPlane plane) { }
-        public void SetCullingMatrix(float[] columnMajor16) { ++MatrixWrites; }
+        public void SetCullingMatrix(float[] columnMajor16)
+        {
+            MatrixSentinel = columnMajor16[0];
+            ++MatrixWrites;
+        }
+
+        public void Restore()
+        {
+            PlaneCount = savedPlaneCount;
+            MatrixSentinel = savedMatrixSentinel;
+            ++RestoreCount;
+        }
     }
 
     sealed class FakeShadowSink : ISrpShadowCascadeSink
     {
-        public int CascadeCount;
+        public int CascadeCount = 1;
         public int CascadeWrites;
-        public bool ThrowOnWrite;
+        public int RestoreCount;
+        public double Cascade0Radius = 12.5;
+        public int ThrowOnCascadeIndex = -1;
+
+        int savedCascadeCount;
+        double savedCascade0Radius;
+
+        public void BeginUpdate()
+        {
+            savedCascadeCount = CascadeCount;
+            savedCascade0Radius = Cascade0Radius;
+        }
 
         public void SetCascadeCount(int count)
         {
-            if (ThrowOnWrite) throw new InvalidOperationException("Simulated shadow sink failure");
             CascadeCount = count;
         }
 
         public void SetCascade(int cascadeIndex, StereoShadowCascade cascade)
         {
+            if (cascadeIndex == 0) Cascade0Radius = cascade.CullingSphere.Radius;
             ++CascadeWrites;
+            if (cascadeIndex == ThrowOnCascadeIndex)
+                throw new InvalidOperationException("Simulated partial shadow sink failure at cascade " + cascadeIndex);
+        }
+
+        public void Restore()
+        {
+            CascadeCount = savedCascadeCount;
+            Cascade0Radius = savedCascade0Radius;
+            ++RestoreCount;
+        }
+    }
+
+    sealed class ThrowingPostFxVignette
+    {
+        bool state = true;
+        public bool ThrowOnDisable;
+        public bool enabled
+        {
+            get => state;
+            set
+            {
+                state = value;
+                if (!value && ThrowOnDisable)
+                    throw new InvalidOperationException("Simulated Post-FX disable failure");
+            }
         }
     }
 
@@ -140,6 +199,10 @@ static class Program
             }
 
             Assert(vignette.active && distortion.active, "Post-FX restored after Left eye");
+            Assert(cullSink.PlaneCount == 4 && cullSink.MatrixSentinel == 99f && cullSink.RestoreCount == 1,
+                "Culling sink restored to prior state on Left EyeScope.Dispose()");
+            Assert(shadowSink.CascadeCount == 1 && shadowSink.Cascade0Radius == 12.5 && shadowSink.RestoreCount == 1,
+                "Shadow sink restored to prior state on Left EyeScope.Dispose()");
             Assert(coord.LastEyeSummary.CameraBeginCallbacks == 1 && coord.LastEyeSummary.CameraEndCallbacks == 1, "Left callbacks recorded");
 
             using (var right = coord.BeginEye(1, cam, 10, -1, false, shadowState, cullSink, shadowSink))
@@ -225,7 +288,7 @@ static class Program
         FakeCamera.Reset();
         FakeGraphicsSettings.currentRenderPipeline = new UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset();
 
-        var vignette = new UnityEngine.Rendering.Universal.Vignette { active = true };
+        var vignette = new ThrowingPostFxVignette();
         var postFx = new PostFxNeutralizer(PostFxHazardKind.DefaultVrBreaking);
         postFx.RegisterTarget(vignette);
 
@@ -233,43 +296,76 @@ static class Program
         var rightPose = new RigidPose(new Position(+0.032, 0, 0), Orientation.Identity);
         var f = EyeProjection.FromOpenVrRaw(-1.0, 0.9, -0.95, 0.95, 0.1, 100.0);
         var cam = new FakeCamera { Name = "Cam" };
-        var throwingShadowSink = new FakeShadowSink { ThrowOnWrite = true };
-        var frameDesc = new StereoFrameDescriptor(30, -1, false, leftPose, f, rightPose, f, 50.0, 2);
-        var shadowState = new ShadowStateFingerprint(30, -1, 2, 50f, 0x5555UL, true);
+        var cullSink = new FakeCullingSink();
+        var partialShadowSink = new FakeShadowSink { ThrowOnCascadeIndex = 1 };
+        var frameDesc = new StereoFrameDescriptor(30, -1, false, leftPose, f, rightPose, f, 50.0, 4);
+        var shadowState = new ShadowStateFingerprint(30, -1, 4, 50f, 0x5555UL, true);
 
         using (var coord = new SrpStereoPipelineCoordinator(CreateChokepoint(), postFx))
         {
             coord.Attach();
             coord.BeginStereoFrame(frameDesc);
 
-            // Throwing shadowSink during BeginEye must roll back shadowController.EyeScope and eyeActive cleanly
+            // 1. Partial shadowSink failure (mutates CascadeCount & Cascade0Radius, then throws on cascade 1):
+            //    must restore BOTH shadowSink AND already-written cullSink to their exact prior states!
             bool threw = false;
             try
             {
-                using (coord.BeginEye(0, cam, 30, -1, false, shadowState, null, throwingShadowSink)) { }
+                using (coord.BeginEye(0, cam, 30, -1, false, shadowState, cullSink, partialShadowSink)) { }
             }
             catch (InvalidOperationException ex)
             {
-                threw = ex.Message.Contains("shadow sink");
+                threw = ex.Message.Contains("partial shadow sink");
             }
-            Assert(threw, "Primary shadowSink exception propagated");
-            Assert(!coord.IsEyeActive && !coord.ShadowController.IsEyeScopeActive && vignette.active,
-                "All acquired scopes rolled back cleanly after BeginEye exception");
+            Assert(threw, "Partial shadowSink exception propagated");
+            Assert(!coord.IsEyeActive && !coord.ShadowController.IsEyeScopeActive && vignette.enabled,
+                "All acquired scopes rolled back cleanly after partial shadowSink failure");
+            Assert(cullSink.PlaneCount == 4 && cullSink.MatrixSentinel == 99f && cullSink.RestoreCount == 1,
+                "Culling sink rolled back to exact prior state after partial shadowSink failure");
+            Assert(partialShadowSink.CascadeCount == 1 && partialShadowSink.Cascade0Radius == 12.5 && partialShadowSink.RestoreCount == 1,
+                "Shadow sink rolled back to exact prior state after partial write failure");
             coord.EndStereoFrame();
 
-            // Stale copied EyeScope cannot terminate a later eye scope
-            var frame2 = new StereoFrameDescriptor(31, -1, false, leftPose, f, rightPose, f, 50.0, 2);
-            var shadow2 = new ShadowStateFingerprint(31, -1, 2, 50f, 0x5555UL, true);
+            // 2. Downstream Post-FX failure after BOTH cullSink and shadowSink succeeded:
+            //    must restore BOTH shadowSink AND cullSink (and vignette) cleanly!
+            var healthyShadowSink = new FakeShadowSink();
+            vignette.ThrowOnDisable = true;
+            var frame1b = new StereoFrameDescriptor(31, -1, false, leftPose, f, rightPose, f, 50.0, 4);
+            var shadow1b = new ShadowStateFingerprint(31, -1, 4, 50f, 0x5555UL, true);
+            coord.BeginStereoFrame(frame1b);
+
+            bool postFxThrew = false;
+            try
+            {
+                using (coord.BeginEye(0, cam, 31, -1, false, shadow1b, cullSink, healthyShadowSink)) { }
+            }
+            catch (InvalidOperationException ex)
+            {
+                postFxThrew = ex.Message.Contains("Post-FX disable failure");
+            }
+            Assert(postFxThrew, "Post-FX failure propagated");
+            Assert(!coord.IsEyeActive && !coord.ShadowController.IsEyeScopeActive && vignette.enabled,
+                "Scopes and throwing Post-FX rolled back cleanly");
+            Assert(cullSink.PlaneCount == 4 && cullSink.MatrixSentinel == 99f && cullSink.RestoreCount == 2,
+                "Culling sink restored after downstream Post-FX failure");
+            Assert(healthyShadowSink.CascadeCount == 1 && healthyShadowSink.Cascade0Radius == 12.5 && healthyShadowSink.RestoreCount == 1,
+                "Shadow sink restored after downstream Post-FX failure");
+            coord.EndStereoFrame();
+            vignette.ThrowOnDisable = false;
+
+            // 3. Stale copied EyeScope cannot terminate a later eye scope
+            var frame2 = new StereoFrameDescriptor(32, -1, false, leftPose, f, rightPose, f, 50.0, 2);
+            var shadow2 = new ShadowStateFingerprint(32, -1, 2, 50f, 0x5555UL, true);
             coord.BeginStereoFrame(frame2);
-            var scope1 = coord.BeginEye(0, cam, 31, -1, false, shadow2);
+            var scope1 = coord.BeginEye(0, cam, 32, -1, false, shadow2);
             var staleCopy = scope1;
             coord.CommitLeftEyeUnionCull();
             coord.CommitLeftEyeShadowCapture();
             scope1.Dispose();
-            using (var scope2 = coord.BeginEye(1, cam, 31, -1, false, shadow2))
+            using (var scope2 = coord.BeginEye(1, cam, 32, -1, false, shadow2))
             {
                 staleCopy.Dispose();
-                Assert(coord.IsEyeActive && !vignette.active && coord.ShadowController.IsEyeScopeActive,
+                Assert(coord.IsEyeActive && !vignette.enabled && coord.ShadowController.IsEyeScopeActive,
                     "Stale copied EyeScope.Dispose() ignored during later eye");
             }
             coord.EndStereoFrame();
