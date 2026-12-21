@@ -6,18 +6,50 @@ namespace UGEVR.Controller;
 
 internal static partial class ProfilePackages
 {
+    [GeneratedRegex(@"\A[A-Za-z0-9][A-Za-z0-9 _-]{0,62}[A-Za-z0-9]/\z|\A[A-Za-z0-9]/\z")]
+    private static partial Regex SafeZipRootPattern();
+
+    [GeneratedRegex(@"\A(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])/\z", RegexOptions.IgnoreCase)]
+    private static partial Regex ReservedZipRootPattern();
+
+    static readonly uint[] Crc32Table = BuildCrc32Table();
+
+    static uint[] BuildCrc32Table()
+    {
+        var table = new uint[256];
+        for (uint i = 0; i < 256; i++)
+        {
+            uint crc = i;
+            for (int bit = 0; bit < 8; bit++)
+                crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0 : 0xedb88320u);
+            table[i] = crc;
+        }
+        return table;
+    }
+
     static (ZipArchiveEntry Manifest, ZipArchiveEntry Config, string Root) LocateSettings(ZipArchive zip)
     {
-        var manifests = zip.Entries.Where(entry => entry.Name == Manifest).ToArray();
-        if (manifests.Length != 1) throw new FormatException("Expected one profile manifest.");
-        var manifest = manifests[0];
+        ZipArchiveEntry? manifest = null;
+        foreach (var entry in zip.Entries)
+        {
+            if (entry.Name != Manifest) continue;
+            if (manifest != null) throw new FormatException("Expected one profile manifest.");
+            manifest = entry;
+        }
+        if (manifest == null) throw new FormatException("Expected one profile manifest.");
         var root = manifest.FullName[..^Manifest.Length];
-        if (root.Length != 0 && (!Regex.IsMatch(root, @"\A[A-Za-z0-9][A-Za-z0-9 _-]{0,62}[A-Za-z0-9]/\z|\A[A-Za-z0-9]/\z") ||
-            Regex.IsMatch(root, @"\A(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])/\z", RegexOptions.IgnoreCase)))
+        if (root.Length != 0 && (!SafeZipRootPattern().IsMatch(root) || ReservedZipRootPattern().IsMatch(root)))
             throw new FormatException("Expected one safe profile ZIP root folder.");
-        var configs = zip.Entries.Where(entry => entry.FullName == root + Config).ToArray();
-        if (configs.Length != 1) throw new FormatException("Expected one config.txt beside the manifest.");
-        return (manifest, configs[0], root);
+        var expectedConfig = root + Config;
+        ZipArchiveEntry? config = null;
+        foreach (var entry in zip.Entries)
+        {
+            if (entry.FullName != expectedConfig) continue;
+            if (config != null) throw new FormatException("Expected one config.txt beside the manifest.");
+            config = entry;
+        }
+        if (config == null) throw new FormatException("Expected one config.txt beside the manifest.");
+        return (manifest, config, root);
     }
 
     static void RequireSettingsZip(bool valid)
@@ -34,12 +66,9 @@ internal static partial class ProfilePackages
     static uint ZipCrc(ReadOnlySpan<byte> payload)
     {
         uint crc = uint.MaxValue;
+        var table = Crc32Table;
         foreach (var value in payload)
-        {
-            crc ^= value;
-            for (int bit = 0; bit < 8; bit++)
-                crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0 : 0xedb88320u);
-        }
+            crc = (crc >> 8) ^ table[(crc ^ value) & 0xff];
         return ~crc;
     }
 
@@ -76,7 +105,10 @@ internal static partial class ProfilePackages
 
             RequireSettingsZip(cursor <= bytes.Length - endSize - centralSize);
             var central = bytes[cursor..];
-            var name = Utf8.GetBytes(entry.FullName);
+            Span<byte> nameBuffer = stackalloc byte[256];
+            ReadOnlySpan<byte> name = entry.FullName.Length <= 85
+                ? nameBuffer[..Utf8.GetBytes(entry.FullName.AsSpan(), nameBuffer)]
+                : Utf8.GetBytes(entry.FullName);
             int flags = ZipWord(central, 8), method = ZipWord(central, 10);
             uint compressed = ZipDword(central, 20), length = ZipDword(central, 24);
             byte[] payload = entry == manifest ? manifestBytes : entry == config ? configBytes : [];
@@ -106,8 +138,9 @@ internal static partial class ProfilePackages
             localRanges.Add((start, payloadStart + (int)compressed));
         }
         RequireSettingsZip(cursor == bytes.Length - endSize);
+        localRanges.Sort(static (a, b) => a.Start.CompareTo(b.Start));
         int next = 0;
-        foreach (var range in localRanges.OrderBy(range => range.Start))
+        foreach (var range in localRanges)
         {
             RequireSettingsZip(range.Start == next);
             next = range.End;
