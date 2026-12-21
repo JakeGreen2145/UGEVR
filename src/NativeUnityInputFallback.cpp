@@ -298,6 +298,12 @@ MergedDigitalState CombineDigitalStates(
     bool physicalUp,
     bool vrHeld,
     bool vrPrevHeld) noexcept {
+    // When VR contributes neither current nor previous held state (including all
+    // unmapped controls), pass physical flags through unchanged so same-frame
+    // physical press-and-release taps preserve both Down and Up.
+    if (!vrHeld && !vrPrevHeld) {
+        return MergedDigitalState{physicalHeld, physicalDown, physicalUp};
+    }
     // Reconstruct previous physical held state from Unity's current frame edge flags.
     const bool physicalPrevHeld = (physicalHeld && !physicalDown) || (!physicalHeld && physicalUp);
     const bool combinedHeld = physicalHeld || vrHeld;

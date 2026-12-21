@@ -105,6 +105,18 @@ void TestDisconnectReleaseAndPhysicalMerging() {
     Check(physOnlyJump.held && physOnlyJump.down && !physOnlyJump.up, "Physical Jump Down preserved when VR Jump not pressed");
     Check(std::fabs(unity.MergeAxis(-0.5f, "Vertical") - 0.5f) < 1e-3f, "Physical + VR axis merged cleanly");
 
+    // Same-frame physical press-and-release tap (held=false, down=true, up=true) must pass
+    // through untouched when VR is idle, for both mapped and unmapped controls!
+    auto sameFrameMappedTap = unity.MergeButtonState(false, true, true, "Jump");
+    Check(!sameFrameMappedTap.held && sameFrameMappedTap.down && sameFrameMappedTap.up,
+          "Same-frame physical tap preserves Down+Up on mapped button when VR idle");
+    auto sameFrameUnmappedKeyTap = unity.MergeKeyState(false, true, true, 122); // KeyCode.Z (unmapped)
+    Check(!sameFrameUnmappedKeyTap.held && sameFrameUnmappedKeyTap.down && sameFrameUnmappedKeyTap.up,
+          "Same-frame physical tap preserves Down+Up on unmapped key");
+    auto sameFrameMouseTap = unity.MergeMouseButtonState(false, true, true, 2);
+    Check(!sameFrameMouseTap.held && sameFrameMouseTap.down && sameFrameMouseTap.up,
+          "Same-frame physical tap preserves Down+Up on mouse button when VR idle");
+
     // Overlap direction 1: Physical Jump is already held (held=true, down=false, up=false),
     // VR presses Jump -> merged MUST stay held without emitting a spurious extra Down!
     vr.right.connected = true;
