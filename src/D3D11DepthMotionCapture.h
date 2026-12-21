@@ -163,9 +163,11 @@ private:
     std::array<int32_t, kMaxBoundRtvs> boundMotionEntryIndices_{};
     uint32_t boundRtvCount_ = 0;
     uint32_t boundMotionRtvCount_ = 0;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilView> boundDsvView_;
     BoundView boundDsv_{};
     int32_t boundDepthIndex_ = kInvalidEntryIndex;
     uintptr_t boundDepthCookie_ = 0;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> boundDepthStencilState_;
     D3D11_COMPARISON_FUNC currentDepthFunc_ = D3D11_COMPARISON_LESS;
     bool hasDepthFunc_ = false;
 
