@@ -23,10 +23,17 @@ namespace Ugevr
     // Flat protocol only. No YAML library, dynamic code, file inclusion or object binding.
     public sealed class InjectorSession
     {
+        static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
+        static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
         internal EngineCallbacks Callbacks { get; set; }
         readonly string directory;
+        readonly string commandPath;
+        readonly string statusPath;
         readonly string runId;
+        readonly string processIdText;
         readonly int processId;
+        byte[] commandBuffer;
+        string lastIgnoredCommand;
         DateTime nextPoll = DateTime.MinValue, nextStatus = DateTime.MinValue;
         public long AcknowledgedRevision;
         long cancelledRevision;
@@ -121,7 +128,10 @@ namespace Ugevr
                 throw new ArgumentException("A session needs a GUID and an absolute directory.");
             this.runId = parsed.ToString("D");
             this.directory = Path.GetFullPath(directory);
+            this.commandPath = Path.Combine(this.directory, "command.txt");
+            this.statusPath = Path.Combine(this.directory, "injector-status.yaml");
             this.processId = processId;
+            this.processIdText = processId.ToString(CultureInfo.InvariantCulture);
             Directory.CreateDirectory(this.directory);
             timeline=new SessionTimeline(this.directory,this.runId,processId);
             string camera = Environment.GetEnvironmentVariable(CameraOffset.EnvironmentKey);
@@ -138,11 +148,10 @@ namespace Ugevr
 
         string ReadCommand()
         {
-            string path=Path.Combine(directory,"command.txt");
-            if (!File.Exists(path)) return null;
-            byte[] bytes=new byte[4097];
+            if (!File.Exists(commandPath)) return null;
+            byte[] bytes = commandBuffer ?? (commandBuffer = new byte[4097]);
             int count=0;
-            using (var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete))
+            using (var input=new FileStream(commandPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete))
             {
                 while (count<bytes.Length)
                 {
@@ -152,7 +161,7 @@ namespace Ugevr
                 }
             }
             if (count>4096) throw new FormatException("Command exceeds 4096 bytes.");
-            return new UTF8Encoding(false,true).GetString(bytes,0,count);
+            return StrictUtf8.GetString(bytes,0,count);
         }
 
         public SessionCommand Poll(DateTime now)
@@ -173,6 +182,7 @@ namespace Ugevr
                     content=ReadCommand();
                 }
                 if (content==null) return null;
+                if (lastIgnoredCommand!=null && String.Equals(content,lastIgnoredCommand,StringComparison.Ordinal)) return null;
                 string[] lines=content.Split('\n');
                 string id = null, revision = null, enabled = null, recenter = null, camera = null;
                 string units=null, tilt=null, panelPlacement=null;
@@ -200,7 +210,8 @@ namespace Ugevr
                 long number;
                 if (!Int64.TryParse(revision, NumberStyles.None, CultureInfo.InvariantCulture, out number) || number <= 0)
                     throw new FormatException("Revision must be a positive integer.");
-                if (!IsPendingRevision(number)) return null;
+                if (!IsPendingRevision(number)) { lastIgnoredCommand=content; return null; }
+                lastIgnoredCommand=null;
                 bool active;
                 if (enabled == "true") active=true; else if (enabled == "false") active=false; else throw new FormatException("enabled must be true or false.");
                 if (recenter != null && recenter != "true" && recenter != "position" && recenter != "yaw" && recenter != "height" && recenter != "false"
@@ -263,7 +274,27 @@ namespace Ugevr
             AcknowledgedRevision=command.Revision;
             LastError="";
         }
-        static string Scalar(string value) { return "'" + (value ?? "").Replace("'", "''").Replace("\r", " ").Replace("\n", " ") + "'"; }
+        static string Scalar(string value)
+        {
+            var sb = new StringBuilder((value == null ? 0 : value.Length) + 2);
+            AppendScalar(sb, value);
+            return sb.ToString();
+        }
+        static void AppendScalar(StringBuilder sb, string value)
+        {
+            sb.Append('\'');
+            if (value != null)
+            {
+                for (int i = 0; i < value.Length; ++i)
+                {
+                    char c = value[i];
+                    if (c == '\'') sb.Append("''");
+                    else if (c == '\r' || c == '\n') sb.Append(' ');
+                    else sb.Append(c);
+                }
+            }
+            sb.Append('\'');
+        }
         readonly StringBuilder statusBuilder = new StringBuilder(1024);
         readonly SessionTimeline timeline;
         internal string CaptureCorrelationJson()
@@ -299,41 +330,43 @@ namespace Ugevr
             if (LastError.StartsWith("status: ")) LastError="";
             var sb = statusBuilder;
             sb.Length = 0;
-            sb.Append("schema_version: 1\nrun_id: ").Append(Scalar(runId))
-              .Append("\nprocess_id: ").Append(processId.ToString(CultureInfo.InvariantCulture))
-              .Append("\nunity_version: ").Append(Scalar(unityVersion))
-              .Append("\nengine_ready: ").Append(engineReady ? "true" : "false")
+            sb.Append("schema_version: 1\nrun_id: "); AppendScalar(sb, runId);
+            sb.Append("\nprocess_id: ").Append(processIdText)
+              .Append("\nunity_version: "); AppendScalar(sb, unityVersion);
+            sb.Append("\nengine_ready: ").Append(engineReady ? "true" : "false")
               .Append("\nruntime: 'openvr'\nruntime_ready: ").Append(runtimeReady ? "true" : "false")
               .Append("\nrendering_active: ").Append(renderingActive ? "true" : "false")
               .Append("\nsubmitted_pairs: ").Append(submittedPairs.ToString(CultureInfo.InvariantCulture))
               .Append("\nacknowledged_revision: ").Append(AcknowledgedRevision.ToString(CultureInfo.InvariantCulture));
             if (cancelledRevision>AcknowledgedRevision)
                 sb.Append("\ncancelled_revision: ").Append(cancelledRevision.ToString(CultureInfo.InvariantCulture));
-            sb.Append("\nlast_error: ").Append(Scalar(LastError))
-              .Append("\ninitialization_error: ").Append(Scalar(InitializationError))
-              .Append("\ntimeline_total: ").Append(timeline.Total.ToString(CultureInfo.InvariantCulture))
+            sb.Append("\nlast_error: "); AppendScalar(sb, LastError);
+            sb.Append("\ninitialization_error: "); AppendScalar(sb, InitializationError);
+            sb.Append("\ntimeline_total: ").Append(timeline.Total.ToString(CultureInfo.InvariantCulture))
               .Append("\ntimeline_written: ").Append(timeline.Written.ToString(CultureInfo.InvariantCulture))
               .Append("\ntimeline_dropped: ").Append(timeline.Dropped.ToString(CultureInfo.InvariantCulture))
               .Append("\ntimeline_write_failures: ").Append(timeline.Failures.ToString(CultureInfo.InvariantCulture))
               .Append('\n');
             if (Callbacks!=null) sb.Append(Callbacks.Status());
-            if (GameplayInputState!=null) sb.Append("gameplay_input_state: ").Append(Scalar(GameplayInputState)).Append('\n');
+            if (GameplayInputState!=null) { sb.Append("gameplay_input_state: "); AppendScalar(sb, GameplayInputState); sb.Append('\n'); }
             if (CameraShortcutCount.HasValue)
+            {
                 sb.Append("camera_shortcut_count: ").Append(CameraShortcutCount.Value.ToString(CultureInfo.InvariantCulture))
-                  .Append("\nstartup_camera_offset: ").Append(Scalar(startupCamera.ToString())).Append('\n');
-            if (SpectatorMode != null) sb.Append("spectator_mode: ").Append(Scalar(SpectatorMode)).Append('\n');
-            sb.Append("panel_placement: ").Append(Scalar(PanelPlacementSettings.FormatDefault(AppliedPanelPlacement))).Append('\n');
+                  .Append("\nstartup_camera_offset: "); AppendScalar(sb, startupCamera.ToString()); sb.Append('\n');
+            }
+            if (SpectatorMode != null) { sb.Append("spectator_mode: "); AppendScalar(sb, SpectatorMode); sb.Append('\n'); }
+            sb.Append("panel_placement: "); AppendScalar(sb, PanelPlacementSettings.FormatDefault(AppliedPanelPlacement)); sb.Append('\n');
             if (EyeNearClipLimitMeters != null)
-                sb.Append("eye_near_clip_limit_meters: ").Append(Scalar(EyeNearClipLimitMeters)).Append('\n');
+            { sb.Append("eye_near_clip_limit_meters: "); AppendScalar(sb, EyeNearClipLimitMeters); sb.Append('\n'); }
             if (PoseCompletionWaitMs.HasValue)
                 sb.Append("pose_completion_wait_ms: ").Append(PoseCompletionWaitMs.Value.ToString(CultureInfo.InvariantCulture)).Append('\n');
             sb.Append(trackingStatus).Append(liveTrackingStatus)
-              .Append("camera_offset: ").Append(Scalar(AppliedCamera.ToString())).Append('\n');
+              .Append("camera_offset: "); AppendScalar(sb, AppliedCamera.ToString()); sb.Append('\n');
             if (calibrationStatus!=null)
                 sb.Append(calibrationStatus).Append("calibration_camera_selection: ")
                   .Append(calibrationCameraSelection.ToString(CultureInfo.InvariantCulture)).Append('\n');
-            if (AppliedGamePreset.Length!=0) sb.Append("game_preset: ").Append(Scalar(AppliedGamePreset)).Append('\n');
-            if (AppliedRenderPreset.Length!=0) sb.Append("render_preset: ").Append(Scalar(AppliedRenderPreset)).Append('\n');
+            if (AppliedGamePreset.Length!=0) { sb.Append("game_preset: "); AppendScalar(sb, AppliedGamePreset); sb.Append('\n'); }
+            if (AppliedRenderPreset.Length!=0) { sb.Append("render_preset: "); AppendScalar(sb, AppliedRenderPreset); sb.Append('\n'); }
             if (EyeTarget!=null)
                 sb.Append("render_scale: '").Append(EyeTarget.Scale)
                   .Append("'\nrecommended_width: ").Append(EyeTarget.RecommendedWidth.ToString(CultureInfo.InvariantCulture))
@@ -354,10 +387,10 @@ namespace Ugevr
         }
         void WriteStatus(string body)
         {
-            string destination=Path.Combine(directory,"injector-status.yaml"), temporary=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
+            string destination=statusPath, temporary=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
             try
             {
-                File.WriteAllText(temporary,body,new UTF8Encoding(false));
+                File.WriteAllText(temporary,body,Utf8NoBom);
                 ReplaceStatus(temporary,destination);
             }
             finally { try { if (File.Exists(temporary)) File.Delete(temporary); } catch { } }
@@ -386,6 +419,7 @@ namespace Ugevr
     {
         readonly Func<string> read;
         readonly Action<string> write;
+        readonly WaitCallback readCallback, writeCallback;
         readonly object gate=new object();
         bool reading,writing;
         long maxReadTicks,maxWriteTicks;
@@ -401,6 +435,7 @@ namespace Ugevr
         internal SessionFiles(Func<string> read,Action<string> write)
         {
             this.read=read; this.write=write;
+            readCallback=Read; writeCallback=Write;
         }
 
         internal bool Poll(bool due,out string content)
@@ -415,7 +450,7 @@ namespace Ugevr
                     throw error;
                 }
                 if(!due || reading) return false;
-                reading=ThreadPool.QueueUserWorkItem(Read);
+                reading=ThreadPool.QueueUserWorkItem(readCallback);
                 return reading;
             }
         }
@@ -443,7 +478,7 @@ namespace Ugevr
                 // A newer full heartbeat supersedes an unsent snapshot. Never
                 // let a slow earlier write replace a later acknowledgement.
                 pending=body;
-                if(!writing) writing=ThreadPool.QueueUserWorkItem(Write);
+                if(!writing) writing=ThreadPool.QueueUserWorkItem(writeCallback);
                 if(!writing) return "Cannot queue status writer.";
                 string error=writeError; writeError=null;
                 return error;
