@@ -140,7 +140,8 @@ public partial class Injector : BaseUnityPlugin
     double nextInputReport;
     int? gamepadPauseUpdate;
     SessionCommand pending;
-    MethodInfo getKeyDown;
+    Func<string, bool> getKeyDown;
+    Camera[] fallbackCameras = new Camera[8];
     IntPtr renderEvent;
     IntPtr timingEvent;
     double[] gpuTimes;
@@ -663,7 +664,12 @@ public partial class Injector : BaseUnityPlugin
                 engineInputExperiment=new EngineEInputExperiment(directory,Environment.GetEnvironmentVariable("UGEVR_SESSION_ID"),Process.GetCurrentProcess().Id,Stopwatch.Frequency,PublicEngineEKeyboard.Create,Stopwatch.GetTimestamp);
             var inputType=Type.GetType("UnityEngine.Input, UnityEngine.InputLegacyModule",false) ??
                 Type.GetType("UnityEngine.Input, UnityEngine.InputModule",false) ?? Type.GetType("UnityEngine.Input, UnityEngine",false);
-            if (inputType!=null) getKeyDown=inputType.GetMethod("GetKeyDown",new[] { typeof(string) });
+            if (inputType!=null)
+            {
+                var getKeyDownMethod=inputType.GetMethod("GetKeyDown",new[] { typeof(string) });
+                if (getKeyDownMethod!=null)
+                    getKeyDown=Delegate.CreateDelegate(typeof(Func<string, bool>),getKeyDownMethod,false) as Func<string, bool>;
+            }
             if(Config.Bind("Compatibility","OuterWildsDestroyedCloudGuard",false,
                 "Outer Wilds test build only. Skip QuantumMoon.OnDisable when its detached cloud has already been destroyed.").Value)
             {
@@ -1751,7 +1757,7 @@ public partial class Injector : BaseUnityPlugin
         }
         skippedSkewedPairs=0;
         pendingCamera=selection;
-        if (overlays!=null && overlays.UnexpectedGeometryChanges>0) Report("UI_RENDER_STATE_CHANGED count="+overlays.UnexpectedGeometryChanges+"; inspect appliedEyes/afterRenderEyes before claiming UI stereo correctness.");
+        if (overlays!=null && overlays.UnexpectedGeometryChanges>0 && ReportDue()) Report("UI_RENDER_STATE_CHANGED count="+overlays.UnexpectedGeometryChanges+"; inspect appliedEyes/afterRenderEyes before claiming UI stereo correctness.");
         if(measurePair) pairTiming.Restored=Stopwatch.GetTimestamp();
         // Unity may recreate a texture in place during Camera.Render. A new
         // native resource must never inherit the pose of the previous pair.
@@ -1841,8 +1847,9 @@ public partial class Injector : BaseUnityPlugin
                 " diagnosticsMs="+Number((diagnosticEndTicks-readEndTicks)*ms)+
                 " enqueueMs="+Number((Stopwatch.GetTimestamp()-diagnosticEndTicks)*ms));
         }
-        Report("VR_FRAME rendered="+rendered+" submitted="+submittedPairs+" frame="+frameId+" generation="+generation+
-            (overlays==null?"":" uiOverlayRoots="+overlays.SelectedCount+" uiPlane="+overlays.PlaneDistance+" excludedUILayers="+(overlays.OverlayLayerMask & ~overlays.AppliedMask)));
+        if (ReportDue())
+            Report("VR_FRAME rendered="+rendered+" submitted="+submittedPairs+" frame="+frameId+" generation="+generation+
+                (overlays==null?"":" uiOverlayRoots="+overlays.SelectedCount+" uiPlane="+overlays.PlaneDistance+" excludedUILayers="+(overlays.OverlayLayerMask & ~overlays.AppliedMask)));
         }
         finally
         {
@@ -1885,7 +1892,7 @@ public partial class Injector : BaseUnityPlugin
         else
         {
             trackingDiagnostic="tracking: HMD pose is invalid or disconnected; reacquiring for up to five seconds. Eye rendering, submission and recenter are suspended.";
-            Report("TRACKING_REACQUIRING generation="+generation+" frame="+frameId);
+            if (ReportDue()) Report("TRACKING_REACQUIRING generation="+generation+" frame="+frameId);
         }
         if (session!=null) session.LastError=trackingDiagnostic;
         Publish(firstReport || disposition==PoseCallbackDisposition.PauseTracking);
@@ -1999,6 +2006,10 @@ public partial class Injector : BaseUnityPlugin
     {
         if (Time.realtimeSinceStartup-phaseStarted>5) throw new TimeoutException("Native render callback did not acknowledge frame "+frameId+"; restart the game if drain cannot complete.");
     }
+    bool ReportDue()
+    {
+        return Time.realtimeSinceStartup>=nextReport;
+    }
     void Report(string text)
     {
         if (Time.realtimeSinceStartup<nextReport) return;
@@ -2008,7 +2019,16 @@ public partial class Injector : BaseUnityPlugin
     {
         if(viewport!=null) return viewport.Find();
         Camera camera=Camera.main;
-        return CameraLifetime.DesktopCandidate(camera) ? camera : CameraLifetime.Fallback(Camera.allCameras);
+        if (CameraLifetime.DesktopCandidate(camera)) return camera;
+        int count=Camera.allCamerasCount;
+        if (count<=0) return null;
+        if (count>fallbackCameras.Length) fallbackCameras=new Camera[count];
+        try
+        {
+            count=Camera.GetAllCameras(fallbackCameras);
+            return CameraLifetime.Fallback(fallbackCameras,count);
+        }
+        finally { Array.Clear(fallbackCameras,0,fallbackCameras.Length); }
     }
     static Position Position(Vector3 v) { return new Position(v.x,v.y,v.z); }
     static Orientation Rotation(Quaternion q) { return new Orientation(q.x,q.y,q.z,q.w); }
@@ -2074,7 +2094,7 @@ public partial class Injector : BaseUnityPlugin
     bool KeyPressed(string key)
     {
         if (getKeyDown==null) return false;
-        try { return (bool)getKeyDown.Invoke(null,new object[] {key}); }
+        try { return getKeyDown(key); }
         catch { getKeyDown=null; Logger.LogWarning("Legacy keyboard toggle is unavailable; use the session interface."); return false; }
     }
     void AcquireBackground() { if (!ownsBackground) { oldBackground=Application.runInBackground; Application.runInBackground=true; ownsBackground=true; } }

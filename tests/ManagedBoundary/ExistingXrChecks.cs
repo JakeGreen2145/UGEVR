@@ -73,6 +73,11 @@ internal static class ExistingXrChecks
         body.Emit(OpCodes.Ret);
         var modern = settings.CreateType();
         ExistingXr.RequireInactive(); // Modern inactive plus the obsolete throwing alias.
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++) ExistingXr.RequireInactive();
+        long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+        if (allocAfter != allocBefore)
+            throw new Exception("ExistingXr.RequireInactive allocated " + (allocAfter - allocBefore) + " bytes in hot path.");
         modern.GetField("Active").SetValue(null,true);
         try { ExistingXr.RequireInactive(); }
         catch (InvalidOperationException error) when (error.InnerException == null &&
