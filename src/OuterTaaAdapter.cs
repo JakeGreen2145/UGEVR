@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -14,7 +15,8 @@ namespace Ugevr
         readonly Type type;
         readonly FieldInfo slot,texture,reset;
         readonly FieldInfo smaa,fxaa,profile;
-        readonly PropertyInfo active;
+        readonly PropertyInfo active,smaaActive,fxaaActive;
+        readonly List<Component> componentScratch=new List<Component>(4);
         readonly StereoTaaHistory history;
         ulong lastFrame,historyPairs;
         Behaviour observed;
@@ -38,17 +40,26 @@ namespace Ugevr
             texture=slot.FieldType.GetField("m_HistoryTexture",flags);
             reset=slot.FieldType.GetField("m_ResetHistory",flags);
             active=slot.FieldType.GetProperty("active");
+            smaaActive=smaa==null?null:smaa.FieldType.GetProperty("active");
+            fxaaActive=fxaa==null?null:fxaa.FieldType.GetProperty("active");
         }
 
         public StereoTaaHistory Select(Camera camera,ulong generation,ulong frame,int width,int height)
         {
             Behaviour selected=null;
-            foreach(Behaviour candidate in camera.GetComponents(type))
+            componentScratch.Clear();
+            try
             {
-                if(candidate==null || !candidate.isActiveAndEnabled) continue;
-                if(selected!=null) throw new InvalidOperationException("Multiple post-processing owners on the selected camera.");
-                selected=candidate;
+                camera.GetComponents(type,componentScratch);
+                for(int i=0;i<componentScratch.Count;i++)
+                {
+                    var candidate=componentScratch[i] as Behaviour;
+                    if(candidate==null || !candidate.isActiveAndEnabled) continue;
+                    if(selected!=null) throw new InvalidOperationException("Multiple post-processing owners on the selected camera.");
+                    selected=candidate;
+                }
             }
+            finally { componentScratch.Clear(); }
             left=right=null;
             isolated=false;
             observed=selected;
@@ -66,10 +77,10 @@ namespace Ugevr
             return history;
         }
 
-        bool Enabled(FieldInfo field)
+        bool Enabled(FieldInfo field,PropertyInfo activeProperty)
         {
             var value=field.GetValue(observed);
-            return value!=null && (bool)field.FieldType.GetProperty("active").GetValue(value,null);
+            return value!=null && activeProperty!=null && (bool)activeProperty.GetValue(value,null);
         }
 
         // Capture-only. Read the retained effect flags before restoring the
@@ -81,7 +92,7 @@ namespace Ugevr
             {
                 if(observed!=null && observed.isActiveAndEnabled && (UnityEngine.Object)profile.GetValue(observed)!=null)
                 {
-                    bool temporal=Enabled(slot),spatial=Enabled(smaa),fast=Enabled(fxaa);
+                    bool temporal=Enabled(slot,active),spatial=Enabled(smaa,smaaActive),fast=Enabled(fxaa,fxaaActive);
                     method=(temporal && (spatial || fast)) || (spatial && fast) ? "ambiguous" :
                         temporal?"taa":spatial?"smaa":fast?"fxaa":"none";
                 }

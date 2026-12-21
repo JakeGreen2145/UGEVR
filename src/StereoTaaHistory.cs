@@ -14,6 +14,7 @@ namespace Ugevr
         readonly RenderTexture[] retained=new RenderTexture[2];
         readonly int[] samples=new int[2];
         readonly Func<Vector2,Matrix4x4> jitter;
+        readonly Camera.CameraCallback observeCallback;
         object owner,desktop;
         Camera camera;
         ulong generation;
@@ -46,6 +47,7 @@ namespace Ugevr
                type.GetConstructor(Type.EmptyTypes)==null || slot.IsInitOnly || project.IsInitOnly)
                 throw new InvalidOperationException("Unsupported temporal component lifetime.");
             jitter=Project;
+            observeCallback=Observe;
         }
 
         // A verified eye can still lose its GPU allocation or have its
@@ -149,7 +151,7 @@ namespace Ugevr
             {
                 slot.SetValue(owner,eyes[next]);
                 project.SetValue(owner,jitter);
-                Camera.onPreRender+=Observe;
+                Camera.onPreRender+=observeCallback;
                 return new Pass(this);
             }
             catch { EndEye(); throw; }
@@ -174,7 +176,7 @@ namespace Ugevr
 
         void EndEye()
         {
-            Camera.onPreRender-=Observe;
+            Camera.onPreRender-=observeCallback;
             previousTexture=null;
             try
             {
