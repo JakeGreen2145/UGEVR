@@ -23,7 +23,9 @@ SRP = re.compile(r"pipeline=(URP|HDRP) generation=(\d+) nativeFrame=(\d+) displa
 def replay(raw, pipeline):
     require(pipeline in PIPELINES and 0 < len(raw) <= LOG_LIMIT, "invalid route or log size")
     rows = [row.removesuffix(" ") for row in raw.decode("utf-8-sig").splitlines()]
-    require(not any(row.startswith(("UGEVR_STEAMXR_D3D12 REFUSED ", "UGEVR_STEAMXR_D3D12 HELD "))
+    require(not any(row.startswith(("UGEVR_STEAMXR_D3D12 REFUSED ", "UGEVR_STEAMXR_D3D12 HELD ",
+                                    "UGEVR_STEAMXR_D3D12 SRP_RENDER_FAILED ", "UGEVR_STEAMXR_D3D12 SRP_RENDER_REFUSED ",
+                                    "UGEVR_STEAMXR_D3D12 SRP_RETIREMENT_UNCONFIRMED "))
                     for row in rows), "player failed")
     trace = [row for row in rows if row.startswith(("UGEVR_DIRECT_SIMULATOR host=", SUBMIT, EYE,
                                                     "UGEVR_STEAMXR DRAINED "))]

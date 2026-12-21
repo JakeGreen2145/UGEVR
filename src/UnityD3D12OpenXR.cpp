@@ -14,10 +14,14 @@ struct Source final : openxr::D3D12StereoSource {
 bool XRState::Prepare(XRStep next, const openxr::Frame* frame, const Texture* eyes) noexcept {
     const auto& f = report.frame;
     switch (next) {
+    case XRStep::StartSteamSrp:
     case XRStep::StartSteam:
     case XRStep::Start:
         if (report.phase != XRPhase::Idle) return false;
-        if (next == XRStep::StartSteam) steam.emplace();
+        if (next == XRStep::StartSteam || next == XRStep::StartSteamSrp) {
+            steam.emplace();
+            steam->srp = next == XRStep::StartSteamSrp;
+        }
         report.failure = report.release = report.end = report.destroyColor = report.destroySpace =
             report.destroySession = report.destroyInstance = absent;
         break;
@@ -35,8 +39,16 @@ bool XRState::Prepare(XRStep next, const openxr::Frame* frame, const Texture* ey
     case XRStep::Fence:
         if (report.phase != XRPhase::Copying) return false;
         break;
+    case XRStep::PrepareSteamSrp:
+        if (!steam || !steam->srp || report.phase != XRPhase::Predicted) return false;
+        break;
+    case XRStep::AdoptSteamSrp:
+        if (!steam || !steam->srp || report.phase != XRPhase::RenderingSrp || steam->producer ||
+            !frame || frame->generation != f.generation || frame->number != f.number || frame->displayTime != f.displayTime ||
+            !eyes || !eyes[0].resource || !eyes[1].resource) return false;
+        break;
     case XRStep::ProduceSteam:
-        if (!steam || report.phase != XRPhase::Predicted || steam->producer) return false;
+        if (!steam || steam->srp || report.phase != XRPhase::Predicted || steam->producer) return false;
         break;
     case XRStep::SubmitSteam:
         if (!steam || report.phase != XRPhase::Producing || !steam->producer) return false;
@@ -110,12 +122,12 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
     }
     auto* queue = adapter->Queue();
     const Texture eyes[]{pair.left, pair.right};
-    if (!host.access(host.context, queue, report.frame, step == XRStep::Finish ? eyes : nullptr)) {
+    if (!host.access(host.context, queue, report.frame, (step == XRStep::Finish || step == XRStep::AdoptSteamSrp) ? eyes : nullptr)) {
         report.transfer = Result::InvalidState;
         return Stop();
     }
 
-    if (step == XRStep::Start || step == XRStep::StartSteam) {
+    if (step == XRStep::Start || step == XRStep::StartSteam || step == XRStep::StartSteamSrp) {
         try {
             sessionQueue = queue;
             instance.emplace(counter);
@@ -130,7 +142,7 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         report.height = instance->Status().height;
         report.phase = XRPhase::Waiting;
     }
-    if (step == XRStep::Start || step == XRStep::StartSteam || step == XRStep::Predict) {
+    if (step == XRStep::Start || step == XRStep::StartSteam || step == XRStep::StartSteamSrp || step == XRStep::Predict) {
         // Never predict across an unobserved LOCAL change or loss event.
         unsigned budget = 16;
         while (budget && instance->Poll()) --budget;
@@ -146,7 +158,7 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         if (!session->generation) return;
         report.frame.generation = session->generation;
         report.phase = XRPhase::Ready;
-        if (step == XRStep::Start || step == XRStep::StartSteam) return;
+        if (step == XRStep::Start || step == XRStep::StartSteam || step == XRStep::StartSteamSrp) return;
         std::array<XrView, 2> views{};
         bool tracked = false;
         auto p = instance->Predict(session->generation, number, views, steam ? &tracked : nullptr);
@@ -166,8 +178,8 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
                 if (empty.protocol.teardownRequired) return Stop();
             } else report.phase = XRPhase::Predicted;
         }
-    } else if (step == XRStep::ProduceSteam) {
-        if (steam->focused) {
+    } else if (step == XRStep::ProduceSteam || step == XRStep::PrepareSteamSrp || step == XRStep::AdoptSteamSrp) {
+        if (step != XRStep::AdoptSteamSrp && steam->focused) {
             const auto result = instance->SampleInput(report.frame);
             if (result != XR_SUCCESS && result != XR_SESSION_NOT_FOCUSED) {
                 instance->FailInput(report.frame, result);
@@ -175,6 +187,16 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
                 report.failure = result;
                 return Stop();
             }
+        }
+        if (step != XRStep::AdoptSteamSrp) {
+            const auto origin = steam->Locate(report);
+            steam->status.originX = origin.x;
+            steam->status.originY = origin.y;
+            steam->status.originZ = origin.z;
+        }
+        if (step == XRStep::PrepareSteamSrp) {
+            report.phase = XRPhase::RenderingSrp;
+            return;
         }
         auto* api = adapter->V7();
         if (!api || !api->GetFrameFence || !api->GetNextFrameFenceValue || !api->ExecuteCommandList) return Stop();
@@ -186,7 +208,12 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         recorder.fence = api->GetFrameFence();
         recorder.frame = report;
         recorder.format = static_cast<DXGI_FORMAT>(steam->status.format);
-        recorder.origin = steam->Locate(report);
+        recorder.origin = {steam->status.originX, steam->status.originY, steam->status.originZ};
+        if (step == XRStep::AdoptSteamSrp) {
+            recorder.external = true;
+            recorder.eyes[0] = pair.left.resource;
+            recorder.eyes[1] = pair.right.resource;
+        }
         recorder.green = steam->status.recentered && steam->status.released;
         if (steam->producer->Start() != ProducerState::Pending) return Stop();
         report.phase = XRPhase::Producing;

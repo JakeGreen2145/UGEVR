@@ -165,7 +165,7 @@ RenderRequest UNITY_INTERFACE_API UgevrD3D12XR(uint64_t generation, XRStep step,
     std::lock_guard lock(mutex);
     if (status.eventId < 0 || status.callbackOutstanding || status.inFlight ||
         status.retirementRequired || lastToken == UINTPTR_MAX) return {};
-    if (step == XRStep::Start || step == XRStep::StartSteam) {
+    if (step == XRStep::Start || step == XRStep::StartSteam || step == XRStep::StartSteamSrp) {
         if (stopped || !generation || generation != status.generation || status.ownerPending ||
             !host || !host->get || !host->destroy || !host->access || !host->joined) return {};
         xr.emplace(generation, *host);
@@ -174,7 +174,7 @@ RenderRequest UNITY_INTERFACE_API UgevrD3D12XR(uint64_t generation, XRStep step,
     if (!xr || xr->generation != generation || !xr->Prepare(step, frame, eyes)) return {};
     auto& next = ticket.emplace();
     next.generation = generation;
-    if (step == XRStep::Finish) {
+    if (step == XRStep::Finish || step == XRStep::AdoptSteamSrp) {
         next.pair.left = eyes[0];
         next.pair.right = eyes[1];
         next.resources[0] = eyes[0].resource;

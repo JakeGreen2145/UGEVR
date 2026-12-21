@@ -4,8 +4,8 @@
 
 namespace ugevr::d3d12 {
 
-enum class XRStep { Start, Predict, Finish, Fence, Stop, StartSteam, ProduceSteam, SubmitSteam, ExitSteam, PollSteamExit };
-enum class XRPhase { Idle, Waiting, Ready, Predicted, Copying, Closing, Closed, Producing, Exiting };
+enum class XRStep { Start, Predict, Finish, Fence, Stop, StartSteam, ProduceSteam, SubmitSteam, ExitSteam, PollSteamExit, StartSteamSrp, PrepareSteamSrp, AdoptSteamSrp };
+enum class XRPhase { Idle, Waiting, Ready, Predicted, Copying, Closing, Closed, Producing, Exiting, RenderingSrp };
 
 // The host owns dispatch and attests exclusive queue access and the exact
 // producer resources/states in the configured Unity event. No reentry.
@@ -25,6 +25,7 @@ struct SteamXRStatus {
     uint32_t active{}, moved{}, recentered{}, released{};
     int32_t format{}, state{}, destroyInput{}, endSession{};
     uint32_t positionTracked{};
+    float originX{}, originY{}, originZ{};
 };
 
 struct XRStatus {

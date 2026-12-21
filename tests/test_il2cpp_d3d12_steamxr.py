@@ -43,3 +43,9 @@ class D3D12SteamXRReplay(unittest.TestCase):
                          (b"release=0", b"release=-1"), (b"end=0", b"end=-1")):
             with self.subTest(field=old), self.assertRaises(ValueError):
                 replay(log.replace(old, new, 1), "Built-in")
+
+    def test_srp_failure_cannot_be_promoted_by_success_rows(self):
+        log = original("HDRP").replace(DRAIN.encode(),
+            b"UGEVR_STEAMXR_D3D12 SRP_RENDER_FAILED second eye failed\n" + DRAIN.encode())
+        with self.assertRaisesRegex(ValueError, "player failed"):
+            replay(log, "HDRP")
