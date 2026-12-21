@@ -73,7 +73,7 @@ internal static partial class Program
 
     private static async Task<int> Launch(Options o)
     {
-        o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config", "expected-adapter-sha256", "snapshot-camera");
+        o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config", "expected-adapter-sha256", "snapshot-camera", "expected-profile-sha256");
         bool waitForRender = o.Boolean("wait-for-render", false);
         if (o.All("game-arg").Any(arg => arg.StartsWith("-ugevrOpenXR", StringComparison.OrdinalIgnoreCase)
             || arg.Equals("-ugevrDepth", StringComparison.OrdinalIgnoreCase)
@@ -144,6 +144,9 @@ internal static partial class Program
             SetTracking("CameraPreset2", "40,0,-80");
             SetTracking("CameraPreset3", "-30,25,50");
         }
+        if (o.Has("expected-profile-sha256") && (!o.Has("game-id") || !o.Has("storage-root") ||
+            !ProfileStore.ValidHash(o.Required("expected-profile-sha256"))))
+            throw new ArgumentException("A reviewed profile digest requires a valid digest, game ID and profile store.");
         if (o.Has("game-id") || o.Has("storage-root") || o.Has("session-config"))
         {
             var store = new ProfileStore(o.Required("storage-root"), o.Required("game-id"));
@@ -155,6 +158,13 @@ internal static partial class Program
                 throw new ArgumentException("Profile game ID conflicts with --steam-app-id.");
             string? overlay = o.Has("session-config") ? o.Required("session-config") : null;
             var profile = store.Resolve(overlay, launch["executable_sha256"]);
+            if (o.Has("expected-profile-sha256"))
+            {
+                var actual = profile.LaunchDigest(store.GameId, launch["executable_sha256"]);
+                if (o.Required("expected-profile-sha256") != actual)
+                    throw new InvalidOperationException("The launch profile changed. Review the effective settings before launching.");
+                launch["launch_profile_sha256"] = actual;
+            }
             launch["profile_binding"] = ProfileBinding(store, overlay);
             launch["profile_game_id"] = store.GameId;
             launch["profile_global_revision"] = Number(profile.GlobalRevision);

@@ -215,16 +215,20 @@ internal static partial class Program
                     sessionDirectory = null;
                 }
                 var directory = Path.Combine(DataRoot, "sessions", Guid.NewGuid().ToString("D"));
-                var arguments = new[] { "--exe", game.Executable, "--session-dir", directory, "--prepared", "true",
-                    "--game-id", game.GameId, "--storage-root", Path.Combine(DataRoot, "profiles"), "--wait-for-render", "true" };
-                int result = await Launch(arguments, retry: false, approvePrepared: executable =>
+                var profilesRoot = Path.Combine(DataRoot, "profiles");
+                var arguments = DesktopLaunchReview.Arguments(game, directory, profilesRoot);
+                int result = await Launch(arguments, retry: false, approvePrepared: (executable, build, diagnostics) =>
                 {
-                    if (IsDisposed || MessageBox.Show(this,
-                        $"Launch {Display(executable)} using its installed VR files and saved game profile?",
-                        "Review prepared player", MessageBoxButtons.OKCancel, MessageBoxIcon.Question,
-                        MessageBoxDefaultButton.Button2) != DialogResult.OK) return false;
+                    if (IsDisposed) return null;
+                    var resolved = DesktopLaunchReview.Resolve(profilesRoot, game, build);
+                    using var review = new DesktopLaunchDialog(executable, resolved, diagnostics);
+                    if (review.ShowDialog(this) != DialogResult.OK) return null;
+                    if (!DesktopLaunchReview.Matches(resolved, DesktopLaunchReview.Resolve(profilesRoot, game, build)))
+                        throw new IOException("The profile changed during review. Reopen Launch in VR.");
+                    ProfileStore.CheckPath(profilesRoot);
+                    Directory.CreateDirectory(profilesRoot);
                     sessionDirectory = directory;
-                    return true;
+                    return resolved.LaunchDigest(game.GameId, build);
                 });
                 if (IsDisposed) return;
                 ShowSelection(result == 0 ? "VR session is rendering." : result == 2 && sessionDirectory == null

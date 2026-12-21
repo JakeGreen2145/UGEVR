@@ -69,7 +69,11 @@ internal static partial class Program
                 bool rendering = Get("rendering_active") == "true";
                 bool connected = trusted && Get("runtime_ready") == "true";
                 string state = rendering && connected ? "VR rendering" : connected ? "VR connected" :
-                    Get("state") == "active" ? "VR disconnected" : "Session " + Display(Get("state"));
+                    trusted && !connected
+                        ? "VR disconnected · Check the headset connection, then wait for the session to reconnect."
+                        : Get("state") == "active"
+                            ? "VR status unavailable · Check the injector connection and session log."
+                            : "Session " + Display(Get("state"));
                 if (connected && Get("state") == "active" &&
                     long.TryParse(Get("acknowledged_revision"), out var revision) && revision >= 0 &&
                     Get("acknowledged_revision") == Get("last_command_revision"))
