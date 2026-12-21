@@ -92,6 +92,15 @@ private:
     State state = State::Idle;
 };
 
+// Used under the owner lock. A failed release leaves shutdown uncalled;
+// once shutdown is attempted the owner remains terminal even on refusal.
+template<class Current, class Release, class Shutdown>
+bool CloseOpenVRPeer(bool& closing, Current current, Release release, Shutdown shutdown) noexcept {
+    if (closing || !current() || !release() || !current()) return false;
+    closing = true;
+    return shutdown();
+}
+
 // Finite one-frame transport. Keep the native owner and all textures alive on
 // uncertain cleanup. A restart needs a fresh admitted peer and frame owner.
 class OpenVRD3D12LiveOwner final {
@@ -191,8 +200,7 @@ public:
             (outcome.status != SubmissionStatus::Submitted && outcome.status != SubmissionStatus::Rejected) ||
             !finalTicket || !JoinedLocked(finalTicket) || !IsCurrent() ||
             !proof.shutdown || !proof.consumerRetired) return false;
-        closing = true;
-        if (!proof.shutdown(proof.context)) return false;
+        if (!ClosePeer()) return false;
         return retirement.AfterShutdown(frame, device.Get(), queue.Get());
     }
 
@@ -204,8 +212,7 @@ public:
             !proof.noSubmitAndDrained || !JoinedLocked(finalTicket) ||
             !Abortable(frame, outcome, finalTicket) ||
             !proof.noSubmitAndDrained(proof.context, frame)) return false;
-        closing = true;
-        return proof.shutdown(proof.context);
+        return ClosePeer();
     }
 
     static bool Abortable(OpenVRFrame frame, const OpenVROutcome* outcome, const void* ticket) noexcept {
@@ -218,6 +225,12 @@ public:
     }
 
 private:
+    bool ClosePeer() noexcept {
+        return CloseOpenVRPeer(closing, [this] { return IsCurrent(); },
+            [this] { return mirror.ReleaseUnqueued(compositor); },
+            [this] { return proof.shutdown(proof.context); });
+    }
+
     bool IsCurrent() const noexcept {
         return compositor && device && queue && MatchesLocalOpenVRScene(scene) && proof.current && proof.current(proof.context, compositor);
     }

@@ -57,18 +57,19 @@ public:
     bool Arm(OpenVRObserverTags& tags) noexcept {
         if (armed || scored || !Current() || !authority.submitted || !tags.Claim(scene, source)) return false;
         if (!mirror.Prepare(*compositor, adapter, scene.pid, scene.created, source, true) ||
-            !mirror.Snapshot(beforeSubmit)) return false;
+            !mirror.Snapshot(beforeSubmit) || !beforeSubmit) return false;
         armed = true;
         armedAt = std::chrono::steady_clock::now();
         return true;
     }
 
     Result Score(const OpenVRSubmitDigest& digest) noexcept {
-        if (!armed || scored || !Current() ||
+        if (scored) return Result::Refused;
+        scored = true;
+        if (!armed || !Current() ||
             std::chrono::steady_clock::now() - armedAt >= std::chrono::seconds(5) ||
             std::none_of(digest.begin(), digest.end(), [](uint8_t value) { return value != 0; }) ||
             !authority.submitted(authority.context, scene, source, digest)) return Result::Refused;
-        scored = true;
         original = digest;
         armToScoreUs = std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - armedAt).count();
@@ -92,7 +93,10 @@ public:
         return result;
     }
 
-    bool CanClose() const noexcept { return !custody.Observing() && (!armed || Current()); }
+    bool CloseMirror() noexcept {
+        if (custody.Observing() || (mirror.HasViews() && !Current())) return false;
+        return mirror.ReleaseUnqueued(compositor);
+    }
 
     bool Reconcile() noexcept {
         if (!custody.Observing()) return true;

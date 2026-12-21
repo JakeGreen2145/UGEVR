@@ -44,6 +44,8 @@ public:
                  uint64_t processCreated, OpenVRFrame source) noexcept;
     Result StartPrepared(uint32_t priorPresent, PresentLookup lookup, void* lookupContext) noexcept;
     Result Finish(Evidence& evidence) noexcept;
+    bool HasViews() const noexcept { return runtime != nullptr; }
+    bool ReleaseUnqueued(vr::IVRCompositor* confirmed) noexcept;
     void InvalidateEvidence() noexcept { uncertain = true; }
 
     static bool MatchPixels(OpenVRFrame source, const Evidence& evidence) noexcept {

@@ -31,11 +31,9 @@ void CopyMirrorRgbaRow(const uint8_t* input, uint8_t* output, unsigned width, bo
 }
 
 OpenVRD3D12Mirror::~OpenVRD3D12Mirror() {
-    if (!copied) {
-        Release();
-        return;
-    }
-    // Pending or uncertain GPU use cannot be safely freed. The admitted
+    if (!runtime) return;
+    // Implicit destruction cannot attest that a retained compositor is live,
+    // even if no GPU copy was queued. Preserve unresolved custody. The admitted
     // host must keep the observer and runtime alive through explicit Finish.
     (void)device.Detach();
     (void)context.Detach();
@@ -211,6 +209,12 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
     if (!accepted) return Result::Refused;
     evidence = std::move(captured);
     return Result::Complete;
+}
+
+bool OpenVRD3D12Mirror::ReleaseUnqueued(vr::IVRCompositor* confirmed) noexcept {
+    if (copied || (runtime && runtime != confirmed)) return false;
+    Release();
+    return true;
 }
 
 void OpenVRD3D12Mirror::Release() noexcept {

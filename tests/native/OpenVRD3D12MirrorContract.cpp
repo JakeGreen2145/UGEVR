@@ -97,5 +97,26 @@ int main() {
     OpenVRIndependentPresenter::Association association{};
     if (unadmitted.Arm(tags) || unadmitted.Score({}) != OpenVRIndependentPresenter::Result::Refused ||
         unadmitted.Read(association) != OpenVRIndependentPresenter::Result::Refused) return 22;
-    std::puts("Spatial stereo/generation markers, abort eligibility unarmed lifecycle refusals and row conversion and observer admission passed.");
+    for (unsigned path = 0; path < 4; ++path) {
+        // Successful and partial submit, empty-ledger abort, prequeue refusal:
+        // each terminal path runs this exact close gate before runtime shutdown.
+        bool closing = false, views = path >= 2;
+        unsigned releaseCalls = 0, shutdownCalls = 0;
+        auto current = [] { return true; };
+        auto release = [&] { ++releaseCalls; views = false; return true; };
+        auto closeRuntime = [&] { ++shutdownCalls; return !views; };
+        if (!CloseOpenVRPeer(closing, current, release, closeRuntime) || !closing || views ||
+            releaseCalls != 1 || shutdownCalls != 1 ||
+            CloseOpenVRPeer(closing, current, release, closeRuntime)) return 23;
+    }
+    bool closing = false;
+    unsigned releases = 0, shutdowns = 0, checks = 0;
+    auto release = [&] { ++releases; return false; };
+    auto shutdownPeer = [&] { ++shutdowns; return true; };
+    if (CloseOpenVRPeer(closing, [] { return false; }, release, shutdownPeer) || releases || shutdowns) return 24;
+    if (CloseOpenVRPeer(closing, [] { return true; }, release, shutdownPeer) ||
+        releases != 1 || shutdowns || closing) return 25;
+    if (CloseOpenVRPeer(closing, [&] { return ++checks == 1; }, [] { return true; }, shutdownPeer) ||
+        shutdowns || closing || checks != 2) return 26;
+    std::puts("Spatial stereo/generation markers, abort eligibility unarmed lifecycle refusals and row conversion observer admission and prearmed close ordering passed.");
 }
