@@ -16,6 +16,7 @@ void Check(bool cond, const char* msg) {
 
 int gRealDataCalls = 0;
 int gRealBufferCalls = 0;
+std::vector<RAWINPUT> gFakePhysicalBuffer;
 
 UINT WINAPI FakeGetRawInputData(HRAWINPUT, UINT, LPVOID, PUINT pcbSize, UINT) {
     gRealDataCalls++;
@@ -23,10 +24,27 @@ UINT WINAPI FakeGetRawInputData(HRAWINPUT, UINT, LPVOID, PUINT pcbSize, UINT) {
     return 0;
 }
 
-UINT WINAPI FakeGetRawInputBuffer(PRAWINPUT, PUINT pcbSize, UINT) {
+UINT WINAPI FakeGetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSizeHeader) {
     gRealBufferCalls++;
-    if (pcbSize) *pcbSize = 0;
-    return 0;
+    if (!pcbSize || cbSizeHeader != sizeof(RAWINPUTHEADER)) return static_cast<UINT>(-1);
+    constexpr size_t align = sizeof(void*);
+    constexpr size_t stride = (sizeof(RAWINPUT) + align - 1u) & ~(align - 1u);
+    if (!pData) {
+        *pcbSize = static_cast<UINT>(gFakePhysicalBuffer.size() * stride);
+        return 0;
+    }
+    if (gFakePhysicalBuffer.empty()) return 0;
+    UINT count = 0;
+    size_t offset = 0;
+    auto* dst = reinterpret_cast<BYTE*>(pData);
+    while (!gFakePhysicalBuffer.empty() && offset + stride <= *pcbSize) {
+        std::memset(dst + offset, 0, stride);
+        std::memcpy(dst + offset, &gFakePhysicalBuffer.front(), sizeof(RAWINPUT));
+        gFakePhysicalBuffer.erase(gFakePhysicalBuffer.begin());
+        offset += stride;
+        count++;
+    }
+    return count;
 }
 
 RealRawInputDispatch MakeFakeDispatch() {
@@ -158,12 +176,133 @@ void TestKeyboardMouseButtonsAndStuckReleaseOnDisconnectAnd6Dof() {
     Check(sawWUp && sawEUp, "Synthetic RI_KEY_BREAK emitted for W and E on disconnect");
 }
 
+void TestQueueOverflowPreservesReleaseEvents() {
+    gFakePhysicalBuffer.clear();
+    RawInputFallbackConfig cfg{};
+    cfg.turnMode = RawInputTurnMode::Smooth;
+    cfg.stickDeadzone = 0.0f;
+    cfg.smoothYawDotsPerSec = 100.0f;
+    NativeRawInputFallback raw(cfg, MakeFakeDispatch());
+
+    // 1. Press W and LMB, then consume those press events (simulating game already saw them).
+    RawInputVrSnapshot snap{};
+    snap.left.connected = true;
+    snap.left.thumbstickY = 1.0f; // W down
+    snap.right.connected = true;
+    snap.right.trigger = 1.0f;    // LMB down
+    raw.UpdateVrState(snap);
+    while (HRAWINPUT h = raw.PopSyntheticHandle()) {
+        RAWINPUT ri{};
+        UINT sz = sizeof(ri);
+        Check(raw.GetRawInputData(h, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) == sizeof(ri), "Consume initial press");
+    }
+
+    // 2. Release W and LMB -> queues W key-up and LMB button-up.
+    snap.left.thumbstickY = 0.0f;
+    snap.right.trigger = 0.0f;
+    raw.UpdateVrState(snap);
+
+    // 3. Flood queue past kMaxQueuedEvents with alternating non-release press/move traffic.
+    for (size_t i = 0; i < NativeRawInputFallback::kMaxQueuedEvents + 32; ++i) {
+        snap.right.thumbstickX = 1.0f;
+        snap.deltaSeconds = 0.1f;
+        snap.left.primaryButton = (i % 2 == 0); // alternates E press/release to force non-coalesced events
+        raw.UpdateVrState(snap);
+    }
+
+    // 4. Drain queue and prove BOTH the original W key-up and LMB button-up survived overflow!
+    bool sawWRelease = false;
+    bool sawLmbRelease = false;
+    while (HRAWINPUT h = raw.PopSyntheticHandle()) {
+        RAWINPUT ri{};
+        UINT sz = sizeof(ri);
+        Check(raw.GetRawInputData(h, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) == sizeof(ri), "Drain overflow queue");
+        if (ri.header.dwType == RIM_TYPEKEYBOARD && ri.data.keyboard.VKey == 'W' &&
+            (ri.data.keyboard.Flags & RI_KEY_BREAK)) {
+            sawWRelease = true;
+        }
+        if (ri.header.dwType == RIM_TYPEMOUSE &&
+            (ri.data.mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_UP)) {
+            sawLmbRelease = true;
+        }
+    }
+    Check(sawWRelease && sawLmbRelease, "Queue overflow preserved W key-up and LMB button-up release events");
+}
+
+void TestGetRawInputBufferFairPhysicalInterleaving() {
+    gFakePhysicalBuffer.clear();
+    RawInputFallbackConfig cfg{};
+    cfg.turnMode = RawInputTurnMode::Snap;
+    cfg.snapTurnDots = 50;
+    NativeRawInputFallback raw(cfg, MakeFakeDispatch());
+
+    // Queue synthetic VR events (W down, E down, snap right) AND physical mouse events.
+    RawInputVrSnapshot snap{};
+    snap.left.connected = true;
+    snap.left.thumbstickY = 1.0f;   // W down
+    snap.left.primaryButton = true; // E down
+    snap.right.connected = true;
+    snap.right.thumbstickX = 0.9f;  // snap +50
+    raw.UpdateVrState(snap);
+
+    RAWINPUT physEv{};
+    physEv.header.dwType = RIM_TYPEMOUSE;
+    physEv.header.dwSize = static_cast<DWORD>(sizeof(RAWINPUT));
+    physEv.header.hDevice = reinterpret_cast<HANDLE>(uintptr_t{0x9999u});
+    physEv.data.mouse.usFlags = MOUSE_MOVE_RELATIVE;
+    physEv.data.mouse.lLastX = 777; // physical sentinel
+    gFakePhysicalBuffer.push_back(physEv);
+    gFakePhysicalBuffer.push_back(physEv);
+
+    // 1. Even with a 1-record buffer while synthetic queue is non-empty, round-robin
+    //    must deliver physical input without starvation!
+    constexpr size_t align = sizeof(void*);
+    constexpr size_t stride = (sizeof(RAWINPUT) + align - 1u) & ~(align - 1u);
+    std::vector<BYTE> oneSlot(stride);
+    bool sawPhysInSingleSlot = false;
+    bool sawSynthInSingleSlot = false;
+    for (int i = 0; i < 4; ++i) {
+        UINT sz = static_cast<UINT>(oneSlot.size());
+        const UINT n = raw.GetRawInputBuffer(reinterpret_cast<PRAWINPUT>(oneSlot.data()), &sz, sizeof(RAWINPUTHEADER));
+        Check(n == 1, "Single-slot GetRawInputBuffer returns 1 record");
+        const auto* ri = reinterpret_cast<const RAWINPUT*>(oneSlot.data());
+        if (ri->header.hDevice == reinterpret_cast<HANDLE>(uintptr_t{0x9999u}) && ri->data.mouse.lLastX == 777) {
+            sawPhysInSingleSlot = true;
+        } else {
+            sawSynthInSingleSlot = true;
+        }
+    }
+    Check(sawPhysInSingleSlot && sawSynthInSingleSlot,
+          "Single-slot GetRawInputBuffer interleaved physical and synthetic events fairly without starvation");
+
+    // 2. Multi-record buffer drains both physical and synthetic events in a single call.
+    snap.left.thumbstickY = 0.0f; // W up
+    raw.UpdateVrState(snap);
+    gFakePhysicalBuffer.push_back(physEv);
+
+    std::vector<BYTE> multiBuf(stride * 8);
+    UINT multiSz = static_cast<UINT>(multiBuf.size());
+    const UINT multiCount = raw.GetRawInputBuffer(reinterpret_cast<PRAWINPUT>(multiBuf.data()), &multiSz, sizeof(RAWINPUTHEADER));
+    Check(multiCount >= 2, "Multi-slot GetRawInputBuffer returned both physical and synthetic records");
+    bool sawPhysMulti = false, sawSynthMulti = false;
+    PRAWINPUT cur = reinterpret_cast<PRAWINPUT>(multiBuf.data());
+    for (UINT i = 0; i < multiCount; ++i) {
+        if (cur->header.hDevice == reinterpret_cast<HANDLE>(uintptr_t{0x9999u})) sawPhysMulti = true;
+        else sawSynthMulti = true;
+        const auto nextAddr = (reinterpret_cast<uintptr_t>(cur) + cur->header.dwSize + align - 1u) & ~(align - 1u);
+        cur = reinterpret_cast<PRAWINPUT>(nextAddr);
+    }
+    Check(sawPhysMulti && sawSynthMulti, "Multi-slot GetRawInputBuffer delivered both physical and synthetic inputs");
+}
+
 } // namespace
 
 int main() {
     TestSmoothAimSubPixelAccumulatorAndGetRawInputData();
     TestSnapTurnAndGetRawInputBuffer();
     TestKeyboardMouseButtonsAndStuckReleaseOnDisconnectAnd6Dof();
+    TestQueueOverflowPreservesReleaseEvents();
+    TestGetRawInputBufferFairPhysicalInterleaving();
     std::printf("NativeRawInputFallbackContract: ALL PASSED\n");
     return 0;
 }

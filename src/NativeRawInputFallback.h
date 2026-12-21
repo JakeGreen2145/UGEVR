@@ -144,6 +144,9 @@ private:
         0x11, 0x1F, 0x1E, 0x20, 0x39, 0x1D, 0x12, 0x13, 0x2A, 0x01
     };
 
+    static bool IsReleaseEvent(const RAWINPUT& ri) noexcept;
+    static bool IsPureMouseMove(const RAWINPUT& ri) noexcept;
+    bool MakeRoomForEventLocked(bool isReleaseEvent) noexcept;
     HRAWINPUT AllocateSyntheticHandleLocked() noexcept;
     void EnqueueMouseLocked(LONG dx, LONG dy, USHORT buttonFlags) noexcept;
     void EnqueueKeyLocked(KeySlot slot, bool down) noexcept;
@@ -163,6 +166,7 @@ private:
     bool heldLmb_ = false;
     bool heldRmb_ = false;
     bool snapArmed_ = true;
+    bool preferPhysicalNext_ = false;
     float accumX_ = 0.0f;
     float accumY_ = 0.0f;
 };

@@ -80,11 +80,59 @@ bool NativeRawInputFallback::IsSyntheticHandle(HRAWINPUT handle) const noexcept 
     return (val & kSyntheticHandleMask) == kSyntheticHandleMarker;
 }
 
+bool NativeRawInputFallback::IsReleaseEvent(const RAWINPUT& ri) noexcept {
+    if (ri.header.dwType == RIM_TYPEKEYBOARD) {
+        return (ri.data.keyboard.Flags & RI_KEY_BREAK) != 0;
+    }
+    if (ri.header.dwType == RIM_TYPEMOUSE) {
+        constexpr USHORT kReleaseFlags =
+            RI_MOUSE_LEFT_BUTTON_UP | RI_MOUSE_RIGHT_BUTTON_UP |
+            RI_MOUSE_MIDDLE_BUTTON_UP | RI_MOUSE_BUTTON_4_UP | RI_MOUSE_BUTTON_5_UP;
+        return (ri.data.mouse.usButtonFlags & kReleaseFlags) != 0;
+    }
+    return false;
+}
+
+bool NativeRawInputFallback::IsPureMouseMove(const RAWINPUT& ri) noexcept {
+    return ri.header.dwType == RIM_TYPEMOUSE && ri.data.mouse.usButtonFlags == 0;
+}
+
+bool NativeRawInputFallback::MakeRoomForEventLocked(bool isReleaseEvent) noexcept {
+    if (queue_.size() < kMaxQueuedEvents) return true;
+
+    // 1. Prefer evicting the oldest pure mouse-move event.
+    for (auto it = queue_.begin(); it != queue_.end(); ++it) {
+        if (IsPureMouseMove(it->data)) {
+            queue_.erase(it);
+            return true;
+        }
+    }
+    // 2. Otherwise evict the oldest non-release event so key-up/button-up are never lost.
+    for (auto it = queue_.begin(); it != queue_.end(); ++it) {
+        if (!IsReleaseEvent(it->data)) {
+            queue_.erase(it);
+            return true;
+        }
+    }
+    // 3. Queue contains only release events: never drop an existing release event.
+    //    Allow incoming release events to enqueue (bounded by total key+button count),
+    //    and drop incoming non-release events.
+    return isReleaseEvent;
+}
+
 void NativeRawInputFallback::EnqueueMouseLocked(LONG dx, LONG dy, USHORT buttonFlags) noexcept {
     if (dx == 0 && dy == 0 && buttonFlags == 0) return;
-    if (queue_.size() >= kMaxQueuedEvents) {
-        queue_.pop_front();
+    // Coalesce consecutive pure mouse-move deltas to prevent queue overflow.
+    if (buttonFlags == 0 && !queue_.empty() && IsPureMouseMove(queue_.back().data)) {
+        queue_.back().data.data.mouse.lLastX += dx;
+        queue_.back().data.data.mouse.lLastY += dy;
+        return;
     }
+    constexpr USHORT kReleaseFlags =
+        RI_MOUSE_LEFT_BUTTON_UP | RI_MOUSE_RIGHT_BUTTON_UP |
+        RI_MOUSE_MIDDLE_BUTTON_UP | RI_MOUSE_BUTTON_4_UP | RI_MOUSE_BUTTON_5_UP;
+    const bool isRelease = (buttonFlags & kReleaseFlags) != 0;
+    if (!MakeRoomForEventLocked(isRelease)) return;
     QueuedEvent ev{};
     ev.handle = AllocateSyntheticHandleLocked();
     ev.data.header.dwType = RIM_TYPEMOUSE;
@@ -102,9 +150,7 @@ void NativeRawInputFallback::EnqueueMouseLocked(LONG dx, LONG dy, USHORT buttonF
 void NativeRawInputFallback::EnqueueKeyLocked(KeySlot slot, bool down) noexcept {
     if (heldKeys_[slot] == down) return;
     heldKeys_[slot] = down;
-    if (queue_.size() >= kMaxQueuedEvents) {
-        queue_.pop_front();
-    }
+    if (!MakeRoomForEventLocked(!down)) return;
     QueuedEvent ev{};
     ev.handle = AllocateSyntheticHandleLocked();
     ev.data.header.dwType = RIM_TYPEKEYBOARD;
@@ -330,35 +376,94 @@ UINT NativeRawInputFallback::GetRawInputBuffer(
     UINT cbSizeHeader) noexcept {
     if (!pcbSize || cbSizeHeader != sizeof(RAWINPUTHEADER)) return static_cast<UINT>(-1);
 
-    std::unique_lock<std::mutex> lock(mutex_);
-    if (queue_.empty()) {
-        auto realFn = real_.getRawInputBuffer;
-        lock.unlock();
-        return realFn ? realFn(pData, pcbSize, cbSizeHeader) : 0u;
+    const size_t stride = AlignedRawInputSize();
+    decltype(real_.getRawInputBuffer) realFn = nullptr;
+    size_t synthPending = 0;
+    bool preferPhysical = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        realFn = real_.getRawInputBuffer;
+        synthPending = queue_.size();
+        preferPhysical = preferPhysicalNext_;
+        preferPhysicalNext_ = !preferPhysicalNext_;
     }
 
-    const size_t stride = AlignedRawInputSize();
     if (!pData) {
-        *pcbSize = static_cast<UINT>(queue_.size() * stride);
+        UINT physBytes = 0;
+        if (realFn) {
+            const UINT r = realFn(nullptr, &physBytes, cbSizeHeader);
+            if (r == static_cast<UINT>(-1)) physBytes = 0;
+        }
+        const UINT synthBytes = static_cast<UINT>(synthPending * stride);
+        *pcbSize = physBytes + synthBytes;
         return 0;
     }
 
-    UINT writtenCount = 0;
-    size_t offset = 0;
-    auto* dst = reinterpret_cast<BYTE*>(pData);
-    while (!queue_.empty() && offset + stride <= *pcbSize) {
-        std::memset(dst + offset, 0, stride);
-        std::memcpy(dst + offset, &queue_.front().data, sizeof(RAWINPUT));
-        queue_.pop_front();
-        offset += stride;
-        writtenCount++;
+    if (synthPending == 0) {
+        return realFn ? realFn(pData, pcbSize, cbSizeHeader) : 0u;
     }
-    if (writtenCount == 0) {
+
+    const size_t totalCapacity = *pcbSize;
+    auto* base = reinterpret_cast<BYTE*>(pData);
+    size_t offset = 0;
+    UINT totalCount = 0;
+
+    auto drainPhysical = [&]() -> bool {
+        if (!realFn || offset >= totalCapacity) return false;
+        UINT avail = static_cast<UINT>(totalCapacity - offset);
+        auto* target = reinterpret_cast<PRAWINPUT>(base + offset);
+        const UINT physCount = realFn(target, &avail, cbSizeHeader);
+        if (physCount == 0 || physCount == static_cast<UINT>(-1)) return false;
+        // Advance offset across the physical records using pointer-size alignment (matches NEXTRAWINPUTBLOCK).
+        constexpr size_t ptrAlign = sizeof(void*);
+        PRAWINPUT cur = target;
+        for (UINT i = 0; i < physCount; ++i) {
+            const auto nextAddr = (reinterpret_cast<uintptr_t>(cur) + cur->header.dwSize + ptrAlign - 1u) & ~(ptrAlign - 1u);
+            cur = reinterpret_cast<PRAWINPUT>(nextAddr);
+        }
+        const auto nextOffset = static_cast<size_t>(reinterpret_cast<BYTE*>(cur) - base);
+        if (nextOffset <= totalCapacity) {
+            offset = nextOffset;
+        } else {
+            offset = totalCapacity;
+        }
+        totalCount += physCount;
+        return true;
+    };
+
+    auto drainSynthetic = [&](size_t maxRecords) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        size_t written = 0;
+        while (!queue_.empty() && written < maxRecords && offset + stride <= totalCapacity) {
+            std::memset(base + offset, 0, stride);
+            std::memcpy(base + offset, &queue_.front().data, sizeof(RAWINPUT));
+            queue_.pop_front();
+            offset += stride;
+            totalCount++;
+            written++;
+        }
+    };
+
+    if (preferPhysical) {
+        drainPhysical();
+        drainSynthetic(kMaxQueuedEvents + KeyCount + 4);
+    } else {
+        // Reserve room for physical input when buffer holds multiple records so
+        // continuous VR events never starve physical input.
+        const size_t maxFit = totalCapacity / stride;
+        const size_t synthBudget = (realFn && maxFit >= 2) ? (maxFit / 2) : maxFit;
+        drainSynthetic(synthBudget);
+        drainPhysical();
+        // Fill any leftover space with remaining synthetic events.
+        drainSynthetic(kMaxQueuedEvents + KeyCount + 4);
+    }
+
+    if (totalCount == 0) {
         *pcbSize = static_cast<UINT>(stride);
         return static_cast<UINT>(-1);
     }
     *pcbSize = static_cast<UINT>(offset);
-    return writtenCount;
+    return totalCount;
 }
 
 bool NativeRawInputFallback::IsVirtualKeyHeld(uint16_t vk) const noexcept {
