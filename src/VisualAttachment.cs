@@ -65,6 +65,27 @@ namespace Ugevr
         public bool TryRender(AuthoringBrowser browser, GameObject[] approvedRoots,
             AuthoringHandle approvedVisual, long currentFrame, VisualAttachmentSample sample, Action draw)
         {
+            return TryRenderValidated(selection, source, localOffset, browser, approvedRoots,
+                approvedVisual, currentFrame, sample, draw);
+        }
+
+        internal static bool TryRenderStatic(AuthoringHandle selection, VisualSource source, RigidPose localOffset,
+            AuthoringBrowser browser, GameObject[] approvedRoots, AuthoringHandle approvedVisual,
+            long currentFrame, VisualAttachmentSample sample, Action draw)
+        {
+            if (selection == null) throw new ArgumentNullException("selection");
+            if (source < VisualSource.Hmd || source > VisualSource.RightGrip)
+                throw new ArgumentOutOfRangeException("source");
+            if (!Fits(localOffset.Position)) throw new ArgumentException("Invalid offset.");
+            var normalized = new RigidPose(localOffset.Position, localOffset.Rotation);
+            return TryRenderValidated(selection, source, normalized, browser, approvedRoots,
+                approvedVisual, currentFrame, sample, draw);
+        }
+
+        static bool TryRenderValidated(AuthoringHandle selection, VisualSource source, RigidPose localOffset,
+            AuthoringBrowser browser, GameObject[] approvedRoots, AuthoringHandle approvedVisual,
+            long currentFrame, VisualAttachmentSample sample, Action draw)
+        {
             if (draw == null) throw new ArgumentNullException("draw");
             if (browser == null || !ReferenceEquals(approvedVisual, selection) ||
                 currentFrame < 0 || sample == null || !sample.Trusted ||
@@ -140,8 +161,10 @@ namespace Ugevr
             var node = leaf;
             for (int depth = 0; depth < AuthoringBrowser.MaxDepth; ++depth)
             {
-                foreach (var component in node.GetComponents<Component>())
+                var components = node.GetComponents<Component>();
+                for (int i = 0; i < components.Length; ++i)
                 {
+                    var component = components[i];
                     if (component == null) return false;
                     var type = component.GetType();
                     if (type == typeof(Transform)) continue;
