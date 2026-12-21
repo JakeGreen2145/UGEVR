@@ -174,12 +174,53 @@ void TestConcurrentRoutingOwnershipAndFrameLatchSerialization() {
           "BeginUnityFrame never observed torn config/ownership state under concurrent switches");
 }
 
+void TestRawInputMidSessionReEnableSeedsHeldStateWithoutStaleLookMotion() {
+    UniversalInputConfig cfg{};
+    cfg.profile = UniversalInputRoutingProfile::GamepadFirst;
+    cfg.rawInput.turnMode = RawInputTurnMode::Snap;
+    cfg.rawInput.snapTurnDots = 120;
+    UniversalNativeInputCoordinator coord(cfg);
+
+    // Hold W (left stick Y), LMB (right trigger), and right-stick snap while RawInput is disabled.
+    VrControllerPairState vr{};
+    vr.left.connected = true;
+    vr.left.thumbstickY = 1.0f;
+    vr.right.connected = true;
+    vr.right.trigger = 1.0f;
+    vr.right.thumbstickX = 1.0f;
+    coord.UpdateVrControllers(vr, 0.016f);
+    Check(!coord.RawInput().IsVirtualKeyHeld('W') && !coord.RawInput().IsMouseButtonHeld(false),
+          "RawInput remains neutral while disabled in GamepadFirst");
+
+    // Switch to KeyboardMouseOnly BEFORE another UpdateVrControllers() call.
+    coord.SetRoutingProfile(UniversalInputRoutingProfile::KeyboardMouseOnly);
+    Check(coord.RawInput().IsVirtualKeyHeld('W') && coord.RawInput().IsMouseButtonHeld(false),
+          "RawInput held keys and mouse buttons seed immediately on mid-session re-enable");
+
+    // Verify seeded mouse event has LMB down and zero stale look delta.
+    bool sawLmbDown = false;
+    bool sawMouseDelta = false;
+    while (HRAWINPUT h = coord.RawInput().PopSyntheticHandle()) {
+        RAWINPUT ri{};
+        UINT sz = sizeof(ri);
+        Check(coord.RawInput().GetRawInputData(h, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) == sizeof(RAWINPUT),
+              "Read seeded RawInput event");
+        if (ri.header.dwType == RIM_TYPEMOUSE) {
+            if ((ri.data.mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_DOWN) != 0) sawLmbDown = true;
+            if (ri.data.mouse.lLastX != 0 || ri.data.mouse.lLastY != 0) sawMouseDelta = true;
+        }
+    }
+    Check(sawLmbDown && !sawMouseDelta,
+          "Mid-session RawInput re-enable seeds LMB down without replaying stale mouse look motion");
+}
+
 } // namespace
 
 int main() {
     TestRoutingProfilesAndProfileSwitching();
     TestSynchronizedSixDofArbitrationAcrossAllThreeBackends();
     TestConcurrentRoutingOwnershipAndFrameLatchSerialization();
+    TestRawInputMidSessionReEnableSeedsHeldStateWithoutStaleLookMotion();
     std::printf("UniversalNativeInputCoordinatorContract: ALL PASSED\n");
     return 0;
 }
