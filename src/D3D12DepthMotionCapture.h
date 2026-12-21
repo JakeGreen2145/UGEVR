@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <d3d12.h>
 #include <unordered_map>
+#include <vector>
 #include <wrl/client.h>
 
 namespace ugevr::d3d12 {
@@ -67,7 +68,8 @@ public:
     void Configure(const DepthMotionCaptureConfig& config) noexcept;
     void Reset() noexcept;
 
-    // Device-level descriptor registration hooks (maps CPU handles to resources + subresource slices).
+    // Device-level descriptor & initial-state registration hooks.
+    void OnCreateResourceState(ID3D12Resource* resource, D3D12_RESOURCE_STATES initialState) noexcept;
     void OnCreateRenderTargetView(
         ID3D12Resource* resource,
         const D3D12_RENDER_TARGET_VIEW_DESC* desc,
@@ -155,7 +157,32 @@ private:
     DepthEntry* FindOrAddDepth(const RetainedBinding& binding) noexcept;
     MotionEntry* FindOrAddMotion(const RetainedBinding& binding) noexcept;
 
-    D3D12_RESOURCE_STATES CurrentState(ID3D12Resource* resource, D3D12_RESOURCE_STATES fallback) const noexcept;
+    struct SubresourceKey {
+        ID3D12Resource* resource = nullptr;
+        uint32_t subresource = 0;
+
+        bool operator==(const SubresourceKey& other) const noexcept {
+            return resource == other.resource && subresource == other.subresource;
+        }
+    };
+
+    struct SubresourceKeyHash {
+        size_t operator()(const SubresourceKey& k) const noexcept {
+            const size_t h1 = std::hash<ID3D12Resource*>{}(k.resource);
+            const size_t h2 = std::hash<uint32_t>{}(k.subresource);
+            return h1 ^ (h2 * 0x9E3779B9u + 0x9E3779B9u + (h1 << 6) + (h1 >> 2));
+        }
+    };
+
+    struct TrackedState {
+        D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
+        bool splitPending = false;
+    };
+
+    bool TryGetSubresourceState(
+        ID3D12Resource* resource,
+        uint32_t subresource,
+        D3D12_RESOURCE_STATES& outState) const noexcept;
 
     bool EnsureSnapshotResource(
         const D3D12_RESOURCE_DESC& sourceDesc,
@@ -167,7 +194,6 @@ private:
         ID3D12Resource* source,
         const D3D12_RESOURCE_DESC& sourceDesc,
         const SubresourceSlice& slice,
-        D3D12_RESOURCE_STATES currentState,
         Microsoft::WRL::ComPtr<ID3D12Resource>& cache,
         D3D12_RESOURCE_DESC& cacheDesc) noexcept;
 
@@ -180,7 +206,9 @@ private:
 
     std::unordered_map<SIZE_T, DescriptorBinding> rtvTable_;
     std::unordered_map<SIZE_T, DescriptorBinding> dsvTable_;
-    std::unordered_map<ID3D12Resource*, D3D12_RESOURCE_STATES> resourceStates_;
+    std::unordered_map<ID3D12Resource*, TrackedState> defaultResourceStates_;
+    std::unordered_map<SubresourceKey, TrackedState, SubresourceKeyHash> subresourceStates_;
+    std::vector<ID3D12Resource*> deferredStateEvictions_;
 
     bool inEye_ = false;
     uint64_t frameNumber_ = 0;

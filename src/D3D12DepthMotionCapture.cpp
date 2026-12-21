@@ -115,6 +115,14 @@ void D3D12DepthMotionCapture::ClearEyeState() noexcept {
     boundDsv_ = {};
     earlyDepthSnapshotted_ = false;
     earlyDepthCookie_ = 0;
+    for (ID3D12Resource* res : deferredStateEvictions_) {
+        defaultResourceStates_.erase(res);
+        for (auto it = subresourceStates_.begin(); it != subresourceStates_.end(); ) {
+            if (it->first.resource == res) it = subresourceStates_.erase(it);
+            else ++it;
+        }
+    }
+    deferredStateEvictions_.clear();
 }
 
 void D3D12DepthMotionCapture::Reset() noexcept {
@@ -122,7 +130,8 @@ void D3D12DepthMotionCapture::Reset() noexcept {
     ClearEyeState();
     rtvTable_.clear();
     dsvTable_.clear();
-    resourceStates_.clear();
+    defaultResourceStates_.clear();
+    subresourceStates_.clear();
     for (int i = 0; i < 2; ++i) {
         depthSnapshot_[i].Reset();
         depthSnapshotDesc_[i] = {};
@@ -250,15 +259,34 @@ void D3D12DepthMotionCapture::OnCreateDepthStencilView(
     dsvTable_[destDescriptor.ptr] = binding;
 }
 
+void D3D12DepthMotionCapture::OnCreateResourceState(
+    ID3D12Resource* resource,
+    D3D12_RESOURCE_STATES initialState) noexcept {
+    if (!resource) return;
+    defaultResourceStates_[resource] = {initialState, false};
+    for (auto it = subresourceStates_.begin(); it != subresourceStates_.end(); ) {
+        if (it->first.resource == resource) it = subresourceStates_.erase(it);
+        else ++it;
+    }
+}
+
 void D3D12DepthMotionCapture::OnDestroyResource(ID3D12Resource* resource) noexcept {
     if (!resource) return;
-    resourceStates_.erase(resource);
     for (auto it = rtvTable_.begin(); it != rtvTable_.end(); ) {
         if (it->second.resource == resource) it = rtvTable_.erase(it);
         else ++it;
     }
     for (auto it = dsvTable_.begin(); it != dsvTable_.end(); ) {
         if (it->second.resource == resource) it = dsvTable_.erase(it);
+        else ++it;
+    }
+    if (inEye_) {
+        deferredStateEvictions_.push_back(resource);
+        return;
+    }
+    defaultResourceStates_.erase(resource);
+    for (auto it = subresourceStates_.begin(); it != subresourceStates_.end(); ) {
+        if (it->first.resource == resource) it = subresourceStates_.erase(it);
         else ++it;
     }
 }
@@ -274,17 +302,52 @@ void D3D12DepthMotionCapture::OnResourceBarriers(UINT numBarriers, const D3D12_R
     if (!barriers) return;
     for (UINT i = 0; i < numBarriers; ++i) {
         const auto& b = barriers[i];
-        if (b.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION && b.Transition.pResource) {
-            resourceStates_[b.Transition.pResource] = b.Transition.StateAfter;
+        if (b.Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION || !b.Transition.pResource) continue;
+        ID3D12Resource* res = b.Transition.pResource;
+        const bool beginOnly = (b.Flags & D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY) != 0;
+
+        if (b.Transition.Subresource == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES) {
+            if (beginOnly) {
+                defaultResourceStates_[res] = {b.Transition.StateBefore, true};
+                for (auto& kv : subresourceStates_) {
+                    if (kv.first.resource == res) kv.second.splitPending = true;
+                }
+            } else {
+                defaultResourceStates_[res] = {b.Transition.StateAfter, false};
+                for (auto it = subresourceStates_.begin(); it != subresourceStates_.end(); ) {
+                    if (it->first.resource == res) it = subresourceStates_.erase(it);
+                    else ++it;
+                }
+            }
+        } else {
+            const SubresourceKey key{res, b.Transition.Subresource};
+            if (beginOnly) {
+                subresourceStates_[key] = {b.Transition.StateBefore, true};
+            } else {
+                subresourceStates_[key] = {b.Transition.StateAfter, false};
+            }
         }
     }
 }
 
-D3D12_RESOURCE_STATES D3D12DepthMotionCapture::CurrentState(
+bool D3D12DepthMotionCapture::TryGetSubresourceState(
     ID3D12Resource* resource,
-    D3D12_RESOURCE_STATES fallback) const noexcept {
-    auto it = resourceStates_.find(resource);
-    return it != resourceStates_.end() ? it->second : fallback;
+    uint32_t subresource,
+    D3D12_RESOURCE_STATES& outState) const noexcept {
+    if (!resource) return false;
+    const auto subIt = subresourceStates_.find(SubresourceKey{resource, subresource});
+    if (subIt != subresourceStates_.end()) {
+        if (subIt->second.splitPending) return false;
+        outState = subIt->second.state;
+        return true;
+    }
+    const auto defIt = defaultResourceStates_.find(resource);
+    if (defIt != defaultResourceStates_.end()) {
+        if (defIt->second.splitPending) return false;
+        outState = defIt->second.state;
+        return true;
+    }
+    return false;
 }
 
 D3D12DepthMotionCapture::DepthEntry* D3D12DepthMotionCapture::FindOrAddDepth(
@@ -426,16 +489,29 @@ bool D3D12DepthMotionCapture::RecordSnapshotCopy(
     ID3D12Resource* source,
     const D3D12_RESOURCE_DESC& sourceDesc,
     const SubresourceSlice& slice,
-    D3D12_RESOURCE_STATES currentState,
     ComPtr<ID3D12Resource>& cache,
     D3D12_RESOURCE_DESC& cacheDesc) noexcept {
     if (!cmdList || !source || !device_) return false;
+    if (slice.arraySize == 0 || slice.arraySize > 2) return false;
     if (FAILED(device_->GetDeviceRemovedReason())) return false;
+
+    // Validate all bound subresources have a known, non-split-pending state BEFORE
+    // allocating snapshot storage or emitting any resource barriers.
+    D3D12_RESOURCE_STATES states[2]{};
+    UINT srcSubs[2]{};
+    for (UINT i = 0; i < slice.arraySize; ++i) {
+        srcSubs[i] = slice.mipSlice + (slice.firstArraySlice + i) * sourceDesc.MipLevels;
+        if (!TryGetSubresourceState(source, srcSubs[i], states[i])) {
+            return false;
+        }
+    }
+
     if (!EnsureSnapshotResource(sourceDesc, slice, cache, cacheDesc)) return false;
 
     for (UINT i = 0; i < slice.arraySize; ++i) {
-        const UINT srcSub = slice.mipSlice + (slice.firstArraySlice + i) * sourceDesc.MipLevels;
+        const UINT srcSub = srcSubs[i];
         const UINT dstSub = i;
+        const D3D12_RESOURCE_STATES currentState = states[i];
 
         if (currentState != D3D12_RESOURCE_STATE_COPY_SOURCE) {
             D3D12_RESOURCE_BARRIER toCopy{};
@@ -489,8 +565,7 @@ void D3D12DepthMotionCapture::OnClearDepthStencilView(
         entry->sceneDraws >= config_.minSceneDrawCalls &&
         entry->colorBoundDraws > 0 &&
         MatchesEyeResolution(entry->slice.width, entry->slice.height)) {
-        const auto state = CurrentState(entry->resource.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE);
-        if (RecordSnapshotCopy(cmdList, entry->resource.Get(), entry->desc, entry->slice, state,
+        if (RecordSnapshotCopy(cmdList, entry->resource.Get(), entry->desc, entry->slice,
                                depthSnapshot_[eyeIndex_], depthSnapshotDesc_[eyeIndex_])) {
             earlyDepthSnapshotted_ = true;
             earlyDepthCookie_ = EntryCookie(entry->resource.Get(), entry->slice);
@@ -591,8 +666,7 @@ CapturedD3D12Snapshot D3D12DepthMotionCapture::EndEye(ID3D12GraphicsCommandList*
         const bool alreadyCopied = earlyDepthSnapshotted_ && earlyDepthCookie_ == winningDepthCookie;
         bool ok = alreadyCopied;
         if (!ok) {
-            const auto state = CurrentState(bestDepth->resource.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE);
-            ok = RecordSnapshotCopy(cmdList, bestDepth->resource.Get(), bestDepth->desc, bestDepth->slice, state,
+            ok = RecordSnapshotCopy(cmdList, bestDepth->resource.Get(), bestDepth->desc, bestDepth->slice,
                                     depthSnapshot_[eyeIndex_], depthSnapshotDesc_[eyeIndex_]);
         }
         if (ok) {
@@ -618,8 +692,7 @@ CapturedD3D12Snapshot D3D12DepthMotionCapture::EndEye(ID3D12GraphicsCommandList*
     }
 
     if (config_.captureMotionVectors && bestMotion) {
-        const auto state = CurrentState(bestMotion->resource.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
-        if (RecordSnapshotCopy(cmdList, bestMotion->resource.Get(), bestMotion->desc, bestMotion->slice, state,
+        if (RecordSnapshotCopy(cmdList, bestMotion->resource.Get(), bestMotion->desc, bestMotion->slice,
                                motionSnapshot_[eyeIndex_], motionSnapshotDesc_[eyeIndex_])) {
             snapshot.motionVectorResource = motionSnapshot_[eyeIndex_];
             snapshot.motionDesc = motionSnapshotDesc_[eyeIndex_];

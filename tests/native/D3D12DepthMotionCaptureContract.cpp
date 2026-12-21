@@ -197,7 +197,11 @@ void TestD3D12PreClearDepthAndMotionCapture() {
     cfg.minSceneDrawCalls = 2;
     D3D12DepthMotionCapture capture(warp.device.Get(), cfg);
 
-    // Register descriptors via device hooks
+    // Register initial resource states and descriptors via device hooks
+    capture.OnCreateResourceState(shadowTex.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    capture.OnCreateResourceState(colorTex.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+    capture.OnCreateResourceState(depthTex.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    capture.OnCreateResourceState(mvTex.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
     capture.OnCreateRenderTargetView(colorTex.Get(), nullptr, colorRtv);
     capture.OnCreateRenderTargetView(mvTex.Get(), nullptr, mvRtv);
     capture.OnCreateDepthStencilView(shadowTex.Get(), &dsv32, shadowDsv);
@@ -345,6 +349,9 @@ void TestD3D12SubresourceSliceAndReleasedOwnerBeforeEndEye() {
     cfg.minSceneDrawCalls = 2;
     D3D12DepthMotionCapture capture(warp.device.Get(), cfg);
 
+    capture.OnCreateResourceState(colorTex.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+    capture.OnCreateResourceState(depthArr.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    capture.OnCreateResourceState(mvArr.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
     capture.OnCreateRenderTargetView(colorTex.Get(), nullptr, colorRtv);
     capture.OnCreateRenderTargetView(mvArr.Get(), &rtv0, mv0Rtv);
     capture.OnCreateRenderTargetView(mvArr.Get(), &rtv1, mv1Rtv);
@@ -400,11 +407,134 @@ void TestD3D12SubresourceSliceAndReleasedOwnerBeforeEndEye() {
           "D3D12 copied exact slice 1 mip 1 motion (0.5, 0.75)");
 }
 
+void TestD3D12PerSubresourceBarriersAndSplitRefusal() {
+    WarpD3D12 warp;
+    constexpr UINT kBaseW = 64, kBaseH = 48;
+    constexpr UINT kMipW = 32, kMipH = 24;
+
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_CLEAR_VALUE depthClear{};
+    depthClear.Format = DXGI_FORMAT_D32_FLOAT;
+    depthClear.DepthStencil.Depth = 0.0f;
+
+    D3D12_RESOURCE_DESC arrDesc{};
+    arrDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    arrDesc.Width = kBaseW;
+    arrDesc.Height = kBaseH;
+    arrDesc.DepthOrArraySize = 2;
+    arrDesc.MipLevels = 2;
+    arrDesc.Format = DXGI_FORMAT_R32_TYPELESS;
+    arrDesc.SampleDesc.Count = 1;
+    arrDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+
+    ComPtr<ID3D12Resource> depthArr, unknownDepth;
+    Check(SUCCEEDED(warp.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &arrDesc,
+        D3D12_RESOURCE_STATE_DEPTH_WRITE, &depthClear, IID_PPV_ARGS(&depthArr))), "barrier depthArr");
+    Check(SUCCEEDED(warp.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &arrDesc,
+        D3D12_RESOURCE_STATE_DEPTH_WRITE, &depthClear, IID_PPV_ARGS(&unknownDepth))), "unknownDepth");
+
+    auto colorTex = CreateTex2D(warp.device.Get(), kMipW, kMipH, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET);
+
+    D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC dsvHeapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    ComPtr<ID3D12DescriptorHeap> rtvHeap, dsvHeap;
+    Check(SUCCEEDED(warp.device->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&rtvHeap))), "b rtvHeap");
+    Check(SUCCEEDED(warp.device->CreateDescriptorHeap(&dsvHeapDesc, IID_PPV_ARGS(&dsvHeap))), "b dsvHeap");
+    const UINT dsvInc = warp.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+    D3D12_CPU_DESCRIPTOR_HANDLE colorRtv = rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    D3D12_CPU_DESCRIPTOR_HANDLE dsvSlice1Mip1 = dsvHeap->GetCPUDescriptorHandleForHeapStart();
+    D3D12_CPU_DESCRIPTOR_HANDLE dsvUnknown{dsvSlice1Mip1.ptr + dsvInc};
+
+    D3D12_DEPTH_STENCIL_VIEW_DESC dsv1{};
+    dsv1.Format = DXGI_FORMAT_D32_FLOAT;
+    dsv1.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+    dsv1.Texture2DArray = {1, 1, 1}; // subresource 3 (mip 1, slice 1)
+
+    warp.device->CreateRenderTargetView(colorTex.Get(), nullptr, colorRtv);
+    warp.device->CreateDepthStencilView(depthArr.Get(), &dsv1, dsvSlice1Mip1);
+    warp.device->CreateDepthStencilView(unknownDepth.Get(), &dsv1, dsvUnknown);
+
+    DepthMotionCaptureConfig cfg{};
+    cfg.expectedWidth = kMipW;
+    cfg.expectedHeight = kMipH;
+    cfg.minSceneDimension = 16;
+    cfg.minSceneDrawCalls = 2;
+    D3D12DepthMotionCapture capture(warp.device.Get(), cfg);
+
+    // Note: intentionally DO NOT call OnCreateResourceState(unknownDepth) to test unknown-state refusal.
+    capture.OnCreateResourceState(colorTex.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+    capture.OnCreateResourceState(depthArr.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    capture.OnCreateRenderTargetView(colorTex.Get(), nullptr, colorRtv);
+    capture.OnCreateDepthStencilView(depthArr.Get(), &dsv1, dsvSlice1Mip1);
+    capture.OnCreateDepthStencilView(unknownDepth.Get(), &dsv1, dsvUnknown);
+
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> cmd;
+    Check(SUCCEEDED(warp.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc))), "b alloc");
+    Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&cmd))), "b cmd");
+
+    // 1. Unknown resource state -> capture MUST refuse cleanly (no invalid barriers emitted).
+    capture.BeginEye(10, 0);
+    capture.OnOMSetRenderTargets(1, &colorRtv, FALSE, &dsvUnknown);
+    for (int i = 0; i < 3; ++i) capture.OnDraw(12, 1);
+    auto unknownSnap = capture.EndEye(cmd.Get());
+    Check(!unknownSnap.HasDepth(), "Refuse capture when subresource state is unknown");
+
+    // 2. Transition ONLY subresource 0 (slice 0 mip 0) to PIXEL_SHADER_RESOURCE;
+    //    subresource 3 (slice 1 mip 1) stays in DEPTH_WRITE and must still capture cleanly!
+    D3D12_RESOURCE_BARRIER sub0Barrier{};
+    sub0Barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    sub0Barrier.Transition = {depthArr.Get(), 0, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+    cmd->ResourceBarrier(1, &sub0Barrier);
+    capture.OnResourceBarriers(1, &sub0Barrier);
+
+    cmd->ClearDepthStencilView(dsvSlice1Mip1, D3D12_CLEAR_FLAG_DEPTH, 0.5f, 0, 0, nullptr);
+    capture.BeginEye(11, 0);
+    capture.OnOMSetRenderTargets(1, &colorRtv, FALSE, &dsvSlice1Mip1);
+    for (int i = 0; i < 3; ++i) capture.OnDraw(12, 1);
+    auto perSubSnap = capture.EndEye(cmd.Get());
+    Check(perSubSnap.HasDepth(), "Per-subresource tracking keeps subresource 3 in DEPTH_WRITE despite subresource 0 transition");
+
+    // 3. Pending split barrier (BEGIN_ONLY) on subresource 3 -> capture MUST refuse!
+    D3D12_RESOURCE_BARRIER splitBegin{};
+    splitBegin.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    splitBegin.Flags = D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY;
+    splitBegin.Transition = {depthArr.Get(), 3, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+    cmd->ResourceBarrier(1, &splitBegin);
+    capture.OnResourceBarriers(1, &splitBegin);
+
+    capture.BeginEye(12, 0);
+    capture.OnOMSetRenderTargets(1, &colorRtv, FALSE, &dsvSlice1Mip1);
+    for (int i = 0; i < 3; ++i) capture.OnDraw(12, 1);
+    auto splitSnap = capture.EndEye(cmd.Get());
+    Check(!splitSnap.HasDepth(), "Refuse capture while split barrier (BEGIN_ONLY) is pending on subresource");
+
+    // 4. Complete split barrier (END_ONLY) -> capture succeeds again!
+    D3D12_RESOURCE_BARRIER splitEnd = splitBegin;
+    splitEnd.Flags = D3D12_RESOURCE_BARRIER_FLAG_END_ONLY;
+    cmd->ResourceBarrier(1, &splitEnd);
+    capture.OnResourceBarriers(1, &splitEnd);
+
+    capture.BeginEye(13, 0);
+    capture.OnOMSetRenderTargets(1, &colorRtv, FALSE, &dsvSlice1Mip1);
+    for (int i = 0; i < 3; ++i) capture.OnDraw(12, 1);
+    auto afterSplitSnap = capture.EndEye(cmd.Get());
+    Check(afterSplitSnap.HasDepth(), "Capture resumes after split barrier END_ONLY completes");
+
+    warp.ExecuteAndWait(cmd.Get());
+    float depthVal = 0.0f;
+    ReadbackTexture(warp, afterSplitSnap.depthResource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, &depthVal, sizeof(float), kMipW / 2, kMipH / 2);
+    Check(std::fabs(depthVal - 0.5f) < 1e-4f, "Readback after per-subresource + split-barrier completion equals 0.5f");
+}
+
 } // namespace
 
 int main() {
     TestD3D12PreClearDepthAndMotionCapture();
     TestD3D12SubresourceSliceAndReleasedOwnerBeforeEndEye();
+    TestD3D12PerSubresourceBarriersAndSplitRefusal();
     std::printf("D3D12DepthMotionCaptureContract: ALL PASSED\n");
     return 0;
 }
