@@ -1,4 +1,5 @@
 #include "UnityD3D12Producer.h"
+#include "OpenVRD3D12Pattern.h"
 #include <new>
 #include <cstring>
 
@@ -86,7 +87,22 @@ struct Recorder {
             auto* texture = textures[eye].Get();
             states[eye] = {texture, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET};
             device->CreateRenderTargetView(texture, nullptr, rtv);
-            commands->ClearRenderTargetView(rtv, colors[eye], 0, nullptr);
+            if (readback) {
+                commands->ClearRenderTargetView(rtv, colors[eye], 0, nullptr);
+            } else {
+                const auto desc = texture->GetDesc();
+                if (desc.Width < 3 || desc.Width > LONG_MAX || desc.Height > LONG_MAX) return false;
+                const auto width = static_cast<LONG>(desc.Width);
+                const auto height = static_cast<LONG>(desc.Height);
+                for (unsigned band = 0; band < 3; ++band) {
+                    const auto pixel = OpenVRPatternPixel(frame, eye, band);
+                    const float color[] = {pixel[0] / 255.f, pixel[1] / 255.f, pixel[2] / 255.f, 1.f};
+                    const auto left = static_cast<LONG>(uint64_t{band} * width / 3);
+                    const auto right = static_cast<LONG>(uint64_t{band + 1} * width / 3);
+                    const D3D12_RECT rect{left, 0, right, height};
+                    commands->ClearRenderTargetView(rtv, color, 1, &rect);
+                }
+            }
             rtv.ptr += increment;
             if (readback && !RecordReadback(eye)) return false;
         }
@@ -166,7 +182,7 @@ UnityD3D12Producer::~UnityD3D12Producer() {
 
 ProducerState UnityD3D12Producer::Start(IUnityGraphicsD3D12v7* api, ID3D12Device* device,
                                        ID3D12CommandQueue* queue, OpenVRFrame frame, const Stereo& pair, bool readback) noexcept {
-    if (pending || !frame.generation || !frame.number || !frame.revision) return ProducerState::Refused;
+    if (pending || !frame.generation || !frame.number || !frame.revision || (!readback && !ValidOpenVRPattern(frame))) return ProducerState::Refused;
     pending.reset(new (std::nothrow) Pending);
     if (!pending) return ProducerState::Refused;
     auto& flight = pending->flight;

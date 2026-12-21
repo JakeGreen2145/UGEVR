@@ -31,8 +31,8 @@ bool OpenVRD3D12Mirror::Snapshot(uint32_t& index) const noexcept {
 }
 
 OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Start(vr::IVRCompositor& compositor, LUID adapter,
-    uint32_t sceneProcess, uint32_t priorPresent, uint8_t marker) noexcept {
-    if (runtime || !sceneProcess || !marker) return Result::Refused;
+    uint32_t sceneProcess, uint32_t priorPresent, OpenVRFrame source) noexcept {
+    if (runtime || !sceneProcess || !ValidOpenVRPattern(source)) return Result::Refused;
     ComPtr<IDXGIFactory4> factory;
     ComPtr<IDXGIAdapter> matched;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) ||
@@ -41,14 +41,13 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Start(vr::IVRCompositor& compositor
                                  D3D11_SDK_VERSION, &device, nullptr, &context))) return Result::Refused;
     runtime = &compositor;
     pid = sceneProcess;
-    expectedMarker = marker;
+    sourceFrame = source;
     uncertain = false;
     const auto refuse = [&] { Release(); return Result::Refused; };
-    if (!Snapshot(frame) || frame <= priorPresent) return refuse();
     D3D11_QUERY_DESC captureFence{D3D11_QUERY_EVENT, 0};
     if (FAILED(device->CreateQuery(&captureFence, &fence))) return refuse();
 
-    D3D11_BOX bounds[2]{};
+    D3D11_BOX bounds[2][3]{};
     for (unsigned eye = 0; eye < 2; ++eye) {
         if (runtime->GetMirrorTextureD3D11(eye ? vr::Eye_Right : vr::Eye_Left, device.Get(),
             reinterpret_cast<void**>(&views[eye])) != vr::VRCompositorError_None || !views[eye])
@@ -62,26 +61,33 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Start(vr::IVRCompositor& compositor
         sources[eye]->GetDesc(&desc);
         D3D11_SHADER_RESOURCE_VIEW_DESC view{};
         views[eye]->GetDesc(&view);
-        if (owner.Get() != device.Get() || !desc.Width || !desc.Height || desc.SampleDesc.Count != 1 ||
+        if (owner.Get() != device.Get() || desc.Width < 6 || !desc.Height || desc.SampleDesc.Count != 1 ||
             desc.ArraySize != 1 || view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D ||
             view.Texture2D.MostDetailedMip != 0 ||
             (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM))
             return refuse();
         format[eye] = desc.Format;
-        const auto x = desc.Width / 2, y = desc.Height / 2;
-        bounds[eye] = {x, y, 0, x + 1, y + 1, 1};
-        const D3D11_TEXTURE2D_DESC one{1, 1, 1, 1, desc.Format, {1, 0},
+        for (unsigned band = 0; band < 3; ++band) {
+            const auto x = static_cast<UINT>(uint64_t{2 * band + 1} * desc.Width / 6);
+            const auto y = desc.Height / 2;
+            bounds[eye][band] = {x, y, 0, x + 1, y + 1, 1};
+        }
+        const D3D11_TEXTURE2D_DESC one{3, 1, 1, 1, desc.Format, {1, 0},
                                       D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
         if (FAILED(device->CreateTexture2D(&one, nullptr, &staging[eye]))) return refuse();
     }
     if (views[0] == views[1] || sources[0].Get() == sources[1].Get()) return refuse();
-    uint32_t index{};
-    if (!Snapshot(index) || index != frame) return refuse();
+    if (!Snapshot(frame) || frame <= priorPresent) return refuse();
     for (unsigned eye = 0; eye < 2; ++eye)
-        context->CopySubresourceRegion(staging[eye].Get(), 0, 0, 0, 0, sources[eye].Get(), 0, &bounds[eye]);
+        for (unsigned band = 0; band < 3; ++band)
+            context->CopySubresourceRegion(staging[eye].Get(), 0, band, 0, 0,
+                                           sources[eye].Get(), 0, &bounds[eye][band]);
+    uint32_t index{};
+    uncertain = !Snapshot(index) || index != frame;
     context->End(fence.Get());
     context->Flush();
     copied = true;
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     return Result::Pending;
 }
 
@@ -89,11 +95,11 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
     if (!copied || !runtime) return Result::Refused;
     BOOL done = FALSE;
     const auto completed = context->GetData(fence.Get(), &done, sizeof(done), D3D11_ASYNC_GETDATA_DONOTFLUSH);
-    if (FAILED(completed)) uncertain = true;
-    if (completed != S_OK || !done) return Result::Pending;
+    if (FAILED(completed) || std::chrono::steady_clock::now() >= deadline) uncertain = true;
+    if (completed != S_OK || !done) return uncertain ? Result::Held : Result::Pending;
     copied = false;
     uint32_t index{};
-    Evidence captured{pid, frame, {}};
+    Evidence captured{pid, frame, sourceFrame, {}};
     bool accepted = !uncertain && Snapshot(index) && frame == index;
     for (unsigned eye = 0; accepted && eye < 2; ++eye) {
         D3D11_MAPPED_SUBRESOURCE bytes{};
@@ -102,12 +108,14 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
             break;
         }
         const auto* p = static_cast<const uint8_t*>(bytes.pData);
-        if (!p || bytes.RowPitch < 4) accepted = false;
-        else if (format[eye] == DXGI_FORMAT_B8G8R8A8_UNORM) captured.rgba[eye] = {p[2], p[1], p[0], p[3]};
-        else captured.rgba[eye] = {p[0], p[1], p[2], p[3]};
+        if (!p || bytes.RowPitch < 12) accepted = false;
+        else for (unsigned band = 0; band < 3; ++band, p += 4)
+            if (format[eye] == DXGI_FORMAT_B8G8R8A8_UNORM)
+                captured.rgba[eye][band] = {p[2], p[1], p[0], p[3]};
+            else captured.rgba[eye][band] = {p[0], p[1], p[2], p[3]};
         context->Unmap(staging[eye].Get(), 0);
     }
-    accepted = accepted && Snapshot(index) && frame == index && MatchPixels(expectedMarker, captured);
+    accepted = accepted && Snapshot(index) && frame == index && MatchPixels(sourceFrame, captured);
     Release();
     if (!accepted) return Result::Refused;
     evidence = captured;

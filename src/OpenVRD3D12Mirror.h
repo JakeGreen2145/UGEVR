@@ -1,9 +1,10 @@
 #pragma once
-#include "../vendor/openvr.h"
+#include "OpenVRD3D12Pattern.h"
 #include <d3d11.h>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 #include <array>
+#include <chrono>
 
 namespace ugevr::d3d12 {
 
@@ -11,10 +12,11 @@ namespace ugevr::d3d12 {
 // The capture produces an observation only, never a D3D12 retirement proof.
 class OpenVRD3D12Mirror final {
 public:
-    enum class Result { Refused, Pending, Complete };
+    enum class Result { Refused, Pending, Complete, Held };
     struct Evidence {
         uint32_t process, presentedIndex;
-        std::array<std::array<uint8_t, 4>, 2> rgba;
+        OpenVRFrame source;
+        std::array<std::array<std::array<uint8_t, 4>, 3>, 2> rgba;
     };
 
     ~OpenVRD3D12Mirror();
@@ -23,12 +25,16 @@ public:
     OpenVRD3D12Mirror& operator=(const OpenVRD3D12Mirror&) = delete;
 
     Result Start(vr::IVRCompositor& compositor, LUID adapter, uint32_t sceneProcess,
-                 uint32_t priorPresent, uint8_t marker) noexcept;
+                 uint32_t priorPresent, OpenVRFrame source) noexcept;
     Result Finish(Evidence& evidence) noexcept;
+    void InvalidateEvidence() noexcept { uncertain = true; }
 
-    static bool MatchPixels(uint8_t marker, const Evidence& evidence) noexcept {
-        return marker && evidence.rgba[0] == std::array<uint8_t, 4>{255, 0, marker, 255} &&
-            evidence.rgba[1] == std::array<uint8_t, 4>{0, 255, marker, 255};
+    static bool MatchPixels(OpenVRFrame source, const Evidence& evidence) noexcept {
+        if (!ValidOpenVRPattern(source) || !(source == evidence.source)) return false;
+        for (unsigned eye = 0; eye < 2; ++eye)
+            for (unsigned band = 0; band < 3; ++band)
+                if (evidence.rgba[eye][band] != OpenVRPatternPixel(source, eye, band)) return false;
+        return true;
     }
 
 private:
@@ -43,7 +49,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> sources[2], staging[2];
     DXGI_FORMAT format[2]{};
     uint32_t pid{}, frame{};
-    uint8_t expectedMarker{};
+    OpenVRFrame sourceFrame{};
+    std::chrono::steady_clock::time_point deadline;
     bool copied = false, uncertain = false;
 };
 
