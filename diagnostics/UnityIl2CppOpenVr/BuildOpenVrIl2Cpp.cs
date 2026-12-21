@@ -1,0 +1,53 @@
+using System;
+using UnityEditor;
+using UnityEditor.Build.Reporting;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+public static class BuildOpenVrIl2Cpp
+{
+    public static void Build()
+    {
+        const BuildTarget target = BuildTarget.StandaloneWindows64;
+        const BuildTargetGroup group = BuildTargetGroup.Standalone;
+        if (!Application.isBatchMode || Application.unityVersion != "2019.4.31f1" ||
+            EditorUserBuildSettings.activeBuildTarget != target ||
+            SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11 || GraphicsSettings.currentRenderPipeline != null)
+            throw new InvalidOperationException("Expected the pinned Built-in D3D11 editor");
+        PlayerSettings.productName = "UGEVR IL2CPP OpenVR Fixture";
+        PlayerSettings.SetScriptingBackend(group, ScriptingImplementation.IL2CPP);
+        PlayerSettings.SetManagedStrippingLevel(group, ManagedStrippingLevel.Low);
+        PlayerSettings.stripEngineCode = true;
+        PlayerSettings.SetUseDefaultGraphicsAPIs(target, false);
+        PlayerSettings.SetGraphicsAPIs(target, new[] { GraphicsDeviceType.Direct3D11 });
+        foreach (string file in new[] { "UnityVRRenderBridge.dll", "openvr_api.dll" })
+        {
+            var plugin = (PluginImporter)AssetImporter.GetAtPath("Assets/Plugins/x86_64/" + file);
+            plugin.SetCompatibleWithAnyPlatform(false);
+            plugin.SetCompatibleWithEditor(false);
+            plugin.SetCompatibleWithPlatform(target, true);
+            plugin.SetPlatformData(target, "CPU", "x86_64");
+            plugin.SaveAndReimport();
+        }
+        var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+        var fixture = new GameObject("IL2CPP OpenVR Stereo").AddComponent<OpenVrScene>();
+        var camera = new GameObject("Desktop", typeof(Camera));
+        camera.tag = "MainCamera";
+        fixture.desktop = camera.GetComponent<Camera>();
+        var shader = Shader.Find("Unlit/Color");
+        if (!shader || !shader.isSupported) throw new InvalidOperationException("Unlit shader unavailable");
+        var material = new Material(shader) { color = Color.white };
+        AssetDatabase.CreateAsset(material, "Assets/Marker.mat");
+        var marker = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        marker.transform.position = new Vector3(.03f, .02f, .75f);
+        marker.transform.localScale = new Vector3(.25f, .18f, .015f);
+        marker.GetComponent<Renderer>().sharedMaterial = material;
+        const string path = "Assets/OpenVrStereo.unity";
+        if (!EditorSceneManager.SaveScene(scene, path)) throw new InvalidOperationException("Scene save failed");
+        var report = BuildPipeline.BuildPlayer(new[] { path }, "Player/Il2CppOpenVr.exe", target, BuildOptions.None);
+        if (report.summary.result != BuildResult.Succeeded ||
+            PlayerSettings.GetScriptingBackend(group) != ScriptingImplementation.IL2CPP)
+            throw new InvalidOperationException("IL2CPP scene build failed");
+    }
+}

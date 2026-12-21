@@ -72,6 +72,9 @@ static NativeFrameDiagnostics diag=[] { NativeFrameDiagnostics value{}; value.si
 static uint64_t waitedGeneration{}, waitedFrame{}, waitedRevision{};
 static uint64_t lastWaitGeneration{}, lastWaitFrame{};
 static bool requestedValid{}, poseReady{};
+#ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
+static float fixturePose[12]{};
+#endif
 static std::condition_variable poseCompletion;
 static DWORD renderThread{};
 static EyeGpuTiming eyeTiming;
@@ -208,6 +211,15 @@ EXPORT int WaitForPoseCompletion(uint64_t generation,uint64_t frame,int timeoutM
     if(timeoutMs) poseCompletion.wait_until(lock,deadline,[&]{return !current() || completed();});
     return current() && completed();
 }
+#ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
+EXPORT int ReadFixturePose(uint64_t generation,uint64_t frame,float* output,uint32_t count) {
+    std::lock_guard<std::mutex> lock(stateMutex);
+    if(!output || count!=12 || !requestedValid || !poseReady || generation!=waitedGeneration ||
+       frame!=waitedFrame || waitedRevision!=diag.textureRevision || diag.status!=BridgeOk) return 0;
+    for(unsigned i=0;i<count;++i) output[i]=fixturePose[i];
+    return 1;
+}
+#endif
 EXPORT int GetNativeFrameDiagnostics(NativeFrameDiagnostics* output, uint32_t size) {
     if(!output || size<sizeof(NativeFrameDiagnostics)) return 0;
     std::lock_guard<std::mutex> lock(stateMutex); *output=diag; return 1;
@@ -451,6 +463,9 @@ static void __stdcall RenderEvent(int eventId) {
         for(const auto& row:poses[0].mDeviceToAbsoluteTracking.m) for(float value:row) valid=valid && std::isfinite(value);
         if(!valid) { Reject(BridgeInvalidPose); return; }
         waitedGeneration=generation; waitedFrame=frame; waitedRevision=revision;
+#ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
+        for(unsigned i=0;i<12;++i) fixturePose[i]=poses[0].mDeviceToAbsoluteTracking.m[i/4][i%4];
+#endif
         poseReady=true; diag.status=BridgeOk; return;
     }
     if(eventId==2) { CaptureMirror(runtime); return; }
