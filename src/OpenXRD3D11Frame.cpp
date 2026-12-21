@@ -11,7 +11,8 @@ XrResult D3D11Frame::Initialize() {
         return XR_ERROR_VALIDATION_FAILURE;
 
     std::vector<XrSwapchainImageD3D11KHR> colors;
-    auto result = Images(owner.color, colors);
+    std::vector<XrExtent2Di> extents;
+    auto result = Images(owner.color, colors, &extents);
     if (result != XR_SUCCESS) return result;
     if (owner.depth) {
         result = Images(owner.depth, depthImages);
@@ -20,15 +21,19 @@ XrResult D3D11Frame::Initialize() {
     if (owner.fallback != SceneColor::Exact && !conversion.Initialize(owner.device, owner.fallback, owner.format))
         return XR_ERROR_FEATURE_UNSUPPORTED;
     images.swap(colors);
+    imageExtents.swap(extents);
     return XR_SUCCESS;
 }
 
-XrResult D3D11Frame::Images(XrSwapchain chain, std::vector<XrSwapchainImageD3D11KHR>& output) {
+XrResult D3D11Frame::Images(XrSwapchain chain, std::vector<XrSwapchainImageD3D11KHR>& output,
+                            std::vector<XrExtent2Di>* extents) {
     uint32_t count = 0;
     auto result = xr.enumerate(chain, 0, &count, nullptr);
     if (result != XR_SUCCESS) return result;
     if (!count) return XR_ERROR_RUNTIME_FAILURE;
     std::vector<XrSwapchainImageD3D11KHR> table(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
+    std::vector<XrExtent2Di> measured;
+    if (extents) measured.reserve(count);
     uint32_t written = 0;
     result = xr.enumerate(chain, count, &written,
         reinterpret_cast<XrSwapchainImageBaseHeader*>(table.data()));
@@ -55,8 +60,10 @@ XrResult D3D11Frame::Images(XrSwapchain chain, std::vector<XrSwapchainImageD3D11
                 return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
         } else if (owner.format != DXGI_FORMAT_UNKNOWN && !MatchesStorage(desc.Format, owner.format))
             return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
+        if (extents) measured.push_back({static_cast<int32_t>(desc.Width), static_cast<int32_t>(desc.Height)});
     }
     output.swap(table);
+    if (extents) extents->swap(measured);
     return XR_SUCCESS;
 }
 
@@ -226,9 +233,7 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
         nearZ = z.reversed ? z.farMeters : z.nearMeters;
         farZ = z.reversed ? z.nearMeters : z.farMeters;
     }
-    D3D11_TEXTURE2D_DESC desc{};
-    target->GetDesc(&desc);
-    extent = {static_cast<int32_t>(desc.Width), static_cast<int32_t>(desc.Height)};
+    extent = imageExtents[index];
     return true;
 }
 
