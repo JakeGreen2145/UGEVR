@@ -146,20 +146,24 @@ using (var profiles = new RecenterPanelTexture())
     var model = new RecenterPanel { ProfileAvailable = true, EditingProfile = true,
         ProfileStatus = "REQUIRES GAME RESTART", ProfileValues = "TILT NOW OFF  SAVED ON" };
     var blocked = profiles.Render(None, None, panel: model);
-    Check(RecenterPanel.ProfileAtPixel(20, 85, false, false) == ReviewProfile &&
-        RecenterPanel.ProfileAtPixel(125, 85, true, true) == None &&
-        RecenterPanel.ProfileAtPixel(134, 85, false, true) == None &&
-        RecenterPanel.ProfileAtPixel(248, 85, true, false) == None &&
-        RecenterPanel.ProfileAtPixel(476, 179, false, false) == Close &&
-        RecenterPanel.ProfileAtPixel(476, 180, true, true) == None, "bounded and unavailable profile controls");
+    Check(RecenterPanel.ProfileAtPixel(20, 85, false, false, false, false, false) == ReviewProfile &&
+        RecenterPanel.ProfileAtPixel(150, 85, true, true, true, true, true) == None &&
+        RecenterPanel.ProfileAtPixel(160, 85, false, true, true, true, true) == None &&
+        RecenterPanel.ProfileAtPixel(300, 85, true, false, true, true, true) == None &&
+        RecenterPanel.ProfileAtPixel(440, 128, false, false, false, false, false) == Close &&
+        RecenterPanel.ProfileAtPixel(440, 129, true, true, true, true, true) == None &&
+        RecenterPanel.ProfileAtPixel(160, 135, true, true, true, false, true) == None &&
+        RecenterPanel.ProfileAtPixel(300, 135, true, true, true, true, true) == ScaleUp &&
+        RecenterPanel.ProfileAtPixel(440, 135, true, true, true, true, true) == NextSlot,
+        "bounded and unavailable profile controls");
     int uploads = blocked.uploads;
     model.CanApplyProfile = true;
     model.CanSaveTilt = true;
     model.ProfileStatus = "LIVE CHANGES PENDING";
     Check(profiles.Render(ApplyProfile, None, panel: model).uploads == uploads + 1 &&
-        Pixel(blocked.visible, 134, 85) == new Color32(248, 252, 255, 255) &&
-        RecenterPanel.ProfileAtPixel(134, 85, true, true) == ApplyProfile &&
-        RecenterPanel.ProfileAtPixel(248, 85, true, true) == SaveTilt, "enabled controls and focus");
+        Pixel(blocked.visible, 160, 85) == new Color32(248, 252, 255, 255) &&
+        RecenterPanel.ProfileAtPixel(160, 85, true, true, true, true, true) == ApplyProfile &&
+        RecenterPanel.ProfileAtPixel(300, 85, true, true, true, true, true) == SaveProfile, "enabled controls and focus");
 }
 texture.fail = true;
 try { panel.Render(None, None); throw new Exception("missed upload failure"); }

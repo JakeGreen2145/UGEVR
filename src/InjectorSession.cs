@@ -531,10 +531,12 @@ namespace Ugevr
         string pending, digest;
         DateTime nextPoll, deadline;
         internal string Status = "REVIEW LIVE";
-        internal string Values = "";
+        internal string Values = "", ScaleValues = "", SlotValues = "";
         internal bool CanApply { get; private set; }
         internal bool CanSave { get; private set; }
         internal bool CanToggle { get; private set; }
+        internal bool CanScaleUp { get; private set; }
+        internal bool CanScaleDown { get; private set; }
 
         internal QuickProfileClient(string directory, string run)
         {
@@ -545,7 +547,8 @@ namespace Ugevr
 
         internal void Send(string action)
         {
-            if (pending != null || (action == "apply" && !CanApply) || (action == "save" && !CanSave) || (action == "toggle" && !CanToggle)) return;
+            if (pending != null || (action == "apply" && !CanApply) || (action == "save" && !CanSave) || (action == "toggle" && !CanToggle) || (action == "slot-next" && !CanToggle) ||
+                (action == "scale-up" && !CanScaleUp) || (action == "scale-down" && !CanScaleDown)) return;
             var id = Guid.NewGuid().ToString("N");
             var temp = requestPath + "." + id;
             try
@@ -555,7 +558,7 @@ namespace Ugevr
                 pending = id;
                 deadline = DateTime.UtcNow.AddSeconds(8);
                 Status = "PENDING";
-                CanApply = CanSave = CanToggle = false;
+                CanApply = CanSave = CanToggle = CanScaleUp = CanScaleDown = false;
             }
             catch (IOException) { Status = "UNAVAILABLE"; }
             catch (UnauthorizedAccessException) { Status = "UNAVAILABLE"; }
@@ -567,6 +570,18 @@ namespace Ugevr
             }
         }
 
+        static bool ReadScale(string value, out float scale)
+        {
+            return float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out scale) &&
+                scale > 0 && !float.IsInfinity(scale);
+        }
+
+        static string ScaleText(float scale) { return scale.ToString("G4", CultureInfo.InvariantCulture); }
+
+        static bool IsSlot(string value, bool custom)
+        {
+            return value == "0" || value == "1" || value == "2" || value == "3" || (custom && value == "custom");
+        }
         internal void Poll()
         {
             if (pending == null) return;
@@ -576,32 +591,38 @@ namespace Ugevr
             try
             {
                 var info = new FileInfo(responsePath);
-                if (info.Exists && info.Length <= 192 && (info.Attributes & FileAttributes.ReparsePoint) == 0)
+                if (info.Exists && info.Length <= 256 && (info.Attributes & FileAttributes.ReparsePoint) == 0)
                 {
                     var response = File.ReadAllText(responsePath).Split('|');
                     if (response.Length >= 2 && response[0] == pending)
                     {
                         pending = null;
-                        if (response.Length == 5 && (response[1] == "live_pending" || response[1] == "unchanged" ||
-                            response[1] == "restart_required" || response[1] == "desktop_required") && response[2].Length == 64 &&
+                        float scale, savedScale;
+                        if (response.Length == 9 && (response[1] == "live_pending" || response[1] == "unchanged" ||
+                            response[1] == "restart_required") && response[2].Length == 64 &&
                             (response[3] == "true" || response[3] == "false") &&
-                            (response[4] == "true" || response[4] == "false"))
+                            (response[6] == "true" || response[6] == "false") &&
+                            ReadScale(response[4], out scale) && ReadScale(response[7], out savedScale) && IsSlot(response[5], true) && IsSlot(response[8], false))
                         {
+                            // The wire layout is status, digest, three current fields, then three saved fields.
                             digest = response[2];
                             Values = "TILT NOW " + (response[3] == "true" ? "ON" : "OFF") +
-                                "  SAVED " + (response[4] == "true" ? "ON" : "OFF");
+                                "  SAVED " + (response[6] == "true" ? "ON" : "OFF");
+                            ScaleValues = "WORLD SCALE NOW " + ScaleText(scale) + "  SAVED " + ScaleText(savedScale);
+                            SlotValues = "LOADED SLOT NOW " + response[5].ToUpperInvariant() + "  SAVED " + response[8];
                             CanApply = response[1] == "live_pending";
                             CanToggle = response[1] == "unchanged" || CanApply;
-                            CanSave = CanApply && response[3] != response[4];
+                            CanSave = CanApply && response[5] != "custom";
+                            CanScaleDown = CanToggle && scale > .1f;
+                            CanScaleUp = CanToggle && scale < 10f;
                             Status = response[1] == "restart_required" ? "REQUIRES GAME RESTART" :
-                                response[1] == "desktop_required" ? "REVIEW ON DESKTOP" :
                                 CanApply ? "LIVE CHANGES PENDING" : "LIVE MATCHES SAVED";
                         }
                         else
                         {
-                            Values = "";
+                            Values = ScaleValues = SlotValues = "";
                             Status = response[1] == "applied" ? "LIVE APPLIED" :
-                                response[1] == "saved" ? "TILT SAVED" : "REVIEW AGAIN";
+                                response[1] == "saved" ? "LIVE SETTINGS SAVED" : "REVIEW AGAIN";
                         }
                         return;
                     }
@@ -612,7 +633,7 @@ namespace Ugevr
             if (now >= deadline)
             {
                 pending = null;
-                Values = "";
+                Values = ScaleValues = SlotValues = "";
                 Status = "RESULT UNKNOWN";
             }
         }

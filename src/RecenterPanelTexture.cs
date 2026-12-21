@@ -16,8 +16,8 @@ namespace Ugevr
         Texture2D texture;
         PanelAction lastHover, lastPressed;
         ControlledPanelPlacement lastPreview;
-        bool previousProfile, previousEditing, previousApply, previousSave, previousToggle;
-        string previousStatus, previousValues;
+        bool previousProfile, previousEditing, previousApply, previousSave, previousToggle, previousScaleDown, previousScaleUp;
+        string previousStatus, previousValues, previousScale, previousSlot;
         bool uploaded, disposed, lastEditingPlacement, lastNavigation;
 
         public Texture2D Render(PanelAction hover, PanelAction pressed, bool editingPlacement = false,
@@ -29,6 +29,8 @@ namespace Ugevr
             bool canApply = editing && panel.CanApplyProfile, canSave = editing && panel.CanSaveTilt;
             bool canToggle = editing && panel.CanToggleTilt;
             string status = editing ? panel.ProfileStatus : "", values = editing ? panel.ProfileValues : "";
+            bool canScaleDown = editing && panel.CanScaleDown, canScaleUp = editing && panel.CanScaleUp;
+            string scale = editing ? panel.ProfileScale : "", slot = editing ? panel.ProfileSlot : "";
             if (editingPlacement)
             {
                 if (hover < PanelAction.PreviewFixed || hover > PanelAction.Cancel) hover = PanelAction.None;
@@ -42,7 +44,9 @@ namespace Ugevr
             if (pressed != hover) pressed = PanelAction.None;
             if (texture && uploaded && hover == lastHover && pressed == lastPressed &&
                 editingPlacement == lastEditingPlacement && preview == lastPreview && navigation == lastNavigation && profile == previousProfile && editing == previousEditing &&
-                canApply == previousApply && canSave == previousSave && canToggle == previousToggle && status == previousStatus && values == previousValues) return texture;
+                canApply == previousApply && canSave == previousSave && canToggle == previousToggle && status == previousStatus && values == previousValues &&
+                canScaleDown == previousScaleDown && canScaleUp == previousScaleUp &&
+                scale == previousScale && slot == previousSlot) return texture;
 
             uploaded = false;
             if (pixels == null) pixels = new Color32[Width * Height];
@@ -63,13 +67,19 @@ namespace Ugevr
             }
             else if (editing)
             {
-                Label(status, Width / 2, 10, 3, Ink);
-                Label(values, Width / 2, 44, 3, Ink);
+                Label(status, Width / 2, 3, 3, Ink);
+                Label(values, Width / 2, 26, 2, Ink);
+                Label(scale, Width / 2, 42, 2, Ink);
+                Label(slot, Width / 2, 58, 2, Ink);
+                Label("SLOT POSITIONS REQUIRE RESTART", Width / 2, 74, 1, Ink);
                 ProfileButton(0, PanelAction.ReviewProfile, "REVIEW", true, hover, pressed);
                 ProfileButton(1, PanelAction.ApplyProfile, "APPLY", canApply, hover, pressed);
-                ProfileButton(2, PanelAction.SaveTilt, "SAVE TILT", canSave, hover, pressed);
-                ProfileButton(3, PanelAction.ToggleTilt, "TOGGLE", canToggle, hover, pressed);
-                ProfileButton(4, PanelAction.Close, "CLOSE", true, hover, pressed);
+                ProfileButton(2, PanelAction.SaveProfile, "SAVE PROFILE", canSave, hover, pressed);
+                ProfileButton(3, PanelAction.Close, "CLOSE", true, hover, pressed);
+                ProfileButton(4, PanelAction.ToggleTilt, "TOGGLE TILT", canToggle, hover, pressed);
+                ProfileButton(5, PanelAction.ScaleDown, "SCALE -", canScaleDown, hover, pressed);
+                ProfileButton(6, PanelAction.ScaleUp, "SCALE +", canScaleUp, hover, pressed);
+                ProfileButton(7, PanelAction.NextSlot, "NEXT SLOT", canToggle, hover, pressed);
             }
             else if (profile)
             {
@@ -94,6 +104,10 @@ namespace Ugevr
             previousApply = canApply;
             previousSave = canSave;
             previousToggle = canToggle;
+            previousScaleDown = canScaleDown;
+            previousScaleUp = canScaleUp;
+            previousScale = scale;
+            previousSlot = slot;
             previousStatus = status;
             previousValues = values;
             uploaded = true;
@@ -102,8 +116,8 @@ namespace Ugevr
 
         void ProfileButton(int index, PanelAction action, string label, bool available, PanelAction hover, PanelAction pressed)
         {
-            TextButton(RecenterPanel.ProfileButtonLeft(index), RecenterPanel.ProfileButtonTop,
-                RecenterPanel.ProfileButtonWidth, Height - Margin - RecenterPanel.ProfileButtonTop,
+            TextButton(RecenterPanel.ProfileButtonLeft(index), RecenterPanel.ProfileButtonTop(index),
+                RecenterPanel.ProfileButtonWidth, RecenterPanel.ProfileButtonHeight,
                 label, available, hover == action, pressed == action, 2);
         }
 
@@ -191,7 +205,7 @@ namespace Ugevr
         }
 
         // Five bits per scanline, top to bottom. No font asset, canvas or scene dependency.
-        const string Letters = "RECNTLOSFIXDWAPYV UQGMHBK";
+        const string Letters = "RECNTLOSFIXDWAPYV UQGMHBK0123456789.+-";
         static readonly byte[] Glyphs = {
             30, 17, 17, 30, 20, 18, 17, // R
             31, 16, 16, 30, 16, 16, 31, // E
@@ -217,7 +231,20 @@ namespace Ugevr
             17, 27, 21, 21, 17, 17, 17, // M
             17, 17, 17, 31, 17, 17, 17, // H
             30, 17, 17, 30, 17, 17, 30, // B
-            17, 18, 20, 24, 20, 18, 17  // K
+            17, 18, 20, 24, 20, 18, 17, // K
+            14, 17, 17, 17, 17, 17, 14, // 0
+             4, 12,  4,  4,  4,  4, 14, // 1
+            14, 17,  1,  2,  4,  8, 31, // 2
+            30,  1,  1, 14,  1,  1, 30, // 3
+             2,  6, 10, 18, 31,  2,  2, // 4
+            31, 16, 16, 30,  1,  1, 30, // 5
+            14, 16, 16, 30, 17, 17, 14, // 6
+            31,  1,  2,  4,  8,  8,  8, // 7
+            14, 17, 17, 14, 17, 17, 14, // 8
+            14, 17, 17, 15,  1,  1, 14, // 9
+             0,  0,  0,  0,  0,  0,  4, // .
+             0,  4,  4, 31,  4,  4,  0, // +
+             0,  0,  0, 31,  0,  0,  0  // -
         };
 
         public void Dispose()
