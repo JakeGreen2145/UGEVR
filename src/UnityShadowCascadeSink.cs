@@ -151,6 +151,12 @@ namespace Ugevr
             return true;
         }
 
+        public void ReleaseCapturedShadows()
+        {
+            if (handoff != null && handoff.HasCapturedShadowMaps)
+                handoff.ReleaseCapturedShadows();
+        }
+
         public void Restore()
         {
             if (!hasSnapshot) return;

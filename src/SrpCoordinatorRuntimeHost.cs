@@ -224,8 +224,12 @@ namespace Ugevr
                     owner = null;
                     try
                     {
-                        if (EyeIndex == 1 && unityShadowSink != null && unityShadowSink.HasActiveSnapshot)
-                            unityShadowSink.Restore();
+                        if (EyeIndex == 1 && unityShadowSink != null)
+                        {
+                            if (unityShadowSink.HasActiveSnapshot)
+                                unityShadowSink.Restore();
+                            unityShadowSink.ReleaseCapturedShadows();
+                        }
                     }
                     catch (Exception ex) { current.TripFault("EndEyeShadowRestore", ex); }
                     try { scope.Dispose(); }
@@ -251,6 +255,7 @@ namespace Ugevr
         bool hasScannedCamera;
         SrpVolumeScanSummary lastVolumeScan;
         ISrpRightEyeCullConsumer activeRightEyeCullConsumer;
+        UnityShadowCascadeSink activeUnityShadowSink;
 
         public SrpCoordinatorConfig Config => config;
         public SrpStereoPipelineCoordinator Coordinator => coordinator;
@@ -403,6 +408,8 @@ namespace Ugevr
                 var unityShadowSink = shadowSink as UnityShadowCascadeSink;
                 bool sinkReady = shadowSink != null && (unityShadowSink == null || unityShadowSink.IsWiredForReuse);
                 bool shadowPathWired = config.StereoShadowReuse && sinkReady && effectiveLightHash != 0UL;
+                if (shadowPathWired && unityShadowSink != null)
+                    activeUnityShadowSink = unityShadowSink;
                 var shadowState = new ShadowStateFingerprint(
                     frameCount,
                     camera.cullingMask,
@@ -465,6 +472,7 @@ namespace Ugevr
                     {
                         coordinator.ShadowController.RevertRightEyeReuse();
                         if (unityShadowSink.HasActiveSnapshot) unityShadowSink.Restore();
+                        unityShadowSink.ReleaseCapturedShadows();
                         scope.Dispose();
                         throw;
                     }
@@ -472,6 +480,7 @@ namespace Ugevr
                     {
                         coordinator.ShadowController.RevertRightEyeReuse();
                         if (unityShadowSink.HasActiveSnapshot) unityShadowSink.Restore();
+                        unityShadowSink.ReleaseCapturedShadows();
                         scope.Dispose();
                         throw new InvalidOperationException("Shadow handoff rejected Right-eye shadow map rebind.");
                     }
@@ -491,6 +500,7 @@ namespace Ugevr
             if (disposed) return;
             disposed = true;
             pairActive = false;
+            ReleaseActiveShadowCapture();
             coordinator.Dispose();
         }
 
@@ -515,6 +525,7 @@ namespace Ugevr
             if (!pairActive || generation != pairGeneration) return;
             pairActive = false;
             activeRightEyeCullConsumer = null;
+            ReleaseActiveShadowCapture();
             try
             {
                 coordinator.EndStereoFrame();
@@ -522,6 +533,17 @@ namespace Ugevr
             catch (Exception ex)
             {
                 TripFault("EndPair", ex);
+            }
+        }
+
+        void ReleaseActiveShadowCapture()
+        {
+            var sink = activeUnityShadowSink;
+            activeUnityShadowSink = null;
+            if (sink != null)
+            {
+                try { sink.ReleaseCapturedShadows(); }
+                catch { }
             }
         }
 
@@ -561,6 +583,7 @@ namespace Ugevr
             faulted = true;
             pairActive = false;
             activeRightEyeCullConsumer = null;
+            ReleaseActiveShadowCapture();
             lastVolumeScan = default(SrpVolumeScanSummary);
             LastFaultMessage = stage + ": " + ex.Message;
             try { coordinator.Dispose(); }

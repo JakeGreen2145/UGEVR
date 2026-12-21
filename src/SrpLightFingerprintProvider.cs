@@ -33,6 +33,7 @@ namespace Ugevr
         readonly bool bindingValid;
         object cachedLight;
         bool hasCachedLight;
+        bool cachedFromSun;
 
         public bool IsBindingValid => bindingValid;
         public object CachedDirectionalLight => cachedLight;
@@ -105,12 +106,14 @@ namespace Ugevr
         {
             cachedLight = light;
             hasCachedLight = true;
+            cachedFromSun = false;
         }
 
         public void InvalidateCachedLight()
         {
             cachedLight = null;
             hasCachedLight = false;
+            cachedFromSun = false;
         }
 
         // Refreshes the cached shadow-casting directional light (intended on scene/camera change,
@@ -119,6 +122,7 @@ namespace Ugevr
         {
             cachedLight = null;
             hasCachedLight = true;
+            cachedFromSun = false;
             if (!bindingValid) return false;
 
             if (getSunLight != null)
@@ -127,6 +131,7 @@ namespace Ugevr
                 if (IsValidShadowCastingDirectional(sun))
                 {
                     cachedLight = sun;
+                    cachedFromSun = true;
                     return true;
                 }
             }
@@ -163,6 +168,26 @@ namespace Ugevr
             if (!hasCachedLight)
                 RefreshLight();
 
+            // Always re-check RenderSettings.sun (zero-alloc static getter) so a sun
+            // switch between frames or eyes immediately updates the hashed light.
+            if (getSunLight != null)
+            {
+                object sun = getSunLight();
+                if (sun != null)
+                {
+                    if (!ReferenceEquals(sun, cachedLight))
+                    {
+                        cachedLight = sun;
+                        cachedFromSun = true;
+                    }
+                }
+                else if (cachedFromSun)
+                {
+                    cachedLight = null;
+                    cachedFromSun = false;
+                }
+            }
+
             object light = cachedLight;
             if (!IsValidShadowCastingDirectional(light))
                 return 0UL;
@@ -178,7 +203,13 @@ namespace Ugevr
             float bias = getShadowBias(light);
             float normalBias = getShadowNormalBias != null ? getShadowNormalBias(light) : 0f;
 
+            var unityObj = light as UnityEngine.Object;
+            int lightIdentity = unityObj != null
+                ? unityObj.GetInstanceID()
+                : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(light);
+
             ulong hash = FnvOffsetBasis;
+            hash = MixUInt(hash, (uint)lightIdentity);
             hash = MixFloat(hash, pos.x);
             hash = MixFloat(hash, pos.y);
             hash = MixFloat(hash, pos.z);

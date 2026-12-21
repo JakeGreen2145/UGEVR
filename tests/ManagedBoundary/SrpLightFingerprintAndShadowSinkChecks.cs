@@ -46,6 +46,7 @@ static class SrpLightFingerprintAndShadowSinkChecks
         public bool ThrowOnRightBind;
         public int CaptureCalls;
         public int RightBindCalls;
+        public int ReleaseCalls;
 
         public bool HasCapturedShadowMaps => Captured;
 
@@ -66,6 +67,7 @@ static class SrpLightFingerprintAndShadowSinkChecks
         public void ReleaseCapturedShadows()
         {
             Captured = false;
+            ++ReleaseCalls;
         }
     }
 
@@ -97,18 +99,27 @@ static class SrpLightFingerprintAndShadowSinkChecks
         {
             UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUrpAsset();
 
-            // 1. SrpLightFingerprintProvider fail-closed and deterministic mutation sensitivity
+            // 1. SrpLightFingerprintProvider fail-closed, deterministic mutation sensitivity, and RenderSettings.sun switch
             var sun = new MockDirectionalLight();
-            var lights = new object[] { sun };
+            var secondIdenticalSun = new MockDirectionalLight();
+            object currentSun = sun;
+            var lights = new object[] { sun, secondIdenticalSun };
             var provider = new SrpLightFingerprintProvider(
                 typeof(MockDirectionalLight),
                 _ => lights,
-                () => sun);
+                () => currentSun);
 
             check(provider.IsBindingValid, "SrpLightFingerprintProvider bound all light properties");
             ulong h0 = provider.ComputeFingerprint(80f, 4);
             ulong h0Again = provider.ComputeFingerprint(80f, 4);
             check(h0 != 0UL && h0 == h0Again, "Deterministic non-zero fingerprint for steady directional light");
+
+            // Switching RenderSettings.sun to a different identically-configured light MUST change the fingerprint
+            currentSun = secondIdenticalSun;
+            ulong hSwitchedSun = provider.ComputeFingerprint(80f, 4);
+            check(hSwitchedSun != 0UL && hSwitchedSun != h0,
+                "RenderSettings.sun switch to a different light immediately changes fingerprint");
+            currentSun = sun;
 
             // Any transform, intensity, bias, distance, or cascade change MUST alter the fingerprint
             sun.transform.rotation = new Quaternion(0.30f, 0.35f, 0.1f, 0.88f);
@@ -189,6 +200,8 @@ static class SrpLightFingerprintAndShadowSinkChecks
                         check(r.Active && !camData.renderShadows, "Right eye suppressed redundant renderShadows via wired handoff");
                     }
                     check(camData.renderShadows, "Right eye restored renderShadows=true on Dispose");
+                    check(!handoff.HasCapturedShadowMaps && handoff.ReleaseCalls == 1,
+                        "Captured shadow maps released on Right eye scope Dispose");
                 }
                 check(host.Coordinator.ShadowController.ShadowPassesSaved == 1 && handoff.RightBindCalls == 1,
                     "Steady light credited 1 real shadow pass reuse");
@@ -233,8 +246,9 @@ static class SrpLightFingerprintAndShadowSinkChecks
                 check(after == before, "Expected 0 B hot-path allocations across 1,000 light-fingerprint + shadow-sink pairs, got " + (after - before));
             }
 
-            // 3. Handoff rejection & setter throw revert ShadowPassesSaved to 0 and restore renderShadows cleanly
+            // 3. Handoff rejection & setter throw revert ShadowPassesSaved to 0, restore renderShadows, and release captured shadows
             handoff.RejectRightBind = true;
+            int releasesBeforeReject = handoff.ReleaseCalls;
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(cfg, CreateTargets(), null, null, provider))
             {
                 using (var pair = host.BeginPair(50, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
@@ -245,12 +259,14 @@ static class SrpLightFingerprintAndShadowSinkChecks
                         check(!r.Active && camData.renderShadows, "Rejected shadow handoff fails closed with renderShadows=true");
                     }
                 }
-                check(host.Faulted && host.Coordinator.ShadowController.ShadowPassesSaved == 0,
-                    "Rejected shadow handoff reverts ShadowPassesSaved to 0");
+                check(host.Faulted && host.Coordinator.ShadowController.ShadowPassesSaved == 0 &&
+                      !handoff.HasCapturedShadowMaps && handoff.ReleaseCalls > releasesBeforeReject,
+                    "Rejected shadow handoff reverts ShadowPassesSaved to 0 and releases captured shadows");
             }
             handoff.RejectRightBind = false;
 
             handoff.ThrowOnRightBind = true;
+            int releasesBeforeThrow = handoff.ReleaseCalls;
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(cfg, CreateTargets(), null, null, provider))
             {
                 using (var pair = host.BeginPair(52, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
@@ -261,10 +277,22 @@ static class SrpLightFingerprintAndShadowSinkChecks
                         check(!r.Active && camData.renderShadows, "Throwing shadow handoff fails closed with renderShadows=true");
                     }
                 }
-                check(host.Faulted && host.Coordinator.ShadowController.ShadowPassesSaved == 0,
-                    "Throwing shadow handoff reverts ShadowPassesSaved to 0");
+                check(host.Faulted && host.Coordinator.ShadowController.ShadowPassesSaved == 0 &&
+                      !handoff.HasCapturedShadowMaps && handoff.ReleaseCalls > releasesBeforeThrow,
+                    "Throwing shadow handoff reverts ShadowPassesSaved to 0 and releases captured shadows");
             }
             handoff.ThrowOnRightBind = false;
+
+            // 4. Host Dispose() while a Left eye capture is still held releases captured shadows cleanly
+            int releasesBeforeDispose = handoff.ReleaseCalls;
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(cfg, CreateTargets(), null, null, provider))
+            {
+                var pair = host.BeginPair(53, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+                using (var l = host.BeginEye(0, cam, 53, 80f, 4, 0UL, true, false, shadowSink)) { l.CommitLeftEyeIfAuthorized(); }
+                check(handoff.HasCapturedShadowMaps, "Left eye capture held before host Dispose");
+            }
+            check(!handoff.HasCapturedShadowMaps && handoff.ReleaseCalls > releasesBeforeDispose,
+                "Host Dispose() releases held captured shadow maps");
 
             camData.ThrowOnSetFalse = true;
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(cfg, CreateTargets(), null, null, provider))
