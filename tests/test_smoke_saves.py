@@ -1,4 +1,6 @@
 """Filesystem fault injection. No user profile, game, or SteamVR access."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -11,6 +13,137 @@ from diagnostics import smoke_saves as saves
 
 
 RUN = "smoke-" + "a"*32
+
+
+class DisposablePreflightChecks(unittest.TestCase):
+    SID = "S-1-5-21-1-2-3-1002"
+    PERSONAL = "S-1-5-21-1-2-3-1001"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.low = self.root / "Users/Test/AppData/LocalLow"
+        self.publisher = self.low / "CampoSanto"
+        self.publisher.mkdir(parents=True)
+        self.seed = self.root / "approved/saves"
+        self.seed.mkdir(parents=True)
+        (self.seed / "slot").write_bytes(b"staged fixture")
+        self.approval_path = self.root / "approved/allow.json"
+        self.approval = dict(purpose="firewatch-disposable-profile-preflight", sid=self.SID,
+                             personal_sids=[self.PERSONAL], local_low=str(self.low), seed=str(self.seed))
+        fixture = (*saves.FIXTURES["Firewatch"][:2], saves.digest(saves.inventory(self.seed)))
+        for patcher in (patch.dict(saves.FIXTURES, Firewatch=fixture),
+                        patch.object(saves, "local_low", return_value=self.low),
+                        patch.object(saves, "effective_windows_sid", return_value=self.SID)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def preflight(self):
+        raw = json.dumps(self.approval).encode()
+        self.approval_path.write_bytes(raw)
+        return saves.disposable_firewatch_preflight(self.approval_path, hashlib.sha256(raw).hexdigest())
+
+    def test_reads_only_approved_seed_even_without_live_game_directory(self):
+        inventory = saves.inventory
+        with patch.object(saves, "inventory", wraps=inventory) as read_inventory:
+            result = self.preflight()
+        read_inventory.assert_called_once_with(self.seed)
+        self.assertEqual(result["scope"], "profile-and-staged-seed-only")
+        self.assertFalse((self.publisher / "Firewatch").exists())
+
+    def test_refuses_personal_wrong_account_and_wrong_known_folder_without_seed_read(self):
+        self.low.with_name("other").mkdir()
+        for actual, excluded, low, error in (
+                (self.PERSONAL, [self.PERSONAL], self.low, "outside approval"),
+                (self.SID, [self.SID], self.low, "personal"),
+                (self.SID, [self.PERSONAL], self.low.with_name("other"), "Known Folder"),
+                (self.SID, [self.PERSONAL, self.PERSONAL], self.low, "explicit personal SID")):
+            with self.subTest(actual=actual, excluded=excluded, low=low), \
+                    patch.object(saves, "effective_windows_sid", return_value=actual), \
+                    patch.object(saves, "inventory") as inventory:
+                self.approval.update(personal_sids=excluded, local_low=str(low))
+                with self.assertRaisesRegex(ValueError, error):
+                    self.preflight()
+                inventory.assert_not_called()
+
+    def test_refuses_stale_transaction_before_seed_read(self):
+        pending = self.publisher / ".ugevr-smoke-pending"
+        pending.mkdir()
+        marker = pending / "owner.json"
+        marker.write_bytes(b"preserve this journal")
+        with patch.object(saves, "inventory") as inventory, self.assertRaisesRegex(ValueError, "Pending"):
+            self.preflight()
+        inventory.assert_not_called()
+        self.assertEqual(marker.read_bytes(), b"preserve this journal")
+
+    def test_refuses_seed_under_profiles_and_modified_seed(self):
+        excluded = self.root / "Users/Sibling/fixture/saves"
+        excluded.mkdir(parents=True)
+        self.approval["seed"] = str(excluded)
+        with patch.object(saves, "inventory") as inventory, self.assertRaisesRegex(ValueError, "outside the profile"):
+            self.preflight()
+        inventory.assert_not_called()
+        self.approval["seed"] = str(self.seed)
+        (self.seed / "slot").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "Unverified disposable fixture"):
+            self.preflight()
+
+    def test_refuses_approval_in_sibling_profile_before_read(self):
+        path = self.root / "Users/Sibling/approval.json"
+        path.parent.mkdir()
+        path.touch()
+        with patch.object(Path, "read_bytes") as read:
+            with self.assertRaisesRegex(ValueError, "outside the profile"):
+                saves.disposable_firewatch_preflight(path, "0" * 64)
+        read.assert_not_called()
+
+    def test_refuses_canonical_identity_mismatch_before_content_reads(self):
+        self.approval_path.touch()
+        resolve = Path.resolve
+        cases = (
+            (self.approval_path, self.root / "Users/Sibling/approval.json", "approval"),
+            (self.seed, Path("Q:/approved/saves"), "seed"),
+            (self.low, self.root / "Users/Sibling/AppData/LocalLow", "profile"),
+        )
+        for original, alias, phase in cases:
+            def resolve_identity(path, *args, **kwargs):
+                return alias if path == original else resolve(path, *args, **kwargs)
+
+            with self.subTest(phase=phase), patch.object(Path, "resolve", resolve_identity), \
+                    patch.object(saves, "inventory") as inventory:
+                with self.assertRaisesRegex(ValueError, "alias or ambiguous volume"):
+                    if phase == "seed":
+                        self.preflight()
+                    else:
+                        with patch.object(Path, "read_bytes", side_effect=AssertionError("approval bytes read")):
+                            saves.disposable_firewatch_preflight(self.approval_path, "0" * 64)
+                inventory.assert_not_called()
+
+    def test_refuses_unsupported_windows_spellings_before_metadata(self):
+        if os.name != "nt":
+            self.skipTest("Windows path grammar")
+        for raw in (
+                r"\server\share\approval.json", r"\\?\C:\stage\approval.json",
+                r"\\.\C:\stage\approval.json", r"C:stage\approval.json",
+                r"C:\stage\..\approval.json", r"C:\stage\.\approval.json",
+                r"C:\stage\approval.json:stream", r"C:\stage\approval.json.",
+                r"C:\stage \approval.json", r"C:\stage\AUX.txt",
+                r"C:\STAGIN~1\approval.json", "C:\\"):
+            with self.subTest(raw=raw), patch.object(saves, "directory") as inspect_dir:
+                with self.assertRaisesRegex(ValueError, "plain absolute|Unsupported Windows"):
+                    saves.canonical_profile_path(raw, file=True)
+                inspect_dir.assert_not_called()
+
+    def test_refuses_unpinned_or_ambiguous_approval(self):
+        approval = json.dumps(self.approval).encode()
+        ambiguous = approval[:-1] + b', "sid": "another"}'
+        for raw, digest, error in ((approval, "0" * 64, "digest mismatch"),
+                                   (ambiguous, hashlib.sha256(ambiguous).hexdigest(), "Ambiguous")):
+            self.approval_path.write_bytes(raw)
+            with patch.object(saves, "inventory") as inventory, self.assertRaisesRegex(ValueError, error):
+                saves.disposable_firewatch_preflight(self.approval_path, digest)
+            inventory.assert_not_called()
 
 
 class SaveChecks(unittest.TestCase):

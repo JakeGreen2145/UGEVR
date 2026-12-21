@@ -163,12 +163,135 @@ def local_low():
     return low
 
 
+def effective_windows_sid():
+    """Read the process user SID. Refuse an impersonating thread."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel.GetCurrentThread.restype = wintypes.HANDLE
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.LocalFree.argtypes = (wintypes.HLOCAL,)
+    advapi.OpenThreadToken.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL,
+                                       ctypes.POINTER(wintypes.HANDLE))
+    advapi.OpenProcessToken.argtypes = (wintypes.HANDLE, wintypes.DWORD,
+                                        ctypes.POINTER(wintypes.HANDLE))
+    advapi.GetTokenInformation.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                                           wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+    advapi.ConvertSidToStringSidW.argtypes = (wintypes.LPVOID, ctypes.POINTER(wintypes.LPWSTR))
+    token = wintypes.HANDLE()
+    token_query, token_user, no_token = 8, 1, 1008
+    if advapi.OpenThreadToken(kernel.GetCurrentThread(), token_query, True, ctypes.byref(token)):
+        kernel.CloseHandle(token)
+        raise ValueError("An impersonated account cannot approve disposable save scope")
+    if ctypes.get_last_error() != no_token:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), token_query, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        size = wintypes.DWORD()
+        advapi.GetTokenInformation(token, token_user, None, 0, ctypes.byref(size))
+        require(size.value > 0, "Could not size the Windows user SID")
+        buffer = ctypes.create_string_buffer(size.value)
+        if not advapi.GetTokenInformation(token, token_user, buffer, size, ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        # TOKEN_USER starts with the SID_AND_ATTRIBUTES SID pointer.
+        sid = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p)).contents
+        value = wintypes.LPWSTR()
+        if not advapi.ConvertSidToStringSidW(sid, ctypes.byref(value)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return value.value
+        finally:
+            kernel.LocalFree(ctypes.cast(value, wintypes.HLOCAL))
+    finally:
+        kernel.CloseHandle(token)
+
+
+def canonical_profile_path(value, *, file=False):
+    """Admit only plain, existing local-drive paths with a unique spelling."""
+    raw = os.fspath(value)
+    if os.name == "nt":
+        require(re.fullmatch(r"[A-Za-z]:[\\/][^\\/]+(?:[\\/][^\\/]+)*", raw),
+                "Expected a plain absolute local drive path")
+        components = re.split(r"[\\/]", raw[3:])
+        require(all(part not in (".", "..") and not part.endswith((".", " ")) and
+                    not re.search(r'[<>:"|?*\x00-\x1f]|~[0-9]+(?:\.|$)', part) and
+                    not Path(part).is_reserved() for part in components),
+                "Unsupported Windows path component")
+    path = Path(raw)
+    require(path.is_absolute() and ".." not in path.parts, "Expected an unambiguous absolute path")
+    if file:
+        directory(path.parent)
+        require(stat.S_ISREG(inspect(path).st_mode), "Expected a regular approval file")
+    else:
+        directory(path)
+    canonical = path.resolve(strict=True)
+    require(canonical == path,
+            "Filesystem path has an alias or ambiguous volume")
+    return canonical
+
+
+def disposable_firewatch_preflight(approval_file, approval_sha256):
+    """Verify an independently pinned scope without reading the live save tree."""
+    require(re.fullmatch(r"[0-9a-f]{64}", approval_sha256), "Expected original approval SHA-256")
+    actual_low = canonical_profile_path(local_low())
+    require(actual_low.name.lower() == "locallow" and actual_low.parent.name.lower() == "appdata"
+            and len(actual_low.parents) >= 4,
+            "Unsupported Windows profile scope")
+    profile_root = canonical_profile_path(actual_low.parents[2])
+    approval_file = canonical_profile_path(approval_file, file=True)
+    require(not approval_file.is_relative_to(profile_root),
+            "Approval must be staged outside the profile tree")
+    require(approval_file.stat().st_size <= 65536, "Expected a small approval file")
+    raw = approval_file.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == approval_sha256, "Approval digest mismatch")
+
+    def unique(pairs):
+        values = dict(pairs)
+        require(len(values) == len(pairs), "Ambiguous approval field")
+        return values
+
+    approval = json.loads(raw, object_pairs_hook=unique)
+    require(type(approval) is dict and set(approval) == {
+        "purpose", "sid", "personal_sids", "local_low", "seed"
+    } and approval["purpose"] == "firewatch-disposable-profile-preflight", "Wrong approval scope")
+    sid = approval["sid"]
+    personal = approval["personal_sids"]
+    sid_pattern = r"S-1-5-21-(?:(?:0|[1-9][0-9]*)-){3}(?:0|[1-9][0-9]*)"
+    require(isinstance(sid, str) and re.fullmatch(sid_pattern, sid) and
+            isinstance(personal, list) and personal and
+            all(isinstance(x, str) and re.fullmatch(sid_pattern, x) for x in personal) and
+            len(personal) == len(set(personal)), "Expected a disposable SID and explicit personal SID exclusions")
+    require(sid not in personal and effective_windows_sid() == sid, "Account is personal or outside approval")
+
+    low = canonical_profile_path(approval["local_low"])
+    require(low == actual_low, "Windows Known Folder LocalLow differs from approval")
+    # The fixture is a separately staged seed, never a path inside a user profile.
+    seed = canonical_profile_path(approval["seed"])
+    require(not seed.is_relative_to(profile_root), "Seed must be staged outside the profile tree")
+    relative, name, expected = FIXTURES["Firewatch"]
+    publisher = (low / relative).parent
+    if os.path.lexists(publisher):
+        directory(publisher)
+        require(not os.path.lexists(publisher / ".ugevr-smoke-pending"),
+                "Pending save transaction; preserve journal for reviewed recovery")
+    require(seed.name == name and digest(inventory(seed)) == expected, "Unverified disposable fixture")
+    return dict(verified=True, sid=sid, localLow=str(low), fixture=expected,
+                approvalSha256=approval_sha256, scope="profile-and-staged-seed-only")
+
+
 def account(game):
     seeds = Path(__file__).absolute().parents[1] / "evidence/world40-originals"
     return SaveIsolation(local_low(), seeds, game)
 
 
 def main(action, game, run):
+    if action == "firewatch-disposable-preflight":
+        require(os.name == "nt", "Disposable profile preflight requires Windows")
+        return disposable_firewatch_preflight(game, run)
     require(os.name == "nt" and re.fullmatch("smoke-[0-9a-f]{32}", run), "Invalid smoke owner")
     guard = account(game)
     if action == "preflight":
