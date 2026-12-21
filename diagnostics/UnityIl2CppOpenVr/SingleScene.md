@@ -60,3 +60,40 @@ for the standalone matrix replay. D3D12 distinguishes a submit-only result
 from a same-client capture with a positive pre-submit presentation baseline.
 The D3D12 capture is diagnostic evidence only. It does not establish
 independent compositor association or consumer retirement.
+
+## Finalize an IL2CPP D3D11 run
+
+Run these scripts from this directory with a private X: temporary directory.
+Before any live startup, have an independent observer run the snapshot
+command below. Use a fresh file outside the player audit. Supply the
+canonical installed SteamVR root, not the derived private runtime.
+
+```powershell
+python -B scene_finalize.py snapshot $installed $baseline
+```
+
+Bind the baseline path and printed digest as `installedSteamvrBaseline` and
+`installedSteamvrBaselineSha256` in the reviewed activation. Also bind
+`runtimeClientSha256` from the reviewed private packet's checkedCore.client.
+The comparison covers relative file names, sizes and modification times,
+six core SHA-256 hashes and only the count and total length of Home SAVE
+files. It cannot exclude transient writes.
+
+After shutdown and guarded capture cleanup, have the independent observer
+take the second snapshot and retain the emitted digest. Pass the original
+activation, disposition, compact and postflight digests to the finalizer.
+
+```powershell
+python -B scene_finalize.py snapshot $installed "$audit/installed-steamvr-postflight.json"
+python -B scene_finalize.py seal $audit $activation `
+  --activation-sha256 $activationSha --disposition-sha256 $dispositionSha `
+  --compact-sha256 $compactSha --postflight-sha256 $postflightSha
+```
+
+Sealing checks the original identities, empty Jobs, removed captures and
+matching installed observations across the runtime lifetime. It preserves
+the exact SRP stage and lock when applicable and derives runtime.json
+from the original logs and process observations. It runs the matrix
+verifier before creating receipt.json. Retain its printed digest separately
+for [matrix replay](README.md). The Mono D3D12 diagnostic cannot use this
+finalizer.

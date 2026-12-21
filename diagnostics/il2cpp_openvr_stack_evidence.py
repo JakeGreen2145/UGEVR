@@ -522,9 +522,25 @@ def check_srp_inputs(project, pipeline, stage_raw, lock_raw, editor_log):
 def replay(base, *, receipt_sha256, pipeline="Built-in"):
     """Replay one explicitly chosen authored IL2CPP pipeline from an independently pinned seal."""
     require(pipeline in BUILD_METHOD, "Unknown IL2CPP OpenVR pipeline")
-    route = dict(ROUTE, pipeline=pipeline)
     base = Path(base).resolve(strict=True)
     receipt = json_object(read_pinned(base, "receipt.json", receipt_sha256))
+    return verify_receipt(base, receipt, pipeline)
+
+
+def original_names(pipeline):
+    require(pipeline in BUILD_METHOD, "Unknown IL2CPP OpenVR pipeline")
+    names = {"package.json", "build-job.json", "player-job.json", "player.log", "mirror-metrics.json",
+             "runtime.json", "runtime-before.json", "runtime-job.json", "runtime-after.json",
+             "server-prefix.log", "bootstrap-settings.json", "pose.txt", "player-module-observations.json"}
+    if pipeline != "Built-in":
+        names |= {"srp-stage.json", "packages-lock.json"}
+    return names
+
+
+def verify_receipt(base, receipt, pipeline):
+    """Run the same checks before publishing a seal and when replaying one."""
+    names = original_names(pipeline)
+    route = dict(ROUTE, pipeline=pipeline)
     require(set(receipt) == {"route", "nonce", "project", "source", "pins", "editorPath", "runtimeClientSha256"} and
             receipt["route"] == route and re.fullmatch(r"[0-9a-f]{40}", receipt["source"]),
             "Unsupported IL2CPP evidence route")
@@ -532,11 +548,6 @@ def replay(base, *, receipt_sha256, pipeline="Built-in"):
     project = Path(receipt["project"])
     require(PureWindowsPath(str(project)).drive.casefold() == "x:" and project.is_absolute(), "Unbound private project")
     pins = receipt["pins"]
-    names = {"package.json", "build-job.json", "player-job.json", "player.log", "mirror-metrics.json",
-             "runtime.json", "runtime-before.json", "runtime-job.json", "runtime-after.json",
-             "server-prefix.log", "bootstrap-settings.json", "pose.txt", "player-module-observations.json"}
-    if pipeline != "Built-in":
-        names |= {"srp-stage.json", "packages-lock.json"}
     require(type(pins) is dict and set(pins) == names, "Missing independent original pins")
     loaded = {name: read_pinned(base, name, pins[name], 8 << 20 if name in ("player.log", "server-prefix.log") else 1 << 20)
               for name in names}

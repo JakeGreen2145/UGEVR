@@ -74,6 +74,7 @@ python -B -m diagnostics.il2cpp_openvr_stack_evidence package $project "$buildAu
 
 ## Live capture
 
+Follow the [single Scene workflow](SingleScene.md) for launch, cleanup and the final receipt.
 The exclusive GPU owner verifies the sole simulator provider in the
 original server log before starting Il2CppOpenVr.exe. The original
 connection must match the reviewed executable and AppKey
