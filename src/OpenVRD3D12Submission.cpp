@@ -25,19 +25,22 @@ OpenVRSubmission::OpenVRSubmission(ID3D12Device* device, ID3D12CommandQueue* dir
     : transfer(device, direct, generation), lease(owner), directQueue(direct), generationId(generation) {}
 
 SubmissionReport OpenVRSubmission::Queue(ID3D12CommandQueue* producer, OpenVRFrame frame,
-                                         const Stereo& pair) noexcept {
+                                         const Stereo& pair, Destination destination) noexcept {
     if (failure) return {SubmissionStatus::Copy, failure};
     if (frame.generation != generationId) return {SubmissionStatus::Copy, Result::StaleGeneration};
     if (frame.number <= last.number || !frame.revision) return {SubmissionStatus::StaleFrame};
     if (lease.Held() || targets[0]) return {SubmissionStatus::Busy};
     if (!pair.secondTarget.resource) return {SubmissionStatus::Copy, Result::InvalidTexture};
-    const auto validStart = [](D3D12_RESOURCE_STATES state) {
-        return state == D3D12_RESOURCE_STATE_COPY_SOURCE || state == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    const bool shaderRead = destination == Destination::ShaderRead;
+    const auto validStart = [shaderRead](D3D12_RESOURCE_STATES state) {
+        return state == D3D12_RESOURCE_STATE_COPY_SOURCE ||
+            (shaderRead && state == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     };
     if (!validStart(pair.target.state) || !validStart(pair.secondTarget.state))
         return {SubmissionStatus::Copy, Result::InvalidState};
 
-    const auto result = transfer.CopyToShaderRead(producer, frame.generation, pair);
+    const auto result = shaderRead ? transfer.CopyToShaderRead(producer, frame.generation, pair)
+                                   : transfer.Copy(producer, frame.generation, pair);
     if (result == Result::Queued) {
         last = frame;
         targets[0] = pair.target.resource;

@@ -1,9 +1,11 @@
 #include "D3D12Warp.h"
 #include "../../src/OpenVRD3D12Submission.h"
+#include <d3d12sdklayers.h>
 
 using Status = SubmissionStatus;
 constexpr auto source = D3D12_RESOURCE_STATE_COPY_SOURCE;
 constexpr auto submitted = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+constexpr auto shaderRead = OpenVRSubmission::Destination::ShaderRead;
 
 struct Script {
     ID3D12Device* device;
@@ -14,6 +16,7 @@ struct Script {
     ID3D12Resource* expected[2];
     unsigned calls = 0;
     vr::EVRCompositorError errors[2]{};
+    D3D12_RESOURCE_STATES state = submitted;
 
     vr::EVRCompositorError Submit(vr::EVREye eye, const vr::Texture_t* texture,
                                   const vr::VRTextureBounds_t* bounds, vr::EVRSubmitFlags flags) {
@@ -27,18 +30,48 @@ struct Script {
         CHECK(data->m_pCommandQueue == queue && data->m_nNodeMask == 0);
         CHECK(lease.Held() && !lease.Retire(frame));
         CHECK(adapter.Submit(frame, this).status == Status::StaleFrame);
-        Verify(device, queue, data->m_pResource, 0, index, submitted);
+        Verify(device, queue, data->m_pResource, 0, index, state);
         return errors[index];
     }
 };
 
+static void CheckCopySourceReuse(ID3D12Device* device, ID3D12CommandQueue* queue, const Stereo& pair) {
+    OpenVRLease lease;
+    OpenVRSubmission adapter(device, queue, 6, lease);
+    Script script{device, queue, adapter, lease, {}, {pair.target.resource, pair.secondTarget.resource}};
+    script.state = source;
+    auto mismatched = pair;
+    mismatched.target.state = submitted;
+    CHECK(adapter.Queue(queue, {6, 1, 1}, mismatched).transfer == Result::InvalidState);
+    // Reuse the caller's original COPY_SOURCE declarations for the second copy.
+    for (uint64_t frame : {1u, 2u}) {
+        script.frame = {6, frame, 1};
+        script.calls = 0;
+        CHECK(adapter.Queue(queue, script.frame, pair).transfer == Result::Queued);
+        Commands(device).Run(queue);
+        CHECK(adapter.Submit(script.frame, &script).status == Status::Submitted);
+        CHECK(script.calls == 2 && lease.Retire(script.frame));
+    }
+}
+
 int main() {
+    ComPtr<ID3D12Debug> debug;
+    if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) debug->EnableDebugLayer();
     ComPtr<IDXGIFactory4> factory;
     OK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
     ComPtr<IDXGIAdapter> warp;
     OK(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)));
     ComPtr<ID3D12Device> device;
     OK(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)));
+    ComPtr<ID3D12InfoQueue> messages;
+    if (debug) {
+        OK(device.As(&messages));
+        D3D12_MESSAGE_SEVERITY severity[] = {D3D12_MESSAGE_SEVERITY_CORRUPTION, D3D12_MESSAGE_SEVERITY_ERROR};
+        D3D12_INFO_QUEUE_FILTER filter{};
+        filter.AllowList.NumSeverities = 2;
+        filter.AllowList.pSeverityList = severity;
+        OK(messages->PushStorageFilter(&filter));
+    }
     auto* d = device.Get();
     auto queue = Queue(d), other = Queue(d), copy = Queue(d, D3D12_COMMAND_LIST_TYPE_COPY);
     auto* q = queue.Get();
@@ -82,7 +115,7 @@ int main() {
         Verify(d, q, b.Get(), 0, 2, source);
 
         OK(q->Wait(gate.Get(), 1));
-        CHECK(adapter.Queue(q, first, pair).transfer == Result::Queued);
+        CHECK(adapter.Queue(q, first, pair, shaderRead).transfer == Result::Queued);
         CHECK(adapter.Submit(first, &script).transfer == Result::Pending);
         CHECK(adapter.Discard(first).transfer == Result::Pending);
         CHECK(adapter.Queue(q, second, pair).status == Status::Busy);
@@ -98,7 +131,7 @@ int main() {
             script.frame = frame;
             script.calls = 0;
             if (frame.number > 1) {
-                CHECK(adapter.Queue(q, frame, reused).transfer == Result::Queued);
+                CHECK(adapter.Queue(q, frame, reused, shaderRead).transfer == Result::Queued);
                 Commands(d).Run(q);
                 script.errors[frame.number - 2] = vr::VRCompositorError_InvalidTexture;
             }
@@ -122,13 +155,13 @@ int main() {
 
     {
         OpenVRSubmission departing(d, q, 8, lease);
-        CHECK(departing.Queue(q, {8, 1, 1}, reused).transfer == Result::Queued);
+        CHECK(departing.Queue(q, {8, 1, 1}, reused, shaderRead).transfer == Result::Queued);
         Commands(d).Run(q);
         CHECK(departing.Discard({8, 1, 2}).status == Status::StaleFrame);
         CHECK(departing.Discard({8, 1, 1}).transfer == Result::Complete);
         CHECK(departing.Queue(q, {8, 1, 2}, pair).status == Status::StaleFrame);
         OK(q->Wait(gate.Get(), 2));
-        CHECK(departing.Queue(q, {8, 2, 2}, reused).transfer == Result::Queued);
+        CHECK(departing.Queue(q, {8, 2, 2}, reused, shaderRead).transfer == Result::Queued);
     }
     CHECK(Transfer::Collect() == 1 && !lease.Held());
     left.Reset();
@@ -137,5 +170,19 @@ int main() {
     Verify(d, q, a.Get(), 0, 0, submitted);
     Verify(d, q, b.Get(), 0, 1, submitted);
     CHECK(Transfer::Collect() == 0 && References(a.Get()) == before);
-    std::puts("OpenVR D3D12 WARP passed: gated copies, frame identity, eye bytes, partial failures, retirement");
+    // Return the fixture destinations to COPY_SOURCE before testing the
+    // default route. Verify above left them in PIXEL_SHADER_RESOURCE.
+    Commands restore(d);
+    transitions[0].Transition.StateBefore = submitted;
+    transitions[1].Transition.StateBefore = submitted;
+    restore.list->ResourceBarrier(2, transitions);
+    restore.Run(q);
+    left = Texture2D(d);
+    right = Texture2D(d);
+    Paint(d, q, left.Get(), 0);
+    Paint(d, q, right.Get(), 1);
+    CheckCopySourceReuse(d, q, {{left.Get(), rt}, {right.Get(), rt}, pair.target, pair.secondTarget});
+    CHECK(!messages || messages->GetNumStoredMessagesAllowedByRetrievalFilter() == 0);
+    std::puts(messages ? "D3D12 debug layer: zero state errors" : "D3D12 debug layer unavailable");
+    std::puts("OpenVR D3D12 WARP passed: consecutive COPY_SOURCE and shader-read pairs, eye bytes, frame identity, retirement");
 }

@@ -112,7 +112,7 @@ Result RenderOpenVR(int id) {
         if (result != ProducerState::Ready)
             return result == ProducerState::Uncertain ? Result::SignalFailed : Result::InvalidBinding;
     }
-    const auto report = producing ? submission->Queue(queue, frame, ready) :
+    const auto report = producing ? submission->Queue(queue, frame, ready, OpenVRSubmission::Destination::ShaderRead) :
                         status.inFlight ? submission->Submit(frame, runtime) :
                         submission->Queue(queue, frame, ticket->pair);
     if (producing) {
