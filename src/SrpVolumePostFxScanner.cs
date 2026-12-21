@@ -49,18 +49,18 @@ namespace Ugevr
         {
             public readonly Type VolumeType;
             public readonly Func<object, object> GetSharedProfile;
-            public readonly Func<object, object> GetFallbackProfile;
+            public readonly Func<object, object> GetProfileRef;
             public readonly Func<object, bool> GetEnabled;
 
             public VolumeBinding(
                 Type volumeType,
                 Func<object, object> getSharedProfile,
-                Func<object, object> getFallbackProfile,
+                Func<object, object> getProfileRef,
                 Func<object, bool> getEnabled)
             {
                 VolumeType = volumeType;
                 GetSharedProfile = getSharedProfile;
-                GetFallbackProfile = getFallbackProfile;
+                GetProfileRef = getProfileRef;
                 GetEnabled = getEnabled;
             }
         }
@@ -128,9 +128,10 @@ namespace Ugevr
                             continue;
 
                         ++volumesInspected;
+                        // Strictly non-cloning reads only; never invoke Unity's cloning `profile` getter.
                         object profile = binding.GetSharedProfile != null ? binding.GetSharedProfile(volume) : null;
-                        if (profile == null && binding.GetFallbackProfile != null)
-                            profile = binding.GetFallbackProfile(volume);
+                        if (profile == null && binding.GetProfileRef != null)
+                            profile = binding.GetProfileRef(volume);
                         if (profile == null || !seenProfiles.Add(profile))
                             continue;
 
@@ -165,9 +166,13 @@ namespace Ugevr
         {
             if (volumeType == null) return null;
 
-            Func<object, object> getShared = BindObjectMember(volumeType, "sharedProfile");
-            Func<object, object> getFallback = BindObjectMember(volumeType, "profile");
-            if (getShared == null && getFallback == null) return null;
+            // Only bind non-cloning profile references (`sharedProfile`, `profileRef`, or
+            // backing field `m_InternalProfile`). Never bind `profile` which clones in Unity.
+            Func<object, object> getShared = BindObjectMember(volumeType, "sharedProfile", false);
+            Func<object, object> getProfileRef =
+                BindObjectMember(volumeType, "profileRef", true) ??
+                BindObjectMember(volumeType, "m_InternalProfile", true);
+            if (getShared == null && getProfileRef == null) return null;
 
             Func<object, bool> getEnabled = null;
             var activeProp = volumeType.GetProperty("isActiveAndEnabled", BindingFlags.Instance | BindingFlags.Public);
@@ -182,16 +187,26 @@ namespace Ugevr
                     getEnabled = SrpReflection.BindGetter<bool>(enabledProp.DeclaringType, enabledProp);
             }
 
-            return new VolumeBinding(volumeType, getShared, getFallback, getEnabled);
+            return new VolumeBinding(volumeType, getShared, getProfileRef, getEnabled);
         }
 
-        static Func<object, object> BindObjectMember(Type type, string name)
+        static Func<object, object> BindObjectMember(Type type, string name, bool includeNonPublic)
         {
-            var prop = type.GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
+            var flags = BindingFlags.Instance | BindingFlags.Public |
+                        (includeNonPublic ? BindingFlags.NonPublic : 0);
+            var prop = type.GetProperty(name, flags);
             if (prop != null && !prop.PropertyType.IsValueType && prop.CanRead)
-                return SrpReflection.BindObjectGetter(prop.DeclaringType, prop);
+            {
+                var getter = prop.GetGetMethod(includeNonPublic);
+                if (getter != null && !getter.IsStatic)
+                {
+                    if (getter.IsPublic)
+                        return SrpReflection.BindObjectGetter(prop.DeclaringType, prop);
+                    return target => getter.Invoke(target, null);
+                }
+            }
 
-            var field = type.GetField(name, BindingFlags.Instance | BindingFlags.Public);
+            var field = type.GetField(name, flags);
             if (field != null && !field.FieldType.IsValueType)
                 return target => field.GetValue(target);
 

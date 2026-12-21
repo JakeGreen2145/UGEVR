@@ -44,10 +44,20 @@ static class SrpVolumePostFxChecks
     {
         public bool isActiveAndEnabled { get; set; } = true;
         public MockVolumeProfile sharedProfile { get; set; }
-        public int FallbackProfileReads { get; private set; }
+        public int CloningProfileReads { get; private set; }
         public MockVolumeProfile profile
         {
-            get { ++FallbackProfileReads; return sharedProfile; }
+            get { ++CloningProfileReads; return sharedProfile; }
+        }
+    }
+
+    sealed class CloningOnlyVolume
+    {
+        public bool isActiveAndEnabled { get; set; } = true;
+        public int CloningProfileReads { get; private set; }
+        public MockVolumeProfile profile
+        {
+            get { ++CloningProfileReads; return new MockVolumeProfile(); }
         }
     }
 
@@ -128,16 +138,18 @@ static class SrpVolumePostFxChecks
                     check(host.LastVolumeScan.Succeeded && host.LastVolumeScan.VolumesInspected == 1 &&
                           host.LastVolumeScan.ProfilesScanned == 1 && host.LastVolumeScan.HazardsRegistered == 7,
                         "Scanned 1 active volume, 1 profile, 7 VR-breaking VolumeComponents (skipping Tonemapping & disabled volume)");
-                    check(activeVolume.FallbackProfileReads == 0,
-                        "Scanner used sharedProfile without touching fallback profile getter (no Unity clone leak)");
-                    check(!host.HasVerifiedUrpPostFxNeutralization,
-                        "HasVerifiedUrpPostFxNeutralization remains false before BeginEye");
+                    check(activeVolume.CloningProfileReads == 0,
+                        "Scanner used sharedProfile without touching cloning profile getter (no Unity clone leak)");
+                    check(!host.HasVerifiedUrpPostFxNeutralization && !host.HasActiveVolumeNeutralization,
+                        "Neutralization flags remain false before BeginEye");
 
                     // HDRP private Left eye camera
                     using (var left = host.BeginEye(0, hdrpLeftEyeCam, 1, 80f, 4, 0UL, true, false))
                     {
-                        check(left.Active && host.HasVerifiedUrpPostFxNeutralization,
-                            "Verified Volume neutralization is true strictly inside active eye scope");
+                        check(left.Active && host.HasActiveVolumeNeutralization,
+                            "Active Volume neutralization is true strictly inside active eye scope with scanned hazards");
+                        check(!host.HasVerifiedUrpPostFxNeutralization,
+                            "HasVerifiedUrpPostFxNeutralization remains conservatively false (fail-closed URP guard)");
                         check(!motionBlur.active && !vignette.active && !chromatic.active &&
                               !dof.active && !distortion.active && !grain.active && !ssr.active,
                             "All 7 VR-breaking VolumeComponents suppressed during HDRP Left eye");
@@ -148,8 +160,8 @@ static class SrpVolumePostFxChecks
                         MockHdrpManager.FireEnd(hdrpLeftEyeCam);
                     }
 
-                    check(!host.HasVerifiedUrpPostFxNeutralization,
-                        "HasVerifiedUrpPostFxNeutralization reverts to false immediately after EyeScope.Dispose()");
+                    check(!host.HasVerifiedUrpPostFxNeutralization && !host.HasActiveVolumeNeutralization,
+                        "Neutralization flags revert to false immediately after EyeScope.Dispose()");
                     check(motionBlur.active && vignette.active && chromatic.active &&
                           dof.active && distortion.active && grain.active && ssr.active && tonemapping.active,
                         "All 7 VolumeComponents restored after HDRP Left eye");
@@ -160,8 +172,8 @@ static class SrpVolumePostFxChecks
                     // HDRP private Right eye camera
                     using (var right = host.BeginEye(1, hdrpRightEyeCam, 1, 80f, 4, 0UL, true, false))
                     {
-                        check(right.Active && host.HasVerifiedUrpPostFxNeutralization,
-                            "Verified Volume neutralization active on HDRP Right eye");
+                        check(right.Active && host.HasActiveVolumeNeutralization && !host.HasVerifiedUrpPostFxNeutralization,
+                            "Active Volume neutralization on HDRP Right eye while URP guard stays fail-closed");
                         check(!vignette.active && !dof.active && !grain.active, "VolumeComponents suppressed on Right eye");
                         MockHdrpManager.FireBegin(hdrpRightEyeCam);
                         MockHdrpManager.FireEnd(hdrpRightEyeCam);
@@ -218,6 +230,31 @@ static class SrpVolumePostFxChecks
                 check(host.Faulted && vignette.active && throwingDistortion.active,
                     "All VolumeComponents rolled back cleanly on fault");
             }
+
+            // Regression 1: Zero-profile scan MUST NOT claim verified or active Volume neutralization
+            var emptyScanner = new SrpVolumePostFxScanner(new[] { typeof(MockVolume) }, _ => new object[0]);
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(cfg, CreateTargets(), null, emptyScanner))
+            {
+                using (var pair = host.BeginPair(100, sourceCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var left = host.BeginEye(0, hdrpLeftEyeCam, 100, 80f, 4, 0UL, true, false))
+                {
+                    check(left.Active, "Empty volume scan still renders cleanly");
+                    check(host.LastVolumeScan.ProfilesScanned == 0, "Zero profiles scanned");
+                    check(!host.HasVerifiedUrpPostFxNeutralization && !host.HasActiveVolumeNeutralization,
+                        "Zero-profile scan never sets HasVerifiedUrpPostFxNeutralization or HasActiveVolumeNeutralization");
+                }
+            }
+
+            // Regression 2: A Volume exposing ONLY a cloning `profile` getter MUST NOT be invoked
+            var cloningOnly = new CloningOnlyVolume();
+            var cloningScanner = new SrpVolumePostFxScanner(
+                new[] { typeof(CloningOnlyVolume) },
+                _ => new object[] { cloningOnly });
+            check(cloningScanner.BoundVolumeTypeCount == 0,
+                "Volume type exposing only cloning `profile` getter is not bound");
+            var cloningScan = cloningScanner.ScanAndRegister(new PostFxNeutralizer(SrpVolumePostFxScanner.DefaultVolumeHazards));
+            check(!cloningScan.Succeeded && cloningOnly.CloningProfileReads == 0,
+                "Cloning `profile` getter is never invoked");
         }
         finally
         {

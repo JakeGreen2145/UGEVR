@@ -248,12 +248,17 @@ namespace Ugevr
         public bool Faulted => faulted;
         public bool Active => !disposed && !faulted && config.Enabled;
 
-        // Fail-closed per-eye verification: true ONLY while an eye scope is actively
-        // neutralizing verified Volume profiles with zero game-side mutations or faults.
-        // Automatically returns false on eye exit, fault, or disposal.
-        public bool HasVerifiedUrpPostFxNeutralization =>
+        // Keep URP post-processing refusal conservatively fail-closed: camera-ID-cached
+        // Volume scanning cannot guarantee scene-wide dynamic Volume or RendererFeature coverage.
+        public bool HasVerifiedUrpPostFxNeutralization => false;
+
+        // Diagnostic indicator: true only when at least one non-empty Volume profile with
+        // registered hazards is actively suppressed inside the current eye scope without mutations.
+        public bool HasActiveVolumeNeutralization =>
             Active &&
             lastVolumeScan.Succeeded &&
+            lastVolumeScan.ProfilesScanned > 0 &&
+            lastVolumeScan.HazardsRegistered > 0 &&
             coordinator.IsEyeActive &&
             postFx != null &&
             postFx.IsInScope &&
