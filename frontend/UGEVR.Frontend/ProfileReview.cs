@@ -26,21 +26,32 @@ internal static partial class Program
         preferences.Field("Saved revisions", Display($"global {plan["global_revision"]}, personal {plan["personal_revision"]}"));
         var fields = plan.Keys.Where(k => k.StartsWith("desired_", StringComparison.Ordinal)).Order().ToArray();
         if (fields.Length == 0) throw new FormatException("Empty profile plan.");
-        foreach (var key in fields)
+        foreach (var requirement in new[] { ApplyRequirement.Live, ApplyRequirement.Restart })
         {
-            var field = key["desired_".Length..];
-            var current = plan["current_" + field];
-            var source = plan[field + "_source"];
-            var change = plan[field + "_pending"] == "true" ? plan[field + "_apply"] : "unchanged";
-            var label = field switch
+            var apply = requirement.ToString().ToLowerInvariant();
+            var group = fields.Where(key => plan[key["desired_".Length..] + "_apply"] == apply).ToArray();
+            if (group.Length == 0) continue;
+            Console.WriteLine(requirement == ApplyRequirement.Live ? "Live" : "Requires game restart");
+            foreach (var key in group)
             {
-                "spectator_mode" => "Rendering.Spectator",
-                "eye_near_clip_limit_meters" => "Rendering.EyeNearClipLimitMeters",
-                "pose_completion_wait_ms" => "Rendering.PoseCompletionWaitMs",
-                "render_scale" => "Rendering.RenderScale",
-                _ => field.Replace('_', '.')
-            };
-            preferences.Field(Display(label), Display($"current {current}, saved {plan[key]} ({source}, {change})"));
+                var field = key["desired_".Length..];
+                var current = plan["current_" + field];
+                var source = plan[field + "_source"];
+                var pending = plan[field + "_pending"] == "true";
+                var label = field switch
+                {
+                    "spectator_mode" => "Rendering.Spectator",
+                    "eye_near_clip_limit_meters" => "Rendering.EyeNearClipLimitMeters",
+                    "pose_completion_wait_ms" => "Rendering.PoseCompletionWaitMs",
+                    "render_scale" => "Rendering.RenderScale",
+                    _ => field.Replace('_', '.')
+                };
+                var saved = pending
+                    ? requirement == ApplyRequirement.Restart || plan["operation_result"] == "restart_required"
+                        ? "Saved for next launch" : "Saved, awaiting live apply"
+                    : "Saved, matches current session";
+                preferences.Field(Display(label), Display($"Current session {current} | {saved} {plan[key]} ({source})"));
+            }
         }
         switch (plan["operation_result"])
         {
