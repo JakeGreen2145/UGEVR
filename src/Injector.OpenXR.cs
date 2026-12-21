@@ -130,6 +130,7 @@ public partial class Injector
 
     void StopOpenXR()
     {
+        FlushFrameTimeBaseline(System.Diagnostics.Stopwatch.GetTimestamp(), true);
 #if UGEVR_V5_MONO
         if (v5Selected) { StopV5Mono(); return; }
 #endif

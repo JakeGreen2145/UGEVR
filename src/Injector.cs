@@ -178,6 +178,9 @@ public partial class Injector : BaseUnityPlugin
         }
     }
     PairTiming pairTiming;
+    readonly FrameTimeTracker frameTimeTracker = new FrameTimeTracker();
+    string frameTimeMetricsPath;
+    bool frameTimeFinalFlushed;
     ulong generation=1, frameId;
     // 0 idle, 1 waiting for render-thread pose, 2 waiting for submit callback.
     int phase, updateCount, rendered;
@@ -279,6 +282,7 @@ public partial class Injector : BaseUnityPlugin
             singleViewScript=SingleViewScript.Parse(args);
         }
         catch(Exception error) { Logger.LogError(error); return; }
+        frameTimeMetricsPath = Environment.GetEnvironmentVariable(FrameTimeTracker.MetricsPathEnvironmentKey);
         if(TryOpenXR()) return;
         if(!callbacks.StartInjector())
         {
@@ -605,6 +609,8 @@ public partial class Injector : BaseUnityPlugin
                 cameraSnapshotDirectory = directory;
             }
             evidenceDir=Path.Combine(String.IsNullOrEmpty(directory)?Paths.GameRootPath:directory,"UnityVR-evidence");
+            if (String.IsNullOrEmpty(frameTimeMetricsPath) && (!String.IsNullOrEmpty(directory) || capturesEnabled))
+                frameTimeMetricsPath = Path.Combine(evidenceDir, FrameTimeTracker.DefaultMetricsFileName);
             if (capturesEnabled)
             {
                 Directory.CreateDirectory(evidenceDir);
@@ -1262,10 +1268,39 @@ public partial class Injector : BaseUnityPlugin
     // Unity can complete the render-thread wait during the desktop render.
     // Never touch the cameras here. Only the end-of-frame coroutine consumes
     // poses, retries tracking, renders eyes or applies a pending recenter.
+    void ObserveFrameTime()
+    {
+        long now = Stopwatch.GetTimestamp();
+        if (frameTimeTracker.RecordTimestamp(now))
+            FlushFrameTimeBaseline(now, false);
+    }
+
+    void FlushFrameTimeBaseline(long nowTicks, bool finalReport)
+    {
+        if (finalReport)
+        {
+            if (frameTimeFinalFlushed) return;
+            frameTimeFinalFlushed = true;
+        }
+        FrameTimeSummary summary;
+        if (!frameTimeTracker.TryComputeSummary(out summary, nowTicks)) return;
+        Logger.LogInfo(FrameTimeTracker.FormatLogLine(summary));
+        if (!String.IsNullOrEmpty(frameTimeMetricsPath))
+            FrameTimeTracker.TryWriteJson(frameTimeMetricsPath, summary);
+    }
+
     void LateUpdate()
     {
-        if(openXRRequested) PumpOpenXR();
-        else if(callbacks.Running) TryEarlyPose();
+        if(openXRRequested)
+        {
+            if(!stopXR) ObserveFrameTime();
+            PumpOpenXR();
+        }
+        else if(callbacks.Running)
+        {
+            ObserveFrameTime();
+            TryEarlyPose();
+        }
     }
     void TryEarlyPose()
     {
@@ -2191,6 +2226,7 @@ public partial class Injector : BaseUnityPlugin
     void StopOwnedWork()
     {
         if(openXRRequested) { StopOpenXR(); return; }
+        FlushFrameTimeBaseline(Stopwatch.GetTimestamp(), true);
         if(!callbacks.Stop()) return;
         ReleasePacing();
         quitting=true;

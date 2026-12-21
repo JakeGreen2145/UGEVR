@@ -18,6 +18,7 @@ from ctypes import wintypes
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -32,6 +33,261 @@ from typing import Any, Iterator, Sequence
 DEFAULT_QUEUE_CLI = Path(__file__).resolve().parent / "validation_queue" / "validation_queue.py"
 RAW_DUMP_SUFFIXES = {".bmp", ".depth", ".raw"}
 STEAMAPPS_COMMON_RE = re.compile(r"(?:^|[\\/])steamapps[\\/]common(?:[\\/]|$)", re.IGNORECASE)
+FRAME_TIME_METRICS_ENV = "UGEVR_FRAME_TIME_METRICS_PATH"
+FRAME_TIME_METRICS_FILENAME = "frame-time-baseline.json"
+FRAME_TIME_LOG_RE = re.compile(r"FRAME_TIME_BASELINE\s+([^\r\n]+)")
+FRAME_TIME_KV_RE = re.compile(
+    r"\b(sample_count|total_samples|fps|avg_ms|p50_ms|p95_ms|p99_ms)=([0-9]+(?:\.[0-9]+)?)\b"
+)
+
+
+def _as_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return num
+
+
+def _as_int(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            return None
+        return int(value)
+    try:
+        if isinstance(value, str):
+            return int(value.strip())
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _normalize_frame_time(raw: Any, source: str) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    avg_ms = _as_float(raw.get("avg_ms"))
+    p50_ms = _as_float(raw.get("p50_ms"))
+    p95_ms = _as_float(raw.get("p95_ms"))
+    p99_ms = _as_float(raw.get("p99_ms"))
+    fps = _as_float(raw.get("fps"))
+    sample_count = _as_int(raw.get("sample_count"))
+    total_samples = _as_int(raw.get("total_samples"))
+
+    if fps is None and avg_ms is not None and avg_ms > 0:
+        fps = 1000.0 / avg_ms
+    if avg_ms is None and fps is not None and fps > 0:
+        avg_ms = 1000.0 / fps
+
+    if all(v is None for v in (fps, avg_ms, p50_ms, p95_ms, p99_ms)):
+        return None
+
+    result: dict[str, Any] = {
+        "fps": round(fps, 2) if fps is not None else None,
+        "avg_ms": round(avg_ms, 2) if avg_ms is not None else None,
+        "p50_ms": round(p50_ms, 2) if p50_ms is not None else None,
+        "p95_ms": round(p95_ms, 2) if p95_ms is not None else None,
+        "p99_ms": round(p99_ms, 2) if p99_ms is not None else None,
+        "sample_count": sample_count,
+        "source": source,
+    }
+    if total_samples is not None:
+        result["total_samples"] = total_samples
+    return result
+
+
+def parse_frame_time_log(text: str, source: str = "log") -> dict[str, Any] | None:
+    """Parse the latest FRAME_TIME_BASELINE log line from `text`."""
+    if not text:
+        return None
+    latest: dict[str, Any] | None = None
+    for match in FRAME_TIME_LOG_RE.finditer(text):
+        parsed: dict[str, Any] = {}
+        for key, val in FRAME_TIME_KV_RE.findall(match.group(1)):
+            parsed[key] = int(val) if key in ("sample_count", "total_samples") else float(val)
+        normalized = _normalize_frame_time(parsed, source=source)
+        if normalized is not None:
+            latest = normalized
+    return latest
+
+
+def _has_percentiles(frame_time: dict[str, Any] | None) -> bool:
+    return frame_time is not None and any(
+        frame_time.get(k) is not None for k in ("p50_ms", "p95_ms", "p99_ms")
+    )
+
+
+def _file_prefix_sha256(path: Path, limit: int | None = None) -> str:
+    digest = hashlib.sha256()
+    remaining = limit
+    with path.open("rb") as handle:
+        while remaining is None or remaining > 0:
+            chunk_size = 65536 if remaining is None else min(65536, remaining)
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                break
+            digest.update(chunk)
+            if remaining is not None:
+                remaining -= len(chunk)
+    return digest.hexdigest()
+
+
+def _snapshot_artifact_files(artifact_dir: Path | None) -> dict[Path, tuple[int, int, str | None]]:
+    """Snapshot (mtime_ns, size, sha256) of candidate frame-time files before a run starts."""
+    snapshot: dict[Path, tuple[int, int, str | None]] = {}
+    if artifact_dir is None or not artifact_dir.is_dir():
+        return snapshot
+    for path in artifact_dir.rglob("*"):
+        if not path.is_file():
+            continue
+        is_log = path.suffix.lower() in {".log", ".txt"}
+        if path.name == FRAME_TIME_METRICS_FILENAME or is_log:
+            try:
+                st = path.stat()
+                digest = _file_prefix_sha256(path) if (is_log and st.st_size > 0) else None
+                snapshot[path.resolve()] = (st.st_mtime_ns, st.st_size, digest)
+            except OSError:
+                continue
+    return snapshot
+
+
+def _is_fresh_artifact(path: Path, pre_run_snapshot: dict[Path, tuple[int, int, str | None]] | None) -> bool:
+    if pre_run_snapshot is None:
+        return True
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    prev = pre_run_snapshot.get(path.resolve())
+    if prev is None:
+        return True
+    return (st.st_mtime_ns, st.st_size) != (prev[0], prev[1])
+
+
+def extract_frame_time_baseline(
+    *,
+    metrics_data: Any = None,
+    artifact_dir: Path | None = None,
+    run_metrics_path: Path | None = None,
+    pre_run_snapshot: dict[Path, tuple[int, int, str | None]] | None = None,
+    command_output: str = "",
+    preparsed_output: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Extract normalized FPS / frame-time baseline metrics from current-run artifacts or logs."""
+    fallback_metrics: dict[str, Any] | None = None
+
+    if isinstance(metrics_data, dict):
+        for nested_key in ("frame_time", "frame_time_baseline"):
+            nested = _normalize_frame_time(metrics_data.get(nested_key), source=f"metrics.{nested_key}")
+            if nested is not None:
+                return nested
+        direct = _normalize_frame_time(metrics_data, source="metrics_json")
+        if _has_percentiles(direct):
+            return direct
+        fallback_metrics = direct
+
+    # 1. Run-specific metrics file exported via UGEVR_FRAME_TIME_METRICS_PATH.
+    if run_metrics_path is not None and run_metrics_path.is_file():
+        try:
+            payload = json.loads(run_metrics_path.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError):
+            payload = None
+        source = (
+            run_metrics_path.relative_to(artifact_dir).as_posix()
+            if artifact_dir is not None and artifact_dir in run_metrics_path.parents
+            else run_metrics_path.name
+        )
+        normalized = _normalize_frame_time(payload, source=source)
+        if normalized is not None:
+            return normalized
+
+    # 2. Current-run stdout/stderr (always belongs to this run; preferred over generic files).
+    from_stdout = preparsed_output if preparsed_output is not None else parse_frame_time_log(command_output, source="stdout")
+    if from_stdout is not None:
+        return from_stdout
+
+    # 3. Freshly created/updated default frame-time-baseline.json under artifact_dir.
+    if artifact_dir is not None and artifact_dir.is_dir():
+        candidates: list[Path] = []
+        root_file = artifact_dir / FRAME_TIME_METRICS_FILENAME
+        if root_file.is_file() and _is_fresh_artifact(root_file, pre_run_snapshot):
+            candidates.append(root_file)
+        for path in sorted(artifact_dir.rglob(FRAME_TIME_METRICS_FILENAME)):
+            if path.is_file() and path not in candidates and _is_fresh_artifact(path, pre_run_snapshot):
+                candidates.append(path)
+        for candidate in candidates:
+            try:
+                payload = json.loads(candidate.read_text(encoding="utf-8-sig"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            normalized = _normalize_frame_time(payload, source=candidate.relative_to(artifact_dir).as_posix())
+            if normalized is not None:
+                return normalized
+
+        # 4. Freshly created/updated .log/.txt files under artifact_dir.
+        # For pre-existing log files that were appended to during this run, read
+        # only the newly appended bytes from the pre-run byte offset so old lines
+        # cannot be misattributed to the current run.
+        log_files = sorted(
+            (
+                p for p in artifact_dir.rglob("*")
+                if p.is_file() and p.suffix.lower() in {".log", ".txt"} and _is_fresh_artifact(p, pre_run_snapshot)
+            ),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for log_file in log_files:
+            try:
+                prev = pre_run_snapshot.get(log_file.resolve()) if pre_run_snapshot is not None else None
+                prev_size = prev[1] if prev is not None else 0
+                prev_sha = prev[2] if prev is not None else None
+                cur_size = log_file.stat().st_size
+                if (
+                    prev_size > 0
+                    and cur_size >= prev_size
+                    and prev_sha is not None
+                    and _file_prefix_sha256(log_file, limit=prev_size) == prev_sha
+                ):
+                    start_offset = prev_size
+                else:
+                    start_offset = 0
+                with log_file.open("rb") as handle:
+                    if start_offset > 0:
+                        handle.seek(start_offset)
+                    raw_bytes = handle.read()
+                text = raw_bytes.decode("utf-8-sig", errors="replace")
+            except OSError:
+                continue
+            parsed = parse_frame_time_log(text, source=log_file.relative_to(artifact_dir).as_posix())
+            if parsed is not None:
+                return parsed
+
+    return fallback_metrics
+
+
+def format_frame_time_summary(frame_time: dict[str, Any]) -> str:
+    """Format compact `FPS | avg / p50 / p95 / p99 ms` summary string."""
+    def _fmt(key: str) -> str:
+        val = frame_time.get(key)
+        return f"{val:.2f}" if isinstance(val, (int, float)) else "n/a"
+
+    fps_val = frame_time.get("fps")
+    fps_str = f"{fps_val:.2f} FPS" if isinstance(fps_val, (int, float)) else "n/a FPS"
+    line = (
+        f"{fps_str} | avg {_fmt('avg_ms')} / p50 {_fmt('p50_ms')} / "
+        f"p95 {_fmt('p95_ms')} / p99 {_fmt('p99_ms')} ms"
+    )
+    sample_count = frame_time.get("sample_count")
+    if isinstance(sample_count, int):
+        line += f" ({sample_count} samples)"
+    return line
 
 
 def check_clean_game_copy(game_dir: Path) -> tuple[bool, str]:
@@ -222,7 +478,12 @@ def find_stray_processes(names: Sequence[str]) -> list[str]:
     return sorted(found)
 
 
-def _run_in_job_object(argv: Sequence[str], cwd: Path, timeout_s: int) -> dict[str, Any]:
+def _run_in_job_object(
+    argv: Sequence[str],
+    cwd: Path,
+    timeout_s: int,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """Execute `argv` inside a Win32 Job Object (or POSIX process group) with guaranteed teardown."""
     started = time.monotonic()
     timed_out = False
@@ -356,6 +617,7 @@ def _run_in_job_object(argv: Sequence[str], cwd: Path, timeout_s: int) -> dict[s
         JobObjectBasicAccountingInformation = 1
         JobObjectExtendedLimitInformation = 9
         CREATE_SUSPENDED = 0x00000004
+        CREATE_UNICODE_ENVIRONMENT = 0x00000400
         STARTF_USESTDHANDLES = 0x00000100
         HANDLE_FLAG_INHERIT = 0x00000001
         WAIT_OBJECT_0 = 0x00000000
@@ -395,14 +657,22 @@ def _run_in_job_object(argv: Sequence[str], cwd: Path, timeout_s: int) -> dict[s
             si.hStdError = write_pipe
 
             cmdline = ctypes.create_unicode_buffer(subprocess.list2cmdline(list(argv)))
+            env_buf = None
+            lp_env = None
+            creation_flags = CREATE_SUSPENDED
+            if env is not None:
+                env_str = "\0".join(f"{k}={v}" for k, v in env.items()) + "\0\0"
+                env_buf = ctypes.create_unicode_buffer(env_str)
+                lp_env = ctypes.cast(env_buf, wintypes.LPVOID)
+                creation_flags |= CREATE_UNICODE_ENVIRONMENT
             created = kernel32.CreateProcessW(
                 None,
                 cmdline,
                 None,
                 None,
                 True,
-                CREATE_SUSPENDED,
-                None,
+                creation_flags,
+                lp_env,
                 str(cwd),
                 ctypes.byref(si),
                 ctypes.byref(pi),
@@ -508,6 +778,7 @@ def _run_in_job_object(argv: Sequence[str], cwd: Path, timeout_s: int) -> dict[s
         proc = subprocess.Popen(
             list(argv),
             cwd=str(cwd),
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -563,6 +834,7 @@ def _run_in_job_object(argv: Sequence[str], cwd: Path, timeout_s: int) -> dict[s
         "teardown_method": teardown_method,
         "teardown_ok": teardown_ok,
         "output_tail": "\n".join(output.splitlines()[-15:]),
+        "frame_time_from_output": parse_frame_time_log(output, source="stdout"),
         "error": error,
     }
 
@@ -605,6 +877,8 @@ def format_markdown(report: dict[str, Any]) -> str:
         f"stray_processes=`{len(rails['stray_processes'])}`, "
         f"raw_purged=`{rails['raw_purged']['files']} files ({rails['raw_purged']['bytes']} B)`",
     ]
+    if report.get("frame_time") is not None:
+        lines.append(f"- Frame time: `{format_frame_time_summary(report['frame_time'])}`")
     if report.get("metrics") is not None:
         lines.append(f"- Metrics: `{json.dumps(report['metrics'], sort_keys=True)}`")
     if report.get("errors"):
@@ -765,6 +1039,20 @@ def run_gpu_job(
     def _noop() -> Iterator[None]:
         yield None
 
+    child_env: dict[str, str] | None = None
+    run_frame_time_path: Path | None = None
+    pre_run_artifact_snapshot = _snapshot_artifact_files(artifact_dir)
+    if artifact_dir is not None:
+        safe_req = re.sub(r"[^A-Za-z0-9_.-]+", "_", req_id)
+        run_frame_time_path = artifact_dir.resolve() / f"frame-time-baseline-{safe_req}.json"
+        if run_frame_time_path.exists():
+            try:
+                run_frame_time_path.unlink()
+            except OSError:
+                pass
+        child_env = os.environ.copy()
+        child_env.setdefault(FRAME_TIME_METRICS_ENV, str(run_frame_time_path))
+
     save_ctx = (
         isolated_saves(save_dir, save_seed_dir, require_explicit_allow=True)
         if save_dir is not None
@@ -773,7 +1061,7 @@ def run_gpu_job(
     with save_ctx as ctx_state:
         save_state = ctx_state
         try:
-            run_res = _run_in_job_object(command, cwd=repo, timeout_s=timeout_s)
+            run_res = _run_in_job_object(command, cwd=repo, timeout_s=timeout_s, env=child_env)
         except Exception as exc:
             run_res["error"] = f"runner failed: {exc}"
             if ctx_state is not None:
@@ -821,6 +1109,18 @@ def run_gpu_job(
         except (OSError, json.JSONDecodeError) as exc:
             errors.append(f"failed reading metrics JSON: {exc}")
 
+    frame_time_data: dict[str, Any] | None = None
+    try:
+        frame_time_data = extract_frame_time_baseline(
+            metrics_data=metrics_data,
+            artifact_dir=artifact_dir,
+            run_metrics_path=run_frame_time_path,
+            pre_run_snapshot=pre_run_artifact_snapshot,
+            preparsed_output=run_res.get("frame_time_from_output"),
+        )
+    except Exception as exc:
+        errors.append(f"failed extracting frame-time baseline: {exc}")
+
     if artifact_dir is not None and not keep_raw:
         rails["raw_purged"] = purge_raw_dumps(artifact_dir)
 
@@ -847,6 +1147,7 @@ def run_gpu_job(
         "exit_code": run_res["exit_code"],
         "duration_s": run_res["duration_s"],
         "safety_rails": rails,
+        "frame_time": frame_time_data,
         "metrics": metrics_data,
         "receipt_path": str(receipt_path),
         "errors": errors,
