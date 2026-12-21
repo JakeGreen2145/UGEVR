@@ -28,6 +28,7 @@ namespace Ugevr
         TemporalHistory temporal;
         bool usingTaa;
         public bool ResetHistoryOnFrameGap { get; set; }
+        public SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
         object asset;
         Matrix4x4 view,projection;
         EyeView evidence;
@@ -388,14 +389,21 @@ namespace Ugevr
                 }
                 if(taa && ResetHistoryOnFrameGap) temporal.Prepare(camera,eye);
                 phase=0; changed=false; evidence=sample;
-                addBegin();
-                try
+                var host=CoordinatorHost;
+                using(var srpEye=(host!=null && host.Active && host.Coordinator.IsFrameActive)
+                    ? host.BeginEye(eye,camera,Time.frameCount,QualitySettings.shadowDistance,QualitySettings.shadowCascades,0UL,QualitySettings.shadows!=ShadowQuality.Disable,false)
+                    : default(SrpCoordinatorRuntimeHost.EyeLease))
                 {
-                    addEnd();
-                    try { camera.Render(); }
-                    finally { removeEnd(); }
+                    addBegin();
+                    try
+                    {
+                        addEnd();
+                        try { camera.Render(); }
+                        finally { removeEnd(); }
+                    }
+                    finally { removeBegin(); }
+                    if(srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
                 }
-                finally { removeBegin(); }
                 if(changed || phase!=2 || !Matches(camera))
                     throw new InvalidOperationException("HDRP eye camera callbacks missing, nested or changed during render.");
                 if(taa) temporal.Check(camera,eye);
