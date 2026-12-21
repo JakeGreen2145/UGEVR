@@ -29,6 +29,12 @@ struct OpenVRBinding {
     ID3D12CommandQueue* queue;
 };
 
+struct FixtureAllocation {
+    void* owner;
+    uint64_t generation;
+    Stereo pair;
+};
+
 struct OpenVROutcome {
     OpenVRFrame frame;
     SubmissionStatus status;
@@ -68,5 +74,8 @@ UGEVR_PLUGIN ugevr::d3d12::OpenVRBinding UNITY_INTERFACE_API UgevrD3D12OpenVRBin
 // Pin a live caller-owned texture through fixture identity lookup and custody transfer.
 UGEVR_PLUGIN void* UNITY_INTERFACE_API UgevrD3D12PinTexture(uint64_t generation, ID3D12Resource* texture);
 UGEVR_PLUGIN void UNITY_INTERFACE_API UgevrD3D12UnpinTexture(void* identity);
+UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12AllocateFixture(
+    uint64_t generation, ugevr::d3d12::FixtureAllocation* output);
+UGEVR_PLUGIN void UNITY_INTERFACE_API UgevrD3D12ReleaseFixture(void* owner);
 UGEVR_PLUGIN ugevr::d3d12::OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome();
 #undef UGEVR_PLUGIN

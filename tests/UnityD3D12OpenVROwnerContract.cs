@@ -2,6 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Collections.Generic;
+using FixtureTextures = Ugevr.UnityD3D12FixtureTextures;
 using Host = Ugevr.UnityD3D12OpenVRFixtureHost;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -12,6 +13,8 @@ static partial class Contract
 {
     const string OwnerFixture = "UgevrUnityD3D12.dll";
     [DllImport(OwnerFixture)] static extern uint TestPins();
+    [DllImport(OwnerFixture)] static extern uint TestAllocations();
+    [DllImport(OwnerFixture)] static extern void TestBadAllocation([MarshalAs(UnmanagedType.I1)] bool bad);
     [DllImport(OwnerFixture)] static extern IntPtr TestCurrent(ulong number, UIntPtr queue);
     [DllImport(OwnerFixture)]
     [return: MarshalAs(UnmanagedType.I1)]
@@ -132,6 +135,7 @@ static partial class Contract
         }
         Check(retireCalls == 2);
         FixtureHost(frame, compositor);
+        AllocationLifetime(frame, compositor);
         Console.WriteLine("Managed D3D12 OpenVR owner: exact binding, stale frame/queue/compositor, exclusive resource custody, shared issuer, full callback lineage and split retirement pass.");
     }
     static void FixtureHost(Scheduler.Frame frame, IntPtr compositor)
@@ -194,5 +198,28 @@ static partial class Contract
         Check(wrappers == 2);
         joinedTokens.Add(Deliver().Token);
         Check(Scheduler.TryDrain(false) && overlapping.Released);
+    }
+    static void AllocationLifetime(Scheduler.Frame frame, IntPtr compositor)
+    {
+        TestBadAllocation(true);
+        Throws<InvalidOperationException>(() => FixtureTextures.Allocate(frame.Generation));
+        Check(TestAllocations() == 0);
+        TestBadAllocation(false);
+        Check(FixtureTextures.Allocate(frame.Generation + 1) == null);
+        var textures = FixtureTextures.Allocate(frame.Generation);
+        Check(textures != null && TestAllocations() == 1);
+        var joined = new HashSet<IntPtr>();
+        bool retired = false;
+        Check(textures.Queue(frame, compositor, () => compositor, joined.Contains, _ => retired));
+        textures.Dispose();
+        Check(TestAllocations() == 1 && !textures.Queue(frame, compositor, () => compositor, joined.Contains, _ => retired));
+        joined.Add(Deliver().Token);
+        Check(Scheduler.Poll());
+        joined.Add(Deliver().Token);
+        Check(!Scheduler.TryDrain(false) && TestAllocations() == 1);
+        retired = true;
+        Check(Scheduler.TryDrain(false) && TestAllocations() == 0);
+        textures.Dispose();
+        Check(TestAllocations() == 0);
     }
 }

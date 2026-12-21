@@ -1,4 +1,5 @@
 #include "../../src/UnityD3D12Producer.h"
+#include "../../src/UnityD3D12FixtureAllocation.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -26,7 +27,33 @@ struct InertRecorder {
     }
 };
 
+static void AllocationContract() {
+    for (unsigned limit = 0; limit <= 4; ++limit) {
+        unsigned attempts{}, disposed{};
+        struct Token {
+            unsigned* disposed;
+            ~Token() { ++*disposed; }
+        };
+        std::unique_ptr<Token> slots[4];
+        const auto result = AllocateFixtureTextures(slots, [&](auto& slot, const auto& desc, auto state) {
+            const auto i = attempts++;
+            CHECK(desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.Width == 64 && desc.Height == 64);
+            CHECK(desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM && desc.DepthOrArraySize == 1 &&
+                  desc.MipLevels == 1 && desc.SampleDesc.Count == 1 && desc.SampleDesc.Quality == 0);
+            CHECK(desc.Flags == D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET &&
+                  state == (i < 2 ? D3D12_RESOURCE_STATE_RENDER_TARGET : D3D12_RESOURCE_STATE_COPY_SOURCE));
+            if (i == limit) return false;
+            slot.reset(new Token{&disposed});
+            return true;
+        });
+        CHECK(result == (limit == 4));
+        for (const auto& slot : slots) CHECK(static_cast<bool>(slot) == result);
+        CHECK(disposed == (result ? 0u : limit));
+    }
+}
+
 int main() {
+    AllocationContract();
     ProducerFlight<InertRecorder> flight;
     CHECK(flight.Poll(true) == ProducerState::Empty);
     flight.driver.returned = 7;
@@ -64,5 +91,5 @@ int main() {
     CHECK(lost.Start() == ProducerState::Pending);
     lost.driver.completed = UINT64_MAX;
     CHECK(lost.Poll(false) == ProducerState::Uncertain && !lost.Releasable());
-    std::puts("V7 producer fence contract: no execute after partial record, receipt validation, pending, stale and sticky uncertainty pass.");
+    std::puts("V7 allocation and fence contract: no execute after partial record, receipt validation, pending, stale and sticky uncertainty pass.");
 }

@@ -2,6 +2,8 @@
 #include "UnityD3D12Plugin.h"
 #include "UnityD3D12OpenXRState.h"
 #include "UnityD3D12Producer.h"
+#include "UnityD3D12FixtureAllocation.h"
+#include <new>
 #include <mutex>
 #include <wrl/client.h>
 
@@ -240,6 +242,42 @@ void* UNITY_INTERFACE_API UgevrD3D12PinTexture(uint64_t generation, ID3D12Resour
 
 void UNITY_INTERFACE_API UgevrD3D12UnpinTexture(void* identity) {
     if (identity) static_cast<IUnknown*>(identity)->Release();
+}
+
+namespace {
+struct FixtureTextures {
+    Microsoft::WRL::ComPtr<ID3D12Resource> resources[4];
+};
+}
+
+bool UNITY_INTERFACE_API UgevrD3D12AllocateFixture(uint64_t generation, FixtureAllocation* output) {
+    if (!output) return false;
+    std::lock_guard lock(mutex);
+    *output = {};
+    if (!generation || generation != status.generation || !adapter || stopped || xr ||
+        status.ownerPending || status.callbackOutstanding || status.inFlight || status.retirementRequired) return false;
+    auto* api = adapter->V7();
+    auto* device = adapter->Device();
+    if (!api || !api->GetFrameFence || !api->GetNextFrameFenceValue || !api->ExecuteCommandList ||
+        !device || !adapter->Queue() || FAILED(device->GetDeviceRemovedReason())) return false;
+    std::unique_ptr<FixtureTextures> textures(new (std::nothrow) FixtureTextures);
+    if (!textures) return false;
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    if (!AllocateFixtureTextures(textures->resources, [&](auto& resource, const auto& desc, auto state) {
+        return SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state,
+                                                          nullptr, IID_PPV_ARGS(&resource)));
+    }) || FAILED(device->GetDeviceRemovedReason())) return false;
+    const auto texture = [&](unsigned i) { return Texture{textures->resources[i].Get(), FixtureTextureState(i)}; };
+    output->generation = generation;
+    output->pair = {texture(0), texture(1), texture(2), texture(3)};
+    output->owner = textures.release();
+    return true;
+}
+
+void UNITY_INTERFACE_API UgevrD3D12ReleaseFixture(void* allocation) {
+    delete static_cast<FixtureTextures*>(allocation);
 }
 
 OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome() {

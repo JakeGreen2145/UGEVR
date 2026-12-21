@@ -1,0 +1,67 @@
+# Offline source staging and native compilation. No Unity or player invocation.
+param(
+    [Parameter(Mandatory)][string]$Root,
+    [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\6000.0.64f1\Editor\Unity.exe'
+)
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+$rootPath = [IO.Path]::GetFullPath($Root)
+if ($rootPath -notmatch '^X:\\' -or (Test-Path -LiteralPath $rootPath)) { throw 'Choose a fresh X: project root' }
+if ((Get-PSDrive C).Free -lt 10GB -or (Get-PSDrive X).Free -lt 50GB) { throw 'Insufficient disk space' }
+if ([IO.Path]::GetFullPath([IO.Path]::GetTempPath()) -notmatch '^X:\\') { throw 'Set TEMP and TMP on X:' }
+$editorFile = Get-Item -LiteralPath $Editor
+$editorHash = (Get-FileHash -LiteralPath $editorFile.FullName).Hash
+if ($editorFile.VersionInfo.ProductVersion -cne '6000.0.64f1_5360b7cd7953' -or
+    $editorHash -ne '3B1D93EEFA2BBCA789D99C83886266F13A58D5CBE5CFE8F2392A41CB45E11B05') {
+    throw 'Unexpected Unity editor'
+}
+$api = Join-Path $editorFile.DirectoryName 'Data\PluginAPI'
+$headers = [ordered]@{
+    'IUnityGraphics.h' = '691412A70DC31CDB7D866CB76BAAABBEEABF2DE7D6815A9D6925F20ECFBF5ED5'
+    'IUnityGraphicsD3D12.h' = '57063498F92A453AC030721C11411CE72874BE1581D694659A4A01B52F3046AA'
+    'IUnityInterface.h' = 'E23E267B57C049B438307542D62C30FBCD3FA77B6DAC3B08842EAE0DF10B8239'
+}
+foreach ($name in $headers.Keys) {
+    if ((Get-FileHash -LiteralPath "$api\$name").Hash -ne $headers[$name]) { throw "Unexpected Unity header $name" }
+}
+$tools = & "$repo\scripts\Resolve-BuildTools.ps1"
+$project = New-Item -ItemType Directory -Path $rootPath
+$native = "$rootPath\native-build"
+$null = New-Item -ItemType Directory -Path "$rootPath\Assets\Plugins\x86_64","$rootPath\Assets\Editor",
+    "$rootPath\Packages","$rootPath\ProjectSettings",$native
+'{"dependencies":{}}' | Set-Content -Encoding ASCII "$rootPath\Packages\manifest.json"
+'m_EditorVersion: 6000.0.64f1' | Set-Content -Encoding ASCII "$rootPath\ProjectSettings\ProjectVersion.txt"
+Copy-Item -LiteralPath "$PSScriptRoot\FixtureEntry.cs" -Destination "$rootPath\Assets"
+Copy-Item -LiteralPath "$PSScriptRoot\BuildFixture.cs" -Destination "$rootPath\Assets\Editor"
+foreach ($name in 'UnityD3D12Scheduler','UnityD3D12OpenXR','UnityD3D12OpenVROwner','UnityD3D12OpenVRFixtureHost','UnityD3D12FixtureTextures') {
+    Copy-Item -LiteralPath "$repo\src\$name.cs" -Destination "$rootPath\Assets"
+}
+$oldInclude, $oldLib = $env:INCLUDE, $env:LIB
+$winrt = Join-Path (Split-Path $tools.Include.Split(';')[-1] -Parent) 'winrt'
+$sources = 'UnityD3D12Plugin','UnityD3D12Adapter','D3D12Transfer','OpenVRD3D12Submission','UnityD3D12Producer',
+    'UnityD3D12OpenXR','OpenXRFrame','OpenXRD3D12Frame','OpenXRD3D12Instance','OpenXRD3D12Session' |
+    ForEach-Object { "$repo\src\$_.cpp" }
+Push-Location -LiteralPath $native
+try {
+    $env:INCLUDE = "$($tools.Include);$winrt"
+    $env:LIB = $tools.Lib
+    & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MT "/I$api" /LD /FeUgevrUnityD3D12.dll @sources /link /Brepro
+    if ($LASTEXITCODE) { throw 'Native fixture build failed' }
+    Copy-Item -LiteralPath 'UgevrUnityD3D12.dll' -Destination "$rootPath\Assets\Plugins\x86_64"
+} finally {
+    $env:INCLUDE, $env:LIB = $oldInclude, $oldLib
+    Pop-Location
+}
+
+$inputs = [ordered]@{}
+foreach ($folder in 'Assets','Packages','ProjectSettings') {
+    foreach ($file in (Get-ChildItem -LiteralPath "$rootPath\$folder" -File -Recurse | Sort-Object FullName)) {
+        $inputs[$file.FullName.Substring($rootPath.Length + 1)] = (Get-FileHash -LiteralPath $file.FullName).Hash
+    }
+}
+[ordered]@{
+    editor = $editorFile.FullName; editorSha256 = $editorHash; headers = $headers
+    project = $project.FullName; inputs = $inputs; compiler = $tools.Compiler
+    compilerSha256 = (Get-FileHash -LiteralPath $tools.Compiler).Hash
+    executeMethod = 'BuildFixture.Build'; runtimeAuthorized = $false; mode = 'allocation-only'
+} | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 "$rootPath\build-inputs.json"

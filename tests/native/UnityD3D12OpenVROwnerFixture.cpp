@@ -1,5 +1,6 @@
 #define UGEVR_BUILD_UNITY_PLUGIN
 #include "../../src/UnityD3D12OpenXR.h"
+#include <cstdlib>
 
 using namespace ugevr::d3d12;
 namespace {
@@ -110,3 +111,29 @@ RenderRequest UNITY_INTERFACE_API UgevrD3D12PatternOpenVR(
 }
 
 extern "C" __declspec(dllexport) unsigned TestPins() { return pins; }
+
+namespace {
+unsigned allocations;
+bool badAllocation;
+}
+
+bool UNITY_INTERFACE_API UgevrD3D12AllocateFixture(uint64_t current, FixtureAllocation* output) {
+    if (!output || current != generation || owner.current || copyPending || allocations) return false;
+    ++allocations;
+    const auto texture = [](uintptr_t id, D3D12_RESOURCE_STATES state) {
+        return Texture{reinterpret_cast<ID3D12Resource*>(id), state};
+    };
+    constexpr auto rt = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    constexpr auto copy = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    *output = {reinterpret_cast<void*>(0x500), generation, {
+        texture(21, rt), texture(22, rt), texture(23, copy), texture(24, badAllocation ? rt : copy)}};
+    return true;
+}
+
+void UNITY_INTERFACE_API UgevrD3D12ReleaseFixture(void* allocation) {
+    if (allocation != reinterpret_cast<void*>(0x500) || allocations != 1 || owner.current) std::abort();
+    --allocations;
+}
+
+extern "C" __declspec(dllexport) unsigned TestAllocations() { return allocations; }
+extern "C" __declspec(dllexport) void TestBadAllocation(bool bad) { badAllocation = bad; }

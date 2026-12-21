@@ -56,6 +56,7 @@ namespace Ugevr
                 state = knownState.Value;
             }
 
+            internal State KnownState { get { return state; } }
             internal IntPtr Pointer { get { return resource; } }
 
             internal bool Present { get { return resource != IntPtr.Zero; } }

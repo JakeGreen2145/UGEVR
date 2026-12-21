@@ -50,7 +50,7 @@ try {
                 (Join-Path $repo 'src\UnityD3D12Scheduler.cs') (Join-Path $repo 'tests\UnityD3D12SchedulerContract.cs') `
                 (Join-Path $repo 'src\UnityD3D12OpenXR.cs') (Join-Path $repo 'tests\UnityD3D12OpenXRContract.cs') `
                 (Join-Path $repo 'src\UnityD3D12OpenVROwner.cs') (Join-Path $repo 'tests\UnityD3D12OpenVROwnerContract.cs') `
-                (Join-Path $repo 'src\UnityD3D12OpenVRFixtureHost.cs')
+                (Join-Path $repo 'src\UnityD3D12OpenVRFixtureHost.cs') (Join-Path $repo 'src\UnityD3D12FixtureTextures.cs')
         } elseif ($test -notlike 'Scheduler*') {
             # The plugin contract must resolve the DLL exports, with no implementation linked in.
             $sources = @()
