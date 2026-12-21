@@ -17,6 +17,10 @@ namespace Ugevr
             typeof(SrpReflection).GetMethod("BindObjectGetterGeneric", BindingFlags.Static | BindingFlags.NonPublic);
         static readonly MethodInfo EnumEqualsMethod =
             typeof(SrpReflection).GetMethod("BindEnumEqualsGeneric", BindingFlags.Static | BindingFlags.NonPublic);
+        static readonly MethodInfo StaticArgIntMethod =
+            typeof(SrpReflection).GetMethod("BindStaticArgIntGeneric", BindingFlags.Static | BindingFlags.NonPublic);
+        static readonly MethodInfo InstanceIntMethod =
+            typeof(SrpReflection).GetMethod("BindInstanceIntGeneric", BindingFlags.Static | BindingFlags.NonPublic);
         static readonly MethodInfo CopyMethod =
             typeof(SrpReflection).GetMethod("BindCopyGeneric", BindingFlags.Static | BindingFlags.NonPublic);
 
@@ -102,6 +106,36 @@ namespace Ugevr
             var targetValue = (TEnum)expected;
             var comparer = System.Collections.Generic.EqualityComparer<TEnum>.Default;
             return delegate(object target) { return comparer.Equals(typed((TInstance)target), targetValue); };
+        }
+
+        internal static Func<TArg, int, object> BindStaticArgIntFunc<TArg>(MethodInfo method)
+        {
+            if (method == null || !method.IsStatic || method.ReturnType.IsValueType)
+                throw new InvalidOperationException("Incompatible static SRP lookup method.");
+            var binder = StaticArgIntMethod.MakeGenericMethod(typeof(TArg), method.ReturnType);
+            return (Func<TArg, int, object>)binder.Invoke(null, new object[] { method });
+        }
+
+        static Func<TArg, int, object> BindStaticArgIntGeneric<TArg, TResult>(MethodInfo method)
+            where TResult : class
+        {
+            var typed = (Func<TArg, int, TResult>)Delegate.CreateDelegate(typeof(Func<TArg, int, TResult>), method);
+            return delegate(TArg arg0, int arg1) { return typed(arg0, arg1); };
+        }
+
+        internal static Func<object, int, object> BindInstanceIntFunc(Type instanceType, MethodInfo method)
+        {
+            if (method == null || method.IsStatic || method.ReturnType.IsValueType)
+                throw new InvalidOperationException("Incompatible instance SRP int method.");
+            var binder = InstanceIntMethod.MakeGenericMethod(instanceType, method.ReturnType);
+            return (Func<object, int, object>)binder.Invoke(null, new object[] { method });
+        }
+
+        static Func<object, int, object> BindInstanceIntGeneric<TInstance, TResult>(MethodInfo method)
+            where TResult : class
+        {
+            var typed = (Func<TInstance, int, TResult>)Delegate.CreateDelegate(typeof(Func<TInstance, int, TResult>), method);
+            return delegate(object target, int arg) { return typed((TInstance)target, arg); };
         }
 
         internal static Action<object, object> BindSameTypeAction(Type instanceType, MethodInfo method)
