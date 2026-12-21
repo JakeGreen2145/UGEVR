@@ -62,6 +62,14 @@ namespace Ugevr
         }
     }
 
+    // Explicit consumer contract for right-eye stereo culling handoff (e.g. SRP
+    // ScriptableRenderContext reusing Left eye's CullingResults). Shared stereo culling
+    // stays inactive unless a real right-eye consumer is wired.
+    public interface ISrpRightEyeCullConsumer
+    {
+        bool ConsumeCullToken(ulong cullToken);
+    }
+
     // Reusable, zero-allocation transactional culling sink targeting UnityEngine.Camera.cullingMatrix.
     // Snapshots prior culling matrix (including automatic vs explicit override state) in BeginUpdate()
     // and restores exact prior state on partial failure, downstream Post-FX failure, or EyeScope.Dispose().
@@ -228,6 +236,7 @@ namespace Ugevr
         long pairGeneration;
         int scannedCameraId;
         bool hasScannedCamera;
+        ISrpRightEyeCullConsumer activeRightEyeCullConsumer;
 
         public SrpCoordinatorConfig Config => config;
         public SrpStereoPipelineCoordinator Coordinator => coordinator;
@@ -288,7 +297,8 @@ namespace Ugevr
             EyeFrustum rightFrustum,
             float shadowDistance,
             int cascadeCount,
-            bool disableOcclusionCulling)
+            bool disableOcclusionCulling,
+            ISrpRightEyeCullConsumer rightEyeCullConsumer = null)
         {
             if (!Active || camera == null)
                 return default(PairLease);
@@ -296,6 +306,7 @@ namespace Ugevr
             try
             {
                 EnsureCameraPostFxScanned(camera);
+                activeRightEyeCullConsumer = config.SharedStereoCulling ? rightEyeCullConsumer : null;
                 bool occlusion = !disableOcclusionCulling && camera.useOcclusionCulling;
                 int clampedCascades = cascadeCount < 0 ? 0 :
                     (cascadeCount > StereoShadowCascadePlanner.MaxCascades ? StereoShadowCascadePlanner.MaxCascades : cascadeCount);
@@ -310,11 +321,14 @@ namespace Ugevr
                     shadowDistance,
                     clampedCascades);
                 coordinator.BeginStereoFrame(frame);
+                if (activeRightEyeCullConsumer == null)
+                    coordinator.CullSession.Invalidate();
                 pairActive = true;
                 return new PairLease(this, ++pairGeneration, true);
             }
             catch (Exception ex)
             {
+                activeRightEyeCullConsumer = null;
                 TripFault("BeginPair", ex);
                 return default(PairLease);
             }
@@ -352,8 +366,11 @@ namespace Ugevr
                     lightStateHash,
                     shadowsEnabled && shadowPathWired);
 
+                // Gate shared stereo culling strictly on a wired right-eye cull consumer
+                // so ordinary right-eye renders never emit false SharedCullHits receipts.
+                bool cullPathWired = activeRightEyeCullConsumer != null;
                 ISrpCullingParametersSink sink = null;
-                if (config.SharedStereoCulling)
+                if (cullPathWired)
                 {
                     cullingSink.Bind(camera);
                     sink = cullingSink;
@@ -368,7 +385,16 @@ namespace Ugevr
                     shadowState,
                     sink,
                     shadowPathWired ? shadowSink : null);
-                return new EyeLease(this, scope, eyeIndex, sink != null, shadowPathWired);
+
+                if (eyeIndex == 1 && cullPathWired &&
+                    scope.CullDecision.Action == StereoCullAction.ReuseLeftEyeCull &&
+                    !activeRightEyeCullConsumer.ConsumeCullToken(scope.CullDecision.CullToken))
+                {
+                    scope.Dispose();
+                    throw new InvalidOperationException("Right-eye cull consumer rejected shared cull token.");
+                }
+
+                return new EyeLease(this, scope, eyeIndex, cullPathWired, shadowPathWired);
             }
             catch (Exception ex)
             {
@@ -405,6 +431,7 @@ namespace Ugevr
         {
             if (!pairActive || generation != pairGeneration) return;
             pairActive = false;
+            activeRightEyeCullConsumer = null;
             try
             {
                 coordinator.EndStereoFrame();

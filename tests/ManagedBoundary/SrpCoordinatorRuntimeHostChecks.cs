@@ -51,6 +51,20 @@ static class SrpCoordinatorRuntimeHostChecks
         public void Restore() { CascadeCount = savedCount; ++Restores; }
     }
 
+    sealed class MockRightEyeCullConsumer : ISrpRightEyeCullConsumer
+    {
+        public int ConsumedCount;
+        public ulong LastToken;
+
+        public bool ConsumeCullToken(ulong cullToken)
+        {
+            if (cullToken == 0) return false;
+            LastToken = cullToken;
+            ++ConsumedCount;
+            return true;
+        }
+    }
+
     sealed class MockUrpAsset { }
 
     static SrpBindingTargets CreateTargets()
@@ -100,14 +114,16 @@ static class SrpCoordinatorRuntimeHostChecks
             var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
 
             var mockShadowSink = new MockShadowSink();
+            var mockCullConsumer = new MockRightEyeCullConsumer();
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(envCfg, CreateTargets()))
             {
                 check(host != null && host.Active && !host.Faulted, "Host active when opted in");
                 check(!host.HasVerifiedUrpPostFxNeutralization,
                     "Camera MonoBehaviour scan alone does not claim verified URP Volume post-FX neutralization");
 
-                // 3a. Without a wired shadow sink (or zero light hash), shadow reuse MUST NOT emit false receipts
-                using (var pair = host.BeginPair(9, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                // 3a. Without a wired shadow sink or right-eye cull consumer, neither reuse counter may increment
+                int cullWritesBeforeUnwired = cam.CullingWrites;
+                using (var pair = host.BeginPair(9, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, null))
                 {
                     using (var left = host.BeginEye(0, cam, 9, 80f, 4, 0UL, true, false, null))
                     {
@@ -117,11 +133,11 @@ static class SrpCoordinatorRuntimeHostChecks
                 }
                 check(host.Coordinator.ShadowController.ShadowPassesSaved == 0,
                     "No false shadow-reuse receipt when no shadow sink is wired");
-                check(host.Coordinator.CullSession.SharedCullHits == 1,
-                    "Shared stereo cull credited when UnityCameraCullingSink is wired");
+                check(host.Coordinator.CullSession.SharedCullHits == 0 && cam.CullingWrites == cullWritesBeforeUnwired,
+                    "No false shared-cull receipt or cullingMatrix write when no right-eye cull consumer is wired");
 
-                // 3b. With a real wired shadow sink + non-zero light-state hash, shadow reuse is credited and restored
-                using (var pair = host.BeginPair(10, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                // 3b. With an explicit wired right-eye cull consumer + shadow sink + non-zero light hash, both reuse paths credit accurately
+                using (var pair = host.BeginPair(10, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, mockCullConsumer))
                 {
                     check(pair.Active, "Pair lease active");
                     check(cam.AutomaticCulling, "Camera starts with automatic culling");
@@ -145,18 +161,20 @@ static class SrpCoordinatorRuntimeHostChecks
                         check(right.Active, "Right eye lease active");
                         check(!vignette.enabled, "Vignette suppressed during Right eye");
                         check(cam.AutomaticCulling, "Right eye reuses Left eye cull without overwriting Camera.cullingMatrix");
+                        check(mockCullConsumer.ConsumedCount == 1 && mockCullConsumer.LastToken != 0,
+                            "Right-eye cull consumer received Left eye's shared cull token");
                         MockSrpManager.FireCameraBegin(cam);
                         MockSrpManager.FireCameraEnd(cam);
                     }
                     check(vignette.enabled, "Vignette restored after Right eye");
                 }
-                check(host.Coordinator.CullSession.SharedCullHits == 2 && host.Coordinator.ShadowController.ShadowPassesSaved == 1,
-                    "Shared stereo cull and wired shadow pass reuse credited accurately");
+                check(host.Coordinator.CullSession.SharedCullHits == 1 && host.Coordinator.ShadowController.ShadowPassesSaved == 1,
+                    "Shared stereo cull and wired shadow pass reuse credited strictly when consumers are wired");
 
                 // 4. Occlusion culling active -> per-eye cull fallback (does NOT touch Camera.cullingMatrix), Post-FX still protected
                 cam.useOcclusionCulling = true;
                 int writesBefore = cam.CullingWrites;
-                using (var pair = host.BeginPair(11, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var pair = host.BeginPair(11, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, mockCullConsumer))
                 using (var left = host.BeginEye(0, cam, 11, 80f, 4, 0x1234UL, true, false, mockShadowSink))
                 {
                     check(cam.CullingWrites == writesBefore, "Occlusion culling active skips union Camera.cullingMatrix override");
@@ -201,8 +219,8 @@ static class SrpCoordinatorRuntimeHostChecks
 
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(envCfg, CreateTargets(), msg => warnings.Add(msg)))
             {
-                using (var pair = host.BeginPair(50, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
-                using (var left = host.BeginEye(0, cam, 50, 80f, 4, 0x1234UL, true, false))
+                using (var pair = host.BeginPair(50, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, mockCullConsumer))
+                using (var left = host.BeginEye(0, cam, 50, 80f, 4, 0x1234UL, true, false, mockShadowSink))
                 {
                     check(!left.Active, "BeginEye failed closed and returned inactive EyeLease");
                 }
