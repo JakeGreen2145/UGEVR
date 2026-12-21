@@ -46,14 +46,19 @@ static Result Validate(ID3D12Device* device, const Texture* textures, unsigned c
     return Result::Ready;
 }
 
-static void Transition(ID3D12GraphicsCommandList* list, Texture texture,
-                       D3D12_RESOURCE_STATES copyState, bool restore) noexcept {
-    if (texture.state == copyState) return;
-    D3D12_RESOURCE_BARRIER barrier{};
-    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    barrier.Transition = {texture.resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-        restore ? copyState : texture.state, restore ? texture.state : copyState};
-    list->ResourceBarrier(1, &barrier);
+static void TransitionBatch(ID3D12GraphicsCommandList* list, const Texture* textures,
+                            unsigned count, bool restore) noexcept {
+    D3D12_RESOURCE_BARRIER batch[4]{};
+    unsigned n = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto copyState = i < 2 ? D3D12_RESOURCE_STATE_COPY_SOURCE : D3D12_RESOURCE_STATE_COPY_DEST;
+        if (textures[i].state == copyState) continue;
+        auto& barrier = batch[n++];
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition = {textures[i].resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+            restore ? copyState : textures[i].state, restore ? textures[i].state : copyState};
+    }
+    if (n) list->ResourceBarrier(n, batch);
 }
 
 struct Transfer::Flight {
@@ -137,12 +142,7 @@ Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const
         return Result::RecordingFailed;
     }
     auto* list = f.list.Get();
-    const auto barriers = [&](bool restore) {
-        for (unsigned i = 0; i < count; ++i)
-            Transition(list, textures[i], i < 2 ? D3D12_RESOURCE_STATE_COPY_SOURCE :
-                D3D12_RESOURCE_STATE_COPY_DEST, restore);
-    };
-    barriers(false);
+    TransitionBatch(list, textures, count, false);
     for (unsigned eye = 0; eye < 2; ++eye) {
         D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
         src.Type = dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -151,7 +151,7 @@ Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const
         dst.SubresourceIndex = count == 3 ? eye : 0;
         list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     }
-    barriers(true);
+    TransitionBatch(list, textures, count, true);
     if (FAILED(list->Close())) {
         // A list that failed Close cannot be reset.
         f.list.Reset();
