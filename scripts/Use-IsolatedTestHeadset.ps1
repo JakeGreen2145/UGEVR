@@ -7,7 +7,8 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
       [switch]$TestTrackingPause,
       [switch]$StartMonitorWithSlowShutdown,
       [switch]$RecordHandHaptics,
-      [hashtable]$RefusalBoot)
+      [hashtable]$RefusalBoot,
+      $PrivateBootConfinement)
 
 # Run in a dedicated PowerShell process. Its children inherit the overrides.
 & {
@@ -25,10 +26,22 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
         !(Test-Path -LiteralPath "$PSScriptRoot/Assert-SteamVRDriverInventory.ps1" -PathType Leaf)) {
         throw 'The independent SteamVR server driver audit is required before startup.'
     }
+    if ($null -ne $PrivateBootConfinement -and $env:UGEVR_SKIP_BITMAP_HOUSEKEEPING -cne '1') {
+        throw 'Private boot confinement requires no-sweep scope.'
+    }
     if (Test-Path -LiteralPath "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1") { & "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1" }
     $driver = Join-Path $repo 'diagnostics\test-hmd-driver\driver'
     $runtimePath = (Resolve-Path -LiteralPath $Runtime).ProviderPath
-    $disabledDrivers = @(Get-IsolatedSteamVRDisabledDrivers $runtimePath)
+    if ($null -ne $PrivateBootConfinement) {
+        if ($null -eq $RefusalBoot -or !$StartMonitorWithSlowShutdown -or !$SimulateHands) {
+            throw 'Private boot confinement is only for the fixed boot-only ownership path.'
+        }
+        . "$PSScriptRoot/PrivateBootConfinement.ps1"
+        if ((Assert-PrivateBootInventory $PrivateBootConfinement (Get-BootPlatformSources) $repo) -ne $runtimePath) {
+            throw 'Private runtime changed before setup.'
+        }
+    }
+    $disabledDrivers = @(Get-IsolatedSteamVRDisabledDrivers $runtimePath -ProviderFreeRuntime:($null -ne $PrivateBootConfinement))
     if ($SimulateHands) {
         $bindings = @('unityvrtest_profile.json','legacy.json')
         if ($RecordHandHaptics) { $bindings += 'haptic_profile.json','haptic_legacy.json' }
@@ -99,7 +112,14 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
         $info.EnvironmentVariables['STEAMVR_DISABLE_THREAD_WATCHDOGS'] = '1'
         if ($null -ne $RefusalBoot) {
             . "$PSScriptRoot/RefusedHeadset.ps1"
-            $ownership = New-RefusedHeadsetBoot
+            $ownership = New-RefusedHeadsetBoot -ProviderFreeRuntime:($null -ne $PrivateBootConfinement)
+        }
+        if ($null -ne $PrivateBootConfinement -and
+            (Assert-PrivateBootInventory $PrivateBootConfinement (Get-BootPlatformSources) $repo) -ne $runtimePath) {
+            throw 'Private runtime changed before monitor dispatch.'
+        }
+        if ($null -ne $PrivateBootConfinement) {
+            Assert-PanelConfigContinuity $ownership.Policy (Get-BootPolicy -ProviderFreeRuntime)
         }
         $monitor = [Diagnostics.Process]::Start($info)
         try {

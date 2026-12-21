@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $priorBitmapSkip = [Environment]::GetEnvironmentVariable('UGEVR_SKIP_BITMAP_HOUSEKEEPING','Process')
 $token = @{}
+. "$PSScriptRoot/PrivateBootConfinement.ps1"
 $mutex = New-Object Threading.Mutex($false,'Local\UGEVR-Smoke')
 $held = $false
 try {
@@ -10,7 +11,15 @@ try {
     if (!$held) { throw 'Another scenario is active.' }
     # The boot-only lease never covers pruning captures outside this session.
     $env:UGEVR_SKIP_BITMAP_HOUSEKEEPING = '1'
-    $start = . "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -StartMonitorWithSlowShutdown -RefusalBoot $token
+    if (!$env:UGEVR_BOOT_CONFINEMENT_PATH -or !$env:UGEVR_BOOT_CONFINEMENT_SHA256) {
+        throw 'Reviewed private boot confinement inputs are required.'
+    }
+    if (Get-ChildItem Env: | Where-Object Name -Match '^(VR_|XR_|STEAMVR_)') {
+        throw 'Inherited runtime overrides are outside the private boot scope.'
+    }
+    $confinement = Read-PrivateBootBinding $env:UGEVR_BOOT_CONFINEMENT_PATH $env:UGEVR_BOOT_CONFINEMENT_SHA256
+    $runtime = Assert-PrivateBootInventory $confinement (Get-BootPlatformSources) $repo
+    $start = . "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -Runtime $runtime -SimulateHands -StartMonitorWithSlowShutdown -RefusalBoot $token -PrivateBootConfinement $confinement
     $base = Split-Path $env:VR_PATHREG_OVERRIDE -Parent
     Write-Output $base
     try {
@@ -26,7 +35,7 @@ try {
         }
         # Allow the background web clients to finish connecting before taking the two snapshots.
         Start-Sleep -Seconds 8
-        $policy = Get-BootPolicy
+        $policy = Get-BootPolicy -ProviderFreeRuntime
         Assert-PanelConfigContinuity $boot.Policy $policy
         $server = @(Get-Process -Name vrserver)
         if ($server.Count -ne 1) { throw 'Ambiguous server.' }

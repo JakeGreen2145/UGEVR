@@ -1,11 +1,11 @@
 # Private, pre-client boots only. This helper never initializes an OpenVR client.
 . "$PSScriptRoot/../diagnostics/RecenterPanelValidation/SimulatorPreflight.ps1"
 
-function Get-BootPolicy {
+function Get-BootPolicy([switch]$ProviderFreeRuntime) {
     Get-PanelSimulatorConfig (Split-Path $PSScriptRoot -Parent) @{
         Paths=$env:VR_PATHREG_OVERRIDE; Config=$env:VR_CONFIG_PATH
         Logs=$env:VR_LOG_PATH; Runtime=$env:VR_OVERRIDE
-    }
+    } -ProviderFreeRuntime:$ProviderFreeRuntime
 }
 
 function Get-BootBrowserRole([string]$CommandLine,[string]$Image) {
@@ -51,8 +51,8 @@ function Get-BootProcesses {
     }
 }
 
-function New-RefusedHeadsetBoot {
-    $policy = Get-BootPolicy
+function New-RefusedHeadsetBoot([switch]$ProviderFreeRuntime) {
+    $policy = Get-BootPolicy -ProviderFreeRuntime:$ProviderFreeRuntime
     $steam = (Resolve-Path -LiteralPath (Get-ItemProperty 'HKCU:\Software\Valve\Steam').SteamPath).ProviderPath
     if ($env:VR_OVERRIDE -ne "$steam\steamapps\common\SteamVR" -or
         (Get-ChildItem -LiteralPath $env:VR_LOG_PATH -Force)) { throw 'Expected fresh private boot at installed runtime.' }
@@ -75,7 +75,7 @@ function New-RefusedHeadsetBoot {
     $before = @(Get-BootProcesses)
     if ($before | Where-Object Name -NotIn 'steam','steamwebhelper') { throw 'Game or runtime already present.' }
     $boot = @{
-        Policy=$policy; Images=$images; Hashes=$hashes; Before=$before
+        Policy=$policy; Images=$images; Hashes=$hashes; Before=$before; ProviderFreeRuntime=$ProviderFreeRuntime.IsPresent
         Sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         Session=[Diagnostics.Process]::GetCurrentProcess().SessionId
         Earliest=[DateTime]::UtcNow.Ticks; Log="$env:VR_LOG_PATH\vrserver.txt"
@@ -313,7 +313,7 @@ function Get-BootSnapshot($Boot) {
     if ([DateTime]::UtcNow.Ticks -gt ($Boot.Earliest + 1200000000L) -or
         [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne $Boot.Sid -or
         [Diagnostics.Process]::GetCurrentProcess().SessionId -ne $Boot.Session) { throw 'Expired or foreign boot.' }
-    Assert-PanelConfigContinuity $Boot.Policy (Get-BootPolicy)
+    Assert-PanelConfigContinuity $Boot.Policy (Get-BootPolicy -ProviderFreeRuntime:($Boot.ProviderFreeRuntime -eq $true))
     foreach ($file in $Boot.Hashes.Keys) {
         if ((Get-FileHash -LiteralPath $file).Hash -ne $Boot.Hashes[$file]) { throw 'Changed installed image.' }
     }

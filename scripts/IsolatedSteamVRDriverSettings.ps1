@@ -1,8 +1,14 @@
-function Get-IsolatedSteamVRDisabledDrivers([string]$Runtime) {
+function Get-IsolatedSteamVRDisabledDrivers([string]$Runtime, [switch]$ProviderFreeRuntime) {
     $root = Join-Path $Runtime 'drivers'
     $driverRoot = Get-Item -LiteralPath $root -ErrorAction Stop
     if (!$driverRoot.PSIsContainer -or ($driverRoot.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'Expected an ordinary SteamVR driver directory.'
+    }
+    if ($ProviderFreeRuntime) {
+        if (@(Get-ChildItem -LiteralPath $root -Force -ErrorAction Stop).Count) {
+            throw 'Private runtime contains built-in driver entries.'
+        }
+        return 'null'
     }
     $directories = @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction Stop)
     if (!$directories.Count) { throw 'SteamVR driver inventory is empty.' }

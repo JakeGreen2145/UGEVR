@@ -1,7 +1,7 @@
 . "$PSScriptRoot/../../scripts/IsolatedSteamVRDriverSettings.ps1"
 . "$PSScriptRoot/StableSettings.ps1"
 
-function Get-PanelSimulatorConfig($Repo, $Overrides) {
+function Get-PanelSimulatorConfig($Repo, $Overrides, [switch]$ProviderFreeRuntime) {
     $evidence = Join-Path $Repo 'evidence'
     if (!$Overrides.Paths -or !$Overrides.Config -or !$Overrides.Logs -or !$Overrides.Runtime) {
         throw 'Missing isolated simulator environment.'
@@ -25,6 +25,12 @@ function Get-PanelSimulatorConfig($Repo, $Overrides) {
     }
     $registry = Get-Content -LiteralPath $paths -Raw | ConvertFrom-Json
     $settings = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+    if ($ProviderFreeRuntime -and (@(Compare-Object -ReferenceObject @('jsonid','version','runtime','external_drivers','config','log') -DifferenceObject @($registry.PSObject.Properties.Name) -CaseSensitive).Count -or
+            @('runtime','external_drivers','config','log' | Where-Object {
+                $registry.PSObject.Properties[$_].Value -isnot [array]
+            }).Count)) {
+        throw 'Unexpected private boot registry fields or path types.'
+    }
     foreach ($entry in @(
         @{values=@($registry.runtime);expected=$Overrides.Runtime},
         @{values=@($registry.external_drivers);expected=$driver},
@@ -43,7 +49,7 @@ function Get-PanelSimulatorConfig($Repo, $Overrides) {
         !(Test-PanelBoolean $settings.driver_null.enable $false)) {
         throw 'Expected the isolated unityvrtest driver settings.'
     }
-    $disabled = @(Get-IsolatedSteamVRDisabledDrivers $Overrides.Runtime)
+    $disabled = @(Get-IsolatedSteamVRDisabledDrivers $Overrides.Runtime -ProviderFreeRuntime:$ProviderFreeRuntime)
     Assert-IsolatedSteamVRDriverSettings $settings $disabled
     $stableSettings = Get-PanelStableSettings $settings
     $bootstrapSettings = Get-Content -LiteralPath $bootstrapFile -Raw | ConvertFrom-Json

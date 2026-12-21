@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $fixtureKey = [guid]::NewGuid().ToString('N')
 $root = Join-Path ([IO.Path]::GetTempPath()) ('boot-scope-'+$fixtureKey)
 $prior = @{}
-foreach ($key in 'LOCALAPPDATA','VR_PATHREG_OVERRIDE','UGEVR_SKIP_BITMAP_HOUSEKEEPING') {
+foreach ($key in 'LOCALAPPDATA','VR_PATHREG_OVERRIDE','UGEVR_SKIP_BITMAP_HOUSEKEEPING','UGEVR_BOOT_CONFINEMENT_PATH','UGEVR_BOOT_CONFINEMENT_SHA256') {
     $prior[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
 }
 $events = New-Object 'Collections.Generic.List[string]'
@@ -50,8 +50,22 @@ try {
     if (!$runner.Contains('Local\UGEVR-Smoke')) { throw 'Expected boot mutex' }
     Write-Stub 'Invoke-IsolatedBootCheck.ps1' ($runner.Replace('Local\UGEVR-Smoke','Local\'+$fixtureKey))
     Copy-Item -LiteralPath "$PSScriptRoot\Invoke-BitmapHousekeeping.ps1" -Destination $root
+    $env:UGEVR_BOOT_CONFINEMENT_PATH = "$root\binding.json"
+    $env:UGEVR_BOOT_CONFINEMENT_SHA256 = 'fixture-binding'
+    Write-Stub 'PrivateBootConfinement.ps1' @'
+function Read-PrivateBootBinding($Path,$Hash) {
+    if ($Path -cne $env:UGEVR_BOOT_CONFINEMENT_PATH -or $Hash -cne 'fixture-binding') {
+        throw 'Changed boot confinement binding'
+    }
+    @{runtime="$root\runtime"}
+}
+function Get-BootPlatformSources { @{} }
+function Assert-PrivateBootInventory($Binding,$Platform,$Repo) { $Binding.runtime }
+'@
     Write-Stub 'Use-IsolatedTestHeadset.ps1' @'
-param([switch]$SimulateHands,[switch]$StartMonitorWithSlowShutdown,[hashtable]$RefusalBoot)
+param([switch]$SimulateHands,[switch]$StartMonitorWithSlowShutdown,[hashtable]$RefusalBoot,$Runtime,$PrivateBootConfinement)
+if (!$PrivateBootConfinement -or $Runtime -cne $PrivateBootConfinement.runtime) { throw 'Missing confinement' }
+$env:VR_PATHREG_OVERRIDE = "$root\openvrpaths.vrpath"
 Assert-Scoped 'start'
 & "$PSScriptRoot/Invoke-BitmapHousekeeping.ps1"
 if ($case -eq 'startup') { throw 'fixture-startup' }
@@ -85,11 +99,31 @@ if ($case -eq 'complete') { throw 'fixture-complete' }
 '@
     $log = "$root\fixture.log"
     [IO.File]::WriteAllText($log,'Active HMD set to fixture' + [Environment]::NewLine + 'vrcompositor.exe (VRApplication_Background)')
+    $bindingPath = $env:UGEVR_BOOT_CONFINEMENT_PATH
+    foreach ($guard in 'binding','inherited') {
+        $events.Clear()
+        $env:VR_PATHREG_OVERRIDE = $null
+        if ($guard -eq 'binding') {
+            $env:UGEVR_BOOT_CONFINEMENT_PATH = $null
+            $expectedGuard = 'Reviewed private boot confinement inputs are required.'
+        } else {
+            $env:VR_PATHREG_OVERRIDE = "$root\foreign.vrpath"
+            $expectedGuard = 'Inherited runtime overrides are outside the private boot scope.'
+        }
+        try {
+            & "$root\Invoke-IsolatedBootCheck.ps1" | Out-Null
+            throw 'Missing pre-monitor guard refusal'
+        } catch {
+            if ($_.Exception.Message -cne $expectedGuard) { throw }
+        }
+        if ($events.Count) { throw 'Refused guard started boot or housekeeping' }
+        $env:UGEVR_BOOT_CONFINEMENT_PATH = $bindingPath
+    }
     foreach ($original in $null,'0','1','prior') {
         foreach ($case in 'startup','audit','stop','complete','success') {
             $events.Clear()
             [Environment]::SetEnvironmentVariable('UGEVR_SKIP_BITMAP_HOUSEKEEPING',$original,'Process')
-            $env:VR_PATHREG_OVERRIDE = "$root\openvrpaths.vrpath"
+            $env:VR_PATHREG_OVERRIDE = $null
             try {
                 & "$root\Invoke-IsolatedBootCheck.ps1" | Out-Null
                 if ($case -ne 'success') { throw 'Fixture refusal missing' }
@@ -117,7 +151,7 @@ if ($case -eq 'complete') { throw 'fixture-complete' }
     & "$root\Invoke-BitmapHousekeeping.ps1"
     if (($events -join ' ') -cne 'lookup lookup lookup launch' -or
         [IO.File]::ReadAllText($stamp) -cne 'fixture sweep') { throw 'Missing enabled sweep control' }
-    'PASS 20 scoped boot cases: no startup/teardown lookup, launch or stamp; opted-in sweep positive control passed'
+    'PASS two pre-monitor refusals and 20 scoped boot cases: no startup/teardown lookup, launch or stamp; opted-in sweep positive control passed'
 } finally {
     foreach ($key in $prior.Keys) { [Environment]::SetEnvironmentVariable($key,$prior[$key],'Process') }
     [AppDomain]::CurrentDomain.SetData($fixtureKey,$null)

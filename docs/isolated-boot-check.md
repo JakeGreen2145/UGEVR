@@ -11,11 +11,52 @@ declaring `SlimeVR` and `alwaysActivate=true`. The shared generator now
 preserves manifest spelling and rejects ambiguous names. The earlier
 logs do not establish why the provider loaded.
 
+
+## Required pre-monitor confinement
+
+The no-argument boot entrypoint requires an independently reviewed local binding
+in `UGEVR_BOOT_CONFINEMENT_PATH` and its raw SHA-256 in
+`UGEVR_BOOT_CONFINEMENT_SHA256`, set only in the authorized boot shell.
+The JSON schema is `ugevr.private_boot.v1`. Its fields are `schema`, `runtime`,
+`steamLibrarySha256`, `steamAppManifestSha256`, `driverManifestSha256`,
+`driverSha256`, and `images`. The image map pins `bin\win64\vrmonitor.exe`,
+`bin\win64\vrserver.exe`, `bin\win64\vrcompositor.exe`,
+`bin\vrwebhelper\win64\vrwebhelper.exe`, and `bin\vrclient_x64.dll`
+by exact relative path. Digests are lowercase SHA-256.
+
+The validator must supply a separately owned, immutable private Valve tree
+and Steam context. The preflight refuses inherited XR overrides, another
+default OpenVR registry, additional Steam library roots, a mismatch between
+the approved private runtime and the Steam or registered runtime paths,
+nonlocal or linked paths, any built-in driver entries, and any unexpected
+runtime or simulator driver manifest or binary. The isolated boot generates
+one private path registry with the single reviewed unityvrtest provider.
+It validates that registry and the private settings and repeats the input
+checks immediately before monitor dispatch. Ordinary simulator callers
+retain their existing driver-inventory rules. No system registry, installed
+runtime or driver is modified.
+
+This gate bounds the inspected OpenVR and Steam path sources. It cannot
+authenticate the behavior of the installed closed-source broker or prove
+that a runtime has no other search or discovery mechanism. An independently
+approved disposable Steam/Windows context, verified private tree, and
+proof that the broker cannot escape its approved sources remain prerequisites
+for live boot. If that proof is unavailable, stop before any runtime starts.
+No provider-free Valve tree is established by the offline test. Boot-only
+approval does not cover an OpenXR client, headset probe, or game. Use the
+existing ownership, graceful quit and independent final inventory checks.
+
+The path registry overrides and driver manifest paths follow the public
+[OpenVR path-registry implementation](https://github.com/ValveSoftware/openvr/blob/master/src/vrcore/vrpathregistry_public.cpp)
+and [Valve driver manifest documentation](https://github.com/ValveSoftware/openvr/blob/master/docs/Driver_API_Documentation.md#driver-files).
+
+
 ## Offline checks
 
 Run in Windows PowerShell from the pinned checkout.
 
 ```powershell
+& ./scripts/Test-PrivateBootConfinement.ps1
 & ./diagnostics/RecenterPanelValidation/Test-Preflight.ps1
 & ./scripts/Test-SteamVRDriverInventory.ps1
 & ./scripts/Test-RefusedHeadset.ps1
