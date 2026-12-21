@@ -58,8 +58,7 @@ def category(path):
             return "runtime" if rest.endswith((".cfg", ".txt")) else "unknown"
         if rest.endswith(".md") or rest in {"validation.json", "wayfinder/feature-target.json"}:
             return "docs"
-    if path.startswith(("tools/pr_readiness/", "tools/validation_queue/")) and path.endswith(
-            (".md", ".py", ".json")):
+    if root == "tools" and rest.endswith((".md", ".py", ".json")):
         return "policy"
     if path.startswith(".github/workflows/") and path.endswith(
             (".yml", ".yaml", ".yml.example", ".yaml.example")):

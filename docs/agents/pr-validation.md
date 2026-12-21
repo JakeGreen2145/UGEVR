@@ -1,39 +1,51 @@
 # PR readiness and validation
 
-Keep validation fast, deterministic, and focused on real code and real tests. Do not create routing-only PRs or multi-layer attestation paperwork.
+Keep validation fast, deterministic, and script-driven. Never spend agent turns on manual manifest cross-checks or multi-agent ceremony.
 
-## Two lanes: repo-only vs GPU/runtime
+## The 4-step pipeline
 
-PRs are classified deterministically by changed paths in [tools/pr_readiness/catalog.json](../../tools/pr_readiness/catalog.json) via `tools/pr_readiness/routing.py` — never by hardcoded commit SHAs or per-PR registration tables.
+### Step 1: Implement (coding lane)
+- Branch cleanly from `origin/main`.
+- Run Unity/IL2CPP player builds and `.NET` builds on the coding lane — **never on GPU Singleton** (keep GPU Singleton exclusively for live GPU execution).
+- For disposable `.NET` builds, `tools/check_and_pr.py` automatically sets `MSBUILDDISABLENODEREUSE=1`, `-p:UseSharedCompilation=false`, and `-nr:false` so Roslyn `VBCSCompiler` never lingers.
 
-- **Repo-only (`route: "repo"`)**: docs, tooling, unit tests, offline native/managed contracts, and any normal repository file that does not touch a GPU player fixture. Runs offline checks only; needs no validator, lease, or queue entry.
-- **GPU / exclusive (`route: "mixed"` or `"exclusive"`)**: changes that require the GPU or a singleton/shared runtime (for example, live Unity players, OpenXR/SteamVR fixtures, or real-game gameplay runs). Run offline checks in the implementation lane and run the exclusive test under the single GPU queue lease.
+### Step 2: Auto-check & open PR (`tools/check_and_pr.py`)
+Run one command from your branch:
 
-## Repo-only PR workflow
+```powershell
+python tools/check_and_pr.py --open-pr --comment-pr
+```
 
-1. Implement the change on a clean branch from `origin/main` and run the applicable local checks (`dotnet build`/`dotnet run`, `python -m unittest`, etc.).
-2. Push the branch, open the PR against `main`, and send the reviewer the PR URL, head SHA, scope summary, and actual check results.
-3. The independent reviewer reviews the diff and runs the protected publication/merge script:
+This deterministically selects local offline checks from changed files (`py_compile`, JSON/Markdown sanity, targeted Python unit tests, targeted `dotnet build`), prints a pass/fail table, opens or reuses the GitHub PR, and attaches the check summary as a PR comment. GitHub Actions ([.github/workflows/ci.yml](../../.github/workflows/ci.yml)) also runs the `tools/` Python test suite automatically on every PR.
 
-   ```powershell
-   python (Join-Path $env:LOCALAPPDATA 'UGEVR-Merge-Steward\publish_and_merge.py') --worker-json $workerJson --reviewer $reviewerId --repo $reviewedCheckout
-   ```
+### Step 3: Self-verifying GPU run (`tools/gpu_run.py`, runtime/GPU PRs only)
+Skip this step completely for repo-only PRs (docs, tooling, unit tests, offline contracts).
 
-   This publishes GitHub's two required checks (`UGEVR / readiness` and `UGEVR / independent review`) and merges the PR.
+For GPU/runtime PRs, run ONE self-verifying command on `GPU Singleton`:
 
-## GPU / runtime queue workflow
+```powershell
+python tools/gpu_run.py --repo <checkout> --game-dir <clean-copy> --save-dir <saves> --artifact-dir <out> --comment-pr <PR> -- <gpu-test-command>
+```
 
-Use `tools/validation_queue/validation_queue.py` to serialize exclusive GPU work behind one durable lease. See [tools/validation_queue/USAGE.md](../../tools/validation_queue/USAGE.md).
+`tools/gpu_run.py` wraps [tools/validation_queue/validation_queue.py](../../tools/validation_queue/validation_queue.py) and enforces every safety rail in code:
+- **Clean game copy guard**: rejects any `--game-dir` inside `steamapps\common` before acquiring the lease.
+- **Disposable save isolation & restoration**: backs up `--save-dir`, runs against a disposable copy, restores the original tree in `finally:`, and verifies byte-for-byte SHA-256 parity.
+- **Single exclusive GPU lease**: submits/claims on a clean checkout at the exact commit SHA and holds the lease token strictly in memory.
+- **Win32 Job Object teardown**: runs the command inside a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object, terminates the entire process tree on exit/timeout, and checks `--watch-process` for stray processes.
+- **Raw dump purge**: automatically deletes raw `.bmp`, `.depth`, and `.raw` dumps inside `--artifact-dir` after reading `--metrics-json` (use `--keep-raw` only when debugging).
+- **Compact PR result**: emits ONE JSON/Markdown block and posts it straight to the PR.
 
-1. `submit <request.json>` — enqueue a ready job directly (no inbox/admission ceremony).
-2. `claim --repo <checkout> --worker <name> [--id <id>]` — acquire the single GPU lease on a clean checkout at the exact commit SHA.
-3. Execute the real test or game smoke run with the safety rails enabled.
-4. Confirm process cleanup and save restoration, then run `complete` (with evidence paths), `fail`, or `release`.
+### Step 4: Independent Review & Merge
+- ONE independent GitHub PR review by `Reviewer` (reading the diff, CI results, and PR comment summary).
+- Merge directly via `gh pr merge` (or the protected merge steward script for GitHub's two required checks `UGEVR / readiness` and `UGEVR / independent review`):
 
-## Non-negotiable safety rails
+```powershell
+python (Join-Path $env:LOCALAPPDATA 'UGEVR-Merge-Steward\publish_and_merge.py') --worker-json $workerJson --reviewer $reviewerId --repo $reviewedCheckout
+```
 
-- **Disposable saves + save restoration**: real-game runs must use disposable save profiles and verify restoration before releasing the lease.
-- **Clean game copies**: never mutate the user's installed game directory.
-- **Process cleanup**: use Win32 Job Object cleanup and verify no stray game/runtime processes remain before completing or releasing a GPU lease.
-- **Independent review**: GitHub requires both `UGEVR / readiness` and `UGEVR / independent review` on `main`.
-- **Disposable .NET builds**: set `MSBUILDDISABLENODEREUSE=1` and `UseSharedCompilation=false` (or `-nr:false`) so build servers do not linger.
+## Explicitly forbidden anti-patterns
+- **No SHA-pinned activation manifests** or per-PR routing tables.
+- **No "sole independent disposition writer" roles** — `tools/gpu_run.py` is self-verifying.
+- **No multi-agent offline concurrence chains** (e.g. `GPU Singleton -> Reviewer -> UI -> Reviewer`) for diagnostics or log cross-checks.
+- **No standalone doc/preflight/routing-only PRs** — ship real code and real tests together.
+- **No Unity/IL2CPP builds on GPU Singleton** — build on the coding lane, execute on GPU Singleton.

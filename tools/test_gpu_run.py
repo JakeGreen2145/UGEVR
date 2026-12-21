@@ -1,0 +1,186 @@
+"""Unit tests for tools/gpu_run.py self-verifying GPU runner."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tools import gpu_run
+
+
+def _init_clean_repo(path: Path) -> str:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q"], cwd=str(path), check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(path), check=True)
+    subprocess.run(["git", "config", "user.name", "Test User"], cwd=str(path), check=True)
+    (path / "README.md").write_text("test\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=str(path), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(path), check=True)
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=str(path), text=True).strip()
+
+
+class GpuRunTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.repo = self.root / "repo"
+        self.head = _init_clean_repo(self.repo)
+        self.queue_path = self.root / "queue.json"
+        self.game_copy = self.root / "clean-game-copy"
+        self.game_copy.mkdir()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_clean_game_copy_rejects_steamapps_common_and_missing_dir(self):
+        steam_dir = self.root / "SteamLibrary" / "steamapps" / "common" / "Firewatch"
+        steam_dir.mkdir(parents=True)
+        ok, msg = gpu_run.check_clean_game_copy(steam_dir)
+        self.assertFalse(ok)
+        self.assertIn("steamapps", msg.lower())
+
+        ok_missing, _ = gpu_run.check_clean_game_copy(self.root / "does-not-exist")
+        self.assertFalse(ok_missing)
+
+        ok_clean, _ = gpu_run.check_clean_game_copy(self.game_copy)
+        self.assertTrue(ok_clean)
+
+    def test_isolated_saves_restores_original_bytes_after_mutation_and_exception(self):
+        save_dir = self.root / "saves"
+        save_dir.mkdir()
+        (save_dir / "slot1.sav").write_bytes(b"original-save-payload")
+        (save_dir / "sub").mkdir()
+        (save_dir / "sub" / "meta.json").write_text('{"slot":1}\n', encoding="utf-8")
+
+        with self.assertRaises(RuntimeError):
+            with gpu_run.isolated_saves(save_dir) as state:
+                # Inside isolation, original files were cleared
+                self.assertEqual(list(save_dir.iterdir()), [])
+                (save_dir / "slot1.sav").write_bytes(b"corrupted-by-test")
+                (save_dir / "new_junk.sav").write_bytes(b"junk")
+                raise RuntimeError("simulated crash")
+
+        self.assertTrue(state["restored"])
+        self.assertEqual((save_dir / "slot1.sav").read_bytes(), b"original-save-payload")
+        self.assertEqual((save_dir / "sub" / "meta.json").read_text(encoding="utf-8"), '{"slot":1}\n')
+        self.assertFalse((save_dir / "new_junk.sav").exists())
+
+    def test_purge_raw_dumps_removes_raw_files_and_keeps_summaries(self):
+        art = self.root / "artifacts"
+        (art / "nested").mkdir(parents=True)
+        (art / "compositor-left-1.bmp").write_bytes(b"B" * 128)
+        (art / "nested" / "frame.depth").write_bytes(b"D" * 64)
+        (art / "nested" / "dump.raw").write_bytes(b"R" * 32)
+        (art / "metrics.json").write_text('{"fps": 90}\n', encoding="utf-8")
+        (art / "eye-0-1.png").write_bytes(b"PNG")
+
+        purged = gpu_run.purge_raw_dumps(art)
+        self.assertEqual(purged["files"], 3)
+        self.assertEqual(purged["bytes"], 224)
+        self.assertTrue((art / "metrics.json").is_file())
+        self.assertTrue((art / "eye-0-1.png").is_file())
+        self.assertFalse((art / "compositor-left-1.bmp").exists())
+
+    def test_end_to_end_self_verifying_gpu_run_happy_path(self):
+        save_dir = self.root / "saves"
+        save_dir.mkdir()
+        (save_dir / "profile.sav").write_bytes(b"precious-user-save")
+        art = self.root / "artifacts"
+        art.mkdir()
+        metrics_file = art / "metrics.json"
+
+        script = (
+            "from pathlib import Path; import json; "
+            f"Path({str(save_dir / 'profile.sav')!r}).write_bytes(b'mutated'); "
+            f"Path({str(art / 'raw-frame.bmp')!r}).write_bytes(b'X' * 500); "
+            f"Path({str(metrics_file)!r}).write_text(json.dumps({{'fps': 90.0}}), encoding='utf-8')"
+        )
+        report = gpu_run.run_gpu_job(
+            repo=self.repo,
+            command=[sys.executable, "-c", script],
+            request_id="gpu-happy-1",
+            kind="gameplay",
+            game_dir=self.game_copy,
+            save_dir=save_dir,
+            artifact_dir=art,
+            metrics_json=metrics_file,
+            queue_path=self.queue_path,
+        )
+
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["status"], "passed")
+        self.assertEqual(report["queue_action"], "complete")
+        self.assertFalse(report["lease_held"])
+        self.assertEqual(report["metrics"], {"fps": 90.0})
+        self.assertTrue(report["safety_rails"]["clean_game_copy"])
+        self.assertTrue(report["safety_rails"]["save_restored"])
+        self.assertTrue(report["safety_rails"]["teardown_ok"])
+        self.assertEqual(report["safety_rails"]["raw_purged"]["files"], 1)
+        self.assertEqual(report["safety_rails"]["raw_purged"]["bytes"], 500)
+        # Original save is intact and raw BMP is gone
+        self.assertEqual((save_dir / "profile.sav").read_bytes(), b"precious-user-save")
+        self.assertFalse((art / "raw-frame.bmp").exists())
+        # Queue lease is released
+        queue_state = json.loads(self.queue_path.read_text(encoding="utf-8"))
+        self.assertIsNone(queue_state["lease"])
+        self.assertEqual(queue_state["requests"]["gpu-happy-1"]["status"], "passed")
+        md = gpu_run.format_markdown(report)
+        self.assertIn("Self-Verifying GPU Run: **PASS**", md)
+
+    def test_preflight_steamapps_rejection_never_touches_queue(self):
+        steam_dir = self.root / "steamapps" / "common" / "Game"
+        steam_dir.mkdir(parents=True)
+        report = gpu_run.run_gpu_job(
+            repo=self.repo,
+            command=[sys.executable, "-c", "print('should not run')"],
+            request_id="gpu-blocked-1",
+            game_dir=steam_dir,
+            queue_path=self.queue_path,
+        )
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["status"], "preflight_failed")
+        self.assertFalse(self.queue_path.exists())
+
+    def test_failing_command_records_fail_restores_saves_and_releases_lease(self):
+        save_dir = self.root / "saves"
+        save_dir.mkdir()
+        (save_dir / "user.sav").write_bytes(b"keep-me")
+
+        report = gpu_run.run_gpu_job(
+            repo=self.repo,
+            command=[sys.executable, "-c", "import sys; sys.exit(3)"],
+            request_id="gpu-fail-1",
+            game_dir=self.game_copy,
+            save_dir=save_dir,
+            queue_path=self.queue_path,
+        )
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(report["exit_code"], 3)
+        self.assertEqual(report["queue_action"], "fail")
+        self.assertFalse(report["lease_held"])
+        self.assertTrue(report["safety_rails"]["save_restored"])
+        self.assertEqual((save_dir / "user.sav").read_bytes(), b"keep-me")
+        queue_state = json.loads(self.queue_path.read_text(encoding="utf-8"))
+        self.assertIsNone(queue_state["lease"])
+
+    def test_timeout_terminates_process_tree_and_fails_cleanly(self):
+        report = gpu_run.run_gpu_job(
+            repo=self.repo,
+            command=[sys.executable, "-c", "import time; time.sleep(30)"],
+            request_id="gpu-timeout-1",
+            timeout_s=1,
+            queue_path=self.queue_path,
+        )
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["safety_rails"]["teardown_ok"])
+        self.assertFalse(report["lease_held"])
+        self.assertTrue(any("timed out" in e for e in report["errors"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

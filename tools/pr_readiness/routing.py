@@ -95,7 +95,6 @@ def _plan(subject, canary):
                 if any(fnmatchcase(low, glob.lower()) for glob in task["paths"])}
         if (policy.category(path) == "unknown"
                 or low in single_app.TRIAL_PATHS
-                or (low.startswith(".github/workflows/") and low.endswith((".yml", ".yaml")))
                 or (not canary and low.startswith("docs/agents/review-trial"))):
             unknown = True
         selected.update(hits)

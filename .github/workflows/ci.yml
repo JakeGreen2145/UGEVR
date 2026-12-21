@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tools-tests:
+    name: Tools Python Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Syntax check tools/*.py
+        run: python -m py_compile tools/check_and_pr.py tools/gpu_run.py tools/validation_queue/validation_queue.py
+      - name: Run tools unit tests
+        run: |
+          python -B -m unittest \
+            tools.test_check_and_pr \
+            tools.test_gpu_run \
+            tools.pr_readiness.test_policy \
+            tools.pr_readiness.test_single_app \
+            tools.pr_readiness.test_routing \
+            tools.validation_queue.test_queue \
+            tools.validation_queue.test_job_runner \
+            tools.validation_queue.test_smoke_integration \
+            tools.validation_queue.publisher.test_shadow \
+            -v

@@ -58,6 +58,8 @@ class Routing(unittest.TestCase):
             "diagnostics/NewFeature/Fixture.cs",
             "scripts/New-Helper.ps1",
             "tests/test_new_feature.py",
+            "tools/check_and_pr.py",
+            ".github/workflows/ci.yml",
         ):
             with self.subTest(path=path):
                 s = subject(path)
@@ -72,7 +74,6 @@ class Routing(unittest.TestCase):
             "docs/../escape.md",
             "unknown/unrecognized.bin",
             "docs/agents/review-trial-v3.md",
-            ".github/workflows/ci.yml",
         ):
             with self.subTest(path=path):
                 s = subject(CODE, path)
