@@ -40,11 +40,14 @@ struct D3D12StereoSource {
     virtual ~D3D12StereoSource() = default;
     // Borrowed through Finish. Submit eye work on the session queue first. Return {} if the predicted pair is unavailable.
     virtual D3D12Eyes Render(const Frame&, const std::array<XrView, 2>&) noexcept = 0;
+    virtual bool IsStaged() const noexcept { return false; }
 };
 
 // Opt in only after producer completion and exclusive handoff. Both eyes
 // must be private COPY_SOURCE textures with no render-target flags.
-struct D3D12StagedSource : D3D12StereoSource {};
+struct D3D12StagedSource : D3D12StereoSource {
+    bool IsStaged() const noexcept override final { return true; }
+};
 
 struct D3D12StereoReport {
     Report protocol;
