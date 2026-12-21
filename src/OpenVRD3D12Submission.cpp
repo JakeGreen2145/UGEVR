@@ -10,22 +10,37 @@ bool OpenVRLease::Retire(OpenVRFrame completed) noexcept {
     return true;
 }
 
+#ifdef UGEVR_FIXTURE_SCENE
+bool OpenVRLease::Park(OpenVRFrame completed, OpenVRLease& storage) noexcept {
+    if (&storage == this || !Held() || submitting || !(completed == frame) || storage.Held()) return false;
+    storage.frame = frame;
+    storage.queue = std::move(queue);
+    for (unsigned i = 0; i < 2; ++i) storage.targets[i] = std::move(targets[i]);
+    return true;
+}
+#endif
+
 OpenVRSubmission::OpenVRSubmission(ID3D12Device* device, ID3D12CommandQueue* direct,
                                    uint64_t generation, OpenVRLease& owner) noexcept
     : transfer(device, direct, generation), lease(owner), directQueue(direct), generationId(generation) {}
 
 SubmissionReport OpenVRSubmission::Queue(ID3D12CommandQueue* producer, OpenVRFrame frame,
-                                         const Stereo& pair) noexcept {
+                                         const Stereo& pair, Destination destination) noexcept {
     if (failure) return {SubmissionStatus::Copy, failure};
     if (frame.generation != generationId) return {SubmissionStatus::Copy, Result::StaleGeneration};
     if (frame.number <= last.number || !frame.revision) return {SubmissionStatus::StaleFrame};
     if (lease.Held() || targets[0]) return {SubmissionStatus::Busy};
     if (!pair.secondTarget.resource) return {SubmissionStatus::Copy, Result::InvalidTexture};
-    if (pair.target.state != D3D12_RESOURCE_STATE_COPY_SOURCE ||
-        pair.secondTarget.state != D3D12_RESOURCE_STATE_COPY_SOURCE)
+    const bool shaderRead = destination == Destination::ShaderRead;
+    const auto validStart = [shaderRead](D3D12_RESOURCE_STATES state) {
+        return state == D3D12_RESOURCE_STATE_COPY_SOURCE ||
+            (shaderRead && state == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    };
+    if (!validStart(pair.target.state) || !validStart(pair.secondTarget.state))
         return {SubmissionStatus::Copy, Result::InvalidState};
 
-    const auto result = transfer.Copy(producer, frame.generation, pair);
+    const auto result = shaderRead ? transfer.CopyToShaderRead(producer, frame.generation, pair)
+                                   : transfer.Copy(producer, frame.generation, pair);
     if (result == Result::Queued) {
         last = frame;
         targets[0] = pair.target.resource;

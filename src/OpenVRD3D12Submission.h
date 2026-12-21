@@ -21,6 +21,10 @@ public:
     OpenVRLease& operator=(const OpenVRLease&) = delete;
     bool Held() const noexcept { return queue.Get() != nullptr; }
     [[nodiscard]] bool Retire(OpenVRFrame completed) noexcept;
+#ifdef UGEVR_FIXTURE_SCENE
+    // Transfer custody only. This does not establish consumer retirement.
+    [[nodiscard]] bool Park(OpenVRFrame completed, OpenVRLease& storage) noexcept;
+#endif
 private:
     friend class OpenVRSubmission;
     OpenVRFrame frame{};
@@ -42,8 +46,12 @@ class OpenVRSubmission final {
 public:
     OpenVRSubmission(ID3D12Device* device, ID3D12CommandQueue* direct,
                      uint64_t generation, OpenVRLease& lease) noexcept;
+    enum class Destination { CopySource, ShaderRead };
+    // The default restores COPY_SOURCE. The fixture opt-in leaves both
+    // destinations in PIXEL_SHADER_RESOURCE after the copy fence, even on
+    // discard. Reuse after Submit still requires proven consumer retirement.
     [[nodiscard]] SubmissionReport Queue(ID3D12CommandQueue* producer, OpenVRFrame frame,
-                                         const Stereo& pair) noexcept;
+                                         const Stereo& pair, Destination destination = Destination::CopySource) noexcept;
     [[nodiscard]] SubmissionReport Submit(OpenVRFrame current, vr::IVRCompositor* runtime) noexcept;
     // Abandon a superseded pair without resetting the frame high-water mark.
     [[nodiscard]] SubmissionReport Discard(OpenVRFrame queued) noexcept;

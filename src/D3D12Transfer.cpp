@@ -56,16 +56,18 @@ static Result Validate(ID3D12Device* device, const Texture* textures, unsigned c
 }
 
 static void TransitionBatch(ID3D12GraphicsCommandList* list, const Texture* textures,
-                            unsigned count, bool restore) noexcept {
+                            unsigned count, bool restore, bool shaderRead = false) noexcept {
     D3D12_RESOURCE_BARRIER batch[4]{};
     unsigned n = 0;
     for (unsigned i = 0; i < count; ++i) {
         const auto copyState = i < 2 ? D3D12_RESOURCE_STATE_COPY_SOURCE : D3D12_RESOURCE_STATE_COPY_DEST;
-        if (textures[i].state == copyState) continue;
+        const auto resourceState = restore && shaderRead && i >= 2
+            ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : textures[i].state;
+        if (resourceState == copyState) continue;
         auto& barrier = batch[n++];
         barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         barrier.Transition = {textures[i].resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-            restore ? copyState : textures[i].state, restore ? textures[i].state : copyState};
+            restore ? copyState : resourceState, restore ? resourceState : copyState};
     }
     if (n) list->ResourceBarrier(n, batch);
 }
@@ -122,6 +124,11 @@ Result Transfer::Copy(ID3D12CommandQueue* producer, uint64_t generation, const S
     return Record(producer, generation, pair, false);
 }
 
+Result Transfer::CopyToShaderRead(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair) noexcept {
+    if (!pair.secondTarget.resource) return Result::InvalidTexture;
+    return Record(producer, generation, pair, false, DXGI_FORMAT_UNKNOWN, true);
+}
+
 Result Transfer::CopyXR(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair,
                         DXGI_FORMAT runtimeFormat) noexcept {
     return Record(producer, generation, pair, false, runtimeFormat);
@@ -131,7 +138,8 @@ Result Transfer::CopyStaged(uint64_t generation, const Stereo& pair) noexcept {
     return Record(nullptr, generation, pair, true);
 }
 
-Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair, bool staged, DXGI_FORMAT runtimeFormat) noexcept {
+Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair, bool staged,
+                        DXGI_FORMAT runtimeFormat, bool shaderRead) noexcept {
     if (!flight) return Result::InvalidBinding;
     if (generation != generationId) return Result::StaleGeneration;
     auto& f = *flight;
@@ -165,7 +173,7 @@ Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const
         dst.SubresourceIndex = count == 3 ? eye : 0;
         list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     }
-    TransitionBatch(list, textures, count, true);
+    TransitionBatch(list, textures, count, true, shaderRead);
     if (FAILED(list->Close())) {
         // A list that failed Close cannot be reset.
         f.list.Reset();

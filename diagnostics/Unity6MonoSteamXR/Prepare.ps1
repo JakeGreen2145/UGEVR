@@ -17,7 +17,7 @@ $null=New-Item -ItemType Directory -Path "$rootPath/Assets/Editor","$rootPath/As
 Copy-Item "$PSScriptRoot/SteamXRFixtureEntry.cs","$PSScriptRoot/SteamXRSrpEyes.cs","$repo/src/UnityD3D12Scheduler.cs","$repo/src/UnityD3D12OpenXR.cs" "$rootPath/Assets"
 Copy-Item "$PSScriptRoot/link.xml" "$rootPath/Assets"
 Copy-Item "$PSScriptRoot/BuildSteamXRFixture.cs" "$rootPath/Assets/Editor"
-$sources='UnityD3D12Plugin','UnityD3D12Adapter','D3D12Transfer','OpenVRD3D12Submission','UnityD3D12OpenXR',
+$sources='UnityD3D12Plugin','UnityD3D12Adapter','D3D12Transfer','OpenVRD3D12Submission','UnityD3D12Producer','UnityD3D12OpenXR',
     'OpenXRFrame','OpenXRD3D12Frame','OpenXRD3D12Instance','OpenXRD3D12Session','OpenXRActions' |
     ForEach-Object { "$repo/src/$_.cpp" }
 $oldInclude,$oldLib=$env:INCLUDE,$env:LIB

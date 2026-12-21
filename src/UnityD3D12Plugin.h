@@ -23,6 +23,18 @@ struct OpenVROwner {
     bool (*retired)(void*, OpenVRFrame);
 };
 
+// Opaque identities, borrowed only for comparison by the host.
+struct OpenVRBinding {
+    ID3D12Device* device;
+    ID3D12CommandQueue* queue;
+};
+
+struct FixtureAllocation {
+    void* owner;
+    uint64_t generation;
+    Stereo pair;
+};
+
 struct OpenVROutcome {
     OpenVRFrame frame;
     SubmissionStatus status;
@@ -55,5 +67,24 @@ UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12Drain(bool stop);
 UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12OpenVR(
     const ugevr::d3d12::OpenVRFrame* frame, const ugevr::d3d12::Stereo* pair,
     const ugevr::d3d12::OpenVROwner* owner);
+UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12PatternOpenVR(
+    const ugevr::d3d12::OpenVRFrame* frame, const ugevr::d3d12::Stereo* pair,
+    const ugevr::d3d12::OpenVROwner* owner);
+UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12PatternProbe(
+    const ugevr::d3d12::OpenVRFrame* frame, const ugevr::d3d12::Stereo* pair);
+UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12ReadPattern(
+    const ugevr::d3d12::OpenVRFrame* frame, uint8_t* left, uint8_t* right, unsigned bytes,
+    uint64_t* expected, uint64_t* observed);
+UGEVR_PLUGIN ugevr::d3d12::OpenVRBinding UNITY_INTERFACE_API UgevrD3D12OpenVRBinding(uint64_t generation);
+// Pin a live caller-owned texture through fixture identity lookup and custody transfer.
+UGEVR_PLUGIN void* UNITY_INTERFACE_API UgevrD3D12PinTexture(uint64_t generation, ID3D12Resource* texture);
+UGEVR_PLUGIN void UNITY_INTERFACE_API UgevrD3D12UnpinTexture(void* identity);
+UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12AllocateFixture(
+    uint64_t generation, ugevr::d3d12::FixtureAllocation* output);
+UGEVR_PLUGIN void UNITY_INTERFACE_API UgevrD3D12ReleaseFixture(void* owner);
 UGEVR_PLUGIN ugevr::d3d12::OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome();
+#ifdef UGEVR_FIXTURE_SCENE
+UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12ParkWarmup(
+    const ugevr::d3d12::OpenVRFrame*, void* finalToken);
+#endif
 #undef UGEVR_PLUGIN
