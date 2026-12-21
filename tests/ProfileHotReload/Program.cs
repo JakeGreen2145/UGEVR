@@ -40,3 +40,4 @@ try
 catch (ArgumentOutOfRangeException) { }
 
 Console.WriteLine("PASS hot reload tiers, mixed changes, unknown changes, and V1 apply metadata");
+PlanChecks.Run();
