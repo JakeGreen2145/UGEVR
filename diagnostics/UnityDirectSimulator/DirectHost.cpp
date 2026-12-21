@@ -73,6 +73,7 @@ struct Result {
 static_assert(sizeof(Result) == 112);
 
 bool steamXR{};
+DXGI_FORMAT steamColorFormat = DXGI_FORMAT_UNKNOWN;
 constexpr int32_t notCalled = INT32_MAX, inCall = INT32_MAX - 1;
 std::atomic<int32_t> steamState{}, steamBegin{notCalled}, steamFirstWait{notCalled};
 std::atomic<uint32_t> steamWaitEntered{}, steamWaitCompleted{}, steamRenderAllowed{};
@@ -408,6 +409,7 @@ bool OpenGraph() {
     }
     if (steamXR) DirectSimulatorAccess::AllowRuntimeSharedColorCopy(*instance);
     const auto selectedFormat = DirectSimulatorAccess::Stereo(*instance).format;
+    if (steamXR) steamColorFormat = selectedFormat;
     if (!srp && !renderer.Create(device.Get(), status.width, status.height, selectedFormat))
         return InitRefused("D3D11 eye target creation", XR_SUCCESS, 0, renderer.createResult);
     if (steamXR && !instance->AttachInput(std::make_unique<Actions>(get, ActionMailbox::Receive, &actions,
@@ -731,6 +733,12 @@ DIRECT bool UgevrSteamXRRead(SteamSample* result) {
     if (!steamXR || !result || pending || running) return false;
     *result = sample;
     return true;
+}
+
+DIRECT uint32_t UgevrSteamXRColorFormat() {
+    std::lock_guard lock(gate);
+    if (!steamXR || pending || running) return 0;
+    return static_cast<uint32_t>(steamColorFormat);
 }
 
 DIRECT bool UgevrDirectObservers(uint64_t first, uint32_t firstPid, uint64_t firstCreation,

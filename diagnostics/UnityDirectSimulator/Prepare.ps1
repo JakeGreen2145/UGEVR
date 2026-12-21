@@ -70,7 +70,7 @@ try {
         $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
         $managed = Join-Path (Split-Path $EditorPath -Parent) 'Data/Managed'
         $refs = 'UnityEngine','UnityEngine.CoreModule' | ForEach-Object { '/r:' + (Join-Path $managed "UnityEngine\$_.dll") }
-        $playerSources = Get-ChildItem -LiteralPath "$path/Assets" -File -Filter '*.cs' | ForEach-Object FullName
+        $playerSources = @(Get-ChildItem -LiteralPath "$path/Assets" -File -Filter '*.cs' | ForEach-Object FullName)
         & $csc /nologo /warnaserror /platform:x64 /target:library "/define:$symbols" /out:player-reference.dll @refs @playerSources
         if ($LASTEXITCODE) { throw 'Direct AOT player reference compile refused' }
         $editorSymbols = if ($Srp) { 'UNITY_EDITOR,UGEVR_DIRECT_SRP' } else { 'UNITY_EDITOR' }
