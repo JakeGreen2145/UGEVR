@@ -101,8 +101,55 @@ void TestDisconnectReleaseAndPhysicalMerging() {
     Check(unity.GetButton("Interact") && unity.GetKey(UnityKeyCode::KeyE), "Interact/E held");
 
     // Physical merging combines physical input with VR fallback cleanly.
-    Check(unity.MergeButton(true, "Jump"), "Physical Jump preserved when VR Jump not pressed");
+    auto physOnlyJump = unity.MergeButtonState(true, true, false, "Jump");
+    Check(physOnlyJump.held && physOnlyJump.down && !physOnlyJump.up, "Physical Jump Down preserved when VR Jump not pressed");
     Check(std::fabs(unity.MergeAxis(-0.5f, "Vertical") - 0.5f) < 1e-3f, "Physical + VR axis merged cleanly");
+
+    // Overlap direction 1: Physical Jump is already held (held=true, down=false, up=false),
+    // VR presses Jump -> merged MUST stay held without emitting a spurious extra Down!
+    vr.right.connected = true;
+    vr.right.primaryButton = true; // VR Jump pressed
+    vr.right.trigger = 1.0f;       // VR Mouse0 pressed
+    unity.UpdateVrState(vr);
+    unity.BeginUnityFrame(0.016f);
+    auto overlapPressBtn = unity.MergeButtonState(true, false, false, "Jump");
+    Check(overlapPressBtn.held && !overlapPressBtn.down && !overlapPressBtn.up,
+          "VR press while physical held does not emit spurious ButtonDown");
+    auto overlapPressKey = unity.MergeKeyState(true, false, false, UnityKeyCode::Space);
+    Check(overlapPressKey.held && !overlapPressKey.down && !overlapPressKey.up,
+          "VR press while physical key held does not emit spurious KeyDown");
+    auto overlapPressMouse = unity.MergeMouseButtonState(true, false, false, 0);
+    Check(overlapPressMouse.held && !overlapPressMouse.down && !overlapPressMouse.up,
+          "VR press while physical mouse held does not emit spurious MouseButtonDown");
+
+    // Overlap direction 2: Physical stays held while VR releases Jump/Space/Mouse0 ->
+    // merged MUST remain held=true and MUST NOT emit Up!
+    vr.right.primaryButton = false;
+    vr.right.trigger = 0.0f;
+    unity.UpdateVrState(vr);
+    unity.BeginUnityFrame(0.016f);
+    auto overlapRelBtn = unity.MergeButtonState(true, false, false, "Jump");
+    Check(overlapRelBtn.held && !overlapRelBtn.down && !overlapRelBtn.up,
+          "VR release while physical held does not emit contradictory Held+Up");
+    auto overlapRelKey = unity.MergeKeyState(true, false, false, UnityKeyCode::Space);
+    Check(overlapRelKey.held && !overlapRelKey.down && !overlapRelKey.up,
+          "VR key release while physical held does not emit contradictory Key+KeyUp");
+    auto overlapRelMouse = unity.MergeMouseButtonState(true, false, false, 0);
+    Check(overlapRelMouse.held && !overlapRelMouse.down && !overlapRelMouse.up,
+          "VR mouse release while physical held does not emit contradictory Mouse+MouseUp");
+
+    // Overlap direction 3: VR holds Jump, Physical presses and then releases Jump ->
+    // neither physical press nor physical release emits spurious Down/Up while VR holds!
+    vr.right.primaryButton = true;
+    unity.UpdateVrState(vr);
+    unity.BeginUnityFrame(0.016f); // VR pressed (prev=0, curr=1)
+    unity.BeginUnityFrame(0.016f); // VR held steady (prev=1, curr=1)
+    auto physPressWhileVrHeld = unity.MergeButtonState(true, true, false, "Jump");
+    Check(physPressWhileVrHeld.held && !physPressWhileVrHeld.down && !physPressWhileVrHeld.up,
+          "Physical press while VR held does not emit spurious ButtonDown");
+    auto physRelWhileVrHeld = unity.MergeButtonState(false, false, true, "Jump");
+    Check(physRelWhileVrHeld.held && !physRelWhileVrHeld.down && !physRelWhileVrHeld.up,
+          "Physical release while VR held does not emit contradictory Held+Up");
 
     // VR disconnects -> next Unity frame emits clean Up edge and zeroes axes.
     VrControllerPairState disc{};

@@ -30,6 +30,12 @@ struct UnityInputFallbackConfig {
     bool invertPitch = false;
 };
 
+struct MergedDigitalState {
+    bool held = false;
+    bool down = false;
+    bool up = false;
+};
+
 // Standard UnityEngine.KeyCode numeric values (subset used for universal fallback).
 namespace UnityKeyCode {
 constexpr int32_t None = 0;
@@ -84,11 +90,16 @@ public:
     [[nodiscard]] bool GetKeyUp(int32_t unityKeyCode) const noexcept;
 
     // Physical-input merging helpers (preserves keyboard/mouse/gamepad alongside VR).
+    // Down/Up edges are derived strictly from transitions in the combined held state
+    // so overlapping physical + VR presses/releases never emit spurious Down or Held+Up.
     [[nodiscard]] float MergeAxis(float physicalValue, const char* axisName) const noexcept;
     [[nodiscard]] float MergeAxisRaw(float physicalValue, const char* axisName) const noexcept;
-    [[nodiscard]] bool MergeButton(bool physicalValue, const char* buttonName) const noexcept;
-    [[nodiscard]] bool MergeButtonDown(bool physicalDown, const char* buttonName) const noexcept;
-    [[nodiscard]] bool MergeButtonUp(bool physicalUp, const char* buttonName) const noexcept;
+    [[nodiscard]] MergedDigitalState MergeButtonState(
+        bool physicalHeld, bool physicalDown, bool physicalUp, const char* buttonName) const noexcept;
+    [[nodiscard]] MergedDigitalState MergeMouseButtonState(
+        bool physicalHeld, bool physicalDown, bool physicalUp, int32_t button) const noexcept;
+    [[nodiscard]] MergedDigitalState MergeKeyState(
+        bool physicalHeld, bool physicalDown, bool physicalUp, int32_t unityKeyCode) const noexcept;
 
 private:
     enum AxisSlot : size_t {

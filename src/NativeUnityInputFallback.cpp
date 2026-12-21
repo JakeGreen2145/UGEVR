@@ -290,16 +290,66 @@ float NativeUnityInputFallback::MergeAxisRaw(float physicalValue, const char* ax
     return Clamp(physicalValue + vrVal, -1.0f, 1.0f);
 }
 
-bool NativeUnityInputFallback::MergeButton(bool physicalValue, const char* buttonName) const noexcept {
-    return physicalValue || GetButton(buttonName);
+namespace {
+
+MergedDigitalState CombineDigitalStates(
+    bool physicalHeld,
+    bool physicalDown,
+    bool physicalUp,
+    bool vrHeld,
+    bool vrPrevHeld) noexcept {
+    // Reconstruct previous physical held state from Unity's current frame edge flags.
+    const bool physicalPrevHeld = (physicalHeld && !physicalDown) || (!physicalHeld && physicalUp);
+    const bool combinedHeld = physicalHeld || vrHeld;
+    const bool combinedPrevHeld = physicalPrevHeld || vrPrevHeld;
+    return MergedDigitalState{
+        combinedHeld,
+        combinedHeld && !combinedPrevHeld,
+        !combinedHeld && combinedPrevHeld,
+    };
 }
 
-bool NativeUnityInputFallback::MergeButtonDown(bool physicalDown, const char* buttonName) const noexcept {
-    return physicalDown || GetButtonDown(buttonName);
+} // namespace
+
+MergedDigitalState NativeUnityInputFallback::MergeButtonState(
+    bool physicalHeld,
+    bool physicalDown,
+    bool physicalUp,
+    const char* buttonName) const noexcept {
+    const int slot = ResolveButtonSlot(buttonName);
+    if (slot < 0) {
+        return CombineDigitalStates(physicalHeld, physicalDown, physicalUp, false, false);
+    }
+    const auto i = static_cast<size_t>(slot);
+    return CombineDigitalStates(physicalHeld, physicalDown, physicalUp, btnCurr_[i], btnPrev_[i]);
 }
 
-bool NativeUnityInputFallback::MergeButtonUp(bool physicalUp, const char* buttonName) const noexcept {
-    return physicalUp || GetButtonUp(buttonName);
+MergedDigitalState NativeUnityInputFallback::MergeMouseButtonState(
+    bool physicalHeld,
+    bool physicalDown,
+    bool physicalUp,
+    int32_t button) const noexcept {
+    if (button < 0 || button >= 3) {
+        return CombineDigitalStates(physicalHeld, physicalDown, physicalUp, false, false);
+    }
+    const auto i = static_cast<size_t>(button);
+    return CombineDigitalStates(physicalHeld, physicalDown, physicalUp, mouseCurr_[i], mousePrev_[i]);
+}
+
+MergedDigitalState NativeUnityInputFallback::MergeKeyState(
+    bool physicalHeld,
+    bool physicalDown,
+    bool physicalUp,
+    int32_t unityKeyCode) const noexcept {
+    if (unityKeyCode >= UnityKeyCode::Mouse0 && unityKeyCode <= UnityKeyCode::Mouse2) {
+        return MergeMouseButtonState(physicalHeld, physicalDown, physicalUp, unityKeyCode - UnityKeyCode::Mouse0);
+    }
+    const int slot = ResolveKeySlot(unityKeyCode);
+    if (slot < 0) {
+        return CombineDigitalStates(physicalHeld, physicalDown, physicalUp, false, false);
+    }
+    const auto i = static_cast<size_t>(slot);
+    return CombineDigitalStates(physicalHeld, physicalDown, physicalUp, keyCurr_[i], keyPrev_[i]);
 }
 
 } // namespace ugevr::input
