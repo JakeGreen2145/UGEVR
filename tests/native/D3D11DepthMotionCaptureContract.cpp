@@ -331,11 +331,128 @@ void TestForwardZD24EndEyeCapture() {
     Check(std::fabs(d24 - 0.25) < 1e-4, "Captured D24S8 pixel equals 0.25");
 }
 
+void TestReleasedSourceBeforeEndEyeAndSubresourceSlice() {
+    WarpDevice warp;
+    constexpr UINT kBaseW = 64, kBaseH = 48;
+    constexpr UINT kMipW = 32, kMipH = 24;
+
+    // 1. Source-released-before-EndEye regression + non-zero mip/array-slice selection:
+    //    2-slice, 2-mip Texture2DArray where slice 0 mip 0 is cleared to 0.1f (sentinel),
+    //    and slice 1 mip 1 (32x24) is the bound DSV/RTV cleared/rendered to 0.875f depth
+    //    and (0.5f, 0.75f) motion vectors.
+    D3D11_TEXTURE2D_DESC colorDesc{kMipW, kMipH, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0},
+        D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+    D3D11_TEXTURE2D_DESC depthArrDesc{kBaseW, kBaseH, 2, 2, DXGI_FORMAT_R32_TYPELESS, {1, 0},
+        D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    D3D11_TEXTURE2D_DESC mvArrDesc{kBaseW, kBaseH, 2, 2, DXGI_FORMAT_R16G16_FLOAT, {1, 0},
+        D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+
+    ComPtr<ID3D11Texture2D> colorTex, depthArr, mvArr;
+    ComPtr<ID3D11RenderTargetView> colorRtv, mvSlice0Mip0Rtv, mvSlice1Mip1Rtv;
+    ComPtr<ID3D11DepthStencilView> depthSlice0Mip0Dsv, depthSlice1Mip1Dsv;
+    Check(SUCCEEDED(warp.device->CreateTexture2D(&colorDesc, nullptr, &colorTex)), "sub colorTex");
+    Check(SUCCEEDED(warp.device->CreateTexture2D(&depthArrDesc, nullptr, &depthArr)), "sub depthArr");
+    Check(SUCCEEDED(warp.device->CreateTexture2D(&mvArrDesc, nullptr, &mvArr)), "sub mvArr");
+    Check(SUCCEEDED(warp.device->CreateRenderTargetView(colorTex.Get(), nullptr, &colorRtv)), "sub colorRtv");
+
+    D3D11_DEPTH_STENCIL_VIEW_DESC dsv0{};
+    dsv0.Format = DXGI_FORMAT_D32_FLOAT;
+    dsv0.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
+    dsv0.Texture2DArray = {0, 0, 1};
+    D3D11_DEPTH_STENCIL_VIEW_DESC dsv1 = dsv0;
+    dsv1.Texture2DArray = {1, 1, 1}; // mip 1, slice 1
+    Check(SUCCEEDED(warp.device->CreateDepthStencilView(depthArr.Get(), &dsv0, &depthSlice0Mip0Dsv)), "dsv0");
+    Check(SUCCEEDED(warp.device->CreateDepthStencilView(depthArr.Get(), &dsv1, &depthSlice1Mip1Dsv)), "dsv1");
+
+    D3D11_RENDER_TARGET_VIEW_DESC rtv0{};
+    rtv0.Format = DXGI_FORMAT_R16G16_FLOAT;
+    rtv0.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+    rtv0.Texture2DArray = {0, 0, 1};
+    D3D11_RENDER_TARGET_VIEW_DESC rtv1 = rtv0;
+    rtv1.Texture2DArray = {1, 1, 1}; // mip 1, slice 1
+    Check(SUCCEEDED(warp.device->CreateRenderTargetView(mvArr.Get(), &rtv0, &mvSlice0Mip0Rtv)), "rtv0");
+    Check(SUCCEEDED(warp.device->CreateRenderTargetView(mvArr.Get(), &rtv1, &mvSlice1Mip1Rtv)), "rtv1");
+
+    // Paint sentinel values into slice 0 mip 0 so copying mip 0 / slice 0 would fail loudly.
+    warp.context->ClearDepthStencilView(depthSlice0Mip0Dsv.Get(), D3D11_CLEAR_DEPTH, 0.1f, 0);
+    const float sentinelMv[4] = {-0.75f, 0.125f, 0.0f, 0.0f};
+    warp.context->ClearRenderTargetView(mvSlice0Mip0Rtv.Get(), sentinelMv);
+
+    // Paint target values into slice 1 mip 1 (32x24).
+    warp.context->ClearDepthStencilView(depthSlice1Mip1Dsv.Get(), D3D11_CLEAR_DEPTH, 0.875f, 0);
+    const float targetMv[4] = {0.5f, 0.75f, 0.0f, 0.0f};
+    warp.context->ClearRenderTargetView(mvSlice1Mip1Rtv.Get(), targetMv);
+
+    DepthMotionCaptureConfig cfg{};
+    cfg.expectedWidth = kMipW;
+    cfg.expectedHeight = kMipH;
+    cfg.minSceneDimension = 16;
+    cfg.minSceneDrawCalls = 2;
+    D3D11DepthMotionCapture capture(warp.device.Get(), cfg);
+
+    capture.BeginEye(3, 0);
+    ID3D11RenderTargetView* sceneRtvs[] = {colorRtv.Get()};
+    capture.OnOMSetRenderTargets(warp.context.Get(), 1, sceneRtvs, depthSlice1Mip1Dsv.Get());
+    for (int i = 0; i < 3; ++i) capture.OnDraw(warp.context.Get(), 12, 1);
+
+    ID3D11RenderTargetView* mvRtvs[] = {mvSlice1Mip1Rtv.Get()};
+    capture.OnOMSetRenderTargets(warp.context.Get(), 1, mvRtvs, depthSlice1Mip1Dsv.Get());
+    capture.OnDraw(warp.context.Get(), 3, 1);
+
+    // Unbind and RELEASE the owner's last references to depthArr and mvArr BEFORE EndEye()!
+    // Capture must have retained ComPtr references for the current eye and must not UAF.
+    capture.OnOMSetRenderTargets(warp.context.Get(), 0, nullptr, nullptr);
+    depthSlice0Mip0Dsv.Reset();
+    depthSlice1Mip1Dsv.Reset();
+    mvSlice0Mip0Rtv.Reset();
+    mvSlice1Mip1Rtv.Reset();
+    depthArr.Reset();
+    mvArr.Reset();
+
+    auto snap = capture.EndEye(warp.context.Get());
+    Check(snap.HasDepth() && snap.HasMotionVectors(), "Captured after owner released textures before EndEye");
+    Check(snap.depthDesc.Width == kMipW && snap.depthDesc.Height == kMipH, "Snapshot depth matches mip 1 dims (32x24)");
+    Check(snap.depthSubresource.mipSlice == 1 && snap.depthSubresource.firstArraySlice == 1, "Exact depth subresource metadata");
+    Check(snap.motionDesc.Width == kMipW && snap.motionDesc.Height == kMipH, "Snapshot motion matches mip 1 dims (32x24)");
+    Check(snap.motionSubresource.mipSlice == 1 && snap.motionSubresource.firstArraySlice == 1, "Exact motion subresource metadata");
+
+    // Readback depth snapshot -> must be 0.875f (slice 1 mip 1), NOT 0.1f (slice 0 mip 0).
+    D3D11_TEXTURE2D_DESC dStageDesc = snap.depthDesc;
+    dStageDesc.Usage = D3D11_USAGE_STAGING;
+    dStageDesc.BindFlags = 0;
+    dStageDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> dStage;
+    Check(SUCCEEDED(warp.device->CreateTexture2D(&dStageDesc, nullptr, &dStage)), "sub dStage");
+    warp.context->CopyResource(dStage.Get(), snap.depthTexture.Get());
+    D3D11_MAPPED_SUBRESOURCE dMap{};
+    Check(SUCCEEDED(warp.context->Map(dStage.Get(), 0, D3D11_MAP_READ, 0, &dMap)), "Map sub dStage");
+    const auto* dRow = reinterpret_cast<const float*>(static_cast<const BYTE*>(dMap.pData) + (kMipH / 2) * dMap.RowPitch);
+    Check(std::fabs(dRow[kMipW / 2] - 0.875f) < 1e-4f, "Copied exact slice 1 mip 1 depth (0.875f)");
+    warp.context->Unmap(dStage.Get(), 0);
+
+    // Readback motion snapshot -> must be (0.5f, 0.75f), NOT (-0.75f, 0.125f).
+    D3D11_TEXTURE2D_DESC mStageDesc = snap.motionDesc;
+    mStageDesc.Usage = D3D11_USAGE_STAGING;
+    mStageDesc.BindFlags = 0;
+    mStageDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> mStage;
+    Check(SUCCEEDED(warp.device->CreateTexture2D(&mStageDesc, nullptr, &mStage)), "sub mStage");
+    warp.context->CopyResource(mStage.Get(), snap.motionVectorTexture.Get());
+    D3D11_MAPPED_SUBRESOURCE mMap{};
+    Check(SUCCEEDED(warp.context->Map(mStage.Get(), 0, D3D11_MAP_READ, 0, &mMap)), "Map sub mStage");
+    const auto* mRow = reinterpret_cast<const uint16_t*>(static_cast<const BYTE*>(mMap.pData) + (kMipH / 2) * mMap.RowPitch);
+    const float vx = HalfToFloat(mRow[(kMipW / 2) * 2 + 0]);
+    const float vy = HalfToFloat(mRow[(kMipW / 2) * 2 + 1]);
+    warp.context->Unmap(mStage.Get(), 0);
+    Check(std::fabs(vx - 0.5f) < 1e-3f && std::fabs(vy - 0.75f) < 1e-3f, "Copied exact slice 1 mip 1 motion (0.5, 0.75)");
+}
+
 } // namespace
 
 int main() {
     TestReverseZPreClearAndMotionVectorCapture();
     TestForwardZD24EndEyeCapture();
+    TestReleasedSourceBeforeEndEyeAndSubresourceSlice();
     std::printf("D3D11DepthMotionCaptureContract: ALL PASSED\n");
     return 0;
 }

@@ -10,22 +10,38 @@ namespace ugevr::d3d11 {
 struct DepthMotionCaptureConfig {
     uint32_t expectedWidth = 0;
     uint32_t expectedHeight = 0;
-    uint32_t minSceneDimension = 32;
+    uint32_t minSceneDimension = 16;
     uint32_t minSceneDrawCalls = 2;
     bool captureDepth = true;
     bool captureMotionVectors = true;
     bool allowHalfResMotionVectors = true;
 };
 
+struct SubresourceSlice {
+    UINT mipSlice = 0;
+    UINT firstArraySlice = 0;
+    UINT arraySize = 1;
+    UINT width = 0;
+    UINT height = 0;
+
+    bool operator==(const SubresourceSlice& other) const noexcept {
+        return mipSlice == other.mipSlice &&
+               firstArraySlice == other.firstArraySlice &&
+               arraySize == other.arraySize;
+    }
+};
+
 struct CapturedD3D11Snapshot {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> depthTexture;
     D3D11_TEXTURE2D_DESC depthDesc{};
+    SubresourceSlice depthSubresource{};
     bool depthReversedZ = false;
     uint32_t depthSceneDraws = 0;
     bool depthCapturedBeforeClear = false;
 
     Microsoft::WRL::ComPtr<ID3D11Texture2D> motionVectorTexture;
     D3D11_TEXTURE2D_DESC motionDesc{};
+    SubresourceSlice motionSubresource{};
     uint32_t motionDraws = 0;
 
     bool HasDepth() const noexcept { return depthTexture != nullptr; }
@@ -68,8 +84,9 @@ public:
 
 private:
     struct DepthEntry {
-        ID3D11Texture2D* rawPtr = nullptr; // non-owning identity for current eye frame
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture; // Retained for current eye; released in EndEye/Reset.
         D3D11_TEXTURE2D_DESC desc{};
+        SubresourceSlice slice{};
         uint32_t sceneDraws = 0;
         uint32_t colorBoundDraws = 0;
         uint32_t clearCount = 0;
@@ -81,42 +98,52 @@ private:
     };
 
     struct MotionEntry {
-        ID3D11Texture2D* rawPtr = nullptr;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture; // Retained for current eye; released in EndEye/Reset.
         D3D11_TEXTURE2D_DESC desc{};
+        SubresourceSlice slice{};
         uint32_t draws = 0;
         uint32_t fullscreenDraws = 0;
         uint32_t singleRtvDraws = 0;
         uint32_t mrtDraws = 0;
-        ID3D11Texture2D* pairedDepthPtr = nullptr;
+        uintptr_t pairedDepthCookie = 0;
         bool dedicatedTwoChannel = false;
+    };
+
+    struct BoundView {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        D3D11_TEXTURE2D_DESC desc{};
+        SubresourceSlice slice{};
     };
 
     static bool IsDepthFormat(DXGI_FORMAT fmt) noexcept;
     static bool IsMotionFormat(DXGI_FORMAT fmt) noexcept;
     static bool IsDedicatedTwoChannelMotion(DXGI_FORMAT fmt) noexcept;
     static bool IsSquarePowerOfTwo(uint32_t w, uint32_t h) noexcept;
+    static uintptr_t EntryCookie(const ID3D11Texture2D* tex, const SubresourceSlice& slice) noexcept;
 
+    void ClearEyeState() noexcept;
     bool MatchesEyeResolution(uint32_t w, uint32_t h) const noexcept;
     bool MatchesHalfEyeResolution(uint32_t w, uint32_t h) const noexcept;
-    bool IsLikelyShadowMap(const D3D11_TEXTURE2D_DESC& desc, uint32_t rtvCount) const noexcept;
+    bool IsLikelyShadowMap(const D3D11_TEXTURE2D_DESC& desc, const SubresourceSlice& slice, uint32_t rtvCount) const noexcept;
 
-    DepthEntry* FindOrAddDepth(ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DESC& desc) noexcept;
-    DepthEntry* FindDepth(ID3D11Texture2D* tex) noexcept;
-    MotionEntry* FindOrAddMotion(ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DESC& desc) noexcept;
+    DepthEntry* FindOrAddDepth(ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DESC& desc, const SubresourceSlice& slice) noexcept;
+    MotionEntry* FindOrAddMotion(ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DESC& desc, const SubresourceSlice& slice) noexcept;
 
     bool EnsureSnapshotTexture(
         const D3D11_TEXTURE2D_DESC& sourceDesc,
+        const SubresourceSlice& slice,
         Microsoft::WRL::ComPtr<ID3D11Texture2D>& cache,
         D3D11_TEXTURE2D_DESC& cacheDesc) noexcept;
     bool CopyToSnapshot(
         ID3D11DeviceContext* context,
         ID3D11Texture2D* source,
         const D3D11_TEXTURE2D_DESC& sourceDesc,
+        const SubresourceSlice& slice,
         Microsoft::WRL::ComPtr<ID3D11Texture2D>& cache,
         D3D11_TEXTURE2D_DESC& cacheDesc) noexcept;
 
     uint32_t ScoreDepth(const DepthEntry& e) const noexcept;
-    uint32_t ScoreMotion(const MotionEntry& e, ID3D11Texture2D* winningDepth) const noexcept;
+    uint32_t ScoreMotion(const MotionEntry& e, uintptr_t winningDepthCookie) const noexcept;
 
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     DepthMotionCaptureConfig config_{};
@@ -129,11 +156,9 @@ private:
     std::array<MotionEntry, kMaxCandidates> motionEntries_{};
     size_t motionCount_ = 0;
 
-    std::array<ID3D11Texture2D*, kMaxBoundRtvs> boundRtvs_{};
-    std::array<D3D11_TEXTURE2D_DESC, kMaxBoundRtvs> boundRtvDescs_{};
+    std::array<BoundView, kMaxBoundRtvs> boundRtvs_{};
     uint32_t boundRtvCount_ = 0;
-    ID3D11Texture2D* boundDsv_ = nullptr;
-    D3D11_TEXTURE2D_DESC boundDsvDesc_{};
+    BoundView boundDsv_{};
     D3D11_COMPARISON_FUNC currentDepthFunc_ = D3D11_COMPARISON_LESS;
     bool hasDepthFunc_ = false;
 
@@ -144,9 +169,9 @@ private:
     D3D11_TEXTURE2D_DESC motionSnapshotDesc_[2]{};
 
     bool earlyDepthSnapshotted_ = false;
-    ID3D11Texture2D* earlyDepthSource_ = nullptr;
-    ID3D11Texture2D* prevWinningDepth_[2]{nullptr, nullptr};
-    ID3D11Texture2D* prevWinningMotion_[2]{nullptr, nullptr};
+    uintptr_t earlyDepthCookie_ = 0;
+    uintptr_t prevWinningDepth_[2]{0, 0};
+    uintptr_t prevWinningMotion_[2]{0, 0};
 };
 
 } // namespace ugevr::d3d11
