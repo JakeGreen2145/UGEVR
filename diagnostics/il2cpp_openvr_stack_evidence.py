@@ -255,6 +255,26 @@ def read_pinned(base, name, expected, limit=256 << 10):
     return raw
 
 
+def player_binding(runtime, phase, modules, package, player, *, runtime_client_sha256):
+    require(runtime["playerPid"] == phase.get("root_pid") and
+            runtime["playerCreationUtc"] == phase.get("root_created_utc") and
+            runtime["playerSha256"] == package["player"][EXE] and
+            runtime["loadedOpenVrSha256"] == package["player"][PLAYER_FILES[-1]] and
+            runtime["loadedBridgeSha256"] == package["player"][PLAYER_FILES[-2]],
+            "Original player, creation or native module summary changed")
+    runtime_path = Path(runtime["runtime"])
+    client = runtime_path / "bin" / "vrclient_x64.dll"
+    require(is_sha(runtime_client_sha256) and runtime.get("loadedVrClientSha256") == runtime_client_sha256,
+            "Derived runtime client does not match the approved image")
+    expected = {
+        "openvr_api.dll": dict(path=str(player.parent / PLAYER_FILES[-1]), sha256=package["player"][PLAYER_FILES[-1]]),
+        "unityvrrenderbridge.dll": dict(path=str(player.parent / PLAYER_FILES[-2]), sha256=package["player"][PLAYER_FILES[-2]]),
+        "vrclient_x64.dll": dict(path=str(client), sha256=runtime_client_sha256),
+    }
+    require(modules == expected and digest_file(runtime_path, client) == runtime_client_sha256,
+            "Original loaded image observation changed")
+
+
 def runtime_custody(loaded, runtime, player_phase, pid, original):
     before = json_object(loaded["runtime-before.json"])
     terminal = json_object(loaded["runtime-job.json"])
@@ -311,7 +331,7 @@ def runtime_custody(loaded, runtime, player_phase, pid, original):
             type(before["runtimeDrainSeconds"]) is int and before["runtimeDrainSeconds"] > 0,
             "Unbound runtime Job limits")
     monitor_pid = job(terminal, command, checkout, before["runtimeRootSeconds"], before["runtimeDrainSeconds"])
-    require(monitor_pid == monitor["pid"] and terminal["job_final"]["total"] >= len(runtime_pids),
+    require(terminal.get("root_created_utc") == monitor["creationUtc"] and monitor_pid == monitor["pid"] and terminal["job_final"]["total"] >= len(runtime_pids),
             "Original monitor Job result changed")
     samples = after["samples"]
     require(type(samples) is list and len(samples) == 2 and
@@ -342,7 +362,7 @@ def replay(base, *, receipt_sha256):
     """Return only the authored IL2CPP Built-in D3D11 OpenVR result from a reviewed seal."""
     base = Path(base).resolve(strict=True)
     receipt = json_object(read_pinned(base, "receipt.json", receipt_sha256))
-    require(set(receipt) == {"route", "nonce", "project", "source", "pins", "editorPath"} and
+    require(set(receipt) == {"route", "nonce", "project", "source", "pins", "editorPath", "runtimeClientSha256"} and
             receipt["route"] == ROUTE and re.fullmatch(r"[0-9a-f]{40}", receipt["source"]),
             "Unsupported IL2CPP evidence route")
     nonce = receipt["nonce"]
@@ -351,7 +371,7 @@ def replay(base, *, receipt_sha256):
     pins = receipt["pins"]
     names = {"package.json", "build-job.json", "player-job.json", "player.log", "mirror-metrics.json",
              "runtime.json", "runtime-before.json", "runtime-job.json", "runtime-after.json",
-             "server-prefix.log", "bootstrap-settings.json", "pose.txt"}
+             "server-prefix.log", "bootstrap-settings.json", "pose.txt", "player-module-observations.json"}
     require(type(pins) is dict and set(pins) == names, "Missing independent original pins")
     loaded = {name: read_pinned(base, name, pins[name], 8 << 20 if name in ("player.log", "server-prefix.log") else 1 << 20)
               for name in names}
@@ -387,10 +407,9 @@ def replay(base, *, receipt_sha256):
             all(PureWindowsPath(runtime[k]).drive.casefold() == "x:"
                 for k in ("serverLog", "config", "runtime", "driver")), "Unexpected private server paths")
     original = read_local(config.parent, server_log, 64 << 20)
-    require(is_sha(runtime["serverLogSha256"]) and sha(original) == runtime["serverLogSha256"] and
-            runtime["playerPid"] == pid and runtime["playerSha256"] == package["player"][EXE] and
-            runtime["loadedOpenVrSha256"] == package["player"][PLAYER_FILES[-1]] and
-            runtime["loadedBridgeSha256"] == package["player"][PLAYER_FILES[-2]], "Runtime image or log pin changed")
+    require(is_sha(runtime["serverLogSha256"]) and sha(original) == runtime["serverLogSha256"], "Runtime log pin changed")
+    player_binding(runtime, player_phase, json_object(loaded["player-module-observations.json"]),
+                   package, player, runtime_client_sha256=receipt["runtimeClientSha256"])
     runtime_custody(loaded, runtime, player_phase, pid, original)
     verify_inventory(runtime, pid, player, original)
     subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(CHECKER),

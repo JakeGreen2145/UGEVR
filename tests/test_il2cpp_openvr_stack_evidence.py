@@ -117,7 +117,7 @@ class Il2CppOpenVrEvidence(unittest.TestCase):
                         root_pid=10, root_image=before["runtimeArgv"][0], root_in_private_job=True,
                         clean_pass=True, drained_cleanly=True, job_final=dict(active=0, total=3, terminated=0, pids=[]),
                         exit_code=0, timed_out=False, terminated_on_timeout=False, terminated_stragglers=False,
-                        timeout_seconds=150.0, drain_grace_seconds=25.0, started_at=at(0), finished_at=at(20))
+                        timeout_seconds=150.0, drain_grace_seconds=25.0, started_at=at(0), finished_at=at(20), root_created_utc=at(1))
         after = dict(samples=[dict(observedUtc=at(n), owned=[], runtimeOrServices=[]) for n in (21, 22)])
         settings = dict(steamvr=dict(forcedDriver="unityvrtest", enableHomeApp=False, activateMultipleDrivers=False),
                         driver_unityvrtest=dict(enable=True, simulateHands=False, cantedEyes=False,
@@ -145,6 +145,36 @@ class Il2CppOpenVrEvidence(unittest.TestCase):
             for pair in capture["eyes"].values():
                 pair["mirror"] = copy.deepcopy(pair["submitted"])
         self.assertEqual(evidence.pixels(captures, expected)["pairs"], 2)
+
+
+    def test_original_player_identity_and_three_loaded_images(self):
+        exe, *other = evidence.PLAYER_FILES
+        player = Path(r"X:\project\Player") / exe
+        runtime_root = Path(r"X:\runtime")
+        phase = dict(root_pid=17, root_created_utc="2026-12-21T00:00:01+00:00")
+        fingerprints = {name: f"{i:064x}" for i, name in enumerate([exe, *other], 1)}
+        client = "a" * 64
+        runtime = dict(runtime=str(runtime_root), playerPid=17, playerCreationUtc=phase["root_created_utc"],
+                       playerSha256=fingerprints[exe], loadedOpenVrSha256=fingerprints[other[-1]],
+                       loadedBridgeSha256=fingerprints[other[-2]], loadedVrClientSha256=client)
+        observations = {
+            "openvr_api.dll": dict(path=str(player.parent / other[-1]), sha256=fingerprints[other[-1]]),
+            "unityvrrenderbridge.dll": dict(path=str(player.parent / other[-2]), sha256=fingerprints[other[-2]]),
+            "vrclient_x64.dll": dict(path=str(runtime_root / "bin" / "vrclient_x64.dll"), sha256=client),
+        }
+        package = dict(player=fingerprints)
+        with patch.object(evidence, "digest_file", return_value=client):
+            evidence.player_binding(runtime, phase, observations, package, player, runtime_client_sha256=client)
+            for change in (dict(phase, root_created_utc="2026-12-21T00:00:00+00:00"), dict(phase, root_pid=18)):
+                with self.assertRaises(ValueError):
+                    evidence.player_binding(runtime, change, observations, package, player, runtime_client_sha256=client)
+            for name in observations:
+                wrong = copy.deepcopy(observations)
+                wrong[name]["path"] = r"C:\different\same-name.dll"
+                with self.assertRaises(ValueError):
+                    evidence.player_binding(runtime, phase, wrong, package, player, runtime_client_sha256=client)
+            with self.assertRaises(ValueError):
+                evidence.player_binding(runtime, phase, observations, package, player, runtime_client_sha256="b" * 64)
 
 
 if __name__ == "__main__":
