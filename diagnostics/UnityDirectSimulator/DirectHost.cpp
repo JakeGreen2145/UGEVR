@@ -1,0 +1,446 @@
+#include "../../src/OpenXRD3D11Instance.h"
+#include "../../src/OpenXRD3D11Handoff.h"
+#include "Projection.h"
+#include <d3d11_1.h>
+#include <mutex>
+#include <string>
+
+namespace ugevr::openxr {
+class DirectSimulatorAccess {
+public:
+    static XrInstance Instance(const D3D11Instance& xr) noexcept { return xr.core.instance; }
+    static RunningStereo Stereo(const D3D11Instance& xr) noexcept {
+        return xr.session ? xr.session->binding : RunningStereo{};
+    }
+    static Report Predict(D3D11Instance& xr, uint64_t generation, uint64_t number,
+                          std::array<XrView, 2>& views) noexcept {
+        return xr.session->Predict(generation, number, views);
+    }
+    static StereoReport Finish(D3D11Instance& xr, const Frame& frame, StereoSource* source) noexcept {
+        return xr.session->Observe(xr.session->frame->Finish(frame, source));
+    }
+};
+}
+
+namespace {
+using namespace ugevr::openxr;
+using namespace ugevr::openxr::direct;
+using Microsoft::WRL::ComPtr;
+
+// Khronos loader negotiation interface 1, Windows x64.
+struct LoaderInfo { int32_t type; uint32_t version; size_t size; uint32_t minInterface, maxInterface; XrVersion minApi, maxApi; };
+struct RuntimeRequest { int32_t type; uint32_t version; size_t size; uint32_t interfaceVersion; XrVersion api; PFN_xrGetInstanceProcAddr get; };
+static_assert(sizeof(LoaderInfo) == 40 && sizeof(RuntimeRequest) == 40);
+using Negotiate = XrResult (XRAPI_PTR*)(const LoaderInfo*, RuntimeRequest*);
+using TakeJoint = int32_t (XRAPI_PTR*)(uint64_t, int64_t, uint64_t, uint32_t, uint8_t*, uint32_t, uint32_t*, uint32_t*);
+using Drained = int32_t (XRAPI_PTR*)();
+constexpr unsigned frameCount = 5;
+constexpr uint32_t jointCapacity = 4096 * 2048;
+
+struct Result {
+    int32_t phase, failure;
+    uint32_t generation, sequence, image, width, height;
+    uint64_t session, swapchain;
+    int64_t time;
+    double nearDisparity, farDisparity;
+    uint32_t samples[4];
+    int32_t color, space, sessionDestroy, instance, drained;
+};
+static_assert(sizeof(Result) == 112);
+
+struct Renderer final : StereoSource {
+    ComPtr<ID3D11DeviceContext1> context;
+    std::array<ComPtr<ID3D11Texture2D>, 2> textures;
+    std::array<ComPtr<ID3D11RenderTargetView>, 2> targets;
+    uint32_t width{}, height{};
+    unsigned sequence{};
+    std::array<std::array<Position, 2>, 2> projected{};
+
+    bool Create(ID3D11Device* device, uint32_t w, uint32_t h) {
+        if (w < 128 || h < 128 || w > 2048 || h > 2048) return false;
+        width = w;
+        height = h;
+        ComPtr<ID3D11DeviceContext> immediate;
+        device->GetImmediateContext(&immediate);
+        if (!immediate || FAILED(immediate.As(&context))) return false;
+        const D3D11_TEXTURE2D_DESC desc{w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM,
+            {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+        for (unsigned eye = 0; eye < 2; ++eye)
+            if (FAILED(device->CreateTexture2D(&desc, nullptr, &textures[eye])) ||
+                FAILED(device->CreateRenderTargetView(textures[eye].Get(), nullptr, &targets[eye]))) return false;
+        return true;
+    }
+
+    void Clear(unsigned eye, Pixel pixel, const D3D11_RECT* rectangle = nullptr) noexcept {
+        const float rgba[] = {pixel.r / 255.f, pixel.g / 255.f, pixel.b / 255.f, pixel.a / 255.f};
+        if (rectangle) context->ClearView(targets[eye].Get(), rgba, rectangle, 1);
+        else context->ClearRenderTargetView(targets[eye].Get(), rgba);
+    }
+
+    bool Locate(const std::array<XrView, 2>& views) noexcept {
+        const auto left = views[0].pose.position, right = views[1].pose.position;
+        const XrVector3f center{(left.x + right.x) / 2, (left.y + right.y) / 2, (left.z + right.z) / 2};
+        const XrVector3f world[] = {{center.x, center.y + .13f, center.z - .6f},
+                                    {center.x, center.y - .52f, center.z - 2.4f}};
+        for (unsigned eye = 0; eye < 2; ++eye) {
+            for (unsigned marker = 0; marker < 2; ++marker) {
+                if (!Project(views[eye], world[marker], projected[eye][marker])) return false;
+            }
+        }
+        return true;
+    }
+
+    Eyes Render(const Frame&, const std::array<XrView, 2>& views) noexcept override {
+        if (!Locate(views)) return {};
+        for (unsigned eye = 0; eye < 2; ++eye) {
+            Clear(eye, Background(sequence, eye));
+            for (unsigned marker = 0; marker < 2; ++marker) {
+                const auto& point = projected[eye][marker];
+                const auto x = static_cast<LONG>(point[0] * width);
+                const auto y = static_cast<LONG>(point[1] * height);
+                const auto dx = static_cast<LONG>(width / 32), dy = static_cast<LONG>(height / 32);
+                const D3D11_RECT rect{x - dx, y - dy, x + dx + 1, y + dy + 1};
+                Clear(eye, markers[marker], &rect);
+            }
+        }
+        return {textures[0].Get(), textures[1].Get()};
+    }
+};
+
+std::mutex gate;
+bool pending{}, running{}, configured{};
+Result published{};
+std::wstring path;
+ComPtr<ID3D11Device> device;
+HMODULE module{};
+HANDLE runtimeFile{INVALID_HANDLE_VALUE};
+DWORD issuer{};
+uint64_t generation{};
+D3D11Instance* instance{};
+Renderer renderer;
+std::vector<Pixel> joint;
+PFN_xrGetInstanceProcAddr get{};
+PFN_xrDestroyInstance destroy{};
+TakeJoint take{};
+Drained drained{};
+XrTime prior{};
+bool jointHeld{};
+bool srp{}, stopping{}, havePrediction{};
+Prediction prediction{};
+struct SrpEyes final : StereoSource {
+    ComPtr<ID3D11Texture2D> left, right;
+    Eyes Render(const Frame&, const std::array<XrView, 2>&) noexcept override {
+        return {left.Get(), right.Get()};
+    }
+};
+SrpEyes pair;
+
+template<class T>
+T Export(const char* name) noexcept {
+    return detail::Function<T>(GetProcAddress(module, name));
+}
+
+template<class T>
+bool OriginalModule(T address) noexcept {
+    HMODULE actual{};
+    return address && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(address), &actual) &&
+        actual == module;
+}
+
+XrResult XRAPI_CALL Resolve(XrInstance owner, const char* name, PFN_xrVoidFunction* target) {
+    const auto status = get(owner, name, target);
+    if (status == XR_SUCCESS && (!OriginalModule(*target) ||
+        (std::strcmp(name, "xrDestroyInstance") == 0 &&
+         detail::Function<PFN_xrDestroyInstance>(*target) != destroy))) {
+        *target = nullptr;
+        return XR_ERROR_FUNCTION_UNSUPPORTED;
+    }
+    return status;
+}
+
+bool LoadRuntime() {
+    if (GetModuleHandleW(L"openxr_loader.dll") || GetModuleHandleW(L"openvr_api.dll") ||
+        GetModuleHandleW(L"openxr_simulator.dll")) return false;
+    runtimeFile = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    BY_HANDLE_FILE_INFORMATION info{};
+    wchar_t actual[1024]{};
+    if (runtimeFile == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(runtimeFile, &info) ||
+        info.nNumberOfLinks != 1 || (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
+        return false;
+    const auto length = GetFinalPathNameByHandleW(runtimeFile, actual, ARRAYSIZE(actual), FILE_NAME_NORMALIZED);
+    if (length < 4 || length >= ARRAYSIZE(actual) || std::wcsncmp(actual, LR"(\\?\)", 4) ||
+        _wcsicmp(actual + 4, path.c_str())) return false;
+    module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!module) return false;
+    const auto loaded = GetModuleFileNameW(module, actual, ARRAYSIZE(actual));
+    if (!loaded || loaded >= ARRAYSIZE(actual) || _wcsicmp(actual, path.c_str())) return false;
+    const auto negotiate = Export<Negotiate>("xrNegotiateLoaderRuntimeInterface");
+    destroy = Export<PFN_xrDestroyInstance>("xrDestroyInstance");
+    take = Export<TakeJoint>("UgevrTakeJoint");
+    drained = Export<Drained>("UgevrDrained");
+    if (!OriginalModule(negotiate) || !OriginalModule(destroy) || !OriginalModule(take) ||
+        !OriginalModule(drained)) return false;
+    constexpr auto api = XR_MAKE_VERSION(1, 0, 0);
+    const LoaderInfo loader{1, 1, sizeof(LoaderInfo), 1, 1, api, api};
+    RuntimeRequest request{3, 1, sizeof(RuntimeRequest), 0, 0, nullptr};
+    if (negotiate(&loader, &request) != XR_SUCCESS || request.type != 3 || request.version != 1 ||
+        request.size != sizeof(request) || request.interfaceVersion != 1 || request.api != api ||
+        !OriginalModule(request.get))
+        return false;
+    get = request.get;
+    return true;
+}
+
+bool OpenGraph() {
+    if ((!module && !LoadRuntime()) || !get || !destroy || !take || !drained) return false;
+    instance = new D3D11Instance(generation);
+    if (!instance->Open(Resolve, destroy)) return false;
+    const auto& status = instance->Status();
+    if (srp) {
+        renderer.width = status.width;
+        renderer.height = status.height;
+        if (status.width < 128 || status.width > 2048 || status.height < 128 || status.height > 2048) return false;
+    } else if (!renderer.Create(device.Get(), status.width, status.height)) return false;
+    if (!instance->CreateSession(device.Get(), DXGI_FORMAT_B8G8R8A8_UNORM)) return false;
+    joint.resize(jointCapacity);
+    return true;
+}
+
+bool Poll() {
+    for (unsigned i = 0; i < 16; ++i) {
+        if (!instance->Poll()) return true;
+    }
+    return false;
+}
+
+bool Close(Result& result) {
+    if (!instance || jointHeld) return false;
+    auto* state = instance->Session();
+    if (!state) return false;
+    if (state->state == XR_SESSION_STATE_FOCUSED) {
+        PFN_xrVoidFunction raw{};
+        const auto binding = DirectSimulatorAccess::Stereo(*instance);
+        if (!binding.session || Resolve(DirectSimulatorAccess::Instance(*instance), "xrRequestExitSession", &raw) != XR_SUCCESS ||
+            !raw || detail::Function<PFN_xrRequestExitSession>(raw)(binding.session) != XR_SUCCESS ||
+            !Poll() || state->state != XR_SESSION_STATE_EXITING) return false;
+    }
+    instance->Stop();
+    const auto code = [](std::optional<XrResult> value) { return static_cast<int32_t>(value.value_or(XR_ERROR_RUNTIME_FAILURE)); };
+    result.color = code(state->destroyColor);
+    result.space = code(state->destroySpace);
+    result.sessionDestroy = code(state->destroySession);
+    result.instance = code(instance->Status().destroyInstance);
+    const bool graphClosed = state->state == XR_SESSION_STATE_EXITING && state->restart == Restart::Exit &&
+        !state->failure && !result.color && !result.space && !result.sessionDestroy &&
+        !result.instance;
+    result.drained = graphClosed ? drained() : 0;
+    return result.drained == 1;
+}
+
+Result ScoreFrame(Result result, const StereoReport& frame, uint64_t number);
+
+Result Run(Result result) {
+    if (srp && havePrediction) {
+        const bool aborted = stopping;
+        const auto frame = DirectSimulatorAccess::Finish(*instance, prediction.frame, aborted ? nullptr : &pair);
+        havePrediction = false;
+        if (aborted) {
+            result.failure = 10;
+            if (frame.protocol.outcome == Outcome::Skipped && frame.protocol.end == XR_SUCCESS) (void)Close(result);
+            return result;
+        }
+        result = ScoreFrame(result, frame, prediction.frame.number);
+        if (!result.failure) {
+            pair.left.Reset();
+            pair.right.Reset();
+        }
+        return result;
+    }
+    if (result.phase == 3 && instance && instance->Status().stopped) {
+        delete instance;
+        instance = nullptr;
+        renderer = {};
+        result = {};
+    }
+    if (!instance && !OpenGraph()) {
+        result.failure = 1;
+        return result;
+    }
+    if (!Poll() || !instance->Session() || instance->Session()->state != XR_SESSION_STATE_FOCUSED) {
+        result.failure = 2;
+        return result;
+    }
+    if (!generation || generation > 2) {
+        result.failure = 2;
+        return result;
+    }
+    const auto number = result.sequence + 1;
+    renderer.sequence = static_cast<unsigned>((generation - 1) * frameCount + number);
+    if (srp) {
+        std::array<XrView, 2> views{};
+        const auto report = DirectSimulatorAccess::Predict(*instance, generation, number, views);
+        if (report.outcome != Outcome::Predicted) {
+            result.failure = 9;
+            return result;
+        }
+        prediction = {report.frame, renderer.width, renderer.height,
+                      {views[0].pose, views[0].fov}, {views[1].pose, views[1].fov}};
+        havePrediction = true;
+        if (!renderer.Locate(views)) {
+            (void)DirectSimulatorAccess::Finish(*instance, prediction.frame, nullptr);
+            havePrediction = false;
+            result.failure = 9;
+            return result;
+        }
+        result.phase = 4;
+        return result;
+    }
+    return ScoreFrame(result, instance->Run(generation, number, renderer), number);
+}
+
+Result ScoreFrame(Result result, const StereoReport& frame, uint64_t number) {
+    if (frame.protocol.outcome != Outcome::Submitted || !frame.index || frame.protocol.frame.displayTime <= prior) {
+        result.failure = 3;
+        return result;
+    }
+    const auto binding = DirectSimulatorAccess::Stereo(*instance);
+    result.time = frame.protocol.frame.displayTime;
+    result.session = reinterpret_cast<uint64_t>(binding.session);
+    result.swapchain = reinterpret_cast<uint64_t>(binding.color);
+    result.image = *frame.index;
+    jointHeld = true;
+    uint32_t requiredWidth{}, requiredHeight{};
+    if (take(result.session, result.time - 1, result.swapchain, result.image, nullptr, 0,
+            &requiredWidth, &requiredHeight) != 0 ||
+        take(result.session, result.time, result.swapchain, result.image, nullptr, 0,
+            &requiredWidth, &requiredHeight) != -1 ||
+        !requiredWidth || requiredWidth > 4096 || !requiredHeight || requiredHeight > 2048 ||
+        take(result.session, result.time, result.swapchain, result.image,
+        reinterpret_cast<uint8_t*>(joint.data()), static_cast<uint32_t>(joint.size() * sizeof(Pixel)),
+        &result.width, &result.height) != 1) {
+        result.failure = 4;
+        return result;
+    }
+    jointHeld = false;
+    if (result.width != requiredWidth || result.height != requiredHeight ||
+        take(result.session, result.time, result.swapchain, result.image, nullptr, 0,
+            &requiredWidth, &requiredHeight) != 0) {
+        result.failure = 4;
+        return result;
+    }
+    Measurement measure;
+    const auto layout = Fit(result.width, result.height, renderer.width, renderer.height);
+    if (!Score(joint.data(), result.width, result.height, layout, renderer.sequence, renderer.projected, measure)) {
+        result.failure = 5;
+        return result;
+    }
+    prior = result.time;
+    result.generation = static_cast<uint32_t>(generation);
+    result.sequence = static_cast<uint32_t>(number);
+    result.nearDisparity = measure.disparity[0];
+    result.farDisparity = measure.disparity[1];
+    for (unsigned eye = 0; eye < 2; ++eye)
+        for (unsigned marker = 0; marker < 2; ++marker)
+            result.samples[eye * 2 + marker] = measure.counts[eye][marker];
+    result.phase = 1;
+    if (result.sequence == frameCount) {
+        if (!Close(result)) result.failure = 6;
+        else result.phase = generation == 1 ? 3 : 2;
+    }
+    return result;
+}
+
+void __stdcall Render(int id) {
+    if (id != 1) return;
+    Result result{};
+    {
+        std::lock_guard lock(gate);
+        if (!pending || running) return;
+        pending = false;
+        running = true;
+        result = published;
+    }
+    const auto thread = GetCurrentThreadId();
+    if (!issuer) issuer = thread;
+    if (issuer != thread) result.failure = 7;
+    else {
+        try { result = Run(result); }
+        catch (...) { result.failure = 8; }
+        // Try orderly cleanup only when no unresolved observation is held.
+        if (result.failure && !jointHeld && !havePrediction && !pair.left &&
+            instance && !instance->Status().stopped) {
+            try { (void)Close(result); }
+            catch (...) {}
+        }
+    }
+    if (result.failure) result.phase = -1;
+    std::lock_guard lock(gate);
+    published = result;
+    running = false;
+}
+}
+
+#define DIRECT extern "C" __declspec(dllexport)
+
+DIRECT bool UgevrDirectConfigure(const wchar_t* absoluteRuntime, ID3D11Texture2D* anchor) {
+    std::lock_guard lock(gate);
+    if (configured || !absoluteRuntime || !anchor || _wcsnicmp(absoluteRuntime, LR"(X:\)", 3)) return false;
+    const auto* name = std::wcsrchr(absoluteRuntime, L'\\');
+    if (!name || _wcsicmp(name + 1, L"openxr_simulator.dll")) return false;
+    try { path = absoluteRuntime; }
+    catch (...) { return false; }
+    anchor->GetDevice(&device);
+    return configured = device != nullptr;
+}
+
+DIRECT void (__stdcall *UgevrDirectEvent())(int) { return Render; }
+
+DIRECT bool UgevrDirectQueue() {
+    std::lock_guard lock(gate);
+    if (!configured || pending || running || havePrediction || published.phase == 2 || published.phase == -1) return false;
+    pending = true;
+    return true;
+}
+
+DIRECT bool UgevrDirectEnableSrp() {
+    std::lock_guard lock(gate);
+    if (!configured || pending || running || issuer || srp) return false;
+    return srp = true;
+}
+
+DIRECT bool UgevrDirectReadPrediction(Prediction* output) {
+    std::lock_guard lock(gate);
+    if (!output || running || pending || !havePrediction || published.phase != 4) return false;
+    *output = prediction;
+    return true;
+}
+
+DIRECT bool UgevrDirectQueueSrpPair(const Frame* frame, ID3D11Texture2D* left, ID3D11Texture2D* right) {
+    std::lock_guard lock(gate);
+    if (running || pending || !havePrediction || published.phase != 4 || !frame ||
+        frame->generation != prediction.frame.generation || frame->number != prediction.frame.number ||
+        frame->displayTime != prediction.frame.displayTime || !left || !right || left == right)
+        return false;
+    pair.left = left;
+    pair.right = right;
+    stopping = false;
+    return pending = true;
+}
+
+DIRECT bool UgevrDirectAbortSrpPrediction() {
+    std::lock_guard lock(gate);
+    // The render owner resolves its retained frame even when managed code
+    // could not read it or refused its key. No submitted pair can be replaced.
+    if (running || pending || !havePrediction || published.phase != 4) return false;
+    stopping = true;
+    return pending = true;
+}
+
+DIRECT bool UgevrDirectRead(Result* result) {
+    std::lock_guard lock(gate);
+    if (!result || pending || running) return false;
+    *result = published;
+    return true;
+}

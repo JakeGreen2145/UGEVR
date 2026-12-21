@@ -60,6 +60,7 @@ public:
 
 private:
     friend class D3D11Handoff;
+    friend class DirectSimulatorAccess;
     Report Predict(uint64_t, uint64_t, std::array<XrView, 2>&) noexcept;
     std::unique_ptr<SessionInput> input;
     StereoReport Observe(StereoReport) noexcept;

@@ -1,9 +1,11 @@
 """Offline finalization controls. These tests never launch a runtime or player."""
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import scene_finalize as f
 
 
