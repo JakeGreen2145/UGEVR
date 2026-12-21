@@ -194,6 +194,22 @@ static class SrpCombinedPostFxRescanChecks
                       host.TryReadDiagnostics(out faultDiag) && faultDiag.RollbackCount == 1 && faultDiag.FaultCount == 1,
                     "Combined Volume + RendererFeature fault rolls back both VolumeComponents and RendererFeature cleanly");
             }
+
+            // 6. Already-disabled RendererFeature (even with active VolumeComponent) MUST report HasActiveRendererFeatureNeutralization == false
+            ssaoB.ThrowOnDisable = false;
+            ssaoB.SetActive(false);
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(aliasCfg, targets, null, volScanner, null, featScanner))
+            {
+                using (var pair = host.BeginPair(100, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var l = host.BeginEye(0, cam, 100, 80f, 4, 0UL, true, false))
+                {
+                    check(host.HasActiveVolumeNeutralization,
+                        "Active VolumeComponent still reports HasActiveVolumeNeutralization == true");
+                    check(!host.HasActiveRendererFeatureNeutralization,
+                        "Already-disabled RendererFeature reports HasActiveRendererFeatureNeutralization == false");
+                }
+                check(!ssaoB.isActive, "Already-disabled RendererFeature remains disabled after eye dispose");
+            }
         }
         finally
         {

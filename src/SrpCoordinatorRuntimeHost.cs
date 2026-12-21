@@ -279,27 +279,27 @@ namespace Ugevr
         // Volume scanning cannot guarantee scene-wide dynamic Volume or RendererFeature coverage.
         public bool HasVerifiedUrpPostFxNeutralization => false;
 
-        // Diagnostic indicator: true only when at least one non-empty Volume profile with
-        // registered hazards is actively suppressed inside the current eye scope without mutations.
+        // Diagnostic indicator: true only when at least one non-empty Volume profile has
+        // a VolumeComponent actually suppressed inside the current eye scope without mutations.
         public bool HasActiveVolumeNeutralization =>
             Active &&
             lastVolumeScan.Succeeded &&
             lastVolumeScan.ProfilesScanned > 0 &&
-            lastVolumeScan.HazardsRegistered > 0 &&
             coordinator.IsEyeActive &&
             postFx != null &&
             postFx.IsInScope &&
+            postFx.CountActiveSuppressedByKind(PostFxTargetKind.VolumeComponent) > 0 &&
             postFx.GetReport().GameMutatedCount == 0;
 
-        // Diagnostic indicator: true only when at least one ScriptableRendererFeature hazard
-        // is actively suppressed inside the current eye scope without mutations.
+        // Diagnostic indicator: true only when at least one ScriptableRendererFeature is
+        // actually suppressed inside the current eye scope without mutations.
         public bool HasActiveRendererFeatureNeutralization =>
             Active &&
             lastRendererFeatureScan.Succeeded &&
-            lastRendererFeatureScan.HazardsRegistered > 0 &&
             coordinator.IsEyeActive &&
             postFx != null &&
             postFx.IsInScope &&
+            postFx.CountActiveSuppressedByKind(PostFxTargetKind.RendererFeature) > 0 &&
             postFx.GetReport().GameMutatedCount == 0;
 
         public string LastFaultMessage { get; private set; }
