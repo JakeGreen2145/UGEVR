@@ -464,7 +464,11 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::FindDescendantByName(
         queue.push_back(root);
         visited.insert(rootKey);
 
+        // The budget bounds every node admitted to the queue (including the root) and every
+        // child lookup, so no child count or index read happens once the budget is spent.
         uint32_t visitedCount = 0u;
+        uint32_t admittedCount = 1u;
+        uint32_t childReads = 0u;
         while (!queue.empty() && visitedCount < limit) {
             Il2CppTransformHandle node = queue.front();
             queue.pop_front();
@@ -478,10 +482,13 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::FindDescendantByName(
                 return Il2CppRuntimeStatus::Ok;
             }
 
+            if (admittedCount >= limit || childReads >= limit) continue;
             int32_t count = 0;
             if (GetChildCount(node, &count) != Il2CppRuntimeStatus::Ok) continue;
             const int32_t boundedCount = std::min<int32_t>(count, kMaxChildrenPerNode);
             for (int32_t i = 0; i < boundedCount; ++i) {
+                if (admittedCount >= limit || childReads >= limit) break;
+                ++childReads;
                 Il2CppTransformHandle child{};
                 if (GetChild(node, i, &child) != Il2CppRuntimeStatus::Ok) continue;
                 void* childTarget = nullptr;
@@ -489,6 +496,7 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::FindDescendantByName(
                 if (ValidateAndResolveTarget(child, &childTarget, &childKey) != Il2CppRuntimeStatus::Ok) continue;
                 if (visited.insert(childKey).second) {
                     queue.push_back(child);
+                    ++admittedCount;
                 }
             }
         }

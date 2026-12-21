@@ -106,8 +106,13 @@ const MockAssembly* gAssemblies[] = {&gCoreAssembly};
 // 5: InactiveDebugMount (activeInHierarchy = 0)
 // 6: CycleA (parent = CycleB)
 // 7: CycleB (parent = CycleA)
-MockNativeTransform gNativeTransforms[8]{};
-MockManagedObject gManagedTransforms[8]{};
+// 8: WideRoot with kWideLeafCount leaf children at 9..(9 + kWideLeafCount - 1)
+constexpr int kWideRootIndex = 8;
+constexpr int kWideLeafCount = 32;
+constexpr int kTransformCount = kWideRootIndex + 1 + kWideLeafCount;
+MockNativeTransform gNativeTransforms[kTransformCount]{};
+MockManagedObject gManagedTransforms[kTransformCount]{};
+long gGetChildCalls = 0;
 MockManagedObject gDestroyedTransform{};
 MockManagedObject gNotATransformCamera{};
 int gCameraNativeDummy = 0x4444;
@@ -129,7 +134,8 @@ void LinkChild(int parentIdx, int childIdx) {
 }
 
 void ResetHierarchy() {
-    for (int i = 0; i < 8; ++i) {
+    gGetChildCalls = 0;
+    for (int i = 0; i < kTransformCount; ++i) {
         gNativeTransforms[i] = {};
         gNativeTransforms[i].rot = {0.0f, 0.0f, 0.0f, 1.0f};
         gNativeTransforms[i].localRot = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -162,6 +168,14 @@ void ResetHierarchy() {
     // Cyclic pair for cycle-protection tests
     LinkChild(6, 7);
     LinkChild(7, 6);
+
+    // Wide tree for traversal-budget tests
+    SetWide(gNativeTransforms[kWideRootIndex].name, L"WideRoot");
+    for (int i = 0; i < kWideLeafCount; ++i) {
+        const int idx = kWideRootIndex + 1 + i;
+        SetWide(gNativeTransforms[idx].name, L"WideLeaf");
+        LinkChild(kWideRootIndex, idx);
+    }
 
     gDestroyedTransform = {{&gTransformClass, nullptr}, nullptr};
     gNotATransformCamera = {{&gCameraClass, nullptr}, &gCameraNativeDummy};
@@ -200,6 +214,7 @@ int32_t __cdecl IcallGetChildCount(void* self) {
 }
 
 void* __cdecl IcallGetChild(void* self, int32_t idx) {
+    ++gGetChildCalls;
     auto* t = ResolveTransform(self);
     if (!t || idx < 0 || static_cast<size_t>(idx) >= t->childrenNative.size()) return nullptr;
 #ifdef MOCK_UNITY_6000
@@ -251,6 +266,9 @@ MOCK_EXPORT void* __cdecl MockHierarchy_GetManagedTransform(int32_t idx) { retur
 MOCK_EXPORT void* __cdecl MockHierarchy_GetNativeTransform(int32_t idx) { return &gNativeTransforms[idx]; }
 MOCK_EXPORT void* __cdecl MockHierarchy_GetDestroyedTransform() { return &gDestroyedTransform; }
 MOCK_EXPORT void* __cdecl MockHierarchy_GetNonTransformCamera() { return &gNotATransformCamera; }
+MOCK_EXPORT int32_t __cdecl MockHierarchy_GetWideRootIndex() { return kWideRootIndex; }
+MOCK_EXPORT long __cdecl MockHierarchy_GetChildCallCount() { return gGetChildCalls; }
+MOCK_EXPORT void __cdecl MockHierarchy_ResetChildCallCount() { gGetChildCalls = 0; }
 
 MOCK_EXPORT void* __cdecl il2cpp_domain_get() { return &gDomain; }
 MOCK_EXPORT const MockAssembly** __cdecl il2cpp_domain_get_assemblies(const void*, size_t* size) {

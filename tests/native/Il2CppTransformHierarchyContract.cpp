@@ -88,6 +88,38 @@ int VerifyHierarchyBehavior(HMODULE mod, Il2CppHierarchyAbiMode expectedMode, in
         return codeBase + 12;
     }
 
+    // 3b. Wide tree: the budget bounds child lookups, not only dequeued nodes.
+    {
+        int32_t (*getWideRootIndex)() = nullptr;
+        long (*getChildCallCount)() = nullptr;
+        void (*resetChildCallCount)() = nullptr;
+        if (!LoadFn(mod, "MockHierarchy_GetWideRootIndex", getWideRootIndex) ||
+            !LoadFn(mod, "MockHierarchy_GetChildCallCount", getChildCallCount) ||
+            !LoadFn(mod, "MockHierarchy_ResetChildCallCount", resetChildCallCount)) {
+            return codeBase + 26;
+        }
+        Il2CppTransformHandle wideRoot{
+            reinterpret_cast<Il2CppObject*>(ctrl.GetManagedTransform(getWideRootIndex())), nullptr};
+
+        resetChildCallCount();
+        if (hierarchy.FindDescendantByName(wideRoot, "MissingNode", &found, false, 1u, &visited) != Il2CppRuntimeStatus::NotFound ||
+            visited != 1u || getChildCallCount() != 0) {
+            return codeBase + 27;
+        }
+
+        resetChildCallCount();
+        if (hierarchy.FindDescendantByName(wideRoot, "MissingNode", &found, false, 3u, &visited) != Il2CppRuntimeStatus::NotFound ||
+            visited > 3u || getChildCallCount() > 3) {
+            return codeBase + 28;
+        }
+
+        resetChildCallCount();
+        if (hierarchy.FindDescendantByName(wideRoot, "WideLeaf", &found, false, 2u, &visited) != Il2CppRuntimeStatus::Ok ||
+            visited != 2u || getChildCallCount() > 2) {
+            return codeBase + 29;
+        }
+    }
+
     // 4. ReadPose on active WeaponSocket & inactive DebugMount.
     Il2CppTransformPose pose{};
     if (hierarchy.ReadPose(weapon, &pose) != Il2CppRuntimeStatus::Ok) return codeBase + 13;
