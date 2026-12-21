@@ -55,7 +55,7 @@ def records(log, nonce, *, player_pid=None):
     rows = [line.removeprefix(PREFIX) for line in log.splitlines() if line.startswith(PREFIX)]
     host = ("host unity=2019.4.31f1 backend=IL2CPP pipeline=Built-in api=D3D11 "
             f"runtime=OpenVR nonce={nonce}")
-    require(len(rows) == 16 and rows[0] == host and rows[-1] == "closed restored=yes",
+    require(18 <= len(rows) <= 40 and rows[0] == host and rows[-1] == "closed restored=yes",
             "Missing original host, warmup, settle, or terminal records")
     index, drain_revision, prior_ticket, native_frame, previous_present = 1, 0, 0, 0, 0
     captures = []
@@ -73,15 +73,13 @@ def records(log, nonce, *, player_pid=None):
                 "Invalid warmed compositor focus or native frame continuity")
         native_frame = end_frame
         index += 1
-        revision = None
+        revision = drain_revision + 1  # Warmup storage.
         for frame in range(generation * 3 - 2, generation * 3 + 1):
             native_frame += 1
+            revision += 1  # Every measured pair has untouched eye storage.
             row = re.fullmatch(rf"pair generation={generation} frame={frame} nativeFrame={native_frame} "
-                               r"revision=([1-9]\d*) left=0 right=0", rows[index])
-            require(row is not None, "Invalid, reordered or partial stereo submit")
-            seen = int(row[1])
-            require(seen > drain_revision and (revision is None or seen == revision), "Changed eye storage")
-            revision = seen
+                               rf"revision={revision} left=0 right=0", rows[index])
+            require(row is not None, "Invalid stereo submit or reused measured eye storage")
             index += 1
         row = re.fullmatch(rf"settled generation={generation} frame={frame} nativeFrame={native_frame} handoff=wait-only "
                            r"elapsedMs=([1-9]\d*) engineFrames=([1-9]\d*) priorPresent=([1-9]\d*) "
@@ -92,17 +90,42 @@ def records(log, nonce, *, player_pid=None):
         require(180 <= elapsed < 2500 and engine_frames >= 3 and previous_present < before < presented,
                 "Compositor did not advance after the exact handoff")
         index += 1
-        row = re.fullmatch(rf"mirror generation={generation} frame={frame} nativeFrame={native_frame} revision={revision} "
-                           r"ticket=([1-9]\d*) present=([1-9]\d*)", rows[index])
-        require(row is not None and int(row[1]) > prior_ticket and int(row[2]) >= presented, "Unbound mirror capture")
-        prior_ticket, previous_present = map(int, row.groups())
-        captures.append(dict(generation=generation, frame=frame, revision=revision, ticket=prior_ticket,
-                             nativeFrame=native_frame, present=previous_present))
-        row = re.fullmatch(rf"drain generation={generation} frame={frame} nativeFrame={native_frame} revision=([1-9]\d*)",
-                           rows[index + 1])
-        require(row is not None and int(row[1]) == revision + 1, "Invalid native bridge drain")
-        drain_revision = int(row[1])
+        last_observation = presented - 1
+        observation_count = 0
+        accepted = None
+        while index < len(rows) and rows[index].startswith("observation "):
+            row = re.fullmatch(rf"observation generation={generation} frame={frame} nativeFrame={native_frame} "
+                               r"ticket=([1-9]\d*) before=([1-9]\d*) after=(\d+) "
+                               r"sourceGreen=(\d+),(\d+) mirrorGreen=(\d+),(\d+) result=(0|-32|-33)", rows[index])
+            require(row is not None and accepted is None, "Unexpected observation after acceptance or wrong frame")
+            ticket, first, last, sl, sr, ml, mr, status = map(int, row.groups())
+            observation_count += 1
+            require(observation_count <= 12 and ticket > prior_ticket and first > last_observation and
+                    all(0 <= value <= 255 for value in (sl, sr, ml, mr)),
+                    "Repeated presentation, ticket, or invalid sample")
+            prior_ticket, last_observation = ticket, first
+            if status == -32:
+                require(last != first, "Wrong presentation-change refusal")
+            else:
+                require(last == first, "Changed presentation across eye copies")
+            if status == 0:
+                require(abs(sl - sr) <= 4 and abs(ml - mr) <= 4 and abs(sl - ml) <= 10 and abs(sr - mr) <= 10,
+                        "Accepted observation does not carry the same per-eye frame codes")
+                accepted = dict(generation=generation, frame=frame, revision=revision, ticket=ticket,
+                                nativeFrame=native_frame, present=first, sourceGreenL=sl, sourceGreenR=sr,
+                                mirrorGreenL=ml, mirrorGreenR=mr)
+            index += 1
+        require(accepted is not None, "Missing fresh mirror observation")
+        previous_present = accepted["present"]
+        require(rows[index] == (f"mirror generation={generation} frame={frame} nativeFrame={native_frame} "
+                                f"revision={revision} ticket={prior_ticket} present={previous_present}"),
+                "Mirror receipt is not the accepted original presentation")
+        captures.append(accepted)
+        drain_revision = revision + 1
+        require(rows[index + 1] == (f"drain generation={generation} frame={frame} nativeFrame={native_frame} "
+                                    f"revision={drain_revision}"), "Invalid native bridge drain")
         index += 2
+    require(index == len(rows) - 1, "Unexpected records before final shutdown")
     return captures
 
 
@@ -173,6 +196,8 @@ def pixels(captures, expected):
             require(type(pair) is dict and set(pair) == {"submitted", "mirror"}, "Missing source or mirror evidence")
             source = eye(pair["submitted"], side)
             mirror = eye(pair["mirror"], side)
+            require(source == identity["sourceGreen" + side] and mirror == identity["mirrorGreen" + side],
+                    "Raw eye sample differs from the accepted original observation")
             # Fit the two standard transfer modes against the source and then require
             # the mirror to preserve the observed frame code. Decoy frame codes are
             # checked below against the selected source transfer, not trusted labels.

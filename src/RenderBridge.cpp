@@ -14,6 +14,9 @@
 #include "../vendor/openvr.h"
 #include "NativeFrameContract.h"
 #include "EyeGpuTiming.h"
+#ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
+#include "../diagnostics/UnityIl2CppOpenVr/FixtureMirrorMatch.h"
+#endif
 
 #define EXPORT extern "C" __declspec(dllexport)
 
@@ -76,6 +79,14 @@ static bool requestedValid{}, poseReady{};
 static float fixturePose[12]{};
 static uint64_t fixtureHandoffGeneration{}, fixtureHandoffFrame{};
 static int fixtureHandoffError=BridgeNotReady;
+static uint64_t fixtureMirrorTicket{}, fixtureMirrorFrame{}, fixtureMirrorGeneration{};
+static uint32_t fixtureMirrorLastPresent{}, fixtureMirrorValues[6]{};
+EXPORT int ReadFixtureMirrorObservation(uint64_t ticket,uint32_t* values,uint32_t count) {
+    std::lock_guard<std::mutex> lock(stateMutex);
+    if(!ticket || ticket!=fixtureMirrorTicket || !values || count!=6) return 0;
+    for(unsigned i=0;i<count;++i) values[i]=fixtureMirrorValues[i];
+    return 1;
+}
 #endif
 static std::condition_variable poseCompletion;
 static DWORD renderThread{};
@@ -278,6 +289,10 @@ struct Bitmap {
 using BitmapBatch=std::vector<Bitmap>;
 static int ReadTexture(ID3D11Device* device,ID3D11Texture2D* source,const std::string& path,BitmapBatch& batch) {
     D3D11_TEXTURE2D_DESC desc; source->GetDesc(&desc);
+#ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
+    if(desc.Width<64 || desc.Height<64 || uint64_t(desc.Width)*desc.Height>((32u<<20)-64u)/4u)
+        return BridgeInvalidTextures;
+#endif
     bool rgba=desc.Format==DXGI_FORMAT_R8G8B8A8_TYPELESS || desc.Format==DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
     bool bgra=desc.Format==DXGI_FORMAT_B8G8R8A8_TYPELESS || desc.Format==DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
     if(!rgba && !bgra) return -(int)desc.Format-1000;
@@ -380,6 +395,60 @@ static int SaveMirror(Runtime& runtime,ID3D11Device* device,vr::EVREye eye,const
     return result;
 }
 #endif
+#if defined(UGEVR_IL2CPP_OPENVR_FIXTURE) && !defined(UGEVR_NATIVE_CONTRACT_TEST)
+static uint32_t FixturePresent(vr::IVRCompositor& compositor) {
+    const auto pid=GetCurrentProcessId();
+    if(!compositor.CanRenderScene() || compositor.GetCurrentSceneFocusProcess()!=pid ||
+       compositor.GetLastFrameRenderer()!=pid) return 0;
+    vr::Compositor_FrameTiming timing{};
+    timing.m_nSize=sizeof(timing);
+    return compositor.GetFrameTiming(&timing) && timing.m_nNumFramePresents ? timing.m_nFrameIndex : 0;
+}
+static FixtureEyeCode FixtureCode(const Bitmap& image) {
+    return ReadFixtureEyeCode(image.pixels.data(),image.desc.Width,image.desc.Height);
+}
+static int CaptureFixtureMirror(Runtime& runtime,ID3D11Device* device,const std::string& left,
+                                const std::string& right,uint64_t ticket,BitmapBatch& batch) {
+    if(!ticket || right.empty() || !runtime.compositor) return BridgeNotReady;
+    fixtureMirrorTicket=ticket;
+    for(auto& value:fixtureMirrorValues) value=0;
+    if(fixtureMirrorGeneration!=diag.generation || fixtureMirrorFrame!=diag.frame) {
+        fixtureMirrorGeneration=diag.generation;
+        fixtureMirrorFrame=diag.frame;
+        fixtureMirrorLastPresent=0;
+    }
+    int result=ReadTexture(device,textures[0],left+"-submitted.bmp",batch);
+    if(!result) result=ReadTexture(device,textures[1],right+"-submitted.bmp",batch);
+    if(result) return result;
+    auto sourceLeft=FixtureCode(batch[0]), sourceRight=FixtureCode(batch[1]);
+    fixtureMirrorValues[2]=sourceLeft.green;
+    fixtureMirrorValues[3]=sourceRight.green;
+    if(!FixtureEyePair(sourceLeft,sourceRight)) return FixtureMirrorInvalid;
+    const auto before=FixturePresent(*runtime.compositor);
+    if(before<=fixtureMirrorLastPresent) return FixtureMirrorNoPresent;
+    fixtureMirrorLastPresent=before;
+    fixtureMirrorValues[0]=before;
+    result=SaveMirror(runtime,device,vr::Eye_Left,left,batch);
+    if(!result) result=SaveMirror(runtime,device,vr::Eye_Right,right,batch);
+    fixtureMirrorValues[1]=FixturePresent(*runtime.compositor);
+    if(result) return result;
+    auto mirrorLeft=FixtureCode(batch[2]), mirrorRight=FixtureCode(batch[3]);
+    fixtureMirrorValues[4]=mirrorLeft.green;
+    fixtureMirrorValues[5]=mirrorRight.green;
+
+    // A shader, driver or producer rewrite must not qualify under these
+    // texture identities. Re-read the held inputs after both mirror copies.
+    BitmapBatch originalAfter;
+    result=ReadTexture(device,textures[0],"",originalAfter);
+    if(!result) result=ReadTexture(device,textures[1],"",originalAfter);
+    if(result) return result;
+    if(batch[0].pixels!=originalAfter[0].pixels || batch[1].pixels!=originalAfter[1].pixels)
+        return FixtureMirrorInvalid;
+    if(fixtureMirrorValues[1]!=before) return FixtureMirrorChangedPresent;
+    return FixtureMirrorMatches(sourceLeft,sourceRight,mirrorLeft,mirrorRight)
+        ? BridgeOk : FixtureMirrorWrongCode;
+}
+#endif
 static void CaptureMirror(Runtime& runtime) {
     std::string path,right; uint64_t ticket; BitmapBatch batch;
     {
@@ -400,10 +469,14 @@ static void CaptureMirror(Runtime& runtime) {
 #else
     ID3D11Device* device=nullptr; textures[0]->GetDevice(&device);
     if(!device) { FinishMirror(ticket,BridgeInvalidTextures,batch); return; }
+#ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
+    int saved=CaptureFixtureMirror(runtime,device,path,right,ticket,batch);
+#else
     int saved=ReadTexture(device,textures[0],path+"-submitted.bmp",batch);
     if(!saved && !right.empty()) saved=ReadTexture(device,textures[1],right+"-submitted.bmp",batch);
     if(!saved) saved=SaveMirror(runtime,device,vr::Eye_Left,path,batch);
     if(!saved && !right.empty()) saved=SaveMirror(runtime,device,vr::Eye_Right,right,batch);
+#endif
     device->Release();
     FinishMirror(ticket,saved,batch);
 #endif

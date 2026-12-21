@@ -11,19 +11,33 @@ from diagnostics import il2cpp_openvr_stack_evidence as evidence
 NONCE = "15" * 16
 ROWS = [f"host unity=2019.4.31f1 backend=IL2CPP pipeline=Built-in api=D3D11 runtime=OpenVR nonce={NONCE}"]
 native_frame = 0
-for generation, revision, warmup, elapsed in ((1, 1, 48, 1900), (2, 3, 16, 410)):
+ticket = 0
+drain_revision = 0
+for generation, warmup, elapsed, green in ((1, 48, 1900, 97), (2, 16, 410, 204)):
     native_frame += warmup
     ROWS.append(f"warmup generation={generation} pairs={warmup} nativeFrame={native_frame} elapsedMs={elapsed} "
                 "focus=34 renderer=34 consecutive=8")
+    revision = drain_revision + 1
     for frame in range(3 * generation - 2, 3 * generation + 1):
         native_frame += 1
+        revision += 1
         ROWS.append(f"pair generation={generation} frame={frame} nativeFrame={native_frame} revision={revision} left=0 right=0")
+    present = generation * 100 + 3
     ROWS.append(f"settled generation={generation} frame={frame} nativeFrame={native_frame} handoff=wait-only "
-                f"elapsedMs=190 engineFrames=4 priorPresent={generation * 100} present={generation * 100 + 3} "
+                f"elapsedMs=190 engineFrames=4 priorPresent={generation * 100} present={present} "
                 "presents=3 focus=34 renderer=34")
+    if generation == 1:
+        ticket += 1
+        ROWS.append(f"observation generation=1 frame=3 nativeFrame={native_frame} ticket={ticket} before={present} after={present} "
+                    "sourceGreen=97,97 mirrorGreen=25,25 result=-33")
+        present += 1
+    ticket += 1
+    ROWS.append(f"observation generation={generation} frame={frame} nativeFrame={native_frame} ticket={ticket} "
+                f"before={present} after={present} sourceGreen={green},{green} mirrorGreen={green},{green} result=0")
+    drain_revision = revision + 1
     ROWS += [f"mirror generation={generation} frame={frame} nativeFrame={native_frame} revision={revision} "
-             f"ticket={generation} present={generation * 100 + 4}",
-             f"drain generation={generation} frame={frame} nativeFrame={native_frame} revision={revision + 1}"]
+             f"ticket={ticket} present={present}",
+             f"drain generation={generation} frame={frame} nativeFrame={native_frame} revision={drain_revision}"]
 ROWS.append("closed restored=yes")
 
 
@@ -65,7 +79,7 @@ class Il2CppOpenVrEvidence(unittest.TestCase):
         for rows in (ROWS[:-1], ROWS[:5] + ROWS[6:], ROWS[:2] + [ROWS[1]] + ROWS[3:],
                      [ROWS[0].replace("OpenVR", "OpenXR")] + ROWS[1:],
                      [ROWS[0].replace("IL2CPP", "Mono")] + ROWS[1:],
-                     ROWS[:9] + [ROWS[9].replace("revision=3", "revision=1")] + ROWS[10:]):
+                     ROWS[:4] + [ROWS[4].replace("revision=4", "revision=3")] + ROWS[5:]):
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 evidence.records(trace(rows), NONCE)
 
@@ -77,13 +91,34 @@ class Il2CppOpenVrEvidence(unittest.TestCase):
                               (5, "elapsedMs=190", "elapsedMs=20"),
                               (5, "engineFrames=4", "engineFrames=2"),
                               (5, "present=103", "present=100"),
-                              (6, "nativeFrame=51", "nativeFrame=52")):
+                              (8, "nativeFrame=51", "nativeFrame=52")):
             wrong = ROWS.copy()
             wrong[row] = wrong[row].replace(old, new)
             with self.subTest(row=row, old=old), self.assertRaises(ValueError):
                 evidence.records(trace(wrong), NONCE, player_pid=34)
         with self.assertRaises(ValueError):
             evidence.records(trace(), NONCE, player_pid=87)
+
+    def test_rejects_stale_or_mixed_presentation_and_wrong_receipt(self):
+        mutations = (
+            (7, "before=104", "before=103"),
+            (7, "after=104", "after=105"),
+            (7, "mirrorGreen=97,97", "mirrorGreen=25,97"),
+            (7, "result=0", "result=-33"),
+            (8, "ticket=2", "ticket=1"),
+            (8, "present=104", "present=105"),
+        )
+        for index, old, new in mutations:
+            rows = ROWS.copy()
+            self.assertIn(old, rows[index])
+            rows[index] = rows[index].replace(old, new)
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                evidence.records(trace(rows), NONCE, player_pid=34)
+        expected, captures = fixture()
+        expected[0]["sourceGreenL"] = 96
+        captures[0]["sourceGreenL"] = 96
+        with self.assertRaises(ValueError):
+            evidence.pixels(captures, expected)
 
     def test_stale_swapped_intervening_and_flat_mirrors(self):
         expected, captures = fixture()

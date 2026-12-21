@@ -59,3 +59,21 @@ for an advancing compositor timing record, a presentation, at least three
 engine frames and 180 milliseconds of settling. It rechecks focus after
 readback. These checks do not substitute for decoding distinct frame codes
 and signed stereo geometry in both original compositor mirrors.
+
+## Binding captures to a fresh compositor frame
+
+An advancing OpenVR timing index did not establish that the requested eye
+pair was displayed. A previous run requested frame 3 and captured frame 1
+in both mirrors. Frame 6 matched. This fixture allocates distinct eye
+textures for every scored pair and keeps the earlier textures alive until
+the original OpenVR client shuts down. Both original submitted textures
+must remain byte-identical across the mirror copies.
+
+After the wait-only handoff, the native bridge checks each candidate
+presentation once. It copies both mirrors under the same OpenVR timing
+index and checks the per-eye code against the held source textures. An
+intervening presentation or an old code produces no bitmap output. The
+fixture allows up to twelve distinct observations and three seconds,
+without submitting another frame. Replay binds the accepted observation
+and exact timing index to both original mirror pixels, including the
+original signed disparity checks.

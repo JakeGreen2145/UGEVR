@@ -42,10 +42,15 @@ try {
         "$repo/vendor/openvr_api.lib","/Fe$($plugins.FullName)/UnityVRRenderBridge.dll",'/link','/MACHINE:X64','/Brepro','/IMPLIB:bridge.lib')
     & $tools.Compiler @nativeArgs
     if ($LASTEXITCODE) { throw 'Native bridge build failed.' }
+    $control = Join-Path $native.FullName 'fixture-mirror-control.exe'
+    & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX "/Fe$control" "$PSScriptRoot/FixtureMirrorMatchTests.cpp"
+    if ($LASTEXITCODE) { throw 'Fixture mirror decoder compile failed.' }
+    & $control
+    if ($LASTEXITCODE) { throw 'Fixture mirror decoder refused its synthetic controls.' }
     $dumpbin = Join-Path $compilerDir 'dumpbin.exe'
     $exports = & $dumpbin /nologo /exports "$($plugins.FullName)/UnityVRRenderBridge.dll"
     if ($LASTEXITCODE) { throw 'Cannot inspect bridge exports.' }
-    foreach ($name in 'OpenVrFixtureOpen','OpenVrFixtureEye','OpenVrFixtureClose','OpenVrFixturePresentation','ReadFixturePose','ReadFixtureHandoff',
+    foreach ($name in 'OpenVrFixtureOpen','OpenVrFixtureEye','OpenVrFixtureClose','OpenVrFixturePresentation','ReadFixturePose','ReadFixtureHandoff','ReadFixtureMirrorObservation',
         'GetRenderEventFunc','GetNativeFrameDiagnostics','BeginDeferredMirrorCapture','WriteDeferredMirrorCapture') {
         if (!($exports -match "\s$name\s*$")) { throw "Missing native export $name." }
     }
@@ -59,7 +64,7 @@ try {
     & $csc /nologo /warnaserror /platform:x64 /target:library /define:UNITY_EDITOR /out:editor-reference.dll @refs "/r:$managed/UnityEditor.dll" @sources "$root\Assets\Editor\BuildOpenVrIl2Cpp.cs"
     if ($LASTEXITCODE) { throw 'Editor reference compile failed.' }
     $files = @($tools.Compiler,$dumpbin,$csc,$EditorPath,"$PSScriptRoot/Prepare.ps1","$PSScriptRoot/SceneClient.cpp",
-        "$repo/src/RenderBridge.cpp","$repo/src/NativeFrameContract.h","$repo/src/EyeGpuTiming.h",
+        "$repo/src/RenderBridge.cpp","$repo/src/NativeFrameContract.h","$repo/src/EyeGpuTiming.h","$PSScriptRoot/FixtureMirrorMatch.h","$PSScriptRoot/FixtureMirrorMatchTests.cpp",
         "$repo/vendor/openvr.h","$repo/vendor/openvr_api.lib") + @(
         Get-ChildItem -LiteralPath "$root/Assets","$root/Packages","$root/ProjectSettings" -File -Recurse | ForEach-Object FullName)
     $record = [ordered]@{
