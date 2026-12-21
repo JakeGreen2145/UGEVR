@@ -27,6 +27,8 @@ namespace Ugevr
         readonly IV5StereoTransport transport;
         readonly RenderTexture[] targets;
         readonly IntPtr[] pointers;
+        readonly RigidPose[] eyePoses = new RigidPose[2];
+        readonly Camera.CameraCallback observeCallback;
         readonly TrackingOrigin origin;
         readonly double scale;
         readonly ulong revision;
@@ -35,6 +37,12 @@ namespace Ugevr
         Camera eye;
         Prediction frame;
         bool busy, pending, stopping, stopped;
+        RenderTexture observeTarget;
+        Matrix4x4 observeProjection, observeView;
+        int observeCount;
+#if UGEVR_V5_MONO
+        bool observePriorWinding;
+#endif
         internal bool AwaitingRetirement { get { return pending && !busy && !stopping && !stopped; } }
 
         internal V5StereoCamera(Camera desktop, RenderTexture left, RenderTexture right, ulong textureRevision,
@@ -50,6 +58,7 @@ namespace Ugevr
             transport = dispatch;
             targets = new[] { left, right };
             pointers = new[] { left.GetNativeTexturePtr(), right.GetNativeTexturePtr() };
+            observeCallback = ObserveEye;
             revision = textureRevision;
             width = left.width;
             height = left.height;
@@ -138,6 +147,19 @@ namespace Ugevr
             finally { busy = false; }
         }
 
+        void ObserveEye(Camera camera)
+        {
+#if UGEVR_V5_MONO
+            if (camera == eye && GL.invertCulling == observePriorWinding) return;
+            if (resolve4x && camera == eye && (!camera.allowMSAA ||
+                camera.actualRenderingPath != RenderingPath.Forward)) return;
+#endif
+            if (camera == eye && camera.targetTexture == observeTarget &&
+                UnityValue.Same(camera.projectionMatrix, observeProjection) &&
+                UnityValue.Same(camera.worldToCameraMatrix, observeView))
+                ++observeCount;
+        }
+
         void Render(OpenXRStereo pair)
         {
             var position = source.transform.position;
@@ -145,8 +167,9 @@ namespace Ugevr
             var anchor = new RigidPose(new Position(position.x, position.y, position.z),
                 new Orientation(rotation.x, rotation.y, rotation.z, rotation.w));
             if (!origin.Initialized) origin.Recenter("true", pair.Head);
-            var poses = new[] { pair.ComposeEye(0, anchor, origin, scale, true),
-                                pair.ComposeEye(1, anchor, origin, scale, true) };
+            eyePoses[0] = pair.ComposeEye(0, anchor, origin, scale, true);
+            eyePoses[1] = pair.ComposeEye(1, anchor, origin, scale, true);
+            var poses = eyePoses;
             if (!eye)
             {
                 var obj = new GameObject("UGEVR predicted eye");
@@ -203,22 +226,16 @@ namespace Ugevr
                         eye.projectionMatrix = projection;
                         eye.ResetCullingMatrix();
                         var view = eye.worldToCameraMatrix;
-                        int count = 0;
+                        observeTarget = targets[i];
+                        observeProjection = projection;
+                        observeView = view;
+                        observeCount = 0;
 #if UGEVR_V5_MONO
                         bool priorWinding = GL.invertCulling;
+                        observePriorWinding = priorWinding;
 #endif
-                        Camera.CameraCallback observe = delegate(Camera camera) {
-#if UGEVR_V5_MONO
-                            if (camera == eye && GL.invertCulling == priorWinding) return;
-                            if (resolve4x && camera == eye && (!camera.allowMSAA ||
-                                camera.actualRenderingPath != RenderingPath.Forward)) return;
-#endif
-                            if (camera == eye && camera.targetTexture == targets[i] &&
-                                UnityValue.Same(camera.projectionMatrix, projection) && UnityValue.Same(camera.worldToCameraMatrix, view))
-                                ++count;
-                        };
                         current.MarkRender(eye);
-                        Camera.onPreRender += observe;
+                        Camera.onPreRender += observeCallback;
                         try
                         {
 #if UGEVR_V5_MONO
@@ -232,7 +249,8 @@ namespace Ugevr
                         }
                         finally
                         {
-                            Camera.onPreRender -= observe;
+                            Camera.onPreRender -= observeCallback;
+                            observeTarget = null;
 #if UGEVR_V5_MONO
                             GL.invertCulling = priorWinding;
 #endif
@@ -242,7 +260,7 @@ namespace Ugevr
                         if (resolve4x && (!eye || !eye.allowMSAA || eye.actualRenderingPath != RenderingPath.Forward))
                             throw new InvalidOperationException("V5 camera MSAA disabled");
 #endif
-                        if (count != 1 || !eye || eye.enabled || eye.targetTexture != targets[i] ||
+                        if (observeCount != 1 || !eye || eye.enabled || eye.targetTexture != targets[i] ||
                             !UnityValue.Same(eye.projectionMatrix, projection) || !UnityValue.Same(eye.worldToCameraMatrix, view) ||
                             !UnityValue.Same(source.transform.position, position) || !UnityValue.Same(source.transform.rotation, rotation) ||
                             !UnityValue.Same(source.projectionMatrix, desktopProjection) || !UnityValue.Same(source.worldToCameraMatrix, desktopView))
