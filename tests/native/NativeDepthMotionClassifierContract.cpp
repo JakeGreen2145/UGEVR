@@ -223,8 +223,13 @@ void TestOpenXrDepthAndSpaceWarpHandoff() {
     // SpaceWarp handoff (normal + frame-skip + quaternion normalization)
     depth.calibration.infiniteFar = 0;
     depth.calibration.convention = DepthConvention::ReversedOneToZero;
-    MotionVectorCaptureDescriptor mv{};
-    mv.valid = 1;
+
+    // Negative check: raw 2-channel ScreenUvDelta motion target must be rejected
+    // because XR_FB_space_warp requires RGBA16F RGB NDC deltas (dx, dy, dz).
+    MotionVectorCaptureDescriptor rawScreenUvMv{};
+    rawScreenUvMv.valid = 1;
+    rawScreenUvMv.encoding = MotionVectorEncoding::ScreenUvDelta;
+    rawScreenUvMv.target.dxgiFormat = static_cast<uint32_t>(DXGI_FORMAT_R16G16_FLOAT);
     SpaceWarpPoseDelta delta{};
     delta.qx = 0.0f;
     delta.qy = 0.0f;
@@ -236,6 +241,20 @@ void TestOpenXrDepthAndSpaceWarpHandoff() {
     delta.frameSkip = 1;
 
     XrCompositionLayerSpaceWarpInfoFB sw{};
+    Check(!BuildSpaceWarpLayerInfo(depth, rawScreenUvMv, delta, depthChain, mvChain, 0, rect, mvRect, sw),
+          "Reject raw 2-channel ScreenUvDelta motion for XR_FB_space_warp");
+
+    // Also reject mismatched format even if encoding claims SpaceWarpRgba16F.
+    MotionVectorCaptureDescriptor badFormatMv = rawScreenUvMv;
+    badFormatMv.encoding = MotionVectorEncoding::SpaceWarpRgba16F;
+    Check(!BuildSpaceWarpLayerInfo(depth, badFormatMv, delta, depthChain, mvChain, 0, rect, mvRect, sw),
+          "Reject non-RGBA16F motion swapchain for XR_FB_space_warp");
+
+    MotionVectorCaptureDescriptor mv{};
+    mv.valid = 1;
+    mv.encoding = MotionVectorEncoding::SpaceWarpRgba16F;
+    mv.target.dxgiFormat = static_cast<uint32_t>(DXGI_FORMAT_R16G16B16A16_FLOAT);
+
     Check(BuildSpaceWarpLayerInfo(depth, mv, delta, depthChain, mvChain, 0, rect, mvRect, sw), "SpaceWarp layer build");
     Check(sw.type == XR_TYPE_COMPOSITION_LAYER_SPACE_WARP_INFO_FB, "SpaceWarp struct type");
     Check(sw.layerFlags == XR_COMPOSITION_LAYER_SPACE_WARP_INFO_FRAME_SKIP_BIT_FB, "SpaceWarp frameSkip flag");

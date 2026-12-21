@@ -294,6 +294,16 @@ inline bool BuildDepthLayerInfo(
     return true;
 }
 
+inline constexpr bool IsSpaceWarpCompatibleMotion(const MotionVectorCaptureDescriptor& motion) noexcept {
+    // XR_FB_space_warp requires a 4-channel float swapchain (RGBA16F) containing
+    // RGB motion deltas in normalized device coordinates (dx, dy, dz).
+    // Raw 2-channel ScreenUvDelta / NdcDelta / PixelDelta targets must be
+    // converted into a SpaceWarpRgba16F swapchain before layer submission.
+    return motion.valid != 0 &&
+           motion.encoding == MotionVectorEncoding::SpaceWarpRgba16F &&
+           static_cast<DXGI_FORMAT>(motion.target.dxgiFormat) == DXGI_FORMAT_R16G16B16A16_FLOAT;
+}
+
 inline bool BuildSpaceWarpLayerInfo(
     const DepthCaptureDescriptor& depth,
     const MotionVectorCaptureDescriptor& motion,
@@ -304,7 +314,7 @@ inline bool BuildSpaceWarpLayerInfo(
     XrRect2Di depthRect,
     XrRect2Di motionRect,
     XrCompositionLayerSpaceWarpInfoFB& out) noexcept {
-    if (!motion.valid || motionVectorSwapchain == XR_NULL_HANDLE) return false;
+    if (!IsSpaceWarpCompatibleMotion(motion) || motionVectorSwapchain == XR_NULL_HANDLE) return false;
     if (motionRect.extent.width <= 0 || motionRect.extent.height <= 0) return false;
 
     XrCompositionLayerDepthInfoKHR depthInfo{};
