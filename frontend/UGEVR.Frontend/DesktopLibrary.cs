@@ -45,6 +45,7 @@ internal static partial class Program
             header.Controls.Add(new Label { Text = "Game library", AutoSize = true, Padding = new Padding(0, 6, 16, 0) });
             header.Controls.Add(add);
             header.Controls.Add(edit);
+            header.Controls.Add(profiles);
             header.Controls.Add(launch);
             status.Text = "Choose a game executable to inspect.";
             var footer = new Panel { Dock = DockStyle.Bottom, AutoSize = true };
@@ -55,6 +56,7 @@ internal static partial class Program
             Controls.Add(header);
             add.Click += async (_, _) => await AddGame();
             edit.Click += (_, _) => EditSelectedProfile();
+            profiles.Click += async (_, _) => await OpenProfiles();
             launch.Click += async (_, _) => await LaunchSelected();
             try
             {
@@ -137,13 +139,13 @@ internal static partial class Program
         {
             action = null;
             toggleVr.Enabled = false;
-            edit.Enabled = launch.Enabled = selected != null && !busy;
+            profiles.Enabled = edit.Enabled = launch.Enabled = selected != null && !busy;
             if (selected != null)
                 status.Text = Display(Path.GetFileName(selected.Executable)) + Environment.NewLine +
                     (summary ?? "Launch in VR requires a prepared player.");
         }
 
-        static bool IsLibraryError(Exception error) =>
+        internal static bool IsLibraryError(Exception error) =>
             error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException
                 or FormatException or ArgumentException or KeyNotFoundException or Win32Exception;
 
@@ -244,7 +246,7 @@ internal static partial class Program
             {
                 busy = false;
                 if (!IsDisposed) add.Enabled = true;
-                if (!IsDisposed) edit.Enabled = launch.Enabled = selected != null;
+                if (!IsDisposed) profiles.Enabled = edit.Enabled = launch.Enabled = selected != null;
             }
         }
     }
