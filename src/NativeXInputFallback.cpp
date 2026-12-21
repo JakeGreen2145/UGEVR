@@ -213,9 +213,10 @@ DWORD NativeXInputFallback::GetStateInternal(DWORD dwUserIndex, XINPUT_STATE* pS
         vr = vrState_;
     }
 
-    const auto callReal = [&](XINPUT_STATE* out) -> DWORD {
-        if (includeGuide && real.getStateEx) return real.getStateEx(dwUserIndex, out);
+    const auto callReal = [&](XINPUT_STATE* out, bool preferEx) -> DWORD {
+        if (preferEx && real.getStateEx) return real.getStateEx(dwUserIndex, out);
         if (real.getState) return real.getState(dwUserIndex, out);
+        if (real.getStateEx) return real.getStateEx(dwUserIndex, out);
         return ERROR_DEVICE_NOT_CONNECTED;
     };
 
@@ -225,13 +226,17 @@ DWORD NativeXInputFallback::GetStateInternal(DWORD dwUserIndex, XINPUT_STATE* pS
             std::lock_guard<std::mutex> lock(mutex_);
             ClearHapticsLocked();
         }
-        return callReal(pState);
+        return callReal(pState, includeGuide);
     }
 
     XINPUT_STATE phys{};
     DWORD physResult = ERROR_DEVICE_NOT_CONNECTED;
     if (cfg.mode != XInputFallbackMode::OverrideSlot) {
-        physResult = callReal(&phys);
+        // In MergeWithPhysical mode, always poll the same canonical physical source
+        // (preferring getStateEx when available) so alternating GetState / GetStateEx
+        // compares identical physical inputs against the shared packet cache.
+        const bool preferEx = (cfg.mode == XInputFallbackMode::MergeWithPhysical) ? true : includeGuide;
+        physResult = callReal(&phys, preferEx);
         if (cfg.mode == XInputFallbackMode::FallbackWhenUnplugged && physResult == ERROR_SUCCESS) {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -303,6 +308,17 @@ DWORD NativeXInputFallback::SetState(DWORD dwUserIndex, XINPUT_VIBRATION* pVibra
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        // Re-check VR ownership under lock after any unlocked physical dispatch to
+        // avoid publishing stale haptics if VR disconnected or mode changed concurrently.
+        const bool stillOwns =
+            config_.mode != XInputFallbackMode::Disabled &&
+            dwUserIndex == config_.targetUserIndex &&
+            (vrState_.left.connected || vrState_.right.connected) &&
+            !(config_.mode == XInputFallbackMode::FallbackWhenUnplugged && physResult == ERROR_SUCCESS);
+        if (!stillOwns) {
+            ClearHapticsLocked();
+            return physResult == ERROR_SUCCESS ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
+        }
         haptics_.leftAmplitude = static_cast<float>(pVibration->wLeftMotorSpeed) / 65535.0f;
         haptics_.rightAmplitude = static_cast<float>(pVibration->wRightMotorSpeed) / 65535.0f;
         haptics_.active = (pVibration->wLeftMotorSpeed > 0 || pVibration->wRightMotorSpeed > 0);

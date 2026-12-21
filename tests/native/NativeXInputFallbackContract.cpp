@@ -19,6 +19,7 @@ struct FakePhysicalPad {
     XINPUT_STATE state{};
     XINPUT_VIBRATION lastVibration{};
     int setStateCalls = 0;
+    void (*onSetStateHook)() = nullptr;
 };
 
 FakePhysicalPad gPhys;
@@ -26,10 +27,18 @@ FakePhysicalPad gPhys;
 DWORD WINAPI FakeGetState(DWORD idx, XINPUT_STATE* out) {
     if (idx != 0 || !gPhys.connected) return ERROR_DEVICE_NOT_CONNECTED;
     *out = gPhys.state;
+    out->Gamepad.wButtons = static_cast<WORD>(out->Gamepad.wButtons & ~kXInputGuideButton);
+    return ERROR_SUCCESS;
+}
+
+DWORD WINAPI FakeGetStateEx(DWORD idx, XINPUT_STATE* out) {
+    if (idx != 0 || !gPhys.connected) return ERROR_DEVICE_NOT_CONNECTED;
+    *out = gPhys.state;
     return ERROR_SUCCESS;
 }
 
 DWORD WINAPI FakeSetState(DWORD idx, XINPUT_VIBRATION* vib) {
+    if (gPhys.onSetStateHook) gPhys.onSetStateHook();
     if (idx != 0 || !gPhys.connected) return ERROR_DEVICE_NOT_CONNECTED;
     gPhys.lastVibration = *vib;
     gPhys.setStateCalls++;
@@ -45,7 +54,7 @@ DWORD WINAPI FakeGetCapabilities(DWORD idx, DWORD /*flags*/, XINPUT_CAPABILITIES
 }
 
 RealXInputDispatch MakeFakeDispatch() {
-    return {FakeGetState, FakeGetState, FakeSetState, FakeGetCapabilities};
+    return {FakeGetState, FakeGetStateEx, FakeSetState, FakeGetCapabilities};
 }
 
 void TestFallbackWhenUnpluggedAndPacketMonotonicity() {
@@ -154,12 +163,24 @@ void TestPhysicalPassthroughAndMergeModes() {
           caps.SubType == XINPUT_DEVSUBTYPE_ARCADE_STICK, "Physical caps passed through");
 
     // Switch to MergeWithPhysical -> combines B (physical) | A (VR) and sums stick axes.
+    // Even if the physical gamepad holds the Guide button (only exposed by GetStateEx),
+    // alternating GetState and GetStateEx must NOT churn dwPacketNumber!
+    gPhys.state.Gamepad.wButtons = static_cast<WORD>(XINPUT_GAMEPAD_B | kXInputGuideButton);
     cfg.mode = XInputFallbackMode::MergeWithPhysical;
     xinput.Configure(cfg);
-    Check(xinput.GetState(0, &st) == ERROR_SUCCESS, "MergeWithPhysical succeeds");
+    Check(xinput.GetState(0, &st) == ERROR_SUCCESS, "MergeWithPhysical GetState succeeds");
     Check((st.Gamepad.wButtons & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B)) == (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B),
           "Merged buttons include both physical and VR");
+    Check((st.Gamepad.wButtons & kXInputGuideButton) == 0, "MergeWithPhysical GetState masks Guide bit");
     Check(st.Gamepad.sThumbLX > 20000, "Merged stick axis sums physical + VR");
+    const DWORD mergePacket = st.dwPacketNumber;
+
+    XINPUT_STATE stEx{};
+    Check(xinput.GetStateEx(0, &stEx) == ERROR_SUCCESS, "MergeWithPhysical GetStateEx succeeds");
+    Check((stEx.Gamepad.wButtons & kXInputGuideButton) != 0, "MergeWithPhysical GetStateEx exposes physical Guide");
+    Check(stEx.dwPacketNumber == mergePacket, "MergeWithPhysical alternating GetState/GetStateEx does not churn packet");
+    Check(xinput.GetState(0, &st) == ERROR_SUCCESS && st.dwPacketNumber == mergePacket,
+          "MergeWithPhysical back to GetState keeps packet stable");
 }
 
 void TestSixDofArbitrationAndDpadChord() {
@@ -236,6 +257,24 @@ void TestHapticsClearedOnDisconnectAndPhysicalSwitch() {
     hap = xinput.LatestHaptics();
     Check(!hap.active && hap.leftAmplitude == 0.0f && hap.rightAmplitude == 0.0f,
           "VR haptics cleared when fallback is disabled");
+
+    // 4. Race test: VR disconnects concurrently while SetState is inside unlocked physical dispatch ->
+    //    SetState must re-check VR ownership under lock and NOT publish stale haptics!
+    static NativeXInputFallback* gRaceTarget = nullptr;
+    gRaceTarget = &xinput;
+    cfg.mode = XInputFallbackMode::MergeWithPhysical;
+    xinput.Configure(cfg);
+    xinput.UpdateVrState(vr);
+    gPhys.connected = true;
+    gPhys.onSetStateHook = []() {
+        VrControllerPairState disc{};
+        gRaceTarget->UpdateVrState(disc);
+    };
+    Check(xinput.SetState(0, &vib) == ERROR_SUCCESS, "SetState during concurrent VR disconnect completes");
+    gPhys.onSetStateHook = nullptr;
+    hap = xinput.LatestHaptics();
+    Check(!hap.active && hap.leftAmplitude == 0.0f && hap.rightAmplitude == 0.0f,
+          "SetState re-checked VR ownership under lock and did not publish stale haptics");
 }
 
 } // namespace
