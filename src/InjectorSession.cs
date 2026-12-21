@@ -34,6 +34,7 @@ namespace Ugevr
         readonly int processId;
         byte[] commandBuffer;
         string lastIgnoredCommand;
+        long lastIgnoredRevision;
         DateTime nextPoll = DateTime.MinValue, nextStatus = DateTime.MinValue;
         public long AcknowledgedRevision;
         long cancelledRevision;
@@ -182,7 +183,8 @@ namespace Ugevr
                     content=ReadCommand();
                 }
                 if (content==null) return null;
-                if (lastIgnoredCommand!=null && String.Equals(content,lastIgnoredCommand,StringComparison.Ordinal)) return null;
+                if (lastIgnoredCommand!=null && String.Equals(content,lastIgnoredCommand,StringComparison.Ordinal) &&
+                    !IsPendingRevision(lastIgnoredRevision)) return null;
                 string[] lines=content.Split('\n');
                 string id = null, revision = null, enabled = null, recenter = null, camera = null;
                 string units=null, tilt=null, panelPlacement=null;
@@ -210,8 +212,8 @@ namespace Ugevr
                 long number;
                 if (!Int64.TryParse(revision, NumberStyles.None, CultureInfo.InvariantCulture, out number) || number <= 0)
                     throw new FormatException("Revision must be a positive integer.");
-                if (!IsPendingRevision(number)) { lastIgnoredCommand=content; return null; }
-                lastIgnoredCommand=null;
+                if (!IsPendingRevision(number)) { lastIgnoredCommand=content; lastIgnoredRevision=number; return null; }
+                lastIgnoredCommand=null; lastIgnoredRevision=0;
                 bool active;
                 if (enabled == "true") active=true; else if (enabled == "false") active=false; else throw new FormatException("enabled must be true or false.");
                 if (recenter != null && recenter != "true" && recenter != "position" && recenter != "yaw" && recenter != "height" && recenter != "false"
