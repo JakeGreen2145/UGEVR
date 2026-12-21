@@ -40,6 +40,7 @@ public:
 
 private:
     friend class D3D11Handoff;
+    friend class DirectSimulatorAccess;
     uint64_t& counter;
     detail::InstanceCore<detail::D3D11Graphics> core;
     std::optional<D3D11Session> session;
