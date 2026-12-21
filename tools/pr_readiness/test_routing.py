@@ -39,6 +39,19 @@ def decisions(s, canary=False):
 
 
 class Routing(unittest.TestCase):
+    def test_firewatch_continue_behavior_is_covered_without_live_calibration(self):
+        suite = "firewatch-continue-offline"
+        for path in ("diagnostics/smoke_scenarios.py", "scripts/Test-SimulatedFirewatchContinue.ps1",
+                     "tests/test_firewatch_continue.py", "tests/test_smoke_scenarios.py"):
+            with self.subTest(path=path):
+                plan = r.plan(subject(path))
+                self.assertEqual(plan["route"], "repo")
+                self.assertIn(suite, plan["tests"])
+                self.assertEqual(plan["exclusive"], [])
+        for path in ("scripts/Test-UnreviewedFirewatch.ps1", "tests/test_smoke_saves.py"):
+            self.assertNotIn(suite, r.plan(subject(path))["tests"])
+        self.assertTrue(r.CATALOG["tests"]["firewatch-mono-calibration"]["held"])
+
     def test_srp_d3d12_bridge_routes_its_offline_controls_only(self):
         for path in ("scripts/Prepare-UnitySrpD3D12.ps1", "tests/native/UnitySrpD3D12Contract.cpp"):
             with self.subTest(path=path):
