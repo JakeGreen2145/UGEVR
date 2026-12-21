@@ -19,12 +19,12 @@ public partial class Injector
     {
         if (displayTransitions == null || !active || draining || quitting || pending != null ||
             !Application.isFocused || !ViewmodelPass.BuiltIn) return;
-        if (captureOverlayCanvases && KeyPressed("f6"))
+        if (captureOverlayCanvases && KeyPressed(KeyCode.F6, "f6"))
         {
             displayTransitions.ToggleHud();
             Logger.LogInfo("DISPLAY_HUD visible=" + !displayTransitions.HudHidden);
         }
-        if (!KeyPressed("f7")) return;
+        if (!KeyPressed(KeyCode.F7, "f7")) return;
         if (!displayTransitions.ToggleFlat(SupportsFlatDisplay(cameras.Current)))
         {
             Logger.LogWarning("DISPLAY_FLAT refused: requires a compatible Built-in D3D11 desktop camera and default HUD placement and opacity.");
@@ -91,12 +91,14 @@ public partial class Injector
             RenderTexture.active = previous;
             GL.sRGBWrite = write;
             var current = new CameraCurrentScope(camera,restoreBorrowedCameraCurrent);
+            using (var rectBuffer = captureHud ? overlayRects.Begin() : null)
             using (current)
             {
                 if (current.Conflict) throw new InvalidOperationException("Flat display camera context conflict: " + current.Outcome);
                 var desktopPose = new RigidPose(Position(camera.transform.position),Rotation(camera.transform.rotation));
                 var hud = captureHud ? new OverlayCanvasScope(camera,unitsPerMeter,overlayPlaneMeters,
-                    includeOverlayLayers,overlayWidthMeters) : null;
+                    includeOverlayLayers,overlayWidthMeters,false,null,false,
+                    NativeUiStateDiagnostics.DefaultRendererLimit,UiPanelClipping.None,null,false,rectBuffer) : null;
                 FlatDisplayCapture.Render(camera,source,hud,desktopPose,current);
             }
             if (current.Conflict) throw new InvalidOperationException("Flat display camera context conflict: " + current.Outcome);

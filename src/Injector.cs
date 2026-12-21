@@ -156,6 +156,7 @@ public partial class Injector : BaseUnityPlugin
     double nextInputReport;
     int? gamepadPauseUpdate;
     SessionCommand pending;
+    Func<KeyCode, bool> getKeyDownCode;
     Func<string, bool> getKeyDown;
     Camera[] fallbackCameras = new Camera[8];
     readonly RigidPose[] pairActualEyes = new RigidPose[2];
@@ -693,9 +694,15 @@ public partial class Injector : BaseUnityPlugin
                 Type.GetType("UnityEngine.Input, UnityEngine.InputModule",false) ?? Type.GetType("UnityEngine.Input, UnityEngine",false);
             if (inputType!=null)
             {
-                var getKeyDownMethod=inputType.GetMethod("GetKeyDown",new[] { typeof(string) });
-                if (getKeyDownMethod!=null)
-                    getKeyDown=Delegate.CreateDelegate(typeof(Func<string, bool>),getKeyDownMethod,false) as Func<string, bool>;
+                var getKeyDownCodeMethod=inputType.GetMethod("GetKeyDown",new[] { typeof(KeyCode) });
+                if (getKeyDownCodeMethod!=null)
+                    getKeyDownCode=Delegate.CreateDelegate(typeof(Func<KeyCode, bool>),getKeyDownCodeMethod,false) as Func<KeyCode, bool>;
+                if (getKeyDownCode==null)
+                {
+                    var getKeyDownMethod=inputType.GetMethod("GetKeyDown",new[] { typeof(string) });
+                    if (getKeyDownMethod!=null)
+                        getKeyDown=Delegate.CreateDelegate(typeof(Func<string, bool>),getKeyDownMethod,false) as Func<string, bool>;
+                }
             }
             if(Config.Bind("Compatibility","OuterWildsDestroyedCloudGuard",false,
                 "Outer Wilds test build only. Skip QuantumMoon.OnDisable when its detached cloud has already been destroyed.").Value)
@@ -885,13 +892,13 @@ public partial class Injector : BaseUnityPlugin
             ApplyCommand();
         }
         CheckDrain();
-        if (KeyPressed("f8"))
+        if (KeyPressed(KeyCode.F8,"f8"))
         {
             if (active && session!=null && session.CancelPendingEnable(ref pending))
                 session.LastError="command: F8 cancelled the pending enable. Send a new revision to retry.";
             SetEnabled(!active);
         }
-        if (KeyPressed("f9")) poseCommands.RequestShortcut(InputClock(),true,ShortcutEligible());
+        if (KeyPressed(KeyCode.F9,"f9")) poseCommands.RequestShortcut(InputClock(),true,ShortcutEligible());
         ReadDisplayTransitionInput();
         TryEarlyPose();
         if(viewport!=null && cameras!=null) viewport.Revalidate(cameras);
@@ -2165,8 +2172,13 @@ public partial class Injector : BaseUnityPlugin
             (hierarchy==null?"":",\"eyeHierarchy\":["+hierarchy[0]+","+hierarchy[1]+"]")+
             ",\"gameCameraRestored\":"+restored.ToString().ToLowerInvariant()+"}";
     }
-    bool KeyPressed(string key)
+    bool KeyPressed(KeyCode code,string key)
     {
+        if (getKeyDownCode!=null)
+        {
+            try { return getKeyDownCode(code); }
+            catch { getKeyDownCode=null; getKeyDown=null; Logger.LogWarning("Legacy keyboard toggle is unavailable; use the session interface."); return false; }
+        }
         if (getKeyDown==null) return false;
         try { return getKeyDown(key); }
         catch { getKeyDown=null; Logger.LogWarning("Legacy keyboard toggle is unavailable; use the session interface."); return false; }
