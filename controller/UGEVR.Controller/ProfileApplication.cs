@@ -5,25 +5,93 @@ namespace UGEVR.Controller;
 
 internal static partial class Program
 {
-    static string Digest(object value) => Convert.ToHexString(SHA256.HashData(
-        JsonSerializer.SerializeToUtf8Bytes(value))).ToLowerInvariant();
+    static string Digest(object value)
+    {
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value), hash);
+        return Convert.ToHexStringLower(hash);
+    }
 
     static string ProfileBinding(ProfileStore store, string? overlay) =>
         Digest(new { root = Path.TrimEndingDirectorySeparator(store.Root), store.GameId,
             overlay = overlay == null ? null : Path.GetFullPath(overlay) });
 
-    static readonly string[] TrackingFields = ProfileModel.Settings.Keys
-        .Where(key => key.StartsWith("Tracking.", StringComparison.Ordinal))
-        .Select(key => key.Replace('.', '_')).ToArray();
+    sealed class SettingFieldMeta
+    {
+        public readonly string Field;
+        public readonly string ProfileKey;
+        public readonly string BaselineKey;
+        public readonly string LiveKey;
+        public readonly string RequestedKey;
+        public readonly string CurrentKey;
+        public readonly string DesiredKey;
+        public readonly string SourceKey;
+        public readonly string ApplyKey;
+        public readonly string PendingKey;
+        public readonly string ApplyValue;
+        public readonly bool IsBaseOffset;
+        public readonly bool RequiresRestart;
+
+        public SettingFieldMeta(string field, string profileKey)
+        {
+            Field = field;
+            ProfileKey = profileKey;
+            BaselineKey = "baseline_" + field;
+            LiveKey = "live_" + field;
+            RequestedKey = "requested_" + field;
+            CurrentKey = "current_" + field;
+            DesiredKey = "desired_" + field;
+            SourceKey = field + "_source";
+            ApplyKey = field + "_apply";
+            PendingKey = field + "_pending";
+            IsBaseOffset = field.StartsWith("Tracking_Base", StringComparison.Ordinal);
+            RequiresRestart = ProfileModel.Settings[profileKey].Apply == ApplyRequirement.Restart;
+            ApplyValue = RequiresRestart ? "restart" : "live";
+        }
+    }
+
+    static readonly SettingFieldMeta[] TrackingFieldMetas = BuildTrackingFieldMetas();
+    static readonly string[] TrackingFields = BuildTrackingFields();
+    static readonly Dictionary<string, SettingFieldMeta> PreviewFieldMetas = BuildPreviewFieldMetas();
+
+    static SettingFieldMeta[] BuildTrackingFieldMetas()
+    {
+        var list = new List<SettingFieldMeta>();
+        foreach (var key in ProfileModel.Settings.Keys)
+        {
+            if (key.StartsWith("Tracking.", StringComparison.Ordinal))
+                list.Add(new SettingFieldMeta(key.Replace('.', '_'), key));
+        }
+        return list.ToArray();
+    }
+
+    static string[] BuildTrackingFields()
+    {
+        var fields = new string[TrackingFieldMetas.Length];
+        for (int i = 0; i < TrackingFieldMetas.Length; i++)
+            fields[i] = TrackingFieldMetas[i].Field;
+        return fields;
+    }
+
+    static Dictionary<string, SettingFieldMeta> BuildPreviewFieldMetas()
+    {
+        var map = new Dictionary<string, SettingFieldMeta>(TrackingFieldMetas.Length + 4, StringComparer.Ordinal);
+        foreach (var meta in TrackingFieldMetas) map[meta.Field] = meta;
+        map["render_scale"] = new SettingFieldMeta("render_scale", "Rendering.RenderScale");
+        map["eye_near_clip_limit_meters"] = new SettingFieldMeta("eye_near_clip_limit_meters", "Rendering.EyeNearClipLimitMeters");
+        map["pose_completion_wait_ms"] = new SettingFieldMeta("pose_completion_wait_ms", "Rendering.PoseCompletionWaitMs");
+        map["spectator_mode"] = new SettingFieldMeta("spectator_mode", "Rendering.Spectator");
+        return map;
+    }
 
     static Dictionary<string, ProfileValue> SelectedSettings(Dictionary<string,string> session, ProfileResolution profile)
     {
-        var settings = new Dictionary<string, ProfileValue>();
-        foreach (var field in TrackingFields)
+        var settings = new Dictionary<string, ProfileValue>(TrackingFieldMetas.Length + 4, StringComparer.Ordinal);
+        foreach (var meta in TrackingFieldMetas)
         {
-            var value = profile.Values[field.Replace('_', '.')];
-            var baseline = field.StartsWith("Tracking_Base", StringComparison.Ordinal) ? "" : session["baseline_" + field];
-            settings[field] = baseline.Length > 0 && value.Source == "built_in"
+            var value = profile.Values[meta.ProfileKey];
+            var baseline = meta.IsBaseOffset ? "" : session[meta.BaselineKey];
+            settings[meta.Field] = baseline.Length > 0 && value.Source == "built_in"
                 ? new(baseline, session["requested_game_preset"]) : value;
         }
         var scale = profile.Values["Rendering.RenderScale"];
@@ -87,33 +155,25 @@ internal static partial class Program
         bool changed = false, restart = false;
         foreach (var (field, setting) in SelectedSettings(view, profile))
         {
-            var key = field switch
-            {
-                "render_scale" => "Rendering.RenderScale",
-                "spectator_mode" => "Rendering.Spectator",
-                "eye_near_clip_limit_meters" => "Rendering.EyeNearClipLimitMeters",
-                "pose_completion_wait_ms" => "Rendering.PoseCompletionWaitMs",
-                _ => field.Replace('_', '.')
-            };
-            var descriptor = ProfileModel.Settings[key];
+            var meta = PreviewFieldMetas[field];
             string current = field switch
             {
                 "Tracking_CameraSlot" => Ugevr.CameraOffset.Parse(view["camera_offset"]).Slot,
                 "Tracking_UnitsPerMeter" or "Tracking_RetainGamePitchAndRoll" =>
-                    ProfileModel.Validate(key, view.GetValueOrDefault("live_" + field, view[field])),
+                    ProfileModel.Validate(meta.ProfileKey, view.GetValueOrDefault(meta.LiveKey, view[field])),
                 // Sessions predating this descriptor leave the plugin in control.
-                "eye_near_clip_limit_meters" or "pose_completion_wait_ms" or "spectator_mode" => view.GetValueOrDefault("requested_" + field, ""),
-                _ when field.StartsWith("Tracking_Base", StringComparison.Ordinal) => view.GetValueOrDefault("requested_" + field, "0"),
-                _ => view["requested_" + field]
+                "eye_near_clip_limit_meters" or "pose_completion_wait_ms" or "spectator_mode" => view.GetValueOrDefault(meta.RequestedKey, ""),
+                _ when meta.IsBaseOffset => view.GetValueOrDefault(meta.RequestedKey, "0"),
+                _ => view[meta.RequestedKey]
             };
             var pending = setting.Value != current;
             changed |= pending;
-            restart |= pending && descriptor.Apply == ApplyRequirement.Restart;
-            plan["current_" + field] = current.Length == 0 ? ProfileModel.PluginDefault : current;
-            plan["desired_" + field] = setting.Value.Length == 0 ? ProfileModel.PluginDefault : setting.Value;
-            plan[field + "_source"] = setting.Source;
-            plan[field + "_apply"] = descriptor.Apply.ToString().ToLowerInvariant();
-            plan[field + "_pending"] = pending ? "true" : "false";
+            restart |= pending && meta.RequiresRestart;
+            plan[meta.CurrentKey] = current.Length == 0 ? ProfileModel.PluginDefault : current;
+            plan[meta.DesiredKey] = setting.Value.Length == 0 ? ProfileModel.PluginDefault : setting.Value;
+            plan[meta.SourceKey] = setting.Source;
+            plan[meta.ApplyKey] = meta.ApplyValue;
+            plan[meta.PendingKey] = pending ? "true" : "false";
         }
         plan["operation_result"] = restart ? "restart_required" : changed ? "live_pending" : "unchanged";
         plan["plan_sha256"] = Digest(plan);
