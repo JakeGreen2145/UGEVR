@@ -9,14 +9,13 @@ namespace Ugevr
     internal sealed class HighDefinitionCameraPass : IDisposable
     {
         static readonly object BoxedTrue = true;
-        readonly PropertyInfo current,custom;
-        readonly MethodInfo addBegin,removeBegin,addEnd,removeEnd;
-        readonly object[] beginArg,endArg;
+        readonly PropertyInfo current;
+        readonly Func<object,bool> getCustom;
+        readonly Action addBegin,removeBegin,addEnd,removeEnd;
         readonly Type additional;
-        readonly MethodInfo copy;
+        readonly Action<object,object> copyTo;
         readonly FieldInfo persistent,dynamicResolution,passthrough,antialiasing;
         readonly object taaMode,noneMode;
-        readonly object[] copyArgs=new object[1];
         readonly FieldInfo[] extra;
         readonly Camera[] eyes=new Camera[2];
         readonly Component[] eyeAdditional=new Component[2];
@@ -42,26 +41,24 @@ namespace Ugevr
             var end=manager.GetEvent("endCameraRendering");
             var onBegin=Bind(begin,"Begin");
             var onEnd=Bind(end,"End");
-            addBegin=begin.GetAddMethod();
-            removeBegin=begin.GetRemoveMethod();
-            addEnd=end.GetAddMethod();
-            removeEnd=end.GetRemoveMethod();
-            beginArg=new object[]{onBegin};
-            endArg=new object[]{onEnd};
+            SrpReflection.BindStaticEvent(begin,onBegin,out addBegin,out removeBegin);
+            SrpReflection.BindStaticEvent(end,onEnd,out addEnd,out removeEnd);
             additional=Type.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData, Unity.RenderPipelines.HighDefinition.Runtime",true);
-            copy=additional.GetMethod("CopyTo",new[]{additional});
+            var copy=additional.GetMethod("CopyTo",new[]{additional});
             persistent=Field("hasPersistentHistory");
             dynamicResolution=Field("allowDynamicResolution");
             passthrough=Field("fullscreenPassthrough");
             antialiasing=Field("antialiasing");
             taaMode=Enum.Parse(antialiasing.FieldType,"TemporalAntialiasing");
             noneMode=Enum.Parse(antialiasing.FieldType,"None");
-            custom=additional.GetProperty("hasCustomRender");
+            var custom=additional.GetProperty("hasCustomRender");
             // HDAdditionalCameraData.CopyTo omits these settings in 7.7.1.
             extra=new[]{Field("taaSharpenStrength"),Field("stopNaNs"),Field("SMAAQuality"),Field("flipYMode"),
                         Field("invertFaceCulling"),Field("probeLayerMask")};
             if(current==null || copy==null || custom==null)
                 throw new InvalidOperationException("Missing HDRP camera or pipeline settings.");
+            copyTo=SrpReflection.BindSameTypeAction(additional,copy);
+            getCustom=SrpReflection.BindGetter<bool>(additional,custom);
         }
 
         FieldInfo Field(string name)
@@ -200,7 +197,7 @@ namespace Ugevr
                 var data=(owner==source && ownerAdditional!=null)?ownerAdditional:source.GetComponent(additional);
                 var mode=data==null?null:antialiasing.GetValue(data);
                 bool taa=Equals(mode,taaMode);
-                if(data==null || (bool)custom.GetValue(data,null) || (bool)dynamicResolution.GetValue(data) ||
+                if(data==null || getCustom(data) || (bool)dynamicResolution.GetValue(data) ||
                    (bool)passthrough.GetValue(data) || (!taa && !Equals(mode,noneMode)))
                     throw new InvalidOperationException("HDRP requires standard HD camera data with None or TAA and without dynamic resolution or passthrough.");
                 if(owner!=source || !ReferenceEquals(asset,pipeline) || usingTaa!=taa ||
@@ -230,9 +227,7 @@ namespace Ugevr
                 camera.projectionMatrix=projection=source.projectionMatrix;
                 camera.ResetCullingMatrix();
                 var hd=eyeAdditional[eye]!=null?eyeAdditional[eye]:camera.GetComponent(additional);
-                copyArgs[0]=hd;
-                try { copy.Invoke(data,copyArgs); }
-                finally { copyArgs[0]=null; }
+                copyTo(data,hd);
                 for(int i=0;i<extra.Length;i++)
                 {
                     var field=extra[i];
@@ -241,14 +236,14 @@ namespace Ugevr
                 persistent.SetValue(hd,BoxedTrue);
                 if(taa && ResetHistoryOnFrameGap) temporal.Prepare(camera,eye);
                 phase=0; changed=false; evidence=sample;
-                addBegin.Invoke(null,beginArg);
+                addBegin();
                 try
                 {
-                    addEnd.Invoke(null,endArg);
+                    addEnd();
                     try { camera.Render(); }
-                    finally { removeEnd.Invoke(null,endArg); }
+                    finally { removeEnd(); }
                 }
-                finally { removeBegin.Invoke(null,beginArg); }
+                finally { removeBegin(); }
                 if(changed || phase!=2 || !Matches(camera))
                     throw new InvalidOperationException("HDRP eye camera callbacks missing, nested or changed during render.");
                 if(taa) temporal.Check(camera,eye);

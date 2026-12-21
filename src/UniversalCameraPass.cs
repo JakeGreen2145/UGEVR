@@ -10,10 +10,10 @@ namespace Ugevr
     internal sealed class UniversalCameraPass
     {
         readonly PropertyInfo current;
-        readonly MethodInfo addBegin,removeBegin,addEnd,removeEnd;
-        readonly object[] beginArg,endArg;
+        readonly Action addBegin,removeBegin,addEnd,removeEnd;
         readonly Type additional;
-        readonly PropertyInfo renderType,stack,post,clearDepth;
+        readonly PropertyInfo renderType,stack;
+        readonly Func<object,bool> getPost,getClearDepth;
         readonly object baseRenderType,overlayRenderType;
         Camera overlay;
         CameraState overlayState;
@@ -37,19 +37,17 @@ namespace Ugevr
             var end=manager.GetEvent("endCameraRendering");
             var onBegin=Bind(begin,"Begin");
             var onEnd=Bind(end,"End");
-            addBegin=begin.GetAddMethod();
-            removeBegin=begin.GetRemoveMethod();
-            addEnd=end.GetAddMethod();
-            removeEnd=end.GetRemoveMethod();
-            beginArg=new object[]{onBegin};
-            endArg=new object[]{onEnd};
+            SrpReflection.BindStaticEvent(begin,onBegin,out addBegin,out removeBegin);
+            SrpReflection.BindStaticEvent(end,onEnd,out addEnd,out removeEnd);
             additional=Type.GetType("UnityEngine.Rendering.Universal.UniversalAdditionalCameraData, Unity.RenderPipelines.Universal.Runtime",true);
             renderType=additional.GetProperty("renderType");
             stack=additional.GetProperty("cameraStack");
-            clearDepth=additional.GetProperty("clearDepth");
-            post=additional.GetProperty("renderPostProcessing");
+            var clearDepth=additional.GetProperty("clearDepth");
+            var post=additional.GetProperty("renderPostProcessing");
             if(current==null || renderType==null || stack==null || post==null)
                 throw new InvalidOperationException("Missing URP camera or pipeline settings.");
+            getPost=SrpReflection.BindGetter<bool>(additional,post);
+            if(clearDepth!=null) getClearDepth=SrpReflection.BindGetter<bool>(additional,clearDepth);
             baseRenderType=Enum.Parse(renderType.PropertyType,"Base");
             overlayRenderType=Enum.Parse(renderType.PropertyType,"Overlay");
         }
@@ -69,14 +67,14 @@ namespace Ugevr
         {
             var data=selected.GetComponent(additional);
             if(data==null) return ReferenceEquals(child,null);
-            if(!Equals(renderType.GetValue(data,null),baseRenderType) || (bool)post.GetValue(data,null) ||
+            if(!Equals(renderType.GetValue(data,null),baseRenderType) || getPost(data) ||
                !(stack.GetValue(data,null) is IList cameras)) return false;
             if(ReferenceEquals(child,null)) return cameras.Count==0;
             if(child==null || cameras.Count!=1 || !ReferenceEquals(cameras[0],child) ||
-               !ViewmodelPass.Compatible(selected,child) || clearDepth==null) return false;
+               !ViewmodelPass.Compatible(selected,child) || getClearDepth==null) return false;
             var extra=child.GetComponent(additional);
             return extra!=null && Equals(renderType.GetValue(extra,null),overlayRenderType) &&
-                   (bool)clearDepth.GetValue(extra,null) && !(bool)post.GetValue(extra,null);
+                   getClearDepth(extra) && !getPost(extra);
         }
 
         void Begin<T>(T context,Camera rendering) { Observe(rendering,0); }
@@ -164,14 +162,14 @@ namespace Ugevr
                 asset=pipeline; camera=selected; target=selected.targetTexture;
                 view=selected.worldToCameraMatrix; projection=selected.projectionMatrix;
                 evidence=sample; changed=false; phase=0;
-                addBegin.Invoke(null,beginArg);
+                addBegin();
                 try
                 {
-                    addEnd.Invoke(null,endArg);
+                    addEnd();
                     try { camera.Render(); }
-                    finally { removeEnd.Invoke(null,endArg); }
+                    finally { removeEnd(); }
                 }
-                finally { removeBegin.Invoke(null,beginArg); }
+                finally { removeBegin(); }
                 if(changed || phase!=(child==null?2:4) || !Matches() || !Eligible(selected,child))
                     throw new InvalidOperationException("URP eye camera callbacks missing, nested or changed during render.");
             }
