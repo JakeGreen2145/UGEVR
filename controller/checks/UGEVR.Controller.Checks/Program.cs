@@ -220,6 +220,12 @@ async Task CheckQuickProfile()
         (await Request("apply", review[1])) is ["restart_required"] &&
         (await Request("slot-next", review[1])) is ["restart_required"] &&
         (await Request("scale-up", review[1])) is ["restart_required"], "refuse the entire mixed plan and preserve the live values");
+    Require((await Save("Rendering.EyeNearClipLimitMeters", "0.05", "5")).Code == 0, "stage saved near clip");
+    var restart = await Request("restart", "-");
+    Require(restart is ["restart", "restart_required", "auto", "auto", "plugin", "0.05",
+        "25,0,0", "50,0,0", "0,0,0", "0,0,0", "0,0,0", "0,0,0"], "review the five loaded and saved restart fields");
+    Require(Field((await Cli("status", "--session-dir", launched.Directory)).Output, "last_command_revision", "5"),
+        "restart review does not issue a live command");
     await Cli("stop", "--session-dir", launched.Directory, "--force", "true", "--timeout-seconds", "3");
 }
 

@@ -5,6 +5,8 @@ namespace UGEVR.Controller;
 internal static partial class Program
 {
     static readonly string[] QuickFields = ["Tracking_RetainGamePitchAndRoll", "Tracking_UnitsPerMeter", "Tracking_CameraSlot"];
+    static readonly string[] QuickRestartFields = ["render_scale", "eye_near_clip_limit_meters",
+        "Tracking_CameraPreset1", "Tracking_CameraPreset2", "Tracking_CameraPreset3"];
     const float QuickScaleMinimum = .1f, QuickScaleMaximum = 10f;
 
     static Options? QuickProfileOptions(Options launch, string directory, Dictionary<string, string> session)
@@ -29,8 +31,8 @@ internal static partial class Program
             request = File.ReadAllText(path).Split('|');
             if (request.Length != 4 || request[0] != session["run_id"] ||
                 !Guid.TryParseExact(request[1], "N", out _) ||
-                request[2] is not ("review" or "apply" or "toggle" or "save" or "scale-up" or "scale-down" or "slot-next") ||
-                (request[2] == "review" ? request[3] != "-" : !ProfileStore.ValidHash(request[3]))) return;
+                request[2] is not ("review" or "restart" or "apply" or "toggle" or "save" or "scale-up" or "scale-down" or "slot-next") ||
+                (request[2] is "review" or "restart" ? request[3] != "-" : !ProfileStore.ValidHash(request[3]))) return;
             // Consume before attempting either mutation. A failure is never replayed automatically.
             expired = DateTime.UtcNow - info.LastWriteTimeUtc > TimeSpan.FromSeconds(5);
             File.Delete(path);
@@ -51,6 +53,11 @@ internal static partial class Program
             if (request[2] == "review")
             {
                 response = string.Join('|', new[] { result, digest }.Concat(current).Concat(saved));
+            }
+            else if (request[2] == "restart")
+            {
+                response = string.Join('|', new[] { "restart", result }.Concat(QuickRestartFields.SelectMany(
+                    field => new[] { profile["current_" + field], profile["desired_" + field] })));
             }
             else if (request[3] != digest) response = "stale";
             else if (result == "restart_required") response = result;
