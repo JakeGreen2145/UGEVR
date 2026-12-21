@@ -1,4 +1,5 @@
-﻿#if WINDOWS
+#if WINDOWS
+using System.ComponentModel;
 using System.Drawing;
 using System.Text.Json;
 using System.Windows.Forms;
@@ -82,6 +83,10 @@ internal static partial class Program
                 tile.Tag = summary;
                 ShowGame(path, summary);
                 tile.Focus();
+            }
+            catch (Win32Exception)
+            {
+                if (!IsDisposed) status.Text = "Could not start the controller. Check that .NET 10 is installed and dotnet is available on PATH.";
             }
             catch (Exception error) when (error is IOException or JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
             {
