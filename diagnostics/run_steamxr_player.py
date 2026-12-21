@@ -3,6 +3,8 @@
 import argparse
 import hashlib
 import json
+import math
+import re
 import os
 from pathlib import Path
 import stat
@@ -19,6 +21,20 @@ def ordinary(path, *, directory=False):
                 for part in (*path.parents, path)), "redirected fixture input")
     require(path.is_dir() if directory else path.is_file() and path.stat().st_nlink == 1,
             "unexpected fixture path type")
+
+
+def component_passed(receipt, log):
+    if (receipt.get("pose") is not True or receipt.get("recenter") is not True
+            or receipt.get("stereoMirrorVerified") is not False or receipt.get("sample_count") != 89
+            or receipt.get("basis") != "OpenXR predicted display cadence"):
+        return False
+    timings = [receipt.get(key) for key in ("avg_ms", "p50_ms", "p95_ms", "p99_ms", "fps")]
+    return (all(type(value) in (int, float) and math.isfinite(value) and value > 0 for value in timings)
+            and timings[1] <= timings[2] <= timings[3]
+            and math.isclose(timings[4], 1000 / timings[0], rel_tol=1e-8)
+            and re.findall(r"^UGEVR_STEAMXR submit frame=([0-9]+) ", log, re.MULTILINE)
+            == [str(index) for index in range(1, 91)]
+            and log.count("UGEVR_STEAMXR DRAINED submission and input telemetry; mirror not verified") == 1)
 
 
 def main():
@@ -76,8 +92,10 @@ def main():
     metrics = args.audit / "metrics.json"
     if status == 0 and metrics.is_file():
         receipt = json.loads(metrics.read_text(encoding="utf-8"))
-        print(json.dumps({"componentPassed": True, "matrixQualified": False, "metrics": receipt}))
-    return status
+        passed = component_passed(receipt, (args.audit / "player.log").read_text(encoding="utf-8", errors="replace"))
+        print(json.dumps({"componentPassed": passed, "matrixQualified": False, "metrics": receipt}))
+        return 0 if passed else 2
+    return status or 2
 
 
 if __name__ == "__main__":

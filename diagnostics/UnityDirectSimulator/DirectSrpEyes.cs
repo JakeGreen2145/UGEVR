@@ -97,13 +97,32 @@ internal sealed class DirectSrpEyes
         Require(UgevrDirectEnableSrp(), "native typed SRP mode");
     }
 
+    [DllImport(Plugin, ExactSpelling = true)]
+    static extern int UgevrSteamXREyeFormat();
+
+    ulong lastSteamFrame;
+
+    GraphicsFormat EyeFormat()
+    {
+        if (!steamXR) return GraphicsFormat.B8G8R8A8_UNorm;
+        switch (UgevrSteamXREyeFormat())
+        {
+            case 28: return GraphicsFormat.R8G8B8A8_UNorm;
+            case 29: return GraphicsFormat.R8G8B8A8_SRGB;
+            case 87: return GraphicsFormat.B8G8R8A8_UNorm;
+            case 91: return GraphicsFormat.B8G8R8A8_SRGB;
+            default: throw new InvalidOperationException("Unrecognized negotiated D3D11 eye format");
+        }
+    }
+
     internal bool Queue(uint generation, uint sequence)
     {
         Prediction prediction;
         try
         {
             Require(UgevrDirectReadPrediction(out prediction) && prediction.Frame.Generation == generation &&
-                prediction.Frame.Number == sequence && prediction.Frame.DisplayTime > 0 &&
+                (steamXR ? prediction.Frame.Number > lastSteamFrame : prediction.Frame.Number == sequence) &&
+                prediction.Frame.DisplayTime > 0 &&
                 prediction.Width >= 128 && prediction.Width <= 2048 &&
                 prediction.Height >= 128 && prediction.Height <= 2048, "exact native prediction");
             var center = (ToUnity(prediction.Left.Position) + ToUnity(prediction.Right.Position)) * 0.5f;
@@ -117,12 +136,14 @@ internal sealed class DirectSrpEyes
             }
             points[0] = center + new Vector3(0, 0.13f, 0.6f);
             points[1] = center + new Vector3(0, -0.52f, 2.4f);
-            Render(prediction.Left, prediction, 0);
-            Render(prediction.Right, prediction, 1);
+            var format = EyeFormat();
+            Render(prediction.Left, prediction, 0, format);
+            Render(prediction.Right, prediction, 1, format);
             var left = targets[0].GetNativeTexturePtr();
             var right = targets[1].GetNativeTexturePtr();
             Require(left != IntPtr.Zero && right != IntPtr.Zero && left != right &&
                 UgevrDirectQueueSrpPair(ref prediction.Frame, left, right), "exact render pair accepted");
+            if (steamXR) lastSteamFrame = prediction.Frame.Number;
             return true;
         }
         catch (Exception error)
@@ -135,26 +156,25 @@ internal sealed class DirectSrpEyes
         }
     }
 
-    void Render(Eye eye, Prediction prediction, int index)
+    void Render(Eye eye, Prediction prediction, int index, GraphicsFormat format)
     {
         var camera = cameras[index];
         if (!targets[index])
         {
             var desc = new RenderTextureDescriptor((int)prediction.Width, (int)prediction.Height)
             {
-                graphicsFormat = GraphicsFormat.B8G8R8A8_UNorm,
+                graphicsFormat = format,
                 depthBufferBits = 24,
                 msaaSamples = 1,
                 useMipMap = false,
                 autoGenerateMips = false
             };
             targets[index] = new RenderTexture(desc);
-            Require(targets[index].Create(), "typed BGRA8 camera target");
+            Require(targets[index].Create(), "typed negotiated camera target");
         }
         var target = targets[index];
         Require(target.width == prediction.Width && target.height == prediction.Height &&
-            target.graphicsFormat == GraphicsFormat.B8G8R8A8_UNorm && target.antiAliasing == 1 &&
-            !target.sRGB, "actual single-sample linear BGRA8 target");
+            target.graphicsFormat == format && target.antiAliasing == 1, "actual single-sample negotiated target");
         var rotation = eye.Rotation;
         camera.transform.SetPositionAndRotation(ToUnity(eye.Position),
             new Quaternion(-rotation.x, -rotation.y, rotation.z, rotation.w));

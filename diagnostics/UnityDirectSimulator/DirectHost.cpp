@@ -396,17 +396,18 @@ bool OpenGraph() {
         renderer.height = status.height;
         if (status.width < 128 || status.width > 2048 || status.height < 128 || status.height > 2048) return false;
     }
-    const auto requestedFormat = steamXR && !srp ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_B8G8R8A8_UNORM;
+    const auto requestedFormat = steamXR ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_B8G8R8A8_UNORM;
     if (!instance->CreateSession(device.Get(), requestedFormat)) {
         const auto* failure = instance->Session();
         return InitRefused(failure ? SessionFailureCall(failure->reason) : "CreateSession",
                            failure ? failure->failure.value_or(XR_ERROR_RUNTIME_FAILURE) : XR_ERROR_RUNTIME_FAILURE);
     }
-    if (steamXR && !srp) DirectSimulatorAccess::AllowRuntimeSharedColorCopy(*instance);
+    if (steamXR) DirectSimulatorAccess::AllowRuntimeSharedColorCopy(*instance);
     const auto selectedFormat = DirectSimulatorAccess::Stereo(*instance).format;
     if (!srp && !renderer.Create(device.Get(), status.width, status.height, selectedFormat))
         return InitRefused("D3D11 eye target creation", XR_SUCCESS, 0, renderer.createResult);
-    if (steamXR && !instance->AttachInput(std::make_unique<Actions>(get, ActionMailbox::Receive, &actions))) {
+    if (steamXR && !instance->AttachInput(std::make_unique<Actions>(get, ActionMailbox::Receive, &actions,
+        ActionBindings{}, ActionScope::RightTrigger))) {
         const auto* failure = instance->Session();
         return InitRefused("OpenXR action attachment",
                            failure ? failure->inputFailure.value_or(XR_ERROR_RUNTIME_FAILURE) : XR_ERROR_RUNTIME_FAILURE);
@@ -466,7 +467,7 @@ Result Run(Result result) {
             if (frame.protocol.outcome == Outcome::Skipped && frame.protocol.end == XR_SUCCESS) (void)Close(result);
             return result;
         }
-        result = ScoreFrame(result, frame, prediction.frame.number);
+        result = ScoreFrame(result, frame, steamXR ? result.sequence + 1 : prediction.frame.number);
         if (!result.failure) {
             pair.left.Reset();
             pair.right.Reset();
@@ -499,7 +500,7 @@ Result Run(Result result) {
     const auto state = session ? session->state : XR_SESSION_STATE_UNKNOWN;
     const bool focused = state == XR_SESSION_STATE_FOCUSED;
     // After xrBeginSession the runtime may need frame traffic before granting focus.
-    const bool warmup = steamXR && !srp && (state == XR_SESSION_STATE_READY ||
+    const bool warmup = steamXR && (state == XR_SESSION_STATE_READY ||
         state == XR_SESSION_STATE_SYNCHRONIZED || state == XR_SESSION_STATE_VISIBLE);
     if (!polled || !session || session->restart != Restart::None || session->failure ||
         (!focused && !warmup) || !generation || generation > 2) {
@@ -512,9 +513,14 @@ Result Run(Result result) {
     }
     const auto number = result.sequence + 1;
     renderer.sequence = static_cast<unsigned>((generation - 1) * frameCount + number);
-    if (srp) {
+    const auto attempt = steamXR ? ++steamAttempt : number;
+    if (srp && !warmup) {
         std::array<XrView, 2> views{};
-        const auto report = DirectSimulatorAccess::Predict(*instance, generation, number, views);
+        const auto report = DirectSimulatorAccess::Predict(*instance, generation, attempt, views);
+        if (steamXR && report.outcome == Outcome::Skipped && report.end == XR_SUCCESS) {
+            result.phase = 5;
+            return result;
+        }
         if (report.outcome != Outcome::Predicted) {
             result.failure = 9;
             return result;
@@ -532,9 +538,8 @@ Result Run(Result result) {
         return result;
     }
     steamWarmup = warmup;
-    const auto attempt = steamXR ? ++steamAttempt : number;
     StereoReport frame{};
-    if (warmup && state != XR_SESSION_STATE_VISIBLE) {
+    if (warmup && (srp || state != XR_SESSION_STATE_VISIBLE)) {
         // Establish the frame loop before borrowing any swapchain image.
         std::array<XrView, 2> views{};
         auto report = DirectSimulatorAccess::Predict(*instance, generation, attempt, views);
@@ -734,6 +739,12 @@ DIRECT bool UgevrDirectEnableSrp() {
     std::lock_guard lock(gate);
     if (!configured || pending || running || issuer || srp || observerMode) return false;
     return srp = true;
+}
+
+DIRECT int32_t UgevrSteamXREyeFormat() {
+    std::lock_guard lock(gate);
+    if (!steamXR || !srp || running || pending || !havePrediction) return DXGI_FORMAT_UNKNOWN;
+    return DirectSimulatorAccess::Stereo(*instance).format;
 }
 
 DIRECT bool UgevrDirectReadPrediction(Prediction* output) {

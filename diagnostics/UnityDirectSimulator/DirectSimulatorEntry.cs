@@ -365,6 +365,7 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
         {
             WriteSteamCommand("hands.txt", GetTickCount64().ToString(CultureInfo.InvariantCulture) + " 600 0 0 0 0 1 0 0");
             commandedHand = true;
+            Debug.Log("UGEVR_STEAMXR right trigger pulse issued");
         }
         sequence = result.Sequence;
         if (previousDisplay != 0) displayIntervals.Add((result.Time - previousDisplay) / 1000000.0);

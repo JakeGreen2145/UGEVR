@@ -25,14 +25,17 @@ struct ActionPair {
 
 // A callback borrows one complete pair, or receives nullptr once to cancel a
 // previously published stream. Copy synchronously. Never enter OpenXR from it.
+enum class ActionScope { FullPair, RightTrigger };
+
 class Actions final : public SessionInput {
 public:
     using Publish = void (*)(const ActionPair*, InputState);
     using Deliver = void (*)(void*, const ActionPair*, InputState);
     Actions(PFN_xrGetInstanceProcAddr resolve, Publish publish, ActionBindings plan = {}) noexcept
         : bindings(plan), get(resolve), send(publish) {}
-    Actions(PFN_xrGetInstanceProcAddr resolve, Deliver callback, void* owner, ActionBindings plan = {}) noexcept
-        : bindings(plan), get(resolve), deliver(callback), context(owner) {}
+    Actions(PFN_xrGetInstanceProcAddr resolve, Deliver callback, void* owner, ActionBindings plan = {},
+            ActionScope scope = ActionScope::FullPair) noexcept
+        : bindings(plan), scope(scope), get(resolve), deliver(callback), context(owner) {}
     Actions(const Actions&) = delete;
     Actions& operator=(const Actions&) = delete;
     ~Actions() override { Close(); }
@@ -49,6 +52,7 @@ private:
     XrResult Read(ActionPair&) noexcept;
     void Reset(InputState) noexcept;
     const ActionBindings bindings;
+    const ActionScope scope = ActionScope::FullPair;
     PFN_xrGetInstanceProcAddr get;
     void Notify(const ActionPair* pair) noexcept {
         if (deliver) deliver(context, pair, state);

@@ -258,6 +258,11 @@ TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* lef
                 return TransferResult::UnsupportedLayout;
             if (texture == left) leftFormat = desc.Format;
             if (desc.Format != leftFormat) return TransferResult::FormatMismatch;
+        } else if (runtimeSharedColorCopy && negotiated != DXGI_FORMAT_UNKNOWN &&
+                   MatchesStorage(desc.Format, negotiated)) {
+            // SteamXR SRP validates the actual typed Unity view before putting
+            // its texture into custody; the allocation may be typeless.
+            desc.Format = negotiated;
         } else if (!SupportedColor(desc.Format)) {
             return TransferResult::UnsupportedFormat;
         }

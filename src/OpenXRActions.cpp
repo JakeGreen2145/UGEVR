@@ -91,13 +91,15 @@ XrResult Actions::Setup(XrInstance instance) noexcept {
     const char* names[] = {"stick", "trigger", "squeeze", "primary", "aim", "grip"};
     constexpr XrActionType types[] = {XR_ACTION_TYPE_VECTOR2F_INPUT, XR_ACTION_TYPE_FLOAT_INPUT,
         XR_ACTION_TYPE_FLOAT_INPUT, XR_ACTION_TYPE_BOOLEAN_INPUT, XR_ACTION_TYPE_POSE_INPUT, XR_ACTION_TYPE_POSE_INPUT};
+    const bool triggerOnly = scope == ActionScope::RightTrigger;
     for (int k = 0; k < Count; ++k) {
+        if (triggerOnly && k != Trigger) continue;
         XrActionCreateInfo action{XR_TYPE_ACTION_CREATE_INFO};
         strcpy_s(action.actionName, names[k]);
         strcpy_s(action.localizedActionName, names[k]);
         action.actionType = types[k];
-        action.countSubactionPaths = 2;
-        action.subactionPaths = users;
+        action.countSubactionPaths = triggerOnly ? 1 : 2;
+        action.subactionPaths = triggerOnly ? users + 1 : users;
         XR_INPUT(create(set, &action, &actions[k]));
     }
     const char* paths[] = {"/interaction_profiles/oculus/touch_controller", "/interaction_profiles/valve/index_controller"};
@@ -106,7 +108,9 @@ XrResult Actions::Setup(XrInstance instance) noexcept {
         XR_INPUT(path(instance, paths[p], &profiles[p]));
         const auto flags = p == 0 ? bindings.touch : bindings.index;
         XrActionSuggestedBinding suggested[2 * Count]{};
+        uint32_t count = 0;
         for (int h = 0; h < 2; ++h) for (int k = 0; k < Count; ++k) {
+            if (triggerOnly && (h != 1 || k != Trigger)) continue;
             const char* component = inputs[k];
             if (k == Primary) {
                 const bool alternate = (flags & (1u << h)) != 0;
@@ -117,18 +121,18 @@ XrResult Actions::Setup(XrInstance instance) noexcept {
             }
             char full[XR_MAX_PATH_LENGTH]{};
             sprintf_s(full, "%s/input/%s", hands[h], component);
-            auto& binding = suggested[h * Count + k];
+            auto& binding = suggested[count++];
             binding.action = actions[k];
             XR_INPUT(path(instance, full, &binding.binding));
         }
         XrInteractionProfileSuggestedBinding suggestion{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING,
-            nullptr, profiles[p], 2 * Count, suggested};
+            nullptr, profiles[p], count, suggested};
         const auto result = suggest(instance, &suggestion);
         if (result == XR_ERROR_PATH_UNSUPPORTED) profiles[p] = XR_NULL_PATH;
         else if (result != XR_SUCCESS) return result;
     }
     if (!profiles[0] && !profiles[1]) return XR_ERROR_PATH_UNSUPPORTED;
-    for (int h = 0; h < 2; ++h) for (int k = 0; k < 2; ++k) {
+    if (!triggerOnly) for (int h = 0; h < 2; ++h) for (int k = 0; k < 2; ++k) {
         XrActionSpaceCreateInfo space{XR_TYPE_ACTION_SPACE_CREATE_INFO, nullptr, actions[Aim + k],
             users[h], {{0,0,0,1}, {0,0,0}}};
         XrSpace createdSpace{};
@@ -144,6 +148,20 @@ XrResult Actions::Read(ActionPair& pair) noexcept {
     XrActiveActionSet active{set, XR_NULL_PATH};
     XrActionsSyncInfo info{XR_TYPE_ACTIONS_SYNC_INFO, nullptr, 1, &active};
     XR_INPUT(sync(session, &info));
+    if (scope == ActionScope::RightTrigger) {
+        XrActionStateGetInfo query{XR_TYPE_ACTION_STATE_GET_INFO, nullptr, actions[Trigger], users[1]};
+        XrActionStateFloat trigger{XR_TYPE_ACTION_STATE_FLOAT};
+        XR_INPUT(scalar(session, &query, &trigger));
+        if (!trigger.isActive) return XR_SESSION_NOT_FOCUSED;
+        if (!(trigger.currentState >= 0 && trigger.currentState <= 1)) {
+            Reset(InputState::Invalid);
+            return XR_SUCCESS;
+        }
+        pair.hands[1].trigger = trigger.currentState;
+        state = InputState::Active;
+        Notify(&pair);
+        return XR_SUCCESS;
+    }
     for (int h = 0; h < 2; ++h) {
         XrInteractionProfileState selected{XR_TYPE_INTERACTION_PROFILE_STATE};
         XR_INPUT(profile(session, users[h], &selected));
