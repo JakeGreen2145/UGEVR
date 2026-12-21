@@ -15,7 +15,8 @@ param(
     [switch]$TestTrackingDisable,
     [switch]$ResizeForTiming,
     [string]$DisposableProfileApproval,
-    [string]$DisposableProfileApprovalSha256
+    [string]$DisposableProfileApprovalSha256,
+    [string]$ExpectedTitleComponentsSha256
 )
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/SmokeSaveIsolation.ps1"
@@ -47,6 +48,7 @@ try {
     if (!$owned -or (Get-Process Firewatch,OuterWilds,vrmonitor,vrserver,vrcompositor -ErrorAction SilentlyContinue)) {
         throw 'A game, SteamVR or another scenario is active.'
     }
+    if ($ExpectedTitleComponentsSha256 -cnotmatch "\A[a-f0-9]{64}\z") { throw "An independently approved title component digest is required" }
     Assert-SmokeDisposableProfile -Game $Game -Approval $DisposableProfileApproval -ApprovalSha256 $DisposableProfileApprovalSha256
     $src=(Resolve-Path -LiteralPath "$Fixtures/$Game").ProviderPath
     $Package=(Resolve-Path -LiteralPath $Package).ProviderPath
@@ -67,6 +69,9 @@ try {
     if(!$copy.WaitForExit(300000)){ $copy.Kill(); $copy.WaitForExit(); throw 'Staging timeout' }
     $copy.Refresh()
     if($copy.ExitCode -ge 8 -or !(Test-Path -LiteralPath "$root/$Game.exe")){throw 'Staging failed'}
+    & python -B "$repo/diagnostics/smoke_evidence.py" --verify-fixture $Game $root $ExpectedTitleComponentsSha256
+    if($LASTEXITCODE){throw 'Staged title components differ from approval'}
+    $result.titleComponentsSha256=$ExpectedTitleComponentsSha256
     if($ResizeForTiming){
         $managed=Join-Path $root 'Firewatch_Data\Managed'
         $plugin=Join-Path $root 'BepInEx\plugins\DesktopTimingProbe.dll'
@@ -83,7 +88,7 @@ try {
     $startup=& "$PSScriptRoot/Use-IsolatedTestHeadset.ps1" -SimulateHands -ObservedLayout @headset -TestTrackingLoss:$TestTrackingLoss -TestTrackingPause:$TestTrackingPause -StartMonitorWithSlowShutdown -RefusalBoot $boot
     if (!$boot.Key) { throw 'Missing private boot capability' }
     $startup | Set-Content -LiteralPath "$base/start.log" -Encoding utf8
-    $options=@()
+    $options=@('--expected-title-components',$ExpectedTitleComponentsSha256)
     if($HmdProfile){
         $result.hmdProfile=$HmdProfile.ToLowerInvariant()
         $options+=@('--hmd-profile',$result.hmdProfile)

@@ -422,6 +422,16 @@ With the MVID check enabled, postflight replay took 2.546 s for Firewatch and 1.
 
 ### Launch a short route
 
+The short route requires an independently reviewed title component digest.
+The digest covers the executable, UnityPlayer, global game managers,
+Assembly-CSharp, and UnityEngine.CoreModule. Derive it from the reviewed
+clean fixture using `fingerprint(game_components(root, game))` from
+`diagnostics.smoke_evidence`. The launcher checks the private staged copy
+before simulator startup and the worker checks again before controller launch.
+This is a component identity check. Steam ownership and Cloud isolation
+still require separate proof.
+
+
 Use a dedicated Windows PowerShell process. Close other VR clients and games first.
 Use only the test account with the pinned Firewatch Continue and Outer Wilds
 New Expedition fixtures. Keep Steam Cloud sync and other game launchers idle
@@ -509,7 +519,7 @@ has changed, preserve both trees for inspection.
 Prerequisites include the simulator driver, Release VRProbe, Python 3.12 with the verifier dependencies, PowerShell 7 for deployment, SteamVR, an extracted development distribution and this workstation's configured external bitmap root. The fixtures directory contains Firewatch and OuterWilds subdirectories. Use the same populated controller storage root as the verified launch. Run only the affected game.
 
 ```powershell
-powershell.exe -NoProfile -File scripts/Invoke-SimulatedSmoke.ps1 -Game Firewatch -Fixtures X:/Projects/UnityVRInjector/test-games -Package dist/UGEVR-smoke130 -Store evidence/matrix129/store -DisposableProfileApproval X:/private/approval.json -DisposableProfileApprovalSha256 <approved-sha256>
+powershell.exe -NoProfile -File scripts/Invoke-SimulatedSmoke.ps1 -Game Firewatch -Fixtures X:/Projects/UnityVRInjector/test-games -Package dist/UGEVR-smoke130 -Store evidence/matrix129/store -DisposableProfileApproval X:/private/approval.json -DisposableProfileApprovalSha256 <approved-sha256> -ExpectedTitleComponentsSha256 <approved-components-sha256>
 ```
 
 The total Python worker deadline defaults to 600 seconds. Set `-WorkerTimeoutSeconds` to 1–86400 to change it. The clock includes imports, gameplay and audits. Staging, simulator startup and final PowerShell cleanup are measured separately in the overall elapsed time.

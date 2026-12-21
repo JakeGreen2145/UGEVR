@@ -12,7 +12,7 @@ import yaml
 
 if __package__:
     from . import hmd_profiles, smoke_saves
-    from .smoke_evidence import STANDARD_SWITCHES, evidence_identity, game_components
+    from .smoke_evidence import STANDARD_SWITCHES, evidence_identity, verify_game_components
     from .smoke_scenarios import (check_input_lifecycle, firewatch, outer_wilds, player_shutdown,
                                  require, verify_shutdown, verify_submissions)
     from .verify_firewatch_panel import check as check_panel
@@ -20,7 +20,7 @@ if __package__:
     from .verify_simulated_launches import verify_restored_payload
 else:
     import hmd_profiles, smoke_saves
-    from smoke_evidence import STANDARD_SWITCHES, evidence_identity, game_components
+    from smoke_evidence import STANDARD_SWITCHES, evidence_identity, verify_game_components
     from smoke_scenarios import (check_input_lifecycle, firewatch, outer_wilds, player_shutdown,
                                  require, verify_shutdown, verify_submissions)
     from verify_firewatch_panel import check as check_panel
@@ -120,8 +120,10 @@ def desktop_size(folder, resized):
 class Smoke:
     def __init__(self, game, base, package, store, pause_comparison=False, measure_timing=False,
                  resize_for_timing=False, test_tracking_loss=False, test_tracking_pause=False, test_tracking_f8=False,
-                 test_tracking_disable=False, observe_outer_aa=False, hmd_profile=None, driver_admission=None):
+                 test_tracking_disable=False, observe_outer_aa=False, hmd_profile=None, driver_admission=None,
+                 expected_title_components=None):
         self.driver_admission = driver_admission
+        self.expected_title_components = expected_title_components
         self.launch_attempted = False
         self.hmd_profile = hmd_profile
         require(not observe_outer_aa or game == "OuterWilds", "Anti-aliasing observation requires Outer Wilds")
@@ -234,7 +236,7 @@ class Smoke:
 
     def launch(self, payload):
         self.stage("fixture identity")
-        components = game_components(self.root, self.game)
+        components = verify_game_components(self.root, self.game, self.expected_title_components)
         args = ["launch", "--game-preset", self.preset, "--game-id", "steam:"+self.app,
                 "--storage-root", self.store, "--wait-for-render", "true", "--exe", self.root/(self.game+".exe"),
                 "--game-root", self.root, "--distribution-root", self.package/"payload",
@@ -424,6 +426,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", choices=GAMES)
     parser.add_argument("--driver-admission", required=True)
+    parser.add_argument("--expected-title-components", required=True)
     parser.add_argument("--hmd-profile", choices=hmd_profiles.IDS)
     parser.add_argument("--pause-comparison", action="store_true")
     parser.add_argument("--measure-timing", action="store_true")

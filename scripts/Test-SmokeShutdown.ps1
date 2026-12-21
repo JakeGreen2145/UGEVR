@@ -52,8 +52,15 @@ function Start-Process($FilePath,$ArgumentList,$WindowStyle,$RedirectStandardOut
 }
 function python {
     $global:LASTEXITCODE=0
+    if ($args[1] -like '*smoke_evidence.py') {
+        if ($args[2] -ne '--verify-fixture' -or $args[3] -ne 'Firewatch' -or
+            $args[4] -ne $root -or $args[5] -cne ('c'*64) -or $case -eq 'wrongtitle') { $global:LASTEXITCODE=1 }
+        return
+    }
     if ($args[0] -like '*hmd_profiles.py') { return '{}' }
     if ($args[0] -notlike '*smoke_watchdog.py') { throw 'Unexpected fixture worker' }
+    $pin=[Array]::IndexOf($args,'--expected-title-components')
+    if ($pin -lt 0 -or $args[$pin+1] -cne ('c'*64)) { throw 'Missing worker title pin' }
     $events.Add('worker')
     [IO.File]::WriteAllText("$base/result.json",(@{passed=$true;restored=$true
         saveIsolation=@{run=$saveRun;isolated=$true;fixture='fake'}} | ConvertTo-Json))
@@ -72,7 +79,7 @@ function Assert-Route($Runner,$Case,$Expected) {
             if ($Case -ne 'noapproval') {
                 $approvalArgs=@{DisposableProfileApproval="$sandbox/approval.json";DisposableProfileApprovalSha256='b'*64}
             }
-            $out=& "$scripts/Invoke-SimulatedSmoke.ps1" -Game Firewatch -Fixtures $sandbox -Package $sandbox -Store $sandbox @approvalArgs
+            $out=& "$scripts/Invoke-SimulatedSmoke.ps1" -Game Firewatch -Fixtures $sandbox -Package $sandbox -Store $sandbox -ExpectedTitleComponentsSha256 $(if ($Case -ne "missingtitle") { "c"*64 }) @approvalArgs
             $report=$out | ConvertFrom-Json
             $failed=!$report.passed
         }
@@ -211,6 +218,8 @@ if ($Runner -eq 'profiles') {
     Assert-Route profiles nopin ''
     Assert-Route profiles pose 'start,Admit,refuse'
     Assert-Route profiles afterpose 'start,Admit,Check,probe'
+    Assert-Route game missingtitle ''
+    Assert-Route game wrongtitle ''
     Assert-Route game noapproval ''
     Assert-Route game badapproval ''
     Assert-Route game save 'start,Admit,prepare,restore,refuse'

@@ -228,6 +228,18 @@ class SmokeChecks(unittest.TestCase):
         self.run_case.folder.mkdir()
         self.run_case.pid = 123
 
+    def test_worker_refuses_changed_title_before_save_access_or_launch(self):
+        run = self.run_case
+        run.expected_title_components = "a" * 64
+        with patch("diagnostics.run_smoke.verify_game_components", side_effect=ValueError("digest mismatch")) as verify, \
+                patch("diagnostics.run_smoke.smoke_saves.account") as account, patch.object(run, "command") as command:
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                run.launch({})
+        verify.assert_called_once_with(run.root, run.game, run.expected_title_components)
+        account.assert_not_called()
+        command.assert_not_called()
+        self.assertFalse(run.launch_attempted)
+
     def test_unknown_title_refuses_confirm(self):
         for fire, size in [(False, 783), (True, 1565)]:
             for eye in [0, 1]:

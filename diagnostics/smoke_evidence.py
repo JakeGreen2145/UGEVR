@@ -2,11 +2,16 @@
 import argparse
 import hashlib
 import json
+from pathlib import Path
 import re
+import stat
+import sys
 
 if __package__:
+    from .smoke_saves import directory, inspect
     from .support_bundle import EVIDENCE, load_report
 else:
+    from smoke_saves import directory, inspect
     from support_bundle import EVIDENCE, load_report
 
 
@@ -14,14 +19,28 @@ def fingerprint(record):
     return hashlib.sha256(json.dumps(record, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def game_components(root, game):
+def game_components(root, game, *, verified_paths=False):
     data = game + "_Data/"
     paths = [game + ".exe", "UnityPlayer.dll", data + "globalgamemanagers",
              data + "Managed/Assembly-CSharp.dll", data + "Managed/UnityEngine.CoreModule.dll"]
     components = {}
     for name in paths:
-        with (root/name).open("rb") as source:
+        path = root / name
+        if verified_paths:
+            directory(path.parent)
+            if not stat.S_ISREG(inspect(path).st_mode):
+                raise ValueError(f"Expected a regular title component: {name}")
+        with path.open("rb") as source:
             components[name] = hashlib.file_digest(source, "sha256").hexdigest()
+    return components
+
+
+def verify_game_components(root, game, expected):
+    if game not in ("Firewatch", "OuterWilds") or not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected):
+        raise ValueError("An independently approved title component digest is required")
+    components = game_components(root, game, verified_paths=True)
+    if fingerprint(components) != expected:
+        raise ValueError("Staged title component digest mismatch")
     return components
 
 
@@ -128,6 +147,18 @@ def compare(reference, candidate):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--verify-fixture"]:
+        parser = argparse.ArgumentParser(description="Verify an approved staged title build")
+        parser.add_argument("--verify-fixture", action="store_true")
+        parser.add_argument("game", choices=("Firewatch", "OuterWilds"))
+        parser.add_argument("root", type=Path)
+        parser.add_argument("digest")
+        args = parser.parse_args()
+        try:
+            verify_game_components(args.root, args.game, args.digest)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+        raise SystemExit(0)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference")
     parser.add_argument("candidate")

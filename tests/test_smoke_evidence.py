@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from diagnostics.smoke_evidence import compare, evidence_identity, game_components
+from diagnostics.smoke_evidence import compare, evidence_identity, fingerprint, game_components, verify_game_components
 
 
 class EvidenceTests(unittest.TestCase):
@@ -27,6 +27,16 @@ class EvidenceTests(unittest.TestCase):
         self.package = dict(manifestSha256="a"*64)
         self.options = dict(pause_comparison=True)
         self.baseline = self.report()
+
+    def test_title_pin_checks_independent_staged_build_bytes(self):
+        components = game_components(self.root, "Firewatch")
+        pin = fingerprint(components)
+        self.assertEqual(verify_game_components(self.root, "Firewatch", pin), components)
+        with self.assertRaisesRegex(ValueError, "independently approved"):
+            verify_game_components(self.root, "Firewatch", None)
+        (self.root / "Firewatch_Data/Managed/Assembly-CSharp.dll").write_bytes(b"different build")
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            verify_game_components(self.root, "Firewatch", pin)
 
     def report(self):
         identity = evidence_identity("Firewatch", game_components(self.root, "Firewatch"), self.package,
