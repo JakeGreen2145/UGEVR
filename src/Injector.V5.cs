@@ -141,6 +141,14 @@ public partial class Injector
         return true;
     }
 
+    Func<bool> CreateV5OwnershipCheck(Camera boundCamera)
+    {
+        return delegate {
+            RequireV5Ownership();
+            return ReferenceEquals(SelectCamera(), boundCamera);
+        };
+    }
+
     void PumpV5Mono()
     {
         if (v5 == null || pumpingXR || drainingXR) return;
@@ -151,10 +159,10 @@ public partial class Injector
             RequireV5Ownership();
             var selected = SelectCamera();
             var previous = v5.Revision;
-            bool retired = v5.Tick(selected, delegate {
-                RequireV5Ownership();
-                return ReferenceEquals(SelectCamera(), selected);
-            });
+            // V5Lease only captures stillOwned when creating its V5CameraBinding.
+            // Keep closure creation in a separate method so C# does not hoist a
+            // display class into PumpV5Mono on steady-state frames.
+            bool retired = v5.Tick(selected, previous != 0 ? null : CreateV5OwnershipCheck(selected));
             if (previous != 0 && v5.Revision != previous)
                 Logger.LogInfo("UGEVR_V5_MONO rebound revision=" + v5.Revision + " pairs=" + v5.Pairs);
             if (v5.Revision != previous)
