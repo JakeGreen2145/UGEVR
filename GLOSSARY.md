@@ -127,3 +127,7 @@ _Avoid_: An assumed Unreal console variable or an automatic fix
 **Support bundle**:
 A reviewed export of selected configuration and diagnostic evidence for reproducing or investigating a game session.
 _Avoid_: Automatic telemetry upload
+
+**Hot reload tier**:
+The scope of interruption a profile or adaptation change requires, from a safe-frame update through a game restart.
+_Avoid_: A claim that a particular game supports the change.

@@ -1,0 +1,33 @@
+namespace UGEVR.Controller;
+
+public enum HotReloadTier { Instant, ComponentReload, VrReinit, GameRestart }
+
+public enum AdaptationChange { Overlay, Hud, InputAdapter, Swapchain, XrSession, EngineBootstrap }
+
+/// <summary>Describes planned lifecycle scope. Runtime support and permission to apply are separate.</summary>
+public static class ProfileHotReload
+{
+    public static HotReloadTier ClassifyProfileSetting(string setting) => setting switch
+    {
+        "Tracking.UnitsPerMeter" or "Tracking.CameraSlot" or "Tracking.RetainGamePitchAndRoll"
+            => HotReloadTier.Instant,
+        "Rendering.RenderScale" => HotReloadTier.VrReinit,
+        "Rendering.EyeNearClipLimitMeters" or "Rendering.Spectator" or "Rendering.PoseCompletionWaitMs" or
+        "Tracking.BaseXHalfLifeMs" or "Tracking.BaseYHalfLifeMs" or "Tracking.BaseZHalfLifeMs" or
+        "Tracking.BaseYawHalfLifeMs" or "Tracking.CameraPreset1" or "Tracking.CameraPreset2" or "Tracking.CameraPreset3"
+            => HotReloadTier.GameRestart,
+        _ => throw new ArgumentException("Unclassified profile setting.", nameof(setting))
+    };
+
+    public static HotReloadTier ClassifyAdaptation(AdaptationChange change) => change switch
+    {
+        AdaptationChange.Overlay or AdaptationChange.Hud or AdaptationChange.InputAdapter => HotReloadTier.ComponentReload,
+        AdaptationChange.Swapchain or AdaptationChange.XrSession => HotReloadTier.VrReinit,
+        AdaptationChange.EngineBootstrap => HotReloadTier.GameRestart,
+        _ => throw new ArgumentOutOfRangeException(nameof(change))
+    };
+
+    public static HotReloadTier[] ClassifySet(IEnumerable<string> profileSettings, IEnumerable<AdaptationChange> adaptationChanges) =>
+        profileSettings.Select(ClassifyProfileSetting).Concat(adaptationChanges.Select(ClassifyAdaptation))
+            .Distinct().Order().ToArray();
+}
