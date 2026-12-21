@@ -46,23 +46,15 @@ internal static partial class Program
                 // Only inspect app-owned session directories. Stop at ambiguity rather than
                 // offering control of an arbitrary session for the same executable.
                 var candidates = new List<(string Directory, Dictionary<string, string> View)>();
-                var directories = Directory.EnumerateDirectories(root).Take(257).ToArray();
-                if (directories.Length > 256) { ShowConnection("Session history exceeds the discovery limit"); return; }
-                foreach (var directory in directories)
+                await foreach (var (directory, saved) in DesktopSessionDiscovery.Find(root, game,
+                    () => IsDisposed || selected != game))
                 {
-                    var receipt = Path.Combine(directory, "session.yaml");
-                    if (!Guid.TryParseExact(Path.GetFileName(directory), "D", out _) || !File.Exists(receipt)) continue;
-                    UGEVR.Controller.ProfileStore.CheckPath(receipt);
-                    var saved = UGEVR.Controller.FlatYaml.Read(receipt);
-                    if (saved.GetValueOrDefault("cleanup_complete") == "true" ||
-                        saved.GetValueOrDefault("profile_game_id") != game.GameId ||
-                        !string.Equals(saved.GetValueOrDefault("executable"), game.Executable, StringComparison.OrdinalIgnoreCase))
-                        continue;
                     var view = await ReadStatus(directory, Identify(saved));
                     if (IsDisposed || selected != game) return;
                     if (view.GetValueOrDefault("cleanup_complete") != "true") candidates.Add((directory, view));
                     if (candidates.Count > 1) break;
                 }
+                if (IsDisposed || selected != game) return;
                 if (candidates.Count != 1)
                 {
                     ShowConnection(candidates.Count == 0 ? "No VR session" : "Multiple sessions for this game");
