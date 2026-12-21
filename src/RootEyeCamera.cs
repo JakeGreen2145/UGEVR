@@ -55,7 +55,7 @@ namespace Ugevr
             try
             {
                 t.SetParent(null, true);
-                if (t.parent != null || !t.position.Equals(world) ||
+                if (t.parent != null || !UnityValue.Same(t.position, world) ||
                     !(Math.Abs(Quaternion.Dot(t.rotation, orientation)) > .999999f) ||
                     !((t.localScale-unit).sqrMagnitude < 1e-10f))
                     throw new InvalidOperationException("Eye changed on detach");
@@ -71,8 +71,8 @@ namespace Ugevr
 
         bool OwnsRoot(Transform t)
         {
-            return t.position.Equals(owned) && t.localRotation.Equals(rootRotation) &&
-                   t.localScale.Equals(rootScale);
+            return UnityValue.Same(t.position, owned) && UnityValue.Same(t.localRotation, rootRotation) &&
+                   UnityValue.Same(t.localScale, rootScale);
         }
 
         public void Dispose()
@@ -96,15 +96,15 @@ namespace Ugevr
             t.SetParent(parent, !ours);
             if (t.parent != parent) throw new InvalidOperationException("Eye parent restoration rejected");
             if (parent.childCount == siblings) t.SetSiblingIndex(sibling);
-            if (!ours || t.parent != parent || !parent.rotation.Equals(parentRotation) ||
-                !t.localRotation.Equals(written) || !t.localPosition.Equals(local) || !t.localScale.Equals(scale))
+            if (!ours || t.parent != parent || !UnityValue.Same(parent.rotation, parentRotation) ||
+                !UnityValue.Same(t.localRotation, written) || !UnityValue.Same(t.localPosition, local) || !UnityValue.Same(t.localScale, scale))
                 throw new InvalidOperationException("Root eye ownership lost");
             // Unity normalizes localRotation on assignment. Replaying the
             // original world setter under the same parent reconstructs the
             // original binary32 local quaternion. Still require exact equality.
-            if (!written.Equals(rotation)) t.rotation = requestedRotation;
+            if (!UnityValue.Same(written, rotation)) t.rotation = requestedRotation;
             if (t.parent != parent || parent.childCount != siblings || t.GetSiblingIndex() != sibling ||
-                !t.localPosition.Equals(local) || !t.localRotation.Equals(rotation) || !t.localScale.Equals(scale))
+                !UnityValue.Same(t.localPosition, local) || !UnityValue.Same(t.localRotation, rotation) || !UnityValue.Same(t.localScale, scale))
                 throw new InvalidOperationException("Root eye restoration mismatch");
         }
     }

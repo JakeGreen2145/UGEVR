@@ -177,6 +177,14 @@ class Program
         RawBitmapStorageChecks.Run(Assert);
         EyeCaptureWriterChecks.Run(Assert);
         EyePositionChecks.Run(Assert);
+        // The Unity 2017 fixture exposes Equals(object) and an approximate operator.
+        var origin = new Vector3(0, 0, 0);
+        var shifted = new Vector3(0.000001f, 0, 0);
+        Assert(origin == shifted && !UnityValue.Same(origin, shifted), "Preserve small position edits");
+        Assert(UnityValue.Same(origin, new Vector3(0, 0, 0)), "Exact position equality");
+        var identity = new Quaternion(0, 0, 0, 1);
+        var rotated = new Quaternion(0, 0.000001f, 0, 1);
+        Assert(identity == rotated && !UnityValue.Same(identity, rotated), "Preserve small rotation edits");
         RootEyeChecks.Run(Assert);
         var legacySize=new EyeTargetSize(2400,1800,"auto",4096);
         Assert(legacySize.Width==1400 && legacySize.Height==1050,"Automatic sizing preserves legacy cap and aspect");

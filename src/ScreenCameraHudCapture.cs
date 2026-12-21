@@ -45,7 +45,7 @@ namespace Ugevr
                 {
                     camera.Render();
                     if (Camera.current!=null || !tree.SetEquals(Validate()) ||
-                        !camera.worldToCameraMatrix.Equals(view) || !camera.projectionMatrix.Equals(projection) ||
+                        !UnityValue.Same(camera.worldToCameraMatrix, view) || !UnityValue.Same(camera.projectionMatrix, projection) ||
                         canvas.planeDistance!=plane || camera.targetDisplay!=display)
                         throw new InvalidOperationException("HUD camera context or hierarchy changed during capture.");
                 }
@@ -66,8 +66,8 @@ namespace Ugevr
                 camera.enabled || !camera.gameObject.activeInHierarchy ||
                 camera.stereoTargetEye!=StereoTargetEyeMask.None ||
                 camera.targetTexture!=target || camera.cullingMask!=(1<<layer) ||
-                camera.clearFlags!=CameraClearFlags.Color || !camera.backgroundColor.Equals(Color.clear) ||
-                !camera.rect.Equals(new Rect(0,0,1,1)))
+                camera.clearFlags!=CameraClearFlags.Color || !UnityValue.Same(camera.backgroundColor, Color.clear) ||
+                !UnityValue.Same(camera.rect, new Rect(0,0,1,1)))
                 throw new InvalidOperationException("HUD capture requires a disabled mono Built-in camera, private clear target, and exclusive layer.");
             if (!canvas.isActiveAndEnabled || !canvas.isRootCanvas ||
                 canvas.renderMode!=RenderMode.ScreenSpaceCamera || canvas.worldCamera!=camera ||

@@ -403,11 +403,11 @@ namespace Ugevr
                 for (int i = 0; i < 2; ++i)
                 {
                     if (!Draw(i == 0 ? l : r, i == 0 ? left : right) ||
-                        !Valid(token, source, p) || !source.transform.position.Equals(position) ||
-                        !source.transform.rotation.Equals(rotation) || source.nearClipPlane != near ||
+                        !Valid(token, source, p) || !UnityValue.Same(source.transform.position, position) ||
+                        !UnityValue.Same(source.transform.rotation, rotation) || source.nearClipPlane != near ||
                         source.farClipPlane != far || source.cullingMask != mask || source.clearFlags != clear ||
-                        !source.projectionMatrix.Equals(projection) ||
-                        !source.worldToCameraMatrix.Equals(worldToCamera)) return false;
+                        !UnityValue.Same(source.projectionMatrix, projection) ||
+                        !UnityValue.Same(source.worldToCameraMatrix, worldToCamera)) return false;
                     // A callback may have recreated either texture. Never draw the right
                     // eye into a replacement or submit a pair from different resources.
                     if (left.GetNativeTexturePtr() != leftPtr || right.GetNativeTexturePtr() != rightPtr)
@@ -453,9 +453,9 @@ namespace Ugevr
                 scheduler.DepthClipsMatch(eye) &&
 #endif
                 eye.stereoTargetEye == StereoTargetEyeMask.None && !eye.orthographic &&
-                eye.cullingMask == mask && eye.clearFlags == clear && eye.rect.Equals(rect) &&
-                eye.worldToCameraMatrix.Equals(worldToCamera) && eye.cullingMatrix.Equals(culling) &&
-                eye.projectionMatrix.Equals(view.Projection);
+                eye.cullingMask == mask && eye.clearFlags == clear && UnityValue.Same(eye.rect, rect) &&
+                UnityValue.Same(eye.worldToCameraMatrix, worldToCamera) && UnityValue.Same(eye.cullingMatrix, culling) &&
+                UnityValue.Same(eye.projectionMatrix, view.Projection);
             int observed = 0;
             Camera.CameraCallback check = delegate(Camera camera)
             {

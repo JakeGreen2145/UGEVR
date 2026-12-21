@@ -3,7 +3,7 @@ $exe = Join-Path ([IO.Path]::GetTempPath()) ("OpenXRBuiltInEyes-" + [guid]::NewG
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
     & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror /out:$exe `
-        src\OpenXRStartup.cs src\OpenXRBuiltInEyes.cs src\OpenXRD3D11Scheduler.cs src\OpenXRD3D11Handoff.cs src\OpenXRStereo.cs `
+        src\OpenXRStartup.cs src\UnityValue.cs src\OpenXRBuiltInEyes.cs src\OpenXRD3D11Scheduler.cs src\OpenXRD3D11Handoff.cs src\OpenXRStereo.cs `
         src\CameraOffset.cs src\TrackingMath.cs src\EyeProjection.cs src\EngineCallbacks.cs src\CameraLifetime.cs src\RenderActivity.cs `
         tests\OpenXRBuiltInSurface.cs tests\OpenXRBuiltInEyesContract.cs
     if ($LASTEXITCODE) { throw 'Eye producer compilation failed.' }

@@ -97,7 +97,7 @@ namespace Ugevr
             if(!ReferenceEquals(overlay,null))
             {
                 if(overlay==null || !overlay.isActiveAndEnabled || overlay.targetTexture!=target ||
-                   overlay.cullingMask!=overlayMask || !overlay.pixelRect.Equals(camera.pixelRect)) return false;
+                   overlay.cullingMask!=overlayMask || !UnityValue.Same(overlay.pixelRect, camera.pixelRect)) return false;
                 v=overlay.worldToCameraMatrix;
                 p=overlay.projectionMatrix;
                 for(int i=0;i<16;i++) if(v[i]!=view[i] || p[i]!=overlayProjection[i]) return false;
@@ -138,7 +138,7 @@ namespace Ugevr
                 finally { overlayState=null; }
                 restore.VerifyEyeCulling();
             }
-            if(!CameraLifetime.DesktopCandidate(child) || !child.rect.Equals(desktop))
+            if(!CameraLifetime.DesktopCandidate(child) || !UnityValue.Same(child.rect, desktop))
                 throw new InvalidOperationException("URP overlay did not return to the desktop.");
         }
 
