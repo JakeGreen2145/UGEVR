@@ -17,7 +17,18 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
     const string LoaderDigest = "6E3D17B5AE139B964612ACFDC1A188FC8823539F8BA0DE2BC6693206DFA8AE3C";
     static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
     readonly List<double> cadence = new List<double>(89);
+    [SerializeField] string pipelineLabel = "Built-in";
+    [SerializeField] RenderPipelineAsset authoredPipeline;
+    [SerializeField] Material marker;
+    SteamXRSrpEyes srp;
     Stopwatch clock;
+
+    public void ConfigureSrp(string pipeline, RenderPipelineAsset asset, Material material)
+    {
+        pipelineLabel = pipeline;
+        authoredPipeline = asset;
+        marker = material;
+    }
     Loader loader;
     ulong generation, submitted;
     long previousDisplay;
@@ -33,6 +44,7 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
         internal float Head, Relative, Trigger;
         internal uint Active, Moved, Recentered, Released;
         internal int Format, State, DestroyInput, EndSession;
+        internal float OriginX, OriginY, OriginZ;
     }
 
     [DllImport("UgevrUnityD3D12.dll", ExactSpelling = true)]
@@ -48,7 +60,7 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
             throw new InvalidOperationException("Expected the Mono fixture");
 #endif
             Require(Application.platform == RuntimePlatform.WindowsPlayer && IntPtr.Size == 8 &&
-                Application.unityVersion == "6000.0.64f1" && GraphicsSettings.currentRenderPipeline == null &&
+                Application.unityVersion == "6000.0.64f1" && GraphicsSettings.currentRenderPipeline == authoredPipeline &&
                 SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D12 && !Application.isBatchMode &&
                 !Screen.fullScreen && Screen.width == 640 && Screen.height == 480 &&
                 Application.runInBackground, "Unity 6 Mono Built-in D3D12 window");
@@ -72,9 +84,10 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
             CheckPath(a[9]);
             Require(Path.GetFileName(a[9]) == "player.log", "private log name");
             metrics = Path.Combine(Path.GetDirectoryName(a[9]), "metrics.json");
-            loader = new Loader(a[11]);
+            if (authoredPipeline) srp = new SteamXRSrpEyes(authoredPipeline, marker);
+            loader = new Loader(a[11], srp != null);
             clock = Stopwatch.StartNew();
-            UnityEngine.Debug.Log("UGEVR_DIRECT_SIMULATOR host=Unity6000.0.64f1 backend=Mono pipeline=Built-in api=D3D12");
+            UnityEngine.Debug.Log("UGEVR_DIRECT_SIMULATOR host=Unity6000.0.64f1 backend=Mono pipeline=" + pipelineLabel + " api=D3D12");
         }
         catch (Exception error) { Fail(error); }
     }
@@ -90,7 +103,7 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
             {
                 if (unity.Generation == 0 || unity.Result != Scheduler.Result.Ready) return;
                 generation = unity.Generation;
-                started = Scheduler.StartXR(generation, loader.Binding, loader, steamFixture: true);
+                started = Scheduler.StartXR(generation, loader.Binding, loader, steamFixture: true, steamSrp: srp != null);
                 Require(started, "D3D12 SteamXR scheduler admission");
                 return;
             }
@@ -118,7 +131,12 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
                     }
                     return;
                 case Scheduler.XRPhase.Predicted:
-                    Advance(Scheduler.XRStep.ProduceSteam);
+                    Advance(srp == null ? Scheduler.XRStep.ProduceSteam : Scheduler.XRStep.PrepareSteamSrp);
+                    return;
+                case Scheduler.XRPhase.RenderingSrp:
+                    srp.Render(xr, status.Format, new Vector3(status.OriginX, status.OriginY, status.OriginZ),
+                        status.Recentered == 1 && status.Released == 1, out var left, out var right);
+                    Require(Scheduler.AdvanceXR(Scheduler.XRStep.AdoptSteamSrp, xr.Frame, left, right), "SRP eye handoff");
                     return;
                 case Scheduler.XRPhase.Producing:
                     Advance(Scheduler.XRStep.SubmitSteam);
@@ -177,6 +195,7 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
         loader.Join(Scheduler.LastToken);
         Require(Scheduler.TryDrain(true), "final Unity callback drain");
         started = false;
+        srp?.Dispose();
         Require(submitted == 90 && xr.Failure == Int32.MinValue && xr.DestroyColor == 0 &&
             xr.DestroySpace == 0 && xr.DestroySession == 0 && xr.DestroyInstance == 0 &&
             s.DestroyInput == 0 && s.EndSession == 0 && cadence.Count == 89,
@@ -236,6 +255,7 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
         if (!started)
         {
             loader?.Dispose();
+            srp?.Dispose();
             Application.Quit(2);
         }
     }
@@ -268,7 +288,7 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
         [DllImport("kernel32.dll", ExactSpelling = true)]
         static extern bool FreeLibrary(IntPtr module);
 
-        internal Loader(string path)
+        internal Loader(string path, bool srp)
         {
             CheckPath(path);
             Require(Path.GetFileName(path) == "openxr_loader.dll" &&
@@ -276,7 +296,7 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
                 GetModuleHandleW("openxr_loader.dll") == IntPtr.Zero &&
                 GetModuleHandleW("openxr_simulator.dll") == IntPtr.Zero &&
                 GetModuleHandleW("openvr_api.dll") == IntPtr.Zero, "private Valve loader");
-            access = (_, queue, frame, externalEyes) => queue != IntPtr.Zero && frame != IntPtr.Zero && externalEyes == IntPtr.Zero;
+            access = (_, queue, frame, externalEyes) => queue != IntPtr.Zero && frame != IntPtr.Zero && (srp || externalEyes == IntPtr.Zero);
             joined = (_, actual) => token != IntPtr.Zero && actual == token;
             try
             {

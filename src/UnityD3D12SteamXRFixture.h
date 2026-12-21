@@ -68,7 +68,7 @@ struct SteamXRRecorder {
     XRStatus frame{};
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
     XrVector3f origin{};
-    bool green{};
+    bool green{}, external{};
 
     bool Current() const noexcept {
         return api && fence && api->GetDevice() == device.Get() && api->GetCommandQueue() == queue.Get() &&
@@ -84,6 +84,28 @@ struct SteamXRRecorder {
         using namespace openxr::direct;
         const auto w = frame.width, h = frame.height;
         if (w < 128 || h < 128 || w > 2048 || h > 2048 || format == DXGI_FORMAT_UNKNOWN) return false;
+        if (external) {
+            constexpr auto type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            if (FAILED(device->CreateCommandAllocator(type, IID_PPV_ARGS(&allocator))) ||
+                FAILED(device->CreateCommandList(0, type, allocator.Get(), nullptr, IID_PPV_ARGS(&list)))) return false;
+            const bool rgba = format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+            const auto typeless = rgba ? DXGI_FORMAT_R8G8B8A8_TYPELESS : DXGI_FORMAT_B8G8R8A8_TYPELESS;
+            if (!eyes[0] || !eyes[1] || eyes[0].Get() == eyes[1].Get()) return false;
+            for (unsigned i = 0; i < 2; ++i) {
+                Microsoft::WRL::ComPtr<ID3D12Device> owner;
+                const auto desc = eyes[i]->GetDesc();
+                if (FAILED(eyes[i]->GetDevice(IID_PPV_ARGS(&owner))) || owner.Get() != device.Get() ||
+                    desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Width != w || desc.Height != h ||
+                    desc.DepthOrArraySize != 1 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 ||
+                    desc.SampleDesc.Quality != 0 || !(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) ||
+                    (desc.Format != format && desc.Format != typeless)) return false;
+                constexpr auto state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                states[i] = {eyes[i].Get(), state, state};
+            }
+            // Unity reconciles the SRP render requests' texture states before
+            // it executes this list; the returned frame fence covers the handoff.
+            return SUCCEEDED(list->Close());
+        }
         const XrVector3f points[]{{origin.x, origin.y + .13f, origin.z - .6f},
                                  {origin.x, origin.y - .52f, origin.z - 2.4f}};
         D3D12_RECT rectangles[2][2]{};
@@ -140,7 +162,7 @@ struct SteamXRFixture {
     openxr::ActionMailbox actions;
     SteamXRStatus status{};
     XrVector3f anchor{};
-    bool anchored{}, armed{}, held{}, focused{};
+    bool anchored{}, armed{}, held{}, focused{}, srp{};
     std::optional<ProducerFlight<SteamXRRecorder>> producer;
 
     XrVector3f Locate(const XRStatus& frame) noexcept {
