@@ -94,6 +94,18 @@ static class Program
             Assert(File.Exists(asyncPath), "Queued async JSON file should be written");
             string asyncContent = File.ReadAllText(asyncPath);
             Assert(asyncContent.Contains("\"avg_ms\":50.50"), "Async JSON avg_ms: " + asyncContent);
+
+            // 6. Regression test: a stale queued periodic write cannot overwrite a newer synchronous final write.
+            string racePath = Path.Combine(tmpDir, "frame-time-race.json");
+            var staleSummary = new FrameTimeSummary(60, 60, 16.67, 16.50, 18.00, 19.50, 60.0);
+            var finalSummary = new FrameTimeSummary(300, 1200, 8.33, 8.30, 9.10, 10.20, 120.0);
+            long staleGen = FrameTimeTracker.NextWriteGeneration();
+            Assert(FrameTimeTracker.TryWriteJson(racePath, finalSummary), "Final sync write should succeed");
+            Assert(!FrameTimeTracker.TryWriteIfGeneration(racePath, staleSummary, staleGen),
+                "Stale queued write must be suppressed after final sync write");
+            string raceContent = File.ReadAllText(racePath);
+            Assert(raceContent.Contains("\"fps\":120.00"), "Final summary must be preserved: " + raceContent);
+            Assert(!raceContent.Contains("\"fps\":60.00"), "Stale summary must not overwrite final: " + raceContent);
         }
         finally
         {

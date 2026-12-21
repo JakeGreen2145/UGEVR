@@ -44,6 +44,8 @@ namespace Ugevr
         public const double DefaultReportIntervalSeconds = 5.0;
 
         static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+        static readonly object WriteLock = new object();
+        static long writeGeneration;
         static int pendingAsyncWrites;
 
         readonly double[] samples;
@@ -182,10 +184,26 @@ namespace Ugevr
         {
             public readonly string Path;
             public readonly FrameTimeSummary Summary;
-            public AsyncWriteWork(string path, FrameTimeSummary summary)
+            public readonly long Generation;
+            public AsyncWriteWork(string path, FrameTimeSummary summary, long generation)
             {
                 Path = path;
                 Summary = summary;
+                Generation = generation;
+            }
+        }
+
+        internal static long NextWriteGeneration()
+        {
+            lock (WriteLock) return ++writeGeneration;
+        }
+
+        internal static bool TryWriteIfGeneration(string path, FrameTimeSummary summary, long generation)
+        {
+            lock (WriteLock)
+            {
+                if (generation != writeGeneration) return false;
+                return WriteJsonCore(path, summary);
             }
         }
 
@@ -197,7 +215,8 @@ namespace Ugevr
             if (Interlocked.CompareExchange(ref pendingAsyncWrites, 1, 0) != 0) return false;
             try
             {
-                if (!ThreadPool.QueueUserWorkItem(RunAsyncWrite, new AsyncWriteWork(path, summary)))
+                long gen = NextWriteGeneration();
+                if (!ThreadPool.QueueUserWorkItem(RunAsyncWrite, new AsyncWriteWork(path, summary, gen)))
                 {
                     Interlocked.Exchange(ref pendingAsyncWrites, 0);
                     return false;
@@ -216,7 +235,7 @@ namespace Ugevr
             try
             {
                 var work = (AsyncWriteWork)state;
-                TryWriteJson(work.Path, work.Summary);
+                TryWriteIfGeneration(work.Path, work.Summary, work.Generation);
             }
             finally
             {
@@ -225,6 +244,16 @@ namespace Ugevr
         }
 
         public static bool TryWriteJson(string path, FrameTimeSummary summary)
+        {
+            if (String.IsNullOrEmpty(path)) return false;
+            lock (WriteLock)
+            {
+                ++writeGeneration;
+                return WriteJsonCore(path, summary);
+            }
+        }
+
+        static bool WriteJsonCore(string path, FrameTimeSummary summary)
         {
             if (String.IsNullOrEmpty(path)) return false;
             string staging = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
