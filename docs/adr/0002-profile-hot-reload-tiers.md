@@ -1,0 +1,16 @@
+# Classify profile and adaptation changes by hot reload tier
+
+Status: Proposed
+
+[Issue #770](https://github.com/JakeGreen2145/UGEVR/issues/770) needs to distinguish a component or VR subsystem reload from a game restart. Classify the lifecycle scope of each change independently of runtime capability. A change set retains every tier it spans so a later planner can reason about dependencies and acknowledge outcomes separately.
+
+| Tier | Lifecycle scope | Initial examples |
+| --- | --- | --- |
+| `Instant` | Publish new state at a safe frame boundary. | World scale, selection of an already loaded camera slot, and game pitch/roll retention. |
+| `ComponentReload` | Replace or reconfigure one owned component after its old callbacks and resources retire. | Overlay, HUD, and game input adapter settings. |
+| `VrReinit` | Drain and rebuild VR rendering or the XR session in the running game. | Render scale, swapchain settings, and XR session settings. |
+| `GameRestart` | Start a new game process to load startup state. | Engine/bootstrap changes and settings with only a shipped startup path, including stored camera slot positions. |
+
+`Rendering.RenderScale` is classified as `VrReinit` for planning. Its shipped V1 apply requirement is still **Requires game restart**. A stored slot position also keeps its startup scope even though selection of an already loaded slot is instant. Classification adds no profile keys and has no effect on the current controller, UI, or V1 mixed-plan refusal.
+
+Before any tier can drive application, the planner must verify support for the actual runtime and game, validate the complete change set, and keep dependent changes together. Independent changes may be applied separately only after that validation. Active values require runtime acknowledgment. Failed or pending values retain their reasons, and unverified routes retain their shipped restrictions.
