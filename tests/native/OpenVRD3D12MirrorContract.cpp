@@ -6,7 +6,7 @@
 int main() {
     using namespace ugevr::d3d12;
     const OpenVRFrame frame{2, 17, 1}, stale{3, 17, 1};
-    OpenVRD3D12Mirror::Evidence exact{123, 42, 42, 42, frame, 32, 32, {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM}, {}, {}};
+    OpenVRD3D12Mirror::Evidence exact{123, 42, 42, 42, 456, frame, 32, 32, {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM}, {}, {}};
     for (unsigned eye = 0; eye < 2; ++eye)
         for (unsigned band = 0; band < 3; ++band)
             exact.rgba[eye][band] = OpenVRPatternPixel(frame, eye, band);
@@ -37,7 +37,7 @@ int main() {
     refused.transfer = Result::RecordingFailed;
     refused.left = 0;
     if (OpenVRD3D12LiveOwner::Abortable(frame, &refused, ticket)) return 8;
-    OpenVRD3D12LiveOwner unbound(frame, nullptr, nullptr, nullptr, 123, {});
+    OpenVRD3D12LiveOwner unbound(frame, nullptr, nullptr, nullptr, {123, 456}, {});
     const auto callbacks = unbound.Callbacks();
     if (callbacks.current(callbacks.context, frame, nullptr) ||
         callbacks.joined(callbacks.context, ticket) || callbacks.retired(callbacks.context, frame) ||
@@ -74,5 +74,10 @@ int main() {
                              [](uint8_t value) { return value == 255; })) return 17;
         }
     }
+    FILETIME creation{}, exit{}, kernel{}, user{};
+    if (!GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user)) return 18;
+    const auto created = (uint64_t{creation.dwHighDateTime} << 32) | creation.dwLowDateTime;
+    if (!MatchesLocalOpenVRScene({GetCurrentProcessId(), created}) ||
+        MatchesLocalOpenVRScene({GetCurrentProcessId(), created + 1})) return 19;
     std::puts("Spatial stereo/generation markers, abort eligibility unarmed lifecycle refusals and row conversion passed.");
 }

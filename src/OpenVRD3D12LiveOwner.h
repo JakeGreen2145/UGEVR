@@ -6,6 +6,19 @@
 
 namespace ugevr::d3d12 {
 
+struct OpenVRSceneIdentity {
+    uint32_t pid;
+    uint64_t created; // Windows process creation FILETIME
+};
+
+inline bool MatchesLocalOpenVRScene(OpenVRSceneIdentity expected) noexcept {
+    FILETIME creation{}, exit{}, kernel{}, user{};
+    if (!expected.pid || !expected.created || expected.pid != GetCurrentProcessId() ||
+        !GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user)) return false;
+    const auto actual = (uint64_t{creation.dwHighDateTime} << 32) | creation.dwLowDateTime;
+    return actual == expected.created;
+}
+
 // Installed only by a host with independently established private peer
 // authority. These operations must be thread safe and cannot reenter the plugin.
 struct PrivateOpenVRPeer {
@@ -15,6 +28,8 @@ struct PrivateOpenVRPeer {
     bool (*shutdown)(void*);
     bool (*noSubmitAndDrained)(void*, OpenVRFrame);
     bool (*consumerRetired)(void*, OpenVRFrame);
+    // Independently observed association; never populated by the mirror.
+    bool (*present)(void*, OpenVRSceneIdentity, OpenVRFrame, uint32_t*);
 };
 
 // A reconciled hold releases readback custody, never admission for a new copy.
@@ -49,8 +64,8 @@ private:
 class OpenVRD3D12LiveOwner final {
 public:
     OpenVRD3D12LiveOwner(OpenVRFrame frame, ID3D12Device* device, ID3D12CommandQueue* queue,
-        vr::IVRCompositor* compositor, uint32_t pid, PrivateOpenVRPeer proof) noexcept
-        : frame(frame), device(device), queue(queue), compositor(compositor), pid(pid), proof(proof) {}
+        vr::IVRCompositor* compositor, OpenVRSceneIdentity scene, PrivateOpenVRPeer proof) noexcept
+        : frame(frame), device(device), queue(queue), compositor(compositor), scene(scene), proof(proof) {}
 
     OpenVROwner Callbacks() noexcept {
         return {this,
@@ -77,7 +92,7 @@ public:
         std::lock_guard lock(mutex);
         pacing = false;
         paced = result == vr::VRCompositorError_None && hmd.bPoseIsValid && hmd.bDeviceIsConnected &&
-            IsCurrent() && compositor->GetCurrentSceneFocusProcess() == pid;
+            IsCurrent() && compositor->GetCurrentSceneFocusProcess() == scene.pid;
         failed = !paced;
         return paced;
     }
@@ -87,7 +102,11 @@ public:
         if (!observation.CanObserve() || closing || !paced || !finalTicket || !JoinedLocked(finalTicket) || !IsCurrent() || !(outcome.frame == frame) ||
             outcome.status != SubmissionStatus::Submitted || outcome.transfer != Result::Complete ||
             outcome.left || outcome.right) return OpenVRD3D12Mirror::Result::Refused;
-        const auto result = mirror.Start(*compositor, device->GetAdapterLuid(), pid, priorPresent, frame);
+        uint32_t present{};
+        if (!proof.present || !proof.present(proof.context, scene, frame, &present) || present <= priorPresent)
+            return OpenVRD3D12Mirror::Result::Refused;
+        const auto result = mirror.Start(*compositor, device->GetAdapterLuid(), scene.pid, scene.created,
+                                         priorPresent, present, frame);
         observation.Started(result);
         return result;
     }
@@ -156,7 +175,7 @@ public:
 
 private:
     bool IsCurrent() const noexcept {
-        return compositor && device && queue && pid && proof.current && proof.current(proof.context, compositor);
+        return compositor && device && queue && MatchesLocalOpenVRScene(scene) && proof.current && proof.current(proof.context, compositor);
     }
 
     bool JoinedLocked(void* ticket) const noexcept {
@@ -185,7 +204,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Device> device;
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
     vr::IVRCompositor* compositor;
-    const uint32_t pid;
+    const OpenVRSceneIdentity scene;
     const PrivateOpenVRPeer proof;
     std::mutex mutex;
     OpenVRD3D12Mirror mirror;

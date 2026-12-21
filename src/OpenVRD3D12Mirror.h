@@ -23,6 +23,7 @@ public:
     enum class Result { Refused, Pending, Complete, Held };
     struct Evidence {
         uint32_t process, presentedIndex, afterCopies, afterRead;
+        uint64_t processCreated;
         OpenVRFrame source;
         uint32_t width, height;
         std::array<DXGI_FORMAT, 2> formats;
@@ -36,7 +37,7 @@ public:
     OpenVRD3D12Mirror& operator=(const OpenVRD3D12Mirror&) = delete;
 
     Result Start(vr::IVRCompositor& compositor, LUID adapter, uint32_t sceneProcess,
-                 uint32_t priorPresent, OpenVRFrame source) noexcept;
+                 uint64_t processCreated, uint32_t priorPresent, uint32_t expectedPresent, OpenVRFrame source) noexcept;
     Result Finish(Evidence& evidence) noexcept;
     void InvalidateEvidence() noexcept { uncertain = true; }
 
@@ -61,6 +62,7 @@ private:
     DXGI_FORMAT format[2]{};
     std::array<std::vector<uint8_t>, 2> cpuPixels;
     uint32_t pid{}, frame{}, afterCopies{}, width{}, height{};
+    uint64_t processCreated{};
     OpenVRFrame sourceFrame{};
     std::chrono::steady_clock::time_point deadline;
     bool copied = false, uncertain = false;
