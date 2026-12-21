@@ -34,6 +34,9 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
     long previousDisplay;
     string config, metrics;
     bool started, finished, poseCommanded, triggerCommanded;
+    GraphicsFence failedEyeFence;
+    bool failedEyeFenceQueued;
+    double srpCleanupDeadline;
     int lastState = -1, lastFormat = -1;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -97,6 +100,11 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
         if (finished || loader == null) return;
         try
         {
+            if (srpCleanupDeadline > 0)
+            {
+                DrainFailedSrp();
+                return;
+            }
             Require(clock.Elapsed.TotalSeconds < 35, "SteamXR callback deadline");
             var unity = Scheduler.Read();
             if (!started)
@@ -134,9 +142,33 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
                     Advance(srp == null ? Scheduler.XRStep.ProduceSteam : Scheduler.XRStep.PrepareSteamSrp);
                     return;
                 case Scheduler.XRPhase.RenderingSrp:
-                    srp.Render(xr, status.Format, new Vector3(status.OriginX, status.OriginY, status.OriginZ),
-                        status.Recentered == 1 && status.Released == 1, out var left, out var right);
-                    Require(Scheduler.AdvanceXR(Scheduler.XRStep.AdoptSteamSrp, xr.Frame, left, right), "SRP eye handoff");
+                    try
+                    {
+                        srp.Render(xr, status.Format, new Vector3(status.OriginX, status.OriginY, status.OriginZ),
+                            status.Recentered == 1 && status.Released == 1, out var left, out var right);
+                        Require(Scheduler.AdvanceXR(Scheduler.XRStep.AdoptSteamSrp, xr.Frame, left, right), "SRP eye handoff");
+                    }
+                    catch (Exception error)
+                    {
+                        UnityEngine.Debug.LogError("UGEVR_STEAMXR_D3D12 SRP_RENDER_FAILED " + error.Message);
+                        // Queue after any partial eye work. Keep both targets until this
+                        // fence and the native owner's callback retirement are confirmed.
+                        srpCleanupDeadline = clock.Elapsed.TotalSeconds + 5;
+                        try
+                        {
+                            using (var commands = new CommandBuffer())
+                            {
+                                failedEyeFence = commands.CreateGraphicsFence(GraphicsFenceType.AsyncQueueSynchronisation,
+                                    SynchronisationStageFlags.AllGPUOperations);
+                                Graphics.ExecuteCommandBuffer(commands);
+                                failedEyeFenceQueued = true;
+                            }
+                        }
+                        catch (Exception fenceError)
+                        {
+                            UnityEngine.Debug.LogError("UGEVR_STEAMXR_D3D12 SRP_RETIREMENT_UNCONFIRMED " + fenceError.Message);
+                        }
+                    }
                     return;
                 case Scheduler.XRPhase.Producing:
                     Advance(Scheduler.XRStep.SubmitSteam);
@@ -159,6 +191,29 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
         catch (Exception error) { Fail(error); }
     }
 
+    void DrainFailedSrp()
+    {
+        Require(clock.Elapsed.TotalSeconds < srpCleanupDeadline, "SRP failure cleanup deadline");
+        var unity = Scheduler.Read();
+        Require(unity.Generation == generation && !unity.RetirementRequired, "original Unity device generation during SRP cleanup");
+        if (unity.Outstanding) return;
+        var xr = Scheduler.UgevrD3D12XRStatus();
+        if (xr.Phase != Scheduler.XRPhase.Closed)
+        {
+            // Stop resolves the retained prediction with zero layers on the XR owner.
+            Advance(Scheduler.XRStep.Stop);
+            return;
+        }
+        Require(failedEyeFenceQueued, "SRP eye fence could not be queued");
+        if (!failedEyeFence.passed) return;
+        loader.Join(Scheduler.LastToken);
+        Require(Scheduler.TryDrain(true), "SRP failure callback drain");
+        started = false;
+        srp.Dispose();
+        finished = true;
+        UnityEngine.Debug.LogError("UGEVR_STEAMXR_D3D12 SRP_RENDER_REFUSED cleanup completed");
+        Application.Quit(2);
+    }
     static void Advance(Scheduler.XRStep step, Scheduler.XRFrame frame = default)
     {
         Require(Scheduler.AdvanceXR(step, frame), "D3D12 XR rejected " + step);
