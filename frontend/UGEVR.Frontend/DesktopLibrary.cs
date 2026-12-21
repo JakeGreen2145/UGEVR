@@ -18,13 +18,14 @@ internal static partial class Program
         return 0;
     }
 
-    sealed partial class DesktopLibrary : Form
+    internal sealed partial class DesktopLibrary : Form
     {
         readonly FlowLayoutPanel games = new() { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(16) };
         readonly Button add = new() { Text = "Add game", AutoSize = true, BackColor = Color.FromArgb(255, 164, 104), ForeColor = Color.Black };
         readonly Label status = new() { AutoSize = true, MaximumSize = new Size(740, 0), Padding = new Padding(16, 8, 16, 8) };
-        static readonly string DataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR");
-        readonly DesktopLibraryStore library = new(Path.Combine(DataRoot, "Frontend", "library.json"));
+        readonly string DataRoot;
+        readonly DesktopLibraryStore library;
+        readonly Func<string[], bool, Func<string, string, IReadOnlyList<string>, string?>?, Task<int>> launchPrepared;
         readonly Button edit = new() { Text = "Edit profile", AutoSize = true, Enabled = false };
         readonly Button launch = new() { Text = "Launch in VR", AutoSize = true, Enabled = false };
         LibraryGame? selected;
@@ -34,14 +35,20 @@ internal static partial class Program
         readonly Dictionary<string, Button> tiles = new(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, SteamUnityGame> discovered = new(StringComparer.OrdinalIgnoreCase);
 
-        internal DesktopLibrary()
+        internal DesktopLibrary() : this(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR"), Launch) { }
+
+        internal DesktopLibrary(string dataRoot,
+            Func<string[], bool, Func<string, string, IReadOnlyList<string>, string?>?, Task<int>> launchPrepared)
         {
+            DataRoot = dataRoot;
+            library = new(Path.Combine(dataRoot, "Frontend", "library.json"));
+            this.launchPrepared = launchPrepared;
             Text = "UGEVR";
             ClientSize = new Size(800, 520);
             MinimumSize = new Size(640, 400);
             BackColor = Color.FromArgb(22, 23, 25);
             ForeColor = Color.WhiteSmoke;
-            Font = new Font(SystemFonts.MessageBoxFont!.FontFamily, 11);
             var header = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 56, Padding = new Padding(16, 8, 16, 8) };
             header.Controls.Add(new Label { Text = "Game library", AutoSize = true, Padding = new Padding(0, 6, 16, 0) });
             header.Controls.Add(add);
@@ -276,7 +283,7 @@ internal static partial class Program
                 var directory = Path.Combine(DataRoot, "sessions", Guid.NewGuid().ToString("D"));
                 var profilesRoot = Path.Combine(DataRoot, "profiles");
                 var arguments = DesktopLaunchReview.Arguments(game, directory, profilesRoot);
-                int result = await Launch(arguments, retry: false, approvePrepared: (executable, build, diagnostics) =>
+                int result = await launchPrepared(arguments, false, (executable, build, diagnostics) =>
                 {
                     if (IsDisposed) return null;
                     var resolved = DesktopLaunchReview.Resolve(profilesRoot, game, build);

@@ -6,7 +6,7 @@ namespace UGEVR.Frontend;
 
 internal static partial class Program
 {
-    sealed partial class DesktopLibrary
+    internal sealed partial class DesktopLibrary
     {
         readonly Label connection = new() { AutoSize = true, Text = "No VR session" };
         readonly Button toggleVr = new() { AutoSize = true, Visible = false };

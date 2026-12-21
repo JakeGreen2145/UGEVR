@@ -7,7 +7,7 @@ namespace UGEVR.Frontend;
 
 internal static partial class Program
 {
-    sealed partial class DesktopLibrary
+    internal sealed partial class DesktopLibrary
     {
         readonly Button profiles = new() { Text = "Profiles", AutoSize = true, Enabled = false };
 
@@ -55,7 +55,7 @@ internal static partial class Program
         return hash;
     }
 
-    sealed class DesktopProfiles : Form
+    internal sealed class DesktopProfiles : Form
     {
         const string ConvertedSetting = "OpenXR_ResolutionScale";
         readonly LibraryGame game;

@@ -1,4 +1,5 @@
 ﻿"""Offline V1 desktop acceptance checks using only temporary files and synthetic children."""
+import argparse
 import os
 from pathlib import Path
 import subprocess
@@ -22,6 +23,11 @@ def run(*command):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--winforms", action="store_true", help="Run the STA forms smoke on an interactive Windows desktop.")
+    options = parser.parse_args()
+    if options.winforms:
+        run("dotnet", "run", "--project", "tests/DesktopFormsSmoke", *BUILD_FLAGS)
     with tempfile.TemporaryDirectory(prefix="ugevr-v1-frontend-") as folder:
         os.environ["UGEVR_FRONTEND_HOME"] = folder
         run("dotnet", "build", FRONTEND, *BUILD_FLAGS)
