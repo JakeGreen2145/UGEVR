@@ -118,9 +118,12 @@ void D3D11DepthMotionCapture::ClearEyeState() noexcept {
     depthCount_ = 0;
     for (size_t i = 0; i < motionCount_; ++i) motionEntries_[i] = {};
     motionCount_ = 0;
-    for (uint32_t i = 0; i < boundRtvCount_; ++i) boundRtvs_[i] = {};
+    for (uint32_t i = 0; i < boundMotionRtvCount_; ++i) boundMotionRtvs_[i] = {};
     boundRtvCount_ = 0;
+    boundMotionRtvCount_ = 0;
     boundDsv_ = {};
+    boundDepthIndex_ = kInvalidEntryIndex;
+    boundDepthCookie_ = 0;
     hasDepthFunc_ = false;
     earlyDepthSnapshotted_ = false;
     earlyDepthCookie_ = 0;
@@ -330,23 +333,34 @@ void D3D11DepthMotionCapture::OnOMSetRenderTargets(
     ID3D11DepthStencilView* dsv) noexcept {
     if (!inEye_) return;
 
-    for (uint32_t i = 0; i < boundRtvCount_; ++i) boundRtvs_[i] = {};
+    for (uint32_t i = 0; i < boundMotionRtvCount_; ++i) boundMotionRtvs_[i] = {};
     boundRtvCount_ = 0;
+    boundMotionRtvCount_ = 0;
     const UINT count = std::min<UINT>(numViews, static_cast<UINT>(kMaxBoundRtvs));
     for (UINT i = 0; i < count; ++i) {
         if (!rtvs || !rtvs[i]) continue;
         BoundView bv{};
         if (ExtractRtvBinding(rtvs[i], bv.texture, bv.desc, bv.slice)) {
-            boundRtvs_[boundRtvCount_++] = std::move(bv);
+            ++boundRtvCount_;
+            if (IsMotionFormat(bv.desc.Format)) {
+                boundMotionEntryIndices_[boundMotionRtvCount_] = kUnresolvedEntryIndex;
+                boundMotionRtvs_[boundMotionRtvCount_++] = std::move(bv);
+            }
         }
     }
 
     boundDsv_ = {};
+    boundDepthIndex_ = kInvalidEntryIndex;
+    boundDepthCookie_ = 0;
     if (dsv) {
         BoundView bv{};
         if (ExtractDsvBinding(dsv, bv.texture, bv.desc, bv.slice)) {
             boundDsv_ = std::move(bv);
-            FindOrAddDepth(boundDsv_.texture.Get(), boundDsv_.desc, boundDsv_.slice);
+            boundDepthCookie_ = EntryCookie(boundDsv_.texture.Get(), boundDsv_.slice);
+            auto* entry = FindOrAddDepth(boundDsv_.texture.Get(), boundDsv_.desc, boundDsv_.slice);
+            if (entry) {
+                boundDepthIndex_ = static_cast<int32_t>(entry - depthEntries_.data());
+            }
         }
     }
 }
@@ -410,35 +424,35 @@ void D3D11DepthMotionCapture::OnDraw(
     if (!inEye_ || vertexOrIndexCount == 0 || instanceCount == 0) return;
     const bool fullscreen = IsFullscreenDraw(vertexOrIndexCount, instanceCount);
 
-    if (boundDsv_.texture) {
-        if (auto* entry = FindOrAddDepth(boundDsv_.texture.Get(), boundDsv_.desc, boundDsv_.slice)) {
-            if (!fullscreen) entry->sceneDraws++;
-            if (boundRtvCount_ > 0) entry->colorBoundDraws++;
-            if (hasDepthFunc_) {
-                if (currentDepthFunc_ == D3D11_COMPARISON_GREATER ||
-                    currentDepthFunc_ == D3D11_COMPARISON_GREATER_EQUAL) {
-                    entry->reverseVotes++;
-                } else if (currentDepthFunc_ == D3D11_COMPARISON_LESS ||
-                           currentDepthFunc_ == D3D11_COMPARISON_LESS_EQUAL) {
-                    entry->forwardVotes++;
-                }
+    if (boundDepthIndex_ >= 0 && static_cast<size_t>(boundDepthIndex_) < depthCount_) {
+        auto* entry = &depthEntries_[static_cast<size_t>(boundDepthIndex_)];
+        if (!fullscreen) entry->sceneDraws++;
+        if (boundRtvCount_ > 0) entry->colorBoundDraws++;
+        if (hasDepthFunc_) {
+            if (currentDepthFunc_ == D3D11_COMPARISON_GREATER ||
+                currentDepthFunc_ == D3D11_COMPARISON_GREATER_EQUAL) {
+                entry->reverseVotes++;
+            } else if (currentDepthFunc_ == D3D11_COMPARISON_LESS ||
+                       currentDepthFunc_ == D3D11_COMPARISON_LESS_EQUAL) {
+                entry->forwardVotes++;
             }
         }
     }
 
-    const uintptr_t boundDepthCookie = boundDsv_.texture
-        ? EntryCookie(boundDsv_.texture.Get(), boundDsv_.slice)
-        : 0;
-
-    for (uint32_t i = 0; i < boundRtvCount_; ++i) {
-        if (!IsMotionFormat(boundRtvs_[i].desc.Format)) continue;
-        if (auto* motion = FindOrAddMotion(boundRtvs_[i].texture.Get(), boundRtvs_[i].desc, boundRtvs_[i].slice)) {
-            motion->draws++;
-            if (fullscreen) motion->fullscreenDraws++;
-            if (boundRtvCount_ == 1) motion->singleRtvDraws++;
-            else motion->mrtDraws++;
-            if (boundDepthCookie) motion->pairedDepthCookie = boundDepthCookie;
+    for (uint32_t i = 0; i < boundMotionRtvCount_; ++i) {
+        int32_t entryIndex = boundMotionEntryIndices_[i];
+        if (entryIndex == kUnresolvedEntryIndex) {
+            auto* resolved = FindOrAddMotion(boundMotionRtvs_[i].texture.Get(), boundMotionRtvs_[i].desc, boundMotionRtvs_[i].slice);
+            entryIndex = resolved ? static_cast<int32_t>(resolved - motionEntries_.data()) : kInvalidEntryIndex;
+            boundMotionEntryIndices_[i] = entryIndex;
         }
+        if (entryIndex < 0 || static_cast<size_t>(entryIndex) >= motionCount_) continue;
+        auto* motion = &motionEntries_[static_cast<size_t>(entryIndex)];
+        motion->draws++;
+        if (fullscreen) motion->fullscreenDraws++;
+        if (boundRtvCount_ == 1) motion->singleRtvDraws++;
+        else motion->mrtDraws++;
+        if (boundDepthCookie_) motion->pairedDepthCookie = boundDepthCookie_;
     }
 }
 

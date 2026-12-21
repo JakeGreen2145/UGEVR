@@ -156,9 +156,16 @@ private:
     std::array<MotionEntry, kMaxCandidates> motionEntries_{};
     size_t motionCount_ = 0;
 
-    std::array<BoundView, kMaxBoundRtvs> boundRtvs_{};
+    static constexpr int32_t kInvalidEntryIndex = -1;
+    static constexpr int32_t kUnresolvedEntryIndex = -2;
+
+    std::array<BoundView, kMaxBoundRtvs> boundMotionRtvs_{};
+    std::array<int32_t, kMaxBoundRtvs> boundMotionEntryIndices_{};
     uint32_t boundRtvCount_ = 0;
+    uint32_t boundMotionRtvCount_ = 0;
     BoundView boundDsv_{};
+    int32_t boundDepthIndex_ = kInvalidEntryIndex;
+    uintptr_t boundDepthCookie_ = 0;
     D3D11_COMPARISON_FUNC currentDepthFunc_ = D3D11_COMPARISON_LESS;
     bool hasDepthFunc_ = false;
 
