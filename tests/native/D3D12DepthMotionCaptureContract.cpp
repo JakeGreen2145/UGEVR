@@ -1,0 +1,410 @@
+#include "../../src/D3D12DepthMotionCapture.h"
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <dxgi1_4.h>
+#include <wrl/client.h>
+
+using Microsoft::WRL::ComPtr;
+using namespace ugevr::d3d12;
+
+namespace {
+
+void Check(bool cond, const char* msg) {
+    if (!cond) {
+        std::fprintf(stderr, "FAIL: %s\n", msg);
+        std::exit(1);
+    }
+}
+
+ULONG RefCount(IUnknown* obj) {
+    obj->AddRef();
+    return obj->Release();
+}
+
+float HalfToFloat(uint16_t h) {
+    const uint32_t sign = (h & 0x8000u) << 16;
+    const uint32_t exp = (h >> 10) & 0x1Fu;
+    const uint32_t mant = h & 0x03FFu;
+    uint32_t bits = 0;
+    if (exp == 0) bits = sign;
+    else if (exp == 31) bits = sign | 0x7F800000u | (mant << 13);
+    else bits = sign | ((exp + 112u) << 23) | (mant << 13);
+    float out = 0.0f;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+struct WarpD3D12 {
+    ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12CommandQueue> queue;
+
+    WarpD3D12() {
+        ComPtr<IDXGIFactory4> factory;
+        ComPtr<IDXGIAdapter> adapter;
+        Check(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))), "DXGI factory");
+        Check(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))), "WARP adapter");
+        Check(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))), "D3D12 WARP device");
+        D3D12_COMMAND_QUEUE_DESC qd{};
+        qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        Check(SUCCEEDED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue))), "Direct queue");
+    }
+
+    void ExecuteAndWait(ID3D12GraphicsCommandList* list) {
+        Check(SUCCEEDED(list->Close()), "Close cmdList");
+        ID3D12CommandList* lists[] = {list};
+        queue->ExecuteCommandLists(1, lists);
+        ComPtr<ID3D12Fence> fence;
+        Check(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))), "CreateFence");
+        Check(SUCCEEDED(queue->Signal(fence.Get(), 1)), "Signal fence");
+        const auto start = GetTickCount64();
+        while (fence->GetCompletedValue() == 0) {
+            Check(GetTickCount64() - start < 5000, "GPU fence timeout");
+            Sleep(1);
+        }
+    }
+};
+
+ComPtr<ID3D12Resource> CreateTex2D(
+    ID3D12Device* device,
+    UINT w,
+    UINT h,
+    DXGI_FORMAT fmt,
+    D3D12_RESOURCE_FLAGS flags,
+    D3D12_RESOURCE_STATES initialState,
+    const D3D12_CLEAR_VALUE* clearVal = nullptr) {
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = w;
+    desc.Height = h;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.Format = fmt;
+    desc.SampleDesc.Count = 1;
+    desc.Flags = flags;
+    ComPtr<ID3D12Resource> res;
+    Check(SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, initialState, clearVal, IID_PPV_ARGS(&res))), "CreateTex2D");
+    return res;
+}
+
+void ReadbackTexture(
+    WarpD3D12& warp,
+    ID3D12Resource* tex,
+    D3D12_RESOURCE_STATES currentState,
+    void* outCenterPixel,
+    size_t pixelBytes,
+    UINT cx,
+    UINT cy) {
+    const auto desc = tex->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+    UINT64 bytes = 0;
+    warp.device->GetCopyableFootprints(&desc, 0, 1, 0, &fp, nullptr, nullptr, &bytes);
+
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC buf{};
+    buf.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    buf.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    buf.Width = bytes;
+    buf.Height = buf.DepthOrArraySize = buf.MipLevels = 1;
+    buf.SampleDesc.Count = 1;
+    ComPtr<ID3D12Resource> staging;
+    Check(SUCCEEDED(warp.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buf, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&staging))), "Readback staging");
+
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    Check(SUCCEEDED(warp.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc))), "rb alloc");
+    Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&list))), "rb list");
+
+    if (currentState != D3D12_RESOURCE_STATE_COPY_SOURCE) {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition = {tex, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, currentState, D3D12_RESOURCE_STATE_COPY_SOURCE};
+        list->ResourceBarrier(1, &b);
+    }
+    D3D12_TEXTURE_COPY_LOCATION dst{staging.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+    dst.PlacedFootprint = fp;
+    D3D12_TEXTURE_COPY_LOCATION src{tex, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    src.SubresourceIndex = 0;
+    list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    if (currentState != D3D12_RESOURCE_STATE_COPY_SOURCE) {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition = {tex, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_SOURCE, currentState};
+        list->ResourceBarrier(1, &b);
+    }
+    warp.ExecuteAndWait(list.Get());
+
+    void* mapped = nullptr;
+    Check(SUCCEEDED(staging->Map(0, nullptr, &mapped)), "Map staging");
+    const auto* row = static_cast<const BYTE*>(mapped) + cy * fp.Footprint.RowPitch;
+    std::memcpy(outCenterPixel, row + cx * pixelBytes, pixelBytes);
+    const D3D12_RANGE written{};
+    staging->Unmap(0, &written);
+}
+
+void TestD3D12PreClearDepthAndMotionCapture() {
+    WarpD3D12 warp;
+    constexpr UINT kW = 64, kH = 48;
+
+    D3D12_CLEAR_VALUE depthClear{};
+    depthClear.Format = DXGI_FORMAT_D32_FLOAT;
+    depthClear.DepthStencil.Depth = 0.0f;
+
+    auto shadowTex = CreateTex2D(warp.device.Get(), 128, 128, DXGI_FORMAT_R32_TYPELESS,
+                                 D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE, &depthClear);
+    auto colorTex = CreateTex2D(warp.device.Get(), kW, kH, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    auto depthTex = CreateTex2D(warp.device.Get(), kW, kH, DXGI_FORMAT_R32_TYPELESS,
+                                D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE, &depthClear);
+    auto mvTex = CreateTex2D(warp.device.Get(), kW, kH, DXGI_FORMAT_R16G16_FLOAT,
+                             D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET);
+
+    const ULONG depthRefsBefore = RefCount(depthTex.Get());
+    const ULONG mvRefsBefore = RefCount(mvTex.Get());
+
+    // Descriptor heaps
+    D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC dsvHeapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    ComPtr<ID3D12DescriptorHeap> rtvHeap, dsvHeap;
+    Check(SUCCEEDED(warp.device->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&rtvHeap))), "rtvHeap");
+    Check(SUCCEEDED(warp.device->CreateDescriptorHeap(&dsvHeapDesc, IID_PPV_ARGS(&dsvHeap))), "dsvHeap");
+
+    const UINT rtvInc = warp.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    const UINT dsvInc = warp.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+    D3D12_CPU_DESCRIPTOR_HANDLE colorRtv = rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    D3D12_CPU_DESCRIPTOR_HANDLE mvRtv{colorRtv.ptr + rtvInc};
+    D3D12_CPU_DESCRIPTOR_HANDLE shadowDsv = dsvHeap->GetCPUDescriptorHandleForHeapStart();
+    D3D12_CPU_DESCRIPTOR_HANDLE sceneDsv{shadowDsv.ptr + dsvInc};
+
+    D3D12_DEPTH_STENCIL_VIEW_DESC dsv32{};
+    dsv32.Format = DXGI_FORMAT_D32_FLOAT;
+    dsv32.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+
+    warp.device->CreateRenderTargetView(colorTex.Get(), nullptr, colorRtv);
+    warp.device->CreateRenderTargetView(mvTex.Get(), nullptr, mvRtv);
+    warp.device->CreateDepthStencilView(shadowTex.Get(), &dsv32, shadowDsv);
+    warp.device->CreateDepthStencilView(depthTex.Get(), &dsv32, sceneDsv);
+
+    DepthMotionCaptureConfig cfg{};
+    cfg.expectedWidth = kW;
+    cfg.expectedHeight = kH;
+    cfg.minSceneDimension = 32;
+    cfg.minSceneDrawCalls = 2;
+    D3D12DepthMotionCapture capture(warp.device.Get(), cfg);
+
+    // Register descriptors via device hooks
+    capture.OnCreateRenderTargetView(colorTex.Get(), nullptr, colorRtv);
+    capture.OnCreateRenderTargetView(mvTex.Get(), nullptr, mvRtv);
+    capture.OnCreateDepthStencilView(shadowTex.Get(), &dsv32, shadowDsv);
+    capture.OnCreateDepthStencilView(depthTex.Get(), &dsv32, sceneDsv);
+
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> cmd;
+    Check(SUCCEEDED(warp.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc))), "alloc");
+    Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&cmd))), "cmd");
+
+    capture.BeginEye(1, 0);
+
+    // 1. Shadow pass (128x128 depth-only -> must be ignored)
+    capture.OnClearDepthStencilView(cmd.Get(), shadowDsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f);
+    cmd->ClearDepthStencilView(shadowDsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);
+    capture.OnOMSetRenderTargets(0, nullptr, FALSE, &shadowDsv);
+    for (int i = 0; i < 6; ++i) capture.OnDraw(300, 1);
+
+    // 2. Scene opaque pass (reverse-Z clear to 0.0f, then write 0.625f into center rect via ClearDepthStencilView rect to test exact GPU pixel fidelity without PSO boilerplate)
+    capture.OnClearDepthStencilView(cmd.Get(), sceneDsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f);
+    cmd->ClearDepthStencilView(sceneDsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);
+    const D3D12_RECT centerRect{16, 12, 48, 36};
+    cmd->ClearDepthStencilView(sceneDsv, D3D12_CLEAR_FLAG_DEPTH, 0.625f, 0, 1, &centerRect);
+    capture.OnOMSetRenderTargets(1, &colorRtv, FALSE, &sceneDsv);
+    for (int i = 0; i < 4; ++i) capture.OnDraw(120, 1);
+
+    // 3. Motion vector pass (RG16F paired with scene depth, clear to (0.25f, -0.5f))
+    const float mvVal[4] = {0.25f, -0.5f, 0.0f, 0.0f};
+    cmd->ClearRenderTargetView(mvRtv, mvVal, 0, nullptr);
+    capture.OnOMSetRenderTargets(1, &mvRtv, FALSE, &sceneDsv);
+    capture.OnDraw(3, 1);
+
+    // 4. UI overlay clears scene depth to 0.0f -> capture MUST snapshot scene depth BEFORE this clear!
+    capture.OnClearDepthStencilView(cmd.Get(), sceneDsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f);
+    cmd->ClearDepthStencilView(sceneDsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);
+
+    auto snap = capture.EndEye(cmd.Get());
+    Check(snap.HasDepth(), "D3D12 depth snapshot recorded");
+    Check(snap.HasMotionVectors(), "D3D12 motion vector snapshot recorded");
+    Check(snap.depthReversedZ, "D3D12 reverse-Z detected");
+    Check(snap.depthCapturedBeforeClear, "D3D12 depth snapshotted before UI clear");
+    Check(snap.depthDesc.Width == kW && snap.depthDesc.Height == kH, "D3D12 depth dimensions");
+    Check(snap.motionViewFormat == DXGI_FORMAT_R16G16_FLOAT, "D3D12 RG16F motion format");
+
+    warp.ExecuteAndWait(cmd.Get());
+
+    // Readback captured depth snapshot -> must be 0.625f at center!
+    float capturedDepth = 0.0f;
+    ReadbackTexture(warp, snap.depthResource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, &capturedDepth, sizeof(float), kW / 2, kH / 2);
+    Check(std::fabs(capturedDepth - 0.625f) < 1e-4f, "D3D12 captured depth pixel equals 0.625f despite UI clear");
+
+    // Verify original depthTex really was cleared to 0.0f
+    float originalDepth = -1.0f;
+    ReadbackTexture(warp, depthTex.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, &originalDepth, sizeof(float), kW / 2, kH / 2);
+    Check(std::fabs(originalDepth - 0.0f) < 1e-4f, "D3D12 original depthTex was cleared to 0.0f");
+
+    // Readback captured motion vector snapshot -> must be (0.25f, -0.5f)
+    uint16_t mvHalf[2]{};
+    ReadbackTexture(warp, snap.motionVectorResource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, mvHalf, sizeof(mvHalf), kW / 2, kH / 2);
+    Check(std::fabs(HalfToFloat(mvHalf[0]) - 0.25f) < 1e-3f &&
+          std::fabs(HalfToFloat(mvHalf[1]) - (-0.5f)) < 1e-3f,
+          "D3D12 captured motion vector pixel equals (0.25, -0.5)");
+
+    // Zero COM ref leaks on Unity's resources
+    snap = {};
+    capture.Reset();
+    cmd.Reset();
+    alloc.Reset();
+    Check(RefCount(depthTex.Get()) == depthRefsBefore, "Zero COM ref leaks on D3D12 depthTex");
+    Check(RefCount(mvTex.Get()) == mvRefsBefore, "Zero COM ref leaks on D3D12 mvTex");
+}
+
+void TestD3D12SubresourceSliceAndReleasedOwnerBeforeEndEye() {
+    WarpD3D12 warp;
+    constexpr UINT kBaseW = 64, kBaseH = 48;
+    constexpr UINT kMipW = 32, kMipH = 24;
+
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+
+    auto makeArr = [&](DXGI_FORMAT fmt, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* cv) {
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d.Width = kBaseW;
+        d.Height = kBaseH;
+        d.DepthOrArraySize = 2;
+        d.MipLevels = 2;
+        d.Format = fmt;
+        d.SampleDesc.Count = 1;
+        d.Flags = flags;
+        ComPtr<ID3D12Resource> r;
+        Check(SUCCEEDED(warp.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, state, cv, IID_PPV_ARGS(&r))), "makeArr");
+        return r;
+    };
+
+    D3D12_CLEAR_VALUE depthClear{};
+    depthClear.Format = DXGI_FORMAT_D32_FLOAT;
+    depthClear.DepthStencil.Depth = 0.0f;
+
+    auto colorTex = CreateTex2D(warp.device.Get(), kMipW, kMipH, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    auto depthArr = makeArr(DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+                            D3D12_RESOURCE_STATE_DEPTH_WRITE, &depthClear);
+    auto mvArr = makeArr(DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                         D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr);
+
+    D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 3, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC dsvHeapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    ComPtr<ID3D12DescriptorHeap> rtvHeap, dsvHeap;
+    Check(SUCCEEDED(warp.device->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&rtvHeap))), "sub rtvHeap");
+    Check(SUCCEEDED(warp.device->CreateDescriptorHeap(&dsvHeapDesc, IID_PPV_ARGS(&dsvHeap))), "sub dsvHeap");
+
+    const UINT rtvInc = warp.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    const UINT dsvInc = warp.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+    D3D12_CPU_DESCRIPTOR_HANDLE colorRtv = rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    D3D12_CPU_DESCRIPTOR_HANDLE mv0Rtv{colorRtv.ptr + rtvInc};
+    D3D12_CPU_DESCRIPTOR_HANDLE mv1Rtv{colorRtv.ptr + 2 * rtvInc};
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv0Handle = dsvHeap->GetCPUDescriptorHandleForHeapStart();
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv1Handle{dsv0Handle.ptr + dsvInc};
+
+    D3D12_DEPTH_STENCIL_VIEW_DESC dsv0{};
+    dsv0.Format = DXGI_FORMAT_D32_FLOAT;
+    dsv0.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+    dsv0.Texture2DArray = {0, 0, 1};
+    D3D12_DEPTH_STENCIL_VIEW_DESC dsv1 = dsv0;
+    dsv1.Texture2DArray = {1, 1, 1}; // mip 1, slice 1
+
+    D3D12_RENDER_TARGET_VIEW_DESC rtv0{};
+    rtv0.Format = DXGI_FORMAT_R16G16_FLOAT;
+    rtv0.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
+    rtv0.Texture2DArray = {0, 0, 1, 0};
+    D3D12_RENDER_TARGET_VIEW_DESC rtv1 = rtv0;
+    rtv1.Texture2DArray = {1, 1, 1, 0}; // mip 1, slice 1
+
+    warp.device->CreateRenderTargetView(colorTex.Get(), nullptr, colorRtv);
+    warp.device->CreateRenderTargetView(mvArr.Get(), &rtv0, mv0Rtv);
+    warp.device->CreateRenderTargetView(mvArr.Get(), &rtv1, mv1Rtv);
+    warp.device->CreateDepthStencilView(depthArr.Get(), &dsv0, dsv0Handle);
+    warp.device->CreateDepthStencilView(depthArr.Get(), &dsv1, dsv1Handle);
+
+    DepthMotionCaptureConfig cfg{};
+    cfg.expectedWidth = kMipW;
+    cfg.expectedHeight = kMipH;
+    cfg.minSceneDimension = 16;
+    cfg.minSceneDrawCalls = 2;
+    D3D12DepthMotionCapture capture(warp.device.Get(), cfg);
+
+    capture.OnCreateRenderTargetView(colorTex.Get(), nullptr, colorRtv);
+    capture.OnCreateRenderTargetView(mvArr.Get(), &rtv0, mv0Rtv);
+    capture.OnCreateRenderTargetView(mvArr.Get(), &rtv1, mv1Rtv);
+    capture.OnCreateDepthStencilView(depthArr.Get(), &dsv0, dsv0Handle);
+    capture.OnCreateDepthStencilView(depthArr.Get(), &dsv1, dsv1Handle);
+
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> cmd;
+    Check(SUCCEEDED(warp.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc))), "sub alloc");
+    Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&cmd))), "sub cmd");
+
+    // Paint sentinel values into slice 0 mip 0, target values into slice 1 mip 1.
+    cmd->ClearDepthStencilView(dsv0Handle, D3D12_CLEAR_FLAG_DEPTH, 0.1f, 0, 0, nullptr);
+    const float sentinelMv[4] = {-0.75f, 0.125f, 0.0f, 0.0f};
+    cmd->ClearRenderTargetView(mv0Rtv, sentinelMv, 0, nullptr);
+
+    cmd->ClearDepthStencilView(dsv1Handle, D3D12_CLEAR_FLAG_DEPTH, 0.875f, 0, 0, nullptr);
+    const float targetMv[4] = {0.5f, 0.75f, 0.0f, 0.0f};
+    cmd->ClearRenderTargetView(mv1Rtv, targetMv, 0, nullptr);
+
+    capture.BeginEye(2, 1);
+    capture.OnOMSetRenderTargets(1, &colorRtv, FALSE, &dsv1Handle);
+    for (int i = 0; i < 3; ++i) capture.OnDraw(12, 1);
+    capture.OnOMSetRenderTargets(1, &mv1Rtv, FALSE, &dsv1Handle);
+    capture.OnDraw(3, 1);
+
+    // Unbind and release owner's ComPtrs before EndEye() -> per-eye retention prevents UAF!
+    capture.OnOMSetRenderTargets(0, nullptr, FALSE, nullptr);
+    capture.OnDestroyResource(depthArr.Get());
+    capture.OnDestroyResource(mvArr.Get());
+    auto keepAliveForGpuExec1 = depthArr; // D3D12 requires resource live until GPU command list finishes executing
+    auto keepAliveForGpuExec2 = mvArr;
+    depthArr.Reset();
+    mvArr.Reset();
+
+    auto snap = capture.EndEye(cmd.Get());
+    Check(snap.HasDepth() && snap.HasMotionVectors(), "D3D12 captured slice 1 mip 1 after descriptor eviction");
+    Check(snap.depthDesc.Width == kMipW && snap.depthDesc.Height == kMipH, "D3D12 snapshot depth matches mip 1 (32x24)");
+    Check(snap.depthSubresource.mipSlice == 1 && snap.depthSubresource.firstArraySlice == 1, "D3D12 depth subresource metadata");
+    Check(snap.motionDesc.Width == kMipW && snap.motionDesc.Height == kMipH, "D3D12 snapshot motion matches mip 1 (32x24)");
+    Check(snap.motionSubresource.mipSlice == 1 && snap.motionSubresource.firstArraySlice == 1, "D3D12 motion subresource metadata");
+
+    warp.ExecuteAndWait(cmd.Get());
+
+    float depthVal = 0.0f;
+    ReadbackTexture(warp, snap.depthResource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, &depthVal, sizeof(float), kMipW / 2, kMipH / 2);
+    Check(std::fabs(depthVal - 0.875f) < 1e-4f, "D3D12 copied exact slice 1 mip 1 depth (0.875f)");
+
+    uint16_t mvHalf[2]{};
+    ReadbackTexture(warp, snap.motionVectorResource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, mvHalf, sizeof(mvHalf), kMipW / 2, kMipH / 2);
+    Check(std::fabs(HalfToFloat(mvHalf[0]) - 0.5f) < 1e-3f &&
+          std::fabs(HalfToFloat(mvHalf[1]) - 0.75f) < 1e-3f,
+          "D3D12 copied exact slice 1 mip 1 motion (0.5, 0.75)");
+}
+
+} // namespace
+
+int main() {
+    TestD3D12PreClearDepthAndMotionCapture();
+    TestD3D12SubresourceSliceAndReleasedOwnerBeforeEndEye();
+    std::printf("D3D12DepthMotionCaptureContract: ALL PASSED\n");
+    return 0;
+}
