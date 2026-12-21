@@ -2,40 +2,99 @@ using System.Text.RegularExpressions;
 
 namespace UGEVR.Controller;
 
-internal static class ChartReceipt
+internal static partial class ChartReceipt
 {
-    static string[] Lines(string path, string marker)
+    [GeneratedRegex(@"^(?:\S*Exception:|Shader error|Shader Unsupported: 'Unlit/Color'|\[Error\s*:)")]
+    private static partial Regex ErrorLinePattern();
+
+    [GeneratedRegex(@"^HOST_STEREO cleanup phase=Drained tick=[0-3] failedCall=none loaderError=0 failure=-2147483648 restart=None reason=0 outcome=\w+ finished=[0-3] color=-2147483648 space=-2147483648 session=-2147483648 instance=-2147483648$")]
+    private static partial Regex EarlyCleanupTickZeroPattern();
+
+    [GeneratedRegex(@"^HOST_STEREO cleanup phase=Drained tick=[0-3] failedCall=none loaderError=0 failure=-2147483648 restart=None reason=0 outcome=\w+ finished=[0-3] color=0 space=0 session=0 instance=0$")]
+    private static partial Regex EarlyCleanupNonZeroPattern();
+
+    [GeneratedRegex(@"^restored=yes drained=yes openvr=absent passes=([1-9]\d{0,2})$")]
+    private static partial Regex RestoredPassesPattern();
+
+    static string[] ReadValidatedLines(string path)
     {
         ChartFiles.CheckPath(path);
         if (new FileInfo(path).Length > 4 * 1024 * 1024) throw new IOException("Oversized chart log.");
         var lines = File.ReadAllLines(path);
-        if (lines.Any(line => Regex.IsMatch(line, @"^(?:\S*Exception:|Shader error|Shader Unsupported: 'Unlit/Color'|\[Error\s*:)")))
-            throw new InvalidOperationException("Player or loader error. Inspect " + path);
-        return lines.Where(s => s.Contains(marker, StringComparison.Ordinal))
-            .Select(s => s[(s.IndexOf(marker, StringComparison.Ordinal) + marker.Length)..].Trim()).ToArray();
+        var errorPattern = ErrorLinePattern();
+        for (int i = 0; i < lines.Length; i++)
+            if (errorPattern.IsMatch(lines[i]))
+                throw new InvalidOperationException("Player or loader error. Inspect " + path);
+        return lines;
     }
+
+    static string[] FilterLines(string[] lines, string marker)
+    {
+        if (marker.Length == 0)
+        {
+            var trimmed = new string[lines.Length];
+            for (int i = 0; i < lines.Length; i++) trimmed[i] = lines[i].Trim();
+            return trimmed;
+        }
+        var matches = new List<string>();
+        for (int i = 0; i < lines.Length; i++)
+        {
+            int idx = lines[i].IndexOf(marker, StringComparison.Ordinal);
+            if (idx >= 0) matches.Add(lines[i][(idx + marker.Length)..].Trim());
+        }
+        return matches.ToArray();
+    }
+
+    static string[] Lines(string path, string marker) => FilterLines(ReadValidatedLines(path), marker);
 
     internal static string VerifyDesktop(string directory, string run)
     {
-        var log = Lines(Path.Combine(directory, "Hosted/BepInEx/LogOutput.log"), "");
+        string loaderPath = Path.Combine(directory, "Hosted/BepInEx/LogOutput.log");
+        var rawLoader = ReadValidatedLines(loaderPath);
+        var log = FilterLines(rawLoader, "");
         const string marker = "CHART_RECEIVER ";
-        if (log.Where(line => line.Contains(marker)).Select(line => line[line.IndexOf(marker, StringComparison.Ordinal)..])
-            .SequenceEqual(new[] { $"{marker}{run} invited", $"{marker}{run} Expired" }) &&
-            !log.Any(line => line.Contains("HOST_STEREO ")))
+
+        string expectedInvited = $"{marker}{run} invited";
+        string expectedExpired = $"{marker}{run} Expired";
+        int receiverCount = 0;
+        bool expiredPairMatches = true;
+        bool hasHostStereo = false;
+        bool hasCancelledBeforeBarrier = false;
+
+        for (int i = 0; i < log.Length; i++)
         {
-            VerifyPlayer(directory);
+            string line = log[i];
+            int receiverIdx = line.IndexOf(marker, StringComparison.Ordinal);
+            if (receiverIdx >= 0)
+            {
+                ReadOnlySpan<char> slice = line.AsSpan(receiverIdx);
+                if (receiverCount == 0) expiredPairMatches &= slice.SequenceEqual(expectedInvited);
+                else if (receiverCount == 1) expiredPairMatches &= slice.SequenceEqual(expectedExpired);
+                else expiredPairMatches = false;
+                receiverCount++;
+            }
+            if (!hasHostStereo && line.Contains("HOST_STEREO ", StringComparison.Ordinal))
+                hasHostStereo = true;
+            if (!hasCancelledBeforeBarrier && line.Contains("HOST_STEREO cancelled=before_barrier", StringComparison.Ordinal))
+                hasCancelledBeforeBarrier = true;
+        }
+
+        if (receiverCount == 2 && expiredPairMatches && !hasHostStereo)
+        {
+            VerifyPlayer(directory, rawLoader);
             throw new IOException("Desktop invitation expired before attachment. No stereo or drain confirmed.");
         }
-        if (!log.Any(line => line.Contains("HOST_STEREO cancelled=before_barrier")))
+        if (!hasCancelledBeforeBarrier)
         {
-            Verify(directory, true);
-            return Desktop(directory, run);
+            Verify(directory, true, rawLoader);
+            return Desktop(directory, run, log);
         }
 
         // Early lease loss is never a successful detach. Require the ordered
         // cancellation and actual cleanup, without requiring another submission.
-        VerifyPlayer(directory);
+        VerifyPlayer(directory, rawLoader);
         var events = new Queue<string>();
+        string refused = $"CHART_RECEIVER {run} request_refused";
         foreach (var line in log)
         {
             int receiver = line.IndexOf("CHART_RECEIVER ", StringComparison.Ordinal);
@@ -43,7 +102,7 @@ internal static class ChartReceipt
             if (receiver >= 0)
             {
                 string entry = line[receiver..];
-                if (entry != $"CHART_RECEIVER {run} request_refused") events.Enqueue(entry);
+                if (entry != refused) events.Enqueue(entry);
             }
             else if (stereo >= 0) events.Enqueue(line[stereo..]);
         }
@@ -68,11 +127,10 @@ internal static class ChartReceipt
         Require("HOST_STEREO cancelled=before_barrier owner=" + (bound ? "bound" : "none"));
         if (bound)
         {
-            if (!events.TryDequeue(out var cleanup) || !Regex.IsMatch(cleanup,
-                @"^HOST_STEREO cleanup phase=Drained tick=[0-3] failedCall=none loaderError=0 failure=-2147483648 " +
-                @"restart=None reason=0 outcome=\w+ finished=[0-3] " +
-                (cleanup.Contains("tick=0 ") ? "color=-2147483648 space=-2147483648 session=-2147483648 instance=-2147483648$" :
-                    "color=0 space=0 session=0 instance=0$")))
+            if (!events.TryDequeue(out var cleanup) ||
+                !(cleanup.Contains("tick=0 ", StringComparison.Ordinal)
+                    ? EarlyCleanupTickZeroPattern().IsMatch(cleanup)
+                    : EarlyCleanupNonZeroPattern().IsMatch(cleanup)))
                 throw new IOException("Early render drain unconfirmed.");
         }
         Require("HOST_STEREO cancelled=drained openvr=absent");
@@ -81,51 +139,64 @@ internal static class ChartReceipt
         return lost ? "client_lost" : "lease_expired";
     }
 
-    internal static string Desktop(string directory, string run)
+    internal static string Desktop(string directory, string run, string[]? preloadedLog = null)
     {
         const string marker = "CHART_RECEIVER ";
-        var log = Lines(Path.Combine(directory, "Hosted/BepInEx/LogOutput.log"), "");
+        var log = preloadedLog ?? Lines(Path.Combine(directory, "Hosted/BepInEx/LogOutput.log"), "");
         var events = new List<string>();
+        string runRefused = run + " request_refused";
+        string runPrefix = run + " ";
         foreach (var line in log)
         {
             int index = line.IndexOf(marker, StringComparison.Ordinal);
             if (index >= 0)
             {
                 string entry = line[(index + marker.Length)..];
-                if (entry == run + " request_refused") continue;
-                if (!entry.StartsWith(run + " ", StringComparison.Ordinal)) throw new IOException("Different receiver run.");
-                events.Add(entry[(run.Length + 1)..]);
+                if (entry == runRefused) continue;
+                if (!entry.StartsWith(runPrefix, StringComparison.Ordinal)) throw new IOException("Different receiver run.");
+                events.Add(entry[runPrefix.Length..]);
             }
             else if (line.Contains("HOST_STEREO ", StringComparison.Ordinal))
             {
                 // Verify() checks the exact stereo sequence. Also require it to
                 // fall between the corresponding receiver transitions.
-                if (line.Contains("HOST_STEREO bound=")) events.Add("bound");
-                if (line.Contains("HOST_STEREO waiting=")) events.Add("waiting");
-                if (line.Contains("HOST_STEREO stop=")) events.Add("stop");
-                if (line.Contains("HOST_STEREO restored=yes drained=yes")) events.Add("drained");
+                if (line.Contains("HOST_STEREO bound=", StringComparison.Ordinal)) events.Add("bound");
+                if (line.Contains("HOST_STEREO waiting=", StringComparison.Ordinal)) events.Add("waiting");
+                if (line.Contains("HOST_STEREO stop=", StringComparison.Ordinal)) events.Add("stop");
+                if (line.Contains("HOST_STEREO restored=yes drained=yes", StringComparison.Ordinal)) events.Add("drained");
             }
         }
-        bool Matches(params string[] expected) => events.SequenceEqual(expected);
+        bool Matches(params string[] expected)
+        {
+            if (events.Count != expected.Length) return false;
+            for (int i = 0; i < expected.Length; i++)
+                if (events[i] != expected[i]) return false;
+            return true;
+        }
         if (Matches("invited", "Starting", "bound", "waiting", "Attached", "Draining", "stop", "drained", "Detached")) return "detached";
         if (Matches("invited", "Starting", "bound", "waiting", "Attached", "client_lost", "Draining", "stop", "drained", "ClientLost")) return "client_lost";
         if (Matches("invited", "Starting", "bound", "waiting", "Attached", "lease_timeout", "Draining", "stop", "drained", "LeaseExpired")) return "lease_expired";
         throw new IOException("Desktop invitation, attachment or detach receipt unavailable.");
     }
 
-    static void VerifyPlayer(string directory)
+    static void VerifyPlayer(string directory, string[]? rawLoaderLines = null)
     {
-        string loader = Path.Combine(directory, "Hosted/BepInEx/LogOutput.log");
-        if (!Lines(Path.Combine(directory, "player.log"), "CHART ").SequenceEqual(
-                new[] { "start 2019.4.31f1 Linear Direct3D11", "unchanged=480" }) ||
-            !Lines(loader, "UGEVR_HOST ").SequenceEqual(new[] { "inactive=opt_in_required" }))
+        var playerLines = Lines(Path.Combine(directory, "player.log"), "CHART ");
+        var hostLines = rawLoaderLines != null
+            ? FilterLines(rawLoaderLines, "UGEVR_HOST ")
+            : Lines(Path.Combine(directory, "Hosted/BepInEx/LogOutput.log"), "UGEVR_HOST ");
+        if (playerLines.Length != 2 ||
+            playerLines[0] != "start 2019.4.31f1 Linear Direct3D11" ||
+            playerLines[1] != "unchanged=480" ||
+            hostLines.Length != 1 ||
+            hostLines[0] != "inactive=opt_in_required")
             throw new InvalidOperationException("Unavailable desktop chart or conflicting camera plugin.");
     }
 
-    internal static void Verify(string directory, bool early)
+    internal static void Verify(string directory, bool early, string[]? rawLoaderLines = null)
     {
-        VerifyPlayer(directory);
-        string loader = Path.Combine(directory, "Hosted/BepInEx/LogOutput.log");
+        var loaderLines = rawLoaderLines ?? ReadValidatedLines(Path.Combine(directory, "Hosted/BepInEx/LogOutput.log"));
+        VerifyPlayer(directory, loaderLines);
         int pairs = early ? 1 : 8, tick = pairs + 2;
         var expected = new List<string> { "bound=Linear D3D11 Built-in format=28 openvr=absent" };
         for (int i = 1; i <= pairs; i++)
@@ -134,12 +205,30 @@ internal static class ChartReceipt
         expected.Add($"cleanup phase=Drained tick={tick} failedCall=none loaderError=0 failure=-2147483648 " +
                      $"restart=None reason=0 outcome=Skipped finished={tick} color=0 space=0 session=0 instance=0");
         expected.Add($"submitted={pairs} valid={pairs} time={11111111 * pairs} error=0");
-        var trace = Lines(loader, "HOST_STEREO ");
-        var match = Regex.Match(trace.LastOrDefault() ?? "", @"^restored=yes drained=yes openvr=absent passes=([1-9]\d{0,2})$");
-        if (trace.Length != expected.Count + 1 || !trace.Take(expected.Count).SequenceEqual(expected) ||
-            !match.Success || !int.TryParse(match.Groups[1].Value, out int passes) ||
+        var trace = FilterLines(loaderLines, "HOST_STEREO ");
+        string lastTrace = trace.Length > 0 ? trace[^1] : "";
+        var match = RestoredPassesPattern().Match(lastTrace);
+        bool prefixMatches = trace.Length == expected.Count + 1;
+        if (prefixMatches)
+        {
+            for (int i = 0; i < expected.Count; i++)
+                if (trace[i] != expected[i]) { prefixMatches = false; break; }
+        }
+        if (!prefixMatches || !match.Success || !int.TryParse(match.Groups[1].Value, out int passes) ||
             passes < pairs + 2 || passes > 320)
+        {
+            string? failure = null;
+            for (int i = 0; i < trace.Length; i++)
+            {
+                if (trace[i].StartsWith("failed=", StringComparison.Ordinal) ||
+                    trace[i].StartsWith("cleanup_failed=", StringComparison.Ordinal))
+                {
+                    failure = trace[i];
+                    break;
+                }
+            }
             throw new InvalidOperationException("Stereo or drain unavailable. " +
-                (trace.FirstOrDefault(s => s.StartsWith("failed=") || s.StartsWith("cleanup_failed=")) ?? "Check the hosted loader log."));
+                (failure ?? "Check the hosted loader log."));
+        }
     }
 }

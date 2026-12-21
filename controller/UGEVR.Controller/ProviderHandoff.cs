@@ -19,17 +19,23 @@ internal static partial class Program
         RejectReparsePoints(session["executable"]);
         session["owned_process"] = "false";
         session["provider_executable"] = path;
-        using var file = File.OpenRead(path);
-        session["provider_sha256"] = Convert.ToHexString(SHA256.HashData(file)).ToLowerInvariant();
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: 65536, FileOptions.SequentialScan);
+        Span<byte> digest = stackalloc byte[32];
+        SHA256.HashData(file, digest);
+        session["provider_sha256"] = Convert.ToHexStringLower(digest);
     }
 
     private static FileStream PinBuild(string path, string expected)
     {
         RejectReparsePoints(path);
-        var file = File.OpenRead(path);
+        var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: 65536, FileOptions.SequentialScan);
         try
         {
-            if (!Convert.ToHexString(SHA256.HashData(file)).Equals(expected, StringComparison.OrdinalIgnoreCase))
+            Span<byte> digest = stackalloc byte[32];
+            SHA256.HashData(file, digest);
+            if (!Convert.ToHexStringLower(digest).Equals(expected, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Executable changed after preflight.");
             return file;
         }
@@ -94,7 +100,13 @@ internal static partial class Program
                 if (view["injector_status"] == "fresh")
                 {
                     var current = FlatYaml.Read(path);
-                    if (current.Count != receipt.Count || receipt.Any(pair => current.GetValueOrDefault(pair.Key) != pair.Value))
+                    bool changed = current.Count != receipt.Count;
+                    if (!changed)
+                    {
+                        foreach (var pair in receipt)
+                            if (current.GetValueOrDefault(pair.Key) != pair.Value) { changed = true; break; }
+                    }
+                    if (changed)
                         throw new InvalidOperationException("Provider changed the handoff receipt.");
                     CheckPending();
                     return player;
