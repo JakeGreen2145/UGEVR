@@ -93,6 +93,7 @@ bool D3D12ShadingRateImageUploader::Upload(
     ComPtr<ID3D12Resource>& outSri) noexcept {
     outSri.Reset();
     if (!device_ || !cmdList || completionFenceValue == 0) return false;
+    if (!caps_.tier2Supported || plan.tileSize == 0 || plan.tileSize != caps_.tileSize) return false;
     if (plan.tilesWidth == 0 || plan.tilesHeight == 0) return false;
     if (static_cast<uint64_t>(plan.tilesWidth) * static_cast<uint64_t>(plan.tilesHeight) != plan.tiles.size()) {
         return false;

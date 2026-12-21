@@ -103,9 +103,8 @@ void TestD3D12SriUploadCapabilityGatingAndDrawFenceLifetime() {
     Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&cmd))), "cmd");
 
     // 1. Capability gating when Tier-2 VRS is unsupported:
+    //    - Upload MUST fail closed BEFORE recording any GPU commands or transitions!
     //    - ApplyForPass MUST return false with ZERO VRS commands even on UI reset!
-    //    - Upload MUST reject 4x4 rates when additionalShadingRatesSupported == false,
-    //      while accepting 2x2-only plans.
     D3D12VrsCapabilities noTier2Caps{};
     noTier2Caps.tier = D3D12_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
     noTier2Caps.tileSize = 0;
@@ -114,10 +113,12 @@ void TestD3D12SriUploadCapabilityGatingAndDrawFenceLifetime() {
     D3D12ShadingRateImageUploader unsupportedUploader(warp.device.Get(), &noTier2Caps);
 
     ComPtr<ID3D12Resource> tmpSri;
-    Check(!unsupportedUploader.Upload(cmd.Get(), plan4x4, 0, 1, tmpSri),
-          "Reject 4x4 SRI when additionalShadingRatesSupported == false");
-    Check(unsupportedUploader.Upload(cmd.Get(), plan2x2, 0, 1, tmpSri) && tmpSri,
-          "Accept 2x2-only SRI when additionalShadingRatesSupported == false");
+    Check(!unsupportedUploader.Upload(cmd.Get(), plan4x4, 0, 1, tmpSri) && !tmpSri &&
+          unsupportedUploader.InFlightResourceCount() == 0,
+          "Reject 4x4 Upload on unsupported Tier-2 device before recording commands");
+    Check(!unsupportedUploader.Upload(cmd.Get(), plan2x2, 0, 1, tmpSri) && !tmpSri &&
+          unsupportedUploader.InFlightResourceCount() == 0,
+          "Reject 2x2 Upload on unsupported Tier-2 device before recording commands");
 
     SinkSpy unsupportedSpy{};
     auto unsupportedSink = MakeSpySink(unsupportedSpy);
@@ -129,6 +130,26 @@ void TestD3D12SriUploadCapabilityGatingAndDrawFenceLifetime() {
           "ApplyForPass UiOverlay reset returns false when Tier-2 unsupported");
     Check(unsupportedSpy.setRateCalls == 0 && unsupportedSpy.setImageCalls == 0,
           "Zero VRS commands issued when Tier-2 unsupported");
+
+    // 1b. Tier-2 VRS supported WITHOUT AdditionalShadingRatesSupported (2x2 max) and tileSize=16:
+    //     - Reject 4x4 rates, reject mismatched plan.tileSize (e.g. 8 != 16), accept matching 2x2 plan!
+    D3D12VrsCapabilities tier2No4x4Caps{};
+    tier2No4x4Caps.tier = D3D12_VARIABLE_SHADING_RATE_TIER_2;
+    tier2No4x4Caps.tileSize = 16;
+    tier2No4x4Caps.additionalShadingRatesSupported = false;
+    tier2No4x4Caps.tier2Supported = true;
+    D3D12ShadingRateImageUploader tier2No4x4Uploader(warp.device.Get(), &tier2No4x4Caps);
+
+    Check(!tier2No4x4Uploader.Upload(cmd.Get(), plan4x4, 0, 1, tmpSri) && !tmpSri,
+          "Reject 4x4 SRI when additionalShadingRatesSupported == false");
+    FoveationConfig cfgWrongTile = cfg2x2;
+    cfgWrongTile.tileSize = 8; // device reports tileSize == 16
+    ShadingRateImagePlan wrongTilePlan{};
+    Check(GenerateShadingRateImage(256, 256, symFov, centerGaze, cfgWrongTile, wrongTilePlan), "Generate 8px-tile plan");
+    Check(!tier2No4x4Uploader.Upload(cmd.Get(), wrongTilePlan, 0, 1, tmpSri) && !tmpSri,
+          "Reject Upload when plan.tileSize (8) != device tileSize (16)");
+    Check(tier2No4x4Uploader.Upload(cmd.Get(), plan2x2, 0, 1, tmpSri) && tmpSri,
+          "Accept 2x2-only SRI matching device tileSize == 16");
 
     // 2. Full Tier-2 VRS + 4x4 uploader: upload, bind at draw fence 12, then resize BEFORE draw fence 12 retires!
     D3D12VrsCapabilities fullCaps{};
