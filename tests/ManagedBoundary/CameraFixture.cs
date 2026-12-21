@@ -62,6 +62,12 @@ namespace UnityEngine
             foreach(Component component in AttachedComponents) if(component is T) found.Add((T)(object)component);
             return found.ToArray();
         }
+        public void GetComponents<T>(System.Collections.Generic.List<T> results)
+        {
+            ++ComponentInventoryQueries;
+            results.Clear();
+            foreach(Component component in AttachedComponents) if(component is T) results.Add((T)(object)component);
+        }
     }
     public class Renderer : Component {public bool enabled=true;}
     public static class Resources

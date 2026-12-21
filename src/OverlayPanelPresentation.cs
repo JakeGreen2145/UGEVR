@@ -39,7 +39,7 @@ namespace Ugevr
     // Never add a CanvasGroup or touch a separate world-space canvas.
     internal sealed class OverlayOpacityLease
     {
-        sealed class Entry
+        struct Entry
         {
             internal Canvas Root;
             internal CanvasGroup Group;
@@ -49,6 +49,7 @@ namespace Ugevr
 
         static bool ValidAlpha(float value) => value>=0 && value<=1;
         readonly Entry[] entries;
+        readonly List<CanvasGroup> rootGroups=new List<CanvasGroup>();
         readonly List<CanvasGroup> descendants=new List<CanvasGroup>();
 
         internal bool Applied { get; private set; }
@@ -71,36 +72,50 @@ namespace Ugevr
         CanvasGroup GetGroup(Canvas root)
         {
             if (root==null) throw new InvalidOperationException("Captured HUD root disappeared.");
-            var groups=root.GetComponents<CanvasGroup>();
-            if (groups.Length!=1 || groups[0]==null || !groups[0].isActiveAndEnabled)
-                throw new InvalidOperationException("Captured HUD opacity needs one active root CanvasGroup: "+root.name);
-            var group=groups[0];
-            root.GetComponentsInChildren(true,descendants);
-            if (descendants.Count>8192)
-                throw new InvalidOperationException("Captured HUD opacity group inventory exceeds its bound.");
-            foreach (var child in descendants)
-                if (child!=null && child!=group && child.ignoreParentGroups)
-                    throw new InvalidOperationException("Captured HUD opacity cannot cross an inherited-opacity override: "+root.name);
-            descendants.Clear();
-            return group;
+            try
+            {
+                root.GetComponents(rootGroups);
+                if (rootGroups.Count!=1 || rootGroups[0]==null || !rootGroups[0].isActiveAndEnabled)
+                    throw new InvalidOperationException("Captured HUD opacity needs one active root CanvasGroup: "+root.name);
+                var group=rootGroups[0];
+                root.GetComponentsInChildren(true,descendants);
+                if (descendants.Count>8192)
+                    throw new InvalidOperationException("Captured HUD opacity group inventory exceeds its bound.");
+                for (int i=0;i<descendants.Count;++i)
+                {
+                    var child=descendants[i];
+                    if (child!=null && child!=group && child.ignoreParentGroups)
+                        throw new InvalidOperationException("Captured HUD opacity cannot cross an inherited-opacity override: "+root.name);
+                }
+                return group;
+            }
+            finally
+            {
+                rootGroups.Clear();
+                descendants.Clear();
+            }
         }
 
         void Verify(bool applied)
         {
-            foreach (var entry in entries)
+            for (int i=0;i<entries.Length;++i)
+            {
+                var entry=entries[i];
                 if (GetGroup(entry.Root)!=entry.Group || entry.Group.alpha!=(applied?entry.Applied:entry.Original))
                     throw new InvalidOperationException("Captured HUD opacity ownership changed during the pair.");
+            }
         }
 
         internal void Apply()
         {
             Verify(false);
-            foreach (var entry in entries)
+            for (int i=0;i<entries.Length;++i)
             {
+                var entry=entries[i];
                 if (entry.Original==entry.Applied) continue;
                 if (GetGroup(entry.Root)!=entry.Group || entry.Group.alpha!=entry.Original)
                     throw new InvalidOperationException("Captured HUD opacity changed before its setter.");
-                entry.Attempted=true;
+                entries[i].Attempted=true;
                 entry.Group.alpha=entry.Applied;
             }
             Verify(true);
@@ -116,8 +131,9 @@ namespace Ugevr
 
         internal void Restore(Action<string> conflict)
         {
-            foreach (var entry in entries)
+            for (int i=0;i<entries.Length;++i)
             {
+                var entry=entries[i];
                 if (!entry.Attempted) continue;
                 try
                 {

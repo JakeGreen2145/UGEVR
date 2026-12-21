@@ -45,9 +45,24 @@ namespace Ugevr
             readonly IntPtr resource;
             readonly State state;
 
+            static bool KnownState(State value)
+            {
+                switch (value)
+                {
+                    case State.Common:
+                    case State.RenderTarget:
+                    case State.PixelShaderResource:
+                    case State.CopyDest:
+                    case State.CopySource:
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+
             internal Texture(IntPtr pointer, State? knownState)
             {
-                if (pointer == IntPtr.Zero || !knownState.HasValue || !Enum.IsDefined(typeof(State), knownState.Value))
+                if (pointer == IntPtr.Zero || !knownState.HasValue || !KnownState(knownState.Value))
                     throw new ArgumentException("A live resource and explicit uniform state are required.");
                 resource = pointer;
                 state = knownState.Value;
