@@ -14,5 +14,7 @@ int main() {
     if(FixtureMirrorMatches(left,right,right,left)) return 4;
     if(FixtureMirrorMatches(left,right,left,{10,108,230})) return 5;
     if(FixtureMirrorMatches(left,right,left,{})) return 6;
+    if(FixtureMirrorMatches(left,right,{198,97,10},right)) return 7;
+    if(FixtureMirrorMatches(left,right,left,{31,97,230})) return 8;
     return 0;
 }

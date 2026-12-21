@@ -80,7 +80,18 @@ static bool requestedValid{}, poseReady{};
 static float fixturePose[12]{};
 static uint64_t fixtureHandoffGeneration{}, fixtureHandoffFrame{};
 static int fixtureHandoffError=BridgeNotReady;
-static uint64_t fixtureMirrorTicket{}, fixtureMirrorFrame{}, fixtureMirrorGeneration{};
+static vr::TrackedDevicePose_t fixtureHandoffPose{};
+static bool fixtureHandoffAvailable{}, fixturePoseReused{};
+static uint32_t fixtureSubmitPresent{};
+EXPORT int ReadFixturePoseOrigin(uint64_t generation,uint64_t frame) {
+    std::lock_guard<std::mutex> lock(stateMutex);
+    return generation==waitedGeneration && frame==waitedFrame && poseReady ? (fixturePoseReused ? 2 : 1) : 0;
+}
+EXPORT uint32_t ReadFixtureSubmitPresent(uint64_t generation,uint64_t frame) {
+    std::lock_guard<std::mutex> lock(stateMutex);
+    return generation==diag.completedSubmitGeneration && frame==diag.completedSubmitFrame ? fixtureSubmitPresent : 0;
+}
+static uint64_t fixtureMirrorTicket{};
 static uint32_t fixtureMirrorLastPresent{}, fixtureMirrorValues[7]{};
 static uint64_t fixtureReleasedCopyTicket{};
 EXPORT int FixtureMirrorCopiesReleased(uint64_t ticket) {
@@ -402,13 +413,13 @@ static int SaveMirror(Runtime& runtime,ID3D11Device* device,vr::EVREye eye,const
 }
 #endif
 #if defined(UGEVR_IL2CPP_OPENVR_FIXTURE) && !defined(UGEVR_NATIVE_CONTRACT_TEST)
-static uint32_t FixturePresent(vr::IVRCompositor& compositor) {
+static uint32_t FixturePresent(vr::IVRCompositor& compositor,bool presented=true) {
     const auto pid=GetCurrentProcessId();
     if(!compositor.CanRenderScene() || compositor.GetCurrentSceneFocusProcess()!=pid ||
        compositor.GetLastFrameRenderer()!=pid) return 0;
     vr::Compositor_FrameTiming timing{};
     timing.m_nSize=sizeof(timing);
-    return compositor.GetFrameTiming(&timing) && timing.m_nNumFramePresents ? timing.m_nFrameIndex : 0;
+    return compositor.GetFrameTiming(&timing) && (!presented || timing.m_nNumFramePresents) ? timing.m_nFrameIndex : 0;
 }
 static FixtureEyeCode FixtureCode(const Bitmap& image) {
     return ReadFixtureEyeCode(image.pixels.data(),image.desc.Width,image.desc.Height);
@@ -537,11 +548,6 @@ static int CaptureFixtureMirror(Runtime& runtime,ID3D11Device* device,const std:
     if(!ticket || right.empty() || !runtime.compositor) return BridgeNotReady;
     fixtureMirrorTicket=ticket;
     for(auto& value:fixtureMirrorValues) value=0;
-    if(fixtureMirrorGeneration!=diag.generation || fixtureMirrorFrame!=diag.frame) {
-        fixtureMirrorGeneration=diag.generation;
-        fixtureMirrorFrame=diag.frame;
-        fixtureMirrorLastPresent=0;
-    }
     int result=ReadTexture(device,textures[0],left+"-submitted.bmp",batch);
     if(!result) result=ReadTexture(device,textures[1],right+"-submitted.bmp",batch);
     if(result) return result;
@@ -646,6 +652,9 @@ static void __stdcall RenderEvent(int eventId) {
     ReleaseRetired();
     if(eventId==3) {
         eyeTiming.Drain();
+#ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
+        fixtureHandoffAvailable=false;
+#endif
         for(auto*& texture:textures) { if(texture) texture->Release(); texture=nullptr; }
         ++diag.textureRevision; poseReady=false; requestedValid=false;
         diag.completedDrainGeneration=diag.generation; diag.status=BridgeDrained;
@@ -663,7 +672,12 @@ static void __stdcall RenderEvent(int eventId) {
             if(event==1) { diag.completedSubmitGeneration=generation; diag.completedSubmitFrame=frame; }
         }
     } completion{eventId,diag.generation,diag.frame};
-    if(eventId==1) diag.leftSubmitError=diag.rightSubmitError=BridgeNotReady;
+    if(eventId==1) {
+        diag.leftSubmitError=diag.rightSubmitError=BridgeNotReady;
+#ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
+        fixtureSubmitPresent=0;
+#endif
+    }
     if(eventId==0) {
         if(eyeTiming.next) eyeTiming.Collect();
         // Legacy callers retain their original signatures but must set frame
@@ -689,7 +703,17 @@ static void __stdcall RenderEvent(int eventId) {
         renderStage=10;
         // Do not hold the producer mutex during the runtime pacing call. Updates
         // invalidate this result, and COM refs remain owned until a render event.
-        lock.unlock(); int error=runtime.Wait(poses); lock.lock();
+        int error=0;
+#ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
+        fixturePoseReused=fixtureHandoffAvailable && fixtureHandoffGeneration==generation &&
+                          fixtureHandoffFrame+1==frame;
+        fixtureHandoffAvailable=false;
+        if(fixturePoseReused) poses[0]=fixtureHandoffPose;
+        else
+#endif
+        {
+            lock.unlock(); error=runtime.Wait(poses); lock.lock();
+        }
         diag.poseWaitError=error;
         diag.completedPoseGeneration=generation; diag.completedPoseFrame=frame;
         renderStage=11;
@@ -724,6 +748,8 @@ static void __stdcall RenderEvent(int eventId) {
         fixtureHandoffGeneration=generation;
         fixtureHandoffFrame=frame;
         fixtureHandoffError=result;
+        fixtureHandoffAvailable=result==0;
+        if(fixtureHandoffAvailable) fixtureHandoffPose=poses[0];
         if(result!=0) Reject(result);
         return;
     }
@@ -752,11 +778,17 @@ static void __stdcall RenderEvent(int eventId) {
     context->Flush(); renderStage=2;
     int leftResult=runtime.Submit(vr::Eye_Left,left); renderStage=3;
     int rightResult=runtime.Submit(vr::Eye_Right,right); renderStage=4;
+#if defined(UGEVR_IL2CPP_OPENVR_FIXTURE) && !defined(UGEVR_NATIVE_CONTRACT_TEST)
+    const uint32_t submitPresent=!leftResult && !rightResult ? FixturePresent(*runtime.compositor,false) : 0;
+#endif
     // Desktop Present has not run. The next WaitGetPoses does implicit handoff;
     // PostPresentHandoff must not be called before Present.
     context->Flush(); context->Release(); device->Release(); renderStage=5;
     lock.lock();
     diag.leftSubmitError=leftResult; diag.rightSubmitError=rightResult;
+#if defined(UGEVR_IL2CPP_OPENVR_FIXTURE) && !defined(UGEVR_NATIVE_CONTRACT_TEST)
+    fixtureSubmitPresent=submitPresent;
+#endif
     diag.status=leftResult ? leftResult : rightResult;
     if(diag.status==BridgeOk) ++diag.submittedPairs;
     else ++diag.rejectedEvents;

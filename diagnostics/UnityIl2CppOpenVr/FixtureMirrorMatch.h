@@ -41,5 +41,9 @@ inline bool FixtureEyePair(FixtureEyeCode left,FixtureEyeCode right) {
 inline bool FixtureMirrorMatches(FixtureEyeCode left,FixtureEyeCode right,FixtureEyeCode mirrorLeft,FixtureEyeCode mirrorRight) {
     return FixtureEyePair(left,right) && FixtureEyePair(mirrorLeft,mirrorRight) &&
            FixtureCodeDistance(left.green,mirrorLeft.green)<=10 &&
-           FixtureCodeDistance(right.green,mirrorRight.green)<=10;
+           FixtureCodeDistance(right.green,mirrorRight.green)<=10 &&
+           FixtureCodeDistance(left.red,mirrorLeft.red)<=10 &&
+           FixtureCodeDistance(left.blue,mirrorLeft.blue)<=10 &&
+           FixtureCodeDistance(right.red,mirrorRight.red)<=10 &&
+           FixtureCodeDistance(right.blue,mirrorRight.blue)<=10;
 }

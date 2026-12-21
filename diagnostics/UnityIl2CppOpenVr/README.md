@@ -94,3 +94,24 @@ A query deadline refuses the capture and retains both views, staging
 textures, context and original query. Only the original render thread may
 reconcile observed completion. If its bounded reconciliation cannot prove
 completion, the fixture holds custody and cannot drain as a successful run.
+
+## Bounded compositor stream
+
+The early fixed-target fixture could hold frame 3 while the compositor
+repeated frame 1. The streamed fixture keeps supplying new pairs after a
+refused candidate. Each generation starts with two scored decoys, then
+tries at most ten fresh candidates. The native render-thread WaitGetPoses
+after a submit hands off that real runtime frame. The next measured pair
+uses its exact returned pose once, instead of making a second WaitGetPoses
+call before submitting. The log distinguishes an originally waited pose,
+an adopted handoff pose and the compositor index sampled at each submit.
+
+The candidate encoding is unique across the bounded run. Green selects
+the band, the high eye channel selects the lane, and the low eye channel
+selects the generation. Only the current requested candidate may be
+captured, once, on a fresh completed presentation. A refusal can advance
+the stream, but cannot become a positive sample or repeat a timing index.
+Both copies still complete inside one focused timing-index bracket. The
+filename includes the actual generation and scored frame. Replay requires
+both exact source/candidate codes, the actual submitted-pair ledger,
+and the same original white-marker and signed-disparity observations.

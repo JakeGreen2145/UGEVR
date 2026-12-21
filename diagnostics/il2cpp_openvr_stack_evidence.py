@@ -55,16 +55,22 @@ def records(log, nonce, *, player_pid=None):
     rows = [line.removeprefix(PREFIX) for line in log.splitlines() if line.startswith(PREFIX)]
     host = ("host unity=2019.4.31f1 backend=IL2CPP pipeline=Built-in api=D3D11 "
             f"runtime=OpenVR nonce={nonce}")
-    require(18 <= len(rows) <= 40 and rows[0] == host and rows[-1] == "closed restored=yes",
-            "Missing original host, warmup, settle, or terminal records")
-    index, drain_revision, prior_ticket, native_frame, previous_present = 1, 0, 0, 0, 0
+    require(24 <= len(rows) <= 124 and rows[0] == host and rows[-1] == "closed restored=yes",
+            "Missing bounded stream, warmup or terminal records")
+    cursor = iter(rows[1:-1])
+
+    def read(pattern, reason):
+        match = re.fullmatch(pattern, next(cursor, ""))
+        require(match is not None, reason)
+        return match.groups()
+
+    drain_revision = prior_ticket = native_frame = frame = previous_present = 0
     captures = []
     for generation in (1, 2):
-        row = re.fullmatch(rf"warmup generation={generation} pairs=([1-9]\d*) nativeFrame=([1-9]\d*) "
-                           r"elapsedMs=([1-9]\d*) focus=([1-9]\d*) renderer=([1-9]\d*) consecutive=([1-9]\d*)",
-                           rows[index])
-        require(row is not None, "Missing compositor warmup")
-        warmup, end_frame, elapsed, focus, renderer, steady = map(int, row.groups())
+        warmup, end_frame, elapsed, focus, renderer, steady = map(int, read(
+            rf"warmup generation={generation} pairs=([1-9]\d*) nativeFrame=([1-9]\d*) "
+            r"elapsedMs=([1-9]\d*) focus=([1-9]\d*) renderer=([1-9]\d*) consecutive=([1-9]\d*)",
+            "Missing compositor warmup"))
         if player_pid is None:
             player_pid = focus
         require(type(player_pid) is int and 1 <= player_pid < 2**31 and focus == renderer == player_pid and
@@ -72,60 +78,67 @@ def records(log, nonce, *, player_pid=None):
                 (1800 if generation == 1 else 400) <= elapsed < 10000 and 4 <= steady <= warmup,
                 "Invalid warmed compositor focus or native frame continuity")
         native_frame = end_frame
-        index += 1
-        revision = drain_revision + 1  # Warmup storage.
-        for frame in range(generation * 3 - 2, generation * 3 + 1):
-            native_frame += 1
-            revision += 1  # Every measured pair has untouched eye storage.
-            row = re.fullmatch(rf"pair generation={generation} frame={frame} nativeFrame={native_frame} "
-                               rf"revision={revision} left=0 right=0", rows[index])
-            require(row is not None, "Invalid stereo submit or reused measured eye storage")
-            index += 1
-        row = re.fullmatch(rf"settled generation={generation} frame={frame} nativeFrame={native_frame} handoff=wait-only "
-                           r"elapsedMs=([1-9]\d*) engineFrames=([1-9]\d*) priorPresent=([1-9]\d*) "
-                           r"present=([1-9]\d*) presents=([1-9]\d*) "
-                           rf"focus={player_pid} renderer={player_pid}", rows[index])
-        require(row is not None, "Missing wait-only compositor settle")
-        elapsed, engine_frames, before, presented, _ = map(int, row.groups())
-        require(180 <= elapsed < 2500 and engine_frames >= 3 and previous_present < before < presented,
-                "Compositor did not advance after the exact handoff")
-        index += 1
-        last_observation = presented - 1
-        observation_count = 0
+        revision = drain_revision + 1
         accepted = None
-        while index < len(rows) and rows[index].startswith("observation "):
-            row = re.fullmatch(rf"observation generation={generation} frame={frame} nativeFrame={native_frame} "
-                               r"ticket=([1-9]\d*) before=([1-9]\d*) after=(\d+) "
-                               r"gpuComplete=1 sourceGreen=(\d+),(\d+) mirrorGreen=(\d+),(\d+) result=(0|-32|-33)", rows[index])
-            require(row is not None and accepted is None, "Unexpected observation after acceptance or wrong frame")
-            ticket, first, last, sl, sr, ml, mr, status = map(int, row.groups())
-            observation_count += 1
-            require(observation_count <= 12 and ticket > prior_ticket and first > last_observation and
-                    all(0 <= value <= 255 for value in (sl, sr, ml, mr)),
-                    "Repeated presentation, ticket, or invalid sample")
-            prior_ticket, last_observation = ticket, first
-            if status == -32:
-                require(last != first, "Wrong presentation-change refusal")
+        submit_previous = previous_present
+        for code in range(1, 13):
+            frame += 1
+            native_frame += 1
+            revision += 1
+            source_pose = "wait" if code == 1 else "handoff"
+            submitted, = map(int, read(
+                rf"pair generation={generation} frame={frame} nativeFrame={native_frame} revision={revision} "
+                rf"code={code} pose={source_pose} submitPresent=([1-9]\d*) left=0 right=0",
+                "Wrong source pose, repeated code, reused storage or invalid stereo submit"))
+            prior, current, handoff_ms, probe = read(
+                rf"handoff generation={generation} frame={frame} nativeFrame={native_frame} wait=ack "
+                r"priorPresent=([1-9]\d*) currentPresent=(\d+) elapsedMs=(\d+) probe=(yes|no)",
+                "Missing original runtime handoff")
+            prior, current, handoff_ms = map(int,(prior,current,handoff_ms))
+            require(submit_previous <= submitted <= prior and (current == 0 or prior < current) and handoff_ms < 250,
+                    "Unordered original submit/WaitGetPoses timing")
+            submit_previous = submitted
+            if probe == "no":
+                reason = "decoy" if code <= 2 else "no-present"
+                require(code <= 2 or (current == 0 and handoff_ms >= 55), "Skipped a presented or premature candidate")
             else:
-                require(last == first, "Changed presentation across eye copies")
-            if status == 0:
-                require(abs(sl - sr) <= 4 and abs(ml - mr) <= 4 and abs(sl - ml) <= 10 and abs(sr - mr) <= 10,
-                        "Accepted observation does not carry the same per-eye frame codes")
-                accepted = dict(generation=generation, frame=frame, revision=revision, ticket=ticket,
-                                nativeFrame=native_frame, present=first, sourceGreenL=sl, sourceGreenR=sr,
-                                mirrorGreenL=ml, mirrorGreenR=mr)
-            index += 1
-        require(accepted is not None, "Missing fresh mirror observation")
-        previous_present = accepted["present"]
-        require(rows[index] == (f"mirror generation={generation} frame={frame} nativeFrame={native_frame} "
-                                f"revision={revision} ticket={prior_ticket} present={previous_present}"),
-                "Mirror receipt is not the accepted original presentation")
+                require(code > 2 and current > max(prior,previous_present), "Decoy or replayed presentation")
+                ticket, first, last, completed, sl, sr, ml, mr, status = map(int, read(
+                    rf"observation generation={generation} frame={frame} nativeFrame={native_frame} "
+                    r"ticket=([1-9]\d*) before=(\d+) after=(\d+) gpuComplete=([01]) "
+                    r"sourceGreen=(\d+),(\d+) mirrorGreen=(\d+),(\d+) result=(0|-31|-32|-33|-36)",
+                    "Missing candidate-bound GPU mirror observation"))
+                require(ticket > prior_ticket and all(0 <= value <= 255 for value in (sl,sr,ml,mr)),
+                        "Repeated or invalid mirror ticket")
+                prior_ticket = ticket
+                if status == -31:
+                    require((first,last,completed)==(0,0,0), "Unexpected output on no-present refusal")
+                else:
+                    require(completed == 1 and first >= current and first > previous_present,
+                            "Unfenced or repeated compositor copy")
+                    previous_present = first
+                if status == -32:
+                    require(last != first, "Wrong presentation-change refusal")
+                elif status in (0,-33):
+                    require(last == first, "Changed presentation across eyes")
+                if status == 0:
+                    require(abs(sl - sr) <= 4 and abs(ml - mr) <= 4 and abs(sl - ml) <= 10 and abs(sr - mr) <= 10,
+                            "Accepted observation does not carry the same per-eye frame codes")
+                    read(rf"mirror generation={generation} frame={frame} nativeFrame={native_frame} "
+                         rf"revision={revision} ticket={ticket} present={first}", "Mirror receipt not bound to the accepted sample")
+                    accepted = dict(generation=generation, frame=frame, code=code, revision=revision, ticket=ticket,
+                                    nativeFrame=native_frame, present=first, sourceGreenL=sl, sourceGreenR=sr,
+                                    mirrorGreenL=ml, mirrorGreenR=mr)
+                    break
+                reason = "mirror-refused"
+            read(rf"continue generation={generation} frame={frame} code={code} reason={reason}",
+                 "Candidate refusal or next submission was relabeled")
+        require(accepted is not None, "Missing freshly presented scored pair")
         captures.append(accepted)
         drain_revision = revision + 1
-        require(rows[index + 1] == (f"drain generation={generation} frame={frame} nativeFrame={native_frame} "
-                                    f"revision={drain_revision}"), "Invalid native bridge drain")
-        index += 2
-    require(index == len(rows) - 1, "Unexpected records before final shutdown")
+        read(rf"drain generation={generation} frame={frame} nativeFrame={native_frame} revision={drain_revision}",
+             "Invalid native drain")
+    require(next(cursor,None) is None, "Unexpected records before final shutdown")
     return captures
 
 
@@ -188,8 +201,9 @@ def pixels(captures, expected):
                 "Capture does not belong to this frame")
         eyes = actual["eyes"]
         require(type(eyes) is dict and set(eyes) == {"L", "R"}, "Both eye samples required")
-        code = .10 + .14 * (identity["frame"] - 1)
-        gamma = 1.055 * code ** (1 / 2.4) - .055
+        band = (identity["code"] - 1) % 6
+        lane = int(identity["code"] > 6)
+        group = identity["generation"] - 1
         greens = []
         for side in ("L", "R"):
             pair = eyes[side]
@@ -198,17 +212,22 @@ def pixels(captures, expected):
             mirror = eye(pair["mirror"], side)
             require(source == identity["sourceGreen" + side] and mirror == identity["mirrorGreen" + side],
                     "Raw eye sample differs from the accepted original observation")
-            # Fit the two standard transfer modes against the source and then require
-            # the mirror to preserve the observed frame code. Decoy frame codes are
-            # checked below against the selected source transfer, not trusted labels.
-            transfers = [(abs(source - 255 * option), srgb) for option, srgb in ((code, False), (gamma, True))]
-            distance, srgb = min(transfers)
-            expected_codes = [.10 + .14 * j for j in range(6)]
-            if srgb:
-                expected_codes = [1.055 * v ** (1 / 2.4) - .055 for v in expected_codes]
-            closest = sorted((abs(mirror - 255 * value), j + 1) for j, value in enumerate(expected_codes))
-            require(distance <= 7 and closest[0][1] == identity["frame"] and closest[0][0] <= 12 and
-                    closest[1][0] - closest[0][0] >= 6, "Stale, intervening or ambiguous compositor frame")
+            channels = [pair[surface]["background"][::1 if side == "L" else -1] for surface in ("submitted","mirror")]
+            candidates = [(.78,.96), tuple(.10 + .14 * index for index in range(6)), (.04,.12)]
+            tags = (lane,band,group)
+
+            def values(options, srgb):
+                return [255 * (1.055 * x ** (1 / 2.4) - .055 if srgb else x) for x in options]
+
+            fits = sorted((max(abs(channels[0][i] - values(options,srgb)[tags[i]])
+                               for i,options in enumerate(candidates)),srgb) for srgb in (False,True))
+            distance,srgb = fits[0]
+            require(distance <= 7 and fits[1][0] > 7, "Wrong or ambiguous submitted color identity")
+            for i,options in enumerate(candidates):
+                ranked = sorted((abs(channels[1][i] - value),j) for j,value in enumerate(values(options,srgb)))
+                require(ranked[0][1] == tags[i] and ranked[0][0] <= 12 and
+                        ranked[1][0] - ranked[0][0] >= 6 and abs(channels[0][i] - channels[1][i]) <= 10,
+                        "Stale, intervening or ambiguous compositor frame")
             greens.append(source)
             for metric in pair.values():
                 digest = metric["sha256"]
@@ -232,7 +251,7 @@ def compact(base, log, nonce):
         frame = entry["frame"]
         eyes = {}
         for side in ("L", "R"):
-            prefix = f"{frame}-{side}.bmp"
+            prefix = f'{entry["generation"]}-{frame}-{side}.bmp'
             variants = dict(submitted=prefix + "-submitted.bmp", mirror=prefix)
             eyes[side] = {}
             for kind, name in variants.items():
@@ -467,7 +486,7 @@ def replay(base, *, receipt_sha256):
                     "-Runtime", runtime["runtime"], "-Driver", runtime["driver"], "-RequireExit",
                     "-ExpectedSha256", runtime["serverLogSha256"]],
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=60, check=True)
-    return dict(ROUTE, source=receipt["source"], playerSha256=package["player"][EXE], submittedPairs=6,
+    return dict(ROUTE, source=receipt["source"], playerSha256=package["player"][EXE], submittedPairs=expected[-1]["frame"],
                 generations=2, simulatorOnlyQualified=True, **metrics)
 
 

@@ -10,34 +10,37 @@ from diagnostics import il2cpp_openvr_stack_evidence as evidence
 
 NONCE = "15" * 16
 ROWS = [f"host unity=2019.4.31f1 backend=IL2CPP pipeline=Built-in api=D3D11 runtime=OpenVR nonce={NONCE}"]
-native_frame = 0
-ticket = 0
-drain_revision = 0
-for generation, warmup, elapsed, green in ((1, 48, 1900, 97), (2, 16, 410, 204)):
+native_frame = frame = ticket = drain_revision = 0
+for generation, warmup, elapsed, end_code in ((1, 48, 1900, 4), (2, 16, 410, 3)):
     native_frame += warmup
     ROWS.append(f"warmup generation={generation} pairs={warmup} nativeFrame={native_frame} elapsedMs={elapsed} "
                 "focus=34 renderer=34 consecutive=8")
     revision = drain_revision + 1
-    for frame in range(3 * generation - 2, 3 * generation + 1):
+    for code in range(1,end_code+1):
+        frame += 1
         native_frame += 1
         revision += 1
-        ROWS.append(f"pair generation={generation} frame={frame} nativeFrame={native_frame} revision={revision} left=0 right=0")
-    present = generation * 100 + 3
-    ROWS.append(f"settled generation={generation} frame={frame} nativeFrame={native_frame} handoff=wait-only "
-                f"elapsedMs=190 engineFrames=4 priorPresent={generation * 100} present={present} "
-                "presents=3 focus=34 renderer=34")
-    if generation == 1:
+        key=f"generation={generation} frame={frame} nativeFrame={native_frame}"
+        pose = "wait" if code == 1 else "handoff"
+        present = generation * 100 + 3 * code
+        ROWS.append(f"pair {key} revision={revision} code={code} pose={pose} submitPresent={present-1} left=0 right=0")
+        ROWS.append(f"handoff {key} wait=ack priorPresent={present-1} currentPresent={present} "
+                    f"elapsedMs=15 probe={'yes' if code > 2 else 'no'}")
+        if code <= 2:
+            ROWS.append(f"continue generation={generation} frame={frame} code={code} reason=decoy")
+            continue
         ticket += 1
-        ROWS.append(f"observation generation=1 frame=3 nativeFrame={native_frame} ticket={ticket} before={present} after={present} "
-                    "gpuComplete=1 sourceGreen=97,97 mirrorGreen=25,25 result=-33")
-        present += 1
-    ticket += 1
-    ROWS.append(f"observation generation={generation} frame={frame} nativeFrame={native_frame} ticket={ticket} "
-                f"before={present} after={present} gpuComplete=1 sourceGreen={green},{green} mirrorGreen={green},{green} result=0")
+        source = int((.1 + .14 * (code - 1))*255+.5)
+        stale = code < end_code
+        mirror = 25 if stale else source
+        ROWS.append(f"observation {key} ticket={ticket} before={present} after={present} "
+                    f"gpuComplete=1 sourceGreen={source},{source} mirrorGreen={mirror},{mirror} result={-33 if stale else 0}")
+        if stale:
+            ROWS.append(f"continue generation={generation} frame={frame} code={code} reason=mirror-refused")
+        else:
+            ROWS.append(f"mirror {key} revision={revision} ticket={ticket} present={present}")
     drain_revision = revision + 1
-    ROWS += [f"mirror generation={generation} frame={frame} nativeFrame={native_frame} revision={revision} "
-             f"ticket={ticket} present={present}",
-             f"drain generation={generation} frame={frame} nativeFrame={native_frame} revision={drain_revision}"]
+    ROWS.append(f"drain {key} revision={drain_revision}")
 ROWS.append("closed restored=yes")
 
 
@@ -45,9 +48,11 @@ def trace(rows=ROWS):
     return "\n".join(evidence.PREFIX + row for row in rows)
 
 
-def bitmap(frame, side, size, center):
-    green = round(255 * (.1 + .14 * (frame - 1)))
-    bgra = bytes((10, green, 230, 255) if side == "L" else (230, green, 10, 255))
+def bitmap(code, side, size, center, generation=1):
+    green = int(255 * (.1 + .14 * ((code - 1) % 6)) + .5)
+    high = int(255 * (.78 if code <= 6 else .96) + .5)
+    low = int(255 * (.04 if generation == 1 else .12) + .5)
+    bgra = bytes((low,green,high,255) if side == "L" else (high,green,low,255))
     rgb = bytearray(bgra * (size * size))
     for y in range(size * 44 // 100, size * 56 // 100):
         for x in range(size * (center - 7) // 100, size * (center + 7) // 100):
@@ -57,14 +62,15 @@ def bitmap(frame, side, size, center):
             struct.pack("<IiiHHI", 40, size, -size, 1, 32, 0) + bytes(20) + rgb)
 
 
-def sample(frame, side, width, center=None):
-    return evidence.sample_bmp(bitmap(frame, side, width, (53 if side == "L" else 47) if center is None else center))
+def sample(code, side, width, center=None, generation=1):
+    return evidence.sample_bmp(bitmap(code, side, width, (53 if side == "L" else 47) if center is None else center, generation))
 
 
 def fixture():
     expected = evidence.records(trace(), NONCE)
-    captures = [dict(row, eyes={side: {"submitted": sample(row["frame"], side, 100),
-                                       "mirror": sample(row["frame"], side, 200)} for side in ("L", "R")})
+    captures = [dict(row, eyes={side: {"submitted": sample(row["code"], side, 100, generation=row["generation"]),
+                                       "mirror": sample(row["code"], side, 200, generation=row["generation"])}
+                               for side in ("L", "R")})
                 for row in expected]
     return expected, captures
 
@@ -73,60 +79,64 @@ class Il2CppOpenVrEvidence(unittest.TestCase):
     def test_exact_two_generation_trace(self):
         expected, captures = fixture()
         self.assertEqual(evidence.pixels(captures, expected)["pairs"], 2)
-        self.assertEqual([row["frame"] for row in expected], [3, 6])
+        self.assertEqual([row["frame"] for row in expected], [4, 7])
+
+    def mutated(self, prefix, old, new):
+        rows = ROWS.copy()
+        index = next(i for i,row in enumerate(rows) if row.startswith(prefix))
+        self.assertIn(old,rows[index])
+        rows[index] = rows[index].replace(old,new)
+        return rows
 
     def test_missing_stale_reordered_and_scripted_trace(self):
-        for rows in (ROWS[:-1], ROWS[:5] + ROWS[6:], ROWS[:2] + [ROWS[1]] + ROWS[3:],
-                     [ROWS[0].replace("OpenVR", "OpenXR")] + ROWS[1:],
-                     [ROWS[0].replace("IL2CPP", "Mono")] + ROWS[1:],
-                     ROWS[:4] + [ROWS[4].replace("revision=4", "revision=3")] + ROWS[5:]):
+        for rows in (ROWS[:-1], ROWS[:5]+ROWS[6:], ROWS[:2]+[ROWS[1]]+ROWS[3:],
+                     self.mutated("host ", "OpenVR", "OpenXR"),
+                     self.mutated("host ", "IL2CPP", "Mono"),
+                     self.mutated("pair generation=1 frame=2 ", "revision=3", "revision=2"),
+                     self.mutated("pair generation=1 frame=4 ", "code=4", "code=3")):
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 evidence.records(trace(rows), NONCE)
 
-    def test_rejects_fade_race_proxies_and_no_handoff(self):
-        for row, old, new in ((1, "elapsedMs=1900", "elapsedMs=31"),
-                              (1, "renderer=34", "renderer=87"),
-                              (1, "consecutive=8", "consecutive=3"),
-                              (5, "handoff=wait-only", "handoff=none"),
-                              (5, "elapsedMs=190", "elapsedMs=20"),
-                              (5, "engineFrames=4", "engineFrames=2"),
-                              (5, "present=103", "present=100"),
-                              (8, "nativeFrame=51", "nativeFrame=52")):
-            wrong = ROWS.copy()
-            wrong[row] = wrong[row].replace(old, new)
-            with self.subTest(row=row, old=old), self.assertRaises(ValueError):
-                evidence.records(trace(wrong), NONCE, player_pid=34)
+    def test_requires_original_handoff_and_per_submit_timing(self):
+        mutations = (
+            ("warmup generation=1 ", "elapsedMs=1900", "elapsedMs=31"),
+            ("warmup generation=1 ", "renderer=34", "renderer=87"),
+            ("warmup generation=1 ", "consecutive=8", "consecutive=3"),
+            ("handoff generation=1 frame=3 ", "wait=ack", "wait=none"),
+            ("pair generation=1 frame=2 ", "pose=handoff", "pose=wait"),
+            ("pair generation=1 frame=4 ", "submitPresent=111", "submitPresent=100"),
+            ("handoff generation=1 frame=3 ", "currentPresent=109", "currentPresent=108"),
+            ("continue generation=1 frame=3 ", "reason=mirror-refused", "reason=decoy"),
+        )
+        for prefix,old,new in mutations:
+            with self.subTest(old=old,new=new), self.assertRaises(ValueError):
+                evidence.records(trace(self.mutated(prefix,old,new)), NONCE, player_pid=34)
         with self.assertRaises(ValueError):
             evidence.records(trace(), NONCE, player_pid=87)
 
     def test_rejects_stale_or_mixed_presentation_and_wrong_receipt(self):
+        prefix = "observation generation=1 frame=4 "
         mutations = (
-            (7, "before=104", "before=103"),
-            (7, "after=104", "after=105"),
-            (7, "gpuComplete=1", "gpuComplete=0"),
-            (7, "mirrorGreen=97,97", "mirrorGreen=25,97"),
-            (7, "result=0", "result=-33"),
-            (8, "ticket=2", "ticket=1"),
-            (8, "present=104", "present=105"),
+            (prefix,"before=112","before=109"), (prefix,"after=112","after=113"),
+            (prefix,"gpuComplete=1","gpuComplete=0"), (prefix,"mirrorGreen=133,133","mirrorGreen=25,133"),
+            ("mirror generation=1 frame=4 ","ticket=2","ticket=1"),
         )
-        for index, old, new in mutations:
-            rows = ROWS.copy()
-            self.assertIn(old, rows[index])
-            rows[index] = rows[index].replace(old, new)
-            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
-                evidence.records(trace(rows), NONCE, player_pid=34)
-        expected, captures = fixture()
-        expected[0]["sourceGreenL"] = 96
-        captures[0]["sourceGreenL"] = 96
+        for row,old,new in mutations:
+            with self.subTest(old=old,new=new), self.assertRaises(ValueError):
+                evidence.records(trace(self.mutated(row,old,new)), NONCE, player_pid=34)
+        expected,captures=fixture()
+        expected[0]["sourceGreenL"] = 132
+        captures[0]["sourceGreenL"] = 132
         with self.assertRaises(ValueError):
             evidence.pixels(captures, expected)
 
-    def test_stale_swapped_intervening_and_flat_mirrors(self):
+    def test_stale_swapped_intervening_flat_and_wrong_generation_mirrors(self):
         expected, captures = fixture()
-        for frame, side, center in ((2, "L", 53), (4, "L", 53), (3, "R", 53), (3, "L", 47)):
-            with self.subTest(frame=frame, side=side, center=center), self.assertRaises(ValueError):
+        variants=((3,"L",53,1),(5,"L",53,1),(4,"R",53,1),(4,"L",47,1),(4,"L",53,2),(10,"L",53,1))
+        for code,side,center,generation in variants:
+            with self.subTest(code=code,side=side,center=center,generation=generation), self.assertRaises(ValueError):
                 changed = copy.deepcopy(captures)
-                changed[0]["eyes"]["L"]["mirror"] = sample(frame, side, 200, center)
+                changed[0]["eyes"]["L"]["mirror"] = sample(code, side, 200, center, generation)
                 evidence.pixels(changed, expected)
 
     def test_malformed_and_absent_marker(self):

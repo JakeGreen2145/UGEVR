@@ -50,7 +50,7 @@ try {
     $dumpbin = Join-Path $compilerDir 'dumpbin.exe'
     $exports = & $dumpbin /nologo /exports "$($plugins.FullName)/UnityVRRenderBridge.dll"
     if ($LASTEXITCODE) { throw 'Cannot inspect bridge exports.' }
-    foreach ($name in 'OpenVrFixtureOpen','OpenVrFixtureEye','OpenVrFixtureClose','OpenVrFixturePresentation','ReadFixturePose','ReadFixtureHandoff','ReadFixtureMirrorObservation','FixtureMirrorCopiesReleased',
+    foreach ($name in 'OpenVrFixtureOpen','OpenVrFixtureEye','OpenVrFixtureClose','OpenVrFixturePresentation','ReadFixturePose','ReadFixturePoseOrigin','ReadFixtureSubmitPresent','ReadFixtureHandoff','ReadFixtureMirrorObservation','FixtureMirrorCopiesReleased',
         'GetRenderEventFunc','GetNativeFrameDiagnostics','BeginDeferredMirrorCapture','WriteDeferredMirrorCapture') {
         if (!($exports -match "\s$name\s*$")) { throw "Missing native export $name." }
     }
