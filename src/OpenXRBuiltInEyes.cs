@@ -38,6 +38,7 @@ namespace Ugevr
         internal OpenXRD3D11Handoff.Frame LastScheduled { get; private set; }
         internal ulong Skipped { get; private set; }
         internal string Failure { get; private set; }
+        internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
 
         internal OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
             double unitsPerMeter, bool retainGameTilt)
@@ -182,7 +183,14 @@ namespace Ugevr
                 leftPtr = Allocate(ref left, (int)p.Width, (int)p.Height);
                 rightPtr = Allocate(ref right, (int)p.Width, (int)p.Height);
                 CheckLease(p);
-                eyes = new OpenXRBuiltInEyes(scheduler, selection, origin, scale, retainTilt, left, right);
+                eyes = new OpenXRBuiltInEyes(scheduler, selection, origin, scale, retainTilt, left, right)
+                {
+                    CoordinatorHost = CoordinatorHost
+                };
+            }
+            else if (eyes.CoordinatorHost != CoordinatorHost)
+            {
+                eyes.CoordinatorHost = CoordinatorHost;
             }
             bool rendered = eyes.Render(pumpToken, p, pair);
             RequireRoute();
@@ -226,7 +234,10 @@ namespace Ugevr
                 Host.Status final;
                 if (!Read(out final)) throw new InvalidOperationException("Missing final host status.");
                 verify(final);
-                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, reservation);
+                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, reservation)
+                {
+                    CoordinatorHost = CoordinatorHost
+                };
             }
             catch
             {

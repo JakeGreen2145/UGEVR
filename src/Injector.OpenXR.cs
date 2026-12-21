@@ -39,7 +39,8 @@ public partial class Injector
                 throw new FileNotFoundException("Missing explicit OpenXR loader or packaged D3D11 host.");
             ExistingXr.RequireInactive();
             BindPoseHost();
-            openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true);
+            InitializeSrpCoordinator();
+            openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true) { CoordinatorHost = srpCoordinator };
             StartPairedActions();
             StartOpenXRPoseHost();
             Logger.LogInfo("OpenXR Built-in D3D11 selected. Automatic desktop camera, one unit per metre.");
@@ -159,6 +160,8 @@ public partial class Injector
             OpenXRD3D11Host.Status status;
             if (!openXR.Read(out status)) throw new InvalidOperationException("Missing final host status.");
             retainedXR = null;
+            if (openXR != null) openXR.CoordinatorHost = null;
+            DisposeSrpCoordinator();
             LogCleanup(status);
         }
         catch (Exception error) { Logger.LogError("OpenXR cleanup failed. " + error); }

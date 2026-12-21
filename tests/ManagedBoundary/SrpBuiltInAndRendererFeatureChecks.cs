@@ -121,9 +121,16 @@ static class SrpBuiltInAndRendererFeatureChecks
                 check(host.Coordinator.CullSession.SharedCullHits == 0 &&
                       host.Coordinator.ShadowController.ShadowPassesSaved == 0,
                     "Built-in path emits zero false cull/shadow reuse receipts");
+                check(host.Coordinator.Chokepoint.EventCount == 4,
+                    "Enabled Built-in stereo render entered BeginPair and BeginEye for both Left and Right eyes (4 camera callbacks)");
             }
             check(BuiltInCameraMock.onPreRender == null && BuiltInCameraMock.onPostRender == null,
                 "Built-in hooks cleanly detached on host Dispose");
+
+            // 1b. Disabled opt-in config produces null host -> Built-in path skips BeginPair/BeginEye completely
+            var disabledHost = SrpCoordinatorRuntimeHost.CreateForTargets(SrpCoordinatorConfig.Disabled, builtInTargets);
+            check(disabledHost == null && BuiltInCameraMock.onPreRender == null && builtInVignette.enabled,
+                "Disabled opt-in config skips Built-in BeginPair/BeginEye and leaves hooks & vignette untouched");
 
             // 2. URP ScriptableRendererFeature scanner + per-eye suppression/restore + 0 B hot-path allocs
             UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUrpAsset();
