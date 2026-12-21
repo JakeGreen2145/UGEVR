@@ -19,7 +19,8 @@ namespace Ugevr
     }
     public sealed class EngineEInputExperiment
     {
-        readonly string directory,runId;
+        static readonly UTF8Encoding StrictUtf8=new UTF8Encoding(false,true);
+        readonly string directory,requestPath,runId;
         readonly int processId;
         readonly long frequency;
         readonly Func<IEngineEKeyboard> createKeyboard;
@@ -36,7 +37,7 @@ namespace Ugevr
         {
             Guid id;try {id=new Guid(runId);} catch {throw new ArgumentException("Invalid experiment run identity.");}
             if(!Path.IsPathRooted(sessionDirectory) || processId<=0 || frequency<2 || frequency>Int64.MaxValue/4 || createKeyboard==null) throw new ArgumentException("Invalid engine input experiment session.");
-            this.directory=Path.Combine(Path.GetFullPath(sessionDirectory),"UnityVR-evidence");this.runId=id.ToString("D");this.processId=processId;this.frequency=frequency;this.createKeyboard=createKeyboard;this.queuedClock=queuedClock;
+            this.directory=Path.Combine(Path.GetFullPath(sessionDirectory),"UnityVR-evidence");this.requestPath=Path.Combine(this.directory,"engine-input-experiment-request");this.runId=id.ToString("D");this.processId=processId;this.frequency=frequency;this.createKeyboard=createKeyboard;this.queuedClock=queuedClock;
             for(int i=1;i<=2;++i) if(File.Exists(Result(i)) || File.Exists(Claim(i))) number=i;
         }
         string Result(int i) {return Path.Combine(directory,"engine-input-experiment-result-"+i+".yaml");}
@@ -50,14 +51,14 @@ namespace Ugevr
                 {
                     if(number>=2 || ticks<nextPoll) return;
                     nextPoll=ticks+frequency/4;
-                    string request=Path.Combine(directory,"engine-input-experiment-request");if(!File.Exists(request)) return;
-                    RejectReparse(directory);RejectReparse(request);File.Move(request,Claim(number+1));++number;Reset(utc,ticks);active=true;
+                    if(!File.Exists(requestPath)) return;
+                    RejectReparse(directory);RejectReparse(requestPath);File.Move(requestPath,Claim(number+1));++number;Reset(utc,ticks);active=true;
                     byte[] bytes=new byte[65];int count=0;
                     using(var stream=new FileStream(Claim(number),FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete))
                     {
                         while(count<bytes.Length) {int read=stream.Read(bytes,count,bytes.Length-count);if(read==0) break;count+=read;}
                     }
-                    string body=count<=64?new UTF8Encoding(false,true).GetString(bytes,0,count).Replace("\r\n","\n").Trim():"";
+                    string body=count<=64?StrictUtf8.GetString(bytes,0,count).Replace("\r\n","\n").Trim():"";
                     if(body!="key=E\nduration_ms=500") {Finish("refused","fixed_e_500ms_required",utc,ticks);return;}
                     if(!focused) {Finish("refused","game_not_focused",utc,ticks);return;}
                     keyboard=createKeyboard();
