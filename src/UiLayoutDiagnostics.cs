@@ -26,6 +26,7 @@ namespace Ugevr
         readonly Dictionary<int,Node> nodes=new Dictionary<int,Node>();
         readonly List<Node> snapshotNodes=new List<Node>();
         readonly List<Entry> entries=new List<Entry>();
+        readonly List<Component> componentBuffer=new List<Component>(16);
         readonly List<string> typesBuffer=new List<string>(8);
         static readonly Dictionary<Type,Schema> metadata=new Dictionary<Type,Schema>();
         static readonly object metadataLock=new object();
@@ -41,9 +42,9 @@ namespace Ugevr
         bool admissionFinished;
         public bool Filtered {get;private set;}
         sealed class Schema {public string[] Names;public Func<object,object>[] Getters;}
-        sealed class Node {public int Id,Parent;public string Name;public Transform ParentTransform;public RectTransform Rect;public Canvas Root;public string[] Types=EmptyStrings;public readonly List<Entry> Entries=new List<Entry>();}
+        sealed class Node {public int Id,Parent;public string Name;public Transform ParentTransform;public RectTransform Rect;public Canvas Root;public string[] Types=EmptyStrings;public List<Entry> Entries;}
         sealed class Entry {public Component Component;public RectTransform Rect;public Canvas Root;public string Type;public int Id;public Func<object,object>[] Getters;public string[] Names;public readonly Sample[] Samples=new Sample[8];}
-        sealed class Sample {public bool Destroyed;public object[] Values;public Vector2 Size;public Vector3 Anchored;public float CanvasScale;public string CanvasMode;}
+        struct Sample {public bool Captured,Destroyed;public object[] Values;public Vector2 Size;public Vector3 Anchored;public float CanvasScale;public string CanvasMode;}
         sealed class Asset {public int Id;}
         sealed class Unavailable {public string Reason;}
         public int ComponentCount {get {return entries.Count;}}
@@ -113,22 +114,24 @@ namespace Ugevr
             if(!admitted.Add(node.Id) || node.Rect==null) return;
             try
             {
-                ++inventoryQueries;Component[] components=node.Rect.GetComponents<Component>();
+                ++inventoryQueries;componentBuffer.Clear();node.Rect.GetComponents(componentBuffer);
                 typesBuffer.Clear();
-                for(int i=0;i<components.Length;++i)
+                for(int i=0;i<componentBuffer.Count;++i)
                 {
-                    if(i>=ComponentsPerNode) {droppedComponents+=components.Length-i;break;}
-                    Component component=components[i];if(component==null) continue;
+                    if(i>=ComponentsPerNode) {droppedComponents+=componentBuffer.Count-i;break;}
+                    Component component=componentBuffer[i];if(component==null) continue;
                     Type type=component.GetType();typesBuffer.Add(type.FullName);
                     Schema schema=SchemaFor(type);if(schema==null) continue;
                     if(entries.Count>=ComponentLimit) {++droppedComponents;continue;}
                     var entry=new Entry {Component=component,Rect=node.Rect,Root=node.Root,Type=type.FullName,Id=component.GetInstanceID(),Names=schema.Names,Getters=schema.Getters};
-                    entries.Add(entry);node.Entries.Add(entry);
+                    entries.Add(entry);
+                    if(node.Entries==null) node.Entries=new List<Entry>(2);
+                    node.Entries.Add(entry);
                 }
                 node.Types=typesBuffer.Count==0?EmptyStrings:typesBuffer.ToArray();
             }
             catch {++queryErrors;node.Types=EmptyStrings;}
-            finally {typesBuffer.Clear();}
+            finally {componentBuffer.Clear();typesBuffer.Clear();}
         }
         static Func<object,object> BindGetter(Type instanceType,PropertyInfo property)
         {
@@ -201,8 +204,8 @@ namespace Ugevr
             if(phase<0 || phase>=Phases.Length) throw new ArgumentOutOfRangeException("phase");
             foreach(Entry entry in entries)
             {
-                var sample=new Sample {Destroyed=entry.Component==null || entry.Rect==null};entry.Samples[phase]=sample;
-                if(sample.Destroyed) continue;
+                var sample=new Sample {Captured=true,Destroyed=entry.Component==null || entry.Rect==null};
+                if(sample.Destroyed) {entry.Samples[phase]=sample;continue;}
                 sample.Values=new object[entry.Names.Length];
                 for(int i=0;i<sample.Values.Length;++i)
                 {
@@ -215,6 +218,7 @@ namespace Ugevr
                     sample.CanvasMode=entry.Root==null?null:RenderModeName(entry.Root.renderMode);sample.CanvasScale=entry.Root==null?0:entry.Root.scaleFactor;
                 }
                 catch {++queryErrors;}
+                entry.Samples[phase]=sample;
             }
         }
         static object Freeze(object value)
@@ -262,13 +266,14 @@ namespace Ugevr
                 if(count++>0) text.Append(',');text.Append("{\"rectId\":").Append(node.Id).Append(",\"admitted\":").Append(admitted.Contains(node.Id)?"true":"false").Append(",\"name\":").Append(Quote(node.Name)).Append(",\"parentRectId\":").Append(node.Parent).Append(",\"componentTypes\":[");
                 for(int i=0;i<node.Types.Length;++i) {if(i>0) text.Append(',');text.Append(Quote(node.Types[i]));}
                 text.Append("],\"knownEngineInputs\":[");
+                if(node.Entries!=null)
                 for(int i=0;i<node.Entries.Count;++i)
                 {
                     if(i>0) text.Append(',');Entry entry=node.Entries[i];text.Append("{\"componentId\":").Append(entry.Id).Append(",\"type\":").Append(Quote(entry.Type)).Append(",\"phases\":{");
                     for(int p=0;p<Phases.Length;++p)
                     {
                         if(p>0) text.Append(',');text.Append(Quote(Phases[p])).Append(':');Sample sample=entry.Samples[p];
-                        if(sample==null) {text.Append("null");continue;}
+                        if(!sample.Captured) {text.Append("null");continue;}
                         text.Append("{\"destroyed\":").Append(sample.Destroyed?"true":"false");
                         if(!sample.Destroyed)
                         {
@@ -325,7 +330,7 @@ namespace Ugevr
             var text=new StringBuilder("{\"contextLimit\":").Append(OutputContextLimit).Append(",\"contexts\":[");int count=0,dropped=0;
             foreach(Node node in snapshotNodes)
             {
-                if(node.Entries.Count==0) continue;
+                if(node.Entries==null || node.Entries.Count==0) continue;
                 if(count>=OutputContextLimit) {++dropped;continue;}
                 if(count++>0) text.Append(',');text.Append(Context(node.Id));
             }
