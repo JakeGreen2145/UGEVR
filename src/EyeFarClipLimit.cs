@@ -49,6 +49,7 @@ namespace Ugevr
         {
             readonly EyeFarClipLimit owner;
             readonly Camera camera;
+            readonly Camera.CameraCallback observeCallback;
             readonly float original, far;
             internal float Original { get { return original; } }
             internal float Effective { get { return far; } }
@@ -61,6 +62,7 @@ namespace Ugevr
             {
                 this.owner = owner;
                 this.camera = camera;
+                this.observeCallback = Observe;
                 original = camera.farClipPlane;
                 if (!(limit > 0 && limit <= float.MaxValue && original > camera.nearClipPlane &&
                       original <= float.MaxValue && camera.nearClipPlane > 0))
@@ -94,7 +96,7 @@ namespace Ugevr
                 if (!Matches()) throw new InvalidOperationException("Camera rejected the capped eye projection.");
                 callbacks = 0;
                 mismatch = false;
-                Camera.onPreRender += Observe;
+                Camera.onPreRender += observeCallback;
                 watching = true;
             }
 
@@ -125,7 +127,7 @@ namespace Ugevr
 
             void StopWatching()
             {
-                if (watching) Camera.onPreRender -= Observe;
+                if (watching) Camera.onPreRender -= observeCallback;
                 watching = false;
             }
 
