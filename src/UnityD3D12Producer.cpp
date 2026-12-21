@@ -70,6 +70,37 @@ struct Recorder {
 
     uint64_t Next() const noexcept { return api->GetNextFrameFenceValue(); }
 
+#ifdef UGEVR_FIXTURE_GEOMETRY
+    bool RecordGeometry(D3D12_CPU_DESCRIPTOR_HANDLE rtv, unsigned eye) noexcept {
+        const auto desc = textures[eye]->GetDesc();
+        if (desc.Width != 64 || desc.Height != 64 || !ValidOpenVRPattern(frame)) return false;
+
+        constexpr float background[] = {0.f, 0.f, 0.f, 1.f};
+        commands->ClearRenderTargetView(rtv, background, 0, nullptr);
+        for (unsigned band = 0; band < 3; ++band) {
+            const auto pixel = OpenVRPatternPixel(frame, eye, band);
+            const float color[] = {pixel[0] / 255.f, pixel[1] / 255.f, pixel[2] / 255.f, 1.f};
+            const LONG x = static_cast<LONG>((2 * band + 1) * 64 / 6);
+            const D3D12_RECT tag{x - 1, 31, x + 2, 34};
+            commands->ClearRenderTargetView(rtv, color, 1, &tag);
+        }
+
+        // Parallel pinhole cameras at x = +/- 1/4, with a 32 px focal length.
+        // Rasterize four-pixel fiducials from two world points at depths 2 and 4.
+        constexpr float points[][3] = {{0.f, .75f, 2.f}, {0.f, -1.5f, 4.f}};
+        constexpr float colors[][4] = {{1.f, 0.f, 1.f, 1.f}, {0.f, 1.f, 1.f, 1.f}};
+        const float eyeX = eye ? .25f : -.25f;
+        for (unsigned marker = 0; marker < 2; ++marker) {
+            const auto& point = points[marker];
+            const auto x = static_cast<LONG>(32.f + 32.f * (point[0] - eyeX) / point[2]);
+            const auto y = static_cast<LONG>(32.f - 32.f * point[1] / point[2]);
+            const D3D12_RECT rect{x - 1, y - 1, x + 1, y + 1};
+            commands->ClearRenderTargetView(rtv, colors[marker], 1, &rect);
+        }
+        return true;
+    }
+#endif
+
     bool Record() noexcept {
         constexpr auto direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
         const D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 2,
@@ -81,14 +112,20 @@ struct Recorder {
 
         auto rtv = descriptors->GetCPUDescriptorHandleForHeapStart();
         const auto increment = device->GetDescriptorHandleIncrementSize(heap.Type);
+#ifndef UGEVR_FIXTURE_GEOMETRY
         const auto fiducial = static_cast<float>(frame.number % 251 + 1) / 255.f;
         const float colors[2][4] = {{1.f, 0.f, fiducial, 1.f}, {0.f, 1.f, fiducial, 1.f}};
+#endif
         for (unsigned eye = 0; eye < 2; ++eye) {
             auto* texture = textures[eye].Get();
             states[eye] = {texture, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET};
             device->CreateRenderTargetView(texture, nullptr, rtv);
             if (readback) {
+#ifdef UGEVR_FIXTURE_GEOMETRY
+                if (!RecordGeometry(rtv, eye)) return false;
+#else
                 commands->ClearRenderTargetView(rtv, colors[eye], 0, nullptr);
+#endif
             } else {
                 const auto desc = texture->GetDesc();
                 if (desc.Width < 3 || desc.Width > LONG_MAX || desc.Height > LONG_MAX) return false;

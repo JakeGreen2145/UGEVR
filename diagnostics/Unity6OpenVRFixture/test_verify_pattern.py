@@ -37,5 +37,45 @@ class ProducerReplay(unittest.TestCase):
                 replay(receipt, captures, repin=False)
 
 
+    def test_geometry_and_repinned_pixel_refusals(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            receipt = dict(generation=3, frame=17, revision=1, fence=5, completed=5, drained=True)
+            (root / "producer.json").write_text(json.dumps(receipt), encoding="ascii")
+            images = []
+            for eye, (near, far) in enumerate(((36, 34), (28, 30))):
+                image = bytearray(bytes((0, 0, 0, 255)) * 4096)
+
+                def paint(x, y, width, color):
+                    for row in range(y, y + width):
+                        offset = (row * 64 + x) * 4
+                        image[offset:offset + width * 4] = bytes(color) * width
+
+                paint(near - 1, 19, 2, (255, 0, 255, 255))
+                paint(far - 1, 43, 2, (0, 255, 255, 255))
+                for band, x in enumerate((10, 32, 53)):
+                    paint(x - 1, 31, 3, (3, 255, 19 - band, 255) if eye else (255, 3, 17 + band, 255))
+                images.append(image)
+
+            def replay(left, right, *, geometry=True):
+                for name, image in zip(("left.rgba", "right.rgba"), (left, right)):
+                    (root / name).write_bytes(image)
+                pins = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in root.iterdir()}
+                return verify(root, pins, geometry=geometry)
+
+            result = replay(*images)
+            self.assertEqual(result["signedDisparityPx"], {"near": 8, "far": 4})
+            self.assertFalse(result["openVRQualified"])
+            with self.assertRaisesRegex(ValueError, "wrong producer pixels"):
+                replay(*images, geometry=False)
+            with self.assertRaisesRegex(ValueError, "wrong producer pixels"):
+                replay(*reversed(images))
+            for row, col in ((19, 35), (43, 33), (32, 10)):
+                bad = images[0].copy()
+                bad[(row * 64 + col) * 4] ^= 1
+                with self.subTest(row=row, col=col), self.assertRaisesRegex(ValueError, "wrong producer pixels"):
+                    replay(bad, images[1])
+
+
 if __name__ == "__main__":
     unittest.main()

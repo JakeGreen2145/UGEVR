@@ -1,6 +1,7 @@
 # Offline source staging and native compilation. No Unity or player invocation.
 param(
     [Parameter(Mandatory)][string]$Root,
+    [switch]$Geometry,
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\6000.0.64f1\Editor\Unity.exe'
 )
 $ErrorActionPreference = 'Stop'
@@ -45,7 +46,8 @@ Push-Location -LiteralPath $native
 try {
     $env:INCLUDE = "$($tools.Include);$winrt"
     $env:LIB = $tools.Lib
-    & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MT "/I$api" /LD /FeUgevrUnityD3D12.dll @sources /link /Brepro
+    [string[]]$defines = if ($Geometry) { @('/DUGEVR_FIXTURE_GEOMETRY') } else { @() }
+    & $tools.Compiler @defines /nologo /EHsc /std:c++17 /W4 /WX /O2 /MT "/I$api" /LD /FeUgevrUnityD3D12.dll @sources /link /Brepro
     if ($LASTEXITCODE) { throw 'Native fixture build failed' }
     Copy-Item -LiteralPath 'UgevrUnityD3D12.dll' -Destination "$rootPath\Assets\Plugins\x86_64"
 } finally {
@@ -63,5 +65,5 @@ foreach ($folder in 'Assets','Packages','ProjectSettings') {
     editor = $editorFile.FullName; editorSha256 = $editorHash; headers = $headers
     project = $project.FullName; inputs = $inputs; compiler = $tools.Compiler
     compilerSha256 = (Get-FileHash -LiteralPath $tools.Compiler).Hash
-    executeMethod = 'BuildFixture.Build'; runtimeAuthorized = $false; modes = @('allocation-only','pattern-readback-only')
+    executeMethod = 'BuildFixture.Build'; runtimeAuthorized = $false; modes = @('allocation-only', $(if ($Geometry) { 'geometry-readback-only' } else { 'pattern-readback-only' }))
 } | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 "$rootPath\build-inputs.json"
