@@ -7,7 +7,9 @@ namespace {
 vr::IVRSystem* sceneSystem{};
 bool opened{};
 constexpr char serial[] = "unityvr-diagnostic-simulated-hmd-001";
-#ifdef UGEVR_POWERWASH_PLAYER
+#if defined(UGEVR_ORI_PLAYER)
+constexpr char appKey[] = "steam.app.1057090";
+#elif defined(UGEVR_POWERWASH_PLAYER)
 constexpr char appKey[] = "steam.app.1290000";
 #else
 constexpr char appKey[] = "system.generated.il2cppopenvr.exe";
@@ -27,6 +29,13 @@ static_assert(Exact("steam.app.1290000", appKey));
 static_assert(!Exact("system.generated.powerwashsimulator.exe", appKey));
 static_assert(!Exact("steam.overlay.1290000", appKey));
 static_assert(!Exact("steam.app.12900000", appKey));
+#endif
+#ifdef UGEVR_ORI_PLAYER
+static_assert(Exact("steam.app.1057090", appKey));
+static_assert(!Exact("system.generated.oriwotw.exe", appKey));
+static_assert(!Exact("steam.overlay.1057090", appKey));
+static_assert(!Exact("steam.app.10570900", appKey));
+static_assert(!Exact("steam.app.1290000", appKey));
 #endif
 
 enum class AdmissionStage : int32_t {
