@@ -9,7 +9,9 @@ namespace Ugevr
 {
     public sealed class HierarchyInventoryProbe : IDisposable
     {
-        readonly string directory,runId;
+        static readonly UTF8Encoding StrictUtf8=new UTF8Encoding(false,true);
+        static readonly UTF8Encoding PlainUtf8=new UTF8Encoding(false);
+        readonly string directory,requestPath,runId;
         readonly int processId;
         readonly Func<GameObject,HierarchyInventoryComparison> collect;
         readonly Func<GameObject> createSentinel;
@@ -25,7 +27,7 @@ namespace Ugevr
         {
             Guid id;try {id=new Guid(runId);} catch {throw new ArgumentException("Invalid hierarchy diagnostic run identity.");}
             if(!Path.IsPathRooted(sessionDirectory) || processId<=0) throw new ArgumentException("Invalid hierarchy diagnostic session.");
-            directory=Path.Combine(Path.GetFullPath(sessionDirectory),"UnityVR-evidence");this.runId=id.ToString("D");this.processId=processId;
+            directory=Path.Combine(Path.GetFullPath(sessionDirectory),"UnityVR-evidence");requestPath=Path.Combine(directory,"hierarchy-inventory-request");this.runId=id.ToString("D");this.processId=processId;
             this.collect=collect ?? delegate(GameObject anchor) {return HierarchyInventoryComparison.Collect(anchor);};
             this.createSentinel=createSentinel ?? delegate {return new GameObject("UGEVR hierarchy diagnostic sentinel");};
             this.makePersistent=makePersistent ?? delegate(GameObject value) {UnityEngine.Object.DontDestroyOnLoad(value);};
@@ -41,12 +43,12 @@ namespace Ugevr
             string temporary=null;
             try
             {
-                string request=Path.Combine(directory,"hierarchy-inventory-request");if(!File.Exists(request)) return;
-                RejectReparse(directory);RejectReparse(request);File.Move(request,Claim(number+1));++number;
+                if(!File.Exists(requestPath)) return;
+                RejectReparse(directory);RejectReparse(requestPath);File.Move(requestPath,Claim(number+1));++number;
                 byte[] bytes=new byte[65];int count=0;
                 using(var stream=new FileStream(Claim(number),FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete))
                 {while(count<bytes.Length) {int read=stream.Read(bytes,count,bytes.Length-count);if(read==0) break;count+=read;}}
-                bool valid=false;try {valid=count<=64 && new UTF8Encoding(false,true).GetString(bytes,0,count).Trim()=="compare=1";} catch(DecoderFallbackException) {}
+                bool valid=false;try {valid=count<=64 && StrictUtf8.GetString(bytes,0,count).Trim()=="compare=1";} catch(DecoderFallbackException) {}
                 HierarchyInventoryComparison comparison=null;string status=valid?"complete":"invalid_request";
                 OwnedSentinel sentinel=null;bool originalValidLoaded=false,originalQueryError=false;int originalIdentity=0;
                 if(valid)
@@ -85,7 +87,7 @@ namespace Ugevr
                 if(comparison!=null) body.Append(comparison.Yaml());
                 else {HierarchyInventoryComparison.Add(body,"comparison_exact",false);HierarchyInventoryComparison.Add(body,"production_guard_replaced",false);HierarchyInventoryComparison.Add(body,"gate_eligible",false);}
                 RejectReparse(directory);temporary=Result(number)+"."+Guid.NewGuid().ToString("N")+".tmp";
-                File.WriteAllText(temporary,body.ToString(),new UTF8Encoding(false));File.Move(temporary,Result(number));LastDiagnosticError=null;
+                File.WriteAllText(temporary,body.ToString(),PlainUtf8);File.Move(temporary,Result(number));LastDiagnosticError=null;
             }
             catch {LastDiagnosticError="hierarchy_diagnostic_unavailable";}
             finally {if(temporary!=null) try {if(File.Exists(temporary)) File.Delete(temporary);} catch {}}

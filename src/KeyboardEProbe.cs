@@ -106,7 +106,7 @@ namespace Ugevr
 
     public sealed class KeyboardEProbe
     {
-        readonly string directory, runId;
+        readonly string directory, requestPath, runId;
         readonly int processId;
         readonly long frequency;
         readonly Func<IKeyboardEReader> createReader;
@@ -125,6 +125,7 @@ namespace Ugevr
             if (!Path.IsPathRooted(sessionDirectory) || processId<=0 || frequency<=0 || frequency>Int64.MaxValue/4 || createReader==null)
                 throw new ArgumentException("Invalid input probe session.");
             this.directory=Path.Combine(Path.GetFullPath(sessionDirectory),"UnityVR-evidence");
+            this.requestPath=Path.Combine(this.directory,"input-probe-request");
             this.runId=parsed.ToString("D"); this.processId=processId; this.frequency=frequency; this.createReader=createReader;
             // A component restart must not reset the run's four-request limit.
             for (int i=1;i<=4;++i)
@@ -145,11 +146,10 @@ namespace Ugevr
                 {
                     if (number>=4 || monotonicTicks<nextPoll) return;
                     nextPoll=monotonicTicks+frequency/4;
-                    string request=Path.Combine(directory,"input-probe-request");
-                    if (!File.Exists(request)) return;
-                    RejectReparse(directory); RejectReparse(request);
+                    if (!File.Exists(requestPath)) return;
+                    RejectReparse(directory); RejectReparse(requestPath);
                     string claimed=ClaimPath(number+1);
-                    File.Move(request,claimed); ++number; active=true;
+                    File.Move(requestPath,claimed); ++number; active=true;
                     frames=focusedFrames=0; present=enabled=downSeen=pressSeen=releaseSeen=focusSeen=lastFocus=false;
                     start=monotonicTicks; deadline=start+4*frequency; startedUtc=utc;
                     string content;
