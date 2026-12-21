@@ -1,4 +1,5 @@
 #include <Windows.h>
+#include <cstdint>
 #include <cstring>
 #include "openvr.h"
 
@@ -6,7 +7,38 @@ namespace {
 vr::IVRSystem* sceneSystem{};
 bool opened{};
 constexpr char serial[] = "unityvr-diagnostic-simulated-hmd-001";
+#ifdef UGEVR_POWERWASH_PLAYER
+constexpr char appKey[] = "steam.app.1290000";
+#else
 constexpr char appKey[] = "system.generated.il2cppopenvr.exe";
+#endif
+
+template<size_t N, size_t M>
+constexpr bool Exact(const char (&actual)[N], const char (&expected)[M])
+{
+    if (N < M) return false;
+    for (size_t i = 0; i < M; ++i)
+        if (actual[i] != expected[i]) return false;
+    return true;
+}
+
+#ifdef UGEVR_POWERWASH_PLAYER
+static_assert(Exact("steam.app.1290000", appKey));
+static_assert(!Exact("system.generated.powerwashsimulator.exe", appKey));
+static_assert(!Exact("steam.overlay.1290000", appKey));
+static_assert(!Exact("steam.app.12900000", appKey));
+#endif
+
+enum class AdmissionStage : int32_t {
+    None, Open, Duplicate, Init, SerialQuery, SerialMismatch, Compositor, Applications, AppKeyQuery, AppKeyMismatch
+};
+struct Admission {
+    AdmissionStage stage{};
+    int32_t init{}, property{}, application{};
+    uint32_t pid{};
+};
+Admission admission{};
+
 struct Eye {
     float pose[12];
     float tangents[4];
@@ -15,25 +47,47 @@ struct Eye {
 
 extern "C" __declspec(dllexport) int OpenVrFixtureOpen()
 {
-    if (opened) return 0;
+    admission = {};
+    admission.pid = GetCurrentProcessId();
+    if (opened) {
+        admission.stage = AdmissionStage::Duplicate;
+        return 0;
+    }
     vr::EVRInitError error = vr::VRInitError_None;
     auto* candidate = vr::VR_Init(&error, vr::VRApplication_Scene);
-    if (error != vr::VRInitError_None || !candidate) return 0;
+    admission.init = error;
+    if (error != vr::VRInitError_None || !candidate) {
+        admission.stage = AdmissionStage::Init;
+        return 0;
+    }
+    const auto refuse = [](AdmissionStage stage) {
+        admission.stage = stage;
+        vr::VR_Shutdown();
+        return 0;
+    };
     char actualSerial[128]{}, actualKey[128]{};
     vr::ETrackedPropertyError propertyError = vr::TrackedProp_Success;
     const auto length = candidate->GetStringTrackedDeviceProperty(vr::k_unTrackedDeviceIndex_Hmd,
         vr::Prop_SerialNumber_String, actualSerial, sizeof(actualSerial), &propertyError);
+    admission.property = propertyError;
+    if (propertyError != vr::TrackedProp_Success) return refuse(AdmissionStage::SerialQuery);
+    if (length != sizeof(serial) || !Exact(actualSerial, serial)) return refuse(AdmissionStage::SerialMismatch);
+    if (!vr::VRCompositor()) return refuse(AdmissionStage::Compositor);
     auto* apps = vr::VRApplications();
-    if (propertyError != vr::TrackedProp_Success || length != sizeof(serial) ||
-        std::strcmp(actualSerial, serial) || !vr::VRCompositor() || !apps ||
-        apps->GetApplicationKeyByProcessId(GetCurrentProcessId(), actualKey, sizeof(actualKey)) != vr::VRApplicationError_None ||
-        std::memcmp(actualKey, appKey, sizeof(appKey)) != 0) {
-        vr::VR_Shutdown();
-        return 0;
-    }
+    if (!apps) return refuse(AdmissionStage::Applications);
+    const auto application = apps->GetApplicationKeyByProcessId(admission.pid, actualKey, sizeof(actualKey));
+    admission.application = application;
+    if (application != vr::VRApplicationError_None) return refuse(AdmissionStage::AppKeyQuery);
+    if (!Exact(actualKey, appKey)) return refuse(AdmissionStage::AppKeyMismatch);
     sceneSystem = candidate;
     opened = true;
+    admission.stage = AdmissionStage::Open;
     return 1;
+}
+
+extern "C" __declspec(dllexport) void OpenVrFixtureReadAdmission(Admission* output)
+{
+    if (output) *output = admission;
 }
 
 extern "C" __declspec(dllexport) int OpenVrFixtureEye(int eye, Eye* output)
