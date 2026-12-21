@@ -37,6 +37,15 @@ after 30 accepted pairs. The probe reports app-side pose, submit and
 bridge-drain evidence. Compositor pixels, HUD, input, overlay cameras
 and clean app exit require separate observations.
 
+Steam build 20240979 on Unity 2020.3.48f1 produced 30 accepted
+two-eye submissions on D3D11 with the live URP camera and the exact
+retail Scene key. The app reported 33.62 submitted pairs per second
+and bridge drain. The original supervisor returned failure after
+SteamVR shutdown reported remaining processes. Its final check showed
+zero strays and restored save isolation. This establishes the
+application submission path for that run. Independent compositor
+output and full runtime qualification remain unverified.
+
 ## Candidate loader and evidence
 
 Use the official x64 `BepInEx_UnityIL2CPP_x64_6.0.0-pre.1.zip`, SHA-256
