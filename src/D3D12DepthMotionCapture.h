@@ -163,30 +163,26 @@ private:
     bool MatchesHalfEyeResolution(uint64_t w, uint32_t h) const noexcept;
     bool IsLikelyShadowMap(const D3D12_RESOURCE_DESC& desc, const SubresourceSlice& slice, uint32_t rtvCount) const noexcept;
 
-    DepthEntry* FindOrAddDepth(const DescriptorBinding& binding) noexcept;
-    DepthEntry* FindOrAddDepth(const RetainedBinding& binding) noexcept;
-    MotionEntry* FindOrAddMotion(const RetainedBinding& binding) noexcept;
+    static constexpr int32_t kUnresolvedCandidate = -2;
+    static constexpr int32_t kNoCandidate = -1;
 
-    struct SubresourceKey {
-        ID3D12Resource* resource = nullptr;
-        uint32_t subresource = 0;
-
-        bool operator==(const SubresourceKey& other) const noexcept {
-            return resource == other.resource && subresource == other.subresource;
-        }
-    };
-
-    struct SubresourceKeyHash {
-        size_t operator()(const SubresourceKey& k) const noexcept {
-            const size_t h1 = std::hash<ID3D12Resource*>{}(k.resource);
-            const size_t h2 = std::hash<uint32_t>{}(k.subresource);
-            return h1 ^ (h2 * 0x9E3779B9u + 0x9E3779B9u + (h1 << 6) + (h1 >> 2));
-        }
-    };
+    int32_t FindOrAddDepthIndex(const DescriptorBinding& binding) noexcept;
+    int32_t FindOrAddMotionIndex(const RetainedBinding& binding) noexcept;
 
     struct TrackedState {
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
         bool splitPending = false;
+    };
+
+    struct SubresourceStateOverride {
+        uint32_t subresource = 0;
+        TrackedState tracked{};
+    };
+
+    struct ResourceStateEntry {
+        bool hasDefault = false;
+        TrackedState defaultState{};
+        std::vector<SubresourceStateOverride> subresources;
     };
 
     bool TryGetSubresourceState(
@@ -221,8 +217,7 @@ private:
         Microsoft::WRL::ComPtr<ID3D12Resource> resource;
     };
 
-    std::unordered_map<ID3D12Resource*, TrackedState> defaultResourceStates_;
-    std::unordered_map<SubresourceKey, TrackedState, SubresourceKeyHash> subresourceStates_;
+    std::unordered_map<ID3D12Resource*, ResourceStateEntry> resourceStates_;
     std::vector<ID3D12Resource*> deferredStateEvictions_;
     std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> eyeCopiedResources_;
     std::vector<InFlightResource> inFlightResources_;
@@ -236,9 +231,12 @@ private:
     std::array<MotionEntry, kMaxCandidates> motionEntries_{};
     size_t motionCount_ = 0;
 
-    std::array<RetainedBinding, kMaxBoundRtvs> boundRtvs_{};
+    std::array<RetainedBinding, kMaxBoundRtvs> boundMotionRtvs_{};
+    std::array<int32_t, kMaxBoundRtvs> boundMotionEntryIndices_{};
+    uint32_t boundMotionRtvCount_ = 0;
     uint32_t boundRtvCount_ = 0;
-    RetainedBinding boundDsv_{};
+    int32_t boundDepthIndex_ = kNoCandidate;
+    uintptr_t boundDepthCookie_ = 0;
 
     Microsoft::WRL::ComPtr<ID3D12Resource> depthSnapshot_[2];
     D3D12_RESOURCE_DESC depthSnapshotDesc_[2]{};

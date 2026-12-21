@@ -110,18 +110,19 @@ void D3D12DepthMotionCapture::ClearEyeState() noexcept {
     depthCount_ = 0;
     for (size_t i = 0; i < motionCount_; ++i) motionEntries_[i] = {};
     motionCount_ = 0;
-    for (uint32_t i = 0; i < boundRtvCount_; ++i) boundRtvs_[i] = {};
+    for (uint32_t i = 0; i < boundMotionRtvCount_; ++i) {
+        boundMotionRtvs_[i] = {};
+        boundMotionEntryIndices_[i] = kUnresolvedCandidate;
+    }
+    boundMotionRtvCount_ = 0;
     boundRtvCount_ = 0;
-    boundDsv_ = {};
+    boundDepthIndex_ = kNoCandidate;
+    boundDepthCookie_ = 0;
     earlyDepthSnapshotted_ = false;
     earlyDepthCookie_ = 0;
     eyeCopiedResources_.clear();
     for (ID3D12Resource* res : deferredStateEvictions_) {
-        defaultResourceStates_.erase(res);
-        for (auto it = subresourceStates_.begin(); it != subresourceStates_.end(); ) {
-            if (it->first.resource == res) it = subresourceStates_.erase(it);
-            else ++it;
-        }
+        resourceStates_.erase(res);
     }
     deferredStateEvictions_.clear();
 }
@@ -131,8 +132,7 @@ void D3D12DepthMotionCapture::Reset() noexcept {
     ClearEyeState();
     rtvTable_.clear();
     dsvTable_.clear();
-    defaultResourceStates_.clear();
-    subresourceStates_.clear();
+    resourceStates_.clear();
     inFlightResources_.clear();
     for (int i = 0; i < 2; ++i) {
         depthSnapshot_[i].Reset();
@@ -265,11 +265,10 @@ void D3D12DepthMotionCapture::OnCreateResourceState(
     ID3D12Resource* resource,
     D3D12_RESOURCE_STATES initialState) noexcept {
     if (!resource) return;
-    defaultResourceStates_[resource] = {initialState, false};
-    for (auto it = subresourceStates_.begin(); it != subresourceStates_.end(); ) {
-        if (it->first.resource == resource) it = subresourceStates_.erase(it);
-        else ++it;
-    }
+    auto& entry = resourceStates_[resource];
+    entry.hasDefault = true;
+    entry.defaultState = {initialState, false};
+    entry.subresources.clear();
 }
 
 void D3D12DepthMotionCapture::OnDestroyResource(ID3D12Resource* resource) noexcept {
@@ -286,11 +285,7 @@ void D3D12DepthMotionCapture::OnDestroyResource(ID3D12Resource* resource) noexce
         deferredStateEvictions_.push_back(resource);
         return;
     }
-    defaultResourceStates_.erase(resource);
-    for (auto it = subresourceStates_.begin(); it != subresourceStates_.end(); ) {
-        if (it->first.resource == resource) it = subresourceStates_.erase(it);
-        else ++it;
-    }
+    resourceStates_.erase(resource);
 }
 
 void D3D12DepthMotionCapture::BeginEye(uint64_t frameNumber, uint32_t eyeIndex) noexcept {
@@ -308,25 +303,33 @@ void D3D12DepthMotionCapture::OnResourceBarriers(UINT numBarriers, const D3D12_R
         ID3D12Resource* res = b.Transition.pResource;
         const bool beginOnly = (b.Flags & D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY) != 0;
 
+        auto& entry = resourceStates_[res];
         if (b.Transition.Subresource == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES) {
+            entry.hasDefault = true;
             if (beginOnly) {
-                defaultResourceStates_[res] = {b.Transition.StateBefore, true};
-                for (auto& kv : subresourceStates_) {
-                    if (kv.first.resource == res) kv.second.splitPending = true;
+                entry.defaultState = {b.Transition.StateBefore, true};
+                for (auto& sub : entry.subresources) {
+                    sub.tracked.splitPending = true;
                 }
             } else {
-                defaultResourceStates_[res] = {b.Transition.StateAfter, false};
-                for (auto it = subresourceStates_.begin(); it != subresourceStates_.end(); ) {
-                    if (it->first.resource == res) it = subresourceStates_.erase(it);
-                    else ++it;
-                }
+                entry.defaultState = {b.Transition.StateAfter, false};
+                entry.subresources.clear();
             }
         } else {
-            const SubresourceKey key{res, b.Transition.Subresource};
-            if (beginOnly) {
-                subresourceStates_[key] = {b.Transition.StateBefore, true};
-            } else {
-                subresourceStates_[key] = {b.Transition.StateAfter, false};
+            const TrackedState next{
+                beginOnly ? b.Transition.StateBefore : b.Transition.StateAfter,
+                beginOnly
+            };
+            bool updated = false;
+            for (auto& sub : entry.subresources) {
+                if (sub.subresource == b.Transition.Subresource) {
+                    sub.tracked = next;
+                    updated = true;
+                    break;
+                }
+            }
+            if (!updated) {
+                entry.subresources.push_back(SubresourceStateOverride{b.Transition.Subresource, next});
             }
         }
     }
@@ -337,73 +340,72 @@ bool D3D12DepthMotionCapture::TryGetSubresourceState(
     uint32_t subresource,
     D3D12_RESOURCE_STATES& outState) const noexcept {
     if (!resource) return false;
-    const auto subIt = subresourceStates_.find(SubresourceKey{resource, subresource});
-    if (subIt != subresourceStates_.end()) {
-        if (subIt->second.splitPending) return false;
-        outState = subIt->second.state;
-        return true;
+    const auto it = resourceStates_.find(resource);
+    if (it == resourceStates_.end()) return false;
+    const auto& entry = it->second;
+    for (const auto& sub : entry.subresources) {
+        if (sub.subresource == subresource) {
+            if (sub.tracked.splitPending) return false;
+            outState = sub.tracked.state;
+            return true;
+        }
     }
-    const auto defIt = defaultResourceStates_.find(resource);
-    if (defIt != defaultResourceStates_.end()) {
-        if (defIt->second.splitPending) return false;
-        outState = defIt->second.state;
+    if (entry.hasDefault) {
+        if (entry.defaultState.splitPending) return false;
+        outState = entry.defaultState.state;
         return true;
     }
     return false;
 }
 
-D3D12DepthMotionCapture::DepthEntry* D3D12DepthMotionCapture::FindOrAddDepth(
+int32_t D3D12DepthMotionCapture::FindOrAddDepthIndex(
     const DescriptorBinding& binding) noexcept {
-    if (!binding.resource) return nullptr;
-    if (!IsDepthFormat(binding.desc.Format) && !IsDepthFormat(binding.viewFormat)) return nullptr;
-    if (binding.slice.arraySize == 0 || binding.slice.arraySize > 2) return nullptr;
+    if (!binding.resource) return kNoCandidate;
+    if (!IsDepthFormat(binding.desc.Format) && !IsDepthFormat(binding.viewFormat)) return kNoCandidate;
+    if (binding.slice.arraySize == 0 || binding.slice.arraySize > 2) return kNoCandidate;
 
     for (size_t i = 0; i < depthCount_; ++i) {
         if (depthEntries_[i].resource.Get() == binding.resource && depthEntries_[i].slice == binding.slice) {
             depthEntries_[i].desc = binding.desc;
             depthEntries_[i].viewFormat = binding.viewFormat;
-            return &depthEntries_[i];
+            return static_cast<int32_t>(i);
         }
     }
-    if (depthCount_ >= kMaxCandidates) return nullptr;
-    auto& slot = depthEntries_[depthCount_++];
+    if (depthCount_ >= kMaxCandidates) return kNoCandidate;
+    const size_t idx = depthCount_++;
+    auto& slot = depthEntries_[idx];
     slot = {};
     slot.resource = binding.resource; // AddRef via ComPtr; released in EndEye/Reset.
     slot.desc = binding.desc;
     slot.slice = binding.slice;
     slot.viewFormat = binding.viewFormat;
-    return &slot;
+    return static_cast<int32_t>(idx);
 }
 
-D3D12DepthMotionCapture::DepthEntry* D3D12DepthMotionCapture::FindOrAddDepth(
+int32_t D3D12DepthMotionCapture::FindOrAddMotionIndex(
     const RetainedBinding& binding) noexcept {
-    DescriptorBinding view{binding.resource.Get(), binding.desc, binding.slice, binding.viewFormat};
-    return FindOrAddDepth(view);
-}
-
-D3D12DepthMotionCapture::MotionEntry* D3D12DepthMotionCapture::FindOrAddMotion(
-    const RetainedBinding& binding) noexcept {
-    if (!binding.resource) return nullptr;
+    if (!binding.resource) return kNoCandidate;
     const DXGI_FORMAT fmt = binding.viewFormat != DXGI_FORMAT_UNKNOWN ? binding.viewFormat : binding.desc.Format;
-    if (!IsMotionFormat(fmt)) return nullptr;
-    if (binding.slice.arraySize == 0 || binding.slice.arraySize > 2) return nullptr;
+    if (!IsMotionFormat(fmt)) return kNoCandidate;
+    if (binding.slice.arraySize == 0 || binding.slice.arraySize > 2) return kNoCandidate;
 
     for (size_t i = 0; i < motionCount_; ++i) {
         if (motionEntries_[i].resource.Get() == binding.resource.Get() && motionEntries_[i].slice == binding.slice) {
             motionEntries_[i].desc = binding.desc;
             motionEntries_[i].viewFormat = fmt;
-            return &motionEntries_[i];
+            return static_cast<int32_t>(i);
         }
     }
-    if (motionCount_ >= kMaxCandidates) return nullptr;
-    auto& slot = motionEntries_[motionCount_++];
+    if (motionCount_ >= kMaxCandidates) return kNoCandidate;
+    const size_t idx = motionCount_++;
+    auto& slot = motionEntries_[idx];
     slot = {};
     slot.resource = binding.resource; // AddRef via ComPtr; released in EndEye/Reset.
     slot.desc = binding.desc;
     slot.slice = binding.slice;
     slot.viewFormat = fmt;
     slot.dedicatedTwoChannel = IsDedicatedTwoChannelMotion(fmt);
-    return &slot;
+    return static_cast<int32_t>(idx);
 }
 
 void D3D12DepthMotionCapture::OnOMSetRenderTargets(
@@ -413,7 +415,11 @@ void D3D12DepthMotionCapture::OnOMSetRenderTargets(
     const D3D12_CPU_DESCRIPTOR_HANDLE* dsvDescriptor) noexcept {
     if (!inEye_) return;
 
-    for (uint32_t i = 0; i < boundRtvCount_; ++i) boundRtvs_[i] = {};
+    for (uint32_t i = 0; i < boundMotionRtvCount_; ++i) {
+        boundMotionRtvs_[i] = {};
+        boundMotionEntryIndices_[i] = kUnresolvedCandidate;
+    }
+    boundMotionRtvCount_ = 0;
     boundRtvCount_ = 0;
     const UINT count = std::min<UINT>(numRtvDescriptors, static_cast<UINT>(kMaxBoundRtvs));
     if (rtvDescriptors) {
@@ -423,24 +429,32 @@ void D3D12DepthMotionCapture::OnOMSetRenderTargets(
                 : rtvDescriptors[i].ptr;
             auto it = rtvTable_.find(ptr);
             if (it != rtvTable_.end()) {
-                auto& dst = boundRtvs_[boundRtvCount_++];
-                dst.resource = it->second.resource;
-                dst.desc = it->second.desc;
-                dst.slice = it->second.slice;
-                dst.viewFormat = it->second.viewFormat;
+                boundRtvCount_++;
+                const DXGI_FORMAT fmt = it->second.viewFormat != DXGI_FORMAT_UNKNOWN
+                    ? it->second.viewFormat
+                    : it->second.desc.Format;
+                if (IsMotionFormat(fmt)) {
+                    auto& dst = boundMotionRtvs_[boundMotionRtvCount_];
+                    dst.resource = it->second.resource;
+                    dst.desc = it->second.desc;
+                    dst.slice = it->second.slice;
+                    dst.viewFormat = fmt;
+                    boundMotionEntryIndices_[boundMotionRtvCount_] = kUnresolvedCandidate;
+                    boundMotionRtvCount_++;
+                }
             }
         }
     }
 
-    boundDsv_ = {};
+    boundDepthIndex_ = kNoCandidate;
+    boundDepthCookie_ = 0;
     if (dsvDescriptor && dsvDescriptor->ptr) {
         auto it = dsvTable_.find(dsvDescriptor->ptr);
         if (it != dsvTable_.end()) {
-            boundDsv_.resource = it->second.resource;
-            boundDsv_.desc = it->second.desc;
-            boundDsv_.slice = it->second.slice;
-            boundDsv_.viewFormat = it->second.viewFormat;
-            FindOrAddDepth(boundDsv_);
+            boundDepthIndex_ = FindOrAddDepthIndex(it->second);
+            boundDepthCookie_ = it->second.resource
+                ? EntryCookie(it->second.resource, it->second.slice)
+                : 0;
         }
     }
 }
@@ -510,41 +524,48 @@ bool D3D12DepthMotionCapture::RecordSnapshotCopy(
 
     if (!EnsureSnapshotResource(sourceDesc, slice, cache, cacheDesc)) return false;
 
+    D3D12_RESOURCE_BARRIER toCopyBarriers[2]{};
+    D3D12_RESOURCE_BARRIER restoreBarriers[2]{};
+    UINT barrierCount = 0;
     for (UINT i = 0; i < slice.arraySize; ++i) {
-        const UINT srcSub = srcSubs[i];
-        const UINT dstSub = i;
         const D3D12_RESOURCE_STATES currentState = states[i];
-
         if (currentState != D3D12_RESOURCE_STATE_COPY_SOURCE) {
-            D3D12_RESOURCE_BARRIER toCopy{};
+            auto& toCopy = toCopyBarriers[barrierCount];
             toCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
             toCopy.Transition.pResource = source;
-            toCopy.Transition.Subresource = srcSub;
+            toCopy.Transition.Subresource = srcSubs[i];
             toCopy.Transition.StateBefore = currentState;
             toCopy.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
-            cmdList->ResourceBarrier(1, &toCopy);
-        }
 
+            auto& restore = restoreBarriers[barrierCount];
+            restore.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            restore.Transition.pResource = source;
+            restore.Transition.Subresource = srcSubs[i];
+            restore.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            restore.Transition.StateAfter = currentState;
+            barrierCount++;
+        }
+    }
+
+    if (barrierCount > 0) {
+        cmdList->ResourceBarrier(barrierCount, toCopyBarriers);
+    }
+
+    for (UINT i = 0; i < slice.arraySize; ++i) {
         D3D12_TEXTURE_COPY_LOCATION dst{};
         dst.pResource = cache.Get();
         dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        dst.SubresourceIndex = dstSub;
+        dst.SubresourceIndex = i;
 
         D3D12_TEXTURE_COPY_LOCATION src{};
         src.pResource = source;
         src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        src.SubresourceIndex = srcSub;
+        src.SubresourceIndex = srcSubs[i];
         cmdList->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    }
 
-        if (currentState != D3D12_RESOURCE_STATE_COPY_SOURCE) {
-            D3D12_RESOURCE_BARRIER restore{};
-            restore.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            restore.Transition.pResource = source;
-            restore.Transition.Subresource = srcSub;
-            restore.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
-            restore.Transition.StateAfter = currentState;
-            cmdList->ResourceBarrier(1, &restore);
-        }
+    if (barrierCount > 0) {
+        cmdList->ResourceBarrier(barrierCount, restoreBarriers);
     }
 
     if (FAILED(device_->GetDeviceRemovedReason())) return false;
@@ -565,8 +586,9 @@ void D3D12DepthMotionCapture::OnClearDepthStencilView(
     auto it = dsvTable_.find(dsv.ptr);
     if (it == dsvTable_.end()) return;
 
-    auto* entry = FindOrAddDepth(it->second);
-    if (!entry) return;
+    const int32_t entryIndex = FindOrAddDepthIndex(it->second);
+    if (entryIndex < 0) return;
+    auto* entry = &depthEntries_[static_cast<size_t>(entryIndex)];
 
     if (config_.captureDepth &&
         !earlyDepthSnapshotted_ &&
@@ -590,28 +612,25 @@ void D3D12DepthMotionCapture::OnDraw(UINT vertexOrIndexCount, UINT instanceCount
     if (!inEye_ || vertexOrIndexCount == 0 || instanceCount == 0) return;
     const bool fullscreen = IsFullscreenDraw(vertexOrIndexCount, instanceCount);
 
-    if (boundDsv_.resource) {
-        if (auto* entry = FindOrAddDepth(boundDsv_)) {
-            if (!fullscreen) entry->sceneDraws++;
-            if (boundRtvCount_ > 0) entry->colorBoundDraws++;
-        }
+    if (boundDepthIndex_ >= 0) {
+        auto& entry = depthEntries_[static_cast<size_t>(boundDepthIndex_)];
+        if (!fullscreen) entry.sceneDraws++;
+        if (boundRtvCount_ > 0) entry.colorBoundDraws++;
     }
 
-    const uintptr_t boundDepthCookie = boundDsv_.resource
-        ? EntryCookie(boundDsv_.resource.Get(), boundDsv_.slice)
-        : 0;
-
-    for (uint32_t i = 0; i < boundRtvCount_; ++i) {
-        const DXGI_FORMAT fmt = boundRtvs_[i].viewFormat != DXGI_FORMAT_UNKNOWN
-            ? boundRtvs_[i].viewFormat
-            : boundRtvs_[i].desc.Format;
-        if (!IsMotionFormat(fmt)) continue;
-        if (auto* motion = FindOrAddMotion(boundRtvs_[i])) {
-            motion->draws++;
-            if (fullscreen) motion->fullscreenDraws++;
-            if (boundRtvCount_ == 1) motion->singleRtvDraws++;
-            else motion->mrtDraws++;
-            if (boundDepthCookie) motion->pairedDepthCookie = boundDepthCookie;
+    for (uint32_t i = 0; i < boundMotionRtvCount_; ++i) {
+        int32_t idx = boundMotionEntryIndices_[i];
+        if (idx == kUnresolvedCandidate) {
+            idx = FindOrAddMotionIndex(boundMotionRtvs_[i]);
+            boundMotionEntryIndices_[i] = idx;
+        }
+        if (idx >= 0) {
+            auto& motion = motionEntries_[static_cast<size_t>(idx)];
+            motion.draws++;
+            if (fullscreen) motion.fullscreenDraws++;
+            if (boundRtvCount_ == 1) motion.singleRtvDraws++;
+            else motion.mrtDraws++;
+            if (boundDepthCookie_) motion.pairedDepthCookie = boundDepthCookie_;
         }
     }
 }
