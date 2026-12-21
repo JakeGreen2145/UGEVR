@@ -165,6 +165,33 @@ using (var profiles = new RecenterPanelTexture())
         RecenterPanel.ProfileAtPixel(160, 85, true, true, true, true, true) == ApplyProfile &&
         RecenterPanel.ProfileAtPixel(300, 85, true, true, true, true, true) == SaveProfile, "enabled controls and focus");
 }
+using (var details = new RecenterPanelTexture())
+{
+    var model = new RecenterPanel();
+    var commands = new PoseCommands();
+    var head = new RigidPose(new Position(0, 0, 0), Orientation.Yaw(0));
+    Check(model.Open(1, 9, 0, head), "details open");
+    model.OpenDetails(new[] { "SNAPSHOT REV 1", "READ ONLY", "WORLD/A/B", "COMPONENTS 2",
+        "UNITYENGINE.TRANSFORM", "SNOWMAN ☃", "PLAYER" });
+    var first = details.Render(None, None, panel: model);
+    int uploads = first.uploads;
+    Check(model.DetailAtPixel(20, 138) == None && model.DetailAtPixel(212, 138) == NextDetails &&
+          model.DetailAtPixel(404, 179) == Close && model.DetailAtPixel(404, 180) == None,
+        "details navigation and close bounds");
+    int frame = 0;
+    PanelAction Aim(double x, bool down) =>
+        model.Sample(1, 9, ++frame, true,
+            new RigidPose(new Position(x, -.06, 0), Orientation.Yaw(0)), down, 1, commands);
+    Check(Aim(0, false) == None && Aim(0, true) == None && model.Pressed == NextDetails &&
+        Aim(0, false) == NextDetails, "details page turns on controller release");
+    Check(model.DetailPage == 1 && model.DetailLine(0) == "PLAYER" &&
+        details.Render(None, None, panel: model).uploads == uploads + 1, "page change only updates details texture");
+    Check(model.DetailAtPixel(212, 138) == None && model.DetailAtPixel(20, 138) == PreviousDetails,
+        "page bounds never wrap");
+    Aim(.18, true);
+    Check(Aim(.18, false) == Close && !model.Visible && !model.ShowingDetails && !commands.HasShortcut,
+        "closing details clears page and never invokes recenter");
+}
 texture.fail = true;
 try { panel.Render(None, None); throw new Exception("missed upload failure"); }
 catch (InvalidOperationException) {}

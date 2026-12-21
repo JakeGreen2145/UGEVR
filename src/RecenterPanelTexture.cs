@@ -18,12 +18,15 @@ namespace Ugevr
         ControlledPanelPlacement lastPreview;
         bool previousProfile, previousEditing, previousApply, previousSave, previousToggle, previousScaleDown, previousScaleUp;
         string previousStatus, previousValues, previousScale, previousSlot;
+        string[] previousDetails;
+        int previousDetailPage;
         bool uploaded, disposed, lastEditingPlacement, lastNavigation;
 
         public Texture2D Render(PanelAction hover, PanelAction pressed, bool editingPlacement = false,
             ControlledPanelPlacement preview = ControlledPanelPlacement.Fixed, bool navigation = false, RecenterPanel panel = null)
         {
             if (disposed) throw new ObjectDisposedException("RecenterPanelTexture");
+            bool details = panel != null && panel.ShowingDetails;
             bool profile = panel != null && panel.ProfileAvailable;
             bool editing = profile && panel.EditingProfile;
             bool canApply = editing && panel.CanApplyProfile, canSave = editing && panel.CanSaveTilt;
@@ -37,7 +40,7 @@ namespace Ugevr
             }
             else
             {
-                if (!profile && hover != PanelAction.Recenter && hover != PanelAction.Close) hover = PanelAction.None;
+                if (!profile && !details && hover != PanelAction.Recenter && hover != PanelAction.Close) hover = PanelAction.None;
                 preview = ControlledPanelPlacement.Fixed;
                 navigation = false;
             }
@@ -46,7 +49,9 @@ namespace Ugevr
                 editingPlacement == lastEditingPlacement && preview == lastPreview && navigation == lastNavigation && profile == previousProfile && editing == previousEditing &&
                 canApply == previousApply && canSave == previousSave && canToggle == previousToggle && status == previousStatus && values == previousValues &&
                 canScaleDown == previousScaleDown && canScaleUp == previousScaleUp &&
-                scale == previousScale && slot == previousSlot) return texture;
+                scale == previousScale && slot == previousSlot &&
+                ReferenceEquals(previousDetails, details ? panel.DetailLines : null) &&
+                (!details || previousDetailPage == panel.DetailPage)) return texture;
 
             uploaded = false;
             if (pixels == null) pixels = new Color32[Width * Height];
@@ -64,6 +69,15 @@ namespace Ugevr
                 PlacementButton(PanelAction.PreviewFollow, "FOLLOW", preview == ControlledPanelPlacement.HeadFollow, hover, pressed, navigation);
                 PlacementButton(PanelAction.Apply, "APPLY", false, hover, pressed, navigation);
                 PlacementButton(PanelAction.Cancel, "CANCEL", false, hover, pressed, navigation);
+            }
+            else if (details)
+            {
+                Label("DETAILS " + (panel.DetailPage + 1).ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                    "/" + panel.DetailPageCount.ToString(System.Globalization.CultureInfo.InvariantCulture), Width / 2, 5, 3, Ink);
+                for (int row = 0; row < 6; row++) Label(panel.DetailLine(row), Width / 2, 28 + 17 * row, 2, Ink);
+                DrawDetailButton(0, "PREVIOUS", PanelAction.PreviousDetails, panel.DetailPage > 0, hover, pressed);
+                DrawDetailButton(1, "NEXT", PanelAction.NextDetails, panel.DetailPage + 1 < panel.DetailPageCount, hover, pressed);
+                DrawDetailButton(2, "CLOSE", PanelAction.Close, true, hover, pressed);
             }
             else if (editing)
             {
@@ -108,12 +122,20 @@ namespace Ugevr
             previousScaleUp = canScaleUp;
             previousScale = scale;
             previousSlot = slot;
+            previousDetails = details ? panel.DetailLines : null;
+            previousDetailPage = details ? panel.DetailPage : 0;
             previousStatus = status;
             previousValues = values;
             uploaded = true;
             return texture;
         }
 
+        void DrawDetailButton(int index, string label, PanelAction action, bool available, PanelAction hover, PanelAction pressed)
+        {
+            TextButton(RecenterPanel.DetailButtonLeft(index), RecenterPanel.DetailButtonTop,
+                RecenterPanel.DetailButtonWidth, RecenterPanel.DetailButtonHeight,
+                label, available, hover == action, pressed == action, 3);
+        }
         void ProfileButton(int index, PanelAction action, string label, bool available, PanelAction hover, PanelAction pressed)
         {
             TextButton(RecenterPanel.ProfileButtonLeft(index), RecenterPanel.ProfileButtonTop(index),
@@ -195,7 +217,8 @@ namespace Ugevr
             int start = centerX - (text.Length * 6 - 1) * scale / 2;
             foreach (char letter in text)
             {
-                int first = Letters.IndexOf(letter) * 7;
+                int glyph = Letters.IndexOf(letter);
+                int first = (glyph >= 0 ? glyph : Letters.IndexOf('?')) * 7;
                 for (int row = 0; row < 7; ++row)
                     for (int col = 0; col < 5; ++col)
                         if ((Glyphs[first + row] & (16 >> col)) != 0)
@@ -205,7 +228,7 @@ namespace Ugevr
         }
 
         // Five bits per scanline, top to bottom. No font asset, canvas or scene dependency.
-        const string Letters = "RECNTLOSFIXDWAPYV UQGMHBK0123456789.+-";
+        const string Letters = "RECNTLOSFIXDWAPYV UQGMHBKZJ0123456789.+/_?-:";
         static readonly byte[] Glyphs = {
             30, 17, 17, 30, 20, 18, 17, // R
             31, 16, 16, 30, 16, 16, 31, // E
@@ -232,6 +255,8 @@ namespace Ugevr
             17, 17, 17, 31, 17, 17, 17, // H
             30, 17, 17, 30, 17, 17, 30, // B
             17, 18, 20, 24, 20, 18, 17, // K
+            31,  1,  2,  4,  8, 16, 31, // Z
+             7,  2,  2,  2, 18, 18, 12, // J
             14, 17, 17, 17, 17, 17, 14, // 0
              4, 12,  4,  4,  4,  4, 14, // 1
             14, 17,  1,  2,  4,  8, 31, // 2
@@ -244,7 +269,11 @@ namespace Ugevr
             14, 17, 17, 15,  1,  1, 14, // 9
              0,  0,  0,  0,  0,  0,  4, // .
              0,  4,  4, 31,  4,  4,  0, // +
-             0,  0,  0, 31,  0,  0,  0  // -
+             0,  1,  2,  4,  8, 16,  0, // /
+             0,  0,  0,  0,  0,  0, 31, // _
+            14, 17,  1,  2,  4,  0,  4, // ?
+             0,  0,  0, 31,  0,  0,  0, // -
+             0,  4,  4,  0,  4,  4,  0  // :
         };
 
         public void Dispose()

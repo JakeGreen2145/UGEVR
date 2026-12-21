@@ -2,7 +2,7 @@ using System;
 
 namespace Ugevr
 {
-    internal enum PanelAction { None, Recenter, Close, PreviewFixed, PreviewFollow, Apply, Cancel, Profiles, ReviewProfile, ApplyProfile, SaveProfile, ToggleTilt, ScaleDown, ScaleUp, NextSlot }
+    internal enum PanelAction { None, Recenter, Close, PreviewFixed, PreviewFollow, Apply, Cancel, Profiles, ReviewProfile, ApplyProfile, SaveProfile, ToggleTilt, ScaleDown, ScaleUp, NextSlot, PreviousDetails, NextDetails }
     public enum ControlledPanelNavigation { None, Left, Right, Up, Down, Submit, Back }
 
     // The host draws the same layout it points at. Origin is the panel center,
@@ -50,6 +50,48 @@ namespace Ugevr
             }
             return PanelAction.None;
         }
+
+        const int DetailRows = 6, DetailColumns = 45;
+        internal const int DetailButtonTop = 138, DetailButtonHeight = 42, DetailButtonWidth = 176;
+        internal static int DetailButtonLeft(int index) { return Margin + index * 192; }
+        string[] detailLines;
+        internal bool ShowingDetails { get { return detailLines != null; } }
+        internal int DetailPage { get; private set; }
+        internal int DetailPageCount { get { return (detailLines.Length + DetailRows - 1) / DetailRows; } }
+        internal string[] DetailLines { get { return detailLines; } }
+
+        internal void OpenDetails(string[] lines)
+        {
+            var wrapped = new System.Collections.Generic.List<string>();
+            foreach (string line in lines)
+            {
+                string upper = line.ToUpperInvariant();
+                for (int start = 0; start < upper.Length; start += DetailColumns)
+                    wrapped.Add(upper.Substring(start, Math.Min(DetailColumns, upper.Length - start)));
+            }
+            detailLines = wrapped.ToArray();
+            DetailPage = 0;
+        }
+
+        internal string DetailLine(int row)
+        {
+            int index = DetailPage * DetailRows + row;
+            return row < DetailRows && index < detailLines.Length ? detailLines[index] : "";
+        }
+
+        internal PanelAction DetailAtPixel(int x, int y)
+        {
+            if (y < DetailButtonTop || y >= DetailButtonTop + DetailButtonHeight) return PanelAction.None;
+            for (int index = 0; index < 3; index++)
+            {
+                int left = DetailButtonLeft(index);
+                if (x < left || x >= left + DetailButtonWidth) continue;
+                if (index == 0) return DetailPage > 0 ? PanelAction.PreviousDetails : PanelAction.None;
+                if (index == 1) return DetailPage + 1 < DetailPageCount ? PanelAction.NextDetails : PanelAction.None;
+                return PanelAction.Close;
+            }
+            return PanelAction.None;
+        }
         long generation, source, frame;
         bool held, contextPress, navigationArmed;
 
@@ -68,6 +110,8 @@ namespace Ugevr
             Visible=false;
             EditingPlacement=false;
             EditingProfile=ProfileAvailable=false;
+            detailLines=null;
+            DetailPage=0;
             NavigatingPlacement=false;
             contextPress=false;
             navigationArmed=false;
@@ -142,6 +186,7 @@ namespace Ugevr
         {
             int x,y;
             if (!TryRayPixel(Anchor,ScaledPixelsPerMeter,aim,out x,out y)) return PanelAction.None;
+            if (ShowingDetails) return DetailAtPixel(x,y);
             if (EditingPlacement) return PlacementAtPixel(x,y);
             if (EditingProfile) return ProfileAtPixel(x,y,CanApplyProfile,CanSaveTilt,CanToggleTilt,CanScaleDown,CanScaleUp);
             if (ProfileAvailable && y >= Margin && y < Height - Margin &&
@@ -206,6 +251,12 @@ namespace Ugevr
             if (action == PanelAction.PreviewFixed || action == PanelAction.PreviewFollow)
             {
                 Hover=Pressed=PanelAction.None;
+                return action;
+            }
+            if (ShowingDetails && (action == PanelAction.PreviousDetails || action == PanelAction.NextDetails))
+            {
+                DetailPage += action == PanelAction.NextDetails ? 1 : -1;
+                Hover = Pressed = PanelAction.None;
                 return action;
             }
             if (action == PanelAction.Profiles)

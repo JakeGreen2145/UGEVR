@@ -152,6 +152,7 @@ public partial class Injector
     ControlledPanelPointer? panelSample;
     readonly RecenterPanel panel = new RecenterPanel();
     RecenterPanelStereo panelStereo;
+    string[] panelAuthoringLines;
     ControlledPanelPlacement panelPlacement;
     ulong panelGeneration, panelRecoveryFrame, panelAimBlockedFrame;
     long panelOrigin, panelSource, panelEditRevision;
@@ -293,6 +294,7 @@ public partial class Injector
         panelAimBlockedFrame = frameId;
         menuPanelOpen = false;
         panelReader = null;
+        panelAuthoringLines = null;
         panelEditingPlacement = false;
         panelNavigation = false;
         panelWristGaze = false;
@@ -444,13 +446,14 @@ public partial class Injector
             else
             {
                 panelSuspended = false;
+                if (panelAuthoringLines != null) panel.OpenDetails(panelAuthoringLines);
                 if (panelNavigation) panel.StartPlacementNavigation(panelPlacement);
             }
             return;
         }
         panel.Move(anchor);
         var quickProfiles = session.QuickProfiles;
-        panel.ProfileAvailable = quickProfiles != null && !panelEditingPlacement && !panelNavigation && !panelWristGaze;
+        panel.ProfileAvailable = !panel.ShowingDetails && quickProfiles != null && !panelEditingPlacement && !panelNavigation && !panelWristGaze;
         if (panel.ProfileAvailable && panel.EditingProfile)
         {
             quickProfiles.Poll();
