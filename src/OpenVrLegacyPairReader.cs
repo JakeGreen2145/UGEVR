@@ -25,6 +25,15 @@ namespace Ugevr
     // and a final pair context check; these sequential queries are not an atomic snapshot.
     public static class OpenVrLegacyPairReader
     {
+        static readonly uint ControllerStateSize=(uint)Marshal.SizeOf(typeof(VRControllerState_t));
+        [ThreadStatic] static StringBuilder serialBuffer;
+        static bool Finite(float v) {return !Single.IsNaN(v) && !Single.IsInfinity(v);}
+        static bool FiniteMatrix(HmdMatrix34_t m)
+        {
+            return Finite(m.m0) && Finite(m.m1) && Finite(m.m2) && Finite(m.m3) &&
+                   Finite(m.m4) && Finite(m.m5) && Finite(m.m6) && Finite(m.m7) &&
+                   Finite(m.m8) && Finite(m.m9) && Finite(m.m10) && Finite(m.m11);
+        }
         internal static LegacyPairSample ReadTriggerInteractSafely(CVRSystem system)
         {
             var pair=ReadSafely(system,true);
@@ -84,9 +93,8 @@ namespace Ugevr
             sample=new LegacyHandSample();reason="role_unavailable";
             if(!RoleContext(system,role,index)) return false;
             var state=new VRControllerState_t();var pose=new TrackedDevicePose_t();reason="joint_state_pose_unavailable";
-            if(!system.GetControllerStateWithPose(ETrackingUniverseOrigin.TrackingUniverseStanding,index,ref state,(uint)Marshal.SizeOf(typeof(VRControllerState_t)),ref pose) || !pose.bDeviceIsConnected || !pose.bPoseIsValid) return false;
-            var m=pose.mDeviceToAbsoluteTracking;
-            foreach(float value in new[]{m.m0,m.m1,m.m2,m.m3,m.m4,m.m5,m.m6,m.m7,m.m8,m.m9,m.m10,m.m11}) if(Single.IsNaN(value) || Single.IsInfinity(value)) {reason="pose_nonfinite";return false;}
+            if(!system.GetControllerStateWithPose(ETrackingUniverseOrigin.TrackingUniverseStanding,index,ref state,ControllerStateSize,ref pose) || !pose.bDeviceIsConnected || !pose.bPoseIsValid) return false;
+            if(!FiniteMatrix(pose.mDeviceToAbsoluteTracking)) {reason="pose_nonfinite";return false;}
             var error=ETrackedPropertyError.TrackedProp_Success;
             int kind=system.GetInt32TrackedDeviceProperty(index,ETrackedDeviceProperty.Prop_Axis0Type_Int32,ref error);reason="axis0_metadata_unavailable";
             if(error!=ETrackedPropertyError.TrackedProp_Success) return false;
@@ -108,7 +116,7 @@ namespace Ugevr
         {return index<OpenVR.k_unMaxTrackedDeviceCount && system.GetTrackedDeviceIndexForControllerRole(role)==index && system.GetTrackedDeviceClass(index)==ETrackedDeviceClass.Controller && system.GetControllerRoleForTrackedDeviceIndex(index)==role;}
         static bool Serial(CVRSystem system,uint index,out string serial)
         {
-            serial=null;var text=new StringBuilder(257);var error=ETrackedPropertyError.TrackedProp_Success;
+            serial=null;var text=serialBuffer??(serialBuffer=new StringBuilder(257));text.Length=0;var error=ETrackedPropertyError.TrackedProp_Success;
             uint needed=system.GetStringTrackedDeviceProperty(index,ETrackedDeviceProperty.Prop_SerialNumber_String,text,257,ref error);
             if(error!=ETrackedPropertyError.TrackedProp_Success || needed==0 || needed>257 || text.Length==0 || text.Length>256) return false;
             serial=text.ToString();return true;
