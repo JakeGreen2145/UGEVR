@@ -421,11 +421,20 @@ DIRECT bool UgevrDirectQueueSrpPair(const Frame* frame, ID3D11Texture2D* left, I
     std::lock_guard lock(gate);
     if (running || pending || !havePrediction || published.phase != 4 || !frame ||
         frame->generation != prediction.frame.generation || frame->number != prediction.frame.number ||
-        frame->displayTime != prediction.frame.displayTime || (!left != !right) || (left && left == right))
+        frame->displayTime != prediction.frame.displayTime || !left || !right || left == right)
         return false;
     pair.left = left;
     pair.right = right;
-    stopping = !left;
+    stopping = false;
+    return pending = true;
+}
+
+DIRECT bool UgevrDirectAbortSrpPrediction() {
+    std::lock_guard lock(gate);
+    // The render owner resolves its retained frame even when managed code
+    // could not read it or refused its key. No submitted pair can be replaced.
+    if (running || pending || !havePrediction || published.phase != 4) return false;
+    stopping = true;
     return pending = true;
 }
 

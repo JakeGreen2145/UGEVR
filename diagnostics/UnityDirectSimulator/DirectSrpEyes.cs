@@ -43,6 +43,9 @@ internal sealed class DirectSrpEyes
     [DllImport(Plugin, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.I1)]
     static extern bool UgevrDirectQueueSrpPair(ref Frame frame, IntPtr left, IntPtr right);
+    [DllImport(Plugin, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    static extern bool UgevrDirectAbortSrpPrediction();
 
     readonly SrpEyePass pass;
     readonly IAuthoredEyeSettings settings;
@@ -85,12 +88,12 @@ internal sealed class DirectSrpEyes
     internal bool Queue(uint generation, uint sequence)
     {
         Prediction prediction;
-        Require(UgevrDirectReadPrediction(out prediction) && prediction.Frame.Generation == generation &&
-            prediction.Frame.Number == sequence && prediction.Frame.DisplayTime > 0 &&
-            prediction.Width >= 128 && prediction.Width <= 2048 && prediction.Height >= 128 && prediction.Height <= 2048,
-            "exact native prediction");
         try
         {
+            Require(UgevrDirectReadPrediction(out prediction) && prediction.Frame.Generation == generation &&
+                prediction.Frame.Number == sequence && prediction.Frame.DisplayTime > 0 &&
+                prediction.Width >= 128 && prediction.Width <= 2048 &&
+                prediction.Height >= 128 && prediction.Height <= 2048, "exact native prediction");
             var center = (ToUnity(prediction.Left.Position) + ToUnity(prediction.Right.Position)) * 0.5f;
             points[0] = center + new Vector3(0, 0.13f, 0.6f);
             points[1] = center + new Vector3(0, -0.52f, 2.4f);
@@ -107,7 +110,7 @@ internal sealed class DirectSrpEyes
             Debug.LogError("UGEVR_DIRECT_SIMULATOR SRP_ABORT " + error.Message);
             // Resolve the prediction with zero layers. The caller holds camera/RT
             // custody even after runtime drain because an eye may have queued work.
-            Require(UgevrDirectQueueSrpPair(ref prediction.Frame, IntPtr.Zero, IntPtr.Zero), "abort handoff");
+            Require(UgevrDirectAbortSrpPrediction(), "abort handoff");
             return false;
         }
     }
