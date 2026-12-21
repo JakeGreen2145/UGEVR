@@ -174,7 +174,8 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     }
 
     [DllImport(Plugin, ExactSpelling = true)]
-    static extern void UgevrSteamXRProgress(out int state, out int begin, out int firstWait);
+    static extern void UgevrSteamXRProgress(out int state, out int begin, out int firstWait,
+        out uint entered, out uint completed, out uint renderAllowed);
 
     [StructLayout(LayoutKind.Sequential)]
     struct SteamFrameDiagnostic
@@ -194,12 +195,14 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
         return result == int.MaxValue - 1 ? "entered" : result.ToString(CultureInfo.InvariantCulture);
     }
 
-    void LogSteamProgress()
+    void LogSteamProgress(bool terminal = false)
     {
-        UgevrSteamXRProgress(out int state, out int begin, out int firstWait);
-        if (state == lastSteamState && begin == lastSteamBegin && firstWait == lastSteamWait) return;
+        UgevrSteamXRProgress(out int state, out int begin, out int firstWait,
+            out uint entered, out uint completed, out uint renderAllowed);
+        if (!terminal && state == lastSteamState && begin == lastSteamBegin && firstWait == lastSteamWait) return;
         Debug.Log("UGEVR_STEAMXR state=" + state + " xrBeginSession=" + SteamCall(begin) +
-            " firstXrWaitFrame=" + SteamCall(firstWait));
+            " firstXrWaitFrame=" + SteamCall(firstWait) + " waitEntered=" + entered +
+            " waitCompleted=" + completed + " shouldRender=" + renderAllowed);
         lastSteamState = state;
         lastSteamBegin = begin;
         lastSteamWait = firstWait;
@@ -213,6 +216,7 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             if (steamXR) LogSteamProgress();
             if (Time.realtimeSinceStartup >= deadline)
             {
+                if (steamXR) LogSteamProgress(terminal: true);
                 Refuse("callback exceeded deadline", true);
                 return;
             }

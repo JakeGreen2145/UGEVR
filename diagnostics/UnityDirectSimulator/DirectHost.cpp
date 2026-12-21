@@ -75,6 +75,7 @@ static_assert(sizeof(Result) == 112);
 bool steamXR{};
 constexpr int32_t notCalled = INT32_MAX, inCall = INT32_MAX - 1;
 std::atomic<int32_t> steamState{}, steamBegin{notCalled}, steamFirstWait{notCalled};
+std::atomic<uint32_t> steamWaitEntered{}, steamWaitCompleted{}, steamRenderAllowed{};
 PFN_xrBeginSession originalBegin{};
 PFN_xrWaitFrame originalWait{};
 uint64_t steamAttempt{};
@@ -125,8 +126,11 @@ XrResult XRAPI_CALL LogSteamBegin(XrSession session, const XrSessionBeginInfo* i
 XrResult XRAPI_CALL LogSteamWait(XrSession session, const XrFrameWaitInfo* info, XrFrameState* state) {
     const bool first = steamFirstWait.load() == notCalled;
     if (first) steamFirstWait.store(inCall);
+    ++steamWaitEntered;
     const auto result = originalWait(session, info, state);
     if (first) steamFirstWait.store(result);
+    if (XR_SUCCEEDED(result) && state->shouldRender == XR_TRUE) ++steamRenderAllowed;
+    ++steamWaitCompleted;
     return result;
 }
 struct InitDiagnostic {
@@ -550,7 +554,7 @@ Result Run(Result result) {
     }
     steamWarmup = warmup;
     StereoReport frame{};
-    if (warmup && state == XR_SESSION_STATE_READY) {
+    if (warmup && (state == XR_SESSION_STATE_READY || (!srp && state == XR_SESSION_STATE_SYNCHRONIZED))) {
         // Establish the frame loop before borrowing any swapchain image.
         std::array<XrView, 2> views{};
         auto report = DirectSimulatorAccess::Predict(*instance, generation, attempt, views);
@@ -705,10 +709,14 @@ DIRECT bool UgevrDirectInitDiagnostic(InitDiagnostic* result) {
     return true;
 }
 
-DIRECT void UgevrSteamXRProgress(int32_t* state, int32_t* begin, int32_t* firstWait) {
+DIRECT void UgevrSteamXRProgress(int32_t* state, int32_t* begin, int32_t* firstWait,
+                                 uint32_t* entered, uint32_t* completed, uint32_t* renderAllowed) {
     *state = steamState.load();
     *begin = steamBegin.load();
     *firstWait = steamFirstWait.load();
+    *completed = steamWaitCompleted.load();
+    *entered = steamWaitEntered.load();
+    *renderAllowed = steamRenderAllowed.load();
 }
 
 DIRECT bool UgevrSteamXRFrameDiagnostic(FrameDiagnostic* result) {
