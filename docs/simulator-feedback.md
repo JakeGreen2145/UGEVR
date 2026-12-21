@@ -439,11 +439,14 @@ profile tree. The JSON has five fields:
 | `purpose` | `firewatch-disposable-profile-preflight` |
 | `sid` | Exact Windows SID of the approved disposable account |
 | `personal_sids` | Nonempty list of explicitly excluded personal SIDs |
-| `local_low` | Absolute LocalLow path for the disposable account |
+| `local_low` | Canonical absolute local-drive LocalLow path for the disposable account |
 | `seed` | Absolute path to the separately staged, pinned Firewatch `saves` directory |
 
 Run the preflight under the dedicated identity using the SHA-256 from the
 authenticated original approval.
+Use existing, plain absolute local-drive paths. The preflight verifies
+filesystem identity and rejects links and reparse points before reading the
+approval or hashing the seed. Stage both outside the Windows profile tree.
 
 ```powershell
 python -B diagnostics/smoke_saves.py firewatch-disposable-preflight X:/private/approval.json <approved-sha256>

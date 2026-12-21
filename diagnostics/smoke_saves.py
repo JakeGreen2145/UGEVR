@@ -210,17 +210,42 @@ def effective_windows_sid():
         kernel.CloseHandle(token)
 
 
+def canonical_profile_path(value, *, file=False):
+    """Admit only plain, existing local-drive paths with a unique spelling."""
+    raw = os.fspath(value)
+    if os.name == "nt":
+        require(re.fullmatch(r"[A-Za-z]:[\\/][^\\/]+(?:[\\/][^\\/]+)*", raw),
+                "Expected a plain absolute local drive path")
+        components = re.split(r"[\\/]", raw[3:])
+        require(all(part not in (".", "..") and not part.endswith((".", " ")) and
+                    not re.search(r'[<>:"|?*\x00-\x1f]|~[0-9]+(?:\.|$)', part) and
+                    not Path(part).is_reserved() for part in components),
+                "Unsupported Windows path component")
+    path = Path(raw)
+    require(path.is_absolute() and ".." not in path.parts, "Expected an unambiguous absolute path")
+    if file:
+        directory(path.parent)
+        require(stat.S_ISREG(inspect(path).st_mode), "Expected a regular approval file")
+    else:
+        directory(path)
+    canonical = path.resolve(strict=True)
+    require(canonical == path,
+            "Filesystem path has an alias or ambiguous volume")
+    return canonical
+
+
 def disposable_firewatch_preflight(approval_file, approval_sha256):
     """Verify an independently pinned scope without reading the live save tree."""
     require(re.fullmatch(r"[0-9a-f]{64}", approval_sha256), "Expected original approval SHA-256")
-    approval_file = Path(approval_file)
-    actual_low = local_low()
-    profile_root = actual_low.parents[2]
-    require(approval_file.is_absolute() and ".." not in approval_file.parts and
-            not approval_file.is_relative_to(profile_root), "Approval must be staged outside the profile tree")
-    directory(approval_file.parent)
-    require(inspect(approval_file).st_size <= 65536 and approval_file.is_file(),
-            "Expected a small regular approval file")
+    actual_low = canonical_profile_path(local_low())
+    require(actual_low.name.lower() == "locallow" and actual_low.parent.name.lower() == "appdata"
+            and len(actual_low.parents) >= 4,
+            "Unsupported Windows profile scope")
+    profile_root = canonical_profile_path(actual_low.parents[2])
+    approval_file = canonical_profile_path(approval_file, file=True)
+    require(not approval_file.is_relative_to(profile_root),
+            "Approval must be staged outside the profile tree")
+    require(approval_file.stat().st_size <= 65536, "Expected a small approval file")
     raw = approval_file.read_bytes()
     require(hashlib.sha256(raw).hexdigest() == approval_sha256, "Approval digest mismatch")
 
@@ -242,12 +267,10 @@ def disposable_firewatch_preflight(approval_file, approval_sha256):
             len(personal) == len(set(personal)), "Expected a disposable SID and explicit personal SID exclusions")
     require(sid not in personal and effective_windows_sid() == sid, "Account is personal or outside approval")
 
-    low, seed = Path(approval["local_low"]), Path(approval["seed"])
-    require(low.is_absolute() and seed.is_absolute() and ".." not in low.parts and ".." not in seed.parts,
-            "Expected absolute unambiguous profile and seed paths")
+    low = canonical_profile_path(approval["local_low"])
     require(low == actual_low, "Windows Known Folder LocalLow differs from approval")
-    directory(low)
     # The fixture is a separately staged seed, never a path inside a user profile.
+    seed = canonical_profile_path(approval["seed"])
     require(not seed.is_relative_to(profile_root), "Seed must be staged outside the profile tree")
     relative, name, expected = FIXTURES["Firewatch"]
     publisher = (low / relative).parent
