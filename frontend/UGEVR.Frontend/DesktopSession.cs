@@ -1,0 +1,165 @@
+#if WINDOWS
+using System.Globalization;
+using System.Windows.Forms;
+
+namespace UGEVR.Frontend;
+
+internal static partial class Program
+{
+    sealed partial class DesktopLibrary
+    {
+        readonly Label connection = new() { AutoSize = true, Text = "No VR session" };
+        readonly Button toggleVr = new() { AutoSize = true, Visible = false };
+        readonly System.Windows.Forms.Timer sessionTimer = new() { Interval = 2000 };
+        bool readingSession, changingVr;
+        (string Directory, Identity Target, long Revision, bool Resume)? action;
+        (Identity Target, long Ticks, ulong Pairs)? previousCadence;
+
+        void AddSessionBar(Panel footer)
+        {
+            var line = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(16, 0, 16, 4) };
+            line.Controls.Add(connection);
+            line.Controls.Add(toggleVr);
+            footer.Controls.Add(line);
+            toggleVr.Click += async (_, _) => await ChangeVr();
+            sessionTimer.Tick += async (_, _) => await RefreshSession();
+            Shown += async (_, _) =>
+            {
+                sessionTimer.Start();
+                await RefreshSession();
+            };
+            Disposed += (_, _) => sessionTimer.Dispose();
+        }
+
+        async Task RefreshSession()
+        {
+            if (readingSession || changingVr || IsDisposed) return;
+            readingSession = true;
+            action = null;
+            toggleVr.Enabled = false;
+            var game = selected;
+            try
+            {
+                if (game == null) { ShowConnection("No game selected"); return; }
+                var root = Path.Combine(DataRoot, "sessions");
+                if (!Directory.Exists(root)) { ShowConnection("No VR session"); return; }
+                // Only inspect app-owned session directories. Stop at ambiguity rather than
+                // offering control of an arbitrary session for the same executable.
+                var candidates = new List<(string Directory, Dictionary<string, string> View)>();
+                var directories = Directory.EnumerateDirectories(root).Take(257).ToArray();
+                if (directories.Length > 256) { ShowConnection("Session history exceeds the discovery limit"); return; }
+                foreach (var directory in directories)
+                {
+                    var receipt = Path.Combine(directory, "session.yaml");
+                    if (!Guid.TryParseExact(Path.GetFileName(directory), "D", out _) || !File.Exists(receipt)) continue;
+                    UGEVR.Controller.ProfileStore.CheckPath(receipt);
+                    var saved = UGEVR.Controller.FlatYaml.Read(receipt);
+                    if (saved.GetValueOrDefault("cleanup_complete") == "true" ||
+                        saved.GetValueOrDefault("profile_game_id") != game.GameId ||
+                        !string.Equals(saved.GetValueOrDefault("executable"), game.Executable, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var view = await ReadStatus(directory, Identify(saved));
+                    if (IsDisposed || selected != game) return;
+                    if (view.GetValueOrDefault("cleanup_complete") != "true") candidates.Add((directory, view));
+                    if (candidates.Count > 1) break;
+                }
+                if (candidates.Count != 1)
+                {
+                    ShowConnection(candidates.Count == 0 ? "No VR session" : "Multiple sessions for this game");
+                    return;
+                }
+
+                var (session, current) = candidates[0];
+                var target = Identify(current);
+                string Get(string key) => current.GetValueOrDefault(key, "");
+                bool trusted = Get("injector_status") == "fresh" && Get("process_identity") == "matched" &&
+                    Get("owned_process") == "true" && HasProviderOwnership(current);
+                bool rendering = Get("rendering_active") == "true";
+                bool connected = trusted && Get("runtime_ready") == "true";
+                string state = rendering && connected ? "VR rendering" : connected ? "VR connected" :
+                    Get("state") == "active" ? "VR disconnected" : "Session " + Display(Get("state"));
+                if (connected && Get("state") == "active" &&
+                    long.TryParse(Get("acknowledged_revision"), out var revision) && revision >= 0 &&
+                    Get("acknowledged_revision") == Get("last_command_revision"))
+                {
+                    if (rendering && Get("rendering_requested") == "true")
+                        action = (session, target, revision, false);
+                    else if (!rendering && Get("rendering_requested") == "false")
+                    {
+                        action = (session, target, revision, true);
+                        state = "VR off · Game running";
+                    }
+                }
+                string? cadence = null;
+                if (connected && rendering && long.TryParse(Get("injector_sample_utc_ticks"), out var ticks) &&
+                    ulong.TryParse(Get("submitted_pairs"), out var pairs))
+                {
+                    if (previousCadence is { } prior && prior.Target == target && ticks > prior.Ticks &&
+                        ticks - prior.Ticks <= TimeSpan.FromSeconds(10).Ticks && pairs > prior.Pairs)
+                    {
+                        double milliseconds = TimeSpan.FromTicks(ticks - prior.Ticks).TotalMilliseconds / (pairs - prior.Pairs);
+                        cadence = FormattableString.Invariant($" · {1000 / milliseconds:F1} FPS / {milliseconds:F1} ms (stereo submissions)");
+                    }
+                    previousCadence = (target, ticks, pairs);
+                }
+                else previousCadence = null;
+                connection.Text = state + cadence;
+                toggleVr.Visible = toggleVr.Enabled = action.HasValue;
+                toggleVr.Text = action?.Resume == true ? "Resume VR" : "Turn off VR";
+            }
+            catch (Exception error) when (IsLibraryError(error))
+            {
+                if (!IsDisposed) ShowConnection("Session status unavailable · " + Display(error.Message));
+            }
+            finally { readingSession = false; }
+        }
+
+        void ShowConnection(string message)
+        {
+            previousCadence = null;
+            connection.Text = message;
+            toggleVr.Visible = false;
+        }
+
+        async Task ChangeVr()
+        {
+            if (readingSession || changingVr || action is not { } command) return;
+            changingVr = true;
+            toggleVr.Enabled = false;
+            try
+            {
+                var view = await ReadStatus(command.Directory, command.Target);
+                if (IsDisposed) return;
+                if (RequireActive(view, "Change VR state") != command.Revision)
+                    throw new IOException("The session changed. Wait for the next status update.");
+                var arguments = new List<string> {
+                    command.Resume ? "configure" : "disable", "--session-dir", command.Directory,
+                    "--expected-run-id", command.Target.Run, "--expected-command-revision",
+                    command.Revision.ToString(CultureInfo.InvariantCulture), "--timeout-seconds", "5"
+                };
+                if (command.Resume) arguments.AddRange(["--enabled", "true", "--wait-for-render", "true"]);
+                var (exit, text) = await Query(arguments.ToArray());
+                var result = UGEVR.Controller.FlatYaml.Parse(text);
+                if (result.TryGetValue("error", out var error)) throw new IOException(error);
+                if (exit != 0 || Identify(result) != command.Target ||
+                    result.GetValueOrDefault("operation_result") != "acknowledged" ||
+                    result.GetValueOrDefault("requested_revision") != result.GetValueOrDefault("acknowledged_revision") ||
+                    !long.TryParse(result.GetValueOrDefault("requested_revision"), out var revision) || revision != command.Revision + 1 ||
+                    result.GetValueOrDefault("injector_status") != "fresh" ||
+                    result.GetValueOrDefault("rendering_active") != (command.Resume ? "true" : "false"))
+                    throw new IOException("VR state change is unconfirmed. Check the live session status.");
+                if (!IsDisposed) status.Text = command.Resume ? "VR rendering resumed." : "VR is off. The game is still running.";
+            }
+            catch (Exception error) when (IsLibraryError(error))
+            {
+                if (!IsDisposed) ShowError(error);
+            }
+            finally
+            {
+                changingVr = false;
+                await RefreshSession();
+            }
+        }
+    }
+}
+#endif

@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Text.Json;
 
 if (args is [var executable, "child", "provider-fixture", var scenario] && Path.IsPathFullyQualified(executable))
@@ -134,6 +134,28 @@ async Task<(string Directory, int Code, string Output)> Launch(string mode, para
     var directory = Path.Combine(root, mode + "-" + Guid.NewGuid().ToString("N")); owned.Add(directory);
     var list = new List<string> { "launch", "--exe", ProviderChecks.AppHost, "--session-dir", directory, "--prepared", "true", "--game-arg", "child", "--game-arg", mode, "--timeout-seconds", "2" };
     list.AddRange(extra); var result = await Cli(list.ToArray()); return (directory, result.Code, result.Output);
+}
+async Task CheckDesktopSession()
+{
+    var live = await Launch("advancing");
+    Require(live.Code == 0, live.Code == 0 ? "start desktop session fixture" : "desktop fixture refused: " + live.Code + " " + live.Output);
+    var runLine = live.Output.Split('\n').Single(line => line.StartsWith("run_id: ", StringComparison.Ordinal));
+    var run = JsonSerializer.Deserialize<string>(runLine["run_id: ".Length..]);
+    string[] identity = ["--session-dir", live.Directory, "--expected-run-id", run, "--timeout-seconds", "3"];
+    var off = await Cli(["disable", ..identity, "--expected-command-revision", "0"]);
+    Require(off.Code == 0 && Field(off.Output, "rendering_active", "false") &&
+        Field(off.Output, "process_alive", "true") && Field(off.Output, "acknowledged_revision", "1"),
+        "desktop disable keeps the owned process alive");
+    var stale = await Cli(["configure", ..identity, "--enabled", "true", "--expected-command-revision", "0"]);
+    var status = await Cli("status", "--session-dir", live.Directory);
+    Require(stale.Code == 2 && Field(status.Output, "last_command_revision", "1") &&
+        Field(status.Output, "rendering_requested", "false"), "stale resume leaves disable intact");
+    var on = await Cli(["configure", ..identity, "--enabled", "true", "--expected-command-revision", "1",
+        "--wait-for-render", "true"]);
+    Require(on.Code == 0 && Field(on.Output, "rendering_active", "true") &&
+        Field(on.Output, "acknowledged_revision", "2") && on.Output.Contains("injector_sample_utc_ticks"),
+        "guarded resume waits for fresh submissions on the same session");
+    await Cli("stop", "--session-dir", live.Directory, "--force", "true", "--timeout-seconds", "3");
 }
 async Task CheckSnapshot()
 {
@@ -714,6 +736,11 @@ async Task CheckPoseWait()
 }
 try
 {
+    if (args.ElementAtOrDefault(1) == "--desktop-session-only")
+    {
+        await CheckDesktopSession();
+        return 0;
+    }
     if (args.ElementAtOrDefault(1) == "--snapshot-only")
     {
         await CheckSnapshot();
@@ -1240,6 +1267,7 @@ try
         Require(failure.Code == 4 && Field(failure.Output, "injector_status", expected) && Field(failure.Output, "runtime_ready", "false"), mode + " handshake cannot pass launch gate");
         await Cli("stop", "--session-dir", failure.Directory, "--force", "true", "--timeout-seconds", "3");
     }
+    await CheckDesktopSession();
     foreach (var mode in new[] { "advancing", "render-paused", "frozen" })
     {
         var live = await Launch(mode);

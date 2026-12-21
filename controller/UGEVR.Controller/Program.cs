@@ -572,6 +572,7 @@ internal static partial class Program
             CheckCalibration(producer, view, ack);
             foreach (var field in new[] { "unity_version", "engine_ready", "runtime", "runtime_ready", "rendering_active", "submitted_pairs", "acknowledged_revision" }) view[field] = producer.GetValueOrDefault(field, "");
             view["injector_error"] = producer.GetValueOrDefault("last_error", ""); view["injector_status"] = "fresh";
+            view["injector_sample_utc_ticks"] = Number(modifiedUtc.Ticks);
             var initializationError = producer.GetValueOrDefault("initialization_error", "");
             view["initialization_error"] = initializationError;
             if (initializationError.Length > 0)
@@ -686,7 +687,9 @@ internal static partial class Program
         o.Allow("session-dir");
         var directory = DirectoryPath(o);
         var view = View(directory);
-        view["last_command_revision"] = Number(LastCommand(Path.Combine(directory, "command.txt")).Revision);
+        var last = LastCommand(Path.Combine(directory, "command.txt"));
+        view["last_command_revision"] = Number(last.Revision);
+        view["rendering_requested"] = last.Disabled ? "false" : "true";
         CheckRun(ReadSession(directory), view["run_id"]);
         FlatYaml.Print(view);
         return 0;
@@ -742,10 +745,12 @@ internal static partial class Program
     {
         o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "panel-placement", "wait-for-render", "expected-run-id", "expected-command-revision");
         bool guarded = o.Has("expected-command-revision");
-        if (guarded && (!o.Has("expected-run-id") || (enabled &&
+        bool guardedResume = guarded && enabled && recenter == null &&
+            !new[] { "retain-game-tilt", "panel-placement", "camera-preset", "camera-offset-mm", "units-per-meter" }.Any(o.Has);
+        if (guarded && (!o.Has("expected-run-id") || (enabled && !guardedResume &&
             (o.Has("retain-game-tilt") == o.Has("panel-placement") || o.Has("camera-preset") || o.Has("camera-offset-mm") ||
              o.Has("units-per-meter") || recenter != null || o.Has("wait-for-render")))))
-            throw new ArgumentException("A revision guard requires --expected-run-id and a disable, tilt-only or panel-placement-only command.");
+            throw new ArgumentException("A revision guard requires --expected-run-id and a disable, resume, tilt-only or panel-placement-only command.");
         bool waitForRender = o.Boolean("wait-for-render", false);
         if (waitForRender && !enabled) throw new ArgumentException("Render wait requires enabled rendering.");
         if (recenter is not (null or "false") && !IsRecenter(recenter)) throw new ArgumentException("Unsupported recenter operation.");
@@ -787,9 +792,9 @@ internal static partial class Program
             if (guarded && enabled)
             {
                 var view = View(directory, locked);
-                if (locked["owned_process"] != "true" || prior.Disabled || !LaunchReady(view) || view["injector_status"] != "fresh" ||
-                    view["rendering_active"] != "true" || view["acknowledged_revision"] != Number(prior.Revision))
-                    throw new InvalidOperationException("Guarded changes require an owned session with active rendering and no pending command.");
+                if (locked["owned_process"] != "true" || prior.Disabled != guardedResume || !LaunchReady(view) || view["injector_status"] != "fresh" ||
+                    view["rendering_active"] != (guardedResume ? "false" : "true") || view["acknowledged_revision"] != Number(prior.Revision))
+                    throw new InvalidOperationException("Guarded changes require an owned session in the expected rendering state and no pending command.");
             }
             if (enabled && prior.Disabled && prior.Revision > queuedAt)
                 throw new InvalidOperationException("A disable superseded the queued enable. Retry explicitly to resume.");

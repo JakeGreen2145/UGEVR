@@ -18,7 +18,7 @@ internal static partial class Program
         return 0;
     }
 
-    sealed class DesktopLibrary : Form
+    sealed partial class DesktopLibrary : Form
     {
         readonly FlowLayoutPanel games = new() { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(16) };
         readonly Button add = new() { Text = "Add game", AutoSize = true, BackColor = Color.FromArgb(255, 164, 104), ForeColor = Color.Black };
@@ -49,6 +49,7 @@ internal static partial class Program
             status.Text = "Choose a game executable to inspect.";
             var footer = new Panel { Dock = DockStyle.Bottom, AutoSize = true };
             footer.Controls.Add(status);
+            AddSessionBar(footer);
             Controls.Add(games);
             Controls.Add(footer);
             Controls.Add(header);
@@ -134,6 +135,8 @@ internal static partial class Program
 
         void ShowSelection(string? summary = null)
         {
+            action = null;
+            toggleVr.Enabled = false;
             edit.Enabled = launch.Enabled = selected != null && !busy;
             if (selected != null)
                 status.Text = Display(Path.GetFileName(selected.Executable)) + Environment.NewLine +
