@@ -196,5 +196,16 @@ static class OwnedGamepadChecks
         check(p.Status=="cleanup_unconfirmed" && p.RemoveAttempts==2 && Hub.Removes==2,"Teardown failures remain unconfirmed after bounded removal attempts");
         Hub.Reset();p=new OpenVrGamepadDiagnostic(Backend,5,0.2,"refuse",1);input=Neutral();p.Tick(true,true,1,input,0);input.X=Double.NaN;p.Tick(true,true,1,input,0.1);Hub.NormalUpdate();p.Tick(true,true,1,input,0.2);
         check(p.Complete && p.Queues==0,"Nonfinite controller state never reaches the public queue");
+        var staticStick=typeof(StaticStickFixture);
+        var staticRead=staticStick.GetMethod("ReadUnprocessedValue",BindingFlags.Public|BindingFlags.Static,null,Type.EmptyTypes,null);
+        var vectorType=typeof(UnityEngine.Vector2);
+        var boundStaticRead=PublicOwnedGamepad.TryBindReadVector(staticStick,staticRead,vectorType,vectorType.GetField("x"),vectorType.GetField("y"));
+        float sx=0f,sy=0f;
+        if(boundStaticRead!=null) boundStaticRead(new StaticStickFixture(),out sx,out sy);
+        check(boundStaticRead!=null && sx==0.75f && sy==-0.25f,"Static ReadUnprocessedValue binds without pushing this or emitting callvirt");
+    }
+    sealed class StaticStickFixture
+    {
+        public static UnityEngine.Vector2 ReadUnprocessedValue() { return new UnityEngine.Vector2 { x = 0.75f, y = -0.25f }; }
     }
 }
