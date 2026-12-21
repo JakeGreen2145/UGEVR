@@ -44,6 +44,7 @@ namespace Ugevr
         bool observePriorWinding;
 #endif
         internal bool AwaitingRetirement { get { return pending && !busy && !stopping && !stopped; } }
+        internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
 
         internal V5StereoCamera(Camera desktop, RenderTexture left, RenderTexture right, ulong textureRevision,
                                 TrackingOrigin tracking, double unitsPerMeter, IV5StereoTransport dispatch, Func<bool> ownership = null,
@@ -192,7 +193,16 @@ namespace Ugevr
                 eye.stereoTargetEye = StereoTargetEyeMask.None;
                 eye.rect = new Rect(0, 0, 1, 1);
                 var current = new CameraCurrentScope(source, true);
+                var host = CoordinatorHost;
+                var srpPair = (host != null && host.Active)
+                    ? host.BeginPair(
+                        Time.frameCount, source,
+                        poses[0], pair[0].Frustum(near, far),
+                        poses[1], pair[1].Frustum(near, far),
+                        QualitySettings.shadowDistance, QualitySettings.shadowCascades, false)
+                    : default(SrpCoordinatorRuntimeHost.PairLease);
                 using (current)
+                using (srpPair)
                 {
                     current.AllowUiCamera(eye);
                     for (int i = 0; i < 2; ++i)
@@ -235,25 +245,31 @@ namespace Ugevr
                         observePriorWinding = priorWinding;
 #endif
                         current.MarkRender(eye);
-                        Camera.onPreRender += observeCallback;
-                        try
+                        using (var srpEye = (srpPair.Active && host != null && host.Active)
+                            ? host.BeginEye(i, eye, Time.frameCount, QualitySettings.shadowDistance, QualitySettings.shadowCascades, 0UL, QualitySettings.shadows != ShadowQuality.Disable, false)
+                            : default(SrpCoordinatorRuntimeHost.EyeLease))
                         {
+                            Camera.onPreRender += observeCallback;
+                            try
+                            {
 #if UGEVR_V5_MONO
-                            GL.invertCulling = !priorWinding;
+                                GL.invertCulling = !priorWinding;
 #endif
-                            eye.Render();
+                                eye.Render();
 #if UGEVR_V5_MONO
-                            if (GL.invertCulling == priorWinding)
-                                throw new InvalidOperationException("Eye winding changed during render");
+                                if (GL.invertCulling == priorWinding)
+                                    throw new InvalidOperationException("Eye winding changed during render");
 #endif
-                        }
-                        finally
-                        {
-                            Camera.onPreRender -= observeCallback;
-                            observeTarget = null;
+                            }
+                            finally
+                            {
+                                Camera.onPreRender -= observeCallback;
+                                observeTarget = null;
 #if UGEVR_V5_MONO
-                            GL.invertCulling = priorWinding;
+                                GL.invertCulling = priorWinding;
 #endif
+                            }
+                            if (srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
                         }
                         CheckLease();
 #if UGEVR_V5_MONO
@@ -284,6 +300,7 @@ namespace Ugevr
             try
             {
                 stopping = stopped = true;
+                CoordinatorHost = null;
                 if (eye) UnityEngine.Object.Destroy(eye.gameObject);
             }
             finally { busy = false; }
@@ -298,6 +315,7 @@ namespace Ugevr
                 stopping = true;
                 if (!transport.Stop()) return false;
                 if (eye) UnityEngine.Object.Destroy(eye.gameObject);
+                CoordinatorHost = null;
                 stopped = true;
                 return true;
             }
