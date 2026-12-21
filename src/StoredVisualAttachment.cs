@@ -124,8 +124,8 @@ namespace Ugevr
                 // Consume the frame even if the live lookup or a draw fails.
                 lastFrame = frame;
                 if (!CheckReviewedSnapshot()) return false;
-                return new VisualAttachment(approvedTarget, source, sessionOffset ?? offset)
-                    .TryRender(browser, approvedRoots, approvedTarget, frame, sample, draw);
+                return VisualAttachment.TryRenderStatic(approvedTarget, source, sessionOffset ?? offset,
+                    browser, approvedRoots, approvedTarget, frame, sample, draw);
             }
             catch
             {
@@ -137,7 +137,13 @@ namespace Ugevr
 
         static bool IsHash(string value)
         {
-            return value != null && Regex.IsMatch(value, @"\A[0-9a-f]{64}\z");
+            if (value == null || value.Length != 64) return false;
+            for (int i = 0; i < 64; ++i)
+            {
+                char c = value[i];
+                if ((c < '0' || c > '9') && (c < 'a' || c > 'f')) return false;
+            }
+            return true;
         }
 
         static bool RevisionMatches(Dictionary<string, string> fields, string key, long expected)
