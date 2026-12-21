@@ -97,7 +97,7 @@ bool NativeRawInputFallback::IsPureMouseMove(const RAWINPUT& ri) noexcept {
     return ri.header.dwType == RIM_TYPEMOUSE && ri.data.mouse.usButtonFlags == 0;
 }
 
-bool NativeRawInputFallback::MakeRoomForEventLocked(bool isReleaseEvent) noexcept {
+bool NativeRawInputFallback::MakeRoomForEventLocked(bool /*isReleaseEvent*/) noexcept {
     if (queue_.size() < kMaxQueuedEvents) return true;
 
     // 1. Prefer evicting the oldest pure mouse-move event.
@@ -108,16 +108,15 @@ bool NativeRawInputFallback::MakeRoomForEventLocked(bool isReleaseEvent) noexcep
         }
     }
     // 2. Otherwise evict the oldest non-release event so key-up/button-up are never lost.
+    //    Because pending release events are deduplicated per control (<= KeyCount + 2 << kMaxQueuedEvents),
+    //    this guarantees queue_.size() never exceeds kMaxQueuedEvents.
     for (auto it = queue_.begin(); it != queue_.end(); ++it) {
         if (!IsReleaseEvent(it->data)) {
             queue_.erase(it);
             return true;
         }
     }
-    // 3. Queue contains only release events: never drop an existing release event.
-    //    Allow incoming release events to enqueue (bounded by total key+button count),
-    //    and drop incoming non-release events.
-    return isReleaseEvent;
+    return false;
 }
 
 void NativeRawInputFallback::EnqueueMouseLocked(LONG dx, LONG dy, USHORT buttonFlags) noexcept {
@@ -131,7 +130,27 @@ void NativeRawInputFallback::EnqueueMouseLocked(LONG dx, LONG dy, USHORT buttonF
     constexpr USHORT kReleaseFlags =
         RI_MOUSE_LEFT_BUTTON_UP | RI_MOUSE_RIGHT_BUTTON_UP |
         RI_MOUSE_MIDDLE_BUTTON_UP | RI_MOUSE_BUTTON_4_UP | RI_MOUSE_BUTTON_5_UP;
-    const bool isRelease = (buttonFlags & kReleaseFlags) != 0;
+    const USHORT incomingReleaseBits = static_cast<USHORT>(buttonFlags & kReleaseFlags);
+    if (incomingReleaseBits != 0) {
+        // Deduplicate pending release bits for the same mouse button(s) so repeated
+        // press/release cycles cannot accumulate unbounded duplicate releases.
+        for (auto it = queue_.begin(); it != queue_.end(); ) {
+            if (it->data.header.dwType == RIM_TYPEMOUSE &&
+                (it->data.data.mouse.usButtonFlags & incomingReleaseBits) != 0) {
+                it->data.data.mouse.usButtonFlags =
+                    static_cast<USHORT>(it->data.data.mouse.usButtonFlags & ~incomingReleaseBits);
+                if (it->data.data.mouse.usButtonFlags == 0 &&
+                    it->data.data.mouse.lLastX == 0 &&
+                    it->data.data.mouse.lLastY == 0) {
+                    it = queue_.erase(it);
+                    continue;
+                }
+            }
+            ++it;
+        }
+    }
+
+    const bool isRelease = incomingReleaseBits != 0;
     if (!MakeRoomForEventLocked(isRelease)) return;
     QueuedEvent ev{};
     ev.handle = AllocateSyntheticHandleLocked();
@@ -150,6 +169,20 @@ void NativeRawInputFallback::EnqueueMouseLocked(LONG dx, LONG dy, USHORT buttonF
 void NativeRawInputFallback::EnqueueKeyLocked(KeySlot slot, bool down) noexcept {
     if (heldKeys_[slot] == down) return;
     heldKeys_[slot] = down;
+    if (!down) {
+        // Deduplicate any earlier pending release for this same VKey so each
+        // control holds at most one pending RI_KEY_BREAK in the queue.
+        const uint16_t vk = kKeyVks[slot];
+        for (auto it = queue_.begin(); it != queue_.end(); ) {
+            if (it->data.header.dwType == RIM_TYPEKEYBOARD &&
+                it->data.data.keyboard.VKey == vk &&
+                (it->data.data.keyboard.Flags & RI_KEY_BREAK) != 0) {
+                it = queue_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
     if (!MakeRoomForEventLocked(!down)) return;
     QueuedEvent ev{};
     ev.handle = AllocateSyntheticHandleLocked();

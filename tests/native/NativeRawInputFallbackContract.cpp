@@ -227,6 +227,68 @@ void TestQueueOverflowPreservesReleaseEvents() {
         }
     }
     Check(sawWRelease && sawLmbRelease, "Queue overflow preserved W key-up and LMB button-up release events");
+
+    // 5. Saturation test: repeated press/release cycles across keys & mouse buttons
+    //    without draining must NEVER exceed kMaxQueuedEvents and must deliver final
+    //    released state for every control when drained.
+    bool consumerKeyHeld[256]{};
+    bool consumerLmb = false;
+    bool consumerRmb = false;
+
+    // Initial presses consumed by the game before saturation begins.
+    snap = {};
+    snap.left.connected = true;
+    snap.right.connected = true;
+    snap.left.thumbstickY = 1.0f;   // W
+    snap.left.primaryButton = true; // E
+    snap.right.trigger = 1.0f;      // LMB
+    snap.left.trigger = 1.0f;       // RMB
+    raw.UpdateVrState(snap);
+    while (HRAWINPUT h = raw.PopSyntheticHandle()) {
+        RAWINPUT ri{};
+        UINT sz = sizeof(ri);
+        Check(raw.GetRawInputData(h, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) == sizeof(ri), "Seed consumer state");
+        if (ri.header.dwType == RIM_TYPEKEYBOARD && ri.data.keyboard.VKey < 256) {
+            consumerKeyHeld[ri.data.keyboard.VKey] = (ri.data.keyboard.Flags & RI_KEY_BREAK) == 0;
+        } else if (ri.header.dwType == RIM_TYPEMOUSE) {
+            if (ri.data.mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_DOWN) consumerLmb = true;
+            if (ri.data.mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_UP) consumerLmb = false;
+            if (ri.data.mouse.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_DOWN) consumerRmb = true;
+            if (ri.data.mouse.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_UP) consumerRmb = false;
+        }
+    }
+    Check(consumerKeyHeld['W'] && consumerKeyHeld['E'] && consumerLmb && consumerRmb, "Consumer sees all 4 controls held");
+
+    // Saturate with 4x kMaxQueuedEvents press/release cycles ending in all-released.
+    for (size_t i = 0; i < NativeRawInputFallback::kMaxQueuedEvents * 4; ++i) {
+        const bool pressed = (i % 2 == 0) && (i + 1 < NativeRawInputFallback::kMaxQueuedEvents * 4);
+        snap.left.thumbstickY = pressed ? 1.0f : 0.0f;
+        snap.left.primaryButton = pressed;
+        snap.right.trigger = pressed ? 1.0f : 0.0f;
+        snap.left.trigger = pressed ? 1.0f : 0.0f;
+        snap.right.thumbstickX = 1.0f;
+        snap.deltaSeconds = 0.05f;
+        raw.UpdateVrState(snap);
+        Check(raw.PendingEventCount() <= NativeRawInputFallback::kMaxQueuedEvents,
+              "Queue length strictly bounded by kMaxQueuedEvents under release saturation");
+    }
+
+    // Drain and verify final delivered state has zero stuck keys/buttons!
+    while (HRAWINPUT h = raw.PopSyntheticHandle()) {
+        RAWINPUT ri{};
+        UINT sz = sizeof(ri);
+        Check(raw.GetRawInputData(h, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) == sizeof(ri), "Drain saturated queue");
+        if (ri.header.dwType == RIM_TYPEKEYBOARD && ri.data.keyboard.VKey < 256) {
+            consumerKeyHeld[ri.data.keyboard.VKey] = (ri.data.keyboard.Flags & RI_KEY_BREAK) == 0;
+        } else if (ri.header.dwType == RIM_TYPEMOUSE) {
+            if (ri.data.mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_DOWN) consumerLmb = true;
+            if (ri.data.mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_UP) consumerLmb = false;
+            if (ri.data.mouse.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_DOWN) consumerRmb = true;
+            if (ri.data.mouse.usButtonFlags & RI_MOUSE_RIGHT_BUTTON_UP) consumerRmb = false;
+        }
+    }
+    Check(!consumerKeyHeld['W'] && !consumerKeyHeld['E'] && !consumerLmb && !consumerRmb,
+          "Final delivered consumer state has zero stuck keys or mouse buttons after saturation");
 }
 
 void TestGetRawInputBufferFairPhysicalInterleaving() {
