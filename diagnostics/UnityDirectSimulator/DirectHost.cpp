@@ -462,12 +462,21 @@ Result Run(Result result) {
         const bool aborted = stopping;
         const auto frame = DirectSimulatorAccess::Finish(*instance, prediction.frame, aborted ? nullptr : &pair);
         havePrediction = false;
+        const bool wasWarmup = steamWarmup;
+        steamWarmup = false;
         if (aborted) {
             result.failure = 10;
             if (frame.protocol.outcome == Outcome::Skipped && frame.protocol.end == XR_SUCCESS) (void)Close(result);
             return result;
         }
+        if (wasWarmup && frame.protocol.outcome == Outcome::Submitted) {
+            pair.left.Reset();
+            pair.right.Reset();
+            result.phase = 5;
+            return result;
+        }
         result = ScoreFrame(result, frame, steamXR ? result.sequence + 1 : prediction.frame.number);
+        if (steamXR && result.failure == 3) DiagnoseFrame(frame, *instance->Session());
         if (!result.failure) {
             pair.left.Reset();
             pair.right.Reset();
@@ -514,7 +523,7 @@ Result Run(Result result) {
     const auto number = result.sequence + 1;
     renderer.sequence = static_cast<unsigned>((generation - 1) * frameCount + number);
     const auto attempt = steamXR ? ++steamAttempt : number;
-    if (srp && !warmup) {
+    if (srp && state != XR_SESSION_STATE_READY) {
         std::array<XrView, 2> views{};
         const auto report = DirectSimulatorAccess::Predict(*instance, generation, attempt, views);
         if (steamXR && report.outcome == Outcome::Skipped && report.end == XR_SUCCESS) {
@@ -528,9 +537,11 @@ Result Run(Result result) {
         prediction = {report.frame, renderer.width, renderer.height,
                       {views[0].pose, views[0].fov}, {views[1].pose, views[1].fov}};
         havePrediction = true;
+        steamWarmup = warmup;
         if (!renderer.Locate(views, &prediction.frame)) {
             (void)DirectSimulatorAccess::Finish(*instance, prediction.frame, nullptr);
             havePrediction = false;
+            steamWarmup = false;
             result.failure = 9;
             return result;
         }
@@ -539,7 +550,7 @@ Result Run(Result result) {
     }
     steamWarmup = warmup;
     StereoReport frame{};
-    if (warmup && (srp || state != XR_SESSION_STATE_VISIBLE)) {
+    if (warmup && state == XR_SESSION_STATE_READY) {
         // Establish the frame loop before borrowing any swapchain image.
         std::array<XrView, 2> views{};
         auto report = DirectSimulatorAccess::Predict(*instance, generation, attempt, views);
