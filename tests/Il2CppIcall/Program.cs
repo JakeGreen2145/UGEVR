@@ -67,6 +67,7 @@ static class Program
     {
         public bool ReturnUnavailableForFovAndSize;
         public bool StripCameraRender;
+        public bool StripSetProjectionMatrix;
         public int FailRenderOnCallNumber;
         public Il2CppStatus FailResetProjectionStatus = Il2CppStatus.Ok;
         public float NativeFov = 70f;
@@ -107,7 +108,12 @@ static class Program
         public Il2CppStatus CameraGetTargetTexture(IntPtr camera, out IntPtr texture) { texture = CurrentTargetTexture; return Il2CppStatus.Ok; }
         public Il2CppStatus CameraSetTargetTexture(IntPtr camera, IntPtr texture) { CurrentTargetTexture = texture; SetTargetCount++; return Il2CppStatus.Ok; }
         public Il2CppStatus CameraGetProjectionMatrix(IntPtr camera, out Il2CppMat4 matrix) { matrix = CurrentProj; return Il2CppStatus.Ok; }
-        public Il2CppStatus CameraSetProjectionMatrix(IntPtr camera, in Il2CppMat4 matrix) { CurrentProj = matrix; return Il2CppStatus.Ok; }
+        public Il2CppStatus CameraSetProjectionMatrix(IntPtr camera, in Il2CppMat4 matrix)
+        {
+            if (StripSetProjectionMatrix) return Il2CppStatus.SymbolUnavailable;
+            CurrentProj = matrix;
+            return Il2CppStatus.Ok;
+        }
         public Il2CppStatus CameraResetProjectionMatrix(IntPtr camera)
         {
             ResetProjCount++;
@@ -249,6 +255,18 @@ static class Program
         Console.WriteLine("PASS managed Il2CppIcallClient validation, fallback, thread, concurrency, and drain checks");
     }
 
+    static unsafe bool MatricesEqual(in Il2CppMat4 a, in Il2CppMat4 b)
+    {
+        fixed (float* pa = a.M, pb = b.M)
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                if (Math.Abs(pa[i] - pb[i]) > 1e-5f) return false;
+            }
+        }
+        return true;
+    }
+
     static unsafe void CheckStereoEyeDriverBehavior()
     {
         var leftView = MakeDiagMatrix(1f, 1f, 1f, 1f);
@@ -258,7 +276,7 @@ static class Program
         var leftProj = MakeDiagMatrix(1.1f, 1.2f, -1.01f, 0f);
         var rightProj = MakeDiagMatrix(1.15f, 1.2f, -1.01f, 0f);
 
-        // 1. Happy path: auto-discover Camera.main, auto-create Right RT, render both eyes, restore original target & reset matrices.
+        // 1. Happy path (ResetToAutomatic): auto-discover Camera.main, auto-create Right RT, render both eyes, restore original target & reset matrices.
         {
             var transport = new StubTransport { CurrentTargetTexture = (IntPtr)0xBEEF, RightRtCreated = false };
             using var client = new Il2CppIcallClient(transport);
@@ -267,7 +285,8 @@ static class Program
             var req = new Il2CppStereoPassRequest(
                 IntPtr.Zero,
                 new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
-                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj));
+                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj),
+                Il2CppCameraMatrixRestoreMode.ResetToAutomatic);
 
             var outcome = driver.RenderStereoPair(in req);
             Check(outcome.Status == Il2CppStatus.Ok && outcome.BothEyesRendered && outcome.RestoredCleanly, "stereo happy path");
@@ -279,6 +298,37 @@ static class Program
             Check(transport.CurrentTargetTexture == (IntPtr)0xBEEF, "original targetTexture restored");
             Check(transport.ResetViewCount == 1 && transport.ResetProjCount == 1, "explicit view & proj matrices reset");
             Check(IsIdentity(in transport.CurrentView) && IsIdentity(in transport.CurrentProj), "matrices restored to identity");
+        }
+
+        // 1b. Explicit matrix preservation (default RestoreCapturedMatrices): preserves pre-existing explicit view & projection matrices.
+        {
+            var explicitView = MakeDiagMatrix(0.9f, 1.0f, 0.9f, 1.0f);
+            explicitView.M[12] = 4.25f;
+            var explicitProj = MakeDiagMatrix(1.75f, 2.1f, -1.002f, 0f);
+            explicitProj.M[8] = 0.04f; // asymmetric / TAA jittered projection
+            var transport = new StubTransport
+            {
+                CurrentTargetTexture = (IntPtr)0xDEAD,
+                CurrentView = explicitView,
+                CurrentProj = explicitProj,
+                RightRtCreated = true
+            };
+            using var client = new Il2CppIcallClient(transport);
+            var driver = new Il2CppStereoEyeDriver(client);
+
+            var req = new Il2CppStereoPassRequest(
+                (IntPtr)0x100,
+                new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
+                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj));
+
+            var outcome = driver.RenderStereoPair(in req);
+            Check(outcome.Status == Il2CppStatus.Ok && outcome.BothEyesRendered && outcome.RestoredCleanly,
+                "explicit matrix preservation succeeded");
+            Check(transport.ResetViewCount == 0 && transport.ResetProjCount == 0,
+                "RestoreCapturedMatrices must not reset pre-existing explicit matrices to automatic");
+            Check(MatricesEqual(in transport.CurrentView, in explicitView), "pre-existing explicit view matrix preserved");
+            Check(MatricesEqual(in transport.CurrentProj, in explicitProj), "pre-existing explicit projection matrix preserved");
+            Check(transport.CurrentTargetTexture == (IntPtr)0xDEAD, "targetTexture restored");
         }
 
         // 2. Pre-validation refusal: NaN in Right eye projection refuses BEFORE any camera mutation.
@@ -309,7 +359,8 @@ static class Program
             var req = new Il2CppStereoPassRequest(
                 (IntPtr)0x100,
                 new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
-                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj));
+                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj),
+                Il2CppCameraMatrixRestoreMode.ResetToAutomatic);
 
             var outcome = driver.RenderStereoPair(in req);
             Check(outcome.Status == Il2CppStatus.DestroyedObject && outcome.RestoredCleanly, "right eye failure still restored");
@@ -335,7 +386,8 @@ static class Program
             var req = new Il2CppStereoPassRequest(
                 (IntPtr)0x100,
                 new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
-                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj));
+                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj),
+                Il2CppCameraMatrixRestoreMode.ResetToAutomatic);
 
             bool threw = false;
             try { driver.RenderStereoPair(in req); }
@@ -343,6 +395,45 @@ static class Program
             Check(threw, "fallback exception propagated");
             Check(transport.CurrentTargetTexture == (IntPtr)0x1234, "targetTexture restored after fallback exception");
             Check(transport.ResetViewCount == 1 && transport.ResetProjCount == 1, "matrices reset after fallback exception");
+        }
+
+        // 4b. Mutate-then-throw fallback setter on Left eye: restoration intent recorded BEFORE setter ensures cleanup restores mutated property.
+        {
+            var originalProj = MakeDiagMatrix(1.6f, 1.6f, -1.005f, 0f);
+            var transport = new StubTransport
+            {
+                CurrentTargetTexture = (IntPtr)0x4444,
+                CurrentProj = originalProj,
+                StripSetProjectionMatrix = true,
+                RightRtCreated = true
+            };
+            int setProjFallbackCalls = 0;
+            var fallbacks = new Il2CppManagedFallbacks
+            {
+                CameraSetProjectionMatrix = (_, m) =>
+                {
+                    setProjFallbackCalls++;
+                    transport.CurrentProj = m; // mutates camera BEFORE throwing on left eye!
+                    if (setProjFallbackCalls == 1)
+                        throw new InvalidOperationException("mutate-then-throw left eye proj setter");
+                }
+            };
+            using var client = new Il2CppIcallClient(transport, fallbacks);
+            var driver = new Il2CppStereoEyeDriver(client);
+
+            var req = new Il2CppStereoPassRequest(
+                (IntPtr)0x100,
+                new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
+                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj),
+                Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrices);
+
+            bool threw = false;
+            try { driver.RenderStereoPair(in req); }
+            catch (InvalidOperationException ex) { threw = ex.Message.Contains("mutate-then-throw"); }
+            Check(threw, "mutate-then-throw exception propagated");
+            Check(setProjFallbackCalls == 2, "finally invoked CameraSetProjectionMatrix to restore mutated projection");
+            Check(MatricesEqual(in transport.CurrentProj, in originalProj), "mutated projection matrix restored after left-eye throw");
+            Check(transport.CurrentTargetTexture == (IntPtr)0x4444, "targetTexture restored after left-eye throw");
         }
 
         // 5. Restore error surfaced clearly (RestoredCleanly == false).
@@ -359,7 +450,8 @@ static class Program
             var req = new Il2CppStereoPassRequest(
                 (IntPtr)0x100,
                 new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
-                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj));
+                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj),
+                Il2CppCameraMatrixRestoreMode.ResetToAutomatic);
 
             var outcome = driver.RenderStereoPair(in req);
             Check(!outcome.RestoredCleanly && outcome.RestoreStatus == Il2CppStatus.DestroyedObject &&
@@ -415,16 +507,23 @@ static class Program
 
             // End-to-end live P/Invoke stereo pair render + state restoration via Il2CppStereoEyeDriver.
             Check(client.TrySetCameraTargetTexture(cam, (IntPtr)0xABCD) == Il2CppStatus.Ok, "seed original targetTexture");
+            var customProj = MakeDiagMatrix(1.85f, 2.05f, -1.004f, 0f);
+            var customView = MakeDiagMatrix(0.95f, 1.0f, 0.95f, 1.0f);
+            Check(client.TrySetCameraProjectionMatrix(cam, in customProj) == Il2CppStatus.Ok, "seed explicit proj");
+            Check(client.TrySetCameraWorldToCameraMatrix(cam, in customView) == Il2CppStatus.Ok, "seed explicit view");
+
             var stereoDriver = new Il2CppStereoEyeDriver(client);
             var lView = MakeDiagMatrix(1f, 1f, 1f, 1f);
             var rView = MakeDiagMatrix(1f, 1f, 1f, 1f);
             var lProj = MakeDiagMatrix(1.25f, 1.35f, -1.01f, 0f);
             var rProj = MakeDiagMatrix(1.30f, 1.35f, -1.01f, 0f);
-            var stereoReq = new Il2CppStereoPassRequest(
+
+            // Default RestoreCapturedMatrices preserves pre-existing explicit matrices in native FakeGameAssembly.
+            var preserveReq = new Il2CppStereoPassRequest(
                 IntPtr.Zero,
                 new Il2CppEyeRenderRequest(getRt(), in lView, in lProj),
                 new Il2CppEyeRenderRequest(getRightRt(), in rView, in rProj));
-            var stereoOutcome = stereoDriver.RenderStereoPair(in stereoReq);
+            var stereoOutcome = stereoDriver.RenderStereoPair(in preserveReq);
             Check(stereoOutcome.Status == Il2CppStatus.Ok && stereoOutcome.BothEyesRendered && stereoOutcome.RestoredCleanly,
                 "live native stereo pair succeeded & restored");
             Check(stereoOutcome.LeftEye.NativeTexturePtr == (IntPtr)0x12345678 && !stereoOutcome.LeftEye.CreatedRenderTexture,
@@ -433,6 +532,21 @@ static class Program
                 "live native right eye RT auto-created");
             Check(getRenderCount() == 3, "live native render count == 3");
             Check(getCamTarget() == (IntPtr)0xABCD, "live native targetTexture restored");
+            Check(client.TryGetCameraProjectionMatrix(cam, out var postPreserveProj) == Il2CppStatus.Ok &&
+                  MatricesEqual(in postPreserveProj, in customProj), "live native explicit projection preserved");
+            Check(client.TryGetCameraWorldToCameraMatrix(cam, out var postPreserveView) == Il2CppStatus.Ok &&
+                  MatricesEqual(in postPreserveView, in customView), "live native explicit view preserved");
+
+            // Explicit ResetToAutomatic resets matrices back to automatic/identity in native FakeGameAssembly.
+            var resetReq = new Il2CppStereoPassRequest(
+                cam,
+                new Il2CppEyeRenderRequest(getRt(), in lView, in lProj),
+                new Il2CppEyeRenderRequest(getRightRt(), in rView, in rProj),
+                Il2CppCameraMatrixRestoreMode.ResetToAutomatic);
+            var resetOutcome = stereoDriver.RenderStereoPair(in resetReq);
+            Check(resetOutcome.Status == Il2CppStatus.Ok && resetOutcome.BothEyesRendered && resetOutcome.RestoredCleanly,
+                "live native ResetToAutomatic stereo pair succeeded");
+            Check(getRenderCount() == 5, "live native render count == 5");
             Check(client.TryGetCameraProjectionMatrix(cam, out var postProj) == Il2CppStatus.Ok && IsIdentity(in postProj),
                 "live native projectionMatrix reset to identity");
             Check(client.TryGetCameraWorldToCameraMatrix(cam, out var postView) == Il2CppStatus.Ok && IsIdentity(in postView),
