@@ -39,9 +39,9 @@ function Assert-BootFilePin([string]$Path, $Sha256) {
     }
 }
 
-function Read-PinnedBootText([string]$Path, $Sha256) {
+function Read-PinnedBootText([string]$Path, $Sha256, [int]$MaxBytes = 1MB) {
     $item = Get-PlainBootItem $Path
-    if ($item.Length -gt 1MB -or $Sha256 -isnot [string] -or $Sha256 -cnotmatch '^[a-f0-9]{64}$') {
+    if ($item.Length -gt $MaxBytes -or $Sha256 -isnot [string] -or $Sha256 -cnotmatch '^[a-f0-9]{64}$') {
         throw "Invalid boot text pin or size: $Path"
     }
     $stream = [IO.File]::Open($item.FullName,'Open','Read','Read')
@@ -60,7 +60,9 @@ function Read-PinnedBootText([string]$Path, $Sha256) {
     try { $actual = [BitConverter]::ToString($sha.ComputeHash($raw)).Replace('-','').ToLowerInvariant() }
     finally { $sha.Dispose() }
     if ($raw.Length -ne $item.Length -or $actual -cne $Sha256) { throw "Unverified boot file: $Path" }
-    return [Text.UTF8Encoding]::new($false,$true).GetString($raw).TrimStart([char]0xfeff)
+    $content = [Text.UTF8Encoding]::new($false,$true).GetString($raw)
+    if ($content.StartsWith([string][char]0xfeff, [StringComparison]::Ordinal)) { return $content.Substring(1) }
+    return $content
 }
 
 function Get-BootPlatformSources {
@@ -79,6 +81,118 @@ function Get-BootPlatformSources {
     }
     $defaultRegistry = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'openvr\openvrpaths.vrpath'
     return @{ Steam=$steam; Runtime=$runtime; Installed=$installed; DefaultRegistry=$defaultRegistry }
+}
+
+# Private input accepts only quoted KeyValues strings and balanced objects.
+# Directives, conditions, comments, unknown escapes and trailing tokens refuse.
+function Read-BootKeyValues([string]$Text) {
+    $lexer = [regex]'\G[ \t\r\n]*(?:"((?:[^"\\\x00-\x1f\x7f]|\\["\\])*)"|([{}])|(\z))'
+    $offset = 0
+    function Read-BootToken([ref]$Cursor) {
+        $match = $lexer.Match($Text, $Cursor.Value)
+        if (!$match.Success) { throw 'Unsupported Steam KeyValues token.' }
+        $Cursor.Value += $match.Length
+        if ($match.Groups[1].Success) {
+            return @{ Kind='string'; Value=[regex]::Replace($match.Groups[1].Value, '\\(["\\])', '$1') }
+        }
+        if ($match.Groups[2].Success) { return @{ Kind=$match.Groups[2].Value } }
+        return @{ Kind='end' }
+    }
+    function Read-BootObject([ref]$Cursor, [int]$Depth) {
+        if ($Depth -gt 16) { throw 'Steam KeyValues nesting limit exceeded.' }
+        $entries = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+        while ($true) {
+            $key = Read-BootToken $Cursor
+            if ($key.Kind -eq '}') { return ,$entries }
+            if ($key.Kind -ne 'string' -or !$key.Value -or $entries.ContainsKey($key.Value)) {
+                throw 'Unexpected or duplicate Steam KeyValues key.'
+            }
+            $value = Read-BootToken $Cursor
+            switch ($value.Kind) {
+                'string' { $entries.Add($key.Value, $value.Value) }
+                '{' { $entries.Add($key.Value, (Read-BootObject $Cursor ($Depth + 1))) }
+                default { throw 'Expected a Steam KeyValues value.' }
+            }
+        }
+    }
+    $cursor = [ref]$offset
+    $name = Read-BootToken $cursor
+    if ($name.Kind -ne 'string' -or (Read-BootToken $cursor).Kind -ne '{') {
+        throw 'Expected one Steam KeyValues document.'
+    }
+    $body = Read-BootObject $cursor 1
+    if ((Read-BootToken $cursor).Kind -ne 'end') { throw 'Surplus Steam KeyValues document content.' }
+    return @{ Name=$name.Value; Body=$body }
+}
+
+function Assert-BootSteamLibrary([string]$Text, [string]$Steam) {
+    $document = Read-BootKeyValues $Text
+    $library = $document.Body['0']
+    if ($document.Name -cne 'libraryfolders' -or $document.Body.Count -ne 1 -or
+        $library -isnot [Collections.Generic.Dictionary[string,object]]) {
+        throw 'Expected one complete Steam library record at index 0.'
+    }
+    foreach ($key in $library.Keys) {
+        if ($key -ceq 'apps') { continue }
+        if ($key -cnotin @('path','label','contentid','totalsize','update_clean_bytes','time_last_update_verified') -or
+            $library[$key] -isnot [string]) {
+            throw 'Unsupported Steam library record field.'
+        }
+    }
+    $apps = $library['apps']
+    if ($apps -isnot [Collections.Generic.Dictionary[string,object]] -or !$apps.ContainsKey('250820')) {
+        throw 'Expected a complete Steam library apps record for SteamVR.'
+    }
+    foreach ($app in $apps.GetEnumerator()) {
+        if ($app.Key -cnotmatch '^[1-9][0-9]*$' -or $app.Value -isnot [string] -or $app.Value -cnotmatch '^[0-9]+$') {
+            throw 'Unsupported Steam library app entry.'
+        }
+    }
+    $path = $library['path']
+    if ($path -isnot [string] -or $path.Replace('/','\') -cne $Steam -or
+        (Get-PlainBootItem $path -Directory).FullName -cne $Steam) {
+        throw 'Steam library path does not match the pinned Steam root.'
+    }
+}
+
+function Assert-BootRuntimeTree([string]$Runtime, $Inventory) {
+    if (@(Compare-Object @('files','directories') @($Inventory.PSObject.Properties.Name) -CaseSensitive).Count -or
+        $Inventory.directories -isnot [array] -or $Inventory.files -isnot [pscustomobject]) {
+        throw 'Invalid private runtime tree inventory.'
+    }
+    $files = $Inventory.files.PSObject.Properties
+    $seenFiles = 0
+    $directories = [Collections.Generic.List[string]]::new()
+    foreach ($item in Get-BootInventory $Runtime) {
+        $relative = $item.FullName.Substring($Runtime.Length + 1).Replace('\','/')
+        if ($item.Name -like '*.vrdrivermanifest' -or $item.Name -like 'driver_*.dll') {
+            throw 'Private runtime contains another discoverable driver.'
+        }
+        if ($item.PSIsContainer) {
+            $directories.Add($relative)
+            continue
+        }
+        if ($item -isnot [IO.FileInfo] -or $item.LinkType -or
+            @(Get-Item -LiteralPath $item.FullName -Stream '*' -ErrorAction Stop |
+                Where-Object Stream -CNE ':$DATA').Count) {
+            throw "Unexpected runtime file type, link or named stream: $relative"
+        }
+        $entry = $files[$relative]
+        if ($null -eq $entry -or $entry.Name -cne $relative) {
+            throw "Unexpected private runtime file: $relative"
+        }
+        $row = $entry.Value
+        if (@(Compare-Object @('size','sha256') @($row.PSObject.Properties.Name) -CaseSensitive).Count -or
+            ($row.size -isnot [int] -and $row.size -isnot [long]) -or $item.Length -ne $row.size) {
+            throw "Invalid runtime file record or changed size: $relative"
+        }
+        Assert-BootFilePin $item.FullName $row.sha256
+        $seenFiles++
+    }
+    if ($seenFiles -ne @($files).Count -or $directories.Count -ne $Inventory.directories.Count -or
+        @(Compare-Object @($Inventory.directories) $directories -CaseSensitive).Count) {
+        throw 'Private runtime tree has missing files or different directories.'
+    }
 }
 
 function Assert-PrivateBootInventory($Binding, $Platform, [string]$Repo) {
@@ -101,28 +215,17 @@ function Assert-PrivateBootInventory($Binding, $Platform, [string]$Repo) {
     }
     # An alternate Steam library would provide a separate broker search root.
     $libraries = Join-Path $steam 'steamapps\libraryfolders.vdf'
-    $libraryLines = (Read-PinnedBootText $libraries $Binding.steamLibrarySha256) -split '\r?\n'
-    $libraryRows = @($libraryLines | Select-String -Pattern '^\s*"path"\s+"([^"]+)"\s*$' -CaseSensitive)
-    $libraryKeys = @($libraryLines | Select-String -Pattern '"path"')
-    if ($libraryRows.Count -ne 1 -or $libraryKeys.Count -ne 1 -or
-        (Get-PlainBootItem ($libraryRows[0].Matches[0].Groups[1].Value.Replace('\\','\')) -Directory).FullName -ne $steam) {
-        throw 'Steam library inventory is absent, ambiguous, or includes another root.'
-    }
+    Assert-BootSteamLibrary (Read-PinnedBootText $libraries $Binding.steamLibrarySha256) $steam
     $appManifest = Join-Path $steam 'steamapps\appmanifest_250820.acf'
-    $appLines = (Read-PinnedBootText $appManifest $Binding.steamAppManifestSha256) -split '\r?\n'
-    $appId = @($appLines | Select-String -Pattern '^\s*"appid"\s+"([^"]+)"\s*$' -CaseSensitive)
-    $installDir = @($appLines | Select-String -Pattern '^\s*"installdir"\s+"([^"]+)"\s*$' -CaseSensitive)
-    if ($appId.Count -ne 1 -or $appId[0].Matches[0].Groups[1].Value -cne '250820' -or
-        $installDir.Count -ne 1 -or $installDir[0].Matches[0].Groups[1].Value -cne 'SteamVR') {
+    $app = Read-BootKeyValues (Read-PinnedBootText $appManifest $Binding.steamAppManifestSha256)
+    if ($app.Name -cne 'AppState' -or $app.Body['appid'] -cne '250820' -or $app.Body['installdir'] -cne 'SteamVR') {
         throw 'Steam app manifest does not identify the exact SteamVR directory.'
     }
     $null = Get-PlainBootItem (Join-Path $runtime 'drivers') -Directory
     if (@(Get-ChildItem -LiteralPath (Join-Path $runtime 'drivers') -Force).Count) {
         throw 'Private runtime contains built-in driver entries.'
     }
-    if (@(Get-BootInventory $runtime | Where-Object {
-        $_.Name -like '*.vrdrivermanifest' -or $_.Name -like 'driver_*.dll'
-    }).Count) { throw 'Private runtime contains another discoverable driver.' }
+    Assert-BootRuntimeTree $runtime $Binding.runtimeInventory
     $driver = (Get-PlainBootItem (Join-Path $Repo 'diagnostics\test-hmd-driver\driver') -Directory).FullName
     $manifest = Join-Path $driver 'driver.vrdrivermanifest'
     $binary = Join-Path $driver 'bin\win64\driver_unityvrtest.dll'
@@ -152,10 +255,10 @@ function Assert-PrivateBootInventory($Binding, $Platform, [string]$Repo) {
 }
 
 function Read-PrivateBootBinding([string]$Path,[string]$Sha256) {
-    $binding = Read-PinnedBootText $Path $Sha256 | ConvertFrom-Json
+    $binding = Read-PinnedBootText $Path $Sha256 -MaxBytes 16MB | ConvertFrom-Json
     if ($binding.schema -cne 'ugevr.private_boot.v1' -or
         @(Compare-Object @('schema','runtime','steamLibrarySha256','steamAppManifestSha256',
-            'driverManifestSha256','driverSha256','images') @($binding.PSObject.Properties.Name) -CaseSensitive).Count) {
+            'driverManifestSha256','driverSha256','images','runtimeInventory') @($binding.PSObject.Properties.Name) -CaseSensitive).Count) {
         throw 'Invalid private boot input binding.'
     }
     return $binding

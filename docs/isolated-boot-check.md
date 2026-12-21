@@ -19,10 +19,22 @@ in `UGEVR_BOOT_CONFINEMENT_PATH` and its raw SHA-256 in
 `UGEVR_BOOT_CONFINEMENT_SHA256`, set only in the authorized boot shell.
 The JSON schema is `ugevr.private_boot.v1`. Its fields are `schema`, `runtime`,
 `steamLibrarySha256`, `steamAppManifestSha256`, `driverManifestSha256`,
-`driverSha256`, and `images`. The image map pins `bin\win64\vrmonitor.exe`,
+`driverSha256`, `images`, and `runtimeInventory`. The image map pins `bin\win64\vrmonitor.exe`,
 `bin\win64\vrserver.exe`, `bin\win64\vrcompositor.exe`,
 `bin\vrwebhelper\win64\vrwebhelper.exe`, and `bin\vrclient_x64.dll`
-by exact relative path. Digests are lowercase SHA-256.
+by exact relative path. Digests are lowercase SHA-256. The runtime inventory
+lists every directory in `directories`, including empty directories, and
+every regular file in `files` by case-exact slash-separated relative path.
+Each file record contains an integer byte `size` and `sha256`. The
+preflight compares the complete tree and refuses reparse points, file
+hard links and additional file streams.
+
+The pinned Steam library and app manifest must each be one complete
+KeyValues document with quoted strings and balanced objects. The library
+document must contain exactly one modern library record at index `0`, with the
+exact approved Steam root and an app table containing SteamVR (app `250820`).
+Duplicate keys, extra records, unsupported escapes, comments, directives and
+other unsupported syntax fail preflight.
 
 The validator must supply a separately owned, immutable private Valve tree
 and Steam context. The preflight refuses inherited XR overrides, another
@@ -36,12 +48,22 @@ checks immediately before monitor dispatch. Ordinary simulator callers
 retain their existing driver-inventory rules. No system registry, installed
 runtime or driver is modified.
 
-This gate bounds the inspected OpenVR and Steam path sources. It cannot
-authenticate the behavior of the installed closed-source broker or prove
-that a runtime has no other search or discovery mechanism. An independently
-approved disposable Steam/Windows context, verified private tree, and
-proof that the broker cannot escape its approved sources remain prerequisites
-for live boot. If that proof is unavailable, stop before any runtime starts.
+The inventory verifies the paths and bytes inspected before dispatch.
+Keep the approved runtime readable and immutable to every other actor
+from preflight through shutdown. Hashing does not prevent a replacement
+between validation and load. The closed-source Steam broker also needs
+an independently enforced boundary in a segregated Windows and Steam
+context with no shared host Steam/OpenVR state, alternate runtime paths
+or physical device passthrough. If the boundary cannot prevent fallback
+by construction, stop before any runtime starts.
+
+Qualify the boundary separately with an inert stand-in under the same
+identity, environment, launch path and process custody. Check that the
+stand-in can read the approved runtime sources and cannot read planted
+alternate runtime or driver paths or modify pinned files. An ambiguous
+library document, mismatched tree or linked path must refuse before the
+stand-in starts. Verify graceful exit and an empty owned process scope.
+This exercise uses no real Valve runtime or provider.
 No provider-free Valve tree is established by the offline test. Boot-only
 approval does not cover an OpenXR client, headset probe, or game. Use the
 existing ownership, graceful quit and independent final inventory checks.

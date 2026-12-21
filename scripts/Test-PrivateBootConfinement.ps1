@@ -31,18 +31,34 @@ try {
         'bin\vrwebhelper\win64\vrwebhelper.exe','bin\vrclient_x64.dll') {
         $images[$name] = Put (Join-Path $runtime $name) $name
     }
-    $libraryText = '"path" "' + $steam.Replace('\','\\') + '"'
+    $libraryRecord = '"path" "' + $steam.Replace('\','\\') + '"'
+    $libraryRecord = '"0" { ' + $libraryRecord + ' "label" "" "contentid" "1" "apps" { "250820" "1234" } }'
+    $libraryText = '"libraryfolders" { ' + $libraryRecord + ' }'
     $providerText = '{"name":"unityvrtest","directory":"","resourceOnly":false,"hmd_presence":["*.*"]}'
+    $support = Join-Path $runtime 'bin\win64\support.dll'
+    $supportPin = Put $support 'runtime dependency'
+    $runtimeInventory = [pscustomobject]@{
+        directories=@('bin','bin/win64','bin/vrwebhelper','bin/vrwebhelper/win64','drivers')
+        files=[pscustomobject]@{}
+    }
+    foreach ($file in $images.Keys) {
+        $runtimeInventory.files | Add-Member -NotePropertyName ($file.Replace('\','/')) -NotePropertyValue @{
+            size=(Get-Item -LiteralPath (Join-Path $runtime $file)).Length; sha256=$images[$file]
+        }
+    }
+    $runtimeInventory.files | Add-Member -NotePropertyName 'bin/win64/support.dll' -NotePropertyValue @{
+        size=(Get-Item -LiteralPath $support).Length; sha256=$supportPin
+    }
     $bind = [pscustomobject]@{
         schema='ugevr.private_boot.v1'; runtime=$runtime
         steamLibrarySha256=(Put $library $libraryText)
-        steamAppManifestSha256=(Put (Join-Path $steam 'steamapps\appmanifest_250820.acf') ('"appid" "250820"' + [Environment]::NewLine + '"installdir" "SteamVR"'))
+        steamAppManifestSha256=(Put (Join-Path $steam 'steamapps\appmanifest_250820.acf') '"AppState" { "appid" "250820" "installdir" "SteamVR" }')
         driverManifestSha256=(Put $manifest $providerText)
         driverSha256=(Put (Join-Path $driver 'bin\win64\driver_unityvrtest.dll') 'private provider')
-        images=[pscustomobject]$images
+        images=[pscustomobject]$images; runtimeInventory=$runtimeInventory
     }
     $pinPath = Join-Path $root 'pin.json'
-    $pin = Put $pinPath ($bind | ConvertTo-Json -Depth 4)
+    $pin = Put $pinPath ($bind | ConvertTo-Json -Depth 7)
     $bind = Read-PrivateBootBinding $pinPath $pin
     $platform = @{Steam=$steam;Runtime=$runtime;Installed=@($runtime);DefaultRegistry=$defaultRegistry}
     $repo = Join-Path $root 'repo'
@@ -51,6 +67,27 @@ try {
     Refuse { Get-IsolatedSteamVRDisabledDrivers $runtime } 'inventory is empty'
     Refuse { Read-PrivateBootBinding $pinPath ('0' * 64) } 'Unverified boot file'
     'PASS private synthetic runtime binds only unityvrtest; ordinary boot still refuses empty drivers'
+
+    $extra = Join-Path $runtime 'bin\win64\unlisted.dll'
+    $null = Put $extra 'extra runtime code'
+    Refuse { Assert-PrivateBootInventory $bind $platform $repo } 'Unexpected private runtime file'
+    [IO.File]::Delete($extra)
+    $null = Put $support 'changed dependency'
+    Refuse { Assert-PrivateBootInventory $bind $platform $repo } 'Unverified boot file'
+    [IO.File]::Delete($support)
+    Refuse { Assert-PrivateBootInventory $bind $platform $repo } 'missing files'
+    $null = Put $support 'runtime dependency'
+    $extraDir = Join-Path $runtime 'bin\extra'
+    $null = [IO.Directory]::CreateDirectory($extraDir)
+    Refuse { Assert-PrivateBootInventory $bind $platform $repo } 'different directories'
+    [IO.Directory]::Delete($extraDir)
+    $null = New-Item -ItemType HardLink -Path $extra -Target $support -ErrorAction Stop
+    Refuse { Assert-PrivateBootInventory $bind $platform $repo } 'file type, link or named stream'
+    [IO.File]::Delete($extra)
+    Set-Content -LiteralPath $support -Stream 'extra' -Value 'unlisted stream'
+    Refuse { Assert-PrivateBootInventory $bind $platform $repo } 'named stream'
+    Remove-Item -LiteralPath $support -Stream 'extra'
+    'PASS full runtime inventory refuses extra, changed, missing, hard-linked and named-stream entries'
 
     $builtIn = Join-Path $runtime 'drivers\unapproved'
     $null = [IO.Directory]::CreateDirectory($builtIn)
@@ -75,8 +112,21 @@ try {
     $platform.Installed = @($root)
     Refuse { Assert-PrivateBootInventory $bind $platform $repo } 'select a different SteamVR tree'
     $platform.Installed = @($runtime)
-    $bind.steamLibrarySha256 = Put $library ($libraryText + [Environment]::NewLine + $libraryText)
-    Refuse { Assert-PrivateBootInventory $bind $platform $repo } 'ambiguous'
+    foreach ($case in @(
+        @{Text=('"libraryfolders" { '+$libraryRecord+' "1" {} }'); Error='one complete Steam library'}
+        @{Text=('"libraryfolders" { '+$libraryRecord+' '+$libraryRecord+' }'); Error='duplicate'}
+        @{Text=($libraryText+' {}'); Error='Surplus'}
+        @{Text=$libraryText.Substring(0,$libraryText.Length-1); Error='Unexpected'}
+        @{Text=($libraryText+' // unsupported comment'); Error='Unsupported Steam KeyValues token'}
+        @{Text=($libraryText.Replace('"label" ""','"extra" {}')); Error='Unsupported Steam library record field'}
+        @{Text=($libraryText.Replace('"label" ""','"Path" "unused"')); Error='duplicate'}
+        @{Text=($libraryText.Replace('"250820" "1234"','')); Error='complete Steam library apps'}
+        @{Text=($libraryText.Replace('"label" ""','"label" "\q"')); Error='Unsupported Steam KeyValues token'}
+        @{Text=($libraryText.Replace($steam.Replace('\','\\'),$root.Replace('\','\\'))); Error='pinned Steam root'}
+    )) {
+        $bind.steamLibrarySha256 = Put $library $case.Text
+        Refuse { Assert-PrivateBootInventory $bind $platform $repo } $case.Error
+    }
     $bind.steamLibrarySha256 = Put $library $libraryText
     Refuse { Get-PlainBootItem (Join-Path $runtime '..\SteamVR') -Directory } 'plain absolute local'
     'PASS refuse default registration, alternate runtime, ambiguous libraries and aliased spelling'
@@ -104,8 +154,8 @@ try {
 
     $outside = Join-Path $root 'outside'
     $null = [IO.Directory]::CreateDirectory($outside)
-    $null = New-Item -ItemType Junction -Path (Join-Path $runtime 'linked') -Target $outside -ErrorAction Stop
     $nestedLink = Join-Path $runtime 'linked'
+    $null = New-Item -ItemType Junction -Path $nestedLink -Target $outside -ErrorAction Stop
     Refuse { Assert-PrivateBootInventory $bind $platform $repo } 'Linked boot inventory entry'
     [IO.Directory]::Delete($nestedLink)
     Refuse { Get-PlainBootItem '\\server\SteamVR' -Directory } 'plain absolute local'
