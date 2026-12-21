@@ -172,6 +172,109 @@ class DisposablePreflightChecks(unittest.TestCase):
             inventory.assert_not_called()
 
 
+class RestoreProofChecks(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name).resolve()
+        self.phase = self.base / "save-restore-prelaunch"
+        self.attempt = self.base / "save-restore-worker-attempt"
+        self.session = self.base / "session"
+
+    def test_affirmative_prelaunch_and_contradictory_phase(self):
+        with self.assertRaisesRegex(ValueError, "restore phase"):
+            saves.restore_proof(self.base, "Firewatch")
+        self.phase.write_bytes(b"Firewatch")
+        self.assertEqual(saves.restore_proof(self.base, "Firewatch"), {"processId": 0})
+        self.session.mkdir()
+        with self.assertRaisesRegex(ValueError, "conflicts"):
+            saves.restore_proof(self.base, "Firewatch")
+        self.attempt.write_bytes(b"Firewatch")
+        with self.assertRaisesRegex(ValueError, "restore phase"):
+            saves.restore_proof(self.base, "Firewatch")
+
+    @unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell required")
+    def test_shared_and_manual_restore_refuse_live_exact_pid(self):
+        scripts = Path(__file__).resolve().parents[1] / "scripts"
+        shutil.copyfile(scripts / "SmokeSaveIsolation.ps1", self.base / "SmokeSaveIsolation.ps1")
+        manual = (scripts / "Restore-SmokeSaves.ps1").read_text().replace(
+            r"Local\UGEVR-Smoke", "Local\\UGEVR-Synthetic-" + self.base.name)
+        (self.base / "Restore-SmokeSaves.ps1").write_text(manual)
+        script = self.base / "test.ps1"
+        script.write_text(r"""
+$ErrorActionPreference='Stop'
+. "$PSScriptRoot/SmokeSaveIsolation.ps1"
+$run='smoke-' + 'a'*32
+function Get-Process { return }
+function Get-CimInstance {
+    if ($case -eq 'unavailable') { return }
+    [pscustomobject]@{ProcessId=$PID;Name='powershell.exe';CommandLine='fixture'}
+    if ($case -eq 'live') {
+        [pscustomobject]@{ProcessId=123;Name='unrecognized.exe';CommandLine='fixture'}
+    }
+    if ($case -eq 'launcher') {
+        [pscustomobject]@{ProcessId=124;Name='python.exe';CommandLine="fixture $run"}
+    }
+}
+function python {
+    $global:LASTEXITCODE=0
+    if ($args[2] -eq 'restore-proof') {
+        if ($case -eq 'missing') { $global:LASTEXITCODE=1; return }
+        return '{"processId":123}'
+    }
+    if ($args[2] -ne 'restore') { throw 'Unexpected Python action' }
+    [IO.File]::WriteAllText("$PSScriptRoot/restored",'called')
+    '{"restored":true,"run":"smoke-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","saveHashes":1}'
+}
+foreach ($entry in 'shared','manual') {
+    foreach ($case in 'missing','unavailable','live','launcher','closed') {
+        $failed=$false
+        try {
+            if ($entry -eq 'manual') {
+                $null=& "$PSScriptRoot/Restore-SmokeSaves.ps1" -Game Firewatch -Run $run
+            } else {
+                $null=Invoke-SmokeSaveIsolation -Action restore -Game Firewatch -Run $run
+            }
+        } catch {
+            if ($case -eq 'closed' -or $_.Exception.Message -notmatch 'proof refused|scope is occupied|scope is unavailable') { throw }
+            $failed=$true
+        }
+        $called=Test-Path -LiteralPath "$PSScriptRoot/restored"
+        if ($failed -ne ($case -ne 'closed') -or $called -ne ($case -eq 'closed')) {
+            throw "Unexpected restore result for $entry $case"
+        }
+        if ($called) { [IO.File]::Delete("$PSScriptRoot/restored") }
+    }
+}
+""")
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                 "-File", str(script)], capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_attempt_requires_exact_terminal_receipt(self):
+        self.attempt.write_bytes(b"Firewatch")
+        self.session.mkdir()
+        launch = dict(run_id="synthetic-run", state="active", owned_process="true",
+                      executable=str(self.base / "Firewatch/Firewatch.exe"),
+                      executable_sha256="a" * 64, process_id="123", process_start_utc_ticks="456")
+        def write_receipt(path, values):
+            path.write_text("".join(f"{key}: {json.dumps(value)}\n" for key, value in values.items()))
+
+        write_receipt(self.session / "receipt.yaml", launch)
+        for source in (self.session / "stop.txt", self.base / "timeout-stop.yaml"):
+            terminal = dict(launch, state="stopped", process_alive="false",
+                            cleanup_complete="true", deployment_restored="true")
+            with self.assertRaisesRegex(ValueError, "exact player exit"):
+                saves.restore_proof(self.base, "Firewatch")
+            for altered in (dict(process_start_utc_ticks="457"), dict(process_alive="true")):
+                write_receipt(source, dict(terminal, **altered))
+                with self.assertRaisesRegex(ValueError, "exact player exit"):
+                    saves.restore_proof(self.base, "Firewatch")
+            write_receipt(source, terminal)
+            self.assertEqual(saves.restore_proof(self.base, "Firewatch"), {"processId": 123})
+            source.unlink()
+
+
 class SaveChecks(unittest.TestCase):
     def fixture(self, game="Firewatch"):
         temp = tempfile.TemporaryDirectory()
@@ -295,14 +398,15 @@ class SaveChecks(unittest.TestCase):
         source = source[:source.index("def local_low()")] + (
             f"def account(game):\n    guard = SaveIsolation(Path({str(root / 'LocalLow')!r}), "
             f"Path({str(root / 'fixtures')!r}), game)\n    guard.pin = {guard.pin!r}\n    return guard\n\n"
-        ) + source[source.index("def main("):]
+        ) + source[source.index("def restore_proof("):source.index("def account(")] + source[source.index("def main("):]
         (root / "diagnostics").mkdir()
         (root / "diagnostics/smoke_saves.py").write_text(source)
 
         def ps(command):
             return subprocess.run(["powershell.exe", "-NoProfile", "-Command",
                                    "$ErrorActionPreference='Stop'; function Get-Process {}; "
-                                   "function Get-CimInstance {}; . ./scripts/SmokeSaveIsolation.ps1; " + command],
+                                   "function Get-CimInstance { [pscustomobject]@{ProcessId=$PID;Name='powershell.exe'} }; "
+                                   ". ./scripts/SmokeSaveIsolation.ps1; " + command],
                                   cwd=root, capture_output=True, text=True, timeout=30)
 
         command = f"Invoke-SmokeSaveIsolation -Action prepare -Game Firewatch -Run {RUN}"
@@ -313,7 +417,14 @@ class SaveChecks(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(guard.verify(RUN)["isolated"])
         recovery = f"& ./scripts/Restore-SmokeSaves.ps1 -Game Firewatch -Run {RUN}"
-        blocked = ps("function Get-CimInstance { [pscustomobject]@{ProcessId=0;Name='python.exe';"
+        original_before = saves.inventory(guard.pending)
+        self.assertNotEqual(ps(recovery).returncode, 0)
+        self.assertEqual(saves.inventory(guard.pending), original_before)
+        evidence = root / "evidence" / RUN
+        evidence.mkdir(parents=True)
+        (evidence / "save-restore-prelaunch").write_bytes(b"Firewatch")
+        blocked = ps("function Get-CimInstance { [pscustomobject]@{ProcessId=$PID;Name='powershell.exe'}; "
+                     "[pscustomobject]@{ProcessId=0;Name='python.exe';"
                      f"CommandLine='{RUN}'" + "} }; " + recovery)
         self.assertNotEqual(blocked.returncode, 0)
         self.assertTrue(guard.pending.exists())

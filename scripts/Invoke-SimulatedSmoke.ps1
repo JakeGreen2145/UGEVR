@@ -97,8 +97,16 @@ try {
     $admission=& $inventory -Phase Admit -RunDirectory $base -Headset $target -RefusalBoot $boot
     if ($admission -isnot [string] -or $admission -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing admission hash' }
     $options+=@('--driver-admission',$admission)
+    $phase=Join-Path $base "save-restore-prelaunch"
+    $phaseStream=[IO.File]::Open($phase,[IO.FileMode]::CreateNew)
+    try {
+        $phaseBytes=[Text.Encoding]::ASCII.GetBytes($Game)
+        $phaseStream.Write($phaseBytes,0,$phaseBytes.Length)
+        $phaseStream.Flush($true)
+    } finally { $phaseStream.Dispose() }
     $saveAttempted=$true
     $result.saveIsolation=Invoke-SmokeSaveIsolation -Action prepare -Game $Game -Run $saveRun
+    [IO.File]::Move($phase,(Join-Path $base "save-restore-worker-attempt"))
     $workerAttempted=$true
     & python "$repo/diagnostics/smoke_watchdog.py" $WorkerTimeoutSeconds $Game $base $Package $Store @options *> "$base/python.log"
     $exitCode=$LASTEXITCODE

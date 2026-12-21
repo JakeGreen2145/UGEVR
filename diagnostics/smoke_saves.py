@@ -295,6 +295,57 @@ def disposable_firewatch_preflight(approval_file, approval_sha256):
     return disposable_profile_preflight("firewatch-disposable-profile-preflight", approval_file, approval_sha256)
 
 
+def restore_proof(base, game):
+    """Bind rollback to a pre-launch marker or the retained original controller receipts."""
+    directory(base)
+    prelaunch = base / "save-restore-prelaunch"
+    attempted = base / "save-restore-worker-attempt"
+    markers = [path for path in (prelaunch, attempted) if os.path.lexists(path)]
+    require(len(markers) == 1, "Missing or contradictory save restore phase")
+    marker = markers[0]
+    require(stat.S_ISREG(inspect(marker).st_mode) and marker.read_bytes() == game.encode("ascii"),
+            "Invalid save restore phase marker")
+    session = base / "session"
+    if marker == prelaunch:
+        require(not os.path.lexists(session) and not os.path.lexists(base / "worker-active"),
+                "Pre-launch save restore conflicts with worker evidence")
+        return dict(processId=0)
+
+    directory(session)
+
+    def receipt(path):
+        require(stat.S_ISREG(inspect(path).st_mode) and path.stat().st_size <= 1024 * 1024,
+                "Invalid controller receipt")
+        fields = {}
+        for line in path.read_text(encoding="utf8").splitlines():
+            key, separator, raw = line.partition(": ")
+            require(separator and re.fullmatch(r"[a-z][a-z_0-9]*", key) and key not in fields,
+                    "Invalid or duplicate controller receipt field")
+            value = json.loads(raw)
+            require(type(value) is str, "Expected a controller string field")
+            fields[key] = value
+        return fields
+
+    launch = receipt(session / "receipt.yaml")
+    fields = ("run_id", "process_id", "process_start_utc_ticks", "executable", "executable_sha256")
+    require(launch.get("owned_process") == "true" and launch.get("state") == "active"
+            and re.fullmatch(r"[A-Za-z0-9_-]+", launch.get("run_id", ""))
+            and re.fullmatch(r"[0-9a-f]{64}", launch.get("executable_sha256", ""))
+            and re.fullmatch(r"[1-9][0-9]*", launch.get("process_id", ""))
+            and re.fullmatch(r"[1-9][0-9]*", launch.get("process_start_utc_ticks", ""))
+            and Path(launch["executable"]) == base / game / (game + ".exe"),
+            "Unverified original player identity")
+    candidates = (session / "stop.txt", base / "timeout-stop.yaml")
+    stopped = [receipt(path) for path in candidates if os.path.lexists(path)]
+    require(stopped and all(
+        stop.get("owned_process") == "true" and stop.get("state") == "stopped"
+        and stop.get("process_alive") == "false" and stop.get("cleanup_complete") == "true"
+        and stop.get("deployment_restored") == "true"
+        and all(stop.get(field) == launch[field] for field in fields)
+        for stop in stopped), "Missing or contradictory exact player exit receipt")
+    return dict(processId=int(launch["process_id"]))
+
+
 def account(game):
     seeds = Path(__file__).absolute().parents[1] / "evidence/world40-originals"
     return SaveIsolation(local_low(), seeds, game)
@@ -306,6 +357,9 @@ def main(action, game, run):
         purpose = action.replace("-disposable-", "-disposable-profile-")
         return disposable_profile_preflight(purpose, game, run)
     require(os.name == "nt" and re.fullmatch("smoke-[0-9a-f]{32}", run), "Invalid smoke owner")
+    if action == "restore-proof":
+        require(game in FIXTURES, "Unknown smoke title")
+        return restore_proof(Path(__file__).absolute().parents[1] / "evidence" / run, game)
     guard = account(game)
     if action == "preflight":
         guard.preflight()

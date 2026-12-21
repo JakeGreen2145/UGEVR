@@ -30,6 +30,8 @@ def recover(base, game, package):
             or receipt["process_alive"] != "false" or receipt["cleanup_complete"] != "true"
             or receipt["deployment_restored"] != "true"):
         return "stop unconfirmed"
+    with (base/"timeout-stop.yaml").open("xb") as proof:
+        proof.write(result.stdout)
     return "controller stopped"
 
 

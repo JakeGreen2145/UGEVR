@@ -24,12 +24,21 @@ function Invoke-SmokeSaveIsolation {
         throw "Cannot $Action saves while a game is running"
     }
     if($Action -eq 'restore'){
-        # An orphaned worker could still be between staging and game launch.
-        $owners = Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
-            $_.ProcessId -ne $PID -and $_.Name -match '^(python[0-9.]*|UGEVR.Controller|pwsh|powershell)\.exe$' -and
-            $_.CommandLine -like "*$Run*"
+        $proofRaw = & python -B "$PSScriptRoot/../diagnostics/smoke_saves.py" restore-proof $Game $Run
+        if($LASTEXITCODE -or !$proofRaw){throw "Save restore proof refused for $Run"}
+        $proof = $proofRaw | ConvertFrom-Json
+        if($null -eq $proof.processId -or $proof.processId -lt 0){throw "Invalid save restore proof for $Run"}
+        # Check after verifying the receipt and just before the restore operation.
+        $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+        if ($PID -notin $processes.ProcessId) { throw "Save restore process scope is unavailable for $Run" }
+        $owners = $processes | Where-Object {
+            $_.ProcessId -ne $PID -and (
+                ($proof.processId -gt 0 -and $_.ProcessId -eq $proof.processId) -or
+                $_.Name -match '^(Firewatch|OuterWilds)\.exe$' -or
+                ($_.Name -match '^(python[0-9.]*|UGEVR.Controller|pwsh|powershell)\.exe$' -and
+                 (!$_.CommandLine -or $_.CommandLine -like "*$Run*")))
         }
-        if($owners){throw "Smoke process still owns $Run. Leave saves isolated until it exits."}
+        if($owners){throw "Save restore process scope is occupied or uncertain for $Run"}
     }
     $raw = & python -B "$PSScriptRoot/../diagnostics/smoke_saves.py" $Action $Game $Run
     if($LASTEXITCODE -or !$raw){throw "Save $Action failed for $Run. $raw"}
