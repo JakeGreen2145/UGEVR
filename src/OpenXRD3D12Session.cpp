@@ -27,6 +27,7 @@ struct D3D12Session::Resources {
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
     D3D12RunningStereo binding{};
     std::optional<D3D12Frame> frame;
+    std::unique_ptr<SessionInput> input;
     D3D12SessionStatus saved{};
     bool ending = false;
     bool exitRequested = false;
@@ -50,6 +51,7 @@ struct D3D12Session::Resources {
         if (ending) {
             ending = false;
             const auto result = xr.end(binding.session);
+            status.endSession = result;
             if (result != XR_SUCCESS) {
                 status.stopped = true;
                 if (status.reason == D3D12Stage::None) status.reason = D3D12Stage::End;
@@ -59,6 +61,10 @@ struct D3D12Session::Resources {
             }
         }
         if (!status.stopped) return true;
+        if (input) {
+            status.destroyInput = input->Close();
+            input.reset();
+        }
         if (binding.color) status.destroyColor = xr.destroyColor(binding.color);
         if (binding.space) status.destroySpace = xr.destroySpace(binding.space);
         if (binding.session) status.destroySession = xr.destroy(binding.session);
@@ -100,7 +106,8 @@ bool D3D12Session::Create(XrInstance owner, XrSystemId system, ID3D12Device* gra
     if (instance || status.stopped || status.reason != D3D12Stage::None) return false;
     if (!owner || !system || !graphics || !queue || !width || !height ||
         width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
-        (format != DXGI_FORMAT_R8G8B8A8_UNORM && format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
+        (format != DXGI_FORMAT_UNKNOWN && format != DXGI_FORMAT_R8G8B8A8_UNORM &&
+         format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
          format != DXGI_FORMAT_B8G8R8A8_UNORM && format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) ||
         !xr.requirements || !xr.create || !xr.formats || !xr.createSpace || !xr.createColor || !xr.poll ||
         !xr.begin || !xr.end || !xr.destroyColor || !xr.destroySpace || !xr.destroy ||
@@ -133,7 +140,31 @@ bool D3D12Session::Create(XrInstance owner, XrSystemId system, ID3D12Device* gra
     if (result != XR_SUCCESS) return Retire(D3D12Stage::Session, result);
     if (!session) return Retire(D3D12Stage::Session, XR_ERROR_RUNTIME_FAILURE);
 
-    result = detail::RequireFormat(xr.formats, session, format);
+    const bool negotiated = format == DXGI_FORMAT_UNKNOWN;
+    if (negotiated) {
+        constexpr DXGI_FORMAT preferred[] = {
+            DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM,
+            DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_UNORM,
+        };
+        auto rank = std::size(preferred);
+        try {
+            result = detail::Require(int64_t{}, [&](uint32_t n, uint32_t* count, int64_t* out) {
+                return xr.formats(session, n, count, out);
+            }, [&](int64_t value) {
+                for (size_t i = 0; i < rank; ++i) if (value == preferred[i]) {
+                    rank = i;
+                    break;
+                }
+                return rank == 0;
+            }, XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED);
+        } catch (const std::bad_alloc&) { result = XR_ERROR_OUT_OF_MEMORY; }
+        if (result == XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED && rank < std::size(preferred)) result = XR_SUCCESS;
+        if (result == XR_SUCCESS) format = preferred[rank];
+    } else result = detail::RequireFormat(xr.formats, session, format);
+    if (result == XR_SUCCESS) {
+        status.format = format;
+        if (negotiated) binding.runtimeFormat = format;
+    }
     if (result != XR_SUCCESS) return Retire(D3D12Stage::Formats, result);
 
     XrReferenceSpaceCreateInfo local{XR_TYPE_REFERENCE_SPACE_CREATE_INFO, nullptr,
@@ -181,6 +212,7 @@ void D3D12Session::Transition(XrSessionState next) {
     const auto previous = status.state;
     if (previous == next && next != XR_SESSION_STATE_UNKNOWN) return;
     status.state = next;
+    if (resources->input && next != XR_SESSION_STATE_FOCUSED) resources->input->Cancel();
     switch (next) {
     case XR_SESSION_STATE_READY: {
         if (frame || counter == UINT64_MAX ||
@@ -230,6 +262,30 @@ void D3D12Session::Transition(XrSessionState next) {
     Retire(D3D12Stage::State, XR_ERROR_CALL_ORDER_INVALID);
 }
 
+bool D3D12Session::AttachInput(std::unique_ptr<SessionInput> input) noexcept {
+    if (!resources || !input || resources->input || status.state != XR_SESSION_STATE_UNKNOWN) return false;
+    resources->input = std::move(input);
+    const auto result = resources->input->Attach(instance, resources->binding.session, resources->binding.space);
+    return result == XR_SUCCESS || Retire(D3D12Stage::Configuration, result);
+}
+
+XrResult D3D12Session::SampleInput(const Frame& frame) noexcept {
+    if (!resources || !resources->input || status.state != XR_SESSION_STATE_FOCUSED)
+        return XR_SESSION_NOT_FOCUSED;
+    return resources->input->Sample(frame);
+}
+
+void D3D12Session::FailInput(const Frame& frame, XrResult result) noexcept {
+    if (!resources || !resources->frame) return;
+    if (result == XR_ERROR_INSTANCE_LOST || result == XR_ERROR_SESSION_LOST ||
+        result == XR_ERROR_SESSION_NOT_RUNNING || result == XR_ERROR_HANDLE_INVALID) {
+        resources->frame->AbandonPrediction();
+    } else {
+        (void)Finish(frame, nullptr);
+    }
+    if (!status.stopped) (void)Retire(D3D12Stage::Frame, result);
+}
+
 bool D3D12Session::RequestExit(PFN_xrRequestExitSession request) noexcept {
     if (!request || !resources || !status.generation || status.draining || status.stopped ||
         resources->exitRequested || !resources->projected || Fence() != d3d12::Result::Complete) return false;
@@ -249,6 +305,10 @@ bool D3D12Session::Poll() {
     if (result == XR_EVENT_UNAVAILABLE) return false;
     if (result != XR_SUCCESS) return Retire(D3D12Stage::Poll, result);
     switch (event.type) {
+    case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
+        if (resources->input && reinterpret_cast<const XrEventDataInteractionProfileChanged&>(event).session == session)
+            resources->input->Cancel();
+        break;
     case XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED: {
         const auto& change = reinterpret_cast<const XrEventDataSessionStateChanged&>(event);
         if (change.session == session) Transition(change.state);

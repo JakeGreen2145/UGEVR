@@ -29,6 +29,7 @@ public:
     Transfer& operator=(const Transfer&) = delete;
 
     Result Copy(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair) noexcept;
+    Result CopyXR(ID3D12CommandQueue*, uint64_t, const Stereo&, DXGI_FORMAT) noexcept;
     // Completed, exclusively owned COPY_SOURCE textures on this device.
     Result CopyStaged(uint64_t generation, const Stereo& pair) noexcept;
     Result Poll() noexcept;
@@ -36,7 +37,7 @@ public:
     static unsigned Collect() noexcept;
 
 private:
-    Result Record(ID3D12CommandQueue*, uint64_t generation, const Stereo&, bool staged) noexcept;
+    Result Record(ID3D12CommandQueue*, uint64_t generation, const Stereo&, bool staged, DXGI_FORMAT runtimeFormat = DXGI_FORMAT_UNKNOWN) noexcept;
     struct Flight;
     Flight* flight = nullptr;
     static Flight* retired;

@@ -54,6 +54,8 @@ public:
     FrameLoop(const FrameLoop&) = delete;
     FrameLoop& operator=(const FrameLoop&) = delete;
     void Stop() noexcept;
+    // The runtime invalidated this session after prediction. No frame call is legal.
+    void Abandon() noexcept { stopped = true; pending.reset(); }
     // Retag only between balanced frames. Keep lastFrame monotonic across a space reset.
     bool AdvanceGeneration(uint64_t next) noexcept {
         if (stopped || pending || next <= generationId) return false;

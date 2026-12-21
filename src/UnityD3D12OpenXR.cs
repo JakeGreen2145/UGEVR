@@ -6,8 +6,8 @@ namespace Ugevr
 {
     internal static partial class UnityD3D12Scheduler
     {
-        internal enum XRStep { Start, Predict, Finish, Fence, Stop }
-        internal enum XRPhase { Idle, Waiting, Ready, Predicted, Copying, Closing, Closed }
+        internal enum XRStep { Start, Predict, Finish, Fence, Stop, StartSteam, ProduceSteam, SubmitSteam, ExitSteam, PollSteamExit }
+        internal enum XRPhase { Idle, Waiting, Ready, Predicted, Copying, Closing, Closed, Producing, Exiting }
         internal enum XROutcome
         {
             Inactive, Stale, WaitFailed, BeginFailed, Skipped, ViewsUnavailable,
@@ -48,7 +48,7 @@ namespace Ugevr
 
         // One session lease covers dispatch, callback context and both eye textures
         // through final drain. Do not overwrite eyes until Ready after a fence event.
-        internal static bool StartXR(ulong generation, IntPtr host, IDisposable resources)
+        internal static bool StartXR(ulong generation, IntPtr host, IDisposable resources, bool steamFixture = false)
         {
             if (resources == null) throw new ArgumentNullException("resources");
             if (ReferenceEquals(resources, lease)) return false;
@@ -61,7 +61,7 @@ namespace Ugevr
                 {
                     var frame = new XRFrame();
                     var eyes = new Stereo();
-                    var request = UgevrD3D12XR(generation, XRStep.Start, ref frame, ref eyes, host);
+                    var request = UgevrD3D12XR(generation, steamFixture ? XRStep.StartSteam : XRStep.Start, ref frame, ref eyes, host);
                     if (request.Callback == IntPtr.Zero) return false;
                     lease = resources;
                     resources = null;

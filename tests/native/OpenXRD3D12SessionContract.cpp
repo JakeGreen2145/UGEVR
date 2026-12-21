@@ -222,5 +222,17 @@ int main() {
         CHECK(owner.Stop());
         script.Expect("VXkhs");
     }
+    for (const auto error : {XR_ERROR_INSTANCE_LOST, XR_ERROR_SESSION_LOST,
+                             XR_ERROR_SESSION_NOT_RUNNING, XR_ERROR_HANDLE_INVALID, XR_ERROR_RUNTIME_FAILURE}) {
+        D3D12Session owner(dispatch, counter);
+        start(owner);
+        std::array<XrView, 2> views{};
+        auto predicted = owner.Predict(counter, 1, views);
+        CHECK(predicted.outcome == Outcome::Predicted);
+        script.Expect("WBL");
+        owner.FailInput(predicted.frame, error);
+        CHECK(owner.Status().stopped && owner.Status().failure == error && owner.Stop());
+        script.Expect(error == XR_ERROR_RUNTIME_FAILURE ? "Pkhs" : "khs");
+    }
     std::puts("PASS OpenXR D3D12 instance and session: scripted dispatch, WARP stereo, restart and deferred cleanup");
 }

@@ -4,8 +4,8 @@
 
 namespace ugevr::d3d12 {
 
-enum class XRStep { Start, Predict, Finish, Fence, Stop };
-enum class XRPhase { Idle, Waiting, Ready, Predicted, Copying, Closing, Closed };
+enum class XRStep { Start, Predict, Finish, Fence, Stop, StartSteam, ProduceSteam, SubmitSteam, ExitSteam, PollSteamExit };
+enum class XRPhase { Idle, Waiting, Ready, Predicted, Copying, Closing, Closed, Producing, Exiting };
 
 // The host owns dispatch and attests exclusive queue access and the exact
 // producer resources/states in the configured Unity event. No reentry.
@@ -18,6 +18,14 @@ struct XROwner {
 };
 
 struct XRViewData { XrPosef pose; XrFovf fov; };
+struct SteamXRStatus {
+    uint64_t submitted{};
+    int64_t displayTime{};
+    float head{}, relative{}, trigger{};
+    uint32_t active{}, moved{}, recentered{}, released{};
+    int32_t format{}, state{}, destroyInput{}, endSession{};
+};
+
 struct XRStatus {
     openxr::Frame frame;
     XRViewData views[2];
@@ -40,4 +48,5 @@ UGEVR_XR ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12XR(
     uint64_t generation, ugevr::d3d12::XRStep step, const ugevr::openxr::Frame* frame,
     const ugevr::d3d12::Texture* eyes, const ugevr::d3d12::XROwner* host);
 UGEVR_XR ugevr::d3d12::XRStatus UNITY_INTERFACE_API UgevrD3D12XRStatus();
+UGEVR_XR ugevr::d3d12::SteamXRStatus UNITY_INTERFACE_API UgevrD3D12SteamXRStatus();
 #undef UGEVR_XR

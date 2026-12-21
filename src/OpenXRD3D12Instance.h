@@ -16,6 +16,10 @@ public:
     [[nodiscard]] bool Open(PFN_xrGetInstanceProcAddr, PFN_xrDestroyInstance destroyExport);
     [[nodiscard]] bool Load(const wchar_t* trustedAbsoluteLoaderPath);
     [[nodiscard]] bool CreateSession(ID3D12Device*, ID3D12CommandQueue*, DXGI_FORMAT);
+    [[nodiscard]] bool AttachInput(std::unique_ptr<SessionInput>) noexcept;
+    [[nodiscard]] XrResult SampleInput(const Frame&) noexcept;
+    void FailInput(const Frame&, XrResult) noexcept;
+    [[nodiscard]] bool RequestExit(PFN_xrGetInstanceProcAddr) noexcept;
     [[nodiscard]] bool Poll();
     [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&) noexcept;
     [[nodiscard]] D3D12StereoReport Finish(const Frame&, D3D12StereoSource*) noexcept;

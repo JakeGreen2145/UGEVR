@@ -42,6 +42,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("scope", "driver", "player", "loader", "audit", "inventory"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--graphics-api", choices=("d3d11", "d3d12"), default="d3d11")
     parser.add_argument("--pipeline", choices=PIPELINES, help="Replay an IL2CPP compound player")
     args = parser.parse_args()
     for name in ("scope", "driver"):
@@ -82,7 +83,7 @@ def main():
     temp.mkdir()
     env.update(LOCALAPPDATA=str(local), APPDATA=str(local), TMP=str(temp), TEMP=str(temp))
     command = [
-        str(args.player), "-force-d3d11", "-screen-fullscreen", "0", "-screen-width", "640",
+        str(args.player), "-force-" + args.graphics_api, "-screen-fullscreen", "0", "-screen-width", "640",
         "-screen-height", "480", "-logFile", str(args.audit / "player.log"),
         "-ugevr-steamxr-compound", str(args.loader),
     ]

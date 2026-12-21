@@ -66,6 +66,24 @@ bool D3D12Instance::CreateSession(ID3D12Device* device, ID3D12CommandQueue* queu
                           state->status.width, state->status.height, format);
 }
 
+bool D3D12Instance::AttachInput(std::unique_ptr<SessionInput> input) noexcept {
+    return state->session && state->session->AttachInput(std::move(input));
+}
+
+XrResult D3D12Instance::SampleInput(const Frame& frame) noexcept {
+    return state->session ? state->session->SampleInput(frame) : XR_ERROR_SESSION_NOT_RUNNING;
+}
+
+void D3D12Instance::FailInput(const Frame& frame, XrResult result) noexcept {
+    if (state->session) state->session->FailInput(frame, result);
+}
+
+bool D3D12Instance::RequestExit(PFN_xrGetInstanceProcAddr get) noexcept {
+    PFN_xrVoidFunction request{};
+    return state->session && get && get(state->instance, "xrRequestExitSession", &request) == XR_SUCCESS &&
+        request && state->session->RequestExit(detail::Function<PFN_xrRequestExitSession>(request));
+}
+
 bool D3D12Instance::Poll() { return state->status.ready && state->session && state->session->Poll(); }
 
 Report D3D12Instance::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& views) noexcept {

@@ -28,6 +28,7 @@ struct D3D12RunningStereo {
     XrSwapchain color;
     XrGraphicsBindingD3D12KHR graphics;
     XrEnvironmentBlendMode blend;
+    DXGI_FORMAT runtimeFormat = DXGI_FORMAT_UNKNOWN;
 };
 
 struct D3D12Eyes {
@@ -63,6 +64,7 @@ public:
     [[nodiscard]] D3D12StereoReport Finish(const Frame&, D3D12StereoSource*) noexcept;
     // Keep the swapchain alive while Pending or SignalFailed. Poll again on the owner.
     [[nodiscard]] d3d12::Result Stop() noexcept { loop.Stop(); return copy.Poll(); }
+    void AbandonPrediction() noexcept { loop.Abandon(); }
     [[nodiscard]] d3d12::Result Poll() noexcept { return copy.Poll(); }
 private:
     int32_t WaitFrame(int64_t&, bool&) noexcept override;

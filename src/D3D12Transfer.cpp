@@ -10,7 +10,7 @@ static bool OnDevice(ID3D12DeviceChild* child, ID3D12Device* expected) noexcept 
     return SUCCEEDED(child->GetDevice(IID_PPV_ARGS(&owner))) && owner.Get() == expected;
 }
 
-static Result Validate(ID3D12Device* device, const Texture* textures, unsigned count, bool staged) noexcept {
+static Result Validate(ID3D12Device* device, const Texture* textures, unsigned count, bool staged, DXGI_FORMAT runtimeFormat) noexcept {
     D3D12_RESOURCE_DESC first{};
     for (unsigned i = 0; i < count; ++i) {
         auto* resource = textures[i].resource;
@@ -23,14 +23,22 @@ static Result Validate(ID3D12Device* device, const Texture* textures, unsigned c
         const bool input = staged && i < 2;
         if (input && textures[i].state != D3D12_RESOURCE_STATE_COPY_SOURCE) return Result::InvalidState;
         if (i == 0) first = desc;
+        const bool runtimeTarget = runtimeFormat != DXGI_FORMAT_UNKNOWN && i == 2 && count == 3 && !staged;
+        const bool rgba = runtimeFormat == DXGI_FORMAT_R8G8B8A8_UNORM || runtimeFormat == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        const auto typeless = rgba ? DXGI_FORMAT_R8G8B8A8_TYPELESS : DXGI_FORMAT_B8G8R8A8_TYPELESS;
+        const bool matchesFormat = runtimeTarget
+            ? first.Format == runtimeFormat && (desc.Format == runtimeFormat || desc.Format == typeless)
+            : desc.Format == first.Format;
+        const auto flags = input ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        const bool matchesFlags = desc.Flags == flags ||
+            (runtimeTarget && desc.Flags == (flags | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS));
         if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
             desc.DepthOrArraySize != (i == 2 && count == 3 ? 2 : 1) ||
             desc.MipLevels != 1 || desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality ||
             desc.Layout != D3D12_TEXTURE_LAYOUT_UNKNOWN ||
-            desc.Flags != (input ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) ||
-            desc.Width != first.Width || desc.Height != first.Height || desc.Format != first.Format ||
-            (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
-             desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB))
+            !matchesFlags || !matchesFormat || desc.Width != first.Width || desc.Height != first.Height ||
+            (first.Format != DXGI_FORMAT_R8G8B8A8_UNORM && first.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
+             first.Format != DXGI_FORMAT_B8G8R8A8_UNORM && first.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB))
             return Result::InvalidTexture;
 
         switch (textures[i].state) {
@@ -113,11 +121,16 @@ Result Transfer::Copy(ID3D12CommandQueue* producer, uint64_t generation, const S
     return Record(producer, generation, pair, false);
 }
 
+Result Transfer::CopyXR(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair,
+                        DXGI_FORMAT runtimeFormat) noexcept {
+    return Record(producer, generation, pair, false, runtimeFormat);
+}
+
 Result Transfer::CopyStaged(uint64_t generation, const Stereo& pair) noexcept {
     return Record(nullptr, generation, pair, true);
 }
 
-Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair, bool staged) noexcept {
+Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair, bool staged, DXGI_FORMAT runtimeFormat) noexcept {
     if (!flight) return Result::InvalidBinding;
     if (generation != generationId) return Result::StaleGeneration;
     auto& f = *flight;
@@ -126,7 +139,7 @@ Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const
     if (status != Result::Ready && status != Result::Complete) return status;
     const Texture textures[] = {pair.left, pair.right, pair.target, pair.secondTarget};
     const unsigned count = pair.secondTarget.resource ? 4 : 3;
-    const auto valid = Validate(f.device.Get(), textures, count, staged);
+    const auto valid = Validate(f.device.Get(), textures, count, staged, runtimeFormat);
     if (valid != Result::Ready) return valid;
 
     // Poll has proved that the previous commands no longer use this allocator.
