@@ -15,13 +15,13 @@ namespace Ugevr
     {
         public const int MaximumReads=4,MaximumBytes=270336;
         public const string RequestName="pair-ready.req",ClaimName="pair-ready.claim",ResultName="pair-ready.yaml";
-        readonly string directory,run;
+        static readonly UTF8Encoding StrictUtf8=new UTF8Encoding(false,true);
+        readonly string directory,run,requestPath,claimPath,resultPath,strictPath;
         readonly int pid,thread;
         readonly long frequency,interval;
         readonly Func<RewiredPairSourceSnapshot> read;
         readonly Func<long> clock;
         readonly Func<ulong> currentGeneration;
-        readonly UTF8Encoding utf8=new UTF8Encoding(false,true);
         readonly List<string> raw=new List<string>();
         readonly List<RewiredPairSourceSnapshot> snapshots=new List<RewiredPairSourceSnapshot>();
         sealed class HandBaseline
@@ -56,9 +56,10 @@ namespace Ugevr
             if(parsed==Guid.Empty || processId<=0 || String.IsNullOrEmpty(sessionDirectory) || !Path.IsPathRooted(sessionDirectory) || ticksPerSecond<20 || ticksPerSecond>Int64.MaxValue/4 || reader==null || tick==null || runtimeGeneration==null)
                 throw new ArgumentException("Readiness needs owned paths and bounded clocks.");
             directory=Path.Combine(Path.GetFullPath(sessionDirectory),"UnityVR-evidence");run=parsed.ToString("D");pid=processId;
+            requestPath=PathFor(RequestName);claimPath=PathFor(ClaimName);resultPath=PathFor(ResultName);strictPath=PathFor("rewired-pair-source-request");
             frequency=ticksPerSecond;interval=(frequency+19)/20;read=reader;clock=tick;currentGeneration=runtimeGeneration;thread=Thread.CurrentThread.ManagedThreadId;
-            Safe(directory);used=File.Exists(PathFor(ClaimName)) || File.Exists(PathFor(ResultName));
-            if(File.Exists(PathFor(RequestName)))startupRequest=ReadRequest(PathFor(RequestName));
+            Safe(directory);used=File.Exists(claimPath) || File.Exists(resultPath);
+            if(File.Exists(requestPath))startupRequest=ReadRequest(requestPath);
             Status=used?"already_attempted":"waiting_request";Reason=LastError="";
         }
         static bool Empty(string value) {return String.IsNullOrEmpty(value);}
@@ -87,25 +88,24 @@ namespace Ugevr
             if(thread!=Thread.CurrentThread.ManagedThreadId){LastError="owner_thread_required";return block || Active;}
             if(disposed)return block || Active;
             if(!optIn){if(Active)Finish("opt_in_removed",utc,tick);return block || Active;}
-            if(!Active && used){if(File.Exists(PathFor(RequestName))){Status="refused";Reason="request_replay_refused";}return block;}
-            if(!Active && !File.Exists(PathFor(RequestName)))return block;
+            if(!Active && used){if(File.Exists(requestPath)){Status="refused";Reason="request_replay_refused";}return block;}
+            if(!Active && !File.Exists(requestPath))return block;
             try
             {
                 if(!Active)
                 {
-                    string text=ReadRequest(PathFor(RequestName));
+                    string text=ReadRequest(requestPath);
                     if(text==startupRequest){Reason="stale_request_at_startup";return block || Active;}
-                    Safe(PathFor(ClaimName));File.Move(PathFor(RequestName),PathFor(ClaimName));used=true;
-                    if(ReadRequest(PathFor(ClaimName))!=text)throw new FormatException("Readiness request changed.");
+                    Safe(claimPath);File.Move(requestPath,claimPath);used=true;
+                    if(ReadRequest(claimPath)!=text)throw new FormatException("Readiness request changed.");
                     Parse(text);start=last=tick;
                     if(tick<0 || tick>Int64.MaxValue-frequency)throw new FormatException("Readiness clock unavailable.");
                     deadline=tick+frequency;next=tick;generation=runtime;Active=true;Status="observing";
                 }
-                string strict=PathFor("rewired-pair-source-request");
-                if(strictActive || File.Exists(strict))
+                if(strictActive || File.Exists(strictPath))
                 {
                     block=true;
-                    if(File.Exists(strict)){Safe(strict);ReadRequest(strict);File.Move(strict,PathFor("pair-ready.strict-conflict"));}
+                    if(File.Exists(strictPath)){Safe(strictPath);ReadRequest(strictPath);File.Move(strictPath,PathFor("pair-ready.strict-conflict"));}
                     Finish("strict_readiness_overlap",utc,tick);return true;
                 }
                 if(!ObserveClock(tick)){Finish("clock_regressed",utc,tick);return block || Active;}
@@ -124,7 +124,7 @@ namespace Ugevr
                 body+="reader_exception: "+ControllerIdentitySnapshot.Scalar(readError)+"\n";
                 long ended=clock();ObserveClock(ended);
                 string entry="---\nread_number: "+number+"\nread_role: "+(number==0?"unqualified_primer":"verification")+"\nqualifies_strict_window: false\nstarted_ticks: "+began+"\nsdk_completed_ticks: "+sdkEnded+"\nserialized_ticks: "+ended+"\nruntime_generation_before: "+generation+"\nruntime_generation_after: "+after+"\ncapture_utc: '"+utc.ToString("o",CultureInfo.InvariantCulture)+"'\n"+body;
-                if(utf8.GetByteCount(entry)>65536)throw new InvalidOperationException("Readiness raw record bound exceeded.");
+                if(StrictUtf8.GetByteCount(entry)>65536)throw new InvalidOperationException("Readiness raw record bound exceeded.");
                 raw.Add(entry);snapshots.Add(sample);
                 if(readError!=null){Finish("reader_or_serialization_exception",utc,ended);return block;}
                 ended=clock();ObserveClock(ended);
@@ -163,17 +163,17 @@ namespace Ugevr
                     if(clockRegressed || last>=deadline || currentGeneration()!=generation){Status="refused";Reason=reason=currentGeneration()!=generation?"runtime_generation_changed":"serialization_deadline_or_clock";}
                 }
                 Func<string> tail=delegate {return "---\nstatus: "+Status+"\nreason: "+ControllerIdentitySnapshot.Scalar(reason)+"\nreads_attempted: "+raw.Count+"\nverification_attempted: "+Math.Max(0,raw.Count-1)+"\nnot_attempted_remainder: "+(MaximumReads-raw.Count)+"\nstrict_windows_consumed: 0\nruntime_generation: "+generation+"\nend_ticks: "+tick+"\nfinished_utc: '"+utc.ToString("o",CultureInfo.InvariantCulture)+"'\n";};
-                byte[] bytes=utf8.GetBytes(headerAndRecords+tail());
+                byte[] bytes=StrictUtf8.GetBytes(headerAndRecords+tail());
                 if(reason=="ready")
                 {
                     long finalClock=clock();ulong finalGeneration=currentGeneration();
                     ObserveClock(finalClock);
                     if(clockRegressed || last>=deadline || finalGeneration!=generation)
-                    {tick=finalClock;Status="refused";Reason=reason=finalGeneration!=generation?"runtime_generation_changed":"serialization_deadline_or_clock";bytes=utf8.GetBytes(headerAndRecords+tail());}
+                    {tick=finalClock;Status="refused";Reason=reason=finalGeneration!=generation?"runtime_generation_changed":"serialization_deadline_or_clock";bytes=StrictUtf8.GetBytes(headerAndRecords+tail());}
                 }
                 if(bytes.Length>MaximumBytes)throw new IOException("Readiness artifact bound exceeded.");
                 Safe(directory);Directory.CreateDirectory(directory);
-                PublishBytes(temporary,PathFor(ResultName),bytes);
+                PublishBytes(temporary,resultPath,bytes);
             }
             catch(Exception error){Status="output_unconfirmed";LastError=Error(error);}
         }
@@ -192,7 +192,7 @@ namespace Ugevr
         string ReadRequest(string path)
         {
             Safe(path);using(var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
-            {var bytes=new byte[257];int total=0,count;while(total<bytes.Length && (count=input.Read(bytes,total,bytes.Length-total))>0)total+=count;if(total>256)throw new FormatException("Readiness request exceeds bound.");return utf8.GetString(bytes,0,total);}
+            {var bytes=new byte[257];int total=0,count;while(total<bytes.Length && (count=input.Read(bytes,total,bytes.Length-total))>0)total+=count;if(total>256)throw new FormatException("Readiness request exceeds bound.");return StrictUtf8.GetString(bytes,0,total);}
         }
         void Parse(string text)
         {
