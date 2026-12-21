@@ -82,6 +82,11 @@ public:
         uint64_t drawCompletionFenceValue,
         const VrsCommandSink* sinkOverride = nullptr) noexcept;
 
+    // Invalidates the eye's cached SRI and uploader texture state when a recorded
+    // upload command list is reset or discarded without submission, ensuring the
+    // next PrepareEye() allocates a fresh COPY_DEST texture with valid barriers.
+    void DiscardPendingEyeUpload(uint32_t eyeIndex) noexcept;
+
     // Returns the last uploaded SRI texture for diagnostics/testing.
     [[nodiscard]] ID3D12Resource* PreparedSri(uint32_t eyeIndex) const noexcept;
 

@@ -172,8 +172,17 @@ bool D3D12FoveatedVrsBridge::PrepareEye(
         return true;
     }
 
+    // If a prior upload for this eye has not yet retired (e.g. its command list
+    // was discarded without submission), drop the uploader's cached texture state
+    // so the retry starts from a fresh COPY_DEST texture with valid barriers.
+    const bool priorUploadUnretired =
+        eyeUploadFence_[eye] != 0 && lastCompletedFence_ < eyeUploadFence_[eye];
+
     // Invalidate before attempting a new upload so any failure never leaves a stale SRI bound.
     InvalidateEye(eye);
+    if (priorUploadUnretired) {
+        uploader_.InvalidateEye(eye);
+    }
 
     FoveationConfig cfg{};
     cfg.preset = preset_;
@@ -216,6 +225,12 @@ bool D3D12FoveatedVrsBridge::ApplyForPass(
 
     // UI/overlay, post-process, motion-vector, and shadow passes ALWAYS force 1x1 full rate.
     return uploader_.ApplyForPass(cmdList5, nullptr, passKind, preset_, 0, sinkOverride);
+}
+
+void D3D12FoveatedVrsBridge::DiscardPendingEyeUpload(uint32_t eyeIndex) noexcept {
+    const uint32_t eye = eyeIndex & 1u;
+    InvalidateEye(eye);
+    uploader_.InvalidateEye(eye);
 }
 
 ID3D12Resource* D3D12FoveatedVrsBridge::PreparedSri(uint32_t eyeIndex) const noexcept {

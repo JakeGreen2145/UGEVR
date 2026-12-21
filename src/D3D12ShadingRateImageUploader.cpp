@@ -276,6 +276,16 @@ bool D3D12ShadingRateImageUploader::ApplyForPass(
     return true;
 }
 
+void D3D12ShadingRateImageUploader::InvalidateEye(uint32_t eyeIndex) noexcept {
+    auto& slot = eyes_[eyeIndex & 1u];
+    slot.texture.Reset();
+    slot.width = 0;
+    slot.height = 0;
+    slot.state = D3D12_RESOURCE_STATE_COPY_DEST;
+    slot.footprint = {};
+    slot.requiredBytes = 0;
+}
+
 size_t D3D12ShadingRateImageUploader::RetireCompleted(uint64_t completedFenceValue) noexcept {
     size_t write = 0;
     for (size_t read = 0; read < inFlightResources_.size(); ++read) {
