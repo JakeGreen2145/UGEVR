@@ -8,15 +8,30 @@ namespace Ugevr
     internal sealed class SingleViewScript
     {
         const string Option = "-ugevrSingleViewScript";
+        static readonly string[] ForbiddenMethods =
+        {
+            "OnEnable", "OnDisable", "OnRenderImage", "OnPreRender",
+            "OnPostRender", "OnRenderObject", "OnWillRenderObject"
+        };
         readonly string name;
         readonly Guid module;
+        readonly Camera.CameraCallback observeCallback;
+        Type validatedType;
         SingleViewScript second;
+        Draw activeDraw;
         bool active, lost;
 
         SingleViewScript(string name, Guid module)
         {
             this.name = name;
             this.module = module;
+            observeCallback = ObserveActive;
+        }
+
+        void ObserveActive(Camera rendering)
+        {
+            var draw = activeDraw;
+            if (draw != null) draw.Observe(rendering);
         }
 
         internal static SingleViewScript Parse(string[] args)
@@ -49,17 +64,19 @@ namespace Ugevr
                 throw new NotSupportedException(Option + " requires one Built-in OpenVR camera without presets, overlay capture or temporal adapters.");
         }
 
-        static void CheckShape(Type type)
+        void CheckShape(Type type)
         {
+            if (validatedType == type) return;
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public |
                                        BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
             var callback = type.GetMethod("OnPreCull", flags);
             if (type.BaseType != typeof(MonoBehaviour) || callback == null || callback.IsGenericMethod ||
                 callback.GetParameters().Length != 0 || callback.ReturnType != typeof(void))
                 throw new NotSupportedException("Expected a direct MonoBehaviour with void OnPreCull().");
-            foreach (string method in new[]{"OnEnable","OnDisable","OnRenderImage","OnPreRender","OnPostRender","OnRenderObject","OnWillRenderObject"})
-                if (type.GetMethod(method, flags) != null)
-                    throw new NotSupportedException("Cannot isolate a camera script that also declares " + method + ".");
+            for (int i = 0; i < ForbiddenMethods.Length; ++i)
+                if (type.GetMethod(ForbiddenMethods[i], flags) != null)
+                    throw new NotSupportedException("Cannot isolate a camera script that also declares " + ForbiddenMethods[i] + ".");
+            validatedType = type;
         }
 
         MonoBehaviour Resolve(MonoBehaviour[] components)
@@ -118,7 +135,8 @@ namespace Ugevr
                     if (changedOther) other.enabled = false;
                 }
                 if (!Matches()) throw new InvalidOperationException("Cannot isolate the camera scripts.");
-                Camera.onPreRender += Observe;
+                owner.activeDraw = this;
+                Camera.onPreRender += owner.observeCallback;
             }
 
             bool Matches()
@@ -130,7 +148,7 @@ namespace Ugevr
                 return true;
             }
 
-            void Observe(Camera rendering)
+            internal void Observe(Camera rendering)
             {
                 if (rendering == null || rendering != camera) return;
                 ++callbacks;
@@ -157,7 +175,11 @@ namespace Ugevr
             {
                 if (disposed) return;
                 disposed = true;
-                Camera.onPreRender -= Observe;
+                if (ReferenceEquals(owner.activeDraw, this))
+                {
+                    owner.activeDraw = null;
+                    Camera.onPreRender -= owner.observeCallback;
+                }
                 try
                 {
                     try { if (owner.second != null) Restore(other, changedOther); }
