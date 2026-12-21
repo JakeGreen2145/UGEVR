@@ -8,9 +8,9 @@ namespace Ugevr
     {
         const int Width = RecenterPanel.Width, Height = RecenterPanel.Height;
         const int Margin = RecenterPanel.Margin, Split = RecenterPanel.Split;
-        static readonly Color32 Background = new Color32(9, 17, 30, 255);
+        static readonly Color32 Background = new Color32(22, 23, 25, 255);
         static readonly Color32 Ink = new Color32(248, 252, 255, 255);
-        static readonly Color32 Accent = new Color32(88, 231, 213, 255);
+        static readonly Color32 Accent = new Color32(255, 164, 104, 255);
         static readonly Color32 Down = new Color32(255, 203, 93, 255);
         Color32[] pixels;
         Texture2D texture;
@@ -55,7 +55,7 @@ namespace Ugevr
             }
             else
             {
-                Button(PanelAction.Recenter, Margin, Split - Margin, "RECENTER", 6, hover, pressed);
+                Button(PanelAction.Recenter, Margin, Split - Margin, "RECENTER VIEW", 4, hover, pressed);
                 Button(PanelAction.Close, Split, Width - Margin, "CLOSE", 4, hover, pressed);
             }
             texture.SetPixels32(pixels);
@@ -98,36 +98,36 @@ namespace Ugevr
             bool hot = hover == action, down = pressed == action;
             int edge = hot ? 5 : 2;
             int width = right - left, height = Height - 2 * Margin;
-            var border = down ? Ink : hot ? Accent : new Color32(84, 110, 134, 255);
-            var fill = down ? Down : hot ? new Color32(14, 77, 87, 255) : new Color32(24, 43, 63, 255);
+            var border = down || hot ? Ink : new Color32(104, 105, 108, 255);
+            var fill = down ? Down : action == PanelAction.Recenter ? Accent : new Color32(43, 44, 47, 255);
             Rect(left, Margin, width, height, border);
             Rect(left + edge, Margin + edge, width - 2 * edge, height - 2 * edge, fill);
 
             int cx = left + width / 2, shift = down ? 4 : 0;
             int cy = Height / 2 - 34 + shift;
-            var icon = down ? Background : hot ? Ink : Accent;
+            var label = down || action == PanelAction.Recenter ? Background : Ink;
             if (action == PanelAction.Recenter)
             {
                 for (int y = -22; y <= 22; ++y)
                     for (int x = -22; x <= 22; ++x)
                     {
                         int r = x*x + y*y;
-                        if (r >= 17*17 && r <= 22*22) Rect(cx + x, cy + y, 1, 1, icon);
+                        if (r >= 17*17 && r <= 22*22) Rect(cx + x, cy + y, 1, 1, label);
                     }
-                Rect(cx - 3, cy - 3, 7, 7, icon);
-                Rect(cx - 28, cy - 2, 16, 5, icon);
-                Rect(cx + 13, cy - 2, 16, 5, icon);
-                Rect(cx - 2, cy - 28, 5, 16, icon);
-                Rect(cx - 2, cy + 13, 5, 16, icon);
+                Rect(cx - 3, cy - 3, 7, 7, label);
+                Rect(cx - 28, cy - 2, 16, 5, label);
+                Rect(cx + 13, cy - 2, 16, 5, label);
+                Rect(cx - 2, cy - 28, 5, 16, label);
+                Rect(cx - 2, cy + 13, 5, 16, label);
             }
             else
                 for (int y = -19; y <= 19; ++y)
                 {
-                    Rect(cx - 4 + y, cy + y, 9, 1, icon);
-                    Rect(cx - 4 - y, cy + y, 9, 1, icon);
+                    Rect(cx - 4 + y, cy + y, 9, 1, label);
+                    Rect(cx - 4 - y, cy + y, 9, 1, label);
                 }
 
-            Label(text, cx, Height / 2 + 32 - 7 * scale / 2 + shift, scale, down ? Background : Ink);
+            Label(text, cx, Height / 2 + 32 - 7 * scale / 2 + shift, scale, label);
         }
 
         void Label(string text, int centerX, int top, int scale, Color32 color)
@@ -145,7 +145,7 @@ namespace Ugevr
         }
 
         // Five bits per scanline, top to bottom. No font asset, canvas or scene dependency.
-        const string Letters = "RECNTLOSFIXDWAPY";
+        const string Letters = "RECNTLOSFIXDWAPYV ";
         static readonly byte[] Glyphs = {
             30, 17, 17, 30, 20, 18, 17, // R
             31, 16, 16, 30, 16, 16, 31, // E
@@ -162,7 +162,9 @@ namespace Ugevr
             17, 17, 17, 21, 21, 21, 10, // W
              4, 10, 17, 31, 17, 17, 17, // A
             30, 17, 17, 30, 16, 16, 16, // P
-            17, 17, 10,  4,  4,  4,  4  // Y
+            17, 17, 10,  4,  4,  4,  4, // Y
+            17, 17, 17, 17, 17, 10,  4, // V
+             0,  0,  0,  0,  0,  0,  0  // Space
         };
 
         public void Dispose()
