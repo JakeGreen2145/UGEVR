@@ -31,7 +31,7 @@ namespace Ugevr
         readonly Host.Issue issueDelegate;
         readonly Host host;
         readonly ColorSpace? scene;
-        CommandBuffer activeCommands;
+        CommandBuffer activeCommands, reusableCommands;
         Texture bootstrap;
         RenderTexture left, right;
         bool active, stopping, released;
@@ -166,17 +166,16 @@ namespace Ugevr
             active = true;
             try
             {
-                using (var commands = new CommandBuffer())
+                if (reusableCommands == null) reusableCommands = new CommandBuffer();
+                else reusableCommands.Clear();
+                activeCommands = reusableCommands;
+                try
                 {
-                    activeCommands = commands;
-                    try
-                    {
-                        var result = RecordFrame(commands, issueDelegate, render);
-                        TickAndExecute(commands, issueDelegate);
-                        return result;
-                    }
-                    finally { activeCommands = null; }
+                    var result = RecordFrame(reusableCommands, issueDelegate, render);
+                    TickAndExecute(reusableCommands, issueDelegate);
+                    return result;
                 }
+                finally { activeCommands = null; }
             }
             catch
             {
@@ -211,6 +210,11 @@ namespace Ugevr
                     finalStatus = status;
                     released = true;
                     bootstrap = left = right = null;
+                    if (reusableCommands != null)
+                    {
+                        reusableCommands.Dispose();
+                        reusableCommands = null;
+                    }
                     return true;
                 }
                 using (var commands = new CommandBuffer())
