@@ -8,9 +8,20 @@ namespace Ugevr
     {
         const string Option = EyeClipLimit.FarOption;
         internal readonly float Meters;
+        readonly Camera.CameraCallback observeCallback;
+        Camera pairCamera;
+        ulong currentPairId;
+        float pairOriginal, pairFar, pairNear;
+        Matrix4x4 pairExpected;
+        bool pairWrote, pairWatching, pairMismatch, pairDisposed = true;
+        int pairCallbacks;
         bool active, lost;
 
-        EyeFarClipLimit(float meters) { Meters = meters; }
+        EyeFarClipLimit(float meters)
+        {
+            Meters = meters;
+            observeCallback = Observe;
+        }
 
         internal static EyeFarClipLimit Parse(string[] args)
         {
@@ -40,120 +51,140 @@ namespace Ugevr
         {
             if (active || lost || camera == null || !ViewmodelPass.BuiltIn)
                 throw new InvalidOperationException(Option + " cannot borrow this scene camera.");
-            var pair = new Pair(this, camera, (float)(Meters * unitsPerMeter));
+            float limit = (float)(Meters * unitsPerMeter);
+            float original = camera.farClipPlane;
+            float nearClip = camera.nearClipPlane;
+            if (!(limit > 0 && limit <= float.MaxValue && original > nearClip &&
+                  original <= float.MaxValue && nearClip > 0))
+                throw new InvalidOperationException("Invalid camera clip range or scaled far limit.");
+            ulong id = ++currentPairId;
+            pairCamera = camera;
+            pairOriginal = original;
+            pairFar = Math.Min(original, limit);
+            pairNear = 0;
+            pairWrote = pairWatching = pairMismatch = pairDisposed = false;
+            pairCallbacks = 0;
             active = true;
-            return pair;
+            return new Pair(this, id);
         }
 
-        internal sealed class Pair : IDisposable
+        void ProjectPair(ulong id, StereoOptics.Eye eye)
+        {
+            if (id != currentPairId || pairDisposed || pairWatching || !ViewmodelPass.BuiltIn)
+                throw new InvalidOperationException("Invalid scene far clip sequence.");
+            CheckFar();
+            if (pairNear == 0) pairNear = pairCamera.nearClipPlane;
+            if (pairCamera.nearClipPlane != pairNear || !(pairNear > 0 && pairNear < pairFar))
+                throw new InvalidOperationException("The eye near plane changed or reaches the far limit.");
+            pairExpected = EyeCameraProjection.Projection(eye, pairNear, pairFar);
+            for (int i = 0; i < 16; ++i)
+                if (float.IsNaN(pairExpected[i]) || float.IsInfinity(pairExpected[i]))
+                    throw new InvalidOperationException("Non-finite capped eye projection.");
+            if (!(pairExpected[2,2] < -1 && pairExpected[2,3] < 0))
+                throw new InvalidOperationException("The eye projection cannot represent a finite far plane.");
+            if (!pairWrote && pairFar < pairOriginal)
+            {
+                pairWrote = true;
+                pairCamera.farClipPlane = pairFar;
+                CheckFar();
+            }
+            pairCamera.projectionMatrix = pairExpected;
+            if (!Matches()) throw new InvalidOperationException("Camera rejected the capped eye projection.");
+            pairCallbacks = 0;
+            pairMismatch = false;
+            Camera.onPreRender += observeCallback;
+            pairWatching = true;
+        }
+
+        void CheckFar()
+        {
+            if (pairCamera != null && pairCamera.farClipPlane == (pairWrote ? pairFar : pairOriginal)) return;
+            lost = true;
+            throw new InvalidOperationException("Scene camera or far clip ownership changed.");
+        }
+
+        bool Matches()
+        {
+            CheckFar();
+            if (pairCamera.nearClipPlane != pairNear) return false;
+            var actual = pairCamera.projectionMatrix;
+            for (int i = 0; i < 16; ++i)
+                if (actual[i] != pairExpected[i]) return false;
+            return true;
+        }
+
+        void Observe(Camera rendering)
+        {
+            if (!pairWatching || rendering != pairCamera || rendering == null) return;
+            ++pairCallbacks;
+            try { pairMismatch |= !Matches(); }
+            catch (Exception) { pairMismatch = true; }
+        }
+
+        void StopWatching()
+        {
+            if (pairWatching) Camera.onPreRender -= observeCallback;
+            pairWatching = false;
+        }
+
+        void VerifyPair(ulong id)
+        {
+            if (id != currentPairId || !pairWatching) throw new InvalidOperationException("No far clip draw to verify.");
+            StopWatching();
+            if (!Matches() || pairCallbacks != 1 || pairMismatch)
+                throw new InvalidOperationException("Eye far clip or projection could not be verified during the scene draw.");
+        }
+
+        void DisposePair(ulong id)
+        {
+            if (pairDisposed || id != currentPairId) return;
+            pairDisposed = true;
+            try
+            {
+                StopWatching();
+                CheckFar();
+                if (!pairWrote || lost) return;
+                pairCamera.farClipPlane = pairOriginal;
+                pairWrote = false;
+                CheckFar();
+            }
+            catch { lost = true; throw; }
+            finally
+            {
+                pairCamera = null;
+                active = false;
+            }
+        }
+
+        internal struct Pair : IDisposable
         {
             readonly EyeFarClipLimit owner;
-            readonly Camera camera;
-            readonly Camera.CameraCallback observeCallback;
-            readonly float original, far;
-            internal float Original { get { return original; } }
-            internal float Effective { get { return far; } }
-            float near;
-            Matrix4x4 expected;
-            bool wrote, watching, mismatch, disposed;
-            int callbacks;
+            readonly ulong id;
 
-            internal Pair(EyeFarClipLimit owner, Camera camera, float limit)
+            internal Pair(EyeFarClipLimit owner, ulong id)
             {
                 this.owner = owner;
-                this.camera = camera;
-                this.observeCallback = Observe;
-                original = camera.farClipPlane;
-                if (!(limit > 0 && limit <= float.MaxValue && original > camera.nearClipPlane &&
-                      original <= float.MaxValue && camera.nearClipPlane > 0))
-                    throw new InvalidOperationException("Invalid camera clip range or scaled far limit.");
-                far = Math.Min(original, limit);
+                this.id = id;
             }
+
+            internal float Original { get { return owner != null && id == owner.currentPairId ? owner.pairOriginal : 0f; } }
+            internal float Effective { get { return owner != null && id == owner.currentPairId ? owner.pairFar : 0f; } }
 
             // The optional near override has already run. Use the same asymmetric
             // projection builder as the default route, including its clip checks.
             internal void Project(StereoOptics.Eye eye)
             {
-                if (disposed || watching || !ViewmodelPass.BuiltIn)
-                    throw new InvalidOperationException("Invalid scene far clip sequence.");
-                CheckFar();
-                if (near == 0) near = camera.nearClipPlane;
-                if (camera.nearClipPlane != near || !(near > 0 && near < far))
-                    throw new InvalidOperationException("The eye near plane changed or reaches the far limit.");
-                expected = EyeCameraProjection.Projection(eye, near, far);
-                for (int i = 0; i < 16; ++i)
-                    if (float.IsNaN(expected[i]) || float.IsInfinity(expected[i]))
-                        throw new InvalidOperationException("Non-finite capped eye projection.");
-                if (!(expected[2,2] < -1 && expected[2,3] < 0))
-                    throw new InvalidOperationException("The eye projection cannot represent a finite far plane.");
-                if (!wrote && far < original)
-                {
-                    wrote = true;
-                    camera.farClipPlane = far;
-                    CheckFar();
-                }
-                camera.projectionMatrix = expected;
-                if (!Matches()) throw new InvalidOperationException("Camera rejected the capped eye projection.");
-                callbacks = 0;
-                mismatch = false;
-                Camera.onPreRender += observeCallback;
-                watching = true;
-            }
-
-            void CheckFar()
-            {
-                if (camera != null && camera.farClipPlane == (wrote ? far : original)) return;
-                owner.lost = true;
-                throw new InvalidOperationException("Scene camera or far clip ownership changed.");
-            }
-
-            bool Matches()
-            {
-                CheckFar();
-                if (camera.nearClipPlane != near) return false;
-                var actual = camera.projectionMatrix;
-                for (int i = 0; i < 16; ++i)
-                    if (actual[i] != expected[i]) return false;
-                return true;
-            }
-
-            void Observe(Camera rendering)
-            {
-                if (rendering != camera || rendering == null) return;
-                ++callbacks;
-                try { mismatch |= !Matches(); }
-                catch (Exception) { mismatch = true; }
-            }
-
-            void StopWatching()
-            {
-                if (watching) Camera.onPreRender -= observeCallback;
-                watching = false;
+                if (owner != null) owner.ProjectPair(id, eye);
             }
 
             internal void Verify()
             {
-                if (!watching) throw new InvalidOperationException("No far clip draw to verify.");
-                StopWatching();
-                if (!Matches() || callbacks != 1 || mismatch)
-                    throw new InvalidOperationException("Eye far clip or projection could not be verified during the scene draw.");
+                if (owner != null) owner.VerifyPair(id);
             }
 
             public void Dispose()
             {
-                if (disposed) return;
-                disposed = true;
-                try
-                {
-                    StopWatching();
-                    CheckFar();
-                    if (!wrote || owner.lost) return;
-                    camera.farClipPlane = original;
-                    wrote = false;
-                    CheckFar();
-                }
-                catch { owner.lost = true; throw; }
-                finally { owner.active = false; }
+                if (owner != null) owner.DisposePair(id);
             }
         }
     }

@@ -72,6 +72,7 @@ public partial class Injector : BaseUnityPlugin
     string renderScale;
     readonly OverlayCanvasScope.RectBuffer overlayRects=new OverlayCanvasScope.RectBuffer();
     readonly CameraState pairCameraState=new CameraState();
+    readonly CameraFieldOfViewScope pairEyeFov=new CameraFieldOfViewScope();
     readonly EyeCaptureWriter captureWriter = new EyeCaptureWriter();
     bool earlyPose,mirrorQueued;
     int poseCompletionWaitMs;
@@ -1584,10 +1585,10 @@ public partial class Injector : BaseUnityPlugin
         using (var restore=pairCameraState.Begin(camera,cameraPoseDetails,cameraTransformRestoration,guardedFailure,useEyeCullingMatrix))
         using (overlays)
         using (eyeView=refineEyeView && pairCaptureEnabled?new EyeView(camera,overlays!=null && overlays.DepthSlice && overlays.UiMask!=0 ? overlayCamera : null,universal==null && highDefinition==null):null)
-        using (var eyeFov=matchEyeFov ? new CameraFieldOfViewScope(camera) : null)
+        using (var eyeFov=matchEyeFov ? pairEyeFov.Begin(camera) : null)
         using (var body=eyeBodyFilter==null?default(EyeBodyFilter.Borrow):eyeBodyFilter.Begin(camera,unitsPerMeter))
         using (var eyeClip=eyeNearClipLimitMeters>0 ? new EyeNearClipScope(camera,eyeNearClipLimitMeters,unitsPerMeter) : default(EyeNearClipScope))
-        using (var farClip=eyeFarClip==null ? null : eyeFarClip.Begin(camera,unitsPerMeter))
+        using (var farClip=eyeFarClip==null ? default(EyeFarClipLimit.Pair) : eyeFarClip.Begin(camera,unitsPerMeter))
         {
             if(guardedFailure!=null)guardedFailure.Bind(restore.CachedLocalRestoration,overlays);
             optics=new StereoOptics(system);
@@ -1637,7 +1638,7 @@ public partial class Injector : BaseUnityPlugin
                 if(rootScope!=null) atTranslationLimit=false;
                 camera.ResetWorldToCameraMatrix();
                 eyeClip.Apply();
-                if(farClip!=null) farClip.Project(eye);
+                if(eyeFarClip!=null) farClip.Project(eye);
                 else camera.projectionMatrix=EyeCameraProjection.Projection(eye,camera.nearClipPlane,camera.farClipPlane,eyeFov);
                 if (disableOcclusionCulling) camera.useOcclusionCulling=false;
                 camera.rect=new Rect(0,0,1,1);
@@ -1720,7 +1721,7 @@ public partial class Injector : BaseUnityPlugin
                         RenderWithOpaqueCapture(camera,overlays);
                     else if(overlays!=null) overlays.RenderGameEye(i);else camera.Render();
                     if(singleViewScript!=null) script.Verify();
-                    if(farClip!=null)
+                    if(eyeFarClip!=null)
                     {
                         farClip.Verify();
                         if(i==1 && !farClipReported)

@@ -61,6 +61,19 @@ static class EyeFarClipChecks
         }, "Finite far plane lost at float precision");
 
         var listener = Camera.onPreRender;
+        {
+            var staleScene = Scene();
+            EyeFarClipLimit.Pair stalePair = default;
+            using (var pair = request.Begin(staleScene, 1)) { stalePair = pair; }
+            using (var pair = request.Begin(staleScene, 1))
+            {
+                stalePair.Dispose();
+                pair.Project(Optics(-1));
+                Camera.onPreRender(staleScene);
+                pair.Verify();
+            }
+            check(staleScene.farClipPlane==80 && Camera.onPreRender==listener, "Stale Pair handle disposal never disturbs the next active borrow");
+        }
         foreach (var scale in new[]{.875, 1.25, 5})
         {
             var expected = scale==.875 ? 17.5f : scale==1.25 ? 25 : 80;

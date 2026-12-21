@@ -9,9 +9,10 @@ namespace Ugevr
     internal sealed class CameraFieldOfViewScope : IDisposable
     {
         static readonly Func<Camera, bool> getUsePhysicalProperties = BindPhysicalGetter();
-        readonly Camera camera;
-        readonly float original;
+        Camera camera;
+        float original;
         float expected;
+        bool active;
 
         static Func<Camera, bool> BindPhysicalGetter()
         {
@@ -21,14 +22,25 @@ namespace Ugevr
             return (Func<Camera, bool>)Delegate.CreateDelegate(typeof(Func<Camera, bool>), getter);
         }
 
+        public CameraFieldOfViewScope() {}
+
         public CameraFieldOfViewScope(Camera camera)
         {
-            this.camera=camera;
-            if(getUsePhysicalProperties!=null && getUsePhysicalProperties(camera))
+            Begin(camera);
+        }
+
+        public CameraFieldOfViewScope Begin(Camera target)
+        {
+            if (active) throw new InvalidOperationException("Nested camera FOV override.");
+            if (getUsePhysicalProperties != null && getUsePhysicalProperties(target))
                 throw new InvalidOperationException("Eye FOV override cannot borrow a physical lens.");
-            original=expected=camera.fieldOfView;
-            if(!(original>0 && original<180))
+            float fov = target.fieldOfView;
+            if (!(fov > 0 && fov < 180))
                 throw new InvalidOperationException("Invalid desktop camera FOV.");
+            camera = target;
+            original = expected = fov;
+            active = true;
+            return this;
         }
 
         public void Apply(EyeFrustum eye)
@@ -47,17 +59,26 @@ namespace Ugevr
 
         void Check()
         {
-            if(camera==null || camera.fieldOfView!=expected)
+            if(!active || camera==null || camera.fieldOfView!=expected)
                 throw new InvalidOperationException("Camera FOV changed outside the eye override.");
         }
 
         public void Dispose()
         {
-            Check();
-            if(expected==original) return;
-            camera.fieldOfView=original;
-            expected=original;
-            Check();
+            if(!active) return;
+            try
+            {
+                Check();
+                if(expected==original) return;
+                camera.fieldOfView=original;
+                expected=original;
+                Check();
+            }
+            finally
+            {
+                active=false;
+                camera=null;
+            }
         }
     }
 }
