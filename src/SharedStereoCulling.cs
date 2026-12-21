@@ -494,9 +494,12 @@ namespace Ugevr
     // culling mask, frame index, or occlusion mode mutates mid-pair.
     public sealed class SharedStereoCullSession
     {
+        public const string OcclusionCullingActiveReason = "OcclusionCullingActive";
+
         int activeFrame = -1;
         int activeCullingMask;
         bool activeOcclusion;
+        bool activeConservativeOcclusion;
         bool pairActive;
         bool leftCullCommitted;
         bool rightConsumed;
@@ -513,11 +516,13 @@ namespace Ugevr
             int frameCount,
             int cullingMask,
             bool useOcclusionCulling,
-            StereoUnionFrustum unionFrustum)
+            StereoUnionFrustum unionFrustum,
+            bool conservativeTwoEyeOcclusionProven = false)
         {
             activeFrame = frameCount;
             activeCullingMask = cullingMask;
             activeOcclusion = useOcclusionCulling;
+            activeConservativeOcclusion = conservativeTwoEyeOcclusionProven;
             activeUnion = unionFrustum;
             pairActive = true;
             leftCullCommitted = false;
@@ -549,6 +554,16 @@ namespace Ugevr
                 Invalidate();
                 Fallbacks++;
                 return new StereoCullDecision(StereoCullAction.FallbackPerEyeCull, 0, "camera_cull_state_mutated");
+            }
+
+            // A widened union frustum proves geometric frustum containment, but single-viewpoint
+            // occlusion culling can still omit objects visible to Left/Right eye parallax around
+            // an occluder. Refuse shared-cull reuse unless conservative two-eye visibility is proven.
+            if (useOcclusionCulling && !activeConservativeOcclusion)
+            {
+                Invalidate();
+                Fallbacks++;
+                return new StereoCullDecision(StereoCullAction.FallbackPerEyeCull, 0, OcclusionCullingActiveReason);
             }
 
             if (eyeIndex == 0)

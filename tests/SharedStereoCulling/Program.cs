@@ -100,24 +100,41 @@ static class Program
 
         var session = new SharedStereoCullSession();
 
-        // Happy path: Left executes union cull, Right reuses it!
-        session.BeginStereoPair(100, -1, true, union);
-        var leftDec = session.AcquireForEye(0, 100, -1, true);
+        // Happy path (occlusion culling off): Left executes union cull, Right reuses it!
+        session.BeginStereoPair(100, -1, false, union);
+        var leftDec = session.AcquireForEye(0, 100, -1, false);
         Assert(leftDec.Action == StereoCullAction.ExecuteUnionCull, "Left executes union cull");
         ulong token = session.CommitLeftEyeCull();
         Assert(token != 0, "Committed cull token nonzero");
 
-        var rightDec = session.AcquireForEye(1, 100, -1, true);
+        var rightDec = session.AcquireForEye(1, 100, -1, false);
         Assert(rightDec.Action == StereoCullAction.ReuseLeftEyeCull && rightDec.CullToken == token,
             "Right eye reuses Left eye's union cull token");
         session.EndStereoPair();
         Assert(session.SharedCullHits == 1 && session.Fallbacks == 0, "1 shared cull hit, 0 fallbacks");
 
+        // Occlusion culling active (without conservative two-eye proof) -> refuse shared cull!
+        session.BeginStereoPair(100, -1, true, union);
+        var occLeft = session.AcquireForEye(0, 100, -1, true);
+        Assert(occLeft.Action == StereoCullAction.FallbackPerEyeCull &&
+               occLeft.FallbackReason == SharedStereoCullSession.OcclusionCullingActiveReason,
+            "Occlusion culling active triggers OcclusionCullingActive per-eye fallback");
+        session.EndStereoPair();
+
+        // Occlusion culling with explicit conservative two-eye proof -> allowed
+        session.BeginStereoPair(100, -1, true, union, conservativeTwoEyeOcclusionProven: true);
+        Assert(session.AcquireForEye(0, 100, -1, true).Action == StereoCullAction.ExecuteUnionCull, "Proven conservative occlusion allows left union cull");
+        ulong occToken = session.CommitLeftEyeCull();
+        var occRight = session.AcquireForEye(1, 100, -1, true);
+        Assert(occRight.Action == StereoCullAction.ReuseLeftEyeCull && occRight.CullToken == occToken,
+            "Proven conservative occlusion allows right reuse");
+        session.EndStereoPair();
+
         // Mid-pair cullingMask mutation -> safe fallback on Right eye
-        session.BeginStereoPair(101, 0xFF, true, union);
-        Assert(session.AcquireForEye(0, 101, 0xFF, true).Action == StereoCullAction.ExecuteUnionCull, "Left ok");
+        session.BeginStereoPair(101, 0xFF, false, union);
+        Assert(session.AcquireForEye(0, 101, 0xFF, false).Action == StereoCullAction.ExecuteUnionCull, "Left ok");
         session.CommitLeftEyeCull();
-        var mutatedRight = session.AcquireForEye(1, 101, 0x0F, true);
+        var mutatedRight = session.AcquireForEye(1, 101, 0x0F, false);
         Assert(mutatedRight.Action == StereoCullAction.FallbackPerEyeCull &&
                mutatedRight.FallbackReason == "camera_cull_state_mutated",
             "Mutated cullingMask triggers safe per-eye fallback");
@@ -146,10 +163,10 @@ static class Program
         {
             var u = StereoUnionFrustumBuilder.Build(leftPose, leftF, rightPose, rightF);
             u.WriteCullingMatrix(cull, view, proj);
-            session.BeginStereoPair(i, -1, true, u);
-            session.AcquireForEye(0, i, -1, true);
+            session.BeginStereoPair(i, -1, false, u);
+            session.AcquireForEye(0, i, -1, false);
             session.CommitLeftEyeCull();
-            session.AcquireForEye(1, i, -1, true);
+            session.AcquireForEye(1, i, -1, false);
             session.EndStereoPair();
         }
 
@@ -158,10 +175,10 @@ static class Program
         {
             var u = StereoUnionFrustumBuilder.Build(leftPose, leftF, rightPose, rightF);
             u.WriteCullingMatrix(cull, view, proj);
-            session.BeginStereoPair(i, -1, true, u);
-            var l = session.AcquireForEye(0, i, -1, true);
+            session.BeginStereoPair(i, -1, false, u);
+            var l = session.AcquireForEye(0, i, -1, false);
             session.CommitLeftEyeCull();
-            var r = session.AcquireForEye(1, i, -1, true);
+            var r = session.AcquireForEye(1, i, -1, false);
             if (l.Action != StereoCullAction.ExecuteUnionCull || r.Action != StereoCullAction.ReuseLeftEyeCull)
                 throw new InvalidOperationException("Unexpected cull decision");
             session.EndStereoPair();
