@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 
 namespace Ugevr
 {
@@ -43,6 +44,7 @@ namespace Ugevr
         public const double DefaultReportIntervalSeconds = 5.0;
 
         static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+        static int pendingAsyncWrites;
 
         readonly double[] samples;
         readonly double[] scratch;
@@ -174,6 +176,52 @@ namespace Ugevr
                 ",\"p99_ms\":" + FormatDecimal(summary.P99Ms) +
                 ",\"sample_count\":" + summary.SampleCount.ToString(CultureInfo.InvariantCulture) +
                 ",\"total_samples\":" + summary.TotalSamples.ToString(CultureInfo.InvariantCulture) + "}";
+        }
+
+        sealed class AsyncWriteWork
+        {
+            public readonly string Path;
+            public readonly FrameTimeSummary Summary;
+            public AsyncWriteWork(string path, FrameTimeSummary summary)
+            {
+                Path = path;
+                Summary = summary;
+            }
+        }
+
+        // Offloads periodic metrics export from the Unity main thread to avoid
+        // synchronous NTFS/AV file-creation stalls (p99 frame-time spikes).
+        public static bool QueueWriteJson(string path, FrameTimeSummary summary)
+        {
+            if (String.IsNullOrEmpty(path)) return false;
+            if (Interlocked.CompareExchange(ref pendingAsyncWrites, 1, 0) != 0) return false;
+            try
+            {
+                if (!ThreadPool.QueueUserWorkItem(RunAsyncWrite, new AsyncWriteWork(path, summary)))
+                {
+                    Interlocked.Exchange(ref pendingAsyncWrites, 0);
+                    return false;
+                }
+                return true;
+            }
+            catch
+            {
+                Interlocked.Exchange(ref pendingAsyncWrites, 0);
+                return false;
+            }
+        }
+
+        static void RunAsyncWrite(object state)
+        {
+            try
+            {
+                var work = (AsyncWriteWork)state;
+                TryWriteJson(work.Path, work.Summary);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref pendingAsyncWrites, 0);
+            }
         }
 
         public static bool TryWriteJson(string path, FrameTimeSummary summary)

@@ -84,6 +84,16 @@ static class Program
             Assert(content.Contains("\"avg_ms\":50.50"), "JSON avg_ms: " + content);
             Assert(content.Contains("\"p99_ms\":99.01"), "JSON p99_ms: " + content);
             Assert(content.Contains("\"sample_count\":100"), "JSON sample_count: " + content);
+
+            // 5. Async queued JSON write offloads periodic I/O from the main thread.
+            string asyncPath = Path.Combine(tmpDir, "frame-time-async.json");
+            Assert(FrameTimeTracker.QueueWriteJson(asyncPath, s), "QueueWriteJson should enqueue");
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (!File.Exists(asyncPath) && DateTime.UtcNow < deadline)
+                System.Threading.Thread.Sleep(10);
+            Assert(File.Exists(asyncPath), "Queued async JSON file should be written");
+            string asyncContent = File.ReadAllText(asyncPath);
+            Assert(asyncContent.Contains("\"avg_ms\":50.50"), "Async JSON avg_ms: " + asyncContent);
         }
         finally
         {
