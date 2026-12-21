@@ -488,7 +488,16 @@ After an interrupted run, a pending journal blocks another run of that game.
 When the game and worker have exited, use the original run name from the
 evidence directory or pending `owner.json`. For example, in a dedicated shell
 run `powershell.exe -NoProfile -File scripts/Restore-SmokeSaves.ps1 -Game Firewatch -Run smoke-<32 lowercase hex digits>`.
-Automatic and manual recovery share a restore check. A pre-launch rollback requires its retained phase marker. Once a launch has been attempted, recovery requires a matching original controller stop receipt and an independent empty player and launcher scope. Keep the disposable tree and journal if either proof is missing.
+Both wrappers and the Python restore command enforce the same check before
+opening the save account. A pre-launch rollback requires its retained marker.
+With an attempted launch or a pre-upgrade run with no marker, recovery requires
+the original controller launch and matching terminal stop receipts plus a fresh
+process census. A missing marker never establishes that launch did not occur.
+
+If a crash interrupted launch before receipt retention, or stop completed before
+its receipt was saved, preserve the disposable tree, original tree, journal,
+and session evidence for separate review. Session state alone cannot supply a
+missing original receipt. Do not reconstruct a marker or fabricate a receipt.
 The recovery script takes the same mutex and refuses an unrelated directory
 or owner. It never merges or deletes save data. If the directory identity
 has changed, preserve both trees for inspection.
