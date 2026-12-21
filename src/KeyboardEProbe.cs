@@ -21,7 +21,12 @@ namespace Ugevr
     public sealed class PublicKeyboardEReader : IKeyboardEReader
     {
         static readonly Guid ExpectedModule=new Guid("eb31f34a-975f-46d1-9e8a-f468772f04b5");
-        readonly PropertyInfo current, eKey, enabled, down, press, release;
+        static readonly MethodInfo BindStaticMethod=typeof(PublicKeyboardEReader).GetMethod("BindStaticGeneric",BindingFlags.Static | BindingFlags.NonPublic);
+        static readonly MethodInfo BindInstanceMethod=typeof(PublicKeyboardEReader).GetMethod("BindInstanceGeneric",BindingFlags.Static | BindingFlags.NonPublic);
+        static readonly MethodInfo BindBoolMethod=typeof(PublicKeyboardEReader).GetMethod("BindBoolGeneric",BindingFlags.Static | BindingFlags.NonPublic);
+        readonly Func<object> current;
+        readonly Func<object,object> eKey;
+        readonly Func<object,bool> enabled, down, press, release;
         readonly string unavailable;
         public string UnavailableReason { get { return unavailable; } }
         PublicKeyboardEReader(string reason) { unavailable=reason; }
@@ -31,15 +36,15 @@ namespace Ugevr
             Type key=assembly.GetType("UnityEngine.InputSystem.Controls.KeyControl",true);
             Type button=assembly.GetType("UnityEngine.InputSystem.Controls.ButtonControl",true);
             Type device=assembly.GetType("UnityEngine.InputSystem.InputDevice",true);
-            current=Getter(keyboard,"current",keyboard,true);
-            eKey=Getter(keyboard,"eKey",key,false);
-            enabled=Getter(device,"enabled",typeof(bool),false);
-            down=Getter(button,"isPressed",typeof(bool),false);
-            press=Getter(button,"wasPressedThisFrame",typeof(bool),false);
-            release=Getter(button,"wasReleasedThisFrame",typeof(bool),false);
+            current=BindStatic(Getter(keyboard,"current",keyboard,true),keyboard);
+            eKey=BindInstance(Getter(keyboard,"eKey",key,false),keyboard,key);
+            enabled=BindBool(Getter(device,"enabled",typeof(bool),false),device);
+            down=BindBool(Getter(button,"isPressed",typeof(bool),false),button);
+            press=BindBool(Getter(button,"wasPressedThisFrame",typeof(bool),false),button);
+            release=BindBool(Getter(button,"wasReleasedThisFrame",typeof(bool),false),button);
             unavailable="";
         }
-        static PropertyInfo Getter(Type type,string name,Type result,bool isStatic)
+        static MethodInfo Getter(Type type,string name,Type result,bool isStatic)
         {
             PropertyInfo property=type.GetProperty(name,BindingFlags.Public | BindingFlags.DeclaredOnly | (isStatic?BindingFlags.Static:BindingFlags.Instance));
             if (property==null || property.PropertyType!=result || property.GetIndexParameters().Length!=0)
@@ -47,8 +52,20 @@ namespace Ugevr
             MethodInfo getter=property.GetGetMethod(false);
             if (getter==null || getter.IsStatic!=isStatic || getter.IsVirtual)
                 throw new InvalidOperationException("Unexpected public InputSystem getter shape.");
-            return property;
+            return getter;
         }
+        static Func<object> BindStatic(MethodInfo getter,Type resultType)
+        {return (Func<object>)BindStaticMethod.MakeGenericMethod(resultType).Invoke(null,new object[]{getter});}
+        static Func<object> BindStaticGeneric<TResult>(MethodInfo getter) where TResult : class
+        {var typed=(Func<TResult>)Delegate.CreateDelegate(typeof(Func<TResult>),getter);return delegate { return typed(); };}
+        static Func<object,object> BindInstance(MethodInfo getter,Type instanceType,Type resultType)
+        {return (Func<object,object>)BindInstanceMethod.MakeGenericMethod(instanceType,resultType).Invoke(null,new object[]{getter});}
+        static Func<object,object> BindInstanceGeneric<TInstance,TResult>(MethodInfo getter) where TResult : class
+        {var typed=(Func<TInstance,TResult>)Delegate.CreateDelegate(typeof(Func<TInstance,TResult>),getter);return delegate(object target) { return typed((TInstance)target); };}
+        static Func<object,bool> BindBool(MethodInfo getter,Type instanceType)
+        {return (Func<object,bool>)BindBoolMethod.MakeGenericMethod(instanceType).Invoke(null,new object[]{getter});}
+        static Func<object,bool> BindBoolGeneric<TInstance>(MethodInfo getter)
+        {var typed=(Func<TInstance,bool>)Delegate.CreateDelegate(typeof(Func<TInstance,bool>),getter);return delegate(object target) { return typed((TInstance)target); };}
         public static bool MatchesIdentity(AssemblyName name,Guid module)
         {
             byte[] token=name.GetPublicKeyToken();
@@ -73,16 +90,16 @@ namespace Ugevr
         {
             KeyboardESample sample=new KeyboardESample();
             if (unavailable.Length!=0) return sample;
-            object keyboard=current.GetValue(null,null);
+            object keyboard=current();
             if (keyboard==null) return sample;
             sample.DevicePresent=true;
-            sample.DeviceEnabled=(bool)enabled.GetValue(keyboard,null);
+            sample.DeviceEnabled=enabled(keyboard);
             if (!sample.DeviceEnabled) return sample;
-            object key=eKey.GetValue(keyboard,null);
+            object key=eKey(keyboard);
             if (key==null) return sample;
-            sample.Down=(bool)down.GetValue(key,null);
-            sample.Press=(bool)press.GetValue(key,null);
-            sample.Release=(bool)release.GetValue(key,null);
+            sample.Down=down(key);
+            sample.Press=press(key);
+            sample.Release=release(key);
             return sample;
         }
     }
