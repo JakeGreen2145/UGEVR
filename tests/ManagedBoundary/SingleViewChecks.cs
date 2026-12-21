@@ -72,10 +72,10 @@ static class SingleViewChecks
                 for (int eye=0; eye<2; ++eye)
                 {
                     scene.projectionMatrix = Matrix4x4.Frustum(-3-eye,5-eye,-3,3,1,30);
-                    using (var draw=request?.Begin(scene))
+                    using (var draw=request==null?default(SingleViewScript.Draw):request.Begin(scene))
                     {
                         scene.Render();
-                        draw?.Verify();
+                        if (request!=null) draw.Verify();
                     }
                     int draws = 3*(tick-1)+2+eye;
                     int integrated = isolateParticles ? elapsed : 3*elapsed-(1-eye)*delta;
@@ -158,10 +158,10 @@ static class SingleViewChecks
         foreach (int side in new[]{-1,1})
         {
             scene.projectionMatrix = Matrix4x4.Frustum(-4+side,4+side,-3,3,1,30);
-            using (var draw = enabled ? repair.Begin(scene) : null)
+            using (var draw = enabled ? repair.Begin(scene) : default(SingleViewScript.Draw))
             {
                 scene.Render();
-                draw?.Verify();
+                if (enabled) draw.Verify();
             }
             check(observed==(enabled ? side*.25f : 0),"Both asymmetric views collapse without repair and survive with it");
             check(script.enabled && effect.enabled && other.enabled && Camera.onPreRender==listener,
@@ -176,9 +176,18 @@ static class SingleViewChecks
         scene.Render();
         check(observed==0 && script.Calls==3 && effect.Calls==5,"Desktop lens runs again without the remedy");
         script.enabled=false;
-        using (var draw=repair.Begin(scene)) { scene.Render(); draw.Verify(); }
+        SingleViewScript.Draw staleDraw;
+        using (var draw=repair.Begin(scene)) { staleDraw=draw; scene.Render(); draw.Verify(); }
         check(!script.enabled,"Preserve an already disabled writer");
         script.enabled=true;
+        using (var draw=repair.Begin(scene))
+        {
+            staleDraw.Dispose();
+            check(!script.enabled,"Disposing a stale Draw handle never ends or disturbs the next active borrow");
+            scene.Render();
+            draw.Verify();
+        }
+        check(script.enabled && Camera.onPreRender==listener,"Active draw completes and restores cleanly after stale handle dispose");
         using (var draw=repair.Begin(scene))
         {
             script.enabled=true;
