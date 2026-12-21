@@ -1,10 +1,31 @@
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
-from diagnostics.UnityDirectSimulator.run_observed import PREFIX, verify
+from diagnostics.UnityDirectSimulator.run_observed import PREFIX, ordinary_binary, reap_children, verify
 
 
 class ReplayTest(unittest.TestCase):
+    def test_hardlinked_runtime_refused_before_launch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            original = Path(directory) / "runtime.dll"
+            original.write_bytes(b"rt")
+            ordinary_binary(original)
+            os.link(original, original.with_suffix(".alias"))
+            with self.assertRaisesRegex(ValueError, "single-link"):
+                ordinary_binary(original)
+
+    def test_reap_original_child_even_when_its_work_is_held(self):
+        child = subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(30)"])
+        rows = reap_children([child])
+        self.assertTrue(rows[0]["terminated"])
+        self.assertEqual(rows[0]["pid"], child.pid)
+        self.assertIsNotNone(child.poll())
+
     def test_two_generations_and_mismatched_observer_refusal(self):
         log = [PREFIX + "host=Unity2019.4.31f1 backend=Mono pipeline=Built-in api=D3D11"]
         observers = []
