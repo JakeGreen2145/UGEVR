@@ -144,6 +144,20 @@ XrResult Actions::Read(ActionPair& pair) noexcept {
     XrActiveActionSet active{set, XR_NULL_PATH};
     XrActionsSyncInfo info{XR_TYPE_ACTIONS_SYNC_INFO, nullptr, 1, &active};
     XR_INPUT(sync(session, &info));
+    if (scope == ActionScope::RightTrigger) {
+        XrActionStateGetInfo query{XR_TYPE_ACTION_STATE_GET_INFO, nullptr, actions[Trigger], users[1]};
+        XrActionStateFloat trigger{XR_TYPE_ACTION_STATE_FLOAT};
+        XR_INPUT(scalar(session, &query, &trigger));
+        if (!trigger.isActive) return XR_SESSION_NOT_FOCUSED;
+        if (!(trigger.currentState >= 0 && trigger.currentState <= 1)) {
+            Reset(InputState::Invalid);
+            return XR_SUCCESS;
+        }
+        pair.hands[1].trigger = trigger.currentState;
+        state = InputState::Active;
+        Notify(&pair);
+        return XR_SUCCESS;
+    }
     for (int h = 0; h < 2; ++h) {
         XrInteractionProfileState selected{XR_TYPE_INTERACTION_PROFILE_STATE};
         XR_INPUT(profile(session, users[h], &selected));

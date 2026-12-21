@@ -1,6 +1,7 @@
 {
   "jsonid": "input_profile",
   "controller_type": "unityvrtest",
+  "compatibility_mode_controller_type": "oculus_touch",
   "device_class": "TrackedDeviceClass_Controller",
   "resource_root": "unityvrtest",
   "driver_name": "unityvrtest",

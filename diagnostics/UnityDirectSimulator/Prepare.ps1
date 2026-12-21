@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Root,
       [switch]$Il2Cpp,
       [switch]$Srp,
+      [switch]$MonoSrp,
       [string]$EditorPath,
       [string]$EditorRoot,
       [string]$SdkVersion)
@@ -13,7 +14,8 @@ if ([IO.Path]::GetTempPath() -notmatch '^X:\\' -or (Get-PSDrive C).Free -lt 10GB
 }
 $toolchain = $null
 if ($EditorRoot -and $Il2Cpp) { throw 'Precompiled managed assemblies are Mono-only' }
-if ($Srp -and !$Il2Cpp) { throw 'Direct SRP is an IL2CPP-only fixture' }
+if ($MonoSrp -and (!$Srp -or $Il2Cpp -or $EditorRoot)) { throw 'Expected source-staged Mono SRP' }
+if ($Srp -and !$Il2Cpp -and !$MonoSrp) { throw 'Bind the SRP scripting backend' }
 if ($Il2Cpp) {
     if (!$EditorPath -or !$SdkVersion) { throw 'Bind exact AOT editor and Windows SDK' }
     $toolchain = & "$repo/scripts/Test-WindowsAotToolchain.ps1" -EditorPath $EditorPath | ConvertFrom-Json
@@ -25,7 +27,7 @@ $null = New-Item -ItemType Directory -Path "$path/Assets/Editor","$path/Assets/P
     "$path/Packages","$path/ProjectSettings","$path/native-build"
 '{"dependencies":{}}' | Set-Content -Encoding ASCII "$path/Packages/manifest.json"
 'm_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ASCII "$path/ProjectSettings/ProjectVersion.txt"
-$builder = if ($Il2Cpp) { 'BuildDirectIl2Cpp' } else { 'BuildDirectSimulator' }
+$builder = if ($Il2Cpp -or $MonoSrp) { 'BuildDirectIl2Cpp' } else { 'BuildDirectSimulator' }
 if ($EditorRoot) {
     $data = Join-Path $EditorRoot 'Data'
     $framework = Join-Path $data 'MonoBleedingEdge/lib/mono/4.7.1-api'
@@ -46,10 +48,11 @@ if ($EditorRoot) {
 $symbols = 'ENABLE_IL2CPP,UNITY_STANDALONE_WIN'
 if ($Srp) {
     Copy-Item -LiteralPath "$PSScriptRoot/DirectSrpEyes.cs","$PSScriptRoot/../UnityIl2CppOpenVr/SrpEyePass.cs" -Destination "$path/Assets"
-    '-define:UGEVR_DIRECT_SRP' | Set-Content -Encoding ASCII "$path/Assets/csc.rsp"
+    $rsp = if ($MonoSrp) { '-define:UGEVR_DIRECT_SRP,UGEVR_STEAMXR_MONO_SRP' } else { '-define:UGEVR_DIRECT_SRP' }
+    $rsp | Set-Content -Encoding ASCII "$path/Assets/csc.rsp"
     $symbols += ',UGEVR_DIRECT_SRP'
 }
-$sources = 'OpenXRD3D11Transfer','OpenXRFrame','OpenXRD3D11Frame','OpenXRD3D11Session','OpenXRD3D11Instance' |
+$sources = 'OpenXRActions','OpenXRD3D11Transfer','OpenXRFrame','OpenXRD3D11Frame','OpenXRD3D11Session','OpenXRD3D11Instance' |
     ForEach-Object { "$repo/src/$_.cpp" }
 $oldInclude, $oldLib = $env:INCLUDE, $env:LIB
 Push-Location -LiteralPath "$path/native-build"
@@ -90,5 +93,5 @@ foreach ($folder in 'Assets','Packages','ProjectSettings') {
     compilerSha256 = (Get-FileHash -LiteralPath $tools.Compiler).Hash
     source = (& git -C $repo rev-parse HEAD); sourceDirty = [bool](& git -C $repo status --porcelain)
     executeMethod = if ($Srp) { $null } else { "$builder.Build" }
-    directSrp = [bool]$Srp; runtimeAuthorized = $false
+    directSrp = [bool]$Srp; directMonoSrp = [bool]$MonoSrp; runtimeAuthorized = $false
 } | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 "$path/build-inputs.json"

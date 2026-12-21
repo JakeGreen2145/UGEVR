@@ -97,3 +97,20 @@ python tools/gpu_run.py --repo <checkout> --kind simulated --game-dir <Player-di
 Metrics join ten original frame keys across both processes and require both
 drains. The player checks stereoscopic geometry and the observer checks
 distinct full-eye bytes. The replay reports component evidence only.
+
+## Standard SteamXR Built-in fixture
+
+The Mono Built-in player accepts the explicit `-ugevr-steamxr-compound`
+entry followed by an absolute X-drive copy of Valve's `openxr_loader.dll`.
+It validates the loader bytes, exact child-only installed SteamVR manifest,
+and private `VR_*` simulator scope. The host opens the standard loader entry
+points and submits swapchain projections. The player uses runtime-located
+views to project world-anchored fiducials and the recenter HUD, and records
+frame-matched right-hand actions. Its bounded pose and hand commands require
+a fresh simulator scope with private pose commands and simulated hands.
+
+The final metrics use deltas between OpenXR predicted display times. They
+describe predicted display cadence. The player reports native graph cleanup
+and sets `stereoMirrorVerified=false`. A matrix pass requires compositor
+pixels joined to the original SteamXR projection and separate runtime Job
+cleanup. The fixture has no collector for that join yet.

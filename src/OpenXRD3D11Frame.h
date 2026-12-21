@@ -33,6 +33,7 @@ struct RunningStereo {
     SceneColor fallback = SceneColor::Exact;
     XrSwapchain depth{};
     uint32_t width = 0, height = 0;
+    bool runtimeSharedColorCopy = false;
 };
 
 struct DepthPair {

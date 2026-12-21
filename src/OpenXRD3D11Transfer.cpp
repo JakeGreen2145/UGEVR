@@ -211,9 +211,36 @@ bool MatchesStorage(DXGI_FORMAT storage, DXGI_FORMAT negotiated) noexcept {
     return storage == negotiated || storage == (rgba ? DXGI_FORMAT_R8G8B8A8_TYPELESS : DXGI_FORMAT_B8G8R8A8_TYPELESS);
 }
 
+namespace {
+constexpr bool CopyLayout(const D3D11_TEXTURE2D_DESC& desc, bool target, bool runtimeSharedColorCopy) noexcept {
+    if (desc.ArraySize != (target ? 2u : 1u) || desc.MipLevels != 1 ||
+        desc.Usage != D3D11_USAGE_DEFAULT || desc.CPUAccessFlags != 0)
+        return false;
+    if (!target || !runtimeSharedColorCopy)
+        return (desc.BindFlags & D3D11_BIND_RENDER_TARGET) && desc.MiscFlags == 0;
+    // The waited runtime image is already on the session device. This copy
+    // creates no views and imports no handles; XR wait/release bracket access.
+    constexpr UINT sharedStorage = D3D11_RESOURCE_MISC_SHARED |
+        D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+    return (desc.MiscFlags & ~sharedStorage) == 0;
+}
+
+constexpr D3D11_TEXTURE2D_DESC sharedTarget{32, 32, 1, 2, DXGI_FORMAT_R8G8B8A8_TYPELESS,
+    {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0,
+    D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX | D3D11_RESOURCE_MISC_SHARED_NTHANDLE};
+static_assert(CopyLayout(sharedTarget, true, true));
+static_assert(!CopyLayout(sharedTarget, true, false));
+static_assert(!CopyLayout(sharedTarget, false, true));
+static_assert([] {
+    auto invalid = sharedTarget;
+    invalid.MiscFlags |= D3D11_RESOURCE_MISC_TEXTURECUBE;
+    return !CopyLayout(invalid, true, true);
+}());
+}
+
 TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* left,
     ID3D11Texture2D* right, ID3D11Texture2D* waitedImage, EyeEncoding encoding,
-    DXGI_FORMAT negotiated, SrgbTransfer* conversion) noexcept {
+    DXGI_FORMAT negotiated, SrgbTransfer* conversion, bool runtimeSharedColorCopy) noexcept {
     if (!sessionDevice || !left || !right || !waitedImage)
         return TransferResult::MissingInput;
     if (left == right || left == waitedImage || right == waitedImage)
@@ -236,9 +263,8 @@ TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* lef
 
         D3D11_TEXTURE2D_DESC desc{};
         texture->GetDesc(&desc);
-        if (desc.ArraySize != (texture == waitedImage ? 2u : 1u) || desc.MipLevels != 1 ||
-            desc.Usage != D3D11_USAGE_DEFAULT || !(desc.BindFlags & D3D11_BIND_RENDER_TARGET) ||
-            desc.CPUAccessFlags != 0 || desc.MiscFlags != 0)
+        if (!CopyLayout(desc, texture == waitedImage, runtimeSharedColorCopy && !conversion &&
+                        encoding == EyeEncoding::Typed && negotiated != DXGI_FORMAT_UNKNOWN))
             return TransferResult::UnsupportedLayout;
         if (desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality != 0)
             return TransferResult::UnsupportedSamples;
@@ -255,6 +281,11 @@ TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* lef
                 return TransferResult::UnsupportedLayout;
             if (texture == left) leftFormat = desc.Format;
             if (desc.Format != leftFormat) return TransferResult::FormatMismatch;
+        } else if (runtimeSharedColorCopy && negotiated != DXGI_FORMAT_UNKNOWN &&
+                   MatchesStorage(desc.Format, negotiated)) {
+            // SteamXR SRP validates the actual typed Unity view before putting
+            // its texture into custody; the allocation may be typeless.
+            desc.Format = negotiated;
         } else if (!SupportedColor(desc.Format)) {
             return TransferResult::UnsupportedFormat;
         }
