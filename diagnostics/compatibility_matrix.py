@@ -3,10 +3,12 @@ import argparse
 import itertools
 import json
 import re
+import subprocess
 from pathlib import Path, PureWindowsPath
 
 import yaml
 
+from . import il2cpp_openvr_stack_evidence
 from .injected_stack import verify
 from .stack_inventory_proof import verify as verify_inventory
 from .run_smoke import package_identity, verify_restored_payload
@@ -145,37 +147,52 @@ def _revalidate(cells, candidate):
                 simulatorOnlyQualified=any(item["simulatorOnlyQualified"] for item in comparisons))
 
 
-def inventory(inputs, candidate=None):
+def inventory(inputs, candidate=None, *, il2cpp_stacks=()):
     if candidate is not None:
         _validate_candidate(candidate)
-    rows = []
+    groups = {}
     seen = set()
     for base, package in inputs:
         require(base.name not in seen, "Duplicate stack run")
         seen.add(base.name)
-        rows.append(replay(base, package))
+        row = replay(base, package)
+        groups.setdefault(("Mono", row["pipeline"], "OpenVR", "D3D11"), []).append(row)
+    for pipeline, directory, digest in il2cpp_stacks:
+        require(pipeline in CELL["pipeline"] and re.fullmatch("[0-9a-f]{64}", digest),
+                "Expected pipeline and independent IL2CPP receipt SHA256")
+        require(digest not in seen, "Duplicate IL2CPP receipt")
+        seen.add(digest)
+        result = il2cpp_openvr_stack_evidence.replay(
+            Path(directory), receipt_sha256=digest, pipeline=pipeline)
+        key = ("IL2CPP", pipeline, "OpenVR", "D3D11")
+        require(tuple(result[k] for k in CELL) == key and result["simulatorOnlyQualified"] is True,
+                "Unexpected IL2CPP replay route or qualification")
+        groups.setdefault(key, []).append(dict(result, run=digest, receiptSha256=digest))
     cells = []
-    for backend, pipeline, runtime, api in itertools.product(*CELL.values()):
-        runs = [row for row in rows if row["pipeline"] == pipeline and
-                (backend, runtime, api) == ("Mono", "OpenVR", "D3D11")]
-        cells.append(dict(backend=backend, pipeline=pipeline, runtime=runtime, graphics=api,
+    for key in itertools.product(*CELL.values()):
+        runs = groups.get(key, [])
+        cells.append(dict(zip(CELL, key),
                           evidence="controlled-replay" if runs else "unverified", runs=runs,
                           simulatorOnlyQualified=any(r.get("simulatorOnlyQualified") is True for r in runs)))
     report = dict(scope="controlled stack replay only", cells=cells)
     if candidate is not None:
-        report["revalidation"] = _revalidate(cells, candidate)
+        # Packaged Injector candidates have no identity equivalent in the authored AOT fixture.
+        report["revalidation"] = _revalidate([cell for cell in cells if cell["backend"] == "Mono"], candidate)
     return report
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stack", nargs=2, type=Path, action="append", metavar=("RUN_DIR", "PACKAGE_DIR"))
+    parser.add_argument("--il2cpp-stack", nargs=3, action="append", default=[],
+                        metavar=("PIPELINE", "AUDIT_DIR", "RECEIPT_SHA256"),
+                        help="Replay one authored D3D11 OpenVR run with its independently retained digest")
     parser.add_argument("--candidate", type=Path, help="Compare a local stack identity YAML or JSON file")
     args = parser.parse_args()
-    if not args.stack and not args.candidate:
-        parser.error("provide --stack or --candidate")
+    if not args.stack and not args.il2cpp_stack and not args.candidate:
+        parser.error("provide --stack, --il2cpp-stack or --candidate")
     try:
         candidate = read_candidate(args.candidate) if args.candidate else None
-        print(json.dumps(inventory(args.stack or [], candidate), indent=2))
-    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as exc:
+        print(json.dumps(inventory(args.stack or [], candidate, il2cpp_stacks=args.il2cpp_stack), indent=2))
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, yaml.YAMLError) as exc:
         parser.error(str(exc))

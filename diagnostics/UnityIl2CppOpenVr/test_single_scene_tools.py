@@ -1,0 +1,208 @@
+"""Offline checks for the portable single-Scene gates and scoped capture cleanup."""
+from pathlib import Path
+from types import SimpleNamespace
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import scene_capture
+import single_scene
+
+
+class SceneProfileTest(unittest.TestCase):
+    def test_inventory_reader_layout_before_runtime_access(self):
+        scope = Path("X:/private") / ("openvr-" + "a0" * 16)
+
+        def packet(base):
+            return dict(scope=str(base), settings=str(base / "config/steamvr.vrsettings"),
+                        logDirectory=str(base / "logs"), externalDriverDirectories=["X:/hmd/driver"])
+
+        valid = packet(scope)
+        self.assertEqual(single_scene.inventory_paths(valid), (
+            scope / "config", scope / "logs/vrserver.txt", Path("X:/hmd/driver/bin/win64/driver_unityvrtest.dll")))
+        invalid = [packet(scope.with_name(name)) for name in (
+            "openvr-mono-scene-41748f56-r2", "openvr-integrated-a5cdfc5d", scope.name.upper(),
+            scope.name[:-1], scope.name + "0", "openvr-" + "g"*32)]
+        invalid.extend([dict(valid, settings=str(scope / "other/steamvr.vrsettings")),
+                        dict(valid, settings=valid["settings"].upper()),
+                        dict(valid, logDirectory="X:/other/logs"),
+                        dict(valid, externalDriverDirectories=["X:/hmd/other"])])
+        for item in invalid:
+            with self.subTest(item=item), patch.object(single_scene, "check_space"), patch.object(
+                    single_scene, "exact_x") as access, self.assertRaisesRegex(RuntimeError, "private openvr"):
+                single_scene.static_inputs(item, fresh=True)
+            access.assert_not_called()
+
+
+    def check_profile(self, profile):
+        exe, graphics, flag, bridge = single_scene.SCENE_PROFILES[profile]
+        runtime = Path("X:/runtime")
+        player = Path("X:/project/Player") / exe
+        audit = Path("X:/audit")
+        nonce = "1" * 32
+        app_key = "system.generated." + exe.lower()
+        api = player.parent / "Il2CppOpenVr_Data/Plugins/x86_64/openvr_api.dll"
+        launch = dict(sceneProfile=profile, appKey=app_key, nonce=nonce,
+                      playerArgv=[str(player), graphics, "-screen-fullscreen", "0", "-screen-width", "640",
+                                  "-screen-height", "480", "-logFile", str(audit / "player.log"),
+                                  flag, "-ugevr-openvr-nonce", nonce])
+        manifest = {bridge: "a" * 64}
+        if profile == "il2cpp-d3d11":
+            manifest[api.relative_to(player.parent).as_posix()] = "a" * 64
+        else:
+            api = runtime / "bin/win64/openvr_api.dll"
+            launch["runtimeApi"] = dict(path=str(api), sha256="a" * 64)
+        packet = dict(fixtureExecutableName=exe, fixtureAppKey=app_key, checkedCore={
+            "client": dict(path=str(runtime / "bin/vrclient_x64.dll"), sha256="a" * 64)})
+        if profile == "mono-d3d12":
+            packet["proposedSceneApi"] = launch["runtimeApi"]
+        with patch.object(single_scene, "exact_x", side_effect=Path), patch.object(
+                single_scene, "file_sha", return_value="a" * 64):
+            scene, modules = single_scene.validate_scene(packet, runtime, launch, player, audit, manifest)
+            self.assertEqual(scene["playerArgv"], launch["playerArgv"])
+            self.assertEqual(modules["openvr_api.dll"][0], api)
+            wrong = dict(launch, appKey="system.generated.unrelated.exe")
+            with self.assertRaisesRegex(RuntimeError, "AppKey"):
+                single_scene.validate_scene(packet, runtime, wrong, player, audit, manifest)
+            with self.assertRaisesRegex(RuntimeError, "literal argv"):
+                sibling = dict(launch, playerArgv=[*launch["playerArgv"], "-ugevr-background"])
+                single_scene.validate_scene(packet, runtime, sibling, player, audit, manifest)
+            if profile == "mono-d3d12":
+                with self.assertRaisesRegex(RuntimeError, "absolute approved"):
+                    single_scene.validate_scene(packet, runtime, launch, player, audit,
+                                                dict(manifest, **{"rogue/openvr_api.dll": "a" * 64}))
+
+    def test_d3d11_and_d3d12_keep_different_loaders(self):
+        self.check_profile("il2cpp-d3d11")
+        self.check_profile("mono-d3d12")
+
+
+class BuildBindingTest(unittest.TestCase):
+    def test_mono_editor_cwd_supplies_project_and_audit_holds_editor_log(self):
+        project = Path("X:/stage")
+        log = Path("X:/stage-audit/editor.log")
+        player = project / "Player/D3D12OpenVRFixture.exe"
+        editor = dict(cwd=str(project), argv=["Unity.exe", "-logFile", str(log)],
+                      rootSeconds=1800, drainSeconds=630)
+        packet = dict(editor=editor, source="source")
+        launch = dict(buildInputs=str(project / "build-inputs.json"), editorLog=str(log))
+        package = dict(source="source", inputs="a" * 64, editorLog="a" * 64)
+        job = dict(schema="ugevr.job_phase_receipt.v1", argv=editor["argv"], cwd=str(project),
+                   root_image="Unity.exe", timeout_seconds=1800, drain_grace_seconds=630,
+                   exit_code=0, root_pid=1, root_in_private_job=True, drained_cleanly=True,
+                   clean_pass=True, timed_out=False, terminated_on_timeout=False, terminated_stragglers=False,
+                   job_final=dict(active=0, total=2, terminated=0, pids=[]),
+                   started_at="2026-01-01T00:00:00+00:00", finished_at="2026-01-01T00:00:01+00:00")
+        with patch.object(single_scene, "file_sha", return_value="a" * 64), \
+                patch.object(single_scene, "exact_x", side_effect=Path):
+            single_scene.validate_build(launch, packet, job, package, player)
+            with self.assertRaisesRegex(RuntimeError, "approved build-only"):
+                single_scene.validate_build(dict(launch, editorLog="X:/unbound.log"), packet, job, package, player)
+            with self.assertRaisesRegex(RuntimeError, "natural completion"):
+                single_scene.validate_build(launch, packet, dict(job, clean_pass=False), package, player)
+            with self.assertRaisesRegex(RuntimeError, "natural completion"):
+                conflicting = dict(packet, editor=dict(editor, naturalDrainSeconds=1))
+                single_scene.validate_build(launch, conflicting, job, package, player)
+
+
+class CapturePolicyTest(unittest.TestCase):
+    def test_scope_names_are_route_specific(self):
+        scene_capture.accepted_names("il2cpp-d3d11", {"1-4-L.bmp-submitted.bmp": {}})
+        scene_capture.accepted_names("mono-d3d12", {"left.rgba": {}})
+        for profile, name in (("il2cpp-d3d11", "../1-4-L.bmp"),
+                              ("mono-d3d12", "scene.json"), ("mono-d3d12", "1-4-L.bmp")):
+            with self.subTest(profile=profile, name=name), self.assertRaises(RuntimeError):
+                scene_capture.accepted_names(profile, {name: {}})
+
+    def test_rejects_changed_capture_map_before_deletion(self):
+        disposition = {"eyes": {"left.rgba": {"sha256": "a" * 64}}}
+        forged = {"dispositionSha256": "b" * 64, "eyes": {"left.rgba": {"sha256": "c" * 64}}}
+        with patch.object(scene_capture, "original_inputs"), patch.object(scene_capture, "read_original_log"), \
+                patch.object(scene_capture, "read_pin", return_value=forged), \
+                patch.object(scene_capture, "capture_identity") as identify:
+            with self.assertRaisesRegex(RuntimeError, "capture identities"):
+                scene_capture.cleanup(Path("X:/audit"), disposition, "b" * 64, "d" * 64, verify_removed=False)
+            identify.assert_not_called()
+
+    def test_d3d12_same_client_requires_both_original_tags_and_submits(self):
+        scene = dict(generation=1, frame=17, revision=1, present=10, width=6, height=4, pid=9,
+                     priorPresent=8, afterCopies=10, afterRead=10, openingQpc=1, closingQpc=2,
+                     qpcFrequency=1000, processCreated=123, leftFormat=28, rightFormat=87,
+                     independentAssociation=False, consumerRetired=False)
+        player = {"root_pid": 9, "root_created_filetime": 123}
+        nonce = "0" * 32
+        prefix = f"UGEVR_D3D12_SCENE submit nonce={nonce} generation=1 frame="
+        log = "\n".join([f"{prefix}{frame} revision=1 status=Submitted transfer=Complete left=0 right=0"
+                         for frame in (16, 17)] +
+                        ["UGEVR_D3D12_FIXTURE SCENE_MIRROR_CAPTURED same-client only; consumer retirement unverified"])
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            raw = {}
+            for eye, name in enumerate(("left.rgba", "right.rgba")):
+                payload = bytearray(96)
+                for band in range(3):
+                    offset = (12 + 2 * band + 1) * 4
+                    pixel = (1, 255, 19 - band, 255) if eye else (255, 1, 17 + band, 255)
+                    payload[offset:offset + 4] = bytes(pixel)
+                (directory / name).write_bytes(payload)
+                raw[name] = scene_capture.capture_identity(directory / name)
+            capture = scene_capture.scene_diagnostic(scene, log, player, raw, directory, nonce)
+            self.assertTrue(capture["sameClientDiagnosticOnly"])
+            with self.assertRaisesRegex(RuntimeError, "did not complete"):
+                scene_capture.scene_diagnostic(scene, "UGEVR_D3D12_FIXTURE SCENE_SUBMIT_ONLY mirror refused",
+                                               player, raw, directory, nonce)
+            with self.assertRaisesRegex(RuntimeError, "complete same-client"):
+                scene_capture.scene_diagnostic(dict(scene, priorPresent=0), log, player, raw, directory, nonce)
+            with self.assertRaisesRegex(RuntimeError, "warmup"):
+                scene_capture.scene_diagnostic(scene, log.split("\n", 1)[1], player, raw, directory, nonce)
+            left = directory / "left.rgba"
+            left.write_bytes(bytes(96))
+            raw[left.name] = scene_capture.capture_identity(left)
+            with self.assertRaisesRegex(RuntimeError, "marker band"):
+                scene_capture.scene_diagnostic(scene, log, player, raw, directory, nonce)
+
+    def test_hold_waits_for_durable_terminal_evidence(self):
+        win = SimpleNamespace(accounting=lambda _: {"active": 0, "pids": []})
+        writes = []
+
+        def save(path, _):
+            writes.append(path.name)
+            if path.name.startswith("refusal-reconciled") and writes.count(path.name) == 1:
+                raise OSError("temporary evidence sink failure")
+
+        with patch.object(single_scene, "write_atomic_json", side_effect=save), \
+                patch.object(single_scene.time, "sleep"), \
+                patch.object(single_scene.shutil, "disk_usage", return_value=SimpleNamespace(free=100 << 30)), \
+                patch.object(Path, "open", side_effect=OSError("telemetry unavailable")):
+            single_scene.hold_owned_jobs(Path("X:/audit"), RuntimeError("refusal"), [("player", win, 1)])
+        self.assertEqual(writes.count("refusal-reconciled-player.json"), 2)
+
+
+class AtomicJobTest(unittest.TestCase):
+    def test_inert_child_has_original_identity_and_naturally_drains(self):
+        win = single_scene.Win32JobRunner()
+        job = win.create_job()
+        handle = None
+        try:
+            handle, pid = win.launch(job, [sys.executable, "-B", "-c", "import time; time.sleep(.5)"],
+                                     Path(tempfile.gettempdir()))
+            self.assertGreater(pid, 0)
+            self.assertTrue(win.is_in_job(handle, job))
+            self.assertEqual(Path(win.query_image(handle)), Path(sys.executable))
+            self.assertTrue(win.query_creation_utc(handle))
+            self.assertEqual(win.WaitForSingleObject(handle, 10000), 0)
+            deadline = time.monotonic() + 5
+            while win.accounting(job)["active"] and time.monotonic() < deadline:
+                time.sleep(.05)
+            final = win.accounting(job)
+            self.assertEqual((final["active"], final["terminated"], final["pids"]), (0, 0, []))
+        finally:
+            if handle:
+                win.CloseHandle(handle)
+            win.CloseHandle(job)
+
+
+if __name__ == "__main__":
+    unittest.main()
