@@ -181,6 +181,78 @@ class GpuRunTests(unittest.TestCase):
         self.assertFalse(report["lease_held"])
         self.assertTrue(any("timed out" in e for e in report["errors"]))
 
+    def test_initial_backup_failure_never_clears_live_saves(self):
+        from unittest import mock
+
+        save_dir = self.root / "saves"
+        save_dir.mkdir()
+        (save_dir / "precious.sav").write_bytes(b"untouched-original")
+
+        with mock.patch.object(gpu_run, "_copy_tree_contents", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                with gpu_run.isolated_saves(save_dir):
+                    pass
+
+        self.assertEqual((save_dir / "precious.sav").read_bytes(), b"untouched-original")
+
+    def test_failed_or_blocked_restore_preserves_backup_directory(self):
+        import shutil
+
+        save_dir = self.root / "saves"
+        save_dir.mkdir()
+        (save_dir / "slot1.sav").write_bytes(b"original-bytes")
+
+        with gpu_run.isolated_saves(save_dir) as state:
+            (save_dir / "slot1.sav").write_bytes(b"disposable-run")
+            state["block_restore_reason"] = "stray processes remain: Game.exe"
+
+        self.assertFalse(state["restored"])
+        self.assertIn("stray processes remain", state["error"])
+        preserved = state.get("backup_preserved")
+        self.assertIsNotNone(preserved)
+        preserved_path = Path(preserved)
+        try:
+            self.assertTrue((preserved_path / "original" / "slot1.sav").is_file())
+            self.assertEqual(
+                (preserved_path / "original" / "slot1.sav").read_bytes(),
+                b"original-bytes",
+            )
+        finally:
+            shutil.rmtree(preserved_path, ignore_errors=True)
+
+    def test_stray_process_check_runs_before_save_restoration(self):
+        import shutil
+        from unittest import mock
+
+        save_dir = self.root / "saves"
+        save_dir.mkdir()
+        (save_dir / "profile.sav").write_bytes(b"original-profile")
+
+        with mock.patch.object(gpu_run, "find_stray_processes", return_value=["StrayGame.exe"]):
+            report = gpu_run.run_gpu_job(
+                repo=self.repo,
+                command=[sys.executable, "-c", "print('done')"],
+                request_id="gpu-stray-1",
+                game_dir=self.game_copy,
+                save_dir=save_dir,
+                watch_processes=["StrayGame.exe"],
+                queue_path=self.queue_path,
+            )
+
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["safety_rails"]["stray_processes"], ["StrayGame.exe"])
+        self.assertFalse(report["safety_rails"]["save_restored"])
+        preserved = report["safety_rails"].get("backup_preserved")
+        self.assertIsNotNone(preserved)
+        preserved_path = Path(preserved)
+        try:
+            self.assertEqual(
+                (preserved_path / "original" / "profile.sav").read_bytes(),
+                b"original-profile",
+            )
+        finally:
+            shutil.rmtree(preserved_path, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
