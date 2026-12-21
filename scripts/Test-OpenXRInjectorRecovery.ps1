@@ -8,7 +8,7 @@ Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
     New-Item -ItemType File -Path $loader,$hostDll | Out-Null
     & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror /platform:x64 /out:$exe `
-        src\Injector.OpenXR.cs src\Injector.Pose.cs src\OpenVrPoseHost.cs src\OpenXRStartup.cs src\OpenXRBuiltInEyes.cs src\OpenXRD3D11Scheduler.cs `
+        src\Injector.OpenXR.cs src\Injector.Pose.cs src\OpenVrPoseHost.cs src\OpenXRStartup.cs src\UnityValue.cs src\OpenXRBuiltInEyes.cs src\OpenXRD3D11Scheduler.cs `
         src\OpenXRD3D11Handoff.cs src\OpenXRStereo.cs src\CameraOffset.cs src\TrackingMath.cs src\EyeProjection.cs `
         src\EngineCallbacks.cs src\CameraLifetime.cs src\RenderActivity.cs tests\OpenXRBuiltInSurface.cs `
         tests\OpenXRInjectorRecoveryContract.cs

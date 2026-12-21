@@ -214,7 +214,7 @@ namespace Ugevr
                                 camera.actualRenderingPath != RenderingPath.Forward)) return;
 #endif
                             if (camera == eye && camera.targetTexture == targets[i] &&
-                                camera.projectionMatrix.Equals(projection) && camera.worldToCameraMatrix.Equals(view))
+                                UnityValue.Same(camera.projectionMatrix, projection) && UnityValue.Same(camera.worldToCameraMatrix, view))
                                 ++count;
                         };
                         current.MarkRender(eye);
@@ -243,9 +243,9 @@ namespace Ugevr
                             throw new InvalidOperationException("V5 camera MSAA disabled");
 #endif
                         if (count != 1 || !eye || eye.enabled || eye.targetTexture != targets[i] ||
-                            !eye.projectionMatrix.Equals(projection) || !eye.worldToCameraMatrix.Equals(view) ||
-                            !source.transform.position.Equals(position) || !source.transform.rotation.Equals(rotation) ||
-                            !source.projectionMatrix.Equals(desktopProjection) || !source.worldToCameraMatrix.Equals(desktopView))
+                            !UnityValue.Same(eye.projectionMatrix, projection) || !UnityValue.Same(eye.worldToCameraMatrix, view) ||
+                            !UnityValue.Same(source.transform.position, position) || !UnityValue.Same(source.transform.rotation, rotation) ||
+                            !UnityValue.Same(source.projectionMatrix, desktopProjection) || !UnityValue.Same(source.worldToCameraMatrix, desktopView))
                             throw new InvalidOperationException("Camera changed during stereo render");
                     }
                 }

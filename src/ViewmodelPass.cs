@@ -58,7 +58,7 @@ namespace Ugevr
                     try
                     {
                         changed|=c.targetTexture!=target || c.clearFlags!=CameraClearFlags.Depth ||
-                                 c.cullingMask!=mask || !c.rect.Equals(full) ||
+                                 c.cullingMask!=mask || !UnityValue.Same(c.rect, full) ||
                                  !Same(view,c.worldToCameraMatrix) || !Same(projection,c.projectionMatrix);
                     }
                     catch(Exception) { changed=true; }
@@ -70,7 +70,7 @@ namespace Ugevr
                 if(changed || !Compatible(scene,child))
                     throw new InvalidOperationException("Viewmodel camera changed during eye rendering.");
             }
-            if(!CameraLifetime.DesktopCandidate(child) || !child.rect.Equals(desktop))
+            if(!CameraLifetime.DesktopCandidate(child) || !UnityValue.Same(child.rect, desktop))
                 throw new InvalidOperationException("Viewmodel camera did not return to the desktop.");
         }
     }

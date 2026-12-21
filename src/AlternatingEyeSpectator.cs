@@ -68,8 +68,8 @@ namespace Ugevr
                 {
                     if (!selection.Valid(token) || !DesktopReady(desktop, width, height) ||
                         screenWidth != Screen.width || screenHeight != Screen.height ||
-                        !desktop.transform.position.Equals(anchorPosition) || !desktop.transform.rotation.Equals(anchorRotation) ||
-                        !desktop.projectionMatrix.Equals(projection) || !desktop.worldToCameraMatrix.Equals(view) ||
+                        !UnityValue.Same(desktop.transform.position, anchorPosition) || !UnityValue.Same(desktop.transform.rotation, anchorRotation) ||
+                        !UnityValue.Same(desktop.projectionMatrix, projection) || !UnityValue.Same(desktop.worldToCameraMatrix, view) ||
                         desktop.cullingMask != mask || desktop.clearFlags != clear ||
                         desktop.nearClipPlane != near || desktop.farClipPlane != far)
                         throw new InvalidOperationException("Desktop camera binding changed");
@@ -122,7 +122,7 @@ namespace Ugevr
         static bool DesktopReady(Camera camera, int w, int h)
         {
             return CameraLifetime.DesktopCandidate(camera) && Camera.main == camera && camera.targetDisplay == 0 &&
-                camera.rect.Equals(new Rect(0, 0, 1, 1)) && camera.clearFlags == CameraClearFlags.SolidColor &&
+                UnityValue.Same(camera.rect, new Rect(0, 0, 1, 1)) && camera.clearFlags == CameraClearFlags.SolidColor &&
                 GraphicsSettings.renderPipelineAsset == null && w > 0 && h > 0 &&
                 Screen.width > 0 && Screen.height > 0 && (long)w * Screen.height == (long)h * Screen.width;
         }
@@ -178,9 +178,9 @@ namespace Ugevr
                 Color clear = eye.backgroundColor;
                 Func<bool> unchanged = () => eye && !eye.enabled && eye.targetTexture == target &&
                     eye.stereoTargetEye == StereoTargetEyeMask.None && eye.clearFlags == CameraClearFlags.SolidColor &&
-                    eye.rect.Equals(new Rect(0, 0, 1, 1)) && eye.cullingMask == mask && eye.backgroundColor.Equals(clear) &&
-                    eye.projectionMatrix.Equals(projection) && eye.worldToCameraMatrix.Equals(view) &&
-                    eye.cullingMatrix.Equals(culling);
+                    UnityValue.Same(eye.rect, new Rect(0, 0, 1, 1)) && eye.cullingMask == mask && UnityValue.Same(eye.backgroundColor, clear) &&
+                    UnityValue.Same(eye.projectionMatrix, projection) && UnityValue.Same(eye.worldToCameraMatrix, view) &&
+                    UnityValue.Same(eye.cullingMatrix, culling);
                 int before = 0, after = 0;
                 Camera.CameraCallback pre = camera => { if (camera == eye) before = unchanged() ? before + 1 : -10; };
                 Camera.CameraCallback post = camera => { if (camera == eye) after = unchanged() ? after + 1 : -10; };

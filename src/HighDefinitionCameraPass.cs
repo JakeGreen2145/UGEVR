@@ -138,7 +138,7 @@ namespace Ugevr
             {
                 var hd=lookup.Invoke(null,new object[]{camera,0});
                 var offset=(Vector4)jitter.GetValue(hd);
-                if(offset.Equals(Vector4.zero) || (eye==1 && !leftJitter.Equals(offset)))
+                if(UnityValue.Same(offset, Vector4.zero) || (eye==1 && !UnityValue.Same(leftJitter, offset)))
                     throw new InvalidOperationException("HDRP eye jitter missing or out of phase.");
                 if(eye==0) leftJitter=offset;
                 var args=new object[]{slot};
