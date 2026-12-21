@@ -1,8 +1,8 @@
-#include "../../src/OpenVRIndependentPresenter.h"
+#define UGEVR_OBSERVER_EXPORTS
+#include "IndependentObserverAbi.h"
 #include <new>
 
 using namespace ugevr::d3d12;
-using ObserverResult = OpenVRIndependentPresenter::Result;
 
 namespace {
 std::mutex gate;
@@ -16,22 +16,8 @@ OpenVRIndependentPresenter* Find(uintptr_t token) noexcept {
 }
 }
 
-struct ObserverReceipt {
-    uint32_t observerPid, scenePid, present, afterCopies, afterRead, priorPresent;
-    uint64_t observerCreated, sceneCreated, generation, frame, revision;
-    uint64_t queueBracketUs, fullBracketUs, armToScoreUs, openingQpc, closingQpc, qpcFrequency;
-    uint32_t leftFormat, rightFormat;
-    uint8_t submitSha256[32];
-    uint8_t tagsRgba[2][3][4];
-};
-
-#define OBSERVER extern "C" __declspec(dllexport)
-
-// Called after external admission on the owned background observer thread.
-// The caller owns the verified runtime handle and non-reentrant proof callbacks.
-enum class ArmStatus : uint32_t { Refused, Armed, Held };
-
-OBSERVER uintptr_t UgevrObserverArm(const OpenVRSceneIdentity* observer,
+// External custody holds the compositor and callbacks until Close succeeds.
+uintptr_t UgevrObserverArm(const OpenVRSceneIdentity* observer,
     const OpenVRSceneIdentity* scene, const OpenVRFrame* frame, const LUID* luid,
     vr::IVRCompositor* compositor, const OpenVRObserverAuthority* authority, ArmStatus* status) noexcept {
     if (!status) return 0;
@@ -49,7 +35,7 @@ OBSERVER uintptr_t UgevrObserverArm(const OpenVRSceneIdentity* observer,
     return activeToken = ++lastToken;
 }
 
-OBSERVER ObserverResult UgevrObserverScore(uintptr_t token, const uint8_t* digest, unsigned length) noexcept {
+ObserverResult UgevrObserverScore(uintptr_t token, const uint8_t* digest, unsigned length) noexcept {
     OpenVRSubmitDigest submit{};
     if (digest && length == submit.size()) std::copy_n(digest, length, submit.begin());
     std::lock_guard lock(gate);
@@ -57,7 +43,7 @@ OBSERVER ObserverResult UgevrObserverScore(uintptr_t token, const uint8_t* diges
     return probe ? probe->Score(submit) : ObserverResult::Refused;
 }
 
-OBSERVER ObserverResult UgevrObserverPoll(uintptr_t token, ObserverReceipt* output) noexcept {
+ObserverResult UgevrObserverPoll(uintptr_t token, ObserverReceipt* output) noexcept {
     if (!output) return ObserverResult::Refused;
     OpenVRIndependentPresenter::Association record{};
     std::lock_guard lock(gate);
@@ -93,13 +79,13 @@ OBSERVER ObserverResult UgevrObserverPoll(uintptr_t token, ObserverReceipt* outp
     return status;
 }
 
-OBSERVER bool UgevrObserverReconcile(uintptr_t token) noexcept {
+bool UgevrObserverReconcile(uintptr_t token) noexcept {
     std::lock_guard lock(gate);
     auto* probe = Find(token);
     return probe && probe->Reconcile();
 }
 
-OBSERVER bool UgevrObserverClose(uintptr_t* token) noexcept {
+bool UgevrObserverClose(uintptr_t* token) noexcept {
     if (!token) return false;
     std::lock_guard lock(gate);
     auto* probe = Find(*token);
