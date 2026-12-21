@@ -741,74 +741,186 @@ namespace Ugevr
         static readonly string[] RaycasterFields={"enabled","ignoreReversedGraphics","blockingObjects","blockingMask","eventCamera"};
         sealed class CachedUiProperties
         {
+            static readonly Action<object,StringBuilder> WriteNull=delegate(object unused,StringBuilder sb) {sb.Append("null");};
+            static readonly MethodInfo BoolBinder=typeof(CachedUiProperties).GetMethod("BindBool",BindingFlags.Static|BindingFlags.NonPublic);
+            static readonly MethodInfo FloatBinder=typeof(CachedUiProperties).GetMethod("BindFloat",BindingFlags.Static|BindingFlags.NonPublic);
+            static readonly MethodInfo IntBinder=typeof(CachedUiProperties).GetMethod("BindInt",BindingFlags.Static|BindingFlags.NonPublic);
+            static readonly MethodInfo StringBinder=typeof(CachedUiProperties).GetMethod("BindString",BindingFlags.Static|BindingFlags.NonPublic);
+            static readonly MethodInfo UnityObjectBinder=typeof(CachedUiProperties).GetMethod("BindUnityObject",BindingFlags.Static|BindingFlags.NonPublic);
+            static readonly MethodInfo EnumBinder=typeof(CachedUiProperties).GetMethod("BindEnum",BindingFlags.Static|BindingFlags.NonPublic);
+
             public readonly Type Type;
-            public readonly PropertyInfo[] Properties;
-            public CachedUiProperties(Type type,string[] names)
+            public readonly string FullName;
+            public readonly string[] Prefixes;
+            public readonly Action<object,StringBuilder>[] Writers;
+            public CachedUiProperties(Type type,string fullName,string[] names)
             {
                 Type=type;
-                Properties=new PropertyInfo[names.Length];
+                FullName=fullName;
+                Prefixes=new string[names.Length];
+                Writers=new Action<object,StringBuilder>[names.Length];
                 for(int i=0;i<names.Length;++i)
                 {
-                    try { Properties[i]=type.GetProperty(names[i],BindingFlags.Public|BindingFlags.Instance); }
-                    catch { Properties[i]=null; }
+                    Prefixes[i]=",\""+names[i]+"\":";
+                    try
+                    {
+                        PropertyInfo property=type.GetProperty(names[i],BindingFlags.Public|BindingFlags.Instance);
+                        Writers[i]=BindWriter(property);
+                    }
+                    catch { Writers[i]=WriteNull; }
                 }
+            }
+
+            static Action<object,StringBuilder> BindWriter(PropertyInfo property)
+            {
+                if(property==null) return WriteNull;
+                MethodInfo getter=property.GetGetMethod(false);
+                if(getter!=null && !getter.IsStatic && getter.GetParameters().Length==0 && !getter.DeclaringType.IsValueType)
+                {
+                    try
+                    {
+                        Type ret=getter.ReturnType;
+                        if(ret==typeof(bool))
+                            return (Action<object,StringBuilder>)BoolBinder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
+                        if(ret==typeof(float))
+                            return (Action<object,StringBuilder>)FloatBinder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
+                        if(ret==typeof(int))
+                            return (Action<object,StringBuilder>)IntBinder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
+                        if(ret==typeof(string))
+                            return (Action<object,StringBuilder>)StringBinder.MakeGenericMethod(getter.DeclaringType).Invoke(null,new object[]{getter});
+                        if(typeof(UnityEngine.Object).IsAssignableFrom(ret))
+                            return (Action<object,StringBuilder>)UnityObjectBinder.MakeGenericMethod(getter.DeclaringType,ret).Invoke(null,new object[]{getter});
+                        if(ret.IsEnum)
+                            return (Action<object,StringBuilder>)EnumBinder.MakeGenericMethod(getter.DeclaringType,ret).Invoke(null,new object[]{getter});
+                    }
+                    catch { /* Fall back to PropertyInfo.GetValue below. */ }
+                }
+                return delegate(object component,StringBuilder sb)
+                {
+                    object value=property.GetValue(component,null);
+                    var engineObject=value as UnityEngine.Object;
+                    AppendQuoted(sb,value==null?null:engineObject!=null?engineObject.name:Convert.ToString(value,CultureInfo.InvariantCulture));
+                };
+            }
+
+            static Action<object,StringBuilder> BindBool<TInstance>(MethodInfo getter)
+            {
+                var typed=(Func<TInstance,bool>)Delegate.CreateDelegate(typeof(Func<TInstance,bool>),getter);
+                return delegate(object c,StringBuilder sb) { sb.Append(typed((TInstance)c)?"\"True\"":"\"False\""); };
+            }
+            static Action<object,StringBuilder> BindFloat<TInstance>(MethodInfo getter)
+            {
+                var typed=(Func<TInstance,float>)Delegate.CreateDelegate(typeof(Func<TInstance,float>),getter);
+                return delegate(object c,StringBuilder sb) { AppendQuoted(sb,typed((TInstance)c).ToString(CultureInfo.InvariantCulture)); };
+            }
+            static Action<object,StringBuilder> BindInt<TInstance>(MethodInfo getter)
+            {
+                var typed=(Func<TInstance,int>)Delegate.CreateDelegate(typeof(Func<TInstance,int>),getter);
+                return delegate(object c,StringBuilder sb) { AppendQuoted(sb,typed((TInstance)c).ToString(CultureInfo.InvariantCulture)); };
+            }
+            static Action<object,StringBuilder> BindString<TInstance>(MethodInfo getter)
+            {
+                var typed=(Func<TInstance,string>)Delegate.CreateDelegate(typeof(Func<TInstance,string>),getter);
+                return delegate(object c,StringBuilder sb) { AppendQuoted(sb,typed((TInstance)c)); };
+            }
+            static Action<object,StringBuilder> BindUnityObject<TInstance,TResult>(MethodInfo getter) where TResult : UnityEngine.Object
+            {
+                var typed=(Func<TInstance,TResult>)Delegate.CreateDelegate(typeof(Func<TInstance,TResult>),getter);
+                return delegate(object c,StringBuilder sb)
+                {
+                    TResult obj=typed((TInstance)c);
+                    AppendQuoted(sb,obj==null?null:obj.name);
+                };
+            }
+            static Action<object,StringBuilder> BindEnum<TInstance,TEnum>(MethodInfo getter) where TEnum : struct
+            {
+                var typed=(Func<TInstance,TEnum>)Delegate.CreateDelegate(typeof(Func<TInstance,TEnum>),getter);
+                var table=new Dictionary<TEnum,string>();
+                foreach(TEnum val in Enum.GetValues(typeof(TEnum)))
+                {
+                    if(!table.ContainsKey(val))
+                        table.Add(val,Quote(Convert.ToString(val,CultureInfo.InvariantCulture)));
+                }
+                return delegate(object c,StringBuilder sb)
+                {
+                    TEnum val=typed((TInstance)c);
+                    string formatted;
+                    if(table.TryGetValue(val,out formatted)) sb.Append(formatted);
+                    else AppendQuoted(sb,Convert.ToString(val,CultureInfo.InvariantCulture));
+                };
             }
         }
         static volatile CachedUiProperties cachedScalerProperties;
         static volatile CachedUiProperties cachedRaycasterProperties;
-        static PropertyInfo[] ResolveUiProperties(Type componentType,bool isScaler)
+        static CachedUiProperties ResolveUiProperties(Type componentType,bool isScaler)
         {
             CachedUiProperties cached=isScaler?cachedScalerProperties:cachedRaycasterProperties;
-            if(cached!=null && cached.Type==componentType) return cached.Properties;
-            var created=new CachedUiProperties(componentType,isScaler?ScalerFields:RaycasterFields);
+            if(cached!=null && cached.Type==componentType) return cached;
+            string fullName=isScaler?"UnityEngine.UI.CanvasScaler":"UnityEngine.UI.GraphicRaycaster";
+            var created=new CachedUiProperties(componentType,fullName,isScaler?ScalerFields:RaycasterFields);
             if(isScaler) cachedScalerProperties=created;
             else cachedRaycasterProperties=created;
-            return created.Properties;
+            return created;
         }
         StringBuilder contextBuffer;
+        List<Component> contextComponents;
         string UiContext(Canvas canvas)
         {
             // Reuse scratch space within this pair, never observations. Detach
             // while calling engine getters so nested reads cannot overwrite it.
-            StringBuilder text=null;int scanned=0;
-            foreach(Component component in canvas.GetComponents<Component>())
+            var components=contextComponents??new List<Component>();
+            contextComponents=null;
+            StringBuilder text=null;
+            try
             {
-                if(++scanned>64) break;
-                if(component==null) continue;
-                Type componentType=component.GetType();
-                string type=componentType.FullName;
-                string[] names;
-                PropertyInfo[] resolved;
-                if(type=="UnityEngine.UI.CanvasScaler") {names=ScalerFields;resolved=ResolveUiProperties(componentType,true);}
-                else if(type=="UnityEngine.UI.GraphicRaycaster") {names=RaycasterFields;resolved=ResolveUiProperties(componentType,false);}
-                else continue;
-                if(text==null)
+                canvas.GetComponents(components);
+                int limit=Math.Min(components.Count,64);
+                CachedUiProperties scalerCache=cachedScalerProperties;
+                CachedUiProperties raycasterCache=cachedRaycasterProperties;
+                for(int c=0;c<limit;++c)
                 {
-                    text=contextBuffer??new StringBuilder(512);
-                    contextBuffer=null;
-                    text.Length=0;
-                    text.Append('[');
-                }
-                else text.Append(',');
-                text.Append("{\"type\":\"").Append(type).Append('"');
-                for(int i=0;i<names.Length;++i)
-                {
-                    text.Append(",\"").Append(names[i]).Append("\":");
-                    try
+                    Component component=components[c];
+                    if(component==null) continue;
+                    Type componentType=component.GetType();
+                    CachedUiProperties resolved;
+                    if(scalerCache!=null && scalerCache.Type==componentType) resolved=scalerCache;
+                    else if(raycasterCache!=null && raycasterCache.Type==componentType) resolved=raycasterCache;
+                    else
                     {
-                        PropertyInfo property=resolved[i];
-                        object value=property==null?null:property.GetValue(component,null);
-                        var engineObject=value as UnityEngine.Object;
-                        AppendQuoted(text,value==null?null:engineObject!=null?engineObject.name:Convert.ToString(value,CultureInfo.InvariantCulture));
+                        string type=componentType.FullName;
+                        if(type=="UnityEngine.UI.CanvasScaler") resolved=scalerCache=ResolveUiProperties(componentType,true);
+                        else if(type=="UnityEngine.UI.GraphicRaycaster") resolved=raycasterCache=ResolveUiProperties(componentType,false);
+                        else continue;
                     }
-                    catch {text.Append("null");}
+                    if(text==null)
+                    {
+                        text=contextBuffer??new StringBuilder(512);
+                        contextBuffer=null;
+                        text.Length=0;
+                        text.Append('[');
+                    }
+                    else text.Append(',');
+                    text.Append("{\"type\":\"").Append(resolved.FullName).Append('"');
+                    string[] prefixes=resolved.Prefixes;
+                    Action<object,StringBuilder>[] writers=resolved.Writers;
+                    for(int i=0;i<writers.Length;++i)
+                    {
+                        text.Append(prefixes[i]);
+                        try { writers[i](component,text); }
+                        catch { text.Append("null"); }
+                    }
+                    text.Append('}');
                 }
-                text.Append('}');
+                if(text==null) return "[]";
+                string result=text.Append(']').ToString();
+                if(text.Capacity<=4096) contextBuffer=text;
+                return result;
             }
-            if(text==null) return "[]";
-            string result=text.Append(']').ToString();
-            if(text.Capacity<=4096) contextBuffer=text;
-            return result;
+            finally
+            {
+                components.Clear();
+                if(components.Capacity<=256) contextComponents=components;
+            }
         }
         static bool Exact(Vector2 a,Vector2 b) {return a.x==b.x && a.y==b.y;}
         static bool Exact(Vector3 a,Vector3 b) {return a.x==b.x && a.y==b.y && a.z==b.z;}
