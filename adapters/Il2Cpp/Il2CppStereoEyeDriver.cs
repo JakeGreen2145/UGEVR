@@ -24,8 +24,9 @@ namespace Ugevr.Il2Cpp
 
     public enum Il2CppCameraMatrixRestoreMode
     {
-        RestoreCapturedMatrices = 0,
-        ResetToAutomatic = 1
+        Unspecified = 0,
+        ResetToAutomatic = 1,
+        RestoreCapturedMatrix = 2
     }
 
     public readonly struct Il2CppStereoPassRequest
@@ -33,18 +34,21 @@ namespace Ugevr.Il2Cpp
         public IntPtr Camera { get; }
         public Il2CppEyeRenderRequest LeftEye { get; }
         public Il2CppEyeRenderRequest RightEye { get; }
-        public Il2CppCameraMatrixRestoreMode MatrixRestoreMode { get; }
+        public Il2CppCameraMatrixRestoreMode ViewMatrixRestoreMode { get; }
+        public Il2CppCameraMatrixRestoreMode ProjectionMatrixRestoreMode { get; }
 
         public Il2CppStereoPassRequest(
             IntPtr camera,
             in Il2CppEyeRenderRequest leftEye,
             in Il2CppEyeRenderRequest rightEye,
-            Il2CppCameraMatrixRestoreMode matrixRestoreMode = Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrices)
+            Il2CppCameraMatrixRestoreMode viewMatrixRestoreMode,
+            Il2CppCameraMatrixRestoreMode projectionMatrixRestoreMode)
         {
             Camera = camera;
             LeftEye = leftEye;
             RightEye = rightEye;
-            MatrixRestoreMode = matrixRestoreMode;
+            ViewMatrixRestoreMode = viewMatrixRestoreMode;
+            ProjectionMatrixRestoreMode = projectionMatrixRestoreMode;
         }
     }
 
@@ -120,9 +124,21 @@ namespace Ugevr.Il2Cpp
             this.client = client ?? throw new ArgumentNullException(nameof(client));
         }
 
+        static bool IsValidRestoreMode(Il2CppCameraMatrixRestoreMode mode) =>
+            mode == Il2CppCameraMatrixRestoreMode.ResetToAutomatic ||
+            mode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix;
+
         public Il2CppStereoPassOutcome RenderStereoPair(in Il2CppStereoPassRequest request)
         {
             var emptyEye = new Il2CppEyeRenderOutcome(Il2CppStatus.NotBound, IntPtr.Zero, 0, 0, false, false);
+
+            // Fail closed before any camera mutation if caller did not explicitly specify both matrix restore modes.
+            if (!IsValidRestoreMode(request.ViewMatrixRestoreMode) ||
+                !IsValidRestoreMode(request.ProjectionMatrixRestoreMode))
+            {
+                return new Il2CppStereoPassOutcome(
+                    Il2CppStatus.InvalidArgument, Il2CppStatus.Ok, request.Camera, 0f, 0f, emptyEye, emptyEye, true);
+            }
 
             // Validate both eye requests up front before mutating any Unity camera state.
             if (request.LeftEye.TargetRenderTexture == IntPtr.Zero ||
@@ -172,8 +188,7 @@ namespace Ugevr.Il2Cpp
             }
 
             Il2CppMat4 originalView = default;
-            Il2CppMat4 originalProj = default;
-            if (request.MatrixRestoreMode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrices)
+            if (request.ViewMatrixRestoreMode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix)
             {
                 var origViewStatus = client.TryGetCameraWorldToCameraMatrix(camera, out originalView);
                 if (origViewStatus != Il2CppStatus.Ok)
@@ -186,7 +201,11 @@ namespace Ugevr.Il2Cpp
                     return new Il2CppStereoPassOutcome(
                         Il2CppStatus.InvalidValue, Il2CppStatus.Ok, camera, nearClip, farClip, emptyEye, emptyEye, true);
                 }
+            }
 
+            Il2CppMat4 originalProj = default;
+            if (request.ProjectionMatrixRestoreMode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix)
+            {
                 var origProjStatus = client.TryGetCameraProjectionMatrix(camera, out originalProj);
                 if (origProjStatus != Il2CppStatus.Ok)
                 {
@@ -198,11 +217,6 @@ namespace Ugevr.Il2Cpp
                     return new Il2CppStereoPassOutcome(
                         Il2CppStatus.InvalidValue, Il2CppStatus.Ok, camera, nearClip, farClip, emptyEye, emptyEye, true);
                 }
-            }
-            else if (request.MatrixRestoreMode != Il2CppCameraMatrixRestoreMode.ResetToAutomatic)
-            {
-                return new Il2CppStereoPassOutcome(
-                    Il2CppStatus.InvalidArgument, Il2CppStatus.Ok, camera, nearClip, farClip, emptyEye, emptyEye, true);
             }
 
             bool targetDirty = false;
@@ -247,7 +261,7 @@ namespace Ugevr.Il2Cpp
                 {
                     try
                     {
-                        var st = request.MatrixRestoreMode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrices
+                        var st = request.ViewMatrixRestoreMode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix
                             ? client.TrySetCameraWorldToCameraMatrix(camera, in originalView)
                             : client.TryResetCameraWorldToCameraMatrix(camera);
                         if (st != Il2CppStatus.Ok && restoreStatus == Il2CppStatus.Ok) restoreStatus = st;
@@ -258,7 +272,7 @@ namespace Ugevr.Il2Cpp
                 {
                     try
                     {
-                        var st = request.MatrixRestoreMode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrices
+                        var st = request.ProjectionMatrixRestoreMode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix
                             ? client.TrySetCameraProjectionMatrix(camera, in originalProj)
                             : client.TryResetCameraProjectionMatrix(camera);
                         if (st != Il2CppStatus.Ok && restoreStatus == Il2CppStatus.Ok) restoreStatus = st;
