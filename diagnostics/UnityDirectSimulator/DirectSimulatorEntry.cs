@@ -41,6 +41,17 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     [DllImport(Plugin, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool UgevrSteamXRRead(out SteamSample input);
+    [StructLayout(LayoutKind.Sequential)]
+    struct InitDiagnostic
+    {
+        internal IntPtr Call;
+        internal int Xr;
+        internal uint Win32;
+        internal int Hresult;
+    }
+    [DllImport(Plugin, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    static extern bool UgevrDirectInitDiagnostic(out InitDiagnostic result);
     [DllImport(Plugin, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.I1)]
     static extern bool UgevrDirectObservers(ulong first, uint firstPid, ulong firstCreation,
@@ -198,6 +209,11 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
 #endif
             if (result.Phase < 0)
             {
+                InitDiagnostic diagnostic;
+                if (result.Failure == 1 && UgevrDirectInitDiagnostic(out diagnostic))
+                    Debug.LogError(String.Format(CultureInfo.InvariantCulture,
+                        "UGEVR_DIRECT_INIT step={0} xr={1} win32={2} hresult=0x{3:X8}",
+                        Marshal.PtrToStringAnsi(diagnostic.Call), diagnostic.Xr, diagnostic.Win32, diagnostic.Hresult));
                 bool held = result.Drained != 1;
 #if UGEVR_DIRECT_SRP
                 held = held || abortPending;

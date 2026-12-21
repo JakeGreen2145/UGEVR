@@ -68,6 +68,31 @@ struct Result {
 static_assert(sizeof(Result) == 112);
 
 bool steamXR{};
+struct InitDiagnostic {
+    const char* call{};
+    int32_t xr{};
+    uint32_t win32{};
+    int32_t hresult{};
+};
+InitDiagnostic initDiagnostic{};
+bool InitRefused(const char* call, XrResult xr = XR_SUCCESS, DWORD win32 = 0, HRESULT hr = S_OK) {
+    initDiagnostic = {call, xr, win32, hr};
+    return false;
+}
+
+const char* SessionFailureCall(Stage stage) {
+    switch (stage) {
+    case Stage::Requirements: return "xrGetD3D11GraphicsRequirementsKHR";
+    case Stage::Device: return "D3D11 adapter/feature level";
+    case Stage::Session: return "xrCreateSession";
+    case Stage::Formats: return "xrEnumerateSwapchainFormats / requested format";
+    case Stage::Space: return "xrCreateReferenceSpace";
+    case Stage::Color: return "xrCreateSwapchain";
+    case Stage::Configuration: return "session configuration / xrAttachSessionActionSets";
+    default: return "CreateSession";
+    }
+}
+
 ActionMailbox actions;
 struct SteamSample {
     float headX{}, relativeX{}, trigger{};
@@ -83,20 +108,28 @@ struct Renderer final : StereoSource {
     std::array<ComPtr<ID3D11RenderTargetView>, 2> targets;
     uint32_t width{}, height{};
     unsigned sequence{};
+    HRESULT createResult = S_OK;
     std::array<std::array<Position, 2>, 2> projected{};
 
     bool Create(ID3D11Device* device, uint32_t w, uint32_t h) {
-        if (w < 128 || h < 128 || w > 2048 || h > 2048) return false;
+        if (w < 128 || h < 128 || w > 2048 || h > 2048) {
+            createResult = E_INVALIDARG;
+            return false;
+        }
         width = w;
         height = h;
         ComPtr<ID3D11DeviceContext> immediate;
         device->GetImmediateContext(&immediate);
-        if (!immediate || FAILED(immediate.As(&context))) return false;
+        createResult = immediate ? immediate.As(&context) : E_POINTER;
+        if (FAILED(createResult)) return false;
         const D3D11_TEXTURE2D_DESC desc{w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM,
             {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
-        for (unsigned eye = 0; eye < 2; ++eye)
-            if (FAILED(device->CreateTexture2D(&desc, nullptr, &textures[eye])) ||
-                FAILED(device->CreateRenderTargetView(textures[eye].Get(), nullptr, &targets[eye]))) return false;
+        for (unsigned eye = 0; eye < 2; ++eye) {
+            createResult = device->CreateTexture2D(&desc, nullptr, &textures[eye]);
+            if (FAILED(createResult)) return false;
+            createResult = device->CreateRenderTargetView(textures[eye].Get(), nullptr, &targets[eye]);
+            if (FAILED(createResult)) return false;
+        }
         return true;
     }
 
@@ -223,25 +256,32 @@ XrResult XRAPI_CALL Resolve(XrInstance owner, const char* name, PFN_xrVoidFuncti
 
 bool LoadRuntime() {
     if (GetModuleHandleW(L"openxr_loader.dll") || GetModuleHandleW(L"openvr_api.dll") ||
-        GetModuleHandleW(L"openxr_simulator.dll")) return false;
+        GetModuleHandleW(L"openxr_simulator.dll")) return InitRefused("preloaded XR module");
     runtimeFile = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                               FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     BY_HANDLE_FILE_INFORMATION info{};
     wchar_t actual[1024]{};
-    if (runtimeFile == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(runtimeFile, &info) ||
-        info.nNumberOfLinks != 1 || (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
-        return false;
+    if (runtimeFile == INVALID_HANDLE_VALUE) return InitRefused("CreateFileW(loader)", XR_SUCCESS, GetLastError());
+    if (!GetFileInformationByHandle(runtimeFile, &info))
+        return InitRefused("GetFileInformationByHandle(loader)", XR_SUCCESS, GetLastError());
+    if (info.nNumberOfLinks != 1 || (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
+        return InitRefused("loader link/attribute validation", XR_SUCCESS, ERROR_INVALID_DATA);
     const auto length = GetFinalPathNameByHandleW(runtimeFile, actual, ARRAYSIZE(actual), FILE_NAME_NORMALIZED);
+    if (!length) return InitRefused("GetFinalPathNameByHandleW(loader)", XR_SUCCESS, GetLastError());
     if (length < 4 || length >= ARRAYSIZE(actual) || std::wcsncmp(actual, LR"(\\?\)", 4) ||
-        _wcsicmp(actual + 4, path.c_str())) return false;
+        _wcsicmp(actual + 4, path.c_str())) return InitRefused("canonical loader path", XR_SUCCESS, ERROR_INVALID_NAME);
     module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!module) return false;
+    if (!module) return InitRefused("LoadLibraryExW(loader)", XR_SUCCESS, GetLastError());
     const auto loaded = GetModuleFileNameW(module, actual, ARRAYSIZE(actual));
-    if (!loaded || loaded >= ARRAYSIZE(actual) || _wcsicmp(actual, path.c_str())) return false;
+    if (!loaded) return InitRefused("GetModuleFileNameW(loader)", XR_SUCCESS, GetLastError());
+    if (loaded >= ARRAYSIZE(actual) || _wcsicmp(actual, path.c_str()))
+        return InitRefused("loaded loader path", XR_SUCCESS, ERROR_INVALID_NAME);
     if (steamXR) {
         get = Export<PFN_xrGetInstanceProcAddr>("xrGetInstanceProcAddr");
+        if (!get) return InitRefused("GetProcAddress(xrGetInstanceProcAddr)", XR_SUCCESS, GetLastError());
         destroy = Export<PFN_xrDestroyInstance>("xrDestroyInstance");
-        return OriginalModule(get) && OriginalModule(destroy);
+        if (!destroy) return InitRefused("GetProcAddress(xrDestroyInstance)", XR_SUCCESS, GetLastError());
+        return (OriginalModule(get) && OriginalModule(destroy)) || InitRefused("loader export origin");
     }
     const auto negotiate = Export<Negotiate>("xrNegotiateLoaderRuntimeInterface");
     destroy = Export<PFN_xrDestroyInstance>("xrDestroyInstance");
@@ -267,7 +307,9 @@ bool LoadRuntime() {
 }
 
 bool OpenGraph() {
-    if ((!module && !LoadRuntime()) || !get || !destroy || (!steamXR && (!take || !drained))) return false;
+    initDiagnostic = {};
+    if (!module && !LoadRuntime()) return false;
+    if (!get || !destroy || (!steamXR && (!take || !drained))) return InitRefused("required loader entry points");
     if (observerMode) {
         if (generation >= observers.size()) return false;
         const auto& peer = observers[generation];
@@ -275,15 +317,29 @@ bool OpenGraph() {
             return false;
     }
     instance = new D3D11Instance(generation);
-    if (!instance->Open(Resolve, destroy)) return false;
+    if (!instance->Open(Resolve, destroy)) {
+        const auto& failure = instance->Status();
+        return InitRefused(failure.failedCall ? failure.failedCall : "OpenXR instance",
+                           failure.failure.value_or(XR_ERROR_RUNTIME_FAILURE), failure.loaderError);
+    }
     const auto& status = instance->Status();
     if (srp) {
         renderer.width = status.width;
         renderer.height = status.height;
         if (status.width < 128 || status.width > 2048 || status.height < 128 || status.height > 2048) return false;
-    } else if (!renderer.Create(device.Get(), status.width, status.height)) return false;
-    if (!instance->CreateSession(device.Get(), DXGI_FORMAT_B8G8R8A8_UNORM)) return false;
-    if (steamXR) return instance->AttachInput(std::make_unique<Actions>(get, ActionMailbox::Receive, &actions));
+    } else if (!renderer.Create(device.Get(), status.width, status.height))
+        return InitRefused("D3D11 eye target creation", XR_SUCCESS, 0, renderer.createResult);
+    if (!instance->CreateSession(device.Get(), DXGI_FORMAT_B8G8R8A8_UNORM)) {
+        const auto* failure = instance->Session();
+        return InitRefused(failure ? SessionFailureCall(failure->reason) : "CreateSession",
+                           failure ? failure->failure.value_or(XR_ERROR_RUNTIME_FAILURE) : XR_ERROR_RUNTIME_FAILURE);
+    }
+    if (steamXR && !instance->AttachInput(std::make_unique<Actions>(get, ActionMailbox::Receive, &actions))) {
+        const auto* failure = instance->Session();
+        return InitRefused("OpenXR action attachment",
+                           failure ? failure->inputFailure.value_or(XR_ERROR_RUNTIME_FAILURE) : XR_ERROR_RUNTIME_FAILURE);
+    }
+    if (steamXR) return true;
     joint.resize(jointCapacity);
     return true;
 }
@@ -351,6 +407,17 @@ Result Run(Result result) {
     }
     if (!instance && !OpenGraph()) {
         result.failure = 1;
+        if (steamXR) {
+            if (instance) instance->Stop();
+            const auto* failed = instance ? instance->Session() : nullptr;
+            const auto clean = [](const std::optional<XrResult>& code) {
+                return !code || *code == XR_SUCCESS;
+            };
+            const bool instanceClosed = !instance || clean(instance->Status().destroyInstance);
+            const bool sessionClosed = !failed || (clean(failed->destroyInput) &&
+                clean(failed->destroyColor) && clean(failed->destroySpace) && clean(failed->destroySession));
+            result.drained = instanceClosed && sessionClosed ? 1 : 0;
+        }
         return result;
     }
     if (!Poll() || !instance->Session() || instance->Session()->state != XR_SESSION_STATE_FOCUSED) {
@@ -516,6 +583,13 @@ DIRECT bool UgevrSteamXRConfigure(const wchar_t* absoluteLoader, ID3D11Texture2D
     anchorTexture->GetDevice(&device);
     steamXR = configured = device != nullptr;
     return configured;
+}
+
+DIRECT bool UgevrDirectInitDiagnostic(InitDiagnostic* result) {
+    std::lock_guard lock(gate);
+    if (!result || pending || running || !initDiagnostic.call) return false;
+    *result = initDiagnostic;
+    return true;
 }
 
 DIRECT bool UgevrSteamXRRead(SteamSample* result) {
