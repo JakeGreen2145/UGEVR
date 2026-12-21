@@ -177,3 +177,38 @@ HDRP requires the direct builtin JSONSerialize module. Both scored eyes
 carry the exact native frame and one common Unity frame in their ordered
 callback records. These records precede the paced native submit and do
 not substitute for either compositor mirror.
+
+## Retained qualification provenance
+
+These original Unity 2019.4.31f1 Win64 IL2CPP runs used D3D11 and a
+private OpenVR runtime with the sole unityvrtest provider. They replay
+two paired compositor captures with signed disparity and distinct
+ownership generations. Use the independently retained digest of each
+original receipt as the replay argument.
+
+| Pipeline | Original source | Receipt SHA-256 |
+| --- | --- | --- |
+| Built-in paced player | `45f8178ac71a361b56d1a1f00a0c84176c81a2a1` | `f106e386764ff88eb2141d74652e4e192130513219aeb7d5d0f523d6fcb94dee` |
+| URP 7.7.1 | `bcab328d011fea5fd4e06b6b3294e807948e7179` | `fb2232d22fc315c230cfbd3c169c96aa9175f644359ecc1a8f0753039e65a12b` |
+| HDRP 7.7.1 | `bcab328d011fea5fd4e06b6b3294e807948e7179` | `489821e1502b6e25a7d9670c39a00127745a2aafaada763bc047a515a9e0397bf` |
+| Built-in with portable Scene custody and cleanup | `4d69bf9db75bae0bb5e97109ffdfa655fb72ce78` | `ffc2648026373d5b2648cae2bca76436dea2995eea709ca70c1be9af5eb67ba4` |
+
+The original package, editor and player Job records, runtime identities and
+compact eye evidence remain part of each receipt's scope. Preserve the exact
+Unity installation, MSVC and Windows SDK pins from the original stage input.
+The SRP runs also require their approved local package closures, phased editor
+logs and original locks. Use [the portable single-Scene procedure](SingleScene.md)
+for independent runtime custody and capture cleanup.
+
+Run the verifier tests and portable tools offline from the repository root.
+
+```powershell
+python -B -m unittest tests.test_compatibility_matrix tests.test_il2cpp_openvr_stack_evidence
+python -B -m unittest discover -s diagnostics/UnityIl2CppOpenVr
+python -B -m diagnostics.il2cpp_openvr_stack_evidence replay $audit $receiptSha --pipeline Built-in
+```
+
+The portable discovery suite can use a retained original as described in
+SingleScene.md. These qualification receipts cover the authored simulator
+fixtures and their original commits. Installed-title, D3D12, OpenXR and
+physical headset qualification require separate evidence.
