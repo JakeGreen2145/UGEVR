@@ -185,7 +185,7 @@ class Win32JobRunner:
         self._check(bool(self.QueryFullProcessImageNameW(process_handle, 0, buf, c.byref(size))))
         return buf.value
 
-    def query_creation_utc(self, process_handle: int) -> str:
+    def query_creation_filetime(self, process_handle: int) -> int:
         creation = w.FILETIME()
         exit_ft = w.FILETIME()
         kernel = w.FILETIME()
@@ -201,8 +201,10 @@ class Win32JobRunner:
                 )
             )
         )
-        ticks = (int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime)
-        us = (ticks - 116444736000000000) // 10
+        return (int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime)
+
+    def query_creation_utc(self, process_handle: int) -> str:
+        us = (self.query_creation_filetime(process_handle) - 116444736000000000) // 10
         dt = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=us)
         return dt.isoformat()
 

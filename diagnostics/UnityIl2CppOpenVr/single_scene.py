@@ -341,7 +341,8 @@ def hold_owned_jobs(out, first_failure, jobs):
             continue
 
 
-def run_player(original, runtime_handles, runtime_job, runtime, player, expected, out, argv):
+def run_player(original, runtime_handles, runtime_job, runtime, player, expected, out, scene):
+    argv = scene["playerArgv"]
     win = Win32JobRunner()
     (out / "mirrors").mkdir()
     started = utc()
@@ -355,6 +356,8 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
         check_active()
         handle, pid = win.launch(job, argv, player.parent)
         created = win.query_creation_utc(handle)
+        scene_identity = ({"root_created_filetime": win.query_creation_filetime(handle)}
+                          if scene["profile"] == "mono-d3d12" else {})
         require(win.is_in_job(handle, job) and Path(win.query_image(handle)) == player,
                 "Fixture image or private Job changed")
         while win.WaitForSingleObject(handle, 0) == 258:
@@ -390,7 +393,7 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
             root_created_utc=created, root_in_private_job=True, exit_code=exit_code.value,
             timeout_seconds=PLAYER_LIMIT, drain_grace_seconds=PLAYER_DRAIN, clean_pass=exit_code.value == 0,
             timed_out=False, terminated_on_timeout=False, terminated_stragglers=False,
-            drained_cleanly=True, job_final=final))
+            drained_cleanly=True, job_final=final, **scene_identity))
         write_json(out / "player-module-observations.json", modules)
         require(exit_code.value == 0 and set(modules) == set(expected), "Fixture failed or module observations are incomplete")
         return dict(pid=pid, creationUtc=created, modules=modules)
@@ -486,7 +489,7 @@ def execute(packet, runtime, scope, out, player, package, originals, scene, expe
                                                  observedSettingsSha256=file_sha(observed_settings)))
             player_refusal = None
             try:
-                observed = run_player(original, runtime_handles, job, runtime, player, expected, out, scene["playerArgv"])
+                observed = run_player(original, runtime_handles, job, runtime, player, expected, out, scene)
             except PlayerRefusedAfterDrain as error:
                 player_refusal = error
             require(private_roles(win, job, runtime) == original, "Runtime identity changed before shutdown")
@@ -594,6 +597,33 @@ def validate_scene(packet, runtime, launch, player, out, manifest):
     return dict(profile=profile, nonce=nonce, appKey=app_key, playerArgv=argv), expected
 
 
+def validate_build(launch, build_packet, build, package, player):
+    editor = build_packet["editor"]
+    # The Mono Scene packet names its project as the original editor working directory.
+    project = exact_x(build_packet.get("project") or editor["cwd"])
+    inputs = exact_x(launch["buildInputs"])
+    editor_log = exact_x(launch["editorLog"])
+    require(player.parent == project / "Player" and inputs.parent == project and
+            package["source"] == build_packet["source"] and
+            file_sha(inputs) == package["inputs"] and file_sha(editor_log) == package["editorLog"] and
+            editor["argv"][-2:] == ["-logFile", str(editor_log)],
+            "Player package does not match the approved build-only packet")
+    final = build["job_final"]
+    require(build["schema"] == "ugevr.job_phase_receipt.v1" and build["argv"] == editor["argv"] and
+            build["root_image"] == editor["argv"][0] and build["cwd"] == editor["cwd"] == str(project) and
+            build["timeout_seconds"] == editor["rootSeconds"] == 1800 and
+            build["drain_grace_seconds"] == editor["naturalDrainSeconds"] == 630 and
+            type(build["exit_code"]) is int and build["exit_code"] == 0 and
+            type(build["root_pid"]) is int and build["root_pid"] > 0 and
+            all(build[key] is True for key in ("root_in_private_job", "drained_cleanly", "clean_pass")) and
+            all(build[key] is False for key in ("timed_out", "terminated_on_timeout", "terminated_stragglers")) and
+            set(final) == {"active", "total", "terminated", "pids"} and
+            all(type(final[key]) is int for key in ("active", "total", "terminated")) and
+            final["active"] == final["terminated"] == 0 and final["total"] > 0 and final["pids"] == [] and
+            datetime.fromisoformat(build["started_at"]) < datetime.fromisoformat(build["finished_at"]),
+            "Sealed build Job was not a natural completion of the approved exact editor command")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--packet", type=Path, required=True)
@@ -621,32 +651,10 @@ def main():
     require(out.is_absolute() and out.name not in {".", ".."} and not out.exists() and
             out.parent == exact_x(out.parent), "Expected fresh X evidence directory")
     build_packet = read_pin(exact_x(launch["buildOnlyPacket"]), launch["buildOnlyPacketSha256"])
-    editor = build_packet["editor"]
-    project = exact_x(build_packet["project"])
     scene, expected = validate_scene(packet, runtime, launch, player, out, package["player"])
-    inputs = exact_x(launch["buildInputs"])
-    editor_log = exact_x(launch["editorLog"])
-    require(player.parent == project / "Player" and inputs.parent == project and
-            package["source"] == build_packet["source"] and
-            file_sha(inputs) == package["inputs"] and file_sha(editor_log) == package["editorLog"] and
-            editor["argv"][-2:] == ["-logFile", str(editor_log)],
-            "Player package does not match the approved build-only packet")
     build_job = exact_x(launch["buildJob"])
     build = read_pin(build_job, launch["buildJobSha256"])
-    final = build["job_final"]
-    require(build["schema"] == "ugevr.job_phase_receipt.v1" and build["argv"] == editor["argv"] and
-            build["root_image"] == editor["argv"][0] and build["cwd"] == editor["cwd"] == str(project) and
-            build["timeout_seconds"] == editor["rootSeconds"] == 1800 and
-            build["drain_grace_seconds"] == editor["naturalDrainSeconds"] == 630 and
-            type(build["exit_code"]) is int and build["exit_code"] == 0 and
-            type(build["root_pid"]) is int and build["root_pid"] > 0 and
-            all(build[key] is True for key in ("root_in_private_job", "drained_cleanly", "clean_pass")) and
-            all(build[key] is False for key in ("timed_out", "terminated_on_timeout", "terminated_stragglers")) and
-            set(final) == {"active", "total", "terminated", "pids"} and
-            all(type(final[key]) is int for key in ("active", "total", "terminated")) and
-            final["active"] == final["terminated"] == 0 and final["total"] > 0 and final["pids"] == [] and
-            datetime.fromisoformat(build["started_at"]) < datetime.fromisoformat(build["finished_at"]),
-            "Sealed build Job was not a natural completion of the approved exact editor command")
+    validate_build(launch, build_packet, build, package, player)
     originals = {
         "package.json": (exact_x(launch["package"]), launch["packageSha256"]),
         "build-job.json": (build_job, launch["buildJobSha256"]),

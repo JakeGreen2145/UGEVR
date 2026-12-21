@@ -55,6 +55,31 @@ class SceneProfileTest(unittest.TestCase):
         self.check_profile("mono-d3d12")
 
 
+class BuildBindingTest(unittest.TestCase):
+    def test_mono_editor_cwd_supplies_project_and_audit_holds_editor_log(self):
+        project = Path("X:/stage")
+        log = Path("X:/stage-audit/editor.log")
+        player = project / "Player/D3D12OpenVRFixture.exe"
+        editor = dict(cwd=str(project), argv=["Unity.exe", "-logFile", str(log)],
+                      rootSeconds=1800, naturalDrainSeconds=630)
+        packet = dict(editor=editor, source="source")
+        launch = dict(buildInputs=str(project / "build-inputs.json"), editorLog=str(log))
+        package = dict(source="source", inputs="a" * 64, editorLog="a" * 64)
+        job = dict(schema="ugevr.job_phase_receipt.v1", argv=editor["argv"], cwd=str(project),
+                   root_image="Unity.exe", timeout_seconds=1800, drain_grace_seconds=630,
+                   exit_code=0, root_pid=1, root_in_private_job=True, drained_cleanly=True,
+                   clean_pass=True, timed_out=False, terminated_on_timeout=False, terminated_stragglers=False,
+                   job_final=dict(active=0, total=2, terminated=0, pids=[]),
+                   started_at="2026-01-01T00:00:00+00:00", finished_at="2026-01-01T00:00:01+00:00")
+        with patch.object(single_scene, "file_sha", return_value="a" * 64), \
+                patch.object(single_scene, "exact_x", side_effect=Path):
+            single_scene.validate_build(launch, packet, job, package, player)
+            with self.assertRaisesRegex(RuntimeError, "approved build-only"):
+                single_scene.validate_build(dict(launch, editorLog="X:/unbound.log"), packet, job, package, player)
+            with self.assertRaisesRegex(RuntimeError, "natural completion"):
+                single_scene.validate_build(launch, packet, dict(job, clean_pass=False), package, player)
+
+
 class CapturePolicyTest(unittest.TestCase):
     def test_scope_names_are_route_specific(self):
         scene_capture.accepted_names("il2cpp-d3d11", {"1-4-L.bmp-submitted.bmp": {}})
@@ -74,17 +99,42 @@ class CapturePolicyTest(unittest.TestCase):
                 scene_capture.cleanup(Path("X:/audit"), disposition, "b" * 64, "d" * 64, verify_removed=False)
             identify.assert_not_called()
 
-    def test_d3d12_same_client_does_not_promote_submit_only(self):
-        scene = dict(generation=1, frame=17, revision=1, present=10, width=64, height=64, pid=9,
+    def test_d3d12_same_client_requires_both_original_tags_and_submits(self):
+        scene = dict(generation=1, frame=17, revision=1, present=10, width=6, height=4, pid=9,
                      priorPresent=8, afterCopies=10, afterRead=10, openingQpc=1, closingQpc=2,
-                     qpcFrequency=1000, independentAssociation=False, consumerRetired=False)
-        raw = {name: dict(identity=[1, 1, 16384, 1]) for name in ("left.rgba", "right.rgba")}
-        log = "UGEVR_D3D12_FIXTURE SCENE_MIRROR_CAPTURED same-client only; consumer retirement unverified"
-        self.assertTrue(scene_capture.scene_diagnostic(scene, log, {"root_pid": 9}, raw)["sameClientDiagnosticOnly"])
-        with self.assertRaisesRegex(RuntimeError, "did not complete"):
-            scene_capture.scene_diagnostic(scene, "UGEVR_D3D12_FIXTURE SCENE_SUBMIT_ONLY mirror bracket or tags refused", {"root_pid": 9}, raw)
-        with self.assertRaisesRegex(RuntimeError, "complete same-client"):
-            scene_capture.scene_diagnostic(dict(scene, priorPresent=0), log, {"root_pid": 9}, raw)
+                     qpcFrequency=1000, processCreated=123, leftFormat=28, rightFormat=87,
+                     independentAssociation=False, consumerRetired=False)
+        player = {"root_pid": 9, "root_created_filetime": 123}
+        nonce = "0" * 32
+        prefix = f"UGEVR_D3D12_SCENE submit nonce={nonce} generation=1 frame="
+        log = "\n".join([f"{prefix}{frame} revision=1 status=Submitted transfer=Complete left=0 right=0"
+                         for frame in (16, 17)] +
+                        ["UGEVR_D3D12_FIXTURE SCENE_MIRROR_CAPTURED same-client only; consumer retirement unverified"])
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            raw = {}
+            for eye, name in enumerate(("left.rgba", "right.rgba")):
+                payload = bytearray(96)
+                for band in range(3):
+                    offset = (12 + 2 * band + 1) * 4
+                    pixel = (1, 255, 19 - band, 255) if eye else (255, 1, 17 + band, 255)
+                    payload[offset:offset + 4] = bytes(pixel)
+                (directory / name).write_bytes(payload)
+                raw[name] = scene_capture.capture_identity(directory / name)
+            capture = scene_capture.scene_diagnostic(scene, log, player, raw, directory, nonce)
+            self.assertTrue(capture["sameClientDiagnosticOnly"])
+            with self.assertRaisesRegex(RuntimeError, "did not complete"):
+                scene_capture.scene_diagnostic(scene, "UGEVR_D3D12_FIXTURE SCENE_SUBMIT_ONLY mirror refused",
+                                               player, raw, directory, nonce)
+            with self.assertRaisesRegex(RuntimeError, "complete same-client"):
+                scene_capture.scene_diagnostic(dict(scene, priorPresent=0), log, player, raw, directory, nonce)
+            with self.assertRaisesRegex(RuntimeError, "warmup"):
+                scene_capture.scene_diagnostic(scene, log.split("\n", 1)[1], player, raw, directory, nonce)
+            left = directory / "left.rgba"
+            left.write_bytes(bytes(96))
+            raw[left.name] = scene_capture.capture_identity(left)
+            with self.assertRaisesRegex(RuntimeError, "marker band"):
+                scene_capture.scene_diagnostic(scene, log, player, raw, directory, nonce)
 
     def test_hold_waits_for_durable_terminal_evidence(self):
         win = SimpleNamespace(accounting=lambda _: {"active": 0, "pids": []})

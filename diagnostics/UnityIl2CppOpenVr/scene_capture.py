@@ -66,7 +66,7 @@ def read_original_log(root, disposition):
     return raw.decode("utf-8")
 
 
-def scene_diagnostic(scene, log, player, captures):
+def scene_diagnostic(scene, log, player, captures, directory, nonce):
     prefix = "UGEVR_D3D12_FIXTURE "
     statuses = [line.removeprefix(prefix).strip() for line in log.splitlines()
                 if line.startswith((prefix + "SCENE_MIRROR_CAPTURED", prefix + "SCENE_SUBMIT_ONLY",
@@ -74,9 +74,11 @@ def scene_diagnostic(scene, log, player, captures):
     require(statuses == ["SCENE_MIRROR_CAPTURED same-client only; consumer retirement unverified"],
             "Scene did not complete a same-client mirror capture")
     integers = ("generation", "frame", "revision", "present", "width", "height", "pid", "priorPresent",
-                "afterCopies", "afterRead", "openingQpc", "closingQpc", "qpcFrequency")
+                "afterCopies", "afterRead", "openingQpc", "closingQpc", "qpcFrequency", "processCreated", "leftFormat", "rightFormat")
     require(all(type(scene.get(key)) is int and scene[key] > 0 for key in integers) and
-            scene["frame"] == 17 and scene["pid"] == player["root_pid"] and
+            scene["frame"] == 17 and scene["revision"] == 1 and scene["generation"] <= 254 and
+            scene["pid"] == player["root_pid"] and scene["processCreated"] == player["root_created_filetime"] and
+            {scene["leftFormat"], scene["rightFormat"]} <= {28, 87} and
             scene["priorPresent"] < scene["present"] == scene["afterCopies"] == scene["afterRead"] and
             scene["openingQpc"] <= scene["closingQpc"] and
             6 <= scene["width"] <= 2048 and 4 <= scene["height"] <= 2048 and
@@ -84,7 +86,29 @@ def scene_diagnostic(scene, log, player, captures):
             "D3D12 Scene receipt does not bind a complete same-client bracket")
     require(all(row["identity"][2] == scene["width"] * scene["height"] * 4 for row in captures.values()),
             "D3D12 eye lengths do not match the observed Scene dimensions")
-    return {"scene": scene, "sameClientDiagnosticOnly": True}
+    submit_prefix = f"UGEVR_D3D12_SCENE submit nonce={nonce} generation={scene['generation']} frame="
+    observed = [line.strip() for line in log.splitlines() if line.startswith("UGEVR_D3D12_SCENE submit ")]
+    expected = [f"{submit_prefix}{frame} revision=1 status=Submitted transfer=Complete left=0 right=0"
+                for frame in (16, 17)]
+    require(observed == expected, "Missing exact warmup and scored Scene submissions")
+    tag_rows = {}
+    for eye, name in enumerate(("left.rgba", "right.rgba")):
+        path = directory / name
+        require(capture_identity(path) == captures[name], "Original Scene eye changed")
+        pixels = []
+        with path.open("rb") as stream:
+            for band in range(3):
+                column = (2 * band + 1) * scene["width"] // 6
+                stream.seek((scene["height"] // 2 * scene["width"] + column) * 4)
+                marker = scene["frame"] + (2 - band if eye else band)
+                expected_pixel = bytes((scene["generation"], 255, marker, 255) if eye else
+                                       (255, scene["generation"], marker, 255))
+                pixel = stream.read(4)
+                require(pixel == expected_pixel, "Original Scene eye marker band differs")
+                pixels.append(list(pixel))
+        require(capture_identity(path) == captures[name], "Scene eye changed during pixel read")
+        tag_rows[name] = pixels
+    return {"scene": scene, "tagBands": tag_rows, "sameClientDiagnosticOnly": True}
 
 
 def seal(root, disposition, disposition_sha):
@@ -130,7 +154,7 @@ def seal(root, disposition, disposition_sha):
         try:
             require(eyes.keys() == RGBA, "Expected both D3D12 diagnostic eyes")
             scene = read_pin(exact_x(captures / "scene.json"), disposition["sceneSha256"])
-            metrics = scene_diagnostic(scene, log, player, eyes)
+            metrics = scene_diagnostic(scene, log, player, eyes, captures, handoff["nonce"])
         except (KeyError, OSError, RuntimeError, ValueError) as error:
             refusal = str(error)
     pending = root / "scene-capture-compact.json"
