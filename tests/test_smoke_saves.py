@@ -67,6 +67,32 @@ class DisposablePreflightChecks(unittest.TestCase):
                     self.preflight()
                 inventory.assert_not_called()
 
+    def test_outer_wilds_requires_its_own_approval_and_seed(self):
+        purpose = "outer-wilds-disposable-profile-preflight"
+        outer_seed = self.seed.with_name("SteamSaves")
+        outer_seed.mkdir()
+        (outer_seed / "slot").write_bytes(b"staged Outer Wilds fixture")
+        fixture = (*saves.FIXTURES["OuterWilds"][:2], saves.digest(saves.inventory(outer_seed)))
+        self.approval["seed"] = str(outer_seed)
+
+        def run():
+            raw = json.dumps(self.approval).encode()
+            self.approval_path.write_bytes(raw)
+            return saves.disposable_profile_preflight(purpose, self.approval_path, hashlib.sha256(raw).hexdigest())
+
+        with patch.object(saves, "inventory") as read:
+            with self.assertRaisesRegex(ValueError, "Wrong approval scope"):
+                run()
+            read.assert_not_called()
+        self.approval["purpose"] = purpose
+        with patch.dict(saves.FIXTURES, OuterWilds=fixture), patch.object(saves, "inventory", wraps=saves.inventory) as read:
+            self.assertEqual(run()["fixture"], fixture[2])
+            read.assert_called_once_with(outer_seed)
+            self.approval["seed"] = str(self.seed)
+            with self.assertRaisesRegex(ValueError, "Unverified disposable fixture"):
+                run()
+            read.assert_called_once_with(outer_seed)
+
     def test_refuses_stale_transaction_before_seed_read(self):
         pending = self.publisher / ".ugevr-smoke-pending"
         pending.mkdir()
