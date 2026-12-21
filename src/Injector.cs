@@ -1705,7 +1705,7 @@ public partial class Injector : BaseUnityPlugin
                 using(shadows)
                 using(taa==null?null:taa.BeginEye(i,beforeRenderProjection[i]))
                 using(eyeHdr==null?default(EyeHdrOverride.Draw):eyeHdr.Begin(camera))
-                using(var script=singleViewScript==null?null:singleViewScript.Begin(camera))
+                using(var script=singleViewScript==null?default(SingleViewScript.Draw):singleViewScript.Begin(camera))
                 {
                     if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i);
                     else if(universal!=null && stacked)
@@ -1719,7 +1719,7 @@ public partial class Injector : BaseUnityPlugin
                     else if(i==0 && separateUi && captureAdmission.CaptureBeforeUi && captureOpaqueLeft)
                         RenderWithOpaqueCapture(camera,overlays);
                     else if(overlays!=null) overlays.RenderGameEye(i);else camera.Render();
-                    if(script!=null) script.Verify();
+                    if(singleViewScript!=null) script.Verify();
                     if(farClip!=null)
                     {
                         farClip.Verify();

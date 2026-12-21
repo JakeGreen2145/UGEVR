@@ -18,10 +18,14 @@ namespace Ugevr
         readonly Guid module;
         readonly Camera.CameraCallback observeCallback;
         readonly List<MonoBehaviour> componentScratch = new List<MonoBehaviour>(8);
-        readonly Draw reusableDraw;
         Type validatedType;
         SingleViewScript second;
-        Draw activeDraw;
+        Camera drawCamera;
+        MonoBehaviour drawTarget, drawOther;
+        Matrix4x4 drawProjection;
+        ulong currentDrawId;
+        bool drawChanged, drawChangedOther, drawDisposed = true, drawMismatch, observing;
+        int drawCallbacks;
         bool active, lost;
 
         SingleViewScript(string name, Guid module)
@@ -29,13 +33,14 @@ namespace Ugevr
             this.name = name;
             this.module = module;
             observeCallback = ObserveActive;
-            reusableDraw = new Draw(this);
         }
 
         void ObserveActive(Camera rendering)
         {
-            var draw = activeDraw;
-            if (draw != null) draw.Observe(rendering);
+            if (!observing || rendering == null || rendering != drawCamera) return;
+            ++drawCallbacks;
+            try { drawMismatch |= !MatchesDraw(); }
+            catch (Exception) { drawMismatch = true; }
         }
 
         internal static SingleViewScript Parse(string[] args)
@@ -113,104 +118,106 @@ namespace Ugevr
                 secondTarget = second == null ? null : second.Resolve(componentScratch);
             }
             finally { componentScratch.Clear(); }
-            reusableDraw.Reset(camera, first, secondTarget);
+            var projection = camera.projectionMatrix;
+            ulong id = ++currentDrawId;
+            drawCamera = camera;
+            drawTarget = first;
+            drawOther = secondTarget;
+            drawProjection = projection;
+            drawChanged = drawChangedOther = drawDisposed = drawMismatch = observing = false;
+            drawCallbacks = 0;
             active = true;
-            try { reusableDraw.Apply(); return reusableDraw; }
-            catch { reusableDraw.Dispose(); throw; }
+            var handle = new Draw(this, id);
+            try { ApplyDraw(); return handle; }
+            catch { DisposeDraw(id); throw; }
         }
 
-        internal sealed class Draw : IDisposable
+        void ApplyDraw()
+        {
+            drawChanged = drawTarget.enabled;
+            if (drawChanged) drawTarget.enabled = false;
+            if (second != null)
+            {
+                drawChangedOther = drawOther.enabled;
+                if (drawChangedOther) drawOther.enabled = false;
+            }
+            if (!MatchesDraw()) throw new InvalidOperationException("Cannot isolate the camera scripts.");
+            observing = true;
+            Camera.onPreRender += observeCallback;
+        }
+
+        bool MatchesDraw()
+        {
+            if (drawCamera == null || drawTarget == null || drawTarget.enabled || !ViewmodelPass.BuiltIn) return false;
+            if (second != null && (drawOther == null || drawOther.enabled)) return false;
+            var actual = drawCamera.projectionMatrix;
+            for (int i = 0; i < 16; ++i) if (actual[i] != drawProjection[i]) return false;
+            return true;
+        }
+
+        void VerifyDraw(ulong id)
+        {
+            if (id != currentDrawId)
+                throw new InvalidOperationException("Single-view script ownership or eye projection changed.");
+            if (drawDisposed || drawMismatch || drawCallbacks != 1 || !MatchesDraw())
+            {
+                lost = true;
+                throw new InvalidOperationException("Single-view script ownership or eye projection changed.");
+            }
+        }
+
+        void RestoreScript(MonoBehaviour script, bool owned)
+        {
+            if (script == null || script.enabled) lost = true;
+            else if (owned) script.enabled = true;
+        }
+
+        void DisposeDraw(ulong id)
+        {
+            if (drawDisposed || id != currentDrawId) return;
+            drawDisposed = true;
+            if (observing)
+            {
+                observing = false;
+                Camera.onPreRender -= observeCallback;
+            }
+            var target = drawTarget;
+            var other = drawOther;
+            bool changed = drawChanged;
+            bool changedOther = drawChangedOther;
+            drawCamera = null;
+            drawTarget = null;
+            drawOther = null;
+            try
+            {
+                try { if (second != null) RestoreScript(other, changedOther); }
+                finally { RestoreScript(target, changed); }
+            }
+            finally
+            {
+                active = false;
+            }
+        }
+
+        internal struct Draw : IDisposable
         {
             readonly SingleViewScript owner;
-            Camera camera;
-            MonoBehaviour target, other;
-            Matrix4x4 projection;
-            bool changed, changedOther, disposed, mismatch;
-            int callbacks;
+            readonly ulong id;
 
-            internal Draw(SingleViewScript owner)
+            internal Draw(SingleViewScript owner, ulong id)
             {
                 this.owner = owner;
-                disposed = true;
-            }
-
-            internal void Reset(Camera camera, MonoBehaviour target, MonoBehaviour other)
-            {
-                this.camera = camera;
-                this.target = target;
-                this.other = other;
-                projection = camera.projectionMatrix;
-                changed = changedOther = disposed = mismatch = false;
-                callbacks = 0;
-            }
-
-            internal void Apply()
-            {
-                changed = target.enabled;
-                if (changed) target.enabled = false;
-                if (owner.second != null)
-                {
-                    changedOther = other.enabled;
-                    if (changedOther) other.enabled = false;
-                }
-                if (!Matches()) throw new InvalidOperationException("Cannot isolate the camera scripts.");
-                owner.activeDraw = this;
-                Camera.onPreRender += owner.observeCallback;
-            }
-
-            bool Matches()
-            {
-                if (camera == null || target == null || target.enabled || !ViewmodelPass.BuiltIn) return false;
-                if (owner.second != null && (other == null || other.enabled)) return false;
-                var actual = camera.projectionMatrix;
-                for (int i = 0; i < 16; ++i) if (actual[i] != projection[i]) return false;
-                return true;
-            }
-
-            internal void Observe(Camera rendering)
-            {
-                if (rendering == null || rendering != camera) return;
-                ++callbacks;
-                try { mismatch |= !Matches(); }
-                catch (Exception) { mismatch = true; }
+                this.id = id;
             }
 
             internal void Verify()
             {
-                if (disposed || mismatch || callbacks != 1 || !Matches())
-                {
-                    owner.lost = true;
-                    throw new InvalidOperationException("Single-view script ownership or eye projection changed.");
-                }
-            }
-
-            void Restore(MonoBehaviour script, bool owned)
-            {
-                if (script == null || script.enabled) owner.lost = true;
-                else if (owned) script.enabled = true;
+                if (owner != null) owner.VerifyDraw(id);
             }
 
             public void Dispose()
             {
-                if (disposed) return;
-                disposed = true;
-                if (ReferenceEquals(owner.activeDraw, this))
-                {
-                    owner.activeDraw = null;
-                    Camera.onPreRender -= owner.observeCallback;
-                }
-                try
-                {
-                    try { if (owner.second != null) Restore(other, changedOther); }
-                    finally { Restore(target, changed); }
-                }
-                finally
-                {
-                    camera = null;
-                    target = null;
-                    other = null;
-                    owner.active = false;
-                }
+                if (owner != null) owner.DisposeDraw(id);
             }
         }
     }
