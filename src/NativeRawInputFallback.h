@@ -4,10 +4,10 @@
 #define NOMINMAX
 #endif
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <mutex>
-#include <unordered_map>
 #include <windows.h>
 
 namespace ugevr::input {
@@ -144,10 +144,24 @@ private:
         0x11, 0x1F, 0x1E, 0x20, 0x39, 0x1D, 0x12, 0x13, 0x2A, 0x01
     };
 
+    static constexpr size_t kPoppedTableSize = 256;
+    static constexpr size_t kPoppedTableMask = kPoppedTableSize - 1u;
+    static constexpr uint16_t kHeldLmbBit = uint16_t{1u << KeyCount};
+    static constexpr uint16_t kHeldRmbBit = uint16_t{1u << (KeyCount + 1u)};
+
+    static size_t PoppedIndex(HRAWINPUT handle) noexcept {
+        return static_cast<size_t>(reinterpret_cast<uintptr_t>(handle)) & kPoppedTableMask;
+    }
+
     static bool IsReleaseEvent(const RAWINPUT& ri) noexcept;
     static bool IsPureMouseMove(const RAWINPUT& ri) noexcept;
     bool MakeRoomForEventLocked(bool isReleaseEvent) noexcept;
     HRAWINPUT AllocateSyntheticHandleLocked() noexcept;
+    void ClearPoppedTableLocked() noexcept;
+    void InsertPoppedLocked(HRAWINPUT handle, const RAWINPUT& data) noexcept;
+    int FindPoppedIndexLocked(HRAWINPUT handle) const noexcept;
+    void ErasePoppedAtLocked(size_t idx) noexcept;
+    void SyncHeldMaskLocked() noexcept;
     void EnqueueMouseLocked(LONG dx, LONG dy, USHORT buttonFlags) noexcept;
     void EnqueueKeyLocked(KeySlot slot, bool down) noexcept;
     void ReleaseKeysInMaskLocked(bool releaseMove, bool releaseAction, bool releaseMenu) noexcept;
@@ -157,9 +171,14 @@ private:
     mutable std::mutex mutex_;
     RawInputFallbackConfig config_{};
     RealRawInputDispatch real_{};
+    std::atomic<decltype(RealRawInputDispatch::getRawInputData)> realGetRawInputData_{nullptr};
+    std::atomic<decltype(RealRawInputDispatch::getRawInputBuffer)> realGetRawInputBuffer_{nullptr};
+    std::atomic<size_t> pendingCount_{0};
+    std::atomic<uint16_t> heldMask_{0};
 
     std::deque<QueuedEvent> queue_;
-    std::unordered_map<HRAWINPUT, RAWINPUT> poppedHandles_;
+    std::array<QueuedEvent, kPoppedTableSize> poppedTable_{};
+    size_t poppedCount_ = 0;
     uintptr_t nextHandleTag_ = 1;
 
     std::array<bool, KeyCount> heldKeys_{};

@@ -34,7 +34,10 @@ size_t AlignedRawInputSize() noexcept {
 NativeRawInputFallback::NativeRawInputFallback(
     const RawInputFallbackConfig& config,
     const RealRawInputDispatch& realDispatch) noexcept
-    : config_(config), real_(realDispatch) {}
+    : config_(config),
+      real_(realDispatch),
+      realGetRawInputData_(realDispatch.getRawInputData),
+      realGetRawInputBuffer_(realDispatch.getRawInputBuffer) {}
 
 void NativeRawInputFallback::Configure(const RawInputFallbackConfig& config) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -51,11 +54,15 @@ void NativeRawInputFallback::Configure(const RawInputFallbackConfig& config) noe
             accumY_ = 0.0f;
         }
     }
+    SyncHeldMaskLocked();
+    pendingCount_.store(queue_.size(), std::memory_order_release);
 }
 
 void NativeRawInputFallback::SetRealDispatch(const RealRawInputDispatch& realDispatch) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     real_ = realDispatch;
+    realGetRawInputData_.store(realDispatch.getRawInputData, std::memory_order_release);
+    realGetRawInputBuffer_.store(realDispatch.getRawInputBuffer, std::memory_order_release);
 }
 
 void NativeRawInputFallback::SetSixDofSuppression(uint32_t suppressionMask) noexcept {
@@ -68,6 +75,68 @@ void NativeRawInputFallback::SetSixDofSuppression(uint32_t suppressionMask) noex
         accumX_ = 0.0f;
         accumY_ = 0.0f;
     }
+    SyncHeldMaskLocked();
+    pendingCount_.store(queue_.size(), std::memory_order_release);
+}
+
+void NativeRawInputFallback::ClearPoppedTableLocked() noexcept {
+    for (auto& slot : poppedTable_) {
+        slot.handle = nullptr;
+    }
+    poppedCount_ = 0;
+}
+
+void NativeRawInputFallback::InsertPoppedLocked(HRAWINPUT handle, const RAWINPUT& data) noexcept {
+    if (poppedCount_ >= kMaxQueuedEvents) {
+        ClearPoppedTableLocked();
+    }
+    size_t idx = PoppedIndex(handle);
+    while (poppedTable_[idx].handle != nullptr && poppedTable_[idx].handle != handle) {
+        idx = (idx + 1u) & kPoppedTableMask;
+    }
+    if (poppedTable_[idx].handle == nullptr) {
+        poppedCount_++;
+    }
+    poppedTable_[idx].handle = handle;
+    poppedTable_[idx].data = data;
+}
+
+int NativeRawInputFallback::FindPoppedIndexLocked(HRAWINPUT handle) const noexcept {
+    size_t idx = PoppedIndex(handle);
+    while (poppedTable_[idx].handle != nullptr) {
+        if (poppedTable_[idx].handle == handle) {
+            return static_cast<int>(idx);
+        }
+        idx = (idx + 1u) & kPoppedTableMask;
+    }
+    return -1;
+}
+
+void NativeRawInputFallback::ErasePoppedAtLocked(size_t idx) noexcept {
+    poppedCount_--;
+    size_t hole = idx;
+    size_t scan = (hole + 1u) & kPoppedTableMask;
+    while (poppedTable_[scan].handle != nullptr) {
+        const size_t natural = PoppedIndex(poppedTable_[scan].handle);
+        const size_t distToHole = (hole - natural) & kPoppedTableMask;
+        const size_t distToScan = (scan - natural) & kPoppedTableMask;
+        if (distToHole < distToScan) {
+            poppedTable_[hole] = poppedTable_[scan];
+            hole = scan;
+        }
+        scan = (scan + 1u) & kPoppedTableMask;
+    }
+    poppedTable_[hole].handle = nullptr;
+}
+
+void NativeRawInputFallback::SyncHeldMaskLocked() noexcept {
+    uint16_t mask = 0;
+    for (size_t i = 0; i < KeyCount; ++i) {
+        if (heldKeys_[i]) mask |= static_cast<uint16_t>(1u << i);
+    }
+    if (heldLmb_) mask |= kHeldLmbBit;
+    if (heldRmb_) mask |= kHeldRmbBit;
+    heldMask_.store(mask, std::memory_order_release);
 }
 
 HRAWINPUT NativeRawInputFallback::AllocateSyntheticHandleLocked() noexcept {
@@ -244,6 +313,8 @@ uint32_t NativeRawInputFallback::UpdateVrState(const RawInputVrSnapshot& snapsho
     const bool anyConnected = snapshot.left.connected || snapshot.right.connected;
     if (!config_.enabled || !anyConnected) {
         ReleaseAllHeldLocked();
+        SyncHeldMaskLocked();
+        pendingCount_.store(queue_.size(), std::memory_order_release);
         return static_cast<uint32_t>(queue_.size() >= before ? queue_.size() - before : 0);
     }
 
@@ -336,6 +407,8 @@ uint32_t NativeRawInputFallback::UpdateVrState(const RawInputVrSnapshot& snapsho
     }
 
     EnqueueMouseLocked(dx, dy, buttonFlags);
+    SyncHeldMaskLocked();
+    pendingCount_.store(queue_.size(), std::memory_order_release);
     return static_cast<uint32_t>(queue_.size() >= before ? queue_.size() - before : 0);
 }
 
@@ -344,16 +417,13 @@ HRAWINPUT NativeRawInputFallback::PopSyntheticHandle() noexcept {
     if (queue_.empty()) return nullptr;
     const QueuedEvent ev = queue_.front();
     queue_.pop_front();
-    if (poppedHandles_.size() >= kMaxQueuedEvents) {
-        poppedHandles_.clear();
-    }
-    poppedHandles_[ev.handle] = ev.data;
+    pendingCount_.store(queue_.size(), std::memory_order_release);
+    InsertPoppedLocked(ev.handle, ev.data);
     return ev.handle;
 }
 
 size_t NativeRawInputFallback::PendingEventCount() const noexcept {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return queue_.size();
+    return pendingCount_.load(std::memory_order_acquire);
 }
 
 UINT NativeRawInputFallback::GetRawInputData(
@@ -363,11 +433,7 @@ UINT NativeRawInputFallback::GetRawInputData(
     PUINT pcbSize,
     UINT cbSizeHeader) noexcept {
     if (!IsSyntheticHandle(hRawInput)) {
-        decltype(real_.getRawInputData) realFn = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            realFn = real_.getRawInputData;
-        }
+        const auto realFn = realGetRawInputData_.load(std::memory_order_acquire);
         return realFn
             ? realFn(hRawInput, uiCommand, pData, pcbSize, cbSizeHeader)
             : static_cast<UINT>(-1);
@@ -377,8 +443,8 @@ UINT NativeRawInputFallback::GetRawInputData(
     if (uiCommand != RID_INPUT && uiCommand != RID_HEADER) return static_cast<UINT>(-1);
 
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = poppedHandles_.find(hRawInput);
-    if (it == poppedHandles_.end()) return static_cast<UINT>(-1);
+    const int idx = FindPoppedIndexLocked(hRawInput);
+    if (idx < 0) return static_cast<UINT>(-1);
 
     const UINT required = (uiCommand == RID_HEADER)
         ? static_cast<UINT>(sizeof(RAWINPUTHEADER))
@@ -393,11 +459,12 @@ UINT NativeRawInputFallback::GetRawInputData(
         return static_cast<UINT>(-1);
     }
 
+    const auto& entry = poppedTable_[static_cast<size_t>(idx)];
     if (uiCommand == RID_HEADER) {
-        std::memcpy(pData, &it->second.header, sizeof(RAWINPUTHEADER));
+        std::memcpy(pData, &entry.data.header, sizeof(RAWINPUTHEADER));
     } else {
-        std::memcpy(pData, &it->second, sizeof(RAWINPUT));
-        poppedHandles_.erase(it);
+        std::memcpy(pData, &entry.data, sizeof(RAWINPUT));
+        ErasePoppedAtLocked(static_cast<size_t>(idx));
     }
     *pcbSize = required;
     return required;
@@ -408,6 +475,11 @@ UINT NativeRawInputFallback::GetRawInputBuffer(
     PUINT pcbSize,
     UINT cbSizeHeader) noexcept {
     if (!pcbSize || cbSizeHeader != sizeof(RAWINPUTHEADER)) return static_cast<UINT>(-1);
+
+    if (pData && pendingCount_.load(std::memory_order_acquire) == 0) {
+        const auto realFn = realGetRawInputBuffer_.load(std::memory_order_acquire);
+        return realFn ? realFn(pData, pcbSize, cbSizeHeader) : 0u;
+    }
 
     const size_t stride = AlignedRawInputSize();
     decltype(real_.getRawInputBuffer) realFn = nullptr;
@@ -475,6 +547,9 @@ UINT NativeRawInputFallback::GetRawInputBuffer(
             totalCount++;
             written++;
         }
+        if (written > 0) {
+            pendingCount_.store(queue_.size(), std::memory_order_release);
+        }
     };
 
     if (preferPhysical) {
@@ -500,16 +575,26 @@ UINT NativeRawInputFallback::GetRawInputBuffer(
 }
 
 bool NativeRawInputFallback::IsVirtualKeyHeld(uint16_t vk) const noexcept {
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (size_t i = 0; i < KeyCount; ++i) {
-        if (kKeyVks[i] == vk) return heldKeys_[i];
+    const uint16_t mask = heldMask_.load(std::memory_order_acquire);
+    if (mask == 0) return false;
+    switch (vk) {
+    case 'W': return (mask & (1u << KeyW)) != 0;
+    case 'S': return (mask & (1u << KeyS)) != 0;
+    case 'A': return (mask & (1u << KeyA)) != 0;
+    case 'D': return (mask & (1u << KeyD)) != 0;
+    case VK_SPACE: return (mask & (1u << KeySpace)) != 0;
+    case VK_LCONTROL: return (mask & (1u << KeyCtrl)) != 0;
+    case 'E': return (mask & (1u << KeyE)) != 0;
+    case 'R': return (mask & (1u << KeyR)) != 0;
+    case VK_LSHIFT: return (mask & (1u << KeyShift)) != 0;
+    case VK_ESCAPE: return (mask & (1u << KeyEsc)) != 0;
+    default: return false;
     }
-    return false;
 }
 
 bool NativeRawInputFallback::IsMouseButtonHeld(bool rightButton) const noexcept {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return rightButton ? heldRmb_ : heldLmb_;
+    const uint16_t mask = heldMask_.load(std::memory_order_acquire);
+    return (mask & (rightButton ? kHeldRmbBit : kHeldLmbBit)) != 0;
 }
 
 } // namespace ugevr::input
