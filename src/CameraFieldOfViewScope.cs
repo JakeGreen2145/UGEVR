@@ -8,16 +8,23 @@ namespace Ugevr
     // the desktop projection, including on a failed eye render.
     internal sealed class CameraFieldOfViewScope : IDisposable
     {
-        static readonly System.Reflection.PropertyInfo physical =
-            typeof(Camera).GetProperty("usePhysicalProperties");
+        static readonly Func<Camera, bool> getUsePhysicalProperties = BindPhysicalGetter();
         readonly Camera camera;
         readonly float original;
         float expected;
 
+        static Func<Camera, bool> BindPhysicalGetter()
+        {
+            var property = typeof(Camera).GetProperty("usePhysicalProperties");
+            var getter = property == null ? null : property.GetGetMethod(false);
+            if (getter == null || getter.IsStatic || getter.ReturnType != typeof(bool)) return null;
+            return (Func<Camera, bool>)Delegate.CreateDelegate(typeof(Func<Camera, bool>), getter);
+        }
+
         public CameraFieldOfViewScope(Camera camera)
         {
             this.camera=camera;
-            if(physical!=null && (bool)physical.GetValue(camera,null))
+            if(getUsePhysicalProperties!=null && getUsePhysicalProperties(camera))
                 throw new InvalidOperationException("Eye FOV override cannot borrow a physical lens.");
             original=expected=camera.fieldOfView;
             if(!(original>0 && original<180))

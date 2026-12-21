@@ -49,16 +49,12 @@ namespace Ugevr
             }
         }
 
-        // TrackingMath consumes all twelve values synchronously and returns
-        // a value type. No matrix data survives in a captured eye.
-        [ThreadStatic] static double[] matrix;
         internal static RigidPose Pose(HmdMatrix34_t m)
         {
-            if(matrix==null) matrix=new double[12];
-            matrix[0]=m.m0;matrix[1]=m.m1;matrix[2]=m.m2;matrix[3]=m.m3;
-            matrix[4]=m.m4;matrix[5]=m.m5;matrix[6]=m.m6;matrix[7]=m.m7;
-            matrix[8]=m.m8;matrix[9]=m.m9;matrix[10]=m.m10;matrix[11]=m.m11;
-            return TrackingMath.FromOpenVr(matrix);
+            return TrackingMath.FromOpenVr(
+                m.m0, m.m1, m.m2, m.m3,
+                m.m4, m.m5, m.m6, m.m7,
+                m.m8, m.m9, m.m10, m.m11);
         }
     }
 }
