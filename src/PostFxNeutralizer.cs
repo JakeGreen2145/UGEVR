@@ -20,6 +20,7 @@ namespace Ugevr
         DepthOfField = 1 << 7,
         AmbientOcclusion = 1 << 8,
         Bloom = 1 << 9,
+        FullScreenPass = 1 << 10,
         DefaultVrBreaking = Vignette | LensDistortion | ChromaticAberration |
                             ScreenSpaceReflections | MotionBlur | PaniniProjection
     }
@@ -101,7 +102,8 @@ namespace Ugevr
             new SignatureRule("DepthOfField", PostFxHazardKind.DepthOfField),
             new SignatureRule("AmbientOcclusion", PostFxHazardKind.AmbientOcclusion),
             new SignatureRule("SSAO", PostFxHazardKind.AmbientOcclusion, true),
-            new SignatureRule("Bloom", PostFxHazardKind.Bloom)
+            new SignatureRule("Bloom", PostFxHazardKind.Bloom),
+            new SignatureRule("FullScreenPass", PostFxHazardKind.FullScreenPass)
         };
 
         struct MaterialPropertyRule

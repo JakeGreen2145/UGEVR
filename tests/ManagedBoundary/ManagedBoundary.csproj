@@ -117,6 +117,7 @@
     <Compile Include="../../src/StereoShadowPassReuse.cs" Link="StereoShadowPassReuse.cs" />
     <Compile Include="../../src/SrpStereoPipelineCoordinator.cs" Link="SrpStereoPipelineCoordinator.cs" />
     <Compile Include="../../src/SrpVolumePostFxScanner.cs" Link="SrpVolumePostFxScanner.cs" />
+    <Compile Include="../../src/SrpRendererFeatureScanner.cs" Link="SrpRendererFeatureScanner.cs" />
     <Compile Include="../../src/SrpLightFingerprintProvider.cs" Link="SrpLightFingerprintProvider.cs" />
     <Compile Include="../../src/UnityShadowCascadeSink.cs" Link="UnityShadowCascadeSink.cs" />
     <Compile Include="../../src/SrpCoordinatorRuntimeHost.cs" Link="SrpCoordinatorRuntimeHost.cs" />

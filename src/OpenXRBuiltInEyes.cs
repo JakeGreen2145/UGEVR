@@ -38,6 +38,7 @@ namespace Ugevr
         internal OpenXRD3D11Handoff.Frame LastScheduled { get; private set; }
         internal ulong Skipped { get; private set; }
         internal string Failure { get; private set; }
+        internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
 
         internal OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
             double unitsPerMeter, bool retainGameTilt)
@@ -182,7 +183,14 @@ namespace Ugevr
                 leftPtr = Allocate(ref left, (int)p.Width, (int)p.Height);
                 rightPtr = Allocate(ref right, (int)p.Width, (int)p.Height);
                 CheckLease(p);
-                eyes = new OpenXRBuiltInEyes(scheduler, selection, origin, scale, retainTilt, left, right);
+                eyes = new OpenXRBuiltInEyes(scheduler, selection, origin, scale, retainTilt, left, right)
+                {
+                    CoordinatorHost = CoordinatorHost
+                };
+            }
+            else if (eyes.CoordinatorHost != CoordinatorHost)
+            {
+                eyes.CoordinatorHost = CoordinatorHost;
             }
             bool rendered = eyes.Render(pumpToken, p, pair);
             RequireRoute();
@@ -226,7 +234,10 @@ namespace Ugevr
                 Host.Status final;
                 if (!Read(out final)) throw new InvalidOperationException("Missing final host status.");
                 verify(final);
-                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, reservation);
+                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, reservation)
+                {
+                    CoordinatorHost = CoordinatorHost
+                };
             }
             catch
             {
@@ -274,6 +285,8 @@ namespace Ugevr
     {
         readonly Scheduler scheduler;
         readonly Scheduler.RecordEyes recordEyes;
+        internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
+
         readonly Camera.CameraCallback onPreRenderCheck;
         readonly CameraLifetime selection;
         readonly TrackingOrigin origin;
@@ -388,14 +401,19 @@ namespace Ugevr
             var worldToCamera = source.worldToCameraMatrix;
             var clear = source.clearFlags;
             // Resolve both views before any camera callback can change the calibration.
+            RigidPose leftPose, rightPose;
+            EyeFrustum leftFrustum, rightFrustum;
             View l, r;
             try
             {
-
                 var anchor = new RigidPose(new Position(position.x, position.y, position.z),
                     new Orientation(rotation.x, rotation.y, rotation.z, rotation.w));
-                l = new View(pair.ComposeEye(0, anchor, origin, scale, retainTilt), pair.Left.Frustum(near, far));
-                r = new View(pair.ComposeEye(1, anchor, origin, scale, retainTilt), pair.Right.Frustum(near, far));
+                leftPose = pair.ComposeEye(0, anchor, origin, scale, retainTilt);
+                rightPose = pair.ComposeEye(1, anchor, origin, scale, retainTilt);
+                leftFrustum = pair.Left.Frustum(near, far);
+                rightFrustum = pair.Right.Frustum(near, far);
+                l = new View(leftPose, leftFrustum);
+                r = new View(rightPose, rightFrustum);
             }
             catch (ArgumentException) { return false; }
 
@@ -418,9 +436,18 @@ namespace Ugevr
 #if UGEVR_OPENXR_DEPTH
                 scheduler.BindDepth(p.Id, left, right, near, far, scale);
 #endif
+                var host = CoordinatorHost;
+                var srpPair = (host != null && host.Active)
+                    ? host.BeginPair(
+                        Time.frameCount, source,
+                        leftPose, leftFrustum, rightPose, rightFrustum,
+                        QualitySettings.shadowDistance, QualitySettings.shadowCascades, false)
+                    : default(SrpCoordinatorRuntimeHost.PairLease);
+                using (srpPair)
+                {
                 for (int i = 0; i < 2; ++i)
                 {
-                    if (!Draw(i == 0 ? l : r, i == 0 ? left : right) ||
+                    if (!Draw(i, i == 0 ? l : r, i == 0 ? left : right, srpPair.Active) ||
                         !Valid(token, source, p) || !UnityValue.Same(source.transform.position, position) ||
                         !UnityValue.Same(source.transform.rotation, rotation) || source.nearClipPlane != near ||
                         source.farClipPlane != far || source.cullingMask != mask || source.clearFlags != clear ||
@@ -433,6 +460,7 @@ namespace Ugevr
 #if UGEVR_OPENXR_DEPTH
                     scheduler.CheckDepth(left, right);
 #endif
+                }
                 }
                 return true;
             }
@@ -467,7 +495,7 @@ namespace Ugevr
             if (camera == eye) drawObserved = drawObserved == 0 && DrawUnchanged() ? 1 : -1;
         }
 
-        bool Draw(View view, RenderTexture target)
+        bool Draw(int eyeIndex, View view, RenderTexture target, bool srpPairActive)
         {
             eye.targetTexture = target;
             eye.transform.position = view.Position;
@@ -488,9 +516,16 @@ namespace Ugevr
 #if UGEVR_OPENXR_DEPTH
                 if (!scheduler.DepthClipsMatch(eye)) return false;
 #endif
-                Camera.onPreRender += onPreRenderCheck;
-                try { eye.Render(); }
-                finally { Camera.onPreRender -= onPreRenderCheck; }
+                var host = CoordinatorHost;
+                using (var srpEye = (srpPairActive && host != null && host.Active)
+                    ? host.BeginEye(eyeIndex, eye, Time.frameCount, QualitySettings.shadowDistance, QualitySettings.shadowCascades, 0UL, QualitySettings.shadows != ShadowQuality.Disable, false)
+                    : default(SrpCoordinatorRuntimeHost.EyeLease))
+                {
+                    Camera.onPreRender += onPreRenderCheck;
+                    try { eye.Render(); }
+                    finally { Camera.onPreRender -= onPreRenderCheck; }
+                    if (srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
+                }
                 return drawObserved == 1 && DrawUnchanged();
             }
             finally { drawTarget = null; }

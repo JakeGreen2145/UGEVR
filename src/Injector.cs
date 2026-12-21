@@ -272,6 +272,36 @@ public partial class Injector : BaseUnityPlugin
     SpectatorEye profileEye;
     SpectatorSource profileOrientation;
 
+    void InitializeSrpCoordinator()
+    {
+        if (srpCoordinator != null) return;
+        var srpConfig = SrpCoordinatorConfig.Resolve(
+            Config.Bind("Rendering", "EnableSrpCoordinator", false,
+                "Opt-in unified SRP stereo coordinator (dispatch chokepoint, Post-FX neutralization, shared culling, shadow reuse). Off by default.").Value,
+            Config.Bind("Rendering", "SrpNeutralizePostFx", true,
+                "Neutralize VR-breaking full-screen post-FX while EnableSrpCoordinator is active.").Value,
+            Config.Bind("Rendering", "SrpSharedStereoCulling", false,
+                "Opt-in widened-frustum shared stereo culling while EnableSrpCoordinator is active.").Value,
+            Config.Bind("Rendering", "SrpStereoShadowReuse", false,
+                "Opt-in stereo shadow-pass reuse while EnableSrpCoordinator is active.").Value);
+        if (srpConfig.Enabled)
+        {
+            srpCoordinator = SrpCoordinatorRuntimeHost.CreateForUnity(srpConfig, msg => Logger.LogWarning(msg));
+            Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
+                " sharedCulling=" + srpConfig.SharedStereoCulling + " shadowReuse=" + srpConfig.StereoShadowReuse);
+        }
+    }
+
+    void DisposeSrpCoordinator()
+    {
+        if (highDefinition != null) highDefinition.CoordinatorHost = null;
+        if (srpCoordinator != null)
+        {
+            srpCoordinator.Dispose();
+            srpCoordinator = null;
+        }
+    }
+
     void PresentDesktop(ulong pairGeneration, ulong pairFrame)
     {
         var eye = session.SpectatorMode == null ? desktopEye.Value : profileEye;
@@ -758,22 +788,8 @@ public partial class Injector : BaseUnityPlugin
                 highDefinition.ResetHistoryOnFrameGap=Config.Bind("Rendering","ResetHdrpHistoryOnFrameGap",false,
                     "Restart HDRP post-processing histories on private TAA cameras after missed Unity frames. Can reduce temporal smoothing and reset exposure.").Value;
             }
-            var srpConfig=SrpCoordinatorConfig.Resolve(
-                Config.Bind("Rendering","EnableSrpCoordinator",false,
-                    "Opt-in unified SRP stereo coordinator (dispatch chokepoint, Post-FX neutralization, shared culling, shadow reuse). Off by default.").Value,
-                Config.Bind("Rendering","SrpNeutralizePostFx",true,
-                    "Neutralize VR-breaking full-screen post-FX while EnableSrpCoordinator is active.").Value,
-                Config.Bind("Rendering","SrpSharedStereoCulling",false,
-                    "Opt-in widened-frustum shared stereo culling while EnableSrpCoordinator is active.").Value,
-                Config.Bind("Rendering","SrpStereoShadowReuse",false,
-                    "Opt-in stereo shadow-pass reuse while EnableSrpCoordinator is active.").Value);
-            if(srpConfig.Enabled)
-            {
-                srpCoordinator=SrpCoordinatorRuntimeHost.CreateForUnity(srpConfig,msg=>Logger.LogWarning(msg));
-                if(highDefinition!=null) highDefinition.CoordinatorHost=srpCoordinator;
-                Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx="+srpConfig.NeutralizePostFx+
-                    " sharedCulling="+srpConfig.SharedStereoCulling+" shadowReuse="+srpConfig.StereoShadowReuse);
-            }
+            InitializeSrpCoordinator();
+            if(highDefinition!=null) highDefinition.CoordinatorHost=srpCoordinator;
             if(singleViewScript!=null)
             {
                 singleViewScript.RequireRoute(game!=null || preset!=null,viewport!=null && viewport.Stacked,
@@ -1257,7 +1273,7 @@ public partial class Injector : BaseUnityPlugin
         ResetDisplayTransitions();
         if (!active || quitting) ClosePoseHost();
         if(highDefinition!=null) { highDefinition.CoordinatorHost=null; highDefinition.Dispose(); }
-        if(srpCoordinator!=null && (!active || quitting)) { srpCoordinator.Dispose(); srpCoordinator=null; }
+        if(!active || quitting) DisposeSrpCoordinator();
         if(outerTaa!=null)
         {
             try { outerTaa.Dispose(); }
