@@ -92,7 +92,54 @@ static class EngineInputExperimentChecks
             clock=570;experiment.Tick(true,true,utc.AddMilliseconds(530),530);keyboard.State.Down=false;keyboard.State.Release=true;experiment.Tick(true,true,utc.AddMilliseconds(600),600);
             assert(Result(folder).Contains("down_queued_ticks: 30") && Result(folder).Contains("release_queued_ticks: 570") && Result(folder).Contains("hold_elapsed_ms: 540") && Result(folder).Contains("hold_overshoot_ms: 40"),"Receipt records the clock at successful queue return and includes queue work in hold overshoot");
             assert(PublicEngineEKeyboard.Create().UnavailableReason=="assembly_not_loaded","Optional public engine adapter does not load an unavailable InputSystem assembly");
+            var kb=new KeyFixtureKeyboard(new KeyFixtureControl(KeyFixtureEnum.A),new KeyFixtureControl(KeyFixtureEnum.E));
+            var copy=PublicEngineEKeyboard.TryBindCopyAllKeys(typeof(KeyFixtureKeyboard),
+                typeof(KeyFixtureKeyboard).GetProperty("allKeys").GetGetMethod(false),
+                typeof(KeyFixtureArray),
+                typeof(KeyFixtureArray).GetProperty("Count").GetGetMethod(false),
+                typeof(KeyFixtureArray).GetProperty("Item").GetGetMethod(false));
+            var readCode=PublicEngineEKeyboard.TryBindKeyCode(typeof(KeyFixtureControl),
+                typeof(KeyFixtureControl).GetProperty("keyCode").GetGetMethod(false));
+            var queueState=PublicEngineEKeyboard.TryBindQueueState(typeof(KeyFixtureKeyboard),
+                typeof(KeyFixtureEnum[]),
+                typeof(KeyFixtureState).GetConstructor(new[]{typeof(KeyFixtureEnum[])}),
+                typeof(KeyFixtureKeyboard).GetMethod("QueueStateEvent"));
+            var dest=new object[4];
+            int copied=copy!=null?copy(kb,dest):-1;
+            int code0=readCode!=null && copied==2?readCode(dest[0]):-1;
+            int code1=readCode!=null && copied==2?readCode(dest[1]):-1;
+            if(queueState!=null) queueState(kb,new[]{KeyFixtureEnum.E});
+            assert(copied==2 && code0==(int)KeyFixtureEnum.A && code1==(int)KeyFixtureEnum.E && kb.QueuedLength==1 && kb.QueuedTime==-1.0,
+                "PublicEngineEKeyboard dynamic emitters copy struct key arrays, read unboxed enum codes, and queue struct state directly");
         }
         finally {Directory.Delete(Path.GetFullPath(root),true);}
+    }
+    enum KeyFixtureEnum { None=0, A=15, E=19 }
+    sealed class KeyFixtureControl
+    {
+        public KeyFixtureEnum keyCode {get;private set;}
+        public KeyFixtureControl(KeyFixtureEnum code) {keyCode=code;}
+    }
+    struct KeyFixtureArray
+    {
+        readonly KeyFixtureControl[] items;
+        public KeyFixtureArray(KeyFixtureControl[] items) {this.items=items;}
+        public int Count {get {return items==null?0:items.Length;}}
+        public KeyFixtureControl this[int index] {get {return items[index];}}
+    }
+    struct KeyFixtureState
+    {
+        public readonly KeyFixtureEnum[] Keys;
+        public KeyFixtureState(KeyFixtureEnum[] keys) {Keys=keys;}
+    }
+    sealed class KeyFixtureKeyboard
+    {
+        readonly KeyFixtureControl[] items;
+        public int QueuedLength;
+        public double QueuedTime;
+        public KeyFixtureKeyboard(params KeyFixtureControl[] items) {this.items=items;}
+        public KeyFixtureArray allKeys {get {return new KeyFixtureArray(items);}}
+        public static void QueueStateEvent(KeyFixtureKeyboard device,KeyFixtureState state,double time)
+        {device.QueuedLength=state.Keys==null?0:state.Keys.Length;device.QueuedTime=time;}
     }
 }
