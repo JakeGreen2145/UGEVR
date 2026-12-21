@@ -1,0 +1,197 @@
+#include "../../src/OpenXrDepthSpaceWarpHandoff.h"
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <wrl/client.h>
+
+using Microsoft::WRL::ComPtr;
+using namespace ugevr::openxr;
+using namespace ugevr::depth;
+
+namespace {
+
+void Check(bool cond, const char* msg) {
+    if (!cond) {
+        std::fprintf(stderr, "FAIL: %s\n", msg);
+        std::exit(1);
+    }
+}
+
+float HalfToFloat(uint16_t h) {
+    const uint32_t sign = (h & 0x8000u) << 16;
+    const uint32_t exp = (h >> 10) & 0x1Fu;
+    const uint32_t mant = h & 0x03FFu;
+    uint32_t bits = 0;
+    if (exp == 0) bits = sign;
+    else if (exp == 31) bits = sign | 0x7F800000u | (mant << 13);
+    else bits = sign | ((exp + 112u) << 23) | (mant << 13);
+    float out = 0.0f;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+ULONG RefCount(IUnknown* obj) {
+    obj->AddRef();
+    return obj->Release();
+}
+
+void TestWarpSpaceWarpConversionAndOpenXrChaining() {
+    D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0};
+    D3D_FEATURE_LEVEL actual{};
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> ctx;
+    Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, levels, 1,
+                                      D3D11_SDK_VERSION, &device, &actual, &ctx)), "WARP D3D11 device");
+
+    constexpr UINT kW = 32, kH = 24;
+
+    D3D11_TEXTURE2D_DESC mvDesc{kW, kH, 1, 1, DXGI_FORMAT_R16G16_FLOAT, {1, 0},
+        D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    D3D11_TEXTURE2D_DESC depthDesc{kW, kH, 1, 1, DXGI_FORMAT_R32_TYPELESS, {1, 0},
+        D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL, 0, 0};
+    D3D11_TEXTURE2D_DESC swDesc{kW, kH, 1, 2, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0},
+        D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+
+    ComPtr<ID3D11Texture2D> mvTex, currDepth, prevDepth, swArray;
+    ComPtr<ID3D11RenderTargetView> mvRtv;
+    ComPtr<ID3D11DepthStencilView> currDsv, prevDsv;
+    Check(SUCCEEDED(device->CreateTexture2D(&mvDesc, nullptr, &mvTex)), "mvTex");
+    Check(SUCCEEDED(device->CreateTexture2D(&depthDesc, nullptr, &currDepth)), "currDepth");
+    Check(SUCCEEDED(device->CreateTexture2D(&depthDesc, nullptr, &prevDepth)), "prevDepth");
+    Check(SUCCEEDED(device->CreateTexture2D(&swDesc, nullptr, &swArray)), "swArray");
+
+    Check(SUCCEEDED(device->CreateRenderTargetView(mvTex.Get(), nullptr, &mvRtv)), "mvRtv");
+    D3D11_DEPTH_STENCIL_VIEW_DESC dsvDesc{};
+    dsvDesc.Format = DXGI_FORMAT_D32_FLOAT;
+    dsvDesc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+    Check(SUCCEEDED(device->CreateDepthStencilView(currDepth.Get(), &dsvDesc, &currDsv)), "currDsv");
+    Check(SUCCEEDED(device->CreateDepthStencilView(prevDepth.Get(), &dsvDesc, &prevDsv)), "prevDsv");
+
+    // Paint Unity screen-UV motion = (0.125, -0.25), currDepth = 0.75, prevDepth = 0.50.
+    const float mvVal[4] = {0.125f, -0.25f, 0.0f, 0.0f};
+    ctx->ClearRenderTargetView(mvRtv.Get(), mvVal);
+    ctx->ClearDepthStencilView(currDsv.Get(), D3D11_CLEAR_DEPTH, 0.75f, 0);
+    ctx->ClearDepthStencilView(prevDsv.Get(), D3D11_CLEAR_DEPTH, 0.50f, 0);
+
+    // Set a sentinel Unity viewport on the immediate context to prove deferred execution restores it!
+    D3D11_VIEWPORT unityVp{3.0f, 5.0f, 11.0f, 7.0f, 0.0f, 1.0f};
+    ctx->RSSetViewports(1, &unityVp);
+
+    const ULONG mvRefsBefore = RefCount(mvTex.Get());
+    const ULONG depthRefsBefore = RefCount(currDepth.Get());
+
+    D3D11SpaceWarpMotionConverter converter;
+    Check(converter.Initialize(device.Get()), "Converter Initialize");
+
+    // 1. First frame without prevDepth -> succeeds with dz=0 and outFrameSkip=true.
+    MotionVectorCaptureDescriptor mvFirst{};
+    bool firstSkip = false;
+    SpaceWarpConvertOptions opts{};
+    Check(converter.Convert(device.Get(), ctx.Get(), mvTex.Get(), currDepth.Get(), nullptr,
+                            swArray.Get(), 0, opts, mvFirst, firstSkip), "First-frame convert without prevDepth");
+    Check(firstSkip, "First frame without prevDepth signals frameSkip=true");
+    Check(IsSpaceWarpCompatibleMotion(mvFirst), "Converted descriptor is SpaceWarp-compatible");
+
+    // 2. Second frame with prevDepth -> computes exact RGB NDC delta (0.25, 0.50, 0.25, 0.0) on slice 1!
+    MotionVectorCaptureDescriptor mvSecond{};
+    bool secondSkip = true;
+    Check(converter.Convert(device.Get(), ctx.Get(), mvTex.Get(), currDepth.Get(), prevDepth.Get(),
+                            swArray.Get(), 1, opts, mvSecond, secondSkip), "Second-frame convert with prevDepth");
+    Check(!secondSkip, "Second frame with prevDepth signals frameSkip=false");
+    Check(IsSpaceWarpCompatibleMotion(mvSecond), "Second converted descriptor is SpaceWarp-compatible");
+
+    // Verify Unity immediate-context viewport was restored untouched!
+    UINT vpCount = 1;
+    D3D11_VIEWPORT restoredVp{};
+    ctx->RSGetViewports(&vpCount, &restoredVp);
+    Check(vpCount == 1 && restoredVp.TopLeftX == 3.0f && restoredVp.Width == 11.0f,
+          "Unity immediate-context viewport restored after deferred conversion");
+
+    // Readback slice 1 RGBA16F pixel on CPU -> must be (0.25, 0.50, 0.25, 0.0)!
+    D3D11_TEXTURE2D_DESC stageDesc = swDesc;
+    stageDesc.ArraySize = 1;
+    stageDesc.Usage = D3D11_USAGE_STAGING;
+    stageDesc.BindFlags = 0;
+    stageDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> stage;
+    Check(SUCCEEDED(device->CreateTexture2D(&stageDesc, nullptr, &stage)), "stage");
+    ctx->CopySubresourceRegion(stage.Get(), 0, 0, 0, 0, swArray.Get(), 1, nullptr);
+    D3D11_MAPPED_SUBRESOURCE map{};
+    Check(SUCCEEDED(ctx->Map(stage.Get(), 0, D3D11_MAP_READ, 0, &map)), "Map stage");
+    const auto* row = reinterpret_cast<const uint16_t*>(static_cast<const BYTE*>(map.pData) + (kH / 2) * map.RowPitch);
+    const float dx = HalfToFloat(row[(kW / 2) * 4 + 0]);
+    const float dy = HalfToFloat(row[(kW / 2) * 4 + 1]);
+    const float dz = HalfToFloat(row[(kW / 2) * 4 + 2]);
+    const float da = HalfToFloat(row[(kW / 2) * 4 + 3]);
+    ctx->Unmap(stage.Get(), 0);
+    Check(std::fabs(dx - 0.25f) < 1e-3f && std::fabs(dy - 0.50f) < 1e-3f &&
+          std::fabs(dz - 0.25f) < 1e-3f && std::fabs(da - 0.0f) < 1e-3f,
+          "RGBA16F SpaceWarp NDC delta pixel equals (0.25, 0.50, 0.25, 0.0)");
+
+    // 3. Wire into OpenXrProjectionExtensions and verify pNext chain for both eyes!
+    OpenXrProjectionExtensions ext;
+    std::array<XrCompositionLayerProjectionView, 2> views{};
+    views[0].type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+    views[1].type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+
+    OpenXrProjectionExtensions::AttachInput attach{};
+    attach.depthSwapchain = reinterpret_cast<XrSwapchain>(uintptr_t{101});
+    attach.motionSwapchain = reinterpret_cast<XrSwapchain>(uintptr_t{102});
+    attach.depthRect = {{0, 0}, {static_cast<int32_t>(kW), static_cast<int32_t>(kH)}};
+    attach.motionRect = attach.depthRect;
+    attach.enableDepthLayer = true;
+    attach.enableSpaceWarp = true;
+    for (int eye = 0; eye < 2; ++eye) {
+        attach.depth[eye].valid = 1;
+        attach.depth[eye].calibration.nearMeters = 0.2f;
+        attach.depth[eye].calibration.farMeters = 100.0f;
+        attach.depth[eye].calibration.worldScale = 1.0f;
+        attach.depth[eye].calibration.convention = DepthConvention::ReversedOneToZero;
+        attach.motion[eye] = mvSecond;
+    }
+    attach.appSpaceDelta.qw = 1.0f;
+    attach.appSpaceDelta.frameSkip = secondSkip ? 1u : 0u;
+
+    const auto res = ext.AttachToViews(views, attach);
+    Check(res.depthAttached && res.spaceWarpAttached, "Both depth and SpaceWarp layers attached");
+    for (uint32_t eye = 0; eye < 2; ++eye) {
+        const auto* dInfo = static_cast<const XrCompositionLayerDepthInfoKHR*>(views[eye].next);
+        Check(dInfo && dInfo->type == XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR &&
+              dInfo->subImage.imageArrayIndex == eye &&
+              std::fabs(dInfo->nearZ - 100.0f) < 1e-4f && std::fabs(dInfo->farZ - 0.2f) < 1e-4f,
+              "Depth info chained first with reversed-Z endpoints");
+        const auto* swInfo = static_cast<const XrCompositionLayerSpaceWarpInfoFB*>(dInfo->next);
+        Check(swInfo && swInfo->type == XR_TYPE_COMPOSITION_LAYER_SPACE_WARP_INFO_FB &&
+              swInfo->next == nullptr &&
+              swInfo->motionVectorSubImage.swapchain == attach.motionSwapchain &&
+              swInfo->motionVectorSubImage.imageArrayIndex == eye &&
+              swInfo->layerFlags == 0,
+              "SpaceWarp info chained second with valid swapchain and flags");
+    }
+
+    // 4. Verify raw unconverted RG16F descriptor is cleanly refused for SpaceWarp while depth still attaches!
+    views[0].next = nullptr;
+    views[1].next = nullptr;
+    attach.motion[1].encoding = MotionVectorEncoding::ScreenUvDelta;
+    attach.motion[1].target.dxgiFormat = static_cast<uint32_t>(DXGI_FORMAT_R16G16_FLOAT);
+    const auto partial = ext.AttachToViews(views, attach);
+    Check(partial.depthAttached && !partial.spaceWarpAttached,
+          "Depth attaches while raw unconverted RG16F motion is refused for SpaceWarp");
+
+    // Zero COM ref leaks on Unity's source textures.
+    converter.Reset();
+    ctx->ClearState();
+    ctx->Flush();
+    Check(RefCount(mvTex.Get()) == mvRefsBefore, "Zero COM ref leaks on mvTex");
+    Check(RefCount(currDepth.Get()) == depthRefsBefore, "Zero COM ref leaks on currDepth");
+}
+
+} // namespace
+
+int main() {
+    TestWarpSpaceWarpConversionAndOpenXrChaining();
+    std::printf("OpenXrDepthSpaceWarpHandoffContract: ALL PASSED\n");
+    return 0;
+}
