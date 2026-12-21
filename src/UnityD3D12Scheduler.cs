@@ -1,11 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using UnityEngine;
 using UnityEngine.Rendering;
 
 namespace Ugevr
 {
-    // One serialized producer for the lifetime of the loaded x64 plugin.
+    // One shared Unity issuer for all scheduler calls for the lifetime of
+    // the loaded x64 plugin. The busy flag detects reentry on that issuer.
     internal static partial class UnityD3D12Scheduler
     {
         internal enum Result
@@ -98,7 +100,56 @@ namespace Ugevr
         delegate void Record(CommandBuffer commands, IntPtr callback, int id, IntPtr token);
         static Record record;
         static Action<CommandBuffer> execute;
-        static IDisposable lease;
+        static Resources lease;
+
+        // An IDisposable is a one-shot input across Copy, OpenVR and OpenXR,
+        // including reservations created before an OpenVR pair is queued.
+        // Remember consumed instances without extending their lifetime.
+        internal sealed class Resources
+        {
+            static readonly List<WeakReference> claims = new List<WeakReference>();
+            IDisposable value;
+            readonly object callbackOwner;
+
+            Resources(IDisposable value, object callbackOwner)
+            {
+                this.value = value;
+                this.callbackOwner = callbackOwner;
+            }
+
+            internal static Resources Claim(IDisposable value, object callbackOwner = null)
+            {
+                if (value == null) throw new ArgumentNullException("resources");
+                lock (claims)
+                {
+                    for (int i = claims.Count - 1; i >= 0; --i)
+                    {
+                        var claimed = claims[i].Target;
+                        if (ReferenceEquals(claimed, value)) return null;
+                        if (claimed == null) claims.RemoveAt(i);
+                    }
+                    var release = new Resources(value, callbackOwner);
+                    claims.Add(new WeakReference(value));
+                    return release;
+                }
+            }
+
+            internal bool Held { get { return value != null; } }
+
+            internal void Dispose()
+            {
+                IDisposable previous;
+                lock (claims)
+                {
+                    previous = value;
+                    value = null;
+                }
+                if (previous == null) return;
+                try { previous.Dispose(); }
+                finally { GC.KeepAlive(callbackOwner); }
+            }
+        }
+
         static ulong ownerGeneration;
         static IntPtr token;
         static bool busy, stopping, xrActive;
@@ -171,24 +222,29 @@ namespace Ugevr
             return true;
         }
 
-        // Each fresh lease transfers after Enter, including refusal and recording failure.
+        // A fresh resource claim transfers even on refusal or recording failure.
         internal static bool Copy(ulong generation, IDisposable resources, Texture left, Texture right,
             Texture target, Texture? secondTarget = null)
         {
-            return Start(generation, resources, left, right, target, secondTarget, null, IntPtr.Zero);
+            return Start(generation, Resources.Claim(resources), left, right, target, secondTarget, null, IntPtr.Zero);
         }
 
         internal static bool SubmitOpenVR(Frame frame, IntPtr owner, IDisposable resources,
             Texture left, Texture right, Texture first, Texture second)
         {
+            return SubmitOwnedOpenVR(frame, owner, Resources.Claim(resources), left, right, first, second);
+        }
+
+        internal static bool SubmitOwnedOpenVR(Frame frame, IntPtr owner, Resources resources,
+            Texture left, Texture right, Texture first, Texture second)
+        {
             return Start(frame.Generation, resources, left, right, first, second, frame, owner);
         }
 
-        static bool Start(ulong generation, IDisposable resources, Texture left, Texture right,
+        static bool Start(ulong generation, Resources resources, Texture left, Texture right,
             Texture target, Texture? secondTarget, Frame? submission, IntPtr owner)
         {
-            if (resources == null) throw new ArgumentNullException("resources");
-            if (ReferenceEquals(resources, lease)) return false; // Still owned by the earlier copy.
+            if (resources == null || !resources.Held || ReferenceEquals(resources, lease)) return false;
             try { Enter(); }
             catch
             {

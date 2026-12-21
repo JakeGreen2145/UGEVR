@@ -43,11 +43,52 @@ static partial class Contract
                 Check(!owner.Queue(texture, texture, texture, texture) && rejected.Released && Graphics.Pending == null);
         }
 
+        Func<Lease, Owner.Binding, Owner> create = (resources, expected) =>
+            new Owner(frame, expected, compositor, resources, () => current,
+                token => token == joined, retirement);
+
+        var unqueued = new Lease();
+        using (var owner = create(unqueued, binding))
+        {
+            Throws<InvalidOperationException>(() => create(unqueued, binding).Dispose());
+            Check(!Scheduler.Copy(17, unqueued, texture, texture, texture) &&
+                  !Scheduler.StartXR(17, compositor, unqueued) &&
+                  !unqueued.Released && Graphics.Pending == null);
+            owner.Dispose();
+            Check(unqueued.Released && !owner.Queue(texture, texture, texture, texture));
+        }
+
+        Throws<InvalidOperationException>(() => create(unqueued, binding).Dispose());
+        Check(!Scheduler.Copy(17, unqueued, texture, texture, texture));
+
+        var copying = new Lease();
+        Check(Scheduler.Copy(17, copying, texture, texture, texture));
+        Throws<InvalidOperationException>(() => create(copying, binding).Dispose());
+        Check(!copying.Released && Graphics.Pending != null);
+        Deliver();
+        Check(Scheduler.TryDrain(false) && copying.Released);
+
+        var openxr = new Lease();
+        Check(Scheduler.StartXR(17, compositor, openxr));
+        Throws<InvalidOperationException>(() => create(openxr, binding).Dispose());
+        Check(!Scheduler.Copy(17, openxr, texture, texture, texture) &&
+              !openxr.Released && Graphics.Pending != null);
+        Deliver();
+        Check(Scheduler.TryDrain(false) && openxr.Released);
+
         var pair = new Lease();
-        var accepted = new Owner(frame, binding, compositor, pair, () => current,
-            token => token == joined, retirement);
+        var accepted = create(pair, binding);
         Check(accepted.Queue(texture, texture, texture, texture));
         Check(!accepted.Queue(texture, texture, texture, texture));
+        var mismatched = new Owner.Binding { Device = binding.Device, Queue = binding.Device };
+        Throws<InvalidOperationException>(() => create(pair, mismatched).Queue(texture, texture, texture, texture));
+        Throws<InvalidOperationException>(() => create(pair, binding).Queue(texture, texture, texture, texture));
+        Check(!Scheduler.Copy(17, pair, texture, texture, texture) &&
+              !Scheduler.SubmitOpenVR(frame, compositor, pair, texture, texture, texture, texture) &&
+              !Scheduler.StartXR(17, compositor, pair) && !pair.Released && Graphics.Pending != null);
+        var second = new Lease();
+        using (var owner = create(second, binding))
+            Check(!owner.Queue(texture, texture, texture, texture) && second.Released && !pair.Released);
         accepted.Dispose();
         accepted = null;
         GC.Collect();
@@ -61,6 +102,9 @@ static partial class Contract
         Check(!TestRetired(2) && retireCalls == 1);
         retired = true;
         Check(Scheduler.TryDrain(false) && pair.Released && retireCalls == 2);
+        Throws<InvalidOperationException>(() => create(pair, binding).Dispose());
+        Check(!Scheduler.Copy(17, pair, texture, texture, texture) &&
+              !Scheduler.StartXR(17, compositor, pair));
 
         foreach (var drift in new[] { "queue", "frame", "compositor", "exception" })
         {
@@ -83,6 +127,6 @@ static partial class Contract
             }
         }
         Check(retireCalls == 2);
-        Console.WriteLine("Managed D3D12 OpenVR owner: exact binding, stale frame/queue/compositor, callback rooting and split retirement pass.");
+        Console.WriteLine("Managed D3D12 OpenVR owner: exact binding, stale frame/queue/compositor, exclusive resource custody, callback rooting and split retirement pass.");
     }
 }

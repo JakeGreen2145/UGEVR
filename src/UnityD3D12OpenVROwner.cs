@@ -8,6 +8,7 @@ namespace Ugevr
     // One owned pair. The host supplies a previously authorized compositor and
     // separate scheduler-join and compositor-retirement evidence. Neither a
     // successful Submit nor the producer's copy fence proves consumer retirement.
+    // The join proof covers the entire callback lineage ending at the supplied token.
     internal sealed class UnityD3D12OpenVROwner : IDisposable
     {
         [StructLayout(LayoutKind.Sequential)]
@@ -47,7 +48,7 @@ namespace Ugevr
         readonly Func<IntPtr, bool> callbackJoined;
         readonly Func<Scheduler.Frame, bool> compositorRetired;
         readonly Callbacks callbacks;
-        IDisposable resources;
+        readonly Scheduler.Resources resources;
         bool attempted, refused, joined;
 
         internal UnityD3D12OpenVROwner(Scheduler.Frame frame, Binding binding, IntPtr compositor,
@@ -62,11 +63,13 @@ namespace Ugevr
             this.frame = frame;
             this.binding = binding;
             this.compositor = compositor;
-            this.resources = resources;
             this.currentCompositor = currentCompositor;
             this.callbackJoined = callbackJoined;
             this.compositorRetired = compositorRetired;
             callbacks = new Callbacks { Current = Current, Joined = Joined, Retired = Retired };
+            this.resources = Scheduler.Resources.Claim(resources, this);
+            if (this.resources == null)
+                throw new InvalidOperationException("The D3D12 pair resources already have an owner.");
         }
 
         bool Matches(Scheduler.Frame candidate)
@@ -78,7 +81,7 @@ namespace Ugevr
         // Called under the plugin lock. Delegates must not call into the scheduler.
         IntPtr Current(IntPtr context, Scheduler.Frame candidate, IntPtr queue)
         {
-            if (resources == null || refused || joined) return IntPtr.Zero;
+            if (!resources.Held || refused || joined) return IntPtr.Zero;
             try
             {
                 if (Matches(candidate) && queue == binding.Queue && currentCompositor() == compositor)
@@ -91,14 +94,14 @@ namespace Ugevr
 
         bool Joined(IntPtr context, IntPtr token)
         {
-            if (resources == null || token == IntPtr.Zero) return false;
+            if (!resources.Held || token == IntPtr.Zero) return false;
             try { return joined = callbackJoined(token); }
             catch (Exception) { return joined = false; }
         }
 
         bool Retired(IntPtr context, Scheduler.Frame candidate)
         {
-            if (resources == null || !joined || !Matches(candidate)) return false;
+            if (!resources.Held || !joined || !Matches(candidate)) return false;
             try { return compositorRetired(candidate); }
             catch (Exception) { return false; }
         }
@@ -107,7 +110,7 @@ namespace Ugevr
             Scheduler.Texture first, Scheduler.Texture second)
         {
             RequireIssuer();
-            if (attempted || resources == null) return false;
+            if (attempted || !resources.Held) return false;
             attempted = true;
             IntPtr native = IntPtr.Zero;
             bool handedOff = false;
@@ -119,14 +122,13 @@ namespace Ugevr
                 // The plugin copies this table during request. The scheduler
                 // owns a reference to this object until both proofs and drain.
                 Marshal.StructureToPtr(callbacks, native, false);
-                var lease = new SchedulerLease(this);
                 handedOff = true;
-                return Scheduler.SubmitOpenVR(frame, native, lease, left, right, first, second);
+                return Scheduler.SubmitOwnedOpenVR(frame, native, resources, left, right, first, second);
             }
             finally
             {
                 if (native != IntPtr.Zero) Marshal.FreeHGlobal(native);
-                if (!handedOff) Release();
+                if (!handedOff) resources.Dispose();
             }
         }
 
@@ -135,26 +137,12 @@ namespace Ugevr
             if (Thread.CurrentThread != issuer) throw new InvalidOperationException("Wrong OpenVR pair issuer.");
         }
 
-        void Release()
-        {
-            var previous = resources;
-            resources = null;
-            if (previous != null) previous.Dispose();
-        }
-
         public void Dispose()
         {
             RequireIssuer();
             // After request ownership transfers, only scheduler drain may
             // release a pair. Keep callback delegates rooted through the lease.
-            if (!attempted) Release();
-        }
-
-        sealed class SchedulerLease : IDisposable
-        {
-            readonly UnityD3D12OpenVROwner owner;
-            internal SchedulerLease(UnityD3D12OpenVROwner owner) { this.owner = owner; }
-            public void Dispose() { owner.Release(); }
+            if (!attempted) resources.Dispose();
         }
     }
 }

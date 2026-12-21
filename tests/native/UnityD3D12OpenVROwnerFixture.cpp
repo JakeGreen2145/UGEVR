@@ -1,5 +1,5 @@
 #define UGEVR_BUILD_UNITY_PLUGIN
-#include "../../src/UnityD3D12Plugin.h"
+#include "../../src/UnityD3D12OpenXR.h"
 
 using namespace ugevr::d3d12;
 namespace {
@@ -9,12 +9,13 @@ auto* const queue = reinterpret_cast<ID3D12CommandQueue*>(0x200);
 void* const token = reinterpret_cast<void*>(0x300);
 OpenVROwner owner{};
 OpenVRFrame frame{};
-bool delivered, submitted;
+bool delivered, submitted, copyPending;
 
 void UNITY_INTERFACE_API Deliver(int id, void* data) {
-    if (id != 0x12345 || data != token || !owner.current || delivered) return;
+    if (id != 0x12345 || data != token || delivered) return;
+    if (!owner.current && !copyPending) return;
     delivered = true;
-    submitted = owner.current(owner.context, frame, queue) != nullptr;
+    submitted = owner.current && owner.current(owner.context, frame, queue) != nullptr;
 }
 }
 
@@ -24,7 +25,7 @@ OpenVRBinding UNITY_INTERFACE_API UgevrD3D12OpenVRBinding(uint64_t current) {
 
 RenderRequest UNITY_INTERFACE_API UgevrD3D12OpenVR(
     const OpenVRFrame* request, const Stereo* pair, const OpenVROwner* callbacks) {
-    if (owner.current || !request || request->generation != generation || !pair || !callbacks ||
+    if (owner.current || copyPending || !request || request->generation != generation || !pair || !callbacks ||
         !callbacks->current || !callbacks->joined || !callbacks->retired) return {};
     owner = *callbacks;
     frame = *request;
@@ -32,12 +33,31 @@ RenderRequest UNITY_INTERFACE_API UgevrD3D12OpenVR(
     return {Deliver, 0x12345, token};
 }
 
+RenderRequest UNITY_INTERFACE_API UgevrD3D12Copy(uint64_t current, const Stereo* pair) {
+    if (current != generation || !pair || owner.current || copyPending) return {};
+    copyPending = true;
+    delivered = false;
+    return {Deliver, 0x12345, token};
+}
+
+RenderRequest UNITY_INTERFACE_API UgevrD3D12XR(uint64_t current, XRStep step,
+    const ugevr::openxr::Frame*, const Texture* eyes, const XROwner* host) {
+    if (step != XRStep::Start || !eyes || !host) return {};
+    const Stereo placeholder{};
+    return UgevrD3D12Copy(current, &placeholder);
+}
+
 PluginStatus UNITY_INTERFACE_API UgevrD3D12Status() {
-    return {generation, 0x12345, Result::Ready, owner.current && !delivered,
+    return {generation, 0x12345, Result::Ready, (owner.current || copyPending) && !delivered,
             false, false, owner.current != nullptr};
 }
 
 bool UNITY_INTERFACE_API UgevrD3D12Drain(bool) {
+    if (copyPending) {
+        if (!delivered) return false;
+        copyPending = false;
+        return true;
+    }
     if (!owner.current) return true;
     if (!delivered || !owner.joined(owner.context, token) ||
         (submitted && !owner.retired(owner.context, frame))) return false;
