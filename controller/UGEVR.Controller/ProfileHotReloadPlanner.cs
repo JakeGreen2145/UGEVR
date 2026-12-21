@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace UGEVR.Controller;
 
 [Flags]
@@ -28,7 +30,11 @@ public sealed class HotReloadPlan
     {
         if (startedSteps < 0 || startedSteps > Execution.Count)
             throw new ArgumentOutOfRangeException(nameof(startedSteps));
-        return Array.AsReadOnly(Execution.Take(startedSteps).Reverse().ToArray());
+        if (startedSteps == 0) return Array.Empty<HotReloadTier>();
+        var rollback = new HotReloadTier[startedSteps];
+        for (int i = 0; i < startedSteps; i++)
+            rollback[i] = Execution[startedSteps - 1 - i];
+        return Array.AsReadOnly(rollback);
     }
 }
 
@@ -36,29 +42,61 @@ public static class ProfileHotReloadPlanner
 {
     public static HotReloadPlan Create(IEnumerable<HotReloadTier> classification, HotReloadCapabilities capabilities)
     {
+        ArgumentNullException.ThrowIfNull(classification);
         const HotReloadCapabilities known = HotReloadCapabilities.Instant | HotReloadCapabilities.ComponentReload |
             HotReloadCapabilities.VrReinit;
         if ((capabilities & ~known) != HotReloadCapabilities.None)
             throw new ArgumentOutOfRangeException(nameof(capabilities));
 
-        var tiers = classification.Distinct().Order().ToArray();
-        var blockers = new List<HotReloadBlocker>();
-        foreach (var tier in tiers)
+        int seenMask = 0;
+        foreach (var tier in classification)
         {
-            var required = tier switch
-            {
-                HotReloadTier.Instant => HotReloadCapabilities.Instant,
-                HotReloadTier.ComponentReload => HotReloadCapabilities.ComponentReload,
-                HotReloadTier.VrReinit => HotReloadCapabilities.VrReinit,
-                HotReloadTier.GameRestart => HotReloadCapabilities.None,
-                _ => throw new ArgumentOutOfRangeException(nameof(classification), tier, "Unclassified hot reload tier.")
-            };
-            if (tier == HotReloadTier.GameRestart)
-                blockers.Add(new(tier, HotReloadDeferral.GameRestartRequired));
-            else if ((capabilities & required) == HotReloadCapabilities.None)
-                blockers.Add(new(tier, HotReloadDeferral.CapabilityUnavailable));
+            if (tier is not (HotReloadTier.Instant or HotReloadTier.ComponentReload
+                or HotReloadTier.VrReinit or HotReloadTier.GameRestart))
+                throw new ArgumentOutOfRangeException(nameof(classification), tier, "Unclassified hot reload tier.");
+            seenMask |= 1 << (int)tier;
         }
 
-        return new(blockers.Count == 0 ? tiers : [], blockers.ToArray());
+        int blockerCount = 0;
+        for (int bit = 0; bit < 4; bit++)
+        {
+            if ((seenMask & (1 << bit)) == 0) continue;
+            var tier = (HotReloadTier)bit;
+            if (tier == HotReloadTier.GameRestart || (capabilities & RequiredCapability(tier)) == HotReloadCapabilities.None)
+                blockerCount++;
+        }
+
+        if (blockerCount == 0)
+        {
+            int tierCount = BitOperations.PopCount((uint)seenMask);
+            if (tierCount == 0) return new([], []);
+            var tiers = new HotReloadTier[tierCount];
+            int idx = 0;
+            for (int bit = 0; bit < 4; bit++)
+                if ((seenMask & (1 << bit)) != 0) tiers[idx++] = (HotReloadTier)bit;
+            return new(tiers, []);
+        }
+
+        var blockers = new HotReloadBlocker[blockerCount];
+        int blockerIndex = 0;
+        for (int bit = 0; bit < 4; bit++)
+        {
+            if ((seenMask & (1 << bit)) == 0) continue;
+            var tier = (HotReloadTier)bit;
+            if (tier == HotReloadTier.GameRestart)
+                blockers[blockerIndex++] = new(tier, HotReloadDeferral.GameRestartRequired);
+            else if ((capabilities & RequiredCapability(tier)) == HotReloadCapabilities.None)
+                blockers[blockerIndex++] = new(tier, HotReloadDeferral.CapabilityUnavailable);
+        }
+
+        return new([], blockers);
     }
+
+    static HotReloadCapabilities RequiredCapability(HotReloadTier tier) => tier switch
+    {
+        HotReloadTier.Instant => HotReloadCapabilities.Instant,
+        HotReloadTier.ComponentReload => HotReloadCapabilities.ComponentReload,
+        HotReloadTier.VrReinit => HotReloadCapabilities.VrReinit,
+        _ => HotReloadCapabilities.None
+    };
 }
