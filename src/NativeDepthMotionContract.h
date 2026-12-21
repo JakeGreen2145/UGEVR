@@ -245,8 +245,9 @@ inline constexpr MotionVectorEncoding DefaultMotionVectorEncoding(DXGI_FORMAT fo
     case DXGI_FORMAT_R32G32_FLOAT:
     case DXGI_FORMAT_R16G16_SNORM:
         return MotionVectorEncoding::ScreenUvDelta;
+    // Storage format RGBA16F alone does not guarantee XR_FB_space_warp RGB NDC
+    // delta semantics; callers must explicitly convert/verify before setting SpaceWarpRgba16F.
     case DXGI_FORMAT_R16G16B16A16_FLOAT:
-        return MotionVectorEncoding::SpaceWarpRgba16F;
     default:
         return MotionVectorEncoding::Unknown;
     }

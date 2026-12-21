@@ -56,6 +56,8 @@ void TestFormatClassification() {
     Check(!IsMotionVectorFormat(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB), "RGBA8_SRGB is not motion vector format");
     Check(IsDedicatedTwoChannelMotionFormat(DXGI_FORMAT_R16G16_FLOAT), "RG16F is dedicated 2ch");
     Check(!IsDedicatedTwoChannelMotionFormat(DXGI_FORMAT_R16G16B16A16_FLOAT), "RGBA16F is not dedicated 2ch");
+    Check(DefaultMotionVectorEncoding(DXGI_FORMAT_R16G16B16A16_FLOAT) == MotionVectorEncoding::Unknown,
+          "Unverified RGBA16F defaults to Unknown, not SpaceWarpRgba16F");
 }
 
 void TestBuiltInForwardZAndUiPreClear() {
@@ -249,6 +251,14 @@ void TestOpenXrDepthAndSpaceWarpHandoff() {
     badFormatMv.encoding = MotionVectorEncoding::SpaceWarpRgba16F;
     Check(!BuildSpaceWarpLayerInfo(depth, badFormatMv, delta, depthChain, mvChain, 0, rect, mvRect, sw),
           "Reject non-RGBA16F motion swapchain for XR_FB_space_warp");
+
+    // Also reject unverified RGBA16F motion target produced by DefaultMotionVectorEncoding (Unknown).
+    MotionVectorCaptureDescriptor unverifiedRgba16f{};
+    unverifiedRgba16f.valid = 1;
+    unverifiedRgba16f.target.dxgiFormat = static_cast<uint32_t>(DXGI_FORMAT_R16G16B16A16_FLOAT);
+    unverifiedRgba16f.encoding = DefaultMotionVectorEncoding(DXGI_FORMAT_R16G16B16A16_FLOAT);
+    Check(!BuildSpaceWarpLayerInfo(depth, unverifiedRgba16f, delta, depthChain, mvChain, 0, rect, mvRect, sw),
+          "Reject unverified RGBA16F target whose encoding is Unknown");
 
     MotionVectorCaptureDescriptor mv{};
     mv.valid = 1;
