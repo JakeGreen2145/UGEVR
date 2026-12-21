@@ -7,6 +7,9 @@
 - **Review and merge.** Main requires `UGEVR / readiness` and `UGEVR / independent review` from UGEVR-Reviewer (App `6294629`), including for administrators. [#328](https://github.com/JakeGreen2145/UGEVR/pull/328), [#322](https://github.com/JakeGreen2145/UGEVR/pull/322) and [#329](https://github.com/JakeGreen2145/UGEVR/pull/329) demonstrated the repository-only workflow. [#292](https://github.com/JakeGreen2145/UGEVR/pull/292) at `1f3b14c` was the first merged PR to combine worker checks and an exclusive GPU result through both App checks. [Offline job and evidence utilities](https://github.com/JakeGreen2145/UGEVR/pull/330) are integrated at `861e46a`.
 - **Feature integration.** GitHub allows branches behind main. An unrelated merge alone does not require a rebase or another GPU run. The [review process](agents/pr-validation.md) still checks the current plan, source revisions and applicable evidence. Check for conflicts or functional overlap and rerun affected tests. Earlier observations retain their original scope.
 
+The Firewatch observed Continue step binds the confirmation to the inspected left-eye image SHA-256.
+A fresh isolated M5 title run is still pending.
+
 ## Headset coverage
 
 [Single-profile replay](headset-profile-replay.md#single-profile-replay) checks the 13 inputs before and after reading one retained simulator session. It rejects extra probe connections, scene focus or a nonzero renderer. This offline check cannot authorize a new session or replace the five distinct runs required for the matrix.

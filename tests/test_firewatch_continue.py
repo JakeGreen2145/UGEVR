@@ -1,6 +1,9 @@
+import hashlib
 import json
 import math
 from pathlib import Path
+import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 import numpy as np
@@ -9,6 +12,39 @@ from diagnostics.verify_root_eyes import check_root
 
 from diagnostics.verify_firewatch_continue import (check_body_filter, check_handoff, check_menu_row, check_recenter_log,
                                                    check_release_readbacks, check_windowed_pause, movement)
+
+
+class ContinueApprovalTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("powershell.exe"), "Windows PowerShell required")
+    def test_inspected_frame_bytes_gate_confirm(self):
+        script = Path(__file__).resolve().parents[1] / "scripts/Test-SimulatedFirewatchContinue.ps1"
+        with TemporaryDirectory() as tmp:
+            session = Path(tmp)
+            images = session / "UnityVR-evidence"
+            images.mkdir()
+            (session / "session.yaml").write_text(
+                'profile_game_id: "steam:383870"\nexecutable: "C:\\fixture\\Firewatch.exe"\n')
+            (session / "prime.frame").write_text("7\n")
+            (session / "pulses.txt").write_text("prime\n")
+            log = session / "never-admitted.log"
+            log.write_text("fixture controller is inactive")
+            image = images / "eye-0-7.png"
+            image.write_bytes(b"reviewed image")
+            digest = hashlib.sha256(image.read_bytes()).hexdigest()
+            command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                       "-File", str(script), "-Controller", "unused", "-SessionDirectory", str(session),
+                       "-GameLog", str(log), "-HighlightedContinueFrame", "7"]
+            for supplied, payload, expected in (
+                    (None, b"reviewed image", "frame SHA-256 is missing or differs"),
+                    (digest, b"changed image", "frame SHA-256 is missing or differs"),
+                    (digest, b"reviewed image", "Expected the initial controller admission")):
+                with self.subTest(expected=expected, supplied=supplied):
+                    image.write_bytes(payload)
+                    args = [] if supplied is None else ["-HighlightedContinueSha256", supplied]
+                    result = subprocess.run(command + args, capture_output=True, text=True, timeout=15)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(expected, result.stderr)
+                    self.assertEqual((session / "pulses.txt").read_text(), "prime\n")
 
 
 def sample(yaw, x=0, z=0):
