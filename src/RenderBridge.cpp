@@ -736,8 +736,8 @@ static void __stdcall RenderEvent(int eventId) {
            (fixtureHandoffGeneration==generation && fixtureHandoffFrame==frame)) {
             Reject(BridgeStaleFrame); return;
         }
-        // Explicitly yield the previous companion presentation using the next
-        // runtime wait. The fixture never submits into this new runtime frame.
+        // Yield the previous presentation after the owner-thread pacing gate.
+        // The returned pose is reserved for the exact next scored pair.
         vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount]{};
         lock.unlock();
         const int result=runtime.Wait(poses);

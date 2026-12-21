@@ -24,8 +24,14 @@ for generation, warmup, elapsed, end_code in ((1, 48, 1900, 4), (2, 16, 410, 3))
         pose = "wait" if code == 1 else "handoff"
         present = generation * 100 + 3 * code
         ROWS.append(f"pair {key} revision={revision} code={code} pose={pose} submitPresent={present-1} left=0 right=0")
-        ROWS.append(f"handoff {key} wait=ack priorPresent={present-1} currentPresent={present} "
-                    f"elapsedMs=15 probe={'yes' if code > 2 else 'no'}")
+        ROWS.extend([
+            f"presentation {key} phase=submit elapsedMs=0 timing=1 pid=34 focus=34 renderer=34 canRender=1 "
+            f"index={present-1} presents=1 grid=0 fade=0 gate=index",
+            f"presentation {key} phase=yield elapsedMs=66 timing=1 pid=34 focus=34 renderer=34 canRender=1 "
+            f"index={present-1} presents=1 grid=0 fade=0 gate=index",
+            f"presentation {key} phase=ack elapsedMs=15 timing=1 pid=34 focus=34 renderer=34 canRender=1 "
+            f"index={present} presents=1 grid=0 fade=0 gate=ready",
+        ])
         if code <= 2:
             ROWS.append(f"continue generation={generation} frame={frame} code={code} reason=decoy")
             continue
@@ -102,10 +108,14 @@ class Il2CppOpenVrEvidence(unittest.TestCase):
             ("warmup generation=1 ", "elapsedMs=1900", "elapsedMs=31"),
             ("warmup generation=1 ", "renderer=34", "renderer=87"),
             ("warmup generation=1 ", "consecutive=8", "consecutive=3"),
-            ("handoff generation=1 frame=3 ", "wait=ack", "wait=none"),
+            ("presentation generation=1 frame=3 nativeFrame=51 phase=yield ", "elapsedMs=66", "elapsedMs=21"),
+            ("presentation generation=1 frame=3 nativeFrame=51 phase=yield ", "elapsedMs=66", "elapsedMs=65"),
             ("pair generation=1 frame=2 ", "pose=handoff", "pose=wait"),
             ("pair generation=1 frame=4 ", "submitPresent=111", "submitPresent=100"),
-            ("handoff generation=1 frame=3 ", "currentPresent=109", "currentPresent=108"),
+            ("presentation generation=1 frame=3 nativeFrame=51 phase=ack ", "index=109", "index=108"),
+            ("presentation generation=1 frame=3 nativeFrame=51 phase=ack ", "presents=1", "presents=0"),
+            ("presentation generation=1 frame=3 nativeFrame=51 phase=ack ", "focus=34", "focus=0"),
+            ("presentation generation=1 frame=3 nativeFrame=51 phase=ack ", "grid=0", "grid=0.1"),
             ("continue generation=1 frame=3 ", "reason=mirror-refused", "reason=decoy"),
         )
         for prefix,old,new in mutations:
@@ -113,6 +123,27 @@ class Il2CppOpenVrEvidence(unittest.TestCase):
                 evidence.records(trace(self.mutated(prefix,old,new)), NONCE, player_pid=34)
         with self.assertRaises(ValueError):
             evidence.records(trace(), NONCE, player_pid=87)
+
+    def test_distinct_presentation_refusals_then_fresh_candidate(self):
+        phase = "presentation generation=1 frame=3 nativeFrame=51 phase=ack "
+        phase_pos = next(i for i, row in enumerate(ROWS) if row.startswith(phase))
+        for reason, field in (
+            ("focus", "timing=1 pid=34 focus=0 renderer=34 canRender=1 index=109 presents=1 grid=0 fade=0"),
+            ("fade", "timing=1 pid=34 focus=34 renderer=34 canRender=1 index=109 presents=1 grid=0 fade=0.1"),
+            ("timing", "timing=0 pid=34 focus=34 renderer=34 canRender=1 index=0 presents=0 grid=0 fade=0"),
+            ("index", "timing=1 pid=34 focus=34 renderer=34 canRender=1 index=108 presents=1 grid=0 fade=0"),
+            ("count", "timing=1 pid=34 focus=34 renderer=34 canRender=1 index=109 presents=0 grid=0 fade=0"),
+        ):
+            with self.subTest(reason=reason):
+                before = ROWS[:phase_pos]
+                after = [row.replace("ticket=2", "ticket=1").replace("ticket=3", "ticket=2")
+                         for row in ROWS[phase_pos + 3:]]
+                continued = f"continue generation=1 frame=3 code=3 reason={reason}"
+                ack = f"{phase}elapsedMs=125 {field} gate={reason}"
+                result = evidence.records(trace(before + [ack, continued] + after), NONCE)
+                self.assertEqual([row["frame"] for row in result], [4, 7])
+                with self.assertRaises(ValueError):
+                    evidence.records(trace(before + [ack.replace("elapsedMs=125", "elapsedMs=124"), continued] + after), NONCE)
 
     def test_rejects_stale_or_mixed_presentation_and_wrong_receipt(self):
         prefix = "observation generation=1 frame=4 "

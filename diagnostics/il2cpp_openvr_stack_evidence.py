@@ -55,7 +55,7 @@ def records(log, nonce, *, player_pid=None):
     rows = [line.removeprefix(PREFIX) for line in log.splitlines() if line.startswith(PREFIX)]
     host = ("host unity=2019.4.31f1 backend=IL2CPP pipeline=Built-in api=D3D11 "
             f"runtime=OpenVR nonce={nonce}")
-    require(24 <= len(rows) <= 124 and rows[0] == host and rows[-1] == "closed restored=yes",
+    require(36 <= len(rows) <= 154 and rows[0] == host and rows[-1] == "closed restored=yes",
             "Missing bounded stream, warmup or terminal records")
     cursor = iter(rows[1:-1])
 
@@ -63,6 +63,31 @@ def records(log, nonce, *, player_pid=None):
         match = re.fullmatch(pattern, next(cursor, ""))
         require(match is not None, reason)
         return match.groups()
+
+    def presentation(key, phase, baseline, last_present):
+        fields = read(
+            rf"presentation {key} phase={phase} elapsedMs=(\d+) timing=([01]) "
+            r"pid=(\d+) focus=(\d+) renderer=(\d+) canRender=([01]) index=(\d+) presents=(\d+) "
+            r"grid=(\S+) fade=(\S+) gate=(focus|fade|timing|index|count|ready)",
+            "Missing raw presentation sample")
+        elapsed, timing, pid, focused, rendered, can_render, index, presents = map(int, fields[:8])
+        grid, fade = map(float, fields[8:10])
+        require(pid in (0, player_pid) and all(value < 2**32 for value in (focused, rendered, index, presents)) and
+                (timing or index == presents == 0), "Contradictory original presentation fields")
+        if not (pid and focused == rendered == pid and can_render):
+            expected = "focus"
+        elif not (0 <= grid <= .01 and 0 <= fade <= .01):
+            expected = "fade"
+        elif not timing or index == 0:
+            expected = "timing"
+        elif index <= max(baseline, last_present):
+            expected = "index"
+        elif presents == 0:
+            expected = "count"
+        else:
+            expected = "ready"
+        require(fields[10] == expected, "Presentation gate disagrees with original values")
+        return elapsed, index, expected
 
     drain_revision = prior_ticket = native_frame = frame = previous_present = 0
     captures = []
@@ -90,19 +115,18 @@ def records(log, nonce, *, player_pid=None):
                 rf"pair generation={generation} frame={frame} nativeFrame={native_frame} revision={revision} "
                 rf"code={code} pose={source_pose} submitPresent=([1-9]\d*) left=0 right=0",
                 "Wrong source pose, repeated code, reused storage or invalid stereo submit"))
-            prior, current, handoff_ms, probe = read(
-                rf"handoff generation={generation} frame={frame} nativeFrame={native_frame} wait=ack "
-                r"priorPresent=([1-9]\d*) currentPresent=(\d+) elapsedMs=(\d+) probe=(yes|no)",
-                "Missing original runtime handoff")
-            prior, current, handoff_ms = map(int,(prior,current,handoff_ms))
-            require(submit_previous <= submitted <= prior and (current == 0 or prior < current) and handoff_ms < 250,
-                    "Unordered original submit/WaitGetPoses timing")
+            key = f"generation={generation} frame={frame} nativeFrame={native_frame}"
+            started, _, _ = presentation(key, "submit", submitted, previous_present)
+            yielded, _, yield_gate = presentation(key, "yield", submitted, previous_present)
+            acknowledged, current, gate = presentation(key, "ack", submitted, previous_present)
+            require(submit_previous <= submitted and started == 0 and 22 <= yielded < 250 and
+                    (yield_gate == "ready" or yielded >= 66) and acknowledged < 250,
+                    "Unordered or premature submit/WaitGetPoses timing")
             submit_previous = submitted
-            if probe == "no":
-                reason = "decoy" if code <= 2 else "no-present"
-                require(code <= 2 or (current == 0 and handoff_ms >= 55), "Skipped a presented or premature candidate")
+            if code <= 2 or gate != "ready":
+                reason = "decoy" if code <= 2 else gate
+                require(code <= 2 or acknowledged >= 125, "Skipped a candidate before its probe deadline")
             else:
-                require(code > 2 and current > max(prior,previous_present), "Decoy or replayed presentation")
                 ticket, first, last, completed, sl, sr, ml, mr, status = map(int, read(
                     rf"observation generation={generation} frame={frame} nativeFrame={native_frame} "
                     r"ticket=([1-9]\d*) before=(\d+) after=(\d+) gpuComplete=([01]) "

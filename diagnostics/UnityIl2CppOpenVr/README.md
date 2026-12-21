@@ -53,7 +53,7 @@ or foreground fade and a minimum warmup time. Warmup output is visually
 distinct from either scored eye. Each scored pair keeps the original
 frame-specific eye colors.
 
-At logical pairs 3 and 6 the fixture asks the render thread for one
+In the earlier fixed-target fixture, at logical pairs 3 and 6 the fixture asked the render thread for one
 WaitGetPoses-only handoff. It submits no intervening frame. Capture waits
 for an advancing compositor timing record, a presentation, at least three
 engine frames and 180 milliseconds of settling. It rechecks focus after
@@ -115,3 +115,22 @@ Both copies still complete inside one focused timing-index bracket. The
 filename includes the actual generation and scored frame. Replay requires
 both exact source/candidate codes, the actual submitted-pair ledger,
 and the same original white-marker and signed-disparity observations.
+
+
+The paced stream leaves every submitted pair unchanged for at least
+22 ms before asking for the next WaitGetPoses. It can hand off when a
+fresh focused presentation appears, or use a bounded fallback after
+66 ms if a wait is needed to advance the runtime. After acknowledgment,
+each scored candidate has a 125 ms bounded opportunity to qualify for a
+native probe. Native probe acceptance still requires two completed GPU
+copies within one fresh focused timing index and the exact submitted eye
+identities.
+
+The player records the raw focus PID, renderer PID, timing validity,
+index, presentation count, render availability, grid alpha and fade
+alpha at submit observation, handoff request and final acknowledgment
+assessment. Replay derives the gate from these original fields. It can
+distinguish missing focus, fade, unavailable timing, an unchanged
+index, and zero presentations. These are scheduling observations. The
+native GPU bracket and independent pixel replay remain the evidence for
+what the compositor mirrors contained.

@@ -13,6 +13,8 @@ public sealed class OpenVrScene : MonoBehaviour
 {
     const string Bridge = "UnityVRRenderBridge";
     const string Prefix = "UGEVR_IL2CPP_OPENVR ";
+    // Two periods at the pinned 90 Hz profile, with a bounded fallback if wait is needed to make progress.
+    const int EarliestHandoffMs = 22, LatestHandoffMs = 66, ProbeWindowMs = 125, HandoffDeadlineMs = 250;
     [DllImport(Bridge)] static extern int OpenVrFixtureOpen();
     [DllImport(Bridge)] static extern int OpenVrFixtureEye(int eye, out Optics optics);
     [DllImport(Bridge)] static extern void OpenVrFixtureClose();
@@ -50,7 +52,7 @@ public sealed class OpenVrScene : MonoBehaviour
         public int Status, Wait, Left, Right;
     }
 
-    enum Step { Idle, Pose, Submit, Settle, Mirror, ReconcileCopies, Drain, Held, Closed }
+    enum Step { Idle, Pose, Submit, Present, Settle, Mirror, ReconcileCopies, Drain, Held, Closed }
     public Camera desktop;
     readonly RenderTexture[] targets = new RenderTexture[2];
     readonly List<RenderTexture> retired = new List<RenderTexture>(16);
@@ -74,7 +76,7 @@ public sealed class OpenVrScene : MonoBehaviour
     ulong generation = 1, frame, nativeFrame, revision, ticket;
     bool warming;
     int warmupFirstMs, warmupPairs, consecutiveReady;
-    int candidate, poseOrigin, submittedMs, reconcileStartMs;
+    int candidate, poseOrigin, submittedMs, requestedMs, reconcileStartMs;
     uint previousPresentation, lastCapturedPresent;
     bool mirrorRefused;
     IntPtr callback;
@@ -300,11 +302,46 @@ public sealed class OpenVrScene : MonoBehaviour
 
     static int NowMs() { return (int)(Time.realtimeSinceStartup * 1000); }
 
+    bool SamplePresentation()
+    {
+        Array.Clear(presentation, 0, presentation.Length);
+        Array.Clear(opacity, 0, opacity.Length);
+        return OpenVrFixturePresentation(presentation, opacity) == 1;
+    }
+
+    bool OwnsFocus()
+    {
+        return presentation[0] != 0 && presentation[0] == presentation[1] &&
+            presentation[0] == presentation[2] && presentation[5] == 1;
+    }
+
+    bool ClearView()
+    {
+        return opacity[0] >= 0 && opacity[0] <= .01f && opacity[1] >= 0 && opacity[1] <= .01f;
+    }
+
     bool InFocus()
     {
-        return OpenVrFixturePresentation(presentation, opacity) == 1 && presentation[0] != 0 &&
-            presentation[0] == presentation[1] && presentation[0] == presentation[2] && presentation[5] == 1 &&
-            presentation[3] != 0 && opacity[0] >= 0 && opacity[0] <= .01f && opacity[1] >= 0 && opacity[1] <= .01f;
+        return SamplePresentation() && OwnsFocus() && ClearView() && presentation[3] != 0;
+    }
+
+    string PresentationGate(bool timing)
+    {
+        if (!OwnsFocus()) return "focus";
+        if (!ClearView()) return "fade";
+        if (!timing || presentation[3] == 0) return "timing";
+        if (presentation[3] <= Math.Max(previousPresentation, lastCapturedPresent)) return "index";
+        if (presentation[4] == 0) return "count";
+        return "ready";
+    }
+
+    void RecordPresentation(string phase, int elapsed, bool timing, string gate)
+    {
+        Record("presentation generation={0} frame={1} nativeFrame={2} phase={3} elapsedMs={4} " +
+            "timing={5} pid={6} focus={7} renderer={8} canRender={9} index={10} presents={11} " +
+            "grid={12:R} fade={13:R} gate={14}",
+            generation, frame, nativeFrame, phase, elapsed, timing ? 1 : 0, presentation[0], presentation[1],
+            presentation[2], presentation[5], presentation[3], presentation[4], opacity[0], opacity[1], gate);
     }
 
     void AfterWarmupPair()
@@ -324,14 +361,30 @@ public sealed class OpenVrScene : MonoBehaviour
         BeginPair();
     }
 
-    void StartHandoff()
+    void BeginPresentation()
     {
         uint submitPresent = ReadFixtureSubmitPresent(generation, nativeFrame);
-        Require(submitPresent != 0 && InFocus(), "missing focused submit timing");
-        previousPresentation = Math.Max(submitPresent, presentation[3]);
+        Require(submitPresent != 0, "missing focused native submit timing");
+        previousPresentation = submitPresent;
         submittedMs = NowMs();
         Record("pair generation={0} frame={1} nativeFrame={2} revision={3} code={4} pose={5} submitPresent={6} left=0 right=0",
             generation, frame, nativeFrame, revision, candidate, poseOrigin == 2 ? "handoff" : "wait", submitPresent);
+        bool timing = SamplePresentation();
+        RecordPresentation("submit", 0, timing, PresentationGate(timing));
+        step = Step.Present;
+    }
+
+    void YieldPresentation()
+    {
+        int now = NowMs();
+        int elapsed = now - submittedMs;
+        if (elapsed < EarliestHandoffMs) return;
+        Require(elapsed < HandoffDeadlineMs, "compositor handoff request exceeded deadline");
+        bool timing = SamplePresentation();
+        string gate = PresentationGate(timing);
+        if (gate != "ready" && elapsed < LatestHandoffMs) return;
+        RecordPresentation("yield", elapsed, timing, gate);
+        requestedMs = now;
         GL.IssuePluginEvent(callback, 4);
         step = Step.Settle;
     }
@@ -345,18 +398,16 @@ public sealed class OpenVrScene : MonoBehaviour
 
     void Settle()
     {
-        int elapsed = NowMs() - submittedMs;
+        int elapsed = NowMs() - requestedMs;
         int result = ReadFixtureHandoff(generation, nativeFrame);
-        Require(result >= 0 && elapsed < 250, "wait-only handoff did not acknowledge");
+        Require(result >= 0 && elapsed < HandoffDeadlineMs, "wait-only handoff did not acknowledge");
         if (result == 0) return;
-        bool ready = InFocus() && presentation[3] > Math.Max(previousPresentation, lastCapturedPresent) &&
-            presentation[4] != 0;
-        if (candidate > 2 && !ready && elapsed < 55) return;
-        Record("handoff generation={0} frame={1} nativeFrame={2} wait=ack priorPresent={3} currentPresent={4} elapsedMs={5} probe={6}",
-            generation, frame, nativeFrame, previousPresentation, ready ? presentation[3] : 0,
-            elapsed, candidate > 2 && ready ? "yes" : "no");
+        bool timing = SamplePresentation();
+        string gate = PresentationGate(timing);
+        if (candidate > 2 && gate != "ready" && elapsed < ProbeWindowMs) return;
+        RecordPresentation("ack", elapsed, timing, gate);
         if (candidate <= 2) { ContinueStream("decoy"); return; }
-        if (!ready) { ContinueStream("no-present"); return; }
+        if (gate != "ready") { ContinueStream(gate); return; }
         previousPresentation = presentation[3];
         Capture();
     }
@@ -441,7 +492,9 @@ public sealed class OpenVrScene : MonoBehaviour
                     "two-eye submit acknowledgement failed");
                 if (warming) {
                     AfterWarmupPair();
-                } else StartHandoff();
+                } else BeginPresentation();
+            } else if (step == Step.Present) {
+                YieldPresentation();
             } else if (step == Step.Settle) {
                 Settle();
             } else if (step == Step.Mirror && writer.Join(0)) {
