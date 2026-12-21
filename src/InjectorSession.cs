@@ -264,6 +264,7 @@ namespace Ugevr
             LastError="";
         }
         static string Scalar(string value) { return "'" + (value ?? "").Replace("'", "''").Replace("\r", " ").Replace("\n", " ") + "'"; }
+        readonly StringBuilder statusBuilder = new StringBuilder(1024);
         readonly SessionTimeline timeline;
         internal string CaptureCorrelationJson()
         {
@@ -296,39 +297,50 @@ namespace Ugevr
             timeline.Flush();
             nextStatus=now.AddSeconds(1);
             if (LastError.StartsWith("status: ")) LastError="";
-            string body = "schema_version: 1\nrun_id: " + Scalar(runId) + "\nprocess_id: " + processId.ToString(CultureInfo.InvariantCulture) +
-                "\nunity_version: " + Scalar(unityVersion) + "\nengine_ready: " + engineReady.ToString().ToLowerInvariant() +
-                "\nruntime: 'openvr'\nruntime_ready: " + runtimeReady.ToString().ToLowerInvariant() +
-                "\nrendering_active: " + renderingActive.ToString().ToLowerInvariant() +
-                "\nsubmitted_pairs: " + submittedPairs.ToString(CultureInfo.InvariantCulture) +
-                "\nacknowledged_revision: " + AcknowledgedRevision.ToString(CultureInfo.InvariantCulture) +
-                (cancelledRevision>AcknowledgedRevision ? "\ncancelled_revision: " + cancelledRevision.ToString(CultureInfo.InvariantCulture) : "") +
-                "\nlast_error: " + Scalar(LastError) +
-                "\ninitialization_error: " + Scalar(InitializationError) + "\n";
-            body+=String.Format(CultureInfo.InvariantCulture,
-                "timeline_total: {0}\ntimeline_written: {1}\ntimeline_dropped: {2}\ntimeline_write_failures: {3}\n",
-                timeline.Total,timeline.Written,timeline.Dropped,timeline.Failures);
-            if (Callbacks!=null) body+=Callbacks.Status();
-            if (GameplayInputState!=null) body+="gameplay_input_state: "+Scalar(GameplayInputState)+"\n";
+            var sb = statusBuilder;
+            sb.Length = 0;
+            sb.Append("schema_version: 1\nrun_id: ").Append(Scalar(runId))
+              .Append("\nprocess_id: ").Append(processId.ToString(CultureInfo.InvariantCulture))
+              .Append("\nunity_version: ").Append(Scalar(unityVersion))
+              .Append("\nengine_ready: ").Append(engineReady ? "true" : "false")
+              .Append("\nruntime: 'openvr'\nruntime_ready: ").Append(runtimeReady ? "true" : "false")
+              .Append("\nrendering_active: ").Append(renderingActive ? "true" : "false")
+              .Append("\nsubmitted_pairs: ").Append(submittedPairs.ToString(CultureInfo.InvariantCulture))
+              .Append("\nacknowledged_revision: ").Append(AcknowledgedRevision.ToString(CultureInfo.InvariantCulture));
+            if (cancelledRevision>AcknowledgedRevision)
+                sb.Append("\ncancelled_revision: ").Append(cancelledRevision.ToString(CultureInfo.InvariantCulture));
+            sb.Append("\nlast_error: ").Append(Scalar(LastError))
+              .Append("\ninitialization_error: ").Append(Scalar(InitializationError))
+              .Append("\ntimeline_total: ").Append(timeline.Total.ToString(CultureInfo.InvariantCulture))
+              .Append("\ntimeline_written: ").Append(timeline.Written.ToString(CultureInfo.InvariantCulture))
+              .Append("\ntimeline_dropped: ").Append(timeline.Dropped.ToString(CultureInfo.InvariantCulture))
+              .Append("\ntimeline_write_failures: ").Append(timeline.Failures.ToString(CultureInfo.InvariantCulture))
+              .Append('\n');
+            if (Callbacks!=null) sb.Append(Callbacks.Status());
+            if (GameplayInputState!=null) sb.Append("gameplay_input_state: ").Append(Scalar(GameplayInputState)).Append('\n');
             if (CameraShortcutCount.HasValue)
-                body+="camera_shortcut_count: "+CameraShortcutCount.Value.ToString(CultureInfo.InvariantCulture)+"\n"+
-                    "startup_camera_offset: "+Scalar(startupCamera.ToString())+"\n";
-            if (SpectatorMode != null) body+="spectator_mode: "+Scalar(SpectatorMode)+"\n";
-            body+="panel_placement: "+Scalar(PanelPlacementSettings.FormatDefault(AppliedPanelPlacement))+"\n";
+                sb.Append("camera_shortcut_count: ").Append(CameraShortcutCount.Value.ToString(CultureInfo.InvariantCulture))
+                  .Append("\nstartup_camera_offset: ").Append(Scalar(startupCamera.ToString())).Append('\n');
+            if (SpectatorMode != null) sb.Append("spectator_mode: ").Append(Scalar(SpectatorMode)).Append('\n');
+            sb.Append("panel_placement: ").Append(Scalar(PanelPlacementSettings.FormatDefault(AppliedPanelPlacement))).Append('\n');
             if (EyeNearClipLimitMeters != null)
-                body+="eye_near_clip_limit_meters: "+Scalar(EyeNearClipLimitMeters)+"\n";
+                sb.Append("eye_near_clip_limit_meters: ").Append(Scalar(EyeNearClipLimitMeters)).Append('\n');
             if (PoseCompletionWaitMs.HasValue)
-                body+="pose_completion_wait_ms: "+PoseCompletionWaitMs.Value.ToString(CultureInfo.InvariantCulture)+"\n";
-            body+=trackingStatus+liveTrackingStatus+"camera_offset: "+Scalar(AppliedCamera.ToString())+"\n";
+                sb.Append("pose_completion_wait_ms: ").Append(PoseCompletionWaitMs.Value.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            sb.Append(trackingStatus).Append(liveTrackingStatus)
+              .Append("camera_offset: ").Append(Scalar(AppliedCamera.ToString())).Append('\n');
             if (calibrationStatus!=null)
-                body+=calibrationStatus+"calibration_camera_selection: "+
-                    calibrationCameraSelection.ToString(CultureInfo.InvariantCulture)+"\n";
-            if (AppliedGamePreset.Length!=0) body+="game_preset: "+Scalar(AppliedGamePreset)+"\n";
-            if (AppliedRenderPreset.Length!=0) body+="render_preset: "+Scalar(AppliedRenderPreset)+"\n";
+                sb.Append(calibrationStatus).Append("calibration_camera_selection: ")
+                  .Append(calibrationCameraSelection.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            if (AppliedGamePreset.Length!=0) sb.Append("game_preset: ").Append(Scalar(AppliedGamePreset)).Append('\n');
+            if (AppliedRenderPreset.Length!=0) sb.Append("render_preset: ").Append(Scalar(AppliedRenderPreset)).Append('\n');
             if (EyeTarget!=null)
-                body+=String.Format(CultureInfo.InvariantCulture,
-                    "render_scale: '{0}'\nrecommended_width: {1}\nrecommended_height: {2}\neye_width: {3}\neye_height: {4}\n",
-                    EyeTarget.Scale,EyeTarget.RecommendedWidth,EyeTarget.RecommendedHeight,EyeTarget.Width,EyeTarget.Height);
+                sb.Append("render_scale: '").Append(EyeTarget.Scale)
+                  .Append("'\nrecommended_width: ").Append(EyeTarget.RecommendedWidth.ToString(CultureInfo.InvariantCulture))
+                  .Append("\nrecommended_height: ").Append(EyeTarget.RecommendedHeight.ToString(CultureInfo.InvariantCulture))
+                  .Append("\neye_width: ").Append(EyeTarget.Width.ToString(CultureInfo.InvariantCulture))
+                  .Append("\neye_height: ").Append(EyeTarget.Height.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            string body = sb.ToString();
             if (Files!=null)
             {
                 string error=Files.Publish(body);

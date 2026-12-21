@@ -13,20 +13,36 @@ using Ugevr;
 [BepInPlugin("dev.codex.unityvrinjector", "Unity VR injector proof of concept", "0.2.0")]
 public partial class Injector : BaseUnityPlugin
 {
+    [StructLayout(LayoutKind.Sequential)]
+    struct NativeFrameDiagnostics
+    {
+        public uint Size;
+        public uint Version;
+        public ulong Generation;
+        public ulong Frame;
+        public ulong TextureRevision;
+        public ulong CompletedPoseGeneration;
+        public ulong CompletedPoseFrame;
+        public ulong CompletedSubmitGeneration;
+        public ulong CompletedSubmitFrame;
+        public ulong CompletedDrainGeneration;
+        public ulong SubmittedPairs;
+        public ulong RejectedEvents;
+        public int Status;
+        public int PoseWaitError;
+        public int LeftSubmitError;
+        public int RightSubmitError;
+    }
+
+    static readonly uint NativeFrameDiagnosticsSize = (uint)Marshal.SizeOf(typeof(NativeFrameDiagnostics));
+
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern void SetEyeTextures(IntPtr left, IntPtr right);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern void SetFrameState(ulong generation, ulong frameId);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern IntPtr GetRenderEventFunc();
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern IntPtr GetEyeTimingEventFunc();
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong ReadEyeGpuTiming(ulong generation,[Out] double[] ms,uint length);
-    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong GetSubmittedFrames();
-    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int GetSubmitError(int eye);
-    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int GetPoseWaitError();
+    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int GetNativeFrameDiagnostics(out NativeFrameDiagnostics output, uint size);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int WaitForPoseCompletion(ulong generation,ulong frame,int timeoutMs);
-    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong GetCompletedPoseFrame();
-    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong GetCompletedPoseGeneration();
-    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong GetCompletedSubmitFrame();
-    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong GetCompletedSubmitGeneration();
-    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int GetBridgeStatus();
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong GetCompletedDrainGeneration();
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong BeginDeferredMirrorCapture(string left,string right,ulong generation,ulong frame);
 
@@ -1317,10 +1333,13 @@ public partial class Injector : BaseUnityPlugin
     {
         if (phase==2)
         {
-            if (GetCompletedSubmitGeneration()!=generation || GetCompletedSubmitFrame()!=frameId) { CheckPhaseTimeout(); return; }
-            int leftError=GetSubmitError(0),rightError=GetSubmitError(1);
-            submittedPairs=GetSubmittedFrames();
-            int bridgeStatus=GetBridgeStatus();
+            NativeFrameDiagnostics diag;
+            if (GetNativeFrameDiagnostics(out diag, NativeFrameDiagnosticsSize)==0 ||
+                diag.CompletedSubmitGeneration!=generation || diag.CompletedSubmitFrame!=frameId)
+            { CheckPhaseTimeout(); return; }
+            int leftError=diag.LeftSubmitError,rightError=diag.RightSubmitError;
+            submittedPairs=diag.SubmittedPairs;
+            int bridgeStatus=diag.Status;
             if (bridgeStatus!=0) throw new InvalidOperationException("Native bridge rejected submit: "+bridgeStatus);
             if (leftError!=0 || rightError!=0) throw new InvalidOperationException("OpenVR submit failed: "+leftError+","+rightError);
             if(cameras.Submitted(pendingCamera,InputClock()))
@@ -1367,8 +1386,13 @@ public partial class Injector : BaseUnityPlugin
             if(phase!=1 || poseCompletionWaitMs==0) return;
         }
         bool poseAcknowledged;
+        NativeFrameDiagnostics poseDiag = default(NativeFrameDiagnostics);
+        bool havePoseDiag = false;
         if(poseCompletionWaitMs==0)
-            poseAcknowledged=GetCompletedPoseGeneration()==generation && GetCompletedPoseFrame()==frameId;
+        {
+            havePoseDiag = GetNativeFrameDiagnostics(out poseDiag, NativeFrameDiagnosticsSize)!=0;
+            poseAcknowledged = havePoseDiag && poseDiag.CompletedPoseGeneration==generation && poseDiag.CompletedPoseFrame==frameId;
+        }
         else
         {
             poseAcknowledged=WaitForPoseCompletion(generation,frameId,0)!=0;
@@ -1383,9 +1407,11 @@ public partial class Injector : BaseUnityPlugin
                 ++poseWaitAttempts;
                 if(poseAcknowledged) ++poseWaitHits;
             }
+            if(poseAcknowledged)
+                havePoseDiag = GetNativeFrameDiagnostics(out poseDiag, NativeFrameDiagnosticsSize)!=0;
         }
-        int waitError=poseAcknowledged?GetPoseWaitError():0;
-        int poseBridgeStatus=poseAcknowledged?GetBridgeStatus():0;
+        int waitError=poseAcknowledged && havePoseDiag ? poseDiag.PoseWaitError : 0;
+        int poseBridgeStatus=poseAcknowledged && havePoseDiag ? poseDiag.Status : 0;
         var disposition=tracking.Observe(poseAcknowledged,waitError,(NativePoseCallbackStatus)poseBridgeStatus,Time.realtimeSinceStartup);
         if (disposition==PoseCallbackDisposition.AwaitCallback) { CheckPhaseTimeout(); return; }
         if (disposition==PoseCallbackDisposition.RetryPose || disposition==PoseCallbackDisposition.PauseTracking)
