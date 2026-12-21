@@ -83,15 +83,21 @@ namespace Ugevr
             {
                 if(guardedLocal)
                 {
-                    try { if(automaticProjection) camera.ResetProjectionMatrix(); else camera.projectionMatrix=projection; }
-                    catch(Exception error) { if(snapshotFailure==null) snapshotFailure=error; }
-                    try { if(automaticView) camera.ResetWorldToCameraMatrix(); else camera.worldToCameraMatrix=view; }
-                    catch(Exception error) { if(snapshotFailure==null) snapshotFailure=error; }
+                    if(!automaticProjection)
+                    {
+                        try { camera.projectionMatrix=projection; }
+                        catch(Exception error) { if(snapshotFailure==null) snapshotFailure=error; }
+                    }
+                    if(!automaticView)
+                    {
+                        try { camera.worldToCameraMatrix=view; }
+                        catch(Exception error) { if(snapshotFailure==null) snapshotFailure=error; }
+                    }
                 }
                 else
                 {
-                    if (automaticProjection) camera.ResetProjectionMatrix(); else camera.projectionMatrix=projection;
-                    if (automaticView) camera.ResetWorldToCameraMatrix(); else camera.worldToCameraMatrix=view;
+                    if (!automaticProjection) camera.projectionMatrix=projection;
+                    if (!automaticView) camera.worldToCameraMatrix=view;
                 }
             }
             if(snapshotFailure!=null) {NoteFailure("matrix_snapshot_or_restore_exception","constructor_matrix_admission");throw new InvalidOperationException("Guarded camera restoration admission failed: matrix_snapshot_or_restore_exception",snapshotFailure);}
