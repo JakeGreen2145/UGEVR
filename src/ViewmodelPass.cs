@@ -9,13 +9,59 @@ namespace Ugevr
     {
         // Newer engines expose the effective asset including quality
         // overrides. The older Built-in player only has renderPipelineAsset.
-        static readonly System.Reflection.PropertyInfo pipeline=
-            typeof(UnityEngine.Rendering.GraphicsSettings).GetProperty("currentRenderPipeline") ??
-            typeof(UnityEngine.Rendering.GraphicsSettings).GetProperty("renderPipelineAsset");
+        static readonly Func<object> getPipeline=BindPipelineGetter();
+
+        static Func<object> BindPipelineGetter()
+        {
+            var property=
+                typeof(UnityEngine.Rendering.GraphicsSettings).GetProperty("currentRenderPipeline") ??
+                typeof(UnityEngine.Rendering.GraphicsSettings).GetProperty("renderPipelineAsset");
+            if(property==null) return null;
+            var getter=property.GetGetMethod(false);
+            if(getter!=null && getter.IsStatic && !getter.ReturnType.IsValueType)
+            {
+                try
+                {
+                    var binder=typeof(ViewmodelPass).GetMethod("BindStaticObjectGetter",
+                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+                    if(binder!=null)
+                        return (Func<object>)binder.MakeGenericMethod(getter.ReturnType).Invoke(null,new object[]{getter});
+                }
+                catch(Exception) { }
+            }
+            return delegate { return property.GetValue(null,null); };
+        }
+
+        static Func<object> BindStaticObjectGetter<TResult>(System.Reflection.MethodInfo getter)
+            where TResult : class
+        {
+            var typed=(Func<TResult>)Delegate.CreateDelegate(typeof(Func<TResult>),getter);
+            return delegate { return typed(); };
+        }
+
+        static readonly Camera.CameraCallback ObservePreRender=OnPreRender;
+        static Camera activeChild;
+        static RenderTexture activeTarget;
+        static int activeMask;
+        static Rect activeRect;
+        static Matrix4x4 activeView,activeProjection;
+        static bool activeChanged;
+
+        static void OnPreRender(Camera c)
+        {
+            if(c!=activeChild) return;
+            try
+            {
+                activeChanged|=c.targetTexture!=activeTarget || c.clearFlags!=CameraClearFlags.Depth ||
+                               c.cullingMask!=activeMask || !UnityValue.Same(c.rect, activeRect) ||
+                               !Same(activeView,c.worldToCameraMatrix) || !Same(activeProjection,c.projectionMatrix);
+            }
+            catch(Exception) { activeChanged=true; }
+        }
 
         public static bool BuiltIn
         {
-            get { return pipeline!=null && pipeline.GetValue(null,null)==null; }
+            get { return getPipeline!=null && getPipeline()==null; }
         }
 
         public static bool Compatible(Camera scene,Camera child)
@@ -51,21 +97,35 @@ namespace Ugevr
                 child.worldToCameraMatrix=view;
                 child.projectionMatrix=projection;
                 restore.PrepareEyeCulling();
+                var prevChild=activeChild;
+                var prevTarget=activeTarget;
+                var prevMask=activeMask;
+                var prevRect=activeRect;
+                var prevView=activeView;
+                var prevProjection=activeProjection;
+                var prevChanged=activeChanged;
+                activeChild=child;
+                activeTarget=target;
+                activeMask=mask;
+                activeRect=full;
+                activeView=view;
+                activeProjection=projection;
+                activeChanged=false;
                 bool changed=false;
-                Camera.CameraCallback observe=delegate(Camera c)
-                {
-                    if(c!=child) return;
-                    try
-                    {
-                        changed|=c.targetTexture!=target || c.clearFlags!=CameraClearFlags.Depth ||
-                                 c.cullingMask!=mask || !UnityValue.Same(c.rect, full) ||
-                                 !Same(view,c.worldToCameraMatrix) || !Same(projection,c.projectionMatrix);
-                    }
-                    catch(Exception) { changed=true; }
-                };
-                Camera.onPreRender+=observe;
+                Camera.onPreRender+=ObservePreRender;
                 try { child.Render(); }
-                finally { Camera.onPreRender-=observe; }
+                finally
+                {
+                    Camera.onPreRender-=ObservePreRender;
+                    changed=activeChanged;
+                    activeChild=prevChild;
+                    activeTarget=prevTarget;
+                    activeMask=prevMask;
+                    activeRect=prevRect;
+                    activeView=prevView;
+                    activeProjection=prevProjection;
+                    activeChanged=prevChanged;
+                }
                 restore.VerifyEyeCulling();
                 if(changed || !Compatible(scene,child))
                     throw new InvalidOperationException("Viewmodel camera changed during eye rendering.");
