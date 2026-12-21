@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 #include <mutex>
+#include <stdexcept>
+#include <system_error>
 #include <vector>
 
 namespace {
@@ -110,6 +112,77 @@ int TestClockLifecycleAndRealTimer() {
     for (int i = 0; i < 50 && !exiting.load(); ++i) Sleep(5);
     if (!exiting.load()) return 29;
     clock.Stop();
+    if (clock.HasOpenHandles()) return 30;
+    return 0;
+}
+
+int TestStartFailureHandlingAndCleanup() {
+    auto getHandles = []() -> DWORD {
+        DWORD count = 0;
+        GetProcessHandleCount(GetCurrentProcess(), &count);
+        return count;
+    };
+
+    // 1. Stop event creation failure must close timer handle and return false.
+    {
+        ugevr::test_hmd::VsyncClockHooks hooks{};
+        hooks.createStopEvent = []() noexcept -> HANDLE { return nullptr; };
+        ugevr::test_hmd::VsyncClock clock(hooks);
+        const DWORD before = getHandles();
+        int emits = 0;
+        if (clock.Start(90, [&](double) { ++emits; })) return 40;
+        if (emits != 0 || clock.Running() || clock.HasOpenHandles()) return 41;
+        if (getHandles() != before) return 42;
+    }
+
+    // 2. Timer creation failure must close stop event handle and return false.
+    {
+        ugevr::test_hmd::VsyncClockHooks hooks{};
+        hooks.createTimer = []() noexcept -> HANDLE { return nullptr; };
+        ugevr::test_hmd::VsyncClock clock(hooks);
+        const DWORD before = getHandles();
+        int emits = 0;
+        if (clock.Start(90, [&](double) { ++emits; })) return 43;
+        if (emits != 0 || clock.Running() || clock.HasOpenHandles()) return 44;
+        if (getHandles() != before) return 45;
+    }
+
+    // 3. std::thread launch exception must be caught, close handles, and return false.
+    {
+        ugevr::test_hmd::VsyncClockHooks hooks{};
+        hooks.spawnWorker = [](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again),
+                                    "simulated thread failure");
+        };
+        ugevr::test_hmd::VsyncClock clock(hooks);
+        const DWORD before = getHandles();
+        int emits = 0;
+        if (clock.Start(90, [&](double) { ++emits; })) return 46;
+        if (emits != 0 || clock.Running() || clock.HasOpenHandles()) return 47;
+        if (getHandles() != before) return 48;
+    }
+
+    // 4. Non-joinable worker returned by launcher must close handles and return false.
+    {
+        ugevr::test_hmd::VsyncClockHooks hooks{};
+        hooks.spawnWorker = [](std::function<void()>) -> std::thread { return {}; };
+        ugevr::test_hmd::VsyncClock clock(hooks);
+        const DWORD before = getHandles();
+        int emits = 0;
+        if (clock.Start(90, [&](double) { ++emits; })) return 49;
+        if (emits != 0 || clock.Running() || clock.HasOpenHandles()) return 50;
+        if (getHandles() != before) return 51;
+    }
+
+    // 5. Exception in initial emit callback must unwind worker and close handles cleanly.
+    {
+        ugevr::test_hmd::VsyncClock clock;
+        const DWORD before = getHandles();
+        if (clock.Start(90, [](double) { throw std::runtime_error("simulated emit failure"); })) return 52;
+        if (clock.Running() || clock.HasOpenHandles()) return 53;
+        if (getHandles() != before) return 54;
+    }
+
     return 0;
 }
 }
@@ -121,6 +194,10 @@ int main() {
     }
     if (const int rc = TestClockLifecycleAndRealTimer()) {
         std::fprintf(stderr, "TestClockLifecycleAndRealTimer failed: %d\n", rc);
+        return rc;
+    }
+    if (const int rc = TestStartFailureHandlingAndCleanup()) {
+        std::fprintf(stderr, "TestStartFailureHandlingAndCleanup failed: %d\n", rc);
         return rc;
     }
     std::printf("vsync_clock tests passed\n");

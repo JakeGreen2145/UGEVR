@@ -40,10 +40,19 @@ public:
     }
 };
 
+struct VsyncClockHooks {
+    HANDLE (*createStopEvent)() noexcept = nullptr;
+    HANDLE (*createTimer)() noexcept = nullptr;
+    std::thread (*spawnWorker)(std::function<void()> entry) = nullptr;
+};
+
 class VsyncClock final {
+    VsyncClockHooks hooks_{};
     std::atomic<bool> stop_{false};
     HANDLE stopEvent_ = nullptr;
     HANDLE timer_ = nullptr;
+    std::function<void(double)> emit_;
+    std::function<bool()> isExiting_;
     std::thread worker_;
 
     static double NowSeconds(double invFreq) noexcept {
@@ -64,12 +73,12 @@ class VsyncClock final {
     }
 
 public:
-    VsyncClock() = default;
+    explicit VsyncClock(VsyncClockHooks hooks = {}) noexcept : hooks_(hooks) {}
     VsyncClock(const VsyncClock&) = delete;
     VsyncClock& operator=(const VsyncClock&) = delete;
     ~VsyncClock() { Stop(); }
 
-    bool Start(uint32_t hz, std::function<void(double)> emit, std::function<bool()> isExiting = {}) {
+    bool Start(uint32_t hz, std::function<void(double)> emit, std::function<bool()> isExiting = {}) noexcept {
         Stop();
         if (hz == 0 || !emit) return false;
 
@@ -77,49 +86,89 @@ public:
         if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0) return false;
         const double invFreq = 1.0 / static_cast<double>(freq.QuadPart);
 
-        stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        timer_ = CreateBestTimer();
+        stopEvent_ = hooks_.createStopEvent ? hooks_.createStopEvent() : CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        timer_ = hooks_.createTimer ? hooks_.createTimer() : CreateBestTimer();
         if (!stopEvent_ || !timer_) {
             Stop();
             return false;
         }
 
         stop_.store(false, std::memory_order_release);
+        emit_ = std::move(emit);
+        isExiting_ = std::move(isExiting);
         const double startSeconds = NowSeconds(invFreq);
-        if (!isExiting || !isExiting()) {
-            emit(0.0);
+
+        try {
+            auto workerBody = [this, hz, startSeconds, invFreq]() noexcept {
+                try {
+                    VsyncSchedule schedule(hz, startSeconds);
+                    HANDLE handles[2] = {stopEvent_, timer_};
+                    const DWORD firstWait = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+                    if (firstWait != WAIT_OBJECT_0 + 1) return;
+                    if (stop_.load(std::memory_order_acquire) || (isExiting_ && isExiting_())) return;
+                    emit_(schedule.OnWake(NowSeconds(invFreq)));
+
+                    while (!stop_.load(std::memory_order_acquire)) {
+                        if (isExiting_ && isExiting_()) break;
+                        const double waitSec = schedule.WaitSeconds(NowSeconds(invFreq));
+                        if (waitSec > 0.0) {
+                            LARGE_INTEGER dueTime{};
+                            const auto ticks100ns = std::max<LONGLONG>(1, static_cast<LONGLONG>(std::llround(waitSec * 10000000.0)));
+                            dueTime.QuadPart = -ticks100ns;
+                            if (!SetWaitableTimer(timer_, &dueTime, 0, nullptr, nullptr, FALSE)) {
+                                const DWORD fallbackMs = std::max<DWORD>(1u, static_cast<DWORD>(waitSec * 1000.0));
+                                if (WaitForSingleObject(stopEvent_, fallbackMs) == WAIT_OBJECT_0) break;
+                            } else {
+                                const DWORD waited = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+                                if (waited != WAIT_OBJECT_0 + 1) break;
+                            }
+                        }
+                        if (stop_.load(std::memory_order_acquire) || (isExiting_ && isExiting_())) break;
+                        emit_(schedule.OnWake(NowSeconds(invFreq)));
+                    }
+                } catch (...) {
+                }
+            };
+            worker_ = hooks_.spawnWorker ? hooks_.spawnWorker(std::move(workerBody)) : std::thread(std::move(workerBody));
+        } catch (...) {
+            Stop();
+            return false;
         }
 
-        worker_ = std::thread([this, hz, startSeconds, invFreq, emit = std::move(emit), isExiting = std::move(isExiting)]() {
-            VsyncSchedule schedule(hz, startSeconds);
-            HANDLE handles[2] = {stopEvent_, timer_};
-            while (!stop_.load(std::memory_order_acquire)) {
-                if (isExiting && isExiting()) break;
-                const double waitSec = schedule.WaitSeconds(NowSeconds(invFreq));
-                if (waitSec > 0.0) {
-                    LARGE_INTEGER dueTime{};
-                    const auto ticks100ns = std::max<LONGLONG>(1, static_cast<LONGLONG>(std::llround(waitSec * 10000000.0)));
-                    dueTime.QuadPart = -ticks100ns;
-                    if (!SetWaitableTimer(timer_, &dueTime, 0, nullptr, nullptr, FALSE)) {
-                        const DWORD fallbackMs = std::max<DWORD>(1u, static_cast<DWORD>(waitSec * 1000.0));
-                        if (WaitForSingleObject(stopEvent_, fallbackMs) == WAIT_OBJECT_0) break;
-                    } else {
-                        const DWORD waited = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
-                        if (waited != WAIT_OBJECT_0 + 1) break;
-                    }
-                }
-                if (stop_.load(std::memory_order_acquire) || (isExiting && isExiting())) break;
-                const double offset = schedule.OnWake(NowSeconds(invFreq));
-                emit(offset);
+        if (!worker_.joinable()) {
+            Stop();
+            return false;
+        }
+
+        try {
+            if (!isExiting_ || !isExiting_()) {
+                emit_(0.0);
             }
-        });
+        } catch (...) {
+            Stop();
+            return false;
+        }
+
+        const double firstWaitSec = std::max<double>(0.0, (startSeconds + (1.0 / static_cast<double>(hz))) - NowSeconds(invFreq));
+        LARGE_INTEGER firstDue{};
+        const auto firstTicks100ns = std::max<LONGLONG>(1, static_cast<LONGLONG>(std::llround(firstWaitSec * 10000000.0)));
+        firstDue.QuadPart = -firstTicks100ns;
+        if (!SetWaitableTimer(timer_, &firstDue, 0, nullptr, nullptr, FALSE)) {
+            Stop();
+            return false;
+        }
         return true;
     }
 
     void Stop() noexcept {
         stop_.store(true, std::memory_order_release);
         if (stopEvent_) SetEvent(stopEvent_);
-        if (worker_.joinable()) worker_.join();
+        if (worker_.joinable()) {
+            try {
+                worker_.join();
+            } catch (...) {
+            }
+        }
         if (timer_) {
             CloseHandle(timer_);
             timer_ = nullptr;
@@ -128,9 +177,12 @@ public:
             CloseHandle(stopEvent_);
             stopEvent_ = nullptr;
         }
+        emit_ = nullptr;
+        isExiting_ = nullptr;
     }
 
     bool Running() const noexcept { return worker_.joinable(); }
+    bool HasOpenHandles() const noexcept { return stopEvent_ != nullptr || timer_ != nullptr; }
 };
 
 }

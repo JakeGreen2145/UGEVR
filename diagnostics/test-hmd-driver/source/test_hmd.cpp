@@ -81,16 +81,21 @@ public:
             vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD requested five degrees outward per eye.");
         }
         vr::VRServerDriverHost()->SetDisplayEyeToHead(index_,left,right);
-        vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD activated. Pose file: " TEST_HMD_POSE_PATH);
-        RunFrame(false);
-        vsync_.Start(display.hz,
+        if(!vsync_.Start(display.hz,
             [](double offsetSeconds) {
                 if(auto* host=vr::VRServerDriverHost()) host->VsyncEvent(offsetSeconds);
             },
             []() {
                 auto* host=vr::VRServerDriverHost();
                 return !host || host->IsExiting();
-            });
+            })) {
+            vsync_.Stop();
+            index_=vr::k_unTrackedDeviceIndexInvalid;
+            vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD failed to start vsync clock.");
+            return vr::VRInitError_Driver_Failed;
+        }
+        vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD activated. Pose file: " TEST_HMD_POSE_PATH);
+        RunFrame(false);
         return vr::VRInitError_None;
     }
     void Deactivate() override { vsync_.Stop(); index_=vr::k_unTrackedDeviceIndexInvalid; }
