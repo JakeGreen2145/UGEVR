@@ -436,7 +436,7 @@ internal static partial class Program
         { return "exited or inaccessible"; }
     }
 
-    static async Task<int> Launch(string[] arguments, bool retry)
+    static async Task<int> Launch(string[] arguments, bool retry, Func<string, bool>? approvePrepared = null)
     {
         var options = new Options(arguments);
         if (options.Has("retry-run-id"))
@@ -507,8 +507,16 @@ internal static partial class Program
                 ? $"LAUNCH VIA {Path.GetFileName(provider.Path)} {Path.GetFileName(exe)}"
                 : $"RETRY VIA {Path.GetFileName(provider.Path)} {target.Run}";
         }
-        Console.WriteLine($"Type {confirmation} to launch once. Enter cancels.");
-        if (Console.ReadLine() != confirmation)
+        if (approvePrepared != null && (!prepared || retry || provider != null))
+            throw new InvalidOperationException("Desktop launch requires a prepared player.");
+        bool approved;
+        if (approvePrepared == null)
+        {
+            Console.WriteLine($"Type {confirmation} to launch once. Enter cancels.");
+            approved = Console.ReadLine() == confirmation;
+        }
+        else approved = approvePrepared(exe);
+        if (!approved)
         {
             Console.WriteLine("Cancelled. No launch requested.");
             return 2;

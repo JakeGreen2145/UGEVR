@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Text.Json;
 using System.Windows.Forms;
+using UGEVR.Controller;
 
 namespace UGEVR.Frontend;
 
@@ -22,6 +23,14 @@ internal static partial class Program
         readonly FlowLayoutPanel games = new() { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(16) };
         readonly Button add = new() { Text = "Add game", AutoSize = true, BackColor = Color.FromArgb(255, 164, 104), ForeColor = Color.Black };
         readonly Label status = new() { AutoSize = true, MaximumSize = new Size(740, 0), Padding = new Padding(16, 8, 16, 8) };
+        static readonly string DataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR");
+        readonly DesktopLibraryStore library = new(Path.Combine(DataRoot, "Frontend", "library.json"));
+        readonly Button edit = new() { Text = "Edit profile", AutoSize = true, Enabled = false };
+        readonly Button launch = new() { Text = "Launch in VR", AutoSize = true, Enabled = false };
+        LibraryGame? selected;
+        string? sessionDirectory;
+        bool busy;
+
         readonly Dictionary<string, Button> tiles = new(StringComparer.OrdinalIgnoreCase);
 
         internal DesktopLibrary()
@@ -35,6 +44,8 @@ internal static partial class Program
             var header = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 56, Padding = new Padding(16, 8, 16, 8) };
             header.Controls.Add(new Label { Text = "Game library", AutoSize = true, Padding = new Padding(0, 6, 16, 0) });
             header.Controls.Add(add);
+            header.Controls.Add(edit);
+            header.Controls.Add(launch);
             status.Text = "Choose a game executable to inspect.";
             var footer = new Panel { Dock = DockStyle.Bottom, AutoSize = true };
             footer.Controls.Add(status);
@@ -42,6 +53,16 @@ internal static partial class Program
             Controls.Add(footer);
             Controls.Add(header);
             add.Click += async (_, _) => await AddGame();
+            edit.Click += (_, _) => EditSelectedProfile();
+            launch.Click += async (_, _) => await LaunchSelected();
+            try
+            {
+                var saved = library.Read();
+                foreach (var game in saved.Games) AddTile(game);
+                selected = saved.Games.SingleOrDefault(game => game.Executable == saved.Selected);
+                ShowSelection();
+            }
+            catch (Exception error) when (IsLibraryError(error)) { ShowError(error); }
         }
 
         async Task AddGame()
@@ -69,26 +90,15 @@ internal static partial class Program
                 bool complete = report.GetProperty("evidence_complete").GetBoolean();
                 string summary = complete ? "File inspection complete. Runtime support is unverified." :
                     "File inventory is incomplete. Check game files and permissions.";
-                if (!tiles.TryGetValue(path, out var tile))
-                {
-                    tile = new Button {
-                        Text = Display(Path.GetFileNameWithoutExtension(path)), Size = new Size(220, 88),
-                        BackColor = Color.FromArgb(43, 44, 47), ForeColor = Color.WhiteSmoke,
-                        UseVisualStyleBackColor = false, Margin = new Padding(8)
-                    };
-                    tile.Click += (_, _) => ShowGame(path, (string)tile.Tag!);
-                    tiles.Add(path, tile);
-                    games.Controls.Add(tile);
-                }
-                tile.Tag = summary;
-                ShowGame(path, summary);
-                tile.Focus();
+                selected = library.Select(path, add: true);
+                AddTile(selected).Focus();
+                ShowSelection(summary);
             }
             catch (Win32Exception)
             {
                 if (!IsDisposed) status.Text = "Could not start the controller. Check that .NET 10 is installed and dotnet is available on PATH.";
             }
-            catch (Exception error) when (error is IOException or JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
+            catch (Exception error) when (IsLibraryError(error))
             {
                 if (!IsDisposed) status.Text = "Inspection failed. " + Display(error.Message);
             }
@@ -98,8 +108,134 @@ internal static partial class Program
             }
         }
 
-        void ShowGame(string path, string summary) =>
-            status.Text = Display(Path.GetFileName(path)) + Environment.NewLine + summary;
+        Button AddTile(LibraryGame game)
+        {
+            if (tiles.TryGetValue(game.Executable, out var existing)) return existing;
+            var tile = new Button
+            {
+                Text = Display(Path.GetFileNameWithoutExtension(game.Executable)), Size = new Size(220, 88),
+                BackColor = Color.FromArgb(43, 44, 47), ForeColor = Color.WhiteSmoke,
+                UseVisualStyleBackColor = false, Margin = new Padding(8)
+            };
+            tile.Click += (_, _) =>
+            {
+                if (busy) return;
+                try
+                {
+                    selected = library.Select(game.Executable, add: false);
+                    ShowSelection();
+                }
+                catch (Exception error) when (IsLibraryError(error)) { ShowError(error); }
+            };
+            tiles.Add(game.Executable, tile);
+            games.Controls.Add(tile);
+            return tile;
+        }
+
+        void ShowSelection(string? summary = null)
+        {
+            edit.Enabled = launch.Enabled = selected != null && !busy;
+            if (selected != null)
+                status.Text = Display(Path.GetFileName(selected.Executable)) + Environment.NewLine +
+                    (summary ?? "Launch in VR requires a prepared player.");
+        }
+
+        static bool IsLibraryError(Exception error) =>
+            error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException
+                or FormatException or ArgumentException or KeyNotFoundException or Win32Exception;
+
+        void ShowError(Exception error) => status.Text = Display(error.Message);
+
+        void EditSelectedProfile()
+        {
+            if (selected == null) return;
+            try
+            {
+                var store = new ProfileStore(Path.Combine(DataRoot, "profiles"), selected.GameId);
+                using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(560, 155),
+                    StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+                    MinimizeBox = false, MaximizeBox = false };
+                var setting = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
+                var descriptors = ProfileModel.Settings.Values.OrderBy(entry => entry.Apply).ThenBy(entry => entry.Name).ToArray();
+                foreach (var descriptor in descriptors)
+                    setting.Items.Add($"{(descriptor.Apply == ApplyRequirement.Live ? "Live" : "Requires game restart")} · {descriptor.Name}");
+                var value = new TextBox { Dock = DockStyle.Top, AccessibleName = "Saved value" };
+                var save = new Button { Text = "Save profile", Dock = DockStyle.Bottom };
+                var resolved = store.Resolve(null, null);
+                setting.SelectedIndexChanged += (_, _) => value.Text = resolved.Values[descriptors[setting.SelectedIndex].Name].Value;
+                dialog.Controls.Add(value);
+                dialog.Controls.Add(setting);
+                dialog.Controls.Add(save);
+                setting.SelectedIndex = 0;
+                save.Click += (_, _) =>
+                {
+                    try
+                    {
+                        const string scope = "personal";
+                        string key = descriptors[setting.SelectedIndex].Name;
+                        string next = ProfileModel.Validate(key, value.Text);
+                        var preview = store.PreviewEdit(scope, key, next);
+                        if (MessageBox.Show(dialog, $"{key}: {preview.Before.Value} → {preview.After.Value}\nSave for this game profile?",
+                            "Review profile change", MessageBoxButtons.OKCancel, MessageBoxIcon.Question,
+                            MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+                        if (store.PreviewEdit(scope, key, next) != preview)
+                            throw new IOException("The profile changed during review. Review the change again.");
+                        store.Edit(scope, preview.Revision, key, next, false);
+                        dialog.DialogResult = DialogResult.OK;
+                    }
+                    catch (Exception error) when (IsLibraryError(error))
+                    {
+                        MessageBox.Show(dialog, Display(error.Message), "Could not save profile");
+                    }
+                };
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                    ShowSelection("Profile saved. Running sessions keep their current settings.");
+            }
+            catch (Exception error) when (IsLibraryError(error)) { ShowError(error); }
+        }
+
+        async Task LaunchSelected()
+        {
+            if (selected is not { } game || busy) return;
+            busy = true;
+            add.Enabled = false;
+            ShowSelection("Checking the prepared player…");
+            try
+            {
+                if (sessionDirectory != null)
+                {
+                    var prior = await ReadStatus(sessionDirectory, null);
+                    if (prior.GetValueOrDefault("cleanup_complete") != "true")
+                        throw new IOException("The previous launch is still running or awaiting cleanup. Check its session before trying again.");
+                    sessionDirectory = null;
+                }
+                var directory = Path.Combine(DataRoot, "sessions", Guid.NewGuid().ToString("D"));
+                var arguments = new[] { "--exe", game.Executable, "--session-dir", directory, "--prepared", "true",
+                    "--game-id", game.GameId, "--storage-root", Path.Combine(DataRoot, "profiles"), "--wait-for-render", "true" };
+                int result = await Launch(arguments, retry: false, approvePrepared: executable =>
+                {
+                    if (IsDisposed || MessageBox.Show(this,
+                        $"Launch {Display(executable)} using its installed VR files and saved game profile?",
+                        "Review prepared player", MessageBoxButtons.OKCancel, MessageBoxIcon.Question,
+                        MessageBoxDefaultButton.Button2) != DialogResult.OK) return false;
+                    sessionDirectory = directory;
+                    return true;
+                });
+                if (IsDisposed) return;
+                ShowSelection(result == 0 ? "VR session is rendering." : result == 2 && sessionDirectory == null
+                    ? "Launch cancelled." : $"Launch did not confirm rendering. Check session {directory}.");
+            }
+            catch (Exception error) when (IsLibraryError(error))
+            {
+                if (!IsDisposed) ShowError(error);
+            }
+            finally
+            {
+                busy = false;
+                if (!IsDisposed) add.Enabled = true;
+                if (!IsDisposed) edit.Enabled = launch.Enabled = selected != null;
+            }
+        }
     }
 }
 #endif
