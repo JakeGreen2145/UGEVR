@@ -1,4 +1,5 @@
 #include "D3D12FoveatedVrsBridge.h"
+#include <cmath>
 #include <cstring>
 #include <cwchar>
 #include <vector>
@@ -7,6 +8,20 @@
 namespace ugevr::vrs {
 
 namespace {
+
+constexpr float kMaxBridgeFovAngle = 1.55f;
+
+bool IsValidBridgeFov(const XrFovf& fov) noexcept {
+    if (!std::isfinite(fov.angleLeft) || !std::isfinite(fov.angleRight) ||
+        !std::isfinite(fov.angleUp) || !std::isfinite(fov.angleDown)) {
+        return false;
+    }
+    if (std::fabs(fov.angleLeft) >= kMaxBridgeFovAngle || std::fabs(fov.angleRight) >= kMaxBridgeFovAngle ||
+        std::fabs(fov.angleUp) >= kMaxBridgeFovAngle || std::fabs(fov.angleDown) >= kMaxBridgeFovAngle) {
+        return false;
+    }
+    return fov.angleRight > fov.angleLeft && fov.angleUp > fov.angleDown;
+}
 
 bool EqualsIgnoreCaseAscii(const wchar_t* a, const wchar_t* b) noexcept {
     if (!a || !b) return false;
@@ -87,13 +102,22 @@ D3D12FoveatedVrsBridge::D3D12FoveatedVrsBridge(
     : preset_(preset),
       uploader_(device, capabilitiesOverride) {}
 
+void D3D12FoveatedVrsBridge::InvalidateEye(uint32_t eye) noexcept {
+    if (eyeUploadFence_[eye] != 0 && lastCompletedFence_ < eyeUploadFence_[eye]) {
+        uploader_.InvalidateEye(eye);
+    }
+    eyeSri_[eye].Reset();
+    eyeKey_[eye] = {};
+    eyeUploadFence_[eye] = 0;
+    eyeUsedEtfr_[eye] = false;
+    estimatedCost_[eye] = 1.0f;
+}
+
 void D3D12FoveatedVrsBridge::SetPreset(FoveationPreset preset) noexcept {
     preset_ = preset;
     if (preset_ == FoveationPreset::Off) {
-        eyeSri_[0].Reset();
-        eyeSri_[1].Reset();
-        eyeUsedEtfr_[0] = eyeUsedEtfr_[1] = false;
-        estimatedCost_[0] = estimatedCost_[1] = 1.0f;
+        InvalidateEye(0);
+        InvalidateEye(1);
     }
 }
 
@@ -114,35 +138,67 @@ bool D3D12FoveatedVrsBridge::PrepareEye(
     const XrFovf& eyeFov,
     const GazeSample& gaze,
     uint64_t uploadCompletionFenceValue) noexcept {
-    // Always invalidate the eye's prepared state before attempting a new upload
-    // so a failed PrepareEye() can never leave a stale SRI bound for old dimensions.
     const uint32_t eye = eyeIndex & 1u;
-    eyeSri_[eye].Reset();
-    eyeUsedEtfr_[eye] = false;
-    estimatedCost_[eye] = 1.0f;
 
-    if (!IsActive() || !cmdList || uploadCompletionFenceValue == 0) return false;
+    if (!IsActive() || !cmdList || uploadCompletionFenceValue == 0 ||
+        renderWidth == 0 || renderHeight == 0 ||
+        renderWidth > kMaxRenderTargetDimension || renderHeight > kMaxRenderTargetDimension ||
+        !IsValidBridgeFov(eyeFov)) {
+        InvalidateEye(eye);
+        return false;
+    }
 
     const auto& caps = uploader_.Capabilities();
+    const FoveationMode mode = eyeGaze_.active
+        ? FoveationMode::EyeTrackedWithFfrFallback
+        : FoveationMode::FixedFoveated;
+    const EyeFoveationCenter center = ResolveEyeFoveationCenter(gaze, eyeFov, mode);
+
+    PreparedEyeKey nextKey{};
+    nextKey.valid = true;
+    nextKey.renderWidth = renderWidth;
+    nextKey.renderHeight = renderHeight;
+    nextKey.tileSize = caps.tileSize;
+    nextKey.preset = preset_;
+    nextKey.allow4x4Outer = caps.additionalShadingRatesSupported;
+    nextKey.usedEyeTracking = center.usedEyeTracking;
+    nextKey.centerU = center.u;
+    nextKey.centerV = center.v;
+
+    // Steady-state fast path: only reuse a previously uploaded eye SRI once its
+    // upload fence has actually completed (RetireCompleted >= eyeUploadFence_[eye]),
+    // so a discarded/unsubmitted command list can never poison subsequent PrepareEye calls.
+    if (eyeSri_[eye] &&
+        eyeUploadFence_[eye] != 0 &&
+        lastCompletedFence_ >= eyeUploadFence_[eye] &&
+        eyeKey_[eye].Matches(nextKey)) {
+        return true;
+    }
+
+    // Invalidate before attempting a new upload so any failure never leaves a stale SRI bound
+    // and any unretired prior upload drops the uploader's cached texture state.
+    InvalidateEye(eye);
+
     FoveationConfig cfg{};
     cfg.preset = preset_;
-    cfg.mode = eyeGaze_.active ? FoveationMode::EyeTrackedWithFfrFallback : FoveationMode::FixedFoveated;
+    cfg.mode = mode;
     cfg.tileSize = caps.tileSize;
     cfg.allow4x4Outer = caps.additionalShadingRatesSupported;
 
-    ShadingRateImagePlan plan{};
-    if (!GenerateShadingRateImage(renderWidth, renderHeight, eyeFov, gaze, cfg, plan)) {
+    if (!GenerateShadingRateImage(renderWidth, renderHeight, eyeFov, gaze, cfg, scratchPlan_)) {
         return false;
     }
 
     Microsoft::WRL::ComPtr<ID3D12Resource> uploaded;
-    if (!uploader_.Upload(cmdList, plan, eye, uploadCompletionFenceValue, uploaded) || !uploaded) {
+    if (!uploader_.Upload(cmdList, scratchPlan_, eye, uploadCompletionFenceValue, uploaded) || !uploaded) {
         return false;
     }
 
     eyeSri_[eye] = std::move(uploaded);
-    eyeUsedEtfr_[eye] = plan.center.usedEyeTracking;
-    estimatedCost_[eye] = plan.estimatedShadingCostRatio;
+    eyeKey_[eye] = nextKey;
+    eyeUploadFence_[eye] = uploadCompletionFenceValue;
+    eyeUsedEtfr_[eye] = scratchPlan_.center.usedEyeTracking;
+    estimatedCost_[eye] = scratchPlan_.estimatedShadingCostRatio;
     return true;
 }
 
@@ -166,19 +222,27 @@ bool D3D12FoveatedVrsBridge::ApplyForPass(
     return uploader_.ApplyForPass(cmdList5, nullptr, passKind, preset_, 0, sinkOverride);
 }
 
+void D3D12FoveatedVrsBridge::DiscardPendingEyeUpload(uint32_t eyeIndex) noexcept {
+    const uint32_t eye = eyeIndex & 1u;
+    InvalidateEye(eye);
+    uploader_.InvalidateEye(eye);
+}
+
 ID3D12Resource* D3D12FoveatedVrsBridge::PreparedSri(uint32_t eyeIndex) const noexcept {
     return eyeSri_[eyeIndex & 1u].Get();
 }
 
 size_t D3D12FoveatedVrsBridge::RetireCompleted(uint64_t completedFenceValue) noexcept {
+    if (completedFenceValue > lastCompletedFence_) {
+        lastCompletedFence_ = completedFenceValue;
+    }
     return uploader_.RetireCompleted(completedFenceValue);
 }
 
 void D3D12FoveatedVrsBridge::Reset() noexcept {
-    eyeSri_[0].Reset();
-    eyeSri_[1].Reset();
-    eyeUsedEtfr_[0] = eyeUsedEtfr_[1] = false;
-    estimatedCost_[0] = estimatedCost_[1] = 1.0f;
+    InvalidateEye(0);
+    InvalidateEye(1);
+    lastCompletedFence_ = 0;
     uploader_.Reset();
 }
 

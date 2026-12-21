@@ -68,6 +68,12 @@ public:
         uint64_t drawCompletionFenceValue,
         const VrsCommandSink* sinkOverride = nullptr) noexcept;
 
+    // Drops the cached eye SRI texture so the next Upload() allocates a fresh
+    // texture in D3D12_RESOURCE_STATE_COPY_DEST (safe when an earlier upload
+    // command list was discarded/abandoned without submission). Any already
+    // recorded upload remains safely pinned in inFlightResources_ until retired.
+    void InvalidateEye(uint32_t eyeIndex) noexcept;
+
     // Releases staging buffers and destination/bound SRIs whose GPU fence completed.
     size_t RetireCompleted(uint64_t completedFenceValue) noexcept;
     [[nodiscard]] size_t InFlightResourceCount() const noexcept { return inFlightResources_.size(); }

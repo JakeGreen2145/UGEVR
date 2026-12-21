@@ -73,16 +73,27 @@ XrResult XRAPI_CALL FakeGetSystemProperties(XrInstance, XrSystemId, XrSystemProp
 struct WarpD3D12 {
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12InfoQueue> infoQueue;
 
     WarpD3D12() {
+        ComPtr<ID3D12Debug> debug;
+        if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))) && debug) {
+            debug->EnableDebugLayer();
+        }
         ComPtr<IDXGIFactory4> factory;
         ComPtr<IDXGIAdapter> adapter;
         Check(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))), "DXGI factory");
         Check(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))), "WARP adapter");
         Check(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))), "D3D12 WARP device");
+        (void)device.As(&infoQueue);
         D3D12_COMMAND_QUEUE_DESC qd{};
         qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
         Check(SUCCEEDED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue))), "Direct queue");
+    }
+
+    UINT64 DebugErrorCount() const {
+        if (!infoQueue) return 0;
+        return infoQueue->GetNumStoredMessagesAllowedByRetrievalFilter();
     }
 
     void ExecuteAndWait(ID3D12GraphicsCommandList* list) {
@@ -221,6 +232,97 @@ void TestLiveBridgeWarpUploadUiResetAndDrawFenceLifetime() {
     Check(!bridge.ApplyForPass(nullptr, 0, CapturePassKind::SceneOpaque, 17, &sink) &&
           spy.setImageCalls == prevImageCalls,
           "ApplyForPass(SceneOpaque) refuses to bind stale SRI after PrepareEye failure");
+
+    // 4. Steady-state unchanged FFR/ETFR PrepareEye skips redundant upload & barriers,
+    //    while an invalid FOV still invalidates the cached eye SRI.
+    Check(bridge.Status().inFlightResources == 0, "Zero in-flight before steady-state cache test");
+    Check(bridge.PrepareEye(cmd2.Get(), 1, 512, 512, asymFov, invalidGaze, 18),
+          "Unchanged FFR eye 1 hits prepared SRI cache");
+    Check(bridge.Status().inFlightResources == 0,
+          "Cache-hit PrepareEye skips redundant GPU upload and staging allocation");
+    const XrFovf badFov{0.5f, -0.5f, 0.8f, -0.8f};
+    Check(!bridge.PrepareEye(cmd2.Get(), 1, 512, 512, badFov, invalidGaze, 19) &&
+          bridge.PreparedSri(1) == nullptr,
+          "Invalid FOV still fails closed and invalidates cached FFR eye SRI");
+
+    // 5. Discarded/unsubmitted command list regression: if PrepareEye records an upload
+    //    at fence 20 and the command list is discarded without retiring fence 20, the next
+    //    identical PrepareEye MUST re-record the upload on a fresh COPY_DEST texture so
+    //    no barrier transitions from SHADING_RATE_SOURCE on an unsubmitted COPY_DEST resource!
+    ComPtr<ID3D12CommandAllocator> allocDiscard;
+    ComPtr<ID3D12GraphicsCommandList> cmdDiscard;
+    Check(SUCCEEDED(warp.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocDiscard))), "allocDiscard");
+    Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocDiscard.Get(), nullptr, IID_PPV_ARGS(&cmdDiscard))), "cmdDiscard");
+    Check(bridge.PrepareEye(cmdDiscard.Get(), 1, 512, 512, asymFov, invalidGaze, 20),
+          "Record eye 1 upload on command list that will be discarded");
+    ComPtr<ID3D12Resource> sriDiscarded = bridge.PreparedSri(1);
+    const size_t inFlightAfterDiscard = bridge.Status().inFlightResources;
+    Check(sriDiscarded != nullptr && inFlightAfterDiscard > 0,
+          "First upload queued in-flight resources at fence 20");
+    // Discard cmdDiscard without submitting or calling RetireCompleted(20).
+    cmdDiscard.Reset();
+    allocDiscard.Reset();
+
+    const UINT64 debugBeforeRetry = warp.DebugErrorCount();
+    ComPtr<ID3D12CommandAllocator> allocRetry;
+    ComPtr<ID3D12GraphicsCommandList> cmdRetry;
+    Check(SUCCEEDED(warp.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocRetry))), "allocRetry");
+    Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocRetry.Get(), nullptr, IID_PPV_ARGS(&cmdRetry))), "cmdRetry");
+    Check(bridge.PrepareEye(cmdRetry.Get(), 1, 512, 512, asymFov, invalidGaze, 21),
+          "Retry identical PrepareEye after discarded command list");
+    ComPtr<ID3D12Resource> sriRetry = bridge.PreparedSri(1);
+    Check(sriRetry != nullptr && sriRetry.Get() != sriDiscarded.Get(),
+          "Retry allocates a fresh COPY_DEST eye texture instead of reusing abandoned state");
+    Check(bridge.Status().inFlightResources > inFlightAfterDiscard,
+          "Retry re-recorded GPU upload because prior upload fence 20 never completed");
+
+    // Execute cmdRetry on WARP and verify zero D3D12 debug layer barrier errors.
+    warp.ExecuteAndWait(cmdRetry.Get());
+    Check(warp.DebugErrorCount() == debugBeforeRetry,
+          "Retry command list executed cleanly with zero D3D12 debug layer errors");
+    bridge.RetireCompleted(21);
+    Check(bridge.Status().inFlightResources == 0, "Fence 21 retirement cleared in-flight resources");
+    Check(bridge.PrepareEye(cmdRetry.Get(), 1, 512, 512, asymFov, invalidGaze, 22) &&
+          bridge.Status().inFlightResources == 0,
+          "Cache hit activates cleanly once upload fence 21 has completed");
+
+    // 6. Explicit DiscardPendingEyeUpload invalidates cached eye SRI cleanly.
+    bridge.DiscardPendingEyeUpload(1);
+    Check(bridge.PreparedSri(1) == nullptr && !bridge.Status().eyePrepared[1],
+          "DiscardPendingEyeUpload clears cached eye SRI");
+
+    // 7. Discard -> failed validation -> valid retry regression: an intervening failed
+    //    PrepareEye() after a discarded command list MUST still invalidate the uploader's
+    //    abandoned eye texture so the subsequent valid retry allocates a fresh COPY_DEST SRI!
+    ComPtr<ID3D12CommandAllocator> allocDiscard2;
+    ComPtr<ID3D12GraphicsCommandList> cmdDiscard2;
+    Check(SUCCEEDED(warp.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocDiscard2))), "allocDiscard2");
+    Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocDiscard2.Get(), nullptr, IID_PPV_ARGS(&cmdDiscard2))), "cmdDiscard2");
+    Check(bridge.PrepareEye(cmdDiscard2.Get(), 1, 512, 512, asymFov, invalidGaze, 23),
+          "Record eye 1 upload on second discarded command list");
+    ComPtr<ID3D12Resource> sriDiscarded2 = bridge.PreparedSri(1);
+    cmdDiscard2.Reset();
+    allocDiscard2.Reset();
+
+    const UINT64 debugBeforeRetry2 = warp.DebugErrorCount();
+    ComPtr<ID3D12CommandAllocator> allocRetry2;
+    ComPtr<ID3D12GraphicsCommandList> cmdRetry2;
+    Check(SUCCEEDED(warp.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocRetry2))), "allocRetry2");
+    Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocRetry2.Get(), nullptr, IID_PPV_ARGS(&cmdRetry2))), "cmdRetry2");
+    // Intervening validation failure (0x0 dims) between discard and retry:
+    Check(!bridge.PrepareEye(cmdRetry2.Get(), 1, 0, 0, asymFov, invalidGaze, 24) &&
+          bridge.PreparedSri(1) == nullptr,
+          "Intervening invalid PrepareEye fails closed and invalidates unretired uploader state");
+    Check(bridge.PrepareEye(cmdRetry2.Get(), 1, 512, 512, asymFov, invalidGaze, 25),
+          "Valid retry after intervening failed PrepareEye succeeds");
+    ComPtr<ID3D12Resource> sriRetry2 = bridge.PreparedSri(1);
+    Check(sriRetry2 != nullptr && sriRetry2.Get() != sriDiscarded2.Get(),
+          "Valid retry after discard -> invalid prep allocates a fresh COPY_DEST eye texture");
+    warp.ExecuteAndWait(cmdRetry2.Get());
+    Check(warp.DebugErrorCount() == debugBeforeRetry2,
+          "Retry after discard -> invalid prep executed cleanly with zero D3D12 debug errors");
+    bridge.RetireCompleted(25);
+    Check(bridge.Status().inFlightResources == 0, "Fence 25 retirement cleared all in-flight resources");
 }
 
 } // namespace
