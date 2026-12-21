@@ -221,6 +221,18 @@ void TestLiveBridgeWarpUploadUiResetAndDrawFenceLifetime() {
     Check(!bridge.ApplyForPass(nullptr, 0, CapturePassKind::SceneOpaque, 17, &sink) &&
           spy.setImageCalls == prevImageCalls,
           "ApplyForPass(SceneOpaque) refuses to bind stale SRI after PrepareEye failure");
+
+    // 4. Steady-state unchanged FFR/ETFR PrepareEye skips redundant upload & barriers,
+    //    while an invalid FOV still invalidates the cached eye SRI.
+    Check(bridge.Status().inFlightResources == 0, "Zero in-flight before steady-state cache test");
+    Check(bridge.PrepareEye(cmd2.Get(), 1, 512, 512, asymFov, invalidGaze, 18),
+          "Unchanged FFR eye 1 hits prepared SRI cache");
+    Check(bridge.Status().inFlightResources == 0,
+          "Cache-hit PrepareEye skips redundant GPU upload and staging allocation");
+    const XrFovf badFov{0.5f, -0.5f, 0.8f, -0.8f};
+    Check(!bridge.PrepareEye(cmd2.Get(), 1, 512, 512, badFov, invalidGaze, 19) &&
+          bridge.PreparedSri(1) == nullptr,
+          "Invalid FOV still fails closed and invalidates cached FFR eye SRI");
 }
 
 } // namespace

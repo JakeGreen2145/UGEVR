@@ -58,6 +58,9 @@ public:
 
     // Generates and uploads the eye's Shading Rate Image (ETFR when eye gaze is
     // active & valid, otherwise asymmetric optical-axis FFR).
+    // Reuses the already-uploaded eye SRI with zero CPU tile work or GPU barriers
+    // when render dimensions, preset, capabilities, and resolved foveation center
+    // are unchanged from the previous prepared frame.
     // Returns false (no-op) when disabled, unsupported, or fenceValue == 0.
     [[nodiscard]] bool PrepareEye(
         ID3D12GraphicsCommandList* cmdList,
@@ -87,13 +90,41 @@ public:
     [[nodiscard]] D3D12FoveatedVrsBridgeStatus Status() const noexcept;
 
 private:
+    struct PreparedEyeKey {
+        bool valid = false;
+        uint32_t renderWidth = 0;
+        uint32_t renderHeight = 0;
+        uint32_t tileSize = 0;
+        FoveationPreset preset = FoveationPreset::Off;
+        bool allow4x4Outer = false;
+        bool usedEyeTracking = false;
+        float centerU = 0.0f;
+        float centerV = 0.0f;
+
+        bool Matches(const PreparedEyeKey& other) const noexcept {
+            return valid && other.valid &&
+                   renderWidth == other.renderWidth &&
+                   renderHeight == other.renderHeight &&
+                   tileSize == other.tileSize &&
+                   preset == other.preset &&
+                   allow4x4Outer == other.allow4x4Outer &&
+                   usedEyeTracking == other.usedEyeTracking &&
+                   centerU == other.centerU &&
+                   centerV == other.centerV;
+        }
+    };
+
+    void InvalidateEye(uint32_t eye) noexcept;
+
     FoveationPreset preset_ = FoveationPreset::Off;
     D3D12ShadingRateImageUploader uploader_;
     EyeGazeNegotiationResult eyeGaze_{};
 
     Microsoft::WRL::ComPtr<ID3D12Resource> eyeSri_[2];
+    PreparedEyeKey eyeKey_[2]{};
     bool eyeUsedEtfr_[2]{false, false};
     float estimatedCost_[2]{1.0f, 1.0f};
+    ShadingRateImagePlan scratchPlan_{};
 };
 
 } // namespace ugevr::vrs
