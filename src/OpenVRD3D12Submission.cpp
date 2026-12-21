@@ -10,6 +10,16 @@ bool OpenVRLease::Retire(OpenVRFrame completed) noexcept {
     return true;
 }
 
+#ifdef UGEVR_FIXTURE_SCENE
+bool OpenVRLease::Park(OpenVRFrame completed, OpenVRLease& storage) noexcept {
+    if (&storage == this || !Held() || submitting || !(completed == frame) || storage.Held()) return false;
+    storage.frame = frame;
+    storage.queue = std::move(queue);
+    for (unsigned i = 0; i < 2; ++i) storage.targets[i] = std::move(targets[i]);
+    return true;
+}
+#endif
+
 OpenVRSubmission::OpenVRSubmission(ID3D12Device* device, ID3D12CommandQueue* direct,
                                    uint64_t generation, OpenVRLease& owner) noexcept
     : transfer(device, direct, generation), lease(owner), directQueue(direct), generationId(generation) {}

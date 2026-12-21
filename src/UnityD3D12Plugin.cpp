@@ -1,6 +1,10 @@
 #define UGEVR_BUILD_UNITY_PLUGIN
 #include "UnityD3D12Plugin.h"
 #include "UnityD3D12OpenXRState.h"
+#include "UnityD3D12Producer.h"
+#include "OpenVRD3D12Pattern.h"
+#include "UnityD3D12FixtureAllocation.h"
+#include <new>
 #include <mutex>
 #include <wrl/client.h>
 
@@ -19,6 +23,14 @@ uintptr_t lastToken;
 uint64_t xrGeneration;
 std::optional<XRState> xr;
 OpenVRLease runtimeLease;
+#ifdef UGEVR_FIXTURE_SCENE
+// Bounded process-lifetime custody; no retirement or reuse is inferred.
+std::array<OpenVRLease*, SceneWarmupCap> parkedWarmups{};
+unsigned warmupsParked;
+#endif
+UnityD3D12Producer producer;
+bool producing;
+std::optional<OpenVRFrame> probeFrame;
 std::optional<OpenVRSubmission> submission;
 OpenVROwner owner{};
 vr::IVRCompositor* queuedRuntime; // Identity only, never dereferenced across events.
@@ -27,6 +39,7 @@ OpenVROutcome outcome{};
 struct Ticket {
     uint64_t generation;
     Stereo pair;
+    bool pattern = false;
     Microsoft::WRL::ComPtr<ID3D12Resource> resources[4];
 };
 std::optional<Ticket> ticket;
@@ -37,10 +50,13 @@ void Invalidate(Result reason) {
         (status.inFlight || ticket) && outcome.transfer != Result::SignalFailed &&
         outcome.transfer != Result::DeviceLost)
         outcome.transfer = reason;
+    probeFrame.reset();
+    producer.Invalidate();
+    producing = false;
     submission.reset();
     ticket.reset();
     // A cancelled callback can still be in Unity's command stream.
-    status.retirementRequired |= status.inFlight;
+    status.retirementRequired |= status.inFlight || !producer.Collect();
     status.inFlight = false;
     status.generation = 0;
     status.result = reason;
@@ -70,12 +86,53 @@ Result RenderOpenVR(int id) {
     }
     if (!status.inFlight) queuedRuntime = runtime;
     if (!submission) submission.emplace(adapter->Device(), queue, frame.generation, runtimeLease);
-    const auto report = status.inFlight ? submission->Submit(frame, runtime)
-                                        : submission->Queue(queue, frame, ticket->pair);
+    Stereo ready{};
+    if (!status.inFlight && ticket->pattern) {
+        const auto result = producer.Start(adapter->V7(), adapter->Device(), queue, frame, ticket->pair);
+        producing = result == ProducerState::Pending;
+        if (producing) return Result::Queued;
+        return result == ProducerState::Uncertain ? Result::SignalFailed : Result::RecordingFailed;
+    }
+    if (producing) {
+        const auto result = producer.Poll(adapter->V7(), adapter->Device(), queue, frame, &ready);
+        if (result == ProducerState::Pending) return Result::Pending;
+        if (result != ProducerState::Ready)
+            return result == ProducerState::Uncertain ? Result::SignalFailed : Result::InvalidBinding;
+    }
+    const auto report = producing ? submission->Queue(queue, frame, ready) :
+                        status.inFlight ? submission->Submit(frame, runtime) :
+                        submission->Queue(queue, frame, ticket->pair);
+    if (producing) {
+        producing = false;
+        (void)producer.Collect();
+        // No pending stage may advance to Submit when the copy was refused.
+        if (report.transfer != Result::Queued) {
+            outcome.status = report.status;
+            return report.transfer == Result::SignalFailed || report.transfer == Result::DeviceLost
+                ? *report.transfer : Result::InvalidBinding;
+        }
+    }
     outcome.status = report.status;
     if (report.left) outcome.left = static_cast<int>(*report.left);
     if (report.right) outcome.right = static_cast<int>(*report.right);
     return report.transfer.value_or(Result::InvalidBinding);
+}
+
+Result RenderProbe(int id) {
+    const auto frame = *probeFrame;
+    const auto valid = adapter->Check(id, frame.generation);
+    if (valid != Result::Ready) return valid;
+    if (!status.inFlight) {
+        const auto result = producer.Start(adapter->V7(), adapter->Device(), adapter->Queue(), frame,
+                                           ticket->pair, true);
+        if (result == ProducerState::Pending) return Result::Queued;
+        return result == ProducerState::Uncertain ? Result::SignalFailed : Result::RecordingFailed;
+    }
+    Stereo matching{};
+    const auto result = producer.Poll(adapter->V7(), adapter->Device(), adapter->Queue(), frame, &matching);
+    if (result == ProducerState::Pending) return Result::Pending;
+    if (result == ProducerState::Ready) return Result::Complete;
+    return result == ProducerState::Uncertain ? Result::SignalFailed : Result::InvalidBinding;
 }
 
 void UNITY_INTERFACE_API Render(int id, void* data) {
@@ -94,7 +151,7 @@ void UNITY_INTERFACE_API Render(int id, void* data) {
     }
     if (stopped || !ticket || ticket->generation != status.generation) return;
 
-    const auto result = status.ownerPending ? RenderOpenVR(id) :
+    const auto result = probeFrame ? RenderProbe(id) : status.ownerPending ? RenderOpenVR(id) :
         status.inFlight ? adapter->Poll(id, status.generation) :
                           adapter->Copy(id, status.generation, ticket->pair);
     if (status.ownerPending) outcome.transfer = result;
@@ -122,13 +179,16 @@ void UNITY_INTERFACE_API Render(int id, void* data) {
 }
 
 RenderRequest Request(uint64_t generation, const Stereo* pair, const OpenVRFrame* frame = nullptr,
-                      const OpenVROwner* host = nullptr) {
+                      const OpenVROwner* host = nullptr, bool pattern = false, bool probe = false) {
     std::lock_guard lock(mutex);
     if (xr || stopped || !generation || generation != status.generation || status.callbackOutstanding ||
         status.retirementRequired || status.inFlight != (pair == nullptr) || lastToken == UINTPTR_MAX)
         return {};
-    if (pair && status.ownerPending) return {};
-    if (frame) {
+    if (pair && (status.ownerPending || probeFrame)) return {};
+    if (probe) {
+        if (!frame || !frame->number || !frame->revision || !pair) return {};
+        probeFrame = *frame;
+    } else if (frame) {
         if (!host || !host->current || !host->joined || !host->retired ||
             !frame->number || !frame->revision ||
             (generation == outcome.frame.generation && frame->number <= outcome.frame.number)) return {};
@@ -138,6 +198,7 @@ RenderRequest Request(uint64_t generation, const Stereo* pair, const OpenVRFrame
     }
     auto& next = ticket.emplace();
     next.generation = generation;
+    next.pattern = pattern;
     if (pair) {
         next.pair = *pair;
         next.resources[0] = pair->left.resource;
@@ -158,7 +219,7 @@ XRStatus UNITY_INTERFACE_API UgevrD3D12XRStatus() {
 RenderRequest UNITY_INTERFACE_API UgevrD3D12XR(uint64_t generation, XRStep step,
     const ugevr::openxr::Frame* frame, const Texture* eyes, const XROwner* host) {
     std::lock_guard lock(mutex);
-    if (status.eventId < 0 || status.callbackOutstanding || status.inFlight ||
+    if (probeFrame || status.eventId < 0 || status.callbackOutstanding || status.inFlight ||
         status.retirementRequired || lastToken == UINTPTR_MAX) return {};
     if (step == XRStep::Start) {
         if (stopped || !generation || generation != status.generation || status.ownerPending ||
@@ -183,6 +244,107 @@ RenderRequest UNITY_INTERFACE_API UgevrD3D12OpenVR(const OpenVRFrame* frame, con
                                                   const OpenVROwner* host) {
     return frame && pair ? Request(frame->generation, pair, frame, host) : RenderRequest{};
 }
+
+RenderRequest UNITY_INTERFACE_API UgevrD3D12PatternOpenVR(const OpenVRFrame* frame, const Stereo* pair,
+                                                         const OpenVROwner* host) {
+    return frame && pair ? Request(frame->generation, pair, frame, host, true) : RenderRequest{};
+}
+
+RenderRequest UNITY_INTERFACE_API UgevrD3D12PatternProbe(const OpenVRFrame* frame, const Stereo* pair) {
+    return frame && pair ? Request(frame->generation, pair, frame, nullptr, false, true) : RenderRequest{};
+}
+
+bool UNITY_INTERFACE_API UgevrD3D12ReadPattern(const OpenVRFrame* frame, uint8_t* left, uint8_t* right,
+    unsigned bytes, uint64_t* expected, uint64_t* observed) {
+    std::lock_guard lock(mutex);
+    if (!frame || !probeFrame || !(*frame == *probeFrame) || status.generation != frame->generation ||
+        status.result != Result::Complete || status.inFlight || status.callbackOutstanding ||
+        !expected || !observed || !producer.Read(*frame, left, right, bytes, *expected, *observed)) return false;
+    probeFrame.reset();
+    return producer.Collect();
+}
+
+OpenVRBinding UNITY_INTERFACE_API UgevrD3D12OpenVRBinding(uint64_t generation) {
+    std::lock_guard lock(mutex);
+    if (!generation || generation != status.generation || !adapter || stopped || xr ||
+        status.retirementRequired || !adapter->Device() || !adapter->Queue()) return {};
+    return {adapter->Device(), adapter->Queue()};
+}
+
+void* UNITY_INTERFACE_API UgevrD3D12PinTexture(uint64_t generation, ID3D12Resource* texture) {
+    std::lock_guard lock(mutex);
+    if (!texture || !generation || generation != status.generation || !adapter || stopped || xr ||
+        !adapter->Device() || !adapter->Queue()) return nullptr;
+    Microsoft::WRL::ComPtr<ID3D12Device> device;
+    Microsoft::WRL::ComPtr<IUnknown> identity;
+    if (FAILED(texture->GetDevice(IID_PPV_ARGS(&device))) || device.Get() != adapter->Device() ||
+        FAILED(texture->QueryInterface(IID_PPV_ARGS(&identity)))) return nullptr;
+    return identity.Detach();
+}
+
+void UNITY_INTERFACE_API UgevrD3D12UnpinTexture(void* identity) {
+    if (identity) static_cast<IUnknown*>(identity)->Release();
+}
+
+namespace {
+struct FixtureTextures {
+    Microsoft::WRL::ComPtr<ID3D12Resource> resources[4];
+};
+}
+
+bool UNITY_INTERFACE_API UgevrD3D12AllocateFixture(uint64_t generation, FixtureAllocation* output) {
+    if (!output) return false;
+    std::lock_guard lock(mutex);
+    *output = {};
+    if (!generation || generation != status.generation || !adapter || stopped || xr ||
+        status.ownerPending || probeFrame || status.callbackOutstanding || status.inFlight || status.retirementRequired) return false;
+    auto* api = adapter->V7();
+    auto* device = adapter->Device();
+    if (!api || !api->GetFrameFence || !api->GetNextFrameFenceValue || !api->ExecuteCommandList ||
+        !device || !adapter->Queue() || FAILED(device->GetDeviceRemovedReason())) return false;
+    std::unique_ptr<FixtureTextures> textures(new (std::nothrow) FixtureTextures);
+    if (!textures) return false;
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    if (!AllocateFixtureTextures(textures->resources, [&](auto& resource, const auto& desc, auto state) {
+        return SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state,
+                                                          nullptr, IID_PPV_ARGS(&resource)));
+    }) || FAILED(device->GetDeviceRemovedReason())) return false;
+    const auto texture = [&](unsigned i) { return Texture{textures->resources[i].Get(), FixtureTextureState(i)}; };
+    output->generation = generation;
+    output->pair = {texture(0), texture(1), texture(2), texture(3)};
+    output->owner = textures.release();
+    return true;
+}
+
+void UNITY_INTERFACE_API UgevrD3D12ReleaseFixture(void* allocation) {
+    delete static_cast<FixtureTextures*>(allocation);
+}
+
+#ifdef UGEVR_FIXTURE_SCENE
+bool UNITY_INTERFACE_API UgevrD3D12ParkWarmup(const OpenVRFrame* frame, void* finalToken) {
+    std::lock_guard lock(mutex);
+    // All render events serialize here; requests are single-outstanding and
+    // the last exact callback must have completed the successful warmup.
+    if (!frame || warmupsParked >= parkedWarmups.size() || frame->number != uint64_t{warmupsParked} + 1 ||
+        frame->revision != 1 || !(*frame == outcome.frame) ||
+        !finalToken || reinterpret_cast<uintptr_t>(finalToken) != lastToken ||
+        stopped || !adapter || frame->generation != status.generation || xr || probeFrame ||
+        ticket || producing || status.callbackOutstanding || status.inFlight || status.retirementRequired ||
+        !status.ownerPending || status.result != Result::Complete || outcome.transfer != Result::Complete ||
+        outcome.status != SubmissionStatus::Submitted || outcome.left || outcome.right) return false;
+    std::unique_ptr<OpenVRLease> storage(new (std::nothrow) OpenVRLease);
+    if (!storage || !runtimeLease.Park(*frame, *storage)) return false;
+    parkedWarmups[warmupsParked++] = storage.release();
+    submission.reset();
+    queuedRuntime = nullptr;
+    owner = {};
+    status.ownerPending = false;
+    status.result = Result::Ready;
+    return true;
+}
+#endif
 
 OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome() {
     std::lock_guard lock(mutex);
@@ -213,11 +375,13 @@ bool UNITY_INTERFACE_API UgevrD3D12Cancel(void* token) {
 
 bool UNITY_INTERFACE_API UgevrD3D12Drain(bool stop) {
     std::lock_guard lock(mutex);
+    if (probeFrame && !stop) return false;
     if (stop) {
         stopped = true;
         Invalidate(Result::InvalidBinding);
     }
-    status.retirementRequired = Transfer::Collect() != 0;
+    const bool producerDone = !producing && producer.Collect();
+    status.retirementRequired = Transfer::Collect() != 0 || (!producing && !producerDone);
     if (status.callbackOutstanding || status.inFlight || status.retirementRequired) return false;
     if (xr) {
         if (xr->report.phase != XRPhase::Closed ||
@@ -265,6 +429,9 @@ void UNITY_INTERFACE_API UnityPluginUnload() {
         stopped = true;
         Invalidate(Result::InvalidBinding);
         safe = !status.ownerPending && !status.callbackOutstanding && !status.retirementRequired;
+#ifdef UGEVR_FIXTURE_SCENE
+        safe = safe && !warmupsParked;
+#endif
         status.eventId = -1;
         registry = nullptr;
     }

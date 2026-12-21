@@ -35,7 +35,8 @@ try {
     $adapter = (Join-Path $repo 'src\UnityD3D12Adapter.cpp'), (Join-Path $repo 'src\D3D12Transfer.cpp')
     $xr = 'OpenXRFrame','OpenXRD3D12Frame','OpenXRD3D12Instance','OpenXRD3D12Session','UnityD3D12OpenXR' |
         ForEach-Object { Join-Path $repo "src\$_.cpp" }
-    & $tools.Compiler @flags /LD /FeUgevrUnityD3D12.dll @xr @adapter (Join-Path $repo 'src\UnityD3D12Plugin.cpp') (Join-Path $repo 'src\OpenVRD3D12Submission.cpp')
+    & $tools.Compiler @flags /LD /FeUgevrUnityD3D12.dll @xr @adapter (Join-Path $repo 'src\UnityD3D12Plugin.cpp') (Join-Path $repo 'src\OpenVRD3D12Submission.cpp') `
+        (Join-Path $repo 'src\UnityD3D12Producer.cpp')
     if ($LASTEXITCODE -ne 0) { throw 'Unity plugin compilation failed.' }
     $tests = 'Adapter','Plugin'
     if ($IncludeScheduler) { $tests += 'Scheduler','SchedulerShutdown','SchedulerXR','SchedulerXRDestroy' }
@@ -47,7 +48,9 @@ try {
             if ($LASTEXITCODE -ne 0) { throw 'D3D12 scheduler fixture compilation failed.' }
             & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /warnaserror /out:Scheduler.exe `
                 (Join-Path $repo 'src\UnityD3D12Scheduler.cs') (Join-Path $repo 'tests\UnityD3D12SchedulerContract.cs') `
-                (Join-Path $repo 'src\UnityD3D12OpenXR.cs') (Join-Path $repo 'tests\UnityD3D12OpenXRContract.cs')
+                (Join-Path $repo 'src\UnityD3D12OpenXR.cs') (Join-Path $repo 'tests\UnityD3D12OpenXRContract.cs') `
+                (Join-Path $repo 'src\UnityD3D12OpenVROwner.cs') (Join-Path $repo 'tests\UnityD3D12OpenVROwnerContract.cs') `
+                (Join-Path $repo 'src\UnityD3D12OpenVRFixtureHost.cs') (Join-Path $repo 'src\UnityD3D12FixtureTextures.cs')
         } elseif ($test -notlike 'Scheduler*') {
             # The plugin contract must resolve the DLL exports, with no implementation linked in.
             $sources = @()

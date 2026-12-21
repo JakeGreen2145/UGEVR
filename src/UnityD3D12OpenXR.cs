@@ -48,11 +48,17 @@ namespace Ugevr
 
         // One session lease covers dispatch, callback context and both eye textures
         // through final drain. Do not overwrite eyes until Ready after a fence event.
-        internal static bool StartXR(ulong generation, IntPtr host, IDisposable resources)
+        internal static bool StartXR(ulong generation, IntPtr host, IDisposable value)
         {
-            if (resources == null) throw new ArgumentNullException("resources");
-            if (ReferenceEquals(resources, lease)) return false;
-            Enter();
+            RequireIssuer();
+            var resources = Resources.Claim(value);
+            if (resources == null) return false;
+            try { Enter(); }
+            catch
+            {
+                resources.Dispose();
+                throw;
+            }
             try
             {
                 if (stopping || lease != null || generation == 0 || host == IntPtr.Zero) return false;

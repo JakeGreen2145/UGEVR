@@ -21,6 +21,10 @@ public:
     OpenVRLease& operator=(const OpenVRLease&) = delete;
     bool Held() const noexcept { return queue.Get() != nullptr; }
     [[nodiscard]] bool Retire(OpenVRFrame completed) noexcept;
+#ifdef UGEVR_FIXTURE_SCENE
+    // Transfer custody only. This does not establish consumer retirement.
+    [[nodiscard]] bool Park(OpenVRFrame completed, OpenVRLease& storage) noexcept;
+#endif
 private:
     friend class OpenVRSubmission;
     OpenVRFrame frame{};
