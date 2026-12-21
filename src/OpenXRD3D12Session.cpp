@@ -242,7 +242,9 @@ bool D3D12Session::Poll() {
     if (!resources) return false;
     if (status.draining && (!Drain() || status.stopped)) return false;
     const auto session = resources->binding.session;
-    XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
+    XrEventDataBuffer event;
+    event.type = XR_TYPE_EVENT_DATA_BUFFER;
+    event.next = nullptr;
     auto result = xr.poll(instance, &event);
     if (result == XR_EVENT_UNAVAILABLE) return false;
     if (result != XR_SUCCESS) return Retire(D3D12Stage::Poll, result);
