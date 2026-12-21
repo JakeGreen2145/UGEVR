@@ -69,3 +69,31 @@ of package rows and the original package lock as separate build
 evidence. A reference compile cannot establish actual eye texture
 formats, camera callbacks, runtime presentation or independent observer
 custody.
+
+## Independent observer mode
+
+Use the opt-in runtime DLL and observer script from the direct joint observer
+runtime. Start the built player through `run_observed.py` under `tools/gpu_run.py`.
+The launcher starts two separate observers, one for each instance, and
+atomically publishes both original observer identities before the first
+render callback. The player waits for each exact frame acknowledgment on
+its render issuer, then consumes that frame and checks its projection.
+After each generation it destroys that session, closes and joins the
+observer transport, and destroys the instance. The independent observer
+transcripts and original player log remain available for replay.
+
+To stage without using a shared compiler server, pass the Unity 2019.4.31f1
+Editor directory to `Prepare.ps1 -EditorRoot`. This compiles both managed
+assemblies directly with the shipped compiler before the Null graphics editor
+build. Build method and player path remain `BuildDirectSimulator.Build` and
+`Player/DirectSimulator.exe`.
+
+Example launch under the GPU runner, using fresh X-drive evidence paths.
+
+```powershell
+python tools/gpu_run.py --repo <checkout> --kind simulated --game-dir <Player-directory> --artifact-dir <runner-evidence> --metrics-json <observer-audit>/metrics.json --timeout 75 -- python -I -B diagnostics/UnityDirectSimulator/run_observed.py --player <DirectSimulator.exe> --runtime <openxr_simulator.dll> --runtime-sha256 <SHA256> --observer <joint_observer.py> --audit <fresh-observer-audit>
+```
+
+Metrics join ten original frame keys across both processes and require both
+drains. The player checks stereoscopic geometry and the observer checks
+distinct full-eye bytes. The replay reports component evidence only.

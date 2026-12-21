@@ -30,6 +30,10 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     static extern IntPtr UgevrDirectEvent();
     [DllImport(Plugin, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.I1)]
+    static extern bool UgevrDirectObservers(ulong first, uint firstPid, ulong firstCreation,
+        ulong second, uint secondPid, ulong secondCreation);
+    [DllImport(Plugin, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.I1)]
     static extern bool UgevrDirectQueue();
     [DllImport(Plugin, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.I1)]
@@ -51,6 +55,7 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     float deadline;
     uint generation = 1, sequence;
     bool running;
+    string observerBinding;
 
     void Start()
     {
@@ -64,9 +69,15 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             const string backend = "Mono";
             const string entry = "-ugevr-direct-simulator";
 #endif
-            Require(args.Length == 12 && args[1] == "-force-d3d11" && args[2] == "-screen-fullscreen" &&
+#if ENABLE_IL2CPP || UGEVR_DIRECT_SRP
+            bool observed = false;
+#else
+            bool observed = args.Length == 14 && args[10] == "-ugevr-joint-observer";
+#endif
+            Require((observed || (args.Length == 12 && args[10] == entry)) &&
+                args[1] == "-force-d3d11" && args[2] == "-screen-fullscreen" &&
                 args[3] == "0" && args[4] == "-screen-width" && args[5] == "640" && args[6] == "-screen-height" &&
-                args[7] == "480" && args[8] == "-logFile" && args[10] == entry, "exact opt-in arguments");
+                args[7] == "480" && args[8] == "-logFile", "exact opt-in arguments");
             Require(!Application.isEditor && Application.platform == RuntimePlatform.WindowsPlayer &&
                 Application.unityVersion == "2019.4.31f1" && IntPtr.Size == 8 &&
                 SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11 &&
@@ -97,9 +108,15 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
                 String.IsNullOrEmpty(Environment.GetEnvironmentVariable("XR_API_LAYER_PATH")) &&
                 String.IsNullOrEmpty(Environment.GetEnvironmentVariable("XR_ENABLE_API_LAYERS")), "ambient configuration refused");
 
+            string digest = observed ? args[12] : Digest;
+            if (observed)
+            {
+                observerBinding = args[13];
+                OrdinaryXParent(observerBinding);
+            }
             lockedRuntime = new FileStream(runtime, FileMode.Open, FileAccess.Read, FileShare.Read);
             using (var hash = SHA256.Create())
-                Require(BitConverter.ToString(hash.ComputeHash(lockedRuntime)).Replace("-", "") == Digest, "reviewed simulator bytes");
+                Require(BitConverter.ToString(hash.ComputeHash(lockedRuntime)).Replace("-", "") == digest, "reviewed simulator bytes");
             anchor = new RenderTexture(1, 1, 0, RenderTextureFormat.ARGB32);
             Require(anchor.Create() && UgevrDirectConfigure(runtime, anchor.GetNativeTexturePtr()), "D3D11 anchor");
             callback = UgevrDirectEvent();
@@ -110,7 +127,7 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             Debug.Log("UGEVR_DIRECT_SIMULATOR host=Unity2019.4.31f1 backend=" + backend + " pipeline=" + pipeline + " api=D3D11");
             running = true;
             deadline = Time.realtimeSinceStartup + 30;
-            Issue();
+            if (!observed) Issue();
         }
         catch (Exception error) { Refuse(error.Message, running); }
     }
@@ -123,6 +140,20 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             if (Time.realtimeSinceStartup >= deadline)
             {
                 Refuse("callback exceeded deadline", true);
+                return;
+            }
+            if (observerBinding != null)
+            {
+                if (!File.Exists(observerBinding)) return;
+                var file = new FileInfo(observerBinding);
+                Require(file.Length <= 160 && (file.Attributes & FileAttributes.ReparsePoint) == 0,
+                    "ordinary bounded observer binding");
+                var parts = File.ReadAllText(observerBinding).Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+                Require(parts.Length == 6, "two exact observer identities");
+                Require(UgevrDirectObservers(Parse(parts[0]), checked((uint)Parse(parts[1])), Parse(parts[2]),
+                    Parse(parts[3]), checked((uint)Parse(parts[4])), Parse(parts[5])), "native observer binding refused");
+                observerBinding = null;
+                Issue();
                 return;
             }
             Result result;
@@ -190,6 +221,11 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     {
         Require(UgevrDirectQueue(), "render request refused");
         GL.IssuePluginEvent(callback, 1);
+    }
+
+    static ulong Parse(string value)
+    {
+        return ulong.Parse(value, NumberStyles.None, CultureInfo.InvariantCulture);
     }
 
     static void OrdinaryXParent(string path)

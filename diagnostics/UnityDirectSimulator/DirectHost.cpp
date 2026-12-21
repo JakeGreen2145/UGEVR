@@ -9,6 +9,7 @@ namespace ugevr::openxr {
 class DirectSimulatorAccess {
 public:
     static XrInstance Instance(const D3D11Instance& xr) noexcept { return xr.core.instance; }
+    static void StopSession(D3D11Instance& xr) noexcept { if (xr.session) xr.session->Stop(); }
     static RunningStereo Stereo(const D3D11Instance& xr) noexcept {
         return xr.session ? xr.session->binding : RunningStereo{};
     }
@@ -34,6 +35,23 @@ static_assert(sizeof(LoaderInfo) == 40 && sizeof(RuntimeRequest) == 40);
 using Negotiate = XrResult (XRAPI_PTR*)(const LoaderInfo*, RuntimeRequest*);
 using TakeJoint = int32_t (XRAPI_PTR*)(uint64_t, int64_t, uint64_t, uint32_t, uint8_t*, uint32_t, uint32_t*, uint32_t*);
 using Drained = int32_t (XRAPI_PTR*)();
+using OpenObserver = int32_t (XRAPI_PTR*)(uint64_t, uint32_t, uint64_t);
+struct ObserverIdentity { uint64_t connection; uint32_t pid; uint64_t creation; };
+std::array<ObserverIdentity, 2> observers{};
+OpenObserver openObserver{};
+Drained observerReady{}, closeObserver{};
+bool observerMode{};
+
+template<class Check>
+bool AwaitObserver(Check check) {
+    const auto started = GetTickCount64();
+    do {
+        const auto status = check();
+        if (status != 0) return status == 1;
+        Sleep(1);
+    } while (GetTickCount64() - started < 3000);
+    return false;
+}
 constexpr unsigned frameCount = 5;
 constexpr uint32_t jointCapacity = 4096 * 2048;
 
@@ -182,6 +200,12 @@ bool LoadRuntime() {
     drained = Export<Drained>("UgevrDrained");
     if (!OriginalModule(negotiate) || !OriginalModule(destroy) || !OriginalModule(take) ||
         !OriginalModule(drained)) return false;
+    if (observerMode) {
+        openObserver = Export<OpenObserver>("UgevrOpenJointObserver");
+        observerReady = Export<Drained>("UgevrJointObserverReady");
+        closeObserver = Export<Drained>("UgevrCloseJointObserver");
+        if (!OriginalModule(openObserver) || !OriginalModule(observerReady) || !OriginalModule(closeObserver)) return false;
+    }
     constexpr auto api = XR_MAKE_VERSION(1, 0, 0);
     const LoaderInfo loader{1, 1, sizeof(LoaderInfo), 1, 1, api, api};
     RuntimeRequest request{3, 1, sizeof(RuntimeRequest), 0, 0, nullptr};
@@ -195,6 +219,12 @@ bool LoadRuntime() {
 
 bool OpenGraph() {
     if ((!module && !LoadRuntime()) || !get || !destroy || !take || !drained) return false;
+    if (observerMode) {
+        if (generation >= observers.size()) return false;
+        const auto& peer = observers[generation];
+        if (openObserver(peer.connection, peer.pid, peer.creation) != 1 || !AwaitObserver(observerReady))
+            return false;
+    }
     instance = new D3D11Instance(generation);
     if (!instance->Open(Resolve, destroy)) return false;
     const auto& status = instance->Status();
@@ -225,6 +255,11 @@ bool Close(Result& result) {
         if (!binding.session || Resolve(DirectSimulatorAccess::Instance(*instance), "xrRequestExitSession", &raw) != XR_SUCCESS ||
             !raw || detail::Function<PFN_xrRequestExitSession>(raw)(binding.session) != XR_SUCCESS ||
             !Poll() || state->state != XR_SESSION_STATE_EXITING) return false;
+    }
+    if (observerMode) {
+        DirectSimulatorAccess::StopSession(*instance);
+        if (state->destroyColor != XR_SUCCESS || state->destroySpace != XR_SUCCESS ||
+            state->destroySession != XR_SUCCESS || !AwaitObserver(closeObserver)) return false;
     }
     instance->Stop();
     const auto code = [](std::optional<XrResult> value) { return static_cast<int32_t>(value.value_or(XR_ERROR_RUNTIME_FAILURE)); };
@@ -317,9 +352,12 @@ Result ScoreFrame(Result result, const StereoReport& frame, uint64_t number) {
         take(result.session, result.time, result.swapchain, result.image, nullptr, 0,
             &requiredWidth, &requiredHeight) != -1 ||
         !requiredWidth || requiredWidth > 4096 || !requiredHeight || requiredHeight > 2048 ||
-        take(result.session, result.time, result.swapchain, result.image,
-        reinterpret_cast<uint8_t*>(joint.data()), static_cast<uint32_t>(joint.size() * sizeof(Pixel)),
-        &result.width, &result.height) != 1) {
+        !AwaitObserver([&] {
+            const auto status = take(result.session, result.time, result.swapchain, result.image,
+                reinterpret_cast<uint8_t*>(joint.data()), static_cast<uint32_t>(joint.size() * sizeof(Pixel)),
+                &result.width, &result.height);
+            return observerMode && status == -2 ? 0 : status == 0 ? -1 : status;
+        })) {
         result.failure = 4;
         return result;
     }
@@ -395,6 +433,18 @@ DIRECT bool UgevrDirectConfigure(const wchar_t* absoluteRuntime, ID3D11Texture2D
     return configured = device != nullptr;
 }
 
+DIRECT bool UgevrDirectObservers(uint64_t first, uint32_t firstPid, uint64_t firstCreation,
+                                 uint64_t second, uint32_t secondPid, uint64_t secondCreation) {
+    std::lock_guard lock(gate);
+    if (!configured || srp || observerMode || pending || running || generation ||
+        !first || second <= first || !firstPid || !secondPid || firstPid == secondPid ||
+        !firstCreation || !secondCreation || firstPid == GetCurrentProcessId() ||
+        secondPid == GetCurrentProcessId()) return false;
+    observers = {{{first, firstPid, firstCreation}, {second, secondPid, secondCreation}}};
+    observerMode = true;
+    return true;
+}
+
 DIRECT void (__stdcall *UgevrDirectEvent())(int) { return Render; }
 
 DIRECT bool UgevrDirectQueue() {
@@ -406,7 +456,7 @@ DIRECT bool UgevrDirectQueue() {
 
 DIRECT bool UgevrDirectEnableSrp() {
     std::lock_guard lock(gate);
-    if (!configured || pending || running || issuer || srp) return false;
+    if (!configured || pending || running || issuer || srp || observerMode) return false;
     return srp = true;
 }
 
