@@ -114,39 +114,49 @@ namespace Ugevr
         public CanonicalUguiPanelClipAccess(Canvas[] roots) : this(roots,FindUgui(),SupportedBuild) {}
         static Assembly FindUgui()
         {
-            int gen = Interlocked.CompareExchange(ref assemblyGeneration, 0, 0);
-            lock (uguiCacheLock)
-            {
-                if (cachedUguiGeneration == gen)
-                {
-                    if (cachedUguiAmbiguous) throw new InvalidOperationException("panel_clip_ambiguous_ugui_assembly");
-                    if (cachedUguiAssembly == null) throw new InvalidOperationException("panel_clip_ugui_not_loaded");
-                    return cachedUguiAssembly;
-                }
-            }
-            int before = Interlocked.CompareExchange(ref assemblyGeneration, 0, 0);
-            Assembly result = null;
-            bool ambiguous = false;
-            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                if (assembly.GetName().Name == "UnityEngine.UI")
-                {
-                    if (result != null) { ambiguous = true; break; }
-                    result = assembly;
-                }
-            }
-            if (Interlocked.CompareExchange(ref assemblyGeneration, 0, 0) == before)
+            for (int attempt = 0; attempt < 4; ++attempt)
             {
                 lock (uguiCacheLock)
                 {
+                    int gen = Interlocked.CompareExchange(ref assemblyGeneration, 0, 0);
+                    if (cachedUguiGeneration == gen)
+                    {
+                        Assembly cached = cachedUguiAssembly;
+                        bool cachedAmbiguous = cachedUguiAmbiguous;
+                        if (Interlocked.CompareExchange(ref assemblyGeneration, 0, 0) == gen)
+                        {
+                            if (cachedAmbiguous) throw new InvalidOperationException("panel_clip_ambiguous_ugui_assembly");
+                            if (cached == null) throw new InvalidOperationException("panel_clip_ugui_not_loaded");
+                            return cached;
+                        }
+                    }
+                }
+                int before = Interlocked.CompareExchange(ref assemblyGeneration, 0, 0);
+                Assembly result = null;
+                bool ambiguous = false;
+                foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    if (assembly.GetName().Name == "UnityEngine.UI")
+                    {
+                        if (result != null) { ambiguous = true; break; }
+                        result = assembly;
+                    }
+                }
+                if (Interlocked.CompareExchange(ref assemblyGeneration, 0, 0) != before)
+                    continue;
+                lock (uguiCacheLock)
+                {
+                    if (Interlocked.CompareExchange(ref assemblyGeneration, 0, 0) != before)
+                        continue;
                     cachedUguiGeneration = before;
                     cachedUguiAssembly = result;
                     cachedUguiAmbiguous = ambiguous;
                 }
+                if (ambiguous) throw new InvalidOperationException("panel_clip_ambiguous_ugui_assembly");
+                if (result == null) throw new InvalidOperationException("panel_clip_ugui_not_loaded");
+                return result;
             }
-            if (ambiguous) throw new InvalidOperationException("panel_clip_ambiguous_ugui_assembly");
-            if (result == null) throw new InvalidOperationException("panel_clip_ugui_not_loaded");
-            return result;
+            throw new InvalidOperationException("panel_clip_ugui_assembly_changed_during_scan");
         }
         static Type PublicType(Assembly assembly,string name)
         {
