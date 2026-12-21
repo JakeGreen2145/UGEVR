@@ -82,8 +82,10 @@ namespace Ugevr
             {
                 if(guardedLocal)
                 {
-                    Attempt(delegate {if(automaticProjection)camera.ResetProjectionMatrix();else camera.projectionMatrix=projection;},ref snapshotFailure);
-                    Attempt(delegate {if(automaticView)camera.ResetWorldToCameraMatrix();else camera.worldToCameraMatrix=view;},ref snapshotFailure);
+                    try { if(automaticProjection) camera.ResetProjectionMatrix(); else camera.projectionMatrix=projection; }
+                    catch(Exception error) { if(snapshotFailure==null) snapshotFailure=error; }
+                    try { if(automaticView) camera.ResetWorldToCameraMatrix(); else camera.worldToCameraMatrix=view; }
+                    catch(Exception error) { if(snapshotFailure==null) snapshotFailure=error; }
                 }
                 else
                 {
@@ -192,8 +194,6 @@ namespace Ugevr
             }
             catch {if(localRestoration!=null)localRestoration.Failed();throw;}
         }
-        static void Attempt(Action action,ref Exception first)
-        {try {action();}catch(Exception error){if(first==null)first=error;}}
         void DisposeGuarded()
         {
             Exception first=null;string conflict=null;bool local=false;
@@ -202,17 +202,23 @@ namespace Ugevr
             if(diagnostic!=null)diagnostic.Observe("before_camera_state_dispose");
             // Eligibility refusal never writes either local or world pose. Other
             // borrowed fields each get one independent restoration attempt.
-            Attempt(delegate {camera.targetTexture=target;},ref first);
-            if(local && !localRestoration.AlreadyRestoredNoWrite)Attempt(delegate {localRestoration.RestoreLocal();},ref first);
-            Attempt(delegate {camera.rect=rect;},ref first);
-            Attempt(delegate {camera.useOcclusionCulling=occlusion;},ref first);
-            Attempt(delegate {camera.cullingMask=cullingMask;},ref first);
-            Attempt(delegate {camera.backgroundColor=background;},ref first);
-            Attempt(delegate {camera.clearFlags=clearFlags;},ref first);
-            Attempt(delegate {if(automaticProjection)camera.ResetProjectionMatrix();else camera.projectionMatrix=projection;},ref first);
-            Attempt(delegate {if(automaticView)camera.ResetWorldToCameraMatrix();else camera.worldToCameraMatrix=view;},ref first);
-            if(borrowedCulling) Attempt(RestoreCulling,ref first);
-            Attempt(delegate {localRestoration.ObserveAfterRestoration();},ref first);
+            try {camera.targetTexture=target;} catch(Exception error){if(first==null)first=error;}
+            if(local && !localRestoration.AlreadyRestoredNoWrite)
+            {
+                try {localRestoration.RestoreLocal();} catch(Exception error){if(first==null)first=error;}
+            }
+            try {camera.rect=rect;} catch(Exception error){if(first==null)first=error;}
+            try {camera.useOcclusionCulling=occlusion;} catch(Exception error){if(first==null)first=error;}
+            try {camera.cullingMask=cullingMask;} catch(Exception error){if(first==null)first=error;}
+            try {camera.backgroundColor=background;} catch(Exception error){if(first==null)first=error;}
+            try {camera.clearFlags=clearFlags;} catch(Exception error){if(first==null)first=error;}
+            try {if(automaticProjection)camera.ResetProjectionMatrix();else camera.projectionMatrix=projection;} catch(Exception error){if(first==null)first=error;}
+            try {if(automaticView)camera.ResetWorldToCameraMatrix();else camera.worldToCameraMatrix=view;} catch(Exception error){if(first==null)first=error;}
+            if(borrowedCulling)
+            {
+                try {RestoreCulling();} catch(Exception error){if(first==null)first=error;}
+            }
+            try {localRestoration.ObserveAfterRestoration();} catch(Exception error){if(first==null)first=error;}
             if(local && first==null)conflict=localRestoration.GuardedResultRefusal();
             if(first==null && conflict==null)localRestoration.Completed();else localRestoration.GuardedFailed(conflict);
             if(diagnostic!=null)diagnostic.Observe("after_camera_state_dispose");
