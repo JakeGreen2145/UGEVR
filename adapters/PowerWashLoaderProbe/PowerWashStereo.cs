@@ -15,7 +15,7 @@ using CameraCallback = Il2CppSystem.Action<UnityEngine.Rendering.ScriptableRende
 
 namespace Ugevr.PowerWash
 {
-    [BepInPlugin("ugevr.powerwash.stereo", "UGEVR PowerWash Stereo", "1.0.2")]
+    [BepInPlugin("ugevr.powerwash.stereo", "UGEVR PowerWash Stereo", "1.0.3")]
     [BepInProcess(PowerWashIdentity.Executable)]
     public sealed class PowerWashStereo : BasePlugin
     {
@@ -25,7 +25,7 @@ namespace Ugevr.PowerWash
         {
             try
             {
-                Log.LogInfo("UGEVR_POWERWASH load version=1.0.2 argv=win32");
+                Log.LogInfo("UGEVR_POWERWASH load version=1.0.3 argv=win32");
                 var args = PowerWashIdentity.ReadProcessArguments();
                 var stereo = PowerWashIdentity.ReadNonce(args, "-ugevr-powerwash-stereo");
                 var pipeline = PowerWashIdentity.ReadNonce(args, "-ugevr-powerwash-pipeline-probe");
@@ -205,8 +205,12 @@ namespace Ugevr.PowerWash
             Require(begin != null && end != null, "generated SRP delegate conversion");
             Native.Load();
             render = Native.GetRenderEventFunc();
-            Require(render != IntPtr.Zero && Native.OpenVrFixtureOpen() == 1, "private simulator Scene admission");
-            opened = true;
+            Require(render != IntPtr.Zero, "missing native render callback");
+            opened = Native.OpenVrFixtureOpen() == 1;
+            Native.OpenVrFixtureReadAdmission(out var admission);
+            Report(FormattableString.Invariant(
+                $"admission stage={admission.Stage} pid={admission.Pid} init={admission.Init} property={admission.Property} application={admission.Application}"));
+            Require(opened && admission.Stage == AdmissionStage.Open, "private simulator Scene admission");
             for (int i = 0; i < 2; i++)
                 Require(Native.OpenVrFixtureEye(i, out optics[i]) == 1, "missing runtime eye optics");
             Report("runtime=OpenVR simulated=verified output=private_base_camera hud=unverified");
@@ -442,6 +446,19 @@ namespace Ugevr.PowerWash
         internal int Status, PoseError, LeftError, RightError;
     }
 
+    internal enum AdmissionStage
+    {
+        None, Open, Duplicate, Init, SerialQuery, SerialMismatch, Compositor, Applications, AppKeyQuery, AppKeyMismatch
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Admission
+    {
+        internal AdmissionStage Stage;
+        internal int Init, Property, Application;
+        internal uint Pid;
+    }
+
     internal static class Native
     {
         const string Bridge = "UnityVRRenderBridge.dll";
@@ -479,6 +496,7 @@ namespace Ugevr.PowerWash
         }
 
         [DllImport(Bridge, CallingConvention = CallingConvention.Cdecl)] internal static extern int OpenVrFixtureOpen();
+        [DllImport(Bridge, CallingConvention = CallingConvention.Cdecl)] internal static extern void OpenVrFixtureReadAdmission(out Admission result);
         [DllImport(Bridge, CallingConvention = CallingConvention.Cdecl)] internal static extern void OpenVrFixtureClose();
         [DllImport(Bridge, CallingConvention = CallingConvention.Cdecl)] internal static extern int OpenVrFixtureEye(int eye, out Optics result);
         [DllImport(Bridge, CallingConvention = CallingConvention.Cdecl)] internal static extern IntPtr GetRenderEventFunc();

@@ -29,7 +29,10 @@ command line and reports load, opt-in, component attachment and first
 LateUpdate separately. It renders two detached copies of the base camera,
 requires the exact generated URP begin/end callbacks for each eye, and
 uses the existing D3D11 bridge under the app-key and simulator-serial
-checks. It keeps every eye texture to process exit and stops submission
+checks. The Steam build requires the exact `steam.app.1290000`
+Scene key for the current PID, as observed in the private server and
+client logs. The plugin reports the admission stage and original native
+error codes. It keeps every eye texture to process exit and stops submission
 after 30 accepted pairs. The probe reports app-side pose, submit and
 bridge-drain evidence. Compositor pixels, HUD, input, overlay cameras
 and clean app exit require separate observations.
