@@ -57,7 +57,8 @@ class Program
         {
             SrpCoordinatorRuntimeHostChecks.Run(Assert);
             SrpVolumePostFxChecks.Run(Assert);
-            Console.WriteLine("SRP coordinator & volume post-FX checks passed: " + checks);
+            SrpLightFingerprintAndShadowSinkChecks.Run(Assert);
+            Console.WriteLine("SRP coordinator, volume post-FX, and light/shadow checks passed: " + checks);
             return;
         }
         if (args.Length == 1 && args[0] == "--eye-target-recovery")
@@ -172,6 +173,7 @@ class Program
         EyeCullingChecks.Run(Assert);
         SrpCoordinatorRuntimeHostChecks.Run(Assert);
         SrpVolumePostFxChecks.Run(Assert);
+        SrpLightFingerprintAndShadowSinkChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
         CooperativeHudConfirmChecks.Run(Assert);
