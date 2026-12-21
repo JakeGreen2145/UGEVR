@@ -219,6 +219,7 @@ namespace Ugevr
             internal readonly List<CanvasRenderer> Renderers=new List<CanvasRenderer>();
             internal readonly List<Canvas> Nested=new List<Canvas>();
             internal readonly List<RectTransform> Descendants=new List<RectTransform>();
+            internal readonly List<GameObject> IsolatedObjects=new List<GameObject>();
             internal readonly List<Component> ContextComponents=new List<Component>();
             internal readonly StringBuilder ContextBuffer=new StringBuilder(512);
             readonly Stack<RectState> free=new Stack<RectState>();
@@ -283,6 +284,7 @@ namespace Ugevr
                 InactiveSeen.Clear();
                 Release(Nested);
                 Release(Descendants);
+                Release(IsolatedObjects);
                 Release(ContextComponents);
                 ContextBuffer.Length=0;
                 if(ContextBuffer.Capacity>4096) ContextBuffer.Capacity=512;
@@ -318,7 +320,7 @@ namespace Ugevr
         internal OverlayCanvasScope(Camera camera,double unitsPerMeter,double planeDistanceMeters,bool includeLayers,double panelWidthMeters,bool captureLayoutInputs,string layoutInputRootRectIds,bool captureNativeUiState,int nativeUiRendererLimit,UiPanelClipping panelClipping,Func<Canvas[],UiPanelClipScope> clipFactory,bool captureUiGraphicDetails=false,RectBuffer buffer=null,bool depthSliceOnly=false)
         {
             // A depth slice needs the renderer mask, but never borrows object layers.
-            if(!depthSliceOnly) isolatedObjects=new List<GameObject>();
+            if(!depthSliceOnly) isolatedObjects=buffer==null?new List<GameObject>():buffer.IsolatedObjects;
             canvases=buffer==null?new List<CanvasState>():buffer.Canvases;
             rects=buffer==null?new List<RectState>():buffer.Active;
             sampleBuffer=buffer;
