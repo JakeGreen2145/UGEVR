@@ -191,6 +191,17 @@ OpenVRBinding UNITY_INTERFACE_API UgevrD3D12OpenVRBinding(uint64_t generation) {
     return {adapter->Device(), adapter->Queue()};
 }
 
+void* UNITY_INTERFACE_API UgevrD3D12TextureIdentity(uint64_t generation, ID3D12Resource* texture) {
+    std::lock_guard lock(mutex);
+    if (!texture || !generation || generation != status.generation || !adapter || stopped || xr ||
+        !adapter->Device() || !adapter->Queue()) return nullptr;
+    Microsoft::WRL::ComPtr<ID3D12Device> device;
+    Microsoft::WRL::ComPtr<IUnknown> identity;
+    if (FAILED(texture->GetDevice(IID_PPV_ARGS(&device))) || device.Get() != adapter->Device() ||
+        FAILED(texture->QueryInterface(IID_PPV_ARGS(&identity)))) return nullptr;
+    return identity.Get();
+}
+
 OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome() {
     std::lock_guard lock(mutex);
     return outcome;

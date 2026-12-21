@@ -1,5 +1,8 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Collections.Generic;
+using Host = Ugevr.UnityD3D12OpenVRFixtureHost;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Owner = Ugevr.UnityD3D12OpenVROwner;
@@ -8,6 +11,7 @@ using Scheduler = Ugevr.UnityD3D12Scheduler;
 static partial class Contract
 {
     const string OwnerFixture = "UgevrUnityD3D12.dll";
+    [DllImport(OwnerFixture)] static extern void TestRequirePoll();
     [DllImport(OwnerFixture)] static extern IntPtr TestCurrent(ulong number, UIntPtr queue);
     [DllImport(OwnerFixture)]
     [return: MarshalAs(UnmanagedType.I1)]
@@ -127,6 +131,63 @@ static partial class Contract
             }
         }
         Check(retireCalls == 2);
-        Console.WriteLine("Managed D3D12 OpenVR owner: exact binding, stale frame/queue/compositor, exclusive resource custody, callback rooting and split retirement pass.");
+        FixtureHost(frame, compositor);
+        Console.WriteLine("Managed D3D12 OpenVR owner: exact binding, stale frame/queue/compositor, exclusive resource custody, shared issuer, full callback lineage and split retirement pass.");
+    }
+    static void FixtureHost(Scheduler.Frame frame, IntPtr compositor)
+    {
+        var joinedTokens = new HashSet<IntPtr>();
+        bool retired = false;
+        int wrappers = 0;
+        Func<int, Scheduler.Texture> texture = value =>
+            new Scheduler.Texture(new IntPtr(value), Scheduler.State.CopySource);
+        Func<int, int, Func<IDisposable>, bool> submit = (left, offset, retain) =>
+            Host.Queue(frame, compositor, texture(left), texture(offset), texture(offset + 1), texture(offset + 2),
+                       retain, () => compositor, joinedTokens.Contains, proof => retired);
+
+        var firstLease = new Lease();
+        Lease overlapping = null;
+        Func<IDisposable> constructOverlap = () =>
+        {
+            ++wrappers;
+            return overlapping = new Lease();
+        };
+        TestRequirePoll();
+        Check(submit(1, 2, () =>
+        {
+            ++wrappers;
+            Check(!submit(11, 5, constructOverlap));
+            return firstLease;
+        }));
+        Check(!submit(11, 5, constructOverlap));
+        Check(!submit(1, 1, constructOverlap));
+
+        Exception wrongThread = null;
+        Exception wrongSchedulerThread = null;
+        var worker = new Thread(() =>
+        {
+            try { submit(8, 9, constructOverlap); }
+            catch (Exception error) { wrongThread = error; }
+            try { Scheduler.Read(); }
+            catch (Exception error) { wrongSchedulerThread = error; }
+        });
+        worker.Start();
+        Check(worker.Join(5000) && wrongThread is InvalidOperationException &&
+              wrongSchedulerThread is InvalidOperationException && wrappers == 1 && overlapping == null);
+        var copy = Deliver();
+        Check(Scheduler.Poll());
+        var poll = Deliver();
+        Check(copy.Token != poll.Token && TestSubmitted());
+        joinedTokens.Add(poll.Token);
+        Check(!Scheduler.TryDrain(false) && !firstLease.Released);
+        joinedTokens.Add(copy.Token);
+        Check(!Scheduler.TryDrain(false) && !firstLease.Released);
+        Check(!submit(11, 5, constructOverlap) && wrappers == 1);
+        retired = true;
+        Check(Scheduler.TryDrain(false) && firstLease.Released && overlapping == null);
+        Check(submit(11, 5, constructOverlap));
+        Check(wrappers == 2);
+        joinedTokens.Add(Deliver().Token);
+        Check(Scheduler.TryDrain(false) && overlapping.Released);
     }
 }

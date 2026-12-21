@@ -18,7 +18,7 @@ try {
     & "$env:windir/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /platform:x64 /warnaserror /out:Scheduler.exe `
         "$repo\src\UnityD3D12Scheduler.cs" "$repo\src\UnityD3D12OpenXR.cs" "$repo\src\UnityD3D12OpenVROwner.cs" `
         "$repo\tests\UnityD3D12SchedulerContract.cs" "$repo\tests\UnityD3D12OpenXRContract.cs" `
-        "$repo\tests\UnityD3D12OpenVROwnerContract.cs"
+        "$repo\tests\UnityD3D12OpenVROwnerContract.cs" "$repo\src\UnityD3D12OpenVRFixtureHost.cs"
     if ($LASTEXITCODE) { throw 'OpenVR owner managed fixture compilation failed.' }
     & ./Scheduler.exe owner
     if ($LASTEXITCODE) { throw 'OpenVR owner inert fixture refused.' }

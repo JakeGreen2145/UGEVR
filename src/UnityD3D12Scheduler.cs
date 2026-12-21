@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -54,6 +55,8 @@ namespace Ugevr
                 resource = pointer;
                 state = knownState.Value;
             }
+
+            internal IntPtr Pointer { get { return resource; } }
 
             internal bool Present { get { return resource != IntPtr.Zero; } }
         }
@@ -110,14 +113,16 @@ namespace Ugevr
             static readonly List<WeakReference> claims = new List<WeakReference>();
             IDisposable value;
             readonly object callbackOwner;
+            internal Action<IntPtr> TicketIssued { get; private set; }
 
-            Resources(IDisposable value, object callbackOwner)
+            Resources(IDisposable value, object callbackOwner, Action<IntPtr> ticketIssued)
             {
                 this.value = value;
                 this.callbackOwner = callbackOwner;
+                TicketIssued = ticketIssued;
             }
 
-            internal static Resources Claim(IDisposable value, object callbackOwner = null)
+            internal static Resources Claim(IDisposable value, object callbackOwner = null, Action<IntPtr> ticketIssued = null)
             {
                 if (value == null) throw new ArgumentNullException("resources");
                 lock (claims)
@@ -128,7 +133,7 @@ namespace Ugevr
                         if (ReferenceEquals(claimed, value)) return null;
                         if (claimed == null) claims.RemoveAt(i);
                     }
-                    var release = new Resources(value, callbackOwner);
+                    var release = new Resources(value, callbackOwner, ticketIssued);
                     claims.Add(new WeakReference(value));
                     return release;
                 }
@@ -153,10 +158,20 @@ namespace Ugevr
         static ulong ownerGeneration;
         static IntPtr token;
         static bool busy, stopping, xrActive;
+        static Thread issuer;
+
+        internal static void RequireIssuer()
+        {
+            var current = Thread.CurrentThread;
+            var bound = Interlocked.CompareExchange(ref issuer, current, null);
+            if (bound != null && bound != current)
+                throw new InvalidOperationException("Wrong Unity D3D12 issuer.");
+        }
 
         static void Enter()
         {
             if (IntPtr.Size != 8) throw new PlatformNotSupportedException("Requires x64.");
+            RequireIssuer();
             if (busy) throw new InvalidOperationException("Reentrant D3D12 scheduling.");
             busy = true;
         }
@@ -204,7 +219,11 @@ namespace Ugevr
         static bool Schedule(CommandBuffer commands, Request request)
         {
             token = request.Token;
-            try { record(commands, request.Callback, request.EventId, token); }
+            try
+            {
+                if (lease.TicketIssued != null) lease.TicketIssued(token);
+                record(commands, request.Callback, request.EventId, token);
+            }
             catch
             {
                 // Our private command buffer has never been handed to Unity for execution.
@@ -226,12 +245,14 @@ namespace Ugevr
         internal static bool Copy(ulong generation, IDisposable resources, Texture left, Texture right,
             Texture target, Texture? secondTarget = null)
         {
+            RequireIssuer();
             return Start(generation, Resources.Claim(resources), left, right, target, secondTarget, null, IntPtr.Zero);
         }
 
         internal static bool SubmitOpenVR(Frame frame, IntPtr owner, IDisposable resources,
             Texture left, Texture right, Texture first, Texture second)
         {
+            RequireIssuer();
             return SubmitOwnedOpenVR(frame, owner, Resources.Claim(resources), left, right, first, second);
         }
 

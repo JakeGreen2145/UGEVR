@@ -53,13 +53,15 @@ namespace Ugevr
 
         internal UnityD3D12OpenVROwner(Scheduler.Frame frame, Binding binding, IntPtr compositor,
             IDisposable resources, Func<IntPtr> currentCompositor,
-            Func<IntPtr, bool> callbackJoined, Func<Scheduler.Frame, bool> compositorRetired)
+            Func<IntPtr, bool> callbackJoined, Func<Scheduler.Frame, bool> compositorRetired,
+            Action<IntPtr> ticketIssued = null)
         {
             if (frame.Generation == 0 || frame.Number == 0 || frame.Revision == 0 ||
                 binding.Device == IntPtr.Zero || binding.Queue == IntPtr.Zero ||
                 compositor == IntPtr.Zero || resources == null || currentCompositor == null ||
                 callbackJoined == null || compositorRetired == null)
                 throw new ArgumentException("An exact frame, device, direct queue, compositor and both retirement proofs are required.");
+            Scheduler.RequireIssuer();
             this.frame = frame;
             this.binding = binding;
             this.compositor = compositor;
@@ -67,7 +69,7 @@ namespace Ugevr
             this.callbackJoined = callbackJoined;
             this.compositorRetired = compositorRetired;
             callbacks = new Callbacks { Current = Current, Joined = Joined, Retired = Retired };
-            this.resources = Scheduler.Resources.Claim(resources, this);
+            this.resources = Scheduler.Resources.Claim(resources, this, ticketIssued);
             if (this.resources == null)
                 throw new InvalidOperationException("The D3D12 pair resources already have an owner.");
         }

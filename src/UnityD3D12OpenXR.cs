@@ -50,6 +50,7 @@ namespace Ugevr
         // through final drain. Do not overwrite eyes until Ready after a fence event.
         internal static bool StartXR(ulong generation, IntPtr host, IDisposable value)
         {
+            RequireIssuer();
             var resources = Resources.Claim(value);
             if (resources == null) return false;
             try { Enter(); }

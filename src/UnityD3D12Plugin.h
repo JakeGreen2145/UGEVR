@@ -62,5 +62,7 @@ UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12OpenVR(
     const ugevr::d3d12::OpenVRFrame* frame, const ugevr::d3d12::Stereo* pair,
     const ugevr::d3d12::OpenVROwner* owner);
 UGEVR_PLUGIN ugevr::d3d12::OpenVRBinding UNITY_INTERFACE_API UgevrD3D12OpenVRBinding(uint64_t generation);
+// Canonical IUnknown identity, valid only while the caller keeps the resource alive.
+UGEVR_PLUGIN void* UNITY_INTERFACE_API UgevrD3D12TextureIdentity(uint64_t generation, ID3D12Resource* texture);
 UGEVR_PLUGIN ugevr::d3d12::OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome();
 #undef UGEVR_PLUGIN

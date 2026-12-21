@@ -9,12 +9,14 @@ auto* const queue = reinterpret_cast<ID3D12CommandQueue*>(0x200);
 void* const token = reinterpret_cast<void*>(0x300);
 OpenVROwner owner{};
 OpenVRFrame frame{};
-bool delivered, submitted, copyPending;
+bool delivered, submitted, copyPending, requirePoll, polling;
+auto* const pollToken = reinterpret_cast<void*>(0x301);
 
 void UNITY_INTERFACE_API Deliver(int id, void* data) {
-    if (id != 0x12345 || data != token || delivered) return;
+    if (id != 0x12345 || data != (polling ? pollToken : token) || delivered) return;
     if (!owner.current && !copyPending) return;
     delivered = true;
+    if (requirePoll && !polling) return;
     submitted = owner.current && owner.current(owner.context, frame, queue) != nullptr;
 }
 }
@@ -28,6 +30,7 @@ RenderRequest UNITY_INTERFACE_API UgevrD3D12OpenVR(
     if (owner.current || copyPending || !request || request->generation != generation || !pair || !callbacks ||
         !callbacks->current || !callbacks->joined || !callbacks->retired) return {};
     owner = *callbacks;
+    polling = false;
     frame = *request;
     delivered = submitted = false;
     return {Deliver, 0x12345, token};
@@ -48,8 +51,9 @@ RenderRequest UNITY_INTERFACE_API UgevrD3D12XR(uint64_t current, XRStep step,
 }
 
 PluginStatus UNITY_INTERFACE_API UgevrD3D12Status() {
+    const bool inFlight = owner.current && requirePoll && delivered && !polling;
     return {generation, 0x12345, Result::Ready, (owner.current || copyPending) && !delivered,
-            false, false, owner.current != nullptr};
+            inFlight, false, owner.current != nullptr};
 }
 
 bool UNITY_INTERFACE_API UgevrD3D12Drain(bool) {
@@ -59,9 +63,11 @@ bool UNITY_INTERFACE_API UgevrD3D12Drain(bool) {
         return true;
     }
     if (!owner.current) return true;
-    if (!delivered || !owner.joined(owner.context, token) ||
+    if (!delivered || (requirePoll && !polling) ||
+        !owner.joined(owner.context, polling ? pollToken : token) ||
         (submitted && !owner.retired(owner.context, frame))) return false;
     owner = {};
+    requirePoll = polling = false;
     return true;
 }
 
@@ -76,3 +82,18 @@ extern "C" __declspec(dllexport) bool TestRetired(uint64_t number) {
 }
 
 extern "C" __declspec(dllexport) bool TestSubmitted() { return submitted; }
+
+RenderRequest UNITY_INTERFACE_API UgevrD3D12Poll(uint64_t current) {
+    if (current != generation || !owner.current || !requirePoll || !delivered || polling) return {};
+    polling = true;
+    delivered = false;
+    return {Deliver, 0x12345, pollToken};
+}
+
+void* UNITY_INTERFACE_API UgevrD3D12TextureIdentity(uint64_t current, ID3D12Resource* texture) {
+    auto address = reinterpret_cast<uintptr_t>(texture);
+    if (current != generation || !address) return nullptr;
+    return reinterpret_cast<void*>(address == 11 ? uintptr_t{1} : address);
+}
+
+extern "C" __declspec(dllexport) void TestRequirePoll() { requirePoll = true; }

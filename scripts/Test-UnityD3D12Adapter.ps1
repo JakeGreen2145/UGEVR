@@ -48,7 +48,8 @@ try {
             & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /warnaserror /out:Scheduler.exe `
                 (Join-Path $repo 'src\UnityD3D12Scheduler.cs') (Join-Path $repo 'tests\UnityD3D12SchedulerContract.cs') `
                 (Join-Path $repo 'src\UnityD3D12OpenXR.cs') (Join-Path $repo 'tests\UnityD3D12OpenXRContract.cs') `
-                (Join-Path $repo 'src\UnityD3D12OpenVROwner.cs') (Join-Path $repo 'tests\UnityD3D12OpenVROwnerContract.cs')
+                (Join-Path $repo 'src\UnityD3D12OpenVROwner.cs') (Join-Path $repo 'tests\UnityD3D12OpenVROwnerContract.cs') `
+                (Join-Path $repo 'src\UnityD3D12OpenVRFixtureHost.cs')
         } elseif ($test -notlike 'Scheduler*') {
             # The plugin contract must resolve the DLL exports, with no implementation linked in.
             $sources = @()
