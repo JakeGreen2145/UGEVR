@@ -33,7 +33,7 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     internal struct SteamSample
     {
         internal float HeadX, RelativeX, Trigger;
-        internal uint Active, Moved, Recentered, Released;
+        internal uint Active, Moved, Recentered, Released, PositionTracked;
     }
     [DllImport(Plugin, ExactSpelling = true, CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.I1)]
@@ -41,6 +41,8 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     [DllImport(Plugin, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool UgevrSteamXRRead(out SteamSample input);
+    [DllImport(Plugin, ExactSpelling = true)]
+    static extern uint UgevrSteamXRColorFormat();
     [StructLayout(LayoutKind.Sequential)]
     struct InitDiagnostic
     {
@@ -81,6 +83,9 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     bool running;
     string observerBinding;
     bool steamXR;
+#if ENABLE_IL2CPP && !UNITY_EDITOR
+    readonly System.Diagnostics.Stopwatch submitClock = new System.Diagnostics.Stopwatch();
+#endif
     string metricsPath, steamConfig;
     bool commandedPose, commandedHand;
     long previousDisplay;
@@ -100,16 +105,12 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             const string backend = "Mono";
             const string entry = "-ugevr-direct-simulator";
 #endif
-#if ENABLE_IL2CPP
-            bool observed = false;
-#else
-#if UGEVR_DIRECT_SRP
+#if ENABLE_IL2CPP || UGEVR_DIRECT_SRP
             bool observed = false;
 #else
             bool observed = args.Length == 14 && args[10] == "-ugevr-joint-observer";
 #endif
             steamXR = args.Length == 12 && args[10] == "-ugevr-steamxr-compound";
-#endif
             Require((steamXR || observed || (args.Length == 12 && args[10] == entry)) &&
                 args[1] == "-force-d3d11" && args[2] == "-screen-fullscreen" &&
                 args[3] == "0" && args[4] == "-screen-width" && args[5] == "640" && args[6] == "-screen-height" &&
@@ -166,6 +167,13 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             srp = new DirectSrpEyes(pipeline, eyeSettings as IAuthoredEyeSettings, marker, steamXR);
 #endif
             Debug.Log("UGEVR_DIRECT_SIMULATOR host=Unity2019.4.31f1 backend=" + backend + " pipeline=" + pipeline + " api=D3D11");
+#if ENABLE_IL2CPP && !UNITY_EDITOR
+            if (steamXR)
+            {
+                Debug.Log("UGEVR_STEAMXR route=" + pipeline + " backend=" + backend + " api=D3D11");
+                submitClock.Start();
+            }
+#endif
             running = true;
             deadline = Time.realtimeSinceStartup + 30;
             if (!observed) Issue();
@@ -241,6 +249,12 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             {
                 abortPending = !srp.Queue(generation, sequence + 1);
                 GL.IssuePluginEvent(callback, 1);
+                return;
+            }
+            if (result.Phase == 6)
+            {
+                Require(steamXR && abortPending && result.Failure == 10, "original SRP abort exit");
+                Issue();
                 return;
             }
 #endif
@@ -374,10 +388,17 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
         sequence = result.Sequence;
         if (previousDisplay != 0) displayIntervals.Add((result.Time - previousDisplay) / 1000000.0);
         previousDisplay = result.Time;
-        Debug.Log(String.Format(CultureInfo.InvariantCulture,
+        string trace = String.Format(CultureInfo.InvariantCulture,
             "UGEVR_STEAMXR submit frame={0} session={1} swapchain={2} image={3} display={4} width={5} height={6} headX={7:R} relativeX={8:R} trigger={9:R} active={10} moved={11} recentered={12} released={13}",
             sequence, result.Session, result.Swapchain, result.Image, result.Time, result.Width, result.Height,
-            input.HeadX, input.RelativeX, input.Trigger, input.Active, input.Moved, input.Recentered, input.Released));
+            input.HeadX, input.RelativeX, input.Trigger, input.Active, input.Moved, input.Recentered, input.Released);
+#if ENABLE_IL2CPP && !UNITY_EDITOR
+        uint format = UgevrSteamXRColorFormat();
+        Require(format == 28 || format == 29 || format == 87 || format == 91, "original SteamXR swapchain format");
+        trace += String.Format(CultureInfo.InvariantCulture, " elapsedMs={0:F6} format={1} positionTracked={2}",
+            submitClock.Elapsed.TotalMilliseconds, format, input.PositionTracked);
+#endif
+        Debug.Log(trace);
         if (result.Phase != 2) { Issue(); return; }
         Require(sequence == 90 && result.Drained == 1 && result.Color == 0 &&
             result.Space == 0 && result.SessionDestroy == 0 && result.Instance == 0, "complete SteamXR graph drain");

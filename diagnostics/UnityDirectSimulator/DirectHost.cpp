@@ -73,11 +73,14 @@ struct Result {
 static_assert(sizeof(Result) == 112);
 
 bool steamXR{};
+DXGI_FORMAT steamColorFormat = DXGI_FORMAT_UNKNOWN;
 constexpr int32_t notCalled = INT32_MAX, inCall = INT32_MAX - 1;
 std::atomic<int32_t> steamState{}, steamBegin{notCalled}, steamFirstWait{notCalled};
 std::atomic<uint32_t> steamWaitEntered{}, steamWaitCompleted{}, steamRenderAllowed{};
 PFN_xrBeginSession originalBegin{};
 PFN_xrWaitFrame originalWait{};
+PFN_xrLocateViews originalLocate{};
+std::optional<XrTime> trackedDisplayTime;
 uint64_t steamAttempt{};
 bool steamWarmup{};
 struct FrameDiagnostic {
@@ -133,6 +136,16 @@ XrResult XRAPI_CALL LogSteamWait(XrSession session, const XrFrameWaitInfo* info,
     ++steamWaitCompleted;
     return result;
 }
+
+XrResult XRAPI_CALL ObserveSteamViews(XrSession session, const XrViewLocateInfo* info, XrViewState* state,
+                                    uint32_t capacity, uint32_t* count, XrView* views) {
+    trackedDisplayTime.reset();
+    const auto result = originalLocate(session, info, state, capacity, count, views);
+    constexpr auto position = XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_POSITION_TRACKED_BIT;
+    if (result == XR_SUCCESS && *count == 2 && (state->viewStateFlags & position) == position)
+        trackedDisplayTime = info->displayTime;
+    return result;
+}
 struct InitDiagnostic {
     const char* call{};
     int32_t xr{};
@@ -161,7 +174,7 @@ const char* SessionFailureCall(Stage stage) {
 ActionMailbox actions;
 struct SteamSample {
     float headX{}, relativeX{}, trigger{};
-    uint32_t active{}, moved{}, recentered{}, released{};
+    uint32_t active{}, moved{}, recentered{}, released{}, positionTracked{};
 };
 SteamSample sample{};
 bool headAnchored{}, armed{}, heldTrigger{};
@@ -209,20 +222,23 @@ struct Renderer final : StereoSource {
         const XrVector3f center{(left.x + right.x) / 2, (left.y + right.y) / 2, (left.z + right.z) / 2};
         auto origin = center;
         if (steamXR && !steamWarmup) {
-            if (!headAnchored) { headAnchor = center; headAnchored = true; }
+            const bool tracked = keyed && trackedDisplayTime == keyed->displayTime;
+            trackedDisplayTime.reset();
+            if (tracked && !headAnchored) { headAnchor = center; headAnchored = true; }
             const auto input = actions.active;
             sample.headX = center.x;
-            sample.relativeX = center.x - headAnchor.x;
+            sample.relativeX = headAnchored ? center.x - headAnchor.x : 0.f;
+            sample.positionTracked = tracked;
             const bool same = keyed && ActionMailbox::Same(input.frame, *keyed);
             sample.active = same;
             sample.trigger = same ? input.hands[1].trigger : 0.f;
-            sample.moved |= std::abs(sample.relativeX) >= .05f;
+            sample.moved |= tracked && std::abs(sample.relativeX) >= .05f;
             if (same && sample.trigger < .25f) {
-                armed = true;
+                armed = tracked;
                 if (heldTrigger) sample.released = 1;
                 heldTrigger = false;
             }
-            if (same && armed && !heldTrigger && sample.trigger > .65f) {
+            if (same && tracked && armed && !heldTrigger && sample.trigger > .65f) {
                 heldTrigger = true;
                 armed = false;
                 if (sample.moved) {
@@ -232,8 +248,9 @@ struct Renderer final : StereoSource {
                     sample.relativeX = 0;
                 }
             }
-            if (!same) { armed = false; heldTrigger = false; }
-            origin = headAnchor;
+            if (!same || !tracked) armed = false;
+            if (!same) heldTrigger = false;
+            if (headAnchored) origin = headAnchor;
         }
         const XrVector3f world[] = {{origin.x, origin.y + .13f, origin.z - .6f},
                                     {origin.x, origin.y - .52f, origin.z - 2.4f}};
@@ -392,8 +409,10 @@ bool OpenGraph() {
         auto& dispatch = DirectSimulatorAccess::Dispatch(*instance);
         originalBegin = dispatch.begin;
         originalWait = dispatch.frames.wait;
+        originalLocate = dispatch.frames.locate;
         dispatch.begin = LogSteamBegin;
         dispatch.frames.wait = LogSteamWait;
+        dispatch.frames.locate = ObserveSteamViews;
     }
     if (srp) {
         renderer.width = status.width;
@@ -408,6 +427,7 @@ bool OpenGraph() {
     }
     if (steamXR) DirectSimulatorAccess::AllowRuntimeSharedColorCopy(*instance);
     const auto selectedFormat = DirectSimulatorAccess::Stereo(*instance).format;
+    if (steamXR) steamColorFormat = selectedFormat;
     if (!srp && !renderer.Create(device.Get(), status.width, status.height, selectedFormat))
         return InitRefused("D3D11 eye target creation", XR_SUCCESS, 0, renderer.createResult);
     if (steamXR && !instance->AttachInput(std::make_unique<Actions>(get, ActionMailbox::Receive, &actions,
@@ -430,17 +450,20 @@ bool Poll() {
     return false;
 }
 
+bool RequestExit() {
+    PFN_xrVoidFunction raw{};
+    const auto binding = DirectSimulatorAccess::Stereo(*instance);
+    return binding.session &&
+        (steamXR ? get : Resolve)(DirectSimulatorAccess::Instance(*instance), "xrRequestExitSession", &raw) == XR_SUCCESS &&
+        raw && detail::Function<PFN_xrRequestExitSession>(raw)(binding.session) == XR_SUCCESS;
+}
+
 bool Close(Result& result) {
     if (!instance || jointHeld) return false;
     auto* state = instance->Session();
     if (!state) return false;
-    if (state->state == XR_SESSION_STATE_FOCUSED) {
-        PFN_xrVoidFunction raw{};
-        const auto binding = DirectSimulatorAccess::Stereo(*instance);
-        if (!binding.session || (steamXR ? get : Resolve)(DirectSimulatorAccess::Instance(*instance), "xrRequestExitSession", &raw) != XR_SUCCESS ||
-            !raw || detail::Function<PFN_xrRequestExitSession>(raw)(binding.session) != XR_SUCCESS ||
-            !Poll() || state->state != XR_SESSION_STATE_EXITING) return false;
-    }
+    if (state->state == XR_SESSION_STATE_FOCUSED &&
+        (!RequestExit() || !Poll() || state->state != XR_SESSION_STATE_EXITING)) return false;
     if (observerMode) {
         DirectSimulatorAccess::StopSession(*instance);
         if (state->destroyColor != XR_SUCCESS || state->destroySpace != XR_SUCCESS ||
@@ -461,7 +484,43 @@ bool Close(Result& result) {
 
 Result ScoreFrame(Result result, const StereoReport& frame, uint64_t number);
 
+constexpr int32_t srpAbortFailure = 10, awaitingAbortExit = 6;
+
+void AdvanceAbortExit(Result& result, bool begin) {
+    result.phase = -1;
+    result.drained = 0;
+    const auto* state = instance->Session();
+    if (!state) return;
+    const auto originalGeneration = state->generation;
+    if (!Poll()) return;
+    if ((state->generation && state->generation != originalGeneration) || state->failure || instance->Status().failure)
+        return;
+    if (state->state != XR_SESSION_STATE_EXITING && !DirectSimulatorAccess::Stereo(*instance).session) return;
+    switch (state->state) {
+    case XR_SESSION_STATE_EXITING:
+        (void)Close(result);
+        return;
+    case XR_SESSION_STATE_READY:
+    case XR_SESSION_STATE_SYNCHRONIZED:
+    case XR_SESSION_STATE_VISIBLE:
+    case XR_SESSION_STATE_FOCUSED:
+        if (begin && !RequestExit()) return;
+        break;
+    case XR_SESSION_STATE_STOPPING:
+    case XR_SESSION_STATE_IDLE:
+        break;
+    default:
+        return;
+    }
+    // The next render callback only polls this session. The SRP failure stays latched.
+    result.phase = awaitingAbortExit;
+}
+
 Result Run(Result result) {
+    if (result.phase == awaitingAbortExit) {
+        AdvanceAbortExit(result, false);
+        return result;
+    }
     if (srp && havePrediction) {
         const bool aborted = stopping;
         const auto frame = DirectSimulatorAccess::Finish(*instance, prediction.frame, aborted ? nullptr : &pair);
@@ -469,8 +528,11 @@ Result Run(Result result) {
         const bool wasWarmup = steamWarmup;
         steamWarmup = false;
         if (aborted) {
-            result.failure = 10;
-            if (frame.protocol.outcome == Outcome::Skipped && frame.protocol.end == XR_SUCCESS) (void)Close(result);
+            result.failure = srpAbortFailure;
+            if (frame.protocol.outcome == Outcome::Skipped && frame.protocol.end == XR_SUCCESS) {
+                if (steamXR) AdvanceAbortExit(result, true);
+                else (void)Close(result);
+            }
             return result;
         }
         if (wasWarmup && frame.protocol.outcome == Outcome::Submitted) {
@@ -664,13 +726,14 @@ void __stdcall Render(int id) {
         try { result = Run(result); }
         catch (...) { result.failure = 8; }
         // Try orderly cleanup only when no unresolved observation is held.
-        if (result.failure && !jointHeld && !havePrediction && !pair.left &&
+        if (result.failure && !(steamXR && srp && stopping) && !jointHeld && !havePrediction && !pair.left &&
             instance && !instance->Status().stopped) {
             try { (void)Close(result); }
             catch (...) {}
         }
     }
-    if (result.failure) result.phase = -1;
+    if (result.failure && (result.failure != srpAbortFailure || result.phase != awaitingAbortExit))
+        result.phase = -1;
     std::lock_guard lock(gate);
     published = result;
     running = false;
@@ -731,6 +794,12 @@ DIRECT bool UgevrSteamXRRead(SteamSample* result) {
     if (!steamXR || !result || pending || running) return false;
     *result = sample;
     return true;
+}
+
+DIRECT uint32_t UgevrSteamXRColorFormat() {
+    std::lock_guard lock(gate);
+    if (!steamXR || pending || running) return 0;
+    return static_cast<uint32_t>(steamColorFormat);
 }
 
 DIRECT bool UgevrDirectObservers(uint64_t first, uint32_t firstPid, uint64_t firstCreation,
