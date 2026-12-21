@@ -7,6 +7,31 @@ controller launch remains unavailable for IL2CPP. The witness does not claim
 active URP, D3D11, D3D12, an XR session, retained Unity API callability or
 stereo delivery.
 
+## Retail URP stereo experiment
+
+After the exact Steam copy generates its BepInEx 6 pre.1 wrappers, run
+`BuildStereo.ps1` with the staged game path, a fresh X: output directory,
+the loader Mono framework references and the Roslyn csc.dll path. The build
+reads that copy's generated wrappers and writes a separate three-file
+overlay. It does not start Unity or install the overlay.
+
+The earlier loader witness never reads pipeline state. Its nonce also has
+to be passed explicitly; a BepInEx “Loading” line alone does not show its
+nonce-qualified marker. This experiment has a separate
+`-ugevr-powerwash-pipeline-probe <nonce>` mode that reads the active asset
+from an injected LateUpdate when a real main camera is available. Use
+`-ugevr-powerwash-stereo <nonce>` only with an independently admitted
+private SteamVR simulator, original player Job and isolated saves.
+
+Stereo mode requires actual D3D11 and a typed URP asset with no active
+game XR loader. It renders two detached copies of the base camera,
+requires the exact generated URP begin/end callbacks for each eye, and
+uses the existing D3D11 bridge under the app-key and simulator-serial
+checks. It keeps every eye texture to process exit and stops submission
+after 30 accepted pairs. The probe reports app-side pose, submit and
+bridge-drain evidence. Compositor pixels, HUD, input, overlay cameras
+and clean app exit require separate observations.
+
 ## Candidate loader and evidence
 
 Use the official x64 `BepInEx_UnityIL2CPP_x64_6.0.0-pre.1.zip`, SHA-256

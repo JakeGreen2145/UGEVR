@@ -11,14 +11,19 @@ namespace Ugevr.PowerWash
 
         internal static string ReadProbeNonce(string[] arguments)
         {
-            int index = Array.IndexOf(arguments, OptIn);
+            return ReadNonce(arguments, OptIn);
+        }
+
+        internal static string ReadNonce(string[] arguments, string option)
+        {
+            int index = Array.IndexOf(arguments, option);
             if (index < 0) return null;
-            if (index != Array.LastIndexOf(arguments, OptIn) || index + 1 >= arguments.Length)
-                throw new ArgumentException("PowerWash loader probe requires one nonce.");
+            if (index != Array.LastIndexOf(arguments, option) || index + 1 >= arguments.Length)
+                throw new ArgumentException("PowerWash opt-in requires one nonce.");
             string nonce = arguments[index + 1];
             if (nonce.Length != 32 || Array.Exists(nonce.ToCharArray(), value =>
                 !(value >= '0' && value <= '9' || value >= 'a' && value <= 'f')))
-                throw new ArgumentException("PowerWash loader probe nonce must be 32 lowercase hex digits.");
+                throw new ArgumentException("PowerWash opt-in nonce must be 32 lowercase hex digits.");
             return nonce;
         }
 

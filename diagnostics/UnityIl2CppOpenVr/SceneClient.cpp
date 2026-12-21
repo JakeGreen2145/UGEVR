@@ -6,7 +6,11 @@ namespace {
 vr::IVRSystem* sceneSystem{};
 bool opened{};
 constexpr char serial[] = "unityvr-diagnostic-simulated-hmd-001";
+#ifdef UGEVR_POWERWASH_PLAYER
+constexpr char appKey[] = "system.generated.powerwashsimulator.exe";
+#else
 constexpr char appKey[] = "system.generated.il2cppopenvr.exe";
+#endif
 struct Eye {
     float pose[12];
     float tangents[4];
