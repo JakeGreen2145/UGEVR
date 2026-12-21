@@ -57,6 +57,25 @@ internal static partial class Program
 
     internal sealed class DesktopProfiles : Form
     {
+        readonly record struct SettingDisplayKey(string Name, string Key, string SourceKey);
+
+        static readonly SettingDisplayKey[] LiveSettingKeys = BuildSettingDisplayKeys(ApplyRequirement.Live);
+        static readonly SettingDisplayKey[] RestartSettingKeys = BuildSettingDisplayKeys(ApplyRequirement.Restart);
+
+        static SettingDisplayKey[] BuildSettingDisplayKeys(ApplyRequirement requirement)
+        {
+            var list = new List<SettingDisplayKey>();
+            foreach (var setting in ProfileModel.Settings.Values)
+            {
+                if (setting.Apply == requirement)
+                {
+                    var key = setting.Name.Replace('.', '_');
+                    list.Add(new(setting.Name, key, key + "_source"));
+                }
+            }
+            return list.ToArray();
+        }
+
         const string ConvertedSetting = "OpenXR_ResolutionScale";
         readonly LibraryGame game;
         readonly string build, root;
@@ -135,16 +154,14 @@ internal static partial class Program
                 "Shared profile: " + Display(sharedProfile ?? "absent"),
                 "Personal revision: " + Display(profile["personal_revision"])
             };
-            foreach (var requirement in new[] { ApplyRequirement.Live, ApplyRequirement.Restart })
-            {
-                lines.Add("");
-                lines.Add(requirement == ApplyRequirement.Live ? "Live" : "Requires game restart");
-                foreach (var setting in ProfileModel.Settings.Values.Where(setting => setting.Apply == requirement))
-                {
-                    var key = setting.Name.Replace('.', '_');
-                    lines.Add(Display($"{setting.Name}: {profile[key]} ({profile[key + "_source"]})"));
-                }
-            }
+            lines.Add("");
+            lines.Add("Live");
+            foreach (var item in LiveSettingKeys)
+                lines.Add(Display($"{item.Name}: {profile[item.Key]} ({profile[item.SourceKey]})"));
+            lines.Add("");
+            lines.Add("Requires game restart");
+            foreach (var item in RestartSettingKeys)
+                lines.Add(Display($"{item.Name}: {profile[item.Key]} ({profile[item.SourceKey]})"));
             details.Lines = lines.ToArray();
         }
 
@@ -186,7 +203,11 @@ internal static partial class Program
                 $"Shared profile: {Display(plan["shared_profile"])}", $"Operation: {plan["change"]}",
                 "Shared settings only. Personal overrides remain in effect. Running sessions keep their current values."
             };
-            foreach (var key in plan.Keys.Where(key => key.StartsWith("incoming_", StringComparison.Ordinal)).Order())
+            var incomingKeys = new List<string>();
+            foreach (var key in plan.Keys)
+                if (key.StartsWith("incoming_", StringComparison.Ordinal)) incomingKeys.Add(key);
+            incomingKeys.Sort(StringComparer.Ordinal);
+            foreach (var key in incomingKeys)
             {
                 var name = key["incoming_".Length..];
                 lines.Add(Display($"{name}: {plan["current_" + name]} → {plan[key]} ({plan[name + "_apply"]})"));
@@ -194,8 +215,9 @@ internal static partial class Program
             if (plan["package_schema_version"] == "2")
             {
                 lines.Add("This package can contain executable components. Settings import authorizes no execution.");
-                lines.AddRange(plan.Where(pair => pair.Key.EndsWith("_sha256", StringComparison.Ordinal) ||
-                    pair.Key == "executable_components").Select(pair => Display($"{pair.Key}: {pair.Value}")));
+                foreach (var pair in plan)
+                    if (pair.Key.EndsWith("_sha256", StringComparison.Ordinal) || pair.Key == "executable_components")
+                        lines.Add(Display($"{pair.Key}: {pair.Value}"));
             }
             else if (plan["executable_components"] != "none") throw new IOException("Unexpected executable package contents.");
             details.Lines = lines.ToArray();
