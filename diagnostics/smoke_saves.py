@@ -2,10 +2,12 @@
 import hashlib
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import re
 import shutil
 import stat
+import subprocess
 import sys
 from uuid import uuid4
 
@@ -295,6 +297,172 @@ def disposable_firewatch_preflight(approval_file, approval_sha256):
     return disposable_profile_preflight("firewatch-disposable-profile-preflight", approval_file, approval_sha256)
 
 
+def restore_proof(base, game):
+    """Bind rollback to a pre-launch marker or the retained original controller receipts."""
+    directory(base)
+    prelaunch = base / "save-restore-prelaunch"
+    attempted = base / "save-restore-worker-attempt"
+    markers = [path for path in (prelaunch, attempted) if os.path.lexists(path)]
+    require(len(markers) <= 1, "Contradictory save restore phase")
+    marker = markers[0] if markers else None
+    if marker is not None:
+        info = inspect(marker)
+        require(stat.S_ISREG(info.st_mode) and info.st_size == len(game)
+                and marker.read_bytes() == game.encode("ascii"), "Invalid save restore phase marker")
+    session = base / "session"
+    if marker == prelaunch:
+        require(not os.path.lexists(session) and not os.path.lexists(base / "worker-active"),
+                "Pre-launch save restore conflicts with worker evidence")
+        return None
+
+    require(os.path.lexists(session), "Missing original controller session. Preserve the save journal")
+    directory(session)
+
+    def receipt(path):
+        require(stat.S_ISREG(inspect(path).st_mode) and path.stat().st_size <= 1024 * 1024,
+                "Invalid controller receipt")
+        fields = {}
+        for line in path.read_text(encoding="utf8").splitlines():
+            if not line.strip() or line.startswith("#"):
+                continue
+            key, separator, raw = line.partition(":")
+            require(separator and re.fullmatch(r"[A-Za-z0-9_]+", key) and key not in fields,
+                    "Invalid or duplicate controller receipt field")
+            value = json.loads(raw)
+            require(type(value) is str, "Expected a controller string field")
+            fields[key] = value
+        return fields
+
+    launch = receipt(session / "receipt.yaml")
+    fields = ("run_id", "process_id", "process_start_utc_ticks", "executable", "executable_sha256")
+    require(launch.get("owned_process") == "true" and launch.get("state") == "active"
+            and re.fullmatch(r"[A-Za-z0-9_-]+", launch.get("run_id", ""))
+            and re.fullmatch(r"[0-9a-f]{64}", launch.get("executable_sha256", ""))
+            and re.fullmatch(r"[1-9][0-9]{0,9}", launch.get("process_id", ""))
+            and int(launch["process_id"]) <= 2**31 - 1
+            and re.fullmatch(r"[1-9][0-9]{0,18}", launch.get("process_start_utc_ticks", ""))
+            and int(launch["process_start_utc_ticks"]) <= 3155378975999999999
+            and Path(launch["executable"]) == base / game / (game + ".exe"),
+            "Unverified original player identity")
+    candidates = (session / "stop.txt", base / "timeout-stop.yaml")
+    stopped = [receipt(path) for path in candidates if os.path.lexists(path)]
+    require(stopped and all(
+        stop.get("owned_process") == "true" and stop.get("state") == "stopped"
+        and stop.get("process_alive") == "false" and stop.get("cleanup_complete") == "true"
+        and stop.get("deployment_restored") == "true"
+        and all(stop.get(field) == launch[field] for field in fields)
+        for stop in stopped), "Missing or contradictory exact player exit receipt")
+    return int(launch["process_id"])
+
+
+def system_powershell():
+    import ctypes
+    system = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetSystemDirectoryW(system, len(system))
+    require(0 < length < len(system), "Windows system directory unavailable")
+    return Path(system.value) / "WindowsPowerShell/v1.0/powershell.exe"
+
+
+@contextmanager
+def save_phase_mutex():
+    """Serialize restore with automatic save preparation and worker launch."""
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+    kernel.CreateMutexW.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.ReleaseMutex.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel.CreateMutexW(None, False, r"Local\UGEVR-Smoke-SaveOperation")
+    require(handle, "Save operation mutex unavailable")
+    try:
+        require(kernel.WaitForSingleObject(handle, 0) in (0, 0x80), "A smoke save operation is active or unavailable")
+        try:
+            yield
+        finally:
+            kernel.ReleaseMutex(handle)
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def windows_processes():
+    """Read one system process census without loading PowerShell profiles."""
+    command = (
+        "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+        "$rows=@(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine,"
+        "ExecutablePath,@{Name='CreationTicks';Expression={if ($_.CreationDate) "
+        "{$_.CreationDate.ToUniversalTime().Ticks}}}); "
+        "ConvertTo-Json -InputObject $rows -Compress"
+    )
+    try:
+        result = subprocess.run([system_powershell(), "-NoProfile", "-NonInteractive", "-Command", command],
+                                capture_output=True, timeout=15, check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError("Save restore process scope unavailable") from error
+    return json.loads(result.stdout)
+
+
+def windows_argv(command):
+    import ctypes
+    from ctypes import wintypes
+    shell = ctypes.WinDLL("shell32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    shell.CommandLineToArgvW.argtypes = (wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int))
+    shell.CommandLineToArgvW.restype = ctypes.POINTER(wintypes.LPWSTR)
+    kernel.LocalFree.argtypes = (wintypes.HLOCAL,)
+    kernel.LocalFree.restype = wintypes.HLOCAL
+    count = ctypes.c_int()
+    argv = shell.CommandLineToArgvW(command, ctypes.byref(count))
+    require(argv, "Cannot identify recovery wrapper command")
+    try:
+        return argv[:count.value]
+    finally:
+        kernel.LocalFree(argv)
+
+
+def is_manual_restore_parent(row, own, run, game):
+    """Recognize only the documented manual wrapper which started this restore."""
+    if (row["ProcessId"] != os.getppid() or row["ProcessId"] != own.get("ParentProcessId")
+            or row["Name"].casefold() != "powershell.exe" or not row["CommandLine"]
+            or type(row.get("ExecutablePath")) is not str
+            or Path(row["ExecutablePath"]) != system_powershell()
+            or type(row.get("CreationTicks")) is not int or type(own.get("CreationTicks")) is not int
+            or not 0 < row["CreationTicks"] <= own["CreationTicks"]):
+        return False
+    argv = windows_argv(row["CommandLine"])
+    if (len(argv) != 8 or [argv[1].casefold(), argv[2].casefold()] != ["-noprofile", "-file"]
+            or [token.casefold() for token in argv[4:]] != ["-game", game.casefold(), "-run", run]):
+        return False
+    expected = Path(__file__).resolve().parents[1] / "scripts/Restore-SmokeSaves.ps1"
+    try:
+        return Path(argv[3]).resolve(strict=True) == expected
+    except (OSError, ValueError):
+        return False
+
+
+def require_restore_scope(run, game, player_pid):
+    own_pid = os.getpid()
+    rows = windows_processes()
+    require(type(rows) is list and all(
+        type(row) is dict and type(row.get("ProcessId")) is int
+        and 0 <= row["ProcessId"] <= 2**32 - 1 and type(row.get("Name")) is str and row["Name"]
+        and "CommandLine" in row and (row["CommandLine"] is None or type(row["CommandLine"]) is str)
+        for row in rows) and sum(row["ProcessId"] == own_pid for row in rows) == 1,
+        "Save restore process scope unavailable")
+    own = next(row for row in rows if row["ProcessId"] == own_pid)
+    for row in rows:
+        pid, name, command = row["ProcessId"], row["Name"].casefold(), row["CommandLine"]
+        if pid == own_pid:
+            continue
+        launcher = re.fullmatch(r"(?:python(?:w|[0-9.]*)?|ugevr[.]controller|pwsh|powershell)[.]exe", name)
+        require(pid != player_pid and name not in ("firewatch.exe", "outerwilds.exe")
+                and not (launcher and (not command or run in command.casefold())
+                         and not is_manual_restore_parent(row, own, run, game)),
+                "Save restore process scope occupied or uncertain")
+
+
 def account(game):
     seeds = Path(__file__).absolute().parents[1] / "evidence/world40-originals"
     return SaveIsolation(local_low(), seeds, game)
@@ -306,14 +474,17 @@ def main(action, game, run):
         purpose = action.replace("-disposable-", "-disposable-profile-")
         return disposable_profile_preflight(purpose, game, run)
     require(os.name == "nt" and re.fullmatch("smoke-[0-9a-f]{32}", run), "Invalid smoke owner")
+    require(action in ("preflight", "prepare", "restore") and game in FIXTURES, "Unknown smoke action or title")
+    if action == "restore":
+        with save_phase_mutex():
+            player_pid = restore_proof(Path(__file__).absolute().parents[1] / "evidence" / run, game)
+            require_restore_scope(run, game, player_pid)
+            return account(game).restore(run)
     guard = account(game)
     if action == "preflight":
         guard.preflight()
         return dict(verified=True)
-    if action == "prepare":
-        return guard.prepare(run)
-    require(action == "restore", "Unknown action")
-    return guard.restore(run)
+    return guard.prepare(run)
 
 
 if __name__ == "__main__":

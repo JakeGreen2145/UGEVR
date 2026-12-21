@@ -137,6 +137,7 @@ while not (base/'cancel-worker').exists():
                                          capture_output=True, timeout=100)
         result = self.report()
         self.assertEqual(result["recovery"], "controller stopped")
+        self.assertEqual(json.loads((self.base/"timeout-stop.yaml").read_bytes()), receipt)
         self.assertFalse(result["restored"])
 
     def test_normal_exit_and_invalid_timeout(self):
