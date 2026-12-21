@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 
 namespace Ugevr
 {
@@ -43,6 +44,9 @@ namespace Ugevr
         public const double DefaultReportIntervalSeconds = 5.0;
 
         static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+        static readonly object WriteLock = new object();
+        static long writeGeneration;
+        static int pendingAsyncWrites;
 
         readonly double[] samples;
         readonly double[] scratch;
@@ -176,7 +180,80 @@ namespace Ugevr
                 ",\"total_samples\":" + summary.TotalSamples.ToString(CultureInfo.InvariantCulture) + "}";
         }
 
+        sealed class AsyncWriteWork
+        {
+            public readonly string Path;
+            public readonly FrameTimeSummary Summary;
+            public readonly long Generation;
+            public AsyncWriteWork(string path, FrameTimeSummary summary, long generation)
+            {
+                Path = path;
+                Summary = summary;
+                Generation = generation;
+            }
+        }
+
+        internal static long NextWriteGeneration()
+        {
+            lock (WriteLock) return ++writeGeneration;
+        }
+
+        internal static bool TryWriteIfGeneration(string path, FrameTimeSummary summary, long generation)
+        {
+            lock (WriteLock)
+            {
+                if (generation != writeGeneration) return false;
+                return WriteJsonCore(path, summary);
+            }
+        }
+
+        // Offloads periodic metrics export from the Unity main thread to avoid
+        // synchronous NTFS/AV file-creation stalls (p99 frame-time spikes).
+        public static bool QueueWriteJson(string path, FrameTimeSummary summary)
+        {
+            if (String.IsNullOrEmpty(path)) return false;
+            if (Interlocked.CompareExchange(ref pendingAsyncWrites, 1, 0) != 0) return false;
+            try
+            {
+                long gen = NextWriteGeneration();
+                if (!ThreadPool.QueueUserWorkItem(RunAsyncWrite, new AsyncWriteWork(path, summary, gen)))
+                {
+                    Interlocked.Exchange(ref pendingAsyncWrites, 0);
+                    return false;
+                }
+                return true;
+            }
+            catch
+            {
+                Interlocked.Exchange(ref pendingAsyncWrites, 0);
+                return false;
+            }
+        }
+
+        static void RunAsyncWrite(object state)
+        {
+            try
+            {
+                var work = (AsyncWriteWork)state;
+                TryWriteIfGeneration(work.Path, work.Summary, work.Generation);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref pendingAsyncWrites, 0);
+            }
+        }
+
         public static bool TryWriteJson(string path, FrameTimeSummary summary)
+        {
+            if (String.IsNullOrEmpty(path)) return false;
+            lock (WriteLock)
+            {
+                ++writeGeneration;
+                return WriteJsonCore(path, summary);
+            }
+        }
+
+        static bool WriteJsonCore(string path, FrameTimeSummary summary)
         {
             if (String.IsNullOrEmpty(path)) return false;
             string staging = path + "." + Guid.NewGuid().ToString("N") + ".tmp";

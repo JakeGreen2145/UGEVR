@@ -10,8 +10,8 @@ namespace Ugevr
     {
         static readonly object BoxedTrue = true;
         readonly PropertyInfo current,custom;
-        readonly EventInfo begin,end;
-        readonly Delegate onBegin,onEnd;
+        readonly MethodInfo addBegin,removeBegin,addEnd,removeEnd;
+        readonly object[] beginArg,endArg;
         readonly Type additional;
         readonly MethodInfo copy;
         readonly FieldInfo persistent,dynamicResolution,passthrough,antialiasing;
@@ -19,8 +19,10 @@ namespace Ugevr
         readonly object[] copyArgs=new object[1];
         readonly FieldInfo[] extra;
         readonly Camera[] eyes=new Camera[2];
+        readonly Component[] eyeAdditional=new Component[2];
         readonly RenderTexture[] targets=new RenderTexture[2];
         Camera owner,rendering;
+        Component ownerAdditional;
         TemporalHistory temporal;
         bool usingTaa;
         public bool ResetHistoryOnFrameGap { get; set; }
@@ -36,10 +38,16 @@ namespace Ugevr
                 throw new InvalidOperationException("The HDRP 7 camera route requires Unity 2019.4.31f1.");
             current=typeof(UnityEngine.Rendering.GraphicsSettings).GetProperty("currentRenderPipeline");
             var manager=typeof(Camera).Assembly.GetType("UnityEngine.Rendering.RenderPipelineManager",true);
-            begin=manager.GetEvent("beginCameraRendering");
-            end=manager.GetEvent("endCameraRendering");
-            onBegin=Bind(begin,"Begin");
-            onEnd=Bind(end,"End");
+            var begin=manager.GetEvent("beginCameraRendering");
+            var end=manager.GetEvent("endCameraRendering");
+            var onBegin=Bind(begin,"Begin");
+            var onEnd=Bind(end,"End");
+            addBegin=begin.GetAddMethod();
+            removeBegin=begin.GetRemoveMethod();
+            addEnd=end.GetAddMethod();
+            removeEnd=end.GetRemoveMethod();
+            beginArg=new object[]{onBegin};
+            endArg=new object[]{onEnd};
             additional=Type.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData, Unity.RenderPipelines.HighDefinition.Runtime",true);
             copy=additional.GetMethod("CopyTo",new[]{additional});
             persistent=Field("hasPersistentHistory");
@@ -176,7 +184,7 @@ namespace Ugevr
             {
                 var camera=go.AddComponent<Camera>();
                 camera.enabled=false;
-                go.AddComponent(additional);
+                eyeAdditional[eye]=go.AddComponent(additional);
                 return camera;
             }
             catch { UnityEngine.Object.Destroy(go); throw; }
@@ -189,7 +197,7 @@ namespace Ugevr
             {
                 if(source==null || source.targetTexture==null || !ReferenceEquals(Select(),pipeline))
                     throw new InvalidOperationException("HDRP source, target or pipeline changed.");
-                var data=source.GetComponent(additional);
+                var data=(owner==source && ownerAdditional!=null)?ownerAdditional:source.GetComponent(additional);
                 var mode=data==null?null:antialiasing.GetValue(data);
                 bool taa=Equals(mode,taaMode);
                 if(data==null || (bool)custom.GetValue(data,null) || (bool)dynamicResolution.GetValue(data) ||
@@ -204,6 +212,7 @@ namespace Ugevr
                 usingTaa=taa;
                 if(taa && temporal==null) temporal=new TemporalHistory(additional.Assembly);
                 owner=source;
+                ownerAdditional=data;
                 asset=pipeline;
                 index=eye;
                 targets[eye]=source.targetTexture;
@@ -220,7 +229,7 @@ namespace Ugevr
                 camera.worldToCameraMatrix=view=source.worldToCameraMatrix;
                 camera.projectionMatrix=projection=source.projectionMatrix;
                 camera.ResetCullingMatrix();
-                var hd=camera.GetComponent(additional);
+                var hd=eyeAdditional[eye]!=null?eyeAdditional[eye]:camera.GetComponent(additional);
                 copyArgs[0]=hd;
                 try { copy.Invoke(data,copyArgs); }
                 finally { copyArgs[0]=null; }
@@ -232,14 +241,14 @@ namespace Ugevr
                 persistent.SetValue(hd,BoxedTrue);
                 if(taa && ResetHistoryOnFrameGap) temporal.Prepare(camera,eye);
                 phase=0; changed=false; evidence=sample;
-                begin.AddEventHandler(null,onBegin);
+                addBegin.Invoke(null,beginArg);
                 try
                 {
-                    end.AddEventHandler(null,onEnd);
+                    addEnd.Invoke(null,endArg);
                     try { camera.Render(); }
-                    finally { end.RemoveEventHandler(null,onEnd); }
+                    finally { removeEnd.Invoke(null,endArg); }
                 }
-                finally { begin.RemoveEventHandler(null,onBegin); }
+                finally { removeBegin.Invoke(null,beginArg); }
                 if(changed || phase!=2 || !Matches(camera))
                     throw new InvalidOperationException("HDRP eye camera callbacks missing, nested or changed during render.");
                 if(taa) temporal.Check(camera,eye);
@@ -263,9 +272,10 @@ namespace Ugevr
                     UnityEngine.Object.Destroy(eyes[i].gameObject);
                 }
                 eyes[i]=null;
+                eyeAdditional[i]=null;
                 targets[i]=null;
             }
-            owner=null; asset=null; temporal=null; usingTaa=false;
+            owner=null; ownerAdditional=null; asset=null; temporal=null; usingTaa=false;
         }
     }
 }

@@ -10,8 +10,8 @@ namespace Ugevr
     internal sealed class UniversalCameraPass
     {
         readonly PropertyInfo current;
-        readonly EventInfo begin,end;
-        readonly Delegate onBegin,onEnd;
+        readonly MethodInfo addBegin,removeBegin,addEnd,removeEnd;
+        readonly object[] beginArg,endArg;
         readonly Type additional;
         readonly PropertyInfo renderType,stack,post,clearDepth;
         readonly object baseRenderType,overlayRenderType;
@@ -33,10 +33,16 @@ namespace Ugevr
                 throw new InvalidOperationException("The URP 7 camera route requires Unity 2019.4.31f1.");
             current=typeof(UnityEngine.Rendering.GraphicsSettings).GetProperty("currentRenderPipeline");
             var manager=typeof(Camera).Assembly.GetType("UnityEngine.Rendering.RenderPipelineManager",true);
-            begin=manager.GetEvent("beginCameraRendering");
-            end=manager.GetEvent("endCameraRendering");
-            onBegin=Bind(begin,"Begin");
-            onEnd=Bind(end,"End");
+            var begin=manager.GetEvent("beginCameraRendering");
+            var end=manager.GetEvent("endCameraRendering");
+            var onBegin=Bind(begin,"Begin");
+            var onEnd=Bind(end,"End");
+            addBegin=begin.GetAddMethod();
+            removeBegin=begin.GetRemoveMethod();
+            addEnd=end.GetAddMethod();
+            removeEnd=end.GetRemoveMethod();
+            beginArg=new object[]{onBegin};
+            endArg=new object[]{onEnd};
             additional=Type.GetType("UnityEngine.Rendering.Universal.UniversalAdditionalCameraData, Unity.RenderPipelines.Universal.Runtime",true);
             renderType=additional.GetProperty("renderType");
             stack=additional.GetProperty("cameraStack");
@@ -158,14 +164,14 @@ namespace Ugevr
                 asset=pipeline; camera=selected; target=selected.targetTexture;
                 view=selected.worldToCameraMatrix; projection=selected.projectionMatrix;
                 evidence=sample; changed=false; phase=0;
-                begin.AddEventHandler(null,onBegin);
+                addBegin.Invoke(null,beginArg);
                 try
                 {
-                    end.AddEventHandler(null,onEnd);
+                    addEnd.Invoke(null,endArg);
                     try { camera.Render(); }
-                    finally { end.RemoveEventHandler(null,onEnd); }
+                    finally { removeEnd.Invoke(null,endArg); }
                 }
-                finally { begin.RemoveEventHandler(null,onBegin); }
+                finally { removeBegin.Invoke(null,beginArg); }
                 if(changed || phase!=(child==null?2:4) || !Matches() || !Eligible(selected,child))
                     throw new InvalidOperationException("URP eye camera callbacks missing, nested or changed during render.");
             }

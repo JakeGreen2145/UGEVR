@@ -1290,7 +1290,10 @@ public partial class Injector : BaseUnityPlugin
         if (!frameTimeTracker.TryComputeSummary(out summary, nowTicks)) return;
         Logger.LogInfo(FrameTimeTracker.FormatLogLine(summary));
         if (!String.IsNullOrEmpty(frameTimeMetricsPath))
-            FrameTimeTracker.TryWriteJson(frameTimeMetricsPath, summary);
+        {
+            if (finalReport) FrameTimeTracker.TryWriteJson(frameTimeMetricsPath, summary);
+            else FrameTimeTracker.QueueWriteJson(frameTimeMetricsPath, summary);
+        }
     }
 
     void LateUpdate()
