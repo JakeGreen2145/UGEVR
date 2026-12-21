@@ -18,7 +18,8 @@ python $q inspect ID                                       # Inspect one request
 python $q claim --repo CHECKOUT --worker NAME [--id ID]    # Acquire the single exclusive GPU lease
 python $q complete ID --token TOKEN --result result.json   # Record pass and release lease
 python $q fail ID --token TOKEN --result result.json       # Record failure and release lease
-python $q release ID --reason REASON (--cleanup-verified | --cleanup-receipt PATH) [--token TOKEN]
+python $q release ID --token TOKEN --cleanup-verified --reason REASON [--cleanup-receipt PATH]
+python $q recover ID --attempt N --cleanup-confirmed --reason REASON
 python $q retry ID --reason REASON                         # Requeue a failed/interrupted item
 python $q retire ID --reason REASON                        # Retire a queued item
 python $q verify-gate GATE --commit SHA --evidence PATH

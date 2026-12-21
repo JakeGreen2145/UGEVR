@@ -318,16 +318,13 @@ def execute(state, args):
         lease = state["lease"]
         require(lease and lease["id"] == args.id, "active lease for this request required")
         if command == "release":
-            if getattr(args, "token", None):
-                require(lease["token"] == args.token, "matching lease token required")
-            cleanup_receipt = getattr(args, "cleanup_receipt", None)
-            if cleanup_receipt:
-                evidence([cleanup_receipt])
-            require(args.cleanup_confirmed or bool(cleanup_receipt),
-                    "explicit cleanup confirmation (--cleanup-verified / --cleanup-confirmed or --cleanup-receipt) is required to release a lease")
+            require(lease["token"] == args.token, "matching lease token required")
+            require(args.cleanup_confirmed,
+                    "explicit operator cleanup confirmation (--cleanup-confirmed / --cleanup-verified) is required to release a lease")
             require(nonempty(args.reason), "release reason is required")
             status = "interrupted"
             evidence_paths = list(args.evidence or [])
+            cleanup_receipt = getattr(args, "cleanup_receipt", None)
             if cleanup_receipt and cleanup_receipt not in evidence_paths:
                 evidence_paths.append(cleanup_receipt)
             if evidence_paths:
@@ -387,7 +384,7 @@ def parser():
         command.add_argument("--result", type=Path, required=True)
     release = commands.add_parser("release")
     release.add_argument("id")
-    release.add_argument("--token")
+    release.add_argument("--token", required=True)
     release.add_argument("--cleanup-confirmed", "--cleanup-verified", dest="cleanup_confirmed", action="store_true")
     release.add_argument("--cleanup-receipt")
     release.add_argument("--reason", required=True)
