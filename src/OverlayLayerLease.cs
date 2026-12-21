@@ -6,9 +6,9 @@ namespace Ugevr
 {
     public sealed class OverlayLayerLease : IDisposable
     {
-        sealed class Entry {public GameObject Object;public int Layer;public bool Attempted;}
-        readonly List<Entry> entries=new List<Entry>();
-        readonly Dictionary<int,GameObject> owned=new Dictionary<int,GameObject>();
+        struct Entry {public GameObject Object;public int Layer;public bool Attempted;}
+        readonly List<Entry> entries;
+        readonly Dictionary<int,GameObject> owned;
         readonly List<string> errors=new List<string>();
         readonly int sceneScanLimit;
         readonly OverlayWallTiming timing;
@@ -36,12 +36,18 @@ namespace Ugevr
             else for(int layer=31;layer>=8;--layer)
                 if(inventory.OccupiedCount(layer)==0 && String.IsNullOrEmpty(inventory.Name(layer))) {Layer=layer;break;}
             if(Layer<0) throw new OverlayLayerSelectionException("No unused unnamed scene layer is available for after-effects UI capture.",inventory,requestedLayer);
+            var sized=objects as ICollection<GameObject>;
+            int capacity=sized!=null?Math.Min(sized.Count,8192):0;
+            entries=new List<Entry>(capacity);
+            owned=new Dictionary<int,GameObject>(capacity);
             foreach(GameObject gameObject in objects)
             {
-                if(gameObject==null || owned.ContainsKey(gameObject.GetInstanceID())) continue;
+                if(gameObject==null) continue;
+                int id=gameObject.GetInstanceID();
+                if(owned.ContainsKey(id)) continue;
                 if(entries.Count>=8192) throw new OverlayLayerSelectionException("UI layer selection exceeds 8192 objects; use an explicit profile selection.",inventory,requestedLayer);
                 entries.Add(new Entry {Object=gameObject,Layer=gameObject.layer});
-                owned.Add(gameObject.GetInstanceID(),gameObject);
+                owned.Add(id,gameObject);
             }
         }
         public void Apply()
@@ -49,7 +55,14 @@ namespace Ugevr
             if(disposed) throw new ObjectDisposedException("OverlayLayerLease");
             CheckExclusive("before borrow");
             applied=true;
-            foreach(Entry entry in entries) if(entry.Object!=null) {entry.Attempted=true;entry.Object.layer=Layer;}
+            for(int i=0;i<entries.Count;++i)
+            {
+                var entry=entries[i];
+                if(entry.Object==null) continue;
+                entry.Attempted=true;
+                entries[i]=entry;
+                entry.Object.layer=Layer;
+            }
         }
         public void ValidateExclusive(string stage="validation")
         {
@@ -66,8 +79,9 @@ namespace Ugevr
             int scanned=0;bool complete=false;
             try
             {
-                foreach(GameObject item in objects)
+                for(int i=0;i<objects.Length;++i)
                 {
+                    var item=(GameObject)objects[i];
                     if(scanned>=sceneScanLimit) throw new InvalidOperationException("UI layer validation exceeds the configured "+sceneScanLimit+" GameObject inspection limit. The UI pass was skipped.");
                     ++scanned;
                     // Most objects are on other layers. Avoid scene and identity native getters for them.
@@ -89,8 +103,9 @@ namespace Ugevr
         {
             if(disposed) return;disposed=true;if(!applied) return;
             RecordExclusiveFailure("before layer restoration");
-            foreach(Entry entry in entries)
+            for(int i=0;i<entries.Count;++i)
             {
+                var entry=entries[i];
                 if(!entry.Attempted) continue;
                 if(entry.Object==null) {++DestroyedObjects;continue;}
                 try
