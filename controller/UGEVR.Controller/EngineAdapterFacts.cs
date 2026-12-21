@@ -64,26 +64,57 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
 
     internal static Il2CppPreflight? Describe(List<ArtifactFacts> files)
     {
-        var native = files.SingleOrDefault(a => a.Role == "il2cpp_native_candidate");
-        var metadata = files.SingleOrDefault(a => a.Role == "il2cpp_metadata_candidate");
-        bool host = files.Any(a => a.Path == Host && a.State != "absent");
-        bool partial = !host && files.Any(a => a.State != "absent" &&
-            (a.Role == "interop_wrapper_candidate" ||
-             a.Path.StartsWith("BepInEx/core/Il2CppInterop.", StringComparison.Ordinal)));
+        ArtifactFacts? native = null, metadata = null, interop = null;
+        int interopCount = 0;
+        bool host = false, partialCandidate = false;
+        for (int i = 0; i < files.Count; ++i)
+        {
+            var a = files[i];
+            if (a.Role == "il2cpp_native_candidate")
+            {
+                if (native != null) throw new InvalidOperationException("Sequence contains more than one matching element");
+                native = a;
+            }
+            else if (a.Role == "il2cpp_metadata_candidate")
+            {
+                if (metadata != null) throw new InvalidOperationException("Sequence contains more than one matching element");
+                metadata = a;
+            }
+            else if (a.Role == "interop_wrapper_candidate")
+            {
+                ++interopCount;
+                interop = a;
+            }
+            if (a.State != "absent")
+            {
+                if (a.Path == Host) host = true;
+                if (a.Role == "interop_wrapper_candidate" ||
+                    a.Path.StartsWith("BepInEx/core/Il2CppInterop.", StringComparison.Ordinal))
+                    partialCandidate = true;
+            }
+        }
+        bool partial = !host && partialCandidate;
         if (native is null or { State: "absent" } && metadata is null or { State: "absent" } &&
             !host && !partial) return null;
+        if (interopCount > 1) throw new InvalidOperationException("Sequence contains more than one matching element");
 
+        var byPath = new Dictionary<string, ArtifactFacts>(files.Count, StringComparer.Ordinal);
+        for (int i = 0; i < files.Count; ++i)
+        {
+            var a = files[i];
+            if (ProbeFiles.ContainsKey(a.Path) && !byPath.TryAdd(a.Path, a))
+                throw new InvalidOperationException("Sequence contains more than one matching element");
+        }
         var exports = native?.Pe?.RetainedExportNames ?? [];
         List<string> missing = [], unverified = [];
         foreach (var (path, hash) in ProbeFiles)
         {
-            var file = files.SingleOrDefault(a => a.Path == path);
+            byPath.TryGetValue(path, out var file);
             if (file?.State == "absent") missing.Add(path);
             else if (file?.State != "observed" || file.Sha256 != hash) unverified.Add(path);
         }
-        var surface = files.SingleOrDefault(a => a.Role == "interop_wrapper_candidate")?.Pe?.Managed?.Interop
-            ?? InteropInspection.Unavailable();
-        return new(exports.Contains("il2cpp_domain_get") && exports.Contains("il2cpp_runtime_invoke"),
+        var surface = interop?.Pe?.Managed?.Interop ?? InteropInspection.Unavailable();
+        return new(Array.IndexOf(exports, "il2cpp_domain_get") >= 0 && Array.IndexOf(exports, "il2cpp_runtime_invoke") >= 0,
             metadata?.State ?? "not_inspected", metadata?.Il2CppMetadataVersion, partial,
             missing.ToArray(), unverified.ToArray(), surface.Methods, HostedCapabilities.Describe(surface));
     }
