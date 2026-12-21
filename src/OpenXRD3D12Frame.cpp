@@ -20,9 +20,15 @@ XrResult D3D12Frame::Initialize() {
         reinterpret_cast<XrSwapchainImageBaseHeader*>(table.data()));
     if (result != XR_SUCCESS) return result;
     if (written != count) return XR_ERROR_RUNTIME_FAILURE;
-    for (const auto& image : table)
+    std::vector<XrExtent2Di> extents;
+    extents.reserve(count);
+    for (const auto& image : table) {
         if (!image.texture) return XR_ERROR_RUNTIME_FAILURE;
+        const auto desc = image.texture->GetDesc();
+        extents.push_back({static_cast<int32_t>(desc.Width), static_cast<int32_t>(desc.Height)});
+    }
     images.swap(table);
+    imageExtents.swap(extents);
     return XR_SUCCESS;
 }
 
@@ -118,8 +124,7 @@ bool D3D12Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
     else
         transfer = copy.Copy(eyes.producer, frame.generation, pair);
     if (transfer != d3d12::Result::Queued) return false;
-    const auto desc = target->GetDesc();
-    extent = {static_cast<int32_t>(desc.Width), static_cast<int32_t>(desc.Height)};
+    extent = imageExtents[index];
     return true;
 }
 

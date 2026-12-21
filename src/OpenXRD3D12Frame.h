@@ -79,6 +79,7 @@ private:
     FrameLoop loop;
     d3d12::Transfer copy;
     std::vector<XrSwapchainImageD3D12KHR> images;
+    std::vector<XrExtent2Di> imageExtents;
     std::array<XrView, 2> views{};
     XrExtent2Di extent{};
     D3D12StereoSource* source = nullptr;
