@@ -33,8 +33,8 @@
     "links": {"resource": "repo", "argv": ["@links"], "paths": ["*.md"], "held": false},
     "mount": {"resource": "repo", "argv": ["python", "-B", "tests/CameraMount/run.py"], "paths": ["src/CameraMount.cs", "tests/CameraMount/*"], "held": false},
     "openxr-actions": {"resource": "gpu", "argv": [], "paths": ["diagnostics/UnityOpenXR/Bindings/Program.cs", "diagnostics/UnityOpenXR/Bindings/Selection.csproj", "diagnostics/UnityOpenXR/BuildLocalActionObserver.ps1", "diagnostics/UnityOpenXR/LocalActionObserver.cs", "diagnostics/UnityOpenXR/WestConfirmObserver.cs", "diagnostics/UnityOpenXR/SelectBindings.ps1", "scripts/Build-OpenXRD3D11Host.ps1", "src/Injector.OpenXRActions.cs", "src/OpenXRActionExports.h", "src/OpenXRActionMailbox.h", "src/OpenXRActionRoute.cs", "src/OpenXRActionSelection.cs", "src/OpenXRActions.cpp", "src/OpenXRActions.h", "tests/native/OpenXRActionScript.h"], "held": false},
-    "openxr-depth": {"resource": "gpu", "argv": [], "paths": ["diagnostics/UnityOpenXR/OpenXRScaleProbe.cs"], "held": false},
-    "openxr-scripted-gamma-d3d11": {"resource": "gpu", "argv": [], "paths": [], "held": false},
+    "openxr-depth": {"resource": "gpu", "argv": [], "paths": ["diagnostics/UnityOpenXR/OpenXRScaleProbe.cs", "src/OpenXRD3D11Depth.cs"], "held": false},
+    "openxr-scripted-gamma-d3d11": {"resource": "gpu", "argv": [], "paths": ["diagnostics/UnityOpenXR/OpenXRProbe.cs", "src/OpenXRD3D11Transfer.cpp", "src/OpenXRD3D11Transfer.h"], "held": false},
     "openxr-sleep": {"resource": "gpu", "argv": [], "paths": ["diagnostics/UnityOpenXR/Sleep/OpenXRSleepEyes.cs", "diagnostics/UnityOpenXR/Sleep/ReadSleepEyes.ps1"], "held": false},
     "probe-color-report": {"resource": "repo", "argv": ["python", "-I", "-S", "-B", "tools/pr_readiness/openxr_offline.py", "probe-color-report"], "paths": ["scripts/Read-UnityOpenXRColor.ps1", "scripts/Test-UnityOpenXRColorReport.ps1"], "held": false},
     "sleep-eyes-offline": {"resource": "repo", "argv": ["python", "-I", "-S", "-B", "tools/pr_readiness/openxr_offline.py", "sleep-eyes-offline"], "paths": ["diagnostics/UnityOpenXR/Sleep/OpenXRSleepEyes.cs", "diagnostics/UnityOpenXR/Sleep/ReadSleepEyes.ps1", "diagnostics/UnityOpenXR/Sleep/SleepEyeChecks.cs", "diagnostics/UnityOpenXR/Sleep/TestSleepEyes.ps1"], "held": false},
@@ -73,7 +73,7 @@
     "syntax": {"resource": "repo", "argv": ["@syntax"], "paths": ["*.ps1", "*.csproj", "*.props", "*.json", "*.xml", "tools/*.py", "diagnostics/*.py", "scripts/*.py", "tests/*.py"], "held": false},
     "turning": {"resource": "repo", "argv": ["dotnet", "run", "--project", "tests/Turning", "-p:NuGetAudit=false"], "paths": ["src/TrackingMath.cs", "src/CameraOffset.cs", "sdk/turning/*", "sdk/roomscale/*", "tests/Turning/*"], "held": false},
     "turning-verifier": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "tests.Turning.test_verify"], "paths": ["diagnostics/Turning/*", "tests/Turning/*"], "held": false},
-    "ugui-pointer-visible-d3d11": {"resource": "gpu", "argv": [], "paths": [], "held": false},
+    "ugui-pointer-visible-d3d11": {"resource": "gpu", "argv": [], "paths": ["diagnostics/UguiPointer/BuildPointerGame.cs", "diagnostics/UguiPointer/PointerGame.cs"], "held": false},
     "v5-camera": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "diagnostics.UnityV5Camera.test_receipt"], "paths": ["diagnostics/UnityV5Camera/*", "src/V5StereoCamera.cs"], "held": false},
     "virtual-display-warp": {"resource": "repo", "argv": ["python", "-I", "-S", "-B", "tools/pr_readiness/openxr_offline.py", "virtual-display-warp"], "paths": ["diagnostics/SteamXRVirtualDisplay/CheckSynthetic.py", "diagnostics/SteamXRVirtualDisplay/CheckWarp.py", "diagnostics/SteamXRVirtualDisplay/CompileOnly.cpp", "diagnostics/SteamXRVirtualDisplay/SelectedPresent.h", "diagnostics/SteamXRVirtualDisplay/Staging.h", "diagnostics/SteamXRVirtualDisplay/StandIn.cpp", "diagnostics/SteamXRVirtualDisplay/Test.ps1", "diagnostics/SteamXRVirtualDisplay/Warp.cpp"], "held": false},
     "v5-copy-warp": {"resource": "repo", "argv": ["python", "-I", "-S", "-B", "tools/pr_readiness/openxr_offline.py", "v5-copy-warp"], "paths": ["diagnostics/UnityV5OpenXR/StagedD3D12OpenXR.h", "diagnostics/UnityV5Copy/Copy.cpp", "diagnostics/UnityV5Copy/Copy.h", "diagnostics/UnityV5OpenXR/Checks.cpp", "diagnostics/UnityV5OpenXR/Test.ps1"], "held": false},
@@ -86,19 +86,6 @@
     "v5-transport": {"resource": "repo", "argv": ["python", "-B", "-m", "unittest", "diagnostics.UnityV5Transport.test_receipt"], "paths": ["diagnostics/UnityV5Transport/*"], "held": false},
     "visual-attachment": {"resource": "repo", "argv": ["dotnet", "run", "--project", "tests/VisualAttachment", "-p:NuGetAudit=false"], "paths": ["tests/VisualAttachment/*", "diagnostics/UnityAttachment/*.cs", "src/*VisualAttachment.cs"], "held": false}
   },
-  "historical": {
-    "alternating-eyes-e8f5f08": {"pr": 246, "head": "e8f5f08d467423016ce0daa77fce95e568e13ad2", "test": "alternating-eyes"},
-    "chart-restart-9f559b0": {"pr": 286, "head": "9f559b08adcc8b0f0b11b6370d6403025794300b", "test": "chart-restart"},
-    "firewatch-mono-calibration-e956c17": {"pr": 234, "head": "e956c17aa95074628c3b03d82f0ab5854fdb5a34", "test": "firewatch-mono-calibration"},
-    "head-contact-graphics-dd199f9": {"pr": 245, "head": "dd199f914683a4f89f8061af29945fe66d351fd1", "test": "head-contact-graphics"},
-    "isolated-boot-c25dfda": {"pr": 303, "head": "c25dfda2b623bd8b9c91ec7f6a80874dbad3ba15", "test": "isolated-boot"},
-    "openxr-actions-62d4912": {"pr": 291, "head": "62d4912560d520c89fc1a06c5478f0e57eb9767e", "test": "openxr-actions"},
-    "openxr-depth-71b7ee1": {"pr": 258, "head": "71b7ee12b8fae5f855aded67a58ab3d132fa9ddd", "test": "openxr-depth"},
-    "openxr-scripted-gamma-d3d11-a10e6dc": {"pr": 707, "head": "a10e6dc6cbc3d301003b5559daec0b3845dfed21", "test": "openxr-scripted-gamma-d3d11"},
-    "openxr-depth-b86dd8f": {"pr": 258, "head": "b86dd8f8722d526458644f20ae3fd687dc4fc0d0", "test": "openxr-depth"},
-    "stored-attachment-d3d11-7802262": {"pr": 239, "head": "7802262f162cf9bfadbbb0456e40ced506d1aa2e", "test": "stored-attachment-d3d11"},
-    "ugui-pointer-visible-b07bc9f6": {"pr": 705, "head": "b07bc9f66e118c5a3a83d8a7cb99c7c0691a29c5", "test": "ugui-pointer-visible-d3d11"},
-    "v5-mono-49ab8a9": {"pr": 292, "head": "49ab8a91b942faa059a7a4e475969575dedd1c0b", "test": "v5-mono"}
-  },
+  "historical": {},
   "hosted": []
 }
