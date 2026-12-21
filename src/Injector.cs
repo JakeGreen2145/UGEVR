@@ -262,6 +262,7 @@ public partial class Injector : BaseUnityPlugin
     CameraViewport viewport;
     UniversalCameraPass universal;
     HighDefinitionCameraPass highDefinition;
+    SrpCoordinatorRuntimeHost srpCoordinator;
     ulong submittedPairs;
     readonly SpectatorOutput spectator = new SpectatorOutput();
     BepInEx.Configuration.ConfigEntry<SpectatorEye> desktopEye;
@@ -757,6 +758,23 @@ public partial class Injector : BaseUnityPlugin
                 highDefinition.ResetHistoryOnFrameGap=Config.Bind("Rendering","ResetHdrpHistoryOnFrameGap",false,
                     "Restart HDRP post-processing histories on private TAA cameras after missed Unity frames. Can reduce temporal smoothing and reset exposure.").Value;
             }
+            var srpConfig=SrpCoordinatorConfig.Resolve(
+                Config.Bind("Rendering","EnableSrpCoordinator",false,
+                    "Opt-in unified SRP stereo coordinator (dispatch chokepoint, Post-FX neutralization, shared culling, shadow reuse). Off by default.").Value,
+                Config.Bind("Rendering","SrpNeutralizePostFx",true,
+                    "Neutralize VR-breaking full-screen post-FX while EnableSrpCoordinator is active.").Value,
+                Config.Bind("Rendering","SrpSharedStereoCulling",false,
+                    "Opt-in widened-frustum shared stereo culling while EnableSrpCoordinator is active.").Value,
+                Config.Bind("Rendering","SrpStereoShadowReuse",false,
+                    "Opt-in stereo shadow-pass reuse while EnableSrpCoordinator is active.").Value);
+            if(srpConfig.Enabled)
+            {
+                srpCoordinator=SrpCoordinatorRuntimeHost.CreateForUnity(srpConfig,msg=>Logger.LogWarning(msg));
+                if(universal!=null && srpConfig.NeutralizePostFx)
+                    universal.AllowPostProcessingWhenNeutralized=true;
+                Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx="+srpConfig.NeutralizePostFx+
+                    " sharedCulling="+srpConfig.SharedStereoCulling+" shadowReuse="+srpConfig.StereoShadowReuse);
+            }
             if(singleViewScript!=null)
             {
                 singleViewScript.RequireRoute(game!=null || preset!=null,viewport!=null && viewport.Stacked,
@@ -1240,6 +1258,7 @@ public partial class Injector : BaseUnityPlugin
         ResetDisplayTransitions();
         if (!active || quitting) ClosePoseHost();
         if(highDefinition!=null) highDefinition.Dispose();
+        if(srpCoordinator!=null && (!active || quitting)) { srpCoordinator.Dispose(); srpCoordinator=null; }
         if(outerTaa!=null)
         {
             try { outerTaa.Dispose(); }
@@ -1593,6 +1612,19 @@ public partial class Injector : BaseUnityPlugin
             if(guardedFailure!=null)guardedFailure.Bind(restore.CachedLocalRestoration,overlays);
             optics=new StereoOptics(system);
             var pairPipeline=highDefinition!=null?highDefinition.Select():universal==null?null:universal.Select();
+            var srpPair=default(SrpCoordinatorRuntimeHost.PairLease);
+            if(srpCoordinator!=null && srpCoordinator.Active)
+            {
+                var leftEyePose=TrackingMath.ComposeEye(anchor,head,optics[0].EyeToHead,origin,unitsPerMeter,retainGameTilt);
+                var rightEyePose=TrackingMath.ComposeEye(anchor,head,optics[1].EyeToHead,origin,unitsPerMeter,retainGameTilt);
+                srpPair=srpCoordinator.BeginPair(
+                    Time.frameCount,camera,
+                    leftEyePose,optics[0].Frustum(camera.nearClipPlane,camera.farClipPlane),
+                    rightEyePose,optics[1].Frustum(camera.nearClipPlane,camera.farClipPlane),
+                    QualitySettings.shadowDistance,QualitySettings.shadowCascades,disableOcclusionCulling);
+            }
+            using(srpPair)
+            {
             if(overlays!=null && overlays.DepthSlice && !String.IsNullOrEmpty(fullViewCanvas))
             {
                 for(int i=0;i<2;i++)
@@ -1707,6 +1739,8 @@ public partial class Injector : BaseUnityPlugin
                 using(taa==null?default(StereoTaaHistory.Pass):taa.BeginEye(i,beforeRenderProjection[i]))
                 using(eyeHdr==null?default(EyeHdrOverride.Draw):eyeHdr.Begin(camera))
                 using(var script=singleViewScript==null?default(SingleViewScript.Draw):singleViewScript.Begin(camera))
+                using(var srpEye=srpPair.Active?srpCoordinator.BeginEye(i,camera,Time.frameCount,
+                    QualitySettings.shadowDistance,QualitySettings.shadowCascades,0UL,QualitySettings.shadows!=ShadowQuality.Disable,disableOcclusionCulling):default(SrpCoordinatorRuntimeHost.EyeLease))
                 {
                     if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i);
                     else if(universal!=null && stacked)
@@ -1720,6 +1754,7 @@ public partial class Injector : BaseUnityPlugin
                     else if(i==0 && separateUi && captureAdmission.CaptureBeforeUi && captureOpaqueLeft)
                         RenderWithOpaqueCapture(camera,overlays);
                     else if(overlays!=null) overlays.RenderGameEye(i);else camera.Render();
+                    if(srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
                     if(singleViewScript!=null) script.Verify();
                     if(eyeFarClip!=null)
                     {
@@ -1775,6 +1810,7 @@ public partial class Injector : BaseUnityPlugin
                 }
                 if(rootScope!=null && pairCaptureEnabled) Logger.LogInfo("ROOT_EYE_RESTORED eye="+i);
                 if(cameraPoseDetails!=null)cameraPoseDetails.Observe(i==0?"after_left_render":"after_right_render");
+            }
             }
             if(measurePair) pairTiming.Rendered=Stopwatch.GetTimestamp();
         }
