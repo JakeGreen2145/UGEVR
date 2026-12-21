@@ -261,6 +261,9 @@ namespace Ugevr
         int scannedCameraId;
         int scannedPipelineChangeCount;
         bool hasScannedCamera;
+        readonly int[] scannedHdrpEyeCameraIds = new int[2];
+        readonly int[] scannedHdrpEyePipelineChanges = new int[2];
+        readonly bool[] hasScannedHdrpEyeCamera = new bool[2];
         SrpVolumeScanSummary lastVolumeScan;
         SrpRendererFeatureScanSummary lastRendererFeatureScan;
         SrpHdrpFrameSettingsScanSummary lastHdrpFrameSettingsScan;
@@ -444,6 +447,7 @@ namespace Ugevr
 
             try
             {
+                EnsureEyeHdrpFrameSettingsScanned(eyeIndex, camera);
                 bool occlusion = !disableOcclusionCulling && camera.useOcclusionCulling;
                 int clampedCascades = cascadeCount < 0 ? 0 :
                     (cascadeCount > StereoShadowCascadePlanner.MaxCascades ? StereoShadowCascadePlanner.MaxCascades : cascadeCount);
@@ -711,6 +715,8 @@ namespace Ugevr
             hasScannedCamera = true;
             scannedCameraId = id;
             scannedPipelineChangeCount = pipelineChanges;
+            hasScannedHdrpEyeCamera[0] = false;
+            hasScannedHdrpEyeCamera[1] = false;
             postFx.Clear();
 
             scratchBehaviours.Clear();
@@ -736,9 +742,44 @@ namespace Ugevr
                 : default(SrpHdrpFrameSettingsScanSummary);
         }
 
+        // When HDRP renders via private eye cameras (HighDefinitionCameraPass.eyes[eye])
+        // distinct from the desktop source camera, scan and register the private eye camera's
+        // HDAdditionalCameraData before BeginEye() enters PostFxNeutralizer.BeginScope().
+        void EnsureEyeHdrpFrameSettingsScanned(int eyeIndex, Camera eyeCamera)
+        {
+            if (hdrpFrameSettingsScanner == null || postFx == null || eyeCamera == null)
+                return;
+            if (eyeIndex != 0 && eyeIndex != 1)
+                return;
+            int eyeId = eyeCamera.GetInstanceID();
+            if (hasScannedCamera && eyeId == scannedCameraId)
+                return;
+            int pipelineChanges = coordinator.Chokepoint.PipelineChangeCount;
+            if (hasScannedHdrpEyeCamera[eyeIndex] &&
+                scannedHdrpEyeCameraIds[eyeIndex] == eyeId &&
+                scannedHdrpEyePipelineChanges[eyeIndex] == pipelineChanges)
+                return;
+
+            hasScannedHdrpEyeCamera[eyeIndex] = true;
+            scannedHdrpEyeCameraIds[eyeIndex] = eyeId;
+            scannedHdrpEyePipelineChanges[eyeIndex] = pipelineChanges;
+
+            var eyeScan = hdrpFrameSettingsScanner.ScanAndRegister(eyeCamera, postFx);
+            if (eyeScan.Succeeded && eyeScan.TargetsRegistered > 0)
+            {
+                lastHdrpFrameSettingsScan = new SrpHdrpFrameSettingsScanSummary(
+                    lastHdrpFrameSettingsScan.CamerasInspected + eyeScan.CamerasInspected,
+                    lastHdrpFrameSettingsScan.FieldsInspected + eyeScan.FieldsInspected,
+                    lastHdrpFrameSettingsScan.TargetsRegistered + eyeScan.TargetsRegistered,
+                    true);
+            }
+        }
+
         public void InvalidatePostFxScan()
         {
             hasScannedCamera = false;
+            hasScannedHdrpEyeCamera[0] = false;
+            hasScannedHdrpEyeCamera[1] = false;
             lastVolumeScan = default(SrpVolumeScanSummary);
             lastRendererFeatureScan = default(SrpRendererFeatureScanSummary);
             lastHdrpFrameSettingsScan = default(SrpHdrpFrameSettingsScanSummary);

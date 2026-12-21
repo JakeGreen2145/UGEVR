@@ -232,6 +232,118 @@ static class SrpHdrpFrameSettingsChecks
                       host.TryReadDiagnostics(out faultDiag) && faultDiag.RollbackCount == 1 && faultDiag.FaultCount == 1,
                     "Fault rollback restores all previously cleared HDRP FrameSettings bits cleanly");
             }
+
+            // 6. HighDefinitionCameraPass private eye camera flow:
+            //    BeginPair(sourceCam) -> CopyTo(sourceHdData -> eyeHdData) -> BeginEye(eye, privateEyeCam)
+            //    The actual eye render callback MUST observe suppressed FrameSettings on privateEyeCam,
+            //    and BOTH sourceCam and privateEyeCam must restore cleanly on Dispose!
+            var sourceCam = new Camera { enabled = true, cullingMask = -1, nearClipPlane = 0.05f, farClipPlane = 250f };
+            var privateEyeLeft = new Camera { enabled = false, cullingMask = -1, nearClipPlane = 0.05f, farClipPlane = 250f };
+            var privateEyeRight = new Camera { enabled = false, cullingMask = -1, nearClipPlane = 0.05f, farClipPlane = 250f };
+
+            uint fullHazardBits =
+                (1u << (int)MockFrameSettingsField.LitShaderMode) |
+                (1u << (int)MockFrameSettingsField.MotionBlur) |
+                (1u << (int)MockFrameSettingsField.Vignette) |
+                (1u << (int)MockFrameSettingsField.SSR);
+
+            var sourceHd = new MockHDAdditionalCameraData
+            {
+                customRenderingSettings = true,
+                renderingPathCustomFrameSettings = new MockFrameSettings { Bits = fullHazardBits }
+            };
+            var eyeLeftHd = new MockHDAdditionalCameraData();
+            var eyeRightHd = new MockHDAdditionalCameraData();
+
+            var multiCamScanner = new SrpHdrpFrameSettingsScanner(
+                typeof(MockHDAdditionalCameraData),
+                c => ReferenceEquals(c, sourceCam) ? (object)sourceHd :
+                     ReferenceEquals(c, privateEyeLeft) ? (object)eyeLeftHd :
+                     ReferenceEquals(c, privateEyeRight) ? (object)eyeRightHd : null);
+
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(cfg, targets, null, null, null, null, null, 120, multiCamScanner))
+            {
+                bool leftCallbackSawSuppressed = false;
+                bool rightCallbackSawSuppressed = false;
+
+                using (var pair = host.BeginPair(1, sourceCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    // Simulate HighDefinitionCameraPass.Render() copying source HDAdditionalCameraData -> eyes[0] BEFORE BeginEye()
+                    eyeLeftHd.customRenderingSettings = sourceHd.customRenderingSettings;
+                    eyeLeftHd.renderingPathCustomFrameSettings = sourceHd.renderingPathCustomFrameSettings;
+
+                    using (var l = host.BeginEye(0, privateEyeLeft, 1, 80f, 4, 0UL, true, false))
+                    {
+                        leftCallbackSawSuppressed =
+                            eyeLeftHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.LitShaderMode) &&
+                            !eyeLeftHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.MotionBlur) &&
+                            !eyeLeftHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.Vignette) &&
+                            !eyeLeftHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.SSR);
+                        MockHdrpManager.FireBegin(privateEyeLeft);
+                        l.CommitLeftEyeIfAuthorized();
+                        MockHdrpManager.FireEnd(privateEyeLeft);
+                    }
+                    check(leftCallbackSawSuppressed,
+                        "Private HDRP Left eye camera render callback saw suppressed FrameSettings after CopyTo()");
+                    check(eyeLeftHd.renderingPathCustomFrameSettings.Bits == fullHazardBits &&
+                          sourceHd.renderingPathCustomFrameSettings.Bits == fullHazardBits,
+                        "Both private Left eye camera and source camera restored cleanly after Left EyeLease.Dispose()");
+
+                    // Simulate CopyTo -> eyes[1] BEFORE BeginEye(1)
+                    eyeRightHd.customRenderingSettings = sourceHd.customRenderingSettings;
+                    eyeRightHd.renderingPathCustomFrameSettings = sourceHd.renderingPathCustomFrameSettings;
+
+                    using (var r = host.BeginEye(1, privateEyeRight, 1, 80f, 4, 0UL, true, false))
+                    {
+                        rightCallbackSawSuppressed =
+                            eyeRightHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.LitShaderMode) &&
+                            !eyeRightHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.MotionBlur) &&
+                            !eyeRightHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.SSR);
+                        MockHdrpManager.FireBegin(privateEyeRight);
+                        MockHdrpManager.FireEnd(privateEyeRight);
+                    }
+                    check(rightCallbackSawSuppressed,
+                        "Private HDRP Right eye camera render callback saw suppressed FrameSettings after CopyTo()");
+                    check(eyeRightHd.renderingPathCustomFrameSettings.Bits == fullHazardBits &&
+                          sourceHd.renderingPathCustomFrameSettings.Bits == fullHazardBits,
+                        "Both private Right eye camera and source camera restored cleanly after Right EyeLease.Dispose()");
+                }
+
+                // Warmup + verify 0 B hot-path allocations across 1,000 private-eye HDRP pairs
+                for (int i = 2; i < 12; ++i)
+                {
+                    using (var pair = host.BeginPair(i, sourceCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                    {
+                        eyeLeftHd.renderingPathCustomFrameSettings = sourceHd.renderingPathCustomFrameSettings;
+                        using (var l = host.BeginEye(0, privateEyeLeft, i, 80f, 4, 0UL, true, false)) { l.CommitLeftEyeIfAuthorized(); }
+                        eyeRightHd.renderingPathCustomFrameSettings = sourceHd.renderingPathCustomFrameSettings;
+                        using (var r = host.BeginEye(1, privateEyeRight, i, 80f, 4, 0UL, true, false)) { }
+                    }
+                }
+                long beforePrivate = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 12; i < 1012; ++i)
+                {
+                    using (var pair = host.BeginPair(i, sourceCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                    {
+                        eyeLeftHd.renderingPathCustomFrameSettings = sourceHd.renderingPathCustomFrameSettings;
+                        using (var l = host.BeginEye(0, privateEyeLeft, i, 80f, 4, 0UL, true, false))
+                        {
+                            if (eyeLeftHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.SSR))
+                                throw new InvalidOperationException("Private Left eye SSR not suppressed");
+                            l.CommitLeftEyeIfAuthorized();
+                        }
+                        eyeRightHd.renderingPathCustomFrameSettings = sourceHd.renderingPathCustomFrameSettings;
+                        using (var r = host.BeginEye(1, privateEyeRight, i, 80f, 4, 0UL, true, false))
+                        {
+                            if (eyeRightHd.renderingPathCustomFrameSettings.IsEnabled(MockFrameSettingsField.SSR))
+                                throw new InvalidOperationException("Private Right eye SSR not suppressed");
+                        }
+                    }
+                }
+                long afterPrivate = GC.GetAllocatedBytesForCurrentThread();
+                check(afterPrivate == beforePrivate,
+                    "Expected 0 B allocated across 1,000 private-eye HDRP FrameSettings pairs, got " + (afterPrivate - beforePrivate));
+            }
         }
         finally
         {
