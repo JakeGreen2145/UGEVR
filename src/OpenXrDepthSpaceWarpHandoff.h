@@ -9,10 +9,11 @@
 namespace ugevr::openxr {
 
 struct SpaceWarpConvertOptions {
-    bool flipY = true;          // Unity D3D screen UV (+Y down) -> OpenXR NDC (+Y up)
+    bool flipY = true;             // Unity D3D screen UV (+Y down) -> OpenXR NDC (+Y up)
     bool invertMotionSign = false; // Set true if game stores (prev - curr) instead of (curr - prev)
-    float scaleX = 2.0f;        // UV [0,1] delta -> NDC [-1,1] delta
+    float scaleX = 2.0f;           // UV [0,1] delta -> NDC [-1,1] delta
     float scaleY = 2.0f;
+    float maxDepthDelta = 0.15f;   // Reject disocclusion jumps |currZ - prevZ| > maxDepthDelta -> dz = 0
 };
 
 // Converts Unity 2-channel screen-space motion vectors (RG16F/RG32F/RG16_SNORM)

@@ -15,7 +15,7 @@ struct alignas(16) ConvertParams {
     float hasPrevDepth;
     float invWidth;
     float invHeight;
-    float pad0;
+    float maxDepthDelta;
     float pad1;
 };
 
@@ -29,7 +29,7 @@ cbuffer Params : register(b0) {
     float hasPrevDepth;
     float invWidth;
     float invHeight;
-    float pad0;
+    float maxDepthDelta;
     float pad1;
 };
 
@@ -49,10 +49,18 @@ float4 PS(float4 pos : SV_Position) : SV_Target {
     float dy = mv.y * scaleY;
     float dz = 0.0;
     if (hasPrevDepth > 0.5) {
-        float currZ = currDepthTex.SampleLevel(pointClamp, uv, 0);
-        float2 prevUv = saturate(uv - mv);
-        float prevZ = prevDepthTex.SampleLevel(pointClamp, prevUv, 0);
-        dz = currZ - prevZ;
+        float2 prevUv = uv - mv;
+        // Reject out-of-bounds reprojection instead of clamping to an unrelated border pixel.
+        bool inBounds = (prevUv.x >= 0.0 && prevUv.x <= 1.0 && prevUv.y >= 0.0 && prevUv.y <= 1.0);
+        if (inBounds) {
+            float currZ = currDepthTex.SampleLevel(pointClamp, uv, 0);
+            float prevZ = prevDepthTex.SampleLevel(pointClamp, prevUv, 0);
+            float rawDz = currZ - prevZ;
+            // Reject disocclusion / former-occluder depth discontinuities.
+            if (abs(rawDz) <= maxDepthDelta) {
+                dz = rawDz;
+            }
+        }
     }
     return float4(dx, dy, dz, 0.0);
 }
@@ -187,7 +195,8 @@ bool D3D11SpaceWarpMotionConverter::Convert(
     outDescriptor = {};
     outFrameSkip = true;
     if (!device || !immediateContext || !motionSrc || !currDepth || !destRgba16f) return false;
-    if (!std::isfinite(options.scaleX) || !std::isfinite(options.scaleY)) return false;
+    if (!std::isfinite(options.scaleX) || !std::isfinite(options.scaleY) ||
+        !std::isfinite(options.maxDepthDelta) || options.maxDepthDelta < 0.0f) return false;
     if (!deferred_ && !Initialize(device)) return false;
     if (FAILED(device->GetDeviceRemovedReason())) return false;
 
@@ -260,6 +269,7 @@ bool D3D11SpaceWarpMotionConverter::Convert(
     params.hasPrevDepth = usePrevDepth ? 1.0f : 0.0f;
     params.invWidth = 1.0f / static_cast<float>(dstDesc.Width);
     params.invHeight = 1.0f / static_cast<float>(dstDesc.Height);
+    params.maxDepthDelta = options.maxDepthDelta;
     std::memcpy(mapped.pData, &params, sizeof(params));
     deferred_->Unmap(paramsCb_.Get(), 0);
 
@@ -318,6 +328,21 @@ OpenXrProjectionExtensions::AttachResult OpenXrProjectionExtensions::AttachToVie
     const AttachInput& input) noexcept {
     AttachResult result{};
 
+    // First unlink any nodes previously prepended by THIS helper from each view's
+    // pNext chain, preserving any unrelated third-party extension structs and
+    // preventing cycles or stale extensions when views are reused across frames.
+    for (uint32_t eye = 0; eye < 2; ++eye) {
+        const void* ownedDepth = &depthInfos_[eye];
+        const void* ownedSw = &spaceWarpInfos_[eye];
+        for (int guard = 0; guard < 8 &&
+             (views[eye].next == ownedDepth || views[eye].next == ownedSw); ++guard) {
+            const auto* header = static_cast<const XrBaseInStructure*>(views[eye].next);
+            views[eye].next = header->next;
+        }
+        depthInfos_[eye].next = nullptr;
+        spaceWarpInfos_[eye].next = nullptr;
+    }
+
     bool allDepthOk = input.enableDepthLayer;
     if (allDepthOk) {
         for (uint32_t eye = 0; eye < 2; ++eye) {
@@ -342,7 +367,7 @@ OpenXrProjectionExtensions::AttachResult OpenXrProjectionExtensions::AttachToVie
         }
     }
 
-    // Chain cleanly onto each view's pNext without clobbering any existing tail.
+    // Chain cleanly onto each view's pNext without clobbering any unrelated tail.
     for (uint32_t eye = 0; eye < 2; ++eye) {
         const void* tail = views[eye].next;
         if (allSpaceWarpOk) {
