@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from run_observed import PREFIX, verify
+from diagnostics.UnityDirectSimulator.run_observed import PREFIX, verify
 
 
 class ReplayTest(unittest.TestCase):
