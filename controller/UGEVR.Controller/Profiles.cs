@@ -48,37 +48,64 @@ public static class ProfileModel
 
     public static string Validate(string key, string value)
     {
-        if (value.Any(char.IsControl)) throw new FormatException("Profile values cannot contain control characters.");
+        for (int i = 0; i < value.Length; ++i)
+            if (char.IsControl(value[i])) throw new FormatException("Profile values cannot contain control characters.");
         return Settings.TryGetValue(key, out var setting) ? setting.Validate(value) : throw new FormatException("Unsupported profile setting: " + key);
     }
 
     public static ProfileLayer Parse(string content)
     {
         if (Encoding.UTF8.GetByteCount(content) > 65536) throw new FormatException("Profile settings exceed 64 KiB.");
-        if (content.Any(c => char.IsControl(c) && c is not ('\r' or '\n' or '\t'))) throw new FormatException("Profile text contains unsupported control characters.");
+        for (int i = 0; i < content.Length; ++i)
+        {
+            char c = content[i];
+            if (char.IsControl(c) && c is not ('\r' or '\n' or '\t'))
+                throw new FormatException("Profile text contains unsupported control characters.");
+        }
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         string? section = null; var sections = new HashSet<string>(StringComparer.Ordinal); long revision = 0; bool revisionSeen = false;
-        foreach (var raw in content.TrimStart('\uFEFF').Split('\n'))
+        var remaining = content.AsSpan().TrimStart('\uFEFF');
+        const string revisionPrefix = "# UGEVR profile revision: ";
+        while (true)
         {
-            var line = raw.Trim();
-            const string revisionPrefix = "# UGEVR profile revision: ";
+            int newline = remaining.IndexOf('\n');
+            ReadOnlySpan<char> line;
+            bool last;
+            if (newline >= 0)
+            {
+                line = remaining[..newline].Trim();
+                remaining = remaining[(newline + 1)..];
+                last = false;
+            }
+            else
+            {
+                line = remaining.Trim();
+                last = true;
+            }
+
             if (line.StartsWith(revisionPrefix, StringComparison.Ordinal))
             {
                 if (revisionSeen || !long.TryParse(line[revisionPrefix.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out revision) || revision < 0)
                     throw new FormatException("Invalid or duplicate profile revision.");
-                revisionSeen = true; continue;
+                revisionSeen = true;
             }
-            if (line.Length == 0 || line.StartsWith('#') || line.StartsWith(';')) continue;
-            if (line.StartsWith('[') && line.EndsWith(']'))
+            else if (line.Length != 0 && line[0] != '#' && line[0] != ';')
             {
-                section = line[1..^1];
-                if (section is not ("Tracking" or "Rendering") || !sections.Add(section)) throw new FormatException("Unsupported or duplicate profile section.");
-                continue;
+                if (line[0] == '[' && line[^1] == ']')
+                {
+                    section = line[1..^1].ToString();
+                    if (section is not ("Tracking" or "Rendering") || !sections.Add(section)) throw new FormatException("Unsupported or duplicate profile section.");
+                }
+                else
+                {
+                    var equal = line.IndexOf('=');
+                    if (section == null || equal <= 0) throw new FormatException("Expected [Tracking] or [Rendering] and key=value settings.");
+                    var key = section + "." + line[..equal].Trim().ToString();
+                    if (!values.TryAdd(key, Validate(key, line[(equal + 1)..].Trim().ToString()))) throw new FormatException("Duplicate profile setting: " + key);
+                }
             }
-            var equal = line.IndexOf('=');
-            if (section == null || equal <= 0) throw new FormatException("Expected [Tracking] or [Rendering] and key=value settings.");
-            var key = section + "." + line[..equal].Trim();
-            if (!values.TryAdd(key, Validate(key, line[(equal + 1)..].Trim()))) throw new FormatException("Duplicate profile setting: " + key);
+
+            if (last) break;
         }
         return new(revision, new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(values));
     }
@@ -149,12 +176,13 @@ public sealed class ProfileStore
         if (!File.Exists(file)) return Empty();
         return ProfileModel.Parse(ReadRawText(file));
     }
+    static readonly UTF8Encoding StrictUtf8 = new(false, true);
     internal static string ReadRawText(string file)
     {
         CheckPath(file);
         using var stream = OpenRead(file);
         if (stream.Length > 65536) throw new FormatException("Profile settings exceed 64 KiB.");
-        using var reader = new StreamReader(stream, new UTF8Encoding(false, true), false);
+        using var reader = new StreamReader(stream, StrictUtf8, false);
         return reader.ReadToEnd();
     }
     static FileStream OpenRead(string file)
@@ -196,7 +224,16 @@ public sealed class ProfileStore
         if (build != null && requestedBuild != null && build != requestedBuild) throw new FormatException("Shared profile build changed; revalidation is required.");
         return new() { ["shared_profile"] = profile.ToString("D"), ["build_evidence"] = build == null || requestedBuild == null ? "unverified" : "fingerprint_match_not_runtime_validation" };
     }
-    public static bool ValidHash(string value) => value.Length == 64 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    public static bool ValidHash(string value)
+    {
+        if (value.Length != 64) return false;
+        for (int i = 0; i < 64; ++i)
+        {
+            char c = value[i];
+            if (c is not (>= '0' and <= '9' or >= 'a' and <= 'f')) return false;
+        }
+        return true;
+    }
     public (long Revision, string? Previous, ProfileValue Before, ProfileValue After) PreviewEdit(
         string scope, string key, string? value)
     {

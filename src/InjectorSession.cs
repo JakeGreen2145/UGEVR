@@ -527,7 +527,7 @@ namespace Ugevr
     }
     internal sealed class QuickProfileClient
     {
-        readonly string directory, run;
+        readonly string requestPath, responsePath, run;
         string pending, digest;
         DateTime nextPoll, deadline;
         internal string Status = "REVIEW LIVE";
@@ -538,7 +538,8 @@ namespace Ugevr
 
         internal QuickProfileClient(string directory, string run)
         {
-            this.directory = directory;
+            requestPath = Path.Combine(directory, "quick-profile-request");
+            responsePath = Path.Combine(directory, "quick-profile-response");
             this.run = run;
         }
 
@@ -546,12 +547,11 @@ namespace Ugevr
         {
             if (pending != null || (action == "apply" && !CanApply) || (action == "save" && !CanSave) || (action == "toggle" && !CanToggle)) return;
             var id = Guid.NewGuid().ToString("N");
-            var path = Path.Combine(directory, "quick-profile-request");
-            var temp = path + "." + id;
+            var temp = requestPath + "." + id;
             try
             {
                 File.WriteAllText(temp, run + "|" + id + "|" + action + "|" + (action == "review" ? "-" : digest));
-                File.Move(temp, path);
+                File.Move(temp, requestPath);
                 pending = id;
                 deadline = DateTime.UtcNow.AddSeconds(8);
                 Status = "PENDING";
@@ -569,16 +569,16 @@ namespace Ugevr
 
         internal void Poll()
         {
+            if (pending == null) return;
             var now = DateTime.UtcNow;
-            if (pending == null || now < nextPoll) return;
+            if (now < nextPoll) return;
             nextPoll = now.AddMilliseconds(200);
-            var path = Path.Combine(directory, "quick-profile-response");
             try
             {
-                var info = new FileInfo(path);
+                var info = new FileInfo(responsePath);
                 if (info.Exists && info.Length <= 192 && (info.Attributes & FileAttributes.ReparsePoint) == 0)
                 {
-                    var response = File.ReadAllText(path).Split('|');
+                    var response = File.ReadAllText(responsePath).Split('|');
                     if (response.Length >= 2 && response[0] == pending)
                     {
                         pending = null;
