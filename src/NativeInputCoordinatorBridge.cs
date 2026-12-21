@@ -211,11 +211,11 @@ namespace Ugevr
 
         public void Reset()
         {
-            if (!Available) return;
+            if (!enabled) return;
             try
             {
                 transport.Reset();
-                lastStatus = 0;
+                if (!unavailable) lastStatus = 0;
             }
             catch (DllNotFoundException) { MarkUnavailable(); }
             catch (EntryPointNotFoundException) { MarkUnavailable(); }

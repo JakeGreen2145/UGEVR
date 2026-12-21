@@ -263,6 +263,7 @@ public partial class Injector : BaseUnityPlugin
     UniversalCameraPass universal;
     HighDefinitionCameraPass highDefinition;
     SrpCoordinatorRuntimeHost srpCoordinator;
+    NativeInputRuntimeHost nativeInputHost;
     ulong submittedPairs;
     readonly SpectatorOutput spectator = new SpectatorOutput();
     BepInEx.Configuration.ConfigEntry<SpectatorEye> desktopEye;
@@ -305,6 +306,42 @@ public partial class Injector : BaseUnityPlugin
                 Logger.LogInfo(SrpCoordinatorDiagnostics.FormatLine(diag));
             srpCoordinator.Dispose();
             srpCoordinator = null;
+        }
+    }
+
+    void InitializeNativeInputHost()
+    {
+        if (nativeInputHost != null) return;
+        string configured = Config.Bind("Input", "NativeInputRouting", "disabled",
+            "Opt-in universal native VR input fallback routing (disabled|gamepad|kbm|hybrid). Overridden by UGEVR_NATIVE_INPUT_ROUTING. Off by default.").Value;
+        var routing = NativeInputRoutingConfig.Resolve(configured);
+        if (!routing.Enabled) return;
+        var bridge = new NativeInputCoordinatorBridge(true, null);
+        nativeInputHost = new NativeInputRuntimeHost(
+            routing,
+            bridge,
+            new OpenVrNativeInputControllerSource(),
+            msg => Logger.LogInfo(msg),
+            msg => Logger.LogWarning(msg));
+        nativeInputHost.Start();
+    }
+
+    void TickNativeInputHost()
+    {
+        if (nativeInputHost == null || !nativeInputHost.Active) return;
+        bool vrActiveAndFocused = !quitting && active && runtimeReady && !draining && !tracking.Paused && Application.isFocused;
+        NativeInputSixDofFlags sixDof = NativeInputSixDofFlags.None;
+        if (panelReader != null && PanelRegistrationEligible() && PanelFresh(InputClock()))
+            sixDof |= NativeInputSixDofFlags.UiPointerActive;
+        nativeInputHost.Tick(Time.unscaledDeltaTime, vrActiveAndFocused, sixDof);
+    }
+
+    void ShutdownNativeInputHost(string reason)
+    {
+        if (nativeInputHost != null)
+        {
+            nativeInputHost.Shutdown(reason);
+            nativeInputHost = null;
         }
     }
 
@@ -795,6 +832,7 @@ public partial class Injector : BaseUnityPlugin
                     "Restart HDRP post-processing histories on private TAA cameras after missed Unity frames. Can reduce temporal smoothing and reset exposure.").Value;
             }
             InitializeSrpCoordinator();
+            InitializeNativeInputHost();
             if(highDefinition!=null) highDefinition.CoordinatorHost=srpCoordinator;
             if(singleViewScript!=null)
             {
@@ -956,6 +994,7 @@ public partial class Injector : BaseUnityPlugin
         TickRewiredDiagnostic(cameraLost);
         TickRewiredSourceObservation();
         TickRewiredPairSourceObservation();
+        TickNativeInputHost();
         Publish(cameraLost);
     }
 
@@ -2266,6 +2305,7 @@ public partial class Injector : BaseUnityPlugin
         active=false; renderActivity.Interrupt(); poseCommands.CancelShortcut(); RestoreBackground();
         CancelGamepadDiagnostic("vr_failure",true);
         CancelRewiredDiagnostic("vr_failure");
+        ShutdownNativeInputHost("vr_failure");
         try { BeginDrain(); } catch (Exception drainError) { Logger.LogError("Drain failed: "+drainError.Message); }
         Publish(true);
     }
@@ -2302,6 +2342,7 @@ public partial class Injector : BaseUnityPlugin
     {
         // Awake already started the initial epoch. Never initialize OpenVR twice.
         if(!callbacks.Resume()) return;
+        InitializeNativeInputHost();
         if(runtimeReady) StartCoroutine(EndFrames(callbacks.Epoch));
         Publish(true);
     }
@@ -2321,6 +2362,7 @@ public partial class Injector : BaseUnityPlugin
         catch(Exception error) { Fail(error); }
         CancelGamepadDiagnostic("component_disabled");
         CancelRewiredDiagnostic("component_disabled");
+        ShutdownNativeInputHost("component_disabled");
         if(rewiredSourceObservation!=null)
             rewiredSourceObservation.Cancel("component_disabled",DateTime.UtcNow,Stopwatch.GetTimestamp());
         if(rewiredPairSourceObservation!=null)
@@ -2350,6 +2392,7 @@ public partial class Injector : BaseUnityPlugin
         if(session!=null && session.Available) Application.logMessageReceived-=OnUnityLog;
         CancelGamepadDiagnostic("game_lifecycle_end");
         CancelRewiredDiagnostic("game_lifecycle_end");
+        ShutdownNativeInputHost("game_lifecycle_end");
         if(cameraPoseCaptureRequests!=null) {cameraPoseCaptureRequests.Dispose();cameraPoseCaptureRequests=null;}
         if(rewiredSourceObservation!=null) {rewiredSourceObservation.Cancel("game_lifecycle_end",DateTime.UtcNow,Stopwatch.GetTimestamp());rewiredSourceObservation=null;}
         if(rewiredPairSourceObservation!=null) {rewiredPairSourceObservation.Cancel("game_lifecycle_end",DateTime.UtcNow,Stopwatch.GetTimestamp());rewiredPairSourceObservation=null;}

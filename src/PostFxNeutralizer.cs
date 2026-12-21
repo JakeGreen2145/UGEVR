@@ -31,7 +31,15 @@ namespace Ugevr
         VolumeComponent = 1,
         BehaviourComponent = 2,
         RendererFeature = 3,
-        ShaderMaterial = 4
+        ShaderMaterial = 4,
+        HdrpFrameSettings = 5
+    }
+
+    // Marker interface for HDRP FrameSettings field toggle adapters so PostFxAccessorCache
+    // classifies them as PostFxTargetKind.HdrpFrameSettings with zero-alloc delegate access.
+    public interface IHdrpFrameSettingsToggleTarget
+    {
+        bool active { get; set; }
     }
 
     // Pipeline-agnostic handle for neutralizing full-screen post-FX material float parameters.
@@ -287,6 +295,15 @@ namespace Ugevr
 
         static ToggleAccessor BindType(Type type)
         {
+            // 0. HDRP FrameSettings toggle adapter: zero-alloc interface dispatch
+            if (typeof(IHdrpFrameSettingsToggleTarget).IsAssignableFrom(type))
+            {
+                return new ToggleAccessor(
+                    PostFxTargetKind.HdrpFrameSettings,
+                    target => ((IHdrpFrameSettingsToggleTarget)target).active,
+                    (target, value) => ((IHdrpFrameSettingsToggleTarget)target).active = value);
+            }
+
             // 1. ScriptableRendererFeature style: bool isActive property + SetActive(bool) method
             var isActiveProp = type.GetProperty("isActive", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
             var setActiveMethod = type.GetMethod("SetActive", BindingFlags.Instance | BindingFlags.Public, null, new[] { typeof(bool) }, null);
@@ -698,6 +715,30 @@ namespace Ugevr
                 throw new InvalidOperationException("Cannot clear PostFxNeutralizer while a scope is active.");
             toggles.Clear();
             materialParams.Clear();
+        }
+
+        public int RemoveTargetsByKind(PostFxTargetKind kind)
+        {
+            if (inScope)
+                throw new InvalidOperationException("Cannot remove targets from PostFxNeutralizer while a scope is active.");
+            if (kind == PostFxTargetKind.ShaderMaterial)
+            {
+                int removedMat = materialParams.Count;
+                materialParams.Clear();
+                return removedMat;
+            }
+
+            int removed = 0;
+            for (int i = toggles.Count - 1; i >= 0; --i)
+            {
+                var acc = toggles[i].Accessor;
+                if (acc != null && acc.Kind == kind)
+                {
+                    toggles.RemoveAt(i);
+                    ++removed;
+                }
+            }
+            return removed;
         }
 
         public Scope BeginScope()
