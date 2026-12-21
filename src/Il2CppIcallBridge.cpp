@@ -3,6 +3,7 @@
 
 #include "Il2CppIcallBridge.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -1276,24 +1277,53 @@ Il2CppStatus Il2CppIcallBridge::TextureGetHeight(void* texture, int32_t* outHeig
 
 namespace {
 
+constexpr uint32_t kExclusiveBit = 0x80000000u;
+constexpr uint32_t kActiveMask = 0x7FFFFFFFu;
+
 std::mutex g_gate;
 ugevr::Il2CppIcallBridge g_bridge;
-uint32_t g_activeCalls = 0;
+// Bit 31: exclusive lifecycle mutation (Bind/Drain) active under g_gate.
+// Bits 0..30: active InvokeGuarded call count (lock-free on steady-state hot path).
+std::atomic<uint32_t> g_callState{0};
 
 template <typename Fn>
 Il2CppStatus InvokeGuarded(Fn&& fn) {
-    {
-        std::lock_guard<std::mutex> lock(g_gate);
-        ++g_activeCalls;
+    uint32_t state = g_callState.load(std::memory_order_relaxed);
+    for (;;) {
+        if ((state & kExclusiveBit) != 0) {
+            std::lock_guard<std::mutex> lock(g_gate);
+            state = g_callState.load(std::memory_order_acquire);
+            continue;
+        }
+        if ((state & kActiveMask) == kActiveMask) {
+            return Il2CppBusy;
+        }
+        if (g_callState.compare_exchange_weak(
+                state, state + 1u, std::memory_order_acquire, std::memory_order_relaxed)) {
+            break;
+        }
     }
     struct Release {
         ~Release() {
-            std::lock_guard<std::mutex> lock(g_gate);
-            --g_activeCalls;
+            g_callState.fetch_sub(1u, std::memory_order_release);
         }
     } release;
     return fn(g_bridge);
 }
+
+struct ExclusiveLifecycleGuard {
+    bool acquired = false;
+    ExclusiveLifecycleGuard() {
+        uint32_t expected = 0;
+        acquired = g_callState.compare_exchange_strong(
+            expected, kExclusiveBit, std::memory_order_acq_rel, std::memory_order_acquire);
+    }
+    ~ExclusiveLifecycleGuard() {
+        if (acquired) {
+            g_callState.store(0u, std::memory_order_release);
+        }
+    }
+};
 
 } // namespace
 
@@ -1314,7 +1344,8 @@ UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppBindModule(
     Il2CppMarshalObjectFn marshalObject,
     void* marshallUser) {
     std::lock_guard<std::mutex> lock(g_gate);
-    if (g_activeCalls != 0) return Il2CppBusy;
+    ExclusiveLifecycleGuard exclusive;
+    if (!exclusive.acquired) return Il2CppBusy;
     return g_bridge.BindFromModule(
         gameAssemblyModule, unityVersionOverride, fallbacks,
         unmarshallObject, marshalObject, marshallUser);
@@ -1326,13 +1357,15 @@ UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppBindExports(
     const Il2CppFallbackTable* fallbacks) {
     if (!exports) return Il2CppInvalidArgument;
     std::lock_guard<std::mutex> lock(g_gate);
-    if (g_activeCalls != 0) return Il2CppBusy;
+    ExclusiveLifecycleGuard exclusive;
+    if (!exclusive.acquired) return Il2CppBusy;
     return g_bridge.BindWithExports(*exports, unityVersionOverride, fallbacks);
 }
 
 UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppDrain() {
     std::lock_guard<std::mutex> lock(g_gate);
-    if (g_activeCalls != 0) return Il2CppBusy;
+    ExclusiveLifecycleGuard exclusive;
+    if (!exclusive.acquired) return Il2CppBusy;
     return g_bridge.Drain();
 }
 
