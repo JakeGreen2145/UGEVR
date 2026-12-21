@@ -608,11 +608,13 @@ def validate_build(launch, build_packet, build, package, player):
             file_sha(inputs) == package["inputs"] and file_sha(editor_log) == package["editorLog"] and
             editor["argv"][-2:] == ["-logFile", str(editor_log)],
             "Player package does not match the approved build-only packet")
+    drains = [editor[key] for key in ("naturalDrainSeconds", "drainSeconds") if key in editor]
     final = build["job_final"]
-    require(build["schema"] == "ugevr.job_phase_receipt.v1" and build["argv"] == editor["argv"] and
+    require(drains and all(seconds == 630 for seconds in drains) and
+            build["schema"] == "ugevr.job_phase_receipt.v1" and build["argv"] == editor["argv"] and
             build["root_image"] == editor["argv"][0] and build["cwd"] == editor["cwd"] == str(project) and
             build["timeout_seconds"] == editor["rootSeconds"] == 1800 and
-            build["drain_grace_seconds"] == editor["naturalDrainSeconds"] == 630 and
+            build["drain_grace_seconds"] == 630 and
             type(build["exit_code"]) is int and build["exit_code"] == 0 and
             type(build["root_pid"]) is int and build["root_pid"] > 0 and
             all(build[key] is True for key in ("root_in_private_job", "drained_cleanly", "clean_pass")) and

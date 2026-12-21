@@ -61,7 +61,7 @@ class BuildBindingTest(unittest.TestCase):
         log = Path("X:/stage-audit/editor.log")
         player = project / "Player/D3D12OpenVRFixture.exe"
         editor = dict(cwd=str(project), argv=["Unity.exe", "-logFile", str(log)],
-                      rootSeconds=1800, naturalDrainSeconds=630)
+                      rootSeconds=1800, drainSeconds=630)
         packet = dict(editor=editor, source="source")
         launch = dict(buildInputs=str(project / "build-inputs.json"), editorLog=str(log))
         package = dict(source="source", inputs="a" * 64, editorLog="a" * 64)
@@ -78,6 +78,9 @@ class BuildBindingTest(unittest.TestCase):
                 single_scene.validate_build(dict(launch, editorLog="X:/unbound.log"), packet, job, package, player)
             with self.assertRaisesRegex(RuntimeError, "natural completion"):
                 single_scene.validate_build(launch, packet, dict(job, clean_pass=False), package, player)
+            with self.assertRaisesRegex(RuntimeError, "natural completion"):
+                conflicting = dict(packet, editor=dict(editor, naturalDrainSeconds=1))
+                single_scene.validate_build(launch, conflicting, job, package, player)
 
 
 class CapturePolicyTest(unittest.TestCase):
