@@ -406,6 +406,15 @@ namespace Ugevr
             return activeShadowToken;
         }
 
+        public void RevertRightEyeReuse()
+        {
+            if (!rightReused) return;
+            rightReused = false;
+            if (ShadowPassesSaved > 0) ShadowPassesSaved--;
+            FallbackCount++;
+            LastFallbackReason = "shadow_handoff_rejected";
+        }
+
         public void EndStereoPair()
         {
             if (eyeScopeActive)
