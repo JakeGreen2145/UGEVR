@@ -4,6 +4,12 @@ namespace UGEVR.Frontend;
 
 internal static class DesktopLaunchReview
 {
+    internal static IReadOnlyList<(string Name, string Help)> UnavailableComfort { get; } =
+    [
+        ("Turning mode", "Smooth or snap turning requires a game adapter that owns the local turn input."),
+        ("Movement reference", "Head- or hand-relative movement requires a game adapter that owns the local movement input.")
+    ];
+
     internal static string[] Arguments(LibraryGame game, string directory, string root) =>
         ["--exe", game.Executable, "--session-dir", directory, "--prepared", "true",
          "--game-id", game.GameId, "--storage-root", root, "--wait-for-render", "true"];
