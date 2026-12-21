@@ -2,15 +2,22 @@
 
 Use the installed Matt Pocock skills for wayfinding and specification work. Do not install or invoke the TDD skill. Write sound code and run meaningful checks appropriate to each change.
 
-### PR review and validation
+### Lean 4-Step PR & Validation Pipeline
 
-Be maximally action-oriented: ship real code and real tests, not meta-paperwork or routing-only PRs.
+Prefer basic deterministic scripts and GitHub PR checks over multi-agent turns. Zero bureaucracy.
 
-- **Repo-only PRs**: run the applicable repository checks, open the PR, and hand it directly to an independent reviewer. No queue, lease, or routing PR required.
-- **GPU / runtime PRs**: run offline checks yourself, then submit the GPU test directly through `tools/validation_queue/validation_queue.py submit` (single exclusive GPU lease).
-- **Real safety rails**: preserve disposable saves + save restoration, clean game copies, Win32 Job Object process cleanup, and GitHub's two required checks (`UGEVR / readiness` and `UGEVR / independent review`).
+1. **Implement:** Code on a clean feature branch from `origin/main`. Run Unity/IL2CPP and `.NET` builds on the coding lane — never on `GPU Singleton`.
+2. **Auto-check & PR:** Run `python tools/check_and_pr.py --open-pr --comment-pr` to run changed-file offline checks and open/update the GitHub PR with the exact check summary attached.
+3. **Self-verifying GPU run (runtime/GPU PRs only):** Run ONE command via `python tools/gpu_run.py` (wrapping `tools/validation_queue/validation_queue.py`) and post the single compact result block to the PR (`--comment-pr`). All safety rails are enforced in code — no second-agent verification or disposition handoffs.
+4. **Review & Merge:** ONE independent GitHub PR review by `Reviewer`, then direct `gh pr merge` (with GitHub's required checks `UGEVR / readiness` and `UGEVR / independent review`).
 
-Follow [PR readiness and validation](docs/agents/pr-validation.md) for the exact workflow.
+**Explicitly forbidden:**
+- SHA-pinned activation manifests or per-PR routing tables
+- "Sole independent disposition writer" roles
+- Multi-agent offline concurrence chains for diagnostics (e.g. `GPU Singleton -> Reviewer -> UI -> Reviewer`)
+- Standalone doc/preflight/routing-only PRs
+
+Follow [PR readiness and validation](docs/agents/pr-validation.md) for details and exact CLI usage.
 
 ### Issue tracker
 

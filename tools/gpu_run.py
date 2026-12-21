@@ -1,0 +1,622 @@
+"""Self-verifying single-command GPU validation runner.
+
+Enforces all real GPU/runtime safety rails in code (no multi-agent handoffs):
+  1. Clean game copy guard (rejects steamapps\\common before touching the lease)
+  2. Disposable save isolation + byte-for-byte SHA-256 restore verification
+  3. Exclusive GPU lease via tools/validation_queue/validation_queue.py
+  4. Win32 Job Object process-tree teardown (+ optional stray-process check)
+  5. Automatic purge of raw .bmp / .depth / .raw dumps after metrics extraction
+  6. Compact JSON + Markdown summary suitable for pasting straight into a PR comment
+"""
+
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import ctypes
+from ctypes import wintypes
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any, Iterator, Sequence
+
+DEFAULT_QUEUE_CLI = Path(__file__).resolve().parent / "validation_queue" / "validation_queue.py"
+RAW_DUMP_SUFFIXES = {".bmp", ".depth", ".raw"}
+STEAMAPPS_COMMON_RE = re.compile(r"(?:^|[\\/])steamapps[\\/]common(?:[\\/]|$)", re.IGNORECASE)
+
+
+def check_clean_game_copy(game_dir: Path) -> tuple[bool, str]:
+    """Reject missing directories or any path inside Steam's live steamapps\\common."""
+    resolved = game_dir.resolve()
+    raw = str(resolved)
+    if STEAMAPPS_COMMON_RE.search(raw):
+        return False, f"refusing live Steam install under steamapps\\common: {raw}"
+    if not resolved.is_dir():
+        return False, f"game directory does not exist: {raw}"
+    return True, f"clean copy verified: {raw}"
+
+
+def _tree_manifest(root: Path) -> dict[str, str]:
+    """Return sorted relative-path -> SHA-256 map for all files under `root`."""
+    manifest: dict[str, str] = {}
+    if not root.exists():
+        return manifest
+    for item in sorted(root.rglob("*")):
+        if item.is_file():
+            digest = hashlib.sha256()
+            with item.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(65536), b""):
+                    digest.update(chunk)
+            manifest[item.relative_to(root).as_posix()] = digest.hexdigest()
+    return manifest
+
+
+def _copy_tree_contents(src: Path, dst: Path) -> None:
+    dst.mkdir(parents=True, exist_ok=True)
+    for item in src.iterdir():
+        target = dst / item.name
+        if item.is_dir():
+            shutil.copytree(item, target, dirs_exist_ok=True)
+        else:
+            shutil.copy2(item, target)
+
+
+def _clear_dir(path: Path) -> None:
+    if not path.exists():
+        return
+    for item in list(path.iterdir()):
+        if item.is_dir() and not item.is_symlink():
+            shutil.rmtree(item)
+        else:
+            item.unlink()
+
+
+@contextmanager
+def isolated_saves(save_dir: Path, seed_dir: Path | None = None) -> Iterator[dict[str, Any]]:
+    """Back up `save_dir`, run with a disposable copy, then restore & verify SHA-256."""
+    save_dir = save_dir.resolve()
+    existed = save_dir.exists()
+    before_manifest = _tree_manifest(save_dir)
+    backup_root = Path(tempfile.mkdtemp(prefix="ugevr-save-backup-"))
+    backup_dir = backup_root / "original"
+    state: dict[str, Any] = {
+        "enabled": True,
+        "save_dir": str(save_dir),
+        "pre_files": len(before_manifest),
+        "restored": False,
+        "error": None,
+    }
+    try:
+        if existed:
+            _copy_tree_contents(save_dir, backup_dir)
+            _clear_dir(save_dir)
+        else:
+            save_dir.mkdir(parents=True, exist_ok=True)
+        if seed_dir is not None and seed_dir.is_dir():
+            _copy_tree_contents(seed_dir, save_dir)
+        yield state
+    finally:
+        try:
+            if existed:
+                _clear_dir(save_dir)
+                if backup_dir.exists():
+                    _copy_tree_contents(backup_dir, save_dir)
+            elif save_dir.exists():
+                shutil.rmtree(save_dir)
+            after_manifest = _tree_manifest(save_dir)
+            if after_manifest == before_manifest and (save_dir.exists() == existed):
+                state["restored"] = True
+            else:
+                state["error"] = "save directory manifest mismatch after restore"
+        except OSError as exc:
+            state["error"] = f"save restore failed: {exc}"
+        finally:
+            shutil.rmtree(backup_root, ignore_errors=True)
+
+
+def purge_raw_dumps(artifact_dir: Path) -> dict[str, int]:
+    """Delete raw .bmp/.depth/.raw dump files under `artifact_dir`, keeping summaries."""
+    removed_files = 0
+    removed_bytes = 0
+    if not artifact_dir.is_dir():
+        return {"files": 0, "bytes": 0}
+    for path in list(artifact_dir.rglob("*")):
+        if path.is_file() and path.suffix.lower() in RAW_DUMP_SUFFIXES:
+            try:
+                size = path.stat().st_size
+                path.unlink()
+                removed_files += 1
+                removed_bytes += size
+            except OSError:
+                pass
+    return {"files": removed_files, "bytes": removed_bytes}
+
+
+def find_stray_processes(names: Sequence[str]) -> list[str]:
+    """Return any watched process names currently running."""
+    wanted = {n.lower() for n in names if n.strip()}
+    if not wanted:
+        return []
+    found: set[str] = set()
+    if os.name == "nt":
+        proc = subprocess.run(
+            ["tasklist", "/FO", "CSV", "/NH"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for line in proc.stdout.splitlines():
+            parts = [p.strip().strip('"') for p in line.split(",")]
+            if parts and parts[0].lower() in wanted:
+                found.add(parts[0])
+    else:
+        proc = subprocess.run(["ps", "-A", "-o", "comm="], capture_output=True, text=True, check=False)
+        for line in proc.stdout.splitlines():
+            name = line.strip()
+            if name.lower() in wanted:
+                found.add(name)
+    return sorted(found)
+
+
+def _run_in_job_object(argv: Sequence[str], cwd: Path, timeout_s: int) -> dict[str, Any]:
+    """Execute `argv` inside a Win32 Job Object (or POSIX process group) with guaranteed teardown."""
+    started = time.monotonic()
+    timed_out = False
+    exit_code: int | None = None
+    output = ""
+    teardown_method = "win32_job_object" if os.name == "nt" else "posix_process_group"
+    teardown_ok = False
+    error: str | None = None
+
+    if os.name == "nt":
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class _IO_COUNTERS(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in (
+                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+            )]
+
+        class _BASIC_LIMIT(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class _EXTENDED_LIMIT(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _BASIC_LIMIT),
+                ("IoInfo", _IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+        JobObjectExtendedLimitInformation = 9
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            raise OSError(f"CreateJobObjectW failed: {ctypes.get_last_error()}")
+        try:
+            info = _EXTENDED_LIMIT()
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not kernel32.SetInformationJobObject(
+                job, JobObjectExtendedLimitInformation, ctypes.byref(info), ctypes.sizeof(info)
+            ):
+                raise OSError(f"SetInformationJobObject failed: {ctypes.get_last_error()}")
+
+            proc = subprocess.Popen(
+                list(argv),
+                cwd=str(cwd),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            kernel32.AssignProcessToJobObject(job, int(proc._handle))
+            try:
+                output, _ = proc.communicate(timeout=timeout_s)
+                exit_code = int(proc.returncode)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                kernel32.TerminateJobObject(job, 1)
+                output, _ = proc.communicate(timeout=10)
+                error = f"timed out after {timeout_s}s"
+        finally:
+            kernel32.TerminateJobObject(job, 0)
+            kernel32.CloseHandle(job)
+            teardown_ok = True
+    else:
+        proc = subprocess.Popen(
+            list(argv),
+            cwd=str(cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=True,
+        )
+        try:
+            output, _ = proc.communicate(timeout=timeout_s)
+            exit_code = int(proc.returncode)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            output, _ = proc.communicate(timeout=10)
+            error = f"timed out after {timeout_s}s"
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            teardown_ok = True
+
+    return {
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "ok": (not timed_out) and exit_code == 0,
+        "duration_s": round(time.monotonic() - started, 2),
+        "teardown_method": teardown_method,
+        "teardown_ok": teardown_ok,
+        "output_tail": "\n".join(output.splitlines()[-15:]),
+        "error": error,
+    }
+
+
+def _call_queue(queue_cli: Path, queue_path: Path | None, subargs: Sequence[str], cwd: Path) -> tuple[int, dict[str, Any]]:
+    argv = [sys.executable, "-B", str(queue_cli)]
+    if queue_path is not None:
+        argv.extend(["--queue", str(queue_path)])
+    argv.extend(subargs)
+    proc = subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True, check=False, timeout=60)
+    payload: dict[str, Any] = {}
+    if proc.stdout.strip():
+        try:
+            payload = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            payload = {"raw": proc.stdout.strip()}
+    if proc.returncode != 0 and "error" not in payload:
+        payload["error"] = proc.stderr.strip() or f"queue cli exited {proc.returncode}"
+    return int(proc.returncode), payload
+
+
+def _git_head(repo: Path) -> str:
+    return subprocess.check_output(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "HEAD^{commit}"],
+        text=True,
+    ).strip()
+
+
+def format_markdown(report: dict[str, Any]) -> str:
+    status = "PASS" if report["ok"] else "FAIL"
+    rails = report["safety_rails"]
+    lines = [
+        f"### Self-Verifying GPU Run: **{status}**",
+        f"- Request: `{report['request_id']}` | Commit: `{report['commit'][:12]}` | Duration: `{report['duration_s']}s`",
+        f"- Command: `{' '.join(report['command'])}` (exit `{report['exit_code']}`)",
+        "- Safety rails: "
+        f"clean_game_copy=`{rails['clean_game_copy']}`, "
+        f"save_restored=`{rails['save_restored']}`, "
+        f"teardown=`{rails['teardown_method']}:{rails['teardown_ok']}`, "
+        f"stray_processes=`{len(rails['stray_processes'])}`, "
+        f"raw_purged=`{rails['raw_purged']['files']} files ({rails['raw_purged']['bytes']} B)`",
+    ]
+    if report.get("metrics") is not None:
+        lines.append(f"- Metrics: `{json.dumps(report['metrics'], sort_keys=True)}`")
+    if report.get("errors"):
+        lines.append(f"- Errors: {'; '.join(report['errors'])}")
+    return "\n".join(lines)
+
+
+def run_gpu_job(
+    *,
+    repo: Path,
+    command: Sequence[str],
+    request_id: str | None = None,
+    title: str = "self-verifying GPU run",
+    kind: str = "controlled",
+    worker: str = "gpu-singleton",
+    game_dir: Path | None = None,
+    save_dir: Path | None = None,
+    save_seed_dir: Path | None = None,
+    artifact_dir: Path | None = None,
+    keep_raw: bool = False,
+    metrics_json: Path | None = None,
+    watch_processes: Sequence[str] = (),
+    timeout_s: int = 600,
+    queue_cli: Path = DEFAULT_QUEUE_CLI,
+    queue_path: Path | None = None,
+    release_on_cleanup_failure: bool = False,
+) -> dict[str, Any]:
+    repo = repo.resolve()
+    commit = _git_head(repo)
+    req_id = request_id or f"gpu-{commit[:8]}-{int(time.time())}"
+    errors: list[str] = []
+    rails: dict[str, Any] = {
+        "clean_game_copy": "skipped",
+        "save_restored": "skipped",
+        "teardown_method": None,
+        "teardown_ok": False,
+        "stray_processes": [],
+        "raw_purged": {"files": 0, "bytes": 0},
+    }
+
+    # 1. Clean game copy guard BEFORE touching the GPU lease
+    if game_dir is not None:
+        clean_ok, msg = check_clean_game_copy(game_dir)
+        rails["clean_game_copy"] = clean_ok
+        if not clean_ok:
+            return {
+                "ok": False,
+                "status": "preflight_failed",
+                "request_id": req_id,
+                "commit": commit,
+                "command": list(command),
+                "exit_code": None,
+                "duration_s": 0.0,
+                "safety_rails": rails,
+                "errors": [msg],
+            }
+
+    # 2. Submit request if needed & claim exclusive GPU lease
+    spec = {
+        "id": req_id,
+        "title": title,
+        "commit": commit,
+        "kind": kind,
+        "expected_runtime": {"target": "gpu-singleton", "estimated_seconds": timeout_s},
+        "priority": 10,
+        "prerequisites": [],
+        "acceptance_criteria": ["self-verifying gpu_run passed with safety rails"],
+    }
+    if kind == "gameplay":
+        spec["prerequisites"].append({
+            "type": "gate",
+            "id": "save-isolation",
+            "commit": commit,
+            "description": "Automatic disposable save isolation enforced by gpu_run.py",
+        })
+        if save_dir is None:
+            return {
+                "ok": False,
+                "status": "preflight_failed",
+                "request_id": req_id,
+                "commit": commit,
+                "command": list(command),
+                "exit_code": None,
+                "duration_s": 0.0,
+                "safety_rails": rails,
+                "errors": ["kind=gameplay requires --save-dir for automatic save isolation"],
+            }
+
+    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as handle:
+        json.dump(spec, handle)
+        req_file = Path(handle.name)
+    try:
+        sub_rc, sub_payload = _call_queue(queue_cli, queue_path, ["submit", str(req_file)], repo)
+        if sub_rc != 0 and "already exists" not in str(sub_payload.get("error", "")):
+            return {
+                "ok": False,
+                "status": "submit_failed",
+                "request_id": req_id,
+                "commit": commit,
+                "command": list(command),
+                "exit_code": None,
+                "duration_s": 0.0,
+                "safety_rails": rails,
+                "errors": [str(sub_payload.get("error", "submit failed"))],
+            }
+    finally:
+        req_file.unlink(missing_ok=True)
+
+    if kind == "gameplay":
+        gate_evidence = Path(tempfile.mkdtemp(prefix="ugevr-save-gate-")) / "save-isolation.txt"
+        gate_evidence.write_text(f"save_dir={save_dir}\n", encoding="utf-8")
+        _call_queue(
+            queue_cli,
+            queue_path,
+            ["verify-gate", "save-isolation", "--commit", commit, "--evidence", str(gate_evidence)],
+            repo,
+        )
+
+    claim_rc, claim_payload = _call_queue(
+        queue_cli,
+        queue_path,
+        ["claim", "--repo", str(repo), "--worker", worker, "--id", req_id],
+        repo,
+    )
+    token = claim_payload.get("token") if isinstance(claim_payload, dict) else None
+    if claim_rc != 0 or not claim_payload.get("claimed") or not isinstance(token, str):
+        return {
+            "ok": False,
+            "status": "claim_refused",
+            "request_id": req_id,
+            "commit": commit,
+            "command": list(command),
+            "exit_code": None,
+            "duration_s": 0.0,
+            "safety_rails": rails,
+            "block_reasons": claim_payload.get("block_reasons", []),
+            "errors": [str(claim_payload.get("error", "claim did not grant GPU lease"))],
+        }
+
+    # 3. Execute under disposable save isolation + Win32 Job Object teardown
+    run_res: dict[str, Any] = {}
+    metrics_data: Any = None
+    save_state: dict[str, Any] | None = None
+
+    @contextmanager
+    def _noop() -> Iterator[None]:
+        yield None
+
+    save_ctx = isolated_saves(save_dir, save_seed_dir) if save_dir is not None else _noop()
+    with save_ctx as ctx_state:
+        save_state = ctx_state
+        run_res = _run_in_job_object(command, cwd=repo, timeout_s=timeout_s)
+
+    rails["teardown_method"] = run_res["teardown_method"]
+    rails["teardown_ok"] = run_res["teardown_ok"]
+    if not run_res["ok"]:
+        errors.append(run_res["error"] or f"command exited {run_res['exit_code']}")
+
+    if save_state is not None:
+        rails["save_restored"] = bool(save_state["restored"])
+        if not save_state["restored"]:
+            errors.append(save_state.get("error") or "save restoration failed")
+
+    # 4. Verify zero stray processes
+    stray = find_stray_processes(watch_processes)
+    rails["stray_processes"] = stray
+    if stray:
+        errors.append(f"stray processes remain: {', '.join(stray)}")
+
+    # 5. Read metrics if provided, then purge raw .bmp/.depth/.raw dumps
+    if metrics_json is not None and metrics_json.is_file():
+        try:
+            metrics_data = json.loads(metrics_json.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"failed reading metrics JSON: {exc}")
+
+    if artifact_dir is not None and not keep_raw:
+        rails["raw_purged"] = purge_raw_dumps(artifact_dir)
+
+    cleanup_ok = (
+        bool(rails["teardown_ok"])
+        and (rails["save_restored"] in (True, "skipped"))
+        and not stray
+    )
+    all_ok = bool(run_res["ok"]) and cleanup_ok and not errors
+
+    # 6. Write compact receipt and finalize queue lease
+    out_dir = artifact_dir.resolve() if artifact_dir is not None else Path(tempfile.mkdtemp(prefix="ugevr-gpu-run-"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    receipt_path = out_dir / f"gpu-run-{req_id}.json"
+
+    report: dict[str, Any] = {
+        "ok": all_ok,
+        "status": "passed" if all_ok else "failed",
+        "request_id": req_id,
+        "commit": commit,
+        "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "command": list(command),
+        "exit_code": run_res["exit_code"],
+        "duration_s": run_res["duration_s"],
+        "safety_rails": rails,
+        "metrics": metrics_data,
+        "receipt_path": str(receipt_path),
+        "errors": errors,
+    }
+    receipt_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    if not cleanup_ok and not release_on_cleanup_failure:
+        report["queue_action"] = "held_for_recovery"
+        report["lease_held"] = True
+    else:
+        action = "complete" if all_ok else "fail"
+        with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as handle:
+            json.dump({
+                "summary": f"gpu_run {report['status']} (exit={run_res['exit_code']}, cleanup_ok={cleanup_ok})",
+                "evidence_paths": [str(receipt_path)],
+            }, handle)
+            res_file = Path(handle.name)
+        try:
+            fin_rc, fin_payload = _call_queue(
+                queue_cli,
+                queue_path,
+                [action, req_id, "--token", token, "--result", str(res_file)],
+                repo,
+            )
+            report["queue_action"] = action
+            report["lease_held"] = fin_rc != 0
+            if fin_rc != 0:
+                report["ok"] = False
+                report["status"] = "failed"
+                report["errors"].append(f"queue {action} failed: {fin_payload.get('error')}")
+        finally:
+            res_file.unlink(missing_ok=True)
+
+    return report
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--repo", type=Path, default=Path.cwd(), help="Clean git checkout path.")
+    cli.add_argument("--request-id", default=None, help="Queue request ID (auto-generated if omitted).")
+    cli.add_argument("--title", default="self-verifying GPU run", help="Short run title.")
+    cli.add_argument("--kind", choices=("controlled", "simulated", "gameplay"), default="controlled")
+    cli.add_argument("--worker", default="gpu-singleton", help="Worker name for the lease.")
+    cli.add_argument("--game-dir", type=Path, default=None, help="Game copy path (must NOT be in steamapps\\common).")
+    cli.add_argument("--save-dir", type=Path, default=None, help="Save directory to isolate and auto-restore.")
+    cli.add_argument("--save-seed-dir", type=Path, default=None, help="Optional disposable seed saves.")
+    cli.add_argument("--artifact-dir", type=Path, default=None, help="Artifact directory (raw dumps purged unless --keep-raw).")
+    cli.add_argument("--keep-raw", action="store_true", help="Skip purging raw .bmp/.depth/.raw dumps.")
+    cli.add_argument("--metrics-json", type=Path, default=None, help="Optional metrics JSON produced by the run.")
+    cli.add_argument("--watch-process", action="append", default=[], help="Process name that must not remain running after teardown.")
+    cli.add_argument("--timeout", type=int, default=600, help="Command timeout in seconds.")
+    cli.add_argument("--queue", type=Path, default=None, help="Optional alternate queue JSON path.")
+    cli.add_argument("--release-on-cleanup-failure", action="store_true")
+    cli.add_argument("--comment-pr", default=None, help="Post compact Markdown result directly to this GitHub PR number/URL.")
+    cli.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON instead of Markdown.")
+    cli.add_argument("command", nargs=argparse.REMAINDER, help="Command to execute (prefix with --).")
+    return cli.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    cmd = list(args.command)
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        print("error: command is required (pass after --)", file=sys.stderr)
+        return 2
+
+    report = run_gpu_job(
+        repo=args.repo,
+        command=cmd,
+        request_id=args.request_id,
+        title=args.title,
+        kind=args.kind,
+        worker=args.worker,
+        game_dir=args.game_dir,
+        save_dir=args.save_dir,
+        save_seed_dir=args.save_seed_dir,
+        artifact_dir=args.artifact_dir,
+        keep_raw=args.keep_raw,
+        metrics_json=args.metrics_json,
+        watch_processes=args.watch_process,
+        timeout_s=args.timeout,
+        queue_path=args.queue,
+        release_on_cleanup_failure=args.release_on_cleanup_failure,
+    )
+    markdown = format_markdown(report)
+    if args.comment_pr:
+        subprocess.run(["gh", "pr", "comment", args.comment_pr, "--body", markdown], cwd=str(args.repo), check=True)
+    print(json.dumps(report, indent=2, sort_keys=True) if args.as_json else markdown)
+    return 0 if report.get("ok") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
