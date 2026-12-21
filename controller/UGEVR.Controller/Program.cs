@@ -300,6 +300,9 @@ internal static partial class Program
             foreach (var argument in o.All("game-arg")) start.ArgumentList.Add(argument);
             start.Environment["UGEVR_SESSION_ID"] = session["run_id"];
             start.Environment["UGEVR_SESSION_DIRECTORY"] = directory;
+            var quickProfiles = QuickProfileOptions(o, directory, session);
+            start.Environment.Remove("UGEVR_QUICK_PROFILE");
+            if (quickProfiles != null) start.Environment["UGEVR_QUICK_PROFILE"] = "1";
             start.Environment.Remove("UGEVR_SNAPSHOT_CAMERA");
             if (session.GetValueOrDefault("snapshot_camera") == "true")
                 start.Environment["UGEVR_SNAPSHOT_CAMERA"] = session["profile_game_id"] + "|" + session["executable_sha256"];
@@ -356,6 +359,7 @@ internal static partial class Program
             session["process_start_utc_ticks"] = Number(game.StartTime.ToUniversalTime().Ticks);
             session["state"] = "waiting_for_injector"; FlatYaml.Write(SessionPath(directory), session);
             bool gracefulRequested = false;
+            Task? quickProfileOperation = null;
             while (!game.HasExited)
             {
                 var stopPath = Path.Combine(directory, "stop-request.yaml");
@@ -379,6 +383,9 @@ internal static partial class Program
                     }
                     else session["state"] = view["runtime_ready"] == "true" && view["engine_ready"] == "true" ? "active" : "waiting_for_injector";
                 }
+                if (session["state"] == "active" && quickProfiles != null &&
+                    (quickProfileOperation == null || quickProfileOperation.IsCompleted))
+                    quickProfileOperation = ServiceQuickProfile(directory, new(session), quickProfiles);
                 FlatYaml.Write(SessionPath(directory), session);
                 await Task.Delay(200);
             }
@@ -741,7 +748,7 @@ internal static partial class Program
             throw new InvalidOperationException("Session run changed. Review current status before retrying.");
     }
 
-    private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true, Options? apply = null)
+    private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true, Options? apply = null, Options? quickReview = null)
     {
         o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "panel-placement", "wait-for-render", "expected-run-id", "expected-command-revision");
         bool guarded = o.Has("expected-command-revision");
@@ -808,6 +815,13 @@ internal static partial class Program
                     view["acknowledged_revision"] != Number(prior.Revision))
                     throw new InvalidOperationException("Panel placement requires a rendering session with placement support and no pending command.");
             }
+            if (quickReview != null)
+            {
+                var snapshot = Preview(quickReview);
+                if (snapshot["run_id"] != session["run_id"] ||
+                    snapshot["plan_sha256"] != quickReview.Required("expected-plan"))
+                    throw new InvalidOperationException("Quick Settings review is stale.");
+            }
             if (apply != null)
             {
                 var plan = Preview(apply);
@@ -857,7 +871,7 @@ internal static partial class Program
                 {
                     // Stop's internal drain should return immediately. For public commands
                     // keep the last matching receipt if a later observation is unavailable.
-                    if (!emit) return 0;
+                    if (!emit && apply == null && quickReview == null) return 0;
                     for (int retry = 0; !waitForRender && retry < 5 && AwaitSupervisor(view) &&
                          DateTime.UtcNow.AddMilliseconds(100) < deadline; ++retry)
                     {

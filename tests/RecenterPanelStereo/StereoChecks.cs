@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Ugevr;
@@ -35,6 +36,53 @@ public partial class Injector
         if (!ok) throw new Exception(message);
     }
 
+    void CheckQuickProfileInput()
+    {
+        var camera = new Camera();
+        Camera.allCameras = new[] { camera };
+        pendingCamera = cameras.Select(camera);
+        var head = new RigidPose(new Position(0, 0, 0), Orientation.Yaw(0));
+        var pointer = new ControlledPanelPointer { Exclusive = true, Source = 3, OriginEpoch = 2, Aim = head };
+        ReadControlledPanelPointer read = (g, f, h) =>
+        {
+            pointer.Generation = g;
+            pointer.Frame = f;
+            return pointer;
+        };
+        var optics = new StereoOptics(system);
+        void Step(bool down)
+        {
+            pointer.Down = down;
+            ++frameId;
+            now += .01;
+            SamplePanel(head, ETrackingResult.Running_OK);
+            if (panelSample.HasValue) CommitPanelSample(cameras.Select(camera), head);
+            DrawPanel(optics, head);
+        }
+        panelThread = Thread.CurrentThread;
+        Check(OpenControlledPanel(read), "open controller panel");
+        Step(true);
+        Step(false);
+        Step(true);
+        Check(panel.Pressed == PanelAction.Profiles, "aim presses the Live target");
+        Step(false);
+        Check(panel.Visible && panel.EditingProfile, "releasing Live opens the profile page");
+        var path = Path.Combine(directory, "quick-profile-request");
+        var request = File.ReadAllText(path).Split('|');
+        Check(request[2] == "review", "Live page requests profile review");
+        File.Delete(path);
+        File.WriteAllText(Path.Combine(directory, "quick-profile-response"),
+            request[1] + "|unchanged|" + new string('a', 64) + "|false|false");
+        Step(false);
+        Check(panel.CanToggleTilt && panel.ProfileStatus == "LIVE MATCHES SAVED" &&
+            panel.ProfileValues == "TILT NOW OFF  SAVED OFF", "open page consumes the matching review");
+        pointer.Aim = new RigidPose(new Position(.22, -.03, 0), Orientation.Yaw(0));
+        Step(true);
+        Check(panel.Pressed == PanelAction.Close, "profile page has a reachable Close target");
+        Step(false);
+        Check(!panel.Visible && !panel.EditingProfile && panelReader == null, "Close clears profile input and ownership");
+        Console.WriteLine("PASS controller Live selection, matching response, and Close");
+    }
     public void CheckPanel()
     {
         var prior = RenderTexture.active = new RenderTexture();

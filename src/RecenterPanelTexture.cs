@@ -16,25 +16,33 @@ namespace Ugevr
         Texture2D texture;
         PanelAction lastHover, lastPressed;
         ControlledPanelPlacement lastPreview;
+        bool previousProfile, previousEditing, previousApply, previousSave, previousToggle;
+        string previousStatus, previousValues;
         bool uploaded, disposed, lastEditingPlacement, lastNavigation;
 
         public Texture2D Render(PanelAction hover, PanelAction pressed, bool editingPlacement = false,
-            ControlledPanelPlacement preview = ControlledPanelPlacement.Fixed, bool navigation = false)
+            ControlledPanelPlacement preview = ControlledPanelPlacement.Fixed, bool navigation = false, RecenterPanel panel = null)
         {
             if (disposed) throw new ObjectDisposedException("RecenterPanelTexture");
+            bool profile = panel != null && panel.ProfileAvailable;
+            bool editing = profile && panel.EditingProfile;
+            bool canApply = editing && panel.CanApplyProfile, canSave = editing && panel.CanSaveTilt;
+            bool canToggle = editing && panel.CanToggleTilt;
+            string status = editing ? panel.ProfileStatus : "", values = editing ? panel.ProfileValues : "";
             if (editingPlacement)
             {
                 if (hover < PanelAction.PreviewFixed || hover > PanelAction.Cancel) hover = PanelAction.None;
             }
             else
             {
-                if (hover != PanelAction.Recenter && hover != PanelAction.Close) hover = PanelAction.None;
+                if (!profile && hover != PanelAction.Recenter && hover != PanelAction.Close) hover = PanelAction.None;
                 preview = ControlledPanelPlacement.Fixed;
                 navigation = false;
             }
             if (pressed != hover) pressed = PanelAction.None;
             if (texture && uploaded && hover == lastHover && pressed == lastPressed &&
-                editingPlacement == lastEditingPlacement && preview == lastPreview && navigation == lastNavigation) return texture;
+                editingPlacement == lastEditingPlacement && preview == lastPreview && navigation == lastNavigation && profile == previousProfile && editing == previousEditing &&
+                canApply == previousApply && canSave == previousSave && canToggle == previousToggle && status == previousStatus && values == previousValues) return texture;
 
             uploaded = false;
             if (pixels == null) pixels = new Color32[Width * Height];
@@ -53,6 +61,22 @@ namespace Ugevr
                 PlacementButton(PanelAction.Apply, "APPLY", false, hover, pressed, navigation);
                 PlacementButton(PanelAction.Cancel, "CANCEL", false, hover, pressed, navigation);
             }
+            else if (editing)
+            {
+                Label(status, Width / 2, 10, 3, Ink);
+                Label(values, Width / 2, 44, 3, Ink);
+                ProfileButton(0, PanelAction.ReviewProfile, "REVIEW", true, hover, pressed);
+                ProfileButton(1, PanelAction.ApplyProfile, "APPLY", canApply, hover, pressed);
+                ProfileButton(2, PanelAction.SaveTilt, "SAVE TILT", canSave, hover, pressed);
+                ProfileButton(3, PanelAction.ToggleTilt, "TOGGLE", canToggle, hover, pressed);
+                ProfileButton(4, PanelAction.Close, "CLOSE", true, hover, pressed);
+            }
+            else if (profile)
+            {
+                Button(PanelAction.Recenter, Margin, 220, "RECENTER", 4, hover, pressed);
+                TextButton(220, Margin, Split - Margin - 220, Height - 2 * Margin, "LIVE", true, hover == PanelAction.Profiles, pressed == PanelAction.Profiles, 4);
+                Button(PanelAction.Close, Split, Width - Margin, "CLOSE", 4, hover, pressed);
+            }
             else
             {
                 Button(PanelAction.Recenter, Margin, Split - Margin, "RECENTER VIEW", 4, hover, pressed);
@@ -65,10 +89,32 @@ namespace Ugevr
             lastEditingPlacement = editingPlacement;
             lastPreview = preview;
             lastNavigation = navigation;
+            previousProfile = profile;
+            previousEditing = editing;
+            previousApply = canApply;
+            previousSave = canSave;
+            previousToggle = canToggle;
+            previousStatus = status;
+            previousValues = values;
             uploaded = true;
             return texture;
         }
 
+        void ProfileButton(int index, PanelAction action, string label, bool available, PanelAction hover, PanelAction pressed)
+        {
+            TextButton(RecenterPanel.ProfileButtonLeft(index), RecenterPanel.ProfileButtonTop,
+                RecenterPanel.ProfileButtonWidth, Height - Margin - RecenterPanel.ProfileButtonTop,
+                label, available, hover == action, pressed == action, 2);
+        }
+
+        void TextButton(int left, int top, int width, int height, string label, bool available, bool hot, bool down, int scale)
+        {
+            var muted = new Color32(126, 129, 132, 255);
+            Rect(left, top, width, height, hot ? Ink : muted);
+            int edge = hot ? 5 : 2;
+            Rect(left + edge, top + edge, width - 2 * edge, height - 2 * edge, down ? Down : new Color32(43, 44, 47, 255));
+            Label(label, left + width / 2, top + (height - 7 * scale) / 2, scale, down ? Background : available ? Ink : muted);
+        }
         void PlacementButton(PanelAction action, string text, bool selected, PanelAction hover, PanelAction pressed, bool navigation)
         {
             int left, top;
@@ -145,7 +191,7 @@ namespace Ugevr
         }
 
         // Five bits per scanline, top to bottom. No font asset, canvas or scene dependency.
-        const string Letters = "RECNTLOSFIXDWAPYV ";
+        const string Letters = "RECNTLOSFIXDWAPYV UQGMHBK";
         static readonly byte[] Glyphs = {
             30, 17, 17, 30, 20, 18, 17, // R
             31, 16, 16, 30, 16, 16, 31, // E
@@ -164,7 +210,14 @@ namespace Ugevr
             30, 17, 17, 30, 16, 16, 16, // P
             17, 17, 10,  4,  4,  4,  4, // Y
             17, 17, 17, 17, 17, 10,  4, // V
-             0,  0,  0,  0,  0,  0,  0  // Space
+             0,  0,  0,  0,  0,  0,  0, // Space
+            17, 17, 17, 17, 17, 17, 14, // U
+            14, 17, 17, 17, 21, 18, 13, // Q
+            14, 17, 16, 23, 17, 17, 14, // G
+            17, 27, 21, 21, 17, 17, 17, // M
+            17, 17, 17, 31, 17, 17, 17, // H
+            30, 17, 17, 30, 17, 17, 30, // B
+            17, 18, 20, 24, 20, 18, 17  // K
         };
 
         public void Dispose()
