@@ -240,6 +240,8 @@ namespace Ugevr
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
         readonly List<MonoBehaviour> scratchBehaviours = new List<MonoBehaviour>(16);
         readonly Action<string> logWarning;
+        readonly Action<string> logInfo;
+        readonly int checkpointIntervalPairs;
 
         bool disposed;
         bool faulted;
@@ -248,6 +250,7 @@ namespace Ugevr
         long pairGeneration;
         long eyeLeaseGeneration;
         long pairsStarted;
+        long lastLoggedCheckpointPair;
         long rollbackCount;
         long faultCount;
         int scannedCameraId;
@@ -287,14 +290,16 @@ namespace Ugevr
 
         public static SrpCoordinatorRuntimeHost CreateForUnity(
             SrpCoordinatorConfig config,
-            Action<string> logWarning = null)
+            Action<string> logWarning = null,
+            Action<string> logInfo = null,
+            int checkpointIntervalPairs = 120)
         {
             if (!config.Enabled) return null;
             var chokepoint = SrpDispatchChokepoint.CreateForUnity();
             var scanner = config.NeutralizePostFx ? SrpVolumePostFxScanner.CreateForUnity() : null;
             var featureScanner = config.NeutralizePostFx ? SrpRendererFeatureScanner.CreateForUnity() : null;
             var lightProvider = config.StereoShadowReuse ? SrpLightFingerprintProvider.CreateForUnity() : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, lightProvider, logWarning);
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, lightProvider, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -303,11 +308,13 @@ namespace Ugevr
             Action<string> logWarning = null,
             SrpVolumePostFxScanner volumeScanner = null,
             SrpLightFingerprintProvider lightFingerprintProvider = null,
-            SrpRendererFeatureScanner rendererFeatureScanner = null)
+            SrpRendererFeatureScanner rendererFeatureScanner = null,
+            Action<string> logInfo = null,
+            int checkpointIntervalPairs = 120)
         {
             if (!config.Enabled) return null;
             var chokepoint = new SrpDispatchChokepoint(targets);
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, lightFingerprintProvider, logWarning);
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, lightFingerprintProvider, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         SrpCoordinatorRuntimeHost(
@@ -316,13 +323,17 @@ namespace Ugevr
             SrpVolumePostFxScanner volumeScanner,
             SrpRendererFeatureScanner rendererFeatureScanner,
             SrpLightFingerprintProvider lightFingerprintProvider,
-            Action<string> logWarning)
+            Action<string> logWarning,
+            Action<string> logInfo,
+            int checkpointIntervalPairs)
         {
             this.config = config;
             this.volumeScanner = volumeScanner;
             this.rendererFeatureScanner = rendererFeatureScanner;
             this.lightFingerprintProvider = lightFingerprintProvider;
             this.logWarning = logWarning;
+            this.logInfo = logInfo;
+            this.checkpointIntervalPairs = checkpointIntervalPairs > 0 ? checkpointIntervalPairs : 120;
             postFx = config.NeutralizePostFx
                 ? new PostFxNeutralizer(SrpRendererFeatureScanner.DefaultRendererFeatureHazards)
                 : null;
@@ -551,6 +562,21 @@ namespace Ugevr
             return pairNumber == 1 || (pairNumber % intervalPairs) == 0;
         }
 
+        void MaybeLogPairCheckpoint()
+        {
+            if (logInfo == null || disposed) return;
+            long pair = pairsStarted;
+            if (pair == lastLoggedCheckpointPair || !ShouldLogCheckpoint(pair, checkpointIntervalPairs))
+                return;
+            lastLoggedCheckpointPair = pair;
+            SrpCoordinatorDiagnostics diag;
+            if (TryReadDiagnostics(out diag))
+            {
+                try { logInfo(SrpCoordinatorDiagnostics.FormatLine(diag)); }
+                catch { }
+            }
+        }
+
         bool IsCurrentEyeLease(long generation)
         {
             return eyeLeaseActive && generation == eyeLeaseGeneration;
@@ -620,6 +646,7 @@ namespace Ugevr
             try
             {
                 coordinator.EndStereoFrame();
+                MaybeLogPairCheckpoint();
             }
             catch (Exception ex)
             {

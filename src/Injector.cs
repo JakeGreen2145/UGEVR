@@ -286,7 +286,10 @@ public partial class Injector : BaseUnityPlugin
                 "Opt-in stereo shadow-pass reuse while EnableSrpCoordinator is active.").Value);
         if (srpConfig.Enabled)
         {
-            srpCoordinator = SrpCoordinatorRuntimeHost.CreateForUnity(srpConfig, msg => Logger.LogWarning(msg));
+            srpCoordinator = SrpCoordinatorRuntimeHost.CreateForUnity(
+                srpConfig,
+                msg => Logger.LogWarning(msg),
+                msg => Logger.LogInfo(msg));
             Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
                 " sharedCulling=" + srpConfig.SharedStereoCulling + " shadowReuse=" + srpConfig.StereoShadowReuse);
         }
@@ -1895,12 +1898,6 @@ public partial class Injector : BaseUnityPlugin
         skippedSkewedPairs=0;
         pendingCamera=selection;
         if (overlays!=null && overlays.UnexpectedGeometryChanges>0 && ReportDue()) Report("UI_RENDER_STATE_CHANGED count="+overlays.UnexpectedGeometryChanges+"; inspect appliedEyes/afterRenderEyes before claiming UI stereo correctness.");
-        if (srpCoordinator!=null && srpCoordinator.ShouldLogCheckpoint((long)submittedPairs+1))
-        {
-            SrpCoordinatorDiagnostics srpDiag;
-            if (srpCoordinator.TryReadDiagnostics(out srpDiag))
-                Logger.LogInfo(SrpCoordinatorDiagnostics.FormatLine(srpDiag));
-        }
         if(measurePair) pairTiming.Restored=Stopwatch.GetTimestamp();
         // Unity may recreate a texture in place during Camera.Render. A new
         // native resource must never inherit the pose of the previous pair.

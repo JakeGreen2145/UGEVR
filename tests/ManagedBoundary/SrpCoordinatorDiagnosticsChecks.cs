@@ -202,6 +202,56 @@ static class SrpCoordinatorDiagnosticsChecks
                 check(host.TryReadDiagnostics(out hdrpDiag) && hdrpDiag.PipelineKind == RenderPipelineKind.HighDefinition,
                     "HDRP host reports PipelineKind=HighDefinition");
             }
+
+            // 3. Built-in route (e.g. OpenXRBuiltInEyes / V5StereoCamera) drives periodic checkpoints automatically via EndPair
+            MockBuiltInCamera.Reset();
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = null;
+            var cleanBuiltInCam = new Camera { enabled = true, cullingMask = -1, nearClipPlane = 0.05f, farClipPlane = 250f };
+            var checkpointLogs = new List<string>();
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
+                postOnlyCfg, targets, null, null, null, null, msg => checkpointLogs.Add(msg), checkpointIntervalPairs: 3))
+            {
+                for (int p = 1; p <= 6; ++p)
+                {
+                    using (var pair = host.BeginPair(p, cleanBuiltInCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                    {
+                        using (var l = host.BeginEye(0, cleanBuiltInCam, p, 80f, 4, 0UL, true, false)) { l.CommitLeftEyeIfAuthorized(); }
+                        using (var r = host.BeginEye(1, cleanBuiltInCam, p, 80f, 4, 0UL, true, false)) { }
+                    }
+                }
+                check(checkpointLogs.Count == 3,
+                    "Built-in route emitted exactly 3 periodic checkpoints across 6 pairs (pairs 1, 3, 6), got " + checkpointLogs.Count);
+                check(checkpointLogs[0].Contains("pipeline=BuiltIn") && checkpointLogs[0].Contains("pairs=1") &&
+                      checkpointLogs[1].Contains("pairs=3") && checkpointLogs[2].Contains("pairs=6"),
+                    "Built-in checkpoints carry exact pair counts without duplicates");
+
+                // Verify 0 B allocation on non-checkpoint pairs (interval=10000 so no log fires during loop)
+            }
+
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
+                postOnlyCfg, targets, null, null, null, null, msg => checkpointLogs.Add(msg), checkpointIntervalPairs: 10000))
+            {
+                // Warm up pair 1 (logs once) + pairs 2..10
+                for (int p = 1; p <= 10; ++p)
+                {
+                    using (var pair = host.BeginPair(p, cleanBuiltInCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                    {
+                        using (var l = host.BeginEye(0, cleanBuiltInCam, p, 80f, 4, 0UL, true, false)) { l.CommitLeftEyeIfAuthorized(); }
+                        using (var r = host.BeginEye(1, cleanBuiltInCam, p, 80f, 4, 0UL, true, false)) { }
+                    }
+                }
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (int p = 11; p <= 110; ++p)
+                {
+                    using (var pair = host.BeginPair(p, cleanBuiltInCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                    {
+                        using (var l = host.BeginEye(0, cleanBuiltInCam, p, 80f, 4, 0UL, true, false)) { l.CommitLeftEyeIfAuthorized(); }
+                        using (var r = host.BeginEye(1, cleanBuiltInCam, p, 80f, 4, 0UL, true, false)) { }
+                    }
+                }
+                long after = GC.GetAllocatedBytesForCurrentThread();
+                check(after == before, "Expected 0 B allocated on non-checkpoint Built-in pairs, got " + (after - before));
+            }
         }
         finally
         {
