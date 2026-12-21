@@ -427,7 +427,7 @@ Use only the test account with the pinned Firewatch Continue and Outer Wilds
 New Expedition fixtures. Keep Steam Cloud sync and other game launchers idle
 during testing. This local guard does not isolate remote services.
 
-### Read-only Firewatch disposable-profile preflight
+### Read-only disposable-profile preflight
 
 Before considering an M5 save transaction, obtain a separate, original
 approval for the dedicated Windows test account and its resolved LocalLow.
@@ -436,11 +436,15 @@ profile tree. The JSON has five fields:
 
 | Field | Required value |
 | --- | --- |
-| `purpose` | `firewatch-disposable-profile-preflight` |
+| `purpose` | The chosen title-specific approval purpose listed below |
 | `sid` | Exact Windows SID of the approved disposable account |
 | `personal_sids` | Nonempty list of explicitly excluded personal SIDs |
 | `local_low` | Canonical absolute local-drive LocalLow path for the disposable account |
 | `seed` | Absolute path to the separately staged, pinned Firewatch `saves` directory |
+
+Choose the approval purpose for the title: `firewatch-disposable-profile-preflight`
+for a `saves` seed, or `outer-wilds-disposable-profile-preflight` for an Outer Wilds
+`SteamSaves` seed. The two approvals are distinct.
 
 Run the preflight under the dedicated identity using the SHA-256 from the
 authenticated original approval.
@@ -450,6 +454,7 @@ approval or hashing the seed. Stage both outside the Windows profile tree.
 
 ```powershell
 python -B diagnostics/smoke_saves.py firewatch-disposable-preflight X:/private/approval.json <approved-sha256>
+python -B diagnostics/smoke_saves.py outer-wilds-disposable-preflight X:/private/outer-approval.json <approved-sha256>
 ```
 
 The validator compares the effective SID and Windows Known Folder, rejects

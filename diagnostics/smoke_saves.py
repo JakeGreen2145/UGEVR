@@ -234,8 +234,15 @@ def canonical_profile_path(value, *, file=False):
     return canonical
 
 
-def disposable_firewatch_preflight(approval_file, approval_sha256):
+PROFILE_APPROVALS = {
+    "firewatch-disposable-profile-preflight": "Firewatch",
+    "outer-wilds-disposable-profile-preflight": "OuterWilds",
+}
+
+
+def disposable_profile_preflight(purpose, approval_file, approval_sha256):
     """Verify an independently pinned scope without reading the live save tree."""
+    game = PROFILE_APPROVALS[purpose]
     require(re.fullmatch(r"[0-9a-f]{64}", approval_sha256), "Expected original approval SHA-256")
     actual_low = canonical_profile_path(local_low())
     require(actual_low.name.lower() == "locallow" and actual_low.parent.name.lower() == "appdata"
@@ -257,7 +264,7 @@ def disposable_firewatch_preflight(approval_file, approval_sha256):
     approval = json.loads(raw, object_pairs_hook=unique)
     require(type(approval) is dict and set(approval) == {
         "purpose", "sid", "personal_sids", "local_low", "seed"
-    } and approval["purpose"] == "firewatch-disposable-profile-preflight", "Wrong approval scope")
+    } and approval["purpose"] == purpose, "Wrong approval scope")
     sid = approval["sid"]
     personal = approval["personal_sids"]
     sid_pattern = r"S-1-5-21-(?:(?:0|[1-9][0-9]*)-){3}(?:0|[1-9][0-9]*)"
@@ -272,7 +279,7 @@ def disposable_firewatch_preflight(approval_file, approval_sha256):
     # The fixture is a separately staged seed, never a path inside a user profile.
     seed = canonical_profile_path(approval["seed"])
     require(not seed.is_relative_to(profile_root), "Seed must be staged outside the profile tree")
-    relative, name, expected = FIXTURES["Firewatch"]
+    relative, name, expected = FIXTURES[game]
     publisher = (low / relative).parent
     if os.path.lexists(publisher):
         directory(publisher)
@@ -283,15 +290,20 @@ def disposable_firewatch_preflight(approval_file, approval_sha256):
                 approvalSha256=approval_sha256, scope="profile-and-staged-seed-only")
 
 
+def disposable_firewatch_preflight(approval_file, approval_sha256):
+    return disposable_profile_preflight("firewatch-disposable-profile-preflight", approval_file, approval_sha256)
+
+
 def account(game):
     seeds = Path(__file__).absolute().parents[1] / "evidence/world40-originals"
     return SaveIsolation(local_low(), seeds, game)
 
 
 def main(action, game, run):
-    if action == "firewatch-disposable-preflight":
+    if action in ("firewatch-disposable-preflight", "outer-wilds-disposable-preflight"):
         require(os.name == "nt", "Disposable profile preflight requires Windows")
-        return disposable_firewatch_preflight(game, run)
+        purpose = action.replace("-disposable-", "-disposable-profile-")
+        return disposable_profile_preflight(purpose, game, run)
     require(os.name == "nt" and re.fullmatch("smoke-[0-9a-f]{32}", run), "Invalid smoke owner")
     guard = account(game)
     if action == "preflight":
