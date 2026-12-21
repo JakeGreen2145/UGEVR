@@ -7,6 +7,7 @@ namespace Ugevr
     internal sealed class EyeHdrOverride
     {
         const string Option = "-ugevrDisableEyeHDR";
+        int leaseId;
         bool active, refused;
 
         internal static bool Requested(string[] args)
@@ -30,11 +31,12 @@ namespace Ugevr
                 throw new NotSupportedException(Option + " requires Built-in OpenVR without game/render presets, stacks, pipeline or temporal adapters.");
         }
 
-        internal IDisposable Begin(Camera camera)
+        internal Draw Begin(Camera camera)
         {
             if (active || refused || camera == null || !ViewmodelPass.BuiltIn)
                 throw new InvalidOperationException(Option + " cannot acquire the Built-in scene camera.");
-            var draw = new Draw(this, camera, camera.allowHDR);
+            int id = unchecked(++leaseId);
+            var draw = new Draw(this, camera, camera.allowHDR, id);
             active = true;
             try
             {
@@ -51,24 +53,25 @@ namespace Ugevr
             }
         }
 
-        sealed class Draw : IDisposable
+        internal struct Draw : IDisposable
         {
-            EyeHdrOverride owner;
+            readonly EyeHdrOverride owner;
             readonly Camera camera;
+            readonly int leaseId;
             internal readonly bool Changed;
 
-            internal Draw(EyeHdrOverride owner, Camera camera, bool changed)
+            internal Draw(EyeHdrOverride owner, Camera camera, bool changed, int leaseId)
             {
                 this.owner = owner;
                 this.camera = camera;
+                this.leaseId = leaseId;
                 Changed = changed;
             }
 
             public void Dispose()
             {
                 var current = owner;
-                if (current == null) return;
-                owner = null;
+                if (current == null || !current.active || current.leaseId != leaseId) return;
                 try
                 {
                     if (camera == null || camera.allowHDR)

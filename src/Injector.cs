@@ -247,6 +247,7 @@ public partial class Injector : BaseUnityPlugin
     bool farClipReported;
     EyeShadowDistance eyeShadows;
     EyeHdrOverride eyeHdr;
+    EyeJitterScope eyeJitter;
     RootEyeCamera rootEye;
     string fullViewCanvas;
     double unitsPerMeter;
@@ -1484,7 +1485,7 @@ public partial class Injector : BaseUnityPlugin
             Report("CAMERA_UNAVAILABLE"); return;
         }
         if (cameraSnapshot != null) SnapshotCamera(camera);
-        if (session!=null && session.LastError.StartsWith("camera: ")) session.LastError="";
+        if (session!=null && session.LastError.Length>0 && session.LastError.StartsWith("camera: ", StringComparison.Ordinal)) session.LastError="";
         if (selection!=pendingCamera)
         {
             if(highDefinition!=null) highDefinition.Dispose();
@@ -1571,13 +1572,13 @@ public partial class Injector : BaseUnityPlugin
         {
         if(overlays!=null && overlays.UiMask!=0) currentContext.AllowUiCamera(overlayCamera);
         if(currentContext.Conflict) throw new InvalidOperationException("Camera current experiment failed before borrow: "+currentContext.Outcome);
-        using (var jitter=useDesktopJitter?new EyeJitterScope(camera,eyes[0].width,eyes[0].height):null)
+        using (var jitter=useDesktopJitter?(eyeJitter ?? (eyeJitter=new EyeJitterScope())).Begin(camera,eyes[0].width,eyes[0].height):null)
         using (var restore=new CameraState(camera,cameraPoseDetails,cameraTransformRestoration,guardedFailure,useEyeCullingMatrix))
         using (overlays)
         using (eyeView=refineEyeView && pairCaptureEnabled?new EyeView(camera,overlays!=null && overlays.DepthSlice && overlays.UiMask!=0 ? overlayCamera : null,universal==null && highDefinition==null):null)
         using (var eyeFov=matchEyeFov ? new CameraFieldOfViewScope(camera) : null)
-        using (var body=eyeBodyFilter==null?null:eyeBodyFilter.Begin(camera,unitsPerMeter))
-        using (var eyeClip=eyeNearClipLimitMeters>0 ? new EyeNearClipScope(camera,eyeNearClipLimitMeters,unitsPerMeter) : null)
+        using (var body=eyeBodyFilter==null?default(EyeBodyFilter.Borrow):eyeBodyFilter.Begin(camera,unitsPerMeter))
+        using (var eyeClip=eyeNearClipLimitMeters>0 ? new EyeNearClipScope(camera,eyeNearClipLimitMeters,unitsPerMeter) : default(EyeNearClipScope))
         using (var farClip=eyeFarClip==null ? null : eyeFarClip.Begin(camera,unitsPerMeter))
         {
             if(guardedFailure!=null)guardedFailure.Bind(restore.CachedLocalRestoration,overlays);
@@ -1627,7 +1628,7 @@ public partial class Injector : BaseUnityPlugin
                 {
                 if(rootScope!=null) atTranslationLimit=false;
                 camera.ResetWorldToCameraMatrix();
-                if(eyeClip!=null) eyeClip.Apply();
+                eyeClip.Apply();
                 if(farClip!=null) farClip.Project(eye);
                 else camera.projectionMatrix=EyeCameraProjection.Projection(eye,camera.nearClipPlane,camera.farClipPlane,eyeFov);
                 if (disableOcclusionCulling) camera.useOcclusionCulling=false;
@@ -1695,7 +1696,7 @@ public partial class Injector : BaseUnityPlugin
                 var shadows=eyeShadows==null?null:eyeShadows.Begin(unitsPerMeter);
                 using(shadows)
                 using(taa==null?null:taa.BeginEye(i,beforeRenderProjection[i]))
-                using(eyeHdr==null?null:eyeHdr.Begin(camera))
+                using(eyeHdr==null?default(EyeHdrOverride.Draw):eyeHdr.Begin(camera))
                 using(var script=singleViewScript==null?null:singleViewScript.Begin(camera))
                 {
                     if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i);

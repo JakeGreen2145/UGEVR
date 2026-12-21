@@ -40,13 +40,13 @@ namespace Ugevr
                 mesh.transform.IsChildOf(target.transform.parent);
         }
 
-        internal IDisposable Begin(Camera camera,double unitsPerMeter)
+        internal Borrow Begin(Camera camera,double unitsPerMeter)
         {
             Status="camera_mismatch";
             if(owner!=camera || camera.name!=cameraName)
             {
                 target=null; owner=camera; retryAt=0;
-                if(camera.name!=cameraName) return null;
+                if(camera.name!=cameraName) return default(Borrow);
             }
             float radius=(float)unitsPerMeter;
             if(!Matches(target,camera,radius) || (accessoryName!=null && !IsAccessory(accessory)))
@@ -54,27 +54,27 @@ namespace Ugevr
                 target=null; accessory=null;
                 Status="no_unique_match";
                 float now=Time.realtimeSinceStartup;
-                if(now<retryAt) return null;
+                if(now<retryAt) return default(Borrow);
                 retryAt=now+1f;
                 SkinnedMeshRenderer found=null;
                 foreach(SkinnedMeshRenderer mesh in UnityEngine.Object.FindObjectsOfType(typeof(SkinnedMeshRenderer)))
                 {
                     if(!Matches(mesh,camera,radius)) continue;
-                    if(found!=null) return null;
+                    if(found!=null) return default(Borrow);
                     found=mesh;
                 }
                 target=found;
-                if(target==null) return null;
+                if(target==null) return default(Borrow);
                 if(accessoryName!=null)
                 {
                     Status="no_unique_accessory";
                     foreach(var mesh in target.transform.parent.GetComponentsInChildren<MeshRenderer>())
                     {
                         if(!IsAccessory(mesh)) continue;
-                        if(accessory!=null) {accessory=null;return null;}
+                        if(accessory!=null) {accessory=null;return default(Borrow);}
                         accessory=mesh;
                     }
-                    if(accessory==null) return null;
+                    if(accessory==null) return default(Borrow);
                 }
             }
             var scope=new Borrow(this);
@@ -87,7 +87,7 @@ namespace Ugevr
             catch {scope.Dispose();throw;}
         }
 
-        sealed class Borrow : IDisposable
+        internal struct Borrow : IDisposable
         {
             readonly EyeBodyFilter filter;
             readonly Renderer body,attachment;
@@ -99,7 +99,9 @@ namespace Ugevr
                 body=filter.target;
                 attachment=filter.accessory;
                 bodyMode=body.shadowCastingMode;
-                if(attachment!=null) attachmentMode=attachment.shadowCastingMode;
+                attachmentMode=attachment!=null?attachment.shadowCastingMode:default(ShadowCastingMode);
+                bodyWritten=false;
+                attachmentWritten=false;
             }
             internal void Hide()
             {
@@ -116,6 +118,7 @@ namespace Ugevr
             }
             public void Dispose()
             {
+                if(filter==null) return;
                 filter.Status="restoring";
                 try {if(attachmentWritten) Restore(attachment,attachmentMode);}
                 finally {if(bodyWritten) Restore(body,bodyMode);}
