@@ -47,11 +47,16 @@ static class Program
         public Il2CppVec3 Pos = new Il2CppVec3(1f, 2f, 3f);
         public Il2CppQuat Rot = new Il2CppQuat(0f, 0f, 0f, 1f);
         public bool Disposed;
+        public ManualResetEventSlim ReadDiagEntered;
+        public ManualResetEventSlim AllowReadDiagExit;
 
         public Il2CppStatus BindModule(IntPtr mod, string versionOverride) => Il2CppStatus.Ok;
         public Il2CppStatus Drain() => Il2CppStatus.Ok;
         public unsafe Il2CppStatus ReadDiagnostics(out Il2CppBridgeDiagnosticsNative diagnostics)
         {
+            ReadDiagEntered?.Set();
+            AllowReadDiagExit?.Wait();
+            if (Disposed) throw new InvalidOperationException("Use-after-dispose in ReadDiagnostics!");
             diagnostics = default;
             diagnostics.Size = (uint)sizeof(Il2CppBridgeDiagnosticsNative);
             diagnostics.Version = 1;
@@ -144,7 +149,35 @@ static class Program
         client.Dispose();
         Check(transport.Disposed, "transport disposed");
         Check(client.TryRenderCamera((IntPtr)0x100) == Il2CppStatus.Drained, "post-dispose drained");
-        Console.WriteLine("PASS managed Il2CppIcallClient validation, fallback, thread, and drain checks");
+
+        // Deterministic concurrency check: Dispose() must wait for in-flight off-thread TryReadDiagnostics().
+        using var entered = new ManualResetEventSlim(false);
+        using var allowExit = new ManualResetEventSlim(false);
+        var gatedTransport = new StubTransport { ReadDiagEntered = entered, AllowReadDiagExit = allowExit };
+        var gatedClient = new Il2CppIcallClient(gatedTransport);
+        Il2CppStatus diagStatus = Il2CppStatus.NotBound;
+        Exception diagError = null;
+        var diagThread = new Thread(() =>
+        {
+            try { diagStatus = gatedClient.TryReadDiagnostics(out _); }
+            catch (Exception ex) { diagError = ex; }
+        });
+        diagThread.Start();
+        Check(entered.Wait(TimeSpan.FromSeconds(5)), "diag thread entered ReadDiagnostics");
+        var releaseThread = new Thread(() =>
+        {
+            Thread.Sleep(25);
+            Check(!gatedTransport.Disposed, "transport must not dispose while ReadDiagnostics is in flight");
+            allowExit.Set();
+        });
+        releaseThread.Start();
+        gatedClient.Dispose();
+        diagThread.Join();
+        releaseThread.Join();
+        Check(diagError == null && diagStatus == Il2CppStatus.Ok, "in-flight TryReadDiagnostics completed cleanly before dispose");
+        Check(gatedTransport.Disposed, "gated transport disposed after in-flight ReadDiagnostics exited");
+        Check(gatedClient.TryReadDiagnostics(out _) == Il2CppStatus.Drained, "post-dispose TryReadDiagnostics drained");
+        Console.WriteLine("PASS managed Il2CppIcallClient validation, fallback, thread, concurrency, and drain checks");
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -190,6 +223,51 @@ static class Program
             Check(client.TryReadDiagnostics(out _) == Il2CppStatus.Drained, "post-dispose client diag drained");
             Check(transport.ReadDiagnostics(out _) == Il2CppStatus.Drained, "post-dispose transport diag drained");
             Check(transport.CameraGetMain(out _) == Il2CppStatus.Drained, "post-dispose transport call drained");
+
+            // Stress test concurrent off-thread TryReadDiagnostics() + transport.ReadDiagnostics() vs Dispose()/NativeLibrary.Free().
+            for (int round = 0; round < 6; round++)
+            {
+                configure("2020.3.48f1", 0);
+                using var raceTransport = new NativeIl2CppIcallTransport(bridgePath);
+                using var raceClient = new Il2CppIcallClient(raceTransport);
+                Check(raceClient.BindModule(fakeMod) == Il2CppStatus.Ok, "race BindModule");
+
+                int stop = 0;
+                int unexpected = 0;
+                Exception workerEx = null;
+                var threads = new Thread[4];
+                for (int t = 0; t < threads.Length; t++)
+                {
+                    bool directTransport = (t % 2) == 1;
+                    threads[t] = new Thread(() =>
+                    {
+                        try
+                        {
+                            while (Volatile.Read(ref stop) == 0)
+                            {
+                                var st = directTransport
+                                    ? raceTransport.ReadDiagnostics(out _)
+                                    : raceClient.TryReadDiagnostics(out _);
+                                if (st != Il2CppStatus.Ok && st != Il2CppStatus.Drained && st != Il2CppStatus.NotBound)
+                                {
+                                    Interlocked.Increment(ref unexpected);
+                                }
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            workerEx = ex;
+                        }
+                    });
+                    threads[t].Start();
+                }
+
+                Thread.Sleep(15);
+                raceClient.Dispose();
+                Volatile.Write(ref stop, 1);
+                foreach (var th in threads) th.Join();
+                Check(workerEx == null && unexpected == 0, "concurrent TryReadDiagnostics vs Dispose/NativeLibrary.Free race-free");
+            }
             Console.WriteLine("PASS live P/Invoke NativeIl2CppIcallTransport <-> UgevrIl2CppIcall.dll <-> FakeGameAssembly.dll");
         }
         finally

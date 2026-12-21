@@ -459,7 +459,10 @@ namespace Ugevr.Il2Cpp
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         delegate Il2CppStatus ObjOutIntFn(IntPtr obj, out int result);
 
+        readonly object lifecycleGate = new object();
         IntPtr library;
+        int activeCalls;
+        bool disposing;
         readonly BindModuleFn bindModule;
         readonly DrainFn drain;
         readonly ReadDiagFn readDiag;
@@ -536,162 +539,305 @@ namespace Ugevr.Il2Cpp
         T Load<T>(string name) where T : Delegate =>
             Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(library, name));
 
-        public Il2CppStatus BindModule(IntPtr gameAssemblyModule, string unityVersionOverride) =>
-            library == IntPtr.Zero ? Il2CppStatus.Drained :
-            bindModule(gameAssemblyModule, unityVersionOverride, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        bool TryEnterNativeCall()
+        {
+            lock (lifecycleGate)
+            {
+                if (disposing || library == IntPtr.Zero) return false;
+                activeCalls++;
+                return true;
+            }
+        }
 
-        public Il2CppStatus Drain() => library == IntPtr.Zero ? Il2CppStatus.Ok : drain();
+        void ExitNativeCall()
+        {
+            lock (lifecycleGate)
+            {
+                activeCalls--;
+                if (disposing && activeCalls == 0)
+                    Monitor.PulseAll(lifecycleGate);
+            }
+        }
+
+        public Il2CppStatus BindModule(IntPtr gameAssemblyModule, string unityVersionOverride)
+        {
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try
+            {
+                return bindModule(gameAssemblyModule, unityVersionOverride, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            }
+            finally
+            {
+                ExitNativeCall();
+            }
+        }
+
+        public Il2CppStatus Drain()
+        {
+            if (!TryEnterNativeCall()) return Il2CppStatus.Ok;
+            try
+            {
+                return drain();
+            }
+            finally
+            {
+                ExitNativeCall();
+            }
+        }
 
         public Il2CppStatus ReadDiagnostics(out Il2CppBridgeDiagnosticsNative diagnostics)
         {
             diagnostics = default;
-            if (library == IntPtr.Zero) return Il2CppStatus.Drained;
-            return readDiag(out diagnostics, (uint)Marshal.SizeOf<Il2CppBridgeDiagnosticsNative>());
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try
+            {
+                return readDiag(out diagnostics, (uint)Marshal.SizeOf<Il2CppBridgeDiagnosticsNative>());
+            }
+            finally
+            {
+                ExitNativeCall();
+            }
         }
 
         public Il2CppStatus ComponentGetTransform(IntPtr component, out IntPtr transform)
         {
             transform = IntPtr.Zero;
-            return library == IntPtr.Zero ? Il2CppStatus.Drained : componentGetTransform(component, out transform);
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return componentGetTransform(component, out transform); }
+            finally { ExitNativeCall(); }
         }
 
         public Il2CppStatus CameraGetMain(out IntPtr camera)
         {
             camera = IntPtr.Zero;
-            return library == IntPtr.Zero ? Il2CppStatus.Drained : cameraGetMain(out camera);
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return cameraGetMain(out camera); }
+            finally { ExitNativeCall(); }
         }
 
         public Il2CppStatus CameraGetTargetTexture(IntPtr camera, out IntPtr texture)
         {
             texture = IntPtr.Zero;
-            return library == IntPtr.Zero ? Il2CppStatus.Drained : cameraGetTargetTexture(camera, out texture);
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return cameraGetTargetTexture(camera, out texture); }
+            finally { ExitNativeCall(); }
         }
 
-        public Il2CppStatus CameraSetTargetTexture(IntPtr camera, IntPtr texture) =>
-            library == IntPtr.Zero ? Il2CppStatus.Drained : cameraSetTargetTexture(camera, texture);
+        public Il2CppStatus CameraSetTargetTexture(IntPtr camera, IntPtr texture)
+        {
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return cameraSetTargetTexture(camera, texture); }
+            finally { ExitNativeCall(); }
+        }
 
         public Il2CppStatus CameraGetProjectionMatrix(IntPtr camera, out Il2CppMat4 matrix)
         {
             matrix = default;
-            return library == IntPtr.Zero ? Il2CppStatus.Drained : cameraGetProjectionMatrix(camera, out matrix);
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return cameraGetProjectionMatrix(camera, out matrix); }
+            finally { ExitNativeCall(); }
         }
 
-        public Il2CppStatus CameraSetProjectionMatrix(IntPtr camera, in Il2CppMat4 matrix) =>
-            library == IntPtr.Zero ? Il2CppStatus.Drained : cameraSetProjectionMatrix(camera, in matrix);
+        public Il2CppStatus CameraSetProjectionMatrix(IntPtr camera, in Il2CppMat4 matrix)
+        {
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return cameraSetProjectionMatrix(camera, in matrix); }
+            finally { ExitNativeCall(); }
+        }
 
-        public Il2CppStatus CameraResetProjectionMatrix(IntPtr camera) =>
-            library == IntPtr.Zero ? Il2CppStatus.Drained : cameraResetProjectionMatrix(camera);
+        public Il2CppStatus CameraResetProjectionMatrix(IntPtr camera)
+        {
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return cameraResetProjectionMatrix(camera); }
+            finally { ExitNativeCall(); }
+        }
 
         public Il2CppStatus CameraGetWorldToCameraMatrix(IntPtr camera, out Il2CppMat4 matrix)
         {
             matrix = default;
-            return library == IntPtr.Zero ? Il2CppStatus.Drained : cameraGetWorldToCameraMatrix(camera, out matrix);
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return cameraGetWorldToCameraMatrix(camera, out matrix); }
+            finally { ExitNativeCall(); }
         }
 
-        public Il2CppStatus CameraSetWorldToCameraMatrix(IntPtr camera, in Il2CppMat4 matrix) =>
-            library == IntPtr.Zero ? Il2CppStatus.Drained : cameraSetWorldToCameraMatrix(camera, in matrix);
+        public Il2CppStatus CameraSetWorldToCameraMatrix(IntPtr camera, in Il2CppMat4 matrix)
+        {
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return cameraSetWorldToCameraMatrix(camera, in matrix); }
+            finally { ExitNativeCall(); }
+        }
 
-        public Il2CppStatus CameraResetWorldToCameraMatrix(IntPtr camera) =>
-            library == IntPtr.Zero ? Il2CppStatus.Drained : cameraResetWorldToCameraMatrix(camera);
+        public Il2CppStatus CameraResetWorldToCameraMatrix(IntPtr camera)
+        {
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return cameraResetWorldToCameraMatrix(camera); }
+            finally { ExitNativeCall(); }
+        }
 
         public Il2CppStatus CameraGetFieldOfView(IntPtr camera, out float fov)
         {
             fov = 0f;
-            return library == IntPtr.Zero ? Il2CppStatus.Drained : cameraGetFov(camera, out fov);
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return cameraGetFov(camera, out fov); }
+            finally { ExitNativeCall(); }
         }
 
-        public Il2CppStatus CameraSetFieldOfView(IntPtr camera, float fov) =>
-            library == IntPtr.Zero ? Il2CppStatus.Drained : cameraSetFov(camera, fov);
+        public Il2CppStatus CameraSetFieldOfView(IntPtr camera, float fov)
+        {
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return cameraSetFov(camera, fov); }
+            finally { ExitNativeCall(); }
+        }
 
         public Il2CppStatus CameraGetNearClipPlane(IntPtr camera, out float nearClip)
         {
             nearClip = 0f;
-            return library == IntPtr.Zero ? Il2CppStatus.Drained : cameraGetNear(camera, out nearClip);
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return cameraGetNear(camera, out nearClip); }
+            finally { ExitNativeCall(); }
         }
 
         public Il2CppStatus CameraGetFarClipPlane(IntPtr camera, out float farClip)
         {
             farClip = 0f;
-            return library == IntPtr.Zero ? Il2CppStatus.Drained : cameraGetFar(camera, out farClip);
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return cameraGetFar(camera, out farClip); }
+            finally { ExitNativeCall(); }
         }
 
-        public Il2CppStatus CameraRender(IntPtr camera) =>
-            library == IntPtr.Zero ? Il2CppStatus.Drained : cameraRender(camera);
+        public Il2CppStatus CameraRender(IntPtr camera)
+        {
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return cameraRender(camera); }
+            finally { ExitNativeCall(); }
+        }
 
         public Il2CppStatus TransformGetPosition(IntPtr transform, out Il2CppVec3 position)
         {
             position = default;
-            return library == IntPtr.Zero ? Il2CppStatus.Drained : transformGetPosition(transform, out position);
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return transformGetPosition(transform, out position); }
+            finally { ExitNativeCall(); }
         }
 
-        public Il2CppStatus TransformSetPosition(IntPtr transform, in Il2CppVec3 position) =>
-            library == IntPtr.Zero ? Il2CppStatus.Drained : transformSetPosition(transform, in position);
+        public Il2CppStatus TransformSetPosition(IntPtr transform, in Il2CppVec3 position)
+        {
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return transformSetPosition(transform, in position); }
+            finally { ExitNativeCall(); }
+        }
 
         public Il2CppStatus TransformGetRotation(IntPtr transform, out Il2CppQuat rotation)
         {
             rotation = default;
-            return library == IntPtr.Zero ? Il2CppStatus.Drained : transformGetRotation(transform, out rotation);
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return transformGetRotation(transform, out rotation); }
+            finally { ExitNativeCall(); }
         }
 
-        public Il2CppStatus TransformSetRotation(IntPtr transform, in Il2CppQuat rotation) =>
-            library == IntPtr.Zero ? Il2CppStatus.Drained : transformSetRotation(transform, in rotation);
+        public Il2CppStatus TransformSetRotation(IntPtr transform, in Il2CppQuat rotation)
+        {
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return transformSetRotation(transform, in rotation); }
+            finally { ExitNativeCall(); }
+        }
 
         public Il2CppStatus RenderTextureCreate(IntPtr renderTexture, out bool created)
         {
             created = false;
-            if (library == IntPtr.Zero) return Il2CppStatus.Drained;
-            var status = rtCreate(renderTexture, out byte raw);
-            created = raw != 0;
-            return status;
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try
+            {
+                var status = rtCreate(renderTexture, out byte raw);
+                created = raw != 0;
+                return status;
+            }
+            finally
+            {
+                ExitNativeCall();
+            }
         }
 
-        public Il2CppStatus RenderTextureRelease(IntPtr renderTexture) =>
-            library == IntPtr.Zero ? Il2CppStatus.Drained : rtRelease(renderTexture);
+        public Il2CppStatus RenderTextureRelease(IntPtr renderTexture)
+        {
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return rtRelease(renderTexture); }
+            finally { ExitNativeCall(); }
+        }
 
         public Il2CppStatus RenderTextureIsCreated(IntPtr renderTexture, out bool created)
         {
             created = false;
-            if (library == IntPtr.Zero) return Il2CppStatus.Drained;
-            var status = rtIsCreated(renderTexture, out byte raw);
-            created = raw != 0;
-            return status;
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try
+            {
+                var status = rtIsCreated(renderTexture, out byte raw);
+                created = raw != 0;
+                return status;
+            }
+            finally
+            {
+                ExitNativeCall();
+            }
         }
 
         public Il2CppStatus TextureGetNativeTexturePtr(IntPtr texture, out IntPtr nativePtr)
         {
             nativePtr = IntPtr.Zero;
-            return library == IntPtr.Zero ? Il2CppStatus.Drained : texGetNativePtr(texture, out nativePtr);
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return texGetNativePtr(texture, out nativePtr); }
+            finally { ExitNativeCall(); }
         }
 
         public Il2CppStatus TextureGetWidth(IntPtr texture, out int width)
         {
             width = 0;
-            return library == IntPtr.Zero ? Il2CppStatus.Drained : texGetWidth(texture, out width);
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return texGetWidth(texture, out width); }
+            finally { ExitNativeCall(); }
         }
 
         public Il2CppStatus TextureGetHeight(IntPtr texture, out int height)
         {
             height = 0;
-            return library == IntPtr.Zero ? Il2CppStatus.Drained : texGetHeight(texture, out height);
+            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
+            try { return texGetHeight(texture, out height); }
+            finally { ExitNativeCall(); }
         }
 
         public void Dispose()
         {
-            if (library == IntPtr.Zero) return;
-            var status = drain();
-            if (status == Il2CppStatus.Busy || status == Il2CppStatus.WrongThread)
-                throw new InvalidOperationException("Cannot unload native bridge while active or off the owner thread: " + status);
-            NativeLibrary.Free(library);
-            library = IntPtr.Zero;
+            IntPtr handleToFree;
+            lock (lifecycleGate)
+            {
+                if (library == IntPtr.Zero || disposing) return;
+                disposing = true;
+                while (activeCalls > 0)
+                    Monitor.Wait(lifecycleGate);
+
+                var status = drain();
+                if (status == Il2CppStatus.Busy || status == Il2CppStatus.WrongThread)
+                {
+                    disposing = false;
+                    Monitor.PulseAll(lifecycleGate);
+                    throw new InvalidOperationException("Cannot unload native bridge while active or off the owner thread: " + status);
+                }
+
+                handleToFree = library;
+                library = IntPtr.Zero;
+            }
+            NativeLibrary.Free(handleToFree);
         }
     }
 
     public sealed class Il2CppIcallClient : IDisposable
     {
+        readonly object lifecycleGate = new object();
         readonly IIl2CppIcallTransport transport;
         readonly Il2CppManagedFallbacks fallbacks;
         readonly int ownerThreadId;
-        bool disposed;
+        int activeDiagCalls;
+        volatile bool disposed;
 
         public Il2CppIcallClient(IIl2CppIcallTransport transport, Il2CppManagedFallbacks fallbacks = null)
         {
@@ -725,11 +871,27 @@ namespace Ugevr.Il2Cpp
         public Il2CppStatus TryReadDiagnostics(out Il2CppBridgeSnapshot snapshot)
         {
             snapshot = null;
-            if (disposed) return Il2CppStatus.Drained;
-            var status = transport.ReadDiagnostics(out var native);
-            if (status != Il2CppStatus.Ok) return status;
-            snapshot = Il2CppBridgeSnapshot.FromNative(native);
-            return Il2CppStatus.Ok;
+            lock (lifecycleGate)
+            {
+                if (disposed) return Il2CppStatus.Drained;
+                activeDiagCalls++;
+            }
+            try
+            {
+                var status = transport.ReadDiagnostics(out var native);
+                if (status != Il2CppStatus.Ok) return status;
+                snapshot = Il2CppBridgeSnapshot.FromNative(native);
+                return Il2CppStatus.Ok;
+            }
+            finally
+            {
+                lock (lifecycleGate)
+                {
+                    activeDiagCalls--;
+                    if (disposed && activeDiagCalls == 0)
+                        Monitor.PulseAll(lifecycleGate);
+                }
+            }
         }
 
         public Il2CppStatus TryGetCameraTargetTexture(IntPtr camera, out IntPtr texture)
@@ -907,10 +1069,15 @@ namespace Ugevr.Il2Cpp
 
         public void Dispose()
         {
-            if (disposed) return;
             if (Thread.CurrentThread.ManagedThreadId != ownerThreadId)
                 throw new InvalidOperationException("Dispose must run on the Unity owner thread.");
-            disposed = true;
+            lock (lifecycleGate)
+            {
+                if (disposed) return;
+                disposed = true;
+                while (activeDiagCalls > 0)
+                    Monitor.Wait(lifecycleGate);
+            }
             transport.Dispose();
         }
 
