@@ -383,7 +383,7 @@ Result Run(Result result) {
         prediction = {report.frame, renderer.width, renderer.height,
                       {views[0].pose, views[0].fov}, {views[1].pose, views[1].fov}};
         havePrediction = true;
-        if (!renderer.Locate(views)) {
+        if (!renderer.Locate(views, &prediction.frame)) {
             (void)DirectSimulatorAccess::Finish(*instance, prediction.frame, nullptr);
             havePrediction = false;
             result.failure = 9;
@@ -548,7 +548,7 @@ DIRECT bool UgevrDirectQueue() {
 
 DIRECT bool UgevrDirectEnableSrp() {
     std::lock_guard lock(gate);
-    if (!configured || pending || running || issuer || srp || observerMode || steamXR) return false;
+    if (!configured || pending || running || issuer || srp || observerMode) return false;
     return srp = true;
 }
 

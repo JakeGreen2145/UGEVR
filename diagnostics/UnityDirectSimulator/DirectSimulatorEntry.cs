@@ -30,7 +30,7 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     [DllImport(Plugin, ExactSpelling = true)]
     static extern IntPtr UgevrDirectEvent();
     [StructLayout(LayoutKind.Sequential)]
-    struct SteamSample
+    internal struct SteamSample
     {
         internal float HeadX, RelativeX, Trigger;
         internal uint Active, Moved, Recentered, Released;
@@ -40,7 +40,7 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     static extern bool UgevrSteamXRConfigure(string loader, IntPtr anchor);
     [DllImport(Plugin, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.I1)]
-    static extern bool UgevrSteamXRRead(out SteamSample input);
+    internal static extern bool UgevrSteamXRRead(out SteamSample input);
     [DllImport(Plugin, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.I1)]
     static extern bool UgevrDirectObservers(ulong first, uint firstPid, ulong firstCreation,
@@ -89,10 +89,14 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             const string backend = "Mono";
             const string entry = "-ugevr-direct-simulator";
 #endif
-#if ENABLE_IL2CPP || UGEVR_DIRECT_SRP
+#if ENABLE_IL2CPP
+            bool observed = false;
+#else
+#if UGEVR_DIRECT_SRP
             bool observed = false;
 #else
             bool observed = args.Length == 14 && args[10] == "-ugevr-joint-observer";
+#endif
             steamXR = args.Length == 12 && args[10] == "-ugevr-steamxr-compound";
 #endif
             Require((steamXR || observed || (args.Length == 12 && args[10] == entry)) &&
@@ -148,7 +152,7 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             callback = UgevrDirectEvent();
             Require(callback != IntPtr.Zero, "render callback");
 #if UGEVR_DIRECT_SRP
-            srp = new DirectSrpEyes(pipeline, eyeSettings as IAuthoredEyeSettings, marker);
+            srp = new DirectSrpEyes(pipeline, eyeSettings as IAuthoredEyeSettings, marker, steamXR);
 #endif
             Debug.Log("UGEVR_DIRECT_SIMULATOR host=Unity2019.4.31f1 backend=" + backend + " pipeline=" + pipeline + " api=D3D11");
             running = true;
@@ -316,6 +320,9 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
         Require(sequence == 90 && result.Drained == 1 && result.Color == 0 &&
             result.Space == 0 && result.SessionDestroy == 0 && result.Instance == 0, "complete SteamXR graph drain");
         displayIntervals.Sort();
+#if UGEVR_DIRECT_SRP
+        srp.Retire();
+#endif
         double sum = 0;
         foreach (double interval in displayIntervals) sum += interval;
         double average = sum / displayIntervals.Count;

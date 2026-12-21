@@ -22,9 +22,20 @@ public static class BuildOpenVrUniversal
         GraphicsSettings.renderPipelineAsset = asset;
         AssetDatabase.SaveAssets();
 #if UGEVR_DIRECT_SRP
-        BuildDirectIl2Cpp.BuildScene("URP", typeof(AuthoredUrpEye), () => SrpPackages.Require("URP", "post"));
+        BuildDirectIl2Cpp.BuildScene("URP", typeof(AuthoredUrpEye), () => SrpPackages.Require("URP", "post"), DirectMono());
 #else
         BuildOpenVrIl2Cpp.BuildScene("URP", typeof(AuthoredUrpEye), () => SrpPackages.Require("URP", "post"));
 #endif
     }
+
+#if UGEVR_DIRECT_SRP
+    static bool DirectMono()
+    {
+#if UGEVR_STEAMXR_MONO_SRP
+        return true;
+#else
+        return false;
+#endif
+    }
+#endif
 }

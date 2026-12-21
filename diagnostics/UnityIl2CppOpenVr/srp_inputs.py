@@ -74,8 +74,12 @@ def stage(project, cache, approved, direct=False):
     require(marker.is_file() and not (project / "Library").exists() and
             not (project / "Player").exists(), "Expected unimported prepared project")
     if direct:
-        require(json.loads(read_local(project, marker, 128 << 10))["directSrp"] is True and
-                read_local(project, project / "Assets/csc.rsp", 128).strip() == b"-define:UGEVR_DIRECT_SRP",
+        direct_stage = json.loads(read_local(project, marker, 128 << 10))
+        expected_define = b"-define:UGEVR_DIRECT_SRP"
+        if direct_stage.get("directMonoSrp") is True:
+            expected_define += b",UGEVR_STEAMXR_MONO_SRP"
+        require(direct_stage["directSrp"] is True and
+                read_local(project, project / "Assets/csc.rsp", 128).strip() == expected_define,
                 "Expected opt-in direct SRP fixture")
     private = project / "PinnedPackages"
     private.mkdir()

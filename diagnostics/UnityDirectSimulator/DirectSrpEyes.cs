@@ -54,12 +54,16 @@ internal sealed class DirectSrpEyes
     readonly Transform[] markers = new Transform[2];
     readonly string pipeline;
     readonly Vector3[] points = new Vector3[2];
+    readonly bool steamXR;
+    readonly Transform hud;
+    readonly Material hudMaterial;
 
-    internal DirectSrpEyes(string pipeline, IAuthoredEyeSettings settings, Material prototype)
+    internal DirectSrpEyes(string pipeline, IAuthoredEyeSettings settings, Material prototype, bool steamXR = false)
     {
         Require(settings != null && settings.Pipeline == pipeline && prototype && prototype.shader.isSupported &&
             Marshal.SizeOf(typeof(Prediction)) == 120, "authored SRP settings and native ABI");
         this.pipeline = pipeline;
+        this.steamXR = steamXR;
         this.settings = settings;
         pass = new SrpEyePass(pipeline);
         for (int index = 0; index < 2; ++index)
@@ -82,6 +86,14 @@ internal sealed class DirectSrpEyes
             marker.GetComponent<MeshRenderer>().sharedMaterial = material;
             markers[index] = marker.transform;
         }
+        if (steamXR)
+        {
+            var panel = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            panel.layer = Layer;
+            hud = panel.transform;
+            hudMaterial = new Material(prototype);
+            panel.GetComponent<MeshRenderer>().sharedMaterial = hudMaterial;
+        }
         Require(UgevrDirectEnableSrp(), "native typed SRP mode");
     }
 
@@ -95,6 +107,14 @@ internal sealed class DirectSrpEyes
                 prediction.Width >= 128 && prediction.Width <= 2048 &&
                 prediction.Height >= 128 && prediction.Height <= 2048, "exact native prediction");
             var center = (ToUnity(prediction.Left.Position) + ToUnity(prediction.Right.Position)) * 0.5f;
+            if (steamXR)
+            {
+                DirectSimulatorEntry.SteamSample input;
+                Require(DirectSimulatorEntry.UgevrSteamXRRead(out input), "frame-matched SRP input");
+                center.x -= input.RelativeX;
+                hudMaterial.SetColor(pipeline == "HDRP" ? "_UnlitColor" : "_BaseColor",
+                    input.Recentered == 1 && input.Released == 1 ? Color.green : Color.red);
+            }
             points[0] = center + new Vector3(0, 0.13f, 0.6f);
             points[1] = center + new Vector3(0, -0.52f, 2.4f);
             Render(prediction.Left, prediction, 0);
@@ -153,6 +173,12 @@ internal sealed class DirectSrpEyes
             float height = distance * (Mathf.Tan(eye.Up) - Mathf.Tan(eye.Down)) / 16;
             markers[marker].SetPositionAndRotation(points[marker], camera.transform.rotation);
             markers[marker].localScale = new Vector3(width, height, 1);
+        }
+        if (steamXR)
+        {
+            hud.SetPositionAndRotation(camera.transform.position + camera.transform.forward +
+                camera.transform.up * .35f, camera.transform.rotation);
+            hud.localScale = new Vector3(.18f, .06f, 1);
         }
         try
         {
