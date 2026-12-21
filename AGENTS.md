@@ -4,9 +4,13 @@ Use the installed Matt Pocock skills for wayfinding and specification work. Do n
 
 ### PR review and validation
 
-Use trusted policy and test classification to determine the required checks and exclusive resources. Implementation workers run applicable repository checks and send actual results to the independent code reviewer. Repo-only work needs no validator, separate certification or validation status check, receipt, lease, or queue or coordinator handoff.
+Be maximally action-oriented: ship real code and real tests, not meta-paperwork or routing-only PRs.
 
-Queue only GPU or genuinely singleton or shared-resource work. For mixed PRs, run the repository checks yourself and queue only the exclusive portion. Submit a ready, executable job directly through the shared durable CLI once its prerequisites are met. Keep unfinished or blocked work outside the runnable queue. Preserve current safety holds, saves, authorizations, leases and history. Follow [PR readiness and validation](docs/agents/pr-validation.md) for classification and handoffs.
+- **Repo-only PRs**: run the applicable repository checks, open the PR, and hand it directly to an independent reviewer. No queue, lease, or routing PR required.
+- **GPU / runtime PRs**: run offline checks yourself, then submit the GPU test directly through `tools/validation_queue/validation_queue.py submit` (single exclusive GPU lease).
+- **Real safety rails**: preserve disposable saves + save restoration, clean game copies, Win32 Job Object process cleanup, and GitHub's two required checks (`UGEVR / readiness` and `UGEVR / independent review`).
+
+Follow [PR readiness and validation](docs/agents/pr-validation.md) for the exact workflow.
 
 ### Issue tracker
 
