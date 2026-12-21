@@ -13,7 +13,8 @@ def original(pipeline):
         rows.append(f"UGEVR_STEAMXR submit frame={seq} session=21 swapchain=15 image={seq % 3} display={display}"
                     f" width=512 height=512 headX={1 if seq >= 10 else 0} relativeX={1 if 10 <= seq < 25 else 0}"
                     f" trigger={1 if 25 <= seq < 40 else 0} active=1 moved={int(seq >= 10)}"
-                    f" recentered={int(seq >= 25)} released={int(seq >= 40)} elapsedMs={seq * 20:.6f} format=28")
+                    f" recentered={int(seq >= 25)} released={int(seq >= 40)} elapsedMs={seq * 20:.6f} format=28"
+                    " positionTracked=1")
     rows.append("UGEVR_STEAMXR DRAINED submission and input telemetry; mirror not verified")
     return "\n".join(rows).encode()
 
@@ -57,3 +58,19 @@ class SteamXRCompoundControls(unittest.TestCase):
     def test_accepts_original_unity_log_line_suffix(self):
         log = b"\r\n".join(line + b" " for line in original("HDRP").splitlines())
         self.assertEqual(replay(log, "HDRP")["applicationProjectionCount"], 90)
+
+    def test_requires_original_tracking_for_translation_and_recenter(self):
+        raw = original("URP")
+        for seq, reason in ((10, "tracked head translation"), (24, "tracked move and trigger edge"),
+                            (25, "tracked move and trigger edge")):
+            with self.subTest(seq=seq), self.assertRaisesRegex(ValueError, reason):
+                row = next(line for line in raw.splitlines() if line.startswith(f"UGEVR_STEAMXR submit frame={seq} ".encode()))
+                replay(raw.replace(row, row.replace(b"positionTracked=1", b"positionTracked=0")), "URP")
+
+    def test_uses_first_tracked_position_for_translation(self):
+        raw = original("Built-in")
+        first = next(line for line in raw.splitlines() if line.startswith(b"UGEVR_STEAMXR submit frame=1 "))
+        raw = raw.replace(first, first.replace(b"headX=0", b"headX=1").replace(b"positionTracked=1", b"positionTracked=0"))
+        self.assertEqual(replay(raw, "Built-in")["applicationProjectionCount"], 90)
+        self.assertRaisesRegex(ValueError, "tracked head translation",
+                               replay, raw.replace(b"headX=0", b"headX=1"), "Built-in")

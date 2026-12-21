@@ -33,7 +33,7 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     internal struct SteamSample
     {
         internal float HeadX, RelativeX, Trigger;
-        internal uint Active, Moved, Recentered, Released;
+        internal uint Active, Moved, Recentered, Released, PositionTracked;
     }
     [DllImport(Plugin, ExactSpelling = true, CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.I1)]
@@ -251,6 +251,12 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
                 GL.IssuePluginEvent(callback, 1);
                 return;
             }
+            if (result.Phase == 6)
+            {
+                Require(steamXR && abortPending && result.Failure == 10, "original SRP abort exit");
+                Issue();
+                return;
+            }
 #endif
             if (result.Phase < 0)
             {
@@ -389,8 +395,8 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
 #if ENABLE_IL2CPP && !UNITY_EDITOR
         uint format = UgevrSteamXRColorFormat();
         Require(format == 28 || format == 29 || format == 87 || format == 91, "original SteamXR swapchain format");
-        trace += String.Format(CultureInfo.InvariantCulture, " elapsedMs={0:F6} format={1}",
-            submitClock.Elapsed.TotalMilliseconds, format);
+        trace += String.Format(CultureInfo.InvariantCulture, " elapsedMs={0:F6} format={1} positionTracked={2}",
+            submitClock.Elapsed.TotalMilliseconds, format, input.PositionTracked);
 #endif
         Debug.Log(trace);
         if (result.Phase != 2) { Issue(); return; }

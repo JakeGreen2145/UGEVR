@@ -12,7 +12,8 @@ FRAME = re.compile(
     r"submit frame=([0-9]+) session=([0-9]+) swapchain=([0-9]+) image=([0-9]+) display=([0-9]+) "
     r"width=([0-9]+) height=([0-9]+) "
     + " ".join(f"{name}=({FLOAT})" for name in ("headX", "relativeX", "trigger"))
-    + r" active=([01]) moved=([01]) recentered=([01]) released=([01]) elapsedMs=([0-9]+\.[0-9]{6}) format=(28|29|87|91)"
+    + r" active=([01]) moved=([01]) recentered=([01]) released=([01]) elapsedMs=([0-9]+\.[0-9]{6})"
+      r" format=(28|29|87|91) positionTracked=([01])"
 )
 EYE = re.compile(r"pipeline=(URP|HDRP) generation=1 seq=([0-9]+) display=([0-9]+) eye=([01]) detached=yes")
 
@@ -38,6 +39,7 @@ def replay(raw, pipeline):
     previous_display, previous_move, previous_recenter, previous_release = 0, False, False, False
     original = None
     neutral = False
+    tracked_anchor = None
     events = iter(trace[1:-1])
     prior_eye_key = (0, 0)
     for number in range(1, FRAME_COUNT + 1):
@@ -58,6 +60,7 @@ def replay(raw, pipeline):
         head, relative, trigger = map(float, match.groups()[7:10])
         active, moved, recentered, released = map(int, match.groups()[10:14])
         now = float(match[15])
+        tracked = match[17] == "1"
         require(seq == number and 0 < session < 2**64 and 0 < swapchain < 2**64 and image < 2**32
                 and previous_display < display < 2**63 and 128 <= width <= 2048 and 128 <= height <= 2048
                 and all(math.isfinite(x) and abs(x) <= 100 for x in (head, relative))
@@ -70,14 +73,17 @@ def replay(raw, pipeline):
                 "session, movement or recenter continuity changed")
         if pipeline != "Built-in":
             require(eyes is not None and eyes[1] == display, "typed SRP eyes and scored projection disagree")
+        if tracked and tracked_anchor is None:
+            tracked_anchor = head
         if moved and not previous_move:
-            require(abs(relative) >= .049 and not recentered, "missing original head translation")
+            require(tracked and abs(relative) >= .049 and abs(head - tracked_anchor) >= .049 and not recentered,
+                    "missing tracked head translation")
         if recentered and not previous_recenter:
-            require(previous_move and neutral and active and trigger > .65 and abs(relative) <= .001
+            require(tracked and previous_move and neutral and active and trigger > .65 and abs(relative) <= .001
                     and not released, "recenter did not follow a tracked move and trigger edge")
         if recentered and released and not previous_release:
             require(previous_recenter and active and trigger < .25, "missing sampled post-recenter release")
-        neutral |= bool(active and trigger < .25)
+        neutral = tracked and bool(active) and (trigger < .25 or (neutral and trigger <= .65))
         previous_display, previous_move, previous_recenter = display, bool(moved), bool(recentered)
         previous_release = bool(recentered and released)
         elapsed.append(now)
