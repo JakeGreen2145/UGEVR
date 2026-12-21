@@ -45,7 +45,7 @@ namespace Ugevr
                     var il=dm.GetILGenerator();
                     il.Emit(OpCodes.Ldarg_0);
                     il.Emit(OpCodes.Castclass,getter.DeclaringType);
-                    il.Emit(getter.IsVirtual?OpCodes.Callvirt:OpCodes.Call,getter);
+                    il.Emit(OpCodes.Callvirt,getter);
                     il.Emit(OpCodes.Ret);
                     return (Func<object,int>)dm.CreateDelegate(typeof(Func<object,int>));
                 }
@@ -54,7 +54,7 @@ namespace Ugevr
             return target=>(int)prop.GetValue(target,null);
         }
 
-        static Func<object,string> BindDescriptionSerial(PropertyInfo descriptionProp,PropertyInfo serialProp)
+        internal static Func<object,string> BindDescriptionSerial(PropertyInfo descriptionProp,PropertyInfo serialProp)
         {
             try
             {
@@ -67,7 +67,7 @@ namespace Ugevr
                     var il=dm.GetILGenerator();
                     il.Emit(OpCodes.Ldarg_0);
                     il.Emit(OpCodes.Castclass,descGetter.DeclaringType);
-                    il.Emit(descGetter.IsVirtual?OpCodes.Callvirt:OpCodes.Call,descGetter);
+                    il.Emit(OpCodes.Callvirt,descGetter);
                     if(descType.IsValueType)
                     {
                         var local=il.DeclareLocal(descType);
@@ -77,7 +77,7 @@ namespace Ugevr
                     }
                     else
                     {
-                        il.Emit(serialGetter.IsVirtual?OpCodes.Callvirt:OpCodes.Call,serialGetter);
+                        il.Emit(OpCodes.Callvirt,serialGetter);
                     }
                     il.Emit(OpCodes.Ret);
                     return (Func<object,string>)dm.CreateDelegate(typeof(Func<object,string>));
