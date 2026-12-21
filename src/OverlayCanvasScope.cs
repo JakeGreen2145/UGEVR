@@ -748,7 +748,10 @@ namespace Ugevr
                 Type=type;
                 Properties=new PropertyInfo[names.Length];
                 for(int i=0;i<names.Length;++i)
-                    Properties[i]=type.GetProperty(names[i],BindingFlags.Public|BindingFlags.Instance);
+                {
+                    try { Properties[i]=type.GetProperty(names[i],BindingFlags.Public|BindingFlags.Instance); }
+                    catch { Properties[i]=null; }
+                }
             }
         }
         static volatile CachedUiProperties cachedScalerProperties;
