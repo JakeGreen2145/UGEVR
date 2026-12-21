@@ -17,6 +17,7 @@ namespace Ugevr
         readonly string loader;
         readonly EngineCallbacks.OpenXRReservation reservation;
         readonly Scheduler scheduler;
+        readonly Scheduler.RecordEyes recordOwnerEyes;
         readonly CameraLifetime selection;
         readonly TrackingOrigin origin = new TrackingOrigin();
         readonly double scale;
@@ -26,6 +27,8 @@ namespace Ugevr
         IntPtr leftPtr, rightPtr;
         bool active, requireFullCleanup;
         ulong calibratedGeneration;
+        long pumpToken;
+        OpenXRD3D11Handoff.Frame pumpScheduled;
 
         internal bool Stopping { get; private set; }
         internal bool Drained { get; private set; }
@@ -55,6 +58,7 @@ namespace Ugevr
             reservation = inherited ?? new EngineCallbacks.OpenXRReservation();
             try
             {
+                recordOwnerEyes = RecordOwnerEyes;
                 selection = new CameraLifetime(new RenderActivity());
                 Allocate(ref bootstrap, 1, 1);
                 // The owner controls both non-sRGB ARGB32 views. The scheduler
@@ -134,46 +138,13 @@ namespace Ugevr
                 Host.Status status;
                 if (scheduler.Read(out status) && status.State == Host.Phase.Failed)
                     throw new Scheduler.HostFailed(status);
-                long token = selection.Select(CameraLifetime.DesktopCandidate(candidate) ? candidate : null);
-                var scheduled = new OpenXRD3D11Handoff.Frame();
-                var pass = scheduler.Pump(delegate(CommandBuffer unused, Prediction p,
-                    out RenderTexture l, out RenderTexture r)
-                {
-                    l = r = null;
-                    if (eyes != null) CheckLease(p);
-                    if (p.Width == 0 || p.Height == 0 || p.Width > SystemInfo.maxTextureSize ||
-                        p.Height > SystemInfo.maxTextureSize) return false;
-                    OpenXRStereo pair;
-                    try { pair = new OpenXRStereo(p); }
-                    catch (ArgumentException) { return false; }
-                    if (!origin.Initialized || calibratedGeneration != p.Id.Generation)
-                    {
-                        origin.Recenter("true", pair.Head);
-                        calibratedGeneration = p.Id.Generation;
-                    }
-                    if (!selection.Valid(token)) return false;
-                    if (eyes == null)
-                    {
-                        leftPtr = Allocate(ref left, (int)p.Width, (int)p.Height);
-                        rightPtr = Allocate(ref right, (int)p.Width, (int)p.Height);
-                        CheckLease(p);
-                        eyes = new OpenXRBuiltInEyes(scheduler, selection, origin, scale, retainTilt, left, right);
-                    }
-                    bool rendered = eyes.Render(token, p, pair);
-                    RequireRoute();
-                    CheckLease(p);
-                    if (!rendered) return false;
-                    scheduled = p.Id;
-                    CapturePose(pair);
-                    CaptureActions(p.Id);
-                    l = left;
-                    r = right;
-                    return true;
-                });
+                pumpToken = selection.Select(CameraLifetime.DesktopCandidate(candidate) ? candidate : null);
+                pumpScheduled = new OpenXRD3D11Handoff.Frame();
+                var pass = scheduler.Pump(recordOwnerEyes);
                 LastPass = pass;
                 if (pass == Scheduler.Pass.Submitted)
                 {
-                    LastScheduled = scheduled;
+                    LastScheduled = pumpScheduled;
                     ++Submitted;
                 }
                 if (pass == Scheduler.Pass.Skipped) ++Skipped;
@@ -188,7 +159,41 @@ namespace Ugevr
                 Failure = ex.Message;
                 throw;
             }
-            finally { active = false; }
+            finally { pumpToken = 0; active = false; }
+        }
+
+        bool RecordOwnerEyes(CommandBuffer unused, Prediction p, out RenderTexture l, out RenderTexture r)
+        {
+            l = r = null;
+            if (eyes != null) CheckLease(p);
+            if (p.Width == 0 || p.Height == 0 || p.Width > SystemInfo.maxTextureSize ||
+                p.Height > SystemInfo.maxTextureSize) return false;
+            OpenXRStereo pair;
+            try { pair = new OpenXRStereo(p); }
+            catch (ArgumentException) { return false; }
+            if (!origin.Initialized || calibratedGeneration != p.Id.Generation)
+            {
+                origin.Recenter("true", pair.Head);
+                calibratedGeneration = p.Id.Generation;
+            }
+            if (!selection.Valid(pumpToken)) return false;
+            if (eyes == null)
+            {
+                leftPtr = Allocate(ref left, (int)p.Width, (int)p.Height);
+                rightPtr = Allocate(ref right, (int)p.Width, (int)p.Height);
+                CheckLease(p);
+                eyes = new OpenXRBuiltInEyes(scheduler, selection, origin, scale, retainTilt, left, right);
+            }
+            bool rendered = eyes.Render(pumpToken, p, pair);
+            RequireRoute();
+            CheckLease(p);
+            if (!rendered) return false;
+            pumpScheduled = p.Id;
+            CapturePose(pair);
+            CaptureActions(p.Id);
+            l = left;
+            r = right;
+            return true;
         }
 
         // Erased in standalone and hosted copies without the Mono injector.
@@ -268,6 +273,8 @@ namespace Ugevr
     internal sealed class OpenXRBuiltInEyes
     {
         readonly Scheduler scheduler;
+        readonly Scheduler.RecordEyes recordEyes;
+        readonly Camera.CameraCallback onPreRenderCheck;
         readonly CameraLifetime selection;
         readonly TrackingOrigin origin;
         readonly double scale;
@@ -275,6 +282,12 @@ namespace Ugevr
         readonly RenderTexture left, right;
         Camera eye;
         GameObject owner;
+        long activeSelectionToken;
+        RenderTexture drawTarget;
+        Matrix4x4 drawWorldToCamera, drawCulling, drawProjection;
+        int drawMask, drawObserved;
+        CameraClearFlags drawClear;
+        Rect drawRect;
 
         internal OpenXRBuiltInEyes(Scheduler scheduler, CameraLifetime selection, TrackingOrigin origin,
             double unitsPerMeter, bool retainGameTilt, RenderTexture left, RenderTexture right)
@@ -282,6 +295,8 @@ namespace Ugevr
             if (scheduler == null || selection == null || origin == null)
                 throw new ArgumentNullException();
             this.scheduler = scheduler;
+            this.recordEyes = RecordEyes;
+            this.onPreRenderCheck = OnPreRenderCheck;
             this.selection = selection;
             this.origin = origin;
             scale = unitsPerMeter;
@@ -292,18 +307,21 @@ namespace Ugevr
 
         internal Scheduler.Pass Pump(long selectionToken)
         {
-            return scheduler.Pump(delegate(CommandBuffer unused, Prediction prediction,
-                out RenderTexture l, out RenderTexture r)
-            {
-                l = r = null;
-                OpenXRStereo pair;
-                try { pair = new OpenXRStereo(prediction); }
-                catch (ArgumentException) { return false; }
-                if (!Render(selectionToken, prediction, pair)) return false;
-                l = left;
-                r = right;
-                return true;
-            });
+            activeSelectionToken = selectionToken;
+            try { return scheduler.Pump(recordEyes); }
+            finally { activeSelectionToken = 0; }
+        }
+
+        bool RecordEyes(CommandBuffer unused, Prediction prediction, out RenderTexture l, out RenderTexture r)
+        {
+            l = r = null;
+            OpenXRStereo pair;
+            try { pair = new OpenXRStereo(prediction); }
+            catch (ArgumentException) { return false; }
+            if (!Render(activeSelectionToken, prediction, pair)) return false;
+            l = left;
+            r = right;
+            return true;
         }
 
         internal bool TryDrain()
@@ -432,6 +450,23 @@ namespace Ugevr
             }
         }
 
+        bool DrawUnchanged()
+        {
+            return eye && eye.targetTexture == drawTarget && !eye.enabled &&
+#if UGEVR_OPENXR_DEPTH
+                scheduler.DepthClipsMatch(eye) &&
+#endif
+                eye.stereoTargetEye == StereoTargetEyeMask.None && !eye.orthographic &&
+                eye.cullingMask == drawMask && eye.clearFlags == drawClear && UnityValue.Same(eye.rect, drawRect) &&
+                UnityValue.Same(eye.worldToCameraMatrix, drawWorldToCamera) && UnityValue.Same(eye.cullingMatrix, drawCulling) &&
+                UnityValue.Same(eye.projectionMatrix, drawProjection);
+        }
+
+        void OnPreRenderCheck(Camera camera)
+        {
+            if (camera == eye) drawObserved = drawObserved == 0 && DrawUnchanged() ? 1 : -1;
+        }
+
         bool Draw(View view, RenderTexture target)
         {
             eye.targetTexture = target;
@@ -440,31 +475,25 @@ namespace Ugevr
             eye.ResetWorldToCameraMatrix();
             eye.projectionMatrix = view.Projection;
             eye.ResetCullingMatrix();
-            var worldToCamera = eye.worldToCameraMatrix;
-            var culling = eye.cullingMatrix;
-            int mask = eye.cullingMask;
-            var clear = eye.clearFlags;
-            var rect = eye.rect;
-#if UGEVR_OPENXR_DEPTH
-            if (!scheduler.DepthClipsMatch(eye)) return false;
-#endif
-            Func<bool> unchanged = () => eye && eye.targetTexture == target && !eye.enabled &&
-#if UGEVR_OPENXR_DEPTH
-                scheduler.DepthClipsMatch(eye) &&
-#endif
-                eye.stereoTargetEye == StereoTargetEyeMask.None && !eye.orthographic &&
-                eye.cullingMask == mask && eye.clearFlags == clear && UnityValue.Same(eye.rect, rect) &&
-                UnityValue.Same(eye.worldToCameraMatrix, worldToCamera) && UnityValue.Same(eye.cullingMatrix, culling) &&
-                UnityValue.Same(eye.projectionMatrix, view.Projection);
-            int observed = 0;
-            Camera.CameraCallback check = delegate(Camera camera)
+            drawTarget = target;
+            drawWorldToCamera = eye.worldToCameraMatrix;
+            drawCulling = eye.cullingMatrix;
+            drawProjection = view.Projection;
+            drawMask = eye.cullingMask;
+            drawClear = eye.clearFlags;
+            drawRect = eye.rect;
+            drawObserved = 0;
+            try
             {
-                if (camera == eye) observed = observed == 0 && unchanged() ? 1 : -1;
-            };
-            Camera.onPreRender += check;
-            try { eye.Render(); }
-            finally { Camera.onPreRender -= check; }
-            return observed == 1 && unchanged();
+#if UGEVR_OPENXR_DEPTH
+                if (!scheduler.DepthClipsMatch(eye)) return false;
+#endif
+                Camera.onPreRender += onPreRenderCheck;
+                try { eye.Render(); }
+                finally { Camera.onPreRender -= onPreRenderCheck; }
+                return drawObserved == 1 && DrawUnchanged();
+            }
+            finally { drawTarget = null; }
         }
     }
 }
