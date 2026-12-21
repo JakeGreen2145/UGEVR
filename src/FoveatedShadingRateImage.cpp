@@ -1,6 +1,7 @@
 #include "FoveatedShadingRateImage.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace ugevr::vrs {
 
@@ -127,7 +128,14 @@ bool GenerateShadingRateImage(
     const GazeSample& gaze,
     const FoveationConfig& config,
     ShadingRateImagePlan& outPlan) noexcept {
-    outPlan = {};
+    // Reset outputs while preserving outPlan.tiles heap capacity across frames.
+    outPlan.tilesWidth = 0;
+    outPlan.tilesHeight = 0;
+    outPlan.tileSize = 0;
+    outPlan.center = {};
+    outPlan.estimatedShadingCostRatio = 1.0f;
+    outPlan.tiles.clear();
+
     if (renderWidth == 0 || renderHeight == 0 ||
         renderWidth > kMaxRenderTargetDimension || renderHeight > kMaxRenderTargetDimension) {
         return false;
@@ -145,9 +153,9 @@ bool GenerateShadingRateImage(
     const size_t totalTileCount = static_cast<size_t>(tilesW64 * tilesH64);
 
     try {
-        outPlan.tiles.assign(totalTileCount, kShadingRate1x1);
+        outPlan.tiles.resize(totalTileCount);
     } catch (...) {
-        outPlan = {};
+        outPlan.tiles.clear();
         return false;
     }
     outPlan.tilesWidth = tilesW;
@@ -155,7 +163,9 @@ bool GenerateShadingRateImage(
     outPlan.tileSize = config.tileSize;
     outPlan.center = ResolveEyeFoveationCenter(gaze, eyeFov, config.mode);
 
+    uint8_t* const tilesData = outPlan.tiles.data();
     if (config.preset == FoveationPreset::Off) {
+        std::memset(tilesData, kShadingRate1x1, totalTileCount);
         outPlan.estimatedShadingCostRatio = 1.0f;
         return true;
     }
@@ -166,38 +176,49 @@ bool GenerateShadingRateImage(
     const float innerR2 = innerR * innerR;
     const float midR2 = midR * midR;
     const uint8_t outerRate = config.allow4x4Outer ? kShadingRate4x4 : kShadingRate2x2;
-    const float outerWeight = config.allow4x4Outer ? (1.0f / 16.0f) : (1.0f / 4.0f);
+    const double outerWeight = config.allow4x4Outer ? (1.0 / 16.0) : (1.0 / 4.0);
 
-    double weightedCost = 0.0;
+    const float tileSizeF = static_cast<float>(config.tileSize);
+    const float stepV = tileSizeF / static_cast<float>(renderHeight);
     const float aspect = static_cast<float>(renderWidth) / static_cast<float>(renderHeight);
+    const float stepDu = (tileSizeF / static_cast<float>(renderWidth)) * aspect;
+    const float baseDu = (0.5f * (tileSizeF / static_cast<float>(renderWidth)) - outPlan.center.u) * aspect;
+    const float baseDv = 0.5f * stepV - outPlan.center.v;
+
+    uint32_t count1x1 = 0;
+    uint32_t count2x2 = 0;
+    uint32_t countOuter = 0;
 
     for (uint32_t ty = 0; ty < tilesH; ++ty) {
-        const float tileCenterV = (static_cast<float>(ty) + 0.5f) * static_cast<float>(config.tileSize) /
-                                  static_cast<float>(renderHeight);
-        const float dv = tileCenterV - outPlan.center.v;
+        uint8_t* const row = tilesData + static_cast<size_t>(ty) * tilesW;
+        const float dv = baseDv + static_cast<float>(ty) * stepV;
+        const float dv2 = dv * dv;
+        if (dv2 > midR2) {
+            std::memset(row, outerRate, tilesW);
+            countOuter += tilesW;
+            continue;
+        }
         for (uint32_t tx = 0; tx < tilesW; ++tx) {
-            const float tileCenterU = (static_cast<float>(tx) + 0.5f) * static_cast<float>(config.tileSize) /
-                                      static_cast<float>(renderWidth);
-            const float du = (tileCenterU - outPlan.center.u) * aspect;
-            const float dist2 = du * du + dv * dv;
-
-            uint8_t rate = kShadingRate1x1;
-            float weight = 1.0f;
+            const float du = baseDu + static_cast<float>(tx) * stepDu;
+            const float dist2 = du * du + dv2;
             if (dist2 > midR2) {
-                rate = outerRate;
-                weight = outerWeight;
+                row[tx] = outerRate;
+                countOuter++;
             } else if (dist2 > innerR2) {
-                rate = kShadingRate2x2;
-                weight = 0.25f;
+                row[tx] = kShadingRate2x2;
+                count2x2++;
+            } else {
+                row[tx] = kShadingRate1x1;
+                count1x1++;
             }
-            outPlan.tiles[static_cast<size_t>(ty) * tilesW + tx] = rate;
-            weightedCost += static_cast<double>(weight);
         }
     }
 
-    const size_t totalTiles = outPlan.tiles.size();
-    outPlan.estimatedShadingCostRatio = totalTiles > 0
-        ? static_cast<float>(weightedCost / static_cast<double>(totalTiles))
+    const double weightedCost = static_cast<double>(count1x1) +
+                                0.25 * static_cast<double>(count2x2) +
+                                outerWeight * static_cast<double>(countOuter);
+    outPlan.estimatedShadingCostRatio = totalTileCount > 0
+        ? static_cast<float>(weightedCost / static_cast<double>(totalTileCount))
         : 1.0f;
     return true;
 }

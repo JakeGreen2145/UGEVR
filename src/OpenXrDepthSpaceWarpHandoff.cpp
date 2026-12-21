@@ -217,26 +217,25 @@ bool D3D11SpaceWarpMotionConverter::Convert(
 
     if (!ugevr::depth::IsDedicatedTwoChannelMotionFormat(mvDesc.Format)) return false;
     if (!ugevr::depth::IsDepthFormat(currDesc.Format)) return false;
+    if (ugevr::depth::DepthTypelessStorageFormat(currDesc.Format) == DXGI_FORMAT_UNKNOWN ||
+        ugevr::depth::DepthSrvFormat(currDesc.Format) == DXGI_FORMAT_UNKNOWN) return false;
     if (mvDesc.ArraySize != 1 || currDesc.ArraySize != 1) return false;
     if (dstDesc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || destArraySlice >= dstDesc.ArraySize) return false;
     if (mvDesc.SampleDesc.Count != 1 || currDesc.SampleDesc.Count != 1 || dstDesc.SampleDesc.Count != 1) return false;
     if (!(mvDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE) || !(dstDesc.BindFlags & D3D11_BIND_RENDER_TARGET))
         return false;
 
-    if (!EnsureScratchDepthSrv(device, currDesc, currDepthScratch_, currDepthSrv_,
-                               currScratchFmt_, currScratchW_, currScratchH_)) {
-        return false;
-    }
-
-    bool usePrevDepth = false;
-    if (prevDepth) {
+    bool verifiedHistory = false;
+    if (options.hasVerifiedSameSurfaceDepthHistory && prevDepth) {
         D3D11_TEXTURE2D_DESC prevDesc{};
         prevDepth->GetDesc(&prevDesc);
         if (prevDesc.Format == currDesc.Format && prevDesc.Width == currDesc.Width &&
             prevDesc.Height == currDesc.Height && prevDesc.SampleDesc.Count == 1) {
-            if (EnsureScratchDepthSrv(device, prevDesc, prevDepthScratch_, prevDepthSrv_,
+            if (EnsureScratchDepthSrv(device, currDesc, currDepthScratch_, currDepthSrv_,
+                                      currScratchFmt_, currScratchW_, currScratchH_) &&
+                EnsureScratchDepthSrv(device, prevDesc, prevDepthScratch_, prevDepthSrv_,
                                       prevScratchFmt_, prevScratchW_, prevScratchH_)) {
-                usePrevDepth = true;
+                verifiedHistory = true;
             }
         }
     }
@@ -260,8 +259,6 @@ bool D3D11SpaceWarpMotionConverter::Convert(
     }
     if (FAILED(device->CreateRenderTargetView(destRgba16f, &rtvDesc, &dstRtv))) return false;
 
-    const bool verifiedHistory = options.hasVerifiedSameSurfaceDepthHistory && usePrevDepth;
-
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(deferred_->Map(paramsCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
     ConvertParams params{};
@@ -275,8 +272,8 @@ bool D3D11SpaceWarpMotionConverter::Convert(
     std::memcpy(mapped.pData, &params, sizeof(params));
     deferred_->Unmap(paramsCb_.Get(), 0);
 
-    deferred_->CopySubresourceRegion(currDepthScratch_.Get(), 0, 0, 0, 0, currDepth, 0, nullptr);
     if (verifiedHistory) {
+        deferred_->CopySubresourceRegion(currDepthScratch_.Get(), 0, 0, 0, 0, currDepth, 0, nullptr);
         deferred_->CopySubresourceRegion(prevDepthScratch_.Get(), 0, 0, 0, 0, prevDepth, 0, nullptr);
     }
 
@@ -290,8 +287,8 @@ bool D3D11SpaceWarpMotionConverter::Convert(
 
     ID3D11ShaderResourceView* srvs[3] = {
         mvSrv.Get(),
-        currDepthSrv_.Get(),
-        verifiedHistory ? prevDepthSrv_.Get() : currDepthSrv_.Get(),
+        verifiedHistory ? currDepthSrv_.Get() : nullptr,
+        verifiedHistory ? prevDepthSrv_.Get() : nullptr,
     };
     deferred_->PSSetShaderResources(0, 3, srvs);
     deferred_->OMSetRenderTargets(1, dstRtv.GetAddressOf(), nullptr);
