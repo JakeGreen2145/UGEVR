@@ -76,6 +76,40 @@ PFN_xrBeginSession originalBegin{};
 PFN_xrWaitFrame originalWait{};
 uint64_t steamAttempt{};
 bool steamWarmup{};
+struct FrameDiagnostic {
+    const char* step{};
+    int32_t xr{}, state{}, outcome{}, wait{}, begin{}, locate{}, acquire{}, imageWait{}, retry{}, release{}, end{};
+    int32_t input{}, transfer{};
+};
+FrameDiagnostic frameDiagnostic{};
+
+void DiagnoseFrame(const StereoReport& frame, const SessionStatus& session) {
+    const auto& p = frame.protocol;
+    const auto code = [](std::optional<int32_t> result) { return result.value_or(notCalled); };
+    frameDiagnostic = {nullptr, notCalled, session.state, static_cast<int32_t>(p.outcome), code(p.wait),
+        code(p.begin), code(p.locate), code(p.acquire), code(p.imageWait), code(p.retry), code(p.release),
+        code(p.end), session.inputFailure.value_or(static_cast<XrResult>(notCalled)),
+        frame.transfer ? static_cast<int32_t>(*frame.transfer) : notCalled};
+    auto record = [](const char* step, int32_t xr) {
+        if (!frameDiagnostic.step && xr != XR_SUCCESS && xr != notCalled) {
+            frameDiagnostic.step = step;
+            frameDiagnostic.xr = xr;
+        }
+    };
+    record("xrWaitFrame", frameDiagnostic.wait);
+    if (p.begin != XR_FRAME_DISCARDED) record("xrBeginFrame", frameDiagnostic.begin);
+    record("xrLocateViews", frameDiagnostic.locate);
+    record("OpenXR action sample", frameDiagnostic.input);
+    record("xrAcquireSwapchainImage", frameDiagnostic.acquire);
+    record("xrWaitSwapchainImage", frameDiagnostic.imageWait);
+    record("xrWaitSwapchainImage (cleanup)", frameDiagnostic.retry);
+    if (!frameDiagnostic.step && p.outcome == Outcome::WriteFailed)
+        frameDiagnostic.step = "D3D11 stereo write";
+    record("xrReleaseSwapchainImage", frameDiagnostic.release);
+    record("xrEndFrame", frameDiagnostic.end);
+    if (!frameDiagnostic.step)
+        frameDiagnostic.step = p.outcome == Outcome::ViewsUnavailable ? "stereo view validity" : "frame acceptance";
+}
 
 XrResult XRAPI_CALL LogSteamBegin(XrSession session, const XrSessionBeginInfo* info) {
     steamState.store(XR_SESSION_STATE_READY);
@@ -494,7 +528,18 @@ Result Run(Result result) {
         return result;
     }
     steamWarmup = warmup;
-    const auto frame = instance->Run(generation, steamXR ? ++steamAttempt : number, renderer);
+    const auto attempt = steamXR ? ++steamAttempt : number;
+    StereoReport frame{};
+    if (warmup && state != XR_SESSION_STATE_VISIBLE) {
+        // Establish the frame loop before borrowing any swapchain image.
+        std::array<XrView, 2> views{};
+        auto report = DirectSimulatorAccess::Predict(*instance, generation, attempt, views);
+        frame = report.outcome == Outcome::Predicted
+            ? DirectSimulatorAccess::Finish(*instance, report.frame, nullptr)
+            : StereoReport{report, {}, {}};
+    } else {
+        frame = instance->Run(generation, attempt, renderer);
+    }
     steamWarmup = false;
     if (steamXR) {
         const auto& protocol = frame.protocol;
@@ -505,7 +550,9 @@ Result Run(Result result) {
             return result;
         }
     }
-    return ScoreFrame(result, frame, number);
+    auto scored = ScoreFrame(result, frame, number);
+    if (steamXR && scored.failure == 3) DiagnoseFrame(frame, *session);
+    return scored;
 }
 
 Result ScoreFrame(Result result, const StereoReport& frame, uint64_t number) {
@@ -642,6 +689,13 @@ DIRECT void UgevrSteamXRProgress(int32_t* state, int32_t* begin, int32_t* firstW
     *state = steamState.load();
     *begin = steamBegin.load();
     *firstWait = steamFirstWait.load();
+}
+
+DIRECT bool UgevrSteamXRFrameDiagnostic(FrameDiagnostic* result) {
+    std::lock_guard lock(gate);
+    if (!result || pending || running || !frameDiagnostic.step) return false;
+    *result = frameDiagnostic;
+    return true;
 }
 
 DIRECT bool UgevrSteamXRRead(SteamSample* result) {

@@ -176,6 +176,16 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     [DllImport(Plugin, ExactSpelling = true)]
     static extern void UgevrSteamXRProgress(out int state, out int begin, out int firstWait);
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct SteamFrameDiagnostic
+    {
+        internal IntPtr Step;
+        internal int Xr, State, Outcome, Wait, Begin, Locate, Acquire, ImageWait, Retry, Release, End, Input, Transfer;
+    }
+    [DllImport(Plugin, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    static extern bool UgevrSteamXRFrameDiagnostic(out SteamFrameDiagnostic result);
+
     int lastSteamState, lastSteamBegin = int.MaxValue, lastSteamWait = int.MaxValue;
 
     static string SteamCall(int result)
@@ -237,6 +247,14 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
                     Debug.LogError(String.Format(CultureInfo.InvariantCulture,
                         "UGEVR_DIRECT_INIT step={0} xr={1} win32={2} hresult=0x{3:X8}",
                         Marshal.PtrToStringAnsi(diagnostic.Call), diagnostic.Xr, diagnostic.Win32, diagnostic.Hresult));
+                SteamFrameDiagnostic frame;
+                if (steamXR && result.Failure == 3 && UgevrSteamXRFrameDiagnostic(out frame))
+                    Debug.LogError(String.Format(CultureInfo.InvariantCulture,
+                        "UGEVR_STEAMXR_FRAME step={0} xr={1} state={2} outcome={3} wait={4} begin={5} locate={6} acquire={7} imageWait={8} retry={9} release={10} end={11} input={12} transfer={13}",
+                        Marshal.PtrToStringAnsi(frame.Step), SteamCall(frame.Xr), frame.State, frame.Outcome,
+                        SteamCall(frame.Wait), SteamCall(frame.Begin), SteamCall(frame.Locate), SteamCall(frame.Acquire),
+                        SteamCall(frame.ImageWait), SteamCall(frame.Retry), SteamCall(frame.Release), SteamCall(frame.End),
+                        SteamCall(frame.Input), SteamCall(frame.Transfer)));
                 bool held = result.Drained != 1;
 #if UGEVR_DIRECT_SRP
                 held = held || abortPending;
