@@ -110,5 +110,12 @@
     <Compile Include="../../src/HierarchyInventoryProbe.cs" Link="HierarchyInventoryProbe.cs" />
     <Compile Include="../../src/OverlayCameraPass.cs" Link="OverlayCameraPass.cs" />
     <Compile Include="../../src/PanelPlacementSettings.cs" Link="PanelPlacementSettings.cs" />
+    <Compile Include="../../src/SrpReflection.cs" Link="SrpReflection.cs" />
+    <Compile Include="../../src/SrpDispatchChokepoint.cs" Link="SrpDispatchChokepoint.cs" />
+    <Compile Include="../../src/PostFxNeutralizer.cs" Link="PostFxNeutralizer.cs" />
+    <Compile Include="../../src/SharedStereoCulling.cs" Link="SharedStereoCulling.cs" />
+    <Compile Include="../../src/StereoShadowPassReuse.cs" Link="StereoShadowPassReuse.cs" />
+    <Compile Include="../../src/SrpStereoPipelineCoordinator.cs" Link="SrpStereoPipelineCoordinator.cs" />
+    <Compile Include="../../src/SrpCoordinatorRuntimeHost.cs" Link="SrpCoordinatorRuntimeHost.cs" />
   </ItemGroup>
 </Project>

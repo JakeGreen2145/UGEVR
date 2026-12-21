@@ -1,0 +1,495 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Ugevr
+{
+    public readonly struct SrpCoordinatorConfig
+    {
+        public const string EnvEnableCoordinator = "UGEVR_SRP_COORDINATOR";
+        public const string EnvNeutralizePostFx = "UGEVR_SRP_NEUTRALIZE_POSTFX";
+        public const string EnvSharedStereoCulling = "UGEVR_SRP_SHARED_CULLING";
+        public const string EnvStereoShadowReuse = "UGEVR_SRP_SHADOW_REUSE";
+
+        public readonly bool Enabled;
+        public readonly bool NeutralizePostFx;
+        public readonly bool SharedStereoCulling;
+        public readonly bool StereoShadowReuse;
+
+        public SrpCoordinatorConfig(
+            bool enabled,
+            bool neutralizePostFx,
+            bool sharedStereoCulling,
+            bool stereoShadowReuse)
+        {
+            Enabled = enabled;
+            NeutralizePostFx = enabled && neutralizePostFx;
+            SharedStereoCulling = enabled && sharedStereoCulling;
+            StereoShadowReuse = enabled && stereoShadowReuse;
+        }
+
+        public static SrpCoordinatorConfig Disabled => new SrpCoordinatorConfig(false, false, false, false);
+
+        public static SrpCoordinatorConfig Resolve(
+            bool configEnabled,
+            bool configNeutralizePostFx,
+            bool configSharedCulling,
+            bool configShadowReuse,
+            Func<string, string> getEnv = null)
+        {
+            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
+            bool enabled = ParseEnvOverride(env(EnvEnableCoordinator), configEnabled);
+            if (!enabled) return Disabled;
+            bool postFx = ParseEnvOverride(env(EnvNeutralizePostFx), configNeutralizePostFx);
+            bool sharedCull = ParseEnvOverride(env(EnvSharedStereoCulling), configSharedCulling);
+            bool shadowReuse = ParseEnvOverride(env(EnvStereoShadowReuse), configShadowReuse);
+            return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse);
+        }
+
+        static bool ParseEnvOverride(string raw, bool fallback)
+        {
+            if (string.IsNullOrEmpty(raw)) return fallback;
+            string trimmed = raw.Trim();
+            if (trimmed == "1" ||
+                string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (trimmed == "0" ||
+                string.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "no", StringComparison.OrdinalIgnoreCase))
+                return false;
+            return fallback;
+        }
+    }
+
+    // Explicit consumer contract for right-eye stereo culling handoff (e.g. SRP
+    // ScriptableRenderContext reusing Left eye's CullingResults). Shared stereo culling
+    // stays inactive unless a real right-eye consumer is wired.
+    public interface ISrpRightEyeCullConsumer
+    {
+        bool ConsumeCullToken(ulong cullToken);
+    }
+
+    // Reusable, zero-allocation transactional culling sink targeting UnityEngine.Camera.cullingMatrix.
+    // Snapshots prior culling matrix (including automatic vs explicit override state) in BeginUpdate()
+    // and restores exact prior state on partial failure, downstream Post-FX failure, or EyeScope.Dispose().
+    public sealed class UnityCameraCullingSink : ISrpCullingParametersSink
+    {
+        Camera target;
+        bool hasSnapshot;
+        bool wasAutomatic;
+        Matrix4x4 savedCulling;
+        int lastPlaneCount;
+
+        public int LastPlaneCount => lastPlaneCount;
+        public bool HasActiveSnapshot => hasSnapshot;
+
+        public void Bind(Camera camera)
+        {
+            if (hasSnapshot)
+                throw new InvalidOperationException("Cannot rebind UnityCameraCullingSink while a snapshot is active.");
+            target = camera;
+        }
+
+        public void BeginUpdate()
+        {
+            if (target == null)
+                throw new InvalidOperationException("UnityCameraCullingSink is not bound to a Camera.");
+            if (hasSnapshot)
+                throw new InvalidOperationException("Nested UnityCameraCullingSink.BeginUpdate() is not supported.");
+
+            savedCulling = target.cullingMatrix;
+            target.ResetCullingMatrix();
+            wasAutomatic = Equal(savedCulling, target.cullingMatrix);
+            if (!wasAutomatic)
+                target.cullingMatrix = savedCulling;
+            hasSnapshot = true;
+        }
+
+        public void SetCullingPlaneCount(int count)
+        {
+            lastPlaneCount = count;
+        }
+
+        public void SetCullingPlane(int index, CullingPlane plane)
+        {
+            // Camera.cullingMatrix encodes the 6 frustum planes for Built-in/SRP Camera.Render().
+        }
+
+        public void SetCullingMatrix(float[] m)
+        {
+            if (target == null || !hasSnapshot)
+                throw new InvalidOperationException("UnityCameraCullingSink.BeginUpdate() must precede SetCullingMatrix().");
+            if (m == null || m.Length < 16)
+                throw new ArgumentException("Expected 16-element column-major culling matrix.");
+
+            var mat = new Matrix4x4();
+            for (int col = 0; col < 4; ++col)
+                for (int row = 0; row < 4; ++row)
+                    mat[row, col] = m[row + 4 * col];
+            target.cullingMatrix = mat;
+        }
+
+        public void Restore()
+        {
+            if (!hasSnapshot) return;
+            hasSnapshot = false;
+            if (target == null) return;
+            if (wasAutomatic)
+                target.ResetCullingMatrix();
+            else
+                target.cullingMatrix = savedCulling;
+        }
+
+        static bool Equal(Matrix4x4 a, Matrix4x4 b)
+        {
+            for (int i = 0; i < 16; ++i)
+                if (a[i] != b[i]) return false;
+            return true;
+        }
+    }
+
+    // Opt-in, fail-closed Unity runtime host around SrpStereoPipelineCoordinator.
+    // Default behavior when disabled is 0 overhead (caller holds null host).
+    // When enabled, any unexpected coordinator fault rolls back cleanly, detaches SRP hooks,
+    // marks Faulted = true, and yields control back to standard UGEVR rendering.
+    public sealed class SrpCoordinatorRuntimeHost : IDisposable
+    {
+        public struct PairLease : IDisposable
+        {
+            SrpCoordinatorRuntimeHost owner;
+            readonly long generation;
+            public readonly bool Active;
+
+            internal PairLease(SrpCoordinatorRuntimeHost owner, long generation, bool active)
+            {
+                this.owner = owner;
+                this.generation = generation;
+                Active = active;
+            }
+
+            public void Dispose()
+            {
+                if (owner != null)
+                {
+                    var current = owner;
+                    owner = null;
+                    current.EndPair(generation);
+                }
+            }
+        }
+
+        public struct EyeLease : IDisposable
+        {
+            SrpCoordinatorRuntimeHost owner;
+            SrpStereoPipelineCoordinator.EyeScope scope;
+            readonly bool hasCullingSink;
+            readonly bool hasShadowSink;
+            public readonly bool Active;
+            public readonly int EyeIndex;
+
+            internal EyeLease(
+                SrpCoordinatorRuntimeHost owner,
+                SrpStereoPipelineCoordinator.EyeScope scope,
+                int eyeIndex,
+                bool hasCullingSink,
+                bool hasShadowSink)
+            {
+                this.owner = owner;
+                this.scope = scope;
+                this.hasCullingSink = hasCullingSink;
+                this.hasShadowSink = hasShadowSink;
+                Active = true;
+                EyeIndex = eyeIndex;
+            }
+
+            public void CommitLeftEyeIfAuthorized()
+            {
+                if (!Active || owner == null || EyeIndex != 0) return;
+                owner.CommitLeftEyeIfAuthorized(
+                    hasCullingSink ? scope.CullDecision.Action : StereoCullAction.FallbackPerEyeCull,
+                    hasShadowSink ? scope.ShadowDecision.Action : ShadowEyeAction.FallbackRenderPerEye);
+            }
+
+            public void Dispose()
+            {
+                if (owner != null)
+                {
+                    var current = owner;
+                    owner = null;
+                    try { scope.Dispose(); }
+                    catch (Exception ex) { current.TripFault("EndEye", ex); }
+                }
+            }
+        }
+
+        readonly SrpCoordinatorConfig config;
+        readonly SrpStereoPipelineCoordinator coordinator;
+        readonly PostFxNeutralizer postFx;
+        readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
+        readonly List<MonoBehaviour> scratchBehaviours = new List<MonoBehaviour>(16);
+        readonly Action<string> logWarning;
+
+        bool disposed;
+        bool faulted;
+        bool pairActive;
+        long pairGeneration;
+        int scannedCameraId;
+        bool hasScannedCamera;
+        ISrpRightEyeCullConsumer activeRightEyeCullConsumer;
+
+        public SrpCoordinatorConfig Config => config;
+        public SrpStereoPipelineCoordinator Coordinator => coordinator;
+        public PostFxNeutralizer PostFx => postFx;
+        public UnityCameraCullingSink CullingSink => cullingSink;
+        public bool Faulted => faulted;
+        public bool Active => !disposed && !faulted && config.Enabled;
+        // Camera MonoBehaviour scanning alone cannot verify URP Volume / RendererFeature
+        // neutralization; keep URP's strict post-processing refusal active until verified.
+        public bool HasVerifiedUrpPostFxNeutralization => false;
+        public string LastFaultMessage { get; private set; }
+
+        public static SrpCoordinatorRuntimeHost CreateForUnity(
+            SrpCoordinatorConfig config,
+            Action<string> logWarning = null)
+        {
+            if (!config.Enabled) return null;
+            var chokepoint = SrpDispatchChokepoint.CreateForUnity();
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, logWarning);
+        }
+
+        public static SrpCoordinatorRuntimeHost CreateForTargets(
+            SrpCoordinatorConfig config,
+            SrpBindingTargets targets,
+            Action<string> logWarning = null)
+        {
+            if (!config.Enabled) return null;
+            var chokepoint = new SrpDispatchChokepoint(targets);
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, logWarning);
+        }
+
+        SrpCoordinatorRuntimeHost(
+            SrpCoordinatorConfig config,
+            SrpDispatchChokepoint chokepoint,
+            Action<string> logWarning)
+        {
+            this.config = config;
+            this.logWarning = logWarning;
+            postFx = config.NeutralizePostFx
+                ? new PostFxNeutralizer(PostFxHazardKind.DefaultVrBreaking)
+                : null;
+            var options = new SrpStereoCoordinatorOptions
+            {
+                EnablePostFxNeutralization = config.NeutralizePostFx,
+                EnableSharedStereoCulling = config.SharedStereoCulling,
+                EnableStereoShadowReuse = config.StereoShadowReuse
+            };
+            coordinator = new SrpStereoPipelineCoordinator(chokepoint, postFx, null, null, options);
+            coordinator.Attach();
+        }
+
+        public PairLease BeginPair(
+            int frameCount,
+            Camera camera,
+            RigidPose leftPose,
+            EyeFrustum leftFrustum,
+            RigidPose rightPose,
+            EyeFrustum rightFrustum,
+            float shadowDistance,
+            int cascadeCount,
+            bool disableOcclusionCulling,
+            ISrpRightEyeCullConsumer rightEyeCullConsumer = null)
+        {
+            if (!Active || camera == null)
+                return default(PairLease);
+
+            try
+            {
+                EnsureCameraPostFxScanned(camera);
+                activeRightEyeCullConsumer = config.SharedStereoCulling ? rightEyeCullConsumer : null;
+                bool occlusion = !disableOcclusionCulling && camera.useOcclusionCulling;
+                int clampedCascades = cascadeCount < 0 ? 0 :
+                    (cascadeCount > StereoShadowCascadePlanner.MaxCascades ? StereoShadowCascadePlanner.MaxCascades : cascadeCount);
+                var frame = new StereoFrameDescriptor(
+                    frameCount,
+                    camera.cullingMask,
+                    occlusion,
+                    leftPose,
+                    leftFrustum,
+                    rightPose,
+                    rightFrustum,
+                    shadowDistance,
+                    clampedCascades);
+                coordinator.BeginStereoFrame(frame);
+                if (activeRightEyeCullConsumer == null)
+                    coordinator.CullSession.Invalidate();
+                pairActive = true;
+                return new PairLease(this, ++pairGeneration, true);
+            }
+            catch (Exception ex)
+            {
+                activeRightEyeCullConsumer = null;
+                TripFault("BeginPair", ex);
+                return default(PairLease);
+            }
+        }
+
+        public EyeLease BeginEye(
+            int eyeIndex,
+            Camera camera,
+            int frameCount,
+            float shadowDistance,
+            int cascadeCount,
+            ulong lightStateHash,
+            bool shadowsEnabled,
+            bool disableOcclusionCulling,
+            ISrpShadowCascadeSink shadowSink = null)
+        {
+            if (!Active || !pairActive || camera == null)
+                return default(EyeLease);
+
+            try
+            {
+                bool occlusion = !disableOcclusionCulling && camera.useOcclusionCulling;
+                int clampedCascades = cascadeCount < 0 ? 0 :
+                    (cascadeCount > StereoShadowCascadePlanner.MaxCascades ? StereoShadowCascadePlanner.MaxCascades : cascadeCount);
+
+                // Gate shadow reuse strictly on an actual capture/consumption sink path
+                // with a non-zero light-state fingerprint so ordinary renders never emit
+                // false shadow-reuse receipts.
+                bool shadowPathWired = config.StereoShadowReuse && shadowSink != null && lightStateHash != 0UL;
+                var shadowState = new ShadowStateFingerprint(
+                    frameCount,
+                    camera.cullingMask,
+                    clampedCascades,
+                    shadowDistance,
+                    lightStateHash,
+                    shadowsEnabled && shadowPathWired);
+
+                // Gate shared stereo culling strictly on a wired right-eye cull consumer
+                // so ordinary right-eye renders never emit false SharedCullHits receipts.
+                bool cullPathWired = activeRightEyeCullConsumer != null;
+                ISrpCullingParametersSink sink = null;
+                if (cullPathWired)
+                {
+                    cullingSink.Bind(camera);
+                    sink = cullingSink;
+                }
+
+                var scope = coordinator.BeginEye(
+                    eyeIndex,
+                    camera,
+                    frameCount,
+                    camera.cullingMask,
+                    occlusion,
+                    shadowState,
+                    sink,
+                    shadowPathWired ? shadowSink : null);
+
+                if (eyeIndex == 1 && cullPathWired &&
+                    scope.CullDecision.Action == StereoCullAction.ReuseLeftEyeCull)
+                {
+                    bool consumed = false;
+                    try
+                    {
+                        consumed = activeRightEyeCullConsumer.ConsumeCullToken(scope.CullDecision.CullToken);
+                    }
+                    catch
+                    {
+                        coordinator.CullSession.RevertRightEyeReuse();
+                        scope.Dispose();
+                        throw;
+                    }
+                    if (!consumed)
+                    {
+                        coordinator.CullSession.RevertRightEyeReuse();
+                        scope.Dispose();
+                        throw new InvalidOperationException("Right-eye cull consumer rejected shared cull token.");
+                    }
+                }
+
+                return new EyeLease(this, scope, eyeIndex, cullPathWired, shadowPathWired);
+            }
+            catch (Exception ex)
+            {
+                TripFault("BeginEye", ex);
+                return default(EyeLease);
+            }
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            pairActive = false;
+            coordinator.Dispose();
+        }
+
+        void CommitLeftEyeIfAuthorized(StereoCullAction cullAction, ShadowEyeAction shadowAction)
+        {
+            if (!Active || !pairActive) return;
+            try
+            {
+                if (cullAction == StereoCullAction.ExecuteUnionCull)
+                    coordinator.CommitLeftEyeUnionCull();
+                if (shadowAction == ShadowEyeAction.RenderAndCapture)
+                    coordinator.CommitLeftEyeShadowCapture();
+            }
+            catch (Exception ex)
+            {
+                TripFault("CommitLeftEye", ex);
+            }
+        }
+
+        void EndPair(long generation)
+        {
+            if (!pairActive || generation != pairGeneration) return;
+            pairActive = false;
+            activeRightEyeCullConsumer = null;
+            try
+            {
+                coordinator.EndStereoFrame();
+            }
+            catch (Exception ex)
+            {
+                TripFault("EndPair", ex);
+            }
+        }
+
+        void EnsureCameraPostFxScanned(Camera camera)
+        {
+            if (postFx == null) return;
+            int id = camera.GetInstanceID();
+            if (hasScannedCamera && scannedCameraId == id) return;
+            hasScannedCamera = true;
+            scannedCameraId = id;
+            postFx.Clear();
+
+            scratchBehaviours.Clear();
+            camera.GetComponents(scratchBehaviours);
+            for (int i = 0; i < scratchBehaviours.Count; ++i)
+            {
+                var comp = scratchBehaviours[i];
+                if (comp != null)
+                    postFx.RegisterTarget(comp);
+            }
+            scratchBehaviours.Clear();
+        }
+
+        void TripFault(string stage, Exception ex)
+        {
+            if (faulted) return;
+            faulted = true;
+            pairActive = false;
+            LastFaultMessage = stage + ": " + ex.Message;
+            try { coordinator.Dispose(); }
+            catch { }
+            var log = logWarning;
+            if (log != null)
+            {
+                try { log("SRP_COORDINATOR_FAIL_CLOSED stage=" + stage + " error=" + ex.Message); }
+                catch { }
+            }
+        }
+    }
+}

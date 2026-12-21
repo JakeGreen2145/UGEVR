@@ -597,6 +597,14 @@ namespace Ugevr
             return currentToken;
         }
 
+        public void RevertRightEyeReuse()
+        {
+            if (!rightConsumed) return;
+            rightConsumed = false;
+            if (SharedCullHits > 0) SharedCullHits--;
+            Fallbacks++;
+        }
+
         public void EndStereoPair()
         {
             Invalidate();

@@ -53,6 +53,12 @@ class Program
             Console.WriteLine("Eye culling checks passed: " + checks);
             return;
         }
+        if (args.Length == 1 && args[0] == "--srp-coordinator")
+        {
+            SrpCoordinatorRuntimeHostChecks.Run(Assert);
+            Console.WriteLine("SRP coordinator runtime host checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--eye-target-recovery")
         {
             EyeTargetRecoveryChecks.Run(Assert);
@@ -163,6 +169,7 @@ class Program
         CameraLifetimeChecks.Run(Assert);
         BaseMotionChecks();
         EyeCullingChecks.Run(Assert);
+        SrpCoordinatorRuntimeHostChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
         CooperativeHudConfirmChecks.Run(Assert);

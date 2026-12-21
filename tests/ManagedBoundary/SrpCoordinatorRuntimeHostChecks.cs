@@ -1,0 +1,274 @@
+using System;
+using System.Collections.Generic;
+using Ugevr;
+using UnityEngine;
+
+static class SrpCoordinatorRuntimeHostChecks
+{
+    sealed class VignetteFixture : MonoBehaviour
+    {
+        public bool ThrowOnDisable;
+        bool state = true;
+        public new bool enabled
+        {
+            get => state;
+            set
+            {
+                state = value;
+                if (!value && ThrowOnDisable)
+                    throw new InvalidOperationException("Simulated Post-FX disable failure");
+            }
+        }
+    }
+
+    sealed class SafePostFxFixture : MonoBehaviour
+    {
+        public new bool enabled { get; set; } = true;
+    }
+
+    static class MockSrpManager
+    {
+        public struct Context { }
+        public static event Action<Context, Camera> beginCameraRendering;
+        public static event Action<Context, Camera> endCameraRendering;
+        public static event Action activeRenderPipelineTypeChanged;
+
+        public static void FireCameraBegin(Camera cam) => beginCameraRendering?.Invoke(default(Context), cam);
+        public static void FireCameraEnd(Camera cam) => endCameraRendering?.Invoke(default(Context), cam);
+        public static void FireTypeChanged() => activeRenderPipelineTypeChanged?.Invoke();
+    }
+
+    sealed class MockShadowSink : ISrpShadowCascadeSink
+    {
+        public int CascadeCount = 1;
+        public int Writes;
+        public int Restores;
+        int savedCount;
+
+        public void BeginUpdate() { savedCount = CascadeCount; }
+        public void SetCascadeCount(int count) { CascadeCount = count; }
+        public void SetCascade(int cascadeIndex, StereoShadowCascade cascade) { ++Writes; }
+        public void Restore() { CascadeCount = savedCount; ++Restores; }
+    }
+
+    sealed class MockRightEyeCullConsumer : ISrpRightEyeCullConsumer
+    {
+        public int ConsumedCount;
+        public ulong LastToken;
+        public bool RejectAll;
+        public bool ThrowOnConsume;
+
+        public bool ConsumeCullToken(ulong cullToken)
+        {
+            if (ThrowOnConsume) throw new InvalidOperationException("Simulated cull consumer failure");
+            if (RejectAll || cullToken == 0) return false;
+            LastToken = cullToken;
+            ++ConsumedCount;
+            return true;
+        }
+    }
+
+    sealed class MockUrpAsset { }
+
+    static SrpBindingTargets CreateTargets()
+    {
+        return new SrpBindingTargets
+        {
+            GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
+            RenderPipelineManagerType = typeof(MockSrpManager),
+            CameraType = typeof(Camera)
+        };
+    }
+
+    public static void Run(Action<bool, string> check)
+    {
+        // 1. Strictly opt-in by default (disabled config returns null host)
+        var disabledCfg = SrpCoordinatorConfig.Resolve(false, true, false, false, _ => null);
+        check(!disabledCfg.Enabled && !disabledCfg.NeutralizePostFx && !disabledCfg.SharedStereoCulling && !disabledCfg.StereoShadowReuse,
+            "SrpCoordinatorConfig defaults strictly disabled");
+        check(SrpCoordinatorRuntimeHost.CreateForTargets(disabledCfg, CreateTargets()) == null,
+            "Disabled config creates null runtime host (zero overhead)");
+
+        // 2. Environment variable opt-in override
+        var envMap = new Dictionary<string, string>
+        {
+            { SrpCoordinatorConfig.EnvEnableCoordinator, "1" },
+            { SrpCoordinatorConfig.EnvNeutralizePostFx, "true" },
+            { SrpCoordinatorConfig.EnvSharedStereoCulling, "1" },
+            { SrpCoordinatorConfig.EnvStereoShadowReuse, "1" }
+        };
+        var envCfg = SrpCoordinatorConfig.Resolve(false, false, false, false, k => envMap.TryGetValue(k, out var v) ? v : null);
+        check(envCfg.Enabled && envCfg.NeutralizePostFx && envCfg.SharedStereoCulling && envCfg.StereoShadowReuse,
+            "Env vars enable opt-in coordinator flags");
+
+        // 3. Full Left -> Right stereo pair with Post-FX neutralization + transactional UnityCameraCullingSink
+        var prevPipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+        try
+        {
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUrpAsset();
+            var cam = new Camera { enabled = true, useOcclusionCulling = false, cullingMask = -1, nearClipPlane = 0.05f, farClipPlane = 250f };
+            var vignette = new VignetteFixture();
+            var safe = new SafePostFxFixture();
+            cam.AttachedComponents = new Component[] { vignette, safe };
+
+            var leftPose = new RigidPose(new Position(-0.032, 1.6, 0), Orientation.Identity);
+            var rightPose = new RigidPose(new Position(+0.032, 1.6, 0), Orientation.Identity);
+            var leftF = EyeProjection.FromOpenVrRaw(-1.05, 0.88, -0.95, 0.98, 0.05, 250.0);
+            var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
+
+            var mockShadowSink = new MockShadowSink();
+            var mockCullConsumer = new MockRightEyeCullConsumer();
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(envCfg, CreateTargets()))
+            {
+                check(host != null && host.Active && !host.Faulted, "Host active when opted in");
+                check(!host.HasVerifiedUrpPostFxNeutralization,
+                    "Camera MonoBehaviour scan alone does not claim verified URP Volume post-FX neutralization");
+
+                // 3a. Without a wired shadow sink or right-eye cull consumer, neither reuse counter may increment
+                int cullWritesBeforeUnwired = cam.CullingWrites;
+                using (var pair = host.BeginPair(9, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, null))
+                {
+                    using (var left = host.BeginEye(0, cam, 9, 80f, 4, 0UL, true, false, null))
+                    {
+                        left.CommitLeftEyeIfAuthorized();
+                    }
+                    using (var right = host.BeginEye(1, cam, 9, 80f, 4, 0UL, true, false, null)) { }
+                }
+                check(host.Coordinator.ShadowController.ShadowPassesSaved == 0,
+                    "No false shadow-reuse receipt when no shadow sink is wired");
+                check(host.Coordinator.CullSession.SharedCullHits == 0 && cam.CullingWrites == cullWritesBeforeUnwired,
+                    "No false shared-cull receipt or cullingMatrix write when no right-eye cull consumer is wired");
+
+                // 3b. With an explicit wired right-eye cull consumer + shadow sink + non-zero light hash, both reuse paths credit accurately
+                using (var pair = host.BeginPair(10, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, mockCullConsumer))
+                {
+                    check(pair.Active, "Pair lease active");
+                    check(cam.AutomaticCulling, "Camera starts with automatic culling");
+
+                    using (var left = host.BeginEye(0, cam, 10, 80f, 4, 0x1234UL, true, false, mockShadowSink))
+                    {
+                        check(left.Active, "Left eye lease active");
+                        check(!vignette.enabled && safe.enabled, "VR-breaking Vignette suppressed during Left eye while safe component untouched");
+                        check(!cam.AutomaticCulling, "Union culling matrix written to Camera.cullingMatrix on Left eye");
+                        check(mockShadowSink.CascadeCount == 4 && mockShadowSink.Writes == 4, "Shadow sink received 4 union cascades");
+                        MockSrpManager.FireCameraBegin(cam);
+                        left.CommitLeftEyeIfAuthorized();
+                        MockSrpManager.FireCameraEnd(cam);
+                    }
+                    check(vignette.enabled, "Vignette restored after Left eye");
+                    check(cam.AutomaticCulling, "Camera culling restored to automatic after Left eye");
+                    check(mockShadowSink.CascadeCount == 1 && mockShadowSink.Restores == 1, "Shadow sink restored after Left eye");
+
+                    using (var right = host.BeginEye(1, cam, 10, 80f, 4, 0x1234UL, true, false, mockShadowSink))
+                    {
+                        check(right.Active, "Right eye lease active");
+                        check(!vignette.enabled, "Vignette suppressed during Right eye");
+                        check(cam.AutomaticCulling, "Right eye reuses Left eye cull without overwriting Camera.cullingMatrix");
+                        check(mockCullConsumer.ConsumedCount == 1 && mockCullConsumer.LastToken != 0,
+                            "Right-eye cull consumer received Left eye's shared cull token");
+                        MockSrpManager.FireCameraBegin(cam);
+                        MockSrpManager.FireCameraEnd(cam);
+                    }
+                    check(vignette.enabled, "Vignette restored after Right eye");
+                }
+                check(host.Coordinator.CullSession.SharedCullHits == 1 && host.Coordinator.ShadowController.ShadowPassesSaved == 1,
+                    "Shared stereo cull and wired shadow pass reuse credited strictly when consumers are wired");
+
+                // 4. Occlusion culling active -> per-eye cull fallback (does NOT touch Camera.cullingMatrix), Post-FX still protected
+                cam.useOcclusionCulling = true;
+                int writesBefore = cam.CullingWrites;
+                using (var pair = host.BeginPair(11, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, mockCullConsumer))
+                using (var left = host.BeginEye(0, cam, 11, 80f, 4, 0x1234UL, true, false, mockShadowSink))
+                {
+                    check(cam.CullingWrites == writesBefore, "Occlusion culling active skips union Camera.cullingMatrix override");
+                    check(!vignette.enabled, "Post-FX neutralization still active when occlusion culling falls back");
+                }
+                check(vignette.enabled, "Vignette restored after occlusion-fallback eye");
+                cam.useOcclusionCulling = false;
+
+                // 5. Zero-allocation hot path across 1,000 stereo pairs
+                //    (Use SharedStereoCulling=false in ManagedBoundary because CameraFixture.Matrix4x4
+                //     clones a heap float[16] on every indexer write; real Unity Matrix4x4 is a value struct.)
+                var zeroAllocCfg = new SrpCoordinatorConfig(true, true, false, true);
+                using (var zeroAllocHost = SrpCoordinatorRuntimeHost.CreateForTargets(zeroAllocCfg, CreateTargets()))
+                {
+                    for (int i = 20; i < 30; ++i)
+                    {
+                        using (var pair = zeroAllocHost.BeginPair(i, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                        {
+                            using (var l = zeroAllocHost.BeginEye(0, cam, i, 80f, 4, 0xCAFEUL, true, false, mockShadowSink)) { l.CommitLeftEyeIfAuthorized(); }
+                            using (var r = zeroAllocHost.BeginEye(1, cam, i, 80f, 4, 0xCAFEUL, true, false, mockShadowSink)) { }
+                        }
+                    }
+                    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+                    for (int i = 30; i < 1030; ++i)
+                    {
+                        using (var pair = zeroAllocHost.BeginPair(i, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                        {
+                            using (var l = zeroAllocHost.BeginEye(0, cam, i, 80f, 4, 0xCAFEUL, true, false, mockShadowSink)) { l.CommitLeftEyeIfAuthorized(); }
+                            using (var r = zeroAllocHost.BeginEye(1, cam, i, 80f, 4, 0xCAFEUL, true, false, mockShadowSink)) { }
+                        }
+                    }
+                    long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+                    check(allocAfter == allocBefore, "Expected 0 B hot-path allocations across 1,000 live host stereo pairs, got " + (allocAfter - allocBefore));
+                }
+            }
+
+            // 6. Fail-closed rollback on exception: throwing Post-FX setter rolls back Camera.cullingMatrix and trips Faulted cleanly
+            var warnings = new List<string>();
+            var customMatrix = new Matrix4x4 { Marker = 77 };
+            cam.cullingMatrix = customMatrix; // Non-automatic override
+            vignette.ThrowOnDisable = true;
+
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(envCfg, CreateTargets(), msg => warnings.Add(msg)))
+            {
+                using (var pair = host.BeginPair(50, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, mockCullConsumer))
+                using (var left = host.BeginEye(0, cam, 50, 80f, 4, 0x1234UL, true, false, mockShadowSink))
+                {
+                    check(!left.Active, "BeginEye failed closed and returned inactive EyeLease");
+                }
+                check(host.Faulted && !host.Active, "Host tripped fail-closed after BeginEye exception");
+                check(warnings.Count == 1 && warnings[0].Contains("SRP_COORDINATOR_FAIL_CLOSED"), "Logged one fail-closed warning");
+                check(!cam.AutomaticCulling && cam.cullingMatrix.Marker == 77, "Camera's prior non-automatic cullingMatrix restored after rollback");
+                check(vignette.enabled, "Vignette rolled back after throwing setter");
+            }
+
+            // 7. Consumer returning false or throwing MUST leave SharedCullHits == 0 and restore Post-FX cleanly
+            vignette.ThrowOnDisable = false;
+            cam.ResetCullingMatrix();
+            var rejectingConsumer = new MockRightEyeCullConsumer { RejectAll = true };
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(envCfg, CreateTargets()))
+            {
+                using (var pair = host.BeginPair(60, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, rejectingConsumer))
+                {
+                    using (var l = host.BeginEye(0, cam, 60, 80f, 4, 0x1234UL, true, false, mockShadowSink)) { l.CommitLeftEyeIfAuthorized(); }
+                    using (var r = host.BeginEye(1, cam, 60, 80f, 4, 0x1234UL, true, false, mockShadowSink))
+                    {
+                        check(!r.Active, "Rejected right-eye consumer returns inactive EyeLease");
+                    }
+                }
+                check(host.Faulted && host.Coordinator.CullSession.SharedCullHits == 0 && vignette.enabled,
+                    "Consumer returning false leaves SharedCullHits == 0 and restores Post-FX");
+            }
+
+            var throwingConsumer = new MockRightEyeCullConsumer { ThrowOnConsume = true };
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(envCfg, CreateTargets()))
+            {
+                using (var pair = host.BeginPair(61, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, throwingConsumer))
+                {
+                    using (var l = host.BeginEye(0, cam, 61, 80f, 4, 0x1234UL, true, false, mockShadowSink)) { l.CommitLeftEyeIfAuthorized(); }
+                    using (var r = host.BeginEye(1, cam, 61, 80f, 4, 0x1234UL, true, false, mockShadowSink))
+                    {
+                        check(!r.Active, "Throwing right-eye consumer returns inactive EyeLease");
+                    }
+                }
+                check(host.Faulted && host.Coordinator.CullSession.SharedCullHits == 0 && vignette.enabled,
+                    "Consumer throwing exception leaves SharedCullHits == 0 and restores Post-FX");
+            }
+        }
+        finally
+        {
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = prevPipeline;
+        }
+    }
+}
