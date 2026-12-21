@@ -73,16 +73,62 @@ internal static class InteropInspection
         ["System.Void UnityEngine.Object::Destroy(UnityEngine.Object)"] = true
     };
 
-    static readonly HashSet<string> Owners = Signatures.Keys.Concat(Targets.Keys).Concat(Objects.Keys)
-        .Select(k => k.Split("::")[0].Split(' ')[1]).ToHashSet();
+    sealed record OwnerEntry(string Namespace, string Name, string FullName, string[] MethodNames);
 
-    static InteropSurface Surface(Dictionary<string,string> found, string fallback)
+    static readonly Dictionary<string, string> EmptyFound = new(0);
+    static readonly OwnerEntry[] OwnerEntries = BuildOwnerEntries();
+
+    static OwnerEntry[] BuildOwnerEntries()
     {
-        InteropMethod Row(string key) => new(key, found.GetValueOrDefault(key, fallback));
-        return new(Signatures.Keys.Select(Row).ToArray(), Targets.Keys.Select(Row).ToArray(), Objects.Keys.Select(Row).ToArray());
+        var byOwner = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        static void AddKeys(Dictionary<string, bool> table, Dictionary<string, HashSet<string>> dest)
+        {
+            foreach (var key in table.Keys)
+            {
+                int sep = key.IndexOf("::", StringComparison.Ordinal);
+                int space = key.IndexOf(' ');
+                string owner = key.Substring(space + 1, sep - space - 1);
+                int paren = key.IndexOf('(', sep + 2);
+                string methodName = key.Substring(sep + 2, paren - sep - 2);
+                if (!dest.TryGetValue(owner, out var methods))
+                {
+                    methods = new HashSet<string>(StringComparer.Ordinal);
+                    dest[owner] = methods;
+                }
+                methods.Add(methodName);
+            }
+        }
+        AddKeys(Signatures, byOwner);
+        AddKeys(Targets, byOwner);
+        AddKeys(Objects, byOwner);
+
+        var result = new OwnerEntry[byOwner.Count];
+        int i = 0;
+        foreach (var (fullOwner, methods) in byOwner)
+        {
+            int lastDot = fullOwner.LastIndexOf('.');
+            string ns = fullOwner.Substring(0, lastDot);
+            string name = fullOwner.Substring(lastDot + 1);
+            var methodArray = new string[methods.Count];
+            methods.CopyTo(methodArray);
+            result[i++] = new OwnerEntry(ns, name, fullOwner, methodArray);
+        }
+        return result;
     }
 
-    internal static InteropSurface Unavailable() => Surface(new(), "unknown");
+    static InteropMethod[] BuildRows(Dictionary<string, bool> table, Dictionary<string, string> found, string fallback)
+    {
+        var rows = new InteropMethod[table.Count];
+        int i = 0;
+        foreach (var key in table.Keys)
+            rows[i++] = new InteropMethod(key, found.GetValueOrDefault(key, fallback));
+        return rows;
+    }
+
+    static InteropSurface Surface(Dictionary<string, string> found, string fallback) =>
+        new(BuildRows(Signatures, found, fallback), BuildRows(Targets, found, fallback), BuildRows(Objects, found, fallback));
+
+    internal static InteropSurface Unavailable() => Surface(EmptyFound, "unknown");
 
     static string Text(MetadataReader reader, StringHandle handle)
     {
@@ -125,6 +171,24 @@ internal static class InteropInspection
         return value == (tag == 0x11) ? full : null;
     }
 
+    static OwnerEntry? MatchOwner(MetadataReader reader, StringHandle ns, StringHandle name)
+    {
+        foreach (var entry in OwnerEntries)
+        {
+            if (reader.StringComparer.Equals(name, entry.Name) &&
+                reader.StringComparer.Equals(ns, entry.Namespace))
+                return entry;
+        }
+        return null;
+    }
+
+    static string? MatchMethodName(MetadataReader reader, StringHandle name, string[] candidates)
+    {
+        foreach (var candidate in candidates)
+            if (reader.StringComparer.Equals(name, candidate)) return candidate;
+        return null;
+    }
+
     internal static InteropSurface Read(PEReader pe, MetadataReader reader, InspectionBudget budget)
     {
         var found = new Dictionary<string, string>();
@@ -136,26 +200,28 @@ internal static class InteropInspection
             if ((type.Attributes & TypeAttributes.VisibilityMask) != TypeAttributes.Public ||
                 type.GetGenericParameters().Count != 0) continue;
             if (!reader.StringComparer.StartsWith(type.Namespace, "UnityEngine")) continue;
-            string owner = Text(reader, type.Namespace) + "." + Text(reader, type.Name);
-            if (!Owners.Contains(owner)) continue;
+            var ownerEntry = MatchOwner(reader, type.Namespace, type.Name);
+            if (ownerEntry == null) continue;
+            string owner = ownerEntry.FullName;
             foreach (var member in type.GetMethods())
             {
                 if (++count > 4096) throw new InspectionRefusal("interop_method_count_bound");
                 var method = reader.GetMethodDefinition(member);
                 if ((method.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Public) continue;
+                string? methodName = MatchMethodName(reader, method.Name, ownerEntry.MethodNames);
+                if (methodName == null) continue;
                 var blob = reader.GetBlobReader(method.Signature);
                 bool isStatic = (method.Attributes & MethodAttributes.Static) != 0;
                 if (blob.ReadByte() != (isStatic ? 0 : 0x20)) continue;
                 int arity = blob.ReadCompressedInteger();
-                if (arity > 3 && !(arity == 5 && owner == "UnityEngine.RenderTexture" &&
-                                   reader.StringComparer.Equals(method.Name, ".ctor"))) continue;
+                if (arity > 3 && !(arity == 5 && owner == "UnityEngine.RenderTexture" && methodName == ".ctor")) continue;
                 var result = TypeName(reader, ref blob);
                 if (result == null) continue;
                 string signature;
                 if (arity == 0)
                 {
                     if (blob.RemainingBytes != 0) continue;
-                    signature = $"{result} {owner}::{Text(reader, method.Name)}()";
+                    signature = $"{result} {owner}::{methodName}()";
                 }
                 else
                 {
@@ -168,7 +234,7 @@ internal static class InteropInspection
                         args[i] = arg;
                     }
                     if (!valid || blob.RemainingBytes != 0) continue;
-                    signature = $"{result} {owner}::{Text(reader, method.Name)}({string.Join(",", args)})";
+                    signature = $"{result} {owner}::{methodName}({string.Join(",", args)})";
                 }
                 if (!Signatures.TryGetValue(signature, out bool expected) &&
                     !Targets.TryGetValue(signature, out expected) && !Objects.TryGetValue(signature, out expected)) continue;
@@ -179,8 +245,39 @@ internal static class InteropInspection
         return Surface(found, "not_observed");
     }
 
-    static readonly Dictionary<ushort, OperandType> Operands = typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static)
-        .Select(f => (OpCode)f.GetValue(null)!).ToDictionary(op => unchecked((ushort)op.Value), op => op.OperandType);
+    const byte UnknownOperand = 0xFF;
+    static readonly (byte[] Single, byte[] TwoByte) OperandTables = BuildOperandTables();
+
+    static (byte[] Single, byte[] TwoByte) BuildOperandTables()
+    {
+        var single = new byte[256];
+        var twoByte = new byte[256];
+        Array.Fill(single, UnknownOperand);
+        Array.Fill(twoByte, UnknownOperand);
+        foreach (var field in typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static))
+        {
+            var op = (OpCode)field.GetValue(null)!;
+            ushort code = unchecked((ushort)op.Value);
+            byte operand = (byte)op.OperandType;
+            if (code < 256) single[code] = operand;
+            else if ((code & 0xFF00) == 0xFE00) twoByte[code & 0xFF] = operand;
+        }
+        return (single, twoByte);
+    }
+
+    static bool TryGetOperand(ushort code, out OperandType operand)
+    {
+        byte raw = code < 256
+            ? OperandTables.Single[code]
+            : ((code & 0xFF00) == 0xFE00 ? OperandTables.TwoByte[code & 0xFF] : UnknownOperand);
+        if (raw == UnknownOperand)
+        {
+            operand = default;
+            return false;
+        }
+        operand = (OperandType)raw;
+        return true;
+    }
 
     static string Body(PEReader pe, MetadataReader reader, MethodDefinition method, InspectionBudget budget)
     {
@@ -189,16 +286,25 @@ internal static class InteropInspection
         var il = pe.GetMethodBody(method.RelativeVirtualAddress).GetILReader();
         if (il.Length > 16384) throw new InspectionRefusal("interop_body_size_bound");
         budget.Check(il.Length);
-        bool invoke = false, field = false, delegated = false;
+        bool invoke = false, field = false, delegated = false, hasRet = false;
         string accessor = reader.StringComparer.Equals(method.Name, "get_onPreRender")
             ? "il2cpp_field_static_get_value" : "il2cpp_field_static_set_value";
-        var codes = new List<ushort>();
+        Span<ushort> head = stackalloc ushort[5];
+        int headCount = 0;
         while (il.RemainingBytes > 0)
         {
             ushort code = il.ReadByte();
-            if (code == 0xfe) code = (ushort)(0xfe00 | il.ReadByte());
-            if (code != 0) codes.Add(code);
-            if (!Operands.TryGetValue(code, out var operand)) return "unknown_il";
+            if (code == 0xfe)
+            {
+                if (il.RemainingBytes == 0) return "unknown_il";
+                code = (ushort)(0xfe00 | il.ReadByte());
+            }
+            if (code != 0)
+            {
+                if (headCount < 5) head[headCount++] = code;
+                if (code == 0x2a) hasRet = true;
+            }
+            if (!TryGetOperand(code, out var operand)) return "unknown_il";
             if (operand == OperandType.InlineMethod)
             {
                 int raw = il.ReadInt32();
@@ -238,12 +344,16 @@ internal static class InteropInspection
             if (size < 0 || size > il.RemainingBytes) return "unknown_il";
             il.Offset += size;
         }
+        ReadOnlySpan<ushort> prefix = head[..headCount];
         // A constructor may call its base before an unconditional throw.
-        if (reader.StringComparer.Equals(method.Name, ".ctor") && codes is [0x02, 0x28, ..])
-            codes.RemoveRange(0, 2);
+        if (reader.StringComparer.Equals(method.Name, ".ctor") &&
+            prefix.Length >= 2 && prefix[0] == 0x02 && prefix[1] == 0x28)
+            prefix = prefix[2..];
         // A throw inside a null-argument guard is not an unconditional stub.
-        if (codes is [0x72, 0x73, 0x7a, ..] or [0x73, 0x7a, ..] or [0x14, 0x7a, ..]) return "throwing_stub";
-        if (!codes.Contains((ushort)0x2a)) return "unknown_il";
+        if ((prefix.Length >= 3 && prefix[0] == 0x72 && prefix[1] == 0x73 && prefix[2] == 0x7a) ||
+            (prefix.Length >= 2 && (prefix[0] == 0x73 || prefix[0] == 0x14) && prefix[1] == 0x7a))
+            return "throwing_stub";
+        if (!hasRet) return "unknown_il";
         return invoke ? "runtime_invoke_marker" : field ? "static_field_marker" :
             delegated ? "delegate_invoke_marker" : "other_il";
     }
