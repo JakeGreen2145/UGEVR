@@ -122,6 +122,8 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D12Resource> eyeSri_[2];
     PreparedEyeKey eyeKey_[2]{};
+    uint64_t eyeUploadFence_[2]{0, 0};
+    uint64_t lastCompletedFence_ = 0;
     bool eyeUsedEtfr_[2]{false, false};
     float estimatedCost_[2]{1.0f, 1.0f};
     ShadingRateImagePlan scratchPlan_{};

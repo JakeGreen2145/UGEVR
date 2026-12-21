@@ -105,6 +105,7 @@ D3D12FoveatedVrsBridge::D3D12FoveatedVrsBridge(
 void D3D12FoveatedVrsBridge::InvalidateEye(uint32_t eye) noexcept {
     eyeSri_[eye].Reset();
     eyeKey_[eye] = {};
+    eyeUploadFence_[eye] = 0;
     eyeUsedEtfr_[eye] = false;
     estimatedCost_[eye] = 1.0f;
 }
@@ -161,10 +162,13 @@ bool D3D12FoveatedVrsBridge::PrepareEye(
     nextKey.centerU = center.u;
     nextKey.centerV = center.v;
 
-    // Steady-state fast path: when FFR optical center or ETFR gaze is unchanged,
-    // the eye SRI texture is already in D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE
-    // with identical tile bytes — skip CPU tile generation and GPU upload/barriers.
-    if (eyeSri_[eye] && eyeKey_[eye].Matches(nextKey)) {
+    // Steady-state fast path: only reuse a previously uploaded eye SRI once its
+    // upload fence has actually completed (RetireCompleted >= eyeUploadFence_[eye]),
+    // so a discarded/unsubmitted command list can never poison subsequent PrepareEye calls.
+    if (eyeSri_[eye] &&
+        eyeUploadFence_[eye] != 0 &&
+        lastCompletedFence_ >= eyeUploadFence_[eye] &&
+        eyeKey_[eye].Matches(nextKey)) {
         return true;
     }
 
@@ -188,6 +192,7 @@ bool D3D12FoveatedVrsBridge::PrepareEye(
 
     eyeSri_[eye] = std::move(uploaded);
     eyeKey_[eye] = nextKey;
+    eyeUploadFence_[eye] = uploadCompletionFenceValue;
     eyeUsedEtfr_[eye] = scratchPlan_.center.usedEyeTracking;
     estimatedCost_[eye] = scratchPlan_.estimatedShadingCostRatio;
     return true;
@@ -218,12 +223,16 @@ ID3D12Resource* D3D12FoveatedVrsBridge::PreparedSri(uint32_t eyeIndex) const noe
 }
 
 size_t D3D12FoveatedVrsBridge::RetireCompleted(uint64_t completedFenceValue) noexcept {
+    if (completedFenceValue > lastCompletedFence_) {
+        lastCompletedFence_ = completedFenceValue;
+    }
     return uploader_.RetireCompleted(completedFenceValue);
 }
 
 void D3D12FoveatedVrsBridge::Reset() noexcept {
     InvalidateEye(0);
     InvalidateEye(1);
+    lastCompletedFence_ = 0;
     uploader_.Reset();
 }
 

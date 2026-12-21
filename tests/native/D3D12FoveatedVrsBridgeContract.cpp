@@ -233,6 +233,38 @@ void TestLiveBridgeWarpUploadUiResetAndDrawFenceLifetime() {
     Check(!bridge.PrepareEye(cmd2.Get(), 1, 512, 512, badFov, invalidGaze, 19) &&
           bridge.PreparedSri(1) == nullptr,
           "Invalid FOV still fails closed and invalidates cached FFR eye SRI");
+
+    // 5. Discarded/unsubmitted command list regression: if PrepareEye records an upload
+    //    at fence 20 and the command list is discarded without retiring fence 20, the next
+    //    identical PrepareEye MUST re-record the upload rather than taking a cache hit!
+    ComPtr<ID3D12CommandAllocator> allocDiscard;
+    ComPtr<ID3D12GraphicsCommandList> cmdDiscard;
+    Check(SUCCEEDED(warp.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocDiscard))), "allocDiscard");
+    Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocDiscard.Get(), nullptr, IID_PPV_ARGS(&cmdDiscard))), "cmdDiscard");
+    Check(bridge.PrepareEye(cmdDiscard.Get(), 1, 512, 512, asymFov, invalidGaze, 20),
+          "Record eye 1 upload on command list that will be discarded");
+    const size_t inFlightAfterDiscard = bridge.Status().inFlightResources;
+    Check(inFlightAfterDiscard > 0, "First upload queued in-flight resources at fence 20");
+    // Discard cmdDiscard without submitting or calling RetireCompleted(20).
+    cmdDiscard.Reset();
+    allocDiscard.Reset();
+
+    ComPtr<ID3D12CommandAllocator> allocRetry;
+    ComPtr<ID3D12GraphicsCommandList> cmdRetry;
+    Check(SUCCEEDED(warp.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocRetry))), "allocRetry");
+    Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocRetry.Get(), nullptr, IID_PPV_ARGS(&cmdRetry))), "cmdRetry");
+    Check(bridge.PrepareEye(cmdRetry.Get(), 1, 512, 512, asymFov, invalidGaze, 21),
+          "Retry identical PrepareEye after discarded command list");
+    Check(bridge.Status().inFlightResources > inFlightAfterDiscard,
+          "Retry re-recorded GPU upload because prior upload fence 20 never completed");
+
+    // Once fence 21 executes and retires, the next identical PrepareEye hits the cache cleanly.
+    warp.ExecuteAndWait(cmdRetry.Get());
+    bridge.RetireCompleted(21);
+    Check(bridge.Status().inFlightResources == 0, "Fence 21 retirement cleared in-flight resources");
+    Check(bridge.PrepareEye(cmdRetry.Get(), 1, 512, 512, asymFov, invalidGaze, 22) &&
+          bridge.Status().inFlightResources == 0,
+          "Cache hit activates cleanly once upload fence 21 has completed");
 }
 
 } // namespace
