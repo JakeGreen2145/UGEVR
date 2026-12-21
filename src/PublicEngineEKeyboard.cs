@@ -8,7 +8,14 @@ namespace Ugevr
     {
         readonly string unavailable;
         readonly object original,eCode,imeCode;
+        readonly int imeNumeric;
         readonly Type keyType;
+        readonly HashSet<int> definedKeyCodes=new HashSet<int>();
+        readonly HashSet<int> codesBuffer=new HashSet<int>();
+        readonly List<object> heldBuffer=new List<object>();
+        readonly object[] indexArgs=new object[1];
+        readonly object[] oneArg=new object[1];
+        readonly object[] queueArgs=new object[3];
         readonly PropertyInfo current,eKey,allKeys,enabled,added,imeSelected,code,down,press,release,count,item;
         readonly ConstructorInfo stateConstructor;
         readonly MethodInfo queue;
@@ -25,6 +32,9 @@ namespace Ugevr
             keyType=assembly.GetType("UnityEngine.InputSystem.Key",true);
             if(!keyType.IsEnum || Enum.GetUnderlyingType(keyType)!=typeof(int) || !state.IsValueType) throw new InvalidOperationException("Unexpected keyboard state shape.");
             eCode=Enum.Parse(keyType,"E",false);imeCode=Enum.Parse(keyType,"IMESelected",false);
+            imeNumeric=Convert.ToInt32(imeCode,System.Globalization.CultureInfo.InvariantCulture);
+            foreach(object enumValue in Enum.GetValues(keyType))
+                definedKeyCodes.Add(Convert.ToInt32(enumValue,System.Globalization.CultureInfo.InvariantCulture));
             ValidateCode(eCode);ValidateCode(imeCode);
             Type collection=assembly.GetType("UnityEngine.InputSystem.Utilities.ReadOnlyArray`1",true).MakeGenericType(key);
             current=Getter(keyboard,"current",keyboard,true,0x06000544);
@@ -73,32 +83,37 @@ namespace Ugevr
             }
             catch {return new PublicEngineEKeyboard("public_api_shape_unavailable");}
         }
-        void ValidateCode(object value)
+        int ValidateCode(object value)
         {
             int numeric=Convert.ToInt32(value,System.Globalization.CultureInfo.InvariantCulture);
-            int maximum=Convert.ToInt32(imeCode,System.Globalization.CultureInfo.InvariantCulture);
-            if(maximum<=0 || maximum>=256 || numeric<=0 || numeric>maximum || !Enum.IsDefined(keyType,value)) throw new InvalidOperationException("Unexpected key state bit.");
+            if(imeNumeric<=0 || imeNumeric>=256 || numeric<=0 || numeric>imeNumeric || !definedKeyCodes.Contains(numeric)) throw new InvalidOperationException("Unexpected key state bit.");
+            return numeric;
         }
         List<object> HeldNonE(out int controls,out int heldCount)
         {
             object collection=allKeys.GetValue(original,null);int keys=(int)count.GetValue(collection,null);
             if(keys<=0 || keys>=256) throw new InvalidOperationException("Key control bound exceeded.");
             controls=keys+1;heldCount=0;
-            var held=new List<object>();var codes=new HashSet<int>();
-            for(int i=0;i<keys;++i)
+            heldBuffer.Clear();codesBuffer.Clear();
+            try
             {
-                object control=item.GetValue(collection,new object[]{i});
-                if(control==null) throw new InvalidOperationException("Key control is unavailable.");
-                object value=code.GetValue(control,null);ValidateCode(value);
-                if(value.Equals(imeCode)) throw new InvalidOperationException("IME state is outside the key collection.");
-                if(!codes.Add(Convert.ToInt32(value,System.Globalization.CultureInfo.InvariantCulture))) throw new InvalidOperationException("Duplicate key state bit.");
-                if(!(bool)down.GetValue(control,null)) continue;
-                ++heldCount;if(!value.Equals(eCode)) held.Add(value);
+                for(int i=0;i<keys;++i)
+                {
+                    indexArgs[0]=i;
+                    object control=item.GetValue(collection,indexArgs);
+                    if(control==null) throw new InvalidOperationException("Key control is unavailable.");
+                    object value=code.GetValue(control,null);int numeric=ValidateCode(value);
+                    if(numeric==imeNumeric) throw new InvalidOperationException("IME state is outside the key collection.");
+                    if(!codesBuffer.Add(numeric)) throw new InvalidOperationException("Duplicate key state bit.");
+                    if(!(bool)down.GetValue(control,null)) continue;
+                    ++heldCount;if(!value.Equals(eCode)) heldBuffer.Add(value);
+                }
             }
+            finally { indexArgs[0]=null; }
             object ime=imeSelected.GetValue(original,null);
             if(ime==null) throw new InvalidOperationException("IME state control is unavailable.");
-            if((bool)down.GetValue(ime,null)) {++heldCount;held.Add(imeCode);}
-            return held;
+            if((bool)down.GetValue(ime,null)) {++heldCount;heldBuffer.Add(imeCode);}
+            return heldBuffer;
         }
         public EngineESnapshot Read()
         {
@@ -123,7 +138,14 @@ namespace Ugevr
                 other.Add(eCode);
             }
             Array keys=Array.CreateInstance(keyType,other.Count);for(int i=0;i<other.Count;++i) keys.SetValue(other[i],i);
-            object state=stateConstructor.Invoke(new object[]{keys});queue.Invoke(null,new object[]{original,state,-1.0});
+            try
+            {
+                oneArg[0]=keys;
+                object state=stateConstructor.Invoke(oneArg);
+                queueArgs[0]=original;queueArgs[1]=state;queueArgs[2]=-1.0;
+                queue.Invoke(null,queueArgs);
+            }
+            finally { oneArg[0]=null;queueArgs[0]=null;queueArgs[1]=null;queueArgs[2]=null; }
             return eDown?0:other.Count;
         }
     }
