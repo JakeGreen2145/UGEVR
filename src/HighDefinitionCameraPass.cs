@@ -9,7 +9,7 @@ namespace Ugevr
     internal sealed class HighDefinitionCameraPass : IDisposable
     {
         static readonly object BoxedTrue = true;
-        readonly PropertyInfo current;
+        readonly Func<object> getCurrentPipeline;
         readonly Func<object,bool> getCustom;
         readonly Action addBegin,removeBegin,addEnd,removeEnd;
         readonly Type additional;
@@ -35,7 +35,7 @@ namespace Ugevr
         {
             if(Application.unityVersion!="2019.4.31f1")
                 throw new InvalidOperationException("The HDRP 7 camera route requires Unity 2019.4.31f1.");
-            current=typeof(UnityEngine.Rendering.GraphicsSettings).GetProperty("currentRenderPipeline");
+            var current=typeof(UnityEngine.Rendering.GraphicsSettings).GetProperty("currentRenderPipeline");
             var manager=typeof(Camera).Assembly.GetType("UnityEngine.Rendering.RenderPipelineManager",true);
             var begin=manager.GetEvent("beginCameraRendering");
             var end=manager.GetEvent("endCameraRendering");
@@ -57,6 +57,7 @@ namespace Ugevr
                         Field("invertFaceCulling"),Field("probeLayerMask")};
             if(current==null || copy==null || custom==null)
                 throw new InvalidOperationException("Missing HDRP camera or pipeline settings.");
+            getCurrentPipeline=SrpReflection.BindStaticObjectGetter(current);
             copyTo=SrpReflection.BindSameTypeAction(additional,copy);
             getCustom=SrpReflection.BindGetter<bool>(additional,custom);
         }
@@ -79,7 +80,7 @@ namespace Ugevr
 
         public object Select()
         {
-            var pipeline=current.GetValue(null,null);
+            var pipeline=getCurrentPipeline();
             if(pipeline==null || pipeline.GetType().Assembly!=additional.Assembly ||
                pipeline.GetType().FullName!="UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset")
                 throw new InvalidOperationException("Expected an active High Definition Render Pipeline asset.");
@@ -92,7 +93,7 @@ namespace Ugevr
         bool Matches(Camera camera)
         {
             if(camera==null || camera!=rendering || camera.enabled || camera.targetTexture!=targets[index] ||
-               !ReferenceEquals(current.GetValue(null,null),asset)) return false;
+               !ReferenceEquals(getCurrentPipeline(),asset)) return false;
             var v=camera.worldToCameraMatrix;
             var p=camera.projectionMatrix;
             for(int i=0;i<16;i++) if(v[i]!=view[i] || p[i]!=projection[i]) return false;

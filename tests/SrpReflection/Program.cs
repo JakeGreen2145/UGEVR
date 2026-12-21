@@ -5,10 +5,15 @@ using Ugevr;
 static class Program
 {
     public static event Action<int, string> FakePipelineEvent;
+    public static object CurrentPipeline { get; set; }
+
+    enum FakeRenderType { Base = 0, Overlay = 1 }
 
     sealed class FakeCameraData
     {
         public bool HasCustomRender { get; set; }
+        public FakeRenderType RenderType { get; set; }
+        public System.Collections.Generic.List<object> CameraStack { get; set; }
         public int CopiedValue;
         public void CopyTo(FakeCameraData other) { other.CopiedValue = CopiedValue; }
     }
@@ -23,9 +28,16 @@ static class Program
         Action add, remove;
         SrpReflection.BindStaticEvent(ev, handler, out add, out remove);
 
-        var data = new FakeCameraData { HasCustomRender = true, CopiedValue = 42 };
+        var pipelineObj = new object();
+        CurrentPipeline = pipelineObj;
+        var stackList = new System.Collections.Generic.List<object>();
+        var data = new FakeCameraData { HasCustomRender = true, RenderType = FakeRenderType.Base, CameraStack = stackList, CopiedValue = 42 };
         var dst = new FakeCameraData();
+        var getPipeline = SrpReflection.BindStaticObjectGetter(typeof(Program).GetProperty("CurrentPipeline", BindingFlags.Static | BindingFlags.Public));
         var getCustom = SrpReflection.BindGetter<bool>(typeof(FakeCameraData), typeof(FakeCameraData).GetProperty("HasCustomRender"));
+        var getStack = SrpReflection.BindObjectGetter(typeof(FakeCameraData), typeof(FakeCameraData).GetProperty("CameraStack"));
+        var isBase = SrpReflection.BindEnumEquals(typeof(FakeCameraData), typeof(FakeCameraData).GetProperty("RenderType"), FakeRenderType.Base);
+        var isOverlay = SrpReflection.BindEnumEquals(typeof(FakeCameraData), typeof(FakeCameraData).GetProperty("RenderType"), FakeRenderType.Overlay);
         var copyTo = SrpReflection.BindSameTypeAction(typeof(FakeCameraData), typeof(FakeCameraData).GetMethod("CopyTo"));
 
         // Warm up JIT + verify semantics
@@ -34,17 +46,26 @@ static class Program
         remove();
         if (eventCalls != 3 || FakePipelineEvent != null)
             throw new InvalidOperationException("Event binding mismatch");
+        if (!ReferenceEquals(getPipeline(), pipelineObj))
+            throw new InvalidOperationException("Static object getter mismatch");
         if (!getCustom(data))
             throw new InvalidOperationException("Getter binding mismatch");
+        if (!ReferenceEquals(getStack(data), stackList))
+            throw new InvalidOperationException("Object getter mismatch");
+        if (!isBase(data) || isOverlay(data))
+            throw new InvalidOperationException("Enum equals mismatch");
         copyTo(data, dst);
         if (dst.CopiedValue != 42)
             throw new InvalidOperationException("CopyTo binding mismatch");
 
-        // Verify 0 B allocation across 1,000 hot-path calls for getter and CopyTo
+        // Verify 0 B allocation across 1,000 hot-path calls for all bound delegates
         long allocBefore = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 1000; i++)
         {
+            if (!ReferenceEquals(getPipeline(), pipelineObj)) throw new InvalidOperationException("Unexpected pipeline");
             if (!getCustom(data)) throw new InvalidOperationException("Unexpected false");
+            if (!ReferenceEquals(getStack(data), stackList)) throw new InvalidOperationException("Unexpected stack");
+            if (!isBase(data) || isOverlay(data)) throw new InvalidOperationException("Unexpected enum");
             copyTo(data, dst);
         }
         long allocAfter = GC.GetAllocatedBytesForCurrentThread();
