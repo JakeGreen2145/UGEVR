@@ -145,11 +145,16 @@ internal static class SteamGameDiscovery
                     exes.Add((name, fullPath));
                 }
             }
-            if (hasUnityPlayer && exes != null && dataDirs != null)
+            if (hasUnityPlayer && exes != null && dataDirs != null &&
+                OrdinaryFile(Path.Combine(current.Path, "UnityPlayer.dll")))
             {
                 foreach (var (name, fullPath) in exes)
                 {
-                    if (!dataDirs.Contains(string.Concat(name.AsSpan(0, name.Length - 4), "_Data")))
+                    var dataName = string.Concat(name.AsSpan(0, name.Length - 4), "_Data");
+                    if (!dataDirs.Contains(dataName)) continue;
+                    // Confirm exact filesystem resolution (including per-directory case sensitivity).
+                    var dataPath = Path.Combine(current.Path, dataName);
+                    if (!Directory.Exists(dataPath) || (File.GetAttributes(dataPath) & FileAttributes.ReparsePoint) != 0)
                         continue;
                     if (found != null) return null; // Leave ambiguous installs to the executable picker.
                     found = fullPath;
@@ -158,6 +163,9 @@ internal static class SteamGameDiscovery
         }
         return found;
     }
+
+    static bool OrdinaryFile(string path) =>
+        File.Exists(path) && (File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) == 0;
 
     static bool IsLocalAbsolute(string path) => Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\", StringComparison.Ordinal);
 
