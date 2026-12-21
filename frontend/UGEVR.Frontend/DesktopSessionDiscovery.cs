@@ -4,27 +4,74 @@ namespace UGEVR.Frontend;
 
 internal static class DesktopSessionDiscovery
 {
+    const int BatchSize = 64;
+    const int MaxCachedCompleted = 4096;
+
+    readonly record struct CompletedStamp(long LastWriteUtcTicks, long Length);
+    static readonly object CacheGate = new();
+    static readonly Dictionary<string, CompletedStamp> CompletedCache = new(StringComparer.OrdinalIgnoreCase);
+
     internal static async IAsyncEnumerable<(string Directory, Dictionary<string, string> Receipt)> Find(
         string root, LibraryGame game, Func<bool> cancelled)
     {
-        const int batchSize = 64;
-        int examined = 0;
-        foreach (var directory in Directory.EnumerateDirectories(root))
+        IEnumerator<string>? enumerator = null;
+        try
         {
-            if (examined++ == batchSize)
+            while (true)
             {
-                examined = 1;
-                await Task.Yield();
+                if (cancelled()) yield break;
+                var (batch, hasMore) = await Task.Run(() =>
+                {
+                    enumerator ??= Directory.EnumerateDirectories(root).GetEnumerator();
+                    return InspectNextBatch(enumerator, game);
+                });
+                foreach (var item in batch)
+                {
+                    if (cancelled()) yield break;
+                    yield return item;
+                }
+                if (!hasMore) yield break;
             }
-            if (cancelled()) yield break;
-            var receipt = Path.Combine(directory, "session.yaml");
-            if (!Guid.TryParseExact(Path.GetFileName(directory), "D", out _) || !File.Exists(receipt)) continue;
-            ProfileStore.CheckPath(receipt);
-            var saved = FlatYaml.Read(receipt);
-            if (saved.GetValueOrDefault("cleanup_complete") != "true" &&
-                saved.GetValueOrDefault("profile_game_id") == game.GameId &&
-                string.Equals(saved.GetValueOrDefault("executable"), game.Executable, StringComparison.OrdinalIgnoreCase))
-                yield return (directory, saved);
         }
+        finally
+        {
+            enumerator?.Dispose();
+        }
+    }
+
+    static (List<(string Directory, Dictionary<string, string> Receipt)> Matches, bool HasMore) InspectNextBatch(
+        IEnumerator<string> enumerator, LibraryGame game)
+    {
+        var matches = new List<(string Directory, Dictionary<string, string> Receipt)>();
+        for (int examined = 0; examined < BatchSize; ++examined)
+        {
+            if (!enumerator.MoveNext()) return (matches, false);
+            var directory = enumerator.Current;
+            if (!Guid.TryParseExact(Path.GetFileName(directory), "D", out _)) continue;
+            var receipt = Path.Combine(directory, "session.yaml");
+            var info = new FileInfo(receipt);
+            if (!info.Exists) continue;
+            ProfileStore.CheckPath(receipt);
+            var stamp = new CompletedStamp(info.LastWriteTimeUtc.Ticks, info.Length);
+            lock (CacheGate)
+            {
+                if (CompletedCache.TryGetValue(receipt, out var cached) && cached == stamp)
+                    continue;
+            }
+            var saved = FlatYaml.Read(receipt);
+            if (saved.GetValueOrDefault("cleanup_complete") == "true")
+            {
+                lock (CacheGate)
+                {
+                    if (CompletedCache.Count >= MaxCachedCompleted) CompletedCache.Clear();
+                    CompletedCache[receipt] = stamp;
+                }
+                continue;
+            }
+            if (saved.GetValueOrDefault("profile_game_id") == game.GameId &&
+                string.Equals(saved.GetValueOrDefault("executable"), game.Executable, StringComparison.OrdinalIgnoreCase))
+                matches.Add((directory, saved));
+        }
+        return (matches, true);
     }
 }
