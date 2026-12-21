@@ -85,6 +85,7 @@ void UniversalNativeInputCoordinator::ApplyEffectiveConfigsLocked() noexcept {
     }
 
     const bool wasXInputEnabled = xinputEnabled_;
+    const bool wasRawEnabled = rawInputEnabled_;
     const bool wasUnityEnabled = unityInputEnabled_;
     xinputEnabled_ = (xCfg.mode != XInputFallbackMode::Disabled);
     rawInputEnabled_ = rCfg.enabled;
@@ -101,6 +102,17 @@ void UniversalNativeInputCoordinator::ApplyEffectiveConfigsLocked() noexcept {
     if (hasVrState_) {
         if (xinputEnabled_ && !wasXInputEnabled) {
             xinput_.UpdateVrState(lastVrState_);
+        }
+        if (rawInputEnabled_ && !wasRawEnabled) {
+            RawInputVrSnapshot rawSnap{};
+            rawSnap.left = ToRawHand(lastVrState_.left);
+            rawSnap.right = ToRawHand(lastVrState_.right);
+            // Zero look stick & deltaSeconds so held keys/buttons seed immediately
+            // without replaying stale smooth or snap mouse-look motion.
+            rawSnap.right.thumbstickX = 0.0f;
+            rawSnap.right.thumbstickY = 0.0f;
+            rawSnap.deltaSeconds = 0.0f;
+            rawInput_.UpdateVrState(rawSnap);
         }
         if (unityInputEnabled_ && !wasUnityEnabled) {
             unityInput_.UpdateVrState(lastVrState_);
