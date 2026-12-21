@@ -70,6 +70,11 @@ UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12OpenVR(
 UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12PatternOpenVR(
     const ugevr::d3d12::OpenVRFrame* frame, const ugevr::d3d12::Stereo* pair,
     const ugevr::d3d12::OpenVROwner* owner);
+UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12PatternProbe(
+    const ugevr::d3d12::OpenVRFrame* frame, const ugevr::d3d12::Stereo* pair);
+UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12ReadPattern(
+    const ugevr::d3d12::OpenVRFrame* frame, uint8_t* left, uint8_t* right, unsigned bytes,
+    uint64_t* expected, uint64_t* observed);
 UGEVR_PLUGIN ugevr::d3d12::OpenVRBinding UNITY_INTERFACE_API UgevrD3D12OpenVRBinding(uint64_t generation);
 // Pin a live caller-owned texture through fixture identity lookup and custody transfer.
 UGEVR_PLUGIN void* UNITY_INTERFACE_API UgevrD3D12PinTexture(uint64_t generation, ID3D12Resource* texture);

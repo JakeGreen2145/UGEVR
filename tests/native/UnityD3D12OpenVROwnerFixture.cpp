@@ -114,7 +114,8 @@ extern "C" __declspec(dllexport) unsigned TestPins() { return pins; }
 
 namespace {
 unsigned allocations;
-bool badAllocation;
+bool badAllocation, probe;
+OpenVRFrame captured{};
 }
 
 bool UNITY_INTERFACE_API UgevrD3D12AllocateFixture(uint64_t current, FixtureAllocation* output) {
@@ -137,3 +138,23 @@ void UNITY_INTERFACE_API UgevrD3D12ReleaseFixture(void* allocation) {
 
 extern "C" __declspec(dllexport) unsigned TestAllocations() { return allocations; }
 extern "C" __declspec(dllexport) void TestBadAllocation(bool bad) { badAllocation = bad; }
+
+RenderRequest UNITY_INTERFACE_API UgevrD3D12PatternProbe(const OpenVRFrame* requested, const Stereo* pair) {
+    if (!requested || !pair || probe || owner.current || copyPending || requested->generation != generation)
+        return {};
+    captured = *requested;
+    probe = true;
+    return UgevrD3D12Copy(requested->generation, pair);
+}
+
+bool UNITY_INTERFACE_API UgevrD3D12ReadPattern(const OpenVRFrame* requested, uint8_t* left, uint8_t* right,
+    unsigned bytes, uint64_t* expected, uint64_t* observed) {
+    if (!probe || !requested || !(*requested == captured) || !delivered ||
+        !left || !right || !expected || !observed || bytes != 64 * 64 * 4) return false;
+    left[0] = 255;
+    right[1] = 255;
+    *expected = 7;
+    *observed = 8;
+    probe = false;
+    return true;
+}

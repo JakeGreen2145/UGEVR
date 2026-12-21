@@ -63,5 +63,5 @@ foreach ($folder in 'Assets','Packages','ProjectSettings') {
     editor = $editorFile.FullName; editorSha256 = $editorHash; headers = $headers
     project = $project.FullName; inputs = $inputs; compiler = $tools.Compiler
     compilerSha256 = (Get-FileHash -LiteralPath $tools.Compiler).Hash
-    executeMethod = 'BuildFixture.Build'; runtimeAuthorized = $false; mode = 'allocation-only'
+    executeMethod = 'BuildFixture.Build'; runtimeAuthorized = $false; modes = @('allocation-only','pattern-readback-only')
 } | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 "$rootPath\build-inputs.json"

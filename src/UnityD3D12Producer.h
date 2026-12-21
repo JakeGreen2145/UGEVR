@@ -34,7 +34,7 @@ public:
     ProducerState Poll(bool current) noexcept {
         if (state != ProducerState::Pending) return state;
         invalidated |= !current;
-        const auto done = driver.Completed();
+        const auto done = observed = driver.Completed();
         if (done == UINT64_MAX) return state = ProducerState::Uncertain;
         if (done < expected) return state;
         return state = invalidated ? ProducerState::Stale : ProducerState::Ready;
@@ -44,10 +44,13 @@ public:
         return state != ProducerState::Pending && state != ProducerState::Uncertain;
     }
 
+    bool Readable() const noexcept { return state == ProducerState::Ready; }
+    uint64_t Expected() const noexcept { return expected; }
+    uint64_t Observed() const noexcept { return observed; }
     Driver driver;
 private:
     ProducerState state = ProducerState::Empty;
-    uint64_t expected = 0;
+    uint64_t expected = 0, observed = 0;
     bool invalidated = false;
 };
 
@@ -61,9 +64,11 @@ public:
     UnityD3D12Producer& operator=(const UnityD3D12Producer&) = delete;
 
     ProducerState Start(IUnityGraphicsD3D12v7* api, ID3D12Device* device,
-                        ID3D12CommandQueue* queue, OpenVRFrame frame, const Stereo& pair) noexcept;
+                        ID3D12CommandQueue* queue, OpenVRFrame frame, const Stereo& pair, bool readback = false) noexcept;
     ProducerState Poll(IUnityGraphicsD3D12v7* api, ID3D12Device* device,
                        ID3D12CommandQueue* queue, OpenVRFrame frame, Stereo* ready) noexcept;
+    bool Read(OpenVRFrame frame, uint8_t* left, uint8_t* right, unsigned bytes,
+              uint64_t& expected, uint64_t& observed) noexcept;
     void Invalidate() noexcept;
     bool Collect() noexcept;
 private:

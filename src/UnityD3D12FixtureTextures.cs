@@ -61,6 +61,14 @@ namespace Ugevr
                 allocation.First, allocation.Second, Retain, currentCompositor, callbackJoined, compositorRetired, true);
         }
 
+        internal bool Probe(Scheduler.Frame frame)
+        {
+            Scheduler.RequireIssuer();
+            if (closed || frame.Generation != allocation.Generation) return false;
+            return Scheduler.ProbePattern(frame, Retain(), allocation.Left, allocation.Right,
+                allocation.First, allocation.Second);
+        }
+
         IDisposable Retain()
         {
             var lease = new Lease(this);

@@ -136,6 +136,7 @@ static partial class Contract
         Check(retireCalls == 2);
         FixtureHost(frame, compositor);
         AllocationLifetime(frame, compositor);
+        PatternReadback(frame);
         Console.WriteLine("Managed D3D12 OpenVR owner: exact binding, stale frame/queue/compositor, exclusive resource custody, shared issuer, full callback lineage and split retirement pass.");
     }
     static void FixtureHost(Scheduler.Frame frame, IntPtr compositor)
@@ -219,6 +220,24 @@ static partial class Contract
         Check(!Scheduler.TryDrain(false) && TestAllocations() == 1);
         retired = true;
         Check(Scheduler.TryDrain(false) && TestAllocations() == 0);
+        textures.Dispose();
+        Check(TestAllocations() == 0);
+    }
+    static void PatternReadback(Scheduler.Frame frame)
+    {
+        var textures = FixtureTextures.Allocate(frame.Generation);
+        Check(textures != null && textures.Probe(frame));
+        byte[] left = new byte[64 * 64 * 4], right = new byte[left.Length];
+        ulong expected, observed;
+        Check(!Scheduler.UgevrD3D12ReadPattern(ref frame, left, right, (uint)left.Length, out expected, out observed));
+        Deliver();
+        var stale = frame;
+        ++stale.Number;
+        Check(!TestSubmitted());
+        Check(!Scheduler.UgevrD3D12ReadPattern(ref stale, left, right, (uint)left.Length, out expected, out observed));
+        Check(Scheduler.UgevrD3D12ReadPattern(ref frame, left, right, (uint)left.Length, out expected, out observed));
+        Check(expected == 7 && observed == 8 && left[0] == 255 && right[1] == 255 && !TestSubmitted());
+        Check(Scheduler.TryDrain(false));
         textures.Dispose();
         Check(TestAllocations() == 0);
     }

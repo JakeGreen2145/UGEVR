@@ -90,6 +90,12 @@ namespace Ugevr
         [DllImport(Library, ExactSpelling = true)]
         static extern Request UgevrD3D12PatternOpenVR(ref Frame frame, ref Stereo pair, IntPtr owner);
         [DllImport(Library, ExactSpelling = true)]
+        static extern Request UgevrD3D12PatternProbe(ref Frame frame, ref Stereo pair);
+        [DllImport(Library, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        internal static extern bool UgevrD3D12ReadPattern(ref Frame frame, [Out] byte[] left, [Out] byte[] right,
+            uint bytes, out ulong expected, out ulong observed);
+        [DllImport(Library, ExactSpelling = true)]
         internal static extern Outcome UgevrD3D12Outcome();
 
         const string Library = "UgevrUnityD3D12.dll";
@@ -265,8 +271,16 @@ namespace Ugevr
             return Start(frame.Generation, resources, left, right, first, second, frame, owner, pattern);
         }
 
+        internal static bool ProbePattern(Frame frame, IDisposable resources,
+            Texture left, Texture right, Texture first, Texture second)
+        {
+            RequireIssuer();
+            return Start(frame.Generation, Resources.Claim(resources), left, right, first, second,
+                         frame, IntPtr.Zero, false, true);
+        }
+
         static bool Start(ulong generation, Resources resources, Texture left, Texture right,
-            Texture target, Texture? secondTarget, Frame? submission, IntPtr owner, bool pattern = false)
+            Texture target, Texture? secondTarget, Frame? submission, IntPtr owner, bool pattern = false, bool probe = false)
         {
             if (resources == null || !resources.Held || ReferenceEquals(resources, lease)) return false;
             try { Enter(); }
@@ -285,7 +299,8 @@ namespace Ugevr
                 using (var commands = new CommandBuffer())
                 {
                     var frame = submission.GetValueOrDefault();
-                    var request = pattern ? UgevrD3D12PatternOpenVR(ref frame, ref pair, owner) :
+                    var request = probe ? UgevrD3D12PatternProbe(ref frame, ref pair) :
+                        pattern ? UgevrD3D12PatternOpenVR(ref frame, ref pair, owner) :
                         submission.HasValue ? UgevrD3D12OpenVR(ref frame, ref pair, owner) :
                         UgevrD3D12Copy(generation, ref pair);
                     if (request.Callback == IntPtr.Zero) return false;

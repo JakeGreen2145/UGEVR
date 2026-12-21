@@ -24,6 +24,7 @@ std::optional<XRState> xr;
 OpenVRLease runtimeLease;
 UnityD3D12Producer producer;
 bool producing;
+std::optional<OpenVRFrame> probeFrame;
 std::optional<OpenVRSubmission> submission;
 OpenVROwner owner{};
 vr::IVRCompositor* queuedRuntime; // Identity only, never dereferenced across events.
@@ -43,6 +44,7 @@ void Invalidate(Result reason) {
         (status.inFlight || ticket) && outcome.transfer != Result::SignalFailed &&
         outcome.transfer != Result::DeviceLost)
         outcome.transfer = reason;
+    probeFrame.reset();
     producer.Invalidate();
     producing = false;
     submission.reset();
@@ -110,6 +112,23 @@ Result RenderOpenVR(int id) {
     return report.transfer.value_or(Result::InvalidBinding);
 }
 
+Result RenderProbe(int id) {
+    const auto frame = *probeFrame;
+    const auto valid = adapter->Check(id, frame.generation);
+    if (valid != Result::Ready) return valid;
+    if (!status.inFlight) {
+        const auto result = producer.Start(adapter->V7(), adapter->Device(), adapter->Queue(), frame,
+                                           ticket->pair, true);
+        if (result == ProducerState::Pending) return Result::Queued;
+        return result == ProducerState::Uncertain ? Result::SignalFailed : Result::RecordingFailed;
+    }
+    Stereo matching{};
+    const auto result = producer.Poll(adapter->V7(), adapter->Device(), adapter->Queue(), frame, &matching);
+    if (result == ProducerState::Pending) return Result::Pending;
+    if (result == ProducerState::Ready) return Result::Complete;
+    return result == ProducerState::Uncertain ? Result::SignalFailed : Result::InvalidBinding;
+}
+
 void UNITY_INTERFACE_API Render(int id, void* data) {
     std::lock_guard lock(mutex);
     if (id != status.eventId || !status.callbackOutstanding ||
@@ -126,7 +145,7 @@ void UNITY_INTERFACE_API Render(int id, void* data) {
     }
     if (stopped || !ticket || ticket->generation != status.generation) return;
 
-    const auto result = status.ownerPending ? RenderOpenVR(id) :
+    const auto result = probeFrame ? RenderProbe(id) : status.ownerPending ? RenderOpenVR(id) :
         status.inFlight ? adapter->Poll(id, status.generation) :
                           adapter->Copy(id, status.generation, ticket->pair);
     if (status.ownerPending) outcome.transfer = result;
@@ -154,13 +173,16 @@ void UNITY_INTERFACE_API Render(int id, void* data) {
 }
 
 RenderRequest Request(uint64_t generation, const Stereo* pair, const OpenVRFrame* frame = nullptr,
-                      const OpenVROwner* host = nullptr, bool pattern = false) {
+                      const OpenVROwner* host = nullptr, bool pattern = false, bool probe = false) {
     std::lock_guard lock(mutex);
     if (xr || stopped || !generation || generation != status.generation || status.callbackOutstanding ||
         status.retirementRequired || status.inFlight != (pair == nullptr) || lastToken == UINTPTR_MAX)
         return {};
-    if (pair && status.ownerPending) return {};
-    if (frame) {
+    if (pair && (status.ownerPending || probeFrame)) return {};
+    if (probe) {
+        if (!frame || !frame->number || !frame->revision || !pair) return {};
+        probeFrame = *frame;
+    } else if (frame) {
         if (!host || !host->current || !host->joined || !host->retired ||
             !frame->number || !frame->revision ||
             (generation == outcome.frame.generation && frame->number <= outcome.frame.number)) return {};
@@ -191,7 +213,7 @@ XRStatus UNITY_INTERFACE_API UgevrD3D12XRStatus() {
 RenderRequest UNITY_INTERFACE_API UgevrD3D12XR(uint64_t generation, XRStep step,
     const ugevr::openxr::Frame* frame, const Texture* eyes, const XROwner* host) {
     std::lock_guard lock(mutex);
-    if (status.eventId < 0 || status.callbackOutstanding || status.inFlight ||
+    if (probeFrame || status.eventId < 0 || status.callbackOutstanding || status.inFlight ||
         status.retirementRequired || lastToken == UINTPTR_MAX) return {};
     if (step == XRStep::Start) {
         if (stopped || !generation || generation != status.generation || status.ownerPending ||
@@ -220,6 +242,20 @@ RenderRequest UNITY_INTERFACE_API UgevrD3D12OpenVR(const OpenVRFrame* frame, con
 RenderRequest UNITY_INTERFACE_API UgevrD3D12PatternOpenVR(const OpenVRFrame* frame, const Stereo* pair,
                                                          const OpenVROwner* host) {
     return frame && pair ? Request(frame->generation, pair, frame, host, true) : RenderRequest{};
+}
+
+RenderRequest UNITY_INTERFACE_API UgevrD3D12PatternProbe(const OpenVRFrame* frame, const Stereo* pair) {
+    return frame && pair ? Request(frame->generation, pair, frame, nullptr, false, true) : RenderRequest{};
+}
+
+bool UNITY_INTERFACE_API UgevrD3D12ReadPattern(const OpenVRFrame* frame, uint8_t* left, uint8_t* right,
+    unsigned bytes, uint64_t* expected, uint64_t* observed) {
+    std::lock_guard lock(mutex);
+    if (!frame || !probeFrame || !(*frame == *probeFrame) || status.generation != frame->generation ||
+        status.result != Result::Complete || status.inFlight || status.callbackOutstanding ||
+        !expected || !observed || !producer.Read(*frame, left, right, bytes, *expected, *observed)) return false;
+    probeFrame.reset();
+    return producer.Collect();
 }
 
 OpenVRBinding UNITY_INTERFACE_API UgevrD3D12OpenVRBinding(uint64_t generation) {
@@ -255,7 +291,7 @@ bool UNITY_INTERFACE_API UgevrD3D12AllocateFixture(uint64_t generation, FixtureA
     std::lock_guard lock(mutex);
     *output = {};
     if (!generation || generation != status.generation || !adapter || stopped || xr ||
-        status.ownerPending || status.callbackOutstanding || status.inFlight || status.retirementRequired) return false;
+        status.ownerPending || probeFrame || status.callbackOutstanding || status.inFlight || status.retirementRequired) return false;
     auto* api = adapter->V7();
     auto* device = adapter->Device();
     if (!api || !api->GetFrameFence || !api->GetNextFrameFenceValue || !api->ExecuteCommandList ||
@@ -309,6 +345,7 @@ bool UNITY_INTERFACE_API UgevrD3D12Cancel(void* token) {
 
 bool UNITY_INTERFACE_API UgevrD3D12Drain(bool stop) {
     std::lock_guard lock(mutex);
+    if (probeFrame && !stop) return false;
     if (stop) {
         stopped = true;
         Invalidate(Result::InvalidBinding);

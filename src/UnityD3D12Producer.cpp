@@ -1,5 +1,6 @@
 #include "UnityD3D12Producer.h"
 #include <new>
+#include <cstring>
 
 namespace ugevr::d3d12 {
 using Microsoft::WRL::ComPtr;
@@ -15,6 +16,10 @@ struct Recorder {
     ComPtr<ID3D12GraphicsCommandList> commands;
     ComPtr<ID3D12DescriptorHeap> descriptors;
     UnityGraphicsD3D12ResourceState states[2]{};
+    bool readback = false;
+    ComPtr<ID3D12Resource> readbacks[2];
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprints[2]{};
+    uint64_t readbackBytes[2]{};
     OpenVRFrame frame{};
     Stereo pair{};
 
@@ -83,9 +88,60 @@ struct Recorder {
             device->CreateRenderTargetView(texture, nullptr, rtv);
             commands->ClearRenderTargetView(rtv, colors[eye], 0, nullptr);
             rtv.ptr += increment;
+            if (readback && !RecordReadback(eye)) return false;
         }
         // Open or failed-close lists never cross the Unity execute boundary.
         return SUCCEEDED(commands->Close());
+    }
+
+    bool RecordReadback(unsigned eye) noexcept {
+        const auto source = textures[eye]->GetDesc();
+        UINT rows{};
+        UINT64 rowBytes{};
+        device->GetCopyableFootprints(&source, 0, 1, 0, &footprints[eye], &rows, &rowBytes, &readbackBytes[eye]);
+        if (!readbackBytes[eye] || readbackBytes[eye] == UINT64_MAX || rows != source.Height ||
+            rowBytes != source.Width * 4) return false;
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_READBACK;
+        heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+        D3D12_RESOURCE_DESC buffer{};
+        buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        buffer.Width = readbackBytes[eye];
+        buffer.Height = buffer.DepthOrArraySize = buffer.MipLevels = 1;
+        buffer.SampleDesc.Count = 1;
+        buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer,
+            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readbacks[eye])))) return false;
+
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Transition = {textures[eye].Get(), 0, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                              D3D12_RESOURCE_STATE_COPY_SOURCE};
+        commands->ResourceBarrier(1, &barrier);
+        D3D12_TEXTURE_COPY_LOCATION from{}, to{};
+        from.pResource = textures[eye].Get();
+        from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        to.pResource = readbacks[eye].Get();
+        to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        to.PlacedFootprint = footprints[eye];
+        commands->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+        commands->ResourceBarrier(1, &barrier);
+        return true;
+    }
+
+    bool ReadEye(unsigned eye, uint8_t* output, unsigned bytes) noexcept {
+        const auto& layout = footprints[eye];
+        const auto row = uint64_t{layout.Footprint.Width} * 4;
+        if (!output || !readbacks[eye] || row * layout.Footprint.Height != bytes) return false;
+        const D3D12_RANGE range{0, readbackBytes[eye]};
+        void* mapped{};
+        if (FAILED(readbacks[eye]->Map(0, &range, &mapped)) || !mapped) return false;
+        const auto* data = static_cast<const uint8_t*>(mapped) + layout.Offset;
+        for (unsigned y = 0; y < layout.Footprint.Height; ++y)
+            std::memcpy(output + y * row, data + y * uint64_t{layout.Footprint.RowPitch}, row);
+        const D3D12_RANGE noWrite{0, 0};
+        readbacks[eye]->Unmap(0, &noWrite);
+        return true;
     }
 
     uint64_t Execute() noexcept {
@@ -109,7 +165,7 @@ UnityD3D12Producer::~UnityD3D12Producer() {
 }
 
 ProducerState UnityD3D12Producer::Start(IUnityGraphicsD3D12v7* api, ID3D12Device* device,
-                                       ID3D12CommandQueue* queue, OpenVRFrame frame, const Stereo& pair) noexcept {
+                                       ID3D12CommandQueue* queue, OpenVRFrame frame, const Stereo& pair, bool readback) noexcept {
     if (pending || !frame.generation || !frame.number || !frame.revision) return ProducerState::Refused;
     pending.reset(new (std::nothrow) Pending);
     if (!pending) return ProducerState::Refused;
@@ -118,6 +174,7 @@ ProducerState UnityD3D12Producer::Start(IUnityGraphicsD3D12v7* api, ID3D12Device
     flight.driver.device = device;
     flight.driver.queue = queue;
     flight.driver.frame = frame;
+    flight.driver.readback = readback;
     if (!flight.driver.Prepare(pair)) {
         pending.reset();
         return ProducerState::Refused;
@@ -140,6 +197,17 @@ ProducerState UnityD3D12Producer::Poll(IUnityGraphicsD3D12v7* api, ID3D12Device*
     if (!current) return ProducerState::Stale;
     *ready = recorder.pair;
     return state;
+}
+
+bool UnityD3D12Producer::Read(OpenVRFrame frame, uint8_t* left, uint8_t* right, unsigned bytes,
+                                 uint64_t& expected, uint64_t& observed) noexcept {
+    if (!pending || pending->invalidated) return false;
+    auto& flight = pending->flight;
+    if (!flight.Readable() || !(flight.driver.frame == frame) ||
+        !flight.driver.ReadEye(0, left, bytes) || !flight.driver.ReadEye(1, right, bytes)) return false;
+    expected = flight.Expected();
+    observed = flight.Observed();
+    return true;
 }
 
 void UnityD3D12Producer::Invalidate() noexcept {
