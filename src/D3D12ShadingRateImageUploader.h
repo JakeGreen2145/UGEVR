@@ -32,7 +32,10 @@ public:
     explicit D3D12ShadingRateImageUploader(
         ID3D12Device* device,
         const D3D12VrsCapabilities* capabilitiesOverride = nullptr) noexcept;
-    ~D3D12ShadingRateImageUploader() = default;
+    // Precondition: caller MUST drain all submitted GPU work referencing
+    // uploaded/bound SRIs and staging buffers before destroying the uploader.
+    // Destroying unmaps and releases all pooled and in-flight resources immediately.
+    ~D3D12ShadingRateImageUploader() noexcept;
     D3D12ShadingRateImageUploader(const D3D12ShadingRateImageUploader&) = delete;
     D3D12ShadingRateImageUploader& operator=(const D3D12ShadingRateImageUploader&) = delete;
 
@@ -68,28 +71,48 @@ public:
     // Releases staging buffers and destination/bound SRIs whose GPU fence completed.
     size_t RetireCompleted(uint64_t completedFenceValue) noexcept;
     [[nodiscard]] size_t InFlightResourceCount() const noexcept { return inFlightResources_.size(); }
+    [[nodiscard]] size_t PendingRetirementCount() const noexcept { return inFlightResources_.size(); }
+    [[nodiscard]] size_t PooledStagingBufferCount() const noexcept { return freeStagingBuffers_.size(); }
+    // Precondition: caller MUST drain all submitted GPU work referencing
+    // uploaded/bound SRIs and staging buffers before calling Reset().
+    // Unmaps and releases all pooled and in-flight resources immediately.
     void Reset() noexcept;
 
 private:
+    static constexpr size_t kMaxPooledStagingBuffers = 8;
+
     struct EyeSriSlot {
         Microsoft::WRL::ComPtr<ID3D12Resource> texture;
         uint32_t width = 0;
         uint32_t height = 0;
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COPY_DEST;
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+        UINT64 requiredBytes = 0;
+    };
+
+    struct PooledStagingBuffer {
+        Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+        UINT64 byteWidth = 0;
+        void* mapped = nullptr;
     };
 
     struct InFlightResource {
         uint64_t fenceValue = 0;
         Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+        UINT64 stagingBytes = 0;
+        void* stagingMapped = nullptr;
     };
 
     static bool ValidatePlanRates(const ShadingRateImagePlan& plan, const D3D12VrsCapabilities& caps) noexcept;
     bool EnsureEyeTexture(EyeSriSlot& slot, uint32_t width, uint32_t height) noexcept;
+    bool AcquireStagingBuffer(UINT64 requiredBytes, PooledStagingBuffer& outStaging) noexcept;
+    void ReleaseStagingPool() noexcept;
 
     Microsoft::WRL::ComPtr<ID3D12Device> device_;
     D3D12VrsCapabilities caps_{};
     EyeSriSlot eyes_[2]{};
     std::vector<InFlightResource> inFlightResources_;
+    std::vector<PooledStagingBuffer> freeStagingBuffers_;
 };
 
 } // namespace ugevr::vrs
