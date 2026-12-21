@@ -22,16 +22,17 @@ static Result Validate(ID3D12Device* device, const Texture* textures, unsigned c
         const auto desc = resource->GetDesc();
         const bool input = staged && i < 2;
         if (input && textures[i].state != D3D12_RESOURCE_STATE_COPY_SOURCE) return Result::InvalidState;
+        const bool runtimeCopy = runtimeFormat != DXGI_FORMAT_UNKNOWN && count == 3 && !staged;
         if (i == 0) first = desc;
-        const bool runtimeTarget = runtimeFormat != DXGI_FORMAT_UNKNOWN && i == 2 && count == 3 && !staged;
         const bool rgba = runtimeFormat == DXGI_FORMAT_R8G8B8A8_UNORM || runtimeFormat == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
         const auto typeless = rgba ? DXGI_FORMAT_R8G8B8A8_TYPELESS : DXGI_FORMAT_B8G8R8A8_TYPELESS;
-        const bool matchesFormat = runtimeTarget
-            ? first.Format == runtimeFormat && (desc.Format == runtimeFormat || desc.Format == typeless)
+        if (runtimeCopy && i == 0) first.Format = runtimeFormat;
+        const bool matchesFormat = runtimeCopy
+            ? desc.Format == runtimeFormat || desc.Format == typeless
             : desc.Format == first.Format;
         const auto flags = input ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
         const bool matchesFlags = desc.Flags == flags ||
-            (runtimeTarget && desc.Flags == (flags | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS));
+            (runtimeCopy && desc.Flags == (flags | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS));
         if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
             desc.DepthOrArraySize != (i == 2 && count == 3 ? 2 : 1) ||
             desc.MipLevels != 1 || desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality ||
