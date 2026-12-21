@@ -48,13 +48,33 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
         try
         {
             var args = Environment.GetCommandLineArgs();
-            Require(args.Length == 11 && args[1] == "-force-d3d11" && args[2] == "-screen-fullscreen" &&
+#if ENABLE_IL2CPP && !UNITY_EDITOR
+            const string backend = "IL2CPP";
+            const string entry = "-ugevr-aot-direct-simulator";
+            const int argCount = 12;
+#else
+            const string backend = "Mono";
+            const string entry = "-ugevr-direct-simulator";
+            const int argCount = 11;
+#endif
+            Require(args.Length == argCount && args[1] == "-force-d3d11" && args[2] == "-screen-fullscreen" &&
                 args[3] == "0" && args[4] == "-screen-width" && args[5] == "640" && args[6] == "-screen-height" &&
-                args[7] == "480" && args[8] == "-logFile" && args[10] == "-ugevr-direct-simulator", "exact opt-in arguments");
+                args[7] == "480" && args[8] == "-logFile" && args[10] == entry, "exact opt-in arguments");
             Require(!Application.isEditor && Application.platform == RuntimePlatform.WindowsPlayer &&
-                Application.unityVersion == "2019.4.31f1" && Type.GetType("Mono.Runtime") != null && IntPtr.Size == 8 &&
+                Application.unityVersion == "2019.4.31f1" && IntPtr.Size == 8 &&
                 GraphicsSettings.currentRenderPipeline == null && SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11 &&
-                QualitySettings.activeColorSpace == ColorSpace.Gamma, "Unity 2019.4.31f1 Mono Built-in Gamma D3D11 required");
+                QualitySettings.activeColorSpace == ColorSpace.Gamma, "Unity 2019.4.31f1 Built-in Gamma D3D11 required");
+#if ENABLE_IL2CPP && !UNITY_EDITOR
+            Require(Screen.fullScreenMode == FullScreenMode.Windowed && Screen.width == 640 &&
+                Screen.height == 480 && Application.runInBackground, "actual bounded Unity player window");
+            string runtime = args[11];
+            OrdinaryXParent(runtime);
+            Require(Path.GetFileName(runtime) == "openxr_simulator.dll" && File.Exists(runtime) &&
+                (File.GetAttributes(runtime) & FileAttributes.ReparsePoint) == 0, "ordinary exact simulator path");
+#else
+            Require(Type.GetType("Mono.Runtime") != null, "Mono required");
+            string runtime = Library;
+#endif
             OrdinaryXParent(args[9]);
             string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
             OrdinaryXParent(Path.Combine(local, "runtime-config"));
@@ -64,14 +84,14 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
                 String.IsNullOrEmpty(Environment.GetEnvironmentVariable("XR_API_LAYER_PATH")) &&
                 String.IsNullOrEmpty(Environment.GetEnvironmentVariable("XR_ENABLE_API_LAYERS")), "ambient configuration refused");
 
-            lockedRuntime = new FileStream(Library, FileMode.Open, FileAccess.Read, FileShare.Read);
+            lockedRuntime = new FileStream(runtime, FileMode.Open, FileAccess.Read, FileShare.Read);
             using (var hash = SHA256.Create())
                 Require(BitConverter.ToString(hash.ComputeHash(lockedRuntime)).Replace("-", "") == Digest, "reviewed simulator bytes");
             anchor = new RenderTexture(1, 1, 0, RenderTextureFormat.ARGB32);
-            Require(anchor.Create() && UgevrDirectConfigure(Library, anchor.GetNativeTexturePtr()), "D3D11 anchor");
+            Require(anchor.Create() && UgevrDirectConfigure(runtime, anchor.GetNativeTexturePtr()), "D3D11 anchor");
             callback = UgevrDirectEvent();
             Require(callback != IntPtr.Zero, "render callback");
-            Debug.Log("UGEVR_DIRECT_SIMULATOR host=Unity2019.4.31f1 backend=Mono pipeline=Built-in api=D3D11");
+            Debug.Log("UGEVR_DIRECT_SIMULATOR host=Unity2019.4.31f1 backend=" + backend + " pipeline=Built-in api=D3D11");
             running = true;
             deadline = Time.realtimeSinceStartup + 30;
             Issue();
@@ -108,7 +128,13 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             {
                 Require(sequence == 5 && result.Drained == 1 && result.Color == 0 &&
                     result.Space == 0 && result.SessionDestroy == 0 && result.Instance == 0, "explicit graph drain");
+#if ENABLE_IL2CPP && !UNITY_EDITOR
+                Debug.Log("UGEVR_DIRECT_SIMULATOR drained generation=" + generation +
+                    " state=EXITING color=" + result.Color + " space=" + result.Space +
+                    " session=" + result.SessionDestroy + " instance=" + result.Instance + " runtime=" + result.Drained);
+#else
                 Debug.Log("UGEVR_DIRECT_SIMULATOR drained generation=" + generation);
+#endif
                 if (result.Phase == 3)
                 {
                     Require(generation == 1, "one restart only");

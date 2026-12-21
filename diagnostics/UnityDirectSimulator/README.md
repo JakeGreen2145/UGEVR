@@ -7,3 +7,31 @@ The Unity render callback owns the D3D11 immediate context, OpenXR instance and 
 The fixture runs five projections per generation. It requests exit, drains session events, destroys the swapchain, space, session and instance, and requires the runtime graph to be empty before starting the second generation on the same thread and module. It retains numeric evidence in the player log. The complete backbuffer remains in memory.
 
 'Prepare.ps1' stages source and compiles the plugin in a fresh X: project. The packaged build and player require separate authority. Bind the exact runtime and package, fresh local-only simulator configuration, X-only writable roots, original private process Job, and the terminal cleanup and loaded-module evidence in the launch envelope. A held or refused fixture yields no qualification. Evidence is specific to this direct software runtime and its preview.
+
+## IL2CPP Built-in build
+
+Use the private 2019.4.31f1 Win64 AOT editor and the matching SDK. Set
+`TEMP` and `TMP` to X:. The following stage command creates a fresh
+project and runs native projection controls plus separate Unity-reference
+compiles. It does not start the editor.
+
+```powershell
+./diagnostics/UnityDirectSimulator/Prepare.ps1 -Root <fresh X project> -Il2Cpp -EditorPath <private Unity.exe> -SdkVersion 10.0.16299.0
+```
+
+The separately scheduled build uses the staged `BuildDirectIl2Cpp.Build`
+entry with `-batchmode -nographics -quit -buildTarget Win64 -projectPath
+<project> -executeMethod BuildDirectIl2Cpp.Build -logFile <original X editor
+log>`. It builds `Player/DirectIl2Cpp.exe`. Retain the staged hashes,
+original phased profile readbacks, packaged IL2CPP files and clean Job
+receipt.
+
+The IL2CPP entry accepts exactly `-force-d3d11 -screen-fullscreen 0
+-screen-width 640 -screen-height 480 -logFile <original X player log>
+-ugevr-aot-direct-simulator <reviewed absolute X runtime DLL>` in that
+order. A separate launch contract must bind the original package, PID,
+module, fresh configuration, window and Job custody. Replay scored log
+rows using `python -B -m diagnostics.UnityDirectSimulator.verify_direct
+<original player log> <sha256>`. The replay covers the runtime's v3
+in-process joint output. A matrix claim requires independently collected
+presentation evidence.

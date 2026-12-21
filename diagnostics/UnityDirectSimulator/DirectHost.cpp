@@ -114,6 +114,14 @@ T Export(const char* name) noexcept {
     return detail::Function<T>(GetProcAddress(module, name));
 }
 
+template<class T>
+bool OriginalModule(T address) noexcept {
+    HMODULE actual{};
+    return address && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(address), &actual) &&
+        actual == module;
+}
+
 XrResult XRAPI_CALL Resolve(XrInstance owner, const char* name, PFN_xrVoidFunction* target) {
     const auto status = get(owner, name, target);
     if (status == XR_SUCCESS && std::strcmp(name, "xrDestroyInstance") == 0 &&
@@ -145,11 +153,14 @@ bool LoadRuntime() {
     destroy = Export<PFN_xrDestroyInstance>("xrDestroyInstance");
     take = Export<TakeJoint>("UgevrTakeJoint");
     drained = Export<Drained>("UgevrDrained");
-    if (!negotiate || !destroy || !take || !drained) return false;
+    if (!OriginalModule(negotiate) || !OriginalModule(destroy) || !OriginalModule(take) ||
+        !OriginalModule(drained)) return false;
     constexpr auto api = XR_MAKE_VERSION(1, 0, 0);
     const LoaderInfo loader{1, 1, sizeof(LoaderInfo), 1, 1, api, api};
     RuntimeRequest request{3, 1, sizeof(RuntimeRequest), 0, 0, nullptr};
-    if (negotiate(&loader, &request) != XR_SUCCESS || request.interfaceVersion != 1 || request.api != api || !request.get)
+    if (negotiate(&loader, &request) != XR_SUCCESS || request.type != 3 || request.version != 1 ||
+        request.size != sizeof(request) || request.interfaceVersion != 1 || request.api != api ||
+        !OriginalModule(request.get))
         return false;
     get = request.get;
     return true;
@@ -188,8 +199,11 @@ bool Close(Result& result) {
     result.space = code(state->destroySpace);
     result.sessionDestroy = code(state->destroySession);
     result.instance = code(instance->Status().destroyInstance);
-    result.drained = drained();
-    return !result.color && !result.space && !result.sessionDestroy && !result.instance && result.drained == 1;
+    const bool graphClosed = state->state == XR_SESSION_STATE_EXITING && state->restart == Restart::Exit &&
+        !state->failure && !result.color && !result.space && !result.sessionDestroy &&
+        !result.instance;
+    result.drained = graphClosed ? drained() : 0;
+    return result.drained == 1;
 }
 
 Result Run(Result result) {

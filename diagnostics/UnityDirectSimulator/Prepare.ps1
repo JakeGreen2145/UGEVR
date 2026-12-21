@@ -1,4 +1,7 @@
-param([Parameter(Mandatory)][string]$Root)
+param([Parameter(Mandatory)][string]$Root,
+      [switch]$Il2Cpp,
+      [string]$EditorPath,
+      [string]$SdkVersion)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $path = [IO.Path]::GetFullPath($Root)
@@ -6,13 +9,21 @@ if ($path -notmatch '^X:\\' -or (Test-Path -LiteralPath $path)) { throw 'Choose 
 if ([IO.Path]::GetTempPath() -notmatch '^X:\\' -or (Get-PSDrive C).Free -lt 10GB -or (Get-PSDrive X).Free -lt 50GB) {
     throw 'X: temp and disk floors required'
 }
-$tools = & "$repo/scripts/Resolve-BuildTools.ps1"
+$toolchain = $null
+if ($Il2Cpp) {
+    if (!$EditorPath -or !$SdkVersion) { throw 'Bind exact AOT editor and Windows SDK' }
+    $toolchain = & "$repo/scripts/Test-WindowsAotToolchain.ps1" -EditorPath $EditorPath | ConvertFrom-Json
+}
+$arguments = @{}
+if ($SdkVersion) { $arguments.SdkVersion = $SdkVersion }
+$tools = & "$repo/scripts/Resolve-BuildTools.ps1" @arguments
 $null = New-Item -ItemType Directory -Path "$path/Assets/Editor","$path/Assets/Plugins/x86_64",
     "$path/Packages","$path/ProjectSettings","$path/native-build"
 '{"dependencies":{}}' | Set-Content -Encoding ASCII "$path/Packages/manifest.json"
 'm_EditorVersion: 2019.4.31f1' | Set-Content -Encoding ASCII "$path/ProjectSettings/ProjectVersion.txt"
 Copy-Item -LiteralPath "$PSScriptRoot/DirectSimulatorEntry.cs" -Destination "$path/Assets"
-Copy-Item -LiteralPath "$PSScriptRoot/BuildDirectSimulator.cs" -Destination "$path/Assets/Editor"
+$builder = if ($Il2Cpp) { 'BuildDirectIl2Cpp' } else { 'BuildDirectSimulator' }
+Copy-Item -LiteralPath "$PSScriptRoot/$builder.cs" -Destination "$path/Assets/Editor"
 $sources = 'OpenXRD3D11Transfer','OpenXRFrame','OpenXRD3D11Frame','OpenXRD3D11Session','OpenXRD3D11Instance' |
     ForEach-Object { "$repo/src/$_.cpp" }
 $oldInclude, $oldLib = $env:INCLUDE, $env:LIB
@@ -23,6 +34,19 @@ try {
     $env:LIB = $tools.Lib
     & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MT /LD /FeUgevrDirectSimulator.dll "$PSScriptRoot/DirectHost.cpp" @sources /link /Brepro d3d11.lib
     if ($LASTEXITCODE) { throw 'Direct host native compile refused' }
+    if ($Il2Cpp) {
+        & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /FeProjectionControls.exe "$PSScriptRoot/TestProjection.cpp"
+        if ($LASTEXITCODE) { throw 'Native projection controls compile refused' }
+        & ./ProjectionControls.exe
+        if ($LASTEXITCODE) { throw 'Native projection controls refused' }
+        $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+        $managed = Join-Path (Split-Path $EditorPath -Parent) 'Data/Managed'
+        $refs = 'UnityEngine','UnityEngine.CoreModule' | ForEach-Object { '/r:' + (Join-Path $managed "UnityEngine\$_.dll") }
+        & $csc /nologo /warnaserror /platform:x64 /target:library '/define:ENABLE_IL2CPP,UNITY_STANDALONE_WIN' /out:player-reference.dll @refs (Join-Path $path 'Assets\DirectSimulatorEntry.cs')
+        if ($LASTEXITCODE) { throw 'Direct AOT player reference compile refused' }
+        & $csc /nologo /warnaserror /platform:x64 /target:library /define:UNITY_EDITOR /out:editor-reference.dll /r:player-reference.dll @refs ("/r:$managed\UnityEditor.dll") (Join-Path $path "Assets\Editor\$builder.cs")
+        if ($LASTEXITCODE) { throw 'Direct AOT editor reference compile refused' }
+    }
     Copy-Item -LiteralPath 'UgevrDirectSimulator.dll' -Destination "$path/Assets/Plugins/x86_64"
 } finally {
     $env:INCLUDE, $env:LIB = $oldInclude, $oldLib
@@ -35,7 +59,8 @@ foreach ($folder in 'Assets','Packages','ProjectSettings') {
     }
 }
 [ordered]@{
-    project = $path; inputs = $inputs; compiler = $tools.Compiler
+    project = $path; inputs = $inputs; compiler = $tools.Compiler; sdk = $SdkVersion; toolchain = $toolchain
     compilerSha256 = (Get-FileHash -LiteralPath $tools.Compiler).Hash
-    executeMethod = 'BuildDirectSimulator.Build'; runtimeAuthorized = $false
+    source = (& git -C $repo rev-parse HEAD); sourceDirty = [bool](& git -C $repo status --porcelain)
+    executeMethod = "$builder.Build"; runtimeAuthorized = $false
 } | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 "$path/build-inputs.json"
