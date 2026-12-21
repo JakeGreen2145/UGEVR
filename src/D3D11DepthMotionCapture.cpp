@@ -16,86 +16,89 @@ bool ValidateAndComputeMipDims(const D3D11_TEXTURE2D_DESC& desc, SubresourceSlic
     return true;
 }
 
-bool ExtractDsvBinding(
-    ID3D11DepthStencilView* dsv,
-    ComPtr<ID3D11Texture2D>& outTex,
-    D3D11_TEXTURE2D_DESC& outDesc,
-    SubresourceSlice& outSlice) noexcept {
-    if (!dsv) return false;
-    ComPtr<ID3D11Resource> res;
-    dsv->GetResource(&res);
-    if (!res || FAILED(res.As(&outTex)) || !outTex) return false;
-    outTex->GetDesc(&outDesc);
-
-    D3D11_DEPTH_STENCIL_VIEW_DESC vd{};
-    dsv->GetDesc(&vd);
+bool ExtractDsvSliceFromDesc(const D3D11_DEPTH_STENCIL_VIEW_DESC& vd, SubresourceSlice& outSlice) noexcept {
     outSlice = {};
     switch (vd.ViewDimension) {
     case D3D11_DSV_DIMENSION_TEXTURE2D:
         outSlice.mipSlice = vd.Texture2D.MipSlice;
         outSlice.firstArraySlice = 0;
         outSlice.arraySize = 1;
-        break;
+        return true;
     case D3D11_DSV_DIMENSION_TEXTURE2DARRAY:
         outSlice.mipSlice = vd.Texture2DArray.MipSlice;
         outSlice.firstArraySlice = vd.Texture2DArray.FirstArraySlice;
         outSlice.arraySize = vd.Texture2DArray.ArraySize;
-        break;
+        return outSlice.arraySize >= 1 && outSlice.arraySize <= 2;
     case D3D11_DSV_DIMENSION_TEXTURE2DMS:
         outSlice.mipSlice = 0;
         outSlice.firstArraySlice = 0;
         outSlice.arraySize = 1;
-        break;
+        return true;
     case D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY:
         outSlice.mipSlice = 0;
         outSlice.firstArraySlice = vd.Texture2DMSArray.FirstArraySlice;
         outSlice.arraySize = vd.Texture2DMSArray.ArraySize;
-        break;
+        return outSlice.arraySize >= 1 && outSlice.arraySize <= 2;
     default:
         return false;
     }
-    return ValidateAndComputeMipDims(outDesc, outSlice);
 }
 
-bool ExtractRtvBinding(
-    ID3D11RenderTargetView* rtv,
-    ComPtr<ID3D11Texture2D>& outTex,
-    D3D11_TEXTURE2D_DESC& outDesc,
-    SubresourceSlice& outSlice) noexcept {
-    if (!rtv) return false;
-    ComPtr<ID3D11Resource> res;
-    rtv->GetResource(&res);
-    if (!res || FAILED(res.As(&outTex)) || !outTex) return false;
-    outTex->GetDesc(&outDesc);
-
-    D3D11_RENDER_TARGET_VIEW_DESC vd{};
-    rtv->GetDesc(&vd);
+bool ExtractRtvSliceFromDesc(const D3D11_RENDER_TARGET_VIEW_DESC& vd, SubresourceSlice& outSlice) noexcept {
     outSlice = {};
     switch (vd.ViewDimension) {
     case D3D11_RTV_DIMENSION_TEXTURE2D:
         outSlice.mipSlice = vd.Texture2D.MipSlice;
         outSlice.firstArraySlice = 0;
         outSlice.arraySize = 1;
-        break;
+        return true;
     case D3D11_RTV_DIMENSION_TEXTURE2DARRAY:
         outSlice.mipSlice = vd.Texture2DArray.MipSlice;
         outSlice.firstArraySlice = vd.Texture2DArray.FirstArraySlice;
         outSlice.arraySize = vd.Texture2DArray.ArraySize;
-        break;
+        return outSlice.arraySize >= 1 && outSlice.arraySize <= 2;
     case D3D11_RTV_DIMENSION_TEXTURE2DMS:
         outSlice.mipSlice = 0;
         outSlice.firstArraySlice = 0;
         outSlice.arraySize = 1;
-        break;
+        return true;
     case D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY:
         outSlice.mipSlice = 0;
         outSlice.firstArraySlice = vd.Texture2DMSArray.FirstArraySlice;
         outSlice.arraySize = vd.Texture2DMSArray.ArraySize;
-        break;
+        return outSlice.arraySize >= 1 && outSlice.arraySize <= 2;
     default:
         return false;
     }
+}
+
+bool ExtractDsvBinding(
+    ID3D11DepthStencilView* dsv,
+    ComPtr<ID3D11Texture2D>& outTex,
+    D3D11_TEXTURE2D_DESC& outDesc,
+    SubresourceSlice& outSlice) noexcept {
+    if (!dsv) return false;
+    D3D11_DEPTH_STENCIL_VIEW_DESC vd{};
+    dsv->GetDesc(&vd);
+    if (!ExtractDsvSliceFromDesc(vd, outSlice)) return false;
+
+    ComPtr<ID3D11Resource> res;
+    dsv->GetResource(&res);
+    if (!res || FAILED(res.As(&outTex)) || !outTex) return false;
+    outTex->GetDesc(&outDesc);
     return ValidateAndComputeMipDims(outDesc, outSlice);
+}
+
+bool ExtractRtvTextureFromView(
+    ID3D11RenderTargetView* rtv,
+    ComPtr<ID3D11Texture2D>& outTex,
+    D3D11_TEXTURE2D_DESC& outDesc,
+    SubresourceSlice& inOutSlice) noexcept {
+    ComPtr<ID3D11Resource> res;
+    rtv->GetResource(&res);
+    if (!res || FAILED(res.As(&outTex)) || !outTex) return false;
+    outTex->GetDesc(&outDesc);
+    return ValidateAndComputeMipDims(outDesc, inOutSlice);
 }
 
 constexpr bool IsFullscreenDraw(UINT vertexOrIndexCount, UINT instanceCount) noexcept {
@@ -121,9 +124,11 @@ void D3D11DepthMotionCapture::ClearEyeState() noexcept {
     for (uint32_t i = 0; i < boundMotionRtvCount_; ++i) boundMotionRtvs_[i] = {};
     boundRtvCount_ = 0;
     boundMotionRtvCount_ = 0;
+    boundDsvView_.Reset();
     boundDsv_ = {};
     boundDepthIndex_ = kInvalidEntryIndex;
     boundDepthCookie_ = 0;
+    boundDepthStencilState_.Reset();
     hasDepthFunc_ = false;
     earlyDepthSnapshotted_ = false;
     earlyDepthCookie_ = 0;
@@ -339,8 +344,22 @@ void D3D11DepthMotionCapture::OnOMSetRenderTargets(
     const UINT count = std::min<UINT>(numViews, static_cast<UINT>(kMaxBoundRtvs));
     for (UINT i = 0; i < count; ++i) {
         if (!rtvs || !rtvs[i]) continue;
+        D3D11_RENDER_TARGET_VIEW_DESC vd{};
+        rtvs[i]->GetDesc(&vd);
+        SubresourceSlice slice{};
+        if (!ExtractRtvSliceFromDesc(vd, slice)) continue;
+
+        // Fast path: non-motion-format 2D color RTVs (the vast majority of OMSetRenderTargets
+        // bindings) only contribute to boundRtvCount_ and never need GetResource / QueryInterface
+        // / ID3D11Texture2D::GetDesc / COM AddRef+Release.
+        if (vd.Format != DXGI_FORMAT_UNKNOWN && !IsMotionFormat(vd.Format)) {
+            ++boundRtvCount_;
+            continue;
+        }
+
         BoundView bv{};
-        if (ExtractRtvBinding(rtvs[i], bv.texture, bv.desc, bv.slice)) {
+        bv.slice = slice;
+        if (ExtractRtvTextureFromView(rtvs[i], bv.texture, bv.desc, bv.slice)) {
             ++boundRtvCount_;
             if (IsMotionFormat(bv.desc.Format)) {
                 boundMotionEntryIndices_[boundMotionRtvCount_] = kUnresolvedEntryIndex;
@@ -349,12 +368,18 @@ void D3D11DepthMotionCapture::OnOMSetRenderTargets(
         }
     }
 
+    if (dsv != nullptr && dsv == boundDsvView_.Get()) {
+        return;
+    }
+
+    boundDsvView_.Reset();
     boundDsv_ = {};
     boundDepthIndex_ = kInvalidEntryIndex;
     boundDepthCookie_ = 0;
     if (dsv) {
         BoundView bv{};
         if (ExtractDsvBinding(dsv, bv.texture, bv.desc, bv.slice)) {
+            boundDsvView_ = dsv;
             boundDsv_ = std::move(bv);
             boundDepthCookie_ = EntryCookie(boundDsv_.texture.Get(), boundDsv_.slice);
             auto* entry = FindOrAddDepth(boundDsv_.texture.Get(), boundDsv_.desc, boundDsv_.slice);
@@ -368,10 +393,15 @@ void D3D11DepthMotionCapture::OnOMSetRenderTargets(
 void D3D11DepthMotionCapture::OnOMSetDepthStencilState(ID3D11DepthStencilState* state) noexcept {
     if (!inEye_) return;
     if (!state) {
+        boundDepthStencilState_.Reset();
         currentDepthFunc_ = D3D11_COMPARISON_LESS;
         hasDepthFunc_ = true;
         return;
     }
+    if (state == boundDepthStencilState_.Get()) {
+        return;
+    }
+    boundDepthStencilState_ = state;
     D3D11_DEPTH_STENCIL_DESC desc{};
     state->GetDesc(&desc);
     if (desc.DepthEnable) {
@@ -387,22 +417,39 @@ void D3D11DepthMotionCapture::OnClearDepthStencilView(
     FLOAT depth) noexcept {
     if (!inEye_ || !dsv || !(clearFlags & D3D11_CLEAR_DEPTH)) return;
 
-    ComPtr<ID3D11Texture2D> tex;
-    D3D11_TEXTURE2D_DESC desc{};
-    SubresourceSlice slice{};
-    if (!ExtractDsvBinding(dsv, tex, desc, slice)) return;
+    ID3D11Texture2D* texPtr = nullptr;
+    const D3D11_TEXTURE2D_DESC* descPtr = nullptr;
+    const SubresourceSlice* slicePtr = nullptr;
+    DepthEntry* entry = nullptr;
 
-    auto* entry = FindOrAddDepth(tex.Get(), desc, slice);
-    if (!entry) return;
+    ComPtr<ID3D11Texture2D> extractedTex;
+    D3D11_TEXTURE2D_DESC extractedDesc{};
+    SubresourceSlice extractedSlice{};
+
+    if (dsv == boundDsvView_.Get() &&
+        boundDepthIndex_ >= 0 &&
+        static_cast<size_t>(boundDepthIndex_) < depthCount_) {
+        entry = &depthEntries_[static_cast<size_t>(boundDepthIndex_)];
+        texPtr = boundDsv_.texture.Get();
+        descPtr = &boundDsv_.desc;
+        slicePtr = &boundDsv_.slice;
+    } else {
+        if (!ExtractDsvBinding(dsv, extractedTex, extractedDesc, extractedSlice)) return;
+        entry = FindOrAddDepth(extractedTex.Get(), extractedDesc, extractedSlice);
+        if (!entry) return;
+        texPtr = extractedTex.Get();
+        descPtr = &extractedDesc;
+        slicePtr = &extractedSlice;
+    }
 
     if (config_.captureDepth &&
         !earlyDepthSnapshotted_ &&
         entry->sceneDraws >= config_.minSceneDrawCalls &&
         entry->colorBoundDraws > 0 &&
-        MatchesEyeResolution(slice.width, slice.height)) {
-        if (CopyToSnapshot(context, tex.Get(), desc, slice, depthSnapshot_[eyeIndex_], depthSnapshotDesc_[eyeIndex_])) {
+        MatchesEyeResolution(slicePtr->width, slicePtr->height)) {
+        if (CopyToSnapshot(context, texPtr, *descPtr, *slicePtr, depthSnapshot_[eyeIndex_], depthSnapshotDesc_[eyeIndex_])) {
             earlyDepthSnapshotted_ = true;
-            earlyDepthCookie_ = EntryCookie(tex.Get(), slice);
+            earlyDepthCookie_ = EntryCookie(texPtr, *slicePtr);
             entry->snapshottedBeforeClear = true;
         }
     }
