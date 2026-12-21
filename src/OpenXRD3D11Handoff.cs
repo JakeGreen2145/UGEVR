@@ -8,10 +8,31 @@ namespace Ugevr
         const string Library = "UGEVR.OpenXR.dll";
 
         [StructLayout(LayoutKind.Sequential)]
-        internal struct Frame
+        internal struct Frame : IEquatable<Frame>
         {
             internal ulong Generation, Number;
             internal long DisplayTime;
+
+            public bool Equals(Frame other)
+            {
+                return Generation == other.Generation && Number == other.Number && DisplayTime == other.DisplayTime;
+            }
+
+            public override bool Equals(object obj)
+            {
+                return obj is Frame && Equals((Frame)obj);
+            }
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int hash = Generation.GetHashCode();
+                    hash = (hash * 397) ^ Number.GetHashCode();
+                    hash = (hash * 397) ^ DisplayTime.GetHashCode();
+                    return hash;
+                }
+            }
         }
 
         [StructLayout(LayoutKind.Sequential)]
