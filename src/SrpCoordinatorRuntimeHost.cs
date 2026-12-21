@@ -387,11 +387,25 @@ namespace Ugevr
                     shadowPathWired ? shadowSink : null);
 
                 if (eyeIndex == 1 && cullPathWired &&
-                    scope.CullDecision.Action == StereoCullAction.ReuseLeftEyeCull &&
-                    !activeRightEyeCullConsumer.ConsumeCullToken(scope.CullDecision.CullToken))
+                    scope.CullDecision.Action == StereoCullAction.ReuseLeftEyeCull)
                 {
-                    scope.Dispose();
-                    throw new InvalidOperationException("Right-eye cull consumer rejected shared cull token.");
+                    bool consumed = false;
+                    try
+                    {
+                        consumed = activeRightEyeCullConsumer.ConsumeCullToken(scope.CullDecision.CullToken);
+                    }
+                    catch
+                    {
+                        coordinator.CullSession.RevertRightEyeReuse();
+                        scope.Dispose();
+                        throw;
+                    }
+                    if (!consumed)
+                    {
+                        coordinator.CullSession.RevertRightEyeReuse();
+                        scope.Dispose();
+                        throw new InvalidOperationException("Right-eye cull consumer rejected shared cull token.");
+                    }
                 }
 
                 return new EyeLease(this, scope, eyeIndex, cullPathWired, shadowPathWired);

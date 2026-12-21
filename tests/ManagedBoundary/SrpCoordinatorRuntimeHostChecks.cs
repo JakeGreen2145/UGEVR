@@ -55,10 +55,13 @@ static class SrpCoordinatorRuntimeHostChecks
     {
         public int ConsumedCount;
         public ulong LastToken;
+        public bool RejectAll;
+        public bool ThrowOnConsume;
 
         public bool ConsumeCullToken(ulong cullToken)
         {
-            if (cullToken == 0) return false;
+            if (ThrowOnConsume) throw new InvalidOperationException("Simulated cull consumer failure");
+            if (RejectAll || cullToken == 0) return false;
             LastToken = cullToken;
             ++ConsumedCount;
             return true;
@@ -228,6 +231,39 @@ static class SrpCoordinatorRuntimeHostChecks
                 check(warnings.Count == 1 && warnings[0].Contains("SRP_COORDINATOR_FAIL_CLOSED"), "Logged one fail-closed warning");
                 check(!cam.AutomaticCulling && cam.cullingMatrix.Marker == 77, "Camera's prior non-automatic cullingMatrix restored after rollback");
                 check(vignette.enabled, "Vignette rolled back after throwing setter");
+            }
+
+            // 7. Consumer returning false or throwing MUST leave SharedCullHits == 0 and restore Post-FX cleanly
+            vignette.ThrowOnDisable = false;
+            cam.ResetCullingMatrix();
+            var rejectingConsumer = new MockRightEyeCullConsumer { RejectAll = true };
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(envCfg, CreateTargets()))
+            {
+                using (var pair = host.BeginPair(60, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, rejectingConsumer))
+                {
+                    using (var l = host.BeginEye(0, cam, 60, 80f, 4, 0x1234UL, true, false, mockShadowSink)) { l.CommitLeftEyeIfAuthorized(); }
+                    using (var r = host.BeginEye(1, cam, 60, 80f, 4, 0x1234UL, true, false, mockShadowSink))
+                    {
+                        check(!r.Active, "Rejected right-eye consumer returns inactive EyeLease");
+                    }
+                }
+                check(host.Faulted && host.Coordinator.CullSession.SharedCullHits == 0 && vignette.enabled,
+                    "Consumer returning false leaves SharedCullHits == 0 and restores Post-FX");
+            }
+
+            var throwingConsumer = new MockRightEyeCullConsumer { ThrowOnConsume = true };
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(envCfg, CreateTargets()))
+            {
+                using (var pair = host.BeginPair(61, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, throwingConsumer))
+                {
+                    using (var l = host.BeginEye(0, cam, 61, 80f, 4, 0x1234UL, true, false, mockShadowSink)) { l.CommitLeftEyeIfAuthorized(); }
+                    using (var r = host.BeginEye(1, cam, 61, 80f, 4, 0x1234UL, true, false, mockShadowSink))
+                    {
+                        check(!r.Active, "Throwing right-eye consumer returns inactive EyeLease");
+                    }
+                }
+                check(host.Faulted && host.Coordinator.CullSession.SharedCullHits == 0 && vignette.enabled,
+                    "Consumer throwing exception leaves SharedCullHits == 0 and restores Post-FX");
             }
         }
         finally
