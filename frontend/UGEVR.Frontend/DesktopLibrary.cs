@@ -139,10 +139,38 @@ internal static partial class Program
             return string.IsNullOrEmpty(programs) ? null : Path.Combine(programs, "Steam");
         }
 
+        // Single-owner handoff so a decoded Bitmap is disposed on the thread pool
+        // even if the WinForms message loop exits while artwork is in flight.
+        sealed class ArtworkSlot
+        {
+            Bitmap? bitmap;
+            int closed;
+
+            internal void Store(Bitmap? value)
+            {
+                if (value == null) return;
+                Interlocked.Exchange(ref bitmap, value);
+                if (Volatile.Read(ref closed) != 0)
+                    Interlocked.Exchange(ref bitmap, null)?.Dispose();
+            }
+
+            internal Bitmap? Take()
+            {
+                if (Interlocked.Exchange(ref closed, 1) != 0) return null;
+                return Interlocked.Exchange(ref bitmap, null);
+            }
+
+            internal void Dispose()
+            {
+                Interlocked.Exchange(ref closed, 1);
+                Interlocked.Exchange(ref bitmap, null)?.Dispose();
+            }
+        }
+
         async Task LoadSteamGames()
         {
             var token = libraryLifetime.Token;
-            var inFlight = new List<Task<(Button Tile, Bitmap? Artwork)>>();
+            var inFlight = new List<Task<(Button Tile, ArtworkSlot Slot, CancellationTokenRegistration Registration)>>();
             try
             {
                 var detected = await Task.Run(() => SteamGameDiscovery.Discover(SteamRoot()), token);
@@ -179,12 +207,20 @@ internal static partial class Program
                     while (next < pendingArtwork.Count && inFlight.Count < maxConcurrency)
                     {
                         var (game, tile) = pendingArtwork[next++];
-                        inFlight.Add(Task.Run(() => (tile, SteamTileArtwork.Load(game)), token));
+                        var slot = new ArtworkSlot();
+                        var registration = token.Register(slot.Dispose);
+                        inFlight.Add(Task.Run(() =>
+                        {
+                            if (!token.IsCancellationRequested)
+                                slot.Store(SteamTileArtwork.Load(game));
+                            return (tile, slot, registration);
+                        }, CancellationToken.None));
                     }
                     var completed = await Task.WhenAny(inFlight);
                     inFlight.Remove(completed);
-                    if (completed.IsCanceled) continue;
-                    var (targetTile, artwork) = await completed;
+                    var (targetTile, completedSlot, completedRegistration) = await completed;
+                    completedRegistration.Dispose();
+                    var artwork = completedSlot.Take();
                     if (artwork == null) continue;
                     if (IsDisposed || targetTile.IsDisposed || token.IsCancellationRequested)
                     {
@@ -207,7 +243,12 @@ internal static partial class Program
             {
                 foreach (var task in inFlight)
                     _ = task.ContinueWith(
-                        static t => { if (t.IsCompletedSuccessfully) t.Result.Artwork?.Dispose(); },
+                        static t =>
+                        {
+                            if (!t.IsCompletedSuccessfully) return;
+                            t.Result.Registration.Dispose();
+                            t.Result.Slot.Dispose();
+                        },
                         CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
         }
