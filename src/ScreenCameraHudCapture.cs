@@ -8,11 +8,14 @@ namespace Ugevr
     /// <summary>Renders one explicitly authored screen-camera Canvas to its owner's private target.</summary>
     public sealed class ScreenCameraHudCapture
     {
+        static readonly Rect FullRect=new Rect(0,0,1,1);
         readonly Camera camera;
         readonly Canvas canvas;
         readonly RenderTexture target;
         readonly int layer;
         readonly int threadId=Thread.CurrentThread.ManagedThreadId;
+        readonly HashSet<GameObject> beforeTree=new HashSet<GameObject>();
+        readonly HashSet<GameObject> afterTree=new HashSet<GameObject>();
         [ThreadStatic] static bool rendering;
 
         public ScreenCameraHudCapture(Camera camera,Canvas canvas,RenderTexture target,int layer)
@@ -34,7 +37,7 @@ namespace Ugevr
             rendering=true;
             try
             {
-                var tree=Validate();
+                Validate(beforeTree);
                 var view=camera.worldToCameraMatrix;
                 var projection=camera.projectionMatrix;
                 float plane=canvas.planeDistance;
@@ -44,7 +47,8 @@ namespace Ugevr
                 try
                 {
                     camera.Render();
-                    if (Camera.current!=null || !tree.SetEquals(Validate()) ||
+                    Validate(afterTree);
+                    if (Camera.current!=null || !beforeTree.SetEquals(afterTree) ||
                         !UnityValue.Same(camera.worldToCameraMatrix, view) || !UnityValue.Same(camera.projectionMatrix, projection) ||
                         canvas.planeDistance!=plane || camera.targetDisplay!=display)
                         throw new InvalidOperationException("HUD camera context or hierarchy changed during capture.");
@@ -56,10 +60,15 @@ namespace Ugevr
                     GL.invertCulling=invert;
                 }
             }
-            finally { rendering=false; }
+            finally
+            {
+                beforeTree.Clear();
+                afterTree.Clear();
+                rendering=false;
+            }
         }
 
-        HashSet<GameObject> Validate()
+        void Validate(HashSet<GameObject> tree)
         {
             if (!ViewmodelPass.BuiltIn || camera==null || canvas==null || target==null ||
                 !target.IsCreated() || target.width<=0 || target.height<=0 ||
@@ -67,7 +76,7 @@ namespace Ugevr
                 camera.stereoTargetEye!=StereoTargetEyeMask.None ||
                 camera.targetTexture!=target || camera.cullingMask!=(1<<layer) ||
                 camera.clearFlags!=CameraClearFlags.Color || !UnityValue.Same(camera.backgroundColor, Color.clear) ||
-                !UnityValue.Same(camera.rect, new Rect(0,0,1,1)))
+                !UnityValue.Same(camera.rect, FullRect))
                 throw new InvalidOperationException("HUD capture requires a disabled mono Built-in camera, private clear target, and exclusive layer.");
             if (!canvas.isActiveAndEnabled || !canvas.isRootCanvas ||
                 canvas.renderMode!=RenderMode.ScreenSpaceCamera || canvas.worldCamera!=camera ||
@@ -79,9 +88,12 @@ namespace Ugevr
             var scene=canvas.gameObject.scene;
             if (!scene.IsValid() || !scene.isLoaded || camera.gameObject.scene!=scene)
                 throw new InvalidOperationException("HUD camera and Canvas must share a loaded scene.");
-            var tree=new HashSet<GameObject> {canvas.gameObject};
-            foreach (var child in canvas.gameObject.GetComponentsInChildren<Transform>(true))
+            tree.Clear();
+            tree.Add(canvas.gameObject);
+            var transforms=canvas.gameObject.GetComponentsInChildren<Transform>(true);
+            for (int i=0;i<transforms.Length;++i)
             {
+                var child=transforms[i];
                 if (child==null || child.gameObject.layer!=layer || child.gameObject==camera.gameObject || tree.Count>=8192)
                     throw new InvalidOperationException("HUD capture hierarchy must stay on its private layer and within its limit.");
                 tree.Add(child.gameObject);
@@ -89,31 +101,42 @@ namespace Ugevr
             if (canvas.gameObject.layer!=layer || tree.Contains(camera.gameObject))
                 throw new InvalidOperationException("HUD camera must be separate from the isolated Canvas hierarchy.");
 
-            foreach (var item in LoadedObjects<GameObject>())
-                if (item.layer==layer && !tree.Contains(item))
+            var objects=FindBounded(typeof(GameObject));
+            for (int i=0;i<objects.Length;++i)
+            {
+                var item=(GameObject)objects[i];
+                // Most scene objects are on other layers; skip native scene getters for them.
+                if (item==null || item.layer!=layer || tree.Contains(item)) continue;
+                var itemScene=item.scene;
+                if (itemScene.IsValid() && itemScene.isLoaded)
                     throw new InvalidOperationException("Another loaded object occupies the HUD layer.");
-            foreach (var other in LoadedObjects<Canvas>())
-                if (other!=canvas && other.worldCamera==camera)
+            }
+            var canvases=FindBounded(typeof(Canvas));
+            for (int i=0;i<canvases.Length;++i)
+            {
+                var other=(Canvas)canvases[i];
+                if (other==null || other==canvas || other.worldCamera!=camera) continue;
+                var otherScene=other.gameObject.scene;
+                if (otherScene.IsValid() && otherScene.isLoaded)
                     throw new InvalidOperationException("Another Canvas is routed to the HUD camera.");
-            foreach (var other in LoadedObjects<Camera>())
-                if (other!=camera && other.targetTexture==target)
+            }
+            var cameras=FindBounded(typeof(Camera));
+            for (int i=0;i<cameras.Length;++i)
+            {
+                var other=(Camera)cameras[i];
+                if (other==null || other==camera || other.targetTexture!=target) continue;
+                var otherScene=other.gameObject.scene;
+                if (otherScene.IsValid() && otherScene.isLoaded)
                     throw new InvalidOperationException("Another camera owns the HUD target.");
-            return tree;
+            }
         }
 
-        static IEnumerable<T> LoadedObjects<T>() where T:UnityEngine.Object
+        static UnityEngine.Object[] FindBounded(Type type)
         {
-            var items=Resources.FindObjectsOfTypeAll(typeof(T));
+            var items=Resources.FindObjectsOfTypeAll(type);
             if (items.Length>OverlayLayerInventory.DefaultScanLimit)
                 throw new InvalidOperationException("HUD capture scene inventory exceeds its limit.");
-            foreach (var item in items)
-            {
-                var value=(T)item;
-                if (value==null) continue;
-                var owner=value as GameObject ?? ((Component)(UnityEngine.Object)value).gameObject;
-                var scene=owner.scene;
-                if (scene.IsValid() && scene.isLoaded) yield return value;
-            }
+            return items;
         }
     }
 }
