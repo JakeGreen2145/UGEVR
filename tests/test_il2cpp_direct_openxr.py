@@ -4,10 +4,14 @@ import unittest
 from diagnostics.UnityDirectSimulator.verify_direct import HOST, PASS, PREFIX, replay
 
 
-def fixture():
-    rows = [HOST]
+def fixture(pipeline="Built-in"):
+    rows = [HOST.format(pipeline)]
     for gen in (1, 2):
         for seq in range(1, 6):
+            if pipeline != "Built-in":
+                for eye in (0, 1):
+                    rows.append(f"eye pipeline={pipeline} generation={gen} seq={seq} display={gen * 10 + seq} "
+                                f"eye={eye} detached=yes")
             rows.append(
                 f"joint generation={gen} seq={seq} session={gen + 10} swapchain={gen + 20} image={seq % 3} "
                 f"display={gen * 10 + seq} width=512 height=256 near=12.100 far=6.000 samples=7,8,9,10"
@@ -56,6 +60,23 @@ class DirectProjectionReplay(unittest.TestCase):
         raw = encode(rows)
         with self.assertRaises(ValueError):
             replay(raw, hashlib.sha256(raw).hexdigest())
+
+    def test_typed_eyes_must_join_same_frame_and_pipeline(self):
+        for pipeline in ("URP", "HDRP"):
+            rows = fixture(pipeline)
+            raw = encode(rows)
+            digest = hashlib.sha256(raw).hexdigest()
+            self.assertEqual(replay(raw, digest, pipeline)["pipeline"], pipeline)
+            with self.assertRaises(ValueError):
+                replay(raw, digest)
+            rows[1], rows[2] = rows[2], rows[1]
+            bad = encode(rows)
+            with self.assertRaises(ValueError):
+                replay(bad, hashlib.sha256(bad).hexdigest(), pipeline)
+            for old, new in [("display=11 eye=1", "display=12 eye=1"), ("detached=yes", "detached=no")]:
+                bad = raw.replace(old.encode(), new.encode(), 1)
+                with self.assertRaises(ValueError):
+                    replay(bad, hashlib.sha256(bad).hexdigest(), pipeline)
 
 
 if __name__ == "__main__":

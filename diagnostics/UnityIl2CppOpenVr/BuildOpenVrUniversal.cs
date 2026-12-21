@@ -21,6 +21,10 @@ public static class BuildOpenVrUniversal
         AssetDatabase.CreateAsset(asset,"Assets/Universal.asset");
         GraphicsSettings.renderPipelineAsset = asset;
         AssetDatabase.SaveAssets();
+#if UGEVR_DIRECT_SRP
+        BuildDirectIl2Cpp.BuildScene("URP", typeof(AuthoredUrpEye), () => SrpPackages.Require("URP", "post"));
+#else
         BuildOpenVrIl2Cpp.BuildScene("URP", typeof(AuthoredUrpEye), () => SrpPackages.Require("URP", "post"));
+#endif
     }
 }

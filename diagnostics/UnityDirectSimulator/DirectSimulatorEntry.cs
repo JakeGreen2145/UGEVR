@@ -36,6 +36,16 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
     [return: MarshalAs(UnmanagedType.I1)]
     static extern bool UgevrDirectRead(out Result result);
 
+#if UGEVR_DIRECT_SRP
+    public string pipeline = "Built-in";
+    public MonoBehaviour eyeSettings;
+    public Material marker;
+    DirectSrpEyes srp;
+    bool abortPending;
+#else
+    const string pipeline = "Built-in";
+#endif
+
     FileStream lockedRuntime;
     RenderTexture anchor;
     IntPtr callback;
@@ -62,8 +72,15 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
                 args[7] == "480" && args[8] == "-logFile" && args[10] == entry, "exact opt-in arguments");
             Require(!Application.isEditor && Application.platform == RuntimePlatform.WindowsPlayer &&
                 Application.unityVersion == "2019.4.31f1" && IntPtr.Size == 8 &&
-                GraphicsSettings.currentRenderPipeline == null && SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11 &&
-                QualitySettings.activeColorSpace == ColorSpace.Gamma, "Unity 2019.4.31f1 Built-in Gamma D3D11 required");
+                SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11 &&
+                QualitySettings.activeColorSpace == (pipeline == "HDRP" ? ColorSpace.Linear : ColorSpace.Gamma),
+                "Unity 2019.4.31f1 D3D11 and exact route color space required");
+#if UGEVR_DIRECT_SRP
+            Require(SrpEyePass.Identify() == pipeline && (pipeline == "URP" || pipeline == "HDRP"),
+                "exact authored SRP required");
+#else
+            Require(GraphicsSettings.currentRenderPipeline == null, "Built-in pipeline required");
+#endif
 #if ENABLE_IL2CPP && !UNITY_EDITOR
             Require(Screen.fullScreenMode == FullScreenMode.Windowed && Screen.width == 640 &&
                 Screen.height == 480 && Application.runInBackground, "actual bounded Unity player window");
@@ -91,7 +108,10 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             Require(anchor.Create() && UgevrDirectConfigure(runtime, anchor.GetNativeTexturePtr()), "D3D11 anchor");
             callback = UgevrDirectEvent();
             Require(callback != IntPtr.Zero, "render callback");
-            Debug.Log("UGEVR_DIRECT_SIMULATOR host=Unity2019.4.31f1 backend=" + backend + " pipeline=Built-in api=D3D11");
+#if UGEVR_DIRECT_SRP
+            srp = new DirectSrpEyes(pipeline, eyeSettings as IAuthoredEyeSettings, marker);
+#endif
+            Debug.Log("UGEVR_DIRECT_SIMULATOR host=Unity2019.4.31f1 backend=" + backend + " pipeline=" + pipeline + " api=D3D11");
             running = true;
             deadline = Time.realtimeSinceStartup + 30;
             Issue();
@@ -111,9 +131,21 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             }
             Result result;
             if (!UgevrDirectRead(out result)) return;
+#if UGEVR_DIRECT_SRP
+            if (result.Phase == 4)
+            {
+                abortPending = !srp.Queue(generation, sequence + 1);
+                GL.IssuePluginEvent(callback, 1);
+                return;
+            }
+#endif
             if (result.Phase < 0)
             {
-                Refuse("native failure " + result.Failure + " drained=" + result.Drained, result.Drained != 1);
+                bool held = result.Drained != 1;
+#if UGEVR_DIRECT_SRP
+                held = held || abortPending;
+#endif
+                Refuse("native failure " + result.Failure + " drained=" + result.Drained, held);
                 return;
             }
             Require(result.Generation == generation && result.Sequence == sequence + 1 && result.Sequence <= 5 && result.Session != 0 && result.Swapchain != 0 &&
@@ -128,6 +160,9 @@ public sealed class DirectSimulatorEntry : MonoBehaviour
             {
                 Require(sequence == 5 && result.Drained == 1 && result.Color == 0 &&
                     result.Space == 0 && result.SessionDestroy == 0 && result.Instance == 0, "explicit graph drain");
+#if UGEVR_DIRECT_SRP
+                srp.Retire();
+#endif
 #if ENABLE_IL2CPP && !UNITY_EDITOR
                 Debug.Log("UGEVR_DIRECT_SIMULATOR drained generation=" + generation +
                     " state=EXITING color=" + result.Color + " space=" + result.Space +

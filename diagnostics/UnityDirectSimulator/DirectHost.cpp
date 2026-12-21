@@ -1,4 +1,5 @@
 #include "../../src/OpenXRD3D11Instance.h"
+#include "../../src/OpenXRD3D11Handoff.h"
 #include "Projection.h"
 #include <d3d11_1.h>
 #include <mutex>
@@ -10,6 +11,13 @@ public:
     static XrInstance Instance(const D3D11Instance& xr) noexcept { return xr.core.instance; }
     static RunningStereo Stereo(const D3D11Instance& xr) noexcept {
         return xr.session ? xr.session->binding : RunningStereo{};
+    }
+    static Report Predict(D3D11Instance& xr, uint64_t generation, uint64_t number,
+                          std::array<XrView, 2>& views) noexcept {
+        return xr.session->Predict(generation, number, views);
+    }
+    static StereoReport Finish(D3D11Instance& xr, const Frame& frame, StereoSource* source) noexcept {
+        return xr.session->Observe(xr.session->frame->Finish(frame, source));
     }
 };
 }
@@ -69,16 +77,25 @@ struct Renderer final : StereoSource {
         else context->ClearRenderTargetView(targets[eye].Get(), rgba);
     }
 
-    Eyes Render(const Frame&, const std::array<XrView, 2>& views) noexcept override {
+    bool Locate(const std::array<XrView, 2>& views) noexcept {
         const auto left = views[0].pose.position, right = views[1].pose.position;
         const XrVector3f center{(left.x + right.x) / 2, (left.y + right.y) / 2, (left.z + right.z) / 2};
         const XrVector3f world[] = {{center.x, center.y + .13f, center.z - .6f},
                                     {center.x, center.y - .52f, center.z - 2.4f}};
         for (unsigned eye = 0; eye < 2; ++eye) {
+            for (unsigned marker = 0; marker < 2; ++marker) {
+                if (!Project(views[eye], world[marker], projected[eye][marker])) return false;
+            }
+        }
+        return true;
+    }
+
+    Eyes Render(const Frame&, const std::array<XrView, 2>& views) noexcept override {
+        if (!Locate(views)) return {};
+        for (unsigned eye = 0; eye < 2; ++eye) {
             Clear(eye, Background(sequence, eye));
             for (unsigned marker = 0; marker < 2; ++marker) {
-                auto& point = projected[eye][marker];
-                if (!Project(views[eye], world[marker], point)) return {};
+                const auto& point = projected[eye][marker];
                 const auto x = static_cast<LONG>(point[0] * width);
                 const auto y = static_cast<LONG>(point[1] * height);
                 const auto dx = static_cast<LONG>(width / 32), dy = static_cast<LONG>(height / 32);
@@ -108,6 +125,15 @@ TakeJoint take{};
 Drained drained{};
 XrTime prior{};
 bool jointHeld{};
+bool srp{}, stopping{}, havePrediction{};
+Prediction prediction{};
+struct SrpEyes final : StereoSource {
+    ComPtr<ID3D11Texture2D> left, right;
+    Eyes Render(const Frame&, const std::array<XrView, 2>&) noexcept override {
+        return {left.Get(), right.Get()};
+    }
+};
+SrpEyes pair;
 
 template<class T>
 T Export(const char* name) noexcept {
@@ -124,8 +150,9 @@ bool OriginalModule(T address) noexcept {
 
 XrResult XRAPI_CALL Resolve(XrInstance owner, const char* name, PFN_xrVoidFunction* target) {
     const auto status = get(owner, name, target);
-    if (status == XR_SUCCESS && std::strcmp(name, "xrDestroyInstance") == 0 &&
-        detail::Function<PFN_xrDestroyInstance>(*target) != destroy) {
+    if (status == XR_SUCCESS && (!OriginalModule(*target) ||
+        (std::strcmp(name, "xrDestroyInstance") == 0 &&
+         detail::Function<PFN_xrDestroyInstance>(*target) != destroy))) {
         *target = nullptr;
         return XR_ERROR_FUNCTION_UNSUPPORTED;
     }
@@ -169,8 +196,14 @@ bool LoadRuntime() {
 bool OpenGraph() {
     if ((!module && !LoadRuntime()) || !get || !destroy || !take || !drained) return false;
     instance = new D3D11Instance(generation);
-    if (!instance->Open(Resolve, destroy) || !renderer.Create(device.Get(), instance->Status().width, instance->Status().height) ||
-        !instance->CreateSession(device.Get(), DXGI_FORMAT_B8G8R8A8_UNORM)) return false;
+    if (!instance->Open(Resolve, destroy)) return false;
+    const auto& status = instance->Status();
+    if (srp) {
+        renderer.width = status.width;
+        renderer.height = status.height;
+        if (status.width < 128 || status.width > 2048 || status.height < 128 || status.height > 2048) return false;
+    } else if (!renderer.Create(device.Get(), status.width, status.height)) return false;
+    if (!instance->CreateSession(device.Get(), DXGI_FORMAT_B8G8R8A8_UNORM)) return false;
     joint.resize(jointCapacity);
     return true;
 }
@@ -206,7 +239,25 @@ bool Close(Result& result) {
     return result.drained == 1;
 }
 
+Result ScoreFrame(Result result, const StereoReport& frame, uint64_t number);
+
 Result Run(Result result) {
+    if (srp && havePrediction) {
+        const bool aborted = stopping;
+        const auto frame = DirectSimulatorAccess::Finish(*instance, prediction.frame, aborted ? nullptr : &pair);
+        havePrediction = false;
+        if (aborted) {
+            result.failure = 10;
+            if (frame.protocol.outcome == Outcome::Skipped && frame.protocol.end == XR_SUCCESS) (void)Close(result);
+            return result;
+        }
+        result = ScoreFrame(result, frame, prediction.frame.number);
+        if (!result.failure) {
+            pair.left.Reset();
+            pair.right.Reset();
+        }
+        return result;
+    }
     if (result.phase == 3 && instance && instance->Status().stopped) {
         delete instance;
         instance = nullptr;
@@ -227,7 +278,29 @@ Result Run(Result result) {
     }
     const auto number = result.sequence + 1;
     renderer.sequence = static_cast<unsigned>((generation - 1) * frameCount + number);
-    const auto frame = instance->Run(generation, number, renderer);
+    if (srp) {
+        std::array<XrView, 2> views{};
+        const auto report = DirectSimulatorAccess::Predict(*instance, generation, number, views);
+        if (report.outcome != Outcome::Predicted) {
+            result.failure = 9;
+            return result;
+        }
+        prediction = {report.frame, renderer.width, renderer.height,
+                      {views[0].pose, views[0].fov}, {views[1].pose, views[1].fov}};
+        havePrediction = true;
+        if (!renderer.Locate(views)) {
+            (void)DirectSimulatorAccess::Finish(*instance, prediction.frame, nullptr);
+            havePrediction = false;
+            result.failure = 9;
+            return result;
+        }
+        result.phase = 4;
+        return result;
+    }
+    return ScoreFrame(result, instance->Run(generation, number, renderer), number);
+}
+
+Result ScoreFrame(Result result, const StereoReport& frame, uint64_t number) {
     if (frame.protocol.outcome != Outcome::Submitted || !frame.index || frame.protocol.frame.displayTime <= prior) {
         result.failure = 3;
         return result;
@@ -265,7 +338,7 @@ Result Run(Result result) {
     }
     prior = result.time;
     result.generation = static_cast<uint32_t>(generation);
-    result.sequence = number;
+    result.sequence = static_cast<uint32_t>(number);
     result.nearDisparity = measure.disparity[0];
     result.farDisparity = measure.disparity[1];
     for (unsigned eye = 0; eye < 2; ++eye)
@@ -296,7 +369,8 @@ void __stdcall Render(int id) {
         try { result = Run(result); }
         catch (...) { result.failure = 8; }
         // Try orderly cleanup only when no unresolved observation is held.
-        if (result.failure && !jointHeld && instance && !instance->Status().stopped) {
+        if (result.failure && !jointHeld && !havePrediction && !pair.left &&
+            instance && !instance->Status().stopped) {
             try { (void)Close(result); }
             catch (...) {}
         }
@@ -325,9 +399,34 @@ DIRECT void (__stdcall *UgevrDirectEvent())(int) { return Render; }
 
 DIRECT bool UgevrDirectQueue() {
     std::lock_guard lock(gate);
-    if (!configured || pending || running || published.phase == 2 || published.phase == -1) return false;
+    if (!configured || pending || running || havePrediction || published.phase == 2 || published.phase == -1) return false;
     pending = true;
     return true;
+}
+
+DIRECT bool UgevrDirectEnableSrp() {
+    std::lock_guard lock(gate);
+    if (!configured || pending || running || issuer || srp) return false;
+    return srp = true;
+}
+
+DIRECT bool UgevrDirectReadPrediction(Prediction* output) {
+    std::lock_guard lock(gate);
+    if (!output || running || pending || !havePrediction || published.phase != 4) return false;
+    *output = prediction;
+    return true;
+}
+
+DIRECT bool UgevrDirectQueueSrpPair(const Frame* frame, ID3D11Texture2D* left, ID3D11Texture2D* right) {
+    std::lock_guard lock(gate);
+    if (running || pending || !havePrediction || published.phase != 4 || !frame ||
+        frame->generation != prediction.frame.generation || frame->number != prediction.frame.number ||
+        frame->displayTime != prediction.frame.displayTime || (!left != !right) || (left && left == right))
+        return false;
+    pair.left = left;
+    pair.right = right;
+    stopping = !left;
+    return pending = true;
 }
 
 DIRECT bool UgevrDirectRead(Result* result) {

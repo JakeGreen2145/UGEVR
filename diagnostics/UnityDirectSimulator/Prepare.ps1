@@ -1,5 +1,6 @@
 param([Parameter(Mandatory)][string]$Root,
       [switch]$Il2Cpp,
+      [switch]$Srp,
       [string]$EditorPath,
       [string]$SdkVersion)
 $ErrorActionPreference = 'Stop'
@@ -10,6 +11,7 @@ if ([IO.Path]::GetTempPath() -notmatch '^X:\\' -or (Get-PSDrive C).Free -lt 10GB
     throw 'X: temp and disk floors required'
 }
 $toolchain = $null
+if ($Srp -and !$Il2Cpp) { throw 'Direct SRP is an IL2CPP-only fixture' }
 if ($Il2Cpp) {
     if (!$EditorPath -or !$SdkVersion) { throw 'Bind exact AOT editor and Windows SDK' }
     $toolchain = & "$repo/scripts/Test-WindowsAotToolchain.ps1" -EditorPath $EditorPath | ConvertFrom-Json
@@ -24,6 +26,12 @@ $null = New-Item -ItemType Directory -Path "$path/Assets/Editor","$path/Assets/P
 Copy-Item -LiteralPath "$PSScriptRoot/DirectSimulatorEntry.cs" -Destination "$path/Assets"
 $builder = if ($Il2Cpp) { 'BuildDirectIl2Cpp' } else { 'BuildDirectSimulator' }
 Copy-Item -LiteralPath "$PSScriptRoot/$builder.cs" -Destination "$path/Assets/Editor"
+$symbols = 'ENABLE_IL2CPP,UNITY_STANDALONE_WIN'
+if ($Srp) {
+    Copy-Item -LiteralPath "$PSScriptRoot/DirectSrpEyes.cs","$PSScriptRoot/../UnityIl2CppOpenVr/SrpEyePass.cs" -Destination "$path/Assets"
+    '-define:UGEVR_DIRECT_SRP' | Set-Content -Encoding ASCII "$path/Assets/csc.rsp"
+    $symbols += ',UGEVR_DIRECT_SRP'
+}
 $sources = 'OpenXRD3D11Transfer','OpenXRFrame','OpenXRD3D11Frame','OpenXRD3D11Session','OpenXRD3D11Instance' |
     ForEach-Object { "$repo/src/$_.cpp" }
 $oldInclude, $oldLib = $env:INCLUDE, $env:LIB
@@ -42,9 +50,11 @@ try {
         $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
         $managed = Join-Path (Split-Path $EditorPath -Parent) 'Data/Managed'
         $refs = 'UnityEngine','UnityEngine.CoreModule' | ForEach-Object { '/r:' + (Join-Path $managed "UnityEngine\$_.dll") }
-        & $csc /nologo /warnaserror /platform:x64 /target:library '/define:ENABLE_IL2CPP,UNITY_STANDALONE_WIN' /out:player-reference.dll @refs (Join-Path $path 'Assets\DirectSimulatorEntry.cs')
+        $playerSources = Get-ChildItem -LiteralPath "$path/Assets" -File -Filter '*.cs' | ForEach-Object FullName
+        & $csc /nologo /warnaserror /platform:x64 /target:library "/define:$symbols" /out:player-reference.dll @refs @playerSources
         if ($LASTEXITCODE) { throw 'Direct AOT player reference compile refused' }
-        & $csc /nologo /warnaserror /platform:x64 /target:library /define:UNITY_EDITOR /out:editor-reference.dll /r:player-reference.dll @refs ("/r:$managed\UnityEditor.dll") (Join-Path $path "Assets\Editor\$builder.cs")
+        $editorSymbols = if ($Srp) { 'UNITY_EDITOR,UGEVR_DIRECT_SRP' } else { 'UNITY_EDITOR' }
+        & $csc /nologo /warnaserror /platform:x64 /target:library "/define:$editorSymbols" /out:editor-reference.dll /r:player-reference.dll @refs ("/r:$managed\UnityEditor.dll") (Join-Path $path "Assets\Editor\$builder.cs")
         if ($LASTEXITCODE) { throw 'Direct AOT editor reference compile refused' }
     }
     Copy-Item -LiteralPath 'UgevrDirectSimulator.dll' -Destination "$path/Assets/Plugins/x86_64"
@@ -62,5 +72,6 @@ foreach ($folder in 'Assets','Packages','ProjectSettings') {
     project = $path; inputs = $inputs; compiler = $tools.Compiler; sdk = $SdkVersion; toolchain = $toolchain
     compilerSha256 = (Get-FileHash -LiteralPath $tools.Compiler).Hash
     source = (& git -C $repo rev-parse HEAD); sourceDirty = [bool](& git -C $repo status --porcelain)
-    executeMethod = "$builder.Build"; runtimeAuthorized = $false
+    executeMethod = if ($Srp) { $null } else { "$builder.Build" }
+    directSrp = [bool]$Srp; runtimeAuthorized = $false
 } | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 "$path/build-inputs.json"

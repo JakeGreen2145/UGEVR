@@ -35,3 +35,34 @@ rows using `python -B -m diagnostics.UnityDirectSimulator.verify_direct
 <original player log> <sha256>`. The replay covers the runtime's v3
 in-process joint output. A matrix claim requires independently collected
 presentation evidence.
+
+## IL2CPP URP and HDRP
+
+Use a separate fresh project per pipeline. Add `-Srp` to the IL2CPP
+prepare invocation, then stage the exact local SRP 7.7.1 closure with
+`diagnostics/UnityIl2CppOpenVr/srp_inputs.py <local cache> URP --project
+<prepared project> --approved <closure inventory> --direct`. Select
+`HDRP` instead for that pipeline. The editor entry is
+`BuildOpenVrUniversal.Build` for URP or
+`BuildOpenVrHighDefinition.Build` for HDRP. These entries share the
+authored asset and phased package readbacks with the OpenVR fixture.
+The Direct fixture uses the Null editor route and the same bounded
+window and player arguments as the Built-in build.
+
+The render owner predicts a frame and retains its native key. The
+managed owner renders two private cameras using the located eye poses
+and asymmetric projections. Each camera must emit its typed begin and
+end callbacks and detach its target before the original frame key and
+two BGRA8 textures can be queued to the native finish callback. The
+native D3D11 transfer validates both surfaces before copying either one.
+Every joint output is checked against the analytic per-eye projection.
+On a camera failure the owner attempts a zero-layer frame and retains
+the camera targets for reconciliation. Positive graph retirement needs
+the expected EXITING state and original runtime drain.
+
+Pass `--pipeline URP` or `--pipeline HDRP` to the log replay. Preserve
+the original stage inventory, successful build boundary, both phases
+of package rows and the original package lock as separate build
+evidence. A reference compile cannot establish actual eye texture
+formats, camera callbacks, runtime presentation or independent observer
+custody.
