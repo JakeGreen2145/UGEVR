@@ -14,7 +14,7 @@ internal static partial class Program
 
     static async Task<(int Exit, string Text)> Query(int seconds, string[] arguments)
     {
-        var command = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true };
+        var command = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
         command.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "UGEVR.Controller.dll"));
         foreach (var argument in arguments) command.ArgumentList.Add(argument);
         using var child = Process.Start(command) ?? throw new IOException("Cannot start the controller.");
@@ -547,8 +547,12 @@ internal static partial class Program
         return exit;
     }
 
+    [STAThread]
     static async Task<int> Main(string[] args)
     {
+#if WINDOWS
+        if (args.Length == 0 || args is ["desktop"]) return ShowDesktopLibrary();
+#endif
         bool managing = args.FirstOrDefault() == "preferences";
         try
         {
