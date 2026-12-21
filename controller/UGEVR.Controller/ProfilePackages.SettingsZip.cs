@@ -90,6 +90,7 @@ internal static partial class ProfilePackages
         int directory = (int)offset, cursor = directory;
         var localRanges = new List<(int Start, int End)>(count);
         bool foundFolder = false;
+        Span<byte> nameBuffer = stackalloc byte[256];
         foreach (var entry in zip.Entries)
         {
             bool isFolder = entry != manifest && entry != config;
@@ -105,7 +106,6 @@ internal static partial class ProfilePackages
 
             RequireSettingsZip(cursor <= bytes.Length - endSize - centralSize);
             var central = bytes[cursor..];
-            Span<byte> nameBuffer = stackalloc byte[256];
             ReadOnlySpan<byte> name = entry.FullName.Length <= 85
                 ? nameBuffer[..Utf8.GetBytes(entry.FullName.AsSpan(), nameBuffer)]
                 : Utf8.GetBytes(entry.FullName);
