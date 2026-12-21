@@ -25,6 +25,8 @@ namespace Ugevr
         readonly bool[] captured=new bool[NativeUiStateDiagnostics.PhaseCount];
         readonly int[] omittedPhaseRows=new int[NativeUiStateDiagnostics.PhaseCount];
         readonly GraphicAccess access;
+        readonly Vector3[] cornersBuffer=new Vector3[4];
+        readonly Vector3[] localBuffer=new Vector3[4];
         int drops,errors,queries,nonfinite,stringTruncations,componentDrops;
         long slotDrops;
         public NativeUiGraphicDiagnostics() : this(FindUgui(),CanonicalUguiPanelClipAccess.SupportedBuild) {}
@@ -39,7 +41,8 @@ namespace Ugevr
         }
         sealed class GraphicAccess
         {
-            public Type Graphic,Image,Text;public MethodInfo Color,Sprite;public string Unavailable;
+            static readonly MethodInfo BindGetterMethod=typeof(GraphicAccess).GetMethod("BindGetterGeneric",BindingFlags.Static|BindingFlags.NonPublic);
+            public Type Graphic,Image,Text;public Func<object,Color> Color;public Func<object,Sprite> Sprite;public string Unavailable;
             public GraphicAccess(Assembly assembly,Func<Guid,bool> supported)
             {
                 try
@@ -49,12 +52,19 @@ namespace Ugevr
                     if(Graphic==null || Image==null || Text==null || !Graphic.IsPublic || !Image.IsPublic || !Text.IsPublic
                        || !typeof(Component).IsAssignableFrom(Graphic) || !Graphic.IsAssignableFrom(Image) || !Graphic.IsAssignableFrom(Text))
                         throw new InvalidOperationException();
-                    Color=Getter(Graphic,"color",typeof(Color));Sprite=Getter(Image,"sprite",typeof(Sprite));
+                    var colorMethod=Getter(Graphic,"color",typeof(Color));
+                    var spriteMethod=Getter(Image,"sprite",typeof(Sprite));
                     if(Image.GetProperty("color").GetGetMethod().DeclaringType!=Graphic || Text.GetProperty("color").GetGetMethod().DeclaringType!=Graphic)
                         throw new InvalidOperationException();
+                    Color=BindGetter<Color>(Graphic,colorMethod);
+                    Sprite=BindGetter<Sprite>(Image,spriteMethod);
                 }
-                catch {Graphic=null;Image=null;Text=null;Unavailable="inspected_public_getter_shape_unavailable";}
+                catch {Graphic=null;Image=null;Text=null;Color=null;Sprite=null;Unavailable="inspected_public_getter_shape_unavailable";}
             }
+            static Func<object,TResult> BindGetter<TResult>(Type instanceType,MethodInfo getter)
+            {return (Func<object,TResult>)BindGetterMethod.MakeGenericMethod(instanceType,typeof(TResult)).Invoke(null,new object[]{getter});}
+            static Func<object,TResult> BindGetterGeneric<TInstance,TResult>(MethodInfo getter)
+            {var typed=(Func<TInstance,TResult>)Delegate.CreateDelegate(typeof(Func<TInstance,TResult>),getter);return delegate(object target) { return typed((TInstance)target); };}
             static MethodInfo Getter(Type type,string name,Type result)
             {
                 var property=type.GetProperty(name,BindingFlags.Public|BindingFlags.Instance|BindingFlags.DeclaredOnly);
@@ -125,9 +135,9 @@ namespace Ugevr
                     if(entry.Unavailable==null && entry.Graphic!=null)
                     {
                         b.Append(",\"graphicActive\":").Append(Query(()=>Flag(Read(()=>((Behaviour)entry.Graphic).isActiveAndEnabled))))
-                         .Append(",\"graphicColor\":").Append(Query(()=>ColorValue(Read(()=>(Color)access.Color.Invoke(entry.Graphic,null)))));
+                         .Append(",\"graphicColor\":").Append(Query(()=>ColorValue(Read(()=>access.Color(entry.Graphic)))));
                         if(entry.Graphic.GetType()==access.Image)
-                            b.Append(",\"imageSprite\":").Append(Query(()=>SpriteValue(Read(()=>(Sprite)access.Sprite.Invoke(entry.Graphic,null)))));
+                            b.Append(",\"imageSprite\":").Append(Query(()=>SpriteValue(Read(()=>access.Sprite(entry.Graphic)))));
                     }
                 }
                 b.Append(",\"queryErrors\":").Append(errors-startErrors).Append(",\"readOperationAttempts\":").Append(queries-startQueries)
@@ -140,8 +150,8 @@ namespace Ugevr
         {
             if(entry.Rect==null || entry.Root.Rect==null)return "null";
             Transform parent=Read(()=>entry.Rect.parent);
-            var corners=new Vector3[4];Read(()=>{entry.Rect.GetWorldCorners(corners);return 0;});
-            var local=new Vector3[4];for(int i=0;i<4;++i){int j=i;local[i]=Read(()=>entry.Root.Rect.InverseTransformPoint(corners[j]));}
+            var corners=cornersBuffer;Read(()=>{entry.Rect.GetWorldCorners(corners);return 0;});
+            var local=localBuffer;for(int i=0;i<4;++i){int j=i;local[i]=Read(()=>entry.Root.Rect.InverseTransformPoint(corners[j]));}
             return "{\"parentId\":"+Id(parent)+",\"rootRectId\":"+Id(entry.Root.Rect)+",\"childRect\":"+RectValue(Read(()=>entry.Rect.rect))
                 +",\"rootRect\":"+RectValue(Read(()=>entry.Root.Rect.rect))+",\"anchoredPosition3D\":"+Vector(Read(()=>entry.Rect.anchoredPosition3D))
                 +",\"anchorMin\":"+Vector(Read(()=>entry.Rect.anchorMin))+",\"anchorMax\":"+Vector(Read(()=>entry.Rect.anchorMax))
