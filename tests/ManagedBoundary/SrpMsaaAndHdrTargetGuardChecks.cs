@@ -260,5 +260,157 @@ static class SrpMsaaAndHdrTargetGuardChecks
               mutatingAsset.currentPlatformRenderPipelineSettings.MutationCount == 0,
             "Mutating struct property getter operates on a local copy and never mutates the asset's struct field (MutationCount=" +
             mutatingAsset.currentPlatformRenderPipelineSettings.MutationCount + ")");
+
+        // 12. SrpCoordinatorRuntimeHost integration: strictly opt-in UGEVR_SRP_MSAA_GUARD=1,
+        //     BeginPair URP MSAA match/mismatch, HDRP format mismatch, diagnostics & FormatLine,
+        //     disposal/fault cleanup, and 0 B steady-state allocations across 1,000 stereo pairs.
+        var hostDefaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
+        check(hostDefaultCfg.Enabled && !hostDefaultCfg.EnableMsaaAndHdrGuard,
+            "EnableMsaaAndHdrGuard defaults to false when UGEVR_SRP_MSAA_GUARD is unset");
+
+        var hostEnvOnCfg = SrpCoordinatorConfig.Resolve(
+            true, false, false, false,
+            k => k == SrpCoordinatorConfig.EnvEnableMsaaGuard ? "1" : null);
+        check(hostEnvOnCfg.Enabled && hostEnvOnCfg.EnableMsaaAndHdrGuard,
+            "UGEVR_SRP_MSAA_GUARD=1 enables EnableMsaaAndHdrGuard on SrpCoordinatorConfig");
+
+        var hostDisabledCoordCfg = SrpCoordinatorConfig.Resolve(
+            false, false, false, false,
+            k => k == SrpCoordinatorConfig.EnvEnableMsaaGuard ? "1" : null);
+        check(!hostDisabledCoordCfg.Enabled && !hostDisabledCoordCfg.EnableMsaaAndHdrGuard,
+            "EnableMsaaAndHdrGuard stays false when coordinator is disabled");
+
+        using (var unityHostOff = SrpCoordinatorRuntimeHost.CreateForUnity(hostDefaultCfg))
+        {
+            check(unityHostOff != null && unityHostOff.MsaaAndHdrTargetGuard == null &&
+                  unityHostOff.LastMsaaHdrStatus == SrpMsaaHdrStatus.Disabled &&
+                  unityHostOff.MsaaHdrMismatches == 0,
+                "CreateForUnity leaves MsaaAndHdrTargetGuard null when EnableMsaaAndHdrGuard=false");
+        }
+        using (var unityHostOn = SrpCoordinatorRuntimeHost.CreateForUnity(hostEnvOnCfg))
+        {
+            check(unityHostOn != null && unityHostOn.MsaaAndHdrTargetGuard != null,
+                "CreateForUnity wires MsaaAndHdrTargetGuard when EnableMsaaAndHdrGuard=true");
+        }
+
+        var prevPipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+        try
+        {
+            var targets = new SrpBindingTargets
+            {
+                GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
+                CameraType = typeof(Camera)
+            };
+            var leftPose = new RigidPose(new Position(-0.032, 1.6, 0), Orientation.Identity);
+            var rightPose = new RigidPose(new Position(+0.032, 1.6, 0), Orientation.Identity);
+            var leftF = EyeProjection.FromOpenVrRaw(-1.05, 0.88, -0.95, 0.98, 0.05, 250.0);
+            var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
+            var cam = new Camera { enabled = true, allowHDR = true, allowMSAA = true };
+
+            // 11a. Disabled-by-default host: ignores URP MSAA mismatch (zero cost)
+            urpAsset.msaaSampleCount = 4;
+            urpAsset.supportsHDR = true;
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = urpAsset;
+            leftRt.antiAliasing = 1;
+            rightRt.antiAliasing = 1;
+            leftRt.format = RenderTextureFormat.ARGBHalf;
+            rightRt.format = RenderTextureFormat.ARGBHalf;
+
+            using (var hostOff = SrpCoordinatorRuntimeHost.CreateForTargets(hostDefaultCfg, targets))
+            {
+                SrpEyeTargetParityResult prOff;
+                using (var pair = hostOff.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, leftRt, rightRt, out prOff))
+                {
+                    check(pair.Active && prOff.IsValid && hostOff.MsaaAndHdrTargetGuard == null && hostOff.MsaaHdrMismatches == 0,
+                        "Disabled-by-default host runs zero MSAA/HDR checks and allows valid parity pair");
+                }
+            }
+
+            // 11b. Enabled host: URP MSAA mismatch fails closed, URP MSAA match passes, HDRP format mismatch fails closed
+            SrpCoordinatorRuntimeHost hostRef;
+            using (var hostOn = SrpCoordinatorRuntimeHost.CreateForTargets(hostEnvOnCfg, targets))
+            {
+                hostRef = hostOn;
+                SrpEyeTargetParityResult pr;
+
+                // URP 4x vs 1x target -> MsaaSampleCountMismatch (fails closed!)
+                using (var pairMismatch = hostOn.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, leftRt, rightRt, out pr))
+                {
+                    check(!pairMismatch.Active && pr.IsValid &&
+                          hostOn.LastMsaaHdrStatus == SrpMsaaHdrStatus.MsaaSampleCountMismatch &&
+                          (hostOn.LastMsaaHdrFlags & SrpMsaaHdrMismatchFlags.MsaaSampleCountMismatch) != 0 &&
+                          hostOn.MsaaHdrMismatches == 1,
+                        "Enabled host fails closed on URP MSAA 4x vs 1x mismatch and records MsaaHdrMismatches=1");
+                }
+
+                // Fix targets to 4x -> Ok!
+                leftRt.antiAliasing = 4;
+                rightRt.antiAliasing = 4;
+                using (var pairOk = hostOn.BeginPair(2, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, leftRt, rightRt, out pr))
+                {
+                    check(pairOk.Active && pr.IsValid &&
+                          hostOn.LastMsaaHdrStatus == SrpMsaaHdrStatus.Ok &&
+                          hostOn.LastMsaaHdrFlags == SrpMsaaHdrMismatchFlags.None &&
+                          hostOn.MsaaHdrMismatches == 1,
+                        "Enabled host succeeds when URP 4x HDR targets match");
+                }
+
+                // Swap to HDRP with LDR ARGB32 targets -> HdrFormatMismatch (fails closed!)
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = hdrpAsset;
+                leftRt.format = RenderTextureFormat.ARGB32;
+                rightRt.format = RenderTextureFormat.ARGB32;
+                using (var pairHdrMismatch = hostOn.BeginPair(3, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, leftRt, rightRt, out pr))
+                {
+                    check(!pairHdrMismatch.Active &&
+                          hostOn.LastMsaaHdrStatus == SrpMsaaHdrStatus.HdrFormatMismatch &&
+                          (hostOn.LastMsaaHdrFlags & SrpMsaaHdrMismatchFlags.HdrFormatMismatch) != 0 &&
+                          hostOn.MsaaHdrMismatches == 2,
+                        "Enabled host fails closed on HDRP LDR format mismatch and records MsaaHdrMismatches=2");
+                }
+
+                SrpCoordinatorDiagnostics hDiag;
+                check(hostOn.TryReadDiagnostics(out hDiag) &&
+                      hDiag.MsaaHdrMismatches == 2 &&
+                      hDiag.LastMsaaHdrStatus == SrpMsaaHdrStatus.HdrFormatMismatch &&
+                      (hDiag.LastMsaaHdrFlags & SrpMsaaHdrMismatchFlags.HdrFormatMismatch) != 0,
+                    "Host diagnostics reports MsaaHdrMismatches=2 and LastMsaaHdrStatus=HdrFormatMismatch");
+                string hLine = SrpCoordinatorDiagnostics.FormatLine(hDiag);
+                check(hLine.IndexOf("msaaHdrMismatches=2", StringComparison.Ordinal) >= 0 &&
+                      hLine.IndexOf("lastMsaaHdrStatus=HdrFormatMismatch", StringComparison.Ordinal) >= 0 &&
+                      hLine.IndexOf("lastMsaaHdrFlags=HdrFormatMismatch", StringComparison.Ordinal) >= 0,
+                    "FormatLine includes msaaHdrMismatches, lastMsaaHdrStatus, and lastMsaaHdrFlags");
+
+                // 11c. 0 B steady-state allocations across 1,000 stereo pairs
+                leftRt.format = RenderTextureFormat.ARGBHalf;
+                rightRt.format = RenderTextureFormat.ARGBHalf;
+                // Warm one HDRP Ok pair before measuring
+                using (var warm = hostOn.BeginPair(4, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, leftRt, rightRt, out pr))
+                {
+                    check(warm.Active && hostOn.LastMsaaHdrStatus == SrpMsaaHdrStatus.Ok, "Warm HDRP pair succeeded");
+                }
+
+                long beforeHost = GC.GetAllocatedBytesForCurrentThread();
+                for (int f = 5; f < 1005; ++f)
+                {
+                    using (var pair = hostOn.BeginPair(f, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, leftRt, rightRt, out pr))
+                    {
+                        if (!pair.Active || hostOn.LastMsaaHdrStatus != SrpMsaaHdrStatus.Ok)
+                            throw new InvalidOperationException("Unexpected host MSAA/HDR state in 0-alloc loop");
+                    }
+                }
+                long afterHost = GC.GetAllocatedBytesForCurrentThread();
+                check(afterHost == beforeHost,
+                    "Expected 0 B allocated across 1,000 host BeginPair stereo pairs with MSAA/HDR guard, got " + (afterHost - beforeHost));
+            }
+
+            // 11d. Disposal cleanup resets LastMsaaHdrResult cleanly
+            check(hostRef.LastMsaaHdrStatus == SrpMsaaHdrStatus.Disabled &&
+                  hostRef.LastMsaaHdrFlags == SrpMsaaHdrMismatchFlags.None,
+                "Disposed host clears LastMsaaHdrStatus/Flags cleanly");
+        }
+        finally
+        {
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = prevPipeline;
+        }
     }
 }
