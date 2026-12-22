@@ -122,6 +122,7 @@
     <Compile Include="../../src/SrpLegacyPostProcessScanner.cs" Link="SrpLegacyPostProcessScanner.cs" />
     <Compile Include="../../src/SrpLightFingerprintProvider.cs" Link="SrpLightFingerprintProvider.cs" />
     <Compile Include="../../src/UnityShadowCascadeSink.cs" Link="UnityShadowCascadeSink.cs" />
+    <Compile Include="../../src/UnitySrpShadowMapHandoff.cs" Link="UnitySrpShadowMapHandoff.cs" />
     <Compile Include="../../src/SrpCoordinatorDiagnostics.cs" Link="SrpCoordinatorDiagnostics.cs" />
     <Compile Include="../../src/SrpCoordinatorRuntimeHost.cs" Link="SrpCoordinatorRuntimeHost.cs" />
     <Compile Include="../../src/NativeInputCoordinatorBridge.cs" Link="NativeInputCoordinatorBridge.cs" />
