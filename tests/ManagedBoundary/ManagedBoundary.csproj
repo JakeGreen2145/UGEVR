@@ -138,6 +138,7 @@
     <Compile Include="../../src/SrpStereoFoveationPolicyAdapter.cs" Link="SrpStereoFoveationPolicyAdapter.cs" />
     <Compile Include="../../src/SrpVrsFoveationPolicyBridge.cs" Link="SrpVrsFoveationPolicyBridge.cs" />
     <Compile Include="../../src/SrpVrsPolicyWiring.cs" Link="SrpVrsPolicyWiring.cs" />
+    <Compile Include="../../src/SrpStereoDynamicResolutionAdapter.cs" Link="SrpStereoDynamicResolutionAdapter.cs" />
     <Compile Include="../../src/SrpCoordinatorDiagnostics.cs" Link="SrpCoordinatorDiagnostics.cs" />
     <Compile Include="../../src/SrpStereoDiagnosticTelemetryExporter.cs" Link="SrpStereoDiagnosticTelemetryExporter.cs" />
     <Compile Include="../../src/SrpCoordinatorRuntimeHost.cs" Link="SrpCoordinatorRuntimeHost.cs" />
