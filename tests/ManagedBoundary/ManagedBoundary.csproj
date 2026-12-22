@@ -119,6 +119,7 @@
     <Compile Include="../../src/SrpVolumePostFxScanner.cs" Link="SrpVolumePostFxScanner.cs" />
     <Compile Include="../../src/SrpRendererFeatureScanner.cs" Link="SrpRendererFeatureScanner.cs" />
     <Compile Include="../../src/SrpHdrpFrameSettingsScanner.cs" Link="SrpHdrpFrameSettingsScanner.cs" />
+    <Compile Include="../../src/SrpLegacyPostProcessScanner.cs" Link="SrpLegacyPostProcessScanner.cs" />
     <Compile Include="../../src/SrpLightFingerprintProvider.cs" Link="SrpLightFingerprintProvider.cs" />
     <Compile Include="../../src/UnityShadowCascadeSink.cs" Link="UnityShadowCascadeSink.cs" />
     <Compile Include="../../src/SrpCoordinatorDiagnostics.cs" Link="SrpCoordinatorDiagnostics.cs" />

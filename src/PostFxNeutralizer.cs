@@ -32,12 +32,21 @@ namespace Ugevr
         BehaviourComponent = 2,
         RendererFeature = 3,
         ShaderMaterial = 4,
-        HdrpFrameSettings = 5
+        HdrpFrameSettings = 5,
+        LegacyPostProcess = 6
     }
 
     // Marker interface for HDRP FrameSettings field toggle adapters so PostFxAccessorCache
     // classifies them as PostFxTargetKind.HdrpFrameSettings with zero-alloc delegate access.
     public interface IHdrpFrameSettingsToggleTarget
+    {
+        bool active { get; set; }
+    }
+
+    // Marker interface for Built-in Post-Processing Stack v2 effect setting adapters so
+    // PostFxAccessorCache classifies them as PostFxTargetKind.LegacyPostProcess with
+    // zero-alloc delegate access.
+    public interface ILegacyPostProcessToggleTarget
     {
         bool active { get; set; }
     }
@@ -107,6 +116,7 @@ namespace Ugevr
             new SignatureRule("PaniniProjection", PostFxHazardKind.PaniniProjection),
             new SignatureRule("Panini", PostFxHazardKind.PaniniProjection),
             new SignatureRule("FilmGrain", PostFxHazardKind.FilmGrain),
+            new SignatureRule("Grain", PostFxHazardKind.FilmGrain, true),
             new SignatureRule("DepthOfField", PostFxHazardKind.DepthOfField),
             new SignatureRule("AmbientOcclusion", PostFxHazardKind.AmbientOcclusion),
             new SignatureRule("SSAO", PostFxHazardKind.AmbientOcclusion, true),
@@ -302,6 +312,15 @@ namespace Ugevr
                     PostFxTargetKind.HdrpFrameSettings,
                     target => ((IHdrpFrameSettingsToggleTarget)target).active,
                     (target, value) => ((IHdrpFrameSettingsToggleTarget)target).active = value);
+            }
+
+            // 0b. Built-in Post-Processing Stack v2 toggle adapter: zero-alloc interface dispatch
+            if (typeof(ILegacyPostProcessToggleTarget).IsAssignableFrom(type))
+            {
+                return new ToggleAccessor(
+                    PostFxTargetKind.LegacyPostProcess,
+                    target => ((ILegacyPostProcessToggleTarget)target).active,
+                    (target, value) => ((ILegacyPostProcessToggleTarget)target).active = value);
             }
 
             // 1. ScriptableRendererFeature style: bool isActive property + SetActive(bool) method
