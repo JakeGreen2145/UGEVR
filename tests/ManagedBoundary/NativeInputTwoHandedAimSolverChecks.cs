@@ -133,7 +133,26 @@ static class NativeInputTwoHandedAimSolverChecks
         assert(diag.TwoHandedFrames == 1203UL && diag.SingleHandFallbacks == 4UL && diag.DegenerateGripRejections == 3UL,
             "Diagnostics accurately count TwoHandedFrames, SingleHandFallbacks, and DegenerateGripRejections");
 
-        // 8. Invalid dominant hand (NaN position or zero-norm quaternion) fails closed.
+        // 8. Moving only the support hand changes orientation and marks synthesized velocity invalid
+        // (while single-hand fallback preserves valid dominant velocity).
+        var velDom = MakePose(0.0f, 1.0f, 0.0f, 0f, 0f, 0f, 1f, 8000UL);
+        velDom.VelocityValid = true;
+        velDom.LinearVelocity = NativeInputVec3.Zero;
+        velDom.AngularVelocity = NativeInputVec3.Zero;
+        var velSup = MakePose(0.0f, 1.0f, 0.5f, 0f, 0f, 0f, 1f, 8000UL);
+        NativeInputHandPose poseA, poseB;
+        bool twoA, twoB;
+        assert(solver.SolveHands(ref velDom, ref velSup, out poseA, out twoA) && twoA && !poseA.VelocityValid,
+            "Synthesized two-hand pose marks VelocityValid=false even when dominant hand reports VelocityValid=true");
+        velSup.Position = new NativeInputVec3(0.5f, 1.0f, 0.0f);
+        assert(solver.SolveHands(ref velDom, ref velSup, out poseB, out twoB) && twoB && !poseB.VelocityValid &&
+            Math.Abs(poseA.Rotation.Y - poseB.Rotation.Y) > 0.1f,
+            "Moving only the support hand rotates the synthesized pose while keeping VelocityValid=false");
+        velSup.IsTracked = false;
+        assert(solver.SolveHands(ref velDom, ref velSup, out poseB, out twoB) && !twoB && poseB.VelocityValid,
+            "Single-hand fallback preserves valid dominant hand velocity");
+
+        // 9. Invalid dominant hand (NaN position or zero-norm quaternion) fails closed.
         snap.RightHand.Position.X = float.PositiveInfinity;
         assert(!solver.Solve(ref snap, out solved, out isTwoHanded) && !solved.PoseValid && !isTwoHanded,
             "Infinite dominant hand position fails closed");

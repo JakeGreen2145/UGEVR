@@ -248,6 +248,11 @@ namespace Ugevr
 
             solvedPose = fallback;
             solvedPose.Rotation = validatedFinal;
+            // Synthesized two-hand orientation does not compute combined velocity;
+            // never report the dominant controller's uncoupled velocity as valid.
+            solvedPose.LinearVelocity = NativeInputVec3.Zero;
+            solvedPose.AngularVelocity = NativeInputVec3.Zero;
+            solvedPose.VelocityValid = false;
             isTwoHanded = true;
             diagnostics.TwoHandedFrames++;
             return true;
