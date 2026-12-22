@@ -38,6 +38,36 @@ static class SrpMsaaAndHdrTargetGuardChecks
         }
     }
 
+    struct MockMutatingHdrpSettings
+    {
+        public int MutationCount;
+        public MockHdrpMsaaSamples RawMsaa;
+        public MockHdrpColorBufferFormat RawColorBuffer;
+
+        public MockHdrpMsaaSamples msaaSampleCount
+        {
+            get
+            {
+                ++MutationCount;
+                return RawMsaa;
+            }
+        }
+
+        public MockHdrpColorBufferFormat colorBufferFormat
+        {
+            get
+            {
+                ++MutationCount;
+                return RawColorBuffer;
+            }
+        }
+    }
+
+    sealed class MockHDRenderPipelineMutatingFieldAsset
+    {
+        public MockMutatingHdrpSettings currentPlatformRenderPipelineSettings;
+    }
+
     sealed class MockIncompletePipelineAsset
     {
         public int unrelatedValue = 42;
@@ -213,5 +243,22 @@ static class SrpMsaaAndHdrTargetGuardChecks
         check(afterProp == beforeProp && hdrpPropAsset.SettingsPropertyReads == 1000,
             "Combined HDRP reader performs 1 settings property fetch per check (1,000 reads, 0 B alloc across 1,000 checks; got reads=" +
             hdrpPropAsset.SettingsPropertyReads + ", bytes=" + (afterProp - beforeProp) + ")");
+
+        // 12. Regression: struct field with mutating nested property getters must copy once into a local
+        //     and NEVER mutate the asset's live struct field.
+        var mutatingAsset = new MockHDRenderPipelineMutatingFieldAsset
+        {
+            currentPlatformRenderPipelineSettings = new MockMutatingHdrpSettings
+            {
+                MutationCount = 0,
+                RawMsaa = MockHdrpMsaaSamples.MSAA4x,
+                RawColorBuffer = MockHdrpColorBufferFormat.R16G16B16A16
+            }
+        };
+        var mutRes = guard.CheckTargets(leftRt, rightRt, mutatingAsset);
+        check(mutRes.IsOk && mutRes.PipelineMsaaSamples == 4 && mutRes.PipelineHdrEnabled &&
+              mutatingAsset.currentPlatformRenderPipelineSettings.MutationCount == 0,
+            "Mutating struct property getter operates on a local copy and never mutates the asset's struct field (MutationCount=" +
+            mutatingAsset.currentPlatformRenderPipelineSettings.MutationCount + ")");
     }
 }

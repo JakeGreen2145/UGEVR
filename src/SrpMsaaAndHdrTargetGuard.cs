@@ -771,8 +771,12 @@ namespace Ugevr
                         il.Emit(OpCodes.Callvirt, outerGet);
                         il.Emit(OpCodes.Stloc, settingsLocal);
                     }
-                    else if (innerType.IsValueType)
+                    else if (innerType.IsValueType &&
+                             !(msaaMember.IsNested && msaaMember.GetMethod != null) &&
+                             !(hdrMember.IsNested && hdrMember.GetMethod != null))
                     {
+                        // Safe zero-copy address shortcut only when every nested read is a direct field load
+                        // (no nested property getter can mutate the asset's live struct field).
                         useFieldAddrDirectly = true;
                     }
                     else
