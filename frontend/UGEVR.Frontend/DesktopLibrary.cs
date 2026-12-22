@@ -391,7 +391,7 @@ internal static partial class Program
             try
             {
                 var store = new ProfileStore(Path.Combine(DataRoot, "profiles"), game.GameId);
-                using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(560, 245),
+                using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(560, 325),
                     StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
                     MinimizeBox = false, MaximizeBox = false };
                 if (ReferenceEquals(Font, largerFont)) dialog.Font = Font;
@@ -406,10 +406,16 @@ internal static partial class Program
                     AccessibleName = "Effect of saving this setting" };
                 var evidence = new Label { Dock = DockStyle.Top, AutoSize = true, MaximumSize = new Size(550, 0), Padding = new Padding(4),
                     AccessibleName = "Injector acknowledgment" };
-                var save = new Button { Text = "Save profile", Dock = DockStyle.Bottom, AutoSize = true };
+                var plan = new DesktopSavedPlan();
+                var reviewPlan = new Button { Text = "&Review saved plan", AutoSize = true };
+                var save = new Button { Text = "Save profile", AutoSize = true };
+                var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true };
+                actions.Controls.Add(save);
+                actions.Controls.Add(reviewPlan);
                 var resolved = store.Resolve(null, null);
                 void RefreshEvidence()
                 {
+                    plan.InvalidateIfChanged(trackingView, DateTime.UtcNow);
                     if (setting.SelectedIndex < 0 || selected != game) { evidence.Text = ""; return; }
                     var key = descriptors[setting.SelectedIndex].Name;
                     evidence.Text = value.Text == resolved.Values[key].Value
@@ -424,13 +430,43 @@ internal static partial class Program
                     effect.Text = DesktopProfileEdit.SaveEffect(descriptor);
                     RefreshEvidence();
                 };
+                dialog.Controls.Add(plan);
                 dialog.Controls.Add(evidence);
                 dialog.Controls.Add(effect);
                 dialog.Controls.Add(value);
                 dialog.Controls.Add(setting);
                 dialog.Controls.Add(target);
-                dialog.Controls.Add(save);
+                dialog.Controls.Add(actions);
                 setting.SelectedIndex = 0;
+                reviewPlan.Click += async (_, _) =>
+                {
+                    reviewPlan.Enabled = false;
+                    plan.ShowUnavailable("Reviewing saved settings against the selected session...");
+                    try
+                    {
+                        if (trackingDirectory is not { } directory || trackingView is not { } start)
+                            throw new IOException("A verified running VR session is required.");
+                        var identity = Identify(start);
+                        var revision = RequireActive(start, "Review saved plan");
+                        var (exit, text) = await Query("profile", "preview", "--session-dir", directory,
+                            "--storage-root", store.Root, "--game-id", game.GameId);
+                        if (dialog.IsDisposed || IsDisposed || selected != game) return;
+                        var preview = FlatYaml.Parse(text);
+                        if (exit != 0)
+                            throw new IOException(preview.GetValueOrDefault("error", "Profile preview refused."));
+                        var current = await ReadStatus(directory, identity);
+                        if (dialog.IsDisposed || IsDisposed || selected != game) return;
+                        if (trackingDirectory != directory || RequireActive(current, "Review saved plan") != revision ||
+                            !DesktopLaunchReview.Matches(resolved, store.Resolve(null, null)))
+                            throw new IOException("The saved plan or session changed. Reopen the editor and review again.");
+                        plan.ShowResult(preview, current, resolved, DateTime.UtcNow);
+                    }
+                    catch (Exception error) when (IsLibraryError(error))
+                    {
+                        if (!dialog.IsDisposed) plan.ShowUnavailable("Saved plan unavailable. " + Display(error.Message));
+                    }
+                    finally { if (!dialog.IsDisposed) reviewPlan.Enabled = true; }
+                };
                 string? savedSummary = null;
                 save.Click += (_, _) =>
                 {

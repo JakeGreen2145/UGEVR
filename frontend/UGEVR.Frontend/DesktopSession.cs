@@ -13,11 +13,13 @@ internal static partial class Program
         readonly System.Windows.Forms.Timer sessionTimer = new() { Interval = 2000 };
         bool readingSession, changingVr;
         Dictionary<string, string>? trackingView;
+        string? trackingDirectory;
         Action? refreshTrackingEvidence;
 
-        void SetTrackingView(Dictionary<string, string>? view)
+        void SetTrackingView(Dictionary<string, string>? view, string? directory = null)
         {
             trackingView = view;
+            trackingDirectory = view != null ? directory : null;
             refreshTrackingEvidence?.Invoke();
         }
         (string Directory, Identity Target, long Revision, bool Resume)? action;
@@ -111,7 +113,7 @@ internal static partial class Program
                     previousCadence = (target, ticks, pairs);
                 }
                 else previousCadence = null;
-                SetTrackingView(connected ? current : null);
+                SetTrackingView(connected ? current : null, session);
                 connection.Text = state + cadence;
                 toggleVr.Visible = toggleVr.Enabled = action.HasValue;
                 toggleVr.Text = action?.Resume == true ? "Resume VR" : "Turn off VR";
