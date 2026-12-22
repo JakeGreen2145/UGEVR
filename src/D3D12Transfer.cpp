@@ -1,4 +1,5 @@
 #include "D3D12Transfer.h"
+#include <atomic>
 #include <wrl/client.h>
 #include <new>
 
@@ -11,6 +12,9 @@ static bool OnDevice(ID3D12DeviceChild* child, ID3D12Device* expected) noexcept 
 }
 
 static Result Validate(ID3D12Device* device, const Texture* textures, unsigned count, bool staged, DXGI_FORMAT runtimeFormat) noexcept {
+    const bool runtimeCopy = runtimeFormat != DXGI_FORMAT_UNKNOWN && count == 3 && !staged;
+    const bool rgba = runtimeFormat == DXGI_FORMAT_R8G8B8A8_UNORM || runtimeFormat == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    const auto typeless = rgba ? DXGI_FORMAT_R8G8B8A8_TYPELESS : DXGI_FORMAT_B8G8R8A8_TYPELESS;
     D3D12_RESOURCE_DESC first{};
     for (unsigned i = 0; i < count; ++i) {
         auto* resource = textures[i].resource;
@@ -22,11 +26,10 @@ static Result Validate(ID3D12Device* device, const Texture* textures, unsigned c
         const auto desc = resource->GetDesc();
         const bool input = staged && i < 2;
         if (input && textures[i].state != D3D12_RESOURCE_STATE_COPY_SOURCE) return Result::InvalidState;
-        const bool runtimeCopy = runtimeFormat != DXGI_FORMAT_UNKNOWN && count == 3 && !staged;
-        if (i == 0) first = desc;
-        const bool rgba = runtimeFormat == DXGI_FORMAT_R8G8B8A8_UNORM || runtimeFormat == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-        const auto typeless = rgba ? DXGI_FORMAT_R8G8B8A8_TYPELESS : DXGI_FORMAT_B8G8R8A8_TYPELESS;
-        if (runtimeCopy && i == 0) first.Format = runtimeFormat;
+        if (i == 0) {
+            first = desc;
+            if (runtimeCopy) first.Format = runtimeFormat;
+        }
         const bool matchesFormat = runtimeCopy
             ? desc.Format == runtimeFormat || desc.Format == typeless
             : desc.Format == first.Format;
@@ -81,6 +84,7 @@ struct Transfer::Flight {
     ComPtr<ID3D12Resource> resources[4];
     uint64_t value = 0;
     bool signalFailed = false;
+    bool hasRetainedResources = false;
     Flight* next = nullptr;
 
     Result Status() noexcept {
@@ -88,7 +92,10 @@ struct Transfer::Flight {
         if (done == UINT64_MAX || FAILED(device->GetDeviceRemovedReason())) return Result::DeviceLost;
         if (!value) return Result::Ready;
         if (done >= value) {
-            for (auto& resource : resources) resource.Reset();
+            if (hasRetainedResources) {
+                for (auto& resource : resources) resource.Reset();
+                hasRetainedResources = false;
+            }
             return Result::Complete;
         }
         // Execute has no return value. A failed signal cannot undo either copy.
@@ -180,6 +187,7 @@ Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const
         return Result::RecordingFailed;
     }
     for (unsigned i = 0; i < count; ++i) f.resources[i] = textures[i].resource;
+    f.hasRetainedResources = true;
     ID3D12CommandList* commands[] = {list};
     f.queue->ExecuteCommandLists(1, commands);
     f.signalFailed = FAILED(f.queue->Signal(f.fence.Get(), ++f.value));
@@ -188,6 +196,7 @@ Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const
 
 // No callbacks into an unloaded plugin and no wait in the owner's destructor.
 static SRWLOCK retirementLock = SRWLOCK_INIT;
+static std::atomic<uint32_t> retiredCount{0u};
 Transfer::Flight* Transfer::retired = nullptr;
 
 Transfer::~Transfer() {
@@ -196,6 +205,7 @@ Transfer::~Transfer() {
         AcquireSRWLockExclusive(&retirementLock);
         flight->next = retired;
         retired = flight;
+        retiredCount.fetch_add(1u, std::memory_order_release);
         ReleaseSRWLockExclusive(&retirementLock);
     } else {
         delete flight;
@@ -203,6 +213,9 @@ Transfer::~Transfer() {
 }
 
 unsigned Transfer::Collect() noexcept {
+    if (retiredCount.load(std::memory_order_acquire) == 0u) {
+        return 0u;
+    }
     unsigned pending = 0;
     AcquireSRWLockExclusive(&retirementLock);
     auto** link = &retired;
@@ -214,6 +227,7 @@ unsigned Transfer::Collect() noexcept {
             link = &f->next;
         } else {
             *link = f->next;
+            retiredCount.fetch_sub(1u, std::memory_order_release);
             delete f;
         }
     }
