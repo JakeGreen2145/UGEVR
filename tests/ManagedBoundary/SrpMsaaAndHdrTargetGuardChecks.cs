@@ -24,6 +24,20 @@ static class SrpMsaaAndHdrTargetGuardChecks
         public MockHdrpSettings currentPlatformRenderPipelineSettings;
     }
 
+    sealed class MockHDRenderPipelinePropertyAsset
+    {
+        public MockHdrpSettings Settings;
+        public int SettingsPropertyReads;
+        public MockHdrpSettings currentPlatformRenderPipelineSettings
+        {
+            get
+            {
+                ++SettingsPropertyReads;
+                return Settings;
+            }
+        }
+    }
+
     sealed class MockIncompletePipelineAsset
     {
         public int unrelatedValue = 42;
@@ -172,5 +186,32 @@ static class SrpMsaaAndHdrTargetGuardChecks
         var steadyDiag = guard.ReadDiagnostics();
         check(steadyDiag.TotalChecks == 2000 && steadyDiag.OkCount == 2000 && steadyDiag.TypeCacheMisses == 0,
             "Exact 2,000 steady-state checks with 0 type cache misses");
+
+        // 11. Combined reader fetches HDRP currentPlatformRenderPipelineSettings property ONCE per check (not twice)
+        var hdrpPropAsset = new MockHDRenderPipelinePropertyAsset
+        {
+            Settings = new MockHdrpSettings
+            {
+                msaaSampleCount = MockHdrpMsaaSamples.MSAA4x,
+                colorBufferFormat = MockHdrpColorBufferFormat.R16G16B16A16
+            }
+        };
+        var warmProp = guard.CheckTargets(leftRt, rightRt, hdrpPropAsset);
+        check(warmProp.IsOk && warmProp.PipelineMsaaSamples == 4 && warmProp.PipelineHdrEnabled &&
+              hdrpPropAsset.SettingsPropertyReads == 1,
+            "HDRP property-backed currentPlatformRenderPipelineSettings read once on warm check");
+
+        hdrpPropAsset.SettingsPropertyReads = 0;
+        long beforeProp = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; ++i)
+        {
+            var r = guard.CheckTargets(leftRt, rightRt, hdrpPropAsset);
+            if (!r.IsOk)
+                throw new InvalidOperationException("Unexpected failure in HDRP property steady-state loop");
+        }
+        long afterProp = GC.GetAllocatedBytesForCurrentThread();
+        check(afterProp == beforeProp && hdrpPropAsset.SettingsPropertyReads == 1000,
+            "Combined HDRP reader performs 1 settings property fetch per check (1,000 reads, 0 B alloc across 1,000 checks; got reads=" +
+            hdrpPropAsset.SettingsPropertyReads + ", bytes=" + (afterProp - beforeProp) + ")");
     }
 }

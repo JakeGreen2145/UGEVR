@@ -192,19 +192,29 @@ namespace Ugevr
     {
         const int TypeCacheCapacity = 8;
 
+        delegate void PipelineSettingsReader(object asset, out int msaaSampleCount, out int hdrFlagOrColorBuffer);
+
         struct PipelineTypeBinding
         {
             public Type AssetType;
             public RenderPipelineKind Kind;
-            public Func<object, int> GetMsaaSampleCount;
-            public Func<object, bool> GetSupportsHdr;
-            public Func<object, int> GetColorBufferFormat;
+            public PipelineSettingsReader ReadSettings;
             public ulong RecognizedHdrColorBufferMask;
             public int[] RecognizedHdrColorBufferValues;
-            public bool HasMsaaBinding;
-            public bool HasHdrBinding;
+            public bool UsesColorBufferFormat;
         }
 
+        struct ResolvedMember
+        {
+            public MethodInfo GetMethod;
+            public FieldInfo Field;
+            public Type MemberType;
+            public bool IsNested;
+            public bool Found => GetMethod != null || Field != null;
+        }
+
+        static readonly Func<object> DefaultPipelineAssetProvider =
+            () => GraphicsSettings.currentRenderPipeline;
         static readonly Func<RenderTexture, int> GetAntiAliasingDelegate =
             BindRenderTextureIntGetter("antiAliasing", 1);
         static readonly int[] HdrFormatCodes = BuildHdrFormatCodes();
@@ -238,7 +248,7 @@ namespace Ugevr
         public static SrpMsaaAndHdrTargetGuard CreateForUnity(SrpMsaaAndHdrTargetGuardConfig config)
         {
             if (!config.Enabled) return null;
-            return new SrpMsaaAndHdrTargetGuard(config, () => GraphicsSettings.currentRenderPipeline);
+            return new SrpMsaaAndHdrTargetGuard(config, DefaultPipelineAssetProvider);
         }
 
         public SrpMsaaAndHdrTargetGuard(
@@ -246,7 +256,7 @@ namespace Ugevr
             Func<object> getActivePipelineAsset = null)
         {
             this.config = config;
-            this.getActivePipelineAsset = getActivePipelineAsset ?? (() => GraphicsSettings.currentRenderPipeline);
+            this.getActivePipelineAsset = getActivePipelineAsset ?? DefaultPipelineAssetProvider;
         }
 
         public void ResetStats()
@@ -338,7 +348,7 @@ namespace Ugevr
             int lfmt = (int)leftEye.format;
             int rfmt = (int)rightEye.format;
             bool lhdr = IsHdrFormatCode(lfmt);
-            bool rhdr = IsHdrFormatCode(rfmt);
+            bool rhdr = rfmt == lfmt ? lhdr : IsHdrFormatCode(rfmt);
 
             if (pipelineAsset == null)
             {
@@ -352,7 +362,7 @@ namespace Ugevr
             int slot = ResolveTypeBindingSlot(pipelineAsset.GetType());
             ref PipelineTypeBinding binding = ref typeCache[slot];
 
-            if (!binding.HasMsaaBinding || !binding.HasHdrBinding)
+            if (binding.ReadSettings == null)
             {
                 return RecordResult(
                     SrpMsaaHdrStatus.UnsupportedOrUnavailable,
@@ -365,15 +375,15 @@ namespace Ugevr
             bool pipeHdr;
             try
             {
-                pipeMsaa = binding.GetMsaaSampleCount(pipelineAsset);
-                if (binding.GetSupportsHdr != null)
+                int rawHdr;
+                binding.ReadSettings(pipelineAsset, out pipeMsaa, out rawHdr);
+                if (!binding.UsesColorBufferFormat)
                 {
-                    pipeHdr = binding.GetSupportsHdr(pipelineAsset);
+                    pipeHdr = rawHdr != 0;
                 }
                 else
                 {
-                    int colorFormat = binding.GetColorBufferFormat(pipelineAsset);
-                    if (!IsRecognizedHdrColorBuffer(ref binding, colorFormat))
+                    if (!IsRecognizedHdrColorBuffer(ref binding, rawHdr))
                     {
                         return RecordResult(
                             SrpMsaaHdrStatus.UnsupportedOrUnavailable,
@@ -520,49 +530,78 @@ namespace Ugevr
             var asmName = assetType.Assembly != null ? assetType.Assembly.GetName().Name : null;
             var kind = SrpPipelineClassifier.ClassifyTypeName(assetType.FullName, asmName);
 
-            Func<object, int> msaaGetter = BindIntOrEnumGetter(assetType, "msaaSampleCount");
-            Func<object, bool> hdrGetter = BindBoolGetter(assetType, "supportsHDR");
-            Func<object, int> colorBufGetter = null;
+            ResolvedMember msaaMember = ResolveIntOrEnumMember(assetType, "msaaSampleCount", false);
+            ResolvedMember hdrMember = ResolveBoolMember(assetType, "supportsHDR", false);
+            bool usesColorBufferFormat = false;
             ulong recognizedColorBufMask = 0UL;
             int[] recognizedColorBufValues = null;
 
+            MethodInfo outerGet = null;
+            FieldInfo outerField = null;
+            Type settingsType = null;
+
             // HDRP stores MSAA/HDR configuration under currentPlatformRenderPipelineSettings
-            if (msaaGetter == null || hdrGetter == null)
+            if (!msaaMember.Found || !hdrMember.Found)
             {
                 const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
                 var settingsProp = assetType.GetProperty("currentPlatformRenderPipelineSettings", flags);
                 var settingsField = settingsProp == null ? assetType.GetField("currentPlatformRenderPipelineSettings", flags) : null;
-                Type settingsType = settingsProp != null ? settingsProp.PropertyType : (settingsField != null ? settingsField.FieldType : null);
+                if (settingsProp != null && settingsProp.CanRead)
+                {
+                    var gm = settingsProp.GetGetMethod(false);
+                    if (gm != null && !gm.IsStatic)
+                    {
+                        outerGet = gm;
+                        settingsType = settingsProp.PropertyType;
+                    }
+                }
+                else if (settingsField != null)
+                {
+                    outerField = settingsField;
+                    settingsType = settingsField.FieldType;
+                }
+
                 if (settingsType != null)
                 {
-                    if (msaaGetter == null)
-                        msaaGetter = BindNestedIntOrEnumGetter(assetType, settingsProp, settingsField, settingsType, "msaaSampleCount");
-                    if (hdrGetter == null)
-                        hdrGetter = BindNestedBoolGetter(assetType, settingsProp, settingsField, settingsType, "supportsHDR");
-                    if (hdrGetter == null)
+                    if (!msaaMember.Found)
+                        msaaMember = ResolveIntOrEnumMember(settingsType, "msaaSampleCount", true);
+                    if (!hdrMember.Found)
+                        hdrMember = ResolveBoolMember(settingsType, "supportsHDR", true);
+                    if (!hdrMember.Found)
                     {
-                        Type colorBufType;
-                        var candidateGetter = BindNestedIntOrEnumGetter(assetType, settingsProp, settingsField, settingsType, "colorBufferFormat", out colorBufType);
-                        if (candidateGetter != null && colorBufType != null && colorBufType.IsEnum)
+                        ResolvedMember colorBufMember = ResolveIntOrEnumMember(settingsType, "colorBufferFormat", true);
+                        if (colorBufMember.Found && colorBufMember.MemberType != null && colorBufMember.MemberType.IsEnum)
                         {
-                            if (TryBuildRecognizedHdrColorBufferSet(colorBufType, out recognizedColorBufMask, out recognizedColorBufValues))
-                                colorBufGetter = candidateGetter;
+                            if (TryBuildRecognizedHdrColorBufferSet(colorBufMember.MemberType, out recognizedColorBufMask, out recognizedColorBufValues))
+                            {
+                                hdrMember = colorBufMember;
+                                usesColorBufferFormat = true;
+                            }
                         }
                     }
                 }
+            }
+
+            PipelineSettingsReader reader = null;
+            if (!assetType.IsValueType && msaaMember.Found && hdrMember.Found)
+            {
+                reader = CompileCombinedSettingsReader(
+                    assetType,
+                    outerGet,
+                    outerField,
+                    settingsType,
+                    ref msaaMember,
+                    ref hdrMember);
             }
 
             return new PipelineTypeBinding
             {
                 AssetType = assetType,
                 Kind = kind,
-                GetMsaaSampleCount = msaaGetter,
-                GetSupportsHdr = hdrGetter,
-                GetColorBufferFormat = colorBufGetter,
+                ReadSettings = reader,
                 RecognizedHdrColorBufferMask = recognizedColorBufMask,
                 RecognizedHdrColorBufferValues = recognizedColorBufValues,
-                HasMsaaBinding = msaaGetter != null,
-                HasHdrBinding = hdrGetter != null || colorBufGetter != null
+                UsesColorBufferFormat = usesColorBufferFormat
             };
         }
 
@@ -626,7 +665,7 @@ namespace Ugevr
             return foundCount > 0;
         }
 
-        static Func<object, int> BindIntOrEnumGetter(Type type, string name)
+        static ResolvedMember ResolveIntOrEnumMember(Type type, string name, bool isNested)
         {
             const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
             try
@@ -639,18 +678,32 @@ namespace Ugevr
                     {
                         var gm = prop.GetGetMethod(false);
                         if (gm != null && !gm.IsStatic)
-                            return CompileIntGetter(prop.DeclaringType, gm, null, pt);
+                        {
+                            return new ResolvedMember
+                            {
+                                GetMethod = gm,
+                                MemberType = pt,
+                                IsNested = isNested
+                            };
+                        }
                     }
                 }
                 var field = type.GetField(name, flags);
                 if (field != null && (field.FieldType == typeof(int) || field.FieldType.IsEnum))
-                    return CompileIntGetter(field.DeclaringType, null, field, field.FieldType);
+                {
+                    return new ResolvedMember
+                    {
+                        Field = field,
+                        MemberType = field.FieldType,
+                        IsNested = isNested
+                    };
+                }
             }
             catch { }
-            return null;
+            return default(ResolvedMember);
         }
 
-        static Func<object, bool> BindBoolGetter(Type type, string name)
+        static ResolvedMember ResolveBoolMember(Type type, string name, bool isNested)
         {
             const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
             try
@@ -660,174 +713,138 @@ namespace Ugevr
                 {
                     var gm = prop.GetGetMethod(false);
                     if (gm != null && !gm.IsStatic)
-                        return SrpReflection.BindGetter<bool>(prop.DeclaringType, prop);
+                    {
+                        return new ResolvedMember
+                        {
+                            GetMethod = gm,
+                            MemberType = typeof(bool),
+                            IsNested = isNested
+                        };
+                    }
                 }
                 var field = type.GetField(name, flags);
                 if (field != null && field.FieldType == typeof(bool))
                 {
-                    var dm = new DynamicMethod(
-                        "Ugevr_MsaaGuard_GetBool_" + field.DeclaringType.Name + "_" + name,
-                        typeof(bool),
-                        new[] { typeof(object) },
-                        field.DeclaringType,
-                        true);
-                    var il = dm.GetILGenerator();
-                    il.Emit(OpCodes.Ldarg_0);
-                    il.Emit(OpCodes.Castclass, field.DeclaringType);
-                    il.Emit(OpCodes.Ldfld, field);
-                    il.Emit(OpCodes.Ret);
-                    return (Func<object, bool>)dm.CreateDelegate(typeof(Func<object, bool>));
+                    return new ResolvedMember
+                    {
+                        Field = field,
+                        MemberType = typeof(bool),
+                        IsNested = isNested
+                    };
                 }
             }
             catch { }
-            return null;
+            return default(ResolvedMember);
         }
 
-        static Func<object, int> CompileIntGetter(Type declaringType, MethodInfo getMethod, FieldInfo field, Type memberType)
+        static PipelineSettingsReader CompileCombinedSettingsReader(
+            Type assetType,
+            MethodInfo outerGet,
+            FieldInfo outerField,
+            Type innerType,
+            ref ResolvedMember msaaMember,
+            ref ResolvedMember hdrMember)
         {
-            var dm = new DynamicMethod(
-                "Ugevr_MsaaGuard_GetInt_" + declaringType.Name,
-                typeof(int),
-                new[] { typeof(object) },
-                declaringType,
-                true);
-            var il = dm.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Castclass, declaringType);
-            if (getMethod != null)
-                il.Emit(getMethod.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, getMethod);
+            try
+            {
+                var dm = new DynamicMethod(
+                    "Ugevr_MsaaGuard_ReadSettings_" + assetType.Name,
+                    typeof(void),
+                    new[] { typeof(object), typeof(int).MakeByRefType(), typeof(int).MakeByRefType() },
+                    assetType,
+                    true);
+                var il = dm.GetILGenerator();
+
+                var assetLocal = il.DeclareLocal(assetType);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Castclass, assetType);
+                il.Emit(OpCodes.Stloc, assetLocal);
+
+                LocalBuilder settingsLocal = null;
+                bool useFieldAddrDirectly = false;
+                if (msaaMember.IsNested || hdrMember.IsNested)
+                {
+                    if (outerGet != null)
+                    {
+                        settingsLocal = il.DeclareLocal(innerType);
+                        il.Emit(OpCodes.Ldloc, assetLocal);
+                        il.Emit(OpCodes.Callvirt, outerGet);
+                        il.Emit(OpCodes.Stloc, settingsLocal);
+                    }
+                    else if (innerType.IsValueType)
+                    {
+                        useFieldAddrDirectly = true;
+                    }
+                    else
+                    {
+                        settingsLocal = il.DeclareLocal(innerType);
+                        il.Emit(OpCodes.Ldloc, assetLocal);
+                        il.Emit(OpCodes.Ldfld, outerField);
+                        il.Emit(OpCodes.Stloc, settingsLocal);
+                    }
+                }
+
+                // Write msaaSampleCount to out int arg1
+                il.Emit(OpCodes.Ldarg_1);
+                if (msaaMember.IsNested)
+                {
+                    if (useFieldAddrDirectly)
+                    {
+                        il.Emit(OpCodes.Ldloc, assetLocal);
+                        il.Emit(OpCodes.Ldflda, outerField);
+                    }
+                    else
+                    {
+                        il.Emit(innerType.IsValueType ? OpCodes.Ldloca : OpCodes.Ldloc, settingsLocal);
+                    }
+                    EmitReadMember(il, innerType, ref msaaMember);
+                }
+                else
+                {
+                    il.Emit(OpCodes.Ldloc, assetLocal);
+                    EmitReadMember(il, assetType, ref msaaMember);
+                }
+                il.Emit(OpCodes.Stind_I4);
+
+                // Write hdrFlagOrColorBuffer to out int arg2
+                il.Emit(OpCodes.Ldarg_2);
+                if (hdrMember.IsNested)
+                {
+                    if (useFieldAddrDirectly)
+                    {
+                        il.Emit(OpCodes.Ldloc, assetLocal);
+                        il.Emit(OpCodes.Ldflda, outerField);
+                    }
+                    else
+                    {
+                        il.Emit(innerType.IsValueType ? OpCodes.Ldloca : OpCodes.Ldloc, settingsLocal);
+                    }
+                    EmitReadMember(il, innerType, ref hdrMember);
+                }
+                else
+                {
+                    il.Emit(OpCodes.Ldloc, assetLocal);
+                    EmitReadMember(il, assetType, ref hdrMember);
+                }
+                il.Emit(OpCodes.Stind_I4);
+
+                il.Emit(OpCodes.Ret);
+                return (PipelineSettingsReader)dm.CreateDelegate(typeof(PipelineSettingsReader));
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        static void EmitReadMember(ILGenerator il, Type containerType, ref ResolvedMember member)
+        {
+            if (member.GetMethod != null)
+                il.Emit(containerType.IsValueType ? OpCodes.Call : OpCodes.Callvirt, member.GetMethod);
             else
-                il.Emit(OpCodes.Ldfld, field);
-            if (memberType.IsEnum)
+                il.Emit(OpCodes.Ldfld, member.Field);
+            if (member.MemberType.IsEnum)
                 il.Emit(OpCodes.Conv_I4);
-            il.Emit(OpCodes.Ret);
-            return (Func<object, int>)dm.CreateDelegate(typeof(Func<object, int>));
-        }
-
-        static Func<object, int> BindNestedIntOrEnumGetter(
-            Type assetType,
-            PropertyInfo outerProp,
-            FieldInfo outerField,
-            Type innerType,
-            string innerName)
-        {
-            Type unused;
-            return BindNestedIntOrEnumGetter(assetType, outerProp, outerField, innerType, innerName, out unused);
-        }
-
-        static Func<object, int> BindNestedIntOrEnumGetter(
-            Type assetType,
-            PropertyInfo outerProp,
-            FieldInfo outerField,
-            Type innerType,
-            string innerName,
-            out Type resolvedMemberType)
-        {
-            resolvedMemberType = null;
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-            try
-            {
-                var innerProp = innerType.GetProperty(innerName, flags);
-                var innerField = innerProp == null ? innerType.GetField(innerName, flags) : null;
-                Type memberType = innerProp != null ? innerProp.PropertyType : (innerField != null ? innerField.FieldType : null);
-                if (memberType == null || (memberType != typeof(int) && !memberType.IsEnum))
-                    return null;
-                resolvedMemberType = memberType;
-
-                var outerGet = outerProp != null ? outerProp.GetGetMethod(false) : null;
-                if (outerProp != null && (outerGet == null || outerGet.IsStatic)) return null;
-                var innerGet = innerProp != null ? innerProp.GetGetMethod(false) : null;
-                if (innerProp != null && (innerGet == null || innerGet.IsStatic)) return null;
-
-                var dm = new DynamicMethod(
-                    "Ugevr_MsaaGuard_NestedInt_" + assetType.Name,
-                    typeof(int),
-                    new[] { typeof(object) },
-                    assetType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, assetType);
-                if (outerGet != null)
-                {
-                    il.Emit(outerGet.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, outerGet);
-                    if (innerType.IsValueType)
-                    {
-                        var loc = il.DeclareLocal(innerType);
-                        il.Emit(OpCodes.Stloc, loc);
-                        il.Emit(OpCodes.Ldloca, loc);
-                    }
-                }
-                else
-                {
-                    il.Emit(innerType.IsValueType ? OpCodes.Ldflda : OpCodes.Ldfld, outerField);
-                }
-                if (innerGet != null)
-                    il.Emit(innerType.IsValueType ? OpCodes.Call : (innerGet.IsVirtual ? OpCodes.Callvirt : OpCodes.Call), innerGet);
-                else
-                    il.Emit(OpCodes.Ldfld, innerField);
-                if (memberType.IsEnum)
-                    il.Emit(OpCodes.Conv_I4);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, int>)dm.CreateDelegate(typeof(Func<object, int>));
-            }
-            catch { }
-            return null;
-        }
-
-        static Func<object, bool> BindNestedBoolGetter(
-            Type assetType,
-            PropertyInfo outerProp,
-            FieldInfo outerField,
-            Type innerType,
-            string innerName)
-        {
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-            try
-            {
-                var innerProp = innerType.GetProperty(innerName, flags);
-                var innerField = innerProp == null ? innerType.GetField(innerName, flags) : null;
-                Type memberType = innerProp != null ? innerProp.PropertyType : (innerField != null ? innerField.FieldType : null);
-                if (memberType != typeof(bool))
-                    return null;
-
-                var outerGet = outerProp != null ? outerProp.GetGetMethod(false) : null;
-                if (outerProp != null && (outerGet == null || outerGet.IsStatic)) return null;
-                var innerGet = innerProp != null ? innerProp.GetGetMethod(false) : null;
-                if (innerProp != null && (innerGet == null || innerGet.IsStatic)) return null;
-
-                var dm = new DynamicMethod(
-                    "Ugevr_MsaaGuard_NestedBool_" + assetType.Name,
-                    typeof(bool),
-                    new[] { typeof(object) },
-                    assetType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, assetType);
-                if (outerGet != null)
-                {
-                    il.Emit(outerGet.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, outerGet);
-                    if (innerType.IsValueType)
-                    {
-                        var loc = il.DeclareLocal(innerType);
-                        il.Emit(OpCodes.Stloc, loc);
-                        il.Emit(OpCodes.Ldloca, loc);
-                    }
-                }
-                else
-                {
-                    il.Emit(innerType.IsValueType ? OpCodes.Ldflda : OpCodes.Ldfld, outerField);
-                }
-                if (innerGet != null)
-                    il.Emit(innerType.IsValueType ? OpCodes.Call : (innerGet.IsVirtual ? OpCodes.Callvirt : OpCodes.Call), innerGet);
-                else
-                    il.Emit(OpCodes.Ldfld, innerField);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, bool>)dm.CreateDelegate(typeof(Func<object, bool>));
-            }
-            catch { }
-            return null;
         }
 
         static bool IsHdrFormatCode(int formatCode)
