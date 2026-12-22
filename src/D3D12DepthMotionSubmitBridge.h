@@ -155,18 +155,27 @@ private:
         Microsoft::WRL::ComPtr<ID3D12Resource> resource;
     };
 
+    struct StereoCopySpec {
+        ID3D12Resource* leftSrc = nullptr;
+        D3D12_RESOURCE_STATES leftSrcState = D3D12_RESOURCE_STATE_COMMON;
+        D3D12_RESOURCE_DESC leftDesc{};
+        ID3D12Resource* rightSrc = nullptr;
+        D3D12_RESOURCE_STATES rightSrcState = D3D12_RESOURCE_STATE_COMMON;
+        D3D12_RESOURCE_DESC rightDesc{};
+        ID3D12Resource* dstSwapchainTex = nullptr;
+        D3D12_RESOURCE_STATES dstSwapchainState = D3D12_RESOURCE_STATE_COMMON;
+        D3D12_RESOURCE_DESC dstDesc{};
+        uint32_t width = 0;
+        uint32_t height = 0;
+    };
+
     bool EnsureCopyPipeline() noexcept;
     AllocatorSlot* AcquireFreeAllocator() noexcept;
-    bool CopyStereoPairToSwapchain(
+    static bool ValidateStereoCopySpec(const StereoCopySpec& spec) noexcept;
+    bool CopyStereoPairsToSwapchains(
         ID3D12CommandQueue* queue,
-        ID3D12Resource* leftSrc,
-        D3D12_RESOURCE_STATES leftSrcState,
-        ID3D12Resource* rightSrc,
-        D3D12_RESOURCE_STATES rightSrcState,
-        ID3D12Resource* dstSwapchainTex,
-        D3D12_RESOURCE_STATES dstSwapchainState,
-        uint32_t width,
-        uint32_t height,
+        const StereoCopySpec* specs,
+        size_t specCount,
         ID3D12Fence* producerFence,
         uint64_t producerFenceValue) noexcept;
     void RetireInternalCompleted() noexcept;

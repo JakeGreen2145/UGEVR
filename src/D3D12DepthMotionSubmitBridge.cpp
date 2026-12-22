@@ -202,20 +202,32 @@ bool D3D12DepthMotionSubmitBridge::SetVerifiedSpaceWarpMotion(
     return true;
 }
 
-bool D3D12DepthMotionSubmitBridge::CopyStereoPairToSwapchain(
+bool D3D12DepthMotionSubmitBridge::ValidateStereoCopySpec(const StereoCopySpec& spec) noexcept {
+    if (!spec.leftSrc || !spec.rightSrc || !spec.dstSwapchainTex || spec.width == 0 || spec.height == 0) {
+        return false;
+    }
+    return spec.dstDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+           spec.leftDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+           spec.rightDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+           spec.dstDesc.DepthOrArraySize >= 2 &&
+           spec.dstDesc.Width >= spec.width && spec.dstDesc.Height >= spec.height &&
+           spec.leftDesc.Width >= spec.width && spec.leftDesc.Height >= spec.height &&
+           spec.rightDesc.Width >= spec.width && spec.rightDesc.Height >= spec.height;
+}
+
+bool D3D12DepthMotionSubmitBridge::CopyStereoPairsToSwapchains(
     ID3D12CommandQueue* queue,
-    ID3D12Resource* leftSrc,
-    D3D12_RESOURCE_STATES leftSrcState,
-    ID3D12Resource* rightSrc,
-    D3D12_RESOURCE_STATES rightSrcState,
-    ID3D12Resource* dstSwapchainTex,
-    D3D12_RESOURCE_STATES dstSwapchainState,
-    uint32_t width,
-    uint32_t height,
+    const StereoCopySpec* specs,
+    size_t specCount,
     ID3D12Fence* producerFence,
     uint64_t producerFenceValue) noexcept {
-    if (!queue || !leftSrc || !rightSrc || !dstSwapchainTex || width == 0 || height == 0) {
+    if (!queue || !specs || specCount == 0 || specCount > 2) {
         return false;
+    }
+    for (size_t s = 0; s < specCount; ++s) {
+        if (!ValidateStereoCopySpec(specs[s])) {
+            return false;
+        }
     }
     if (!EnsureCopyPipeline()) return false;
 
@@ -223,21 +235,9 @@ bool D3D12DepthMotionSubmitBridge::CopyStereoPairToSwapchain(
     if (FAILED(queue->QueryInterface(IID_PPV_ARGS(&queueIdentity))) || !queueIdentity) {
         return false;
     }
-    if (submitQueueIdentity_ && HasPendingOrQuarantinedWork() &&
-        submitQueueIdentity_.Get() != queueIdentity.Get()) {
-        return false;
-    }
-
-    const auto dstDesc = dstSwapchainTex->GetDesc();
-    const auto leftDesc = leftSrc->GetDesc();
-    const auto rightDesc = rightSrc->GetDesc();
-    if (dstDesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
-        leftDesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
-        rightDesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
-        dstDesc.DepthOrArraySize < 2 ||
-        dstDesc.Width < width || dstDesc.Height < height ||
-        leftDesc.Width < width || leftDesc.Height < height ||
-        rightDesc.Width < width || rightDesc.Height < height) {
+    if (submitQueueIdentity_ &&
+        submitQueueIdentity_.Get() != queueIdentity.Get() &&
+        HasPendingOrQuarantinedWork()) {
         return false;
     }
 
@@ -246,9 +246,9 @@ bool D3D12DepthMotionSubmitBridge::CopyStereoPairToSwapchain(
     if (FAILED(alloc->allocator->Reset())) return false;
     if (FAILED(cmdList_->Reset(alloc->allocator.Get(), nullptr))) return false;
 
-    D3D12_RESOURCE_BARRIER toCopy[4]{};
+    D3D12_RESOURCE_BARRIER toCopy[8]{};
     UINT toCopyCount = 0;
-    D3D12_RESOURCE_BARRIER restore[4]{};
+    D3D12_RESOURCE_BARRIER restore[8]{};
     UINT restoreCount = 0;
 
     auto addTransition = [&](ID3D12Resource* res, UINT sub, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
@@ -268,37 +268,47 @@ bool D3D12DepthMotionSubmitBridge::CopyStereoPairToSwapchain(
         r.Transition.StateAfter = before;
     };
 
-    const UINT mipLevels = dstDesc.MipLevels > 0 ? dstDesc.MipLevels : 1u;
-    const UINT leftDstSub = 0u;
-    const UINT rightDstSub = mipLevels; // mip 0, array slice 1
+    for (size_t s = 0; s < specCount; ++s) {
+        const auto& spec = specs[s];
+        const UINT mipLevels = spec.dstDesc.MipLevels > 0 ? spec.dstDesc.MipLevels : 1u;
+        const UINT leftDstSub = 0u;
+        const UINT rightDstSub = mipLevels; // mip 0, array slice 1
 
-    addTransition(leftSrc, 0, leftSrcState, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    if (rightSrc != leftSrc) {
-        addTransition(rightSrc, 0, rightSrcState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        addTransition(spec.leftSrc, 0, spec.leftSrcState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        if (spec.rightSrc != spec.leftSrc) {
+            addTransition(spec.rightSrc, 0, spec.rightSrcState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        }
+        addTransition(spec.dstSwapchainTex, leftDstSub, spec.dstSwapchainState, D3D12_RESOURCE_STATE_COPY_DEST);
+        addTransition(spec.dstSwapchainTex, rightDstSub, spec.dstSwapchainState, D3D12_RESOURCE_STATE_COPY_DEST);
     }
-    addTransition(dstSwapchainTex, leftDstSub, dstSwapchainState, D3D12_RESOURCE_STATE_COPY_DEST);
-    addTransition(dstSwapchainTex, rightDstSub, dstSwapchainState, D3D12_RESOURCE_STATE_COPY_DEST);
 
     if (toCopyCount > 0) {
         cmdList_->ResourceBarrier(toCopyCount, toCopy);
     }
 
-    D3D12_BOX box{0, 0, 0, width, height, 1};
-    D3D12_TEXTURE_COPY_LOCATION srcLoc{};
-    srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    srcLoc.SubresourceIndex = 0;
+    for (size_t s = 0; s < specCount; ++s) {
+        const auto& spec = specs[s];
+        const UINT mipLevels = spec.dstDesc.MipLevels > 0 ? spec.dstDesc.MipLevels : 1u;
+        const UINT leftDstSub = 0u;
+        const UINT rightDstSub = mipLevels;
 
-    D3D12_TEXTURE_COPY_LOCATION dstLoc{};
-    dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    dstLoc.pResource = dstSwapchainTex;
+        D3D12_BOX box{0, 0, 0, spec.width, spec.height, 1};
+        D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+        srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        srcLoc.SubresourceIndex = 0;
 
-    srcLoc.pResource = leftSrc;
-    dstLoc.SubresourceIndex = leftDstSub;
-    cmdList_->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, &box);
+        D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+        dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dstLoc.pResource = spec.dstSwapchainTex;
 
-    srcLoc.pResource = rightSrc;
-    dstLoc.SubresourceIndex = rightDstSub;
-    cmdList_->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, &box);
+        srcLoc.pResource = spec.leftSrc;
+        dstLoc.SubresourceIndex = leftDstSub;
+        cmdList_->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, &box);
+
+        srcLoc.pResource = spec.rightSrc;
+        dstLoc.SubresourceIndex = rightDstSub;
+        cmdList_->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, &box);
+    }
 
     if (restoreCount > 0) {
         cmdList_->ResourceBarrier(restoreCount, restore);
@@ -315,7 +325,10 @@ bool D3D12DepthMotionSubmitBridge::CopyStereoPairToSwapchain(
     // Establish custody of source/destination resources and quarantine the allocator
     // BEFORE submitting GPU work so allocation failure never leaves unowned GPU work
     // and Signal() failure keeps both allocator and resources quarantined.
-    const size_t needed = (rightSrc != leftSrc) ? 3u : 2u;
+    size_t needed = 0;
+    for (size_t s = 0; s < specCount; ++s) {
+        needed += (specs[s].rightSrc != specs[s].leftSrc) ? 3u : 2u;
+    }
     try {
         inFlight_.reserve(inFlight_.size() + needed);
     } catch (...) {
@@ -323,11 +336,13 @@ bool D3D12DepthMotionSubmitBridge::CopyStereoPairToSwapchain(
     }
 
     const size_t firstIndex = inFlight_.size();
-    inFlight_.push_back({UINT64_MAX, leftSrc});
-    if (rightSrc != leftSrc) {
-        inFlight_.push_back({UINT64_MAX, rightSrc});
+    for (size_t s = 0; s < specCount; ++s) {
+        inFlight_.push_back({UINT64_MAX, specs[s].leftSrc});
+        if (specs[s].rightSrc != specs[s].leftSrc) {
+            inFlight_.push_back({UINT64_MAX, specs[s].rightSrc});
+        }
+        inFlight_.push_back({UINT64_MAX, specs[s].dstSwapchainTex});
     }
-    inFlight_.push_back({UINT64_MAX, dstSwapchainTex});
     alloc->fenceValue = UINT64_MAX;
     submitQueueIdentity_ = queueIdentity;
 
@@ -398,29 +413,106 @@ bool D3D12DepthMotionSubmitBridge::PrepareFrameForSubmit(
     }
 
     bool depthCopied = false;
+    bool mvAcquired = false;
+    bool mvBatched = false;
+    uint32_t mvW = 0;
+    uint32_t mvH = 0;
     XrSwapchainImageWaitInfo waitInfo{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
+    XrSwapchainImageReleaseInfo relInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+
     if (XR_SUCCEEDED(depthBinding.waitImage(depthBinding.swapchain, &waitInfo))) {
         ID3D12Resource* dstDepth = depthBinding.images[depthIndex].texture;
         const auto dstDepthDesc = dstDepth->GetDesc();
         if (AreDepthFormatsCopyCompatible(lDesc.Format, dstDepthDesc.Format) &&
             AreDepthFormatsCopyCompatible(rDesc.Format, dstDepthDesc.Format)) {
-            depthCopied = CopyStereoPairToSwapchain(
-                sessionQueue,
-                slots_[0].snapshot.depthResource.Get(),
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                slots_[1].snapshot.depthResource.Get(),
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                dstDepth,
-                depthBinding.swapchainState,
-                depthW,
-                depthH,
-                producerFence,
-                producerFenceValue);
+            StereoCopySpec specs[2]{};
+            specs[0].leftSrc = slots_[0].snapshot.depthResource.Get();
+            specs[0].leftSrcState = D3D12_RESOURCE_STATE_COPY_DEST;
+            specs[0].leftDesc = lDesc;
+            specs[0].rightSrc = slots_[1].snapshot.depthResource.Get();
+            specs[0].rightSrcState = D3D12_RESOURCE_STATE_COPY_DEST;
+            specs[0].rightDesc = rDesc;
+            specs[0].dstSwapchainTex = dstDepth;
+            specs[0].dstSwapchainState = depthBinding.swapchainState;
+            specs[0].dstDesc = dstDepthDesc;
+            specs[0].width = depthW;
+            specs[0].height = depthH;
+            if (ValidateStereoCopySpec(specs[0])) {
+                size_t specCount = 1u;
+
+                // Optional SpaceWarp layer: strictly requires opt-in, valid binding, AND explicitly
+                // verified SpaceWarpRgba16F motion resources on both eyes for this exact frame.
+                // When eligible and validated, batch into the same command list as the depth copy
+                // to eliminate a second allocator/cmdList reset, ExecuteCommandLists, Wait, and Signal.
+                if (config_.enableSpaceWarp &&
+                    motionBinding != nullptr &&
+                    ValidateSwapchainBinding(*motionBinding, activeSession) &&
+                    slots_[0].verifiedMotionValid && slots_[1].verifiedMotionValid &&
+                    slots_[0].motionFrameNumber == frame.number &&
+                    slots_[1].motionFrameNumber == frame.number &&
+                    slots_[0].verifiedMotionDesc.target.width == slots_[1].verifiedMotionDesc.target.width &&
+                    slots_[0].verifiedMotionDesc.target.height == slots_[1].verifiedMotionDesc.target.height) {
+                    mvW = slots_[0].verifiedMotionDesc.target.width;
+                    mvH = slots_[0].verifiedMotionDesc.target.height;
+                    uint32_t mvIndex = 0;
+                    if (XR_SUCCEEDED(motionBinding->acquire(motionBinding->swapchain, &acqInfo, &mvIndex))) {
+                        mvAcquired = true;
+                        if (mvIndex < motionBinding->imageCount &&
+                            motionBinding->images[mvIndex].texture &&
+                            XR_SUCCEEDED(motionBinding->waitImage(motionBinding->swapchain, &waitInfo))) {
+                            ID3D12Resource* dstMv = motionBinding->images[mvIndex].texture;
+                            const auto dstMvDesc = dstMv->GetDesc();
+                            if (dstMvDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ||
+                                dstMvDesc.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS) {
+                                StereoCopySpec mvSpec{};
+                                mvSpec.leftSrc = slots_[0].verifiedMotionResource.Get();
+                                mvSpec.leftSrcState = slots_[0].verifiedMotionState;
+                                mvSpec.leftDesc = mvSpec.leftSrc->GetDesc();
+                                mvSpec.rightSrc = slots_[1].verifiedMotionResource.Get();
+                                mvSpec.rightSrcState = slots_[1].verifiedMotionState;
+                                mvSpec.rightDesc = mvSpec.rightSrc->GetDesc();
+                                mvSpec.dstSwapchainTex = dstMv;
+                                mvSpec.dstSwapchainState = motionBinding->swapchainState;
+                                mvSpec.dstDesc = dstMvDesc;
+                                mvSpec.width = mvW;
+                                mvSpec.height = mvH;
+                                const bool distinctFromDepth =
+                                    mvSpec.leftSrc != specs[0].leftSrc &&
+                                    mvSpec.leftSrc != specs[0].rightSrc &&
+                                    mvSpec.leftSrc != specs[0].dstSwapchainTex &&
+                                    mvSpec.rightSrc != specs[0].leftSrc &&
+                                    mvSpec.rightSrc != specs[0].rightSrc &&
+                                    mvSpec.rightSrc != specs[0].dstSwapchainTex &&
+                                    mvSpec.dstSwapchainTex != specs[0].leftSrc &&
+                                    mvSpec.dstSwapchainTex != specs[0].rightSrc &&
+                                    mvSpec.dstSwapchainTex != specs[0].dstSwapchainTex &&
+                                    mvSpec.dstSwapchainTex != mvSpec.leftSrc &&
+                                    mvSpec.dstSwapchainTex != mvSpec.rightSrc;
+                                if (distinctFromDepth && ValidateStereoCopySpec(mvSpec)) {
+                                    specs[1] = mvSpec;
+                                    specCount = 2u;
+                                    mvBatched = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                depthCopied = CopyStereoPairsToSwapchains(
+                    sessionQueue,
+                    specs,
+                    specCount,
+                    producerFence,
+                    producerFenceValue);
+            }
         }
     }
 
-    XrSwapchainImageReleaseInfo relInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
     const XrResult relResult = depthBinding.release(depthBinding.swapchain, &relInfo);
+    XrResult mvRel = XR_ERROR_RUNTIME_FAILURE;
+    if (mvAcquired) {
+        mvRel = motionBinding->release(motionBinding->swapchain, &relInfo);
+    }
     if (!depthCopied || XR_FAILED(relResult)) {
         failClosedCount_++;
         return false;
@@ -454,56 +546,17 @@ bool D3D12DepthMotionSubmitBridge::PrepareFrameForSubmit(
         d.sceneDrawCalls = slots_[eye].snapshot.depthSceneDraws;
     }
 
-    // Optional SpaceWarp layer: strictly requires opt-in, valid binding, AND explicitly
-    // verified SpaceWarpRgba16F motion resources on both eyes for this exact frame.
-    if (config_.enableSpaceWarp &&
-        motionBinding != nullptr &&
-        ValidateSwapchainBinding(*motionBinding, activeSession) &&
-        slots_[0].verifiedMotionValid && slots_[1].verifiedMotionValid &&
-        slots_[0].motionFrameNumber == frame.number &&
-        slots_[1].motionFrameNumber == frame.number &&
-        slots_[0].verifiedMotionDesc.target.width == slots_[1].verifiedMotionDesc.target.width &&
-        slots_[0].verifiedMotionDesc.target.height == slots_[1].verifiedMotionDesc.target.height) {
-        const uint32_t mvW = slots_[0].verifiedMotionDesc.target.width;
-        const uint32_t mvH = slots_[0].verifiedMotionDesc.target.height;
-        uint32_t mvIndex = 0;
-        if (XR_SUCCEEDED(motionBinding->acquire(motionBinding->swapchain, &acqInfo, &mvIndex)) &&
-            mvIndex < motionBinding->imageCount &&
-            motionBinding->images[mvIndex].texture) {
-            bool mvCopied = false;
-            if (XR_SUCCEEDED(motionBinding->waitImage(motionBinding->swapchain, &waitInfo))) {
-                ID3D12Resource* dstMv = motionBinding->images[mvIndex].texture;
-                const auto dstMvFmt = dstMv->GetDesc().Format;
-                if (dstMvFmt == DXGI_FORMAT_R16G16B16A16_FLOAT ||
-                    dstMvFmt == DXGI_FORMAT_R16G16B16A16_TYPELESS) {
-                    mvCopied = CopyStereoPairToSwapchain(
-                        sessionQueue,
-                        slots_[0].verifiedMotionResource.Get(),
-                        slots_[0].verifiedMotionState,
-                        slots_[1].verifiedMotionResource.Get(),
-                        slots_[1].verifiedMotionState,
-                        dstMv,
-                        motionBinding->swapchainState,
-                        mvW,
-                        mvH,
-                        producerFence,
-                        producerFenceValue);
-                }
-            }
-            const XrResult mvRel = motionBinding->release(motionBinding->swapchain, &relInfo);
-            if (mvCopied && XR_SUCCEEDED(mvRel)) {
-                ext.motionImageReleasedForFrame = true;
-                ext.enableSpaceWarp = true;
-                ext.motionSwapchain = motionBinding->swapchain;
-                ext.motionRect = {{0, 0}, {static_cast<int32_t>(mvW), static_cast<int32_t>(mvH)}};
-                ext.motion[0] = slots_[0].verifiedMotionDesc;
-                ext.motion[1] = slots_[1].verifiedMotionDesc;
-                if (appSpaceDelta) {
-                    ext.appSpaceDelta = *appSpaceDelta;
-                }
-                spaceWarpSubmissions_++;
-            }
+    if (mvBatched && XR_SUCCEEDED(mvRel)) {
+        ext.motionImageReleasedForFrame = true;
+        ext.enableSpaceWarp = true;
+        ext.motionSwapchain = motionBinding->swapchain;
+        ext.motionRect = {{0, 0}, {static_cast<int32_t>(mvW), static_cast<int32_t>(mvH)}};
+        ext.motion[0] = slots_[0].verifiedMotionDesc;
+        ext.motion[1] = slots_[1].verifiedMotionDesc;
+        if (appSpaceDelta) {
+            ext.appSpaceDelta = *appSpaceDelta;
         }
+        spaceWarpSubmissions_++;
     }
 
     preparedExt_ = ext;
