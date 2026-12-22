@@ -4,7 +4,7 @@
 
 namespace ugevr::d3d12 {
 
-enum class XRStep { Start, Predict, Finish, Fence, Stop, StartSteam, ProduceSteam, SubmitSteam, ExitSteam, PollSteamExit, StartSteamSrp, PrepareSteamSrp, AdoptSteamSrp };
+enum class XRStep { Start, Predict, Finish, Fence, Stop, StartSteam, ProduceSteam, SubmitSteam, ExitSteam, PollSteamExit, StartSteamSrp, PrepareSteamSrp, AdoptSteamSrp, PredictSteamSrpAhead };
 enum class XRPhase { Idle, Waiting, Ready, Predicted, Copying, Closing, Closed, Producing, Exiting, RenderingSrp };
 
 // The host owns dispatch and attests exclusive queue access and the exact
@@ -51,4 +51,6 @@ UGEVR_XR ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12XR(
     const ugevr::d3d12::Texture* eyes, const ugevr::d3d12::XROwner* host);
 UGEVR_XR ugevr::d3d12::XRStatus UNITY_INTERFACE_API UgevrD3D12XRStatus();
 UGEVR_XR ugevr::d3d12::SteamXRStatus UNITY_INTERFACE_API UgevrD3D12SteamXRStatus();
+UGEVR_XR bool UNITY_INTERFACE_API UgevrD3D12TakeSteamXRReceipt(
+    uint64_t generation, uint64_t sequence, ugevr::d3d12::XRStatus* report, ugevr::d3d12::SteamXRStatus* stream);
 #undef UGEVR_XR

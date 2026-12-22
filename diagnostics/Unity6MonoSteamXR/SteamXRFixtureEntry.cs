@@ -38,10 +38,12 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
         marker = material;
     }
     Loader loader;
-    ulong generation, submitted;
+    ulong generation, submitted, submittedGeneration;
     long previousDisplay;
     string config, metrics;
     bool started, finished, poseCommanded, triggerCommanded;
+    bool predictAhead, aheadArmed;
+    ulong fusedReceipts;
     GraphicsFence failedEyeFence;
     bool failedEyeFenceQueued;
     double srpCleanupDeadline;
@@ -61,6 +63,11 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
 
     [DllImport("UgevrUnityD3D12.dll", ExactSpelling = true)]
     static extern Status UgevrD3D12SteamXRStatus();
+
+    [DllImport("UgevrUnityD3D12.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    static extern bool UgevrD3D12TakeSteamXRReceipt(ulong generation, ulong sequence,
+        out Scheduler.XRStatus report, out Status stream);
     [DllImport("kernel32.dll", ExactSpelling = true)]
     static extern ulong GetTickCount64();
 
@@ -96,6 +103,11 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
             Require(Path.GetFileName(a[9]) == "player.log", "private log name");
             metrics = Path.Combine(Path.GetDirectoryName(a[9]), "metrics.json");
             if (authoredPipeline) srp = new SteamXRSrpEyes(authoredPipeline, marker);
+            var ahead = Environment.GetEnvironmentVariable("UGEVR_STEAMXR_PREDICT_AHEAD");
+            Require(String.IsNullOrEmpty(ahead) || (ahead == "1" && srp != null && Il2Cpp),
+                "invalid SRP prediction comparison control");
+            predictAhead = ahead == "1";
+            UnityEngine.Debug.Log("UGEVR_STEAMXR_D3D12 predictAhead=" + (predictAhead ? "on" : "off"));
             loader = new Loader(a[11], srp != null);
             clock = Stopwatch.StartNew();
             UnityEngine.Debug.Log("UGEVR_DIRECT_SIMULATOR host=Unity6000.0.64f1 backend=" + (Il2Cpp ? "IL2CPP" : "Mono") + " pipeline=" + pipelineLabel + " api=D3D12");
@@ -134,23 +146,41 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
                 lastState = status.State;
                 lastFormat = status.Format;
             }
+            if (aheadArmed && status.Submitted > submitted &&
+                UgevrD3D12TakeSteamXRReceipt(submittedGeneration, submitted + 1, out var receipt, out var receiptStatus))
+            {
+                Record(receipt, receiptStatus);
+                ++fusedReceipts;
+            }
             switch (xr.Phase)
             {
                 case Scheduler.XRPhase.Waiting:
                 case Scheduler.XRPhase.Ready:
                     if (status.Submitted > submitted) Record(xr, status);
-                    if (submitted == 90) Advance(Scheduler.XRStep.ExitSteam);
+                    if (submitted == 90)
+                    {
+                        Require(!predictAhead || fusedReceipts > 0, "opt-in prediction path never exercised");
+                        UnityEngine.Debug.Log("UGEVR_STEAMXR_D3D12 fusedReceipts=" + fusedReceipts);
+                        Advance(Scheduler.XRStep.ExitSteam);
+                    }
                     else
                     {
                         var next = xr.Frame;
                         ++next.Number;
-                        Advance(Scheduler.XRStep.Predict, next);
+                        if (predictAhead && !aheadArmed && poseCommanded && triggerCommanded && status.Released == 1 &&
+                            xr.Phase == Scheduler.XRPhase.Ready && xr.Outcome == Scheduler.XROutcome.Submitted)
+                        {
+                            Advance(Scheduler.XRStep.PredictSteamSrpAhead, next);
+                            aheadArmed = true;
+                        }
+                        else Advance(Scheduler.XRStep.Predict, next);
                     }
                     return;
                 case Scheduler.XRPhase.Predicted:
                     Advance(srp == null ? Scheduler.XRStep.ProduceSteam : Scheduler.XRStep.PrepareSteamSrp);
                     return;
                 case Scheduler.XRPhase.RenderingSrp:
+                    Require(status.Submitted == submitted, "prior stereo receipt was not observed");
                     try
                     {
                         srp.Render(xr, status.Format, new Vector3(status.OriginX, status.OriginY, status.OriginZ),
@@ -251,6 +281,7 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
         if (previousDisplay != 0) cadence.Add((s.DisplayTime - previousDisplay) / 1000000.0);
         previousDisplay = s.DisplayTime;
         submitted = s.Submitted;
+        submittedGeneration = xr.Frame.Generation;
         if (!poseCommanded)
         {
             Command("pose.txt", "0.15 1.7 0 0 0 0");
@@ -267,8 +298,8 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
             submitted, xr.Frame.Generation, s.DisplayTime, xr.Width, xr.Height, s.Head, s.Relative, s.Trigger,
             s.Active, s.Moved, s.Recentered, s.Released);
         if (Il2Cpp) trace += String.Format(Invariant,
-            " nativeFrame={0} format={1} positionTracked={2} transfer={3} release={4} end={5}",
-            xr.Frame.Number, s.Format, s.PositionTracked, xr.Transfer, xr.Release, xr.End);
+            " nativeFrame={0} format={1} positionTracked={2} transfer={3} release={4} end={5} elapsedMs={6:F6}",
+            xr.Frame.Number, s.Format, s.PositionTracked, xr.Transfer, xr.Release, xr.End, clock.Elapsed.TotalMilliseconds);
         UnityEngine.Debug.Log(trace);
     }
 

@@ -1,5 +1,6 @@
 #include "../../src/UnityD3D12Producer.h"
 #include "../../src/UnityD3D12FixtureAllocation.h"
+#include "../../src/UnityD3D12SteamXRFixture.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -52,8 +53,47 @@ static void AllocationContract() {
     }
 }
 
+static void PredictAheadReceiptContract() {
+    SteamXRReceiptSlot slot;
+    XRStatus report{};
+    SteamXRStatus stream{};
+    report.phase = XRPhase::Ready;
+    report.outcome = ugevr::openxr::Outcome::Submitted;
+    report.frame.generation = 7;
+    report.frame.number = 11;
+    report.frame.displayTime = 42;
+    stream.submitted = 9;
+    stream.displayTime = 42;
+    stream.trigger = .5f;
+    report.transfer = Result::Queued;
+    CHECK(!slot.Save(report, stream));
+    report.transfer = Result::Complete;
+    CHECK(!slot.Save(report, stream)); // Action release still pending.
+    stream.released = 1;
+    report.end = XR_ERROR_RUNTIME_FAILURE;
+    CHECK(!slot.Save(report, stream));
+    report.end = XR_SUCCESS;
+    CHECK(slot.Save(report, stream));
+    report.frame.number++;
+    report.views[0].pose.position.x = 3.f;
+    stream.trigger = 0.f;
+    CHECK(!slot.Save(report, stream)); // The next prediction cannot overwrite the previous receipt.
+    XRStatus previous{};
+    SteamXRStatus previousStream{};
+    CHECK(!slot.Take(8, 9, &previous, &previousStream));
+    CHECK(!slot.Take(7, 10, &previous, &previousStream));
+    CHECK(!slot.Take(7, 9, nullptr, &previousStream));
+    CHECK(slot.Take(7, 9, &previous, &previousStream));
+    CHECK(previous.frame.number == 11 && previous.views[0].pose.position.x == 0.f &&
+        previousStream.trigger == .5f && previousStream.released == 1);
+    CHECK(!slot.Take(7, 9, &previous, &previousStream));
+    stream.submitted = 90;
+    CHECK(!slot.Save(report, stream));
+}
+
 int main() {
     AllocationContract();
+    PredictAheadReceiptContract();
     ProducerFlight<InertRecorder> explicitTiming;
     unsigned called = 0;
     const auto beforeExecute = [&] {

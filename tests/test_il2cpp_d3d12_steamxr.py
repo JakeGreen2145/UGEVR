@@ -34,6 +34,19 @@ class D3D12SteamXRReplay(unittest.TestCase):
                 self.assertFalse(proof["matrixQualified"])
                 self.assertFalse(proof["stereoMirrorVerified"])
 
+    def test_elapsed_receipts_use_managed_time_without_changing_predicted_cadence(self):
+        log = original("URP")
+        for n in range(1, 91):
+            log = replace_submit(log, n, b"end=0", f"end=0 elapsedMs={n * 25:.6f}".encode())
+        proof = replay(log, "URP")
+        self.assertEqual(proof["frame_time"]["fps"], 50)
+        self.assertEqual(proof["delivery_time"]["fps"], 40)
+        self.assertEqual(proof["delivery_time"]["sample_count"], 89)
+        for bad in (replace_submit(log, 2, b" elapsedMs=50.000000", b""),
+                    replace_submit(log, 2, b"elapsedMs=50.000000", b"elapsedMs=25.000000")):
+            with self.assertRaises(ValueError):
+                replay(bad, "URP")
+
     def test_rejects_untracked_motion_recenter_and_stale_eye(self):
         log = original("URP")
         for n in (10, 24, 25):

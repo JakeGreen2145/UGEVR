@@ -13,7 +13,8 @@ FRAME = re.compile(
     r"frame=(\d+) generation=(\d+) display=(\d+) width=(\d+) height=(\d+) "
     + " ".join(f"{key}=({FLOAT})" for key in ("headX", "relativeX", "trigger"))
     + r" active=([01]) moved=([01]) recentered=([01]) released=([01]) nativeFrame=(\d+)"
-      r" format=(28|29|87|91) positionTracked=([01]) transfer=(?P<transfer>Complete|Queued|Pending) release=0 end=0",
+      r" format=(28|29|87|91) positionTracked=([01]) transfer=(?P<transfer>Complete|Queued|Pending) release=0 end=0"
+      r"(?: elapsedMs=(?P<elapsed>[0-9]+\.[0-9]{6}))?",
     re.ASCII,
 )
 SRP = re.compile(r"pipeline=(URP|HDRP) generation=(\d+) nativeFrame=(\d+) display=(\d+) eye=([01]) detached=yes",
@@ -34,6 +35,7 @@ def replay(raw, pipeline, *, allow_pipelined=False):
             "missing original IL2CPP D3D12 lifecycle")
     evidence = iter(trace[1:-1])
     intervals = []
+    receipt_times = []
     original = None
     anchor = None
     neutral = moved = recentered = released = False
@@ -57,7 +59,12 @@ def replay(raw, pipeline, *, allow_pipelined=False):
         require(found is not None, "invalid or unfenced projection row")
         seq, gen, display, width, height = map(int, found.groups()[:5])
         head, relative, trigger = map(float, found.groups()[5:8])
-        active, move, recenter, release, native_frame, fmt, tracked = map(int, found.groups()[8:-1])
+        active, move, recenter, release, native_frame, fmt, tracked = map(int, found.groups()[8:15])
+        if found["elapsed"] is not None:
+            elapsed = float(found["elapsed"])
+            require(math.isfinite(elapsed) and elapsed > (receipt_times[-1] if receipt_times else 0),
+                    "invalid managed receipt chronology")
+            receipt_times.append(elapsed)
         transfer = found["transfer"]
         # The pinned fixture reaches ExitSteam only after the final transfer
         # fence completes. Transfers signal increasing values on that same
@@ -98,6 +105,15 @@ def replay(raw, pipeline, *, allow_pipelined=False):
                "matrixQualified": False, "stereoMirrorVerified": False,
                "frame_time": {"basis": "OpenXR predicted display cadence", "sample_count": len(intervals),
                               "avg_ms": mean, "fps": 1000 / mean, **percentiles}}
+    if receipt_times:
+        require(len(receipt_times) == FRAME_COUNT, "partial managed receipt timing")
+        delivery = sorted(b - a for a, b in zip(receipt_times, receipt_times[1:]))
+        avg = sum(delivery) / len(delivery)
+        verdict["delivery_time"] = {
+            "basis": "elapsed managed accepted pair receipt intervals", "sample_count": len(delivery),
+            "avg_ms": avg, "fps": 1000 / avg,
+            **{f"p{p}_ms": delivery[math.ceil(len(delivery) * p / 100) - 1] for p in (50, 95, 99)},
+        }
     if allow_pipelined:
         verdict["transferStatuses"] = transfers
     return verdict
