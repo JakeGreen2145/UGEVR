@@ -145,6 +145,7 @@ namespace Ugevr
     {
         readonly SrpVrsPolicyBridgeConfig config;
         readonly ISrpVrsTierSink sink;
+        readonly D3D12VrsHostTierSink directUnitySink;
 
         bool hasAppliedTier;
         SrpFoveationTier appliedTier;
@@ -183,6 +184,7 @@ namespace Ugevr
         {
             this.config = config;
             this.sink = sink;
+            this.directUnitySink = sink as D3D12VrsHostTierSink;
         }
 
         public void Reset()
@@ -210,7 +212,10 @@ namespace Ugevr
                 return false;
             }
 
-            if (sink == null || !sink.IsAvailable)
+            bool sinkAvailable = directUnitySink != null
+                ? directUnitySink.IsAvailable
+                : (sink != null && sink.IsAvailable);
+            if (!sinkAvailable)
             {
                 hasAppliedTier = false;
                 appliedTier = SrpFoveationTier.Disabled;
@@ -268,19 +273,14 @@ namespace Ugevr
             if (!decision.Enabled)
                 return false;
 
-            if (decision.Tier != SrpFoveationTier.Disabled &&
-                decision.Tier != SrpFoveationTier.Subtle &&
-                decision.Tier != SrpFoveationTier.Balanced &&
-                decision.Tier != SrpFoveationTier.Aggressive)
+            if ((uint)decision.Tier > (uint)SrpFoveationTier.Aggressive)
                 return false;
 
-            if (float.IsNaN(decision.InnerRadiusNormalized) || float.IsInfinity(decision.InnerRadiusNormalized) ||
-                float.IsNaN(decision.MiddleRadiusNormalized) || float.IsInfinity(decision.MiddleRadiusNormalized))
-                return false;
-
-            if (decision.InnerRadiusNormalized < 0f || decision.InnerRadiusNormalized > 1f ||
-                decision.MiddleRadiusNormalized < 0f || decision.MiddleRadiusNormalized > 1f ||
-                decision.InnerRadiusNormalized > decision.MiddleRadiusNormalized)
+            // Ordered range checks reject NaN, +/-Infinity, out-of-range, and inverted radii.
+            float inner = decision.InnerRadiusNormalized;
+            float middle = decision.MiddleRadiusNormalized;
+            if (!(inner >= 0f && inner <= 1f) ||
+                !(middle >= inner && middle <= 1f))
                 return false;
 
             return true;

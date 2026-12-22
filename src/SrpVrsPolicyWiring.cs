@@ -96,18 +96,21 @@ namespace Ugevr
         public bool Disposed => disposed;
         public SrpVrsFoveationPolicyBridge Bridge => disposed ? null : bridge;
 
-        public bool Active =>
-            !disposed &&
-            srpHost != null &&
-            srpHost.Active &&
-            srpHost.QualityPresetController != null &&
-            srpHost.QualityPresetController.Enabled &&
-            srpHost.FoveationPolicyAdapter != null &&
-            srpHost.FoveationPolicyAdapter.Enabled &&
-            vrsHost != null &&
-            vrsHost.Active &&
-            !vrsHost.Draining &&
-            !vrsHost.Stopped;
+        public bool Active
+        {
+            get
+            {
+                if (disposed) return false;
+                var currentSrp = srpHost;
+                if (currentSrp == null || !currentSrp.Active) return false;
+                var quality = currentSrp.QualityPresetController;
+                if (quality == null || !quality.Enabled) return false;
+                var adapter = currentSrp.FoveationPolicyAdapter;
+                if (adapter == null || !adapter.Enabled) return false;
+                var currentVrs = vrsHost;
+                return currentVrs != null && currentVrs.Active && !currentVrs.Draining && !currentVrs.Stopped;
+            }
+        }
 
         public static bool IsEnvOptInEnabled(Func<string, string> getEnv = null)
         {
@@ -265,8 +268,8 @@ namespace Ugevr
             ++totalTicks;
 
             var currentSrp = srpHost;
-            if (currentSrp == null || !currentSrp.Active ||
-                currentSrp.FoveationPolicyAdapter == null || !currentSrp.FoveationPolicyAdapter.Enabled)
+            var adapter = currentSrp != null ? currentSrp.FoveationPolicyAdapter : null;
+            if (currentSrp == null || !currentSrp.Active || adapter == null || !adapter.Enabled)
             {
                 ++srpUnavailableTicks;
                 ++failedTicks;

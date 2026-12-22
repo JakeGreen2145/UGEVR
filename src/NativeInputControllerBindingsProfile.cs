@@ -111,14 +111,10 @@ namespace Ugevr
 
         public static bool IsKnownFamily(NativeInputControllerFamily family)
         {
-            return family == NativeInputControllerFamily.GenericOpenXr ||
-                   family == NativeInputControllerFamily.MetaTouch ||
-                   family == NativeInputControllerFamily.ValveIndex ||
-                   family == NativeInputControllerFamily.ViveWand ||
-                   family == NativeInputControllerFamily.WindowsMixedReality;
+            return (uint)(family - 1) <= (uint)(NativeInputControllerFamily.WindowsMixedReality - 1);
         }
 
-        // Zero-allocation exact-allowlist interaction-profile path classifier
+        // Zero-allocation O(1) length-indexed exact-allowlist interaction-profile path classifier
         // (canonical OpenXR paths and OpenVR controller-type aliases).
         // Returns Unknown fail-closed for null, empty, or any unlisted path.
         public static NativeInputControllerFamily ClassifyInteractionProfilePath(string interactionProfilePath)
@@ -128,45 +124,82 @@ namespace Ugevr
                 return NativeInputControllerFamily.Unknown;
             }
 
-            if (EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/oculus/touch_controller") ||
-                EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/facebook/touch_controller_pro") ||
-                EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/meta/touch_controller_plus") ||
-                EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/meta/touch_pro_controller") ||
-                EqualsIgnoreCase(interactionProfilePath, "oculus_touch"))
+            switch (interactionProfilePath.Length)
             {
-                return NativeInputControllerFamily.MetaTouch;
+                case 8:
+                    return EqualsIgnoreCase(interactionProfilePath, "knuckles")
+                        ? NativeInputControllerFamily.ValveIndex
+                        : NativeInputControllerFamily.Unknown;
+                case 9:
+                    return EqualsIgnoreCase(interactionProfilePath, "vive_wand")
+                        ? NativeInputControllerFamily.ViveWand
+                        : NativeInputControllerFamily.Unknown;
+                case 12:
+                    return EqualsIgnoreCase(interactionProfilePath, "oculus_touch")
+                        ? NativeInputControllerFamily.MetaTouch
+                        : NativeInputControllerFamily.Unknown;
+                case 14:
+                    return EqualsIgnoreCase(interactionProfilePath, "generic_openxr")
+                        ? NativeInputControllerFamily.GenericOpenXr
+                        : NativeInputControllerFamily.Unknown;
+                case 15:
+                    return EqualsIgnoreCase(interactionProfilePath, "vive_controller")
+                        ? NativeInputControllerFamily.ViveWand
+                        : NativeInputControllerFamily.Unknown;
+                case 16:
+                    return EqualsIgnoreCase(interactionProfilePath, "index_controller")
+                        ? NativeInputControllerFamily.ValveIndex
+                        : NativeInputControllerFamily.Unknown;
+                case 17:
+                    return EqualsIgnoreCase(interactionProfilePath, "simple_controller")
+                        ? NativeInputControllerFamily.GenericOpenXr
+                        : NativeInputControllerFamily.Unknown;
+                case 18:
+                    return EqualsIgnoreCase(interactionProfilePath, "hpmotioncontroller")
+                        ? NativeInputControllerFamily.WindowsMixedReality
+                        : NativeInputControllerFamily.Unknown;
+                case 21:
+                    return EqualsIgnoreCase(interactionProfilePath, "windows_mixed_reality")
+                        ? NativeInputControllerFamily.WindowsMixedReality
+                        : NativeInputControllerFamily.Unknown;
+                case 41:
+                    return EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/htc/vive_controller")
+                        ? NativeInputControllerFamily.ViveWand
+                        : NativeInputControllerFamily.Unknown;
+                case 43:
+                    return EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/khr/simple_controller")
+                        ? NativeInputControllerFamily.GenericOpenXr
+                        : NativeInputControllerFamily.Unknown;
+                case 44:
+                    return EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/valve/index_controller")
+                        ? NativeInputControllerFamily.ValveIndex
+                        : NativeInputControllerFamily.Unknown;
+                case 45:
+                    return EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/oculus/touch_controller")
+                        ? NativeInputControllerFamily.MetaTouch
+                        : NativeInputControllerFamily.Unknown;
+                case 47:
+                    return EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/meta/touch_pro_controller")
+                        ? NativeInputControllerFamily.MetaTouch
+                        : NativeInputControllerFamily.Unknown;
+                case 48:
+                    return EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/meta/touch_controller_plus")
+                        ? NativeInputControllerFamily.MetaTouch
+                        : NativeInputControllerFamily.Unknown;
+                case 49:
+                    if (EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/microsoft/motion_controller") ||
+                        EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/hp/mixed_reality_controller"))
+                    {
+                        return NativeInputControllerFamily.WindowsMixedReality;
+                    }
+                    return NativeInputControllerFamily.Unknown;
+                case 51:
+                    return EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/facebook/touch_controller_pro")
+                        ? NativeInputControllerFamily.MetaTouch
+                        : NativeInputControllerFamily.Unknown;
+                default:
+                    return NativeInputControllerFamily.Unknown;
             }
-
-            if (EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/valve/index_controller") ||
-                EqualsIgnoreCase(interactionProfilePath, "knuckles") ||
-                EqualsIgnoreCase(interactionProfilePath, "index_controller"))
-            {
-                return NativeInputControllerFamily.ValveIndex;
-            }
-
-            if (EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/htc/vive_controller") ||
-                EqualsIgnoreCase(interactionProfilePath, "vive_controller") ||
-                EqualsIgnoreCase(interactionProfilePath, "vive_wand"))
-            {
-                return NativeInputControllerFamily.ViveWand;
-            }
-
-            if (EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/microsoft/motion_controller") ||
-                EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/hp/mixed_reality_controller") ||
-                EqualsIgnoreCase(interactionProfilePath, "hpmotioncontroller") ||
-                EqualsIgnoreCase(interactionProfilePath, "windows_mixed_reality"))
-            {
-                return NativeInputControllerFamily.WindowsMixedReality;
-            }
-
-            if (EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/khr/simple_controller") ||
-                EqualsIgnoreCase(interactionProfilePath, "simple_controller") ||
-                EqualsIgnoreCase(interactionProfilePath, "generic_openxr"))
-            {
-                return NativeInputControllerFamily.GenericOpenXr;
-            }
-
-            return NativeInputControllerFamily.Unknown;
         }
 
         public static bool ValidateSpec(ref NativeInputControllerProfileSpec spec)
@@ -205,8 +238,11 @@ namespace Ugevr
 
         public bool TryGetSpec(NativeInputControllerFamily family, out NativeInputControllerProfileSpec spec)
         {
-            spec = default(NativeInputControllerProfileSpec);
-            if (!enabled) return false;
+            if (!enabled)
+            {
+                spec = default(NativeInputControllerProfileSpec);
+                return false;
+            }
 
             diagnostics.LookupsRequested++;
             switch (family)
@@ -232,6 +268,7 @@ namespace Ugevr
                     diagnostics.LookupsSucceeded++;
                     return true;
                 default:
+                    spec = default(NativeInputControllerProfileSpec);
                     diagnostics.UnknownProfilesRejected++;
                     return false;
             }
@@ -239,8 +276,11 @@ namespace Ugevr
 
         public bool TryResolveByPath(string interactionProfilePath, out NativeInputControllerProfileSpec spec)
         {
-            spec = default(NativeInputControllerProfileSpec);
-            if (!enabled) return false;
+            if (!enabled)
+            {
+                spec = default(NativeInputControllerProfileSpec);
+                return false;
+            }
 
             NativeInputControllerFamily family = ClassifyInteractionProfilePath(interactionProfilePath);
             return TryGetSpec(family, out spec);
@@ -251,16 +291,24 @@ namespace Ugevr
             NativeInputMountHand hand,
             out NativeInputWeaponMountConfig config)
         {
-            config = default(NativeInputWeaponMountConfig);
-            if (!enabled) return false;
+            if (!enabled)
+            {
+                config = default(NativeInputWeaponMountConfig);
+                return false;
+            }
             if (!IsValidHand(hand))
             {
+                config = default(NativeInputWeaponMountConfig);
                 diagnostics.InvalidArgsRejected++;
                 return false;
             }
 
             NativeInputControllerProfileSpec spec;
-            if (!TryGetSpec(family, out spec)) return false;
+            if (!TryGetSpec(family, out spec))
+            {
+                config = default(NativeInputWeaponMountConfig);
+                return false;
+            }
 
             config = hand == NativeInputMountHand.Left
                 ? NativeInputWeaponMountConfig.DefaultLeftHand()
@@ -275,8 +323,11 @@ namespace Ugevr
             NativeInputMountHand hand,
             out NativeInputWeaponMountConfig config)
         {
-            config = default(NativeInputWeaponMountConfig);
-            if (!enabled) return false;
+            if (!enabled)
+            {
+                config = default(NativeInputWeaponMountConfig);
+                return false;
+            }
             return TryCreateWeaponMountConfig(ClassifyInteractionProfilePath(interactionProfilePath), hand, out config);
         }
 
@@ -285,16 +336,24 @@ namespace Ugevr
             NativeInputMountHand hand,
             out NativeInputPointerRayConfig config)
         {
-            config = default(NativeInputPointerRayConfig);
-            if (!enabled) return false;
+            if (!enabled)
+            {
+                config = default(NativeInputPointerRayConfig);
+                return false;
+            }
             if (!IsValidHand(hand))
             {
+                config = default(NativeInputPointerRayConfig);
                 diagnostics.InvalidArgsRejected++;
                 return false;
             }
 
             NativeInputControllerProfileSpec spec;
-            if (!TryGetSpec(family, out spec)) return false;
+            if (!TryGetSpec(family, out spec))
+            {
+                config = default(NativeInputPointerRayConfig);
+                return false;
+            }
 
             config = hand == NativeInputMountHand.Left
                 ? NativeInputPointerRayConfig.DefaultLeftHand()
@@ -311,8 +370,11 @@ namespace Ugevr
             NativeInputMountHand hand,
             out NativeInputPointerRayConfig config)
         {
-            config = default(NativeInputPointerRayConfig);
-            if (!enabled) return false;
+            if (!enabled)
+            {
+                config = default(NativeInputPointerRayConfig);
+                return false;
+            }
             return TryCreatePointerRayConfig(ClassifyInteractionProfilePath(interactionProfilePath), hand, out config);
         }
 
@@ -321,16 +383,24 @@ namespace Ugevr
             NativeInputTurnMode turnMode,
             out NativeInputLocomotionComfortConfig config)
         {
-            config = default(NativeInputLocomotionComfortConfig);
-            if (!enabled) return false;
+            if (!enabled)
+            {
+                config = default(NativeInputLocomotionComfortConfig);
+                return false;
+            }
             if (!IsValidTurnMode(turnMode))
             {
+                config = default(NativeInputLocomotionComfortConfig);
                 diagnostics.InvalidArgsRejected++;
                 return false;
             }
 
             NativeInputControllerProfileSpec spec;
-            if (!TryGetSpec(family, out spec)) return false;
+            if (!TryGetSpec(family, out spec))
+            {
+                config = default(NativeInputLocomotionComfortConfig);
+                return false;
+            }
 
             config = turnMode == NativeInputTurnMode.Smooth
                 ? NativeInputLocomotionComfortConfig.DefaultSmoothTurn()
@@ -348,8 +418,11 @@ namespace Ugevr
             NativeInputTurnMode turnMode,
             out NativeInputLocomotionComfortConfig config)
         {
-            config = default(NativeInputLocomotionComfortConfig);
-            if (!enabled) return false;
+            if (!enabled)
+            {
+                config = default(NativeInputLocomotionComfortConfig);
+                return false;
+            }
             return TryCreateComfortConfig(ClassifyInteractionProfilePath(interactionProfilePath), turnMode, out config);
         }
 
@@ -365,14 +438,13 @@ namespace Ugevr
 
         private static bool IsValidTurnMode(NativeInputTurnMode turnMode)
         {
-            return turnMode == NativeInputTurnMode.Off ||
-                   turnMode == NativeInputTurnMode.Snap ||
-                   turnMode == NativeInputTurnMode.Smooth;
+            return (uint)turnMode <= (uint)NativeInputTurnMode.Smooth;
         }
 
         private static bool IsFiniteInRange(float value, float min, float max)
         {
-            return !float.IsNaN(value) && !float.IsInfinity(value) && value >= min && value <= max;
+            // Ordered comparisons against finite bounds reject NaN and +/-Infinity.
+            return value >= min && value <= max;
         }
 
         private static NativeInputQuat PitchDegreesUnit(double degrees)
