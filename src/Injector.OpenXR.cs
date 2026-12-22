@@ -12,6 +12,7 @@ public partial class Injector
     internal ISixDofPoseSource OpenXrSixDofPoseFeed { get; set; }
     OpenXrDepthMotionRuntimeHost openXrDepthHost;
     D3D12FoveatedVrsRuntimeHost openXrVrsHost;
+    SrpVrsPolicyWiring openXrVrsPolicyWiring;
     bool openXRRequested, pumpingXR, stopXR, drainingXR, restartedXR;
     static OpenXRBuiltInOwner retainedXR;
     partial void SelectPairedActions(string loader);
@@ -50,6 +51,7 @@ public partial class Injector
             InitializeOpenXrNativeInputHost();
             InitializeOpenXrDepthMotionHost();
             InitializeOpenXrVrsHost();
+            InitializeOpenXrVrsPolicyWiring();
             StartOpenXRPoseHost();
             Logger.LogInfo("OpenXR Built-in D3D11 selected. Automatic desktop camera, one unit per metre.");
         }
@@ -107,16 +109,29 @@ public partial class Injector
                 var camera = SelectCamera();
                 try
                 {
+                    if (!stopXR && openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.BeginStereoFrameWork();
                     var pass = openXR.Pump(camera);
                     if (!stopXR) DeliverPairedActions(pass);
                     if (!stopXR) TickOpenXrNativeInputHost();
                     if (!stopXR && openXrDepthHost != null) openXrDepthHost.Tick();
+                    if (!stopXR && openXrVrsPolicyWiring != null)
+                    {
+                        if (pass == OpenXRD3D11Scheduler.Pass.Submitted)
+                            openXrVrsPolicyWiring.CompleteStereoFrameWork();
+                        else
+                            openXrVrsPolicyWiring.CancelStereoFrameWork();
+                        openXrVrsPolicyWiring.Tick();
+                    }
                     if (!stopXR && openXrVrsHost != null) openXrVrsHost.Tick();
                     if (pass == OpenXRD3D11Scheduler.Pass.Submitted && !stopXR)
                         PublishOpenXRPose();
                     return;
                 }
-                catch (OpenXRD3D11Scheduler.HostFailed failure) { status = failure.Snapshot; }
+                catch (OpenXRD3D11Scheduler.HostFailed failure)
+                {
+                    if (openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.CancelStereoFrameWork();
+                    status = failure.Snapshot;
+                }
             }
             ReplaceOpenXR(status);
         }
@@ -149,6 +164,7 @@ public partial class Injector
         StartPairedActions();
         InitializeOpenXrDepthMotionHost();
         InitializeOpenXrVrsHost();
+        InitializeOpenXrVrsPolicyWiring();
         StartOpenXRPoseHost();
     }
 
@@ -319,8 +335,29 @@ public partial class Injector
             msg => Logger.LogWarning(msg));
     }
 
+    void InitializeOpenXrVrsPolicyWiring()
+    {
+        if (openXrVrsPolicyWiring != null) return;
+        if (!SrpVrsPolicyWiring.IsEnvOptInEnabled()) return;
+        openXrVrsPolicyWiring = SrpVrsPolicyWiring.TryCreate(
+            true,
+            srpCoordinator,
+            openXrVrsHost,
+            "openxr",
+            msg => Logger.LogInfo(msg),
+            msg => Logger.LogWarning(msg));
+    }
+
+    void ShutdownOpenXrVrsPolicyWiring()
+    {
+        if (openXrVrsPolicyWiring == null) return;
+        openXrVrsPolicyWiring.Dispose();
+        openXrVrsPolicyWiring = null;
+    }
+
     void ShutdownOpenXrVrsHost(string reason)
     {
+        ShutdownOpenXrVrsPolicyWiring();
         if (openXrVrsHost == null) return;
         if (openXrVrsHost.TryShutdown(reason) || !openXrVrsHost.Draining)
         {

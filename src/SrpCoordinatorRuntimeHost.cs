@@ -531,6 +531,10 @@ namespace Ugevr
         public int LastRecommendedMaxMsaaSamples =>
             qualityPresetController != null && Active ? qualityPresetController.GetRecommendation().MaxMsaaSamples : 1;
         public SrpStereoFoveationPolicyAdapter FoveationPolicyAdapter => foveationPolicyAdapter;
+        public SrpStereoFoveationDecision CurrentFoveationDecision =>
+            foveationPolicyAdapter != null && Active
+                ? foveationPolicyAdapter.GetCurrentDecision()
+                : default(SrpStereoFoveationDecision);
         public SrpFoveationTier LastFoveationTier =>
             foveationPolicyAdapter != null && Active ? foveationPolicyAdapter.ActiveTier : SrpFoveationTier.Disabled;
         public SrpFoveationAggressiveness LastFoveationAggressiveness =>
