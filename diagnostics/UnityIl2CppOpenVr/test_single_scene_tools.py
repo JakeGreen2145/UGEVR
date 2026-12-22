@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import scene_capture
 import single_scene
+from diagnostics.Unity6OpenVRFixture.verify_association import IL2CPP_PAYLOAD
 
 
 class SceneProfileTest(unittest.TestCase):
@@ -57,10 +58,25 @@ class SceneProfileTest(unittest.TestCase):
             launch["runtimeApi"] = dict(path=str(api), sha256="a" * 64)
         packet = dict(fixtureExecutableName=exe, fixtureAppKey=app_key, checkedCore={
             "client": dict(path=str(runtime / "bin/vrclient_x64.dll"), sha256="a" * 64)})
-        if profile == "mono-d3d12":
+        if profile in single_scene.D3D12_SCENE_PROFILES:
             packet["proposedSceneApi"] = launch["runtimeApi"]
+        association = dict(observer=dict(path="X:/stage/ObserverHandoff.exe", sha256="a" * 64),
+                           adapterLuid="0" * 15 + "1", controllerSha256="a" * 64, handoffSha256="a" * 64,
+                           projection="X:/stage/projection.json", projectionSha256="a" * 64)
+        inputs = dict(offlineObserver=association["observer"], scriptingBackend="IL2CPP",
+                      executeMethod="BuildFixture.BuildIl2Cpp")
+        if profile == "il2cpp-d3d12":
+            launch.update(association=association, buildInputs="X:/project/build-inputs.json",
+                          buildInputsSha256="a" * 64)
+            manifest.update(dict.fromkeys(IL2CPP_PAYLOAD, "a" * 64))
+        projection = dict(width=32, height=32, formats={}, projected={})
+
+        def read_pin(path, _):
+            return inputs if path.name == "build-inputs.json" else projection
+
         with patch.object(single_scene, "exact_x", side_effect=Path), patch.object(
-                single_scene, "file_sha", return_value="a" * 64):
+                single_scene, "file_sha", return_value="a" * 64), patch.object(
+                single_scene, "read_pin", side_effect=read_pin):
             scene, modules = single_scene.validate_scene(packet, runtime, launch, player, audit, manifest)
             self.assertEqual(scene["playerArgv"], launch["playerArgv"])
             self.assertEqual(modules["openvr_api.dll"][0], api)
@@ -70,14 +86,31 @@ class SceneProfileTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "literal argv"):
                 sibling = dict(launch, playerArgv=[*launch["playerArgv"], "-ugevr-background"])
                 single_scene.validate_scene(packet, runtime, sibling, player, audit, manifest)
-            if profile == "mono-d3d12":
+            if profile in single_scene.D3D12_SCENE_PROFILES:
                 with self.assertRaisesRegex(RuntimeError, "absolute approved"):
                     single_scene.validate_scene(packet, runtime, launch, player, audit,
                                                 dict(manifest, **{"rogue/openvr_api.dll": "a" * 64}))
+            if profile == "il2cpp-d3d12":
+                self.assertEqual(modules["gameassembly.dll"], (player.parent / IL2CPP_PAYLOAD[0], "a" * 64))
+                self.assertEqual(scene["association"]["projection"], projection)
+                for name in IL2CPP_PAYLOAD:
+                    missing = {key: digest for key, digest in manifest.items() if key != name}
+                    with self.subTest(missing=name), self.assertRaisesRegex(RuntimeError, "sealed AOT payload"):
+                        single_scene.validate_scene(packet, runtime, launch, player, audit, missing)
+                unauthenticated = {k: v for k, v in launch.items() if k != "association"}
+                with self.assertRaisesRegex(RuntimeError, "independent association"):
+                    single_scene.validate_scene(packet, runtime, unauthenticated, player, audit, manifest)
+                with self.assertRaisesRegex(RuntimeError, "Mono Scene profile"):
+                    single_scene.validate_scene(packet, runtime, dict(launch, sceneProfile="mono-d3d12"),
+                                                player, audit, manifest)
+                inputs["executeMethod"] = "BuildFixture.Build"
+                with self.assertRaisesRegex(RuntimeError, "explicit AOT stage"):
+                    single_scene.validate_scene(packet, runtime, launch, player, audit, manifest)
 
     def test_d3d11_and_d3d12_keep_different_loaders(self):
         self.check_profile("il2cpp-d3d11")
         self.check_profile("mono-d3d12")
+        self.check_profile("il2cpp-d3d12")
 
 
 class BuildBindingTest(unittest.TestCase):
@@ -106,6 +139,13 @@ class BuildBindingTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "natural completion"):
                 conflicting = dict(packet, editor=dict(editor, naturalDrainSeconds=1))
                 single_scene.validate_build(launch, conflicting, job, package, player)
+            aot = dict(launch, sceneProfile="il2cpp-d3d12")
+            with self.assertRaisesRegex(RuntimeError, "Null batch mode"):
+                single_scene.validate_build(aot, packet, job, package, player)
+            argv = [editor["argv"][0], "-batchmode", "-nographics", "-executeMethod",
+                    "BuildFixture.BuildIl2Cpp", *editor["argv"][1:]]
+            single_scene.validate_build(aot, dict(packet, editor=dict(editor, argv=argv)),
+                                        dict(job, argv=argv), package, player)
 
 
 class CapturePolicyTest(unittest.TestCase):

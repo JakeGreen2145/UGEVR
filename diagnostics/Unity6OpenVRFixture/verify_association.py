@@ -2,7 +2,7 @@
 import argparse
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import struct
 
@@ -23,6 +23,7 @@ def process(value):
 PROCESSES = ("scene", "observer", "broker", "compositor")
 HANDOFF_FIELDS = {"nonce", "brokerNonceSha256", "adapterLuid", "submitSha256", *PROCESSES}
 OBSERVER_REPLY = struct.Struct("<Q6I11Q2I32s24s2I64s")
+IL2CPP_PAYLOAD = ("GameAssembly.dll", "D3D12OpenVRFixture_Data/il2cpp_data/Metadata/global-metadata.dat")
 
 
 def observer_eye_layout(data):
@@ -84,11 +85,13 @@ def _submit(record, scene, generation, frame, revision):
         raise ValueError("sentinel submit differs from the original Scene or ordered frame")
 
 
-def replay(root, pins, *, live=False):
+def replay(root, pins, *, live=False, require_il2cpp=False):
     """Check the sealed native and supervisor originals before enabling live qualification."""
     root = Path(root)
     if type(pins) is not dict or type(live) is not bool:
         raise ValueError("expected external receipt pins")
+    if require_il2cpp and (not live or "package.json" not in pins):
+        raise ValueError("IL2CPP qualification requires a pinned live AOT package")
 
     def artifact(name, maximum=8192):
         digest = pins.get(name)
@@ -202,10 +205,26 @@ def replay(root, pins, *, live=False):
             not valid_hex(modules[name].get("sha256"), 64) or modules[name] != player_modules.get(name) for name in modules
         ):
             raise ValueError("Background and Scene loaded different runtime images")
-    return dict(associationReplayPassed=True, sentinelReplayPassed=True, queueCopyReplayPassed=True, scoredPresent=key["present"],
+        if "package.json" in pins:
+            package = json.loads(artifact("package.json", 8 << 20), object_pairs_hook=_fields)
+            manifest = package.get("player", {})
+            assembly = player_modules.get("gameassembly.dll")
+            player_image = PureWindowsPath(player_job["root_image"])
+            if (package.get("sourceDirty") is not False or not isinstance(manifest, dict)
+                    or not all(valid_hex(manifest.get(name), 64) for name in IL2CPP_PAYLOAD)
+                    or not player_image.is_absolute() or player_image.name != "D3D12OpenVRFixture.exe"
+                    or not isinstance(assembly, dict) or set(assembly) != {"path", "sha256"}
+                    or not isinstance(assembly["path"], str)
+                    or PureWindowsPath(assembly["path"]) != player_image.with_name(IL2CPP_PAYLOAD[0])
+                    or assembly["sha256"] != manifest[IL2CPP_PAYLOAD[0]]):
+                raise ValueError("live IL2CPP module does not match the original AOT package")
+    verdict = dict(associationReplayPassed=True, sentinelReplayPassed=True, queueCopyReplayPassed=True, scoredPresent=key["present"],
                 sentinelPresent=sentinel["key"]["present"], independentAssociation=live, consumerRetired=False,
                 appQueueCopyRetired=live, compositorRingOverwrittenAndMirrored=live, matrixQualified=live,
                 compositorResourceReleaseFence="notSupportedByStockOpenVR")
+    if live and "package.json" in pins:
+        verdict["scriptingBackend"] = "IL2CPP"
+    return verdict
 
 
 if __name__ == "__main__":
@@ -213,8 +232,10 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("pins", type=Path, help="Independently supplied receipt digests")
     parser.add_argument("--live-replay", action="store_true", help="Require original native replies and live Job custody")
+    parser.add_argument("--require-il2cpp", action="store_true", help="Also require original IL2CPP package and loaded module")
     args = parser.parse_args()
     try:
-        print(json.dumps(replay(args.root, json.loads(file_bytes(args.pins, 32768), object_pairs_hook=_fields), live=args.live_replay)))
+        pins = json.loads(file_bytes(args.pins, 32768), object_pairs_hook=_fields)
+        print(json.dumps(replay(args.root, pins, live=args.live_replay, require_il2cpp=args.require_il2cpp)))
     except (OSError, ValueError) as error:
         parser.error(str(error))

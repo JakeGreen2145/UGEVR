@@ -9,6 +9,9 @@ using Scheduler = Ugevr.UnityD3D12Scheduler;
 
 public sealed class FixtureEntry : MonoBehaviour
 {
+    [SerializeField] bool builtForIl2Cpp;
+    public void ConfigureBackend(bool il2cpp) { builtForIl2Cpp = il2cpp; }
+
     bool finished, pattern;
     Stopwatch deadline;
     string evidence;
@@ -36,11 +39,13 @@ public sealed class FixtureEntry : MonoBehaviour
                 return;
             }
             if (Application.unityVersion != "6000.0.64f1" || Application.isEditor || IntPtr.Size != 8 ||
-                Type.GetType("Mono.Runtime") == null || Application.platform != RuntimePlatform.WindowsPlayer ||
+                (Type.GetType("Mono.Runtime") != null) == builtForIl2Cpp ||
+                Application.platform != RuntimePlatform.WindowsPlayer ||
                 GraphicsSettings.currentRenderPipeline != null ||
                 SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12)
             {
-                End("REFUSED expected Unity 6000.0.64f1 Mono Built-in D3D12 Windows player", 2);
+                var backend = builtForIl2Cpp ? "IL2CPP" : "Mono";
+                End("REFUSED expected Unity 6000.0.64f1 " + backend + " Built-in D3D12 Windows player", 2);
                 return;
             }
 #if UGEVR_FIXTURE_SCENE

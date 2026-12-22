@@ -26,12 +26,12 @@ packet, original build Job, editor log, and stage inputs. The package uses
 directory and limits. The scope and freshly named evidence directory are
 separate. `TEMP` and `TMP` must resolve to existing directories on X.
 
-Select `il2cpp-d3d11` or `mono-d3d12` in `sceneProfile`. Supply the literal
+Select `il2cpp-d3d11`, `mono-d3d12` or `il2cpp-d3d12` in `sceneProfile`. Supply the literal
 `playerArgv`, a 32-hex `nonce`, and matching `appKey`. The runtime packet also
 binds the executable name and expected generated AppKey. D3D11 uses the API
 DLL from the sealed player. D3D12 uses the exact API DLL inside the private
 runtime, with identical `runtimeApi` and `proposedSceneApi` pins in the
-activation and runtime packet. Both profiles require the exact bridge and
+activation and runtime packet. All profiles require the exact bridge and
 private runtime client module observations.
 
 Before player creation the supervisor checks sole unityvrtest admission in
@@ -39,7 +39,38 @@ the original live server log and retains the monitor, server and compositor
 process identities. Keep the original jobs and process handles through
 graceful shutdown. A launch packet or static offline check establishes no
 live association. The final log must join the actual Scene PID, executable
-path and AppKey. This contract has no Background client.
+path and AppKey. D3D12 association uses a separate authenticated Background
+client. The IL2CPP D3D12 profile always requires that client.
+
+## Prepare the IL2CPP D3D12 fixture
+
+Stage with `diagnostics/Unity6OpenVRFixture/Prepare.ps1 -Geometry -Scene
+-OfflineHandoff -Il2Cpp -Root <fresh-X-project> -Editor <private-editor>`.
+The editor must have Unity 6000.0.64f1 and the Win64 IL2CPP module. Use the
+reviewed private Roslyn shutdown helper, X-drive scratch and the passive
+owned build Job. Execute `BuildFixture.BuildIl2Cpp` with `-batchmode`,
+`-nographics` and `-buildTarget Win64`. Preserve `scriptingBackend` and
+`executeMethod` from the stage receipt if repacking managed inputs.
+
+Seal the complete Player inventory with both `GameAssembly.dll` and
+`D3D12OpenVRFixture_Data/il2cpp_data/Metadata/global-metadata.dat`. The
+executable stays `D3D12OpenVRFixture.exe` so it uses the same exact
+`system.generated.d3d12openvrfixture.exe` admission in the native Scene client.
+The supervisor checks the loaded `GameAssembly.dll` path and hash in the
+original Scene process, then pins the package and module observations for
+replay. Use the original activation and Job receipts for this specific build.
+
+After the live Jobs drain, replay before running the compound compactor:
+
+```powershell
+python -B -m diagnostics.Unity6OpenVRFixture.verify_association $audit $pins --live-replay --require-il2cpp
+```
+
+The verdict requires independent same-present tags and HUD, app-queue copy
+retirement, and compositor sentinel progress. The original package and
+loaded module are additional requirements for `scriptingBackend="IL2CPP"`.
+Stock OpenVR still reports `consumerRetired=false`. See [the evidence
+definition](../../docs/adr/0006-openvr-d3d12-association-and-retirement.md).
 
 ## Capture custody
 
