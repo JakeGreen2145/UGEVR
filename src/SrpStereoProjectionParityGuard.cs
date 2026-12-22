@@ -305,7 +305,8 @@ namespace Ugevr
             if (!config.Enabled)
                 return DisabledResult();
 
-            if (leftEyeCamera == null || rightEyeCamera == null)
+            if (ReferenceEquals(leftEyeCamera, null) || ReferenceEquals(rightEyeCamera, null) ||
+                leftEyeCamera == null || rightEyeCamera == null)
             {
                 ++totalChecks;
                 ++invalidCameraCount;
@@ -334,7 +335,8 @@ namespace Ugevr
             {
                 Transform leftTr = leftEyeCamera.transform;
                 Transform rightTr = rightEyeCamera.transform;
-                if (leftTr == null || rightTr == null)
+                if (ReferenceEquals(leftTr, null) || ReferenceEquals(rightTr, null) ||
+                    leftTr == null || rightTr == null)
                 {
                     ++totalChecks;
                     ++invalidCameraCount;
@@ -350,33 +352,36 @@ namespace Ugevr
                         false);
                 }
 
-                return ValidateMatrices(
-                    leftProj,
-                    rightProj,
-                    leftView,
-                    rightView,
+                Vector3 leftPos = leftTr.position;
+                Vector3 rightPos = rightTr.position;
+                return ValidateMatricesCore(
+                    in leftProj,
+                    in rightProj,
+                    in leftView,
+                    in rightView,
                     leftNear,
                     leftFar,
                     rightNear,
                     rightFar,
                     true,
-                    leftTr.position,
-                    rightTr.position,
+                    in leftPos,
+                    in rightPos,
                     worldUnitsPerMeter);
             }
 
-            return ValidateMatrices(
-                leftProj,
-                rightProj,
-                leftView,
-                rightView,
+            Vector3 zeroPos = default(Vector3);
+            return ValidateMatricesCore(
+                in leftProj,
+                in rightProj,
+                in leftView,
+                in rightView,
                 leftNear,
                 leftFar,
                 rightNear,
                 rightFar,
                 false,
-                default(Vector3),
-                default(Vector3),
+                in zeroPos,
+                in zeroPos,
                 1.0f);
         }
 
@@ -396,6 +401,35 @@ namespace Ugevr
             Vector3 rightEyeWorldPosition = default(Vector3),
             float worldUnitsPerMeter = 1.0f)
         {
+            return ValidateMatricesCore(
+                in leftProjection,
+                in rightProjection,
+                in leftView,
+                in rightView,
+                leftNearClip,
+                leftFarClip,
+                rightNearClip,
+                rightFarClip,
+                hasEyePositions,
+                in leftEyeWorldPosition,
+                in rightEyeWorldPosition,
+                worldUnitsPerMeter);
+        }
+
+        SrpStereoProjectionParityResult ValidateMatricesCore(
+            in Matrix4x4 leftProjection,
+            in Matrix4x4 rightProjection,
+            in Matrix4x4 leftView,
+            in Matrix4x4 rightView,
+            float leftNearClip,
+            float leftFarClip,
+            float rightNearClip,
+            float rightFarClip,
+            bool hasEyePositions,
+            in Vector3 leftEyeWorldPosition,
+            in Vector3 rightEyeWorldPosition,
+            float worldUnitsPerMeter)
+        {
             if (!config.Enabled)
                 return DisabledResult();
 
@@ -403,13 +437,15 @@ namespace Ugevr
 
             SrpStereoProjectionParityFlags flags = SrpStereoProjectionParityFlags.None;
 
-            bool leftProjFinite = IsMatrixFinite(in leftProjection);
-            bool rightProjFinite = IsMatrixFinite(in rightProjection);
+            bool leftProjFinite = TryComputeFiniteDeterminant4x4(
+                in leftProjection, out float leftFocalX, out float leftFocalY, out double leftProjDet);
+            bool rightProjFinite = TryComputeFiniteDeterminant4x4(
+                in rightProjection, out float rightFocalX, out float rightFocalY, out double rightProjDet);
             if (!leftProjFinite || !rightProjFinite)
                 flags |= SrpStereoProjectionParityFlags.NonFiniteProjectionMatrix;
 
-            bool leftViewFinite = IsMatrixFinite(in leftView);
-            bool rightViewFinite = IsMatrixFinite(in rightView);
+            bool leftViewFinite = TryComputeFiniteDeterminant4x4(in leftView, out double leftViewDet);
+            bool rightViewFinite = TryComputeFiniteDeterminant4x4(in rightView, out double rightViewDet);
             if (!leftViewFinite || !rightViewFinite)
                 flags |= SrpStereoProjectionParityFlags.NonFiniteViewMatrix;
 
@@ -428,18 +464,11 @@ namespace Ugevr
                 flags |= SrpStereoProjectionParityFlags.ClipPlaneMismatch;
             }
 
-            float leftFocalX = leftProjection[0, 0];
-            float leftFocalY = leftProjection[1, 1];
-            float rightFocalX = rightProjection[0, 0];
-            float rightFocalY = rightProjection[1, 1];
-
             if (leftProjFinite && rightProjFinite)
             {
                 if (leftFocalX <= 0f || leftFocalY <= 0f || rightFocalX <= 0f || rightFocalY <= 0f)
                     flags |= SrpStereoProjectionParityFlags.InvalidFocalScale;
 
-                double leftProjDet = ComputeDeterminant4x4(in leftProjection);
-                double rightProjDet = ComputeDeterminant4x4(in rightProjection);
                 if (double.IsNaN(leftProjDet) || double.IsInfinity(leftProjDet) ||
                     double.IsNaN(rightProjDet) || double.IsInfinity(rightProjDet) ||
                     Math.Abs(leftProjDet) < config.MinDeterminantAbs ||
@@ -451,8 +480,6 @@ namespace Ugevr
 
             if (leftViewFinite && rightViewFinite)
             {
-                double leftViewDet = ComputeDeterminant4x4(in leftView);
-                double rightViewDet = ComputeDeterminant4x4(in rightView);
                 if (double.IsNaN(leftViewDet) || double.IsInfinity(leftViewDet) ||
                     double.IsNaN(rightViewDet) || double.IsInfinity(rightViewDet) ||
                     Math.Abs(leftViewDet) < config.MinDeterminantAbs ||
@@ -466,8 +493,8 @@ namespace Ugevr
             if (hasEyePositions)
             {
                 if (!IsFinitePositive(worldUnitsPerMeter) ||
-                    !IsVectorFinite(leftEyeWorldPosition) ||
-                    !IsVectorFinite(rightEyeWorldPosition))
+                    !IsVectorFinite(in leftEyeWorldPosition) ||
+                    !IsVectorFinite(in rightEyeWorldPosition))
                 {
                     baselineMeters = float.NaN;
                     flags |= SrpStereoProjectionParityFlags.InvalidBaselineDistance;
@@ -477,7 +504,8 @@ namespace Ugevr
                     double dx = (double)rightEyeWorldPosition.x - leftEyeWorldPosition.x;
                     double dy = (double)rightEyeWorldPosition.y - leftEyeWorldPosition.y;
                     double dz = (double)rightEyeWorldPosition.z - leftEyeWorldPosition.z;
-                    double distMeters = Math.Sqrt(dx * dx + dy * dy + dz * dz) / worldUnitsPerMeter;
+                    double dist = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                    double distMeters = worldUnitsPerMeter == 1.0f ? dist : dist / worldUnitsPerMeter;
                     baselineMeters = (float)distMeters;
                     if (double.IsNaN(distMeters) || double.IsInfinity(distMeters) ||
                         baselineMeters < config.MinBaselineMeters ||
@@ -551,36 +579,53 @@ namespace Ugevr
 
         static bool IsFinitePositive(float v)
         {
-            return !float.IsNaN(v) && !float.IsInfinity(v) && v > 0f;
+            return v > 0f && !float.IsInfinity(v);
         }
 
-        static bool IsVectorFinite(Vector3 v)
+        static bool IsVectorFinite(in Vector3 v)
         {
-            return !float.IsNaN(v.x) && !float.IsInfinity(v.x) &&
-                   !float.IsNaN(v.y) && !float.IsInfinity(v.y) &&
-                   !float.IsNaN(v.z) && !float.IsInfinity(v.z);
+            return (v.x - v.x) == 0f &&
+                   (v.y - v.y) == 0f &&
+                   (v.z - v.z) == 0f;
         }
 
-        static bool IsMatrixFinite(in Matrix4x4 m)
+        static bool TryComputeFiniteDeterminant4x4(in Matrix4x4 m, out double determinant)
         {
-            for (int r = 0; r < 4; ++r)
+            return TryComputeFiniteDeterminant4x4(in m, out _, out _, out determinant);
+        }
+
+        // Single-pass flat-indexed finiteness check + 4x4 determinant.
+        // Always writes focalX = m[0,0] (m[0]) and focalY = m[1,1] (m[5]) so result fields match
+        // even when a matrix is non-finite. Column-major layout: m[row, col] == m[row + 4 * col].
+        static bool TryComputeFiniteDeterminant4x4(
+            in Matrix4x4 m,
+            out float focalX,
+            out float focalY,
+            out double determinant)
+        {
+            float f00 = m[0];
+            float f11 = m[5];
+            focalX = f00;
+            focalY = f11;
+
+            float f10 = m[1], f20 = m[2], f30 = m[3];
+            float f01 = m[4], f21 = m[6], f31 = m[7];
+            float f02 = m[8], f12 = m[9], f22 = m[10], f32 = m[11];
+            float f03 = m[12], f13 = m[13], f23 = m[14], f33 = m[15];
+
+            if ((f00 - f00) != 0f || (f10 - f10) != 0f || (f20 - f20) != 0f || (f30 - f30) != 0f ||
+                (f01 - f01) != 0f || (f11 - f11) != 0f || (f21 - f21) != 0f || (f31 - f31) != 0f ||
+                (f02 - f02) != 0f || (f12 - f12) != 0f || (f22 - f22) != 0f || (f32 - f32) != 0f ||
+                (f03 - f03) != 0f || (f13 - f13) != 0f || (f23 - f23) != 0f || (f33 - f33) != 0f)
             {
-                for (int c = 0; c < 4; ++c)
-                {
-                    float v = m[r, c];
-                    if (float.IsNaN(v) || float.IsInfinity(v))
-                        return false;
-                }
+                determinant = 0.0;
+                return false;
             }
-            return true;
-        }
 
-        static double ComputeDeterminant4x4(in Matrix4x4 m)
-        {
-            double m00 = m[0, 0], m01 = m[0, 1], m02 = m[0, 2], m03 = m[0, 3];
-            double m10 = m[1, 0], m11 = m[1, 1], m12 = m[1, 2], m13 = m[1, 3];
-            double m20 = m[2, 0], m21 = m[2, 1], m22 = m[2, 2], m23 = m[2, 3];
-            double m30 = m[3, 0], m31 = m[3, 1], m32 = m[3, 2], m33 = m[3, 3];
+            double m00 = f00, m01 = f01, m02 = f02, m03 = f03;
+            double m10 = f10, m11 = f11, m12 = f12, m13 = f13;
+            double m20 = f20, m21 = f21, m22 = f22, m23 = f23;
+            double m30 = f30, m31 = f31, m32 = f32, m33 = f33;
 
             double s0 = m00 * m11 - m10 * m01;
             double s1 = m00 * m12 - m10 * m02;
@@ -596,7 +641,8 @@ namespace Ugevr
             double c1 = m20 * m32 - m30 * m22;
             double c0 = m20 * m31 - m30 * m21;
 
-            return s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0;
+            determinant = s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0;
+            return true;
         }
     }
 }
