@@ -308,10 +308,14 @@ namespace Ugevr
             IntPtr projectionViews2,
             out OpenXrDepthAttachResult result)
         {
-            result = default(OpenXrDepthAttachResult);
-            if (!sessionMode || backendApi != OpenXrDepthBackendApi.D3D11) return false;
+            if (!sessionMode || backendApi != OpenXrDepthBackendApi.D3D11)
+            {
+                result = default(OpenXrDepthAttachResult);
+                return false;
+            }
             if (!active || draining)
             {
+                result = default(OpenXrDepthAttachResult);
                 if (projectionViews2 != IntPtr.Zero)
                     bridge.TryDetachSessionD3D11Layers(projectionViews2);
                 return false;
@@ -330,10 +334,14 @@ namespace Ugevr
             IntPtr projectionViews2,
             out OpenXrDepthAttachResult result)
         {
-            result = default(OpenXrDepthAttachResult);
-            if (!sessionMode || backendApi != OpenXrDepthBackendApi.D3D12) return false;
+            if (!sessionMode || backendApi != OpenXrDepthBackendApi.D3D12)
+            {
+                result = default(OpenXrDepthAttachResult);
+                return false;
+            }
             if (!active || draining)
             {
+                result = default(OpenXrDepthAttachResult);
                 if (projectionViews2 != IntPtr.Zero)
                     bridge.TryDetachSessionD3D12Layers(projectionViews2);
                 return false;

@@ -87,6 +87,7 @@ namespace Ugevr
         const string UrpAssetTypeName =
             "UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset, Unity.RenderPipelines.Universal.Runtime";
         const float RenderScaleEpsilon = 0.001f;
+        static readonly Func<object> DefaultPipelineAssetProvider = () => GraphicsSettings.currentRenderPipeline;
 
         public struct Scope : IDisposable
         {
@@ -128,6 +129,8 @@ namespace Ugevr
         readonly Type urpAssetType;
         readonly Func<object, float> getUrpRenderScale;
         readonly Func<object> getActivePipelineAsset;
+        readonly bool hasCameraBinding;
+        readonly bool hasRenderScaleBinding;
         Type lastCheckedAssetType;
         bool lastCheckedAssetIsUrp;
 
@@ -146,8 +149,8 @@ namespace Ugevr
         long gameMutatedCount;
         long renderScaleMismatchCount;
 
-        public bool IsCameraBindingValid => getAllowDynamicResolution != null && setAllowDynamicResolution != null;
-        public bool IsRenderScaleBindingValid => urpAssetType != null && getUrpRenderScale != null && getActivePipelineAsset != null;
+        public bool IsCameraBindingValid => hasCameraBinding;
+        public bool IsRenderScaleBindingValid => hasRenderScaleBinding;
         public bool IsInScope => inScope;
         public bool IsSuppressedInScope => inScope && suppressedInScope;
         public long SuppressionsApplied => suppressionsApplied;
@@ -159,7 +162,7 @@ namespace Ugevr
             return new SrpDynamicResolutionGuard(
                 typeof(Camera),
                 urpType,
-                () => GraphicsSettings.currentRenderPipeline);
+                DefaultPipelineAssetProvider);
         }
 
         public SrpDynamicResolutionGuard(
@@ -175,6 +178,9 @@ namespace Ugevr
 
             if (urpAssetType != null && getActivePipelineAsset != null)
                 getUrpRenderScale = BindFloatGetter(urpAssetType, "renderScale");
+
+            hasCameraBinding = getAllowDynamicResolution != null && setAllowDynamicResolution != null;
+            hasRenderScaleBinding = this.urpAssetType != null && getUrpRenderScale != null && this.getActivePipelineAsset != null;
         }
 
         public SrpDynamicResolutionGuard(
@@ -189,6 +195,8 @@ namespace Ugevr
             this.urpAssetType = urpAssetType;
             this.getUrpRenderScale = getUrpRenderScale;
             this.getActivePipelineAsset = getActivePipelineAsset;
+            hasCameraBinding = getAllowDynamicResolution != null && setAllowDynamicResolution != null;
+            hasRenderScaleBinding = urpAssetType != null && getUrpRenderScale != null && getActivePipelineAsset != null;
         }
 
         public void ResetStats()
