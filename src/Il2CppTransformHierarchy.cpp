@@ -209,6 +209,7 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::Initialize(Il2CppRuntimeApi& runti
         return Il2CppRuntimeStatus::MissingExport;
     }
 
+    hasStringsCapability_ = HasCapability(api_->Capabilities(), Il2CppRuntimeCapabilities::Strings);
     initialized_ = true;
     return Il2CppRuntimeStatus::Ok;
 }
@@ -219,6 +220,7 @@ void Il2CppTransformHierarchy::Reset() noexcept {
     gameObjectClass_ = nullptr;
     abiMode_ = Il2CppHierarchyAbiMode::Direct2018To2023;
     initialized_ = false;
+    hasStringsCapability_ = false;
     getParent_ = nullptr;
     getChildCount_ = nullptr;
     getChild_ = nullptr;
@@ -254,6 +256,44 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::ValidateAndResolveTarget(
         }
         if (!transformClass_ || !SafeCheckSubclass(api_->Exports(), handle.managedObject, transformClass_)) {
             return Il2CppRuntimeStatus::NotUnityObject;
+        }
+        *outCallTarget = (abiMode_ == Il2CppHierarchyAbiMode::Marshalled6000)
+            ? nativePtr
+            : static_cast<void*>(handle.managedObject);
+        if (outIdentityKey) *outIdentityKey = nativePtr;
+        return Il2CppRuntimeStatus::Ok;
+    }
+
+    if (abiMode_ == Il2CppHierarchyAbiMode::Marshalled6000 && handle.nativePtr != nullptr) {
+        *outCallTarget = handle.nativePtr;
+        if (outIdentityKey) *outIdentityKey = handle.nativePtr;
+        return Il2CppRuntimeStatus::Ok;
+    }
+
+    return Il2CppRuntimeStatus::InvalidArgument;
+}
+
+Il2CppRuntimeStatus Il2CppTransformHierarchy::ValidateLiveTarget(
+    const Il2CppTransformHandle& handle,
+    void** outCallTarget,
+    void** outIdentityKey) const noexcept {
+    if (!outCallTarget) return Il2CppRuntimeStatus::InvalidArgument;
+    *outCallTarget = nullptr;
+    if (outIdentityKey) *outIdentityKey = nullptr;
+    if (!initialized_ || !api_) return Il2CppRuntimeStatus::NotInitialized;
+    if (handle.IsEmpty()) return Il2CppRuntimeStatus::InvalidArgument;
+
+    if (handle.managedObject != nullptr) {
+        if (handle.nativePtr == nullptr) {
+            return ValidateAndResolveTarget(handle, outCallTarget, outIdentityKey);
+        }
+        void* nativePtr = nullptr;
+        const Il2CppRuntimeStatus ptrStatus = api_->TryReadCachedNativePtr(handle.managedObject, &nativePtr);
+        if (ptrStatus != Il2CppRuntimeStatus::Ok) {
+            return ptrStatus;
+        }
+        if (nativePtr != handle.nativePtr) {
+            return Il2CppRuntimeStatus::DestroyedObject;
         }
         *outCallTarget = (abiMode_ == Il2CppHierarchyAbiMode::Marshalled6000)
             ? nativePtr
@@ -363,7 +403,7 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::ReadNameDirect(
     void* callTarget,
     std::string* outName) const noexcept {
     outName->clear();
-    if (!getObjectName_ || !HasCapability(api_->Capabilities(), Il2CppRuntimeCapabilities::Strings)) {
+    if (!getObjectName_ || !hasStringsCapability_) {
         return Il2CppRuntimeStatus::MissingExport;
     }
 
@@ -398,7 +438,7 @@ void Il2CppTransformHierarchy::ReadAsciiNameFixed(
     size_t outCap) const noexcept {
     if (!outBuf || outCap == 0u) return;
     outBuf[0] = '\0';
-    if (!getObjectName_ || !HasCapability(api_->Capabilities(), Il2CppRuntimeCapabilities::Strings)) {
+    if (!getObjectName_ || !hasStringsCapability_) {
         return;
     }
 
@@ -424,7 +464,7 @@ bool Il2CppTransformHierarchy::MatchesAsciiNameDirect(
     const char* target,
     size_t targetLen,
     bool caseInsensitive) const noexcept {
-    if (!getObjectName_ || !HasCapability(api_->Capabilities(), Il2CppRuntimeCapabilities::Strings)) {
+    if (!getObjectName_ || !hasStringsCapability_) {
         return false;
     }
 
@@ -461,7 +501,7 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::ReadName(
     if (!outName) return Il2CppRuntimeStatus::InvalidArgument;
     outName->clear();
     if (!initialized_ || !api_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getObjectName_ || !HasCapability(api_->Capabilities(), Il2CppRuntimeCapabilities::Strings)) {
+    if (!getObjectName_ || !hasStringsCapability_) {
         return Il2CppRuntimeStatus::MissingExport;
     }
 
@@ -483,21 +523,25 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::BuildCanonicalPath(
     try {
         std::vector<std::string> segments;
         segments.reserve(8u);
-        std::vector<void*> visitedKeys;
-        visitedKeys.reserve(8u);
+        void* visitedKeys[kMaxHierarchyDepth];
+        uint32_t visitedCount = 0u;
         Il2CppTransformHandle current = transform;
         size_t totalLen = 0u;
 
         for (uint32_t depth = 0u; depth < kMaxHierarchyDepth; ++depth) {
             void* callTarget = nullptr;
             void* identityKey = nullptr;
-            const Il2CppRuntimeStatus targetStatus = ValidateAndResolveTarget(current, &callTarget, &identityKey);
+            const Il2CppRuntimeStatus targetStatus = (depth == 0u)
+                ? ValidateAndResolveTarget(current, &callTarget, &identityKey)
+                : ValidateLiveTarget(current, &callTarget, &identityKey);
             if (targetStatus != Il2CppRuntimeStatus::Ok) return targetStatus;
 
-            if (std::find(visitedKeys.begin(), visitedKeys.end(), identityKey) != visitedKeys.end()) {
-                return Il2CppRuntimeStatus::InvalidArgument; // Hierarchy cycle detected!
+            for (uint32_t v = 0u; v < visitedCount; ++v) {
+                if (visitedKeys[v] == identityKey) {
+                    return Il2CppRuntimeStatus::InvalidArgument; // Hierarchy cycle detected!
+                }
             }
-            visitedKeys.push_back(identityKey);
+            visitedKeys[visitedCount++] = identityKey;
 
             std::string segName;
             const Il2CppRuntimeStatus nameStatus = ReadNameDirect(callTarget, &segName);
@@ -640,7 +684,7 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::FindDescendantByName(
             void* nodeTarget = nullptr;
             if (isRoot) {
                 nodeTarget = rootTarget;
-            } else if (ValidateAndResolveTarget(node, &nodeTarget) != Il2CppRuntimeStatus::Ok) {
+            } else if (ValidateLiveTarget(node, &nodeTarget) != Il2CppRuntimeStatus::Ok) {
                 continue;
             }
 

@@ -335,6 +335,27 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::ValidateManagedObject(
     return Il2CppCanvasStatus::Ok;
 }
 
+Il2CppCanvasStatus Il2CppCanvasDiscovery::ValidateLiveNativePtr(
+    Il2CppObject* obj,
+    void* expectedNativePtr) noexcept {
+    if (!obj || !expectedNativePtr) return Il2CppCanvasStatus::InvalidArgument;
+    if (!api_) return Il2CppCanvasStatus::NotInitialized;
+
+    void* nativePtr = nullptr;
+    const Il2CppRuntimeStatus ptrStatus = api_->TryReadCachedNativePtr(obj, &nativePtr);
+    if (ptrStatus == Il2CppRuntimeStatus::ReadFault) {
+        ++diagnostics_.readFaults;
+        return Il2CppCanvasStatus::ReadFault;
+    }
+    if (ptrStatus == Il2CppRuntimeStatus::DestroyedObject) {
+        return Il2CppCanvasStatus::DestroyedObject;
+    }
+    if (ptrStatus != Il2CppRuntimeStatus::Ok || nativePtr != expectedNativePtr) {
+        return Il2CppCanvasStatus::DestroyedObject;
+    }
+    return Il2CppCanvasStatus::Ok;
+}
+
 void* Il2CppCanvasDiscovery::CallTargetForValidated(Il2CppObject* managedObj, void* nativePtr) const noexcept {
     return (diagnostics_.abiMode == Il2CppCanvasAbiMode::Marshalled6000)
         ? nativePtr
@@ -494,9 +515,8 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::ConvertOverlayToCamera(
         if (wantPlaneDistance) {
             setPlaneDistance_(canvasTarget, optionalPlaneDistance);
         }
-        void* postNative = nullptr;
-        const Il2CppCanvasStatus postVal = ValidateManagedObject(canvasObject, canvasClass_, &postNative);
-        if (postVal != Il2CppCanvasStatus::Ok || postNative != canvasNative) {
+        const Il2CppCanvasStatus postVal = ValidateLiveNativePtr(canvasObject, canvasNative);
+        if (postVal != Il2CppCanvasStatus::Ok) {
             FreeEntryGcHandles(existing);
             existing = {};
             if (diagnostics_.adaptedCanvasCount > 0u) --diagnostics_.adaptedCanvasCount;
@@ -600,9 +620,8 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::ConvertOverlayToCamera(
     }
 
     // Verify canvas survived and took the ScreenSpaceCamera transition; roll back on failure.
-    void* postNative = nullptr;
-    const Il2CppCanvasStatus postVal = ValidateManagedObject(canvasObject, canvasClass_, &postNative);
-    if (postVal != Il2CppCanvasStatus::Ok || postNative != canvasNative) {
+    const Il2CppCanvasStatus postVal = ValidateLiveNativePtr(canvasObject, canvasNative);
+    if (postVal != Il2CppCanvasStatus::Ok) {
         FreeEntryGcHandles(entry);
         entry = {};
         if (diagnostics_.adaptedCanvasCount > 0u) --diagnostics_.adaptedCanvasCount;
@@ -634,6 +653,7 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::RestoreEntry(
 
     if (!entry.occupied) return Il2CppCanvasStatus::Ok;
 
+    Il2CppObject* validatedCanvasObj = nullptr;
     auto resolveLiveCanvasTarget = [&](void** outTarget) noexcept -> Il2CppCanvasStatus {
         *outTarget = nullptr;
         Il2CppObject* canvasObj = entry.canvasObject;
@@ -643,6 +663,16 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::RestoreEntry(
                 canvasObj = target;
             }
         }
+        if (validatedCanvasObj != nullptr && canvasObj == validatedCanvasObj) {
+            const Il2CppCanvasStatus liveSt = ValidateLiveNativePtr(canvasObj, entry.canvasNativePtr);
+            if (liveSt != Il2CppCanvasStatus::Ok) {
+                return (liveSt == Il2CppCanvasStatus::ReadFault)
+                    ? Il2CppCanvasStatus::ReadFault
+                    : Il2CppCanvasStatus::DestroyedObject;
+            }
+            *outTarget = CallTargetForValidated(canvasObj, entry.canvasNativePtr);
+            return Il2CppCanvasStatus::Ok;
+        }
         void* currentCanvasNative = nullptr;
         const Il2CppCanvasStatus valSt = ValidateManagedObject(canvasObj, canvasClass_, &currentCanvasNative);
         if (valSt != Il2CppCanvasStatus::Ok || currentCanvasNative != entry.canvasNativePtr) {
@@ -650,6 +680,7 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::RestoreEntry(
                 ? Il2CppCanvasStatus::ReadFault
                 : Il2CppCanvasStatus::DestroyedObject;
         }
+        validatedCanvasObj = canvasObj;
         *outTarget = CallTargetForValidated(canvasObj, currentCanvasNative);
         return Il2CppCanvasStatus::Ok;
     };
@@ -791,6 +822,10 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::RestoreAll(Il2CppCanvasRestoreSummary*
             ++summary.restoredCount;
             if (skippedCamera) ++summary.skippedDestroyedCameras;
         }
+    }
+
+    while (adaptedHighWater_ > 0u && !adapted_[adaptedHighWater_ - 1u].occupied) {
+        --adaptedHighWater_;
     }
 
     if (outSummary) *outSummary = summary;
