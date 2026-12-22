@@ -911,6 +911,7 @@ namespace Ugevr
             var listLocal = il.DeclareLocal(listMatType);
             var idxLocal = il.DeclareLocal(typeof(int));
             var matLocal = il.DeclareLocal(matrixType);
+            var srcRefLocal = il.DeclareLocal(typeof(ShadowMatrix4x4).MakeByRefType());
             var loopCheck = il.DefineLabel();
             var loopBody = il.DefineLabel();
 
@@ -926,14 +927,14 @@ namespace Ugevr
             il.Emit(OpCodes.Br, loopCheck);
 
             il.MarkLabel(loopBody);
-            il.Emit(OpCodes.Ldloca, matLocal);
-            il.Emit(OpCodes.Initobj, matrixType);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Ldloc, idxLocal);
+            il.Emit(OpCodes.Ldelema, typeof(ShadowMatrix4x4));
+            il.Emit(OpCodes.Stloc, srcRefLocal);
             for (int f = 0; f < 16; ++f)
             {
                 il.Emit(OpCodes.Ldloca, matLocal);
-                il.Emit(OpCodes.Ldarg_2);
-                il.Emit(OpCodes.Ldloc, idxLocal);
-                il.Emit(OpCodes.Ldelema, typeof(ShadowMatrix4x4));
+                il.Emit(OpCodes.Ldloc, srcRefLocal);
                 il.Emit(OpCodes.Ldfld, srcFields[f]);
                 il.Emit(OpCodes.Stfld, dstFields[f]);
             }
