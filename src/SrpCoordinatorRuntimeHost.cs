@@ -18,6 +18,7 @@ namespace Ugevr
         public const string EnvEnableSpiProbe = "UGEVR_SRP_SPI_PROBE";
         public const string EnvEnableTelemetry = "UGEVR_SRP_TELEMETRY";
         public const string EnvEnablePostFxGuard = "UGEVR_SRP_POSTFX_GUARD";
+        public const string EnvEnableRenderScaleGuard = "UGEVR_SRP_RENDER_SCALE_GUARD";
 
         public readonly bool Enabled;
         public readonly bool NeutralizePostFx;
@@ -31,6 +32,7 @@ namespace Ugevr
         public readonly bool EnableSinglePassStereoProbe;
         public readonly bool EnableDiagnosticTelemetry;
         public readonly bool EnablePostFxSafetyGuard;
+        public readonly bool EnableRenderScaleGuard;
 
         public SrpCoordinatorConfig(
             bool enabled,
@@ -42,7 +44,8 @@ namespace Ugevr
             bool enableMsaaAndHdrGuard = false,
             bool enableSinglePassStereoProbe = false,
             bool enableDiagnosticTelemetry = false,
-            bool enablePostFxSafetyGuard = false)
+            bool enablePostFxSafetyGuard = false,
+            bool enableRenderScaleGuard = false)
         {
             Enabled = enabled;
             NeutralizePostFx = enabled && neutralizePostFx;
@@ -54,6 +57,7 @@ namespace Ugevr
             EnableSinglePassStereoProbe = enabled && enableSinglePassStereoProbe;
             EnableDiagnosticTelemetry = enabled && enableDiagnosticTelemetry;
             EnablePostFxSafetyGuard = enabled && enablePostFxSafetyGuard;
+            EnableRenderScaleGuard = enabled && enableRenderScaleGuard;
         }
 
         public static SrpCoordinatorConfig Disabled => new SrpCoordinatorConfig(false, false, false, false, false, false, false, false, false);
@@ -69,7 +73,8 @@ namespace Ugevr
             bool configEnableMsaaAndHdrGuard = false,
             bool configEnableSinglePassStereoProbe = false,
             bool configEnableDiagnosticTelemetry = false,
-            bool configEnablePostFxSafetyGuard = false)
+            bool configEnablePostFxSafetyGuard = false,
+            bool configEnableRenderScaleGuard = false)
         {
             Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
             bool enabled = ParseEnvOverride(env(EnvEnableCoordinator), configEnabled);
@@ -89,7 +94,8 @@ namespace Ugevr
             bool spiProbe = ParseEnvOverride(env(EnvEnableSpiProbe), configEnableSinglePassStereoProbe);
             bool telemetry = ParseEnvOverride(env(EnvEnableTelemetry), configEnableDiagnosticTelemetry);
             bool postFxSafety = ParseEnvOverride(env(EnvEnablePostFxGuard), configEnablePostFxSafetyGuard);
-            return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse, lockDynamicRes, overlayStereo, msaaGuard, spiProbe, telemetry, postFxSafety);
+            bool renderScaleGuard = ParseEnvOverride(env(EnvEnableRenderScaleGuard), configEnableRenderScaleGuard);
+            return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse, lockDynamicRes, overlayStereo, msaaGuard, spiProbe, telemetry, postFxSafety, renderScaleGuard);
         }
 
         static bool ParseEnvOverride(string raw, bool fallback)
@@ -317,6 +323,7 @@ namespace Ugevr
         readonly SrpStereoDiagnosticTelemetryExporter telemetryExporter;
         readonly bool ownsTelemetryExporter;
         readonly SrpPostFxStereoSafetyGuard postFxSafetyGuard;
+        readonly SrpRenderScaleAndViewportGuard renderScaleGuard;
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
         readonly SrpEyeTargetParityValidator eyeTargetParityValidator = new SrpEyeTargetParityValidator();
         readonly SrpCameraStackClassifier cameraStackClassifier;
@@ -351,6 +358,7 @@ namespace Ugevr
         SrpMsaaAndHdrCheckResult lastMsaaHdrResult;
         SrpSinglePassCapabilitySnapshot lastStereoCapabilitySnapshot;
         SrpPostFxStereoSafetyGuard.StereoPostFxScope activePostFxSafetyScope;
+        SrpRenderScaleCheckResult lastRenderScaleResult;
         int scannedCameraId;
         int scannedPipelineChangeCount;
         bool hasScannedCamera;
@@ -439,6 +447,23 @@ namespace Ugevr
             postFxSafetyGuard != null ? postFxSafetyGuard.ReadDiagnostics().ScopesApplied : 0L;
         public long PostFxRollbackFailures =>
             postFxSafetyGuard != null ? postFxSafetyGuard.ReadDiagnostics().RollbackFailures : 0L;
+        public SrpRenderScaleAndViewportGuard RenderScaleGuard => renderScaleGuard;
+        public SrpRenderScaleCheckResult LastRenderScaleResult => lastRenderScaleResult;
+        public SrpRenderScaleStatus LastRenderScaleStatus =>
+            renderScaleGuard != null ? lastRenderScaleResult.Status : SrpRenderScaleStatus.Disabled;
+        public SrpRenderScaleFlags LastRenderScaleFlags =>
+            renderScaleGuard != null ? lastRenderScaleResult.Flags : SrpRenderScaleFlags.None;
+        public long RenderScaleChecks =>
+            renderScaleGuard != null ? renderScaleGuard.ReadDiagnostics().TotalChecks : 0L;
+        public long RenderScaleFailures
+        {
+            get
+            {
+                if (renderScaleGuard == null) return 0L;
+                var d = renderScaleGuard.ReadDiagnostics();
+                return d.TotalChecks - d.OkCount;
+            }
+        }
         public SrpLightFingerprintProvider LightFingerprintProvider => lightFingerprintProvider;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => hostShadowMapHandoff;
         public ISrpShadowPassSuppressor ShadowPassSuppressor => hostShadowPassSuppressor;
@@ -584,7 +609,10 @@ namespace Ugevr
             var postFxSafety = config.EnablePostFxSafetyGuard
                 ? SrpPostFxStereoSafetyGuard.CreateForUnity(new SrpPostFxSafetyGuardConfig(true))
                 : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, stackClassifier, dynResGuard, overlayStereo, msaaHdrGuard, spiDetector, telemetry, telemetry != null, postFxSafety, logWarning, logInfo, checkpointIntervalPairs);
+            var renderScaleGuard = config.EnableRenderScaleGuard
+                ? SrpRenderScaleAndViewportGuard.CreateForUnity(new SrpRenderScaleGuardConfig(true))
+                : null;
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, stackClassifier, dynResGuard, overlayStereo, msaaHdrGuard, spiDetector, telemetry, telemetry != null, postFxSafety, renderScaleGuard, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -607,7 +635,8 @@ namespace Ugevr
             SrpMsaaAndHdrTargetGuard msaaAndHdrTargetGuard = null,
             SrpSinglePassStereoCapabilityDetector singlePassStereoDetector = null,
             SrpStereoDiagnosticTelemetryExporter telemetryExporter = null,
-            SrpPostFxStereoSafetyGuard postFxSafetyGuard = null)
+            SrpPostFxStereoSafetyGuard postFxSafetyGuard = null,
+            SrpRenderScaleAndViewportGuard renderScaleGuard = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = new SrpDispatchChokepoint(targets);
@@ -631,7 +660,10 @@ namespace Ugevr
             var resolvedPostFxSafety = config.EnablePostFxSafetyGuard
                 ? (postFxSafetyGuard ?? SrpPostFxStereoSafetyGuard.CreateForUnity(new SrpPostFxSafetyGuardConfig(true)))
                 : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, resolvedClassifier, resolvedDynResGuard, resolvedOverlayStereo, resolvedMsaaHdrGuard, resolvedSpiDetector, resolvedTelemetry, ownsTelemetry, resolvedPostFxSafety, logWarning, logInfo, checkpointIntervalPairs);
+            var resolvedRenderScaleGuard = config.EnableRenderScaleGuard
+                ? (renderScaleGuard ?? SrpRenderScaleAndViewportGuard.CreateForUnity(new SrpRenderScaleGuardConfig(true)))
+                : null;
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, resolvedClassifier, resolvedDynResGuard, resolvedOverlayStereo, resolvedMsaaHdrGuard, resolvedSpiDetector, resolvedTelemetry, ownsTelemetry, resolvedPostFxSafety, resolvedRenderScaleGuard, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         SrpCoordinatorRuntimeHost(
@@ -655,6 +687,7 @@ namespace Ugevr
             SrpStereoDiagnosticTelemetryExporter telemetryExporter,
             bool ownsTelemetryExporter,
             SrpPostFxStereoSafetyGuard postFxSafetyGuard,
+            SrpRenderScaleAndViewportGuard renderScaleGuard,
             Action<string> logWarning,
             Action<string> logInfo,
             int checkpointIntervalPairs)
@@ -690,6 +723,8 @@ namespace Ugevr
             this.ownsTelemetryExporter = this.telemetryExporter != null && ownsTelemetryExporter;
             // Strictly opt-in: ignore Post-FX stereo safety guard unless EnablePostFxSafetyGuard is enabled.
             this.postFxSafetyGuard = config.EnablePostFxSafetyGuard ? postFxSafetyGuard : null;
+            // Strictly opt-in: ignore render-scale/viewport guard unless EnableRenderScaleGuard is enabled.
+            this.renderScaleGuard = config.EnableRenderScaleGuard ? renderScaleGuard : null;
             this.logWarning = logWarning;
             this.logInfo = logInfo;
             this.checkpointIntervalPairs = checkpointIntervalPairs > 0 ? checkpointIntervalPairs : 120;
@@ -1131,7 +1166,52 @@ namespace Ugevr
                 LastStereoCapability,
                 LastStereoCapabilityFlags,
                 PostFxScopesApplied,
-                PostFxRollbackFailures);
+                PostFxRollbackFailures,
+                RenderScaleChecks,
+                RenderScaleFailures,
+                LastRenderScaleStatus,
+                LastRenderScaleFlags);
+        }
+
+        // Validates Left/Right stereo camera pixel dimensions, viewports, and active URP/HDRP
+        // render-scale settings within an active stereo pair. Strictly opt-in (EnableRenderScaleGuard),
+        // zero allocations in steady state, and revalidates host & pair lease generation after
+        // guard.Validate() runs so a reentrant Dispose() / EndPair() / fault inside an injectable
+        // pipeline-asset getter never publishes a stale result.
+        public bool TryCheckPairRenderScaleAndViewport(
+            Camera leftEyeCamera,
+            Camera rightEyeCamera,
+            out SrpRenderScaleCheckResult result)
+        {
+            if (!Active || !pairActive || renderScaleGuard == null)
+            {
+                result = default(SrpRenderScaleCheckResult);
+                return false;
+            }
+
+            long expectedPairGen = pairGeneration;
+            SrpRenderScaleCheckResult checkResult;
+            try
+            {
+                checkResult = renderScaleGuard.Validate(leftEyeCamera, rightEyeCamera);
+            }
+            catch (Exception ex)
+            {
+                result = default(SrpRenderScaleCheckResult);
+                if (!disposed && !faulted)
+                    TripFault("CheckPairRenderScaleAndViewport", ex);
+                return false;
+            }
+
+            if (!Active || !pairActive || pairGeneration != expectedPairGen)
+            {
+                result = default(SrpRenderScaleCheckResult);
+                return false;
+            }
+
+            lastRenderScaleResult = checkResult;
+            result = checkResult;
+            return checkResult.IsOk;
         }
 
         // Begins a reversible per-eye Post-FX stereo safety scope bound strictly to the active
@@ -1395,6 +1475,7 @@ namespace Ugevr
             lastCommittedCullToken = 0UL;
             lastMsaaHdrResult = default(SrpMsaaAndHdrCheckResult);
             lastStereoCapabilitySnapshot = default(SrpSinglePassCapabilitySnapshot);
+            lastRenderScaleResult = default(SrpRenderScaleCheckResult);
             var postFxSafetyEx = TryReleaseActivePostFxSafetyScope();
             if (postFxSafetyEx != null)
             {
@@ -1851,6 +1932,7 @@ namespace Ugevr
             lastCommittedCullToken = 0UL;
             lastMsaaHdrResult = default(SrpMsaaAndHdrCheckResult);
             lastStereoCapabilitySnapshot = default(SrpSinglePassCapabilitySnapshot);
+            lastRenderScaleResult = default(SrpRenderScaleCheckResult);
             var postFxSafetyRollbackEx = TryReleaseActivePostFxSafetyScope();
             var overlayRollbackEx = TryReleaseActiveOverlayStereoScope();
             var dynResRollbackEx = TryReleaseActiveDynamicResolutionScope();
