@@ -316,6 +316,7 @@ namespace Ugevr
         long hostDynamicResolutionRollbackFailures;
         SrpDynamicResolutionGuard.Scope activeDynamicResolutionScope;
         SrpOverlayStackStereoCoordinator.EyeScope activeOverlayStereoScope;
+        Camera activeEyeCamera;
         int scannedCameraId;
         int scannedPipelineChangeCount;
         bool hasScannedCamera;
@@ -906,6 +907,7 @@ namespace Ugevr
                 }
 
                 activeDynamicResolutionScope = dynResScope;
+                activeEyeCamera = camera;
                 eyeLeaseActive = true;
                 long leaseGen = ++eyeLeaseGeneration;
                 return new EyeLease(this, scope, leaseGen, eyeIndex, cullPathWired, shadowPathWired, unityShadowSink, directHandoff, clampedCascades, camera.cullingMask);
@@ -923,6 +925,7 @@ namespace Ugevr
                     }
                 }
                 activeDynamicResolutionScope = default(SrpDynamicResolutionGuard.Scope);
+                activeEyeCamera = null;
                 eyeLeaseActive = false;
                 ++rollbackCount;
                 TripFault("BeginEye", faultEx);
@@ -999,7 +1002,8 @@ namespace Ugevr
             Matrix4x4 eyeWorldToCamera = default(Matrix4x4),
             SrpOverlayMatrixRestoreMode viewRestoreMode = SrpOverlayMatrixRestoreMode.Unspecified)
         {
-            if (!Active || !eyeLeaseActive || overlayStackStereoCoordinator == null || activeOverlayStereoScope.Active)
+            if (!Active || !eyeLeaseActive || overlayStackStereoCoordinator == null ||
+                activeOverlayStereoScope.Active || !ReferenceEquals(baseCamera, activeEyeCamera))
                 return false;
 
             try
@@ -1144,6 +1148,7 @@ namespace Ugevr
             }
             finally
             {
+                activeEyeCamera = null;
                 eyeLeaseActive = false;
             }
         }
@@ -1153,6 +1158,8 @@ namespace Ugevr
             if (disposed) return;
             disposed = true;
             pairActive = false;
+            eyeLeaseActive = false;
+            activeEyeCamera = null;
             lastCommittedCullToken = 0UL;
             var overlayEx = TryReleaseActiveOverlayStereoScope();
             if (overlayEx != null)
@@ -1228,6 +1235,8 @@ namespace Ugevr
         {
             if (!pairActive || generation != pairGeneration) return;
             pairActive = false;
+            eyeLeaseActive = false;
+            activeEyeCamera = null;
             lastCommittedCullToken = 0UL;
             var overlayEx = TryReleaseActiveOverlayStereoScope();
             var dynResEx = TryReleaseActiveDynamicResolutionScope();
@@ -1552,6 +1561,7 @@ namespace Ugevr
             faulted = true;
             pairActive = false;
             eyeLeaseActive = false;
+            activeEyeCamera = null;
             lastCommittedCullToken = 0UL;
             var overlayRollbackEx = TryReleaseActiveOverlayStereoScope();
             var dynResRollbackEx = TryReleaseActiveDynamicResolutionScope();

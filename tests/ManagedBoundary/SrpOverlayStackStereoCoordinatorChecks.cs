@@ -381,6 +381,22 @@ static class SrpOverlayStackStereoCoordinatorChecks
                           UnityValue.Same(ov1.transform.position, new Vector3(1f, 2f, 3f)),
                         "Host TryBeginEyeOverlayStereo fails closed on Unspecified and out-of-range restore modes");
 
+                    // Mismatched baseCamera (Camera B passed while Camera A's eye lease is active) must fail closed with zero mutations!
+                    var otherBaseCam = new Camera { enabled = true, depth = 0f };
+                    var otherOv = new Camera { enabled = true, depth = 1f };
+                    otherOv.transform.position = new Vector3(33f, 44f, 55f);
+                    urpMap[otherBaseCam] = new MockUrpCameraData
+                    {
+                        renderType = MockCameraRenderType.Base,
+                        cameraStack = new List<Camera> { otherOv }
+                    };
+                    urpMap[otherOv] = new MockUrpCameraData { renderType = MockCameraRenderType.Overlay };
+                    check(!hostOn.TryBeginEyeOverlayStereo(otherBaseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic) &&
+                          !hostOn.HasActiveOverlayStackStereo &&
+                          UnityValue.Same(otherOv.transform.position, new Vector3(33f, 44f, 55f)) &&
+                          otherOv.AutomaticProjection,
+                        "Host TryBeginEyeOverlayStereo refuses mismatched baseCamera with zero mutations");
+
                     bool started = hostOn.TryBeginEyeOverlayStereo(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic);
                     check(started && hostOn.HasActiveOverlayStackStereo &&
                           UnityValue.Same(ov1.transform.position, leftEyePos) && ov1.projectionMatrix.Marker == 101,
