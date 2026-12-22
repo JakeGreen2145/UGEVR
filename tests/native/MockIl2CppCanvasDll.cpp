@@ -65,6 +65,8 @@ constexpr uint32_t kStripSetters = 1u << 1;
 constexpr uint32_t kStripPlaneDistanceSetter = 1u << 2;
 constexpr uint32_t kRejectRenderModeChange = 1u << 3;
 constexpr uint32_t kDestroyCanvasOnSetRenderMode = 1u << 4;
+constexpr uint32_t kDestroyCanvasOnSetPlaneDistance = 1u << 5;
+constexpr uint32_t kRejectRestoreRenderMode = 1u << 6;
 
 MockDomain g_domain{1};
 MockImage g_coreImage{"UnityEngine.CoreModule.dll"};
@@ -167,7 +169,10 @@ void Icall_SetRenderMode(void* self, int32_t mode) {
         return;
     }
     if ((g_flags & kRejectRenderModeChange) && mode == 1) {
-        return; // Simulate Unity rejecting the mode transition
+        return; // Simulate Unity rejecting the forward mode transition
+    }
+    if ((g_flags & kRejectRestoreRenderMode) && mode == 0) {
+        return; // Simulate Unity rejecting the restore mode transition
     }
     c->renderMode = mode;
 }
@@ -213,7 +218,12 @@ float Icall_GetPlaneDistance(void* self) {
 
 void Icall_SetPlaneDistance(void* self, float dist) {
     auto* c = UnwrapCanvas(self);
-    if (c) c->planeDistance = dist;
+    if (!c) return;
+    if (g_flags & kDestroyCanvasOnSetPlaneDistance) {
+        if (c->managedSelf) c->managedSelf->cachedPtr = nullptr;
+        return;
+    }
+    c->planeDistance = dist;
 }
 
 uint8_t Icall_GetIsRootCanvas(void* self) {
@@ -363,6 +373,7 @@ MOCK_EXPORT void MockResetState(uint32_t flags) {
     g_plainObj.cachedPtr = &g_uiCam1Native;
 }
 
+MOCK_EXPORT void MockSetFlags(uint32_t flags) { g_flags = flags; }
 MOCK_EXPORT void MockDestroyObject(void* managedObj) {
     if (managedObj) static_cast<MockManagedObject*>(managedObj)->cachedPtr = nullptr;
 }

@@ -39,9 +39,12 @@ constexpr uint32_t kStripSetters = 1u << 1;
 constexpr uint32_t kStripPlaneDistanceSetter = 1u << 2;
 constexpr uint32_t kRejectRenderModeChange = 1u << 3;
 constexpr uint32_t kDestroyCanvasOnSetRenderMode = 1u << 4;
+constexpr uint32_t kDestroyCanvasOnSetPlaneDistance = 1u << 5;
+constexpr uint32_t kRejectRestoreRenderMode = 1u << 6;
 
 struct MockApi {
     void (*resetState)(uint32_t) = nullptr;
+    void (*setFlags)(uint32_t) = nullptr;
     Il2CppObject* (*marshalNative)(void*, void*) = nullptr;
     void (*destroyObject)(void*) = nullptr;
     void* (*getOverlayHud)() = nullptr;
@@ -62,6 +65,7 @@ bool LoadMockApi(HMODULE mod, MockApi& m) {
         return reinterpret_cast<void*>(GetProcAddress(mod, name));
     };
     m.resetState = reinterpret_cast<decltype(m.resetState)>(load("MockResetState"));
+    m.setFlags = reinterpret_cast<decltype(m.setFlags)>(load("MockSetFlags"));
     m.marshalNative = reinterpret_cast<decltype(m.marshalNative)>(load("MockMarshalNativeToManaged"));
     m.destroyObject = reinterpret_cast<decltype(m.destroyObject)>(load("MockDestroyObject"));
     m.getOverlayHud = reinterpret_cast<decltype(m.getOverlayHud)>(load("MockGetOverlayHud"));
@@ -75,7 +79,7 @@ bool LoadMockApi(HMODULE mod, MockApi& m) {
     m.getOrigCam = reinterpret_cast<decltype(m.getOrigCam)>(load("MockGetOrigCam"));
     m.activeGcHandles = reinterpret_cast<decltype(m.activeGcHandles)>(load("MockActiveGcHandles"));
     m.deadIcallCount = reinterpret_cast<decltype(m.deadIcallCount)>(load("MockDeadIcallCount"));
-    return m.resetState && m.marshalNative && m.destroyObject && m.getOverlayHud &&
+    return m.resetState && m.setFlags && m.marshalNative && m.destroyObject && m.getOverlayHud &&
            m.getOverlayWithOrigCam && m.getNestedChild && m.getWorldSpace &&
            m.getDestroyedCanvas && m.getPlainObject && m.getUiCam1 && m.getUiCam2 &&
            m.getOrigCam && m.activeGcHandles && m.deadIcallCount;
@@ -274,6 +278,45 @@ int RunAbiSuite(const char* dllName, Il2CppCanvasAbiMode expectedAbi) {
         if (canvasDisc.ConvertOverlayToCamera(hudCanvas, uiCam1) != Il2CppCanvasStatus::DestroyedObject ||
             canvasDisc.AdaptedCanvasCount() != 0u || mock.activeGcHandles() != 0u || mock.deadIcallCount() != 0u) {
             suiteRc = 48; goto cleanup;
+        }
+
+        // --- 6b. Restore-time mid-setter destruction: revalidation skips remaining setters (0 dead icalls) ---
+        mock.resetState(0u);
+        if (canvasDisc.ConvertOverlayToCamera(hudCanvas, uiCam1, 2.5f) != Il2CppCanvasStatus::Ok) {
+            suiteRc = 62; goto cleanup;
+        }
+        // Destroy canvas inside set_planeDistance during RestoreCanvas() -> set_renderMode & set_worldCamera MUST NOT run!
+        mock.setFlags(kDestroyCanvasOnSetPlaneDistance);
+        summary = {};
+        if (canvasDisc.RestoreAll(&summary) != Il2CppCanvasStatus::Ok ||
+            summary.skippedDestroyedCanvases != 1u || summary.restoredCount != 0u ||
+            canvasDisc.AdaptedCanvasCount() != 0u || mock.activeGcHandles() != 0u || mock.deadIcallCount() != 0u) {
+            suiteRc = 63; goto cleanup;
+        }
+
+        // --- 6c. Rejected restore write retains entry for retry instead of falsely reporting Ok ---
+        mock.resetState(0u);
+        if (canvasDisc.ConvertOverlayToCamera(menuCanvas, uiCam1, 4.0f) != Il2CppCanvasStatus::Ok) {
+            suiteRc = 64; goto cleanup;
+        }
+        mock.setFlags(kRejectRestoreRenderMode);
+        if (canvasDisc.RestoreCanvas(menuCanvas) != Il2CppCanvasStatus::MutationVerificationFailed ||
+            canvasDisc.AdaptedCanvasCount() != 1u) {
+            suiteRc = 65; goto cleanup;
+        }
+        if (canvasDisc.Inspect(menuCanvas, &info) != Il2CppCanvasStatus::Ok || !info.isCurrentlyAdapted) {
+            suiteRc = 66; goto cleanup;
+        }
+        // Clearing rejection allows retry to succeed cleanly and release GC handles!
+        mock.setFlags(0u);
+        if (canvasDisc.RestoreCanvas(menuCanvas) != Il2CppCanvasStatus::Ok ||
+            canvasDisc.AdaptedCanvasCount() != 0u || mock.activeGcHandles() != 0u) {
+            suiteRc = 67; goto cleanup;
+        }
+        if (canvasDisc.Inspect(menuCanvas, &info) != Il2CppCanvasStatus::Ok ||
+            info.renderMode != Il2CppCanvasRenderMode::ScreenSpaceOverlay ||
+            info.worldCameraManaged != origCam || std::fabs(info.planeDistance - 50.0f) > 1e-4f) {
+            suiteRc = 68; goto cleanup;
         }
 
         // --- 7. Unity 6000 without marshal callback rejects pre-existing non-null worldCamera fail-closed ---

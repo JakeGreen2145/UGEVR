@@ -120,12 +120,11 @@ void Il2CppCanvasDiscovery::FreeEntryGcHandles(AdaptedCanvasEntry& entry) noexce
 void Il2CppCanvasDiscovery::Reset() noexcept {
     if (initialized_) {
         (void)RestoreAll(nullptr);
-    } else {
-        for (size_t i = 0u; i < kMaxAdaptedCanvases; ++i) {
-            if (adapted_[i].occupied) {
-                FreeEntryGcHandles(adapted_[i]);
-                adapted_[i] = {};
-            }
+    }
+    for (size_t i = 0u; i < kMaxAdaptedCanvases; ++i) {
+        if (adapted_[i].occupied) {
+            FreeEntryGcHandles(adapted_[i]);
+            adapted_[i] = {};
         }
     }
 
@@ -590,39 +589,57 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::RestoreEntry(
 
     if (!entry.occupied) return Il2CppCanvasStatus::Ok;
 
-    Il2CppObject* canvasObj = entry.canvasObject;
-    if (entry.canvasGcHandle != 0u) {
-        Il2CppObject* target = nullptr;
-        if (api_->GetGcHandleTarget(entry.canvasGcHandle, &target) == Il2CppRuntimeStatus::Ok && target) {
-            canvasObj = target;
+    auto resolveLiveCanvasTarget = [&](void** outTarget) noexcept -> Il2CppCanvasStatus {
+        *outTarget = nullptr;
+        Il2CppObject* canvasObj = entry.canvasObject;
+        if (entry.canvasGcHandle != 0u) {
+            Il2CppObject* target = nullptr;
+            if (api_->GetGcHandleTarget(entry.canvasGcHandle, &target) == Il2CppRuntimeStatus::Ok && target) {
+                canvasObj = target;
+            }
         }
-    }
+        void* currentCanvasNative = nullptr;
+        const Il2CppCanvasStatus valSt = ValidateManagedObject(canvasObj, canvasClass_, &currentCanvasNative);
+        if (valSt != Il2CppCanvasStatus::Ok || currentCanvasNative != entry.canvasNativePtr) {
+            return (valSt == Il2CppCanvasStatus::ReadFault)
+                ? Il2CppCanvasStatus::ReadFault
+                : Il2CppCanvasStatus::DestroyedObject;
+        }
+        *outTarget = CallTargetForValidated(canvasObj, currentCanvasNative);
+        return Il2CppCanvasStatus::Ok;
+    };
 
-    void* currentCanvasNative = nullptr;
-    const Il2CppCanvasStatus canvasVal = ValidateManagedObject(canvasObj, canvasClass_, &currentCanvasNative);
-    if (canvasVal != Il2CppCanvasStatus::Ok || currentCanvasNative != entry.canvasNativePtr) {
-        // Canvas was destroyed mid-session: skip all restore icalls safely and free GC handles!
+    auto finalizeDestroyedCanvas = [&](Il2CppCanvasStatus st) noexcept -> Il2CppCanvasStatus {
         outSkippedDestroyedCanvas = true;
         ++diagnostics_.destroyedCanvasSkips;
         FreeEntryGcHandles(entry);
         entry = {};
         if (diagnostics_.adaptedCanvasCount > 0u) --diagnostics_.adaptedCanvasCount;
-        return (canvasVal == Il2CppCanvasStatus::ReadFault)
+        return (st == Il2CppCanvasStatus::ReadFault)
             ? Il2CppCanvasStatus::ReadFault
             : Il2CppCanvasStatus::Ok;
-    }
+    };
 
-    void* canvasTarget = CallTargetForValidated(canvasObj, currentCanvasNative);
-
+    // Revalidate canvas liveness BEFORE EACH individual setter write so mid-restore
+    // destruction never passes a stale target to subsequent setters.
+    void* canvasTarget = nullptr;
     if (entry.modifiedPlaneDistance && setPlaneDistance_) {
+        const Il2CppCanvasStatus st = resolveLiveCanvasTarget(&canvasTarget);
+        if (st != Il2CppCanvasStatus::Ok) return finalizeDestroyedCanvas(st);
         setPlaneDistance_(canvasTarget, entry.originalPlaneDistance);
     }
 
     if (setRenderMode_) {
+        const Il2CppCanvasStatus st = resolveLiveCanvasTarget(&canvasTarget);
+        if (st != Il2CppCanvasStatus::Ok) return finalizeDestroyedCanvas(st);
         setRenderMode_(canvasTarget, static_cast<int32_t>(entry.originalRenderMode));
     }
 
+    void* expectedRestoredCamTarget = nullptr;
     if (setWorldCamera_) {
+        const Il2CppCanvasStatus st = resolveLiveCanvasTarget(&canvasTarget);
+        if (st != Il2CppCanvasStatus::Ok) return finalizeDestroyedCanvas(st);
+
         void* restoreCamTarget = nullptr;
         if (entry.hadOriginalWorldCamera && entry.originalWorldCameraObject != nullptr) {
             Il2CppObject* origCamObj = entry.originalWorldCameraObject;
@@ -642,7 +659,32 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::RestoreEntry(
                 restoreCamTarget = nullptr;
             }
         }
+        expectedRestoredCamTarget = restoreCamTarget;
         setWorldCamera_(canvasTarget, restoreCamTarget);
+    }
+
+    // Revalidate canvas liveness before readback verification.
+    {
+        const Il2CppCanvasStatus st = resolveLiveCanvasTarget(&canvasTarget);
+        if (st != Il2CppCanvasStatus::Ok) return finalizeDestroyedCanvas(st);
+    }
+
+    // Verify restored properties stuck before clearing entry; retain entry for retry on mismatch.
+    bool verified = true;
+    if (getRenderMode_ && ParseRenderMode(getRenderMode_(canvasTarget)) != entry.originalRenderMode) {
+        verified = false;
+    }
+    if (verified && getWorldCamera_ && getWorldCamera_(canvasTarget) != expectedRestoredCamTarget) {
+        verified = false;
+    }
+    if (verified && entry.modifiedPlaneDistance && getPlaneDistance_ &&
+        std::fabs(getPlaneDistance_(canvasTarget) - entry.originalPlaneDistance) > 1e-3f) {
+        verified = false;
+    }
+
+    if (!verified) {
+        ++diagnostics_.totalRollbackFailures;
+        return Il2CppCanvasStatus::MutationVerificationFailed;
     }
 
     FreeEntryGcHandles(entry);
@@ -683,6 +725,7 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::RestoreAll(Il2CppCanvasRestoreSummary*
         return Il2CppCanvasStatus::NotInitialized;
     }
 
+    Il2CppCanvasStatus firstFailure = Il2CppCanvasStatus::Ok;
     for (size_t i = 0u; i < kMaxAdaptedCanvases; ++i) {
         if (!adapted_[i].occupied) continue;
         ++summary.attemptedCount;
@@ -691,6 +734,7 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::RestoreAll(Il2CppCanvasRestoreSummary*
         const Il2CppCanvasStatus st = RestoreEntry(adapted_[i], skippedCanvas, skippedCamera);
         if (st != Il2CppCanvasStatus::Ok) {
             ++summary.faultCount;
+            if (firstFailure == Il2CppCanvasStatus::Ok) firstFailure = st;
         } else if (skippedCanvas) {
             ++summary.skippedDestroyedCanvases;
         } else {
@@ -700,7 +744,7 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::RestoreAll(Il2CppCanvasRestoreSummary*
     }
 
     if (outSummary) *outSummary = summary;
-    return (summary.faultCount == 0u) ? Il2CppCanvasStatus::Ok : Il2CppCanvasStatus::ReadFault;
+    return firstFailure;
 }
 
 } // namespace ugevr::il2cpp
