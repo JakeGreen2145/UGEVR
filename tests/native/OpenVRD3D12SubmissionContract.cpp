@@ -54,6 +54,105 @@ static void CheckCopySourceReuse(ID3D12Device* device, ID3D12CommandQueue* queue
     }
 }
 
+struct AsyncCompositor {
+    ID3D12CommandQueue* expectedQueue;
+    ID3D12Resource* expected[2];
+    unsigned calls = 0;
+
+    vr::EVRCompositorError Submit(vr::EVREye eye, const vr::Texture_t* texture,
+                                  const vr::VRTextureBounds_t*, vr::EVRSubmitFlags) {
+        const unsigned index = calls++;
+        CHECK(index < 2 && eye == (index ? vr::Eye_Right : vr::Eye_Left));
+        auto* data = static_cast<vr::D3D12TextureData_t*>(texture->handle);
+        CHECK(data && data->m_pResource == expected[index] && data->m_pCommandQueue == expectedQueue);
+        return vr::VRCompositorError_None;
+    }
+};
+
+static void CheckAppQueueCopyRetirement(
+    ID3D12Device* device,
+    ID3D12CommandQueue* queue,
+    ID3D12CommandQueue* other,
+    const Stereo& pair) {
+    OpenVRLease lease;
+    OpenVRSubmission adapter(device, queue, 9, lease);
+    ID3D12Resource* const texA = pair.target.resource;
+    ID3D12Resource* const texB = pair.secondTarget.resource;
+
+    // No receipts recorded yet.
+    CHECK(!adapter.QueryAppQueueCopyRetirement(texA, queue).appQueueCopyRetired);
+    CHECK(!adapter.QueryAppQueueCopyRetirement(texB, queue).appQueueCopyRetired);
+
+    ComPtr<ID3D12Fence> submitGate;
+    OK(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&submitGate)));
+
+    // 1. Frame 1: gate the submitting queue BEFORE Submit() so post-Submit fence stays pending.
+    const OpenVRFrame f1{9, 1, 1};
+    CHECK(adapter.Queue(queue, f1, pair).transfer == Result::Queued);
+    Commands(device).Run(queue);
+
+    OK(queue->Wait(submitGate.Get(), 1));
+    AsyncCompositor comp{queue, {texA, texB}};
+    const auto rep1 = adapter.Submit(f1, &comp);
+    CHECK(rep1.status == Status::Submitted && comp.calls == 2);
+    CHECK(rep1.leftReceipt.signalSucceeded && rep1.rightReceipt.signalSucceeded);
+    CHECK(rep1.leftReceipt.texture == texA && rep1.rightReceipt.texture == texB);
+    CHECK(rep1.leftReceipt.frameIndex == 1 && rep1.rightReceipt.frameIndex == 1);
+    CHECK(rep1.leftReceipt.fenceValue > 0 && rep1.rightReceipt.fenceValue > rep1.leftReceipt.fenceValue);
+
+    // No completion before the fence retires on the submitting queue.
+    const auto pendingA1 = adapter.QueryAppQueueCopyRetirement(texA, queue);
+    const auto pendingB1 = adapter.QueryAppQueueCopyRetirement(texB, queue);
+    CHECK(pendingA1.fenceValue == rep1.leftReceipt.fenceValue && !pendingA1.appQueueCopyRetired);
+    CHECK(pendingB1.fenceValue == rep1.rightReceipt.fenceValue && !pendingB1.appQueueCopyRetired);
+
+    // Wrong queue refused even when that unrelated queue drains.
+    Commands(device).Run(other);
+    CHECK(!adapter.QueryAppQueueCopyRetirement(texA, other).appQueueCopyRetired);
+    CHECK(!adapter.QueryAppQueueCopyRetirement(texB, other).appQueueCopyRetired);
+
+    // Release gate and drain submitting queue -> both receipts retire.
+    OK(submitGate->Signal(1));
+    Commands(device).Run(queue);
+    const auto doneA1 = adapter.QueryAppQueueCopyRetirement(texA, queue);
+    const auto doneB1 = adapter.QueryAppQueueCopyRetirement(texB, queue);
+    CHECK(doneA1.appQueueCopyRetired && doneA1.frameIndex == 1 && doneA1.fenceValue == rep1.leftReceipt.fenceValue);
+    CHECK(doneB1.appQueueCopyRetired && doneB1.frameIndex == 1 && doneB1.fenceValue == rep1.rightReceipt.fenceValue);
+
+    // Wrong queue is STILL refused even after the submitting queue drained.
+    CHECK(!adapter.QueryAppQueueCopyRetirement(texA, other).appQueueCopyRetired);
+    CHECK(!adapter.QueryAppQueueCopyRetirement(texB, other).appQueueCopyRetired);
+    CHECK(lease.Retire(f1));
+
+    // 2. Frame 2: reuse the exact same destination textures (texA, texB) behind a new gate.
+    //    Receipts must advance strictly in order and supersede frame 1's retired status.
+    const OpenVRFrame f2{9, 2, 1};
+    CHECK(adapter.Queue(queue, f2, pair).transfer == Result::Queued);
+    Commands(device).Run(queue);
+
+    OK(queue->Wait(submitGate.Get(), 2));
+    comp.calls = 0;
+    const auto rep2 = adapter.Submit(f2, &comp);
+    CHECK(rep2.status == Status::Submitted && comp.calls == 2);
+    CHECK(rep2.leftReceipt.signalSucceeded && rep2.rightReceipt.signalSucceeded);
+    CHECK(rep2.leftReceipt.frameIndex == 2 && rep2.rightReceipt.frameIndex == 2);
+    CHECK(rep2.leftReceipt.fenceValue > rep1.rightReceipt.fenceValue);
+    CHECK(rep2.rightReceipt.fenceValue > rep2.leftReceipt.fenceValue);
+
+    const auto pendingA2 = adapter.QueryAppQueueCopyRetirement(texA, queue);
+    const auto pendingB2 = adapter.QueryAppQueueCopyRetirement(texB, queue);
+    CHECK(pendingA2.frameIndex == 2 && pendingA2.fenceValue == rep2.leftReceipt.fenceValue && !pendingA2.appQueueCopyRetired);
+    CHECK(pendingB2.frameIndex == 2 && pendingB2.fenceValue == rep2.rightReceipt.fenceValue && !pendingB2.appQueueCopyRetired);
+
+    OK(submitGate->Signal(2));
+    Commands(device).Run(queue);
+    const auto doneA2 = adapter.QueryAppQueueCopyRetirement(texA, queue);
+    const auto doneB2 = adapter.QueryAppQueueCopyRetirement(texB, queue);
+    CHECK(doneA2.frameIndex == 2 && doneA2.fenceValue == rep2.leftReceipt.fenceValue && doneA2.appQueueCopyRetired);
+    CHECK(doneB2.frameIndex == 2 && doneB2.fenceValue == rep2.rightReceipt.fenceValue && doneB2.appQueueCopyRetired);
+    CHECK(lease.Retire(f2));
+}
+
 int main() {
     ComPtr<ID3D12Debug> debug;
     if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) debug->EnableDebugLayer();
@@ -182,6 +281,7 @@ int main() {
     Paint(d, q, left.Get(), 0);
     Paint(d, q, right.Get(), 1);
     CheckCopySourceReuse(d, q, {{left.Get(), rt}, {right.Get(), rt}, pair.target, pair.secondTarget});
+    CheckAppQueueCopyRetirement(d, q, other.Get(), {{left.Get(), rt}, {right.Get(), rt}, pair.target, pair.secondTarget});
     CHECK(!messages || messages->GetNumStoredMessagesAllowedByRetrievalFilter() == 0);
     std::puts(messages ? "D3D12 debug layer: zero state errors" : "D3D12 debug layer unavailable");
     std::puts("OpenVR D3D12 WARP passed: consecutive COPY_SOURCE and shader-read pairs, eye bytes, frame identity, retirement");
