@@ -19,9 +19,9 @@ static class NativeInputRuntimeHostComfortChecks
 
     private sealed class FakeStickControllerSource : INativeInputControllerSource
     {
-        public float LeftX;
-        public float LeftY;
-        public float RightX;
+        public float LeftX = 0.0f;
+        public float LeftY = 0.0f;
+        public float RightX = 0.0f;
 
         public bool TrySampleControllers(ref NativeInputControllerPair pair)
         {
@@ -31,6 +31,19 @@ static class NativeInputRuntimeHostComfortChecks
             pair.Right.Connected = 1u;
             pair.Right.ThumbstickX = RightX;
             return true;
+        }
+    }
+
+    private sealed class ReentrantShutdownPoseSource : ISixDofPoseSource
+    {
+        public Action OnSample;
+        public bool IsAvailable { get { return true; } }
+
+        public bool TrySampleRawSnapshot(out NativeInputSixDofSnapshot rawSnapshot)
+        {
+            rawSnapshot = default(NativeInputSixDofSnapshot);
+            if (OnSample != null) OnSample();
+            return false;
         }
     }
 
@@ -114,5 +127,20 @@ static class NativeInputRuntimeHostComfortChecks
             comfort.CurrentVignetteIntensity == 0.0f &&
             host.ComfortDiagnostics.FramesStepped == 0UL,
             "Post-dispose StepComfort fails closed without mutating reset comfort state");
+
+        // 5. Re-entrant Shutdown() from a 6DOF sampling callback during Tick() must NOT
+        // republish a valid comfort output on the stopped host.
+        var reentrantPoseSource = new ReentrantShutdownPoseSource();
+        var reentrantSixDof = new NativeInputSixDofPoseProvider(true, reentrantPoseSource);
+        var reentrantComfort = new NativeInputLocomotionComfortController(true, NativeInputLocomotionComfortConfig.DefaultSnapTurn());
+        NativeInputRuntimeHost reentrantHost = null;
+        reentrantPoseSource.OnSample = () => { if (reentrantHost != null) reentrantHost.Shutdown("reentrant_during_tick"); };
+        reentrantHost = new NativeInputRuntimeHost(config, bridge, ctrlSource, null, reentrantSixDof, null, null, null);
+        assert(reentrantHost.Start() && reentrantHost.AttachComfortController(reentrantComfort),
+            "Reentrant comfort host starts and attaches comfort controller");
+        reentrantHost.Tick(0.05f, true, NativeInputSixDofFlags.None);
+        assert(!reentrantHost.Active && !reentrantHost.LastComfortOutput.Valid &&
+            reentrantHost.ComfortDiagnostics.FramesStepped == 0UL,
+            "Reentrant Shutdown() during Tick() skips comfort stepping and keeps LastComfortOutput.Valid=false");
     }
 }

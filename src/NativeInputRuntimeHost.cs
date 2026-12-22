@@ -617,9 +617,9 @@ namespace Ugevr
                 }
             }
 
-            if (comfortController != null && comfortController.Enabled)
+            if (active && !faulted && comfortController != null && comfortController.Enabled)
             {
-                if (!active || faulted || !vrActiveAndFocused)
+                if (!vrActiveAndFocused)
                 {
                     comfortController.Step(dt, false, 0.0f, 0.0f, 0.0f, out lastComfortOutput);
                 }
