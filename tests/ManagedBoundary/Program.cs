@@ -210,6 +210,7 @@ class Program
         NativeInputHapticsWiringChecks.Run(Assert);
         NativeInputSixDofWiringChecks.Run(Assert);
         NativeInputWeaponMountControllerChecks.Run(Assert);
+        NativeInputTwoHandedAimSolverChecks.Run(Assert);
         OpenXrDepthMotionBridgeChecks.Run(Assert);
         D3D12FoveatedVrsBridgeChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
