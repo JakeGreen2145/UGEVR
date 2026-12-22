@@ -32,6 +32,7 @@ struct D3D12RunningStereo {
     DXGI_FORMAT runtimeFormat = DXGI_FORMAT_UNKNOWN;
     bool depthExtensionEnabled = false;
     bool spaceWarpExtensionEnabled = false;
+    unsigned flightSlots = 1;
 };
 
 struct D3D12ProjectionExtensions {
@@ -84,7 +85,7 @@ class D3D12Frame final : private Adapter {
 public:
     D3D12Frame(D3D12Dispatch api, D3D12RunningStereo binding, uint64_t generation) noexcept
         : xr(api), owner(binding), loop(*this, generation),
-          copy(binding.graphics.device, binding.graphics.queue, generation) {}
+          copy(binding.graphics.device, binding.graphics.queue, generation, binding.flightSlots) {}
     [[nodiscard]] XrResult Initialize();
     [[nodiscard]] D3D12StereoReport Run(uint64_t generation, uint64_t number, D3D12StereoSource&) noexcept;
     [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&,
@@ -94,6 +95,7 @@ public:
     [[nodiscard]] d3d12::Result Stop() noexcept { loop.Stop(); return copy.Poll(); }
     void AbandonPrediction() noexcept { loop.Abandon(); }
     [[nodiscard]] d3d12::Result Poll() noexcept { return copy.Poll(); }
+    [[nodiscard]] d3d12::Result SlotReady() noexcept { return copy.SlotReady(); }
 private:
     int32_t WaitFrame(int64_t&, bool&) noexcept override;
     int32_t BeginFrame() noexcept override;

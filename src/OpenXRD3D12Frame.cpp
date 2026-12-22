@@ -108,7 +108,7 @@ int32_t D3D12Frame::WaitImage(int64_t timeout) noexcept {
 
 bool D3D12Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
     if (index >= images.size()) return false;
-    const auto status = copy.Poll();
+    const auto status = copy.SlotReady();
     if (status != d3d12::Result::Ready && status != d3d12::Result::Complete) {
         transfer = status;
         return false;

@@ -20,10 +20,10 @@ enum class Result {
     WrongDevice, InvalidTexture, InvalidState, RecordingFailed, SignalFailed, DeviceLost
 };
 
-// Serialized owner, one outstanding pair per instance. Poll before reusing.
+// Serialized owner, 1 or 2 outstanding flight slots per instance. Poll/SlotReady before reusing.
 class Transfer final {
 public:
-    Transfer(ID3D12Device* device, ID3D12CommandQueue* direct, uint64_t generation) noexcept;
+    Transfer(ID3D12Device* device, ID3D12CommandQueue* direct, uint64_t generation, unsigned flightSlots = 1) noexcept;
     ~Transfer();
     Transfer(const Transfer&) = delete;
     Transfer& operator=(const Transfer&) = delete;
@@ -35,7 +35,10 @@ public:
     Result CopyXR(ID3D12CommandQueue*, uint64_t, const Stereo&, DXGI_FORMAT) noexcept;
     // Completed, exclusively owned COPY_SOURCE textures on this device.
     Result CopyStaged(uint64_t generation, const Stereo& pair) noexcept;
+    // Returns Complete only when ALL in-flight slots have retired on the GPU.
     Result Poll() noexcept;
+    // Returns Ready/Complete when the next flight slot is retired and ready to record.
+    Result SlotReady() noexcept;
     // Reap abandoned pairs after owner teardown. Returns count still retained.
     static unsigned Collect() noexcept;
 

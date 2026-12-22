@@ -108,5 +108,47 @@ int main() {
     CHECK(loss.protocol.imageOutstanding && loss.protocol.teardownRequired &&
         !loss.protocol.release && !loss.protocol.end && !loss.transfer);
     script.Expect("CIWBLAT");
-    std::puts("PASS OpenXR scripted ABI + D3D12 WARP: release pixels, refusal, gated retirement");
+
+    // 2-slot pipelined D3D12Frame contract: 2 overlapping frames queue cleanly,
+    // 3rd frame returns Pending, and Stop()/Collect() drains BOTH slots before release.
+    script.imageWait = XR_SUCCESS;
+    script.release = script.end = XR_SUCCESS;
+    auto pipelinedBinding = binding;
+    pipelinedBinding.flightSlots = 2;
+    {
+        D3D12Frame pipelined(api, pipelinedBinding, 12);
+        CHECK(pipelined.Initialize() == XR_SUCCESS);
+        script.Expect("CI");
+        source.generation = 12;
+        script.index = 0;
+        OK(q->Wait(gate.Get(), 10));
+        auto f1 = pipelined.Run(12, ++source.number, source);
+        CHECK(f1.protocol.outcome == Outcome::Submitted && f1.transfer == Result::Queued);
+        CHECK(pipelined.Poll() == Result::Pending && pipelined.SlotReady() == Result::Ready);
+        script.Expect("WBLATDRP");
+
+        script.index = 1;
+        OK(q->Wait(gate.Get(), 11));
+        auto f2 = pipelined.Run(12, ++source.number, source);
+        CHECK(f2.protocol.outcome == Outcome::Submitted && f2.transfer == Result::Queued);
+        CHECK(pipelined.Poll() == Result::Pending && pipelined.SlotReady() == Result::Pending);
+        script.Expect("WBLATDRP");
+
+        // 3rd frame while both slots are in flight must fail closed with Pending
+        script.index = 0;
+        auto f3 = pipelined.Run(12, ++source.number, source);
+        CHECK(f3.protocol.outcome == Outcome::WriteFailed && f3.transfer == Result::Pending);
+        script.Expect("WBLATRE");
+
+        CHECK(pipelined.Stop() == Result::Pending);
+    }
+    CHECK(Transfer::Collect() == 1);
+    OK(gate->Signal(10));
+    OK(gate->Signal(11));
+    Verify(d, q, a.Get(), 0, 0);
+    Verify(d, q, b.Get(), 1, 1);
+    CHECK(Transfer::Collect() == 0);
+    CHECK(References(a.Get()) == refsA && References(b.Get()) == refsB && References(left.Get()) == refsLeft);
+
+    std::puts("PASS OpenXR scripted ABI + D3D12 WARP: release pixels, refusal, gated retirement, 2-slot pipelining");
 }

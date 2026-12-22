@@ -76,55 +76,92 @@ static void TransitionBatch(ID3D12GraphicsCommandList* list, const Texture* text
 }
 
 struct Transfer::Flight {
+    static constexpr unsigned MaxSlots = 2;
+    struct Slot {
+        ComPtr<ID3D12CommandAllocator> allocator;
+        ComPtr<ID3D12GraphicsCommandList> list;
+        ComPtr<ID3D12Resource> resources[4];
+        uint64_t value = 0;
+        bool hasRetainedResources = false;
+    };
+
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12Fence> fence;
-    ComPtr<ID3D12CommandAllocator> allocator;
-    ComPtr<ID3D12GraphicsCommandList> list;
-    ComPtr<ID3D12Resource> resources[4];
-    uint64_t value = 0;
+    Slot slots[MaxSlots];
+    unsigned slotCount = 1;
+    unsigned nextSlot = 0;
+    uint64_t lastValue = 0;
     bool signalFailed = false;
-    bool hasRetainedResources = false;
     Flight* next = nullptr;
+
+    void ReapCompleted(uint64_t done) noexcept {
+        for (unsigned i = 0; i < slotCount; ++i) {
+            auto& slot = slots[i];
+            if (slot.hasRetainedResources && done >= slot.value) {
+                for (auto& resource : slot.resources) resource.Reset();
+                slot.hasRetainedResources = false;
+            }
+        }
+    }
 
     Result Status() noexcept {
         const auto done = fence->GetCompletedValue();
         if (done == UINT64_MAX || FAILED(device->GetDeviceRemovedReason())) return Result::DeviceLost;
-        if (!value) return Result::Ready;
-        if (done >= value) {
-            if (hasRetainedResources) {
-                for (auto& resource : resources) resource.Reset();
-                hasRetainedResources = false;
-            }
-            return Result::Complete;
-        }
+        if (!lastValue) return Result::Ready;
+        ReapCompleted(done);
+        if (done >= lastValue) return Result::Complete;
         // Execute has no return value. A failed signal cannot undo either copy.
         if (signalFailed) {
-            signalFailed = FAILED(queue->Signal(fence.Get(), value));
+            signalFailed = FAILED(queue->Signal(fence.Get(), lastValue));
             if (signalFailed) return Result::SignalFailed;
         }
         return Result::Pending;
     }
+
+    Result CanAcquireSlot() noexcept {
+        const auto done = fence->GetCompletedValue();
+        if (done == UINT64_MAX || FAILED(device->GetDeviceRemovedReason())) return Result::DeviceLost;
+        ReapCompleted(done);
+        if (signalFailed) {
+            signalFailed = FAILED(queue->Signal(fence.Get(), lastValue));
+            return signalFailed ? Result::SignalFailed : Result::Pending;
+        }
+        const auto& slot = slots[nextSlot];
+        if (!slot.value) return Result::Ready;
+        return done >= slot.value ? Result::Complete : Result::Pending;
+    }
 };
 
-Transfer::Transfer(ID3D12Device* device, ID3D12CommandQueue* direct, uint64_t generation) noexcept
+Transfer::Transfer(ID3D12Device* device, ID3D12CommandQueue* direct, uint64_t generation, unsigned flightSlots) noexcept
     : generationId(generation) {
-    if (!generation || !device || !direct || direct->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT ||
+    if (!generation || !device || !direct || !flightSlots || flightSlots > Flight::MaxSlots ||
+        direct->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT ||
         device->GetNodeCount() != 1 || !OnDevice(direct, device)) return;
     auto* f = new (std::nothrow) Flight;
     if (!f) return;
     f->device = device;
     f->queue = direct;
-    if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&f->fence))) ||
-        FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&f->allocator)))) {
+    f->slotCount = flightSlots;
+    if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&f->fence)))) {
         delete f;
         return;
+    }
+    for (unsigned i = 0; i < flightSlots; ++i) {
+        if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&f->slots[i].allocator)))) {
+            delete f;
+            return;
+        }
     }
     flight = f;
 }
 
 Result Transfer::Poll() noexcept {
     return flight ? flight->Status() : Result::InvalidBinding;
+}
+
+Result Transfer::SlotReady() noexcept {
+    return flight ? flight->CanAcquireSlot() : Result::InvalidBinding;
 }
 
 Result Transfer::Copy(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair) noexcept {
@@ -151,26 +188,27 @@ Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const
     if (generation != generationId) return Result::StaleGeneration;
     auto& f = *flight;
     if (!staged && producer != f.queue.Get()) return Result::WrongQueue;
-    const auto status = Poll();
+    const auto status = SlotReady();
     if (status != Result::Ready && status != Result::Complete) return status;
     const Texture textures[] = {pair.left, pair.right, pair.target, pair.secondTarget};
     const unsigned count = pair.secondTarget.resource ? 4 : 3;
     const auto valid = Validate(f.device.Get(), textures, count, staged, runtimeFormat);
     if (valid != Result::Ready) return valid;
 
-    // Poll has proved that the previous commands no longer use this allocator.
-    if (f.value >= UINT64_MAX - 1 || FAILED(f.allocator->Reset()))
+    auto& slot = f.slots[f.nextSlot];
+    // SlotReady has proved that the previous commands on this slot have retired.
+    if (f.lastValue >= UINT64_MAX - 1 || FAILED(slot.allocator->Reset()))
         return Result::RecordingFailed;
-    if (f.list) {
-        if (FAILED(f.list->Reset(f.allocator.Get(), nullptr))) {
-            f.list.Reset();
+    if (slot.list) {
+        if (FAILED(slot.list->Reset(slot.allocator.Get(), nullptr))) {
+            slot.list.Reset();
             return Result::RecordingFailed;
         }
-    } else if (FAILED(f.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, f.allocator.Get(),
-                                                   nullptr, IID_PPV_ARGS(&f.list)))) {
+    } else if (FAILED(f.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, slot.allocator.Get(),
+                                                   nullptr, IID_PPV_ARGS(&slot.list)))) {
         return Result::RecordingFailed;
     }
-    auto* list = f.list.Get();
+    auto* list = slot.list.Get();
     TransitionBatch(list, textures, count, false);
     for (unsigned eye = 0; eye < 2; ++eye) {
         D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
@@ -183,14 +221,17 @@ Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const
     TransitionBatch(list, textures, count, true, shaderRead);
     if (FAILED(list->Close())) {
         // A list that failed Close cannot be reset.
-        f.list.Reset();
+        slot.list.Reset();
         return Result::RecordingFailed;
     }
-    for (unsigned i = 0; i < count; ++i) f.resources[i] = textures[i].resource;
-    f.hasRetainedResources = true;
+    for (unsigned i = 0; i < count; ++i) slot.resources[i] = textures[i].resource;
+    slot.hasRetainedResources = true;
     ID3D12CommandList* commands[] = {list};
     f.queue->ExecuteCommandLists(1, commands);
-    f.signalFailed = FAILED(f.queue->Signal(f.fence.Get(), ++f.value));
+    const uint64_t nextVal = ++f.lastValue;
+    slot.value = nextVal;
+    f.nextSlot = (f.nextSlot + 1) % f.slotCount;
+    f.signalFailed = FAILED(f.queue->Signal(f.fence.Get(), nextVal));
     return f.signalFailed ? Result::SignalFailed : Result::Queued;
 }
 
