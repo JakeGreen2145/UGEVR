@@ -8,6 +8,7 @@ public partial class Injector
 {
     OpenXRBuiltInOwner openXR;
     OpenXrNativeInputControllerSource openXrInputSource;
+    OpenXrDepthMotionRuntimeHost openXrDepthHost;
     bool openXRRequested, pumpingXR, stopXR, drainingXR, restartedXR;
     static OpenXRBuiltInOwner retainedXR;
     partial void SelectPairedActions(string loader);
@@ -44,6 +45,7 @@ public partial class Injector
             openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true) { CoordinatorHost = srpCoordinator };
             StartPairedActions();
             InitializeOpenXrNativeInputHost();
+            InitializeOpenXrDepthMotionHost();
             StartOpenXRPoseHost();
             Logger.LogInfo("OpenXR Built-in D3D11 selected. Automatic desktop camera, one unit per metre.");
         }
@@ -104,6 +106,7 @@ public partial class Injector
                     var pass = openXR.Pump(camera);
                     if (!stopXR) DeliverPairedActions(pass);
                     if (!stopXR) TickOpenXrNativeInputHost();
+                    if (!stopXR && openXrDepthHost != null) openXrDepthHost.Tick();
                     if (pass == OpenXRD3D11Scheduler.Pass.Submitted && !stopXR)
                         PublishOpenXRPose();
                     return;
@@ -132,11 +135,13 @@ public partial class Injector
             throw new InvalidOperationException("OpenXR restart refused. Restart the player. " + status);
         restartedXR = true;
         if (openXrInputSource != null) openXrInputSource.Clear();
+        ShutdownOpenXrDepthMotionHost("openxr_replace");
         ClosePairedActions(true);
         ClosePoseHost();
         Logger.LogInfo("OpenXR session lost. Attempting one replacement. " + status);
         openXR = openXR.Replace(FlushOpenXR, final => VerifyReplacement(status, final));
         StartPairedActions();
+        InitializeOpenXrDepthMotionHost();
         StartOpenXRPoseHost();
     }
 
@@ -149,6 +154,7 @@ public partial class Injector
         stopXR = true;
         ShutdownNativeInputHost("openxr_stop");
         openXrInputSource = null;
+        ShutdownOpenXrDepthMotionHost("openxr_stop");
         ClosePairedActions(false);
         ClosePoseHost();
         if (openXR == null || pumpingXR || drainingXR || openXR.Drained) return;
@@ -217,6 +223,40 @@ public partial class Injector
         }
         bool activeFocused = !stopXR && isActiveAndEnabled && Application.isFocused;
         nativeInputHost.Tick(Time.unscaledDeltaTime, activeFocused, NativeInputSixDofFlags.None);
+    }
+
+    void InitializeOpenXrDepthMotionHost()
+    {
+        if (openXrDepthHost != null) return;
+        if (!OpenXrDepthMotionBridge.IsEnvOptInEnabled()) return;
+        // Built-in D3D11 OpenXR does not yet expose a raw ID3D11Device* or
+        // SpaceWarp extension negotiation to managed code; pass honest
+        // prerequisites so TryStart fails closed with an explicit diagnostic.
+        var prerequisites = new OpenXrDepthMotionPrerequisites
+        {
+            BackendApi = OpenXrDepthBackendApi.D3D11,
+            NativeDevice = IntPtr.Zero,
+            DepthExtensionEnabled = false,
+            SpaceWarpExtensionEnabled = false,
+            ExpectedWidth = 0u,
+            ExpectedHeight = 0u,
+            MinSceneDrawCalls = 2u,
+        };
+        openXrDepthHost = OpenXrDepthMotionRuntimeHost.TryStart(
+            true,
+            prerequisites,
+            null,
+            msg => Logger.LogInfo(msg),
+            msg => Logger.LogWarning(msg));
+    }
+
+    void ShutdownOpenXrDepthMotionHost(string reason)
+    {
+        if (openXrDepthHost == null) return;
+        if (openXrDepthHost.TryShutdown(IntPtr.Zero, 1000u, reason) || !openXrDepthHost.Draining)
+        {
+            openXrDepthHost = null;
+        }
     }
 
     // A synchronous one-pixel readback orders the stop event before retirement.
