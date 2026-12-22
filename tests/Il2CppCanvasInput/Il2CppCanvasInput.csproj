@@ -9,5 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../adapters/Il2Cpp/Il2CppCanvasInputClient.cs" Link="Il2CppCanvasInputClient.cs" />
+    <Compile Include="../../adapters/Il2Cpp/Il2CppCanvasInputSessionAdapter.cs" Link="Il2CppCanvasInputSessionAdapter.cs" />
   </ItemGroup>
 </Project>
