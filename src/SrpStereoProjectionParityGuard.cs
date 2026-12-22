@@ -275,12 +275,32 @@ namespace Ugevr
         }
 
         // Validates two Unity Camera instances directly (reading projectionMatrix, worldToCameraMatrix,
-        // nearClipPlane, farClipPlane, and optional eye world positions from camera.transform.position).
+        // nearClipPlane, and farClipPlane) without checking transform baseline distance.
         // Zero retained Unity references and 0 B allocations in steady state.
         public SrpStereoProjectionParityResult ValidateCameras(
             Camera leftEyeCamera,
+            Camera rightEyeCamera)
+        {
+            return ValidateCamerasCore(leftEyeCamera, rightEyeCamera, false, 1.0f);
+        }
+
+        // Validates two Unity Camera instances including inter-eye baseline distance derived from
+        // camera.transform.position, converted to physical meters using the required explicit
+        // worldUnitsPerMeter scale factor (e.g. 1.0f for 1 unit = 1 m, 100.0f for 1 unit = 1 cm).
+        // Fails closed with InvalidBaselineDistance if worldUnitsPerMeter is non-finite or <= 0.
+        public SrpStereoProjectionParityResult ValidateCameras(
+            Camera leftEyeCamera,
             Camera rightEyeCamera,
-            bool checkBaselineFromTransforms = false)
+            float worldUnitsPerMeter)
+        {
+            return ValidateCamerasCore(leftEyeCamera, rightEyeCamera, true, worldUnitsPerMeter);
+        }
+
+        SrpStereoProjectionParityResult ValidateCamerasCore(
+            Camera leftEyeCamera,
+            Camera rightEyeCamera,
+            bool checkBaselineFromTransforms,
+            float worldUnitsPerMeter)
         {
             if (!config.Enabled)
                 return DisabledResult();
@@ -341,7 +361,8 @@ namespace Ugevr
                     rightFar,
                     true,
                     leftTr.position,
-                    rightTr.position);
+                    rightTr.position,
+                    worldUnitsPerMeter);
             }
 
             return ValidateMatrices(
@@ -355,11 +376,12 @@ namespace Ugevr
                 rightFar,
                 false,
                 default(Vector3),
-                default(Vector3));
+                default(Vector3),
+                1.0f);
         }
 
         // Validates explicit Left/Right projection and view matrices, clip planes, and optional
-        // inter-eye world positions (baseline check). Pure value-type math, 0 B allocated.
+        // inter-eye world positions (converted to meters via worldUnitsPerMeter). Pure value-type math, 0 B allocated.
         public SrpStereoProjectionParityResult ValidateMatrices(
             Matrix4x4 leftProjection,
             Matrix4x4 rightProjection,
@@ -371,7 +393,8 @@ namespace Ugevr
             float rightFarClip,
             bool hasEyePositions = false,
             Vector3 leftEyeWorldPosition = default(Vector3),
-            Vector3 rightEyeWorldPosition = default(Vector3))
+            Vector3 rightEyeWorldPosition = default(Vector3),
+            float worldUnitsPerMeter = 1.0f)
         {
             if (!config.Enabled)
                 return DisabledResult();
@@ -442,7 +465,9 @@ namespace Ugevr
             float baselineMeters = 0f;
             if (hasEyePositions)
             {
-                if (!IsVectorFinite(leftEyeWorldPosition) || !IsVectorFinite(rightEyeWorldPosition))
+                if (!IsFinitePositive(worldUnitsPerMeter) ||
+                    !IsVectorFinite(leftEyeWorldPosition) ||
+                    !IsVectorFinite(rightEyeWorldPosition))
                 {
                     baselineMeters = float.NaN;
                     flags |= SrpStereoProjectionParityFlags.InvalidBaselineDistance;
@@ -452,9 +477,9 @@ namespace Ugevr
                     double dx = (double)rightEyeWorldPosition.x - leftEyeWorldPosition.x;
                     double dy = (double)rightEyeWorldPosition.y - leftEyeWorldPosition.y;
                     double dz = (double)rightEyeWorldPosition.z - leftEyeWorldPosition.z;
-                    double dist = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-                    baselineMeters = (float)dist;
-                    if (double.IsNaN(dist) || double.IsInfinity(dist) ||
+                    double distMeters = Math.Sqrt(dx * dx + dy * dy + dz * dz) / worldUnitsPerMeter;
+                    baselineMeters = (float)distMeters;
+                    if (double.IsNaN(distMeters) || double.IsInfinity(distMeters) ||
                         baselineMeters < config.MinBaselineMeters ||
                         baselineMeters > config.MaxBaselineMeters)
                     {

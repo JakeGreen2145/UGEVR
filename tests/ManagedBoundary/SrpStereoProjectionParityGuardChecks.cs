@@ -74,14 +74,14 @@ static class SrpStereoProjectionParityGuardChecks
 
         // 2. Disabled guard allocates 0 B across 1,000 checks
         var disabledGuard = new SrpStereoProjectionParityGuard(SrpStereoProjectionParityConfig.Disabled);
-        var disRes = disabledGuard.ValidateCameras(leftCam, rightCam, true);
+        var disRes = disabledGuard.ValidateCameras(leftCam, rightCam, 1.0f);
         check(disRes.Status == SrpStereoProjectionParityStatus.Disabled && disabledGuard.ReadDiagnostics().TotalChecks == 0,
             "Disabled SrpStereoProjectionParityGuard returns Disabled with zero checks counted");
 
         long beforeDis = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 1000; ++i)
         {
-            var r = disabledGuard.ValidateCameras(leftCam, rightCam, true);
+            var r = disabledGuard.ValidateCameras(leftCam, rightCam, 1.0f);
             if (r.Status != SrpStereoProjectionParityStatus.Disabled)
                 throw new InvalidOperationException("Unexpected status from disabled projection parity guard");
         }
@@ -92,14 +92,14 @@ static class SrpStereoProjectionParityGuardChecks
         // 3. Valid symmetric & asymmetric VR frustum matrices pass + 0 B across 1,000 steady-state checks
         var guard = new SrpStereoProjectionParityGuard(envOnCfg);
 
-        var symOk = guard.ValidateMatrices(symProj, symProj, leftView, rightView, 0.1f, 1000f, 0.1f, 1000f, true, leftPos, rightPos);
+        var symOk = guard.ValidateMatrices(symProj, symProj, leftView, rightView, 0.1f, 1000f, 0.1f, 1000f, true, leftPos, rightPos, 1.0f);
         check(symOk.IsOk &&
               symOk.BaselineChecked &&
               Math.Abs(symOk.BaselineMeters - 0.064f) < 1e-4f &&
               symOk.LeftFocalX > 0f && symOk.RightFocalY > 0f,
             "Valid symmetric VR frustum with 64 mm IPD passes");
 
-        var asymOk = guard.ValidateCameras(leftCam, rightCam, true);
+        var asymOk = guard.ValidateCameras(leftCam, rightCam, 1.0f);
         check(asymOk.IsOk &&
               asymOk.BaselineChecked &&
               Math.Abs(asymOk.BaselineMeters - 0.064f) < 1e-4f,
@@ -108,7 +108,7 @@ static class SrpStereoProjectionParityGuardChecks
         long beforeSteady = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 1000; ++i)
         {
-            var r = guard.ValidateCameras(leftCam, rightCam, true);
+            var r = guard.ValidateCameras(leftCam, rightCam, 1.0f);
             if (!r.IsOk)
                 throw new InvalidOperationException("Expected steady-state stereo projection check to pass");
         }
@@ -180,15 +180,37 @@ static class SrpStereoProjectionParityGuardChecks
               (nanBaseline.Flags & SrpStereoProjectionParityFlags.InvalidBaselineDistance) != 0,
             "NaN eye world position rejected with InvalidBaselineDistance");
 
+        // 7b. Same physical 64 mm IPD validated consistently at two world scales (1 unit/m and 100 units/m = cm)
+        var cmLeftCam = CreateEyeCamera(asymLeftProj, leftView, 0.1f, 1000f, new Vector3(-3.2f, 160f, 0f));
+        var cmRightCam = CreateEyeCamera(asymRightProj, rightView, 0.1f, 1000f, new Vector3(3.2f, 160f, 0f));
+        var cmScaleOk = guard.ValidateCameras(cmLeftCam, cmRightCam, 100.0f);
+        check(cmScaleOk.IsOk &&
+              cmScaleOk.BaselineChecked &&
+              Math.Abs(cmScaleOk.BaselineMeters - 0.064f) < 1e-4f,
+            "Same physical 64 mm IPD passes at 100 units/m (cm) world scale");
+
+        var cmWrongScale = guard.ValidateCameras(cmLeftCam, cmRightCam, 1.0f);
+        check(cmWrongScale.Status == SrpStereoProjectionParityStatus.BaselineInvalid &&
+              (cmWrongScale.Flags & SrpStereoProjectionParityFlags.InvalidBaselineDistance) != 0,
+            "CM-scale camera positions fail when checked with 1 unit/m scale");
+
+        var zeroScaleRes = guard.ValidateCameras(leftCam, rightCam, 0f);
+        var nanScaleRes = guard.ValidateCameras(leftCam, rightCam, float.NaN);
+        check(zeroScaleRes.Status == SrpStereoProjectionParityStatus.BaselineInvalid &&
+              (zeroScaleRes.Flags & SrpStereoProjectionParityFlags.InvalidBaselineDistance) != 0 &&
+              nanScaleRes.Status == SrpStereoProjectionParityStatus.BaselineInvalid &&
+              (nanScaleRes.Flags & SrpStereoProjectionParityFlags.InvalidBaselineDistance) != 0,
+            "Non-positive or NaN worldUnitsPerMeter fails closed with InvalidBaselineDistance");
+
         // 8. Null / destroyed camera fails closed
-        var nullCamRes = guard.ValidateCameras(null, rightCam, true);
+        var nullCamRes = guard.ValidateCameras(null, rightCam, 1.0f);
         check(nullCamRes.Status == SrpStereoProjectionParityStatus.InvalidCamera &&
               (nullCamRes.Flags & SrpStereoProjectionParityFlags.NullOrDestroyedCamera) != 0,
             "Null eye camera rejected with NullOrDestroyedCamera");
 
         var destroyedCam = CreateEyeCamera(asymRightProj, rightView, 0.1f, 1000f, rightPos);
         UnityEngine.Object.Destroy(destroyedCam);
-        var destroyedRes = guard.ValidateCameras(leftCam, destroyedCam, true);
+        var destroyedRes = guard.ValidateCameras(leftCam, destroyedCam, 1.0f);
         check(destroyedRes.Status == SrpStereoProjectionParityStatus.InvalidCamera &&
               (destroyedRes.Flags & SrpStereoProjectionParityFlags.NullOrDestroyedCamera) != 0,
             "Destroyed eye camera rejected with NullOrDestroyedCamera");
@@ -196,12 +218,12 @@ static class SrpStereoProjectionParityGuardChecks
         // 9. Diagnostics counters, FormatDiagnostic, and ResetStats
         var diag = guard.ReadDiagnostics();
         check(diag.Enabled &&
-              diag.TotalChecks == 1014 &&
-              diag.OkCount == 1002 &&
+              diag.TotalChecks == 1018 &&
+              diag.OkCount == 1003 &&
               diag.InvalidMatrixCount == 2 &&
               diag.ClipPlaneMismatchCount == 2 &&
               diag.FocalOrDeterminantInvalidCount == 3 &&
-              diag.BaselineInvalidCount == 3 &&
+              diag.BaselineInvalidCount == 6 &&
               diag.InvalidCameraCount == 2,
             "SrpStereoProjectionParityDiagnostics counters match exact validation counts (total=" + diag.TotalChecks +
             " ok=" + diag.OkCount + " mat=" + diag.InvalidMatrixCount +
@@ -214,7 +236,7 @@ static class SrpStereoProjectionParityGuardChecks
               formatted.IndexOf("badMatrix=2", StringComparison.Ordinal) >= 0 &&
               formatted.IndexOf("clipMismatch=2", StringComparison.Ordinal) >= 0 &&
               formatted.IndexOf("badFocalDet=3", StringComparison.Ordinal) >= 0 &&
-              formatted.IndexOf("badBaseline=3", StringComparison.Ordinal) >= 0 &&
+              formatted.IndexOf("badBaseline=6", StringComparison.Ordinal) >= 0 &&
               formatted.IndexOf("badCamera=2", StringComparison.Ordinal) >= 0,
             "FormatDiagnostic includes expected structured fields");
 
