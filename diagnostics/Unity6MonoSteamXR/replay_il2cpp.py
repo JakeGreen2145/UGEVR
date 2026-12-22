@@ -13,15 +13,16 @@ FRAME = re.compile(
     r"frame=(\d+) generation=(\d+) display=(\d+) width=(\d+) height=(\d+) "
     + " ".join(f"{key}=({FLOAT})" for key in ("headX", "relativeX", "trigger"))
     + r" active=([01]) moved=([01]) recentered=([01]) released=([01]) nativeFrame=(\d+)"
-      r" format=(28|29|87|91) positionTracked=([01]) transfer=Complete release=0 end=0",
+      r" format=(28|29|87|91) positionTracked=([01]) transfer=(?P<transfer>Complete|Queued|Pending) release=0 end=0",
     re.ASCII,
 )
 SRP = re.compile(r"pipeline=(URP|HDRP) generation=(\d+) nativeFrame=(\d+) display=(\d+) eye=([01]) detached=yes",
                  re.ASCII)
 
 
-def replay(raw, pipeline):
+def replay(raw, pipeline, *, allow_pipelined=False):
     require(pipeline in PIPELINES and 0 < len(raw) <= LOG_LIMIT, "invalid route or log size")
+    require(not allow_pipelined or pipeline == "URP", "pipelined replay requires the IL2CPP URP route")
     rows = [row.removesuffix(" ") for row in raw.decode("utf-8-sig").splitlines()]
     require(not any(row.startswith(("UGEVR_STEAMXR_D3D12 REFUSED ", "UGEVR_STEAMXR_D3D12 HELD ",
                                     "UGEVR_STEAMXR_D3D12 SRP_RENDER_FAILED ", "UGEVR_STEAMXR_D3D12 SRP_RENDER_REFUSED ",
@@ -38,6 +39,7 @@ def replay(raw, pipeline):
     neutral = moved = recentered = released = False
     prior_display = prior_frame = 0
     srp_key = (0, 0)
+    transfers = dict.fromkeys(("Queued", "Pending", "Complete"), 0)
     for expected in range(1, FRAME_COUNT + 1):
         row = next(evidence, "")
         pair = None
@@ -55,7 +57,14 @@ def replay(raw, pipeline):
         require(found is not None, "invalid or unfenced projection row")
         seq, gen, display, width, height = map(int, found.groups()[:5])
         head, relative, trigger = map(float, found.groups()[5:8])
-        active, move, recenter, release, native_frame, fmt, tracked = map(int, found.groups()[8:])
+        active, move, recenter, release, native_frame, fmt, tracked = map(int, found.groups()[8:-1])
+        transfer = found["transfer"]
+        # The pinned fixture reaches ExitSteam only after the final transfer
+        # fence completes. Transfers signal increasing values on that same
+        # queue; the final fence covers both slots and all earlier copies.
+        require(transfer == "Complete" or (allow_pipelined and expected < FRAME_COUNT),
+                "projection transfer did not complete at the required boundary")
+        transfers[transfer] += 1
         identity = (gen, width, height, fmt)
         if original is None:
             original = identity
@@ -85,7 +94,10 @@ def replay(raw, pipeline):
     intervals.sort()
     mean = sum(intervals) / len(intervals)
     percentiles = {f"p{p}_ms": intervals[math.ceil(len(intervals) * p / 100) - 1] for p in (50, 95, 99)}
-    return {"pipeline": pipeline, "applicationProjectionCount": FRAME_COUNT, "swapchainFormat": original[-1],
-            "matrixQualified": False, "stereoMirrorVerified": False,
-            "frame_time": {"basis": "OpenXR predicted display cadence", "sample_count": len(intervals),
-                           "avg_ms": mean, "fps": 1000 / mean, **percentiles}}
+    verdict = {"pipeline": pipeline, "applicationProjectionCount": FRAME_COUNT, "swapchainFormat": original[-1],
+               "matrixQualified": False, "stereoMirrorVerified": False,
+               "frame_time": {"basis": "OpenXR predicted display cadence", "sample_count": len(intervals),
+                              "avg_ms": mean, "fps": 1000 / mean, **percentiles}}
+    if allow_pipelined:
+        verdict["transferStatuses"] = transfers
+    return verdict
