@@ -26,10 +26,16 @@ namespace Ugevr
     public sealed class D3D12FoveatedVrsRuntimeHost
     {
         private readonly D3D12FoveatedVrsBridge bridge;
+        private readonly IntPtr d3d12Device;
+        private readonly Func<IntPtr, int> addRefDevice;
+        private readonly Func<IntPtr, int> releaseDevice;
         private readonly Action<string> logInfo;
         private readonly Action<string> logWarning;
+        private D3D12VrsInitConfig initConfig;
         private D3D12VrsDiagnostics lastDiagnostics;
         private ulong lastCompletedFence;
+        private uint activePolicyPreset;
+        private bool policySuspended;
         private bool active;
         private bool draining;
         private bool stopped;
@@ -37,14 +43,23 @@ namespace Ugevr
 
         private D3D12FoveatedVrsRuntimeHost(
             D3D12FoveatedVrsBridge activeBridge,
+            IntPtr device,
+            Func<IntPtr, int> deviceAddRef,
+            Func<IntPtr, int> deviceRelease,
+            D3D12VrsInitConfig activeInitConfig,
             D3D12VrsDiagnostics initialDiagnostics,
             bool startActive,
             Action<string> infoLogger,
             Action<string> warningLogger)
         {
             bridge = activeBridge;
+            d3d12Device = device;
+            addRefDevice = deviceAddRef;
+            releaseDevice = deviceRelease;
+            initConfig = activeInitConfig;
             lastDiagnostics = initialDiagnostics;
             lastCompletedFence = 0UL;
+            activePolicyPreset = activeInitConfig.Preset;
             logInfo = infoLogger;
             logWarning = warningLogger;
             active = startActive;
@@ -90,9 +105,23 @@ namespace Ugevr
             D3D12FoveatedVrsPrerequisites prerequisites,
             ID3D12FoveatedVrsAbiTransport customTransport,
             Action<string> logInfo,
-            Action<string> logWarning)
+            Action<string> logWarning,
+            Func<IntPtr, int> addRefDevice = null,
+            Func<IntPtr, int> releaseDevice = null)
         {
             if (!optInEnabled) return null;
+
+            if ((addRefDevice == null) != (releaseDevice == null))
+            {
+                if (logWarning != null)
+                {
+                    logWarning("D3D12_VRS_DISABLED reason=unbalanced_device_ref_callbacks preset=" + prerequisites.Preset);
+                }
+                return null;
+            }
+
+            Func<IntPtr, int> resolvedAddRef = addRefDevice ?? (customTransport == null ? (Func<IntPtr, int>)System.Runtime.InteropServices.Marshal.AddRef : null);
+            Func<IntPtr, int> resolvedRelease = releaseDevice ?? (customTransport == null ? (Func<IntPtr, int>)System.Runtime.InteropServices.Marshal.Release : null);
 
             if (prerequisites.Preset == 0u || prerequisites.Preset > 3u)
             {
@@ -155,7 +184,7 @@ namespace Ugevr
                 {
                     logWarning("D3D12_VRS_DRAIN_INCOMPLETE reason=startup_cleanup_failed status=" + bridge.LastStatus);
                 }
-                return new D3D12FoveatedVrsRuntimeHost(bridge, initialDiag, false, logInfo, logWarning);
+                return new D3D12FoveatedVrsRuntimeHost(bridge, prerequisites.D3D12Device, resolvedAddRef, resolvedRelease, cfg, initialDiag, false, logInfo, logWarning);
             }
 
             if (logInfo != null)
@@ -165,27 +194,115 @@ namespace Ugevr
                     " eyeGaze=" + (initialDiag.EyeGazeActive != 0u ? "1" : "0"));
             }
 
-            return new D3D12FoveatedVrsRuntimeHost(bridge, initialDiag, true, logInfo, logWarning);
+            return new D3D12FoveatedVrsRuntimeHost(bridge, prerequisites.D3D12Device, resolvedAddRef, resolvedRelease, cfg, initialDiag, true, logInfo, logWarning);
         }
 
         public bool Active { get { return active; } }
         public bool Draining { get { return draining; } }
         public bool Stopped { get { return stopped; } }
+        public bool PolicySuspended { get { return policySuspended; } }
+        public uint ActivePolicyPreset { get { return policySuspended ? 0u : activePolicyPreset; } }
         public int LastStatus { get { return bridge.LastStatus; } }
         public ulong LastCompletedFence { get { return lastCompletedFence; } }
         public D3D12VrsDiagnostics LastDiagnostics { get { return lastDiagnostics; } }
 
+        // Applies a dynamic foveation policy preset (0 = Disabled/Suspended, 1 = Subtle/Conservative,
+        // 2 = Balanced, 3 = Aggressive/Performance) to the active D3D12 VRS host.
+        // Contract is preset-only (native UgevrD3D12FoveatedVrs ABI v1 selects shading-rate radii
+        // internally from D3D12VrsInitConfig.Preset):
+        // - Preset 0 suspends PrepareEye()/BindEye() and invalidates both eye SRIs.
+        // - Switching between native presets 1..3 checks that zero GPU resources are in flight
+        //   (returning false so the caller retries cleanly after fence retirement) and re-initializes
+        //   the native VRS bridge at the new preset so the next PrepareEye() generates the new SRI.
+        public bool TryApplyPolicyTier(uint targetPreset)
+        {
+            if (!active || draining || stopped || targetPreset > 3u)
+                return false;
+
+            if (targetPreset == 0u)
+            {
+                policySuspended = true;
+                activePolicyPreset = 0u;
+                bridge.InvalidateEye(0u);
+                bridge.InvalidateEye(1u);
+                return true;
+            }
+
+            if (targetPreset == initConfig.Preset)
+            {
+                if (!bridge.InvalidateEye(0u) || !bridge.InvalidateEye(1u))
+                    return false;
+                policySuspended = false;
+                activePolicyPreset = targetPreset;
+                return true;
+            }
+
+            D3D12VrsDiagnostics diag;
+            if (!bridge.TryReadDiagnostics(out diag) || diag.InFlightResources != 0UL)
+                return false;
+
+            // Hold an explicit COM reference lease across TryShutdown() -> Initialize() so the
+            // native uploader releasing its ComPtr<ID3D12Device> cannot drop the last reference
+            // and leave d3d12Device dangling during re-initialization. Balanced on every exit path.
+            bool deviceRefHeld = false;
+            if (addRefDevice != null && releaseDevice != null)
+            {
+                addRefDevice(d3d12Device);
+                deviceRefHeld = true;
+            }
+
+            try
+            {
+                if (!bridge.TryShutdown(lastCompletedFence))
+                {
+                    active = false;
+                    draining = true;
+                    return false;
+                }
+
+                D3D12VrsInitConfig nextCfg = initConfig;
+                nextCfg.Preset = targetPreset;
+                if (!bridge.Initialize(d3d12Device, ref nextCfg))
+                {
+                    active = false;
+                    draining = bridge.OwnsNativeState;
+                    stopped = !bridge.OwnsNativeState;
+                    return false;
+                }
+
+                D3D12VrsDiagnostics nextDiag;
+                if (!bridge.TryReadDiagnostics(out nextDiag) || nextDiag.Active == 0u)
+                {
+                    active = false;
+                    draining = bridge.OwnsNativeState;
+                    stopped = !bridge.OwnsNativeState;
+                    return false;
+                }
+
+                initConfig = nextCfg;
+                lastDiagnostics = nextDiag;
+                policySuspended = false;
+                activePolicyPreset = targetPreset;
+                return true;
+            }
+            finally
+            {
+                if (deviceRefHeld)
+                    releaseDevice(d3d12Device);
+            }
+        }
+
         // Zero-allocation steady-state per-eye SRI preparation.
         public bool PrepareEye(IntPtr d3d12CmdList, ref D3D12VrsPrepareEyeInput input)
         {
-            if (!active || draining) return false;
+            if (!active || draining || policySuspended) return false;
             return bridge.PrepareEye(d3d12CmdList, ref input);
         }
 
         // Zero-allocation steady-state per-eye pass binding.
         public bool BindEye(IntPtr d3d12CmdList5, uint eyeIndex, uint passKind, ulong drawCompletionFenceValue)
         {
-            if (!active || draining) return false;
+            if (!active || draining || policySuspended) return false;
             return bridge.BindEye(d3d12CmdList5, eyeIndex, passKind, drawCompletionFenceValue);
         }
 
