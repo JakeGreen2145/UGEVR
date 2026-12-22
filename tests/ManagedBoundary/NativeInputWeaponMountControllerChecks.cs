@@ -166,5 +166,94 @@ static class NativeInputWeaponMountControllerChecks
             assert(diag.DestroyedTargetSkips == 1UL && !c2.HasBoundTarget,
                 "Destroyed Transform increments DestroyedTargetSkips and is not retained");
         }
+
+        // 10. Optional NativeInputTwoHandedAimSolver integration:
+        // disabled solver -> 0 B single-hand path; enabled solver -> 1,200 steady-state 0 B frames,
+        // support-hand loss -> single-hand fallback -> recovery, dominant-hand loss -> auto-restore, clean Dispose.
+        var mountTarget = new Transform();
+        mountTarget.position = new Vector3(5f, 6f, 7f);
+        mountTarget.rotation = new Quaternion(0f, 0f, 0f, 1f);
+
+        var disabledSolver = new NativeInputTwoHandedAimSolver(false, NativeInputTwoHandedAimConfig.DefaultRightHanded());
+        var disabledMount2 = new NativeInputWeaponMountController(false, NativeInputWeaponMountConfig.DefaultRightHand(), disabledSolver);
+        assert(!disabledMount2.Enabled && !disabledMount2.TwoHandedAimEnabled,
+            "Disabled mount + disabled two-handed solver report disabled");
+        long dis2Before = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 100; i++)
+        {
+            assert(!disabledMount2.Apply(mountTarget, ref snap), "Disabled two-handed mount does not apply");
+        }
+        assert(GC.GetTotalAllocatedBytes(true) - dis2Before == 0L,
+            "Disabled two-handed mount allocates 0 B");
+
+        var activeSolver = new NativeInputTwoHandedAimSolver(true, NativeInputTwoHandedAimConfig.DefaultRightHanded());
+        var twoHandSnap = new NativeInputSixDofSnapshot
+        {
+            TimestampNs = 1000UL,
+            RightHand = MakePose(0.0f, 1.2f, 0.0f, 0f, 0f, 0f, 1f, 1000UL),
+            LeftHand = MakePose(0.5f, 1.2f, 0.0f, 0f, 0f, 0f, 1f, 1000UL), // +X aim
+            Valid = true,
+        };
+
+        using (var twoHandMount = new NativeInputWeaponMountController(true, NativeInputWeaponMountConfig.DefaultRightHand(), activeSolver))
+        {
+            assert(twoHandMount.Enabled && twoHandMount.TwoHandedAimEnabled,
+                "Two-handed weapon mount reports TwoHandedAimEnabled=true");
+            assert(twoHandMount.Apply(mountTarget, ref twoHandSnap) && twoHandMount.IsMutated,
+                "Two-handed weapon mount applies synthesized +X aim pose");
+            var q = new NativeInputQuat(mountTarget.rotation.x, mountTarget.rotation.y, mountTarget.rotation.z, mountTarget.rotation.w);
+            var zAxis = new NativeInputVec3(0f, 0f, 1f);
+            var fwd = NativeInputQuat.RotateVector(ref q, ref zAxis);
+            assert(Math.Abs(fwd.X - 1.0f) < 1e-4f && Math.Abs(fwd.Y) < 1e-4f && Math.Abs(fwd.Z) < 1e-4f,
+                "Two-handed weapon mount aims Transform +Z toward support hand");
+
+            // 1,200 steady-state two-handed frames allocate 0 B.
+            long thBefore = GC.GetTotalAllocatedBytes(true);
+            for (int i = 0; i < 1200; i++)
+            {
+                ulong ts = (ulong)(2000 + i);
+                twoHandSnap.TimestampNs = ts;
+                twoHandSnap.RightHand.TimestampNs = ts;
+                twoHandSnap.LeftHand.Position.Z = (i & 7) * 0.02f;
+                twoHandSnap.LeftHand.TimestampNs = ts;
+                assert(twoHandMount.Apply(mountTarget, ref twoHandSnap), "Steady-state two-handed mount Apply succeeds");
+            }
+            long thAlloc = GC.GetTotalAllocatedBytes(true) - thBefore;
+            twoHandMount.ReadDiagnostics(out diag);
+            assert(thAlloc == 0L && diag.TwoHandedFramesApplied == 1201UL && diag.SingleHandFallbackFramesApplied == 0UL,
+                "1200 steady-state two-handed mount frames allocate 0 B (got " + thAlloc + ")");
+
+            // Support-hand tracking loss -> single-hand fallback -> recovery.
+            twoHandSnap.LeftHand.IsTracked = false;
+            assert(twoHandMount.Apply(mountTarget, ref twoHandSnap) && twoHandMount.IsMutated,
+                "Support-hand loss falls back to single-hand dominant pose without dropping mount");
+            twoHandMount.ReadDiagnostics(out diag);
+            assert(diag.SingleHandFallbackFramesApplied == 1UL,
+                "Support-hand fallback increments SingleHandFallbackFramesApplied");
+
+            twoHandSnap.LeftHand.IsTracked = true;
+            assert(twoHandMount.Apply(mountTarget, ref twoHandSnap),
+                "Support-hand recovery resumes two-handed mount cleanly");
+            twoHandMount.ReadDiagnostics(out diag);
+            assert(diag.TwoHandedFramesApplied == 1202UL,
+                "Support-hand recovery increments TwoHandedFramesApplied");
+
+            // Dominant-hand tracking loss -> auto-restore baseline!
+            twoHandSnap.RightHand.IsTracked = false;
+            assert(!twoHandMount.Apply(mountTarget, ref twoHandSnap) && !twoHandMount.IsMutated &&
+                mountTarget.position.x == 5f && mountTarget.position.y == 6f && mountTarget.position.z == 7f,
+                "Dominant-hand tracking loss auto-restores baseline Transform pose");
+            twoHandMount.ReadDiagnostics(out diag);
+            assert(diag.TrackingLossRestores == 1UL,
+                "Dominant-hand loss increments TrackingLossRestores");
+
+            // Re-apply before Dispose() to verify clean teardown.
+            twoHandSnap.RightHand.IsTracked = true;
+            assert(twoHandMount.Apply(mountTarget, ref twoHandSnap) && twoHandMount.IsMutated,
+                "Dominant-hand recovery re-applies two-handed mount");
+        }
+        assert(mountTarget.position.x == 5f && mountTarget.position.y == 6f && mountTarget.position.z == 7f &&
+            mountTarget.rotation.w == 1f && mountTarget.rotation.x == 0f && mountTarget.rotation.y == 0f && mountTarget.rotation.z == 0f,
+            "Disposing two-handed weapon mount restores original baseline Transform pose");
     }
 }
