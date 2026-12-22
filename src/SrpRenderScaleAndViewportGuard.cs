@@ -349,7 +349,8 @@ namespace Ugevr
             Rect leftRect = default(Rect);
             Rect rightRect = default(Rect);
 
-            bool camerasAlive = leftEyeCamera != null && rightEyeCamera != null;
+            bool camerasAlive = !ReferenceEquals(leftEyeCamera, null) && leftEyeCamera != null &&
+                                !ReferenceEquals(rightEyeCamera, null) && rightEyeCamera != null;
             if (!camerasAlive)
             {
                 flags |= SrpRenderScaleFlags.NullOrDestroyedCamera;
@@ -368,17 +369,17 @@ namespace Ugevr
                 else if (leftWidth != rightWidth || leftHeight != rightHeight)
                     flags |= SrpRenderScaleFlags.EyeDimensionMismatch;
 
-                bool leftRectValid = IsValidNormalizedRect(leftRect);
-                bool rightRectValid = IsValidNormalizedRect(rightRect);
+                bool leftRectValid = IsValidNormalizedRect(ref leftRect);
+                bool rightRectValid = IsValidNormalizedRect(ref rightRect);
                 if (!leftRectValid || !rightRectValid)
                 {
                     flags |= SrpRenderScaleFlags.InvalidViewportRect;
                 }
                 else
                 {
-                    if (!RectsMatch(leftRect, rightRect))
+                    if (!RectsMatch(ref leftRect, ref rightRect))
                         flags |= SrpRenderScaleFlags.AsymmetricViewportRect;
-                    if (config.RequireFullFrameViewport && (!IsFullFrameRect(leftRect) || !IsFullFrameRect(rightRect)))
+                    if (config.RequireFullFrameViewport && (!IsFullFrameRect(ref leftRect) || !IsFullFrameRect(ref rightRect)))
                         flags |= SrpRenderScaleFlags.NonFullFrameViewport;
                 }
             }
@@ -532,7 +533,7 @@ namespace Ugevr
                 rightRect);
         }
 
-        static bool IsValidNormalizedRect(Rect r)
+        static bool IsValidNormalizedRect(ref Rect r)
         {
             if (float.IsNaN(r.x) || float.IsInfinity(r.x) ||
                 float.IsNaN(r.y) || float.IsInfinity(r.y) ||
@@ -551,7 +552,7 @@ namespace Ugevr
             return true;
         }
 
-        static bool IsFullFrameRect(Rect r)
+        static bool IsFullFrameRect(ref Rect r)
         {
             return Math.Abs(r.x) <= ViewportEpsilon &&
                    Math.Abs(r.y) <= ViewportEpsilon &&
@@ -559,7 +560,7 @@ namespace Ugevr
                    Math.Abs(r.height - 1f) <= ViewportEpsilon;
         }
 
-        static bool RectsMatch(Rect a, Rect b)
+        static bool RectsMatch(ref Rect a, ref Rect b)
         {
             return Math.Abs(a.x - b.x) <= ViewportEpsilon &&
                    Math.Abs(a.y - b.y) <= ViewportEpsilon &&

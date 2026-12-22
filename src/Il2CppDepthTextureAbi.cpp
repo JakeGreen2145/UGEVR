@@ -130,6 +130,7 @@ void CopyGlobalTexInfo(const Il2CppGlobalTextureInfo& src, UgevrIl2CppDepthGloba
     dst.width = src.width;
     dst.height = src.height;
     dst.available = src.available ? 1u : 0u;
+    std::memset(dst.reserved, 0, sizeof(dst.reserved));
 }
 
 } // namespace
@@ -265,14 +266,9 @@ UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_ReadDepthTextureMode(
         if (!g_state) return UgevrIl2CppDepth_NotInitialized;
         if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppDepth_WrongThread;
 
-        uint32_t mode = 0u;
         const Il2CppDepthStatus st =
-            g_state->depth.ReadDepthTextureMode(static_cast<Il2CppObject*>(cameraObject), &mode);
-        if (st != Il2CppDepthStatus::Ok) {
-            return MapDepthStatus(st);
-        }
-        *outModeFlags = mode;
-        return UgevrIl2CppDepth_Ok;
+            g_state->depth.ReadDepthTextureMode(static_cast<Il2CppObject*>(cameraObject), outModeFlags);
+        return MapDepthStatus(st);
     } catch (...) {
         return UgevrIl2CppDepth_InternalError;
     }
@@ -355,18 +351,22 @@ UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_QueryGlobalTextures(
     try {
         const UgevrIl2CppDepthStatus hdrSt = ValidateHeader(outSnapshot);
         if (hdrSt != UgevrIl2CppDepth_Ok) return hdrSt;
-        ClearOutputKeepingHeader(outSnapshot);
+
+        auto fail = [outSnapshot](UgevrIl2CppDepthStatus status) noexcept -> int32_t {
+            ClearOutputKeepingHeader(outSnapshot);
+            return status;
+        };
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppDepth_Busy;
-        if (!g_state) return UgevrIl2CppDepth_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppDepth_WrongThread;
-        if (g_state->shuttingDown) return UgevrIl2CppDepth_ShuttingDown;
+        if (guard.IsReentrant()) return fail(UgevrIl2CppDepth_Busy);
+        if (!g_state) return fail(UgevrIl2CppDepth_NotInitialized);
+        if (guard.CallerThreadId() != g_state->ownerThreadId) return fail(UgevrIl2CppDepth_WrongThread);
+        if (g_state->shuttingDown) return fail(UgevrIl2CppDepth_ShuttingDown);
 
-        Il2CppGlobalDepthMotionSnapshot snap{};
+        Il2CppGlobalDepthMotionSnapshot snap;
         const Il2CppDepthStatus st = g_state->depth.QueryGlobalTextures(&snap);
         if (st != Il2CppDepthStatus::Ok) {
-            return MapDepthStatus(st);
+            return fail(MapDepthStatus(st));
         }
 
         outSnapshot->depthPropertyId = snap.depthPropertyId;
