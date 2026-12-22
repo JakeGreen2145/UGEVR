@@ -60,10 +60,31 @@ if (args.FirstOrDefault() == "child")
     if (mode == "tracking-warning") producer.LastError = "tracking: HMD pose is temporarily unavailable";
     if (mode == "command-warning") producer.LastError = "command: recenter requires a valid head sample";
     bool enabled = true;
+    // Profile scenarios need an ordinary idle heartbeat, not a replacement on every poll.
+    bool profileHeartbeat = mode is "frontend-profile" or "noack";
+    if (profileHeartbeat)
+    {
+        string statusPath = Path.Combine(directory, "injector-status.yaml");
+        string commandPath = Path.Combine(directory, "command.txt");
+        // Keep the real protocol payload and command handling. The console fixtures
+        // use the controller's atomic rename so status readers do not race File.Replace.
+        producer.Files = new Ugevr.SessionFiles(() =>
+        {
+            try
+            {
+                using var input = new FileStream(commandPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (input.Length > 4096) throw new FormatException("Command exceeds 4096 bytes.");
+                using var reader = new StreamReader(input, new System.Text.UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: false);
+                return reader.ReadToEnd();
+            }
+            catch (FileNotFoundException) { return null; }
+        }, body => UGEVR.Controller.FlatYaml.AtomicText(statusPath, body));
+    }
     ulong submitted = mode == "zero-pairs" ? 0UL : 8UL;
     while (DateTime.UtcNow < limit)
     {
         if ((handoff || mode == "frontend-profile") && File.Exists(Path.Combine(directory, "fixture-exit"))) break;
+        long priorAck = producer.AcknowledgedRevision;
         var command = producer.Poll(DateTime.UtcNow);
         if (mode == "waiting-pose" && command is { Enabled: true, Recenter: not null })
         {
@@ -86,7 +107,10 @@ if (args.FirstOrDefault() == "child")
         {
             if (enabled && producer.AcknowledgedRevision > 0 && mode is "advancing" or "render-paused") submitted++;
             bool headsetAvailable = mode != "headset-loss" || !File.Exists(Path.Combine(directory, "headset-disconnected"));
-            producer.Publish(DateTime.UtcNow, "controlled-child", true, headsetAvailable && !initializationFailed && mode != "legacy-error", headsetAvailable && enabled && !initializationFailed && mode is not ("legacy-error" or "render-paused"), submitted, true);
+            producer.Publish(DateTime.UtcNow, "controlled-child", true,
+                headsetAvailable && !initializationFailed && mode != "legacy-error",
+                headsetAvailable && enabled && !initializationFailed && mode is not ("legacy-error" or "render-paused"),
+                submitted, force: !profileHeartbeat || producer.AcknowledgedRevision != priorAck);
             if (stale)
             {
                 // Simulate a stalled producer. Never expose a fresh heartbeat,
@@ -101,6 +125,7 @@ if (args.FirstOrDefault() == "child")
         }
         await Task.Delay(50);
     }
+    if (profileHeartbeat && !producer.Files.Flush(1000)) return 1;
     return 0;
 }
 

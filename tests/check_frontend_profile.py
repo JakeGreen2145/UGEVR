@@ -185,6 +185,23 @@ class ProfileReview(unittest.TestCase):
                                     "frontend-profile", "--prepared", "true", "--session-dir", session,
                                     *selection, "--timeout-seconds", "10")
                 confirm = "APPLY " + yaml.safe_load(receipt)["run_id"] + "\n"
+                heartbeat = session / "injector-status.yaml"
+                baseline = heartbeat.stat().st_mtime_ns
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    try:
+                        sample = heartbeat.stat().st_mtime_ns
+                    except FileNotFoundError:
+                        # Treat a missing publication during replacement as no change.
+                        sample = baseline
+                    if sample != baseline:
+                        break
+                    time.sleep(.01)
+                else:
+                    self.fail("The idle profile fixture stopped publishing")
+                # The producer publishes on its one-second idle cadence. Allow for
+                # scheduling and write completion around the two file observations.
+                self.assertGreaterEqual(sample - baseline, 750_000_000, "fixture forced an idle heartbeat")
                 self.assertIn("already match", self.call(*review))
                 save(1, "Tracking.UnitsPerMeter", "2")
                 cancelled = self.call(*review, expected=2)
