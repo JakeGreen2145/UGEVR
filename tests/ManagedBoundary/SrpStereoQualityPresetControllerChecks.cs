@@ -151,5 +151,66 @@ static class SrpStereoQualityPresetControllerChecks
               Math.Abs(resetDiag.EmaFrameTimeMs) < 1e-6f &&
               Math.Abs(resetDiag.CurrentRenderScale - 1.0f) < 1e-5f,
             "Reset() restores initial preset, scale, and zeroes all counters");
+
+        // 10. Scale-floor MSAA reduction is latched by hysteresis: crossing OverBudget <-> Pressured
+        //     repeatedly keeps MaxMsaaSamples stable at 2 until sustained Optimal recovery restores 4.
+        var floorCfg = new SrpStereoQualityPresetConfig(
+            enabled: true,
+            initialPreset: SrpStereoQualityPreset.Balanced,
+            targetRefreshHz: 90f,
+            minRenderScale: 0.90f,
+            maxRenderScale: 1.00f,
+            scaleStep: 0.05f,
+            emaAlpha: 0.50f,
+            stepDownHysteresisFrames: 5,
+            stepUpHysteresisFrames: 10);
+        var floorCtrl = new SrpStereoQualityPresetController(floorCfg);
+
+        // Step scale 1.00 -> 0.95 (5 frames) -> 0.90 floor (5 frames); MSAA still 4 until next sustained over-budget window
+        for (int i = 0; i < 10; ++i)
+            floorCtrl.RecordFrameTimeMs(12.0f);
+        check(Math.Abs(floorCtrl.GetRecommendation().RenderScale - 0.90f) < 1e-5f &&
+              floorCtrl.GetRecommendation().MaxMsaaSamples == 4,
+            "Reaching scale floor does not immediately drop MSAA cap before another hysteresis window");
+
+        // 5 more consecutive over-budget frames at scale floor -> MSAA cap latches from 4 -> 2
+        for (int i = 0; i < 5; ++i)
+            floorCtrl.RecordFrameTimeMs(12.0f);
+        check(floorCtrl.GetRecommendation().MaxMsaaSamples == 2,
+            "Sustained over-budget at scale floor latches MaxMsaaSamples from 4 down to 2");
+
+        // Repeatedly cross OverBudget (>10.22 ms) <-> Pressured (8.0..10.22 ms): MSAA cap MUST stay 2 on every frame!
+        int seenPressured = 0;
+        int seenOverBudget = 0;
+        bool msaaToggled = false;
+        for (int cycle = 0; cycle < 15; ++cycle)
+        {
+            // Push EMA into Pressured (~9.2 ms)
+            for (int k = 0; k < 2; ++k)
+            {
+                floorCtrl.RecordFrameTimeMs(8.8f);
+                var rec = floorCtrl.GetRecommendation();
+                if (rec.Headroom == SrpStereoHeadroomState.Pressured) ++seenPressured;
+                if (rec.MaxMsaaSamples != 2) msaaToggled = true;
+            }
+            // Push EMA back into OverBudget (~10.8 ms)
+            for (int k = 0; k < 2; ++k)
+            {
+                floorCtrl.RecordFrameTimeMs(11.6f);
+                var rec = floorCtrl.GetRecommendation();
+                if (rec.Headroom == SrpStereoHeadroomState.OverBudget) ++seenOverBudget;
+                if (rec.MaxMsaaSamples != 2) msaaToggled = true;
+            }
+        }
+        check(seenPressured > 0 && seenOverBudget > 0 && !msaaToggled && floorCtrl.GetRecommendation().MaxMsaaSamples == 2,
+            "Crossing OverBudget <-> Pressured repeatedly at scale floor keeps MaxMsaaSamples latched at 2 (pressured=" +
+            seenPressured + " overBudget=" + seenOverBudget + ")");
+
+        // Sustained Optimal recovery restores MaxMsaaSamples back to 4
+        for (int i = 0; i < 20; ++i)
+            floorCtrl.RecordFrameTimeMs(5.0f);
+        check(floorCtrl.GetRecommendation().Headroom == SrpStereoHeadroomState.Optimal &&
+              floorCtrl.GetRecommendation().MaxMsaaSamples == 4,
+            "Sustained Optimal headroom recovers MaxMsaaSamples back from 2 to 4");
     }
 }

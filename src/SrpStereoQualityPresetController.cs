@@ -247,6 +247,7 @@ namespace Ugevr
         SrpStereoHeadroomState headroom;
         float currentRenderScale;
         float emaFrameTimeMs;
+        bool msaaReduced;
         int overBudgetStreak;
         int optimalStreak;
         long validSamples;
@@ -285,6 +286,7 @@ namespace Ugevr
 
             activePreset = preset;
             currentRenderScale = ClampToEffectiveBounds(GetPresetBaseScale(preset), preset);
+            msaaReduced = false;
             overBudgetStreak = 0;
             optimalStreak = 0;
             ++presetChanges;
@@ -297,6 +299,7 @@ namespace Ugevr
             headroom = config.Enabled ? SrpStereoHeadroomState.Optimal : SrpStereoHeadroomState.Disabled;
             currentRenderScale = ClampToEffectiveBounds(GetPresetBaseScale(activePreset), activePreset);
             emaFrameTimeMs = 0f;
+            msaaReduced = false;
             overBudgetStreak = 0;
             optimalStreak = 0;
             validSamples = 0;
@@ -344,6 +347,11 @@ namespace Ugevr
                         currentRenderScale = nextScale;
                         ++stepDownCount;
                     }
+                    else if (!msaaReduced && GetPresetMaxMsaa(activePreset) > 2)
+                    {
+                        msaaReduced = true;
+                        ++stepDownCount;
+                    }
                 }
             }
             else if (ratio <= config.OptimalThresholdRatio)
@@ -355,13 +363,21 @@ namespace Ugevr
                 if (optimalStreak >= config.StepUpHysteresisFrames)
                 {
                     optimalStreak = 0;
-                    float maxScale = GetEffectiveMaxScale(activePreset);
-                    float nextScale = currentRenderScale + config.ScaleStep;
-                    if (nextScale > maxScale) nextScale = maxScale;
-                    if (nextScale > currentRenderScale + ScaleEpsilon)
+                    if (msaaReduced)
                     {
-                        currentRenderScale = nextScale;
+                        msaaReduced = false;
                         ++stepUpCount;
+                    }
+                    else
+                    {
+                        float maxScale = GetEffectiveMaxScale(activePreset);
+                        float nextScale = currentRenderScale + config.ScaleStep;
+                        if (nextScale > maxScale) nextScale = maxScale;
+                        if (nextScale > currentRenderScale + ScaleEpsilon)
+                        {
+                            currentRenderScale = nextScale;
+                            ++stepUpCount;
+                        }
                     }
                 }
             }
@@ -390,14 +406,8 @@ namespace Ugevr
                     0f);
             }
 
-            int maxMsaa = GetPresetMaxMsaa(activePreset);
-            float minScale = GetEffectiveMinScale(activePreset);
-            if (headroom == SrpStereoHeadroomState.OverBudget &&
-                currentRenderScale <= minScale + ScaleEpsilon &&
-                maxMsaa > 2)
-            {
-                maxMsaa = 2;
-            }
+            int presetMaxMsaa = GetPresetMaxMsaa(activePreset);
+            int maxMsaa = (msaaReduced && presetMaxMsaa > 2) ? 2 : presetMaxMsaa;
 
             return new SrpStereoQualityRecommendation(
                 true,
