@@ -176,6 +176,45 @@ struct BridgedSource final : D3D12StereoSource {
     }
 };
 
+// Proxy ID3D12CommandQueue that forwards ExecuteCommandLists to the real WARP queue
+// but fails Signal() to verify allocator + resource quarantine on fence-signal failure.
+class FailingSignalQueue final : public ID3D12CommandQueue {
+public:
+    explicit FailingSignalQueue(ID3D12CommandQueue* inner) : inner_(inner) {}
+    int executeCalls = 0;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override { return inner_->QueryInterface(riid, ppv); }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+    ULONG STDMETHODCALLTYPE Release() override { return --refs_; }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID g, UINT* s, void* d) override { return inner_->GetPrivateData(g, s, d); }
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID g, UINT s, const void* d) override { return inner_->SetPrivateData(g, s, d); }
+    HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID g, const IUnknown* d) override { return inner_->SetPrivateDataInterface(g, d); }
+    HRESULT STDMETHODCALLTYPE SetName(LPCWSTR n) override { return inner_->SetName(n); }
+    HRESULT STDMETHODCALLTYPE GetDevice(REFIID riid, void** ppv) override { return inner_->GetDevice(riid, ppv); }
+    void STDMETHODCALLTYPE UpdateTileMappings(ID3D12Resource* a, UINT b, const D3D12_TILED_RESOURCE_COORDINATE* c, const D3D12_TILE_REGION_SIZE* d, ID3D12Heap* e, UINT f, const D3D12_TILE_RANGE_FLAGS* g, const UINT* h, const UINT* i, D3D12_TILE_MAPPING_FLAGS j) override {
+        inner_->UpdateTileMappings(a, b, c, d, e, f, g, h, i, j);
+    }
+    void STDMETHODCALLTYPE CopyTileMappings(ID3D12Resource* a, const D3D12_TILED_RESOURCE_COORDINATE* b, ID3D12Resource* c, const D3D12_TILED_RESOURCE_COORDINATE* d, const D3D12_TILE_REGION_SIZE* e, D3D12_TILE_MAPPING_FLAGS f) override {
+        inner_->CopyTileMappings(a, b, c, d, e, f);
+    }
+    void STDMETHODCALLTYPE ExecuteCommandLists(UINT n, ID3D12CommandList* const* lists) override {
+        executeCalls++;
+        inner_->ExecuteCommandLists(n, lists);
+    }
+    void STDMETHODCALLTYPE SetMarker(UINT m, const void* d, UINT s) override { inner_->SetMarker(m, d, s); }
+    void STDMETHODCALLTYPE BeginEvent(UINT m, const void* d, UINT s) override { inner_->BeginEvent(m, d, s); }
+    void STDMETHODCALLTYPE EndEvent() override { inner_->EndEvent(); }
+    HRESULT STDMETHODCALLTYPE Signal(ID3D12Fence*, UINT64) override { return E_FAIL; }
+    HRESULT STDMETHODCALLTYPE Wait(ID3D12Fence* f, UINT64 v) override { return inner_->Wait(f, v); }
+    HRESULT STDMETHODCALLTYPE GetTimestampFrequency(UINT64* f) override { return inner_->GetTimestampFrequency(f); }
+    HRESULT STDMETHODCALLTYPE GetClockCalibration(UINT64* g, UINT64* c) override { return inner_->GetClockCalibration(g, c); }
+    D3D12_COMMAND_QUEUE_DESC STDMETHODCALLTYPE GetDesc() override { return inner_->GetDesc(); }
+
+private:
+    ID3D12CommandQueue* inner_;
+    ULONG refs_ = 1;
+};
+
 } // namespace
 
 int main() {
@@ -441,6 +480,46 @@ int main() {
         WaitQueueIdle(device.Get(), queue.Get(), prodFence.Get(), prodFenceVal);
         Check(xrFrame.Poll() == Result::Complete, "Drain frame 4 copy");
         Check(bridge.RetireCompleted(prodFenceVal) == 0, "Frame 4 in-flight resources retired");
+    }
+
+    // 6. Fence Signal() failure quarantines both allocator and retained source/dest resources.
+    {
+        FailingSignalQueue badQueue(queue.Get());
+        auto leftDepth = CreateTex2D(device.Get(), W, H, 1, DXGI_FORMAT_D32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        auto rightDepth = CreateTex2D(device.Get(), W, H, 1, DXGI_FORMAT_D32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+
+        Check(SUCCEEDED(prodAlloc->Reset()), "prodAlloc->Reset frame 5");
+        Check(SUCCEEDED(prodCmd->Reset(prodAlloc.Get(), nullptr)), "prodCmd->Reset frame 5");
+        const uint64_t captureFence = prodFenceVal + 1;
+        recordEyeDepth(0, 5, leftDepth.Get(), leftDsv, captureFence);
+        recordEyeDepth(1, 5, rightDepth.Get(), rightDsv, captureFence);
+        Check(SUCCEEDED(prodCmd->Close()), "prodCmd->Close frame 5");
+        ID3D12CommandList* lists[] = {prodCmd.Get()};
+        queue->ExecuteCommandLists(1, lists);
+        prodFenceVal = captureFence;
+        Check(SUCCEEDED(queue->Signal(prodFence.Get(), prodFenceVal)), "Signal frame 5");
+
+        Frame f5{1, 5, 5000000};
+        for (size_t i = 0; i < D3D12DepthMotionSubmitBridge::kAllocatorRingSize; ++i) {
+            Check(!bridge.PrepareFrameForSubmit(f5, xr.session, &badQueue, depthBinding, nullptr, nullptr, prodFence.Get(), prodFenceVal),
+                  "Signal failure fails closed");
+        }
+        Check(badQueue.executeCalls == static_cast<int>(D3D12DepthMotionSubmitBridge::kAllocatorRingSize),
+              "Each Signal failure quarantined one allocator slot");
+        Check(bridge.Diagnostics().inFlightCopyResources >= D3D12DepthMotionSubmitBridge::kAllocatorRingSize * 3,
+              "Quarantined source/dest resources remain retained after Signal failure");
+
+        // Fourth attempt must refuse before ExecuteCommandLists because all 3 allocators are quarantined!
+        Check(!bridge.PrepareFrameForSubmit(f5, xr.session, &badQueue, depthBinding, nullptr, nullptr, prodFence.Get(), prodFenceVal),
+              "All quarantined allocators prevent unsafe reuse");
+        Check(badQueue.executeCalls == static_cast<int>(D3D12DepthMotionSubmitBridge::kAllocatorRingSize),
+              "No command list executed once all allocators are quarantined");
+
+        // Drain real WARP queue before destroying resources; quarantined entries must still stay retained.
+        WaitQueueIdle(device.Get(), queue.Get(), prodFence.Get(), prodFenceVal);
+        Check(bridge.RetireCompleted(prodFenceVal) >= D3D12DepthMotionSubmitBridge::kAllocatorRingSize * 3,
+              "Quarantined resources are not prematurely retired");
+        Check(xr.depthAcquires == xr.depthReleases, "All depth swapchain acquires balanced after Signal failures");
     }
 
     bridge.Reset();

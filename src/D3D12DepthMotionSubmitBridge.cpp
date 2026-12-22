@@ -106,8 +106,9 @@ bool D3D12DepthMotionSubmitBridge::EnsureCopyPipeline() noexcept {
 D3D12DepthMotionSubmitBridge::AllocatorSlot* D3D12DepthMotionSubmitBridge::AcquireFreeAllocator() noexcept {
     if (!copyFence_) return nullptr;
     const uint64_t completed = copyFence_->GetCompletedValue();
+    if (completed == UINT64_MAX) return nullptr;
     for (auto& slot : allocators_) {
-        if (slot.allocator && slot.fenceValue <= completed) {
+        if (slot.allocator && slot.fenceValue != UINT64_MAX && slot.fenceValue <= completed) {
             return &slot;
         }
     }
@@ -276,6 +277,24 @@ bool D3D12DepthMotionSubmitBridge::CopyStereoPairToSwapchain(
         }
     }
 
+    // Establish custody of source/destination resources and quarantine the allocator
+    // BEFORE submitting GPU work so allocation failure never leaves unowned GPU work
+    // and Signal() failure keeps both allocator and resources quarantined.
+    const size_t needed = (rightSrc != leftSrc) ? 3u : 2u;
+    try {
+        inFlight_.reserve(inFlight_.size() + needed);
+    } catch (...) {
+        return false;
+    }
+
+    const size_t firstIndex = inFlight_.size();
+    inFlight_.push_back({UINT64_MAX, leftSrc});
+    if (rightSrc != leftSrc) {
+        inFlight_.push_back({UINT64_MAX, rightSrc});
+    }
+    inFlight_.push_back({UINT64_MAX, dstSwapchainTex});
+    alloc->fenceValue = UINT64_MAX;
+
     ID3D12CommandList* lists[] = {cmdList_.Get()};
     queue->ExecuteCommandLists(1, lists);
 
@@ -285,15 +304,8 @@ bool D3D12DepthMotionSubmitBridge::CopyStereoPairToSwapchain(
     }
     copyFenceValue_ = nextFence;
     alloc->fenceValue = nextFence;
-
-    try {
-        inFlight_.push_back({nextFence, leftSrc});
-        if (rightSrc != leftSrc) {
-            inFlight_.push_back({nextFence, rightSrc});
-        }
-        inFlight_.push_back({nextFence, dstSwapchainTex});
-    } catch (...) {
-        // GPU work already queued; fence value is recorded.
+    for (size_t i = firstIndex; i < inFlight_.size(); ++i) {
+        inFlight_[i].fenceValue = nextFence;
     }
     RetireInternalCompleted();
     return true;
@@ -481,9 +493,10 @@ bool D3D12DepthMotionSubmitBridge::FillProjectionExtensions(
 void D3D12DepthMotionSubmitBridge::RetireInternalCompleted() noexcept {
     if (!copyFence_ || inFlight_.empty()) return;
     const uint64_t completed = copyFence_->GetCompletedValue();
+    if (completed == UINT64_MAX) return;
     size_t write = 0;
     for (size_t read = 0; read < inFlight_.size(); ++read) {
-        if (inFlight_[read].fenceValue > completed) {
+        if (inFlight_[read].fenceValue == UINT64_MAX || inFlight_[read].fenceValue > completed) {
             if (write != read) inFlight_[write] = std::move(inFlight_[read]);
             ++write;
         }

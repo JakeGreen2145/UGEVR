@@ -5,13 +5,8 @@ namespace {
 constexpr int32_t absent = INT32_MIN;
 struct Source final : openxr::D3D12StereoSource {
     openxr::D3D12Eyes eyes;
-    const D3D12DepthMotionSubmitBridge* depthBridge = nullptr;
     openxr::D3D12Eyes Render(const openxr::Frame&, const std::array<XrView, 2>&) noexcept override {
         return eyes;
-    }
-    bool FillProjectionExtensions(const openxr::Frame& frame, openxr::D3D12ProjectionExtensions& out) noexcept override {
-        if (!depthBridge || !depthBridge->Enabled()) return false;
-        return depthBridge->FillProjectionExtensions(frame, out);
     }
 };
 }
@@ -260,7 +255,6 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
     } else if (step == XRStep::Finish || step == XRStep::SubmitSteam) {
         Source source;
         source.eyes = {queue, pair.left, pair.right};
-        source.depthBridge = depthBridge;
         if (step == XRStep::SubmitSteam) {
             auto& recorder = steam->producer->driver;
             const auto state = steam->producer->Poll(recorder.api == adapter->V7() && recorder.Current());
