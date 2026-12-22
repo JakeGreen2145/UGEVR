@@ -47,6 +47,7 @@ uint32_t g_stringAllocCalls = 0u;
 void* g_gcHandles[128]{};
 uint32_t g_nextGcSlot = 1u;
 uint32_t g_activeGcHandles = 0u;
+std::atomic<uint32_t> g_gcHandleFreeCalls{0u};
 
 uint32_t g_flags = 0u;
 float g_axisHorizontal = 0.0f;
@@ -174,6 +175,7 @@ MOCK_EXPORT void* il2cpp_gchandle_get_target(uint32_t h) {
 }
 
 MOCK_EXPORT void il2cpp_gchandle_free(uint32_t h) {
+    g_gcHandleFreeCalls.fetch_add(1u, std::memory_order_relaxed);
     if (h > 0u && h < 128u && g_gcHandles[h] != nullptr) {
         g_gcHandles[h] = nullptr;
         if (g_activeGcHandles > 0u) --g_activeGcHandles;
@@ -228,6 +230,7 @@ MOCK_EXPORT void MockResetState(uint32_t flags) {
     g_joystickArray.length = 2u;
     g_resetAxesCalls = 0u;
     g_totalIcallCalls.store(0u, std::memory_order_relaxed);
+    g_gcHandleFreeCalls.store(0u, std::memory_order_relaxed);
 }
 
 MOCK_EXPORT void MockSetFlags(uint32_t flags) { g_flags = flags; }
@@ -236,3 +239,4 @@ MOCK_EXPORT uint32_t MockStringAllocCalls() { return g_stringAllocCalls; }
 MOCK_EXPORT uint32_t MockActiveGcHandles() { return g_activeGcHandles; }
 MOCK_EXPORT uint32_t MockResetAxesCalls() { return g_resetAxesCalls; }
 MOCK_EXPORT uint32_t MockTotalIcallCalls() { return g_totalIcallCalls.load(std::memory_order_relaxed); }
+MOCK_EXPORT uint32_t MockGcHandleFreeCalls() { return g_gcHandleFreeCalls.load(std::memory_order_relaxed); }

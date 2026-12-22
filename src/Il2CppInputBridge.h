@@ -75,7 +75,7 @@ public:
     static constexpr int32_t kMaxMouseButton = 6;
 
     Il2CppInputBridge() = default;
-    ~Il2CppInputBridge() noexcept { Reset(); }
+    ~Il2CppInputBridge() noexcept;
     Il2CppInputBridge(const Il2CppInputBridge&) = delete;
     Il2CppInputBridge& operator=(const Il2CppInputBridge&) = delete;
 
@@ -126,7 +126,7 @@ private:
         char asciiName[64]{};
         wchar_t utf16Name[64]{};
         int32_t length = 0;
-        ScopedIl2CppGcHandle gcHandle{};
+        Il2CppGcHandle gcHandle = 0u;
     };
 
     using ResolveIcallFn = void* (*)(const char*);

@@ -47,6 +47,7 @@ struct MockApi {
     uint32_t (*activeGcHandles)() = nullptr;
     uint32_t (*resetAxesCalls)() = nullptr;
     uint32_t (*totalIcallCalls)() = nullptr;
+    uint32_t (*gcHandleFreeCalls)() = nullptr;
 };
 
 bool LoadMockApi(HMODULE mod, MockApi& m) {
@@ -60,8 +61,10 @@ bool LoadMockApi(HMODULE mod, MockApi& m) {
     m.activeGcHandles = reinterpret_cast<decltype(m.activeGcHandles)>(load("MockActiveGcHandles"));
     m.resetAxesCalls = reinterpret_cast<decltype(m.resetAxesCalls)>(load("MockResetAxesCalls"));
     m.totalIcallCalls = reinterpret_cast<decltype(m.totalIcallCalls)>(load("MockTotalIcallCalls"));
+    m.gcHandleFreeCalls = reinterpret_cast<decltype(m.gcHandleFreeCalls)>(load("MockGcHandleFreeCalls"));
     return m.resetState && m.setFlags && m.setAxes &&
-           m.stringAllocCalls && m.activeGcHandles && m.resetAxesCalls && m.totalIcallCalls;
+           m.stringAllocCalls && m.activeGcHandles && m.resetAxesCalls &&
+           m.totalIcallCalls && m.gcHandleFreeCalls;
 }
 
 int RunAbiSuite(const char* dllName, Il2CppInputAbiMode expectedAbi) {
@@ -277,6 +280,33 @@ int RunAbiSuite(const char* dllName, Il2CppInputAbiMode expectedAbi) {
         if (stripped.Initialize(api) != Il2CppInputStatus::MissingExport ||
             stripped.IsInitialized() || stripped.Diagnostics().resolvedIcallCount != 0u) {
             suiteRc = 51; goto cleanup;
+        }
+
+        // --- 7. Wrong-thread destructor detaches cached GC handles (0 FreeGcHandle calls off-thread) ---
+        mock.resetState(0u);
+        {
+            auto* offThreadBridge = new Il2CppInputBridge();
+            if (offThreadBridge->Initialize(api) != Il2CppInputStatus::Ok ||
+                offThreadBridge->GetAxisRaw("Horizontal", &h) != Il2CppInputStatus::Ok) {
+                delete offThreadBridge;
+                suiteRc = 52; goto cleanup;
+            }
+            const uint32_t expectedHeldGc = (expectedAbi == Il2CppInputAbiMode::Marshalled6000) ? 0u : 1u;
+            const uint32_t freeCallsBeforeDtor = mock.gcHandleFreeCalls();
+            if (mock.activeGcHandles() != expectedHeldGc) {
+                delete offThreadBridge;
+                suiteRc = 53; goto cleanup;
+            }
+            std::thread dtorThread([offThreadBridge]() {
+                delete offThreadBridge;
+            });
+            dtorThread.join();
+            if (mock.gcHandleFreeCalls() != freeCallsBeforeDtor ||
+                mock.activeGcHandles() != expectedHeldGc) {
+                std::fprintf(stderr, "%s off-thread dtor freed GC handles (%u->%u, active=%u)\n",
+                             dllName, freeCallsBeforeDtor, mock.gcHandleFreeCalls(), mock.activeGcHandles());
+                suiteRc = 54; goto cleanup;
+            }
         }
     }
 cleanup:

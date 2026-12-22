@@ -140,13 +140,33 @@ bool Il2CppInputBridge::IsOwnerThread() const noexcept {
     return ownerThreadId_ != 0u && GetCurrentThreadId() == ownerThreadId_;
 }
 
+Il2CppInputBridge::~Il2CppInputBridge() noexcept {
+    // Deterministically release all cached GC handles when destroyed on the owner thread.
+    // If destroyed on a non-owner thread while initialized, detach any live GC handles
+    // without calling il2cpp_gchandle_free off-thread.
+    if (Reset() != Il2CppInputStatus::Ok) {
+        for (size_t i = 0u; i < kMaxCachedAxisNames; ++i) {
+            axisCache_[i].gcHandle = 0u;
+            axisCache_[i].occupied = false;
+        }
+        api_ = nullptr;
+        initialized_ = false;
+        ownerThreadId_ = 0u;
+    }
+}
+
 Il2CppInputStatus Il2CppInputBridge::ClearAxisCache() noexcept {
     if (initialized_ && !IsOwnerThread()) {
         return Il2CppInputStatus::WrongThread;
     }
     for (size_t i = 0u; i < kMaxCachedAxisNames; ++i) {
         if (axisCache_[i].occupied) {
-            axisCache_[i].gcHandle.Release();
+            if (axisCache_[i].gcHandle != 0u) {
+                if (api_) {
+                    (void)api_->FreeGcHandle(axisCache_[i].gcHandle);
+                }
+                axisCache_[i].gcHandle = 0u;
+            }
             axisCache_[i].asciiName[0] = '\0';
             axisCache_[i].utf16Name[0] = L'\0';
             axisCache_[i].length = 0;
@@ -328,11 +348,15 @@ Il2CppInputStatus Il2CppInputBridge::GetOrCacheAxis(
         if (!managedStr) {
             return Il2CppInputStatus::AllocationFailed;
         }
-        ScopedIl2CppGcHandle pinned(*api_, reinterpret_cast<Il2CppObject*>(managedStr), Il2CppGcHandleKind::Strong);
-        if (!pinned.IsValid()) {
+        Il2CppGcHandle gcHandle = 0u;
+        if (api_->CreateGcHandle(
+                reinterpret_cast<Il2CppObject*>(managedStr),
+                Il2CppGcHandleKind::Strong,
+                &gcHandle) != Il2CppRuntimeStatus::Ok ||
+            gcHandle == 0u) {
             return Il2CppInputStatus::AllocationFailed;
         }
-        slot.gcHandle = std::move(pinned);
+        slot.gcHandle = gcHandle;
     }
     // On Unity 6000 Marshalled6000, ManagedSpanWrapper consumes the stable inline native
     // UTF-16 buffer stored in slot.utf16Name directly (avoiding unpinned managed string
@@ -391,8 +415,13 @@ Il2CppInputStatus Il2CppInputBridge::GetAxisRaw(const char* axisName, float* out
     const Il2CppInputStatus cacheSt = GetOrCacheAxis(axisName, &entry);
     if (cacheSt != Il2CppInputStatus::Ok) return cacheSt;
 
-    auto* strObj = reinterpret_cast<Il2CppString*>(entry->gcHandle.Target());
-    if (!strObj) return Il2CppInputStatus::AllocationFailed;
+    Il2CppObject* targetObj = nullptr;
+    if (entry->gcHandle == 0u ||
+        api_->GetGcHandleTarget(entry->gcHandle, &targetObj) != Il2CppRuntimeStatus::Ok ||
+        !targetObj) {
+        return Il2CppInputStatus::AllocationFailed;
+    }
+    auto* strObj = reinterpret_cast<Il2CppString*>(targetObj);
 
     float value = 0.0f;
     if (!SehCallAxisDirect(fn, strObj, &value)) {
