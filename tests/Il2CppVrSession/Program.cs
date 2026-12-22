@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -794,6 +795,295 @@ namespace Ugevr.Il2CppVrSessionTests
             Console.WriteLine($"Il2CppVrSessionOrchestrator 5-subsystem live P/Invoke suite passed ({label}, 1000-frame 0 B allocs)");
         }
 
+        static void RunBootstrapSuite(
+            string stereoDll,
+            string canvasInputDll,
+            string cameraRigDll,
+            string sceneDiscoveryDll,
+            string depthTextureDll,
+            string stereoMockPath,
+            string canvasInputMockPath,
+            string rigMockPath,
+            string sceneMockPath,
+            string depthMockPath,
+            bool isUnity6000)
+        {
+            string label = isUnity6000 ? "Unity6000_Injected" : "Direct2018To2023";
+            string pluginDir = Path.GetDirectoryName(stereoDll);
+            using var stereoMock = new StereoMockDll(stereoMockPath);
+            using var ciMock = new CanvasInputMockDll(canvasInputMockPath);
+            using var rigMock = new RigMockDll(rigMockPath);
+            using var sceneMock = new SceneMockDll(sceneMockPath);
+            using var depthMock = new DepthMockDll(depthMockPath);
+
+            // Save & restore env vars around bootstrap tests.
+            string prevStereo = Environment.GetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableStereo);
+            string prevCi = Environment.GetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableCanvasInput);
+            string prevRig = Environment.GetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableCameraRig);
+            string prevScene = Environment.GetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableSceneDiscovery);
+            string prevDepth = Environment.GetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableDepthTexture);
+
+            try
+            {
+                // 1. Default OFF: disabled environment & options return Disabled, Orchestrator == null, 0 B alloc!
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableStereo, null);
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableCanvasInput, "1");
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, sceneMock, depthMock, isUnity6000);
+
+                using (var boot = new Il2CppVrRuntimeBootstrap())
+                {
+                    // Warmup JIT first.
+                    Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out Il2CppVrBootstrapStartResult wRes) == Il2CppVrBootstrapStatus.Disabled &&
+                            wRes.Status == Il2CppVrBootstrapStatus.Disabled && boot.Orchestrator == null,
+                        $"{label}: disabled env warmup failed");
+                    Il2CppVrBootstrapOptions disabledOpts = default;
+                    disabledOpts.PluginDirectory = pluginDir;
+                    Require(boot.TryStart(in disabledOpts, in initReq, out _) == Il2CppVrBootstrapStatus.Disabled,
+                        $"{label}: disabled options warmup failed");
+
+                    long allocBeforeEnv = GC.GetAllocatedBytesForCurrentThread();
+                    Il2CppVrBootstrapStatus envSt = boot.TryStartFromEnvironment(pluginDir, in initReq, out _);
+                    long allocDeltaEnv = GC.GetAllocatedBytesForCurrentThread() - allocBeforeEnv;
+                    Require(envSt == Il2CppVrBootstrapStatus.Disabled && allocDeltaEnv == 0L,
+                        $"{label}: disabled TryStartFromEnvironment allocated {allocDeltaEnv} B");
+
+                    long allocBeforeOpts = GC.GetAllocatedBytesForCurrentThread();
+                    Il2CppVrBootstrapStatus optsSt = boot.TryStart(in disabledOpts, in initReq, out _);
+                    long allocDeltaOpts = GC.GetAllocatedBytesForCurrentThread() - allocBeforeOpts;
+                    Require(optsSt == Il2CppVrBootstrapStatus.Disabled && allocDeltaOpts == 0L,
+                        $"{label}: disabled TryStart allocated {allocDeltaOpts} B");
+                }
+
+                // 2. Missing-DLL validation + corrupt-DLL load rollback (prove zero leaked native DLLs by deleting temp dir!).
+                string tempDir = Path.Combine(pluginDir, "boot-rollback-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(tempDir);
+                try
+                {
+                    File.Copy(stereoDll, Path.Combine(tempDir, Il2CppVrRuntimeBootstrap.StereoDllFileName));
+                    File.Copy(canvasInputDll, Path.Combine(tempDir, Il2CppVrRuntimeBootstrap.CanvasInputDllFileName));
+                    File.Copy(cameraRigDll, Path.Combine(tempDir, Il2CppVrRuntimeBootstrap.CameraRigDllFileName));
+                    File.Copy(sceneDiscoveryDll, Path.Combine(tempDir, Il2CppVrRuntimeBootstrap.SceneDiscoveryDllFileName));
+                    // Omit DepthTexture DLL -> must fail BEFORE loading any DLL.
+                    Il2CppVrBootstrapOptions missingOpts = new Il2CppVrBootstrapOptions
+                    {
+                        PluginDirectory = tempDir,
+                        EnableStereo = true,
+                        EnableCanvasInput = true,
+                        EnableCameraRig = true,
+                        EnableSceneDiscovery = true,
+                        EnableDepthTexture = true,
+                    };
+                    using (var boot = new Il2CppVrRuntimeBootstrap())
+                    {
+                        Require(boot.TryStart(in missingOpts, in initReq, out Il2CppVrBootstrapStartResult res) == Il2CppVrBootstrapStatus.MissingNativeDll &&
+                                res.FailedSubsystem == Il2CppVrSubsystemMask.DepthTexture &&
+                                !boot.IsStarted && boot.Orchestrator == null,
+                            $"{label}: missing 5th DLL must fail closed with MissingNativeDll");
+                    }
+
+                    // Write invalid bytes as 5th DLL -> 4 prior DLLs load, 5th fails -> rollback MUST free all 4 handles!
+                    File.WriteAllBytes(Path.Combine(tempDir, Il2CppVrRuntimeBootstrap.DepthTextureDllFileName), new byte[] { 0x4D, 0x5A, 0x00, 0x00 });
+                    using (var boot = new Il2CppVrRuntimeBootstrap())
+                    {
+                        Require(boot.TryStart(in missingOpts, in initReq, out Il2CppVrBootstrapStartResult res) == Il2CppVrBootstrapStatus.DllLoadFailed &&
+                                !boot.IsStarted && boot.Orchestrator == null && !boot.RetainedNativeLibraryOnDispose,
+                            $"{label}: corrupt 5th DLL must fail closed with DllLoadFailed and 0 leaked handles");
+                    }
+                }
+                finally
+                {
+                    // On Windows, Directory.Delete fails with IOException/UnauthorizedAccessException if ANY DLL handle leaked!
+                    Directory.Delete(tempDir, recursive: true);
+                }
+
+                // 3. Init-time transactional rollback (all 5 real DLLs present, 5th subsystem stripped -> unloads all 5 DLLs!).
+                stereoMock.ResetAll(0u);
+                ciMock.ResetAll(0u);
+                rigMock.ResetState(0u);
+                sceneMock.ResetState(0u);
+                depthMock.ResetState(kDepthStripAll);
+                string tempInitDir = Path.Combine(pluginDir, "boot-init-rollback-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(tempInitDir);
+                try
+                {
+                    File.Copy(stereoDll, Path.Combine(tempInitDir, Il2CppVrRuntimeBootstrap.StereoDllFileName));
+                    File.Copy(canvasInputDll, Path.Combine(tempInitDir, Il2CppVrRuntimeBootstrap.CanvasInputDllFileName));
+                    File.Copy(cameraRigDll, Path.Combine(tempInitDir, Il2CppVrRuntimeBootstrap.CameraRigDllFileName));
+                    File.Copy(sceneDiscoveryDll, Path.Combine(tempInitDir, Il2CppVrRuntimeBootstrap.SceneDiscoveryDllFileName));
+                    File.Copy(depthTextureDll, Path.Combine(tempInitDir, Il2CppVrRuntimeBootstrap.DepthTextureDllFileName));
+
+                    Il2CppVrBootstrapOptions all5Opts = new Il2CppVrBootstrapOptions
+                    {
+                        PluginDirectory = tempInitDir,
+                        EnableStereo = true,
+                        EnableCanvasInput = true,
+                        EnableCameraRig = true,
+                        EnableSceneDiscovery = true,
+                        EnableDepthTexture = true,
+                    };
+                    using (var boot = new Il2CppVrRuntimeBootstrap())
+                    {
+                        Require(boot.TryStart(in all5Opts, in initReq, out Il2CppVrBootstrapStartResult res) == Il2CppVrBootstrapStatus.InitializeFailed &&
+                                res.FailedSubsystem == Il2CppVrSubsystemMask.DepthTexture &&
+                                res.HasInitResult && !boot.IsStarted && boot.Orchestrator == null &&
+                                !boot.RetainedNativeLibraryOnDispose,
+                            $"{label}: init rollback must unload all 5 native libraries cleanly");
+                    }
+                }
+                finally
+                {
+                    // Deleting the directory proves all 5 loaded native DLLs were freed on init failure!
+                    Directory.Delete(tempInitDir, recursive: true);
+                }
+
+                // 4. Full 5-DLL env-var startup + 1,000-frame 0 B steady-state loop + clean Shutdown!
+                stereoMock.ResetAll(0u);
+                ciMock.ResetAll(0u);
+                rigMock.ResetState(0u);
+                sceneMock.ResetState(0u);
+                depthMock.ResetState(0u);
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableStereo, "1");
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableCanvasInput, "1");
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableCameraRig, "1");
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableSceneDiscovery, "1");
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableDepthTexture, "1");
+
+                using (var boot = new Il2CppVrRuntimeBootstrap())
+                {
+                    Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out Il2CppVrBootstrapStartResult startRes) == Il2CppVrBootstrapStatus.Ok &&
+                            startRes.EnabledSubsystems == Il2CppVrSubsystemMask.All &&
+                            boot.IsStarted && boot.Orchestrator != null,
+                        $"{label}: full 5-DLL env startup failed");
+
+                    Il2CppVrSessionOrchestrator orch = boot.Orchestrator;
+                    IntPtr rigRoot = rigMock.GetRigRoot();
+                    IntPtr depthCam = depthMock.GetMainCamera();
+                    UgevrIl2CppRigPoseNative vrPose = MakePose(1.0f, 1.7f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+                    Il2CppStereoSessionFrameRequest frameReq = MakeFrameRequest(1280, 720);
+
+                    Require(orch.ConfigureDepthTextureMode(depthCam, UgevrIl2CppDepthModeFlags.Depth | UgevrIl2CppDepthModeFlags.MotionVectors, false, out _) == Il2CppVrSessionStatus.Ok,
+                        $"{label}: bootstrap depth config failed");
+                    Require(orch.PollSceneAndTransition(out _) == Il2CppVrSessionStatus.Ok, $"{label}: bootstrap baseline scene poll failed");
+
+                    for (int w = 0; w < 5; w++)
+                    {
+                        Require(orch.PollSceneAndTransition(out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot warmup scene");
+                        Require(orch.QueryGlobalDepthTextures(out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot warmup depth");
+                        Require(orch.WriteWorldPose(rigRoot, in vrPose, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot warmup rig");
+                        Require(orch.GetAxisRaw("Horizontal", out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot warmup input");
+                        Require(orch.RenderStereoFrame(in frameReq, out Il2CppStereoSessionFrameResult wr) == Il2CppVrSessionStatus.Ok,
+                            $"{label}: boot warmup stereo");
+                        Require(orch.RetireFrameLease(wr.LeaseToken, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot warmup retire");
+                        Require(boot.ReadDiagnostics(out _) == Il2CppVrBootstrapStatus.Ok, $"{label}: boot warmup diag");
+                    }
+
+                    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+                    for (int i = 0; i < 1000; i++)
+                    {
+                        if (orch.PollSceneAndTransition(out _) != Il2CppVrSessionStatus.Ok ||
+                            orch.QueryGlobalDepthTextures(out _, out _) != Il2CppVrSessionStatus.Ok ||
+                            orch.WriteWorldPose(rigRoot, in vrPose, out _) != Il2CppVrSessionStatus.Ok ||
+                            orch.GetAxisRaw("Horizontal", out _, out _) != Il2CppVrSessionStatus.Ok ||
+                            orch.RenderStereoFrame(in frameReq, out Il2CppStereoSessionFrameResult fr) != Il2CppVrSessionStatus.Ok ||
+                            orch.RetireFrameLease(fr.LeaseToken, out _) != Il2CppVrSessionStatus.Ok ||
+                            boot.ReadDiagnostics(out Il2CppVrBootstrapDiagnostics bd) != Il2CppVrBootstrapStatus.Ok ||
+                            !bd.Started || !bd.HasSessionDiagnostics)
+                        {
+                            throw new InvalidOperationException($"{label}: bootstrap 1000-frame loop failed at {i}");
+                        }
+                    }
+                    long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+                    Require(allocDelta == 0L, $"{label}: bootstrap 1000-frame 5-DLL loop allocated {allocDelta} B");
+
+                    Require(boot.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrBootstrapStatus.Ok &&
+                            shutRes.AllSubsystemsShutdown && !boot.IsStarted && boot.Orchestrator == null,
+                        $"{label}: bootstrap clean Shutdown failed");
+                }
+
+                // 5. Deferred Dispose() recovery through bootstrap with active GPU lease + 3 rejected restores!
+                stereoMock.ResetAll(0u);
+                ciMock.ResetAll(0u);
+                rigMock.ResetState(0u);
+                sceneMock.ResetState(0u);
+                depthMock.ResetState(0u);
+                {
+                    var boot = new Il2CppVrRuntimeBootstrap();
+                    Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
+                        $"{label}: bootstrap deferred dispose start failed");
+                    Il2CppVrSessionOrchestrator orch = boot.Orchestrator;
+
+                    IntPtr hud = ciMock.GetOverlayHud();
+                    IntPtr uiCam = ciMock.GetUiCam();
+                    IntPtr rigRoot = rigMock.GetRigRoot();
+                    IntPtr depthCam = depthMock.GetMainCamera();
+                    Il2CppStereoSessionFrameRequest frameReq = MakeFrameRequest(1280, 720);
+                    UgevrIl2CppRigPoseNative vrPose = MakePose(2.0f, 1.5f, 0.5f, 0.0f, 0.0f, 0.0f, 1.0f);
+
+                    Require(orch.AdaptOverlayCanvas(hud, uiCam, 2.0f, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot adapt failed");
+                    Require(orch.WriteWorldPose(rigRoot, in vrPose, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot write rig failed");
+                    Require(orch.ConfigureDepthTextureMode(depthCam, UgevrIl2CppDepthModeFlags.Depth, false, out _) == Il2CppVrSessionStatus.Ok,
+                        $"{label}: boot depth cfg failed");
+                    Require(orch.RenderStereoFrame(in frameReq, out Il2CppStereoSessionFrameResult fr) == Il2CppVrSessionStatus.Ok,
+                        $"{label}: boot render failed");
+
+                    ciMock.SetFlags(kCanvasRejectRestoreRenderMode);
+                    rigMock.SetFlags(kRigRejectRestoreWrite);
+                    depthMock.SetFlags(kDepthRejectRestoreWriteOnly);
+
+                    boot.Dispose();
+                    Require(boot.IsDisposePending && !boot.IsDisposed && boot.RetainedNativeLibraryOnDispose && boot.Orchestrator != null,
+                        $"{label}: bootstrap Dispose must defer while lease + 3 restores remain blocked");
+
+                    ciMock.SetFlags(0u);
+                    rigMock.SetFlags(0u);
+                    depthMock.SetFlags(0u);
+                    Require(boot.Orchestrator.RetireFrameLease(fr.LeaseToken, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot retire failed");
+                    Require(boot.Orchestrator.RestoreAllCanvases(out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot restore canvases failed");
+                    Require(boot.Orchestrator.RestoreAllMounts(out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot restore mounts failed");
+                    Require(boot.Orchestrator.RestoreAllDepthCameras(out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot restore depth failed");
+
+                    Require(boot.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrBootstrapStatus.Ok &&
+                            shutRes.AllSubsystemsShutdown && boot.IsDisposed && !boot.RetainedNativeLibraryOnDispose &&
+                            boot.Orchestrator == null,
+                        $"{label}: bootstrap deferred Dispose final Shutdown failed");
+                }
+                Require(stereoMock.LiveGpuResources() == 0u && stereoMock.RtGcHandles() == 0u &&
+                        ciMock.ActiveGcHandles() == 0u && rigMock.ActiveGcHandles() == 0u && depthMock.ActiveGcHandles() == 0u,
+                    $"{label}: bootstrap deferred Dispose leaked handles");
+
+                // 6. Non-owner Dispose() custody on bootstrap.
+                stereoMock.ResetAll(0u);
+                ciMock.ResetAll(0u);
+                rigMock.ResetState(0u);
+                sceneMock.ResetState(0u);
+                depthMock.ResetState(0u);
+                {
+                    var boot = new Il2CppVrRuntimeBootstrap();
+                    Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
+                        $"{label}: bootstrap non-owner start failed");
+                    var bgDispose = new Thread(() => boot.Dispose());
+                    bgDispose.Start();
+                    bgDispose.Join();
+
+                    Require(boot.IsDisposePending && !boot.IsDisposed && boot.RetainedNativeLibraryOnDispose,
+                        $"{label}: bootstrap non-owner Dispose must defer cleanly");
+                    Require(boot.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrBootstrapStatus.Ok &&
+                            shutRes.AllSubsystemsShutdown && boot.IsDisposed && !boot.RetainedNativeLibraryOnDispose,
+                        $"{label}: bootstrap owner Shutdown after non-owner Dispose failed");
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableStereo, prevStereo);
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableCanvasInput, prevCi);
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableCameraRig, prevRig);
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableSceneDiscovery, prevScene);
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableDepthTexture, prevDepth);
+            }
+
+            Console.WriteLine($"Il2CppVrRuntimeBootstrap 5-DLL live P/Invoke suite passed ({label}, 1000-frame 0 B allocs)");
+        }
+
         static int Main(string[] args)
         {
             if (args.Length < 15)
@@ -811,7 +1101,11 @@ namespace Ugevr.Il2CppVrSessionTests
                          args[5], args[6], args[7], args[8], args[9], isUnity6000: false);
                 RunSuite(args[0], args[1], args[2], args[3], args[4],
                          args[10], args[11], args[12], args[13], args[14], isUnity6000: true);
-                Console.WriteLine("All Il2CppVrSessionOrchestrator 5-subsystem live C#->C++ tests passed (Direct 2018-2023 + Unity 6000 _Injected)");
+                RunBootstrapSuite(args[0], args[1], args[2], args[3], args[4],
+                                  args[5], args[6], args[7], args[8], args[9], isUnity6000: false);
+                RunBootstrapSuite(args[0], args[1], args[2], args[3], args[4],
+                                  args[10], args[11], args[12], args[13], args[14], isUnity6000: true);
+                Console.WriteLine("All Il2CppVrSessionOrchestrator + Il2CppVrRuntimeBootstrap 5-DLL live C#->C++ tests passed (Direct 2018-2023 + Unity 6000 _Injected)");
                 return 0;
             }
             catch (Exception ex)

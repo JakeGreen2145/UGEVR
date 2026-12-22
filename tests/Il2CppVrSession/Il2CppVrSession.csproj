@@ -18,5 +18,6 @@
     <Compile Include="../../adapters/Il2Cpp/Il2CppSceneDiscoveryClient.cs" Link="Il2CppSceneDiscoveryClient.cs" />
     <Compile Include="../../adapters/Il2Cpp/Il2CppDepthTextureClient.cs" Link="Il2CppDepthTextureClient.cs" />
     <Compile Include="../../adapters/Il2Cpp/Il2CppVrSessionOrchestrator.cs" Link="Il2CppVrSessionOrchestrator.cs" />
+    <Compile Include="../../adapters/Il2Cpp/Il2CppVrRuntimeBootstrap.cs" Link="Il2CppVrRuntimeBootstrap.cs" />
   </ItemGroup>
 </Project>
