@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 
@@ -13,6 +14,7 @@ namespace Ugevr
         public readonly long ForwardedTicks;
         public readonly long FailedTicks;
         public readonly long SrpUnavailableTicks;
+        public readonly long RecordedFrameSamples;
         public readonly SrpVrsPolicyBridgeDiagnostics Bridge;
 
         public SrpVrsPolicyWiringDiagnostics(
@@ -23,6 +25,7 @@ namespace Ugevr
             long forwardedTicks,
             long failedTicks,
             long srpUnavailableTicks,
+            long recordedFrameSamples,
             SrpVrsPolicyBridgeDiagnostics bridge)
         {
             Route = route ?? "unknown";
@@ -32,12 +35,13 @@ namespace Ugevr
             ForwardedTicks = forwardedTicks;
             FailedTicks = failedTicks;
             SrpUnavailableTicks = srpUnavailableTicks;
+            RecordedFrameSamples = recordedFrameSamples;
             Bridge = bridge;
         }
 
         public string FormatDiagnostic()
         {
-            var sb = new StringBuilder(288);
+            var sb = new StringBuilder(320);
             sb.Append("SRP_DYNAMIC_VRS route=").Append(Route);
             sb.Append(" active=").Append(Active ? "true" : "false");
             sb.Append(" disposed=").Append(Disposed ? "true" : "false");
@@ -45,6 +49,7 @@ namespace Ugevr
             sb.Append(" forwarded=").Append(ForwardedTicks.ToString(CultureInfo.InvariantCulture));
             sb.Append(" failed=").Append(FailedTicks.ToString(CultureInfo.InvariantCulture));
             sb.Append(" srpUnavailable=").Append(SrpUnavailableTicks.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" samples=").Append(RecordedFrameSamples.ToString(CultureInfo.InvariantCulture));
             sb.Append(" applyMode=").Append(Bridge.ApplyMode);
             sb.Append(" hasApplied=").Append(Bridge.HasAppliedTier ? "true" : "false");
             sb.Append(" tier=").Append(Bridge.AppliedTier);
@@ -63,10 +68,13 @@ namespace Ugevr
     public sealed class SrpVrsPolicyWiring : IDisposable
     {
         public const string EnvEnableDynamicVrs = "UGEVR_SRP_DYNAMIC_VRS";
+        static readonly Func<long> DefaultTimestampProvider = Stopwatch.GetTimestamp;
 
         readonly string route;
         readonly Action<string> logInfo;
         readonly Action<string> logWarning;
+        readonly Func<long> getTimestampTicks;
+        readonly double ticksToMilliseconds;
 
         SrpCoordinatorRuntimeHost srpHost;
         D3D12FoveatedVrsRuntimeHost vrsHost;
@@ -76,10 +84,13 @@ namespace Ugevr
         bool disposed;
         bool loggedSrpUnavailable;
         bool loggedVrsUnavailable;
+        bool hasLastFrameTimestamp;
+        long lastFrameTimestampTicks;
         long totalTicks;
         long forwardedTicks;
         long failedTicks;
         long srpUnavailableTicks;
+        long recordedFrameSamples;
 
         public string Route => route;
         public bool Disposed => disposed;
@@ -89,6 +100,8 @@ namespace Ugevr
             !disposed &&
             srpHost != null &&
             srpHost.Active &&
+            srpHost.QualityPresetController != null &&
+            srpHost.QualityPresetController.Enabled &&
             srpHost.FoveationPolicyAdapter != null &&
             srpHost.FoveationPolicyAdapter.Enabled &&
             vrsHost != null &&
@@ -113,7 +126,9 @@ namespace Ugevr
             D3D12FoveatedVrsRuntimeHost vrsHost,
             string route,
             Action<string> logInfo = null,
-            Action<string> logWarning = null)
+            Action<string> logWarning = null,
+            Func<long> getTimestampTicks = null,
+            long timestampFrequency = 0L)
         {
             if (!optInEnabled)
                 return null;
@@ -123,6 +138,12 @@ namespace Ugevr
             if (srpHost == null || !srpHost.Active)
             {
                 SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=srp_host_inactive");
+                return null;
+            }
+
+            if (srpHost.QualityPresetController == null || !srpHost.QualityPresetController.Enabled)
+            {
+                SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=srp_quality_preset_disabled");
                 return null;
             }
 
@@ -147,7 +168,17 @@ namespace Ugevr
                 return null;
             }
 
-            var wiring = new SrpVrsPolicyWiring(resolvedRoute, srpHost, vrsHost, bridge, logInfo, logWarning);
+            long resolvedFreq = timestampFrequency > 0L ? timestampFrequency : Stopwatch.Frequency;
+            if (resolvedFreq <= 0L) resolvedFreq = 10000000L;
+            var wiring = new SrpVrsPolicyWiring(
+                resolvedRoute,
+                srpHost,
+                vrsHost,
+                bridge,
+                logInfo,
+                logWarning,
+                getTimestampTicks ?? DefaultTimestampProvider,
+                1000.0 / resolvedFreq);
             var bridgeDiag = bridge.ReadDiagnostics();
             SafeLog(logInfo,
                 "SRP_DYNAMIC_VRS_ENABLED route=" + resolvedRoute +
@@ -162,7 +193,9 @@ namespace Ugevr
             D3D12FoveatedVrsRuntimeHost vrsHost,
             SrpVrsFoveationPolicyBridge bridge,
             Action<string> logInfo,
-            Action<string> logWarning)
+            Action<string> logWarning,
+            Func<long> getTimestampTicks,
+            double ticksToMilliseconds)
         {
             this.route = route;
             this.srpHost = srpHost;
@@ -170,6 +203,42 @@ namespace Ugevr
             this.bridge = bridge;
             this.logInfo = logInfo;
             this.logWarning = logWarning;
+            this.getTimestampTicks = getTimestampTicks;
+            this.ticksToMilliseconds = ticksToMilliseconds;
+        }
+
+        // Records a completed stereo-frame timestamp delta (zero-alloc) into
+        // SrpCoordinatorRuntimeHost.TryRecordStereoFrameTimeMs() so live stereo frame
+        // timing drives quality headroom and foveation policy escalation/relaxation.
+        public bool RecordCompletedStereoFrame()
+        {
+            if (disposed)
+                return false;
+
+            long nowTicks = getTimestampTicks();
+            if (!hasLastFrameTimestamp)
+            {
+                hasLastFrameTimestamp = true;
+                lastFrameTimestampTicks = nowTicks;
+                return false;
+            }
+
+            long deltaTicks = nowTicks - lastFrameTimestampTicks;
+            lastFrameTimestampTicks = nowTicks;
+            if (deltaTicks <= 0L)
+                return false;
+
+            var currentSrp = srpHost;
+            if (currentSrp == null || !currentSrp.Active)
+                return false;
+
+            float frameTimeMs = (float)(deltaTicks * ticksToMilliseconds);
+            SrpStereoQualityRecommendation ignored;
+            if (!currentSrp.TryRecordStereoFrameTimeMs(frameTimeMs, out ignored))
+                return false;
+
+            ++recordedFrameSamples;
+            return true;
         }
 
         // Steady-state per-frame forwarding: 0 B heap allocations when state is unchanged.
@@ -239,6 +308,9 @@ namespace Ugevr
             forwardedTicks = 0;
             failedTicks = 0;
             srpUnavailableTicks = 0;
+            recordedFrameSamples = 0;
+            hasLastFrameTimestamp = false;
+            lastFrameTimestampTicks = 0L;
             loggedSrpUnavailable = false;
             loggedVrsUnavailable = false;
         }
@@ -257,6 +329,7 @@ namespace Ugevr
                 forwardedTicks,
                 failedTicks,
                 srpUnavailableTicks,
+                recordedFrameSamples,
                 bridgeDiag);
         }
 

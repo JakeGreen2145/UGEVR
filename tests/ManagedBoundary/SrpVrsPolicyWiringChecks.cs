@@ -137,6 +137,16 @@ static class SrpVrsPolicyWiringChecks
               warnings[0].Contains("route=openvr"),
             "Missing SRP coordinator fails closed with srp_host_inactive diagnostic");
 
+        using (var srpNoQuality = CreateSrpHost(enableFoveation: true, enableQuality: false))
+        {
+            warnings.Clear();
+            check(SrpVrsPolicyWiring.TryCreate(true, srpNoQuality, null, "openvr", infos.Add, warnings.Add) == null &&
+                  warnings.Count == 1 &&
+                  warnings[0].Contains("reason=srp_quality_preset_disabled") &&
+                  warnings[0].Contains("route=openvr"),
+                "SRP coordinator without QualityPresetController fails closed with srp_quality_preset_disabled");
+        }
+
         using (var srpNoFov = CreateSrpHost(enableFoveation: false, enableQuality: true))
         {
             warnings.Clear();
@@ -376,6 +386,108 @@ static class SrpVrsPolicyWiringChecks
                     "Throwing log callbacks do not break TryCreate(), Tick(), or Dispose()");
             }
             vrs.TryShutdown("test_complete");
+        }
+
+        // 7. End-to-end stereo-frame timing regression (injectable clock):
+        //    slow frames drive policy escalation into VRS preset, fast frames drive relaxation,
+        //    and steady-state RecordCompletedStereoFrame() + Tick() allocates 0 B across 1,000 frames.
+        using (var srpHost = CreateSrpHost(enableFoveation: true, enableQuality: true))
+        {
+            var timingTransport = new FakeWiringVrsTransport();
+            var timingVrs = D3D12FoveatedVrsRuntimeHost.TryStart(
+                true,
+                new D3D12FoveatedVrsPrerequisites { D3D12Device = new IntPtr(0x4567), Preset = 1u },
+                timingTransport,
+                null,
+                null);
+            check(timingVrs != null && timingVrs.Active && timingTransport.ActivePreset == 1u,
+                "Timing regression VRS host started at Subtle (Preset=1)");
+
+            long fakeClockTicks = 100000L;
+            const long fakeFreq = 1000000L; // 1,000 ticks = 1.0 ms
+            Func<long> clock = () => fakeClockTicks;
+
+            using (var timingWiring = SrpVrsPolicyWiring.TryCreate(
+                true,
+                srpHost,
+                timingVrs,
+                "openxr",
+                null,
+                null,
+                clock,
+                fakeFreq))
+            {
+                check(timingWiring != null && timingWiring.Active,
+                    "Timing regression wiring created cleanly with injectable clock");
+
+                // Baseline frame establishes timestamp (no delta yet)
+                check(!timingWiring.RecordCompletedStereoFrame() &&
+                      timingWiring.ReadDiagnostics().RecordedFrameSamples == 0 &&
+                      timingWiring.Tick() &&
+                      timingTransport.ActivePreset == 1u,
+                    "First completed frame establishes timestamp baseline without advancing samples");
+
+                // Inject slow stereo frames (20.0 ms each at 90 Hz -> OverBudget):
+                // under Balanced aggressiveness, policy escalates Subtle (1) -> Balanced (2) and VRS observes Preset=2
+                for (int i = 0; i < 20; ++i)
+                {
+                    fakeClockTicks += 20000L; // 20.0 ms
+                    check(timingWiring.RecordCompletedStereoFrame(),
+                        "Slow stereo frame sample recorded at " + i);
+                    check(timingWiring.Tick(),
+                        "Wiring tick succeeded during slow-frame escalation at " + i);
+                }
+
+                var eyeInput = new D3D12VrsPrepareEyeInput
+                {
+                    EyeIndex = 0u,
+                    RenderWidth = 1920u,
+                    RenderHeight = 1920u,
+                    UploadCompletionFenceValue = 1UL,
+                };
+                check(srpHost.LastFoveationTier == SrpFoveationTier.Balanced &&
+                      timingWiring.Bridge.AppliedTier == SrpFoveationTier.Balanced &&
+                      timingTransport.ActivePreset == 2u &&
+                      timingVrs.PrepareEye(new IntPtr(0x5678), ref eyeInput) &&
+                      timingTransport.LastPreparedPreset == 2u,
+                    "Slow stereo frames drove end-to-end escalation to Balanced (Preset=2) observed by PrepareEye()");
+
+                // 1,000 steady-state RecordCompletedStereoFrame() + Tick() pairs while settled at Balanced -> 0 B alloc
+                long beforeSteadyTiming = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < 1000; ++i)
+                {
+                    fakeClockTicks += 20000L; // 20.0 ms steady OverBudget
+                    if (!timingWiring.RecordCompletedStereoFrame() || !timingWiring.Tick())
+                        throw new InvalidOperationException("Steady-state timing loop failed at " + i);
+                }
+                long afterSteadyTiming = GC.GetAllocatedBytesForCurrentThread();
+                check(afterSteadyTiming == beforeSteadyTiming &&
+                      timingWiring.ReadDiagnostics().RecordedFrameSamples == 1020 &&
+                      timingTransport.ActivePreset == 2u,
+                    "1,000 steady-state RecordCompletedStereoFrame() + Tick() pairs allocate 0 B, got " + (afterSteadyTiming - beforeSteadyTiming));
+
+                // Inject fast stereo frames (4.0 ms each at 90 Hz -> Optimal):
+                // under Balanced aggressiveness (min=Disabled), policy relaxes Balanced (2) -> Subtle (1) -> Disabled (0)
+                for (int i = 0; i < 40; ++i)
+                {
+                    fakeClockTicks += 4000L; // 4.0 ms
+                    check(timingWiring.RecordCompletedStereoFrame(),
+                        "Fast stereo frame sample recorded at " + i);
+                    check(timingWiring.Tick(),
+                        "Wiring tick succeeded during fast-frame relaxation at " + i);
+                }
+
+                var finalDiag = timingWiring.ReadDiagnostics();
+                check(srpHost.LastFoveationTier == SrpFoveationTier.Disabled &&
+                      timingWiring.Bridge.AppliedTier == SrpFoveationTier.Disabled &&
+                      timingVrs.PolicySuspended &&
+                      !timingVrs.PrepareEye(new IntPtr(0x5678), ref eyeInput) &&
+                      finalDiag.RecordedFrameSamples == 1060 &&
+                      finalDiag.FormatDiagnostic().Contains("samples=1060"),
+                    "Fast stereo frames drove end-to-end relaxation to Disabled (VRS suspended)");
+            }
+
+            check(timingVrs.TryShutdown("test_complete"), "Timing regression VRS host shut down cleanly");
         }
     }
 }

@@ -1647,6 +1647,7 @@ public partial class Injector : BaseUnityPlugin
                 AcknowledgePanelSubmit();
             }
             phase=0;
+            if(openVrVrsPolicyWiring!=null) openVrVrsPolicyWiring.RecordCompletedStereoFrame();
             if(pairTiming.Submitted!=0) Logger.LogInfo(pairTiming.Report(generation,frameId));
         }
         if (phase==0)

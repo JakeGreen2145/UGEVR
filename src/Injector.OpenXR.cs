@@ -113,7 +113,12 @@ public partial class Injector
                     if (!stopXR) DeliverPairedActions(pass);
                     if (!stopXR) TickOpenXrNativeInputHost();
                     if (!stopXR && openXrDepthHost != null) openXrDepthHost.Tick();
-                    if (!stopXR && openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.Tick();
+                    if (!stopXR && openXrVrsPolicyWiring != null)
+                    {
+                        if (pass == OpenXRD3D11Scheduler.Pass.Submitted)
+                            openXrVrsPolicyWiring.RecordCompletedStereoFrame();
+                        openXrVrsPolicyWiring.Tick();
+                    }
                     if (!stopXR && openXrVrsHost != null) openXrVrsHost.Tick();
                     if (pass == OpenXRD3D11Scheduler.Pass.Submitted && !stopXR)
                         PublishOpenXRPose();
