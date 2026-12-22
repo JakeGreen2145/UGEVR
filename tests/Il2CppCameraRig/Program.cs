@@ -12,6 +12,9 @@ namespace Ugevr.Il2CppCameraRigTests
         const uint kRejectRestoreWrite = 1u << 2;
 
         static Il2CppCameraRigClient s_activeCallbackClient;
+        static Il2CppCameraRigSessionAdapter s_activeCallbackSession;
+        static bool s_sessionCallbackSawBusy;
+        static bool s_sessionCallbackTriggerDispose;
         static IntPtr s_reenterMount;
         static bool s_callbackInvoked;
         static bool s_callbackSawBusyDiag;
@@ -68,6 +71,25 @@ namespace Ugevr.Il2CppCameraRigTests
                 }
                 client.Dispose();
                 s_releaseDiagAfterDispose.Set();
+            }
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        static void SessionReentrancyNativeCallback()
+        {
+            s_callbackInvoked = true;
+            Il2CppCameraRigSessionAdapter session = s_activeCallbackSession;
+            if (session == null) return;
+
+            bool b1 = session.ReadDiagnostics(out _) == UgevrIl2CppRigStatus.Busy;
+            bool b2 = session.Shutdown() == UgevrIl2CppRigStatus.Busy;
+            bool b3 = session.ReadLocalPose(s_reenterMount, out _) == UgevrIl2CppRigStatus.Busy;
+            bool b4 = session.RestoreAll(out _) == UgevrIl2CppRigStatus.Busy;
+            s_sessionCallbackSawBusy = b1 && b2 && b3 && b4;
+
+            if (s_sessionCallbackTriggerDispose)
+            {
+                session.Dispose();
             }
         }
 
@@ -286,6 +308,152 @@ namespace Ugevr.Il2CppCameraRigTests
             }
         }
 
+        static void RunSessionAdapterSuite(string runtimeDllPath, string mockDllPath, uint expectedAbiMode)
+        {
+            string label = expectedAbiMode == 2u ? "Session_Unity6000" : "Session_Direct2018To2023";
+            using var mock = new MockDll(mockDllPath);
+            float invSqrt2 = 0.70710678f;
+            var vrRoot = new UgevrIl2CppRigPoseNative(2.0f, 1.85f, 3.0f, 0.0f, invSqrt2, 0.0f, invSqrt2);
+            var vrLeft = new UgevrIl2CppRigPoseNative(-0.25f, -0.2f, 0.45f, 0.0f, 0.0f, invSqrt2, invSqrt2);
+
+            // 1. Finite/unit-quaternion validation, reversible writes, scene-transition failure surfacing,
+            //    wrong-thread guard, 1,000-frame 0 B allocs, clean Dispose.
+            mock.ResetState(0u);
+            using (var session = new Il2CppCameraRigSessionAdapter(runtimeDllPath))
+            {
+                Require(session.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok, $"{label}: Initialize failed");
+
+                // Fail-closed invalid pose validation before native call
+                var nanPose = new UgevrIl2CppRigPoseNative(float.NaN, 0f, 0f, 0f, 0f, 0f, 1f);
+                var zeroQuat = new UgevrIl2CppRigPoseNative(0f, 0f, 0f, 0f, 0f, 0f, 0f);
+                var nonUnitQuat = new UgevrIl2CppRigPoseNative(0f, 0f, 0f, 0f, 0f, 0f, 2f);
+                Require(session.WriteWorldPose(mock.RigRoot(), in nanPose) == UgevrIl2CppRigStatus.InvalidValue &&
+                        session.WriteWorldPose(mock.RigRoot(), in zeroQuat) == UgevrIl2CppRigStatus.InvalidValue &&
+                        session.WriteLocalPose(mock.LeftHand(), in nonUnitQuat) == UgevrIl2CppRigStatus.InvalidValue,
+                    $"{label}: invalid poses must fail closed with InvalidValue");
+
+                // Write World + Local poses, surface restore failure during OnSceneTransition, then recover cleanly
+                Require(session.WriteWorldPose(mock.RigRoot(), in vrRoot) == UgevrIl2CppRigStatus.Ok &&
+                        session.WriteLocalPose(mock.LeftHand(), in vrLeft) == UgevrIl2CppRigStatus.Ok,
+                    $"{label}: WriteWorldPose/WriteLocalPose failed");
+
+                mock.SetFlags(kRejectRestoreWrite);
+                Require(session.OnSceneTransition(out UgevrIl2CppRigRestoreSummaryNative failSum) == UgevrIl2CppRigStatus.WriteVerificationFailed &&
+                        failSum.FaultCount == 2u && mock.ActiveGcHandles() == 2u,
+                    $"{label}: OnSceneTransition must surface WriteVerificationFailed and preserve mounts");
+                Require(session.ReadDiagnostics(out Il2CppCameraRigSessionDiagnostics diag) == UgevrIl2CppRigStatus.Ok &&
+                        diag.RestoreFailures == 1ul && diag.TrackedMountCount == 2u,
+                    $"{label}: expected RestoreFailures == 1 and TrackedMountCount == 2");
+
+                mock.SetFlags(0u);
+                Require(session.OnSceneTransition(out UgevrIl2CppRigRestoreSummaryNative okSum) == UgevrIl2CppRigStatus.Ok &&
+                        okSum.RestoredCount == 2u && mock.ActiveGcHandles() == 0u,
+                    $"{label}: OnSceneTransition retry failed");
+
+                // Wrong-thread refusal on rig/lifecycle methods while concurrent ReadDiagnostics succeeds
+                int wtRc = 0;
+                var worker = new Thread(() =>
+                {
+                    if (session.ReadWorldPose(mock.RigRoot(), out _) != UgevrIl2CppRigStatus.WrongThread) { wtRc = 1; return; }
+                    if (session.ReadLocalPose(mock.LeftHand(), out _) != UgevrIl2CppRigStatus.WrongThread) { wtRc = 2; return; }
+                    if (session.WriteWorldPose(mock.RigRoot(), in vrRoot) != UgevrIl2CppRigStatus.WrongThread) { wtRc = 3; return; }
+                    if (session.WriteLocalPose(mock.LeftHand(), in vrLeft) != UgevrIl2CppRigStatus.WrongThread) { wtRc = 4; return; }
+                    if (session.RestoreMount(mock.RigRoot()) != UgevrIl2CppRigStatus.WrongThread) { wtRc = 5; return; }
+                    if (session.RestoreAll(out _) != UgevrIl2CppRigStatus.WrongThread) { wtRc = 6; return; }
+                    if (session.Shutdown() != UgevrIl2CppRigStatus.WrongThread) { wtRc = 7; return; }
+                    if (session.ReadDiagnostics(out Il2CppCameraRigSessionDiagnostics wd) != UgevrIl2CppRigStatus.Ok ||
+                        !wd.Initialized || !wd.HasNativeDiagnostics) { wtRc = 8; return; }
+                });
+                worker.Start();
+                Require(worker.Join(TimeSpan.FromSeconds(5)) && wtRc == 0, $"{label}: wrong-thread guard failed (rc={wtRc})");
+
+                // 1,000-frame steady-state 0 B managed allocation check
+                for (int w = 0; w < 2; w++)
+                {
+                    Require(session.ReadWorldPose(mock.RigRoot(), out _) == UgevrIl2CppRigStatus.Ok, $"{label}: warmup read failed");
+                    Require(session.WriteWorldPose(mock.RigRoot(), in vrRoot) == UgevrIl2CppRigStatus.Ok, $"{label}: warmup write failed");
+                    Require(session.ReadDiagnostics(out _) == UgevrIl2CppRigStatus.Ok, $"{label}: warmup diag failed");
+                }
+
+                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+                for (int f = 0; f < 1000; f++)
+                {
+                    var next = new UgevrIl2CppRigPoseNative(2.0f + (f % 5) * 0.01f, 1.85f, 3.0f, 0.0f, invSqrt2, 0.0f, invSqrt2);
+                    if (session.ReadWorldPose(mock.RigRoot(), out _) != UgevrIl2CppRigStatus.Ok ||
+                        session.WriteWorldPose(mock.RigRoot(), in next) != UgevrIl2CppRigStatus.Ok ||
+                        session.ReadDiagnostics(out _) != UgevrIl2CppRigStatus.Ok)
+                    {
+                        throw new InvalidOperationException($"{label}: 1000-frame steady-state failed at {f}");
+                    }
+                }
+                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+                Require(allocDelta == 0L, $"{label}: 1000-frame steady-state allocated {allocDelta} bytes (expected 0)");
+
+                Require(session.Shutdown() == UgevrIl2CppRigStatus.Ok && mock.ActiveGcHandles() == 0u,
+                    $"{label}: clean Shutdown failed");
+                session.Dispose();
+                Require(session.IsDisposed && !session.RetainedNativeLibraryOnDispose,
+                    $"{label}: clean session Dispose must release native DLL");
+            }
+
+            // 2. Deferred Dispose() after rejected restore: same adapter recovers cleanly with 0 leaked GC handles.
+            mock.ResetState(0u);
+            {
+                var session = new Il2CppCameraRigSessionAdapter(runtimeDllPath);
+                Require(session.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok, $"{label}: deferred init failed");
+                Require(session.WriteWorldPose(mock.RigRoot(), in vrRoot) == UgevrIl2CppRigStatus.Ok,
+                    $"{label}: WriteWorldPose before reject failed");
+
+                mock.SetFlags(kRejectRestoreWrite);
+                session.Dispose();
+                Require(!session.IsDisposed && session.IsDisposePending && session.IsDraining && session.RetainedNativeLibraryOnDispose,
+                    $"{label}: rejected restore during Dispose must defer disposal and retain DLL");
+                Require(session.WriteWorldPose(mock.RigRoot(), in vrRoot) == UgevrIl2CppRigStatus.ShuttingDown &&
+                        session.WriteLocalPose(mock.LeftHand(), in vrLeft) == UgevrIl2CppRigStatus.ShuttingDown,
+                    $"{label}: pose writes while disposePending must return ShuttingDown");
+                Require(mock.ActiveGcHandles() == 1u, $"{label}: GC handle freed prematurely while restore pending");
+
+                mock.SetFlags(0u);
+                Require(session.RestoreAll(out UgevrIl2CppRigRestoreSummaryNative sum) == UgevrIl2CppRigStatus.Ok &&
+                        sum.RestoredCount == 1u, $"{label}: same-adapter RestoreAll retry failed");
+                Require(session.Shutdown() == UgevrIl2CppRigStatus.Ok && mock.ActiveGcHandles() == 0u,
+                    $"{label}: same-adapter Shutdown retry failed");
+                Require(session.IsDisposed && !session.RetainedNativeLibraryOnDispose,
+                    $"{label}: same-adapter Shutdown after deferred Dispose must finalize disposal cleanly");
+            }
+
+            // 3. Reentrant callback Busy + callback-triggered Dispose() deferred until same-adapter Shutdown().
+            mock.ResetState(0u);
+            {
+                var session = new Il2CppCameraRigSessionAdapter(runtimeDllPath);
+                Require(session.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok, $"{label}: callback init failed");
+
+                s_activeCallbackSession = session;
+                s_reenterMount = mock.LeftHand();
+                s_callbackInvoked = false;
+                s_sessionCallbackSawBusy = false;
+                s_sessionCallbackTriggerDispose = true;
+
+                mock.SetReentrancyHook((IntPtr)(delegate* unmanaged[Cdecl]<void>)&SessionReentrancyNativeCallback);
+                UgevrIl2CppRigStatus readSt = session.ReadWorldPose(mock.RigRoot(), out UgevrIl2CppRigPoseNative pose);
+                mock.SetReentrancyHook(IntPtr.Zero);
+                s_activeCallbackSession = null;
+                s_sessionCallbackTriggerDispose = false;
+
+                Require(readSt == UgevrIl2CppRigStatus.Ok && Near(pose.PosX, 1.0f) &&
+                        s_callbackInvoked && s_sessionCallbackSawBusy,
+                    $"{label}: callback reentrancy Busy checks failed");
+                Require(!session.IsDisposed && session.IsDisposePending && session.IsDraining && session.RetainedNativeLibraryOnDispose,
+                    $"{label}: callback Dispose must defer final disposal without deadlock");
+                Require(session.WriteWorldPose(mock.RigRoot(), in vrRoot) == UgevrIl2CppRigStatus.ShuttingDown,
+                    $"{label}: new pose writes after callback Dispose must return ShuttingDown");
+                Require(session.Shutdown() == UgevrIl2CppRigStatus.Ok && mock.ActiveGcHandles() == 0u,
+                    $"{label}: same-adapter Shutdown after callback Dispose failed");
+                Require(session.IsDisposed && !session.RetainedNativeLibraryOnDispose,
+                    $"{label}: same-adapter Shutdown after callback Dispose must finalize disposal cleanly");
+            }
+        }
+
         static int Main(string[] args)
         {
             if (args.Length != 3)
@@ -301,8 +469,10 @@ namespace Ugevr.Il2CppCameraRigTests
 
             RunAbiSuite(args[0], args[1], expectedAbiMode: 1u);
             RunAbiSuite(args[0], args[2], expectedAbiMode: 2u);
+            RunSessionAdapterSuite(args[0], args[1], expectedAbiMode: 1u);
+            RunSessionAdapterSuite(args[0], args[2], expectedAbiMode: 2u);
 
-            Console.WriteLine("Il2CppCameraRigClient live C#->C++ P/Invoke tests passed (Direct 2018-2023 + Unity 6000 _Injected, 1000-frame 0 B alloc)");
+            Console.WriteLine("Il2CppCameraRigClient + Il2CppCameraRigSessionAdapter live C#->C++ P/Invoke tests passed (Direct 2018-2023 + Unity 6000 _Injected, 1000-frame 0 B alloc)");
             return 0;
         }
     }
