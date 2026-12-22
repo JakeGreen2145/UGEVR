@@ -25,6 +25,8 @@ namespace Ugevr
         readonly OpenXRLocalDelivery local;
         readonly List<string> trace = new List<string>();
         ActionPair copied;
+        ActionPair latestSnapshot;
+        bool hasLatestSnapshot;
         Frame pending;
         ulong epoch, copiedEpoch, generation;
         double deliveredTime;
@@ -77,6 +79,19 @@ namespace Ugevr
             if (result != 2 && (result != 1 || copied.Generation != frame.Generation ||
                 copied.Number != frame.Number || copied.DisplayTime != frame.DisplayTime))
                 throw new InvalidOperationException("Action prediction mismatch");
+            if (result == 1) { latestSnapshot = copied; hasLatestSnapshot = true; }
+            else { hasLatestSnapshot = false; }
+        }
+
+        internal bool TryReadLatestSnapshot(out ActionPair pair)
+        {
+            if (closed || cleanupFailed || !hasLatestSnapshot)
+            {
+                pair = default(ActionPair);
+                return false;
+            }
+            pair = latestSnapshot;
+            return true;
         }
 
         internal void Commit(Frame frame)
@@ -116,6 +131,7 @@ namespace Ugevr
             // authority to retire yet, and no sample to count toward admission.
             if (tickOnly && generation == 0 && result == 0) return;
             result = 0;
+            hasLatestSnapshot = false;
             try {
                 if (local != null) {
                     if (closed) local.Close();

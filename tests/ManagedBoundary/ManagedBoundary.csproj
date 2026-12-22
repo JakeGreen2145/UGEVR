@@ -127,5 +127,6 @@
     <Compile Include="../../src/NativeInputCoordinatorBridge.cs" Link="NativeInputCoordinatorBridge.cs" />
     <Compile Include="../../src/NativeInputRuntimeHost.cs" Link="NativeInputRuntimeHost.cs" />
     <Compile Include="../../src/NativeInputOpenVrSource.cs" Link="NativeInputOpenVrSource.cs" />
+    <Compile Include="../../src/NativeInputOpenXrSource.cs" Link="NativeInputOpenXrSource.cs" />
   </ItemGroup>
 </Project>
