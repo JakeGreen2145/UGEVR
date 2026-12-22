@@ -162,5 +162,98 @@ static class SrpCameraStackClassifierChecks
             "Expected 0 B allocated across 2,000 SrpCameraStackClassifier classifications + 1,000 stack reads, got " + (after - before));
         check(lookupCalls == lookupsBefore && urpClassifier.CacheMisses == 0 && urpClassifier.TotalClassifications == 2000,
             "100% cache hit rate with zero GetComponent lookups in steady state");
+
+        // 6. SrpCoordinatorRuntimeHost integration: BeginPair camera classification, TryReadOverlayStack
+        //    overflow refusal + diagnostics counters, and 0 B steady-state allocations.
+        var prevPipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+        try
+        {
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
+            var targets = new SrpBindingTargets
+            {
+                GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
+                CameraType = typeof(Camera)
+            };
+            var cfg = new SrpCoordinatorConfig(true, false, false, false);
+            var leftPose = new RigidPose(new Position(-0.032, 1.6, 0), Orientation.Identity);
+            var rightPose = new RigidPose(new Position(+0.032, 1.6, 0), Orientation.Identity);
+            var leftF = EyeProjection.FromOpenVrRaw(-1.05, 0.88, -0.95, 0.98, 0.05, 250.0);
+            var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
+
+            // Disabled host returns null (zero cost)
+            check(SrpCoordinatorRuntimeHost.CreateForTargets(SrpCoordinatorConfig.Disabled, targets) == null,
+                "Disabled host CreateForTargets returns null");
+
+            SrpCoordinatorRuntimeHost hostRef;
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
+                cfg, targets, null, null, null, null, null, 120, null, null, null, null, null, urpClassifier))
+            {
+                hostRef = host;
+                using (var pair = host.BeginPair(1, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    check(pair.Active &&
+                          host.LastCameraClassification.Role == SrpCameraRole.WorldBase &&
+                          host.LastCameraClassification.IsBaseWithStack &&
+                          host.LastCameraClassification.OverlayCount == 2 &&
+                          host.OverlayCamerasObserved == 2 &&
+                          host.CameraStackOverflows == 0,
+                        "Host BeginPair classifies URP Base camera and records OverlayCamerasObserved=2");
+
+                    var hostHudClass = host.ClassifyCamera(overlayHud, baseCam);
+                    check(hostHudClass.Role == SrpCameraRole.Overlay && hostHudClass.StackIndex == 1,
+                        "Host ClassifyCamera resolves URP Overlay role and StackIndex=1");
+
+                    // Overflow refusal via host TryReadOverlayStack increments CameraStackOverflows
+                    baseData.cameraStack.Add(overlayThird);
+                    int hw, hr;
+                    bool ht;
+                    bool hostOverflow = host.TryReadOverlayStack(baseCam, smallBuf, out hw, out hr, out ht);
+                    check(!hostOverflow && ht && hw == 2 && hr == 3 && host.CameraStackOverflows == 1,
+                        "Host TryReadOverlayStack preserves overflow refusal and increments CameraStackOverflows");
+                    baseData.cameraStack.Remove(overlayThird);
+                }
+
+                SrpCoordinatorDiagnostics diag;
+                check(host.TryReadDiagnostics(out diag) &&
+                      diag.OverlayCamerasObserved == 2 &&
+                      diag.CameraStackOverflows == 1,
+                    "Host diagnostics reports exact OverlayCamerasObserved=2 and CameraStackOverflows=1");
+                string line = SrpCoordinatorDiagnostics.FormatLine(diag);
+                check(line.IndexOf("overlaysObserved=2", StringComparison.Ordinal) >= 0 &&
+                      line.IndexOf("cameraStackOverflows=1", StringComparison.Ordinal) >= 0,
+                    "FormatLine includes overlaysObserved=2 and cameraStackOverflows=1");
+
+                // 0 B steady-state allocation across 1,000 host BeginPair + TryReadOverlayStack cycles
+                long beforeHost = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 2; i < 1002; ++i)
+                {
+                    using (var pair = host.BeginPair(i, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                    {
+                        int lw, lr;
+                        bool lt;
+                        if (!pair.Active || !host.TryReadOverlayStack(baseCam, stackBuf, out lw, out lr, out lt) || lt || lw != 2)
+                            throw new InvalidOperationException("Unexpected host camera-stack state in 0-alloc loop");
+                    }
+                }
+                long afterHost = GC.GetAllocatedBytesForCurrentThread();
+                check(afterHost == beforeHost,
+                    "Expected 0 B allocated across 1,000 host BeginPair + TryReadOverlayStack cycles, got " + (afterHost - beforeHost));
+            }
+
+            // Disposed host fails closed with zero cost
+            int dw, dr;
+            bool dt;
+            check(!hostRef.TryReadOverlayStack(baseCam, stackBuf, out dw, out dr, out dt) &&
+                  dw == 0 && dr == 0 && !dt &&
+                  hostRef.ClassifyCamera(baseCam).Role == SrpCameraRole.Inactive &&
+                  hostRef.ClassifyCamera(baseCam).OverlayCount == 0,
+                "Disposed host returns false/Inactive without throwing or mutating counters");
+        }
+        finally
+        {
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = prevPipeline;
+        }
     }
+
+    sealed class MockUniversalRenderPipelineAsset { }
 }
