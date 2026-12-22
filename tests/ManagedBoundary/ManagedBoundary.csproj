@@ -130,6 +130,7 @@
     <Compile Include="../../src/SrpDynamicResolutionGuard.cs" Link="SrpDynamicResolutionGuard.cs" />
     <Compile Include="../../src/SrpMsaaAndHdrTargetGuard.cs" Link="SrpMsaaAndHdrTargetGuard.cs" />
     <Compile Include="../../src/SrpSinglePassStereoCapabilityDetector.cs" Link="SrpSinglePassStereoCapabilityDetector.cs" />
+    <Compile Include="../../src/SrpPostFxStereoSafetyGuard.cs" Link="SrpPostFxStereoSafetyGuard.cs" />
     <Compile Include="../../src/SrpCoordinatorDiagnostics.cs" Link="SrpCoordinatorDiagnostics.cs" />
     <Compile Include="../../src/SrpStereoDiagnosticTelemetryExporter.cs" Link="SrpStereoDiagnosticTelemetryExporter.cs" />
     <Compile Include="../../src/SrpCoordinatorRuntimeHost.cs" Link="SrpCoordinatorRuntimeHost.cs" />

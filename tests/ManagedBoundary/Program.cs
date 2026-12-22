@@ -198,6 +198,7 @@ class Program
         SrpMsaaAndHdrTargetGuardChecks.Run(Assert);
         SrpSinglePassStereoCapabilityDetectorChecks.Run(Assert);
         SrpStereoDiagnosticTelemetryExporterChecks.Run(Assert);
+        SrpPostFxStereoSafetyGuardChecks.Run(Assert);
         NativeInputCoordinatorBridgeChecks.Run(Assert);
         NativeInputRuntimeHostChecks.Run(Assert);
         NativeInputOpenXrSourceChecks.Run(Assert);
