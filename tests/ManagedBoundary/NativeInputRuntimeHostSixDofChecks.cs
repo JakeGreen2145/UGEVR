@@ -36,6 +36,7 @@ static class NativeInputRuntimeHostSixDofChecks
         public bool Available = true;
         public bool ThrowOnSample;
         public int SampleCalls;
+        public Action OnSample;
         public NativeInputSixDofSnapshot Next;
 
         public bool IsAvailable { get { return Available; } }
@@ -43,6 +44,7 @@ static class NativeInputRuntimeHostSixDofChecks
         public bool TrySampleRawSnapshot(out NativeInputSixDofSnapshot rawSnapshot)
         {
             SampleCalls++;
+            if (OnSample != null) OnSample();
             if (ThrowOnSample)
             {
                 throw new InvalidOperationException("pose_source_fault");
@@ -162,5 +164,17 @@ static class NativeInputRuntimeHostSixDofChecks
         host3.Dispose();
         assert(!host3.Active && !host3.LastSixDofSnapshot.Valid && host3.SixDofDiagnostics.FramesSampled == 1UL,
             "Dispose clears LastSixDofSnapshot while preserving SixDofDiagnostics");
+
+        // 6. Re-entrant Shutdown() during Sample() must NOT publish the returned pose.
+        NativeInputRuntimeHost host4 = null;
+        poseSource.OnSample = () => { if (host4 != null) host4.Shutdown("reentrant_during_sample"); };
+        host4 = new NativeInputRuntimeHost(config, bridge, controllerSource, null,
+            new NativeInputSixDofPoseProvider(true, poseSource), null, null);
+        assert(host4.Start() && host4.Active, "Fourth host starts before re-entrant shutdown test");
+        host4.Tick(0.011f, true, NativeInputSixDofFlags.None);
+        poseSource.OnSample = null;
+        assert(!host4.Active && !host4.LastSixDofSnapshot.Valid &&
+            host4.LastSixDofSnapshot.LeftHand.Position.X == 0.0f,
+            "Re-entrant Shutdown() inside Sample() keeps LastSixDofSnapshot empty/invalid");
     }
 }

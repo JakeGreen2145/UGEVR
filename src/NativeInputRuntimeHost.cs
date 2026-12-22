@@ -290,7 +290,7 @@ namespace Ugevr
                     try
                     {
                         NativeInputSixDofSnapshot sampled;
-                        if (sixDofProvider.Sample(out sampled))
+                        if (sixDofProvider.Sample(out sampled) && active && !faulted)
                         {
                             lastSixDofSnapshot = sampled;
                         }
