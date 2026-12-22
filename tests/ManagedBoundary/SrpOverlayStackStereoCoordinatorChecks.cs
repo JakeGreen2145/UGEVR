@@ -282,6 +282,8 @@ static class SrpOverlayStackStereoCoordinatorChecks
 
         // 10. Zero-allocation steady state across 1,000 stereo pairs (2,000 eyes)
         coord.ResetStats();
+        ov1.TransformQueries = 0;
+        ov2.TransformQueries = 0;
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int p = 0; p < 1000; ++p)
         {
@@ -302,5 +304,8 @@ static class SrpOverlayStackStereoCoordinatorChecks
         var steadyDiag = coord.ReadDiagnostics();
         check(steadyDiag.ScopesStarted == 2000 && steadyDiag.OverlaysConfigured == 4000,
             "Exact 2,000 eye scopes and 4,000 overlay configurations tracked in diagnostics");
+        check(ov1.TransformQueries == 2000 && ov2.TransformQueries == 2000,
+            "Cached overlay Transform avoids redundant Camera.transform P/Invoke on restore (expected 2,000 queries each, got " +
+            ov1.TransformQueries + "/" + ov2.TransformQueries + ")");
     }
 }

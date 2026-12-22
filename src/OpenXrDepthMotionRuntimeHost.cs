@@ -312,7 +312,8 @@ namespace Ugevr
             if (!sessionMode || backendApi != OpenXrDepthBackendApi.D3D11) return false;
             if (!active || draining)
             {
-                bridge.TryDetachSessionD3D11Layers(projectionViews2);
+                if (projectionViews2 != IntPtr.Zero)
+                    bridge.TryDetachSessionD3D11Layers(projectionViews2);
                 return false;
             }
             return bridge.TrySessionAssembleD3D11Layers(ref input, projectionViews2, out result);
@@ -333,7 +334,8 @@ namespace Ugevr
             if (!sessionMode || backendApi != OpenXrDepthBackendApi.D3D12) return false;
             if (!active || draining)
             {
-                bridge.TryDetachSessionD3D12Layers(projectionViews2);
+                if (projectionViews2 != IntPtr.Zero)
+                    bridge.TryDetachSessionD3D12Layers(projectionViews2);
                 return false;
             }
             return bridge.TrySessionAssembleD3D12Layers(

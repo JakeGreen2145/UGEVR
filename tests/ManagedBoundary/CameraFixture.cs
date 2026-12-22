@@ -331,7 +331,9 @@ namespace UnityEngine
         public static int SetupCurrentCalls;
         public static Camera current {get {++CurrentQueries;if(CurrentGetterAction!=null) CurrentGetterAction();return savedCurrent;} set {savedCurrent=value;}}
         public static void SetupCurrent(Camera value) {++SetupCurrentCalls;if(SetupCurrentAction!=null) SetupCurrentAction(value);else savedCurrent=value;}
-        public Transform transform=new Transform();
+        Transform cameraTransform=new Transform();
+        public int TransformQueries;
+        public Transform transform {get {++TransformQueries;return cameraTransform;} set {cameraTransform=value;}}
         RenderTexture savedTarget;
         public System.Action<RenderTexture> TargetSetter;
         public RenderTexture targetTexture {get {return savedTarget;}set {if(TargetSetter!=null)TargetSetter(value);savedTarget=value;}}
