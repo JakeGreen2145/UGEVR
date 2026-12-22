@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using UnityEngine;
@@ -72,6 +73,8 @@ namespace Ugevr
         readonly bool urpBound;
 
         readonly CameraDataCacheEntry[] cache = new CameraDataCacheEntry[MaxCachedCameras];
+        int cacheCount;
+        int lastHitSlot = -1;
         int nextEvictSlot;
 
         long totalClassifications;
@@ -121,8 +124,10 @@ namespace Ugevr
 
         public void ClearCache()
         {
-            for (int i = 0; i < cache.Length; ++i)
+            for (int i = 0; i < cacheCount; ++i)
                 cache[i] = default(CameraDataCacheEntry);
+            cacheCount = 0;
+            lastHitSlot = -1;
             nextEvictSlot = 0;
         }
 
@@ -227,15 +232,33 @@ namespace Ugevr
             if (stack == null)
                 return true;
 
-            int stackCount = stack.Count;
-            for (int i = 0; i < stackCount; ++i)
+            var typedList = stack as List<Camera>;
+            if (typedList != null)
             {
-                var overlay = stack[i] as Camera;
-                if (overlay != null && overlay.enabled)
+                int stackCount = typedList.Count;
+                for (int i = 0; i < stackCount; ++i)
                 {
-                    if (writtenCount < destination.Length)
-                        destination[writtenCount++] = overlay;
-                    ++requiredCount;
+                    var overlay = typedList[i];
+                    if (overlay != null && overlay.enabled)
+                    {
+                        if (writtenCount < destination.Length)
+                            destination[writtenCount++] = overlay;
+                        ++requiredCount;
+                    }
+                }
+            }
+            else
+            {
+                int stackCount = stack.Count;
+                for (int i = 0; i < stackCount; ++i)
+                {
+                    var overlay = stack[i] as Camera;
+                    if (overlay != null && overlay.enabled)
+                    {
+                        if (writtenCount < destination.Length)
+                            destination[writtenCount++] = overlay;
+                        ++requiredCount;
+                    }
                 }
             }
 
@@ -258,14 +281,30 @@ namespace Ugevr
             if (stack == null) return -1;
 
             int activeIdx = 0;
-            int stackCount = stack.Count;
-            for (int i = 0; i < stackCount; ++i)
+            var typedList = stack as List<Camera>;
+            if (typedList != null)
             {
-                var entry = stack[i] as Camera;
-                if (entry == null || !entry.enabled) continue;
-                if (ReferenceEquals(entry, targetOverlay))
-                    return activeIdx;
-                ++activeIdx;
+                int stackCount = typedList.Count;
+                for (int i = 0; i < stackCount; ++i)
+                {
+                    var entry = typedList[i];
+                    if (entry == null || !entry.enabled) continue;
+                    if (ReferenceEquals(entry, targetOverlay))
+                        return activeIdx;
+                    ++activeIdx;
+                }
+            }
+            else
+            {
+                int stackCount = stack.Count;
+                for (int i = 0; i < stackCount; ++i)
+                {
+                    var entry = stack[i] as Camera;
+                    if (entry == null || !entry.enabled) continue;
+                    if (ReferenceEquals(entry, targetOverlay))
+                        return activeIdx;
+                    ++activeIdx;
+                }
             }
             return -1;
         }
@@ -275,27 +314,55 @@ namespace Ugevr
             IList stack = getCameraStack(baseUrpData);
             if (stack == null) return 0;
             int activeCount = 0;
-            int n = stack.Count;
-            for (int i = 0; i < n; ++i)
+            var typedList = stack as List<Camera>;
+            if (typedList != null)
             {
-                var overlay = stack[i] as Camera;
-                if (overlay != null && overlay.enabled)
-                    ++activeCount;
+                int n = typedList.Count;
+                for (int i = 0; i < n; ++i)
+                {
+                    var overlay = typedList[i];
+                    if (overlay != null && overlay.enabled)
+                        ++activeCount;
+                }
+            }
+            else
+            {
+                int n = stack.Count;
+                for (int i = 0; i < n; ++i)
+                {
+                    var overlay = stack[i] as Camera;
+                    if (overlay != null && overlay.enabled)
+                        ++activeCount;
+                }
             }
             return activeCount;
         }
 
         object LookupUrpDataCached(Camera camera, int instanceId)
         {
-            for (int i = 0; i < cache.Length; ++i)
+            int mru = lastHitSlot;
+            if (mru >= 0 && mru < cacheCount &&
+                cache[mru].Occupied &&
+                cache[mru].InstanceId == instanceId &&
+                ReferenceEquals(cache[mru].Camera, camera))
+            {
+                ++cacheHits;
+                return cache[mru].UrpData;
+            }
+
+            int freeSlot = -1;
+            for (int i = 0; i < cacheCount; ++i)
             {
                 if (cache[i].Occupied &&
                     cache[i].InstanceId == instanceId &&
                     ReferenceEquals(cache[i].Camera, camera))
                 {
+                    lastHitSlot = i;
                     ++cacheHits;
                     return cache[i].UrpData;
                 }
+                if (freeSlot < 0 && (!cache[i].Occupied || cache[i].Camera == null))
+                    freeSlot = i;
             }
 
             ++cacheMisses;
@@ -303,20 +370,19 @@ namespace Ugevr
             try { urpData = getUrpCameraData(camera); }
             catch { urpData = null; }
 
-            // Insert into first empty slot or evict round-robin within bounded 16-slot cache.
-            int slot = -1;
-            for (int i = 0; i < cache.Length; ++i)
-            {
-                if (!cache[i].Occupied || cache[i].Camera == null)
-                {
-                    slot = i;
-                    break;
-                }
-            }
+            // Insert into first free/destroyed slot, grow up to MaxCachedCameras, or evict round-robin.
+            int slot = freeSlot;
             if (slot < 0)
             {
-                slot = nextEvictSlot;
-                nextEvictSlot = (nextEvictSlot + 1) % cache.Length;
+                if (cacheCount < cache.Length)
+                {
+                    slot = cacheCount++;
+                }
+                else
+                {
+                    slot = nextEvictSlot;
+                    nextEvictSlot = (nextEvictSlot + 1) % cache.Length;
+                }
             }
 
             cache[slot] = new CameraDataCacheEntry
@@ -326,6 +392,7 @@ namespace Ugevr
                 Camera = camera,
                 UrpData = urpData
             };
+            lastHitSlot = slot;
             return urpData;
         }
 
