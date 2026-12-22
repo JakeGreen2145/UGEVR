@@ -237,9 +237,11 @@ public partial class Injector
         openXrInputSource = nativeInputHost != null ? candidateSource : null;
         if (nativeInputHost != null)
         {
+            terminalPointerRayState = default(NativeInputPointerRayState);
             AttachComfortController("openxr");
             AttachWeaponMountController("openxr");
             AttachHeightCalibrator("openxr");
+            AttachPointerRayRouter("openxr");
         }
     }
 

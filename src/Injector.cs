@@ -264,6 +264,7 @@ public partial class Injector : BaseUnityPlugin
     HighDefinitionCameraPass highDefinition;
     SrpCoordinatorRuntimeHost srpCoordinator;
     NativeInputRuntimeHost nativeInputHost;
+    NativeInputPointerRayState terminalPointerRayState;
     OpenVrSixDofPoseAdapter openVrSixDofAdapter;
     D3D12FoveatedVrsRuntimeHost openVrVrsHost;
     ulong submittedPairs;
@@ -353,11 +354,13 @@ public partial class Injector : BaseUnityPlugin
             msg => Logger.LogInfo(msg),
             msg => Logger.LogWarning(msg));
         nativeInputHost.Start();
+        terminalPointerRayState = default(NativeInputPointerRayState);
         AttachComfortController("openvr");
         if (system != null)
         {
             AttachWeaponMountController("openvr");
             AttachHeightCalibrator("openvr");
+            AttachPointerRayRouter("openvr");
         }
     }
 
@@ -386,6 +389,31 @@ public partial class Injector : BaseUnityPlugin
     internal NativeInputComfortOutput LastComfortOutput
     {
         get { return ComfortEnabled ? nativeInputHost.LastComfortOutput : default(NativeInputComfortOutput); }
+    }
+
+    internal bool PointerRayEnabled
+    {
+        get { return nativeInputHost != null && nativeInputHost.Active && nativeInputHost.PointerRayEnabled; }
+    }
+
+    internal NativeInputPointerRayState LastPointerRayState
+    {
+        get { return NativeInputPointerRayWiring.ReadPointerRayState(nativeInputHost, ref terminalPointerRayState); }
+    }
+
+    void AttachPointerRayRouter(string route)
+    {
+        if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.PointerRayRouter != null) return;
+        if (!NativeInputPointerRayRouter.IsEnvOptInEnabled()) return;
+        if (NativeInputPointerRayWiring.TryAttachPointerRayRouter(
+                nativeInputHost,
+                true,
+                route,
+                msg => Logger.LogInfo(msg),
+                msg => Logger.LogWarning(msg)))
+        {
+            terminalPointerRayState = default(NativeInputPointerRayState);
+        }
     }
 
     void AttachComfortController(string route)
@@ -481,8 +509,9 @@ public partial class Injector : BaseUnityPlugin
         }
         if (nativeInputHost != null)
         {
-            NativeInputHapticsWiring.TryShutdownHost(
+            NativeInputPointerRayWiring.TryShutdownHostPreservingPointerRelease(
                 ref nativeInputHost,
+                ref terminalPointerRayState,
                 reason,
                 msg => Logger.LogWarning(msg));
         }
@@ -1106,6 +1135,7 @@ public partial class Injector : BaseUnityPlugin
             AttachOpenVrSixDofProvider(system);
             AttachWeaponMountController("openvr");
             AttachHeightCalibrator("openvr");
+            AttachPointerRayRouter("openvr");
             AcquireBackground();
             Logger.LogInfo("VR_READY resolution="+size.Width+"x"+size.Height+" recommended="+width+"x"+height+" renderScale="+renderScale+" unitsPerMeter="+unitsPerMeter+" captureImages="+capturesEnabled);
             Publish(true);
