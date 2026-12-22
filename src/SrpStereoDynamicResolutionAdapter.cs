@@ -189,7 +189,7 @@ namespace Ugevr
         }
 
         static readonly Func<object> DefaultPipelineAssetProvider =
-            () => GraphicsSettings.currentRenderPipeline;
+            UnityPipelineAccess.GetPipeline ?? (() => null);
 
         readonly Func<object> getActivePipelineAsset;
         readonly AssetTypeBinding[] typeCache = new AssetTypeBinding[TypeCacheCapacity];

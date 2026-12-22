@@ -246,7 +246,7 @@ namespace Ugevr
         }
 
         static readonly Func<object> DefaultPipelineAssetProvider =
-            () => GraphicsSettings.currentRenderPipeline;
+            UnityPipelineAccess.GetPipeline ?? (() => null);
 
         readonly SrpRenderScaleGuardConfig config;
         readonly Func<object> getActivePipelineAsset;

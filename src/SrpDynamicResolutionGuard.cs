@@ -87,7 +87,7 @@ namespace Ugevr
         const string UrpAssetTypeName =
             "UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset, Unity.RenderPipelines.Universal.Runtime";
         const float RenderScaleEpsilon = 0.001f;
-        static readonly Func<object> DefaultPipelineAssetProvider = () => GraphicsSettings.currentRenderPipeline;
+        static readonly Func<object> DefaultPipelineAssetProvider = UnityPipelineAccess.GetPipeline ?? (() => null);
 
         public struct Scope : IDisposable
         {

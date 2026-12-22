@@ -27,7 +27,14 @@ internal static class OverlayPresentationChecks
         var camera=new Camera {nearClipPlane=.05f,farClipPlane=100};
         var root=new RectTransform {sizeDelta=new Vector2(800,500),pivot=new Vector2(.5f,.5f),
             localScale=new Vector3(1,1,1),localRotation=new Quaternion(0,0,0,1)};
+        var legacyGroup=new Component();
+        check(OverlayOpacityLease.IsGroupActive(legacyGroup),"legacy group follows its active host");
+        legacyGroup.gameObject.activeInHierarchy=false;
+        check(!OverlayOpacityLease.IsGroupActive(legacyGroup),"legacy inactive host refuses opacity");
         var screenGroup=new CanvasGroup {alpha=.8f};
+        screenGroup.isActiveAndEnabled=false;
+        check(!OverlayOpacityLease.IsGroupActive(screenGroup),"disabled group refuses opacity on active host");
+        screenGroup.isActiveAndEnabled=true;
         var worldGroup=new CanvasGroup {alpha=.6f};
         var hud=new Canvas {Rects=new[]{root}, renderMode=RenderMode.ScreenSpaceOverlay,
             AttachedComponents=new Component[]{screenGroup},CanvasGroups=new[]{screenGroup}};
