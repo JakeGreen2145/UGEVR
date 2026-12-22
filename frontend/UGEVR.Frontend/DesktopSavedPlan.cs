@@ -9,6 +9,7 @@ namespace UGEVR.Frontend;
 internal sealed class DesktopSavedPlan : Label
 {
     string? reviewedRun, reviewedRevision;
+    (long Global, long Personal) reviewedSaved;
 
     internal DesktopSavedPlan()
     {
@@ -50,11 +51,13 @@ internal sealed class DesktopSavedPlan : Label
         }
         reviewedRun = run;
         reviewedRevision = revision;
+        reviewedSaved = (saved.GlobalRevision, saved.PersonalRevision);
         Text = summary;
-        InvalidateIfChanged(view, now);
+        InvalidateIfChanged(view, now, () => saved);
     }
 
-    internal void InvalidateIfChanged(IReadOnlyDictionary<string, string>? current, DateTime now)
+    internal void InvalidateIfChanged(IReadOnlyDictionary<string, string>? current, DateTime now,
+        Func<ProfileResolution> readSaved)
     {
         if (reviewedRun == null) return;
         string? Get(string key) => current?.GetValueOrDefault(key);
@@ -63,7 +66,21 @@ internal sealed class DesktopSavedPlan : Label
             Get("injector_status") != "fresh" || Get("rendering_active") != "true" ||
             !long.TryParse(Get("injector_sample_utc_ticks"), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) ||
             ticks <= 0 || ticks > now.Ticks || now.Ticks - ticks > TimeSpan.FromSeconds(10).Ticks)
+        {
             ShowUnavailable("The session changed or its evidence expired. Review the saved plan again.");
+            return;
+        }
+
+        try
+        {
+            var saved = readSaved();
+            if (reviewedSaved != (saved.GlobalRevision, saved.PersonalRevision))
+                ShowUnavailable("Saved settings changed. Reopen the editor and review the saved plan again.");
+        }
+        catch (Exception error) when (Program.DesktopLibrary.IsLibraryError(error))
+        {
+            ShowUnavailable("Could not verify the saved revisions. Review the saved plan again.");
+        }
     }
 
     internal void ShowUnavailable(string message)

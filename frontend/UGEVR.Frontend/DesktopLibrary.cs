@@ -415,7 +415,6 @@ internal static partial class Program
                 var resolved = store.Resolve(null, null);
                 void RefreshEvidence()
                 {
-                    plan.InvalidateIfChanged(trackingView, DateTime.UtcNow);
                     if (setting.SelectedIndex < 0 || selected != game) { evidence.Text = ""; return; }
                     var key = descriptors[setting.SelectedIndex].Name;
                     evidence.Text = value.Text == resolved.Values[key].Value
@@ -491,7 +490,12 @@ internal static partial class Program
                         MessageBox.Show(dialog, Display(error.Message), "Could not save profile");
                     }
                 };
-                refreshTrackingEvidence = RefreshEvidence;
+                Func<ProfileResolution> readSaved = () => store.Resolve(null, null);
+                refreshTrackingEvidence = () =>
+                {
+                    plan.InvalidateIfChanged(trackingView, DateTime.UtcNow, readSaved);
+                    RefreshEvidence();
+                };
                 DialogResult result;
                 try { result = dialog.ShowDialog(this); }
                 finally { refreshTrackingEvidence = null; }
