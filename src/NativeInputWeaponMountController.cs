@@ -45,6 +45,8 @@ namespace Ugevr
     public struct NativeInputWeaponMountDiagnostics
     {
         public ulong FramesApplied;
+        public ulong TwoHandedFramesApplied;
+        public ulong SingleHandFallbackFramesApplied;
         public ulong TrackingLossRestores;
         public ulong InvalidPosesSkipped;
         public ulong DestroyedTargetSkips;
@@ -61,6 +63,7 @@ namespace Ugevr
 
         private readonly bool enabled;
         private NativeInputWeaponMountConfig config;
+        private NativeInputTwoHandedAimSolver twoHandedAimSolver;
         private NativeInputWeaponMountDiagnostics diagnostics;
 
         private Transform boundTarget;
@@ -72,14 +75,23 @@ namespace Ugevr
         private bool disposed;
 
         public NativeInputWeaponMountController(NativeInputWeaponMountConfig mountConfig)
-            : this(IsEnvOptInEnabled(), mountConfig)
+            : this(IsEnvOptInEnabled(), mountConfig, null)
         {
         }
 
         public NativeInputWeaponMountController(bool optInEnabled, NativeInputWeaponMountConfig mountConfig)
+            : this(optInEnabled, mountConfig, null)
+        {
+        }
+
+        public NativeInputWeaponMountController(
+            bool optInEnabled,
+            NativeInputWeaponMountConfig mountConfig,
+            NativeInputTwoHandedAimSolver optionalTwoHandedSolver)
         {
             enabled = optInEnabled;
             config = mountConfig;
+            twoHandedAimSolver = optionalTwoHandedSolver;
         }
 
         public static bool IsEnvOptInEnabled()
@@ -91,6 +103,18 @@ namespace Ugevr
         public bool Enabled { get { return enabled && !disposed; } }
         public bool IsMutated { get { return isMutated; } }
         public bool HasBoundTarget { get { return !ReferenceEquals(boundTarget, null); } }
+        public NativeInputTwoHandedAimSolver TwoHandedAimSolver { get { return twoHandedAimSolver; } }
+        public bool TwoHandedAimEnabled { get { return enabled && !disposed && twoHandedAimSolver != null && twoHandedAimSolver.Enabled; } }
+
+        public bool AttachTwoHandedAimSolver(NativeInputTwoHandedAimSolver solver)
+        {
+            if (solver == null || !solver.Enabled || !enabled || disposed || twoHandedAimSolver != null)
+            {
+                return false;
+            }
+            twoHandedAimSolver = solver;
+            return true;
+        }
 
         public void UpdateConfig(NativeInputWeaponMountConfig nextConfig)
         {
@@ -106,6 +130,29 @@ namespace Ugevr
         public bool Apply(Transform target, ref NativeInputSixDofSnapshot snapshot)
         {
             if (!enabled || disposed) return false;
+            if (twoHandedAimSolver != null && twoHandedAimSolver.Enabled)
+            {
+                NativeInputHandPose solvedPose;
+                bool isTwoHanded;
+                bool solved = config.Hand == NativeInputMountHand.Left
+                    ? twoHandedAimSolver.SolveHands(ref snapshot.LeftHand, ref snapshot.RightHand, out solvedPose, out isTwoHanded)
+                    : twoHandedAimSolver.SolveHands(ref snapshot.RightHand, ref snapshot.LeftHand, out solvedPose, out isTwoHanded);
+                if (!solved)
+                {
+                    // Route through ApplyHandPose so destroyed-target checks, tracking-loss
+                    // auto-restore, and invalid-pose diagnostics remain 100% consistent.
+                    return config.Hand == NativeInputMountHand.Left
+                        ? ApplyHandPose(target, ref snapshot.LeftHand)
+                        : ApplyHandPose(target, ref snapshot.RightHand);
+                }
+                if (ApplyHandPose(target, ref solvedPose))
+                {
+                    if (isTwoHanded) diagnostics.TwoHandedFramesApplied++;
+                    else diagnostics.SingleHandFallbackFramesApplied++;
+                    return true;
+                }
+                return false;
+            }
             return config.Hand == NativeInputMountHand.Left
                 ? ApplyHandPose(target, ref snapshot.LeftHand)
                 : ApplyHandPose(target, ref snapshot.RightHand);
