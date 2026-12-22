@@ -9,5 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../adapters/Il2Cpp/Il2CppCameraRigClient.cs" Link="Il2CppCameraRigClient.cs" />
+    <Compile Include="../../adapters/Il2Cpp/Il2CppCameraRigSessionAdapter.cs" Link="Il2CppCameraRigSessionAdapter.cs" />
   </ItemGroup>
 </Project>
