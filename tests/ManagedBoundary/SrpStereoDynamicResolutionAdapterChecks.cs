@@ -67,6 +67,8 @@ static class SrpStereoDynamicResolutionAdapterChecks
     {
         float scale = 1.25f;
         public bool ThrowNextWrite = false;
+        public bool IgnoreWrite = false;
+        public float MaximumScale = float.MaxValue;
         public int SuccessfulWrites;
 
         public float renderScale
@@ -79,7 +81,8 @@ static class SrpStereoDynamicResolutionAdapterChecks
                     ThrowNextWrite = false;
                     throw new InvalidOperationException("Simulated tracked asset restore failure");
                 }
-                scale = value;
+                if (IgnoreWrite) return;
+                scale = Math.Min(value, MaximumScale);
                 ++SuccessfulWrites;
             }
         }
@@ -384,10 +387,20 @@ static class SrpStereoDynamicResolutionAdapterChecks
             check(!adapter.Restore() && adapter.HasBaseline && adapter.Dirty && !adapter.Restored &&
                   retryAsset.renderScale == 0.80f && nextAsset.renderScale == 1.10f,
                 "Failed tracked restore retains original custody and leaves replacement untouched");
+            retryAsset.IgnoreWrite = true;
+            check(!adapter.Restore() && adapter.HasBaseline && adapter.Dirty &&
+                  retryAsset.renderScale == 0.80f && nextAsset.renderScale == 1.10f,
+                "Silent no-op leaves tracked restore retryable");
+            retryAsset.IgnoreWrite = false;
+            retryAsset.MaximumScale = 1.15f;
+            check(!adapter.Restore() && adapter.BaselineScale == 1.25f && adapter.Dirty &&
+                  retryAsset.renderScale == 1.15f && nextAsset.renderScale == 1.10f,
+                "Clamped readback retains exact original baseline and ownership");
+            retryAsset.MaximumScale = float.MaxValue;
             check(adapter.Restore() && !adapter.HasBaseline && !adapter.Dirty && !adapter.HasAppliedScale &&
                   retryAsset.renderScale == 1.25f && nextAsset.renderScale == 1.10f,
                 "Successful retry restores original and clears tracked baseline");
-            check(adapter.Restore() && retryAsset.SuccessfulWrites == 2 && nextAsset.renderScale == 1.10f,
+            check(adapter.Restore() && retryAsset.SuccessfulWrites == 3 && nextAsset.renderScale == 1.10f,
                 "Repeated restore writes neither asset");
             check(adapter.ApplyRecommendation(ref rec080) && adapter.BaselineScale == 1.10f &&
                   nextAsset.renderScale == 0.80f,

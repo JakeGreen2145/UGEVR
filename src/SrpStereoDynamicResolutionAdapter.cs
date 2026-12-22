@@ -298,12 +298,14 @@ namespace Ugevr
             }
 
             AssetTypeBinding binding = ResolveBinding(tracked.GetType());
-            if (!binding.Supported || binding.Setter == null)
+            if (!binding.Supported || binding.Setter == null || binding.Getter == null)
                 return false;
 
             binding.Setter(tracked, baselineScale);
-            trackedAssetRef.Target = null;
-            hasTrackedTarget = false;
+            if (binding.Getter(tracked) != baselineScale)
+                return false;
+
+            ReleaseTrackedTarget();
             return true;
         }
 
