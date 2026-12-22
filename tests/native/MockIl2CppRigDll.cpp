@@ -81,6 +81,8 @@ std::atomic<uint32_t> g_setPoseCalls{0u};
 std::atomic<uint32_t> g_deadIcallCalls{0u};
 
 uint32_t g_flags = 0u;
+using ReentrancyHookFn = void(__cdecl*)();
+ReentrancyHookFn g_reentrancyHook = nullptr;
 
 MockNativeTransform* UnwrapTransform(void* self) noexcept {
     if (!self) return nullptr;
@@ -106,6 +108,7 @@ int32_t Icall_GetChildCount(void*) { return 0; }
 
 void Icall_GetPosition(void* s, MockVec3* o) {
     g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
+    if (g_reentrancyHook) g_reentrancyHook();
     if (auto* t = UnwrapTransform(s)) { if (o) *o = t->worldPos; }
 }
 void Icall_SetPosition(void* s, const MockVec3* v) {
@@ -251,6 +254,7 @@ MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
 
 MOCK_EXPORT void MockResetState(uint32_t flags) {
     g_flags = flags;
+    g_reentrancyHook = nullptr;
     g_totalIcallCalls.store(0u, std::memory_order_relaxed);
     g_setPoseCalls.store(0u, std::memory_order_relaxed);
     g_deadIcallCalls.store(0u, std::memory_order_relaxed);
@@ -274,6 +278,7 @@ MOCK_EXPORT void MockResetState(uint32_t flags) {
 }
 
 MOCK_EXPORT void MockSetFlags(uint32_t flags) { g_flags = flags; }
+MOCK_EXPORT void MockSetReentrancyHook(ReentrancyHookFn hook) { g_reentrancyHook = hook; }
 MOCK_EXPORT void MockDestroyObject(void* obj) {
     if (obj) static_cast<MockManagedObject*>(obj)->cachedPtr = nullptr;
 }
