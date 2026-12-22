@@ -24,6 +24,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,19 @@ RAW_DUMP_SUFFIXES = {".bmp", ".depth", ".raw"}
 STEAMAPPS_COMMON_RE = re.compile(r"(?:^|[\\/])steamapps[\\/]common(?:[\\/]|$)", re.IGNORECASE)
 FRAME_TIME_METRICS_ENV = "UGEVR_FRAME_TIME_METRICS_PATH"
 FRAME_TIME_METRICS_FILENAME = "frame-time-baseline.json"
+OPENVR_CADENCE_BASIS = "focused compositor sample intervals"
+OPENVR_HOST_FIELDS = {
+    "warmupSpacingFloorMs": "spacing floor",
+    "priorOutcomeToPoseCallMs": "outcome to next pose call",
+    "waitGetPosesMs": "WaitGetPoses",
+    "poseReturnToOutcomeMs": "pose return to observed submit",
+}
+OPENVR_HISTORICAL_FIELDS = {
+    "preSubmitGpuMs": "pre-submit GPU",
+    "compositorGpuMs": "compositor GPU",
+    "totalRenderGpuMs": "total render GPU",
+    "compositorSubmitCpuMs": "Submit CPU",
+}
 FRAME_TIME_LOG_RE = re.compile(r"FRAME_TIME_BASELINE\s+([^\r\n]+)")
 FRAME_TIME_KV_RE = re.compile(
     r"\b(sample_count|total_samples|fps|avg_ms|p50_ms|p95_ms|p99_ms)=([0-9]+(?:\.[0-9]+)?)\b"
@@ -98,6 +112,8 @@ def _normalize_frame_time(raw: Any, source: str) -> dict[str, Any] | None:
         "sample_count": sample_count,
         "source": source,
     }
+    if raw.get("basis") == OPENVR_CADENCE_BASIS:
+        result["basis"] = OPENVR_CADENCE_BASIS
     if total_samples is not None:
         result["total_samples"] = total_samples
     return result
@@ -863,6 +879,23 @@ def _git_head(repo: Path) -> str:
     ).strip()
 
 
+def summarize_openvr_budget(log: str) -> dict[str, dict[str, float | int]]:
+    values: dict[str, list[float]] = {key: [] for key in (*OPENVR_HOST_FIELDS, *OPENVR_HISTORICAL_FIELDS)}
+    for line in log.splitlines():
+        _, found, raw = line.partition("UGEVR_D3D12_BUDGET ")
+        if not found:
+            continue
+        row = dict(field.split("=", 1) for field in raw.split() if "=" in field)
+        for key, samples in values.items():
+            if key in OPENVR_HISTORICAL_FIELDS and row.get("compositorSample") != "1":
+                continue
+            ms = _as_float(row.get(key))
+            if ms is not None and ms >= 0 and (key != "warmupSpacingFloorMs" or ms > 0):
+                samples.append(ms)
+    return {key: {"median_ms": median(samples), "samples": len(samples)}
+            for key, samples in values.items() if samples}
+
+
 def format_markdown(report: dict[str, Any]) -> str:
     status = "PASS" if report["ok"] else "FAIL"
     rails = report["safety_rails"]
@@ -878,7 +911,18 @@ def format_markdown(report: dict[str, Any]) -> str:
         f"raw_purged=`{rails['raw_purged']['files']} files ({rails['raw_purged']['bytes']} B)`",
     ]
     if report.get("frame_time") is not None:
-        lines.append(f"- Frame time: `{format_frame_time_summary(report['frame_time'])}`")
+        frame_time = report["frame_time"]
+        label = "Frame time"
+        if frame_time.get("basis") == OPENVR_CADENCE_BASIS:
+            label = f"Paced fixture cadence ({OPENVR_CADENCE_BASIS})"
+        lines.append(f"- {label}: `{format_frame_time_summary(frame_time)}`")
+    budget = report.get("openvr_budget", {})
+    for fields, label in ((OPENVR_HOST_FIELDS, "Fixture host timing"),
+                          (OPENVR_HISTORICAL_FIELDS, "Historical OpenVR timing, may overlap host intervals")):
+        parts = [f"{name} {budget[key]['median_ms']:.3f} ms (n={budget[key]['samples']})"
+                 for key, name in fields.items() if key in budget]
+        if parts:
+            lines.append(f"- {label} (medians): {', '.join(parts)}")
     if report.get("metrics") is not None:
         lines.append(f"- Metrics: `{json.dumps(report['metrics'], sort_keys=True)}`")
     if report.get("errors"):
@@ -1042,6 +1086,11 @@ def run_gpu_job(
     child_env: dict[str, str] | None = None
     run_frame_time_path: Path | None = None
     pre_run_artifact_snapshot = _snapshot_artifact_files(artifact_dir)
+    budget_log = None
+    if metrics_json is not None:
+        candidate = metrics_json.with_name("player.log")
+        if not metrics_json.exists() and not candidate.exists():
+            budget_log = candidate
     if artifact_dir is not None:
         safe_req = re.sub(r"[^A-Za-z0-9_.-]+", "_", req_id)
         run_frame_time_path = artifact_dir.resolve() / f"frame-time-baseline-{safe_req}.json"
@@ -1121,6 +1170,17 @@ def run_gpu_job(
     except Exception as exc:
         errors.append(f"failed extracting frame-time baseline: {exc}")
 
+    openvr_budget = {}
+    if (budget_log is not None and isinstance(metrics_data, dict) and
+            metrics_data.get("basis") == OPENVR_CADENCE_BASIS):
+        try:
+            with budget_log.open("r", encoding="utf-8-sig", errors="replace") as stream:
+                log = stream.read(4 * 1024 * 1024 + 1)
+            if len(log) <= 4 * 1024 * 1024:
+                openvr_budget = summarize_openvr_budget(log)
+        except OSError:
+            pass  # Supplemental timing may be missing without invalidating the run.
+
     if artifact_dir is not None and not keep_raw:
         rails["raw_purged"] = purge_raw_dumps(artifact_dir)
 
@@ -1152,6 +1212,8 @@ def run_gpu_job(
         "receipt_path": str(receipt_path),
         "errors": errors,
     }
+    if openvr_budget:
+        report["openvr_budget"] = openvr_budget
     receipt_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     if not cleanup_ok and not release_on_cleanup_failure:
