@@ -38,6 +38,11 @@ struct BrokerSession {
         return length == actual.size() && nonceError == vr::TrackedProp_Success &&
             pidError == vr::TrackedProp_Success && static_cast<uint32_t>(pid) == expectedPid && difference == 0;
     }
+
+    template<class System, class ClientCurrent>
+    bool MatchesCurrent(System& system, uint32_t expectedPid, ClientCurrent current) const noexcept {
+        return current() && Matches(system, expectedPid) && current();
+    }
 };
 
 }

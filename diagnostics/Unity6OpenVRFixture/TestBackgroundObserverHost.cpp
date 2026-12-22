@@ -10,6 +10,7 @@ static bool BrokerPropertiesRefuseMismatches() {
         uint32_t length = 65;
         int32_t pid = 123;
         vr::ETrackedPropertyError nonceError = vr::TrackedProp_Success, pidError = vr::TrackedProp_Success;
+        uint32_t* changeTokenOnRead = nullptr;
 
         uint32_t GetStringTrackedDeviceProperty(vr::TrackedDeviceIndex_t device, vr::ETrackedDeviceProperty property,
                                                char* output, uint32_t size, vr::ETrackedPropertyError* error) const {
@@ -23,6 +24,7 @@ static bool BrokerPropertiesRefuseMismatches() {
         int32_t GetInt32TrackedDeviceProperty(vr::TrackedDeviceIndex_t device, vr::ETrackedDeviceProperty property,
                                              vr::ETrackedPropertyError* error) const {
             if (device != vr::k_unTrackedDeviceIndex_Hmd || property != values.pidProperty) return 0;
+            if (changeTokenOnRead) ++*changeTokenOnRead;
             *error = pidError;
             return pid;
         }
@@ -32,7 +34,13 @@ static bool BrokerPropertiesRefuseMismatches() {
     const Hmd original{expected};
     if (!expected.Matches(original, 123) || expected.Matches(original, 124) || expected.Matches(original, 0))
         return false;
+    uint32_t token = 41;
+    const auto current = [&token] { return token == 41; };
+    if (!expected.MatchesCurrent(original, 123, current)) return false;
     auto observed = original;
+    observed.changeTokenOnRead = &token;
+    if (expected.MatchesCurrent(observed, 123, current) || token != 42) return false;
+    observed = original;
     observed.values.nonce[63] = 'b';
     if (expected.Matches(observed, 123)) return false;
     observed = original;

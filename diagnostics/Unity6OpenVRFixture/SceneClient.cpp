@@ -48,9 +48,13 @@ bool ClientCurrent(const Scene& state) noexcept {
     return state.entered && !state.closing && state.token && state.readToken() == state.token;
 }
 
+bool BrokerCurrent(const Scene& state, vr::IVRSystem* system) noexcept {
+    return system && state.brokerSession.MatchesCurrent(*system, state.brokerPid,
+        [&state] { return ClientCurrent(state); });
+}
+
 bool Current(const Scene& state) noexcept {
-    return ClientCurrent(state) && (!state.brokerPid ||
-        (state.system && state.brokerSession.Matches(*state.system, state.brokerPid) && ClientCurrent(state)));
+    return state.brokerPid ? BrokerCurrent(state, state.system) : ClientCurrent(state);
 }
 
 bool OnIssuer(const Scene& state) noexcept {
@@ -146,7 +150,7 @@ void* OpenScene(const wchar_t* path, const BrokerSession* session, uint32_t brok
         return error == vr::VRInitError_None ? result : nullptr;
     };
     auto* system = static_cast<vr::IVRSystem*>(getInterface(vr::IVRSystem_Version));
-    if (session && (!system || !ClientCurrent(state) || !session->Matches(*system, brokerPid))) {
+    if (session && !BrokerCurrent(state, system)) {
         RefuseBroker(state);
         return nullptr;
     }
@@ -160,7 +164,7 @@ void* OpenScene(const wchar_t* path, const BrokerSession* session, uint32_t brok
         system->GetStringTrackedDeviceProperty(vr::k_unTrackedDeviceIndex_Hmd, vr::Prop_SerialNumber_String,
             actualSerial, sizeof(actualSerial), &property) != sizeof(serial) || property != vr::TrackedProp_Success ||
         std::memcmp(actualSerial, serial, sizeof(serial)) || !ClientCurrent(state)) return nullptr;
-    if (session && !session->Matches(*system, brokerPid)) {
+    if (session && !BrokerCurrent(state, system)) {
         RefuseBroker(state);
         return nullptr;
     }
