@@ -60,9 +60,14 @@ bool MatchesStorage(DXGI_FORMAT storage, DXGI_FORMAT negotiated) noexcept;
 
 // Borrowed resources on the serialized immediate-context owner. The adapter
 // selects the successfully waited image and handles release after this call.
+// Optional `immediateContext` avoids a per-frame GetImmediateContext/Release pair,
+// and optional `prevalidatedTargetDesc` (from an already device-verified swapchain
+// image) avoids redundant GetDevice/GetDesc queries on `waitedImage`.
 [[nodiscard]] TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice,
     ID3D11Texture2D* left, ID3D11Texture2D* right, ID3D11Texture2D* waitedImage,
     EyeEncoding encoding = EyeEncoding::Typed, DXGI_FORMAT negotiated = DXGI_FORMAT_UNKNOWN,
-    SrgbTransfer* conversion = nullptr, bool runtimeSharedColorCopy = false) noexcept;
+    SrgbTransfer* conversion = nullptr, bool runtimeSharedColorCopy = false,
+    ID3D11DeviceContext* immediateContext = nullptr,
+    const D3D11_TEXTURE2D_DESC* prevalidatedTargetDesc = nullptr) noexcept;
 
 }
