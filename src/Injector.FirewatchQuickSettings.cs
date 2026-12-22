@@ -1,12 +1,9 @@
-using System;
 using Ugevr;
-using UnityEngine;
 using Valve.VR;
 
 public partial class Injector
 {
     const ulong FirewatchPanelStick = 1UL << (int)EVRButtonId.k_EButton_Axis0;
-    Func<RewiredPairSample, bool, bool> firewatchPanelReservation;
     ControlledPanelMenu firewatchPanelBinding;
     RewiredPairSample firewatchPanelSample;
     ulong firewatchPanelSequence, firewatchPanelGeneration;
@@ -18,7 +15,7 @@ public partial class Injector
     {
         if (firewatchPanelBinding != null && firewatchPanelGeneration != generation)
             ReleaseFirewatchPanelInput();
-        if (nativeInputHost != null && nativeInputHost.Active)
+        if (HasCompetingFirewatchInput())
         {
             ReleaseFirewatchPanelInput();
             return firewatchPanelGate.Sample(false, false, false, neutral);
@@ -27,7 +24,8 @@ public partial class Injector
         bool tracked = RecenterPanel.Valid(sample.Right.Aim);
         if (firewatchPanelBinding == null && tracked && neutral && PanelEligible())
         {
-            firewatchPanelBinding = BindControlledPanelMenu(ReadFirewatchPanelPointer, ControlledPanelMenuButtons.StickClick);
+            firewatchPanelBinding = BindControlledPanelMenu(ReadFirewatchPanelPointer, ControlledPanelMenuButtons.StickClick,
+                settings: true, navigation: false, liveProfiles: true);
             firewatchPanelGeneration = generation;
         }
         if (firewatchPanelBinding == null)
@@ -39,7 +37,7 @@ public partial class Injector
         bool wasOpen = menuPanelOpen;
         firewatchPanelBinding.Sample(++firewatchPanelSequence,
             stick ? ControlledPanelMenuButtons.StickClick : ControlledPanelMenuButtons.None,
-            true, Application.isFocused, tracked);
+            true, ShortcutContextEligible(), tracked);
 
         return firewatchPanelGate.Sample(wasOpen, menuPanelOpen, stick, neutral);
     }

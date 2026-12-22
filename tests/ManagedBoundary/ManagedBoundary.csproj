@@ -167,5 +167,6 @@
     <Compile Include="../../src/OpenXrDepthMotionRuntimeHost.cs" Link="OpenXrDepthMotionRuntimeHost.cs" />
     <Compile Include="../../src/D3D12FoveatedVrsBridge.cs" Link="D3D12FoveatedVrsBridge.cs" />
     <Compile Include="../../src/D3D12FoveatedVrsRuntimeHost.cs" Link="D3D12FoveatedVrsRuntimeHost.cs" />
+    <Compile Include="../../src/RewiredPanelReservation.cs" />
   </ItemGroup>
 </Project>

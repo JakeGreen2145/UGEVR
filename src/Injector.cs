@@ -131,6 +131,7 @@ public partial class Injector : BaseUnityPlugin
     RewiredInputDiagnostic rewiredDiagnostic;
     RewiredFiveInputDiagnostic rewiredFiveDiagnostic;
     string rewiredDiagnosticProfile;
+    Func<RewiredPairSample, bool, bool> firewatchPanelReservation;
     string rewiredStartCamera;
     string rewiredResumeCamera,rewiredLoadingCamera,rewiredConfirmCamera;
     double rewiredResumeAfter;
@@ -741,7 +742,10 @@ public partial class Injector : BaseUnityPlugin
             if(game!=null && game.Firewatch && session.QuickProfiles!=null &&
                 Config.Bind("Input","EnableFirewatchQuickSettings",false,
                     "Allow the owned Firewatch VR input route to open Quick Settings with right stick click and select with right trigger.").Value)
+            {
                 firewatchPanelReservation=ReserveFirewatchPanelInput;
+                ReleaseProductionPanelInput=ReleaseFirewatchPanelInput;
+            }
             if(game!=null)
             {
                 if(allowGamepad || allowRewired || allowEngineInputExperiment)
@@ -1462,6 +1466,8 @@ public partial class Injector : BaseUnityPlugin
         rewiredStartCamera=null;
         Logger.LogInfo("REWIRED_DIAGNOSTIC start camera matched after stable submissions");
     }
+    bool HasCompetingFirewatchInput() => nativeInputHost != null && nativeInputHost.Active;
+
     void TickRewiredFiveDiagnostic()
     {
         bool enabled=InputEnabled(rewiredFiveDiagnostic.Started);

@@ -146,6 +146,7 @@ namespace Ugevr
 public partial class Injector
 {
     Thread panelThread;
+    Action ReleaseProductionPanelInput { get; set; }
     ReadControlledPanelPointer panelReader;
     ControlledPanelMenu panelMenu;
     ControlledPanelAimHandoff panelAimHandoff;
@@ -163,7 +164,7 @@ public partial class Injector
     void OnApplicationFocus(bool focused)
     {
         if (focused) return;
-        ReleaseFirewatchPanelInput();
+        ReleaseProductionPanelInput?.Invoke();
         panelMenu?.Disarm();
         panelAimHandoff?.Disarm();
         if (panelReader != null) ResetPanel();
@@ -210,9 +211,16 @@ public partial class Injector
     public ControlledPanelMenu BindControlledPanelMenu(ReadControlledPanelPointer reader, ControlledPanelMenuButtons reserved,
         bool settings, bool navigation)
     {
+        return BindControlledPanelMenu(reader, reserved, settings, navigation, liveProfiles: false);
+    }
+
+    ControlledPanelMenu BindControlledPanelMenu(ReadControlledPanelPointer reader, ControlledPanelMenuButtons reserved,
+        bool settings, bool navigation, bool liveProfiles)
+    {
         const ControlledPanelMenuButtons known = ControlledPanelMenuButtons.Keyboard | ControlledPanelMenuButtons.StickClick;
         if (Thread.CurrentThread != panelThread || reader == null || panelReader != null || readingPanel ||
             panelMenu != null || (settings && session == null) || (navigation && !settings) ||
+            (liveProfiles && (!settings || navigation || session.QuickProfiles == null)) ||
             reserved == ControlledPanelMenuButtons.None || (reserved & ~known) != 0 ||
             reader.GetInvocationList().Length != 1 || !PanelEligible() || !RecenterPanelStereo.Supported)
             return null;
@@ -222,7 +230,8 @@ public partial class Injector
             () =>
             {
                 if (menuPanelOpen) ResetPanel();
-                else menuPanelOpen = settings ? OpenControlledPanelSettings(reader,navigation) : OpenControlledPanel(reader);
+                else menuPanelOpen = settings && !liveProfiles
+                    ? OpenControlledPanelSettings(reader, navigation) : OpenControlledPanel(reader);
             },
             () => { if (menuPanelOpen) ResetPanel(); },
             () => panelMenu = null);
