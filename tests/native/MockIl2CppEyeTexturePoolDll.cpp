@@ -90,6 +90,7 @@ uint32_t g_destroyImmediateCount = 0u;
 uint32_t g_liveGpuResourceCount = 0u;
 uint32_t g_liveNativeObjectCount = 0u;
 uint32_t g_deadIcallCount = 0u;
+uint32_t g_uncreatedNativePtrCalls = 0u;
 uint64_t g_nextGpuId = 1u;
 void* g_lastCreatedGpuPtr = nullptr;
 
@@ -231,11 +232,17 @@ uint8_t Icall_IsCreated(void* self) {
 
 void* Icall_GetNativeTexturePtr(void* self) {
     auto* rt = UnwrapRt(self);
+    if (rt && !rt->created) {
+        ++g_uncreatedNativePtrCalls;
+    }
     return (rt && rt->created) ? rt->gpuColorPtr : nullptr;
 }
 
 void* Icall_GetNativeDepthBufferPtr(void* self) {
     auto* rt = UnwrapRt(self);
+    if (rt && !rt->created) {
+        ++g_uncreatedNativePtrCalls;
+    }
     return (rt && rt->created) ? rt->gpuDepthPtr : nullptr;
 }
 
@@ -411,6 +418,7 @@ MOCK_EXPORT void MockResetPool(uint32_t flags) {
     g_liveGpuResourceCount = 0u;
     g_liveNativeObjectCount = 0u;
     g_deadIcallCount = 0u;
+    g_uncreatedNativePtrCalls = 0u;
     g_nextGpuId = 1u;
     g_lastCreatedGpuPtr = nullptr;
     std::memset(g_managedPool, 0, sizeof(g_managedPool));
@@ -453,3 +461,4 @@ MOCK_EXPORT uint32_t MockLiveNativeObjects() { return g_liveNativeObjectCount; }
 MOCK_EXPORT uint32_t MockReleaseCalls() { return g_releaseCallCount; }
 MOCK_EXPORT uint32_t MockDestroyImmediateCalls() { return g_destroyImmediateCount; }
 MOCK_EXPORT uint32_t MockDeadIcallCount() { return g_deadIcallCount; }
+MOCK_EXPORT uint32_t MockUncreatedNativePtrCalls() { return g_uncreatedNativePtrCalls; }

@@ -604,9 +604,10 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::EnsureCreatedAndGetNativeTextureP
     return Il2CppRuntimeStatus::Ok;
 }
 
-Il2CppRuntimeStatus Il2CppRenderTextureBridge::Inspect(
+Il2CppRuntimeStatus Il2CppRenderTextureBridge::InspectImpl(
     const Il2CppRenderTextureHandle& handle,
-    Il2CppRenderTextureInfo* outInfo) const noexcept {
+    Il2CppRenderTextureInfo* outInfo,
+    bool stopIfUncreated) const noexcept {
     if (!outInfo) return Il2CppRuntimeStatus::InvalidArgument;
     *outInfo = {};
     if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
@@ -619,6 +620,14 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::Inspect(
 
     outInfo->managedObject = handle.managedObject;
     outInfo->nativeObjectPtr = nativeObjPtr;
+
+    if (isCreated_) {
+        outInfo->isCreated = (isCreated_(target) != 0u);
+        outInfo->hasIsCreated = true;
+    }
+    if (stopIfUncreated && (!outInfo->hasIsCreated || !outInfo->isCreated)) {
+        return Il2CppRuntimeStatus::Ok;
+    }
 
     if (getWidth_) {
         outInfo->width = getWidth_(target);
@@ -651,10 +660,6 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::Inspect(
         outInfo->srgb = (getSrgb_(target) != 0u);
         outInfo->hasSrgb = true;
     }
-    if (isCreated_) {
-        outInfo->isCreated = (isCreated_(target) != 0u);
-        outInfo->hasIsCreated = true;
-    }
     if (getNativeTexturePtr_) {
         outInfo->nativeTexturePtr = getNativeTexturePtr_(target);
         outInfo->hasNativeTexturePtr = true;
@@ -665,6 +670,18 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::Inspect(
     }
 
     return Il2CppRuntimeStatus::Ok;
+}
+
+Il2CppRuntimeStatus Il2CppRenderTextureBridge::Inspect(
+    const Il2CppRenderTextureHandle& handle,
+    Il2CppRenderTextureInfo* outInfo) const noexcept {
+    return InspectImpl(handle, outInfo, false);
+}
+
+Il2CppRuntimeStatus Il2CppRenderTextureBridge::InspectIfCreated(
+    const Il2CppRenderTextureHandle& handle,
+    Il2CppRenderTextureInfo* outInfo) const noexcept {
+    return InspectImpl(handle, outInfo, true);
 }
 
 } // namespace ugevr::il2cpp

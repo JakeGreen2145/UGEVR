@@ -54,6 +54,7 @@ struct MockApi {
     uint32_t (*releaseCalls)() = nullptr;
     uint32_t (*destroyImmediateCalls)() = nullptr;
     uint32_t (*deadIcallCount)() = nullptr;
+    uint32_t (*uncreatedNativePtrCalls)() = nullptr;
 };
 
 bool LoadMockApi(HMODULE mod, MockApi& m) {
@@ -69,9 +70,11 @@ bool LoadMockApi(HMODULE mod, MockApi& m) {
     m.releaseCalls = reinterpret_cast<decltype(m.releaseCalls)>(load("MockReleaseCalls"));
     m.destroyImmediateCalls = reinterpret_cast<decltype(m.destroyImmediateCalls)>(load("MockDestroyImmediateCalls"));
     m.deadIcallCount = reinterpret_cast<decltype(m.deadIcallCount)>(load("MockDeadIcallCount"));
+    m.uncreatedNativePtrCalls = reinterpret_cast<decltype(m.uncreatedNativePtrCalls)>(load("MockUncreatedNativePtrCalls"));
     return m.resetPool && m.externalDestroy && m.externalReleaseGpu &&
            m.activeGcHandles && m.liveGpuResources && m.liveNativeObjects &&
-           m.releaseCalls && m.destroyImmediateCalls && m.deadIcallCount;
+           m.releaseCalls && m.destroyImmediateCalls && m.deadIcallCount &&
+           m.uncreatedNativePtrCalls;
 }
 
 Il2CppEyeTextureDesc MakeDesc(int32_t w, int32_t h, int32_t aa = 1, bool srgb = true) {
@@ -208,14 +211,27 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
             suiteRc = 33; goto cleanup;
         }
 
-        // Also test mid-session external GPU Release() (device reset: m_CachedPtr still live, IsCreated == false)
+        // Also test mid-session external GPU Release() (device reset: m_CachedPtr still live, IsCreated == false).
+        // Verify neither InspectIfCreated() nor AcquirePair() revalidation invokes GetNativeTexturePtr()
+        // or GetNativeDepthBufferPtr() on the uncreated texture.
         mock.externalReleaseGpu(pair3.right.managedObject);
+        {
+            Il2CppRenderTextureInfo releasedInfo{};
+            const Il2CppRenderTextureHandle releasedHandle{pair3.right.managedObject, pair3.right.nativeObjectPtr};
+            if (rtBridge.InspectIfCreated(releasedHandle, &releasedInfo) != Il2CppRuntimeStatus::Ok ||
+                !releasedInfo.hasIsCreated || releasedInfo.isCreated ||
+                releasedInfo.hasNativeTexturePtr || releasedInfo.hasNativeDepthBufferPtr ||
+                mock.uncreatedNativePtrCalls() != 0u) {
+                suiteRc = 33; goto cleanup;
+            }
+        }
         Il2CppEyeTexturePair pair4{};
         if (pool.AcquirePair(desc2, &pair4) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 34; goto cleanup; }
         if (!pair4.reallocatedThisCall || !pair4.recoveredFromDestruction || pair4.generation != 4u) {
             suiteRc = 35; goto cleanup;
         }
-        if (mock.activeGcHandles() != 2u || mock.liveGpuResources() != 2u || mock.liveNativeObjects() != 2u) {
+        if (mock.uncreatedNativePtrCalls() != 0u ||
+            mock.activeGcHandles() != 2u || mock.liveGpuResources() != 2u || mock.liveNativeObjects() != 2u) {
             suiteRc = 36; goto cleanup;
         }
 
