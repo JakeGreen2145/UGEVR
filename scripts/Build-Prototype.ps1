@@ -72,4 +72,18 @@ try {
             throw "Expected exactly 10 exports in build\UgevrIl2CppCameraRig.dll"
         }
     }
+    & $buildTools.Compiler /nologo /LD /EHsc /std:c++17 /W4 /WX /MD /O2 /DUGEVR_IL2CPP_SCENE_DISCOVERY_ABI_EXPORTS 'src\Il2CppRuntimeApi.cpp' 'src\Il2CppSceneObjectDiscovery.cpp' 'src\Il2CppSceneDiscoveryAbi.cpp' /Febuild\UgevrIl2CppSceneDiscovery.dll /Fobuild/ /link @linkFlags
+    if ($LASTEXITCODE -ne 0) { throw 'IL2CPP scene discovery native build failed' }
+    if (Test-Path -LiteralPath $dumpbin) {
+        $sceneExports = (& $dumpbin /NOLOGO /EXPORTS 'build\UgevrIl2CppSceneDiscovery.dll' | Out-String)
+        if ($LASTEXITCODE -ne 0) { throw 'dumpbin /EXPORTS failed for UgevrIl2CppSceneDiscovery.dll' }
+        foreach ($sym in @('UgevrIl2CppScene_GetAbiVersion','UgevrIl2CppScene_Initialize','UgevrIl2CppScene_PollScene','UgevrIl2CppScene_ReadDiagnostics','UgevrIl2CppScene_Shutdown')) {
+            if ($sceneExports -notmatch "(?m)\b$([regex]::Escape($sym))\b") {
+                throw "Missing expected export '$sym' in build\UgevrIl2CppSceneDiscovery.dll"
+            }
+        }
+        if ($sceneExports -notmatch '5 number of functions') {
+            throw "Expected exactly 5 exports in build\UgevrIl2CppSceneDiscovery.dll"
+        }
+    }
 } finally { $env:INCLUDE=$oldInclude; $env:LIB=$oldLib; Pop-Location }
