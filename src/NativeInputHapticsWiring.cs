@@ -116,8 +116,8 @@ namespace Ugevr
         }
 
         // Attempts clean NativeInputRuntimeHost shutdown without letting a haptics
-        // StopAll() exception abort surrounding injector teardown. Retains the host
-        // reference if StopAll() fails so subsequent teardown/resume calls can retry.
+        // StopAll() exception or weapon-mount restore failure abort surrounding injector
+        // teardown. Retains the host reference until TryShutdown() returns true.
         public static bool TryShutdownHost(
             ref NativeInputRuntimeHost host,
             string reason,
@@ -126,9 +126,18 @@ namespace Ugevr
             if (host == null) return true;
             try
             {
-                host.Shutdown(reason);
-                host = null;
-                return true;
+                if (host.TryShutdown(reason))
+                {
+                    host = null;
+                    return true;
+                }
+                if (logWarning != null)
+                {
+                    logWarning("NATIVE_INPUT_HAPTICS_STOP_RETRY_PENDING reason=" +
+                        (reason ?? "unspecified") +
+                        " weaponMountRestorePending=" + host.WeaponMountRestorePending);
+                }
+                return false;
             }
             catch (Exception ex)
             {
