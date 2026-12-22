@@ -244,5 +244,255 @@ static class SrpStereoProjectionParityGuardChecks
         var afterReset = guard.ReadDiagnostics();
         check(afterReset.TotalChecks == 0 && afterReset.OkCount == 0 && afterReset.InvalidCameraCount == 0,
             "ResetStats zeroes all diagnostic counters");
+
+        // 10. SrpCoordinatorRuntimeHost opt-in wiring, diagnostics, 0 B steady-state,
+        //     two-world-scale pass-through, post-EndPair retention, reentrant Dispose(),
+        //     and Dispose()/TripFault() clearing.
+        var hostDefaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
+        check(!hostDefaultCfg.EnableProjectionParityGuard,
+            "SrpCoordinatorConfig defaults EnableProjectionParityGuard to false");
+
+        var hostEnvOnCfg = SrpCoordinatorConfig.Resolve(
+            true,
+            false,
+            false,
+            false,
+            k => k == SrpCoordinatorConfig.EnvEnableProjectionParityGuard ? "1" : null);
+        check(hostEnvOnCfg.EnableProjectionParityGuard,
+            "UGEVR_SRP_PROJECTION_PARITY_GUARD=1 enables SrpCoordinatorConfig.EnableProjectionParityGuard");
+
+        using (var unityOff = SrpCoordinatorRuntimeHost.CreateForUnity(hostDefaultCfg))
+        using (var unityOn = SrpCoordinatorRuntimeHost.CreateForUnity(hostEnvOnCfg))
+        {
+            check(unityOff != null && unityOff.ProjectionParityGuard == null &&
+                  unityOn != null && unityOn.ProjectionParityGuard != null && unityOn.ProjectionParityGuard.Enabled,
+                "CreateForUnity leaves ProjectionParityGuard null when disabled and wires it when enabled");
+        }
+
+        var targets = new SrpBindingTargets
+        {
+            GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
+            CameraType = typeof(Camera)
+        };
+        var leftPose = new RigidPose(new Position(-0.032, 1.6, 0.0), Orientation.Identity);
+        var rightPose = new RigidPose(new Position(0.032, 1.6, 0.0), Orientation.Identity);
+        var leftF = EyeProjection.FromOpenVrRaw(-1.05, 0.88, -0.95, 0.98, 0.05, 250.0);
+        var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
+
+        // 10a. Disabled-by-default host: 0 B across 200 pairs, ProjectionParityGuard == null
+        using (var hostOff = SrpCoordinatorRuntimeHost.CreateForTargets(hostDefaultCfg, targets))
+        {
+            SrpStereoProjectionParityResult offRes;
+            using (var p0 = hostOff.BeginPair(1, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            {
+                check(!hostOff.TryCheckPairStereoProjectionParity(leftCam, rightCam, out offRes) &&
+                      offRes.Status == SrpStereoProjectionParityStatus.Disabled &&
+                      hostOff.LastProjectionParityStatus == SrpStereoProjectionParityStatus.Disabled &&
+                      hostOff.ProjectionParityChecks == 0,
+                    "Disabled host refuses TryCheckPairStereoProjectionParity with zero checks");
+            }
+            long beforeHostOff = GC.GetAllocatedBytesForCurrentThread();
+            for (int f = 2; f < 202; ++f)
+            {
+                using (var p = hostOff.BeginPair(f, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    if (hostOff.TryCheckPairStereoProjectionParity(leftCam, rightCam, 1.0f, out offRes))
+                        throw new InvalidOperationException("Disabled projection parity host must return false");
+                }
+            }
+            long afterHostOff = GC.GetAllocatedBytesForCurrentThread();
+            check(afterHostOff == beforeHostOff,
+                "Disabled projection parity host allocates 0 B across 200 pairs, got " + (afterHostOff - beforeHostOff));
+        }
+
+        // 10b. Enabled host: refuses outside active pair, supports both overloads + two world scales,
+        //      retains snapshot across EndPair(), surfaces diagnostics + FormatLine, and 0 B across 1,000 pairs
+        using (var hostOn = SrpCoordinatorRuntimeHost.CreateForTargets(hostEnvOnCfg, targets))
+        {
+            SrpStereoProjectionParityResult noPairRes;
+            check(!hostOn.TryCheckPairStereoProjectionParity(leftCam, rightCam, out noPairRes) &&
+                  hostOn.ProjectionParityChecks == 0,
+                "TryCheckPairStereoProjectionParity refuses check outside active pair");
+
+            SrpStereoProjectionParityResult okRes;
+            using (var pair = hostOn.BeginPair(1, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            {
+                check(pair.Active &&
+                      hostOn.TryCheckPairStereoProjectionParity(leftCam, rightCam, 1.0f, out okRes) &&
+                      okRes.IsOk &&
+                      Math.Abs(okRes.BaselineMeters - 0.064f) < 1e-4f &&
+                      hostOn.TryCheckPairStereoProjectionParity(cmLeftCam, cmRightCam, 100.0f, out okRes) &&
+                      okRes.IsOk &&
+                      Math.Abs(okRes.BaselineMeters - 0.064f) < 1e-4f,
+                    "Enabled host validates same 64 mm IPD at both 1.0 and 100.0 worldUnitsPerMeter");
+            }
+
+            // Snapshot retained across normal EndPair() teardown
+            SrpCoordinatorDiagnostics postPairDiag;
+            check(hostOn.TryReadDiagnostics(out postPairDiag) &&
+                  postPairDiag.LastProjectionParityStatus == SrpStereoProjectionParityStatus.Ok &&
+                  postPairDiag.LastProjectionParityFlags == SrpStereoProjectionParityFlags.None &&
+                  postPairDiag.ProjectionParityChecks == 2 &&
+                  postPairDiag.ProjectionParityFailures == 0,
+                "LastProjectionParityStatus is retained across normal EndPair() teardown");
+
+            string diagLine = SrpCoordinatorDiagnostics.FormatLine(postPairDiag);
+            check(diagLine.IndexOf("projectionParityChecks=2", StringComparison.Ordinal) >= 0 &&
+                  diagLine.IndexOf("projectionParityFailures=0", StringComparison.Ordinal) >= 0 &&
+                  diagLine.IndexOf("lastProjectionParityStatus=Ok", StringComparison.Ordinal) >= 0,
+                "FormatLine includes projectionParityChecks, projectionParityFailures, and lastProjectionParityStatus");
+
+            // 1,000 steady-state stereo pairs: 0 B allocated
+            long beforeHostSteady = GC.GetAllocatedBytesForCurrentThread();
+            for (int f = 2; f < 1002; ++f)
+            {
+                using (var pair = hostOn.BeginPair(f, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    if (!pair.Active || !hostOn.TryCheckPairStereoProjectionParity(leftCam, rightCam, 1.0f, out okRes) || !okRes.IsOk)
+                        throw new InvalidOperationException("Expected steady-state host projection parity check to pass");
+                }
+            }
+            long afterHostSteady = GC.GetAllocatedBytesForCurrentThread();
+            check(afterHostSteady == beforeHostSteady && hostOn.ProjectionParityChecks == 1002,
+                "Expected 0 B allocated across 1,000 host stereo pairs with projection parity guard, got " + (afterHostSteady - beforeHostSteady));
+
+            // Mismatch records failure counter & flags
+            SrpStereoProjectionParityResult failRes;
+            using (var pair = hostOn.BeginPair(1002, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            {
+                check(!hostOn.TryCheckPairStereoProjectionParity(cmLeftCam, cmRightCam, 1.0f, out failRes) &&
+                      failRes.Status == SrpStereoProjectionParityStatus.BaselineInvalid &&
+                      (failRes.Flags & SrpStereoProjectionParityFlags.InvalidBaselineDistance) != 0 &&
+                      hostOn.ProjectionParityFailures == 1,
+                    "Mismatched worldUnitsPerMeter increments host ProjectionParityFailures");
+            }
+            check(hostOn.LastProjectionParityStatus == SrpStereoProjectionParityStatus.BaselineInvalid &&
+                  (hostOn.LastProjectionParityFlags & SrpStereoProjectionParityFlags.InvalidBaselineDistance) != 0,
+                "Mismatch LastProjectionParityStatus/Flags retained after normal EndPair()");
+        }
+
+        // 10c. Reentrant Dispose() from camera transform getter must not publish stale result
+        SrpCoordinatorRuntimeHost reentrantHost = null;
+        bool disposedInGetter = false;
+        var reentrantCam = CreateEyeCamera(asymLeftProj, leftView, 0.1f, 1000f, leftPos);
+        var reentrantTr = new ReentrantPositionTransform
+        {
+            localPosition = leftPos,
+            OnPositionRead = () =>
+            {
+                if (!disposedInGetter && reentrantHost != null)
+                {
+                    disposedInGetter = true;
+                    reentrantHost.Dispose();
+                }
+            }
+        };
+        reentrantCam.transform = reentrantTr;
+        reentrantHost = SrpCoordinatorRuntimeHost.CreateForTargets(hostEnvOnCfg, targets);
+        var rePair = reentrantHost.BeginPair(1, reentrantCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+        SrpStereoProjectionParityResult reRes;
+        bool reOk = reentrantHost.TryCheckPairStereoProjectionParity(reentrantCam, rightCam, 1.0f, out reRes);
+        check(!reOk &&
+              disposedInGetter &&
+              !reentrantHost.Active &&
+              reRes.Status == SrpStereoProjectionParityStatus.Disabled &&
+              reentrantHost.LastProjectionParityStatus == SrpStereoProjectionParityStatus.Disabled &&
+              reentrantHost.LastProjectionParityFlags == SrpStereoProjectionParityFlags.None,
+            "Reentrant Dispose() during camera transform getter returns false and never publishes stale parity result");
+
+        // 10d. Dispose() clears previously published LastProjectionParityStatus/Flags
+        var dispHost = SrpCoordinatorRuntimeHost.CreateForTargets(hostEnvOnCfg, targets);
+        using (var dp = dispHost.BeginPair(1, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+        {
+            SrpStereoProjectionParityResult dr;
+            check(dispHost.TryCheckPairStereoProjectionParity(leftCam, rightCam, out dr) &&
+                  dispHost.LastProjectionParityStatus == SrpStereoProjectionParityStatus.Ok,
+                "Dispose clearing fixture populated LastProjectionParityStatus=Ok");
+        }
+        dispHost.Dispose();
+        check(dispHost.LastProjectionParityStatus == SrpStereoProjectionParityStatus.Disabled &&
+              dispHost.LastProjectionParityFlags == SrpStereoProjectionParityFlags.None,
+            "Dispose() clears LastProjectionParityStatus and LastProjectionParityFlags");
+
+        // 10e. TripFault() clears previously published LastProjectionParityStatus/Flags
+        var faultHostCfg = new SrpCoordinatorConfig(true, false, false, true, enableProjectionParityGuard: true);
+        using (var faultHost = SrpCoordinatorRuntimeHost.CreateForTargets(faultHostCfg, targets))
+        {
+            using (var fp = faultHost.BeginPair(1, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            {
+                SrpStereoProjectionParityResult fr;
+                check(faultHost.TryCheckPairStereoProjectionParity(leftCam, rightCam, out fr) &&
+                      faultHost.LastProjectionParityStatus == SrpStereoProjectionParityStatus.Ok,
+                    "TripFault clearing fixture populated LastProjectionParityStatus=Ok");
+                var fe = faultHost.BeginEye(0, leftCam, 1, 80f, 4, 0xCAFEUL, true, false, new ThrowingShadowSinkForProjParity());
+                fe.Dispose();
+            }
+            check(faultHost.Faulted &&
+                  faultHost.LastProjectionParityStatus == SrpStereoProjectionParityStatus.Disabled &&
+                  faultHost.LastProjectionParityFlags == SrpStereoProjectionParityFlags.None,
+                "TripFault() clears LastProjectionParityStatus and LastProjectionParityFlags");
+        }
+
+        // 10f. Stale projection check whose camera getter ends pair A, starts replacement pair B,
+        //      and then throws must return false without faulting or tearing down pair B.
+        using (var swapHost = SrpCoordinatorRuntimeHost.CreateForTargets(hostEnvOnCfg, targets))
+        {
+            var pairA = swapHost.BeginPair(1, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+            SrpCoordinatorRuntimeHost.PairLease pairB = default(SrpCoordinatorRuntimeHost.PairLease);
+            bool swappedAndThrew = false;
+            var swapCam = CreateEyeCamera(asymLeftProj, leftView, 0.1f, 1000f, leftPos);
+            swapCam.transform = new ReentrantPositionTransform
+            {
+                localPosition = leftPos,
+                OnPositionRead = () =>
+                {
+                    if (!swappedAndThrew)
+                    {
+                        swappedAndThrew = true;
+                        pairA.Dispose();
+                        pairB = swapHost.BeginPair(2, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+                        throw new InvalidOperationException("Simulated stale camera getter throw after pair replacement");
+                    }
+                }
+            };
+
+            SrpStereoProjectionParityResult staleRes;
+            bool staleOk = swapHost.TryCheckPairStereoProjectionParity(swapCam, rightCam, 1.0f, out staleRes);
+            SrpStereoProjectionParityResult pairBRes;
+            bool pairBOk = swapHost.TryCheckPairStereoProjectionParity(leftCam, rightCam, 1.0f, out pairBRes);
+            check(!staleOk &&
+                  swappedAndThrew &&
+                  staleRes.Status == SrpStereoProjectionParityStatus.Disabled &&
+                  swapHost.Active &&
+                  !swapHost.Faulted &&
+                  pairB.Active &&
+                  pairBOk &&
+                  pairBRes.IsOk,
+                "Stale projection check that replaces pair A with pair B and throws returns false without faulting pair B");
+            pairB.Dispose();
+        }
+    }
+
+    sealed class ReentrantPositionTransform : Transform
+    {
+        public Action OnPositionRead;
+        public override Vector3 position
+        {
+            get
+            {
+                if (OnPositionRead != null) OnPositionRead();
+                return base.position;
+            }
+            set { base.position = value; }
+        }
+    }
+
+    sealed class ThrowingShadowSinkForProjParity : ISrpShadowCascadeSink
+    {
+        public void BeginUpdate() { }
+        public void SetShadowDistance(float shadowDistance) { }
+        public void SetCascadeCount(int cascadeCount) { }
+        public void SetCascade(int index, StereoShadowCascade cascade) { }
+        public void Restore() => throw new InvalidOperationException("Simulated shadow sink fault for projection-parity clear test");
     }
 }

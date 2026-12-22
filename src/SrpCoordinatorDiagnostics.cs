@@ -51,6 +51,10 @@ namespace Ugevr
         public readonly long RenderScaleFailures;
         public readonly SrpRenderScaleStatus LastRenderScaleStatus;
         public readonly SrpRenderScaleFlags LastRenderScaleFlags;
+        public readonly long ProjectionParityChecks;
+        public readonly long ProjectionParityFailures;
+        public readonly SrpStereoProjectionParityStatus LastProjectionParityStatus;
+        public readonly SrpStereoProjectionParityFlags LastProjectionParityFlags;
         public readonly long RollbackCount;
         public readonly long FaultCount;
         public readonly long DispatchEventCount;
@@ -103,7 +107,11 @@ namespace Ugevr
             long renderScaleChecks = 0,
             long renderScaleFailures = 0,
             SrpRenderScaleStatus lastRenderScaleStatus = SrpRenderScaleStatus.Disabled,
-            SrpRenderScaleFlags lastRenderScaleFlags = SrpRenderScaleFlags.None)
+            SrpRenderScaleFlags lastRenderScaleFlags = SrpRenderScaleFlags.None,
+            long projectionParityChecks = 0,
+            long projectionParityFailures = 0,
+            SrpStereoProjectionParityStatus lastProjectionParityStatus = SrpStereoProjectionParityStatus.Disabled,
+            SrpStereoProjectionParityFlags lastProjectionParityFlags = SrpStereoProjectionParityFlags.None)
         {
             PipelineKind = pipelineKind;
             Active = active;
@@ -148,6 +156,10 @@ namespace Ugevr
             RenderScaleFailures = renderScaleFailures;
             LastRenderScaleStatus = lastRenderScaleStatus;
             LastRenderScaleFlags = lastRenderScaleFlags;
+            ProjectionParityChecks = projectionParityChecks;
+            ProjectionParityFailures = projectionParityFailures;
+            LastProjectionParityStatus = lastProjectionParityStatus;
+            LastProjectionParityFlags = lastProjectionParityFlags;
             RollbackCount = rollbackCount;
             FaultCount = faultCount;
             DispatchEventCount = dispatchEventCount;
@@ -207,6 +219,10 @@ namespace Ugevr
             sb.Append(" renderScaleFailures=").Append(d.RenderScaleFailures.ToString(CultureInfo.InvariantCulture));
             sb.Append(" lastRenderScaleStatus=").Append(d.LastRenderScaleStatus);
             sb.Append(" lastRenderScaleFlags=").Append(d.LastRenderScaleFlags);
+            sb.Append(" projectionParityChecks=").Append(d.ProjectionParityChecks.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" projectionParityFailures=").Append(d.ProjectionParityFailures.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" lastProjectionParityStatus=").Append(d.LastProjectionParityStatus);
+            sb.Append(" lastProjectionParityFlags=").Append(d.LastProjectionParityFlags);
             sb.Append(" rollbacks=").Append(d.RollbackCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" faults=").Append(d.FaultCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" events=").Append(d.DispatchEventCount.ToString(CultureInfo.InvariantCulture));
