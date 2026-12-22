@@ -418,9 +418,11 @@ namespace Ugevr
         {
             if (inScope || beginning || restoring)
                 return false;
-            for (int i = 0; i < registeredCount; ++i)
-                registered[i] = default(RegisteredEntry);
-            registeredCount = 0;
+            if (registeredCount > 0)
+            {
+                Array.Clear(registered, 0, registeredCount);
+                registeredCount = 0;
+            }
             return true;
         }
 
@@ -471,12 +473,11 @@ namespace Ugevr
                 if (setStereoEyeIndex)
                 {
                     float origEye = bridge.GetGlobalFloat(stereoEyeIndexPropId);
-                    saved[savedCount++] = new SavedEntry
-                    {
-                        Kind = EntryKind.GlobalFloat,
-                        PropertyId = stereoEyeIndexPropId,
-                        OriginalFloat = origEye
-                    };
+                    ref SavedEntry slot = ref saved[savedCount++];
+                    slot.Kind = EntryKind.GlobalFloat;
+                    slot.PropertyId = stereoEyeIndexPropId;
+                    slot.Keyword = null;
+                    slot.OriginalFloat = origEye;
                     bridge.SetGlobalFloat(stereoEyeIndexPropId, (float)eyeIndex);
                 }
 
@@ -486,34 +487,30 @@ namespace Ugevr
                     if (entry.Kind == EntryKind.GlobalFloat)
                     {
                         float orig = bridge.GetGlobalFloat(entry.PropertyId);
-                        saved[savedCount++] = new SavedEntry
-                        {
-                            Kind = EntryKind.GlobalFloat,
-                            PropertyId = entry.PropertyId,
-                            OriginalFloat = orig
-                        };
+                        ref SavedEntry slot = ref saved[savedCount++];
+                        slot.Kind = EntryKind.GlobalFloat;
+                        slot.PropertyId = entry.PropertyId;
+                        slot.Keyword = null;
+                        slot.OriginalFloat = orig;
                         bridge.SetGlobalFloat(entry.PropertyId, eyeIndex == 0 ? entry.LeftFloat : entry.RightFloat);
                     }
                     else if (entry.Kind == EntryKind.GlobalInt)
                     {
                         int orig = bridge.GetGlobalInt(entry.PropertyId);
-                        saved[savedCount++] = new SavedEntry
-                        {
-                            Kind = EntryKind.GlobalInt,
-                            PropertyId = entry.PropertyId,
-                            OriginalInt = orig
-                        };
+                        ref SavedEntry slot = ref saved[savedCount++];
+                        slot.Kind = EntryKind.GlobalInt;
+                        slot.PropertyId = entry.PropertyId;
+                        slot.Keyword = null;
+                        slot.OriginalInt = orig;
                         bridge.SetGlobalInt(entry.PropertyId, eyeIndex == 0 ? entry.LeftInt : entry.RightInt);
                     }
                     else if (entry.Kind == EntryKind.Keyword)
                     {
                         bool orig = bridge.IsKeywordEnabled(entry.Keyword);
-                        saved[savedCount++] = new SavedEntry
-                        {
-                            Kind = EntryKind.Keyword,
-                            Keyword = entry.Keyword,
-                            OriginalBool = orig
-                        };
+                        ref SavedEntry slot = ref saved[savedCount++];
+                        slot.Kind = EntryKind.Keyword;
+                        slot.Keyword = entry.Keyword;
+                        slot.OriginalBool = orig;
                         bool target = eyeIndex == 0 ? entry.LeftBool : entry.RightBool;
                         if (target)
                             bridge.EnableKeyword(entry.Keyword);
@@ -580,24 +577,27 @@ namespace Ugevr
             savedCount = 0;
             for (int i = count - 1; i >= 0; --i)
             {
-                SavedEntry entry = saved[i];
-                saved[i] = default(SavedEntry);
+                ref SavedEntry slot = ref saved[i];
+                EntryKind kind = slot.Kind;
+                slot.Kind = EntryKind.None;
                 try
                 {
-                    if (entry.Kind == EntryKind.GlobalFloat)
+                    if (kind == EntryKind.GlobalFloat)
                     {
-                        bridge.SetGlobalFloat(entry.PropertyId, entry.OriginalFloat);
+                        bridge.SetGlobalFloat(slot.PropertyId, slot.OriginalFloat);
                     }
-                    else if (entry.Kind == EntryKind.GlobalInt)
+                    else if (kind == EntryKind.GlobalInt)
                     {
-                        bridge.SetGlobalInt(entry.PropertyId, entry.OriginalInt);
+                        bridge.SetGlobalInt(slot.PropertyId, slot.OriginalInt);
                     }
-                    else if (entry.Kind == EntryKind.Keyword)
+                    else if (kind == EntryKind.Keyword)
                     {
-                        if (entry.OriginalBool)
-                            bridge.EnableKeyword(entry.Keyword);
+                        string kw = slot.Keyword;
+                        slot.Keyword = null;
+                        if (slot.OriginalBool)
+                            bridge.EnableKeyword(kw);
                         else
-                            bridge.DisableKeyword(entry.Keyword);
+                            bridge.DisableKeyword(kw);
                     }
                 }
                 catch (Exception ex)

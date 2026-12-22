@@ -251,7 +251,7 @@ int32_t Il2CppAudioListenerBridge::FindTrackedByListenerNativePtr(
     void* listenerNativePtr,
     int32_t* outFreeIdx) const noexcept {
     int32_t firstFree = -1;
-    for (size_t i = 0u; i < kMaxTrackedListeners; ++i) {
+    for (size_t i = 0u; i < trackedHighWater_; ++i) {
         if (tracked_[i].occupied) {
             if (tracked_[i].listenerNativePtr == listenerNativePtr) {
                 return static_cast<int32_t>(i);
@@ -260,8 +260,39 @@ int32_t Il2CppAudioListenerBridge::FindTrackedByListenerNativePtr(
             firstFree = static_cast<int32_t>(i);
         }
     }
+    if (firstFree < 0 && trackedHighWater_ < kMaxTrackedListeners) {
+        firstFree = static_cast<int32_t>(trackedHighWater_);
+    }
     if (outFreeIdx) *outFreeIdx = firstFree;
     return -1;
+}
+
+Il2CppAudioStatus Il2CppAudioListenerBridge::ValidateLiveNativePtr(
+    Il2CppObject* object,
+    void* expectedNativePtr,
+    void** outNativePtr) noexcept {
+    if (outNativePtr) *outNativePtr = nullptr;
+    if (!object || !expectedNativePtr) return Il2CppAudioStatus::InvalidArgument;
+    if (!api_) return Il2CppAudioStatus::MissingExport;
+
+    void* nativePtr = nullptr;
+    const Il2CppRuntimeStatus ptrSt = api_->TryReadCachedNativePtr(object, &nativePtr);
+    if (ptrSt == Il2CppRuntimeStatus::DestroyedObject) {
+        return Il2CppAudioStatus::DestroyedObject;
+    }
+    if (ptrSt == Il2CppRuntimeStatus::NotUnityObject) {
+        return Il2CppAudioStatus::InvalidObjectType;
+    }
+    if (ptrSt == Il2CppRuntimeStatus::ReadFault) {
+        diagnostics_.readFaults++;
+        return Il2CppAudioStatus::ReadFault;
+    }
+    if (ptrSt != Il2CppRuntimeStatus::Ok || nativePtr != expectedNativePtr) {
+        return Il2CppAudioStatus::DestroyedObject;
+    }
+
+    if (outNativePtr) *outNativePtr = nativePtr;
+    return Il2CppAudioStatus::Ok;
 }
 
 Il2CppAudioStatus Il2CppAudioListenerBridge::ValidateManagedObject(
@@ -345,7 +376,8 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::ResolveListenerTransform(
     void* listenerNativePtr,
     void* expectedTransformNativePtr,
     Il2CppObject** outTransformObject,
-    void** outTransformNativePtr) noexcept {
+    void** outTransformNativePtr,
+    Il2CppObject* alreadyValidatedTransformObj) noexcept {
     if (outTransformObject) *outTransformObject = nullptr;
     if (outTransformNativePtr) *outTransformNativePtr = nullptr;
     if (!getTransform_) return Il2CppAudioStatus::MissingExport;
@@ -374,7 +406,9 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::ResolveListenerTransform(
             }
             void* verifiedNative = nullptr;
             const Il2CppAudioStatus valSt =
-                ValidateManagedObject(marshalledTransform, transformClass_, rawTransform, &verifiedNative);
+                (alreadyValidatedTransformObj != nullptr && marshalledTransform == alreadyValidatedTransformObj)
+                    ? ValidateLiveNativePtr(marshalledTransform, rawTransform, &verifiedNative)
+                    : ValidateManagedObject(marshalledTransform, transformClass_, rawTransform, &verifiedNative);
             if (valSt != Il2CppAudioStatus::Ok) {
                 return valSt;
             }
@@ -387,7 +421,11 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::ResolveListenerTransform(
     auto* transformObj = static_cast<Il2CppObject*>(rawTransform);
     void* transformNativePtr = nullptr;
     const Il2CppAudioStatus valSt =
-        ValidateManagedObject(transformObj, transformClass_, expectedTransformNativePtr, &transformNativePtr);
+        (alreadyValidatedTransformObj != nullptr &&
+         transformObj == alreadyValidatedTransformObj &&
+         expectedTransformNativePtr != nullptr)
+            ? ValidateLiveNativePtr(transformObj, expectedTransformNativePtr, &transformNativePtr)
+            : ValidateManagedObject(transformObj, transformClass_, expectedTransformNativePtr, &transformNativePtr);
     if (valSt != Il2CppAudioStatus::Ok) {
         return valSt;
     }
@@ -619,6 +657,13 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::Reset() noexcept {
 Il2CppAudioStatus Il2CppAudioListenerBridge::DiscoverActiveListener(
     Il2CppAudioListenerInfo* outInfo,
     bool forceRediscover) noexcept {
+    return DiscoverActiveListenerCore(outInfo, forceRediscover, true);
+}
+
+Il2CppAudioStatus Il2CppAudioListenerBridge::DiscoverActiveListenerCore(
+    Il2CppAudioListenerInfo* outInfo,
+    bool forceRediscover,
+    bool readWorldPose) noexcept {
     if (!outInfo) return Il2CppAudioStatus::InvalidArgument;
     *outInfo = {};
     if (!initialized_) return Il2CppAudioStatus::NotInitialized;
@@ -649,7 +694,7 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::DiscoverActiveListener(
                     outInfo->listenerNativePtr = liveNative;
                     outInfo->transformObject = xformObj;
                     outInfo->transformNativePtr = xformNative;
-                    if (diagnostics_.hasWorldPoseRead) {
+                    if (readWorldPose && diagnostics_.hasWorldPoseRead) {
                         void* xfTarget = CallTarget(xformObj, xformNative);
                         if (SehGetVec3(getPosition_, xfTarget, &outInfo->worldPose.position) &&
                             SehGetQuat(getRotation_, xfTarget, &outInfo->worldPose.rotation)) {
@@ -736,7 +781,7 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::DiscoverActiveListener(
         outInfo->listenerNativePtr = candNative;
         outInfo->transformObject = xformObj;
         outInfo->transformNativePtr = xformNative;
-        if (diagnostics_.hasWorldPoseRead) {
+        if (readWorldPose && diagnostics_.hasWorldPoseRead) {
             void* xfTarget = CallTarget(xformObj, xformNative);
             if (SehGetVec3(getPosition_, xfTarget, &outInfo->worldPose.position) &&
                 SehGetQuat(getRotation_, xfTarget, &outInfo->worldPose.rotation)) {
@@ -877,9 +922,9 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::SyncListenerPose(
     void* prePosListenerNative = nullptr;
     Il2CppObject* prePosXfObj = nullptr;
     void* prePosXfNative = nullptr;
-    Il2CppAudioStatus preVal = ValidateManagedObject(listenerObject, audioListenerClass_, listenerNative, &prePosListenerNative);
+    Il2CppAudioStatus preVal = ValidateLiveNativePtr(listenerObject, listenerNative, &prePosListenerNative);
     if (preVal == Il2CppAudioStatus::Ok) {
-        preVal = ResolveListenerTransform(listenerObject, prePosListenerNative, xformNative, &prePosXfObj, &prePosXfNative);
+        preVal = ResolveListenerTransform(listenerObject, prePosListenerNative, xformNative, &prePosXfObj, &prePosXfNative, xformObj);
     }
     if (preVal != Il2CppAudioStatus::Ok) {
         if (newlyTracked) {
@@ -899,9 +944,9 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::SyncListenerPose(
     void* preRotListenerNative = nullptr;
     Il2CppObject* preRotXfObj = nullptr;
     void* preRotXfNative = nullptr;
-    Il2CppAudioStatus midVal = ValidateManagedObject(listenerObject, audioListenerClass_, listenerNative, &preRotListenerNative);
+    Il2CppAudioStatus midVal = ValidateLiveNativePtr(listenerObject, listenerNative, &preRotListenerNative);
     if (midVal == Il2CppAudioStatus::Ok) {
-        midVal = ResolveListenerTransform(listenerObject, preRotListenerNative, xformNative, &preRotXfObj, &preRotXfNative);
+        midVal = ResolveListenerTransform(listenerObject, preRotListenerNative, xformNative, &preRotXfObj, &preRotXfNative, xformObj);
     }
     if (midVal != Il2CppAudioStatus::Ok) {
         return midVal;
@@ -918,9 +963,9 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::SyncListenerPose(
     void* postListenerNative = nullptr;
     Il2CppObject* postXfObj = nullptr;
     void* postXfNative = nullptr;
-    Il2CppAudioStatus postVal = ValidateManagedObject(listenerObject, audioListenerClass_, listenerNative, &postListenerNative);
+    Il2CppAudioStatus postVal = ValidateLiveNativePtr(listenerObject, listenerNative, &postListenerNative);
     if (postVal == Il2CppAudioStatus::Ok) {
-        postVal = ResolveListenerTransform(listenerObject, postListenerNative, xformNative, &postXfObj, &postXfNative);
+        postVal = ResolveListenerTransform(listenerObject, postListenerNative, xformNative, &postXfObj, &postXfNative, xformObj);
     }
     if (postVal != Il2CppAudioStatus::Ok) {
         return postVal;
@@ -967,7 +1012,7 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::SyncActiveListenerPose(
     }
 
     Il2CppAudioListenerInfo info{};
-    const Il2CppAudioStatus discSt = DiscoverActiveListener(&info, forceRediscover);
+    const Il2CppAudioStatus discSt = DiscoverActiveListenerCore(&info, forceRediscover, false);
     if (discSt != Il2CppAudioStatus::Ok) {
         return discSt;
     }
@@ -1037,10 +1082,11 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::RestoreEntry(
     }
 
     // Revalidate again before rotation setter!
+    Il2CppObject* validatedXfObj = xfObj;
     Il2CppAudioStatus midVal =
-        ValidateManagedObject(targetListener, audioListenerClass_, entry.listenerNativePtr, &liveListenerNative);
+        ValidateLiveNativePtr(targetListener, entry.listenerNativePtr, &liveListenerNative);
     if (midVal == Il2CppAudioStatus::Ok) {
-        midVal = ResolveListenerTransform(targetListener, liveListenerNative, entry.transformNativePtr, &xfObj, &xfNative);
+        midVal = ResolveListenerTransform(targetListener, liveListenerNative, entry.transformNativePtr, &xfObj, &xfNative, validatedXfObj);
     }
     if (midVal == Il2CppAudioStatus::DestroyedObject || midVal == Il2CppAudioStatus::InvalidObjectType) {
         FreeEntryGcHandles(entry);
@@ -1061,9 +1107,9 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::RestoreEntry(
 
     // Revalidate and verify read-back before clearing tracked entry.
     Il2CppAudioStatus postVal =
-        ValidateManagedObject(targetListener, audioListenerClass_, entry.listenerNativePtr, &liveListenerNative);
+        ValidateLiveNativePtr(targetListener, entry.listenerNativePtr, &liveListenerNative);
     if (postVal == Il2CppAudioStatus::Ok) {
-        postVal = ResolveListenerTransform(targetListener, liveListenerNative, entry.transformNativePtr, &xfObj, &xfNative);
+        postVal = ResolveListenerTransform(targetListener, liveListenerNative, entry.transformNativePtr, &xfObj, &xfNative, validatedXfObj);
     }
     if (postVal == Il2CppAudioStatus::DestroyedObject || postVal == Il2CppAudioStatus::InvalidObjectType) {
         FreeEntryGcHandles(entry);
