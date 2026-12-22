@@ -358,6 +358,7 @@ public partial class Injector : BaseUnityPlugin
         {
             AttachWeaponMountController("openvr");
             AttachHeightCalibrator("openvr");
+            AttachPointerRayRouter("openvr");
         }
     }
 
@@ -386,6 +387,28 @@ public partial class Injector : BaseUnityPlugin
     internal NativeInputComfortOutput LastComfortOutput
     {
         get { return ComfortEnabled ? nativeInputHost.LastComfortOutput : default(NativeInputComfortOutput); }
+    }
+
+    internal bool PointerRayEnabled
+    {
+        get { return nativeInputHost != null && nativeInputHost.Active && nativeInputHost.PointerRayEnabled; }
+    }
+
+    internal NativeInputPointerRayState LastPointerRayState
+    {
+        get { return nativeInputHost != null && nativeInputHost.PointerRayEnabled ? nativeInputHost.LastPointerRayState : default(NativeInputPointerRayState); }
+    }
+
+    void AttachPointerRayRouter(string route)
+    {
+        if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.PointerRayRouter != null) return;
+        if (!NativeInputPointerRayRouter.IsEnvOptInEnabled()) return;
+        NativeInputPointerRayWiring.TryAttachPointerRayRouter(
+            nativeInputHost,
+            true,
+            route,
+            msg => Logger.LogInfo(msg),
+            msg => Logger.LogWarning(msg));
     }
 
     void AttachComfortController(string route)
@@ -1106,6 +1129,7 @@ public partial class Injector : BaseUnityPlugin
             AttachOpenVrSixDofProvider(system);
             AttachWeaponMountController("openvr");
             AttachHeightCalibrator("openvr");
+            AttachPointerRayRouter("openvr");
             AcquireBackground();
             Logger.LogInfo("VR_READY resolution="+size.Width+"x"+size.Height+" recommended="+width+"x"+height+" renderScale="+renderScale+" unitsPerMeter="+unitsPerMeter+" captureImages="+capturesEnabled);
             Publish(true);

@@ -240,6 +240,7 @@ public partial class Injector
             AttachComfortController("openxr");
             AttachWeaponMountController("openxr");
             AttachHeightCalibrator("openxr");
+            AttachPointerRayRouter("openxr");
         }
     }
 
