@@ -365,15 +365,13 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::ResolveCameraForFrame(
         return Il2CppStereoCoordinatorStatus::NoPrimaryCamera;
     }
 
-    void* camNative = primary->nativePtr;
-    if (camNative == nullptr) {
-        Il2CppRuntimeStatus rtStatus = Il2CppRuntimeStatus::Ok;
-        const Il2CppStereoCoordinatorStatus valStatus =
-            ValidateManagedObject(primary->managedObject, cameraClass_, &camNative, &rtStatus);
-        report.runtimeStatus = rtStatus;
-        if (valStatus != Il2CppStereoCoordinatorStatus::Ok) {
-            return valStatus;
-        }
+    void* camNative = nullptr;
+    Il2CppRuntimeStatus rtStatus = Il2CppRuntimeStatus::Ok;
+    const Il2CppStereoCoordinatorStatus valStatus =
+        ValidateManagedObject(primary->managedObject, cameraClass_, &camNative, &rtStatus);
+    report.runtimeStatus = rtStatus;
+    if (valStatus != Il2CppStereoCoordinatorStatus::Ok) {
+        return valStatus;
     }
 
     CopyFixedString(report.cameraName, sizeof(report.cameraName), primary->name);

@@ -46,6 +46,7 @@ constexpr uint32_t kDestroyCameraOnFirstRender = 1u << 3;
 constexpr uint32_t kDestroyRightRtOnFirstRender = 1u << 4;
 constexpr uint32_t kDestroyOriginalTargetOnFirstRender = 1u << 5;
 constexpr uint32_t kDestroyCameraOnSecondRender = 1u << 6;
+constexpr uint32_t kDestroyMainDuringLaterDiscovery = 1u << 7;
 
 struct MockApi {
     void (*resetScene)(uint32_t) = nullptr;
@@ -477,6 +478,18 @@ int RunAbiSuite(const char* dllName, bool isUnity6000) {
         if (!isUnity6000 && (steadyCoord.Diagnostics().rigCacheHits - hitsBefore) != 1000u) return 82;
         // Latest rig pose must reflect live frame 999 position!
         if (std::fabs(rep.rigRootPose.position.x - 10.999f) > 1e-3f) return 83;
+    }
+
+    // --- 10. Primary camera destroyed during later candidate inspection in Discover() ---
+    {
+        mock.resetScene(kDestroyMainDuringLaterDiscovery);
+        Il2CppStereoCoordinator lateDestroyCoord;
+        if (lateDestroyCoord.Initialize(api, bridge) != Il2CppStereoCoordinatorStatus::Ok) return 84;
+
+        const Il2CppStereoFrameRequest req = MakeBaseRequest(mock);
+        Il2CppStereoFrameReport rep{};
+        if (lateDestroyCoord.ExecuteFrame(req, &rep) != Il2CppStereoCoordinatorStatus::DestroyedObject) return 85;
+        if (mock.destroyedIcallCount() != 0u || mock.mainCameraRenderCalls() != 0u) return 86;
     }
 
     coord.Reset();

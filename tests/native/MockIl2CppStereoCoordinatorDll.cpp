@@ -265,9 +265,18 @@ int32_t Icall_GetAllCamerasCount() {
     return 4;
 }
 
+constexpr uint32_t kDestroyMainDuringLaterDiscovery = 1u << 7;
+
 int32_t Icall_GetAllCamerasImpl(MockCameraArray* arr) {
     ++g_totalIcallCount;
     if (!arr || arr->maxLength < 4u) return 0;
+    if ((g_flags & kDestroyMainDuringLaterDiscovery) != 0u) {
+        arr->items[0] = &g_mainCamObj;
+        arr->items[1] = &g_uiCamObj;
+        arr->items[2] = &g_offscreenCamObj;
+        arr->items[3] = &g_inactiveCamObj;
+        return 4;
+    }
     arr->items[0] = &g_inactiveCamObj;
     arr->items[1] = &g_uiCamObj;
     arr->items[2] = &g_offscreenCamObj;
@@ -289,6 +298,9 @@ uint8_t Icall_BehaviourGetIsActiveAndEnabled(void* self) {
 float Icall_CameraGetDepth(void* self) {
     ++g_totalIcallCount;
     auto* cam = Unwrap<MockNativeCamera>(self);
+    if (cam == &g_uiCamNative && (g_flags & kDestroyMainDuringLaterDiscovery) != 0u) {
+        g_mainCamObj.cachedPtr = nullptr;
+    }
     return cam ? cam->depth : 0.0f;
 }
 
