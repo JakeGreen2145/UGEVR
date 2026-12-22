@@ -191,9 +191,31 @@ namespace Ugevr
 
         // Zero-alloc copy of active URP overlay cameras from `baseCamera.cameraStack`
         // into caller's preallocated `destination` buffer in exact URP stack order.
+        // Returns false if `destination` has insufficient capacity (never silently truncates);
+        // `count` reports the full required count of eligible overlays.
         public bool TryReadOverlayStack(Camera baseCamera, Camera[] destination, out int count)
         {
-            count = 0;
+            int written;
+            int required;
+            bool truncated;
+            bool ok = TryReadOverlayStack(baseCamera, destination, out written, out required, out truncated);
+            count = ok ? written : required;
+            return ok;
+        }
+
+        // Zero-alloc copy with explicit overflow diagnostics (`writtenCount`, `requiredCount`, `truncated`).
+        // Returns false with `truncated == true` and `requiredCount > destination.Length` if more
+        // eligible overlays exist than destination slots.
+        public bool TryReadOverlayStack(
+            Camera baseCamera,
+            Camera[] destination,
+            out int writtenCount,
+            out int requiredCount,
+            out bool truncated)
+        {
+            writtenCount = 0;
+            requiredCount = 0;
+            truncated = false;
             if (!urpBound || baseCamera == null || !baseCamera.enabled || destination == null)
                 return false;
 
@@ -206,11 +228,21 @@ namespace Ugevr
                 return true;
 
             int stackCount = stack.Count;
-            for (int i = 0; i < stackCount && count < destination.Length; ++i)
+            for (int i = 0; i < stackCount; ++i)
             {
                 var overlay = stack[i] as Camera;
                 if (overlay != null && overlay.enabled)
-                    destination[count++] = overlay;
+                {
+                    if (writtenCount < destination.Length)
+                        destination[writtenCount++] = overlay;
+                    ++requiredCount;
+                }
+            }
+
+            if (requiredCount > destination.Length)
+            {
+                truncated = true;
+                return false;
             }
             return true;
         }

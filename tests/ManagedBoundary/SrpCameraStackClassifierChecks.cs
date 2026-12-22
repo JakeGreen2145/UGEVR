@@ -101,6 +101,28 @@ static class SrpCameraStackClassifierChecks
               ReferenceEquals(stackBuf[1], overlayHud),
             "TryReadOverlayStack returns active overlays in exact URP cameraStack order");
 
+        // Regression: insufficient destination capacity must return false with truncated=true and requiredCount
+        var overlayThird = new Camera { enabled = true, depth = 4f };
+        baseData.cameraStack.Add(overlayThird);
+        var smallBuf = new Camera[2];
+        int written;
+        int required;
+        bool truncated;
+        bool overflowOk = urpClassifier.TryReadOverlayStack(baseCam, smallBuf, out written, out required, out truncated);
+        check(!overflowOk && truncated && written == 2 && required == 3,
+            "TryReadOverlayStack returns false with truncated=true and requiredCount=3 when destination has only 2 slots");
+        int shortCount;
+        check(!urpClassifier.TryReadOverlayStack(baseCam, smallBuf, out shortCount) && shortCount == 3,
+            "3-arg TryReadOverlayStack also returns false with requiredCount=3 on overflow");
+        var exactBuf = new Camera[3];
+        check(urpClassifier.TryReadOverlayStack(baseCam, exactBuf, out written, out required, out truncated) &&
+              !truncated && written == 3 && required == 3 &&
+              ReferenceEquals(exactBuf[0], overlayWeapon) &&
+              ReferenceEquals(exactBuf[1], overlayHud) &&
+              ReferenceEquals(exactBuf[2], overlayThird),
+            "TryReadOverlayStack succeeds with truncated=false when destination has exact required capacity");
+        baseData.cameraStack.Remove(overlayThird);
+
         // Dynamic renderType flip (Overlay -> Base) takes effect immediately without clearing cache
         hudData.renderType = MockCameraRenderType.Base;
         var flippedHud = urpClassifier.Classify(overlayHud, RenderPipelineKind.Universal, baseCam);
