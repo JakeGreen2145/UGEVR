@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -378,18 +379,32 @@ namespace Ugevr.Il2Cpp
 
         public UgevrIl2CppDepthStatus ReadDiagnostics(out UgevrIl2CppDepthDiagnosticsNative diagnostics)
         {
-            diagnostics = default;
+            if (!TryEnterCall(true, out Il2CppDepthTextureClient prev, out UgevrIl2CppDepthStatus reject))
+            {
+                diagnostics = default;
+                diagnostics.StructSize = (uint)sizeof(UgevrIl2CppDepthDiagnosticsNative);
+                diagnostics.AbiVersion = ExpectedAbiVersion;
+                return reject;
+            }
+            Unsafe.SkipInit(out diagnostics);
             diagnostics.StructSize = (uint)sizeof(UgevrIl2CppDepthDiagnosticsNative);
             diagnostics.AbiVersion = ExpectedAbiVersion;
-            if (!TryEnterCall(true, out Il2CppDepthTextureClient prev, out UgevrIl2CppDepthStatus reject)) return reject;
             try
             {
                 Action admittedHook = OnDiagnosticsAdmittedForTest;
                 if (admittedHook != null) admittedHook();
+                UgevrIl2CppDepthStatus st;
                 fixed (UgevrIl2CppDepthDiagnosticsNative* p = &diagnostics)
                 {
-                    return (UgevrIl2CppDepthStatus)fnReadDiagnostics(p);
+                    st = (UgevrIl2CppDepthStatus)fnReadDiagnostics(p);
                 }
+                if (st != UgevrIl2CppDepthStatus.Ok)
+                {
+                    diagnostics = default;
+                    diagnostics.StructSize = (uint)sizeof(UgevrIl2CppDepthDiagnosticsNative);
+                    diagnostics.AbiVersion = ExpectedAbiVersion;
+                }
+                return st;
             }
             finally
             {
@@ -399,14 +414,25 @@ namespace Ugevr.Il2Cpp
 
         public UgevrIl2CppDepthStatus ReadDepthTextureMode(IntPtr cameraObject, out uint modeFlags)
         {
+            if (cameraObject == IntPtr.Zero)
+            {
+                modeFlags = 0u;
+                return UgevrIl2CppDepthStatus.InvalidArgument;
+            }
+            if (!TryEnterCall(true, out Il2CppDepthTextureClient prev, out UgevrIl2CppDepthStatus reject))
+            {
+                modeFlags = 0u;
+                return reject;
+            }
             modeFlags = 0u;
-            if (cameraObject == IntPtr.Zero) return UgevrIl2CppDepthStatus.InvalidArgument;
-            if (!TryEnterCall(true, out Il2CppDepthTextureClient prev, out UgevrIl2CppDepthStatus reject)) return reject;
             try
             {
-                uint mode = 0u;
-                UgevrIl2CppDepthStatus st = (UgevrIl2CppDepthStatus)fnReadDepthTextureMode(cameraObject, &mode);
-                if (st == UgevrIl2CppDepthStatus.Ok) modeFlags = mode;
+                UgevrIl2CppDepthStatus st;
+                fixed (uint* p = &modeFlags)
+                {
+                    st = (UgevrIl2CppDepthStatus)fnReadDepthTextureMode(cameraObject, p);
+                }
+                if (st != UgevrIl2CppDepthStatus.Ok) modeFlags = 0u;
                 return st;
             }
             finally
@@ -470,16 +496,30 @@ namespace Ugevr.Il2Cpp
 
         public UgevrIl2CppDepthStatus QueryGlobalTextures(out UgevrIl2CppDepthGlobalSnapshotNative snapshot)
         {
-            snapshot = default;
+            if (!TryEnterCall(false, out Il2CppDepthTextureClient prev, out UgevrIl2CppDepthStatus reject))
+            {
+                snapshot = default;
+                snapshot.StructSize = (uint)sizeof(UgevrIl2CppDepthGlobalSnapshotNative);
+                snapshot.AbiVersion = ExpectedAbiVersion;
+                return reject;
+            }
+            Unsafe.SkipInit(out snapshot);
             snapshot.StructSize = (uint)sizeof(UgevrIl2CppDepthGlobalSnapshotNative);
             snapshot.AbiVersion = ExpectedAbiVersion;
-            if (!TryEnterCall(false, out Il2CppDepthTextureClient prev, out UgevrIl2CppDepthStatus reject)) return reject;
             try
             {
+                UgevrIl2CppDepthStatus st;
                 fixed (UgevrIl2CppDepthGlobalSnapshotNative* p = &snapshot)
                 {
-                    return (UgevrIl2CppDepthStatus)fnQueryGlobalTextures(p);
+                    st = (UgevrIl2CppDepthStatus)fnQueryGlobalTextures(p);
                 }
+                if (st != UgevrIl2CppDepthStatus.Ok)
+                {
+                    snapshot = default;
+                    snapshot.StructSize = (uint)sizeof(UgevrIl2CppDepthGlobalSnapshotNative);
+                    snapshot.AbiVersion = ExpectedAbiVersion;
+                }
+                return st;
             }
             finally
             {
