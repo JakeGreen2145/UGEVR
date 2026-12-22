@@ -390,5 +390,105 @@ static class SrpDynamicResolutionGuardChecks
                     "Host double-throw preserves SrpDynamicResolutionRollbackException (primary + rollback) and records DynamicResolutionRollbackFailures=1");
             }
         }
+
+        // 9g. Regression: restore failure during EndPair() teardown with an active eye preserves
+        //     the rollback exception on LastFaultException (wrapped with any EndPair primary error).
+        var endPairCam = new Camera { enabled = true, allowDynamicResolution = true };
+        bool throwEndPairRestore = false;
+        endPairCam.BeforeDynResWrite = v =>
+        {
+            if (v && throwEndPairRestore)
+            {
+                throwEndPairRestore = false;
+                throw new InvalidOperationException("Simulated EndPair restore fault");
+            }
+        };
+        using (var epHost = SrpCoordinatorRuntimeHost.CreateForTargets(envOnCfg, targets))
+        {
+            var epPair = epHost.BeginPair(1, endPairCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+            var epEye = epHost.BeginEye(0, endPairCam, 1, 80f, 4, 0UL, true, false);
+            check(epPair.Active && epEye.Active && !endPairCam.allowDynamicResolution,
+                "EndPair teardown fixture: eye active and allowDynamicResolution suppressed");
+            throwEndPairRestore = true;
+            epPair.Dispose(); // Disposes pair while eye is still active -> EndPair teardown releases dynRes scope
+            var epRbEx = epHost.LastFaultException as SrpDynamicResolutionRollbackException;
+            bool preserved = epRbEx != null
+                ? (epRbEx.RollbackException != null &&
+                   epRbEx.RollbackException.Message.IndexOf("EndPair restore fault", StringComparison.Ordinal) >= 0)
+                : (epHost.LastFaultException != null &&
+                   epHost.LastFaultException.Message.IndexOf("EndPair restore fault", StringComparison.Ordinal) >= 0);
+            check(epHost.Faulted && epHost.DynamicResolutionRollbackFailures == 1 && preserved,
+                "EndPair teardown restore failure is preserved on LastFaultException and increments DynamicResolutionRollbackFailures");
+        }
+
+        // 9h. Regression: TripFault() while an eye is active AND restore setter throws during TripFault()
+        //     wraps BOTH primary fault and rollback exception via SrpDynamicResolutionRollbackException.
+        var tfCam = new Camera { enabled = true, allowDynamicResolution = true };
+        bool throwTripFaultRestore = false;
+        tfCam.BeforeDynResWrite = v =>
+        {
+            if (v && throwTripFaultRestore)
+            {
+                throwTripFaultRestore = false;
+                throw new InvalidOperationException("Simulated TripFault restore fault");
+            }
+        };
+        var throwingShadowSink = new ThrowingRestoreShadowSink();
+        var shadowAndDynResCfg = new SrpCoordinatorConfig(true, false, false, true, true);
+        using (var tfHost = SrpCoordinatorRuntimeHost.CreateForTargets(shadowAndDynResCfg, targets))
+        {
+            using (var tfPair = tfHost.BeginPair(1, tfCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            {
+                var tfEye = tfHost.BeginEye(0, tfCam, 1, 80f, 4, 0xCAFEUL, true, false, throwingShadowSink);
+                check(tfEye.Active && !tfCam.allowDynamicResolution,
+                    "TripFault teardown fixture: eye active with throwing shadow sink and dynRes suppressed");
+                throwTripFaultRestore = true;
+                // EndEye calls scope.Dispose() -> throwingShadowSink.Restore() throws primary fault ->
+                // TripFault() runs TryReleaseActiveDynamicResolutionScope() which ALSO throws ->
+                // LastFaultException must wrap BOTH via SrpDynamicResolutionRollbackException!
+                tfEye.Dispose();
+                var tfRbEx = tfHost.LastFaultException as SrpDynamicResolutionRollbackException;
+                check(tfHost.Faulted &&
+                      tfHost.DynamicResolutionRollbackFailures == 1 &&
+                      tfRbEx != null &&
+                      tfRbEx.PrimaryException != null &&
+                      tfRbEx.RollbackException != null &&
+                      tfRbEx.PrimaryException.Message.IndexOf("shadow sink restore fault", StringComparison.Ordinal) >= 0 &&
+                      tfRbEx.RollbackException.Message.IndexOf("TripFault restore fault", StringComparison.Ordinal) >= 0,
+                    "TripFault teardown wraps both primary fault and dynRes restore exception via SrpDynamicResolutionRollbackException");
+            }
+        }
+
+        // 9i. Regression: Dispose() with an active eye whose restore setter throws preserves LastFaultException
+        var dispCam = new Camera { enabled = true, allowDynamicResolution = true };
+        bool throwDisposeRestore = false;
+        dispCam.BeforeDynResWrite = v =>
+        {
+            if (v && throwDisposeRestore)
+            {
+                throwDisposeRestore = false;
+                throw new InvalidOperationException("Simulated Dispose restore fault");
+            }
+        };
+        var dispHost = SrpCoordinatorRuntimeHost.CreateForTargets(envOnCfg, targets);
+        var dispPair = dispHost.BeginPair(1, dispCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+        var dispEye = dispHost.BeginEye(0, dispCam, 1, 80f, 4, 0UL, true, false);
+        check(dispPair.Active && dispEye.Active && !dispCam.allowDynamicResolution,
+            "Dispose teardown fixture: eye active and allowDynamicResolution suppressed");
+        throwDisposeRestore = true;
+        dispHost.Dispose();
+        check(dispHost.DynamicResolutionRollbackFailures == 1 &&
+              dispHost.LastFaultException != null &&
+              dispHost.LastFaultException.Message.IndexOf("Dispose restore fault", StringComparison.Ordinal) >= 0,
+            "Dispose teardown restore failure is preserved on LastFaultException and increments DynamicResolutionRollbackFailures");
+    }
+
+    sealed class ThrowingRestoreShadowSink : ISrpShadowCascadeSink
+    {
+        public void BeginUpdate() { }
+        public void SetShadowDistance(float shadowDistance) { }
+        public void SetCascadeCount(int cascadeCount) { }
+        public void SetCascade(int index, StereoShadowCascade cascade) { }
+        public void Restore() => throw new InvalidOperationException("Simulated shadow sink restore fault");
     }
 }

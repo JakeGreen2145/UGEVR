@@ -1056,7 +1056,9 @@ namespace Ugevr
                 catch (Exception ex) { TripFault("EndEyeShadowRestore", ex); }
                 try { scope.Dispose(); }
                 catch (Exception ex) { TripFault("EndEye", ex); }
-                ReleaseActiveDynamicResolutionScope("EndEyeDynamicResolutionRestore");
+                var dynResEx = TryReleaseActiveDynamicResolutionScope();
+                if (dynResEx != null)
+                    TripFault("EndEyeDynamicResolutionRestore", dynResEx);
             }
             finally
             {
@@ -1070,7 +1072,14 @@ namespace Ugevr
             disposed = true;
             pairActive = false;
             lastCommittedCullToken = 0UL;
-            ReleaseActiveDynamicResolutionScope(null);
+            var dynResEx = TryReleaseActiveDynamicResolutionScope();
+            if (dynResEx != null)
+            {
+                LastFaultException = LastFaultException != null
+                    ? new SrpDynamicResolutionRollbackException(LastFaultException, dynResEx)
+                    : dynResEx;
+                LastFaultMessage = "DisposeDynamicResolutionRestore: " + LastFaultException.Message;
+            }
             ReleaseActiveCullCapture();
             ReleaseActiveShadowCapture();
             if (ownsShadowMapHandoff && hostShadowMapHandoff != null)
@@ -1130,7 +1139,7 @@ namespace Ugevr
             if (!pairActive || generation != pairGeneration) return;
             pairActive = false;
             lastCommittedCullToken = 0UL;
-            ReleaseActiveDynamicResolutionScope(null);
+            var dynResEx = TryReleaseActiveDynamicResolutionScope();
             ReleaseActiveCullCapture();
             ReleaseActiveShadowCapture();
             try
@@ -1140,24 +1149,27 @@ namespace Ugevr
             }
             catch (Exception ex)
             {
-                TripFault("EndPair", ex);
+                TripFault("EndPair", dynResEx != null ? new SrpDynamicResolutionRollbackException(ex, dynResEx) : ex);
+                return;
             }
+            if (dynResEx != null)
+                TripFault("EndPairDynamicResolutionRestore", dynResEx);
         }
 
-        void ReleaseActiveDynamicResolutionScope(string faultStage)
+        Exception TryReleaseActiveDynamicResolutionScope()
         {
-            if (!activeDynamicResolutionScope.Active) return;
+            if (!activeDynamicResolutionScope.Active) return null;
             var scope = activeDynamicResolutionScope;
             activeDynamicResolutionScope = default(SrpDynamicResolutionGuard.Scope);
             try
             {
                 scope.Dispose();
+                return null;
             }
             catch (Exception ex)
             {
                 ++hostDynamicResolutionRollbackFailures;
-                if (faultStage != null)
-                    TripFault(faultStage, ex);
+                return ex;
             }
         }
 
@@ -1422,7 +1434,10 @@ namespace Ugevr
             pairActive = false;
             eyeLeaseActive = false;
             lastCommittedCullToken = 0UL;
-            ReleaseActiveDynamicResolutionScope(null);
+            var dynResRollbackEx = TryReleaseActiveDynamicResolutionScope();
+            var effectiveEx = dynResRollbackEx != null
+                ? (ex != null ? new SrpDynamicResolutionRollbackException(ex, dynResRollbackEx) : dynResRollbackEx)
+                : ex;
             ReleaseActiveCullCapture();
             ReleaseActiveShadowCapture();
             if (ownsShadowMapHandoff && hostShadowMapHandoff != null)
@@ -1439,14 +1454,14 @@ namespace Ugevr
             if (cameraStackClassifier != null)
                 cameraStackClassifier.ClearCache();
             lastLegacyPostProcessScan = default(SrpLegacyPostProcessScanSummary);
-            LastFaultException = ex;
-            LastFaultMessage = stage + ": " + ex.Message;
+            LastFaultException = effectiveEx;
+            LastFaultMessage = stage + ": " + effectiveEx.Message;
             try { coordinator.Dispose(); }
             catch { }
             var log = logWarning;
             if (log != null)
             {
-                try { log("SRP_COORDINATOR_FAIL_CLOSED stage=" + stage + " error=" + ex.Message); }
+                try { log("SRP_COORDINATOR_FAIL_CLOSED stage=" + stage + " error=" + effectiveEx.Message); }
                 catch { }
             }
         }
