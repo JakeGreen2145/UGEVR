@@ -353,6 +353,7 @@ public partial class Injector : BaseUnityPlugin
             msg => Logger.LogInfo(msg),
             msg => Logger.LogWarning(msg));
         nativeInputHost.Start();
+        AttachComfortController("openvr");
         if (system != null)
         {
             AttachWeaponMountController("openvr");
@@ -375,6 +376,28 @@ public partial class Injector : BaseUnityPlugin
     internal bool SetStandingMode(bool standing)
     {
         return nativeInputHost != null && nativeInputHost.Active && nativeInputHost.SetStandingMode(standing);
+    }
+
+    internal bool ComfortEnabled
+    {
+        get { return nativeInputHost != null && nativeInputHost.Active && nativeInputHost.ComfortEnabled; }
+    }
+
+    internal NativeInputComfortOutput LastComfortOutput
+    {
+        get { return ComfortEnabled ? nativeInputHost.LastComfortOutput : default(NativeInputComfortOutput); }
+    }
+
+    void AttachComfortController(string route)
+    {
+        if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.ComfortController != null) return;
+        if (!NativeInputLocomotionComfortController.IsEnvOptInEnabled()) return;
+        NativeInputComfortWiring.TryAttachComfortController(
+            nativeInputHost,
+            true,
+            route,
+            msg => Logger.LogInfo(msg),
+            msg => Logger.LogWarning(msg));
     }
 
     void AttachWeaponMountController(string route)
