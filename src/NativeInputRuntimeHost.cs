@@ -794,20 +794,17 @@ namespace Ugevr
 
         private void ResetPointerRayPreservingTerminalRelease()
         {
-            if (pointerRayRouter == null)
+            bool hadPendingRelease = lastPointerRayState.JustReleased;
+            NativeInputMountHand priorHand = lastPointerRayState.Hand;
+            NativeInputPointerRayState resetState = pointerRayRouter != null
+                ? pointerRayRouter.Reset()
+                : default(NativeInputPointerRayState);
+            if (!resetState.JustReleased && hadPendingRelease)
             {
-                if (!lastPointerRayState.JustReleased)
-                {
-                    lastPointerRayState = default(NativeInputPointerRayState);
-                }
-                return;
+                resetState.Hand = priorHand;
+                resetState.JustReleased = true;
             }
-
-            NativeInputPointerRayState resetState = pointerRayRouter.Reset();
-            if (resetState.JustReleased || !lastPointerRayState.JustReleased)
-            {
-                lastPointerRayState = resetState;
-            }
+            lastPointerRayState = resetState;
         }
 
         public void Shutdown(string reason)

@@ -247,5 +247,30 @@ static class NativeInputRuntimeHostPointerRayChecks
         assert(!retryHost.Active && !retryFinal.Valid && !retryFinal.Pressed && retryFinal.JustReleased &&
             !retryRouter.IsPressed && retryDiag.ReleaseTransitions == 1,
             "Press -> Disable -> Dispose -> TryShutdown retry must preserve terminal JustReleased with single release transition");
+
+        // 6. Press -> normal release during Tick() -> Shutdown() must NOT leave Valid=true ray published,
+        // while preserving JustReleased and Hand on the invalid terminal state.
+        var normalRelHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource, null, sixDof, null, null);
+        assert(normalRelHost.Start() && normalRelHost.Active, "Normal-release host starts cleanly");
+        var normalRelRouter = new NativeInputPointerRayRouter(true, ptrCfg);
+        assert(normalRelHost.AttachPointerRayRouter(normalRelRouter), "Attach pointer ray on normal-release host");
+        ctrlSource.RightTrigger = 0.90f;
+        normalRelHost.Tick(0.011f, true, NativeInputSixDofFlags.None);
+        assert(normalRelHost.LastPointerRayState.Valid && normalRelHost.LastPointerRayState.Pressed,
+            "Precondition: pressed on normal-release host");
+        ctrlSource.RightTrigger = 0.20f;
+        normalRelHost.Tick(0.011f, true, NativeInputSixDofFlags.None);
+        assert(normalRelHost.LastPointerRayState.Valid && !normalRelHost.LastPointerRayState.Pressed &&
+            normalRelHost.LastPointerRayState.JustReleased,
+            "Precondition: normal Tick() emitted Valid=true with JustReleased=true");
+        normalRelHost.Shutdown("after_normal_release");
+        var termState = normalRelHost.LastPointerRayState;
+        assert(!normalRelHost.Active && !termState.Valid && !termState.Pressed && !termState.JustPressed &&
+            termState.JustReleased && termState.Hand == NativeInputMountHand.Right &&
+            termState.Origin.X == 0.0f && termState.Origin.Y == 0.0f && termState.Origin.Z == 0.0f &&
+            termState.Direction.X == 0.0f && termState.Direction.Y == 0.0f && termState.Direction.Z == 0.0f &&
+            termState.TriggerValue == 0.0f && termState.MaxDistanceMeters == 0.0f &&
+            normalRelRouter.ReadDiagnostics().ReleaseTransitions == 1,
+            "Shutdown after normal release must publish invalid zeroed terminal ray while preserving JustReleased and Hand");
     }
 }
