@@ -288,6 +288,132 @@ static class SrpVrsFoveationPolicyBridgeChecks
             "Re-enabling from Disabled -> Subtle resumes PrepareEye() at Preset=1");
 
         check(vrsHost.TryShutdown("test_complete"), "Production VRS host shut down cleanly");
+
+        // 10. COM device lifetime regression: caller releases its own ID3D12Device reference after
+        //     TryStart() so only the native bridge holds refCount=1; preset transition must AddRef
+        //     before Shutdown() and Release on exit (keeping device alive & balanced on both success and failure).
+        int deviceRefCount = 1; // caller's initial reference
+        bool deviceDestroyed = false;
+        Func<IntPtr, int> addRef = _ =>
+        {
+            if (deviceDestroyed || deviceRefCount <= 0)
+                throw new InvalidOperationException("AddRef called on destroyed/dangling ID3D12Device");
+            return ++deviceRefCount;
+        };
+        Func<IntPtr, int> release = _ =>
+        {
+            --deviceRefCount;
+            if (deviceRefCount <= 0)
+                deviceDestroyed = true;
+            return deviceRefCount;
+        };
+
+        var comTransport = new ComTrackedVrsTransport(addRef, release, () => deviceDestroyed);
+        var comHost = D3D12FoveatedVrsRuntimeHost.TryStart(true, prereqs, comTransport, null, null, addRef, release);
+        check(comHost != null && comHost.Active && deviceRefCount == 2 && !deviceDestroyed,
+            "COM-tracked VRS host acquired native device ref (refCount=2)");
+
+        // Caller releases its own reference after startup -> ONLY native bridge holds refCount=1
+        release(prereqs.D3D12Device);
+        check(deviceRefCount == 1 && !deviceDestroyed,
+            "Caller released its device ref; only native VRS uploader holds refCount=1");
+
+        var comBridge = SrpVrsFoveationPolicyBridge.CreateForUnity(envOnCfg, comHost);
+        check(comBridge.ApplyDecision(ref balancedDec) &&
+              !deviceDestroyed &&
+              deviceRefCount == 1 &&
+              comTransport.ActivePreset == 2u &&
+              comHost.PrepareEye(new IntPtr(0x5678), ref eyeInput) &&
+              comTransport.LastPreparedPreset == 2u,
+            "Preset transition holds COM AddRef lease across Shutdown->Initialize when caller ref was already released");
+
+        // Failure path balance check: Initialize fails during transition -> device Release is still balanced (refCount drops cleanly to 0)
+        comTransport.FailNextInitialize = true;
+        check(!comBridge.ApplyDecision(ref aggressiveDec) &&
+              !comHost.Active &&
+              deviceRefCount == 0 &&
+              deviceDestroyed,
+            "Failed re-initialization during preset transition still balances COM Release cleanly (refCount=0)");
+    }
+
+    sealed class ComTrackedVrsTransport : ID3D12FoveatedVrsAbiTransport
+    {
+        readonly Func<IntPtr, int> addRef;
+        readonly Func<IntPtr, int> release;
+        readonly Func<bool> isDestroyed;
+        IntPtr heldDevice;
+        public uint ActivePreset;
+        public uint LastPreparedPreset;
+        public bool FailNextInitialize;
+        public bool Initialized;
+
+        public ComTrackedVrsTransport(Func<IntPtr, int> addRef, Func<IntPtr, int> release, Func<bool> isDestroyed)
+        {
+            this.addRef = addRef;
+            this.release = release;
+            this.isDestroyed = isDestroyed;
+        }
+
+        public uint GetAbiVersion() => D3D12FoveatedVrsBridge.AbiVersion;
+
+        public int Initialize(IntPtr d3d12Device, ref D3D12VrsInitConfig config)
+        {
+            if (isDestroyed())
+                throw new InvalidOperationException("Dangling ID3D12Device passed to Initialize()");
+            if (FailNextInitialize)
+            {
+                FailNextInitialize = false;
+                return D3D12FoveatedVrsBridge.StatusFailed;
+            }
+            addRef(d3d12Device);
+            heldDevice = d3d12Device;
+            ActivePreset = config.Preset;
+            Initialized = true;
+            return D3D12FoveatedVrsBridge.StatusOk;
+        }
+
+        public int PrepareEye(IntPtr d3d12CmdList, ref D3D12VrsPrepareEyeInput input)
+        {
+            if (!Initialized || isDestroyed()) return D3D12FoveatedVrsBridge.StatusNotActive;
+            LastPreparedPreset = ActivePreset;
+            return D3D12FoveatedVrsBridge.StatusOk;
+        }
+
+        public int BindEye(IntPtr d3d12CmdList5, uint eyeIndex, uint passKind, ulong drawCompletionFenceValue)
+        {
+            return Initialized && !isDestroyed() ? D3D12FoveatedVrsBridge.StatusOk : D3D12FoveatedVrsBridge.StatusNotActive;
+        }
+
+        public int NotifyCompletedFence(ulong completedFenceValue, out ulong remainingInFlight)
+        {
+            remainingInFlight = 0UL;
+            return D3D12FoveatedVrsBridge.StatusOk;
+        }
+
+        public int DiscardPendingEyeUpload(uint eyeIndex) => D3D12FoveatedVrsBridge.StatusOk;
+        public int InvalidateEye(uint eyeIndex) => Initialized ? D3D12FoveatedVrsBridge.StatusOk : D3D12FoveatedVrsBridge.StatusNotActive;
+
+        public int Shutdown(ulong completedFenceValue)
+        {
+            if (Initialized)
+            {
+                Initialized = false;
+                IntPtr dev = heldDevice;
+                heldDevice = IntPtr.Zero;
+                release(dev);
+            }
+            return D3D12FoveatedVrsBridge.StatusOk;
+        }
+
+        public int ReadDiagnostics(ref D3D12VrsDiagnostics outDiagnostics)
+        {
+            outDiagnostics.Preset = ActivePreset;
+            outDiagnostics.Active = Initialized ? 1u : 0u;
+            outDiagnostics.Tier2Supported = 1u;
+            outDiagnostics.TileSize = 16u;
+            outDiagnostics.InFlightResources = 0UL;
+            return D3D12FoveatedVrsBridge.StatusOk;
+        }
     }
 
     sealed class ProductionVrsTransport : ID3D12FoveatedVrsAbiTransport
