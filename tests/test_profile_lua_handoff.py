@@ -3,6 +3,7 @@ import base64
 import hashlib
 import os
 from pathlib import Path
+import re
 import subprocess
 from threading import Timer
 import unittest
@@ -73,6 +74,63 @@ class LuaHandoff(unittest.TestCase):
         failed = self.issue()["request_id"]
         self.assertIn("Synthetic callback refused", self.consume(failed, success=False, mode="fail"))
         self.consume(failed, success=False)
+
+    def frontend_request(self):
+        return list(map(str, ["dotnet", packages.FRONTEND, "request-lua-component",
+                              "--storage-root", self.root, "--game-id", self.game, *self.args,
+                              "--profile-id", self.profile, "--host-id", self.host]))
+
+    def test_frontend_issues_only_after_exact_confirmation_and_receiver_spends_request(self):
+        self.fixture()
+        command = self.frontend_request()
+        def request(reply):
+            return subprocess.run(command, input=reply, capture_output=True, text=True, timeout=20)
+
+        unselected = request("ISSUE LUA REQUEST\n")
+        self.assertEqual(unselected.returncode, 2, unselected.stdout + unselected.stderr)
+        self.assertIn("selection is absent", unselected.stdout + unselected.stderr)
+        self.select_current()
+        cancelled = request("")
+        self.assertEqual(cancelled.returncode, 0, cancelled.stdout + cancelled.stderr)
+        self.assertIn("Lua request cancelled.", cancelled.stdout)
+        raw = self.script.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        for value in (self.host, self.build, self.profile, str(self.archive), digest,
+                      hashlib.sha256(self.archive.read_bytes()).hexdigest()):
+            self.assertIn(value, cancelled.stdout)
+        self.assertFalse((self.game_dir / "lua-requests").exists())
+
+        issued = request("ISSUE LUA REQUEST\n")
+        self.assertEqual(issued.returncode, 0, issued.stdout + issued.stderr)
+        match = re.search(r"^Request ID: ([a-f0-9]{64})$", issued.stdout, re.MULTILINE)
+        self.assertIsNotNone(match, issued.stdout)
+        request_id = match[1]
+        self.assertEqual(self.consume(request_id).strip(),
+                         "received " + digest + " " + base64.b64encode(raw).decode())
+        self.consume(request_id, success=False)
+
+    def test_frontend_refuses_revocation_between_display_and_confirmation(self):
+        self.fixture()
+        self.select_current()
+        with subprocess.Popen(self.frontend_request(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True) as pending:
+            deadline = Timer(20, pending.kill)
+            deadline.start()
+            try:
+                displayed = []
+                for row in pending.stdout:
+                    displayed.append(row)
+                    if row.startswith("Type ISSUE LUA REQUEST"):
+                        break
+                self.assertTrue(displayed and displayed[-1].startswith("Type ISSUE LUA REQUEST"), displayed)
+                self.revoke()
+                remainder, _ = pending.communicate("ISSUE LUA REQUEST\n", timeout=15)
+                self.assertEqual(pending.returncode, 2, remainder)
+                self.assertIn("revoked", remainder)
+                self.assertNotIn("Request ID:", remainder)
+            finally:
+                deadline.cancel()
+        self.assertFalse((self.game_dir / "lua-requests").exists())
 
     def test_requests_fail_closed_on_scope_and_revision_changes(self):
         self.fixture()

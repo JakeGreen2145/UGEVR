@@ -132,6 +132,59 @@ internal static partial class Program
         return 0;
     }
 
+    static async Task<int> RequestLuaComponent(string[] arguments)
+    {
+        var options = new Options(arguments);
+        options.Allow("archive", "game-id", "storage-root", "build-sha256", "profile-id", "host-id");
+        var archive = ComponentScopePath(options, "archive");
+        var store = ComponentScopePath(options, "storage-root");
+        var game = options.Required("game-id");
+        var build = options.Required("build-sha256");
+        var profile = options.Required("profile-id");
+        var host = options.Required("host-id");
+        string[] scope = ["--archive", archive, "--storage-root", store, "--game-id", game,
+            "--build-sha256", build, "--profile-id", profile, "--host-id", host];
+        var (code, text) = await Query(["profile", "inspect-lua-request", .. scope]);
+        var review = FlatYaml.Parse(text);
+        if (code != 0) throw new IOException(review.GetValueOrDefault("error", "Lua request review failed."));
+        if (review["schema_version"] != "1" || review["operation"] != "inspect-lua-request" ||
+            review["runtime_applied"] != "false" || review["publisher_trust"] != "unverified" ||
+            review["archive_path"] != archive || review["game_id"] != game || review["build_sha256"] != build ||
+            review["profile_id"] != profile || review["host_id"] != host || review.ContainsKey("request_id") ||
+            !ProfileStore.ValidHash(review["package_sha256"]) || !ProfileStore.ValidHash(review["lua_sha256"]) ||
+            !ProfileStore.ValidHash(review["plan_sha256"]))
+            throw new FormatException("Unexpected Lua request review.");
+
+        preferences.Field("Archive", archive);
+        preferences.Field("Store", store);
+        preferences.Field("Game", Display(game));
+        preferences.Field("Build", build);
+        preferences.Field("Shared profile", profile);
+        preferences.Field("Host ID", host);
+        preferences.Field("Package SHA-256", review["package_sha256"]);
+        preferences.Field("Lua component", Display($"{review["lua_path"]} ({review["lua_bytes"]} bytes, SHA-256 {review["lua_sha256"]})"));
+        Console.WriteLine("Publisher trust is unverified. The approved host must separately accept the exact Lua bytes.");
+        Console.WriteLine("Issuing a request replaces any outstanding request for this host in this game store.");
+        const string confirmation = "ISSUE LUA REQUEST";
+        Console.WriteLine($"Type {confirmation} to issue one request for the displayed host.");
+        if (Console.ReadLine() != confirmation)
+        {
+            Console.WriteLine("Lua request cancelled.");
+            return 0;
+        }
+        var (exit, result) = await Query(["profile", "issue-lua-request", .. scope,
+            "--expected-plan", review["plan_sha256"]]);
+        var receipt = FlatYaml.Parse(result);
+        if (exit != 0) throw new IOException(receipt.GetValueOrDefault("error", "Lua request issuance failed."));
+        if (receipt["operation"] != "issue-lua-request" ||
+            review.Any(pair => pair.Key != "operation" && receipt.GetValueOrDefault(pair.Key) != pair.Value) ||
+            !ProfileStore.ValidHash(receipt["request_id"]))
+            throw new IOException("Unexpected Lua request receipt.");
+        Console.WriteLine("Give the request ID to the approved host through its manual approval prompt.");
+        Console.WriteLine($"Request ID: {receipt["request_id"]}");
+        return 0;
+    }
+
     static void ShowComponentScope(string archive, string store, string game)
     {
         preferences.Field("Archive path", "\"" + archive + "\"");
