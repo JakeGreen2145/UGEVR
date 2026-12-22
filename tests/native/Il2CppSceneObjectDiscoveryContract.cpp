@@ -93,7 +93,7 @@ int RunAbiSuite(const char* dllName, Il2CppSceneAbiMode expectedAbi) {
             suiteRc = 5; goto cleanup;
         }
 
-        // --- 1. Baseline poll -> gen 1, changed=true, metadata populated ---
+        // --- 1. Baseline poll -> gen 1, changed=true, metadata populated (active scene deduplicated: 1 name call) ---
         Il2CppSceneSnapshot snap{};
         if (scene.Poll(&snap) != Il2CppSceneStatus::Ok ||
             snap.sceneGeneration != 1u || !snap.changed ||
@@ -102,11 +102,13 @@ int RunAbiSuite(const char* dllName, Il2CppSceneAbiMode expectedAbi) {
             snap.enumeratedCount != 1u || snap.truncated ||
             std::strcmp(snap.activeSceneName, "MainMenu") != 0 ||
             std::strcmp(snap.activeScenePath, "Assets/Scenes/MainMenu.unity") != 0 ||
-            std::strcmp(snap.scenes[0].name, "MainMenu") != 0) {
+            std::strcmp(snap.scenes[0].name, "MainMenu") != 0 ||
+            snap.scenes[0].rootCount != 12 ||
+            mock.nameQueryCalls() != 1u) {
             suiteRc = 10; goto cleanup;
         }
 
-        // --- 2. Steady-state 1,000-frame 0-alloc AND 0-name-icall fast path ---
+        // --- 2. Steady-state 1,000-frame 0-alloc, 0-name-icall, deduplicated GetIsLoaded (4 icalls/frame) ---
         g_allocationCount.store(0u, std::memory_order_relaxed);
         g_trackAllocations.store(true, std::memory_order_release);
         int* probe = new int(29);
@@ -115,23 +117,28 @@ int RunAbiSuite(const char* dllName, Il2CppSceneAbiMode expectedAbi) {
         if (g_allocationCount.load(std::memory_order_acquire) == 0u) { suiteRc = 12; goto cleanup; }
 
         const uint32_t nameCallsBefore = mock.nameQueryCalls();
+        const uint32_t totalCallsBefore = mock.totalIcallCalls();
         g_allocationCount.store(0u, std::memory_order_relaxed);
         g_trackAllocations.store(true, std::memory_order_release);
         for (int frame = 0; frame < 1000; ++frame) {
             Il2CppSceneSnapshot steady{};
+            steady.scenes[1].handle = 999; // Verify dirty caller buffer is cleanly overwritten.
             if (scene.Poll(&steady) != Il2CppSceneStatus::Ok ||
                 steady.sceneGeneration != 1u || steady.changed ||
-                steady.activeSceneHandle != 100) {
+                steady.activeSceneHandle != 100 ||
+                steady.scenes[1].handle != 0) {
                 g_trackAllocations.store(false, std::memory_order_release);
                 suiteRc = 13; goto cleanup;
             }
         }
         g_trackAllocations.store(false, std::memory_order_release);
         if (g_allocationCount.load(std::memory_order_acquire) != 0u ||
-            mock.nameQueryCalls() != nameCallsBefore) {
-            std::fprintf(stderr, "%s 1000-frame steady-state failed (allocs=%llu, nameCalls=%u->%u)\n",
+            mock.nameQueryCalls() != nameCallsBefore ||
+            (mock.totalIcallCalls() - totalCallsBefore) != 4000u) {
+            std::fprintf(stderr, "%s 1000-frame steady-state failed (allocs=%llu, nameCalls=%u->%u, icalls=%u)\n",
                          dllName, static_cast<unsigned long long>(g_allocationCount.load()),
-                         nameCallsBefore, mock.nameQueryCalls());
+                         nameCallsBefore, mock.nameQueryCalls(),
+                         mock.totalIcallCalls() - totalCallsBefore);
             suiteRc = 14; goto cleanup;
         }
 
@@ -187,18 +194,25 @@ int RunAbiSuite(const char* dllName, Il2CppSceneAbiMode expectedAbi) {
             }
         }
 
-        // --- 8. SEH fault protection & negative sceneCount rejection ---
+        // --- 8. SEH fault protection & negative sceneCount rejection (zeroes dirty outSnapshot) ---
         mock.setFlags(kFaultOnActiveScene);
-        if (scene.Poll(&snap) != Il2CppSceneStatus::Fault || scene.Diagnostics().sehFaults != 1ull) {
+        snap.activeSceneHandle = 777;
+        if (scene.Poll(&snap) != Il2CppSceneStatus::Fault ||
+            snap.activeSceneHandle != 0 ||
+            scene.Diagnostics().sehFaults != 1ull) {
             suiteRc = 30; goto cleanup;
         }
         mock.setFlags(kReturnNegativeCount);
-        if (scene.Poll(&snap) != Il2CppSceneStatus::InvalidValue) {
+        snap.activeSceneHandle = 777;
+        if (scene.Poll(&snap) != Il2CppSceneStatus::InvalidValue || snap.activeSceneHandle != 0) {
             suiteRc = 31; goto cleanup;
         }
         mock.setFlags(kFaultOnGetName);
         mock.loadSingleScene(300, L"FaultScene", L"Assets/Scenes/FaultScene.unity", 5);
-        if (scene.Poll(&snap) != Il2CppSceneStatus::Fault || scene.Diagnostics().sehFaults != 2ull) {
+        snap.activeSceneHandle = 777;
+        if (scene.Poll(&snap) != Il2CppSceneStatus::Fault ||
+            snap.activeSceneHandle != 0 ||
+            scene.Diagnostics().sehFaults != 2ull) {
             suiteRc = 32; goto cleanup;
         }
         mock.setFlags(0u);
