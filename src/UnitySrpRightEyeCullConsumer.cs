@@ -270,11 +270,12 @@ namespace Ugevr
                 var tryGetParamsStereo = cameraType.GetMethod(
                     "TryGetCullingParameters", pubInst, null, new[] { typeof(bool), refParamsType }, null);
 
-                // Fail-closed: require both Unity's SRP culling APIs AND real bind/restore callbacks
-                // proving Right-eye rendering actually consumes the captured CullingResults.
+                // Fail-closed: require Unity's SRP culling APIs AND real capture/bind/restore callbacks
+                // proving Left-eye CullingResults are actually captured and consumed on Right eye.
                 valid = cullMethod != null &&
                         cullMethod.ReturnType == cullingResultsType &&
                         (tryGetParamsSingle != null || tryGetParamsStereo != null) &&
+                        captureCallback != null &&
                         bindCallback != null &&
                         restoreCallback != null;
             }
@@ -286,7 +287,9 @@ namespace Ugevr
 
         public bool TryCaptureLeftEyeCull(ulong cullToken, int cullingMask, ref object capturedHandle)
         {
-            if (!valid || cullToken == 0UL) return false;
+            if (!valid || cullToken == 0UL || captureCallback == null) return false;
+            object payload = captureCallback(cullToken, cullingMask);
+            if (payload == null) return false;
             var slot = capturedHandle as CullHandleSlot;
             if (slot == null)
             {
@@ -295,8 +298,8 @@ namespace Ugevr
             }
             slot.Token = cullToken;
             slot.CullingMask = cullingMask;
-            slot.Payload = captureCallback != null ? captureCallback(cullToken, cullingMask) : slot;
-            return slot.Payload != null;
+            slot.Payload = payload;
+            return true;
         }
 
         public bool TryBindRightEyeCull(ulong cullToken, object capturedHandle)

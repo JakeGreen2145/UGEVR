@@ -79,7 +79,9 @@ static class SrpRightEyeCullConsumerChecks
 
     sealed class MockUniversalRenderPipelineAsset { }
 
+#pragma warning disable 0649
     struct MockScriptableCullingParameters { public int Flags; }
+#pragma warning restore 0649
     struct MockCullingResults { public int Id; }
     struct MockScriptableRenderContext
     {
@@ -266,17 +268,18 @@ static class SrpRightEyeCullConsumerChecks
 
             bool rightEyeBoundFlag = false;
             int restoreCallbacks = 0;
+            object sharedCapturedCullPayload = new object();
             var prodCullBridge = new UnitySrpCullResultsBridge(
                 typeof(MockScriptableRenderContext),
                 typeof(MockCullingResults),
                 typeof(MockScriptableCullingParameters),
                 typeof(MockSrpCamera),
-                null,
-                (tok, payload) => { rightEyeBoundFlag = true; return true; },
+                (tok, mask) => sharedCapturedCullPayload,
+                (tok, payload) => { rightEyeBoundFlag = ReferenceEquals(payload, sharedCapturedCullPayload); return rightEyeBoundFlag; },
                 () => { rightEyeBoundFlag = false; ++restoreCallbacks; });
-            check(prodCullBridge.IsValid, "UnitySrpCullResultsBridge bound mock SRP culling APIs and callbacks cleanly");
+            check(prodCullBridge.IsValid, "UnitySrpCullResultsBridge bound mock SRP culling APIs and capture/bind/restore callbacks cleanly");
 
-            using (var disabledHost = SrpCoordinatorRuntimeHost.CreateForUnity(disabledCfg, null, null, 120, prodCullBridge))
+            using (var disabledHost = SrpCoordinatorRuntimeHost.CreateForUnity(disabledCfg, null, null, 120, null, null, prodCullBridge))
             {
                 check(disabledHost != null && disabledHost.RightEyeCullConsumer == null && !disabledHost.HasActiveCullReuse,
                     "CreateForUnity() leaves RightEyeCullConsumer null when EnableCullReuse is false");
@@ -316,9 +319,10 @@ static class SrpRightEyeCullConsumerChecks
             // 5. Fail-closed checks for UnitySrpCullResultsBridge & CreateForUnity():
             //    - Missing SRP APIs -> IsValid == false
             //    - Missing bind/restore callbacks -> IsValid == false (never fakes SharedCullHits)
+            //    - Missing captureCallback (even with bind & restore callbacks present) -> IsValid == false!
             var missingApiBridge = new UnitySrpCullResultsBridge(
                 typeof(object), typeof(object), typeof(object), typeof(object),
-                null, (t, p) => true, () => { });
+                (t, m) => sharedCapturedCullPayload, (t, p) => true, () => { });
             check(!missingApiBridge.IsValid, "UnitySrpCullResultsBridge fails closed when SRP culling APIs are absent");
 
             var noCallbackBridge = new UnitySrpCullResultsBridge(
@@ -328,16 +332,44 @@ static class SrpRightEyeCullConsumerChecks
                 typeof(MockSrpCamera));
             check(!noCallbackBridge.IsValid, "UnitySrpCullResultsBridge fails closed when bind/restore callbacks are absent");
 
+            var noCaptureBridge = new UnitySrpCullResultsBridge(
+                typeof(MockScriptableRenderContext),
+                typeof(MockCullingResults),
+                typeof(MockScriptableCullingParameters),
+                typeof(MockSrpCamera),
+                null,
+                (t, p) => true,
+                () => { });
+            check(!noCaptureBridge.IsValid,
+                "UnitySrpCullResultsBridge fails closed when captureCallback is null even if bind/restore callbacks exist");
+
             var optInCfg = SrpCoordinatorConfig.Resolve(
                 true, false, false, false,
                 name => name == SrpCoordinatorConfig.EnvCullReuseAlias ? "1" : null);
             check(optInCfg.EnableCullReuse && optInCfg.SharedStereoCulling,
                 "UGEVR_SRP_CULL_REUSE=1 enables EnableCullReuse");
 
-            using (var unbackedHost = SrpCoordinatorRuntimeHost.CreateForUnity(optInCfg, null, null, 120, noCallbackBridge))
+            using (var unbackedHost = SrpCoordinatorRuntimeHost.CreateForUnity(optInCfg, null, null, 120, null, null, noCaptureBridge))
             {
                 check(unbackedHost != null && unbackedHost.RightEyeCullConsumer == null && !unbackedHost.HasActiveCullReuse,
-                    "CreateForUnity() fails closed (RightEyeCullConsumer == null) when bridge is not valid");
+                    "CreateForUnity() fails closed (RightEyeCullConsumer == null) when captureCallback is missing");
+                using (var p = unbackedHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var l = unbackedHost.BeginEye(0, cam, 1, 80f, 4, 0UL, true, true))
+                        l.CommitLeftEyeIfAuthorized();
+                    using (var r = unbackedHost.BeginEye(1, cam, 1, 80f, 4, 0UL, true, true))
+                    {
+                        check(!unbackedHost.HasActiveCullReuse,
+                            "Missing captureCallback never claims HasActiveCullReuse");
+                    }
+                }
+                SrpCoordinatorDiagnostics noCapDiag;
+                check(unbackedHost.TryReadDiagnostics(out noCapDiag) &&
+                      noCapDiag.CullHandoffsCaptured == 0 &&
+                      noCapDiag.CullHandoffsApplied == 0 &&
+                      noCapDiag.SharedCullHits == 0 &&
+                      !noCapDiag.HasActiveCullReuse,
+                    "Bind/restore callbacks without captureCallback leave CullHandoffsCaptured/Applied/SharedCullHits at 0 and HasActiveCullReuse false");
             }
 
             // 6. Opt-in CreateForUnity() with valid UnitySrpCullResultsBridge:
@@ -345,7 +377,7 @@ static class SrpRightEyeCullConsumerChecks
             //    EndEye restores cleanly, and 1,000 steady-state pairs allocate 0 B (using a 0-alloc culling sink check).
             restoreCallbacks = 0;
             rightEyeBoundFlag = false;
-            using (var prodHost = SrpCoordinatorRuntimeHost.CreateForUnity(optInCfg, null, null, 120, prodCullBridge))
+            using (var prodHost = SrpCoordinatorRuntimeHost.CreateForUnity(optInCfg, null, null, 120, null, null, prodCullBridge))
             {
                 check(prodHost != null && prodHost.RightEyeCullConsumer != null && prodHost.RightEyeCullConsumer.IsReady,
                     "CreateForUnity() activates production UnitySrpRightEyeCullConsumer when EnableCullReuse is true");
@@ -407,11 +439,11 @@ static class SrpRightEyeCullConsumerChecks
                 typeof(MockCullingResults),
                 typeof(MockScriptableCullingParameters),
                 typeof(MockSrpCamera),
-                null,
+                (tok, mask) => sharedCapturedCullPayload,
                 (tok, payload) => { failBound = true; return false; },
                 () => { failBound = false; ++failRestores; });
 
-            using (var failHost = SrpCoordinatorRuntimeHost.CreateForUnity(optInCfg, null, null, 120, failProdBridge))
+            using (var failHost = SrpCoordinatorRuntimeHost.CreateForUnity(optInCfg, null, null, 120, null, null, failProdBridge))
             {
                 using (var p = failHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
                 {
