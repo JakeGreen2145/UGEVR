@@ -27,4 +27,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Native build failed' }
     & $buildTools.Compiler /nologo /LD /EHsc /std:c++17 /W4 /WX /MD /O2 'src\D3D11DepthMotionCapture.cpp' 'src\D3D11DepthMotionSubmitBridge.cpp' 'src\D3D12DepthMotionCapture.cpp' 'src\D3D12DepthMotionSubmitBridge.cpp' 'src\OpenXrDepthSpaceWarpHandoff.cpp' 'src\OpenXrDepthMotionCoordinator.cpp' 'src\OpenXrDepthMotionSessionProvider.cpp' 'src\OpenXrDepthMotionAbi.cpp' d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib /Febuild\UgevrOpenXrDepthMotion.dll /Fobuild/ /link @linkFlags
     if ($LASTEXITCODE -ne 0) { throw 'OpenXR depth/motion native build failed' }
+    & $buildTools.Compiler /nologo /LD /EHsc /std:c++17 /W4 /WX /MD /O2 'src\FoveatedShadingRateImage.cpp' 'src\D3D12ShadingRateImageUploader.cpp' 'src\D3D12FoveatedVrsBridge.cpp' 'src\D3D12FoveatedVrsAbi.cpp' d3d12.lib dxgi.lib /Febuild\UgevrD3D12FoveatedVrs.dll /Fobuild/ /link @linkFlags
+    if ($LASTEXITCODE -ne 0) { throw 'D3D12 foveated VRS native build failed' }
 } finally { $env:INCLUDE=$oldInclude; $env:LIB=$oldLib; Pop-Location }

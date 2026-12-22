@@ -199,6 +199,7 @@ class Program
         NativeInputOpenXrSourceChecks.Run(Assert);
         NativeInputV5SourceChecks.Run(Assert);
         OpenXrDepthMotionBridgeChecks.Run(Assert);
+        D3D12FoveatedVrsBridgeChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
         StereoOpticsChecks.Run(Assert);
         CooperativeHudConfirmChecks.Run(Assert);
