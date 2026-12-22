@@ -100,7 +100,7 @@ namespace Ugevr
         public static NativeInputSixDofPoseProvider TryCreateOpenXrProvider(
             bool optInEnabled,
             bool hasOpenXrActionRoute,
-            OpenXrSixDofPoseAdapter adapter,
+            ISixDofPoseSource poseFeed,
             Action<string> logInfo,
             Action<string> logWarning)
         {
@@ -113,15 +113,15 @@ namespace Ugevr
                 }
                 return null;
             }
-            if (adapter == null)
+            if (poseFeed == null || !poseFeed.IsAvailable)
             {
                 if (logWarning != null)
                 {
-                    logWarning("NATIVE_INPUT_SIXDOF_DISABLED route=openxr reason=missing_openxr_pose_adapter");
+                    logWarning("NATIVE_INPUT_SIXDOF_DISABLED route=openxr reason=missing_openxr_sixdof_pose_feed");
                 }
                 return null;
             }
-            var provider = new NativeInputSixDofPoseProvider(true, adapter);
+            var provider = new NativeInputSixDofPoseProvider(true, poseFeed);
             if (logInfo != null)
             {
                 logInfo("NATIVE_INPUT_SIXDOF_ENABLED route=openxr");

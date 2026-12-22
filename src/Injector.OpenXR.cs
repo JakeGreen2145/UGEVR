@@ -9,7 +9,7 @@ public partial class Injector
     OpenXRBuiltInOwner openXR;
     OpenXrNativeInputControllerSource openXrInputSource;
     internal IOpenXrHapticsOutput OpenXrHapticsOutput { get; set; }
-    OpenXrSixDofPoseAdapter openXrSixDofAdapter;
+    internal ISixDofPoseSource OpenXrSixDofPoseFeed { get; set; }
     OpenXrDepthMotionRuntimeHost openXrDepthHost;
     D3D12FoveatedVrsRuntimeHost openXrVrsHost;
     bool openXRRequested, pumpingXR, stopXR, drainingXR, restartedXR;
@@ -161,11 +161,6 @@ public partial class Injector
         stopXR = true;
         ShutdownNativeInputHost("openxr_stop");
         openXrInputSource = null;
-        if (openXrSixDofAdapter != null)
-        {
-            openXrSixDofAdapter.Clear();
-            openXrSixDofAdapter = null;
-        }
         ShutdownOpenXrDepthMotionHost("openxr_stop");
         ShutdownOpenXrVrsHost("openxr_stop");
         ClosePairedActions(false);
@@ -221,14 +216,12 @@ public partial class Injector
                 msg => Logger.LogWarning(msg));
         }
         NativeInputSixDofPoseProvider sixDofProvider = null;
-        OpenXrSixDofPoseAdapter candidateAdapter = null;
         if (NativeInputSixDofPoseProvider.IsEnvOptInEnabled())
         {
-            if (hasActionRoute) candidateAdapter = new OpenXrSixDofPoseAdapter();
             sixDofProvider = NativeInputSixDofWiring.TryCreateOpenXrProvider(
                 true,
                 hasActionRoute,
-                candidateAdapter,
+                OpenXrSixDofPoseFeed,
                 msg => Logger.LogInfo(msg),
                 msg => Logger.LogWarning(msg));
         }
@@ -242,7 +235,6 @@ public partial class Injector
             msg => Logger.LogInfo(msg),
             msg => Logger.LogWarning(msg));
         openXrInputSource = nativeInputHost != null ? candidateSource : null;
-        openXrSixDofAdapter = (nativeInputHost != null && sixDofProvider != null) ? candidateAdapter : null;
     }
 
     void TickOpenXrNativeInputHost()

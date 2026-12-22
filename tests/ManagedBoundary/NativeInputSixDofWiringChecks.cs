@@ -94,8 +94,12 @@ static class NativeInputSixDofWiringChecks
             "OpenXR 6DOF wiring fails closed when action route is absent");
 
         assert(NativeInputSixDofWiring.TryCreateOpenXrProvider(true, true, null, info, warn) == null &&
-            lastWarn != null && lastWarn.Contains("missing_openxr_pose_adapter"),
-            "OpenXR 6DOF wiring fails closed when OpenXR pose adapter is null");
+            lastWarn != null && lastWarn.Contains("missing_openxr_sixdof_pose_feed"),
+            "OpenXR 6DOF wiring fails closed when OpenXR pose feed is null");
+
+        assert(NativeInputSixDofWiring.TryCreateOpenXrProvider(true, true, xrAdapter, info, warn) == null &&
+            lastWarn != null && lastWarn.Contains("missing_openxr_sixdof_pose_feed"),
+            "OpenXR 6DOF wiring fails closed when OpenXR pose adapter is unfed / unavailable");
 
         // 3. OpenVR startup-order test: host starts at Awake() BEFORE OpenVR.Init(),
         // then OpenVR becomes ready and TryAttachOpenVrProvider late-attaches 6DOF.
@@ -145,10 +149,15 @@ static class NativeInputSixDofWiringChecks
             "OpenVR host Shutdown clears LastSixDofSnapshot");
 
         // 4. OpenXR active wiring through OpenXrNativeInputControllerSource.TryStartHost + 0 B steady-state.
+        var hmd = MakePose(0f, 1.6f, 0f, 5000UL);
+        var left = MakePose(-0.3f, 1.1f, 0.4f, 5000UL);
+        var right = MakePose(0.3f, 1.1f, 0.4f, 5000UL);
+        xrAdapter.UpdatePoses(5000UL, ref hmd, ref left, ref right);
+
         lastInfo = null;
         var xrProvider = NativeInputSixDofWiring.TryCreateOpenXrProvider(true, true, xrAdapter, info, warn);
         assert(xrProvider != null && xrProvider.Enabled && lastInfo == "NATIVE_INPUT_SIXDOF_ENABLED route=openxr",
-            "OpenXR 6DOF wiring creates enabled provider");
+            "OpenXR 6DOF wiring creates enabled provider once pose feed is available");
 
         var xrTransport = new FakeAbiTransport();
         var xrSource = new OpenXrNativeInputControllerSource();
@@ -158,10 +167,6 @@ static class NativeInputSixDofWiringChecks
         assert(xrHost != null && xrHost.Active && xrHost.SixDofEnabled,
             "OpenXrNativeInputControllerSource.TryStartHost starts host with wired OpenXR 6DOF provider");
 
-        var hmd = MakePose(0f, 1.6f, 0f, 5000UL);
-        var left = MakePose(-0.3f, 1.1f, 0.4f, 5000UL);
-        var right = MakePose(0.3f, 1.1f, 0.4f, 5000UL);
-        xrAdapter.UpdatePoses(5000UL, ref hmd, ref left, ref right);
         assert(xrHost.Tick(0.011f, true, NativeInputSixDofFlags.None) && xrHost.LastSixDofSnapshot.Valid,
             "OpenXR warmup 6DOF tick populates LastSixDofSnapshot");
 
