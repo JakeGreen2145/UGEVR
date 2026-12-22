@@ -227,8 +227,8 @@ unsigned Transfer::Collect() noexcept {
             link = &f->next;
         } else {
             *link = f->next;
-            retiredCount.fetch_sub(1u, std::memory_order_release);
             delete f;
+            retiredCount.fetch_sub(1u, std::memory_order_release);
         }
     }
     ReleaseSRWLockExclusive(&retirementLock);
