@@ -329,8 +329,10 @@ DWORD NativeXInputFallback::SetState(DWORD dwUserIndex, XINPUT_VIBRATION* pVibra
     if (cfg.mode != XInputFallbackMode::OverrideSlot && real.setState) {
         physResult = real.setState(dwUserIndex, pVibration);
         if (cfg.mode == XInputFallbackMode::FallbackWhenUnplugged && physResult == ERROR_SUCCESS) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            ClearHapticsLocked();
+            if (hapticsActive_.load(std::memory_order_acquire)) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                ClearHapticsLocked();
+            }
             return ERROR_SUCCESS;
         }
     }
