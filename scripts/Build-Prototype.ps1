@@ -100,4 +100,18 @@ try {
             throw "Expected exactly 9 exports in build\UgevrIl2CppDepthTexture.dll"
         }
     }
+    & $buildTools.Compiler /nologo /LD /EHsc /std:c++17 /W4 /WX /MD /O2 /DUGEVR_IL2CPP_AUDIO_LISTENER_ABI_EXPORTS 'src\Il2CppRuntimeApi.cpp' 'src\Il2CppAudioListenerBridge.cpp' 'src\Il2CppAudioListenerAbi.cpp' /Febuild\UgevrIl2CppAudioListener.dll /Fobuild/ /link @linkFlags
+    if ($LASTEXITCODE -ne 0) { throw 'IL2CPP audio listener native build failed' }
+    if (Test-Path -LiteralPath $dumpbin) {
+        $audioExports = (& $dumpbin /NOLOGO /EXPORTS 'build\UgevrIl2CppAudioListener.dll' | Out-String)
+        if ($LASTEXITCODE -ne 0) { throw 'dumpbin /EXPORTS failed for UgevrIl2CppAudioListener.dll' }
+        foreach ($sym in @('UgevrIl2CppAudio_GetAbiVersion','UgevrIl2CppAudio_Initialize','UgevrIl2CppAudio_Shutdown','UgevrIl2CppAudio_ReadDiagnostics','UgevrIl2CppAudio_DiscoverActiveListener','UgevrIl2CppAudio_ReadListenerPose','UgevrIl2CppAudio_SyncActiveListenerPose','UgevrIl2CppAudio_SyncListenerPose','UgevrIl2CppAudio_RestoreListener','UgevrIl2CppAudio_RestoreAll')) {
+            if ($audioExports -notmatch "(?m)\b$([regex]::Escape($sym))\b") {
+                throw "Missing expected export '$sym' in build\UgevrIl2CppAudioListener.dll"
+            }
+        }
+        if ($audioExports -notmatch '10 number of functions') {
+            throw "Expected exactly 10 exports in build\UgevrIl2CppAudioListener.dll"
+        }
+    }
 } finally { $env:INCLUDE=$oldInclude; $env:LIB=$oldLib; Pop-Location }
