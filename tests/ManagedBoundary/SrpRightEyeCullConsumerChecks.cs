@@ -77,6 +77,27 @@ static class SrpRightEyeCullConsumerChecks
         }
     }
 
+    sealed class MaskMutatingShadowSink : ISrpShadowCascadeSink
+    {
+        readonly Camera target;
+        readonly int nextMask;
+
+        public MaskMutatingShadowSink(Camera target, int nextMask)
+        {
+            this.target = target;
+            this.nextMask = nextMask;
+        }
+
+        public void BeginUpdate()
+        {
+            target.cullingMask = nextMask;
+        }
+
+        public void SetCascadeCount(int count) { }
+        public void SetCascade(int cascadeIndex, StereoShadowCascade cascade) { }
+        public void Restore() { }
+    }
+
     sealed class MockUniversalRenderPipelineAsset { }
 
 #pragma warning disable 0649
@@ -463,6 +484,42 @@ static class SrpRightEyeCullConsumerChecks
                       failDiag.SharedCullHits == 0 &&
                       !failDiag.HasActiveCullReuse,
                     "Failed Right-eye cull bind leaves CullHandoffsApplied == 0 and SharedCullHits == 0");
+            }
+
+            // 8. Regression: if a setup callback during BeginEye() mutates camera.cullingMask,
+            //    CommitLeftEyeIfAuthorized() passes the post-setup mask to CaptureLeftEyeCullResults().
+            int prevMask = cam.cullingMask;
+            try
+            {
+                cam.cullingMask = 0x00FF;
+                int capturedMask = 0;
+                var maskCaptureBridge = new UnitySrpCullResultsBridge(
+                    typeof(MockScriptableRenderContext),
+                    typeof(MockCullingResults),
+                    typeof(MockScriptableCullingParameters),
+                    typeof(MockSrpCamera),
+                    (tok, mask) => { capturedMask = mask; return sharedCapturedCullPayload; },
+                    (tok, payload) => true,
+                    () => { });
+                var maskCfg = new SrpCoordinatorConfig(true, false, true, true);
+                var mutatingSink = new MaskMutatingShadowSink(cam, 0x0F0F);
+                using (var maskHost = SrpCoordinatorRuntimeHost.CreateForUnity(maskCfg, null, null, 120, null, null, maskCaptureBridge))
+                {
+                    using (var p = maskHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                    {
+                        using (var l = maskHost.BeginEye(0, cam, 1, 80f, 4, 0x1234UL, true, true, mutatingSink))
+                        {
+                            l.CommitLeftEyeIfAuthorized();
+                        }
+                    }
+                }
+                check(capturedMask == 0x0F0F,
+                    "CaptureLeftEyeCullResults receives post-setup camera.cullingMask when mutated during BeginEye setup (got 0x" +
+                    capturedMask.ToString("X") + ")");
+            }
+            finally
+            {
+                cam.cullingMask = prevMask;
             }
         }
         finally
