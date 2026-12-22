@@ -437,6 +437,11 @@ internal static partial class Program
                 dialog.Controls.Add(target);
                 dialog.Controls.Add(actions);
                 setting.SelectedIndex = 0;
+                ProfileResolution ReadSaved()
+                {
+                    if (!Directory.Exists(store.Root)) throw new IOException("The selected profile store is unavailable.");
+                    return store.Resolve(null, null);
+                }
                 reviewPlan.Click += async (_, _) =>
                 {
                     reviewPlan.Enabled = false;
@@ -456,7 +461,7 @@ internal static partial class Program
                         var current = await ReadStatus(directory, identity);
                         if (dialog.IsDisposed || IsDisposed || selected != game) return;
                         if (trackingDirectory != directory || RequireActive(current, "Review saved plan") != revision ||
-                            !DesktopLaunchReview.Matches(resolved, store.Resolve(null, null)))
+                            !DesktopLaunchReview.Matches(resolved, ReadSaved()))
                             throw new IOException("The saved plan or session changed. Reopen the editor and review again.");
                         plan.ShowResult(preview, current, resolved, DateTime.UtcNow);
                     }
@@ -490,10 +495,9 @@ internal static partial class Program
                         MessageBox.Show(dialog, Display(error.Message), "Could not save profile");
                     }
                 };
-                Func<ProfileResolution> readSaved = () => store.Resolve(null, null);
                 refreshTrackingEvidence = () =>
                 {
-                    plan.InvalidateIfChanged(trackingView, DateTime.UtcNow, readSaved);
+                    plan.InvalidateIfChanged(trackingView, DateTime.UtcNow, ReadSaved);
                     RefreshEvidence();
                 };
                 DialogResult result;
