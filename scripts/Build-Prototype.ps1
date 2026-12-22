@@ -86,4 +86,18 @@ try {
             throw "Expected exactly 5 exports in build\UgevrIl2CppSceneDiscovery.dll"
         }
     }
+    & $buildTools.Compiler /nologo /LD /EHsc /std:c++17 /W4 /WX /MD /O2 /DUGEVR_IL2CPP_DEPTH_TEXTURE_ABI_EXPORTS 'src\Il2CppRuntimeApi.cpp' 'src\Il2CppDepthTextureDiscovery.cpp' 'src\Il2CppDepthTextureAbi.cpp' /Febuild\UgevrIl2CppDepthTexture.dll /Fobuild/ /link @linkFlags
+    if ($LASTEXITCODE -ne 0) { throw 'IL2CPP depth texture native build failed' }
+    if (Test-Path -LiteralPath $dumpbin) {
+        $depthExports = (& $dumpbin /NOLOGO /EXPORTS 'build\UgevrIl2CppDepthTexture.dll' | Out-String)
+        if ($LASTEXITCODE -ne 0) { throw 'dumpbin /EXPORTS failed for UgevrIl2CppDepthTexture.dll' }
+        foreach ($sym in @('UgevrIl2CppDepth_GetAbiVersion','UgevrIl2CppDepth_Initialize','UgevrIl2CppDepth_Shutdown','UgevrIl2CppDepth_ReadDiagnostics','UgevrIl2CppDepth_ReadDepthTextureMode','UgevrIl2CppDepth_ConfigureDepthTextureMode','UgevrIl2CppDepth_RestoreCamera','UgevrIl2CppDepth_RestoreAll','UgevrIl2CppDepth_QueryGlobalTextures')) {
+            if ($depthExports -notmatch "(?m)\b$([regex]::Escape($sym))\b") {
+                throw "Missing expected export '$sym' in build\UgevrIl2CppDepthTexture.dll"
+            }
+        }
+        if ($depthExports -notmatch '9 number of functions') {
+            throw "Expected exactly 9 exports in build\UgevrIl2CppDepthTexture.dll"
+        }
+    }
 } finally { $env:INCLUDE=$oldInclude; $env:LIB=$oldLib; Pop-Location }
