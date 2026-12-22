@@ -14,6 +14,12 @@ For a different Steam install or a disposable test fixture, set
 `UGEVR_STEAM_ROOT` to its absolute local path for the desktop frontend process.
 Discovery never starts Steam or writes its files. Selecting a detected
 executable already in the library preserves its existing game profile.
+
+If preflight refuses before a session is created, the library displays the reason
+and enables **Retry preflight**. Correct the reported condition, then choose
+that action to inspect the selected executable again and review a fresh launch.
+The first refusal stays visible during recovery and in the new review's details.
+If a session already exists, use its status and recovery controls.
 ## Review a shared package
 
 Run `UGEVR.Frontend import-profile --storage-root PATH --game-id ID --build-sha256 HASH --archive PATH.zip` with absolute paths. Review the destination, profile, build and shared setting changes. Enter the displayed confirmation to publish. Any other input cancels. Keep the rollback ID when replacing a file. See [package review](profile-packages.md#review-before-import).

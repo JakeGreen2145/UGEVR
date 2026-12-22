@@ -31,6 +31,7 @@ static class DesktopFormsSmoke
                 string exe = StageSteam(steam);
                 Environment.SetEnvironmentVariable("UGEVR_STEAM_ROOT", steam);
                 await Exercise(root.FullName, exe);
+                await ExercisePreflightRetry(Path.Combine(root.FullName, "retry"), exe);
                 uint gdi = GetGuiResources(process.Handle, 0);
                 uint user = GetGuiResources(process.Handle, 1);
                 Check(gdi > 0 && user > 0, "GUI resource counters are available");
@@ -120,6 +121,54 @@ static class DesktopFormsSmoke
         try { _ = image.GetPixel(0, 0); }
         catch (ArgumentException) { return; }
         throw new InvalidOperationException("Tile bitmap is still readable after library disposal.");
+    }
+
+    static async Task ExercisePreflightRetry(string root, string executable)
+    {
+        const string refusal = "Adapter route: mono_wrapper_gap. Next step: Restore the player files.";
+        var attempts = new List<string>();
+        Exception? reviewFailure = null;
+        Frontend.DesktopLibrary? library = null;
+        using var form = new Frontend.DesktopLibrary(root, (args, retry, approve) =>
+        {
+            Check(!retry && args[1] == executable && approve != null, "retry must prepare the same selected player");
+            attempts.Add(args[3]);
+            if (attempts.Count == 1) throw new Frontend.LaunchPreflightRefusal(refusal);
+            library!.BeginInvoke(() =>
+            {
+                var dialog = Application.OpenForms.OfType<DesktopLaunchDialog>().SingleOrDefault();
+                try
+                {
+                    Check(dialog?.Owner == library, "retry requires a fresh owned launch review");
+                    var controls = Descendants(dialog!).ToArray();
+                    controls.OfType<Button>().Single(button => button.Text == "Show Details").PerformClick();
+                    Check(controls.Any(control => control.Visible && control.Text.Contains(refusal)),
+                        "review retains the original refusal");
+                }
+                catch (Exception error) { reviewFailure = error; }
+                finally { dialog?.CancelButton?.PerformClick(); }
+            });
+            Check(approve!(executable, new string('a', 64), ["Fresh inspection"]) == null,
+                "retry must honor cancellation");
+            return Task.FromResult(2);
+        });
+        library = form;
+        form.Show();
+        await Until(() => Descendants(form).OfType<Button>().Any(button => button.Text == "Artwork"), "retry fixture tile");
+        var buttons = Descendants(form).OfType<Button>().ToArray();
+        var tile = buttons.Single(button => button.Text == "Artwork");
+        var retryButton = buttons.Single(button => button.Text == "Retry preflight");
+        tile.PerformClick();
+        await Until(() => retryButton.Visible && retryButton.Enabled, "explicit retry after refusal");
+        Check(!buttons.Single(button => button.Text == "Launch in VR").Enabled, "normal launch is replaced by retry");
+        tile.PerformClick();
+        Check(attempts.Count == 1, "reselecting the game must not retry");
+        retryButton.PerformClick();
+        await Until(() => attempts.Count == 2 && retryButton.Enabled, "cancelled retry");
+        if (reviewFailure != null) throw reviewFailure;
+        Check(attempts[0] != attempts[1], "retry must use a fresh session path");
+        Check(Descendants(form).Any(control => control.Text.Contains(refusal)), "cancellation retains the first refusal");
+        Check(!Directory.Exists(Path.Combine(root, "sessions")), "preflight and cancelled review created no session");
     }
 
     static void CheckLayout(Form form)
