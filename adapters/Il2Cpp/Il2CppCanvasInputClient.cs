@@ -144,6 +144,8 @@ namespace Ugevr.Il2Cpp
 
         readonly object lifecycleLock = new object();
         IntPtr libraryHandle;
+        bool disposePending;
+        bool finalizingUnload;
         bool disposed;
         bool retainedLibraryForPendingState;
         int activeCalls;
@@ -168,6 +170,7 @@ namespace Ugevr.Il2Cpp
         internal Action OnDiagnosticsAdmittedForTest;
 
         public uint LoadedAbiVersion { get; }
+        public bool IsDisposePending { get { lock (lifecycleLock) return disposePending; } }
         public bool IsDisposed { get { lock (lifecycleLock) return disposed; } }
         public bool RetainedNativeLibraryOnDispose { get { lock (lifecycleLock) return retainedLibraryForPendingState; } }
 
@@ -211,15 +214,28 @@ namespace Ugevr.Il2Cpp
             }
         }
 
-        bool TryEnterCall(out Il2CppCanvasInputClient previousClient)
+        bool TryEnterCall(
+            bool allowDuringDisposePending,
+            out Il2CppCanvasInputClient previousClient,
+            out UgevrIl2CppCIStatus rejectStatus)
         {
             previousClient = currentCallClient;
             lock (lifecycleLock)
             {
-                if (disposed || libraryHandle == IntPtr.Zero) return false;
+                if (disposed || finalizingUnload || libraryHandle == IntPtr.Zero)
+                {
+                    rejectStatus = UgevrIl2CppCIStatus.NotInitialized;
+                    return false;
+                }
+                if (disposePending && !allowDuringDisposePending)
+                {
+                    rejectStatus = UgevrIl2CppCIStatus.ShuttingDown;
+                    return false;
+                }
                 activeCalls++;
             }
             currentCallClient = this;
+            rejectStatus = UgevrIl2CppCIStatus.Ok;
             return true;
         }
 
@@ -229,10 +245,38 @@ namespace Ugevr.Il2Cpp
             lock (lifecycleLock)
             {
                 activeCalls--;
-                if (activeCalls == 0 && disposed)
+                if (activeCalls == 0 && (finalizingUnload || disposePending))
                 {
                     Monitor.PulseAll(lifecycleLock);
                 }
+            }
+        }
+
+        void TryFinalizeUnloadIfClean()
+        {
+            if (ReferenceEquals(currentCallClient, this)) return;
+
+            IntPtr handleToFree = IntPtr.Zero;
+            lock (lifecycleLock)
+            {
+                if (disposed || finalizingUnload || !disposePending || libraryHandle == IntPtr.Zero)
+                {
+                    return;
+                }
+                finalizingUnload = true;
+                while (activeCalls > 0)
+                {
+                    Monitor.Wait(lifecycleLock);
+                }
+                handleToFree = libraryHandle;
+                libraryHandle = IntPtr.Zero;
+                disposed = true;
+                retainedLibraryForPendingState = false;
+            }
+
+            if (handleToFree != IntPtr.Zero)
+            {
+                NativeLibrary.Free(handleToFree);
             }
         }
 
@@ -242,7 +286,7 @@ namespace Ugevr.Il2Cpp
             IntPtr marshalUser = default)
         {
             if (gameAssemblyModule == IntPtr.Zero) return UgevrIl2CppCIStatus.InvalidArgument;
-            if (!TryEnterCall(out Il2CppCanvasInputClient prev)) return UgevrIl2CppCIStatus.NotInitialized;
+            if (!TryEnterCall(false, out Il2CppCanvasInputClient prev, out UgevrIl2CppCIStatus reject)) return reject;
             try
             {
                 UgevrIl2CppCIInitParamsNative p = default;
@@ -261,7 +305,7 @@ namespace Ugevr.Il2Cpp
 
         public UgevrIl2CppCIStatus InitializeRaw(ref UgevrIl2CppCIInitParamsNative rawParams)
         {
-            if (!TryEnterCall(out Il2CppCanvasInputClient prev)) return UgevrIl2CppCIStatus.NotInitialized;
+            if (!TryEnterCall(false, out Il2CppCanvasInputClient prev, out UgevrIl2CppCIStatus reject)) return reject;
             try
             {
                 fixed (UgevrIl2CppCIInitParamsNative* p = &rawParams)
@@ -277,14 +321,37 @@ namespace Ugevr.Il2Cpp
 
         public UgevrIl2CppCIStatus Shutdown()
         {
-            if (!TryEnterCall(out Il2CppCanvasInputClient prev)) return UgevrIl2CppCIStatus.NotInitialized;
+            if (!TryEnterCall(true, out Il2CppCanvasInputClient prev, out UgevrIl2CppCIStatus reject)) return reject;
+            UgevrIl2CppCIStatus shutSt = UgevrIl2CppCIStatus.InternalError;
+            bool canFinalizeUnload = false;
             try
             {
-                return (UgevrIl2CppCIStatus)fnShutdown();
+                shutSt = (UgevrIl2CppCIStatus)fnShutdown();
+                if (shutSt == UgevrIl2CppCIStatus.Ok)
+                {
+                    bool pending;
+                    lock (lifecycleLock) pending = disposePending;
+                    if (pending)
+                    {
+                        UgevrIl2CppCIDiagnosticsNative diag = default;
+                        diag.StructSize = (uint)sizeof(UgevrIl2CppCIDiagnosticsNative);
+                        diag.AbiVersion = ExpectedAbiVersion;
+                        UgevrIl2CppCIStatus diagSt = (UgevrIl2CppCIStatus)fnReadDiagnostics(&diag);
+                        canFinalizeUnload =
+                            diagSt == UgevrIl2CppCIStatus.Ok &&
+                            diag.Initialized == 0 &&
+                            diag.AdaptedCanvasCount == 0;
+                    }
+                }
+                return shutSt;
             }
             finally
             {
                 ExitCall(prev);
+                if (canFinalizeUnload)
+                {
+                    TryFinalizeUnloadIfClean();
+                }
             }
         }
 
@@ -293,7 +360,7 @@ namespace Ugevr.Il2Cpp
             diagnostics = default;
             diagnostics.StructSize = (uint)sizeof(UgevrIl2CppCIDiagnosticsNative);
             diagnostics.AbiVersion = ExpectedAbiVersion;
-            if (!TryEnterCall(out Il2CppCanvasInputClient prev)) return UgevrIl2CppCIStatus.NotInitialized;
+            if (!TryEnterCall(true, out Il2CppCanvasInputClient prev, out UgevrIl2CppCIStatus reject)) return reject;
             try
             {
                 Action admittedHook = OnDiagnosticsAdmittedForTest;
@@ -315,7 +382,7 @@ namespace Ugevr.Il2Cpp
             info.StructSize = (uint)sizeof(UgevrIl2CppCICanvasInfoNative);
             info.AbiVersion = ExpectedAbiVersion;
             if (canvasObject == IntPtr.Zero) return UgevrIl2CppCIStatus.InvalidArgument;
-            if (!TryEnterCall(out Il2CppCanvasInputClient prev)) return UgevrIl2CppCIStatus.NotInitialized;
+            if (!TryEnterCall(true, out Il2CppCanvasInputClient prev, out UgevrIl2CppCIStatus reject)) return reject;
             try
             {
                 fixed (UgevrIl2CppCICanvasInfoNative* p = &info)
@@ -336,7 +403,7 @@ namespace Ugevr.Il2Cpp
         {
             if (canvasObject == IntPtr.Zero || uiCameraObject == IntPtr.Zero)
                 return UgevrIl2CppCIStatus.InvalidArgument;
-            if (!TryEnterCall(out Il2CppCanvasInputClient prev)) return UgevrIl2CppCIStatus.NotInitialized;
+            if (!TryEnterCall(false, out Il2CppCanvasInputClient prev, out UgevrIl2CppCIStatus reject)) return reject;
             try
             {
                 return (UgevrIl2CppCIStatus)fnConvertOverlayToCamera(canvasObject, uiCameraObject, optionalPlaneDistance);
@@ -351,7 +418,7 @@ namespace Ugevr.Il2Cpp
         {
             skippedDestroyedCamera = false;
             if (canvasObject == IntPtr.Zero) return UgevrIl2CppCIStatus.InvalidArgument;
-            if (!TryEnterCall(out Il2CppCanvasInputClient prev)) return UgevrIl2CppCIStatus.NotInitialized;
+            if (!TryEnterCall(true, out Il2CppCanvasInputClient prev, out UgevrIl2CppCIStatus reject)) return reject;
             try
             {
                 byte skipped = 0;
@@ -370,7 +437,7 @@ namespace Ugevr.Il2Cpp
             summary = default;
             summary.StructSize = (uint)sizeof(UgevrIl2CppCIRestoreSummaryNative);
             summary.AbiVersion = ExpectedAbiVersion;
-            if (!TryEnterCall(out Il2CppCanvasInputClient prev)) return UgevrIl2CppCIStatus.NotInitialized;
+            if (!TryEnterCall(true, out Il2CppCanvasInputClient prev, out UgevrIl2CppCIStatus reject)) return reject;
             try
             {
                 fixed (UgevrIl2CppCIRestoreSummaryNative* p = &summary)
@@ -400,7 +467,7 @@ namespace Ugevr.Il2Cpp
             }
             stackName[axisName.Length] = 0;
 
-            if (!TryEnterCall(out Il2CppCanvasInputClient prev)) return UgevrIl2CppCIStatus.NotInitialized;
+            if (!TryEnterCall(false, out Il2CppCanvasInputClient prev, out UgevrIl2CppCIStatus reject)) return reject;
             try
             {
                 float v = 0.0f;
@@ -417,7 +484,7 @@ namespace Ugevr.Il2Cpp
         public UgevrIl2CppCIStatus GetKeyInt(int keyCode, out bool pressed)
         {
             pressed = false;
-            if (!TryEnterCall(out Il2CppCanvasInputClient prev)) return UgevrIl2CppCIStatus.NotInitialized;
+            if (!TryEnterCall(false, out Il2CppCanvasInputClient prev, out UgevrIl2CppCIStatus reject)) return reject;
             try
             {
                 byte raw = 0;
@@ -434,7 +501,7 @@ namespace Ugevr.Il2Cpp
         public UgevrIl2CppCIStatus GetMouseButton(int button, out bool pressed)
         {
             pressed = false;
-            if (!TryEnterCall(out Il2CppCanvasInputClient prev)) return UgevrIl2CppCIStatus.NotInitialized;
+            if (!TryEnterCall(false, out Il2CppCanvasInputClient prev, out UgevrIl2CppCIStatus reject)) return reject;
             try
             {
                 byte raw = 0;
@@ -451,7 +518,7 @@ namespace Ugevr.Il2Cpp
         public UgevrIl2CppCIStatus GetMousePosition(out UgevrIl2CppCIVec3Native position)
         {
             position = default;
-            if (!TryEnterCall(out Il2CppCanvasInputClient prev)) return UgevrIl2CppCIStatus.NotInitialized;
+            if (!TryEnterCall(false, out Il2CppCanvasInputClient prev, out UgevrIl2CppCIStatus reject)) return reject;
             try
             {
                 fixed (UgevrIl2CppCIVec3Native* p = &position)
@@ -467,7 +534,7 @@ namespace Ugevr.Il2Cpp
 
         public UgevrIl2CppCIStatus ResetInputAxes()
         {
-            if (!TryEnterCall(out Il2CppCanvasInputClient prev)) return UgevrIl2CppCIStatus.NotInitialized;
+            if (!TryEnterCall(false, out Il2CppCanvasInputClient prev, out UgevrIl2CppCIStatus reject)) return reject;
             try
             {
                 return (UgevrIl2CppCIStatus)fnResetInputAxes();
@@ -481,7 +548,7 @@ namespace Ugevr.Il2Cpp
         public UgevrIl2CppCIStatus ProbeJoystickCount(out uint count)
         {
             count = 0u;
-            if (!TryEnterCall(out Il2CppCanvasInputClient prev)) return UgevrIl2CppCIStatus.NotInitialized;
+            if (!TryEnterCall(false, out Il2CppCanvasInputClient prev, out UgevrIl2CppCIStatus reject)) return reject;
             try
             {
                 uint c = 0u;
@@ -497,55 +564,26 @@ namespace Ugevr.Il2Cpp
 
         public void Dispose()
         {
-            IntPtr handleToFree = IntPtr.Zero;
             lock (lifecycleLock)
             {
-                if (disposed) return;
-                disposed = true;
+                if (disposed || finalizingUnload) return;
+                disposePending = true;
+                retainedLibraryForPendingState = true;
                 if (ReferenceEquals(currentCallClient, this))
                 {
                     // Reentrant Dispose() from inside a native callback on this thread:
-                    // reject future calls without deadlocking on activeCalls, and keep the
-                    // DLL handle and readonly export pointers intact so admitted calls complete safely.
-                    retainedLibraryForPendingState = true;
+                    // block future adaptations/input calls without deadlocking on activeCalls,
+                    // keep export pointers and DLL handle intact, and keep Restore/Shutdown
+                    // callable on this client once the callback returns.
                     return;
                 }
-                while (activeCalls > 0)
-                {
-                    Monitor.Wait(lifecycleLock);
-                }
-                handleToFree = libraryHandle;
             }
 
-            if (handleToFree == IntPtr.Zero) return;
-
-            // Attempt orderly shutdown; NEVER unload the native DLL if canvas restores remain
-            // pending or Shutdown() fails (e.g. MutationVerificationFailed / WrongThread / Busy).
-            UgevrIl2CppCIStatus shutStatus = (UgevrIl2CppCIStatus)fnShutdown();
-            UgevrIl2CppCIDiagnosticsNative diag = default;
-            diag.StructSize = (uint)sizeof(UgevrIl2CppCIDiagnosticsNative);
-            diag.AbiVersion = ExpectedAbiVersion;
-            UgevrIl2CppCIStatus diagStatus = (UgevrIl2CppCIStatus)fnReadDiagnostics(&diag);
-
-            bool safeToUnload =
-                shutStatus == UgevrIl2CppCIStatus.Ok &&
-                diagStatus == UgevrIl2CppCIStatus.Ok &&
-                diag.Initialized == 0 &&
-                diag.AdaptedCanvasCount == 0;
-
-            lock (lifecycleLock)
-            {
-                if (safeToUnload)
-                {
-                    libraryHandle = IntPtr.Zero;
-                }
-                retainedLibraryForPendingState = !safeToUnload;
-            }
-
-            if (safeToUnload)
-            {
-                NativeLibrary.Free(handleToFree);
-            }
+            // Attempt orderly shutdown through the same lifecycle gate; if Shutdown() fails
+            // (e.g. MutationVerificationFailed / WrongThread / Busy), final disposal stays
+            // deferred so the caller can retry RestoreCanvas/RestoreAllCanvases/Shutdown on
+            // this same client instance.
+            _ = Shutdown();
         }
     }
 }

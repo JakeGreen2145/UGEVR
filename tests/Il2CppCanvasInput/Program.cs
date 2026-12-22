@@ -221,7 +221,9 @@ namespace Ugevr.Il2CppCanvasInputTests
                     $"{label}: clean Dispose should free native DLL");
             }
 
-            // 2. Failed-restore Shutdown() retry + Dispose() retaining native DLL while canvas restores are pending.
+            // 2. Failed-restore during Dispose() defers final disposal, blocks new adaptations/input
+            //    with ShuttingDown, keeps RestoreAllCanvases()/Shutdown()/ReadDiagnostics() working on
+            //    the SAME client, and frees the native DLL cleanly once retry succeeds!
             mock.ResetAll(0u);
             {
                 var client = new Il2CppCanvasInputClient(runtimeDllPath);
@@ -230,33 +232,32 @@ namespace Ugevr.Il2CppCanvasInputTests
                     $"{label}: adapt MenuCanvas failed");
 
                 mock.SetFlags(kRejectRestoreRenderMode);
-                Require(client.Shutdown() == UgevrIl2CppCIStatus.MutationVerificationFailed,
-                    $"{label}: expected MutationVerificationFailed on rejected restore");
-                Require(client.ConvertOverlayToCamera(mock.OverlayHud(), mock.UiCam(), 1.0f) == UgevrIl2CppCIStatus.ShuttingDown,
-                    $"{label}: expected ShuttingDown for new adaptation while quiescing");
-                Require(client.GetAxisRaw("Horizontal", out _) == UgevrIl2CppCIStatus.ShuttingDown,
-                    $"{label}: expected ShuttingDown for input while quiescing");
-
-                // Dispose() while canvas restore is STILL pending must retain native DLL and GC handles!
                 client.Dispose();
-                Require(client.IsDisposed && client.RetainedNativeLibraryOnDispose,
-                    $"{label}: Dispose while canvas restore pending must retain native DLL");
+                Require(!client.IsDisposed && client.IsDisposePending && client.RetainedNativeLibraryOnDispose,
+                    $"{label}: rejected restore during Dispose must defer final disposal and retain DLL");
                 Require(mock.ActiveGcHandles() > 0u, $"{label}: GC handles freed prematurely while restore pending");
-            }
-            // Clear fault and complete retryable Shutdown() via resident handle
-            mock.SetFlags(0u);
-            using (var cleanup = new Il2CppCanvasInputClient(runtimeDllPath))
-            {
-                Require(cleanup.RestoreAllCanvases(out UgevrIl2CppCIRestoreSummaryNative sum) == UgevrIl2CppCIStatus.Ok &&
-                        sum.RestoredCount == 1u, $"{label}: cleanup RestoreAllCanvases failed");
-                Require(cleanup.Shutdown() == UgevrIl2CppCIStatus.Ok && mock.ActiveGcHandles() == 0u,
-                    $"{label}: cleanup Shutdown failed");
-                cleanup.Dispose();
-                Require(!cleanup.RetainedNativeLibraryOnDispose, $"{label}: cleanup Dispose should not retain");
+                Require(client.ConvertOverlayToCamera(mock.OverlayHud(), mock.UiCam(), 1.0f) == UgevrIl2CppCIStatus.ShuttingDown,
+                    $"{label}: expected ShuttingDown for new adaptation while disposePending");
+                Require(client.GetAxisRaw("Horizontal", out _) == UgevrIl2CppCIStatus.ShuttingDown,
+                    $"{label}: expected ShuttingDown for input while disposePending");
+                Require(client.ReadDiagnostics(out UgevrIl2CppCIDiagnosticsNative pDiag) == UgevrIl2CppCIStatus.Ok &&
+                        pDiag.Initialized == 1 && pDiag.ShuttingDown == 1 && pDiag.AdaptedCanvasCount == 1u,
+                    $"{label}: ReadDiagnostics must remain callable on the same client while disposePending");
+
+                // Clear fault and complete cleanup through the SAME client instance!
+                mock.SetFlags(0u);
+                Require(client.RestoreAllCanvases(out UgevrIl2CppCIRestoreSummaryNative sum) == UgevrIl2CppCIStatus.Ok &&
+                        sum.RestoredCount == 1u, $"{label}: same-client RestoreAllCanvases retry failed");
+                Require(client.Shutdown() == UgevrIl2CppCIStatus.Ok && mock.ActiveGcHandles() == 0u,
+                    $"{label}: same-client Shutdown retry failed");
+                Require(client.IsDisposed && !client.RetainedNativeLibraryOnDispose,
+                    $"{label}: same-client Shutdown after deferred Dispose must finalize disposal and release DLL");
+                Require(client.ReadDiagnostics(out _) == UgevrIl2CppCIStatus.NotInitialized,
+                    $"{label}: calls after finalized disposal must return NotInitialized");
             }
 
             // 3. Callback Busy reentrancy + deterministic paused-after-admission concurrent ReadDiagnostics()
-            //    during reentrant Dispose() (must NOT clear export pointers or deadlock).
+            //    during reentrant Dispose(), followed by same-client Shutdown() finalizing disposal cleanly.
             mock.ResetAll(0u);
             {
                 var client = new Il2CppCanvasInputClient(runtimeDllPath);
@@ -292,18 +293,19 @@ namespace Ugevr.Il2CppCanvasInputTests
                     $"{label}: reentrant callback GetAxisRaw did not complete");
                 Require(s_callbackSawBusyDiag && s_callbackSawBusyShutdown && s_callbackSawBusyKey && s_callbackSawBusyRestoreAll,
                     $"{label}: expected Busy on reentrant ReadDiagnostics/Shutdown/GetKeyInt/RestoreAllCanvases");
-                Require(client.IsDisposed && client.RetainedNativeLibraryOnDispose,
-                    $"{label}: reentrant Dispose must retain native DLL");
-                Require(client.ReadDiagnostics(out _) == UgevrIl2CppCIStatus.NotInitialized,
-                    $"{label}: new calls after reentrant Dispose must be rejected");
+                Require(!client.IsDisposed && client.IsDisposePending && client.RetainedNativeLibraryOnDispose,
+                    $"{label}: reentrant Dispose must defer final disposal and retain native DLL until cleanup");
+                Require(client.GetAxisRaw("Horizontal", out _) == UgevrIl2CppCIStatus.ShuttingDown,
+                    $"{label}: new input calls after reentrant Dispose must return ShuttingDown");
+
+                // Complete cleanup through the SAME client instance!
+                Require(client.Shutdown() == UgevrIl2CppCIStatus.Ok && mock.ActiveGcHandles() == 0u,
+                    $"{label}: same-client Shutdown after reentrant Dispose failed");
+                Require(client.IsDisposed && !client.RetainedNativeLibraryOnDispose,
+                    $"{label}: same-client Shutdown after reentrant Dispose must finalize disposal cleanly");
 
                 s_diagAdmitted.Dispose();
                 s_releaseDiagAfterDispose.Dispose();
-            }
-            using (var cleanup2 = new Il2CppCanvasInputClient(runtimeDllPath))
-            {
-                Require(cleanup2.Shutdown() == UgevrIl2CppCIStatus.Ok && mock.ActiveGcHandles() == 0u,
-                    $"{label}: cleanup2 Shutdown failed");
             }
 
             // 4. Stripped icalls fail-closed
