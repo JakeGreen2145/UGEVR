@@ -164,10 +164,19 @@ namespace Ugevr
         bool TryWriteScale(float scale);
     }
 
-    // Production ISrpRenderScaleSink binding cached DynamicMethod getters & setters
-    // for URP UniversalRenderPipelineAsset.renderScale (zero retained Unity object references,
-    // zero per-frame reflection allocations).
-    public sealed class SrpRenderScaleSink : ISrpRenderScaleSink
+    // Extended sink contract binding baseline capture and restoration to the exact
+    // pipeline asset instance that was modified (preventing cross-asset overwrites on swap).
+    public interface ISrpTrackedRenderScaleSink : ISrpRenderScaleSink
+    {
+        bool HasTargetChanged { get; }
+        bool TryRestoreTrackedScale(float baselineScale);
+        void ReleaseTrackedTarget();
+    }
+
+    // Production ISrpTrackedRenderScaleSink binding cached DynamicMethod getters & setters
+    // for URP UniversalRenderPipelineAsset.renderScale (zero strong retained Unity object
+    // references, zero per-frame reflection allocations, exact per-asset restore across swaps).
+    public sealed class SrpRenderScaleSink : ISrpTrackedRenderScaleSink
     {
         const int TypeCacheCapacity = 8;
 
@@ -184,6 +193,8 @@ namespace Ugevr
 
         readonly Func<object> getActivePipelineAsset;
         readonly AssetTypeBinding[] typeCache = new AssetTypeBinding[TypeCacheCapacity];
+        readonly WeakReference trackedAssetRef = new WeakReference(null);
+        bool hasTrackedTarget;
         int typeCacheCount;
         int lastHitSlot = -1;
         int nextEvictSlot;
@@ -201,6 +212,18 @@ namespace Ugevr
                 if (IsNullOrDestroyedUnityObject(asset))
                     return false;
                 return ResolveBinding(asset.GetType()).Supported;
+            }
+        }
+
+        public bool HasTargetChanged
+        {
+            get
+            {
+                if (!hasTrackedTarget)
+                    return false;
+                object tracked = trackedAssetRef.Target;
+                object current = ReadActiveAsset();
+                return !object.ReferenceEquals(tracked, current);
             }
         }
 
@@ -227,6 +250,8 @@ namespace Ugevr
                 return false;
             }
 
+            trackedAssetRef.Target = asset;
+            hasTrackedTarget = true;
             scale = value;
             return true;
         }
@@ -240,12 +265,52 @@ namespace Ugevr
             if (IsNullOrDestroyedUnityObject(asset))
                 return false;
 
+            if (hasTrackedTarget)
+            {
+                object tracked = trackedAssetRef.Target;
+                if (IsNullOrDestroyedUnityObject(tracked) || !object.ReferenceEquals(tracked, asset))
+                    return false;
+            }
+
             AssetTypeBinding binding = ResolveBinding(asset.GetType());
             if (!binding.Supported || binding.Setter == null)
                 return false;
 
             binding.Setter(asset, scale);
             return true;
+        }
+
+        public bool TryRestoreTrackedScale(float baselineScale)
+        {
+            if (!SrpStereoDynamicResolutionConfig.IsFinite(baselineScale) || baselineScale <= 0f)
+                return false;
+
+            if (!hasTrackedTarget)
+                return true;
+
+            object tracked = trackedAssetRef.Target;
+            if (IsNullOrDestroyedUnityObject(tracked))
+            {
+                // Tracked asset was destroyed or collected; drop custody without touching any new asset.
+                trackedAssetRef.Target = null;
+                hasTrackedTarget = false;
+                return true;
+            }
+
+            AssetTypeBinding binding = ResolveBinding(tracked.GetType());
+            if (!binding.Supported || binding.Setter == null)
+                return false;
+
+            binding.Setter(tracked, baselineScale);
+            trackedAssetRef.Target = null;
+            hasTrackedTarget = false;
+            return true;
+        }
+
+        public void ReleaseTrackedTarget()
+        {
+            trackedAssetRef.Target = null;
+            hasTrackedTarget = false;
         }
 
         object ReadActiveAsset()
@@ -408,6 +473,7 @@ namespace Ugevr
     {
         readonly SrpStereoDynamicResolutionConfig config;
         readonly ISrpRenderScaleSink sink;
+        readonly ISrpTrackedRenderScaleSink trackedSink;
 
         bool hasBaseline;
         float baselineScale;
@@ -458,6 +524,7 @@ namespace Ugevr
         {
             this.config = config;
             this.sink = sink;
+            trackedSink = sink as ISrpTrackedRenderScaleSink;
         }
 
         // Applies a bounded render-scale recommendation with deadband and cooldown protection.
@@ -491,7 +558,33 @@ namespace Ugevr
                 return false;
             }
 
-            if (sink == null || !sink.IsAvailable)
+            if (sink == null)
+            {
+                ++failureCount;
+                return false;
+            }
+
+            // If the active pipeline asset swapped while holding a baseline for a previous asset,
+            // restore the previous asset first before reading or mutating the new asset.
+            if (hasBaseline && trackedSink != null && trackedSink.HasTargetChanged)
+            {
+                if (dirty)
+                {
+                    if (!Restore())
+                        return false;
+                }
+                else
+                {
+                    trackedSink.ReleaseTrackedTarget();
+                }
+
+                hasBaseline = false;
+                hasAppliedScale = false;
+                hasCommittedApply = false;
+                framesSinceLastApply = 0;
+            }
+
+            if (!sink.IsAvailable)
             {
                 ++failureCount;
                 return false;
@@ -576,28 +669,54 @@ namespace Ugevr
         public bool Restore()
         {
             if (!hasBaseline)
+            {
+                if (trackedSink != null)
+                    trackedSink.ReleaseTrackedTarget();
                 return true;
+            }
 
             if (!dirty)
             {
+                if (trackedSink != null)
+                    trackedSink.ReleaseTrackedTarget();
                 restored = true;
                 return true;
             }
 
-            if (sink == null || !sink.IsAvailable)
+            if (sink == null)
             {
                 ++failureCount;
                 return false;
             }
 
             bool writeOk;
-            try
+            if (trackedSink != null)
             {
-                writeOk = sink.TryWriteScale(baselineScale);
+                try
+                {
+                    writeOk = trackedSink.TryRestoreTrackedScale(baselineScale);
+                }
+                catch
+                {
+                    writeOk = false;
+                }
             }
-            catch
+            else
             {
-                writeOk = false;
+                if (!sink.IsAvailable)
+                {
+                    ++failureCount;
+                    return false;
+                }
+
+                try
+                {
+                    writeOk = sink.TryWriteScale(baselineScale);
+                }
+                catch
+                {
+                    writeOk = false;
+                }
             }
 
             if (!writeOk)

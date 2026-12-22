@@ -322,5 +322,79 @@ static class SrpStereoDynamicResolutionAdapterChecks
               !unsupportedSink.TryReadScale(out readVal) &&
               !unsupportedSink.TryWriteScale(0.8f),
             "Unsupported pipeline asset without renderScale fails closed cleanly");
+
+        // 9. Two-asset pipeline-swap regressions:
+        //    (a) Swap asset A -> asset B before Restore()/Dispose(): A is restored to A's baseline,
+        //        B remains completely untouched, and Dirty clears cleanly.
+        var assetA = new FakeUrpPipelineAsset { renderScale = 1.25f };
+        var assetB = new FakeUrpPipelineAsset { renderScale = 1.00f };
+        object swappedAsset = assetA;
+        Func<object> swappedProvider = () => swappedAsset;
+        var swapCfg = new SrpStereoDynamicResolutionConfig(true, minScale: 0.5f, maxScale: 1.5f, changeDeadband: 0.02f, cooldownFrames: 0);
+        using (var swapAdapter = SrpStereoDynamicResolutionAdapter.CreateForUnity(swapCfg, swappedProvider))
+        {
+            var rec080 = MakeRec(0.80f);
+            check(swapAdapter.ApplyRecommendation(ref rec080) &&
+                  Math.Abs(assetA.renderScale - 0.80f) < 1e-5f &&
+                  Math.Abs(assetB.renderScale - 1.00f) < 1e-5f &&
+                  swapAdapter.Dirty,
+                "Two-asset swap test modified asset A to 0.80");
+
+            // Game swaps active URP pipeline from asset A to asset B before teardown
+            swappedAsset = assetB;
+            check(swapAdapter.Restore() &&
+                  !swapAdapter.Dirty &&
+                  swapAdapter.Restored &&
+                  Math.Abs(assetA.renderScale - 1.25f) < 1e-5f &&
+                  Math.Abs(assetB.renderScale - 1.00f) < 1e-5f,
+                "Restore() after A->B pipeline swap restores asset A to 1.25 and leaves asset B completely untouched at 1.00");
+        }
+
+        //    (b) Swap asset A -> asset B mid-stream before next ApplyRecommendation():
+        //        restores asset A first, captures asset B's baseline, applies to B, and Dispose() restores B only.
+        assetA.renderScale = 1.30f;
+        assetB.renderScale = 1.10f;
+        swappedAsset = assetA;
+        using (var midSwapAdapter = SrpStereoDynamicResolutionAdapter.CreateForUnity(swapCfg, swappedProvider))
+        {
+            var rec080 = MakeRec(0.80f);
+            var rec075 = MakeRec(0.75f);
+            check(midSwapAdapter.ApplyRecommendation(ref rec080) &&
+                  Math.Abs(assetA.renderScale - 0.80f) < 1e-5f,
+                "Mid-stream swap test modified asset A to 0.80");
+
+            swappedAsset = assetB;
+            check(midSwapAdapter.ApplyRecommendation(ref rec075) &&
+                  Math.Abs(assetA.renderScale - 1.30f) < 1e-5f &&
+                  Math.Abs(assetB.renderScale - 0.75f) < 1e-5f &&
+                  Math.Abs(midSwapAdapter.BaselineScale - 1.10f) < 1e-5f,
+                "ApplyRecommendation() after A->B swap restores asset A to 1.30 and applies 0.75 to asset B with baseline 1.10");
+
+            midSwapAdapter.Dispose();
+            check(!midSwapAdapter.Dirty &&
+                  midSwapAdapter.Restored &&
+                  Math.Abs(assetA.renderScale - 1.30f) < 1e-5f &&
+                  Math.Abs(assetB.renderScale - 1.10f) < 1e-5f,
+                "Dispose() after mid-stream swap restores asset B to 1.10 while asset A remains at 1.30");
+        }
+
+        //    (c) Swap asset A -> null (Built-in / unavailable) before Dispose():
+        //        asset A is still restored even though active pipeline asset is now null.
+        assetA.renderScale = 1.20f;
+        swappedAsset = assetA;
+        using (var nullSwapAdapter = SrpStereoDynamicResolutionAdapter.CreateForUnity(swapCfg, swappedProvider))
+        {
+            var rec070 = MakeRec(0.70f);
+            check(nullSwapAdapter.ApplyRecommendation(ref rec070) &&
+                  Math.Abs(assetA.renderScale - 0.70f) < 1e-5f,
+                "Null-swap test modified asset A to 0.70");
+
+            swappedAsset = null;
+            nullSwapAdapter.Dispose();
+            check(!nullSwapAdapter.Dirty &&
+                  nullSwapAdapter.Restored &&
+                  Math.Abs(assetA.renderScale - 1.20f) < 1e-5f,
+                "Dispose() after A->null pipeline swap still restores asset A to 1.20");
+        }
     }
 }
