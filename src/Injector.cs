@@ -354,10 +354,28 @@ public partial class Injector : BaseUnityPlugin
             msg => Logger.LogWarning(msg));
         nativeInputHost.Start();
         if (system != null)
+        {
             AttachWeaponMountController("openvr");
+            AttachHeightCalibrator("openvr");
+        }
     }
 
     internal Transform WeaponMountTarget { get; set; }
+
+    internal bool TryRecenterPlayspace()
+    {
+        return nativeInputHost != null && nativeInputHost.Active && nativeInputHost.TryRecenterPlayspace();
+    }
+
+    internal bool TryRecalibrateHeight()
+    {
+        return nativeInputHost != null && nativeInputHost.Active && nativeInputHost.TryRecalibrateHeight();
+    }
+
+    internal bool SetStandingMode(bool standing)
+    {
+        return nativeInputHost != null && nativeInputHost.Active && nativeInputHost.SetStandingMode(standing);
+    }
 
     void AttachWeaponMountController(string route)
     {
@@ -369,6 +387,18 @@ public partial class Injector : BaseUnityPlugin
             route,
             NativeInputWeaponMountConfig.DefaultRightHand(),
             WeaponMountTarget,
+            msg => Logger.LogInfo(msg),
+            msg => Logger.LogWarning(msg));
+    }
+
+    void AttachHeightCalibrator(string route)
+    {
+        if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.HeightCalibrator != null) return;
+        if (!NativeInputSeatedStandingHeightCalibrator.IsEnvOptInEnabled()) return;
+        NativeInputHeightCalibrationWiring.TryAttachHeightCalibrator(
+            nativeInputHost,
+            true,
+            route,
             msg => Logger.LogInfo(msg),
             msg => Logger.LogWarning(msg));
     }
@@ -1052,6 +1082,7 @@ public partial class Injector : BaseUnityPlugin
             AttachOpenVrHapticsRouter(system);
             AttachOpenVrSixDofProvider(system);
             AttachWeaponMountController("openvr");
+            AttachHeightCalibrator("openvr");
             AcquireBackground();
             Logger.LogInfo("VR_READY resolution="+size.Width+"x"+size.Height+" recommended="+width+"x"+height+" renderScale="+renderScale+" unitsPerMeter="+unitsPerMeter+" captureImages="+capturesEnabled);
             Publish(true);
