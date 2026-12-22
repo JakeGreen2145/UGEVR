@@ -239,13 +239,17 @@ namespace Ugevr.Il2Cpp
         bool retainedLibraryForUnprovenLeases;
         int activeCalls;
 
-        delegate* unmanaged[Cdecl]<uint> fnGetAbiVersion;
-        delegate* unmanaged[Cdecl]<UgevrIl2CppInitParamsNative*, int> fnInitialize;
-        delegate* unmanaged[Cdecl]<UgevrIl2CppSrpInfoNative*, int> fnPollSrp;
-        delegate* unmanaged[Cdecl]<UgevrIl2CppFrameDescNative*, UgevrIl2CppSubmissionNative*, int> fnRenderStereoFrame;
-        delegate* unmanaged[Cdecl]<ulong, int> fnRetireFrameLease;
-        delegate* unmanaged[Cdecl]<int> fnShutdown;
-        delegate* unmanaged[Cdecl]<UgevrIl2CppDiagnosticsNative*, int> fnReadDiagnostics;
+        readonly delegate* unmanaged[Cdecl]<uint> fnGetAbiVersion;
+        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppInitParamsNative*, int> fnInitialize;
+        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppSrpInfoNative*, int> fnPollSrp;
+        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppFrameDescNative*, UgevrIl2CppSubmissionNative*, int> fnRenderStereoFrame;
+        readonly delegate* unmanaged[Cdecl]<ulong, int> fnRetireFrameLease;
+        readonly delegate* unmanaged[Cdecl]<int> fnShutdown;
+        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppDiagnosticsNative*, int> fnReadDiagnostics;
+
+        // Deterministic concurrency test seam invoked after ReadDiagnostics() admission
+        // and before invoking the native export. Always null in production.
+        internal Action OnDiagnosticsAdmittedForTest;
 
         public uint LoadedAbiVersion { get; }
         public bool IsDisposed { get { lock (lifecycleLock) return disposed; } }
@@ -475,6 +479,8 @@ namespace Ugevr.Il2Cpp
             if (!TryEnterCall(out Il2CppStereoRuntimeClient prev)) return UgevrIl2CppAbiStatus.NotInitialized;
             try
             {
+                Action admittedHook = OnDiagnosticsAdmittedForTest;
+                if (admittedHook != null) admittedHook();
                 fixed (UgevrIl2CppDiagnosticsNative* p = &diagnostics)
                 {
                     return (UgevrIl2CppAbiStatus)fnReadDiagnostics(p);
@@ -496,16 +502,9 @@ namespace Ugevr.Il2Cpp
                 if (ReferenceEquals(currentCallClient, this))
                 {
                     // Reentrant Dispose() from inside a native callback on this thread:
-                    // never deadlock waiting on activeCalls and never unload the native DLL
-                    // underneath the active native call frame.
-                    libraryHandle = IntPtr.Zero;
-                    fnGetAbiVersion = null;
-                    fnInitialize = null;
-                    fnPollSrp = null;
-                    fnRenderStereoFrame = null;
-                    fnRetireFrameLease = null;
-                    fnShutdown = null;
-                    fnReadDiagnostics = null;
+                    // reject future calls (disposed = true) without deadlocking on activeCalls,
+                    // and keep the DLL handle and readonly export pointers intact so any
+                    // concurrent already-admitted calls and the active native frame complete safely.
                     retainedLibraryForUnprovenLeases = true;
                     return;
                 }
@@ -534,14 +533,10 @@ namespace Ugevr.Il2Cpp
 
             lock (lifecycleLock)
             {
-                libraryHandle = IntPtr.Zero;
-                fnGetAbiVersion = null;
-                fnInitialize = null;
-                fnPollSrp = null;
-                fnRenderStereoFrame = null;
-                fnRetireFrameLease = null;
-                fnShutdown = null;
-                fnReadDiagnostics = null;
+                if (safeToUnload)
+                {
+                    libraryHandle = IntPtr.Zero;
+                }
                 retainedLibraryForUnprovenLeases = !safeToUnload;
             }
 

@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Ugevr.Il2Cpp;
 
 namespace Ugevr.Il2CppStereoRuntimeTests
@@ -63,6 +64,12 @@ namespace Ugevr.Il2CppStereoRuntimeTests
         static bool s_callbackSawBusyPollSrp;
         static bool s_callbackInvoked;
         static bool s_callbackTriggerReentrantDispose;
+        static ManualResetEventSlim s_diagAdmitted;
+        static ManualResetEventSlim s_releaseDiagAfterDispose;
+        static Thread s_concurrentDiagThread;
+        static UgevrIl2CppAbiStatus s_concurrentDiagStatus;
+        static UgevrIl2CppDiagnosticsNative s_concurrentDiagOutput;
+        static Exception s_concurrentDiagException;
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         static int FallbackCameraRenderCallback(IntPtr user, IntPtr camera)
@@ -79,7 +86,36 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                     client.PollSrp(out _) == UgevrIl2CppAbiStatus.Busy;
                 if (s_callbackTriggerReentrantDispose)
                 {
+                    // Arm the admission hook ONLY for the concurrent ReadDiagnostics() thread
+                    // (after the owner thread's own reentrant Busy checks above have completed).
+                    int hookArmed = 1;
+                    client.OnDiagnosticsAdmittedForTest = () =>
+                    {
+                        if (Interlocked.Exchange(ref hookArmed, 0) == 1)
+                        {
+                            s_diagAdmitted.Set();
+                            s_releaseDiagAfterDispose.Wait(TimeSpan.FromSeconds(5));
+                        }
+                    };
+
+                    s_concurrentDiagThread = new Thread(() =>
+                    {
+                        try
+                        {
+                            s_concurrentDiagStatus = client.ReadDiagnostics(out s_concurrentDiagOutput);
+                        }
+                        catch (Exception ex)
+                        {
+                            s_concurrentDiagException = ex;
+                        }
+                    });
+                    s_concurrentDiagThread.Start();
+                    if (!s_diagAdmitted.Wait(TimeSpan.FromSeconds(5)))
+                    {
+                        s_concurrentDiagException = new TimeoutException("Timed out waiting for concurrent ReadDiagnostics admission.");
+                    }
                     client.Dispose();
+                    s_releaseDiagAfterDispose.Set();
                 }
             }
             // Fail the render after attempting GPU submission to verify partial-render lease retention.
@@ -357,7 +393,10 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                     $"{label}: cleanup client Dispose should not retain");
             }
 
-            // 3. Reentrant Dispose() from inside native callback must NOT deadlock and must retain the native DLL.
+            // 3. Reentrant Dispose() from inside native callback while a concurrent ReadDiagnostics()
+            //    call is paused AFTER TryEnterCall() admission and BEFORE invoking the native export.
+            //    Must not deadlock, must not clear export pointers underneath the admitted call,
+            //    must reject subsequent new calls, and must retain the native DLL.
             mock.ResetAll(kStripCameraRenderOnly);
             ulong reentrantDisposeToken = 0;
             {
@@ -365,6 +404,13 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 FallbackTableNative fb = default;
                 fb.Size = (uint)sizeof(FallbackTableNative);
                 fb.CameraRender = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&FallbackCameraRenderCallback;
+
+                s_diagAdmitted = new ManualResetEventSlim(false);
+                s_releaseDiagAfterDispose = new ManualResetEventSlim(false);
+                s_concurrentDiagThread = null;
+                s_concurrentDiagStatus = UgevrIl2CppAbiStatus.InternalError;
+                s_concurrentDiagOutput = default;
+                s_concurrentDiagException = null;
 
                 s_activeCallbackClient = client;
                 s_callbackInvoked = false;
@@ -380,6 +426,15 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 s_activeCallbackClient = null;
                 s_callbackTriggerReentrantDispose = false;
 
+                Require(s_concurrentDiagThread != null && s_concurrentDiagThread.Join(TimeSpan.FromSeconds(5)),
+                    $"{label}: concurrent ReadDiagnostics thread failed to finish");
+                Require(s_concurrentDiagException == null,
+                    $"{label}: concurrent ReadDiagnostics threw {s_concurrentDiagException}");
+                Require(s_concurrentDiagStatus == UgevrIl2CppAbiStatus.Ok && s_concurrentDiagOutput.Initialized == 1 &&
+                        s_concurrentDiagOutput.HasOutstandingLeases == 1,
+                    $"{label}: admitted concurrent ReadDiagnostics failed after reentrant Dispose (status={s_concurrentDiagStatus})");
+                Require(client.ReadDiagnostics(out _) == UgevrIl2CppAbiStatus.NotInitialized,
+                    $"{label}: new calls after reentrant Dispose must be rejected");
                 Require(renderSt == UgevrIl2CppAbiStatus.RenderFailed && s_callbackInvoked,
                     $"{label}: reentrant-Dispose render did not complete without deadlock");
                 Require(client.IsDisposed && client.RetainedNativeLibraryOnDispose,
@@ -387,6 +442,9 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 Require(sub.LeaseRetained == 1 && sub.LeaseToken != 0,
                     $"{label}: reentrant Dispose test expected retained lease");
                 reentrantDisposeToken = sub.LeaseToken;
+
+                s_diagAdmitted.Dispose();
+                s_releaseDiagAfterDispose.Dispose();
             }
             using (var cleanupClient2 = new Il2CppStereoRuntimeClient(runtimeDllPath))
             {
