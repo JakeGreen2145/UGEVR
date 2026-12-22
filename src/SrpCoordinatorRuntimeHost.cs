@@ -544,12 +544,13 @@ namespace Ugevr
                 var effectiveConsumer = rightEyeCullConsumer ?? hostRightEyeCullConsumer;
                 activeRightEyeCullConsumer = config.SharedStereoCulling ? effectiveConsumer : null;
                 activeUnityCullConsumer = activeRightEyeCullConsumer as UnitySrpRightEyeCullConsumer;
-                bool occlusion = !disableOcclusionCulling && camera.useOcclusionCulling;
+                bool occlusion = config.SharedStereoCulling && !disableOcclusionCulling && camera.useOcclusionCulling;
+                int cullingMask = config.SharedStereoCulling ? camera.cullingMask : 0;
                 int clampedCascades = cascadeCount < 0 ? 0 :
                     (cascadeCount > StereoShadowCascadePlanner.MaxCascades ? StereoShadowCascadePlanner.MaxCascades : cascadeCount);
                 var frame = new StereoFrameDescriptor(
                     frameCount,
-                    camera.cullingMask,
+                    cullingMask,
                     occlusion,
                     leftPose,
                     leftFrustum,
@@ -590,14 +591,9 @@ namespace Ugevr
             {
                 EnsureEyeHdrpFrameSettingsScanned(eyeIndex, camera);
                 EnsureEyeLegacyPostProcessScanned(eyeIndex, camera);
-                bool occlusion = !disableOcclusionCulling && camera.useOcclusionCulling;
+                bool occlusion = config.SharedStereoCulling && !disableOcclusionCulling && camera.useOcclusionCulling;
                 int clampedCascades = cascadeCount < 0 ? 0 :
                     (cascadeCount > StereoShadowCascadePlanner.MaxCascades ? StereoShadowCascadePlanner.MaxCascades : cascadeCount);
-
-                // Compute deterministic light-state fingerprint from provider if caller passed 0UL.
-                ulong effectiveLightHash = lightStateHash;
-                if (effectiveLightHash == 0UL && lightFingerprintProvider != null)
-                    effectiveLightHash = lightFingerprintProvider.ComputeFingerprint(shadowDistance, clampedCascades);
 
                 // Gate shadow reuse strictly on an actual capture/consumption sink OR a host-wired
                 // UnitySrpShadowMapHandoff paired with a ready ISrpShadowPassSuppressor proving
@@ -610,14 +606,23 @@ namespace Ugevr
                     : null;
                 bool sinkReady = (shadowSink != null && (unityShadowSink == null || unityShadowSink.IsWiredForReuse)) ||
                                  directHandoff != null;
+
+                // Compute deterministic light-state fingerprint from provider only when shadow reuse
+                // is enabled and wired (avoids per-eye RenderSettings/Light native queries when unused).
+                ulong effectiveLightHash = lightStateHash;
+                if (config.StereoShadowReuse && sinkReady && effectiveLightHash == 0UL && lightFingerprintProvider != null)
+                    effectiveLightHash = lightFingerprintProvider.ComputeFingerprint(shadowDistance, clampedCascades);
+
                 bool shadowPathWired = config.StereoShadowReuse && sinkReady && effectiveLightHash != 0UL;
                 if (shadowPathWired && unityShadowSink != null)
                     activeUnityShadowSink = unityShadowSink;
                 if (shadowPathWired && directHandoff != null)
                     activeShadowHandoff = directHandoff;
+
+                int cullingMask = (config.SharedStereoCulling || config.StereoShadowReuse) ? camera.cullingMask : 0;
                 var shadowState = new ShadowStateFingerprint(
                     frameCount,
-                    camera.cullingMask,
+                    cullingMask,
                     clampedCascades,
                     shadowDistance,
                     effectiveLightHash,
@@ -637,7 +642,7 @@ namespace Ugevr
                     eyeIndex,
                     camera,
                     frameCount,
-                    camera.cullingMask,
+                    cullingMask,
                     occlusion,
                     shadowState,
                     sink,
@@ -1013,7 +1018,7 @@ namespace Ugevr
             coordinator.Chokepoint.PollPipelineChange();
             int id = camera.GetInstanceID();
             int pipelineChanges = coordinator.Chokepoint.PipelineChangeCount;
-            bool isBuiltIn = coordinator.Chokepoint.Descriptor.Kind == RenderPipelineKind.BuiltIn;
+            bool isBuiltIn = coordinator.Chokepoint.CachedDescriptor.Kind == RenderPipelineKind.BuiltIn;
             bool sourceHdrpCustomNow = hdrpFrameSettingsScanner != null &&
                                        hdrpFrameSettingsScanner.IsCustomRenderingSettingsEnabled(camera);
             bool hdrpCustomChanged = scannedSourceHdrpCustomEnabled != sourceHdrpCustomNow;

@@ -195,6 +195,10 @@ namespace Ugevr
             }
         }
 
+        // Returns the most recently refreshed pipeline descriptor without re-querying
+        // GraphicsSettings.currentRenderPipeline. Use immediately after PollPipelineChange().
+        public SrpPipelineDescriptor CachedDescriptor => currentDescriptor;
+
         public bool IsAttached => attached;
         public bool HasPipelineTypeChangedEvent => hasPipelineTypeChangedHook;
         public long EventCount => sequence;
