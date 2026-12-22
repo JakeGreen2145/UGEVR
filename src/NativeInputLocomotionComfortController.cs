@@ -78,6 +78,9 @@ namespace Ugevr
 
         private readonly bool enabled;
         private NativeInputLocomotionComfortConfig config;
+        private float invTurnRange;
+        private float invMoveRange;
+        private double moveDeadzoneSq;
         private NativeInputComfortDiagnostics diagnostics;
 
         private bool snapLatched;
@@ -94,6 +97,14 @@ namespace Ugevr
         {
             enabled = optInEnabled;
             config = SanitizeConfig(comfortConfig);
+            CacheDerivedConfig();
+        }
+
+        private void CacheDerivedConfig()
+        {
+            invTurnRange = 1.0f / (1.0f - config.TurnDeadzone);
+            invMoveRange = 1.0f / (1.0f - config.MoveDeadzone);
+            moveDeadzoneSq = (double)config.MoveDeadzone * config.MoveDeadzone;
         }
 
         public static bool IsEnvOptInEnabled()
@@ -109,6 +120,7 @@ namespace Ugevr
         public void UpdateConfig(NativeInputLocomotionComfortConfig nextConfig)
         {
             config = SanitizeConfig(nextConfig);
+            CacheDerivedConfig();
             if (!config.VignetteEnabled)
             {
                 currentVignette = 0.0f;
@@ -143,14 +155,18 @@ namespace Ugevr
             float turnX,
             out NativeInputComfortOutput output)
         {
-            output = default(NativeInputComfortOutput);
-            if (!enabled) return false;
+            if (!enabled)
+            {
+                output = default(NativeInputComfortOutput);
+                return false;
+            }
 
-            bool validDt = IsFinite(deltaSeconds) && deltaSeconds >= 0.0f;
+            bool validDt = deltaSeconds >= 0.0f && !float.IsInfinity(deltaSeconds);
             bool validAxes = IsFinite(moveX) && IsFinite(moveY) && IsFinite(turnX);
 
             if (!vrActiveAndFocused)
             {
+                output = default(NativeInputComfortOutput);
                 // Always clear snap latch, cooldown, and focus state on focus loss even
                 // when the tracking source reports NaN/Inf on disconnect.
                 if (wasFocused)
@@ -181,6 +197,7 @@ namespace Ugevr
 
             if (!validDt || !validAxes)
             {
+                output = default(NativeInputComfortOutput);
                 diagnostics.InvalidInputsRejected++;
                 output.VignetteIntensity = currentVignette;
                 output.Valid = false;
@@ -229,7 +246,7 @@ namespace Ugevr
             {
                 if (absTurn > config.TurnDeadzone)
                 {
-                    float scaled = (absTurn - config.TurnDeadzone) / (1.0f - config.TurnDeadzone);
+                    float scaled = (absTurn - config.TurnDeadzone) * invTurnRange;
                     if (scaled > 1.0f) scaled = 1.0f;
                     yawDelta = (clampedTurnX > 0.0f ? 1.0f : -1.0f) * scaled * config.SmoothTurnDegreesPerSecond * dt;
                     turnActivity = scaled;
@@ -239,12 +256,22 @@ namespace Ugevr
 
             if (config.VignetteEnabled && config.MaxVignetteIntensity > 0.0f)
             {
-                float moveMag = (float)Math.Sqrt((double)clampedMoveX * clampedMoveX + (double)clampedMoveY * clampedMoveY);
-                if (moveMag > 1.0f) moveMag = 1.0f;
-                float moveActivity = moveMag > config.MoveDeadzone
-                    ? (moveMag - config.MoveDeadzone) / (1.0f - config.MoveDeadzone)
-                    : 0.0f;
-                if (moveActivity > 1.0f) moveActivity = 1.0f;
+                double moveSq = (double)clampedMoveX * clampedMoveX + (double)clampedMoveY * clampedMoveY;
+                float moveActivity;
+                if (moveSq <= moveDeadzoneSq)
+                {
+                    moveActivity = 0.0f;
+                }
+                else if (moveSq >= 1.0)
+                {
+                    moveActivity = 1.0f;
+                }
+                else
+                {
+                    float moveMag = (float)Math.Sqrt(moveSq);
+                    moveActivity = (moveMag - config.MoveDeadzone) * invMoveRange;
+                    if (moveActivity > 1.0f) moveActivity = 1.0f;
+                }
 
                 float activity = moveActivity > turnActivity ? moveActivity : turnActivity;
                 float targetVignette = activity * config.MaxVignetteIntensity;
@@ -291,7 +318,7 @@ namespace Ugevr
 
         private static bool IsFinite(float v)
         {
-            return !float.IsNaN(v) && !float.IsInfinity(v);
+            return (v - v) == 0.0f;
         }
 
         private static float Clamp(float v, float min, float max)

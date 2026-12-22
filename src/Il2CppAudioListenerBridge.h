@@ -203,12 +203,21 @@ private:
         Il2CppClass* requiredClass,
         void* expectedNativePtr,
         void** outNativePtr) noexcept;
+    Il2CppAudioStatus ValidateLiveNativePtr(
+        Il2CppObject* object,
+        void* expectedNativePtr,
+        void** outNativePtr) noexcept;
+    Il2CppAudioStatus DiscoverActiveListenerCore(
+        Il2CppAudioListenerInfo* outInfo,
+        bool forceRediscover,
+        bool readWorldPose) noexcept;
     Il2CppAudioStatus ResolveListenerTransform(
         Il2CppObject* listenerObject,
         void* listenerNativePtr,
         void* expectedTransformNativePtr,
         Il2CppObject** outTransformObject,
-        void** outTransformNativePtr) noexcept;
+        void** outTransformNativePtr,
+        Il2CppObject* alreadyValidatedTransformObj = nullptr) noexcept;
     Il2CppAudioStatus CheckListenerActive(
         Il2CppObject* listenerObject,
         void* listenerNativePtr,
