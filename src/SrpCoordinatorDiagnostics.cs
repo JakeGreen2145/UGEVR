@@ -45,6 +45,8 @@ namespace Ugevr
         public readonly SrpMsaaHdrMismatchFlags LastMsaaHdrFlags;
         public readonly SrpStereoRenderCapability LastStereoCapability;
         public readonly SrpStereoCapabilityFlags LastStereoCapabilityFlags;
+        public readonly long PostFxScopesApplied;
+        public readonly long PostFxRollbackFailures;
         public readonly long RollbackCount;
         public readonly long FaultCount;
         public readonly long DispatchEventCount;
@@ -91,7 +93,9 @@ namespace Ugevr
             SrpMsaaHdrStatus lastMsaaHdrStatus = SrpMsaaHdrStatus.Disabled,
             SrpMsaaHdrMismatchFlags lastMsaaHdrFlags = SrpMsaaHdrMismatchFlags.None,
             SrpStereoRenderCapability lastStereoCapability = SrpStereoRenderCapability.Disabled,
-            SrpStereoCapabilityFlags lastStereoCapabilityFlags = SrpStereoCapabilityFlags.None)
+            SrpStereoCapabilityFlags lastStereoCapabilityFlags = SrpStereoCapabilityFlags.None,
+            long postFxScopesApplied = 0,
+            long postFxRollbackFailures = 0)
         {
             PipelineKind = pipelineKind;
             Active = active;
@@ -130,6 +134,8 @@ namespace Ugevr
             LastMsaaHdrFlags = lastMsaaHdrFlags;
             LastStereoCapability = lastStereoCapability;
             LastStereoCapabilityFlags = lastStereoCapabilityFlags;
+            PostFxScopesApplied = postFxScopesApplied;
+            PostFxRollbackFailures = postFxRollbackFailures;
             RollbackCount = rollbackCount;
             FaultCount = faultCount;
             DispatchEventCount = dispatchEventCount;
@@ -178,6 +184,8 @@ namespace Ugevr
             sb.Append(" lastMsaaHdrFlags=").Append(d.LastMsaaHdrFlags);
             sb.Append(" lastStereoCapability=").Append(d.LastStereoCapability);
             sb.Append(" lastStereoCapabilityFlags=").Append(d.LastStereoCapabilityFlags);
+            sb.Append(" postFxSafetyScopesApplied=").Append(d.PostFxScopesApplied.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" postFxSafetyRollbackFailures=").Append(d.PostFxRollbackFailures.ToString(CultureInfo.InvariantCulture));
             sb.Append(" rollbacks=").Append(d.RollbackCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" faults=").Append(d.FaultCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" events=").Append(d.DispatchEventCount.ToString(CultureInfo.InvariantCulture));
