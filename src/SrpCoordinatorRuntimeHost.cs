@@ -1160,6 +1160,9 @@ namespace Ugevr
             var renderScaleDiag = renderScaleGuard != null
                 ? renderScaleGuard.ReadDiagnostics()
                 : default(SrpRenderScaleDiagnostics);
+            var projectionParityDiag = projectionParityGuard != null
+                ? projectionParityGuard.ReadDiagnostics()
+                : default(SrpStereoProjectionParityDiagnostics);
             var choke = coordinator.Chokepoint;
             var cull = coordinator.CullSession;
             var shadow = coordinator.ShadowController;
@@ -1212,8 +1215,8 @@ namespace Ugevr
                 renderScaleDiag.TotalChecks - renderScaleDiag.OkCount,
                 LastRenderScaleStatus,
                 LastRenderScaleFlags,
-                ProjectionParityChecks,
-                ProjectionParityFailures,
+                projectionParityDiag.TotalChecks,
+                projectionParityDiag.TotalChecks - projectionParityDiag.OkCount,
                 LastProjectionParityStatus,
                 LastProjectionParityFlags);
         }

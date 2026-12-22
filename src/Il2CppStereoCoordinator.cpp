@@ -325,6 +325,54 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::ValidateManagedObject(
     return Il2CppStereoCoordinatorStatus::Ok;
 }
 
+static Il2CppRuntimeStatus SafeReadCachedPtrOnly(
+    Il2CppObject* obj,
+    size_t cachedPtrOffset,
+    void** outNativePtr) noexcept {
+    *outNativePtr = nullptr;
+    __try {
+        void* ptr = *reinterpret_cast<void* const*>(
+            reinterpret_cast<const uint8_t*>(obj) + cachedPtrOffset);
+        if (!ptr) return Il2CppRuntimeStatus::DestroyedObject;
+        *outNativePtr = ptr;
+        return Il2CppRuntimeStatus::Ok;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *outNativePtr = nullptr;
+        return Il2CppRuntimeStatus::ReadFault;
+    }
+}
+
+Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::ValidateLiveNativePtr(
+    Il2CppObject* obj,
+    void* expectedNativePtr,
+    Il2CppRuntimeStatus* outRuntimeStatus) const noexcept {
+    if (outRuntimeStatus) *outRuntimeStatus = Il2CppRuntimeStatus::Ok;
+    if (!obj || !expectedNativePtr || !api_) {
+        if (outRuntimeStatus) *outRuntimeStatus = Il2CppRuntimeStatus::InvalidArgument;
+        return Il2CppStereoCoordinatorStatus::InvalidTargetObject;
+    }
+
+    void* nativePtr = nullptr;
+    const Il2CppRuntimeStatus ptrStatus = cachedPtrOffsetResolved_
+        ? SafeReadCachedPtrOnly(obj, cachedPtrOffset_, &nativePtr)
+        : api_->TryReadCachedNativePtr(obj, &nativePtr);
+    if (outRuntimeStatus) *outRuntimeStatus = ptrStatus;
+    if (ptrStatus == Il2CppRuntimeStatus::ReadFault) {
+        return Il2CppStereoCoordinatorStatus::ReadFault;
+    }
+    if (ptrStatus == Il2CppRuntimeStatus::DestroyedObject) {
+        return Il2CppStereoCoordinatorStatus::DestroyedObject;
+    }
+    if (ptrStatus != Il2CppRuntimeStatus::Ok) {
+        return Il2CppStereoCoordinatorStatus::InvalidTargetObject;
+    }
+    if (nativePtr != expectedNativePtr) {
+        if (outRuntimeStatus) *outRuntimeStatus = Il2CppRuntimeStatus::DestroyedObject;
+        return Il2CppStereoCoordinatorStatus::DestroyedObject;
+    }
+    return Il2CppStereoCoordinatorStatus::Ok;
+}
+
 Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::ResolveCameraForFrame(
     const Il2CppStereoFrameRequest& request,
     Il2CppObject** outCameraObj,
@@ -575,6 +623,7 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::PrepareAndRenderEye(
     Il2CppObject* cameraObj,
     void* expectedCameraNativePtr,
     const Il2CppStereoEyeTarget& eye,
+    void* expectedRtNativePtr,
     const Il2CppBridgeDiagnostics& bridgeDiag,
     bool& targetDirty,
     bool& viewDirty,
@@ -584,11 +633,11 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::PrepareAndRenderEye(
     outEyeReport = {};
     outEyeReport.bridgeStatus = Il2CppOk;
 
-    // Revalidate camera and eye RenderTexture liveness immediately before eye mutations.
-    void* currentCamNative = nullptr;
+    // Revalidate camera and eye RenderTexture liveness + exact nativePtr identity immediately
+    // before eye mutations (class/subclass checks already passed at ExecuteFrame entry).
     Il2CppRuntimeStatus rtStatus = Il2CppRuntimeStatus::Ok;
     const Il2CppStereoCoordinatorStatus camVal =
-        ValidateManagedObject(cameraObj, cameraClass_, &currentCamNative, &rtStatus);
+        ValidateLiveNativePtr(cameraObj, expectedCameraNativePtr, &rtStatus);
     report.runtimeStatus = rtStatus;
     if (camVal != Il2CppStereoCoordinatorStatus::Ok) {
         if (camVal == Il2CppStereoCoordinatorStatus::DestroyedObject) {
@@ -597,15 +646,9 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::PrepareAndRenderEye(
         }
         return camVal;
     }
-    if (currentCamNative != expectedCameraNativePtr) {
-        report.cameraDestroyedMidFrame = true;
-        outEyeReport.bridgeStatus = Il2CppDestroyedObject;
-        return Il2CppStereoCoordinatorStatus::DestroyedObject;
-    }
 
-    void* rtNative = nullptr;
     const Il2CppStereoCoordinatorStatus rtVal =
-        ValidateManagedObject(eye.renderTexture, renderTextureClass_, &rtNative, &rtStatus);
+        ValidateLiveNativePtr(eye.renderTexture, expectedRtNativePtr, &rtStatus);
     report.runtimeStatus = rtStatus;
     if (rtVal != Il2CppStereoCoordinatorStatus::Ok) {
         if (rtVal == Il2CppStereoCoordinatorStatus::DestroyedObject) {
@@ -885,12 +928,12 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::ExecuteFrame(
     bool projDirty = false;
 
     Il2CppStereoCoordinatorStatus renderStatus = PrepareAndRenderEye(
-        cameraObj, cameraNativePtr, request.leftEye, bridgeDiag,
+        cameraObj, cameraNativePtr, request.leftEye, leftRtNative, bridgeDiag,
         targetDirty, viewDirty, projDirty, outReport->leftEye, *outReport);
 
     if (renderStatus == Il2CppStereoCoordinatorStatus::Ok) {
         renderStatus = PrepareAndRenderEye(
-            cameraObj, cameraNativePtr, request.rightEye, bridgeDiag,
+            cameraObj, cameraNativePtr, request.rightEye, rightRtNative, bridgeDiag,
             targetDirty, viewDirty, projDirty, outReport->rightEye, *outReport);
     }
 
