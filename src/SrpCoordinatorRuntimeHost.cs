@@ -610,9 +610,12 @@ namespace Ugevr
                 EnsureCameraPostFxScanned(camera);
                 if (cameraStackClassifier != null)
                 {
+                    var pipelineKind = postFx != null
+                        ? coordinator.Chokepoint.CachedDescriptor.Kind
+                        : coordinator.Chokepoint.Descriptor.Kind;
                     lastCameraClassification = cameraStackClassifier.Classify(
                         camera,
-                        coordinator.Chokepoint.Descriptor.Kind);
+                        pipelineKind);
                     if (lastCameraClassification.OverlayCount > 0)
                         overlayCamerasObserved += lastCameraClassification.OverlayCount;
                 }
