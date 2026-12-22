@@ -92,6 +92,7 @@ public:
 
     size_t RetireCompleted(uint64_t completedFenceValue) noexcept;
     void Reset() noexcept;
+    [[nodiscard]] size_t InFlightResourceCount() const noexcept { return uploader_.InFlightResourceCount(); }
     [[nodiscard]] D3D12FoveatedVrsBridgeStatus Status() const noexcept;
 
 private:

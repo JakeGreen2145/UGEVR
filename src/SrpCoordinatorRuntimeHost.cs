@@ -348,12 +348,11 @@ namespace Ugevr
             Active &&
             config.EnableDynamicResolutionGuard &&
             dynamicResolutionGuard != null &&
-            dynamicResolutionGuard.IsInScope &&
-            dynamicResolutionGuard.ReadDiagnostics().DynamicResolutionSuppressed;
+            dynamicResolutionGuard.IsSuppressedInScope;
         public long DynamicResolutionScopesApplied =>
-            dynamicResolutionGuard != null ? dynamicResolutionGuard.ReadDiagnostics().SuppressionsApplied : 0L;
+            dynamicResolutionGuard != null ? dynamicResolutionGuard.SuppressionsApplied : 0L;
         public long DynamicResolutionRollbackFailures =>
-            (dynamicResolutionGuard != null ? dynamicResolutionGuard.ReadDiagnostics().RollbackFailures : 0L) +
+            (dynamicResolutionGuard != null ? dynamicResolutionGuard.RollbackFailures : 0L) +
             hostDynamicResolutionRollbackFailures;
         public SrpLightFingerprintProvider LightFingerprintProvider => lightFingerprintProvider;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => hostShadowMapHandoff;

@@ -161,6 +161,7 @@ namespace Ugevr
         private static readonly uint D3D11AssembleInputSize = (uint)Marshal.SizeOf(typeof(OpenXrDepthD3D11AssembleInput));
 
         private readonly IOpenXrDepthMotionAbiTransport transport;
+        private readonly bool useDirectPInvoke;
         private readonly bool enabled;
         private bool unavailable;
         private bool draining;
@@ -177,6 +178,7 @@ namespace Ugevr
         public OpenXrDepthMotionBridge(bool optInEnabled, IOpenXrDepthMotionAbiTransport customTransport)
         {
             enabled = optInEnabled;
+            useDirectPInvoke = customTransport == null || ReferenceEquals(customTransport, PInvokeTransport.Instance);
             transport = customTransport ?? PInvokeTransport.Instance;
             unavailable = false;
             draining = false;
@@ -241,7 +243,9 @@ namespace Ugevr
             if (!Available) return false;
             try
             {
-                lastStatus = transport.ReadDiagnostics(ref diagnostics);
+                lastStatus = useDirectPInvoke
+                    ? PInvokeTransport.UgevrDepth_ReadDiagnostics(ref diagnostics)
+                    : transport.ReadDiagnostics(ref diagnostics);
                 return lastStatus == StatusOk;
             }
             catch (DllNotFoundException) { MarkUnavailable(); return false; }
@@ -377,7 +381,9 @@ namespace Ugevr
             input.AbiVersion = AbiVersion;
             try
             {
-                lastStatus = transport.SessionAssembleD3D11Layers(ref input, projectionViews2, ref result);
+                lastStatus = useDirectPInvoke
+                    ? PInvokeTransport.UgevrDepth_SessionAssembleD3D11Layers(ref input, projectionViews2, ref result)
+                    : transport.SessionAssembleD3D11Layers(ref input, projectionViews2, ref result);
                 return lastStatus == StatusOk;
             }
             catch (DllNotFoundException) { MarkUnavailable(); return false; }
@@ -402,8 +408,11 @@ namespace Ugevr
             if (!Available || sessionDraining) return false;
             try
             {
-                lastStatus = transport.SessionAssembleD3D12Layers(
-                    activeSession, frameGeneration, frameNumber, displayTime, projectionViews2, ref result);
+                lastStatus = useDirectPInvoke
+                    ? PInvokeTransport.UgevrDepth_SessionAssembleD3D12Layers(
+                        activeSession, frameGeneration, frameNumber, displayTime, projectionViews2, ref result)
+                    : transport.SessionAssembleD3D12Layers(
+                        activeSession, frameGeneration, frameNumber, displayTime, projectionViews2, ref result);
                 return lastStatus == StatusOk;
             }
             catch (DllNotFoundException) { MarkUnavailable(); return false; }
@@ -422,7 +431,9 @@ namespace Ugevr
             if (!Available) return false;
             try
             {
-                lastStatus = transport.SessionReadDiagnostics(ref diagnostics);
+                lastStatus = useDirectPInvoke
+                    ? PInvokeTransport.UgevrDepth_SessionReadDiagnostics(ref diagnostics)
+                    : transport.SessionReadDiagnostics(ref diagnostics);
                 return lastStatus == StatusOk;
             }
             catch (DllNotFoundException) { MarkUnavailable(); return false; }
@@ -506,7 +517,7 @@ namespace Ugevr
             private static extern int UgevrDepth_InitializeD3D12(IntPtr d3d12Device, ref OpenXrDepthSubmitConfig config);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-            private static extern int UgevrDepth_ReadDiagnostics(ref OpenXrDepthSubmitDiagnostics diagnostics);
+            internal static extern int UgevrDepth_ReadDiagnostics(ref OpenXrDepthSubmitDiagnostics diagnostics);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
             private static extern int UgevrDepth_Shutdown(IntPtr d3d12SubmitQueue, uint timeoutMs);
@@ -529,13 +540,13 @@ namespace Ugevr
                 ref OpenXrDepthSessionBinding binding);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-            private static extern int UgevrDepth_SessionAssembleD3D11Layers(
+            internal static extern int UgevrDepth_SessionAssembleD3D11Layers(
                 ref OpenXrDepthD3D11AssembleInput input,
                 IntPtr projectionViews2,
                 ref OpenXrDepthAttachResult outResult);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-            private static extern int UgevrDepth_SessionAssembleD3D12Layers(
+            internal static extern int UgevrDepth_SessionAssembleD3D12Layers(
                 ulong activeSession,
                 ulong frameGeneration,
                 ulong frameNumber,
@@ -544,7 +555,7 @@ namespace Ugevr
                 ref OpenXrDepthAttachResult outResult);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-            private static extern int UgevrDepth_SessionReadDiagnostics(
+            internal static extern int UgevrDepth_SessionReadDiagnostics(
                 ref OpenXrDepthSubmitDiagnostics outDiagnostics);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
