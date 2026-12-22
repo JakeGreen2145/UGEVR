@@ -244,7 +244,9 @@ private:
     Il2CppRuntimeApi* api_ = nullptr;
     Il2CppClass* renderTextureClass_ = nullptr;
     Il2CppClass* textureClass_ = nullptr;
+    Il2CppClass* nativeTextureRequiredClass_ = nullptr;
     bool initialized_ = false;
+    bool hasAnyGetter_ = false;
     Il2CppRenderTextureDiagnostics diagnostics_{};
 
     GetInt32Fn getWidth_ = nullptr;
