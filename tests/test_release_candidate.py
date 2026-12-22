@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -153,11 +154,72 @@ if (Get-ChildItem -LiteralPath $env:TEMP -Force) { throw "Successful refusal tes
         with self.assertRaisesRegex(ValueError, "trusted pin"):
             verify(archive, "a"*64, self.symbols, self.root / "untrusted")
         self.assertFalse((self.root / "untrusted").exists())
-        verify(archive, result["archiveSha256"], self.symbols, self.root / "detached")
+        run = subprocess.run(
+            [sys.executable, "-B", "-m", "diagnostics.release_candidate", "verify",
+             "--archive", str(archive), "--sha256", result["archiveSha256"],
+             "--symbols", str(self.symbols), "--extract-to", str(self.root / "detached")],
+            capture_output=True, text=True, timeout=45)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        receipt = json.loads(run.stdout)
+        with ZipFile(archive) as bundle:
+            distribution = json.loads(bundle.read("distribution.yaml"))
+            self.assertEqual(receipt["sourceRevision"], distribution["source_revision"])
+            self.assertEqual(receipt["omissions"], distribution["omissions"])
+            self.assertEqual(receipt["componentSha256"], {name: digest(bundle.read(name))
+                             for name in names - {"distribution.yaml"}})
+        private_manifest = self.symbols / "manifest.json"
+        self.assertEqual(receipt["privateSymbolManifestSha256"], digest(private_manifest.read_bytes()))
+        self.assertEqual(receipt["symbolCoverage"][PUBLIC["UnityVRInjector.dll"]],
+                         dict(state="verified-private", pdb="UnityVRInjector.pdb",
+                              sha256=digest((self.symbols / "UnityVRInjector.pdb").read_bytes())))
+        self.assertEqual(receipt["symbolCoverage"][PUBLIC["pose-client.obj"]], {"state": "unavailable"})
+        self.assertEqual(receipt["symbolCoverage"]["payload/openvr_api.dll"], {"state": "unavailable"})
+        self.assertNotIn(str(self.root), run.stdout)
+
+        missing = self.symbols / "UnityVRInjector.pdb"
+        missing_bytes = missing.read_bytes()
+        missing.unlink()
+        with self.assertRaises(subprocess.CalledProcessError):
+            verify(archive, result["archiveSha256"], self.symbols, self.root / "missing-symbols")
+        self.assertFalse((self.root / "missing-symbols").exists())
+        missing.write_bytes(missing_bytes)
+
         (self.symbols / "UnityVRInjector.pdb").write_bytes(b"wrong symbol")
         with self.assertRaises(subprocess.CalledProcessError):
             verify(archive, result["archiveSha256"], self.symbols, self.root / "wrong-symbols")
         self.assertFalse((self.root / "wrong-symbols").exists())
+
+    def test_component_tamper_and_missing_omissions_refuse_before_extraction(self):
+        with patch("diagnostics.release_candidate.loader_payload", return_value={name: b"loader" for name in LOADER_FILES}):
+            packed = pack(self.artifacts, self.pin, self.loader, "1.2.3-rc.1", self.destination)
+        with ZipFile(self.destination / packed["archive"]) as bundle:
+            original = {name: bundle.read(name) for name in bundle.namelist()}
+        manifest = json.loads(original["distribution.yaml"])
+        del manifest["omissions"]
+        for case, change, reason in (
+            ("changed-component", {PUBLIC["UnityVRInjector.dll"]: b"changed"}, "component hashes"),
+            ("missing-omissions", {"distribution.yaml": encoded(manifest)}, "missing release omissions"),
+        ):
+            with self.subTest(case=case):
+                archive = self.root / f"{case}.zip"
+                with ZipFile(archive, "w") as bundle:
+                    for name, content in (original | change).items():
+                        bundle.writestr(name, content)
+                target = self.root / case
+                with self.assertRaisesRegex(ValueError, reason):
+                    verify(archive, digest(archive.read_bytes()), self.symbols, target)
+                self.assertFalse(target.exists())
+        manifest["omissions"] = [
+            "private PDBs and original build provenance", "Unity and game assemblies or assets",
+            "SDK controller apphost and console frontend", "OpenXR host and loader",
+            "persistent installer", "captures, runtime evidence and Frame Testbench",
+        ]
+        historical = self.root / "historical.zip"
+        with ZipFile(historical, "w") as bundle:
+            for name, content in (original | {"distribution.yaml": encoded(manifest)}).items():
+                bundle.writestr(name, content)
+        self.assertEqual(verify(historical, digest(historical.read_bytes()), self.symbols,
+                                self.root / "historical")["omissions"], manifest["omissions"])
 
     def test_opt_in_frontend_and_exact_controller_are_paired(self):
         public = self.artifacts / "public"

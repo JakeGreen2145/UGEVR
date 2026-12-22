@@ -220,6 +220,10 @@ def verify(archive, expected, symbols, extracted):
             distribution = record(bundle.read("distribution.yaml"))
             manifest_bytes = bundle.read(MANIFEST)
             manifest = record(manifest_bytes)
+            omissions = distribution.get("omissions")
+            include_frontend = manifest.get("consoleFrontend") is True
+            expected_omissions = OMISSIONS + ([] if include_frontend else ["console frontend"])
+            historical_omissions = [*OMISSIONS[:2], "SDK controller apphost and console frontend", *OMISSIONS[3:]]
             require(distribution["stage"] == "release-candidate" and
                     distribution["support_state"] == "unverified" and
                     distribution["physical_gameplay"] == "unvalidated" and
@@ -228,6 +232,8 @@ def verify(archive, expected, symbols, extracted):
                     distribution["contributor_manifest_sha256"] == digest(manifest_bytes) and
                     distribution["private_symbol_manifest_sha256"] == manifest["symbolManifestSha256"],
                     "Invalid release candidate metadata")
+            require(omissions == expected_omissions or (not include_frontend and omissions == historical_omissions),
+                    "Unexpected or missing release omissions")
             expected_members = LOADER_FILES | set(COMMITTED.values()) | set(mapping(manifest).values())
             require(set(members) == expected_members | {MANIFEST, "README.txt"} and
                     members["payload/BepInEx/config/BepInEx.cfg"] == CONFIG,
@@ -240,13 +246,22 @@ def verify(archive, expected, symbols, extracted):
             private = stage / "private-symbols"
             flat_snapshot(symbols, private)
             verify_artifacts(public, private, distribution["contributor_manifest_sha256"])
+            private_hashes = record((private / "manifest.json").read_bytes())["sha256"]
+            coverage = {name: {"state": "unavailable"} for name in sorted(members)
+                        if Path(name).suffix.lower() in (".dll", ".exe", ".obj")}
+            for name, target in mapping(manifest).items():
+                pdb = Path(name).with_suffix(".pdb").name
+                if target in coverage and pdb in private_hashes:
+                    coverage[target] = dict(state="verified-private", pdb=pdb, sha256=private_hashes[pdb].lower())
             extracted.mkdir()
             for name in [*members, "distribution.yaml"]:
                 path = extracted / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with path.open("xb") as stream:
                     stream.write(bundle.read(name))
-    return package
+    return dict(package, componentSha256=members, omissions=omissions,
+                privateSymbolManifestSha256=manifest["symbolManifestSha256"].lower(),
+                symbolCoverage=coverage)
 
 
 def main():
