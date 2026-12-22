@@ -687,6 +687,8 @@ namespace Ugevr
             ReleaseActiveShadowCapture();
             if (hdrpFrameSettingsScanner != null)
                 hdrpFrameSettingsScanner.ClearCameraDataCache();
+            if (legacyPostProcessScanner != null)
+                legacyPostProcessScanner.ClearCameraLayerCache();
             coordinator.Dispose();
         }
 
@@ -888,6 +890,7 @@ namespace Ugevr
             if (cameraReplaced || layerTurnedOff)
             {
                 postFx.RemoveTargetsByKind(PostFxTargetKind.LegacyPostProcess);
+                legacyPostProcessScanner.ClearCameraLayerCache();
                 hasScannedLegacyEyeCamera[0] = false;
                 hasScannedLegacyEyeCamera[1] = false;
                 scannedLegacyEyeLayerEnabled[0] = false;
@@ -934,6 +937,8 @@ namespace Ugevr
             lastHdrpFrameSettingsScan = default(SrpHdrpFrameSettingsScanSummary);
             if (hdrpFrameSettingsScanner != null)
                 hdrpFrameSettingsScanner.ClearCameraDataCache();
+            if (legacyPostProcessScanner != null)
+                legacyPostProcessScanner.ClearCameraLayerCache();
             lastLegacyPostProcessScan = default(SrpLegacyPostProcessScanSummary);
         }
 
@@ -951,6 +956,8 @@ namespace Ugevr
             lastHdrpFrameSettingsScan = default(SrpHdrpFrameSettingsScanSummary);
             if (hdrpFrameSettingsScanner != null)
                 hdrpFrameSettingsScanner.ClearCameraDataCache();
+            if (legacyPostProcessScanner != null)
+                legacyPostProcessScanner.ClearCameraLayerCache();
             lastLegacyPostProcessScan = default(SrpLegacyPostProcessScanSummary);
             LastFaultMessage = stage + ": " + ex.Message;
             try { coordinator.Dispose(); }
