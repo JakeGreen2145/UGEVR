@@ -235,8 +235,10 @@ public partial class Injector
             "Opt-in universal native VR input fallback routing (disabled|gamepad|kbm|hybrid). Overridden by UGEVR_NATIVE_INPUT_ROUTING. Off by default.").Value;
         var routing = NativeInputRoutingConfig.Resolve(configured);
         if (!routing.Enabled) return;
-        // Probe UgevrV5Transport's optional V5ReadActions export once at startup;
-        // if unavailable, TryStartHost refuses cleanly with a diagnostic.
+        // Probe for a future/external UgevrV5Transport::V5ReadActions provider once
+        // at startup. Current in-repo V5RenderTransport.cpp does not export
+        // V5ReadActions, so TryStartHost refuses cleanly with a diagnostic until
+        // native V5 action polling is implemented.
         var reader = new V5TransportControllerSnapshotReader();
         var candidateSource = new NativeInputV5ControllerSource(reader.ProbeAvailable() ? reader : null);
         nativeInputHost = NativeInputV5ControllerSource.TryStartHost(

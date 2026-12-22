@@ -28,8 +28,11 @@ namespace Ugevr
         int ReadActions(out V5NativeActionSample sample);
     }
 
-    // Zero-allocation V5 Mono action reader backed by UgevrV5Transport's optional
-    // V5ReadActions export (or a test transport). Fails closed on missing export/DLL.
+    // Zero-allocation fail-closed managed reader contract for a future/external
+    // UgevrV5Transport::V5ReadActions provider (or test transport). The current
+    // in-repo V5RenderTransport.cpp is render-only and does not export
+    // V5ReadActions yet, so ProbeAvailable() fails closed cleanly until a
+    // native V5 action provider is added.
     public sealed class V5TransportControllerSnapshotReader : IV5ControllerSnapshotReader
     {
         private readonly IV5ActionMailboxTransport transport;
