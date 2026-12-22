@@ -59,6 +59,14 @@ executable stays `D3D12OpenVRFixture.exe` so it uses the same exact
 The supervisor checks the loaded `GameAssembly.dll` path and hash in the
 original Scene process, then pins the package and module observations for
 replay. Use the original activation and Job receipts for this specific build.
+The player checks the loaded Windows backend modules at startup. To run the
+backend decision test without Unity, use Windows PowerShell from the repo root.
+
+```powershell
+$fixture = 'diagnostics/Unity6OpenVRFixture'
+Add-Type -Path @("$fixture/FixtureBackend.cs", "$fixture/TestFixtureBackend.cs")
+[TestFixtureBackend]::Run()
+```
 
 After the live Jobs drain, replay before running the compound compactor:
 

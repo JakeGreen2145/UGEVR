@@ -38,16 +38,15 @@ public sealed class FixtureEntry : MonoBehaviour
                 End("REFUSED peer and consumer retirement are unverified or fixture mode is ambiguous", 2);
                 return;
             }
-            if (Application.unityVersion != "6000.0.64f1" || Application.isEditor || IntPtr.Size != 8 ||
-                (Type.GetType("Mono.Runtime") != null) == builtForIl2Cpp ||
-                Application.platform != RuntimePlatform.WindowsPlayer ||
-                GraphicsSettings.currentRenderPipeline != null ||
-                SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12)
-            {
-                var backend = builtForIl2Cpp ? "IL2CPP" : "Mono";
-                End("REFUSED expected Unity 6000.0.64f1 " + backend + " Built-in D3D12 Windows player", 2);
-                return;
-            }
+            if (Application.unityVersion != "6000.0.64f1")
+                throw new InvalidOperationException("Unexpected Unity version: " + Application.unityVersion);
+            if (Application.isEditor || IntPtr.Size != 8 || Application.platform != RuntimePlatform.WindowsPlayer)
+                throw new InvalidOperationException("Expected a Win64 player");
+            if (GraphicsSettings.currentRenderPipeline != null)
+                throw new InvalidOperationException("Expected Built-in rendering");
+            if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12)
+                throw new InvalidOperationException("Unexpected graphics device: " + SystemInfo.graphicsDeviceType);
+            FixtureBackend.Verify(builtForIl2Cpp);
 #if UGEVR_FIXTURE_SCENE
             if (openVrScene) scene = new SceneEntry(args);
 #endif
