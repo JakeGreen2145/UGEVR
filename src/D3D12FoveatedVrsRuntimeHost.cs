@@ -38,6 +38,7 @@ namespace Ugevr
         private D3D12FoveatedVrsRuntimeHost(
             D3D12FoveatedVrsBridge activeBridge,
             D3D12VrsDiagnostics initialDiagnostics,
+            bool startActive,
             Action<string> infoLogger,
             Action<string> warningLogger)
         {
@@ -46,8 +47,8 @@ namespace Ugevr
             lastCompletedFence = 0UL;
             logInfo = infoLogger;
             logWarning = warningLogger;
-            active = true;
-            draining = false;
+            active = startActive;
+            draining = !startActive;
             stopped = false;
             faultLogged = false;
         }
@@ -105,12 +106,24 @@ namespace Ugevr
             D3D12VrsDiagnostics initialDiag;
             if (!bridge.TryReadDiagnostics(out initialDiag) || initialDiag.Active == 0u)
             {
-                bridge.TryShutdown(0UL);
+                bool cleaned = bridge.TryShutdown(0UL);
+                if (cleaned || !bridge.OwnsNativeState)
+                {
+                    if (logWarning != null)
+                    {
+                        logWarning("D3D12_VRS_DISABLED reason=tier2_unsupported status=" + bridge.LastStatus);
+                    }
+                    return null;
+                }
+
+                // Post-init cleanup failed while the bridge still holds process-wide
+                // native ownership: return a quiesced Draining host so the caller can
+                // retry TryShutdown() and release ownership cleanly.
                 if (logWarning != null)
                 {
-                    logWarning("D3D12_VRS_DISABLED reason=tier2_unsupported status=" + bridge.LastStatus);
+                    logWarning("D3D12_VRS_DRAIN_INCOMPLETE reason=startup_cleanup_failed status=" + bridge.LastStatus);
                 }
-                return null;
+                return new D3D12FoveatedVrsRuntimeHost(bridge, initialDiag, false, logInfo, logWarning);
             }
 
             if (logInfo != null)
@@ -120,7 +133,7 @@ namespace Ugevr
                     " eyeGaze=" + (initialDiag.EyeGazeActive != 0u ? "1" : "0"));
             }
 
-            return new D3D12FoveatedVrsRuntimeHost(bridge, initialDiag, logInfo, logWarning);
+            return new D3D12FoveatedVrsRuntimeHost(bridge, initialDiag, true, logInfo, logWarning);
         }
 
         public bool Active { get { return active; } }

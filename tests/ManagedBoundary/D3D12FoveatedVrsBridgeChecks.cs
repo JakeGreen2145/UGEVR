@@ -405,6 +405,32 @@ static class D3D12FoveatedVrsBridgeChecks
         assert(host.TryShutdown(20UL, "openxr_stop_retry") && !host.Draining && host.Stopped && !fake.Active,
             "Retry VRS TryShutdown succeeds and clears Draining");
         assert(host.TryShutdown("idempotent"), "Subsequent TryShutdown is an idempotent no-op");
+
+        // 5. Startup post-init cleanup failure regression:
+        //    Initialize succeeds -> diagnostics fail -> cleanup Shutdown fails ->
+        //    TryStart returns a quiesced Draining host so ownership is never stranded,
+        //    and a subsequent TryShutdown retry releases ownership cleanly!
+        fake.ThrowMissingDiagnosticsExport = true;
+        fake.ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusInFlightWork;
+        var stranded = D3D12FoveatedVrsRuntimeHost.TryStart(true, validPrereqs, fake, logInfo, logWarning);
+        assert(stranded != null && !stranded.Active && stranded.Draining && !stranded.Stopped,
+            "Failed post-init cleanup returns a quiesced Draining host instead of stranding ownership");
+        assert(!stranded.Tick() && !stranded.PrepareEye(new IntPtr(0x2222), ref prep),
+            "Quiesced Draining host refuses Tick and PrepareEye");
+
+        fake.ThrowMissingDiagnosticsExport = false;
+        assert(D3D12FoveatedVrsRuntimeHost.TryStart(true, validPrereqs, fake, logInfo, logWarning) == null,
+            "Second TryStart is refused while quiesced Draining host still owns native state");
+
+        fake.ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusOk;
+        assert(stranded.TryShutdown(0UL, "startup_cleanup_retry") && !stranded.Draining && stranded.Stopped,
+            "Retry TryShutdown on quiesced Draining host succeeds and releases native ownership");
+
+        var recovered = D3D12FoveatedVrsRuntimeHost.TryStart(true, validPrereqs, fake, logInfo, logWarning);
+        assert(recovered != null && recovered.Active && !recovered.Draining,
+            "New TryStart succeeds cleanly once quiesced Draining host releases ownership");
+        assert(recovered.TryShutdown(0UL, "recovered_cleanup") && recovered.Stopped,
+            "Recovered host shuts down cleanly");
     }
 
     private static void VerifyRealVrsDllExports(Action<bool, string> assert)
