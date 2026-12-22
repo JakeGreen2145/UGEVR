@@ -264,6 +264,12 @@ async Task CheckQuickProfile()
     var status = await Cli("status", "--session-dir", launched.Directory);
     Require(review is ["live_pending", _, "true", "1.1", "1", "false", "1", "0"] &&
         Field(status.Output, "camera_offset", "1:25,0,0"), "live values diverge from saved values and slot uses the loaded offset");
+    Require(Field(status.Output, "tracking_command_camera", "1:25,0,0") &&
+        Field(status.Output, "tracking_command_revision", "3") &&
+        Field(status.Output, "tracking_command_run_id", run!) &&
+        Field(status.Output, "acknowledged_revision", "3") &&
+        !status.Output.Contains("tracking_command_units:", StringComparison.Ordinal),
+        "status exposes only settings carried by the exact acknowledged command");
     await PanelAction("review", "LIVE CHANGES PENDING");
     Require(panel.CanSave, "panel permits persistence of acknowledged live values");
     await PanelAction("save", "LIVE SETTINGS SAVED");

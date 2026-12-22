@@ -302,6 +302,7 @@ internal static partial class Program
 
         void ShowSelection(string? summary = null)
         {
+            SetTrackingView(null);
             action = null;
             toggleVr.Enabled = false;
             RefreshLaunchActions();
@@ -345,7 +346,7 @@ internal static partial class Program
             try
             {
                 var store = new ProfileStore(Path.Combine(DataRoot, "profiles"), game.GameId);
-                using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(560, 215),
+                using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(560, 245),
                     StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
                     MinimizeBox = false, MaximizeBox = false };
                 var target = new TextBox { Dock = DockStyle.Top, ReadOnly = true,
@@ -357,14 +358,27 @@ internal static partial class Program
                 var value = new TextBox { Dock = DockStyle.Top, AccessibleName = "Saved value" };
                 var effect = new Label { Dock = DockStyle.Top, Height = 42, Padding = new Padding(4),
                     AccessibleName = "Effect of saving this setting" };
+                var evidence = new Label { Dock = DockStyle.Top, Height = 32, Padding = new Padding(4),
+                    AccessibleName = "Injector acknowledgment" };
                 var save = new Button { Text = "Save profile", Dock = DockStyle.Bottom };
                 var resolved = store.Resolve(null, null);
+                void RefreshEvidence()
+                {
+                    if (setting.SelectedIndex < 0 || selected != game) { evidence.Text = ""; return; }
+                    var key = descriptors[setting.SelectedIndex].Name;
+                    evidence.Text = value.Text == resolved.Values[key].Value
+                        ? DesktopTrackingEvidence.Read(game, trackingView, key, resolved, DateTime.UtcNow) ?? ""
+                        : "";
+                }
+                value.TextChanged += (_, _) => RefreshEvidence();
                 setting.SelectedIndexChanged += (_, _) =>
                 {
                     var descriptor = descriptors[setting.SelectedIndex];
                     value.Text = resolved.Values[descriptor.Name].Value;
                     effect.Text = DesktopProfileEdit.SaveEffect(descriptor);
+                    RefreshEvidence();
                 };
+                dialog.Controls.Add(evidence);
                 dialog.Controls.Add(effect);
                 dialog.Controls.Add(value);
                 dialog.Controls.Add(setting);
@@ -395,7 +409,11 @@ internal static partial class Program
                         MessageBox.Show(dialog, Display(error.Message), "Could not save profile");
                     }
                 };
-                if (dialog.ShowDialog(this) == DialogResult.OK)
+                refreshTrackingEvidence = RefreshEvidence;
+                DialogResult result;
+                try { result = dialog.ShowDialog(this); }
+                finally { refreshTrackingEvidence = null; }
+                if (result == DialogResult.OK)
                     ShowSelection(savedSummary);
             }
             catch (Exception error) when (IsLibraryError(error)) { ShowError(error); }

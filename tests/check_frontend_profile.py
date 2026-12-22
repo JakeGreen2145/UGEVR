@@ -165,6 +165,9 @@ class ProfileReview(unittest.TestCase):
                 view = yaml.safe_load(self.call(CLI, "status", "--session-dir", session))
                 self.assertEqual("0", view["acknowledged_revision"])
                 self.assertEqual("1", view["last_command_revision"])
+                self.assertEqual(run, view["tracking_command_run_id"])
+                self.assertEqual("1", view["tracking_command_revision"])
+                self.assertEqual("2", view["tracking_command_units"])
             finally:
                 if (session / "session.yaml").exists():
                     self.call(CLI, "stop", "--session-dir", session, "--force", "true", "--timeout-seconds", "5")
