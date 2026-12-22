@@ -85,13 +85,15 @@ def _submit(record, scene, generation, frame, revision):
         raise ValueError("sentinel submit differs from the original Scene or ordered frame")
 
 
-def replay(root, pins, *, live=False, require_il2cpp=False):
+def replay(root, pins, *, live=False, require_il2cpp=False, require_urp=False):
     """Check the sealed native and supervisor originals before enabling live qualification."""
     root = Path(root)
     if type(pins) is not dict or type(live) is not bool:
         raise ValueError("expected external receipt pins")
     if require_il2cpp and (not live or "package.json" not in pins):
         raise ValueError("IL2CPP qualification requires a pinned live AOT package")
+    if require_urp and (not live or "urp-pipeline.json" not in pins):
+        raise ValueError("URP qualification requires original live camera evidence")
 
     def artifact(name, maximum=8192):
         digest = pins.get(name)
@@ -218,12 +220,27 @@ def replay(root, pins, *, live=False, require_il2cpp=False):
                     or PureWindowsPath(assembly["path"]) != player_image.with_name(IL2CPP_PAYLOAD[0])
                     or assembly["sha256"] != manifest[IL2CPP_PAYLOAD[0]]):
                 raise ValueError("live IL2CPP module does not match the original AOT package")
+        if "urp-pipeline.json" in pins:
+            urp = record("urp-pipeline.json")
+            if (type(urp) is not dict or set(urp) != {
+                "pipeline", "asset", "pid", "processCreated", "scoredCameraFrame", "sentinelCameraFrame",
+                "scoredSubmitSha256", "sentinelSubmitSha256",
+            } or urp["pipeline"] != "URP" or urp["asset"] != "OpenVRUniversalPipeline"
+                    or not process({k: urp[k] for k in scored["scene"]})
+                    or any(urp[k] != v for k, v in scored["scene"].items())
+                    or any(type(urp[k]) is not int for k in ("scoredCameraFrame", "sentinelCameraFrame"))
+                    or not 0 < urp["scoredCameraFrame"] < urp["sentinelCameraFrame"]
+                    or urp["scoredSubmitSha256"] != scored["submitSha256"]
+                    or urp["sentinelSubmitSha256"] != later["submitSha256"]):
+                raise ValueError("URP camera evidence does not bind the exact Scene and both submissions")
     verdict = dict(associationReplayPassed=True, sentinelReplayPassed=True, queueCopyReplayPassed=True, scoredPresent=key["present"],
                 sentinelPresent=sentinel["key"]["present"], independentAssociation=live, consumerRetired=False,
                 appQueueCopyRetired=live, compositorRingOverwrittenAndMirrored=live, matrixQualified=live,
                 compositorResourceReleaseFence="notSupportedByStockOpenVR")
     if live and "package.json" in pins:
         verdict["scriptingBackend"] = "IL2CPP"
+    if live and "urp-pipeline.json" in pins:
+        verdict["pipeline"] = "URP"
     return verdict
 
 
@@ -233,9 +250,11 @@ if __name__ == "__main__":
     parser.add_argument("pins", type=Path, help="Independently supplied receipt digests")
     parser.add_argument("--live-replay", action="store_true", help="Require original native replies and live Job custody")
     parser.add_argument("--require-il2cpp", action="store_true", help="Also require original IL2CPP package and loaded module")
+    parser.add_argument("--require-urp", action="store_true", help="Also require original URP asset and camera evidence")
     args = parser.parse_args()
     try:
         pins = json.loads(file_bytes(args.pins, 32768), object_pairs_hook=_fields)
-        print(json.dumps(replay(args.root, pins, live=args.live_replay, require_il2cpp=args.require_il2cpp)))
+        print(json.dumps(replay(args.root, pins, live=args.live_replay, require_il2cpp=args.require_il2cpp,
+                                require_urp=args.require_urp)))
     except (OSError, ValueError) as error:
         parser.error(str(error))

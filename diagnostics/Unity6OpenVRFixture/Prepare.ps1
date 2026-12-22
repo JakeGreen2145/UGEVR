@@ -5,12 +5,14 @@ param(
     [switch]$Scene,
     [switch]$OfflineHandoff,
     [switch]$Il2Cpp,
+    [string]$UrpPackageRoot,
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\6000.0.64f1\Editor\Unity.exe'
 )
 $ErrorActionPreference = 'Stop'
 if ($Scene -and !$Geometry) { throw 'Scene requires the geometry producer' }
 if ($OfflineHandoff -and !$Scene) { throw 'Offline handoff requires the Scene fixture' }
 if ($Il2Cpp -and !$OfflineHandoff) { throw 'IL2CPP requires the independent observer build' }
+if ($UrpPackageRoot -and !$OfflineHandoff) { throw 'URP requires the independent observer build' }
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $rootPath = [IO.Path]::GetFullPath($Root)
 if ($rootPath -notmatch '^X:\\' -or (Test-Path -LiteralPath $rootPath)) { throw 'Choose a fresh X: project root' }
@@ -41,11 +43,46 @@ foreach ($name in $headers.Keys) {
     if ((Get-FileHash -LiteralPath "$api\$name").Hash -ne $headers[$name]) { throw "Unexpected Unity header $name" }
 }
 $tools = & "$repo\scripts\Resolve-BuildTools.ps1"
+$dependencies = [ordered]@{}
+if ($UrpPackageRoot) {
+    $packages = (Get-Item -LiteralPath $UrpPackageRoot).FullName
+    if ($packages -notmatch '^X:\\') { throw 'Use the local X: URP package directories' }
+    $builtin = Join-Path $editorFile.DirectoryName 'Data/Resources/PackageManager/BuiltInPackages'
+    $versions = [ordered]@{
+        'com.unity.render-pipelines.universal' = '17.0.4'
+        'com.unity.render-pipelines.core' = '17.0.4'
+        'com.unity.shadergraph' = '17.0.4'
+        'com.unity.render-pipelines.universal-config' = '17.0.3'
+        'com.unity.ugui' = '2.0.0'
+        'com.unity.rendering.light-transport' = '1.0.1'
+        'com.unity.test-framework' = '1.6.0'
+        'com.unity.ext.nunit' = '2.0.5'
+    }
+    $local = [ordered]@{
+        'com.unity.burst' = '1.8.20'
+        'com.unity.collections' = '2.4.3'
+        'com.unity.mathematics' = '1.3.2'
+        'com.unity.nuget.mono-cecil' = '1.11.4'
+        'com.unity.searcher' = '4.9.3'
+        'com.unity.test-framework.performance' = '3.0.3'
+    }
+    foreach ($name in @($versions.Keys) + @($local.Keys)) {
+        $dir = if ($local.Contains($name)) { Join-Path $packages "$name/package" } else { Join-Path $builtin $name }
+        $meta = Get-Content -LiteralPath (Join-Path $dir 'package.json') -Raw | ConvertFrom-Json
+        $version = if ($local.Contains($name)) { $local[$name] } else { $versions[$name] }
+        if ($meta.name -cne $name -or $meta.version -cne $version) { throw "Unexpected URP package: $name" }
+        $dependencies[$name] = if ($local.Contains($name)) { 'file:' + $dir.Replace('\','/') } else { $version }
+    }
+}
 $project = New-Item -ItemType Directory -Path $rootPath
 $native = "$rootPath\native-build"
 $null = New-Item -ItemType Directory -Path "$rootPath\Assets\Plugins\x86_64","$rootPath\Assets\Editor",
     "$rootPath\Packages","$rootPath\ProjectSettings",$native
-'{"dependencies":{}}' | Set-Content -Encoding ASCII "$rootPath\Packages\manifest.json"
+if ($UrpPackageRoot) {
+    @{dependencies=$dependencies} | ConvertTo-Json -Depth 3 | Set-Content -Encoding ASCII "$rootPath\Packages\manifest.json"
+} else {
+    '{"dependencies":{}}' | Set-Content -Encoding ASCII "$rootPath\Packages\manifest.json"
+}
 'm_EditorVersion: 6000.0.64f1' | Set-Content -Encoding ASCII "$rootPath\ProjectSettings\ProjectVersion.txt"
 Copy-Item -LiteralPath "$PSScriptRoot\FixtureEntry.cs" -Destination "$rootPath\Assets"
 Copy-Item -LiteralPath "$PSScriptRoot\FixtureBackend.cs" -Destination "$rootPath\Assets"
@@ -99,8 +136,9 @@ $manifest = [ordered]@{
     editor = $editorFile.FullName; editorSha256 = $editorHash; headers = $headers
     project = $project.FullName; inputs = $inputs; compiler = $tools.Compiler
     compilerSha256 = (Get-FileHash -LiteralPath $tools.Compiler).Hash
-    executeMethod = $(if ($Il2Cpp) { 'BuildFixture.BuildIl2Cpp' } else { 'BuildFixture.Build' })
+    executeMethod = 'BuildFixture.Build' + $(if ($Il2Cpp) { 'Il2Cpp' }) + $(if ($UrpPackageRoot) { 'Urp' })
     scriptingBackend = $(if ($Il2Cpp) { 'IL2CPP' } else { 'Mono' })
+    pipeline = $(if ($UrpPackageRoot) { 'URP' } else { 'Built-in' })
     runtimeAuthorized = $false; modes = $modes
 }
 if ($OfflineHandoff) {

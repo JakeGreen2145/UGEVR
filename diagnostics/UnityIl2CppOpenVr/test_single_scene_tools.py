@@ -66,11 +66,15 @@ class SceneProfileTest(unittest.TestCase):
         association = dict(observer=dict(path="X:/stage/ObserverHandoff.exe", sha256="a" * 64),
                            adapterLuid="0" * 15 + "1", controllerSha256="a" * 64, handoffSha256="a" * 64,
                            projection="X:/stage/projection.json", projectionSha256="a" * 64)
-        inputs = dict(offlineObserver=association["observer"], scriptingBackend="IL2CPP",
-                      executeMethod="BuildFixture.BuildIl2Cpp")
-        if profile == "il2cpp-d3d12":
+        il2cpp = profile in single_scene.IL2CPP_D3D12_PROFILES
+        urp = profile in single_scene.URP_D3D12_PROFILES
+        inputs = dict(offlineObserver=association["observer"], scriptingBackend="IL2CPP" if il2cpp else "Mono",
+                      pipeline="URP" if urp else "Built-in",
+                      executeMethod=single_scene.D3D12_BUILD_METHODS.get(profile))
+        if il2cpp or urp:
             launch.update(association=association, buildInputs="X:/project/build-inputs.json",
                           buildInputsSha256="a" * 64)
+        if il2cpp:
             manifest.update(dict.fromkeys(IL2CPP_PAYLOAD, "a" * 64))
         projection = dict(width=32, height=32, formats={}, projected={})
 
@@ -93,7 +97,13 @@ class SceneProfileTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "absolute approved"):
                     single_scene.validate_scene(packet, runtime, launch, player, audit,
                                                 dict(manifest, **{"rogue/openvr_api.dll": "a" * 64}))
-            if profile == "il2cpp-d3d12":
+            if urp:
+                self.assertEqual(scene["association"]["projection"], projection)
+                inputs["pipeline"] = "Built-in"
+                with self.assertRaisesRegex(RuntimeError, "stage pipeline changed"):
+                    single_scene.validate_scene(packet, runtime, launch, player, audit, manifest)
+                inputs["pipeline"] = "URP"
+            if il2cpp:
                 self.assertEqual(modules["gameassembly.dll"], (player.parent / IL2CPP_PAYLOAD[0], "a" * 64))
                 self.assertEqual(scene["association"]["projection"], projection)
                 for name in IL2CPP_PAYLOAD:
@@ -114,6 +124,8 @@ class SceneProfileTest(unittest.TestCase):
         self.check_profile("il2cpp-d3d11")
         self.check_profile("mono-d3d12")
         self.check_profile("il2cpp-d3d12")
+        self.check_profile("mono-d3d12-urp")
+        self.check_profile("il2cpp-d3d12-urp")
 
 
 class BuildBindingTest(unittest.TestCase):

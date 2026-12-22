@@ -12,6 +12,41 @@ public sealed class FixtureEntry : MonoBehaviour
     [SerializeField] bool builtForIl2Cpp;
     public void ConfigureBackend(bool il2cpp) { builtForIl2Cpp = il2cpp; }
 
+    public const string UrpAssetName = "OpenVRUniversalPipeline";
+    const string UrpType = "UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset";
+    const string UrpAssembly = "Unity.RenderPipelines.Universal.Runtime";
+    [SerializeField] RenderPipelineAsset authoredUrp;
+    [SerializeField] Camera urpCamera;
+    int lastUrpFrame;
+
+    public void ConfigureUrp(RenderPipelineAsset asset, Camera camera)
+    {
+        authoredUrp = asset;
+        urpCamera = camera;
+    }
+
+    bool UrpCurrent() => authoredUrp && urpCamera && urpCamera.isActiveAndEnabled &&
+        authoredUrp.name == UrpAssetName && authoredUrp.GetType().FullName == UrpType &&
+        authoredUrp.GetType().Assembly.GetName().Name == UrpAssembly &&
+        GraphicsSettings.defaultRenderPipeline == authoredUrp && GraphicsSettings.currentRenderPipeline == authoredUrp;
+
+    void UrpRendered(ScriptableRenderContext context, Camera camera)
+    {
+        if (camera != urpCamera) return;
+        var pipeline = RenderPipelineManager.currentPipeline;
+        lastUrpFrame = UrpCurrent() && pipeline != null &&
+            pipeline.GetType().FullName == "UnityEngine.Rendering.Universal.UniversalRenderPipeline" &&
+            pipeline.GetType().Assembly == authoredUrp.GetType().Assembly ? Time.frameCount : 0;
+    }
+
+    int UrpFrame()
+    {
+        if (!UrpCurrent()) throw new InvalidOperationException("Authored URP asset or camera changed");
+        return lastUrpFrame >= Time.frameCount - 1 ? lastUrpFrame : 0;
+    }
+
+    void OnDestroy() { RenderPipelineManager.endCameraRendering -= UrpRendered; }
+
     bool finished, pattern;
     Stopwatch deadline;
     string evidence;
@@ -29,6 +64,7 @@ public sealed class FixtureEntry : MonoBehaviour
             pattern = Array.IndexOf(args, "-ugevr-d3d12-pattern") >= 0;
             bool allocation = Array.IndexOf(args, "-ugevr-d3d12-allocate") >= 0;
             bool openVrScene = Array.IndexOf(args, "-ugevr-d3d12-openvr-scene") >= 0;
+            bool urp = Environment.GetEnvironmentVariable("UGEVR_D3D12_FIXTURE_PIPELINE") == "URP";
 #if !UGEVR_FIXTURE_SCENE
             if (openVrScene) throw new InvalidOperationException("Scene fixture was not built");
 #endif
@@ -42,13 +78,14 @@ public sealed class FixtureEntry : MonoBehaviour
                 throw new InvalidOperationException("Unexpected Unity version: " + Application.unityVersion);
             if (Application.isEditor || IntPtr.Size != 8 || Application.platform != RuntimePlatform.WindowsPlayer)
                 throw new InvalidOperationException("Expected a Win64 player");
-            if (GraphicsSettings.currentRenderPipeline != null)
-                throw new InvalidOperationException("Expected Built-in rendering");
+            if (urp ? !openVrScene || !UrpCurrent() : authoredUrp || GraphicsSettings.currentRenderPipeline != null)
+                throw new InvalidOperationException(urp ? "Expected the authored URP asset and camera" : "Expected Built-in rendering");
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12)
                 throw new InvalidOperationException("Unexpected graphics device: " + SystemInfo.graphicsDeviceType);
             FixtureBackend.Verify(builtForIl2Cpp);
 #if UGEVR_FIXTURE_SCENE
-            if (openVrScene) scene = new SceneEntry(args);
+            if (openVrScene) scene = new SceneEntry(args, urp ? (Func<int>)UrpFrame : null);
+            if (urp) RenderPipelineManager.endCameraRendering += UrpRendered;
 #endif
             if (pattern) evidence = Output(args);
             UnityD3D12OpenVRFixtureHost.EnrollIssuer();

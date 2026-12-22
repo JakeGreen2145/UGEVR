@@ -26,7 +26,8 @@ packet, original build Job, editor log, and stage inputs. The package uses
 directory and limits. The scope and freshly named evidence directory are
 separate. `TEMP` and `TMP` must resolve to existing directories on X.
 
-Select `il2cpp-d3d11`, `mono-d3d12` or `il2cpp-d3d12` in `sceneProfile`. Supply the literal
+Select `il2cpp-d3d11`, `mono-d3d12`, `il2cpp-d3d12`, `mono-d3d12-urp` or
+`il2cpp-d3d12-urp` in `sceneProfile`. Supply the literal
 `playerArgv`, a 32-hex `nonce`, and matching `appKey`. The runtime packet also
 binds the executable name and expected generated AppKey. D3D11 uses the API
 DLL from the sealed player. D3D12 uses the exact API DLL inside the private
@@ -79,6 +80,28 @@ retirement, and compositor sentinel progress. The original package and
 loaded module are additional requirements for `scriptingBackend="IL2CPP"`.
 Stock OpenVR still reports `consumerRetired=false`. See [the evidence
 definition](../../docs/adr/0006-openvr-d3d12-association-and-retirement.md).
+
+## Prepare the Mono or IL2CPP URP D3D12 fixture
+
+Use the same private editor and association staging command with
+`-UrpPackageRoot <local-X-package-root>`. The root contains the six local
+Unity package directories, each with its `package` subdirectory. Staging
+checks their package names and versions and uses the editor's built-in
+URP 17.0.4, Core, Shader Graph, and Universal Config. Keep the stage
+`pipeline` field when repacking managed inputs.
+
+Use `BuildFixture.BuildUrp` for Mono or add `-Il2Cpp` at stage time and use
+`BuildFixture.BuildIl2CppUrp` for IL2CPP. Both require the Null Win64 batch
+editor. The editor authors a URP asset and Scene camera. The Scene verifies
+the serialized asset is active and observes the authored camera's URP
+end-render callback at the scored and final sentinel submissions. The
+OpenVR stereo test textures still come from the native fixture producer.
+The camera receipt establishes the active URP context for the run.
+
+Use the matching URP Scene profile. Replay with `--live-replay --require-urp`
+and add `--require-il2cpp` for the AOT player. The original camera receipt
+joins the Scene PID and creation time and both submit digests. A missing
+or stale camera receipt cannot qualify a URP route.
 
 ## Capture custody
 
