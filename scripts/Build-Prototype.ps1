@@ -44,4 +44,18 @@ try {
             throw "Expected exactly 7 exports in build\UgevrIl2CppStereoRuntime.dll"
         }
     }
+    & $buildTools.Compiler /nologo /LD /EHsc /std:c++17 /W4 /WX /MD /O2 /DUGEVR_IL2CPP_CANVAS_INPUT_ABI_EXPORTS 'src\Il2CppRuntimeApi.cpp' 'src\Il2CppCanvasDiscovery.cpp' 'src\Il2CppInputBridge.cpp' 'src\Il2CppCanvasInputAbi.cpp' /Febuild\UgevrIl2CppCanvasInput.dll /Fobuild/ /link @linkFlags
+    if ($LASTEXITCODE -ne 0) { throw 'IL2CPP canvas/input native build failed' }
+    if (Test-Path -LiteralPath $dumpbin) {
+        $ciExports = (& $dumpbin /NOLOGO /EXPORTS 'build\UgevrIl2CppCanvasInput.dll' | Out-String)
+        if ($LASTEXITCODE -ne 0) { throw 'dumpbin /EXPORTS failed for UgevrIl2CppCanvasInput.dll' }
+        foreach ($sym in @('UgevrIl2CppCI_GetAbiVersion','UgevrIl2CppCI_Initialize','UgevrIl2CppCI_Shutdown','UgevrIl2CppCI_ReadDiagnostics','UgevrIl2CppCI_InspectCanvas','UgevrIl2CppCI_ConvertOverlayToCamera','UgevrIl2CppCI_RestoreCanvas','UgevrIl2CppCI_RestoreAllCanvases','UgevrIl2CppCI_GetAxisRaw','UgevrIl2CppCI_GetKeyInt','UgevrIl2CppCI_GetMouseButton','UgevrIl2CppCI_GetMousePosition','UgevrIl2CppCI_ResetInputAxes','UgevrIl2CppCI_ProbeJoystickCount')) {
+            if ($ciExports -notmatch "(?m)\b$([regex]::Escape($sym))\b") {
+                throw "Missing expected export '$sym' in build\UgevrIl2CppCanvasInput.dll"
+            }
+        }
+        if ($ciExports -notmatch '14 number of functions') {
+            throw "Expected exactly 14 exports in build\UgevrIl2CppCanvasInput.dll"
+        }
+    }
 } finally { $env:INCLUDE=$oldInclude; $env:LIB=$oldLib; Pop-Location }
