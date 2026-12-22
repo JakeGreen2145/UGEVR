@@ -307,5 +307,246 @@ static class SrpOverlayStackStereoCoordinatorChecks
         check(ov1.TransformQueries == 2000 && ov2.TransformQueries == 2000,
             "Cached overlay Transform avoids redundant Camera.transform P/Invoke on restore (expected 2,000 queries each, got " +
             ov1.TransformQueries + "/" + ov2.TransformQueries + ")");
+
+        // 11. SrpCoordinatorRuntimeHost integration: strictly opt-in UGEVR_SRP_OVERLAY_STEREO=1,
+        //     restore-mode allowlist, EndEye/EndPair/TripFault/Dispose teardown fault preservation,
+        //     diagnostics & FormatLine, and 0 B steady-state allocations.
+        var hostDefaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
+        check(hostDefaultCfg.Enabled && !hostDefaultCfg.EnableOverlayStackStereo,
+            "EnableOverlayStackStereo defaults to false when UGEVR_SRP_OVERLAY_STEREO is unset");
+
+        var hostEnvOnCfg = SrpCoordinatorConfig.Resolve(
+            true, false, false, false,
+            k => k == SrpCoordinatorConfig.EnvEnableOverlayStereo ? "1" : null);
+        check(hostEnvOnCfg.Enabled && hostEnvOnCfg.EnableOverlayStackStereo,
+            "UGEVR_SRP_OVERLAY_STEREO=1 enables EnableOverlayStackStereo on SrpCoordinatorConfig");
+
+        var hostDisabledCoordCfg = SrpCoordinatorConfig.Resolve(
+            false, false, false, false,
+            k => k == SrpCoordinatorConfig.EnvEnableOverlayStereo ? "1" : null);
+        check(!hostDisabledCoordCfg.Enabled && !hostDisabledCoordCfg.EnableOverlayStackStereo,
+            "EnableOverlayStackStereo stays false when coordinator is disabled");
+
+        var targets = new SrpBindingTargets
+        {
+            GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
+            CameraType = typeof(Camera)
+        };
+        var leftPose = new RigidPose(new Position(-0.032, 1.6, 0), Orientation.Identity);
+        var rightPose = new RigidPose(new Position(+0.032, 1.6, 0), Orientation.Identity);
+        var leftF = EyeProjection.FromOpenVrRaw(-1.05, 0.88, -0.95, 0.98, 0.05, 250.0);
+        var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
+
+        // 11a. Disabled-by-default host: OverlayStackStereoCoordinator == null, zero cost
+        using (var unityHostOff = SrpCoordinatorRuntimeHost.CreateForUnity(hostDefaultCfg))
+        {
+            check(unityHostOff != null && unityHostOff.OverlayStackStereoCoordinator == null,
+                "CreateForUnity leaves OverlayStackStereoCoordinator null when EnableOverlayStackStereo=false");
+        }
+        using (var unityHostOn = SrpCoordinatorRuntimeHost.CreateForUnity(hostEnvOnCfg))
+        {
+            check(unityHostOn != null && unityHostOn.OverlayStackStereoCoordinator != null,
+                "CreateForUnity wires OverlayStackStereoCoordinator when EnableOverlayStackStereo=true");
+        }
+
+        using (var hostOff = SrpCoordinatorRuntimeHost.CreateForTargets(hostDefaultCfg, targets, cameraStackClassifier: classifier))
+        {
+            check(hostOff.OverlayStackStereoCoordinator == null && !hostOff.HasActiveOverlayStackStereo,
+                "Disabled-by-default host leaves OverlayStackStereoCoordinator null");
+            using (var pair = hostOff.BeginPair(1, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            using (var eye = hostOff.BeginEye(0, baseCam, 1, 80f, 4, 0UL, true, false))
+            {
+                check(!hostOff.TryBeginEyeOverlayStereo(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic) &&
+                      UnityValue.Same(ov1.transform.position, new Vector3(1f, 2f, 3f)),
+                    "Disabled-by-default host returns false from TryBeginEyeOverlayStereo with zero mutations");
+            }
+        }
+
+        // 11b. Enabled host: invalid/unspecified mode fails closed, active eye suppresses & restores, diagnostics + 0 B steady state
+        ov1.ResetProjectionMatrix();
+        ov1.ResetWorldToCameraMatrix();
+        ov2.projectionMatrix = ov2CustomProj;
+        ov2.ResetWorldToCameraMatrix();
+        var hostCoord = new SrpOverlayStackStereoCoordinator(new SrpOverlayStackStereoConfig(true, maxOverlays: 2), classifier);
+        using (var hostOn = SrpCoordinatorRuntimeHost.CreateForTargets(
+            hostEnvOnCfg, targets, cameraStackClassifier: classifier, overlayStackStereoCoordinator: hostCoord))
+        {
+            check(hostOn.OverlayStackStereoCoordinator == hostCoord, "Enabled host exposes wired OverlayStackStereoCoordinator");
+            using (var pair = hostOn.BeginPair(1, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            {
+                using (var eye0 = hostOn.BeginEye(0, baseCam, 1, 80f, 4, 0UL, true, false))
+                {
+                    check(!hostOn.TryBeginEyeOverlayStereo(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.Unspecified) &&
+                          !hostOn.TryBeginEyeOverlayStereo(baseCam, leftEyePos, leftEyeRot, leftEyeProj, (SrpOverlayMatrixRestoreMode)99) &&
+                          UnityValue.Same(ov1.transform.position, new Vector3(1f, 2f, 3f)),
+                        "Host TryBeginEyeOverlayStereo fails closed on Unspecified and out-of-range restore modes");
+
+                    // Mismatched baseCamera (Camera B passed while Camera A's eye lease is active) must fail closed with zero mutations!
+                    var otherBaseCam = new Camera { enabled = true, depth = 0f };
+                    var otherOv = new Camera { enabled = true, depth = 1f };
+                    otherOv.transform.position = new Vector3(33f, 44f, 55f);
+                    urpMap[otherBaseCam] = new MockUrpCameraData
+                    {
+                        renderType = MockCameraRenderType.Base,
+                        cameraStack = new List<Camera> { otherOv }
+                    };
+                    urpMap[otherOv] = new MockUrpCameraData { renderType = MockCameraRenderType.Overlay };
+                    check(!hostOn.TryBeginEyeOverlayStereo(otherBaseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic) &&
+                          !hostOn.HasActiveOverlayStackStereo &&
+                          UnityValue.Same(otherOv.transform.position, new Vector3(33f, 44f, 55f)) &&
+                          otherOv.AutomaticProjection,
+                        "Host TryBeginEyeOverlayStereo refuses mismatched baseCamera with zero mutations");
+
+                    bool started = hostOn.TryBeginEyeOverlayStereo(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic);
+                    check(started && hostOn.HasActiveOverlayStackStereo &&
+                          UnityValue.Same(ov1.transform.position, leftEyePos) && ov1.projectionMatrix.Marker == 101,
+                        "Host TryBeginEyeOverlayStereo applies per-eye overlay pose & projection");
+                }
+                check(!hostOn.HasActiveOverlayStackStereo &&
+                      UnityValue.Same(ov1.transform.position, new Vector3(1f, 2f, 3f)) && ov1.AutomaticProjection,
+                    "Host EndEye restores overlay stack cleanly");
+            }
+
+            SrpCoordinatorDiagnostics hDiag;
+            check(hostOn.TryReadDiagnostics(out hDiag) &&
+                  hDiag.OverlayStereoScopesApplied == 1 &&
+                  hDiag.OverlayStereoRollbackFailures == 0,
+                "Host diagnostics reports OverlayStereoScopesApplied=1 and OverlayStereoRollbackFailures=0");
+            string hLine = SrpCoordinatorDiagnostics.FormatLine(hDiag);
+            check(hLine.IndexOf("overlayStereoScopesApplied=1", StringComparison.Ordinal) >= 0 &&
+                  hLine.IndexOf("overlayStereoRollbackFailures=0", StringComparison.Ordinal) >= 0,
+                "FormatLine includes overlayStereoScopesApplied=1 and overlayStereoRollbackFailures=0");
+
+            // 11c. 0 B steady-state allocations across 1,000 host stereo pairs (2,000 eyes)
+            long beforeHost = GC.GetAllocatedBytesForCurrentThread();
+            for (int f = 2; f < 1002; ++f)
+            {
+                using (var pair = hostOn.BeginPair(f, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    using (var e0 = hostOn.BeginEye(0, baseCam, f, 80f, 4, 0UL, true, false))
+                    {
+                        if (!e0.Active || !hostOn.TryBeginEyeOverlayStereo(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic) || ov1.projectionMatrix.Marker != 101)
+                            throw new InvalidOperationException("Unexpected left-eye host overlay stereo state");
+                    }
+                    using (var e1 = hostOn.BeginEye(1, baseCam, f, 80f, 4, 0UL, true, false))
+                    {
+                        if (!e1.Active || !hostOn.TryBeginEyeOverlayStereo(baseCam, rightEyePos, rightEyeRot, rightEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic) || ov1.projectionMatrix.Marker != 202)
+                            throw new InvalidOperationException("Unexpected right-eye host overlay stereo state");
+                    }
+                }
+            }
+            long afterHost = GC.GetAllocatedBytesForCurrentThread();
+            check(afterHost == beforeHost,
+                "Expected 0 B allocated across 1,000 host stereo pairs with overlay stereo coordinator, got " + (afterHost - beforeHost));
+            check(hostOn.OverlayStereoScopesApplied == 2001,
+                "Exact 2,001 overlay stereo scopes applied across 1,000+1 pairs");
+        }
+
+        // 11d. EndPair() teardown with active overlay stereo scope whose restore throws preserves LastFaultException
+        ov2.projectionMatrix = ov2CustomProj;
+        bool epThrowRestore = false;
+        ov2.ProjectionSetter = m =>
+        {
+            if (m.Marker == 77 && epThrowRestore)
+            {
+                epThrowRestore = false;
+                throw new InvalidOperationException("Simulated host EndPair overlay restore fault");
+            }
+        };
+        var epCoord = new SrpOverlayStackStereoCoordinator(new SrpOverlayStackStereoConfig(true, maxOverlays: 2), classifier);
+        using (var epHost = SrpCoordinatorRuntimeHost.CreateForTargets(
+            hostEnvOnCfg, targets, cameraStackClassifier: classifier, overlayStackStereoCoordinator: epCoord))
+        {
+            var epPair = epHost.BeginPair(1, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+            var epEye = epHost.BeginEye(0, baseCam, 1, 80f, 4, 0UL, true, false);
+            check(epPair.Active && epEye.Active &&
+                  epHost.TryBeginEyeOverlayStereo(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix),
+                "EndPair overlay teardown fixture active");
+            epThrowRestore = true;
+            epPair.Dispose(); // Disposes pair while eye & overlay stereo scope are active
+            var epRbEx = epHost.LastFaultException as SrpOverlayStereoRollbackException;
+            bool epPreserved = epRbEx != null
+                ? (epRbEx.RollbackException != null &&
+                   epRbEx.RollbackException.Message.IndexOf("EndPair overlay restore fault", StringComparison.Ordinal) >= 0)
+                : (epHost.LastFaultException != null &&
+                   epHost.LastFaultException.Message.IndexOf("EndPair overlay restore fault", StringComparison.Ordinal) >= 0);
+            check(epHost.Faulted && epHost.OverlayStereoRollbackFailures == 1 && epPreserved,
+                "EndPair teardown overlay restore fault is preserved on LastFaultException and increments OverlayStereoRollbackFailures");
+        }
+        ov2.ProjectionSetter = null;
+        ov2.projectionMatrix = ov2CustomProj;
+
+        // 11e. TripFault() teardown with active overlay stereo scope wraps BOTH primary fault and overlay rollback exception
+        bool tfThrowRestore = false;
+        ov2.ProjectionSetter = m =>
+        {
+            if (m.Marker == 77 && tfThrowRestore)
+            {
+                tfThrowRestore = false;
+                throw new InvalidOperationException("Simulated host TripFault overlay restore fault");
+            }
+        };
+        var tfShadowSink = new ThrowingRestoreShadowSink();
+        var shadowAndOverlayCfg = new SrpCoordinatorConfig(true, false, false, true, false, true);
+        var tfCoord = new SrpOverlayStackStereoCoordinator(new SrpOverlayStackStereoConfig(true, maxOverlays: 2), classifier);
+        using (var tfHost = SrpCoordinatorRuntimeHost.CreateForTargets(
+            shadowAndOverlayCfg, targets, cameraStackClassifier: classifier, overlayStackStereoCoordinator: tfCoord))
+        {
+            using (var tfPair = tfHost.BeginPair(1, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            {
+                var tfEye = tfHost.BeginEye(0, baseCam, 1, 80f, 4, 0xCAFEUL, true, false, tfShadowSink);
+                check(tfEye.Active &&
+                      tfHost.TryBeginEyeOverlayStereo(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix),
+                    "TripFault overlay teardown fixture active");
+                tfThrowRestore = true;
+                tfEye.Dispose(); // scope.Dispose() -> shadow sink Restore() throws primary -> TripFault() releases overlay scope which throws!
+                var tfRbEx = tfHost.LastFaultException as SrpOverlayStereoRollbackException;
+                check(tfHost.Faulted &&
+                      tfHost.OverlayStereoRollbackFailures == 1 &&
+                      tfRbEx != null &&
+                      tfRbEx.PrimaryException != null &&
+                      tfRbEx.RollbackException != null &&
+                      tfRbEx.PrimaryException.Message.IndexOf("shadow sink restore fault", StringComparison.Ordinal) >= 0 &&
+                      tfRbEx.RollbackException.Message.IndexOf("TripFault overlay restore fault", StringComparison.Ordinal) >= 0,
+                    "TripFault teardown wraps both primary fault and overlay restore exception via SrpOverlayStereoRollbackException");
+            }
+        }
+        ov2.ProjectionSetter = null;
+        ov2.projectionMatrix = ov2CustomProj;
+
+        // 11f. Dispose() teardown with active overlay stereo scope whose restore throws preserves LastFaultException
+        bool dispThrowRestore = false;
+        ov2.ProjectionSetter = m =>
+        {
+            if (m.Marker == 77 && dispThrowRestore)
+            {
+                dispThrowRestore = false;
+                throw new InvalidOperationException("Simulated host Dispose overlay restore fault");
+            }
+        };
+        var dispCoord = new SrpOverlayStackStereoCoordinator(new SrpOverlayStackStereoConfig(true, maxOverlays: 2), classifier);
+        var dispHost = SrpCoordinatorRuntimeHost.CreateForTargets(
+            hostEnvOnCfg, targets, cameraStackClassifier: classifier, overlayStackStereoCoordinator: dispCoord);
+        var dispPair = dispHost.BeginPair(1, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+        var dispEye = dispHost.BeginEye(0, baseCam, 1, 80f, 4, 0UL, true, false);
+        check(dispPair.Active && dispEye.Active &&
+              dispHost.TryBeginEyeOverlayStereo(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix),
+            "Dispose overlay teardown fixture active");
+        dispThrowRestore = true;
+        dispHost.Dispose();
+        ov2.ProjectionSetter = null;
+        check(dispHost.OverlayStereoRollbackFailures == 1 &&
+              dispHost.LastFaultException != null &&
+              dispHost.LastFaultException.Message.IndexOf("Dispose overlay restore fault", StringComparison.Ordinal) >= 0,
+            "Dispose teardown overlay restore fault is preserved on LastFaultException and increments OverlayStereoRollbackFailures");
+    }
+
+    sealed class ThrowingRestoreShadowSink : ISrpShadowCascadeSink
+    {
+        public void BeginUpdate() { }
+        public void SetShadowDistance(float shadowDistance) { }
+        public void SetCascadeCount(int cascadeCount) { }
+        public void SetCascade(int index, StereoShadowCascade cascade) { }
+        public void Restore() => throw new InvalidOperationException("Simulated shadow sink restore fault");
     }
 }

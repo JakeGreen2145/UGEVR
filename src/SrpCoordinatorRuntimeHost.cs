@@ -13,6 +13,7 @@ namespace Ugevr
         public const string EnvCullReuseAlias = "UGEVR_SRP_CULL_REUSE";
         public const string EnvStereoShadowReuse = "UGEVR_SRP_SHADOW_REUSE";
         public const string EnvLockDynamicRes = "UGEVR_SRP_LOCK_DYNAMIC_RES";
+        public const string EnvEnableOverlayStereo = "UGEVR_SRP_OVERLAY_STEREO";
 
         public readonly bool Enabled;
         public readonly bool NeutralizePostFx;
@@ -21,22 +22,25 @@ namespace Ugevr
         public readonly bool StereoShadowReuse;
         public bool EnableShadowReuse => StereoShadowReuse;
         public readonly bool EnableDynamicResolutionGuard;
+        public readonly bool EnableOverlayStackStereo;
 
         public SrpCoordinatorConfig(
             bool enabled,
             bool neutralizePostFx,
             bool sharedStereoCulling,
             bool stereoShadowReuse,
-            bool enableDynamicResolutionGuard = false)
+            bool enableDynamicResolutionGuard = false,
+            bool enableOverlayStackStereo = false)
         {
             Enabled = enabled;
             NeutralizePostFx = enabled && neutralizePostFx;
             SharedStereoCulling = enabled && sharedStereoCulling;
             StereoShadowReuse = enabled && stereoShadowReuse;
             EnableDynamicResolutionGuard = enabled && enableDynamicResolutionGuard;
+            EnableOverlayStackStereo = enabled && enableOverlayStackStereo;
         }
 
-        public static SrpCoordinatorConfig Disabled => new SrpCoordinatorConfig(false, false, false, false, false);
+        public static SrpCoordinatorConfig Disabled => new SrpCoordinatorConfig(false, false, false, false, false, false);
 
         public static SrpCoordinatorConfig Resolve(
             bool configEnabled,
@@ -44,7 +48,8 @@ namespace Ugevr
             bool configSharedCulling,
             bool configShadowReuse,
             Func<string, string> getEnv = null,
-            bool configLockDynamicRes = false)
+            bool configLockDynamicRes = false,
+            bool configEnableOverlayStackStereo = false)
         {
             Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
             bool enabled = ParseEnvOverride(env(EnvEnableCoordinator), configEnabled);
@@ -59,7 +64,8 @@ namespace Ugevr
             bool sharedCull = ParseEnvOverride(cullRaw, configSharedCulling);
             bool shadowReuse = ParseEnvOverride(env(EnvStereoShadowReuse), configShadowReuse);
             bool lockDynamicRes = ParseEnvOverride(env(EnvLockDynamicRes), configLockDynamicRes);
-            return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse, lockDynamicRes);
+            bool overlayStereo = ParseEnvOverride(env(EnvEnableOverlayStereo), configEnableOverlayStackStereo);
+            return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse, lockDynamicRes, overlayStereo);
         }
 
         static bool ParseEnvOverride(string raw, bool fallback)
@@ -281,6 +287,7 @@ namespace Ugevr
         readonly UnitySrpRightEyeCullConsumer hostRightEyeCullConsumer;
         readonly bool ownsRightEyeCullConsumer;
         readonly SrpDynamicResolutionGuard dynamicResolutionGuard;
+        readonly SrpOverlayStackStereoCoordinator overlayStackStereoCoordinator;
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
         readonly SrpEyeTargetParityValidator eyeTargetParityValidator = new SrpEyeTargetParityValidator();
         readonly SrpCameraStackClassifier cameraStackClassifier;
@@ -308,6 +315,8 @@ namespace Ugevr
         SrpCameraClassification lastCameraClassification;
         long hostDynamicResolutionRollbackFailures;
         SrpDynamicResolutionGuard.Scope activeDynamicResolutionScope;
+        SrpOverlayStackStereoCoordinator.EyeScope activeOverlayStereoScope;
+        Camera activeEyeCamera;
         int scannedCameraId;
         int scannedPipelineChangeCount;
         bool hasScannedCamera;
@@ -354,6 +363,16 @@ namespace Ugevr
         public long DynamicResolutionRollbackFailures =>
             (dynamicResolutionGuard != null ? dynamicResolutionGuard.RollbackFailures : 0L) +
             hostDynamicResolutionRollbackFailures;
+        public SrpOverlayStackStereoCoordinator OverlayStackStereoCoordinator => overlayStackStereoCoordinator;
+        public bool HasActiveOverlayStackStereo =>
+            Active &&
+            config.EnableOverlayStackStereo &&
+            overlayStackStereoCoordinator != null &&
+            overlayStackStereoCoordinator.IsInScope;
+        public long OverlayStereoScopesApplied =>
+            overlayStackStereoCoordinator != null ? overlayStackStereoCoordinator.ReadDiagnostics().ScopesStarted : 0L;
+        public long OverlayStereoRollbackFailures =>
+            overlayStackStereoCoordinator != null ? overlayStackStereoCoordinator.ReadDiagnostics().RollbackFailures : 0L;
         public SrpLightFingerprintProvider LightFingerprintProvider => lightFingerprintProvider;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => hostShadowMapHandoff;
         public ISrpShadowPassSuppressor ShadowPassSuppressor => hostShadowPassSuppressor;
@@ -484,7 +503,10 @@ namespace Ugevr
             }
             var stackClassifier = SrpCameraStackClassifier.CreateForUnity();
             var dynResGuard = config.EnableDynamicResolutionGuard ? SrpDynamicResolutionGuard.CreateForUnity() : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, stackClassifier, dynResGuard, logWarning, logInfo, checkpointIntervalPairs);
+            var overlayStereo = config.EnableOverlayStackStereo
+                ? new SrpOverlayStackStereoCoordinator(new SrpOverlayStackStereoConfig(true), stackClassifier)
+                : null;
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, stackClassifier, dynResGuard, overlayStereo, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -502,14 +524,19 @@ namespace Ugevr
             ISrpShadowPassSuppressor shadowPassSuppressor = null,
             UnitySrpRightEyeCullConsumer rightEyeCullConsumer = null,
             SrpCameraStackClassifier cameraStackClassifier = null,
-            SrpDynamicResolutionGuard dynamicResolutionGuard = null)
+            SrpDynamicResolutionGuard dynamicResolutionGuard = null,
+            SrpOverlayStackStereoCoordinator overlayStackStereoCoordinator = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = new SrpDispatchChokepoint(targets);
+            var resolvedClassifier = cameraStackClassifier ?? SrpCameraStackClassifier.CreateForUnity();
             var resolvedDynResGuard = config.EnableDynamicResolutionGuard
                 ? (dynamicResolutionGuard ?? SrpDynamicResolutionGuard.CreateForUnity())
                 : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, cameraStackClassifier ?? SrpCameraStackClassifier.CreateForUnity(), resolvedDynResGuard, logWarning, logInfo, checkpointIntervalPairs);
+            var resolvedOverlayStereo = config.EnableOverlayStackStereo
+                ? (overlayStackStereoCoordinator ?? new SrpOverlayStackStereoCoordinator(new SrpOverlayStackStereoConfig(true), resolvedClassifier))
+                : null;
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, resolvedClassifier, resolvedDynResGuard, resolvedOverlayStereo, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         SrpCoordinatorRuntimeHost(
@@ -527,6 +554,7 @@ namespace Ugevr
             bool ownsRightEyeCullConsumer,
             SrpCameraStackClassifier cameraStackClassifier,
             SrpDynamicResolutionGuard dynamicResolutionGuard,
+            SrpOverlayStackStereoCoordinator overlayStackStereoCoordinator,
             Action<string> logWarning,
             Action<string> logInfo,
             int checkpointIntervalPairs)
@@ -551,6 +579,8 @@ namespace Ugevr
             this.ownsRightEyeCullConsumer = this.hostRightEyeCullConsumer != null && ownsRightEyeCullConsumer;
             // Strictly opt-in: ignore dynamic-resolution guard unless EnableDynamicResolutionGuard is enabled.
             this.dynamicResolutionGuard = config.EnableDynamicResolutionGuard ? dynamicResolutionGuard : null;
+            // Strictly opt-in: ignore overlay-stack stereo coordinator unless EnableOverlayStackStereo is enabled.
+            this.overlayStackStereoCoordinator = config.EnableOverlayStackStereo ? overlayStackStereoCoordinator : null;
             this.logWarning = logWarning;
             this.logInfo = logInfo;
             this.checkpointIntervalPairs = checkpointIntervalPairs > 0 ? checkpointIntervalPairs : 120;
@@ -877,6 +907,7 @@ namespace Ugevr
                 }
 
                 activeDynamicResolutionScope = dynResScope;
+                activeEyeCamera = camera;
                 eyeLeaseActive = true;
                 long leaseGen = ++eyeLeaseGeneration;
                 return new EyeLease(this, scope, leaseGen, eyeIndex, cullPathWired, shadowPathWired, unityShadowSink, directHandoff, clampedCascades, camera.cullingMask);
@@ -894,6 +925,7 @@ namespace Ugevr
                     }
                 }
                 activeDynamicResolutionScope = default(SrpDynamicResolutionGuard.Scope);
+                activeEyeCamera = null;
                 eyeLeaseActive = false;
                 ++rollbackCount;
                 TripFault("BeginEye", faultEx);
@@ -950,8 +982,57 @@ namespace Ugevr
                 overlayCamerasObserved,
                 cameraStackOverflows,
                 DynamicResolutionScopesApplied,
-                DynamicResolutionRollbackFailures);
+                DynamicResolutionRollbackFailures,
+                OverlayStereoScopesApplied,
+                OverlayStereoRollbackFailures);
             return true;
+        }
+
+        // Begins a reversible per-eye overlay-stack stereo pose/projection scope within the active
+        // EyeLease. Strictly opt-in (EnableOverlayStackStereo), enforces explicit ResetToAutomatic /
+        // RestoreCapturedMatrix restore modes (failing closed on Unspecified or out-of-range values),
+        // and ties transactional restoration into EndEye(), EndPair(), TripFault(), and Dispose().
+        public bool TryBeginEyeOverlayStereo(
+            Camera baseCamera,
+            Vector3 eyePosition,
+            Quaternion eyeRotation,
+            Matrix4x4 eyeProjection,
+            SrpOverlayMatrixRestoreMode projectionRestoreMode,
+            bool applyWorldToCameraMatrix = false,
+            Matrix4x4 eyeWorldToCamera = default(Matrix4x4),
+            SrpOverlayMatrixRestoreMode viewRestoreMode = SrpOverlayMatrixRestoreMode.Unspecified)
+        {
+            if (!Active || !eyeLeaseActive || overlayStackStereoCoordinator == null ||
+                activeOverlayStereoScope.Active || !ReferenceEquals(baseCamera, activeEyeCamera))
+                return false;
+
+            try
+            {
+                var scope = overlayStackStereoCoordinator.BeginEye(
+                    baseCamera,
+                    eyePosition,
+                    eyeRotation,
+                    eyeProjection,
+                    projectionRestoreMode,
+                    applyWorldToCameraMatrix,
+                    eyeWorldToCamera,
+                    viewRestoreMode);
+                if (scope.Overflowed)
+                {
+                    ++cameraStackOverflows;
+                    return false;
+                }
+                if (!scope.Active)
+                    return false;
+                activeOverlayStereoScope = scope;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                ++rollbackCount;
+                TripFault("BeginEyeOverlayStereo", ex);
+                return false;
+            }
         }
 
         // Classifies a camera (WorldBase / Overlay / OffscreenTarget / Inactive) against the
@@ -1058,12 +1139,16 @@ namespace Ugevr
                 catch (Exception ex) { TripFault("EndEyeShadowRestore", ex); }
                 try { scope.Dispose(); }
                 catch (Exception ex) { TripFault("EndEye", ex); }
+                var overlayEx = TryReleaseActiveOverlayStereoScope();
+                if (overlayEx != null)
+                    TripFault("EndEyeOverlayStereoRestore", overlayEx);
                 var dynResEx = TryReleaseActiveDynamicResolutionScope();
                 if (dynResEx != null)
                     TripFault("EndEyeDynamicResolutionRestore", dynResEx);
             }
             finally
             {
+                activeEyeCamera = null;
                 eyeLeaseActive = false;
             }
         }
@@ -1073,7 +1158,17 @@ namespace Ugevr
             if (disposed) return;
             disposed = true;
             pairActive = false;
+            eyeLeaseActive = false;
+            activeEyeCamera = null;
             lastCommittedCullToken = 0UL;
+            var overlayEx = TryReleaseActiveOverlayStereoScope();
+            if (overlayEx != null)
+            {
+                LastFaultException = LastFaultException != null
+                    ? new SrpOverlayStereoRollbackException(LastFaultException, overlayEx)
+                    : overlayEx;
+                LastFaultMessage = "DisposeOverlayStereoRestore: " + LastFaultException.Message;
+            }
             var dynResEx = TryReleaseActiveDynamicResolutionScope();
             if (dynResEx != null)
             {
@@ -1140,7 +1235,10 @@ namespace Ugevr
         {
             if (!pairActive || generation != pairGeneration) return;
             pairActive = false;
+            eyeLeaseActive = false;
+            activeEyeCamera = null;
             lastCommittedCullToken = 0UL;
+            var overlayEx = TryReleaseActiveOverlayStereoScope();
             var dynResEx = TryReleaseActiveDynamicResolutionScope();
             ReleaseActiveCullCapture();
             ReleaseActiveShadowCapture();
@@ -1151,11 +1249,39 @@ namespace Ugevr
             }
             catch (Exception ex)
             {
-                TripFault("EndPair", dynResEx != null ? new SrpDynamicResolutionRollbackException(ex, dynResEx) : ex);
+                Exception wrapped = ex;
+                if (overlayEx != null)
+                    wrapped = new SrpOverlayStereoRollbackException(wrapped, overlayEx);
+                if (dynResEx != null)
+                    wrapped = new SrpDynamicResolutionRollbackException(wrapped, dynResEx);
+                TripFault("EndPair", wrapped);
+                return;
+            }
+            if (overlayEx != null)
+            {
+                TripFault(
+                    "EndPairOverlayStereoRestore",
+                    dynResEx != null ? new SrpDynamicResolutionRollbackException(overlayEx, dynResEx) : overlayEx);
                 return;
             }
             if (dynResEx != null)
                 TripFault("EndPairDynamicResolutionRestore", dynResEx);
+        }
+
+        Exception TryReleaseActiveOverlayStereoScope()
+        {
+            if (!activeOverlayStereoScope.Active) return null;
+            var scope = activeOverlayStereoScope;
+            activeOverlayStereoScope = default(SrpOverlayStackStereoCoordinator.EyeScope);
+            try
+            {
+                scope.Dispose();
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return ex;
+            }
         }
 
         Exception TryReleaseActiveDynamicResolutionScope()
@@ -1435,11 +1561,15 @@ namespace Ugevr
             faulted = true;
             pairActive = false;
             eyeLeaseActive = false;
+            activeEyeCamera = null;
             lastCommittedCullToken = 0UL;
+            var overlayRollbackEx = TryReleaseActiveOverlayStereoScope();
             var dynResRollbackEx = TryReleaseActiveDynamicResolutionScope();
-            var effectiveEx = dynResRollbackEx != null
-                ? (ex != null ? new SrpDynamicResolutionRollbackException(ex, dynResRollbackEx) : dynResRollbackEx)
-                : ex;
+            Exception effectiveEx = ex;
+            if (overlayRollbackEx != null)
+                effectiveEx = effectiveEx != null ? new SrpOverlayStereoRollbackException(effectiveEx, overlayRollbackEx) : overlayRollbackEx;
+            if (dynResRollbackEx != null)
+                effectiveEx = effectiveEx != null ? new SrpDynamicResolutionRollbackException(effectiveEx, dynResRollbackEx) : dynResRollbackEx;
             ReleaseActiveCullCapture();
             ReleaseActiveShadowCapture();
             if (ownsShadowMapHandoff && hostShadowMapHandoff != null)
