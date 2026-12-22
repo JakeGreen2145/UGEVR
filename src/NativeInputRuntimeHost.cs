@@ -57,9 +57,11 @@ namespace Ugevr
         private readonly NativeInputRoutingConfig config;
         private readonly NativeInputCoordinatorBridge bridge;
         private readonly INativeInputControllerSource source;
+        private readonly NativeInputHapticsRouter hapticsRouter;
         private readonly Action<string> logInfo;
         private readonly Action<string> logWarning;
 
+        private NativeInputRoutingProfile activeProfile;
         private NativeInputControllerPair pairBuffer;
         private NativeInputControllerPair neutralPair;
         private NativeInputSixDofFlags lastSixDofFlags;
@@ -67,6 +69,7 @@ namespace Ugevr
         private bool started;
         private bool active;
         private bool faulted;
+        private bool hapticsQuiesced;
         private bool shutdownLogged;
         private bool sentNeutralAfterPause;
         private ulong tickCount;
@@ -77,12 +80,25 @@ namespace Ugevr
             INativeInputControllerSource controllerSource,
             Action<string> infoLogger,
             Action<string> warningLogger)
+            : this(routingConfig, coordinatorBridge, controllerSource, null, infoLogger, warningLogger)
+        {
+        }
+
+        public NativeInputRuntimeHost(
+            NativeInputRoutingConfig routingConfig,
+            NativeInputCoordinatorBridge coordinatorBridge,
+            INativeInputControllerSource controllerSource,
+            NativeInputHapticsRouter optionalHapticsRouter,
+            Action<string> infoLogger,
+            Action<string> warningLogger)
         {
             config = routingConfig;
             bridge = coordinatorBridge;
             source = controllerSource;
+            hapticsRouter = optionalHapticsRouter;
             logInfo = infoLogger;
             logWarning = warningLogger;
+            activeProfile = routingConfig.Profile;
             pairBuffer = new NativeInputControllerPair();
             neutralPair = new NativeInputControllerPair();
             lastSixDofFlags = NativeInputSixDofFlags.None;
@@ -95,11 +111,14 @@ namespace Ugevr
             tickCount = 0UL;
         }
 
-        public NativeInputRoutingProfile Profile { get { return config.Profile; } }
+        public NativeInputRoutingProfile Profile { get { return activeProfile; } }
         public bool Enabled { get { return config.Enabled; } }
         public bool Active { get { return active && !faulted; } }
         public bool Faulted { get { return faulted; } }
         public ulong TickCount { get { return tickCount; } }
+        public NativeInputHapticsRouter HapticsRouter { get { return hapticsRouter; } }
+        public bool HapticsEnabled { get { return hapticsRouter != null && hapticsRouter.Enabled && !hapticsQuiesced; } }
+        public bool HapticsQuiesced { get { return hapticsQuiesced; } }
 
         public bool Start()
         {
@@ -131,21 +150,51 @@ namespace Ugevr
             return true;
         }
 
+        // Synchronized profile + 6DOF ownership switch on the live bridge.
+        public bool ApplyProfileSwitch(NativeInputRoutingProfile profile)
+        {
+            if (!active || faulted || bridge == null || !bridge.Available) return false;
+            if (profile == NativeInputRoutingProfile.Disabled)
+            {
+                active = false;
+                activeProfile = NativeInputRoutingProfile.Disabled;
+            }
+
+            if (hapticsRouter != null)
+            {
+                bool ok = hapticsRouter.ApplyProfileSwitch(bridge, profile);
+                if (ok)
+                {
+                    activeProfile = profile;
+                    lastSixDofFlags = hapticsRouter.EffectiveSixDofFlags;
+                    sixDofInitialized = true;
+                }
+                return ok;
+            }
+
+            if (!bridge.SetRoutingProfile(profile)) return false;
+            activeProfile = profile;
+            return true;
+        }
+
         // Hot path: must remain zero-allocation when active and healthy.
         public bool Tick(float deltaSeconds, bool vrActiveAndFocused, NativeInputSixDofFlags sixDofFlags)
         {
             if (!active || faulted) return false;
 
             float dt = SanitizeDeltaSeconds(deltaSeconds);
+            NativeInputSixDofFlags effectiveSixDof = hapticsRouter != null
+                ? (sixDofFlags | hapticsRouter.EffectiveSixDofFlags)
+                : sixDofFlags;
 
-            if (!sixDofInitialized || sixDofFlags != lastSixDofFlags)
+            if (!sixDofInitialized || effectiveSixDof != lastSixDofFlags)
             {
-                if (!bridge.SetSixDofOwnership(sixDofFlags))
+                if (!bridge.SetSixDofOwnership(effectiveSixDof))
                 {
                     HandleNativeFault("set_sixdof_failed");
                     return false;
                 }
-                lastSixDofFlags = sixDofFlags;
+                lastSixDofFlags = effectiveSixDof;
                 sixDofInitialized = true;
             }
 
@@ -174,8 +223,43 @@ namespace Ugevr
                 return false;
             }
 
+            if (hapticsRouter != null && hapticsRouter.Enabled)
+            {
+                if (hapticsQuiesced)
+                {
+                    TryStopHapticsSafely();
+                }
+                else
+                {
+                    try
+                    {
+                        hapticsRouter.PollAndDispatch(bridge, vrActiveAndFocused && !sentNeutralAfterPause);
+                    }
+                    catch (Exception ex)
+                    {
+                        hapticsQuiesced = true;
+                        EmitWarning("NATIVE_INPUT_HAPTICS_QUIESCED reason=sink_exception error=" + ex.GetType().Name);
+                        TryStopHapticsSafely();
+                    }
+                }
+            }
+
             tickCount++;
             return true;
+        }
+
+        private void TryStopHapticsSafely()
+        {
+            if (hapticsRouter == null) return;
+            try
+            {
+                hapticsRouter.Stop();
+            }
+            catch (Exception)
+            {
+                // NativeInputHapticsRouter keeps sinkStopped == false until StopAll()
+                // succeeds, so subsequent Tick() / Shutdown() / Dispose() calls retry.
+            }
         }
 
         public void Shutdown(string reason)
@@ -183,9 +267,16 @@ namespace Ugevr
             if (!config.Enabled)
             {
                 active = false;
+                if (hapticsRouter != null) hapticsRouter.Stop();
                 return;
             }
-            if (!active && shutdownLogged) return;
+            if (!active && shutdownLogged)
+            {
+                // Retry haptics Stop() even after native shutdown was already logged
+                // in case a prior StopAll() threw transiently.
+                if (hapticsRouter != null) hapticsRouter.Stop();
+                return;
+            }
 
             bool hadActiveSession = active;
             active = false;
@@ -208,10 +299,17 @@ namespace Ugevr
             {
                 shutdownLogged = true;
                 EmitInfo("NATIVE_INPUT_SHUTDOWN reason=" + (reason ?? "unspecified") +
-                    " profile=" + config.Profile +
+                    " profile=" + activeProfile +
                     " ticks=" + tickCount +
                     " pendingRaw=" + pendingRaw +
                     " lastStatus=" + lastStatus);
+            }
+
+            // Stop haptics AFTER native bridge.Reset() so a throwing sink never
+            // leaves native input routing enabled and remains retryable.
+            if (hapticsRouter != null)
+            {
+                hapticsRouter.Stop();
             }
         }
 

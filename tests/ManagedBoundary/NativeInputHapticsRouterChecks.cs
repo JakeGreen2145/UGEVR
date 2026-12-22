@@ -3,6 +3,18 @@ using Ugevr;
 
 static class NativeInputHapticsRouterChecks
 {
+    private sealed class FakeControllerSource : INativeInputControllerSource
+    {
+        public bool Connected = true;
+        public bool TrySampleControllers(ref NativeInputControllerPair pair)
+        {
+            if (!Connected) return false;
+            pair.Left.Connected = 1u;
+            pair.Right.Connected = 1u;
+            return true;
+        }
+    }
+
     private sealed class FakeHapticsSink : INativeInputHapticsSink
     {
         public int LeftPulses;
@@ -11,6 +23,7 @@ static class NativeInputHapticsRouterChecks
         public float LastRightAmp;
         public int StopCalls;
         public bool ThrowOnNextStop;
+        public bool ThrowOnNextRightPulse;
 
         public void EmitPulse(bool rightHand, float amplitude, float durationSeconds, float frequencyHz)
         {
@@ -18,6 +31,11 @@ static class NativeInputHapticsRouterChecks
             {
                 RightPulses++;
                 LastRightAmp = amplitude;
+                if (ThrowOnNextRightPulse)
+                {
+                    ThrowOnNextRightPulse = false;
+                    throw new InvalidOperationException("right_pulse_failed");
+                }
             }
             else
             {
@@ -218,5 +236,119 @@ static class NativeInputHapticsRouterChecks
             "Subsequent focus-loss poll retries StopAll after prior throw and succeeds");
         assert(!router.PollAndDispatch(bridge, false) && sink.StopCalls == stopsBeforeThrow + 2,
             "Once retry StopAll succeeds, subsequent focus-loss polls do not spam StopAll");
+
+        RunRuntimeHostHapticsIntegrationChecks(assert);
+    }
+
+    private static void RunRuntimeHostHapticsIntegrationChecks(Action<bool, string> assert)
+    {
+        var transport = new FakeNativeInputTransport { HapticsActive = 1u, LeftAmp = 0.6f, RightAmp = 0.4f, Sequence = 1UL };
+        var bridge = new NativeInputCoordinatorBridge(true, transport);
+        var source = new FakeControllerSource();
+        var sink = new FakeHapticsSink();
+        var cfg = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.HybridAll };
+
+        // 1. Disabled haptics router wired into active host: 0 B steady-state alloc and zero haptics/ReadDiagnostics calls.
+        var disabledRouter = new NativeInputHapticsRouter(false, sink);
+        var hostDisabledHaptics = new NativeInputRuntimeHost(cfg, bridge, source, disabledRouter, null, null);
+        assert(hostDisabledHaptics.Start() && !hostDisabledHaptics.HapticsEnabled,
+            "Host starts cleanly with disabled haptics router");
+        assert(hostDisabledHaptics.Tick(0.011f, true, NativeInputSixDofFlags.None), "Warm tick succeeds");
+
+        long disabledSteadyBefore = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 300; i++)
+        {
+            if (!hostDisabledHaptics.Tick(0.011f, true, NativeInputSixDofFlags.None))
+                throw new Exception("Disabled-haptics host Tick failed");
+        }
+        long disabledSteadyAlloc = GC.GetTotalAllocatedBytes(true) - disabledSteadyBefore;
+        assert(disabledSteadyAlloc == 0L && transport.ReadCalls == 0 && sink.LeftPulses == 0 && sink.StopCalls == 0,
+            "Disabled haptics in NativeInputRuntimeHost allocates 0 B and makes zero haptics calls (got " + disabledSteadyAlloc + ")");
+        hostDisabledHaptics.Shutdown("done");
+
+        // 2. Enabled haptics router wired into active host: 0 B steady-state dispatch, focus-loss stop + throwing-stop retry,
+        //    6DOF preset synchronization, and native-reset-before-stop on Dispose().
+        var enabledRouter = new NativeInputHapticsRouter(true, sink);
+        enabledRouter.SetSixDofPreset(NativeInputSixDofPreset.RightHandWeapon);
+        var host = new NativeInputRuntimeHost(cfg, bridge, source, enabledRouter, null, null);
+        assert(host.Start() && host.HapticsEnabled, "Host starts with opt-in haptics router");
+
+        transport.HapticsActive = 1u;
+        transport.Sequence = 10UL;
+        assert(host.Tick(0.011f, true, NativeInputSixDofFlags.None) &&
+            sink.LeftPulses == 1 && sink.RightPulses == 1 &&
+            transport.SixDofFlags == (uint)enabledRouter.EffectiveSixDofFlags,
+            "Host Tick dispatches haptics and synchronizes 6DOF preset flags");
+
+        long steadyBefore = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 300; i++)
+        {
+            transport.Sequence = (ulong)(20 + i);
+            if (!host.Tick(0.011f, true, NativeInputSixDofFlags.None))
+                throw new Exception("Active-haptics host Tick failed");
+        }
+        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
+        assert(steadyAlloc == 0L,
+            "NativeInputRuntimeHost.Tick with enabled haptics allocates 0 B in steady state (got " + steadyAlloc + ")");
+
+        // Focus loss with throwing StopAll -> Tick catches safely, quiesces haptics, and retries on next Tick.
+        sink.ThrowOnNextStop = true;
+        int stopsBefore = sink.StopCalls;
+        assert(host.Tick(0.011f, false, NativeInputSixDofFlags.None) &&
+            host.HapticsQuiesced && sink.StopCalls == stopsBefore + 2,
+            "Focus-loss StopAll throw is caught inside Tick, quiesces haptics, and attempts immediate stop");
+        assert(host.Tick(0.011f, false, NativeInputSixDofFlags.None) && sink.StopCalls == stopsBefore + 2,
+            "Once stop retry succeeded, subsequent Ticks do not spam StopAll");
+
+        // Regression: left pulse succeeds, right pulse throws during Tick() AND first StopAll() also throws!
+        // Tick() MUST NOT throw, must keep native input active, quiesce haptics, attempt StopAll,
+        // and retry StopAll on the next Tick() until it succeeds without emitting any further pulses.
+        var sink2 = new FakeHapticsSink();
+        var router2 = new NativeInputHapticsRouter(true, sink2);
+        var host2 = new NativeInputRuntimeHost(cfg, bridge, source, router2, null, null);
+        assert(host2.Start() && host2.HapticsEnabled && !host2.HapticsQuiesced,
+            "Second host starts cleanly for partial-pulse throw regression");
+
+        transport.HapticsActive = 1u;
+        transport.LeftAmp = 0.7f;
+        transport.RightAmp = 0.7f;
+        transport.Sequence = 500UL;
+        sink2.ThrowOnNextRightPulse = true;
+        sink2.ThrowOnNextStop = true;
+        assert(host2.Tick(0.011f, true, NativeInputSixDofFlags.None),
+            "Tick catches right-hand pulse exception without crashing the input frame loop");
+        assert(host2.Active && host2.HapticsQuiesced && !host2.HapticsEnabled &&
+            sink2.LeftPulses == 1 && sink2.RightPulses == 1 && sink2.StopCalls == 1,
+            "Left pulse started, right pulse threw -> haptics quiesced and StopAll attempted immediately");
+
+        // Next Tick retries StopAll (which now succeeds) and emits zero new pulses even with a new sequence.
+        transport.Sequence = 501UL;
+        assert(host2.Tick(0.011f, true, NativeInputSixDofFlags.None) &&
+            sink2.StopCalls == 2 && sink2.LeftPulses == 1 && sink2.RightPulses == 1,
+            "Next Tick retries StopAll after prior StopAll throw and emits zero new pulses");
+        host2.Dispose();
+
+        // Trigger active pulse on a fresh host, then Dispose() with throwing StopAll -> native bridge Reset() runs FIRST,
+        // and a second Dispose() retries StopAll() cleanly!
+        var sink3 = new FakeHapticsSink();
+        var router3 = new NativeInputHapticsRouter(true, sink3);
+        var host3 = new NativeInputRuntimeHost(cfg, bridge, source, router3, null, null);
+        assert(host3.Start(), "Third host starts for Dispose throw-retry test");
+        transport.HapticsActive = 1u;
+        transport.Sequence = 999UL;
+        assert(host3.Tick(0.011f, true, NativeInputSixDofFlags.None), "Pulse active before Dispose");
+        sink3.ThrowOnNextStop = true;
+        int stopsBeforeDispose = sink3.StopCalls;
+        bool threwOnDispose = false;
+        try { host3.Dispose(); }
+        catch (InvalidOperationException) { threwOnDispose = true; }
+        assert(threwOnDispose && transport.Profile == 0u && transport.SixDofFlags == 0u &&
+            sink3.StopCalls == stopsBeforeDispose + 1,
+            "Dispose resets native routing before StopAll even when StopAll throws");
+
+        host3.Dispose();
+        assert(sink3.StopCalls == stopsBeforeDispose + 2,
+            "Second Dispose retries StopAll after prior throw and succeeds");
+        host.Dispose();
     }
 }
