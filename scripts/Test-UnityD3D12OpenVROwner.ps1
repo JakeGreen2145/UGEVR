@@ -12,7 +12,7 @@ try {
     $winrt = Join-Path (Split-Path $tools.Include.Split(';')[-1] -Parent) 'winrt'
     $env:INCLUDE = "$($tools.Include);$winrt"
     $env:LIB = $tools.Lib
-    & $tools.Compiler /nologo /std:c++17 /EHsc /W4 /WX /MD "/I$headersPath" /LD /FeUgevrUnityD3D12.dll `
+    & $tools.Compiler /nologo /std:c++17 /EHsc /W4 /WX /MD /DUGEVR_FIXTURE_SCENE "/I$headersPath" /LD /FeUgevrUnityD3D12.dll `
         "$repo\tests\native/UnityD3D12OpenVROwnerFixture.cpp"
     if ($LASTEXITCODE) { throw 'OpenVR owner native fixture compilation failed.' }
     & $tools.Compiler /nologo /std:c++17 /EHsc /W4 /WX /MD "/I$headersPath" /FeProducerContract.exe `
@@ -20,7 +20,7 @@ try {
     if ($LASTEXITCODE) { throw 'V7 producer contract compilation failed.' }
     & ./ProducerContract.exe
     if ($LASTEXITCODE) { throw 'V7 producer inert contract refused.' }
-    & "$env:windir/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /platform:x64 /warnaserror /out:Scheduler.exe `
+    & "$env:windir/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /platform:x64 /warnaserror /define:UGEVR_FIXTURE_SCENE /out:Scheduler.exe `
         "$repo\src\UnityD3D12Scheduler.cs" "$repo\src\UnityD3D12OpenXR.cs" "$repo\src\UnityD3D12OpenVROwner.cs" `
         "$repo\tests\UnityD3D12SchedulerContract.cs" "$repo\tests\UnityD3D12OpenXRContract.cs" `
         "$repo\tests\UnityD3D12OpenVROwnerContract.cs" "$repo\src\UnityD3D12OpenVRFixtureHost.cs" "$repo\src\UnityD3D12FixtureTextures.cs"

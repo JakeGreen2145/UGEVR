@@ -165,8 +165,36 @@ static partial class Contract
         FixtureHost(frame, compositor);
         AllocationLifetime(frame, compositor);
         PatternReadback(frame);
+#if UGEVR_FIXTURE_SCENE
+        ParkedOwners(binding, compositor, texture);
+#endif
         Console.WriteLine("Managed D3D12 OpenVR owner: static AOT callbacks, stale contexts, exact binding, resource custody, callback lineage and split retirement pass.");
     }
+#if UGEVR_FIXTURE_SCENE
+    static void ParkedOwners(Owner.Binding binding, IntPtr compositor, Scheduler.Texture texture)
+    {
+        var firstFrame = new Scheduler.Frame { Generation = 17, Number = 1, Revision = 1 };
+        var secondFrame = new Scheduler.Frame { Generation = 17, Number = 2, Revision = 1 };
+        var firstLease = new Lease();
+        var secondLease = new Lease();
+        using (var first = new Owner(firstFrame, binding, compositor, firstLease, () => compositor, _ => false, _ => false))
+        using (var second = new Owner(secondFrame, binding, compositor, secondLease, () => compositor, _ => false, _ => false))
+        {
+            Check(first.Queue(texture, texture, texture, texture));
+            var original = CheckCallbackTable(first);
+            Check(!Scheduler.ParkWarmup(firstFrame) && !firstLease.Released &&
+                  original.Current(original.Context, firstFrame, binding.Queue) == compositor);
+            Deliver();
+            Check(TestSubmitted() && Scheduler.ParkWarmup(firstFrame) && !firstLease.Released);
+            Check(second.Queue(texture, texture, texture, texture));
+            var replacement = CheckCallbackTable(second);
+            Check(replacement.Current(original.Context, secondFrame, binding.Queue) == IntPtr.Zero &&
+                  replacement.Current(replacement.Context, secondFrame, binding.Queue) == compositor);
+            Deliver();
+            Check(TestSubmitted() && Scheduler.ParkWarmup(secondFrame) && !secondLease.Released && !firstLease.Released);
+        }
+    }
+#endif
     static void FixtureHost(Scheduler.Frame frame, IntPtr compositor)
     {
         var joinedTokens = new HashSet<IntPtr>();

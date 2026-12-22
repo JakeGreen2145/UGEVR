@@ -175,7 +175,12 @@ namespace Ugevr
                 }
                 if (previous == null) return;
                 try { previous.Dispose(); }
-                finally { if (releaseCallbackContext != null) releaseCallbackContext(); }
+                finally { ReleaseCallbacks(); }
+            }
+
+            internal void ReleaseCallbacks()
+            {
+                if (releaseCallbackContext != null) releaseCallbackContext();
             }
         }
 
@@ -378,8 +383,9 @@ namespace Ugevr
                     (frame.Number <= 64 && frame.Number != (ulong)warmupsParked + 1) ||
                     frame.Generation != ownerGeneration || token == IntPtr.Zero ||
                     !UgevrD3D12ParkWarmup(ref frame, token)) return false;
-                // Keep the allocation, custody claim and complete managed
-                // callback lineage rooted through process teardown as well.
+                // Native parking cleared the table. Release the active slot
+                // while retaining the allocation, custody and managed lineage.
+                lease.ReleaseCallbacks();
                 parkedWarmups[warmupsParked++] = lease;
                 lease = null;
                 token = IntPtr.Zero;
