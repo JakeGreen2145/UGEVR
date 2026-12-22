@@ -93,7 +93,29 @@ bool D3D11DepthMotionSubmitBridge::EnsureSubmitDepthCopy(
     }
 
     auto& slot = slots_[eyeIndex];
-    const bool needsAlloc = !slot.submitDepthCopy ||
+    // Fast path: captures_[eyeIndex].EndEye() already copied the game's depth into an
+    // owned single-slice non-MSAA D3D11 snapshot texture. Strictly restrict reuse to
+    // the intended typeless formats (R32_TYPELESS / R24G8_TYPELESS) with the required
+    // bind flags so typed depth formats that fall through the switch still get a private copy.
+    const bool reusableTypeless =
+        desc.Format == DXGI_FORMAT_R32_TYPELESS ||
+        desc.Format == DXGI_FORMAT_R24G8_TYPELESS;
+    if (reusableTypeless &&
+        desc.Format == targetFmt &&
+        (desc.BindFlags & bindFlags) == bindFlags &&
+        desc.MipLevels == 1 &&
+        desc.ArraySize == 1 &&
+        desc.SampleDesc.Count == 1 &&
+        desc.SampleDesc.Quality == 0) {
+        slot.submitDepthCopy = srcDepth;
+        slot.submitDepthDesc = desc;
+        slot.submitDepthOwned = false;
+        return true;
+    }
+
+    const bool needsAlloc = !slot.submitDepthOwned ||
+                            !slot.submitDepthCopy ||
+                            slot.submitDepthCopy.Get() == srcDepth ||
                             slot.submitDepthDesc.Width != desc.Width ||
                             slot.submitDepthDesc.Height != desc.Height ||
                             slot.submitDepthDesc.Format != targetFmt ||
@@ -114,6 +136,7 @@ bool D3D11DepthMotionSubmitBridge::EnsureSubmitDepthCopy(
         }
         slot.submitDepthCopy = created;
         slot.submitDepthDesc = copyDesc;
+        slot.submitDepthOwned = true;
     }
     context->CopySubresourceRegion(slot.submitDepthCopy.Get(), 0, 0, 0, 0, srcDepth, 0, nullptr);
     return true;
