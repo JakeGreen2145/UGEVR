@@ -539,17 +539,13 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::FindDescendantByName(
     const size_t targetLen = std::strlen(targetName);
 
     try {
-        struct QueueNode {
-            Il2CppTransformHandle handle;
-            void* callTarget;
-        };
         const size_t initialReserve = std::min<uint32_t>(limit, 64u);
-        std::vector<QueueNode> queue;
+        std::vector<Il2CppTransformHandle> queue;
         queue.reserve(initialReserve);
         std::unordered_set<void*> visited;
         visited.reserve(initialReserve);
 
-        queue.push_back(QueueNode{root, rootTarget});
+        queue.push_back(root);
         visited.insert(rootKey);
 
         // The budget bounds every node admitted to the queue (including the root) and every
@@ -559,30 +555,35 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::FindDescendantByName(
         uint32_t childReads = 0u;
         size_t head = 0u;
         while (head < queue.size() && visitedCount < limit) {
-            const QueueNode node = queue[head++];
+            const Il2CppTransformHandle node = queue[head++];
             ++visitedCount;
 
-            if (MatchesAsciiNameDirect(node.callTarget, targetName, targetLen, caseInsensitive)) {
+            void* nodeTarget = nullptr;
+            if (ValidateAndResolveTarget(node, &nodeTarget) != Il2CppRuntimeStatus::Ok) {
+                continue;
+            }
+
+            if (MatchesAsciiNameDirect(nodeTarget, targetName, targetLen, caseInsensitive)) {
                 if (outVisitedCount) *outVisitedCount = visitedCount;
-                *outMatch = node.handle;
+                *outMatch = node;
                 return Il2CppRuntimeStatus::Ok;
             }
 
             if (admittedCount >= limit || childReads >= limit) continue;
-            const int32_t count = getChildCount_(node.callTarget);
+            const int32_t count = getChildCount_(nodeTarget);
             if (count <= 0) continue;
             const int32_t boundedCount = std::min<int32_t>(count, kMaxChildrenPerNode);
             for (int32_t i = 0; i < boundedCount; ++i) {
                 if (admittedCount >= limit || childReads >= limit) break;
                 ++childReads;
-                void* rawChild = getChild_(node.callTarget, i);
+                void* rawChild = getChild_(nodeTarget, i);
                 if (!rawChild) continue;
                 Il2CppTransformHandle child{};
                 if (WrapReturnedTransform(rawChild, &child) != Il2CppRuntimeStatus::Ok) continue;
                 void* childKey = child.nativePtr;
                 if (!childKey) continue;
                 if (visited.insert(childKey).second) {
-                    queue.push_back(QueueNode{child, CallTargetForValidated(child)});
+                    queue.push_back(child);
                     ++admittedCount;
                 }
             }

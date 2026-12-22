@@ -181,6 +181,10 @@ void ResetHierarchy() {
     gNotATransformCamera = {{&gCameraClass, nullptr}, &gCameraNativeDummy};
 }
 
+int32_t gInvalidateTriggerChildIdx = -1;
+int32_t gInvalidateTargetNodeIdx = -1;
+long gDestroyedIcallHits = 0;
+
 MockNativeTransform* ResolveTransform(void* arg) {
     if (!arg) return nullptr;
 #ifdef MOCK_UNITY_6000
@@ -210,11 +214,19 @@ void* __cdecl IcallGetParent(void* self) {
 
 int32_t __cdecl IcallGetChildCount(void* self) {
     auto* t = ResolveTransform(self);
+    if (!t && self) ++gDestroyedIcallHits;
     return t ? static_cast<int32_t>(t->childrenNative.size()) : 0;
 }
 
 void* __cdecl IcallGetChild(void* self, int32_t idx) {
     ++gGetChildCalls;
+    if (gInvalidateTriggerChildIdx >= 0 && idx == gInvalidateTriggerChildIdx) {
+        if (gInvalidateTargetNodeIdx >= 0 &&
+            static_cast<size_t>(gInvalidateTargetNodeIdx) < (sizeof(gManagedTransforms) / sizeof(gManagedTransforms[0]))) {
+            gManagedTransforms[gInvalidateTargetNodeIdx].cachedPtr = nullptr;
+        }
+        gInvalidateTriggerChildIdx = -1;
+    }
     auto* t = ResolveTransform(self);
     if (!t || idx < 0 || static_cast<size_t>(idx) >= t->childrenNative.size()) return nullptr;
 #ifdef MOCK_UNITY_6000
@@ -241,6 +253,7 @@ uint8_t __cdecl IcallGetActiveInHierarchy(void* go) {
 
 void* __cdecl IcallGetName(void* self) {
     auto* t = ResolveTransform(self);
+    if (!t && self) ++gDestroyedIcallHits;
     return t ? &t->name : nullptr;
 }
 
@@ -269,6 +282,12 @@ MOCK_EXPORT void* __cdecl MockHierarchy_GetNonTransformCamera() { return &gNotAT
 MOCK_EXPORT int32_t __cdecl MockHierarchy_GetWideRootIndex() { return kWideRootIndex; }
 MOCK_EXPORT long __cdecl MockHierarchy_GetChildCallCount() { return gGetChildCalls; }
 MOCK_EXPORT void __cdecl MockHierarchy_ResetChildCallCount() { gGetChildCalls = 0; }
+MOCK_EXPORT void __cdecl MockHierarchy_SetInvalidateOnGetChild(int32_t triggerChildIdx, int32_t targetNodeIdx) {
+    gInvalidateTriggerChildIdx = triggerChildIdx;
+    gInvalidateTargetNodeIdx = targetNodeIdx;
+    gDestroyedIcallHits = 0;
+}
+MOCK_EXPORT long __cdecl MockHierarchy_GetDestroyedIcallHits() { return gDestroyedIcallHits; }
 
 MOCK_EXPORT void* __cdecl il2cpp_domain_get() { return &gDomain; }
 MOCK_EXPORT const MockAssembly** __cdecl il2cpp_domain_get_assemblies(const void*, size_t* size) {

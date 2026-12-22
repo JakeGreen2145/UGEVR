@@ -118,6 +118,23 @@ int VerifyHierarchyBehavior(HMODULE mod, Il2CppHierarchyAbiMode expectedMode, in
             visited != 2u || getChildCallCount() > 2) {
             return codeBase + 29;
         }
+
+        // 3c. Queued child destroyed before dequeue must be revalidated and never passed to GetName/get_childCount.
+        if (expectedMode == Il2CppHierarchyAbiMode::Direct2018To2023) {
+            void (*setInvalidateOnGetChild)(int32_t, int32_t) = nullptr;
+            long (*getDestroyedIcallHits)() = nullptr;
+            if (!LoadFn(mod, "MockHierarchy_SetInvalidateOnGetChild", setInvalidateOnGetChild) ||
+                !LoadFn(mod, "MockHierarchy_GetDestroyedIcallHits", getDestroyedIcallHits)) {
+                return codeBase + 30;
+            }
+            const int32_t firstLeafIdx = getWideRootIndex() + 1;
+            setInvalidateOnGetChild(1, firstLeafIdx);
+            if (hierarchy.FindDescendantByName(wideRoot, "MissingNode", &found, false, 4u, &visited) != Il2CppRuntimeStatus::NotFound ||
+                getDestroyedIcallHits() != 0) {
+                return codeBase + 31;
+            }
+            ctrl.Reset();
+        }
     }
 
     // 4. ReadPose on active WeaponSocket & inactive DebugMount.
