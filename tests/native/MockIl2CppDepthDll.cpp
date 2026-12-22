@@ -159,6 +159,7 @@ void Icall_Camera_SetDepthTextureMode(void* camArg, int32_t value) {
 
 #ifdef MOCK_UNITY_6000
 int32_t Icall_Shader_PropertyToIdInjected(const MockSpan* span) {
+    if (g_reentrancyHook) g_reentrancyHook();
     g_propertyToIdCalls.fetch_add(1u, std::memory_order_relaxed);
     if (!span || !span->begin || span->length <= 0) return 0;
     const auto* w = static_cast<const wchar_t*>(span->begin);
@@ -168,6 +169,7 @@ int32_t Icall_Shader_PropertyToIdInjected(const MockSpan* span) {
 }
 #else
 int32_t Icall_Shader_PropertyToIdDirect(MockIl2CppString* str) {
+    if (g_reentrancyHook) g_reentrancyHook();
     g_propertyToIdCalls.fetch_add(1u, std::memory_order_relaxed);
     if (!str || str->length <= 0) return 0;
     if (str->length == 19 && std::wcsncmp(str->chars, L"_CameraDepthTexture", 19) == 0) return kDepthPropId;
