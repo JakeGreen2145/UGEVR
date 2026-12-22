@@ -3,6 +3,7 @@
 #include "NativeRawInputFallback.h"
 #include "NativeUnityInputFallback.h"
 #include "NativeXInputFallback.h"
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 
@@ -75,6 +76,7 @@ private:
     bool rawInputEnabled_ = false;
     bool unityInputEnabled_ = false;
     uint8_t unityInputDrainFrames_ = 0;
+    std::atomic<bool> unityFrameNeeded_{false};
     uint32_t effectiveXInputSuppression_ = SuppressNone;
     uint32_t effectiveRawInputSuppression_ = RawSuppressNone;
 

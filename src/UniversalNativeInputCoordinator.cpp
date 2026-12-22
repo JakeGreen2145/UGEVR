@@ -93,6 +93,7 @@ void UniversalNativeInputCoordinator::ApplyEffectiveConfigsLocked() noexcept {
     if (!unityInputEnabled_ && wasUnityEnabled) {
         unityInputDrainFrames_ = 2;
     }
+    unityFrameNeeded_.store(unityInputEnabled_ || unityInputDrainFrames_ > 0, std::memory_order_release);
 
     xinput_.Configure(xCfg);
     rawInput_.Configure(rCfg);
@@ -128,12 +129,22 @@ void UniversalNativeInputCoordinator::Configure(const UniversalInputConfig& conf
 
 void UniversalNativeInputCoordinator::SetRoutingProfile(UniversalInputRoutingProfile profile) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (config_.profile == profile) return;
     config_.profile = profile;
     ApplyEffectiveConfigsLocked();
 }
 
 void UniversalNativeInputCoordinator::SetSixDofOwnership(const SixDofAttachmentOwnership& ownership) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (ownership_.leftHandAttached == ownership.leftHandAttached &&
+        ownership_.rightHandAttached == ownership.rightHandAttached &&
+        ownership_.managedLeftTrigger == ownership.managedLeftTrigger &&
+        ownership_.managedRightTrigger == ownership.managedRightTrigger &&
+        ownership_.managedLeftGrip == ownership.managedLeftGrip &&
+        ownership_.managedRightGrip == ownership.managedRightGrip &&
+        ownership_.uiPointerActive == ownership.uiPointerActive) {
+        return;
+    }
     ownership_ = ownership;
     ApplyEffectiveConfigsLocked();
 }
@@ -181,10 +192,19 @@ void UniversalNativeInputCoordinator::UpdateVrControllers(
 }
 
 void UniversalNativeInputCoordinator::BeginUnityFrame(float deltaSeconds) noexcept {
+    if (!unityFrameNeeded_.load(std::memory_order_acquire)) {
+        return;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     if (!unityInputEnabled_) {
-        if (unityInputDrainFrames_ == 0) return;
+        if (unityInputDrainFrames_ == 0) {
+            unityFrameNeeded_.store(false, std::memory_order_release);
+            return;
+        }
         unityInputDrainFrames_--;
+        if (unityInputDrainFrames_ == 0) {
+            unityFrameNeeded_.store(false, std::memory_order_release);
+        }
     }
     unityInput_.BeginUnityFrame(deltaSeconds);
 }
