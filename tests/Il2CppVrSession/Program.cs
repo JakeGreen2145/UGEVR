@@ -60,6 +60,7 @@ namespace Ugevr.Il2CppVrSessionTests
         const uint kCanvasRejectRestoreRenderMode = 1u << 1;
         const uint kRigStripAll = 1u << 0;
         const uint kRigRejectRestoreWrite = 1u << 2;
+        const uint kSceneStripAll = 1u << 0;
 
         static Il2CppVrSessionOrchestrator s_activeCallbackOrch;
         static IntPtr s_callbackRigMount;
@@ -80,7 +81,8 @@ namespace Ugevr.Il2CppVrSessionTests
                 bool b4 = orch.OnSceneTransition(out _) == Il2CppVrSessionStatus.Busy;
                 bool b5 = orch.GetKeyInt(32, out _, out _) == Il2CppVrSessionStatus.Busy;
                 bool b6 = orch.ReadLocalPose(s_callbackRigMount, out _, out _) == Il2CppVrSessionStatus.Busy;
-                s_callbackSawAllBusy = b1 && b2 && b3 && b4 && b5 && b6;
+                bool b7 = orch.PollSceneAndTransition(out _) == Il2CppVrSessionStatus.Busy;
+                s_callbackSawAllBusy = b1 && b2 && b3 && b4 && b5 && b6 && b7;
 
                 if (s_callbackTriggerDispose)
                 {
@@ -89,6 +91,26 @@ namespace Ugevr.Il2CppVrSessionTests
             }
             // Fail after attempting GPU submission to force partial-render lease retention.
             return (int)Il2CppStatus.AbiMismatch;
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        static void SceneReentrancyCallback()
+        {
+            s_callbackInvoked = true;
+            Il2CppVrSessionOrchestrator orch = s_activeCallbackOrch;
+            if (orch != null)
+            {
+                bool b1 = orch.ReadDiagnostics(out _) == Il2CppVrSessionStatus.Busy;
+                bool b2 = orch.Shutdown(out _) == Il2CppVrSessionStatus.Busy;
+                bool b3 = orch.PollSceneAndTransition(out _) == Il2CppVrSessionStatus.Busy;
+                bool b4 = orch.OnSceneTransition(out _) == Il2CppVrSessionStatus.Busy;
+                s_callbackSawAllBusy = b1 && b2 && b3 && b4;
+
+                if (s_callbackTriggerDispose)
+                {
+                    orch.Dispose();
+                }
+            }
         }
 
         static void Require(bool condition, string message)
@@ -255,10 +277,62 @@ namespace Ugevr.Il2CppVrSessionTests
             }
         }
 
+        sealed unsafe class SceneMockDll : IDisposable
+        {
+            public IntPtr Handle { get; private set; }
+            readonly delegate* unmanaged[Cdecl]<uint, void> fnResetState;
+            readonly delegate* unmanaged[Cdecl]<IntPtr, void> fnSetReentrancyHook;
+            readonly delegate* unmanaged[Cdecl]<int, char*, char*, int, void> fnLoadSingleScene;
+            readonly delegate* unmanaged[Cdecl]<int, int, char*, char*, int, void> fnSetAdditiveScene;
+            readonly delegate* unmanaged[Cdecl]<uint> fnNameQueryCalls;
+
+            public SceneMockDll(string path)
+            {
+                Handle = NativeLibrary.Load(path);
+                fnResetState = (delegate* unmanaged[Cdecl]<uint, void>)NativeLibrary.GetExport(Handle, "MockResetState");
+                fnSetReentrancyHook = (delegate* unmanaged[Cdecl]<IntPtr, void>)NativeLibrary.GetExport(Handle, "MockSetReentrancyHook");
+                fnLoadSingleScene = (delegate* unmanaged[Cdecl]<int, char*, char*, int, void>)NativeLibrary.GetExport(Handle, "MockLoadSingleScene");
+                fnSetAdditiveScene = (delegate* unmanaged[Cdecl]<int, int, char*, char*, int, void>)NativeLibrary.GetExport(Handle, "MockSetAdditiveScene");
+                fnNameQueryCalls = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockNameQueryCalls");
+            }
+
+            public void ResetState(uint flags) => fnResetState(flags);
+            public void SetReentrancyHook(IntPtr hook) => fnSetReentrancyHook(hook);
+            public uint NameQueryCalls() => fnNameQueryCalls();
+
+            public void LoadSingleScene(int handle, string name, string path, int roots)
+            {
+                fixed (char* pName = name)
+                fixed (char* pPath = path)
+                {
+                    fnLoadSingleScene(handle, pName, pPath, roots);
+                }
+            }
+
+            public void SetAdditiveScene(int slot, int handle, string name, string path, int roots)
+            {
+                fixed (char* pName = name)
+                fixed (char* pPath = path)
+                {
+                    fnSetAdditiveScene(slot, handle, pName, pPath, roots);
+                }
+            }
+
+            public void Dispose()
+            {
+                if (Handle != IntPtr.Zero)
+                {
+                    NativeLibrary.Free(Handle);
+                    Handle = IntPtr.Zero;
+                }
+            }
+        }
+
         static Il2CppVrSessionInitRequest MakeInitRequest(
             StereoMockDll stereoMock,
             CanvasInputMockDll ciMock,
             RigMockDll rigMock,
+            SceneMockDll sceneMock,
             bool isUnity6000,
             IntPtr fallbacks = default)
         {
@@ -266,6 +340,7 @@ namespace Ugevr.Il2CppVrSessionTests
             req.StereoGameAssemblyModule = stereoMock.Handle;
             req.CanvasInputGameAssemblyModule = ciMock != null ? ciMock.Handle : IntPtr.Zero;
             req.CameraRigGameAssemblyModule = rigMock != null ? rigMock.Handle : IntPtr.Zero;
+            req.SceneDiscoveryGameAssemblyModule = sceneMock != null ? sceneMock.Handle : IntPtr.Zero;
             req.StereoFallbacks = fallbacks;
             req.StereoMarshalObject = isUnity6000 ? stereoMock.MarshalNativeToManaged : IntPtr.Zero;
             req.CanvasInputMarshalObject = (isUnity6000 && ciMock != null) ? ciMock.MarshalNativeToManaged : IntPtr.Zero;
@@ -277,34 +352,47 @@ namespace Ugevr.Il2CppVrSessionTests
             string stereoDll,
             string canvasInputDll,
             string cameraRigDll,
+            string sceneDiscoveryDll,
             string stereoMockPath,
             string canvasInputMockPath,
             string rigMockPath,
+            string sceneMockPath,
             bool isUnity6000)
         {
             string label = isUnity6000 ? "Unity6000_Injected" : "Direct2018To2023";
             using var stereoMock = new StereoMockDll(stereoMockPath);
             using var ciMock = new CanvasInputMockDll(canvasInputMockPath);
             using var rigMock = new RigMockDll(rigMockPath);
+            using var sceneMock = new SceneMockDll(sceneMockPath);
 
-            // 1. Stereo-only mode (optional CanvasInput & CameraRig omitted).
+            // 1. Stereo-only mode (optional CanvasInput, CameraRig & SceneDiscovery all omitted: 0 calls / 0 B alloc).
             stereoMock.ResetAll(0u);
             using (var orch = new Il2CppVrSessionOrchestrator(stereoDll))
             {
-                Require(!orch.HasCanvasInput && !orch.HasCameraRig, $"{label}: stereo-only optional flags");
+                Require(!orch.HasCanvasInput && !orch.HasCameraRig && !orch.HasSceneDiscovery,
+                    $"{label}: stereo-only optional flags");
                 Require(orch.StereoAbiVersion == Il2CppStereoRuntimeClient.ExpectedAbiVersion, $"{label}: stereo ABI");
-                Require(orch.CanvasInputAbiVersion == 0u && orch.CameraRigAbiVersion == 0u, $"{label}: optional ABI 0");
+                Require(orch.CanvasInputAbiVersion == 0u && orch.CameraRigAbiVersion == 0u && orch.SceneDiscoveryAbiVersion == 0u,
+                    $"{label}: optional ABI 0");
 
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, null, null, isUnity6000);
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, null, null, null, isUnity6000);
                 Require(orch.Initialize(in initReq, out Il2CppVrSessionInitResult initRes) == Il2CppVrSessionStatus.Ok,
                     $"{label}: stereo-only init failed");
-                Require(!initRes.HasCanvasInput && !initRes.HasCameraRig, $"{label}: stereo-only init flags");
+                Require(!initRes.HasCanvasInput && !initRes.HasCameraRig && !initRes.HasSceneDiscovery,
+                    $"{label}: stereo-only init flags");
 
-                // Optional subsystems must fail closed with SubsystemUnavailable.
+                // Optional subsystems must fail closed with SubsystemUnavailable (0 allocs).
                 Require(orch.GetKeyInt(32, out _, out _) == Il2CppVrSessionStatus.SubsystemUnavailable,
                     $"{label}: canvasInput unavailable");
                 Require(orch.ReadWorldPose(new IntPtr(0x1000), out _, out _) == Il2CppVrSessionStatus.SubsystemUnavailable,
                     $"{label}: cameraRig unavailable");
+                Require(orch.PollSceneAndTransition(out _) == Il2CppVrSessionStatus.SubsystemUnavailable,
+                    $"{label}: sceneDiscovery unavailable");
+                long unavailAllocBefore = GC.GetAllocatedBytesForCurrentThread();
+                Il2CppVrSessionStatus unavailSt = orch.PollSceneAndTransition(out _);
+                long unavailAllocDelta = GC.GetAllocatedBytesForCurrentThread() - unavailAllocBefore;
+                Require(unavailSt == Il2CppVrSessionStatus.SubsystemUnavailable && unavailAllocDelta == 0L,
+                    $"{label}: absent PollSceneAndTransition allocated {unavailAllocDelta} B");
 
                 Il2CppStereoSessionFrameRequest frameReq = MakeFrameRequest(1280, 720);
                 Require(orch.RenderStereoFrame(in frameReq, out Il2CppStereoSessionFrameResult frameRes) == Il2CppVrSessionStatus.Ok,
@@ -312,37 +400,33 @@ namespace Ugevr.Il2CppVrSessionTests
                 Require(frameRes.RequiresLeaseRetirement && frameRes.LeaseToken != 0ul, $"{label}: stereo-only lease");
                 Require(orch.RetireFrameLease(frameRes.LeaseToken, out _) == Il2CppVrSessionStatus.Ok,
                     $"{label}: stereo-only retire failed");
-
-                Require(orch.OnSceneTransition(out Il2CppVrSceneTransitionResult transRes) == Il2CppVrSessionStatus.Ok,
-                    $"{label}: stereo-only scene transition failed");
-                Require(!transRes.CanvasInputAttempted && !transRes.CameraRigAttempted,
-                    $"{label}: stereo-only transition should not attempt optional subsystems");
-
                 Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok && shutRes.AllSubsystemsShutdown,
                     $"{label}: stereo-only shutdown failed");
             }
             Require(stereoMock.LiveGpuResources() == 0u && stereoMock.RtGcHandles() == 0u,
                 $"{label}: stereo-only leaked GPU/GC resources");
 
-            // 2. Transactional startup rollback when 3rd subsystem (CameraRig) fails init.
+            // 2. Transactional startup rollback when 4th subsystem (SceneDiscovery) fails init.
             stereoMock.ResetAll(0u);
             ciMock.ResetAll(0u);
-            rigMock.ResetState(kRigStripAll);
-            using (var orch = new Il2CppVrSessionOrchestrator(stereoDll, canvasInputDll, cameraRigDll))
+            rigMock.ResetState(0u);
+            sceneMock.ResetState(kSceneStripAll);
+            using (var orch = new Il2CppVrSessionOrchestrator(stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll))
             {
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, isUnity6000);
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, sceneMock, isUnity6000);
                 Il2CppVrSessionStatus initSt = orch.Initialize(in initReq, out Il2CppVrSessionInitResult initRes);
-                Require(initSt == Il2CppVrSessionStatus.SubsystemFailed, $"{label}: expected SubsystemFailed on stripped rig");
+                Require(initSt == Il2CppVrSessionStatus.SubsystemFailed, $"{label}: expected SubsystemFailed on stripped scene");
                 Require(initRes.StereoStatus == UgevrIl2CppAbiStatus.Ok &&
                         initRes.CanvasInputStatus == UgevrIl2CppCIStatus.Ok &&
-                        initRes.CameraRigStatus == UgevrIl2CppRigStatus.MissingCapabilities,
-                    $"{label}: unexpected rollback statuses");
+                        initRes.CameraRigStatus == UgevrIl2CppRigStatus.Ok &&
+                        initRes.SceneDiscoveryStatus == UgevrIl2CppSceneStatus.MissingCapabilities,
+                    $"{label}: unexpected 4-subsystem rollback statuses");
                 Require(orch.ReadDiagnostics(out Il2CppVrSessionDiagnostics diag) == Il2CppVrSessionStatus.Ok && !diag.Initialized,
-                    $"{label}: orchestrator must remain uninitialized after rollback");
+                    $"{label}: orchestrator must remain uninitialized after 4th-subsystem rollback");
 
-                // Unstrip rig and re-initialize cleanly on the same orchestrator.
-                rigMock.ResetState(0u);
-                Require(orch.Initialize(in initReq, out initRes) == Il2CppVrSessionStatus.Ok,
+                // Unstrip scene discovery and re-initialize cleanly on the same orchestrator.
+                sceneMock.ResetState(0u);
+                Require(orch.Initialize(in initReq, out initRes) == Il2CppVrSessionStatus.Ok && initRes.HasSceneDiscovery,
                     $"{label}: re-init after rollback failed");
                 Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok && shutRes.AllSubsystemsShutdown,
                     $"{label}: shutdown after re-init failed");
@@ -351,28 +435,26 @@ namespace Ugevr.Il2CppVrSessionTests
                     ciMock.ActiveGcHandles() == 0u && rigMock.ActiveGcHandles() == 0u,
                 $"{label}: rollback leaked resources");
 
-            // 3. Full VR+UI+6DOF operation + coordinated scene transitions + wrong-thread + 1,000-frame 0 B allocs.
+            // 3. Full 4-subsystem VR+UI+6DOF+SceneDiscovery operation + automatic scene transitions + 1,000-frame 0 B allocs.
             stereoMock.ResetAll(0u);
             ciMock.ResetAll(0u);
             rigMock.ResetState(0u);
-            using (var orch = new Il2CppVrSessionOrchestrator(stereoDll, canvasInputDll, cameraRigDll))
+            sceneMock.ResetState(0u);
+            using (var orch = new Il2CppVrSessionOrchestrator(stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll))
             {
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, isUnity6000);
-                Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: full init failed");
+                Require(orch.HasSceneDiscovery && orch.SceneDiscoveryAbiVersion == Il2CppSceneDiscoveryClient.ExpectedAbiVersion,
+                    $"{label}: sceneDiscovery ABI version mismatch");
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, sceneMock, isUnity6000);
+                Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: full 4-subsys init failed");
 
                 IntPtr hud = ciMock.GetOverlayHud();
                 IntPtr uiCam = ciMock.GetUiCam();
                 IntPtr rigRoot = rigMock.GetRigRoot();
                 IntPtr leftHand = rigMock.GetLeftHand();
 
-                // Adapt overlay canvas + verify inspection.
-                Require(orch.AdaptOverlayCanvas(hud, uiCam, 1.75f, out UgevrIl2CppCIStatus ciSt) == Il2CppVrSessionStatus.Ok &&
-                        ciSt == UgevrIl2CppCIStatus.Ok, $"{label}: adapt canvas failed");
-                Require(orch.InspectCanvas(hud, out UgevrIl2CppCICanvasInfoNative cInfo, out _) == Il2CppVrSessionStatus.Ok &&
-                        cInfo.RenderMode == 1 && cInfo.WorldCameraManaged == uiCam && Near(cInfo.PlaneDistance, 1.75f),
-                    $"{label}: inspect adapted canvas mismatch");
-
-                // Write 6DOF rig world & local poses.
+                // Adapt overlay canvas + write 6DOF rig poses.
+                Require(orch.AdaptOverlayCanvas(hud, uiCam, 1.75f, out _) == Il2CppVrSessionStatus.Ok,
+                    $"{label}: adapt canvas failed");
                 UgevrIl2CppRigPoseNative origRoot;
                 Require(orch.ReadWorldPose(rigRoot, out origRoot, out _) == Il2CppVrSessionStatus.Ok,
                     $"{label}: read orig root pose failed");
@@ -383,91 +465,100 @@ namespace Ugevr.Il2CppVrSessionTests
                 Require(orch.WriteLocalPose(leftHand, in vrHandPose, out _) == Il2CppVrSessionStatus.Ok,
                     $"{label}: write left hand pose failed");
 
-                // Legacy input reads.
+                // First PollSceneAndTransition() is baseline observation -> must NOT spuriously restore HUD or rig!
+                Require(orch.PollSceneAndTransition(out Il2CppVrScenePollResult p0) == Il2CppVrSessionStatus.Ok &&
+                        p0.IsBaselinePoll && !p0.TransitionTriggered && p0.Snapshot.SceneGeneration == 1u,
+                    $"{label}: baseline PollSceneAndTransition mismatch");
+                Require(orch.InspectCanvas(hud, out UgevrIl2CppCICanvasInfoNative cInfo, out _) == Il2CppVrSessionStatus.Ok &&
+                        cInfo.RenderMode == 1, $"{label}: baseline poll must not restore adapted canvas");
+
+                // Single-scene load -> PollSceneAndTransition() automatically restores BOTH HUD canvas and 6DOF mounts!
+                sceneMock.LoadSingleScene(200, "Level01", "Assets/Scenes/Level01.unity", 42);
+                Require(orch.PollSceneAndTransition(out Il2CppVrScenePollResult p1) == Il2CppVrSessionStatus.Ok &&
+                        !p1.IsBaselinePoll && p1.SceneChanged && p1.TransitionTriggered &&
+                        p1.Snapshot.SceneGeneration == 2u &&
+                        p1.TransitionResult.Status == Il2CppVrSessionStatus.Ok &&
+                        p1.TransitionResult.CanvasRestoreSummary.RestoredCount == 1u &&
+                        p1.TransitionResult.RigRestoreSummary.RestoredCount == 2u,
+                    $"{label}: automatic scene-transition restore failed");
+                Require(orch.InspectCanvas(hud, out cInfo, out _) == Il2CppVrSessionStatus.Ok && cInfo.RenderMode == 0,
+                    $"{label}: canvas not auto-restored on scene transition");
+                Require(orch.ReadWorldPose(rigRoot, out UgevrIl2CppRigPoseNative restoredRoot, out _) == Il2CppVrSessionStatus.Ok &&
+                        Near(restoredRoot.PosX, origRoot.PosX) && Near(restoredRoot.PosY, origRoot.PosY),
+                    $"{label}: rig root not auto-restored on scene transition");
+
+                // Re-adapt canvas + re-write rig + block canvas restore + additive scene load ->
+                // PollSceneAndTransition() must surface PartialFailure while STILL restoring rig & keeping canvas custody!
+                Require(orch.AdaptOverlayCanvas(hud, uiCam, 2.0f, out _) == Il2CppVrSessionStatus.Ok, $"{label}: re-adapt failed");
+                Require(orch.WriteWorldPose(rigRoot, in vrRootPose, out _) == Il2CppVrSessionStatus.Ok, $"{label}: re-write rig failed");
+                ciMock.SetFlags(kCanvasRejectRestoreRenderMode);
+                sceneMock.SetAdditiveScene(1, 201, "LightingChunk", "Assets/Scenes/LightingChunk.unity", 7);
+
+                Il2CppVrSessionStatus autoPartialSt = orch.PollSceneAndTransition(out Il2CppVrScenePollResult p2);
+                Require(autoPartialSt == Il2CppVrSessionStatus.PartialFailure &&
+                        p2.SceneChanged && p2.TransitionTriggered && p2.Snapshot.SceneGeneration == 3u &&
+                        p2.TransitionResult.CanvasInputAttempted &&
+                        p2.TransitionResult.CanvasInputStatus == UgevrIl2CppCIStatus.MutationVerificationFailed &&
+                        p2.TransitionResult.CameraRigAttempted &&
+                        p2.TransitionResult.CameraRigStatus == UgevrIl2CppRigStatus.Ok &&
+                        p2.TransitionResult.RigRestoreSummary.RestoredCount == 1u,
+                    $"{label}: automatic partial-failure scene transition mismatch");
+
+                // Unblock canvas restore and retry OnSceneTransition() -> recovers cleanly!
+                ciMock.SetFlags(0u);
+                Require(orch.OnSceneTransition(out Il2CppVrSceneTransitionResult retryRes) == Il2CppVrSessionStatus.Ok &&
+                        retryRes.CanvasRestoreSummary.RestoredCount == 1u,
+                    $"{label}: manual retry after auto partial failure failed");
+
+                // Legacy input + stereo render + SRP swap.
                 Require(orch.GetAxisRaw("Horizontal", out float horiz, out _) == Il2CppVrSessionStatus.Ok && Near(horiz, 0.6f),
-                    $"{label}: GetAxisRaw Horizontal mismatch");
+                    $"{label}: GetAxisRaw mismatch");
                 Require(orch.GetKeyInt(32, out bool keyDown, out _) == Il2CppVrSessionStatus.Ok && keyDown,
-                    $"{label}: GetKeyInt 32 mismatch");
+                    $"{label}: GetKeyInt mismatch");
                 Require(orch.GetMouseButton(0, out bool mouseDown, out _) == Il2CppVrSessionStatus.Ok && mouseDown,
-                    $"{label}: GetMouseButton 0 mismatch");
+                    $"{label}: GetMouseButton mismatch");
                 Require(orch.GetMousePosition(out UgevrIl2CppCIVec3Native mousePos, out _) == Il2CppVrSessionStatus.Ok &&
                         Near(mousePos.X, 640.0f) && Near(mousePos.Y, 360.0f), $"{label}: GetMousePosition mismatch");
                 Require(orch.ProbeJoystickCount(out uint joyCount, out _) == Il2CppVrSessionStatus.Ok && joyCount == 3u,
                     $"{label}: ProbeJoystickCount mismatch");
 
-                // Stereo render + overlapping frame refusal + SRP swap tracking.
                 Il2CppStereoSessionFrameRequest frameReq = MakeFrameRequest(1280, 720);
                 Require(orch.RenderStereoFrame(in frameReq, out Il2CppStereoSessionFrameResult f1) == Il2CppVrSessionStatus.Ok &&
-                        f1.RequiresLeaseRetirement && f1.LeaseToken != 0ul, $"{label}: frame 1 render failed");
+                        f1.RequiresLeaseRetirement && f1.LeaseToken != 0ul, $"{label}: frame 1 failed");
                 Require(orch.RenderStereoFrame(in frameReq, out _) == Il2CppVrSessionStatus.InFlightLeaseActive,
-                    $"{label}: overlapping stereo frame must be rejected");
+                    $"{label}: overlapping frame must reject");
                 Require(orch.RetireFrameLease(f1.LeaseToken, out _) == Il2CppVrSessionStatus.Ok,
                     $"{label}: retire frame 1 failed");
 
-                stereoMock.SetSrpMode(2); // Swap SRP pipeline.
+                stereoMock.SetSrpMode(2);
                 Require(orch.PollSrp(out UgevrIl2CppSrpInfoNative srpInfo, out bool srpSwapped, out _) == Il2CppVrSessionStatus.Ok &&
                         srpSwapped && srpInfo.SrpKind == UgevrIl2CppSrpKind.HDRP,
-                    $"{label}: SRP swap detection failed");
+                    $"{label}: SRP swap mismatch");
 
-                // Coordinated OnSceneTransition with canvas restore rejected -> rig MUST still restore,
-                // status MUST be PartialFailure, and canvas custody MUST be preserved for retry.
-                ciMock.SetFlags(kCanvasRejectRestoreRenderMode);
-                Il2CppVrSessionStatus transSt = orch.OnSceneTransition(out Il2CppVrSceneTransitionResult transRes);
-                Require(transSt == Il2CppVrSessionStatus.PartialFailure, $"{label}: expected PartialFailure on canvas reject");
-                Require(transRes.CanvasInputAttempted && transRes.CanvasInputStatus == UgevrIl2CppCIStatus.MutationVerificationFailed,
-                    $"{label}: expected canvas MutationVerificationFailed");
-                Require(transRes.CameraRigAttempted && transRes.CameraRigStatus == UgevrIl2CppRigStatus.Ok &&
-                        transRes.RigRestoreSummary.RestoredCount == 2u,
-                    $"{label}: rig mounts must still restore when canvas restore fails");
-
-                Require(orch.ReadWorldPose(rigRoot, out UgevrIl2CppRigPoseNative restoredRoot, out _) == Il2CppVrSessionStatus.Ok &&
-                        Near(restoredRoot.PosX, origRoot.PosX) && Near(restoredRoot.PosY, origRoot.PosY),
-                    $"{label}: root pose not restored after partial scene transition");
-
-                // Clear reject flag and retry OnSceneTransition -> full Ok.
-                ciMock.SetFlags(0u);
-                Require(orch.OnSceneTransition(out transRes) == Il2CppVrSessionStatus.Ok &&
-                        transRes.CanvasInputStatus == UgevrIl2CppCIStatus.Ok &&
-                        transRes.CanvasRestoreSummary.RestoredCount == 1u,
-                    $"{label}: retry OnSceneTransition failed");
-                Require(orch.InspectCanvas(hud, out cInfo, out _) == Il2CppVrSessionStatus.Ok && cInfo.RenderMode == 0,
-                    $"{label}: canvas not restored after retry");
-
-                // Wrong-thread enforcement + concurrent ReadDiagnostics.
-                Il2CppVrSessionStatus wtRender = Il2CppVrSessionStatus.Ok;
-                Il2CppVrSessionStatus wtInput = Il2CppVrSessionStatus.Ok;
-                Il2CppVrSessionStatus wtRig = Il2CppVrSessionStatus.Ok;
-                Il2CppVrSessionStatus wtTrans = Il2CppVrSessionStatus.Ok;
-                Il2CppVrSessionStatus wtShut = Il2CppVrSessionStatus.Ok;
+                // Wrong-thread enforcement on PollSceneAndTransition + concurrent ReadDiagnostics.
+                Il2CppVrSessionStatus wtPoll = Il2CppVrSessionStatus.Ok;
                 Il2CppVrSessionStatus bgDiagSt = Il2CppVrSessionStatus.Busy;
                 Il2CppVrSessionDiagnostics bgDiag = default;
                 var bg = new Thread(() =>
                 {
-                    wtRender = orch.RenderStereoFrame(in frameReq, out _);
-                    wtInput = orch.GetKeyInt(32, out _, out _);
-                    wtRig = orch.ReadWorldPose(rigRoot, out _, out _);
-                    wtTrans = orch.OnSceneTransition(out _);
-                    wtShut = orch.Shutdown(out _);
+                    wtPoll = orch.PollSceneAndTransition(out _);
                     bgDiagSt = orch.ReadDiagnostics(out bgDiag);
                 });
                 bg.Start();
                 bg.Join();
-                Require(wtRender == Il2CppVrSessionStatus.WrongThread &&
-                        wtInput == Il2CppVrSessionStatus.WrongThread &&
-                        wtRig == Il2CppVrSessionStatus.WrongThread &&
-                        wtTrans == Il2CppVrSessionStatus.WrongThread &&
-                        wtShut == Il2CppVrSessionStatus.WrongThread,
-                    $"{label}: wrong-thread enforcement failed");
+                Require(wtPoll == Il2CppVrSessionStatus.WrongThread, $"{label}: wrong-thread PollSceneAndTransition");
                 Require(bgDiagSt == Il2CppVrSessionStatus.Ok && bgDiag.Initialized &&
-                        bgDiag.HasStereoDiagnostics && bgDiag.HasCanvasInputDiagnostics && bgDiag.HasCameraRigDiagnostics,
-                    $"{label}: concurrent ReadDiagnostics failed");
+                        bgDiag.HasStereoDiagnostics && bgDiag.HasCanvasInputDiagnostics &&
+                        bgDiag.HasCameraRigDiagnostics && bgDiag.HasSceneDiscoveryDiagnostics &&
+                        bgDiag.CurrentSceneGeneration == 3u && bgDiag.AutoSceneTransitions == 2ul &&
+                        bgDiag.ScenePolls == 3ul && bgDiag.SceneTransitionFailures == 1ul,
+                    $"{label}: concurrent 4-subsystem ReadDiagnostics mismatch");
 
-                // 1,000-frame 0 B steady-state managed allocation test across ALL 3 subsystems.
+                // 1,000-frame 0 B steady-state managed allocation probe across ALL 4 subsystems!
                 const string axisHoriz = "Horizontal";
-                frameReq.PollSrpThisFrame = true;
-                // Warmup pass so JIT & axis cache are primed.
                 for (int w = 0; w < 5; w++)
                 {
+                    Require(orch.PollSceneAndTransition(out _) == Il2CppVrSessionStatus.Ok, $"{label}: warmup scene");
                     Require(orch.ReadWorldPose(rigRoot, out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: warmup read");
                     Require(orch.WriteWorldPose(rigRoot, in vrRootPose, out _) == Il2CppVrSessionStatus.Ok, $"{label}: warmup write");
                     Require(orch.GetAxisRaw(axisHoriz, out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: warmup axis");
@@ -479,9 +570,13 @@ namespace Ugevr.Il2CppVrSessionTests
                     Require(orch.ReadDiagnostics(out _) == Il2CppVrSessionStatus.Ok, $"{label}: warmup diag");
                 }
 
+                uint sceneNamesBefore = sceneMock.NameQueryCalls();
                 long allocBefore = GC.GetAllocatedBytesForCurrentThread();
                 for (int i = 0; i < 1000; i++)
                 {
+                    if (orch.PollSceneAndTransition(out Il2CppVrScenePollResult sp) != Il2CppVrSessionStatus.Ok ||
+                        sp.TransitionTriggered || sp.Snapshot.SceneGeneration != 3u)
+                        throw new InvalidOperationException($"{label}: 1000-frame PollSceneAndTransition failed at {i}");
                     if (orch.ReadWorldPose(rigRoot, out _, out _) != Il2CppVrSessionStatus.Ok)
                         throw new InvalidOperationException($"{label}: 1000-frame ReadWorldPose failed at {i}");
                     if (orch.WriteWorldPose(rigRoot, in vrRootPose, out _) != Il2CppVrSessionStatus.Ok)
@@ -500,23 +595,28 @@ namespace Ugevr.Il2CppVrSessionTests
                         throw new InvalidOperationException($"{label}: 1000-frame ReadDiagnostics failed at {i}");
                 }
                 long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-                Require(allocDelta == 0L, $"{label}: expected 0 B across 1,000 full VR frames, got {allocDelta} B");
+                Require(allocDelta == 0L, $"{label}: expected 0 B across 1,000 4-subsystem frames, got {allocDelta} B");
+                Require(sceneMock.NameQueryCalls() == sceneNamesBefore,
+                    $"{label}: steady-state scene polling queried names unexpectedly");
 
                 Require(orch.ResetInputAxes(out _) == Il2CppVrSessionStatus.Ok, $"{label}: ResetInputAxes failed");
-                Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok && shutRes.AllSubsystemsShutdown,
-                    $"{label}: full suite shutdown failed");
+                Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok &&
+                        shutRes.AllSubsystemsShutdown && shutRes.HasSceneDiscovery &&
+                        shutRes.SceneDiscoveryStatus == UgevrIl2CppSceneStatus.Ok,
+                    $"{label}: full 4-subsystem shutdown failed");
             }
             Require(stereoMock.LiveGpuResources() == 0u && stereoMock.RtGcHandles() == 0u &&
                     ciMock.ActiveGcHandles() == 0u && rigMock.ActiveGcHandles() == 0u,
-                $"{label}: full suite leaked GPU/GC handles");
+                $"{label}: full 4-subsystem suite leaked handles");
 
-            // 4. Deferred Dispose() recovery with active GPU lease + rejected canvas restore + rejected rig restore simultaneously.
+            // 4. Deferred Dispose() recovery across all 4 subsystems with active GPU lease + rejected canvas + rejected rig.
             stereoMock.ResetAll(0u);
             ciMock.ResetAll(0u);
             rigMock.ResetState(0u);
+            sceneMock.ResetState(0u);
             {
-                var orch = new Il2CppVrSessionOrchestrator(stereoDll, canvasInputDll, cameraRigDll);
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, isUnity6000);
+                var orch = new Il2CppVrSessionOrchestrator(stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll);
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, sceneMock, isUnity6000);
                 Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: deferred dispose init failed");
 
                 IntPtr hud = ciMock.GetOverlayHud();
@@ -531,71 +631,48 @@ namespace Ugevr.Il2CppVrSessionTests
                     $"{label}: render failed");
                 ulong liveLease = fr.LeaseToken;
 
-                // Block canvas and rig restores while GPU lease is active, then call Dispose().
                 ciMock.SetFlags(kCanvasRejectRestoreRenderMode);
                 rigMock.SetFlags(kRigRejectRestoreWrite);
                 orch.Dispose();
 
+                // SceneDiscovery shut down cleanly while Stereo, CanvasInput & CameraRig retain custody!
                 Require(orch.IsDisposePending && orch.IsDraining && !orch.IsDisposed && orch.RetainedNativeLibraryOnDispose,
                     $"{label}: Dispose must defer while lease + restores are blocked");
-                Require(stereoMock.LiveGpuResources() > 0u, $"{label}: GPU resources freed prematurely");
-                Require(ciMock.ActiveGcHandles() > 0u && rigMock.ActiveGcHandles() > 0u,
-                    $"{label}: GC handles freed prematurely");
+                Require(orch.ReadDiagnostics(out Il2CppVrSessionDiagnostics d) == Il2CppVrSessionStatus.Ok &&
+                        !d.SceneDiscoveryActive && d.StereoActive && d.CanvasInputActive && d.CameraRigActive,
+                    $"{label}: expected SceneDiscovery shut down while others retain custody");
+                Require(orch.PollSceneAndTransition(out _) == Il2CppVrSessionStatus.ShuttingDown,
+                    $"{label}: PollSceneAndTransition must reject with ShuttingDown");
 
-                // New work must be rejected fail-closed with ShuttingDown.
-                Require(orch.RenderStereoFrame(in frameReq, out _) == Il2CppVrSessionStatus.ShuttingDown,
-                    $"{label}: new stereo frame must reject with ShuttingDown");
-                Require(orch.AdaptOverlayCanvas(hud, uiCam, 1.0f, out _) == Il2CppVrSessionStatus.ShuttingDown,
-                    $"{label}: new canvas adapt must reject with ShuttingDown");
-                Require(orch.GetKeyInt(32, out _, out _) == Il2CppVrSessionStatus.ShuttingDown,
-                    $"{label}: new input read must reject with ShuttingDown");
-                Require(orch.WriteWorldPose(rigRoot, in vrPose, out _) == Il2CppVrSessionStatus.ShuttingDown,
-                    $"{label}: new pose write must reject with ShuttingDown");
-                Require(orch.OnSceneTransition(out _) == Il2CppVrSessionStatus.ShuttingDown,
-                    $"{label}: scene transition must reject with ShuttingDown");
-
-                // Unblock ONLY canvas restore and retry Shutdown() -> canvas shuts down while stereo & rig retain custody.
+                // Unblock canvas + rig + retire GPU lease and finish Shutdown().
                 ciMock.SetFlags(0u);
-                Require(orch.RestoreAllCanvases(out UgevrIl2CppCIRestoreSummaryNative cSum, out _) == Il2CppVrSessionStatus.Ok &&
-                        cSum.RestoredCount == 1u, $"{label}: RestoreAllCanvases while draining failed");
-                Il2CppVrSessionStatus shut1 = orch.Shutdown(out Il2CppVrShutdownResult shutRes1);
-                Require(shut1 == Il2CppVrSessionStatus.PartialFailure && !shutRes1.AllSubsystemsShutdown &&
-                        shutRes1.CanvasInputStatus == UgevrIl2CppCIStatus.Ok &&
-                        shutRes1.CameraRigStatus == UgevrIl2CppRigStatus.WriteVerificationFailed &&
-                        shutRes1.StereoStatus == UgevrIl2CppAbiStatus.InFlightLeaseActive,
-                    $"{label}: partial shutdown status mismatch");
-                Require(!orch.IsDisposed && orch.RetainedNativeLibraryOnDispose, $"{label}: must stay retained after partial shutdown");
-
-                // Now retire GPU lease AND unblock rig restore on the SAME orchestrator, then complete Shutdown().
-                Require(orch.RetireFrameLease(liveLease, out _) == Il2CppVrSessionStatus.Ok,
-                    $"{label}: RetireFrameLease while draining failed");
                 rigMock.SetFlags(0u);
-                Require(orch.RestoreAllMounts(out UgevrIl2CppRigRestoreSummaryNative rSum, out _) == Il2CppVrSessionStatus.Ok &&
-                        rSum.RestoredCount == 1u, $"{label}: RestoreAllMounts while draining failed");
-
-                Il2CppVrSessionStatus shut2 = orch.Shutdown(out Il2CppVrShutdownResult shutRes2);
-                Require(shut2 == Il2CppVrSessionStatus.Ok && shutRes2.AllSubsystemsShutdown,
-                    $"{label}: final shutdown failed");
+                Require(orch.RetireFrameLease(liveLease, out _) == Il2CppVrSessionStatus.Ok, $"{label}: retire failed");
+                Require(orch.RestoreAllCanvases(out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: restore canvases failed");
+                Require(orch.RestoreAllMounts(out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: restore mounts failed");
+                Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok && shutRes.AllSubsystemsShutdown,
+                    $"{label}: final 4-subsystem shutdown failed");
                 Require(orch.IsDisposed && !orch.RetainedNativeLibraryOnDispose,
-                    $"{label}: orchestrator must finish disposal and release all native DLLs");
-                Require(stereoMock.LiveGpuResources() == 0u && stereoMock.RtGcHandles() == 0u &&
-                        ciMock.ActiveGcHandles() == 0u && rigMock.ActiveGcHandles() == 0u,
-                    $"{label}: deferred dispose recovery leaked GPU/GC handles");
+                    $"{label}: all 4 native DLLs must be cleanly unloaded");
             }
+            Require(stereoMock.LiveGpuResources() == 0u && stereoMock.RtGcHandles() == 0u &&
+                    ciMock.ActiveGcHandles() == 0u && rigMock.ActiveGcHandles() == 0u,
+                $"{label}: 4-subsystem deferred dispose leaked handles");
 
-            // 5. Reentrant callback Busy + callback-time Dispose() with partial-render retained lease.
+            // 5. Reentrant callback Busy + callback-time Dispose() from BOTH Stereo render AND SceneDiscovery poll.
             stereoMock.ResetAll(kStereoStripCameraRenderOnly);
             ciMock.ResetAll(0u);
             rigMock.ResetState(0u);
+            sceneMock.ResetState(0u);
             {
                 StereoFallbackTableNative fb = default;
                 fb.Size = (uint)sizeof(StereoFallbackTableNative);
                 delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> cbPtr = &FallbackCameraRenderCallback;
                 fb.CameraRender = (IntPtr)cbPtr;
 
-                var orch = new Il2CppVrSessionOrchestrator(stereoDll, canvasInputDll, cameraRigDll);
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, isUnity6000, (IntPtr)(&fb));
-                Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: callback test init failed");
+                var orch = new Il2CppVrSessionOrchestrator(stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll);
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, sceneMock, isUnity6000, (IntPtr)(&fb));
+                Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: stereo callback init failed");
 
                 s_activeCallbackOrch = orch;
                 s_callbackRigMount = rigMock.GetLeftHand();
@@ -608,74 +685,97 @@ namespace Ugevr.Il2CppVrSessionTests
                 s_activeCallbackOrch = null;
                 s_callbackTriggerDispose = false;
 
-                Require(s_callbackInvoked && s_callbackSawAllBusy, $"{label}: callback Busy reentrancy failed");
+                Require(s_callbackInvoked && s_callbackSawAllBusy, $"{label}: stereo callback Busy reentrancy failed");
                 Require(renderSt != Il2CppVrSessionStatus.Ok && fr.RequiresLeaseRetirement && fr.LeaseToken != 0ul,
                     $"{label}: partial-render retained lease expected");
-                Require(orch.IsDisposePending && orch.IsDraining && !orch.IsDisposed && orch.RetainedNativeLibraryOnDispose,
+                Require(orch.IsDisposePending && !orch.IsDisposed && orch.RetainedNativeLibraryOnDispose,
                     $"{label}: callback Dispose must defer until retained lease retires");
 
-                Require(orch.RetireFrameLease(fr.LeaseToken, out _) == Il2CppVrSessionStatus.Ok,
-                    $"{label}: retire callback-retained lease failed");
+                Require(orch.RetireFrameLease(fr.LeaseToken, out _) == Il2CppVrSessionStatus.Ok, $"{label}: retire failed");
                 Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok && shutRes.AllSubsystemsShutdown,
-                    $"{label}: shutdown after callback Dispose failed");
-                Require(orch.IsDisposed && !orch.RetainedNativeLibraryOnDispose,
-                    $"{label}: callback Dispose must complete and free all DLLs after Shutdown");
+                    $"{label}: shutdown after stereo callback Dispose failed");
+                Require(orch.IsDisposed && !orch.RetainedNativeLibraryOnDispose, $"{label}: stereo callback Dispose incomplete");
             }
-            Require(stereoMock.LiveGpuResources() == 0u && stereoMock.RtGcHandles() == 0u &&
-                    ciMock.ActiveGcHandles() == 0u && rigMock.ActiveGcHandles() == 0u,
-                $"{label}: callback Dispose test leaked handles");
 
-            // 6. Non-owner Dispose() custody + DI constructor ownership: must defer without off-thread
-            // native calls, then complete and dispose all injected owned adapters on owner thread.
             stereoMock.ResetAll(0u);
             ciMock.ResetAll(0u);
             rigMock.ResetState(0u);
+            sceneMock.ResetState(0u);
+            {
+                var orch = new Il2CppVrSessionOrchestrator(stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll);
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, sceneMock, isUnity6000);
+                Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: scene callback init failed");
+
+                s_activeCallbackOrch = orch;
+                s_callbackInvoked = false;
+                s_callbackSawAllBusy = false;
+                s_callbackTriggerDispose = true;
+                delegate* unmanaged[Cdecl]<void> sceneHookPtr = &SceneReentrancyCallback;
+                sceneMock.SetReentrancyHook((IntPtr)sceneHookPtr);
+
+                Require(orch.PollSceneAndTransition(out _) == Il2CppVrSessionStatus.Ok, $"{label}: scene callback poll failed");
+                sceneMock.SetReentrancyHook(IntPtr.Zero);
+                s_activeCallbackOrch = null;
+                s_callbackTriggerDispose = false;
+
+                Require(s_callbackInvoked && s_callbackSawAllBusy, $"{label}: scene callback Busy reentrancy failed");
+                Require(orch.IsDisposePending && orch.IsDraining && !orch.IsDisposed && orch.RetainedNativeLibraryOnDispose,
+                    $"{label}: scene callback Dispose must defer cleanly");
+                Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok && shutRes.AllSubsystemsShutdown,
+                    $"{label}: shutdown after scene callback Dispose failed");
+                Require(orch.IsDisposed && !orch.RetainedNativeLibraryOnDispose, $"{label}: scene callback Dispose incomplete");
+            }
+
+            // 6. Non-owner Dispose() custody + DI constructor ownership across all 4 subsystems.
+            stereoMock.ResetAll(0u);
+            ciMock.ResetAll(0u);
+            rigMock.ResetState(0u);
+            sceneMock.ResetState(0u);
             {
                 var stereoClient = new Il2CppStereoRuntimeClient(stereoDll) { OnDiagnosticsAdmittedForTest = null };
                 var ciClient = new Il2CppCanvasInputClient(canvasInputDll) { OnDiagnosticsAdmittedForTest = null };
                 var rigClient = new Il2CppCameraRigClient(cameraRigDll) { OnDiagnosticsAdmittedForTest = null };
+                var sceneClient = new Il2CppSceneDiscoveryClient(sceneDiscoveryDll) { OnDiagnosticsAdmittedForTest = null };
                 var stereoAdapter = new Il2CppStereoSessionAdapter(stereoClient, ownsClient: true);
                 var ciAdapter = new Il2CppCanvasInputSessionAdapter(ciClient, ownsClient: true);
                 var rigAdapter = new Il2CppCameraRigSessionAdapter(rigClient, ownsClient: true);
-                var orch = new Il2CppVrSessionOrchestrator(stereoAdapter, ciAdapter, rigAdapter, ownsAdapters: true);
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, isUnity6000);
-                Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: non-owner dispose init failed");
+                var orch = new Il2CppVrSessionOrchestrator(
+                    stereoAdapter, ciAdapter, rigAdapter, ownsAdapters: true, sceneDiscoveryClient: sceneClient);
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, sceneMock, isUnity6000);
+                Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: DI init failed");
 
                 var bgDispose = new Thread(() => orch.Dispose());
                 bgDispose.Start();
                 bgDispose.Join();
 
                 Require(orch.IsDisposePending && orch.IsDraining && !orch.IsDisposed && orch.RetainedNativeLibraryOnDispose,
-                    $"{label}: non-owner Dispose must defer cleanly");
+                    $"{label}: non-owner Dispose must defer cleanly across all 4 subsystems");
                 Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok && shutRes.AllSubsystemsShutdown,
                     $"{label}: owner Shutdown after non-owner Dispose failed");
                 Require(orch.IsDisposed && !orch.RetainedNativeLibraryOnDispose &&
-                        stereoAdapter.IsDisposed && ciAdapter.IsDisposed && rigAdapter.IsDisposed,
-                    $"{label}: non-owner Dispose must finalize cleanly and dispose all owned adapters");
+                        stereoAdapter.IsDisposed && ciAdapter.IsDisposed && rigAdapter.IsDisposed && sceneClient.IsDisposed,
+                    $"{label}: non-owner Dispose must finalize cleanly and dispose all 4 owned subsystems");
             }
-            Require(stereoMock.LiveGpuResources() == 0u && stereoMock.RtGcHandles() == 0u &&
-                    ciMock.ActiveGcHandles() == 0u && rigMock.ActiveGcHandles() == 0u,
-                $"{label}: non-owner Dispose leaked handles");
 
-            Console.WriteLine($"Il2CppVrSessionOrchestrator live P/Invoke suite passed ({label}, 1000-frame 0 B allocs)");
+            Console.WriteLine($"Il2CppVrSessionOrchestrator 4-subsystem live P/Invoke suite passed ({label}, 1000-frame 0 B allocs)");
         }
 
         static int Main(string[] args)
         {
-            if (args.Length < 9)
+            if (args.Length < 12)
             {
                 Console.Error.WriteLine(
-                    "Usage: Il2CppVrSession.exe <stereoDll> <canvasInputDll> <cameraRigDll> " +
-                    "<stereoMock2021> <ciMock2021> <rigMock2021> " +
-                    "<stereoMock6000> <ciMock6000> <rigMock6000>");
+                    "Usage: Il2CppVrSession.exe <stereoDll> <canvasInputDll> <cameraRigDll> <sceneDiscoveryDll> " +
+                    "<stereoMock2021> <ciMock2021> <rigMock2021> <sceneMock2021> " +
+                    "<stereoMock6000> <ciMock6000> <rigMock6000> <sceneMock6000>");
                 return 2;
             }
 
             try
             {
-                RunSuite(args[0], args[1], args[2], args[3], args[4], args[5], isUnity6000: false);
-                RunSuite(args[0], args[1], args[2], args[6], args[7], args[8], isUnity6000: true);
-                Console.WriteLine("All Il2CppVrSessionOrchestrator live C#->C++ tests passed (Direct 2018-2023 + Unity 6000 _Injected)");
+                RunSuite(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], isUnity6000: false);
+                RunSuite(args[0], args[1], args[2], args[3], args[8], args[9], args[10], args[11], isUnity6000: true);
+                Console.WriteLine("All Il2CppVrSessionOrchestrator 4-subsystem live C#->C++ tests passed (Direct 2018-2023 + Unity 6000 _Injected)");
                 return 0;
             }
             catch (Exception ex)

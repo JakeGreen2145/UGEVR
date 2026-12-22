@@ -24,6 +24,7 @@ namespace Ugevr.Il2Cpp
         public IntPtr StereoGameAssemblyModule;
         public IntPtr CanvasInputGameAssemblyModule;
         public IntPtr CameraRigGameAssemblyModule;
+        public IntPtr SceneDiscoveryGameAssemblyModule;
         public string UnityVersionOverride;
         public IntPtr StereoFallbacks;
         public IntPtr StereoUnmarshallObject;
@@ -41,8 +42,10 @@ namespace Ugevr.Il2Cpp
         public UgevrIl2CppAbiStatus StereoStatus;
         public UgevrIl2CppCIStatus CanvasInputStatus;
         public UgevrIl2CppRigStatus CameraRigStatus;
+        public UgevrIl2CppSceneStatus SceneDiscoveryStatus;
         public bool HasCanvasInput;
         public bool HasCameraRig;
+        public bool HasSceneDiscovery;
     }
 
     public struct Il2CppVrSceneTransitionResult
@@ -56,6 +59,17 @@ namespace Ugevr.Il2Cpp
         public UgevrIl2CppRigRestoreSummaryNative RigRestoreSummary;
     }
 
+    public struct Il2CppVrScenePollResult
+    {
+        public Il2CppVrSessionStatus Status;
+        public UgevrIl2CppSceneStatus SceneStatus;
+        public UgevrIl2CppSceneSnapshotNative Snapshot;
+        public bool SceneChanged;
+        public bool IsBaselinePoll;
+        public bool TransitionTriggered;
+        public Il2CppVrSceneTransitionResult TransitionResult;
+    }
+
     public struct Il2CppVrShutdownResult
     {
         public Il2CppVrSessionStatus Status;
@@ -64,6 +78,8 @@ namespace Ugevr.Il2Cpp
         public UgevrIl2CppCIStatus CanvasInputStatus;
         public bool HasCameraRig;
         public UgevrIl2CppRigStatus CameraRigStatus;
+        public bool HasSceneDiscovery;
+        public UgevrIl2CppSceneStatus SceneDiscoveryStatus;
         public bool AllSubsystemsShutdown;
     }
 
@@ -77,10 +93,15 @@ namespace Ugevr.Il2Cpp
         public int OwnerManagedThreadId;
         public bool HasCanvasInput;
         public bool HasCameraRig;
+        public bool HasSceneDiscovery;
         public bool StereoActive;
         public bool CanvasInputActive;
         public bool CameraRigActive;
+        public bool SceneDiscoveryActive;
         public ulong ActiveLeaseToken;
+        public uint CurrentSceneGeneration;
+        public ulong ScenePolls;
+        public ulong AutoSceneTransitions;
         public ulong SceneTransitions;
         public ulong SceneTransitionFailures;
         public ulong ShutdownAttempts;
@@ -91,17 +112,20 @@ namespace Ugevr.Il2Cpp
         public bool HasCanvasInputDiagnostics;
         public Il2CppCameraRigSessionDiagnostics CameraRigDiagnostics;
         public bool HasCameraRigDiagnostics;
+        public UgevrIl2CppSceneDiagnosticsNative SceneDiscoveryDiagnostics;
+        public bool HasSceneDiscoveryDiagnostics;
     }
 
     // Unified zero-allocation managed IL2CPP VR runtime orchestrator composing:
     //   - Il2CppStereoSessionAdapter (required: eye textures, camera discovery, SRP, stereo leases)
     //   - Il2CppCanvasInputSessionAdapter (optional: reversible UI Canvas adaptation + legacy Input)
     //   - Il2CppCameraRigSessionAdapter (optional: reversible 6DOF Transform rig mounts)
+    //   - Il2CppSceneDiscoveryClient (optional: automatic Unity SceneManager transition detection)
     //
-    // Provides transactional startup rollback, coordinated scene-transition restoration,
-    // owner-thread discipline, same-thread callback Busy reentrancy protection, and coordinated
-    // retryable Shutdown() / deferred Dispose() custody across all configured subsystems so no
-    // GPU lease, GC handle, or native DLL is prematurely released.
+    // Provides transactional startup rollback, coordinated scene-transition restoration (manual or
+    // automatic via PollSceneAndTransition), owner-thread discipline, same-thread callback Busy
+    // reentrancy protection, and coordinated retryable Shutdown() / deferred Dispose() custody
+    // across all configured subsystems so no GPU lease, GC handle, or native DLL is leaked.
     public sealed class Il2CppVrSessionOrchestrator : IDisposable
     {
         [ThreadStatic]
@@ -111,6 +135,7 @@ namespace Ugevr.Il2Cpp
         readonly Il2CppStereoSessionAdapter stereo;
         readonly Il2CppCanvasInputSessionAdapter canvasInput;
         readonly Il2CppCameraRigSessionAdapter cameraRig;
+        readonly Il2CppSceneDiscoveryClient sceneDiscovery;
         readonly bool ownsAdapters;
 
         bool initialized;
@@ -123,7 +148,12 @@ namespace Ugevr.Il2Cpp
         bool stereoActive;
         bool canvasInputActive;
         bool cameraRigActive;
+        bool sceneDiscoveryActive;
 
+        bool hasObservedSceneBaseline;
+        uint currentSceneGeneration;
+        ulong scenePolls;
+        ulong autoSceneTransitions;
         ulong sceneTransitions;
         ulong sceneTransitionFailures;
         ulong shutdownAttempts;
@@ -131,9 +161,11 @@ namespace Ugevr.Il2Cpp
 
         public bool HasCanvasInput => canvasInput != null;
         public bool HasCameraRig => cameraRig != null;
+        public bool HasSceneDiscovery => sceneDiscovery != null;
         public uint StereoAbiVersion => stereo.LoadedAbiVersion;
         public uint CanvasInputAbiVersion => canvasInput != null ? canvasInput.LoadedAbiVersion : 0u;
         public uint CameraRigAbiVersion => cameraRig != null ? cameraRig.LoadedAbiVersion : 0u;
+        public uint SceneDiscoveryAbiVersion => sceneDiscovery != null ? sceneDiscovery.LoadedAbiVersion : 0u;
         public bool IsDisposed { get { lock (orchestratorLock) return disposed; } }
         public bool IsDisposePending { get { lock (orchestratorLock) return disposePending; } }
         public bool IsDraining { get { lock (orchestratorLock) return draining; } }
@@ -148,14 +180,16 @@ namespace Ugevr.Il2Cpp
                 return pending
                     || stereo.RetainedNativeLibraryOnDispose
                     || (canvasInput != null && canvasInput.RetainedNativeLibraryOnDispose)
-                    || (cameraRig != null && cameraRig.RetainedNativeLibraryOnDispose);
+                    || (cameraRig != null && cameraRig.RetainedNativeLibraryOnDispose)
+                    || (sceneDiscovery != null && sceneDiscovery.RetainedNativeLibraryOnDispose);
             }
         }
 
         public Il2CppVrSessionOrchestrator(
             string stereoRuntimeDllPath,
             string canvasInputDllPath = null,
-            string cameraRigDllPath = null)
+            string cameraRigDllPath = null,
+            string sceneDiscoveryDllPath = null)
         {
             if (string.IsNullOrWhiteSpace(stereoRuntimeDllPath))
                 throw new ArgumentException("Stereo runtime DLL path is required.", nameof(stereoRuntimeDllPath));
@@ -163,6 +197,7 @@ namespace Ugevr.Il2Cpp
             Il2CppStereoSessionAdapter createdStereo = null;
             Il2CppCanvasInputSessionAdapter createdCanvasInput = null;
             Il2CppCameraRigSessionAdapter createdCameraRig = null;
+            Il2CppSceneDiscoveryClient createdSceneDiscovery = null;
             try
             {
                 createdStereo = new Il2CppStereoSessionAdapter(stereoRuntimeDllPath);
@@ -174,9 +209,14 @@ namespace Ugevr.Il2Cpp
                 {
                     createdCameraRig = new Il2CppCameraRigSessionAdapter(cameraRigDllPath);
                 }
+                if (!string.IsNullOrWhiteSpace(sceneDiscoveryDllPath))
+                {
+                    createdSceneDiscovery = new Il2CppSceneDiscoveryClient(sceneDiscoveryDllPath);
+                }
             }
             catch
             {
+                createdSceneDiscovery?.Dispose();
                 createdCameraRig?.Dispose();
                 createdCanvasInput?.Dispose();
                 createdStereo?.Dispose();
@@ -186,6 +226,7 @@ namespace Ugevr.Il2Cpp
             stereo = createdStereo;
             canvasInput = createdCanvasInput;
             cameraRig = createdCameraRig;
+            sceneDiscovery = createdSceneDiscovery;
             ownsAdapters = true;
         }
 
@@ -193,11 +234,13 @@ namespace Ugevr.Il2Cpp
             Il2CppStereoSessionAdapter stereoAdapter,
             Il2CppCanvasInputSessionAdapter canvasInputAdapter = null,
             Il2CppCameraRigSessionAdapter cameraRigAdapter = null,
-            bool ownsAdapters = true)
+            bool ownsAdapters = true,
+            Il2CppSceneDiscoveryClient sceneDiscoveryClient = null)
         {
             stereo = stereoAdapter ?? throw new ArgumentNullException(nameof(stereoAdapter));
             canvasInput = canvasInputAdapter;
             cameraRig = cameraRigAdapter;
+            sceneDiscovery = sceneDiscoveryClient;
             this.ownsAdapters = ownsAdapters;
         }
 
@@ -250,9 +293,26 @@ namespace Ugevr.Il2Cpp
             }
         }
 
+        static Il2CppVrSessionStatus MapSceneStatus(UgevrIl2CppSceneStatus status)
+        {
+            switch (status)
+            {
+                case UgevrIl2CppSceneStatus.Ok: return Il2CppVrSessionStatus.Ok;
+                case UgevrIl2CppSceneStatus.NotInitialized: return Il2CppVrSessionStatus.NotInitialized;
+                case UgevrIl2CppSceneStatus.AlreadyInitialized: return Il2CppVrSessionStatus.AlreadyInitialized;
+                case UgevrIl2CppSceneStatus.WrongThread: return Il2CppVrSessionStatus.WrongThread;
+                case UgevrIl2CppSceneStatus.InvalidArgument: return Il2CppVrSessionStatus.InvalidArgument;
+                case UgevrIl2CppSceneStatus.InvalidValue: return Il2CppVrSessionStatus.InvalidValue;
+                case UgevrIl2CppSceneStatus.ShuttingDown: return Il2CppVrSessionStatus.ShuttingDown;
+                case UgevrIl2CppSceneStatus.Busy: return Il2CppVrSessionStatus.Busy;
+                default: return Il2CppVrSessionStatus.SubsystemFailed;
+            }
+        }
+
         void DisposeOwnedAdapters()
         {
             if (!ownsAdapters) return;
+            sceneDiscovery?.Dispose();
             cameraRig?.Dispose();
             canvasInput?.Dispose();
             stereo.Dispose();
@@ -264,7 +324,7 @@ namespace Ugevr.Il2Cpp
             out Il2CppVrSessionOrchestrator previousOrchestrator,
             out Il2CppVrSessionStatus rejectStatus)
         {
-            // requiredSubsystem: 0 = any/coordinator, 1 = stereo, 2 = canvasInput, 3 = cameraRig
+            // requiredSubsystem: 0 = coordinator, 1 = stereo, 2 = canvasInput, 3 = cameraRig, 4 = sceneDiscovery
             previousOrchestrator = currentCallOrchestrator;
             if (ReferenceEquals(currentCallOrchestrator, this))
             {
@@ -278,6 +338,11 @@ namespace Ugevr.Il2Cpp
                 return false;
             }
             if (requiredSubsystem == 3 && cameraRig == null)
+            {
+                rejectStatus = Il2CppVrSessionStatus.SubsystemUnavailable;
+                return false;
+            }
+            if (requiredSubsystem == 4 && sceneDiscovery == null)
             {
                 rejectStatus = Il2CppVrSessionStatus.SubsystemUnavailable;
                 return false;
@@ -321,6 +386,11 @@ namespace Ugevr.Il2Cpp
                     rejectStatus = Il2CppVrSessionStatus.NotInitialized;
                     return false;
                 }
+                if (requiredSubsystem == 4 && !sceneDiscoveryActive)
+                {
+                    rejectStatus = Il2CppVrSessionStatus.NotInitialized;
+                    return false;
+                }
                 inCall = true;
             }
 
@@ -346,6 +416,7 @@ namespace Ugevr.Il2Cpp
             result = default;
             result.HasCanvasInput = canvasInput != null;
             result.HasCameraRig = cameraRig != null;
+            result.HasSceneDiscovery = sceneDiscovery != null;
 
             if (request.StereoGameAssemblyModule == IntPtr.Zero)
             {
@@ -391,6 +462,7 @@ namespace Ugevr.Il2Cpp
             bool stereoStartedHere = false;
             bool canvasInputStartedHere = false;
             bool cameraRigStartedHere = false;
+            bool sceneDiscoveryStartedHere = false;
             bool allOk = false;
 
             try
@@ -446,6 +518,26 @@ namespace Ugevr.Il2Cpp
                     cameraRigStartedHere = true;
                 }
 
+                if (sceneDiscovery != null)
+                {
+                    IntPtr sceneModule = request.SceneDiscoveryGameAssemblyModule != IntPtr.Zero
+                        ? request.SceneDiscoveryGameAssemblyModule
+                        : request.StereoGameAssemblyModule;
+                    result.SceneDiscoveryStatus = sceneDiscovery.Initialize(sceneModule);
+                    if (result.SceneDiscoveryStatus != UgevrIl2CppSceneStatus.Ok)
+                    {
+                        if (cameraRigStartedHere && cameraRig.Shutdown() == UgevrIl2CppRigStatus.Ok)
+                            cameraRigStartedHere = false;
+                        if (canvasInputStartedHere && canvasInput.Shutdown() == UgevrIl2CppCIStatus.Ok)
+                            canvasInputStartedHere = false;
+                        if (stereoStartedHere && stereo.Shutdown() == UgevrIl2CppAbiStatus.Ok)
+                            stereoStartedHere = false;
+                        result.Status = MapSceneStatus(result.SceneDiscoveryStatus);
+                        return result.Status;
+                    }
+                    sceneDiscoveryStartedHere = true;
+                }
+
                 allOk = true;
                 result.Status = Il2CppVrSessionStatus.Ok;
                 return Il2CppVrSessionStatus.Ok;
@@ -463,8 +555,11 @@ namespace Ugevr.Il2Cpp
                         stereoActive = true;
                         canvasInputActive = (canvasInput != null);
                         cameraRigActive = (cameraRig != null);
+                        sceneDiscoveryActive = (sceneDiscovery != null);
+                        hasObservedSceneBaseline = false;
+                        currentSceneGeneration = 0u;
                     }
-                    else if (stereoStartedHere || canvasInputStartedHere || cameraRigStartedHere)
+                    else if (stereoStartedHere || canvasInputStartedHere || cameraRigStartedHere || sceneDiscoveryStartedHere)
                     {
                         // Defensive custody preservation if a rollback shutdown did not complete.
                         initialized = true;
@@ -473,6 +568,7 @@ namespace Ugevr.Il2Cpp
                         stereoActive = stereoStartedHere;
                         canvasInputActive = canvasInputStartedHere;
                         cameraRigActive = cameraRigStartedHere;
+                        sceneDiscoveryActive = sceneDiscoveryStartedHere;
                     }
                     inCall = false;
                     if (disposePending) Monitor.PulseAll(orchestratorLock);
@@ -860,7 +956,118 @@ namespace Ugevr.Il2Cpp
             }
         }
 
-        // --- Coordinated Scene Transition & Shutdown ---
+        // --- Coordinated Scene Discovery, Transition & Shutdown ---
+
+        bool ExecuteSceneTransitionCore(bool runCanvas, bool runRig, out Il2CppVrSceneTransitionResult result)
+        {
+            result = default;
+            bool anyFailed = false;
+            if (runCanvas)
+            {
+                result.CanvasInputAttempted = true;
+                result.CanvasInputStatus = canvasInput.OnSceneTransition(out result.CanvasRestoreSummary);
+                if (result.CanvasInputStatus != UgevrIl2CppCIStatus.Ok)
+                {
+                    anyFailed = true;
+                }
+            }
+
+            if (runRig)
+            {
+                result.CameraRigAttempted = true;
+                result.CameraRigStatus = cameraRig.OnSceneTransition(out result.RigRestoreSummary);
+                if (result.CameraRigStatus != UgevrIl2CppRigStatus.Ok)
+                {
+                    anyFailed = true;
+                }
+            }
+
+            result.Status = anyFailed ? Il2CppVrSessionStatus.PartialFailure : Il2CppVrSessionStatus.Ok;
+            return anyFailed;
+        }
+
+        // Polls optional Il2CppSceneDiscoveryClient and, whenever a scene transition is detected
+        // (Changed != 0 or SceneGeneration advanced after baseline observation), automatically
+        // drives non-short-circuiting canvas/input and camera-rig restoration without dropping
+        // custody on partial failure. Returns SubsystemUnavailable with 0 allocs when absent.
+        public Il2CppVrSessionStatus PollSceneAndTransition(
+            out Il2CppVrScenePollResult result,
+            bool triggerTransitionOnBaseline = false)
+        {
+            result = default;
+            if (!TryBeginOwnerCall(false, 4, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                result.Status = reject;
+                return reject;
+            }
+
+            bool runCanvas;
+            bool runRig;
+            bool hadBaseline;
+            uint prevGeneration;
+            lock (orchestratorLock)
+            {
+                runCanvas = (canvasInput != null) && canvasInputActive;
+                runRig = (cameraRig != null) && cameraRigActive;
+                hadBaseline = hasObservedSceneBaseline;
+                prevGeneration = currentSceneGeneration;
+            }
+
+            bool polledOk = false;
+            bool triggered = false;
+            bool transitionFailed = false;
+            uint observedGeneration = prevGeneration;
+
+            try
+            {
+                result.SceneStatus = sceneDiscovery.PollScene(out result.Snapshot);
+                if (result.SceneStatus != UgevrIl2CppSceneStatus.Ok)
+                {
+                    result.Status = MapSceneStatus(result.SceneStatus);
+                    return result.Status;
+                }
+
+                polledOk = true;
+                observedGeneration = result.Snapshot.SceneGeneration;
+                bool isBaseline = !hadBaseline;
+                bool changed = (result.Snapshot.Changed != 0) || (hadBaseline && observedGeneration != prevGeneration);
+                result.IsBaselinePoll = isBaseline;
+                result.SceneChanged = changed;
+
+                if (changed && (!isBaseline || triggerTransitionOnBaseline))
+                {
+                    triggered = true;
+                    result.TransitionTriggered = true;
+                    transitionFailed = ExecuteSceneTransitionCore(runCanvas, runRig, out result.TransitionResult);
+                    result.Status = transitionFailed ? Il2CppVrSessionStatus.PartialFailure : Il2CppVrSessionStatus.Ok;
+                    return result.Status;
+                }
+
+                result.Status = Il2CppVrSessionStatus.Ok;
+                return Il2CppVrSessionStatus.Ok;
+            }
+            finally
+            {
+                currentCallOrchestrator = prev;
+                lock (orchestratorLock)
+                {
+                    if (polledOk)
+                    {
+                        scenePolls++;
+                        hasObservedSceneBaseline = true;
+                        currentSceneGeneration = observedGeneration;
+                    }
+                    if (triggered)
+                    {
+                        autoSceneTransitions++;
+                        sceneTransitions++;
+                        if (transitionFailed) sceneTransitionFailures++;
+                    }
+                    inCall = false;
+                    if (disposePending) Monitor.PulseAll(orchestratorLock);
+                }
+            }
+        }
 
         // Transactionally restores adapted canvases and tracked rig mounts across a Unity scene
         // transition. Always attempts every configured active subsystem so a failure in one does
@@ -885,27 +1092,7 @@ namespace Ugevr.Il2Cpp
             bool anyFailed = false;
             try
             {
-                if (runCanvas)
-                {
-                    result.CanvasInputAttempted = true;
-                    result.CanvasInputStatus = canvasInput.OnSceneTransition(out result.CanvasRestoreSummary);
-                    if (result.CanvasInputStatus != UgevrIl2CppCIStatus.Ok)
-                    {
-                        anyFailed = true;
-                    }
-                }
-
-                if (runRig)
-                {
-                    result.CameraRigAttempted = true;
-                    result.CameraRigStatus = cameraRig.OnSceneTransition(out result.RigRestoreSummary);
-                    if (result.CameraRigStatus != UgevrIl2CppRigStatus.Ok)
-                    {
-                        anyFailed = true;
-                    }
-                }
-
-                result.Status = anyFailed ? Il2CppVrSessionStatus.PartialFailure : Il2CppVrSessionStatus.Ok;
+                anyFailed = ExecuteSceneTransitionCore(runCanvas, runRig, out result);
                 return result.Status;
             }
             finally
@@ -926,6 +1113,7 @@ namespace Ugevr.Il2Cpp
             result = default;
             result.HasCanvasInput = canvasInput != null;
             result.HasCameraRig = cameraRig != null;
+            result.HasSceneDiscovery = sceneDiscovery != null;
 
             if (ReferenceEquals(currentCallOrchestrator, this))
             {
@@ -938,6 +1126,7 @@ namespace Ugevr.Il2Cpp
             bool shutStereo;
             bool shutCanvas;
             bool shutRig;
+            bool shutScene;
             bool finalizeUninitDispose = false;
 
             lock (orchestratorLock)
@@ -960,6 +1149,7 @@ namespace Ugevr.Il2Cpp
                     shutStereo = false;
                     shutCanvas = false;
                     shutRig = false;
+                    shutScene = false;
                 }
                 else
                 {
@@ -978,6 +1168,7 @@ namespace Ugevr.Il2Cpp
                     shutStereo = stereoActive;
                     shutCanvas = (canvasInput != null) && canvasInputActive;
                     shutRig = (cameraRig != null) && cameraRigActive;
+                    shutScene = (sceneDiscovery != null) && sceneDiscoveryActive;
                 }
             }
 
@@ -986,7 +1177,7 @@ namespace Ugevr.Il2Cpp
                 DisposeOwnedAdapters();
                 return Il2CppVrSessionStatus.Ok;
             }
-            if (!shutStereo && !shutCanvas && !shutRig)
+            if (!shutStereo && !shutCanvas && !shutRig && !shutScene)
             {
                 return Il2CppVrSessionStatus.Ok;
             }
@@ -995,12 +1186,19 @@ namespace Ugevr.Il2Cpp
             bool stereoOk = !shutStereo;
             bool canvasOk = !shutCanvas;
             bool rigOk = !shutRig;
+            bool sceneOk = !shutScene;
             bool finalizeOwnedDispose = false;
 
             try
             {
                 // Always attempt every remaining active subsystem so an active GPU lease or
                 // rejected restore in one subsystem still quiesces and shuts down the others.
+                if (shutScene)
+                {
+                    result.SceneDiscoveryStatus = sceneDiscovery.Shutdown();
+                    sceneOk = (result.SceneDiscoveryStatus == UgevrIl2CppSceneStatus.Ok);
+                }
+
                 if (shutCanvas)
                 {
                     result.CanvasInputStatus = canvasInput.Shutdown();
@@ -1019,7 +1217,7 @@ namespace Ugevr.Il2Cpp
                     stereoOk = (result.StereoStatus == UgevrIl2CppAbiStatus.Ok);
                 }
 
-                bool allDone = stereoOk && canvasOk && rigOk;
+                bool allDone = stereoOk && canvasOk && rigOk && sceneOk;
                 result.AllSubsystemsShutdown = allDone;
                 result.Status = allDone ? Il2CppVrSessionStatus.Ok : Il2CppVrSessionStatus.PartialFailure;
                 return result.Status;
@@ -1033,13 +1231,16 @@ namespace Ugevr.Il2Cpp
                     if (shutStereo && stereoOk) stereoActive = false;
                     if (shutCanvas && canvasOk) canvasInputActive = false;
                     if (shutRig && rigOk) cameraRigActive = false;
+                    if (shutScene && sceneOk) sceneDiscoveryActive = false;
 
-                    bool allDone = !stereoActive && !canvasInputActive && !cameraRigActive;
+                    bool allDone = !stereoActive && !canvasInputActive && !cameraRigActive && !sceneDiscoveryActive;
                     if (allDone)
                     {
                         initialized = false;
                         draining = false;
                         ownerManagedThreadId = 0;
+                        hasObservedSceneBaseline = false;
+                        currentSceneGeneration = 0u;
                         if (disposePending && !disposed)
                         {
                             disposed = true;
@@ -1077,9 +1278,14 @@ namespace Ugevr.Il2Cpp
                 diagnostics.OwnerManagedThreadId = ownerManagedThreadId;
                 diagnostics.HasCanvasInput = (canvasInput != null);
                 diagnostics.HasCameraRig = (cameraRig != null);
+                diagnostics.HasSceneDiscovery = (sceneDiscovery != null);
                 diagnostics.StereoActive = stereoActive;
                 diagnostics.CanvasInputActive = canvasInputActive;
                 diagnostics.CameraRigActive = cameraRigActive;
+                diagnostics.SceneDiscoveryActive = sceneDiscoveryActive;
+                diagnostics.CurrentSceneGeneration = currentSceneGeneration;
+                diagnostics.ScenePolls = scenePolls;
+                diagnostics.AutoSceneTransitions = autoSceneTransitions;
                 diagnostics.SceneTransitions = sceneTransitions;
                 diagnostics.SceneTransitionFailures = sceneTransitionFailures;
                 diagnostics.ShutdownAttempts = shutdownAttempts;
@@ -1093,7 +1299,8 @@ namespace Ugevr.Il2Cpp
                 pendingSnapshot
                 || stereo.RetainedNativeLibraryOnDispose
                 || (canvasInput != null && canvasInput.RetainedNativeLibraryOnDispose)
-                || (cameraRig != null && cameraRig.RetainedNativeLibraryOnDispose);
+                || (cameraRig != null && cameraRig.RetainedNativeLibraryOnDispose)
+                || (sceneDiscovery != null && sceneDiscovery.RetainedNativeLibraryOnDispose);
 
             if (!isDisposedSnapshot)
             {
@@ -1124,6 +1331,16 @@ namespace Ugevr.Il2Cpp
                 else
                 {
                     diagnostics.CameraRigDiagnostics = default;
+                }
+
+                if (sceneDiscovery != null &&
+                    sceneDiscovery.ReadDiagnostics(out diagnostics.SceneDiscoveryDiagnostics) == UgevrIl2CppSceneStatus.Ok)
+                {
+                    diagnostics.HasSceneDiscoveryDiagnostics = true;
+                }
+                else
+                {
+                    diagnostics.SceneDiscoveryDiagnostics = default;
                 }
             }
 
