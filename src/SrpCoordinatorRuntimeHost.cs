@@ -193,6 +193,7 @@ namespace Ugevr
             readonly UnityShadowCascadeSink unityShadowSink;
             public readonly bool Active;
             public readonly int EyeIndex;
+            public ulong CullToken => Active ? scope.CullDecision.CullToken : 0UL;
 
             internal EyeLease(
                 SrpCoordinatorRuntimeHost owner,
@@ -279,6 +280,7 @@ namespace Ugevr
         SrpLegacyPostProcessScanSummary lastLegacyPostProcessScan;
         ISrpRightEyeCullConsumer activeRightEyeCullConsumer;
         UnityShadowCascadeSink activeUnityShadowSink;
+        ulong lastCommittedCullToken;
 
         public SrpCoordinatorConfig Config => config;
         public SrpStereoPipelineCoordinator Coordinator => coordinator;
@@ -289,6 +291,7 @@ namespace Ugevr
         public SrpRendererFeatureScanSummary LastRendererFeatureScan => lastRendererFeatureScan;
         public SrpHdrpFrameSettingsScanSummary LastHdrpFrameSettingsScan => lastHdrpFrameSettingsScan;
         public SrpLegacyPostProcessScanSummary LastLegacyPostProcessScan => lastLegacyPostProcessScan;
+        public ulong LastCommittedCullToken => lastCommittedCullToken;
         public bool Faulted => faulted;
         public bool Active => !disposed && !faulted && config.Enabled;
 
@@ -428,6 +431,7 @@ namespace Ugevr
             try
             {
                 EnsureCameraPostFxScanned(camera);
+                lastCommittedCullToken = 0UL;
                 activeRightEyeCullConsumer = config.SharedStereoCulling ? rightEyeCullConsumer : null;
                 bool occlusion = !disableOcclusionCulling && camera.useOcclusionCulling;
                 int clampedCascades = cascadeCount < 0 ? 0 :
@@ -684,6 +688,8 @@ namespace Ugevr
             if (disposed) return;
             disposed = true;
             pairActive = false;
+            lastCommittedCullToken = 0UL;
+            ReleaseActiveCullCapture();
             ReleaseActiveShadowCapture();
             if (hdrpFrameSettingsScanner != null)
                 hdrpFrameSettingsScanner.ClearCameraDataCache();
@@ -698,7 +704,7 @@ namespace Ugevr
             try
             {
                 if (cullAction == StereoCullAction.ExecuteUnionCull)
-                    coordinator.CommitLeftEyeUnionCull();
+                    lastCommittedCullToken = coordinator.CommitLeftEyeUnionCull();
                 if (shadowAction == ShadowEyeAction.RenderAndCapture)
                     coordinator.CommitLeftEyeShadowCapture();
             }
@@ -712,7 +718,8 @@ namespace Ugevr
         {
             if (!pairActive || generation != pairGeneration) return;
             pairActive = false;
-            activeRightEyeCullConsumer = null;
+            lastCommittedCullToken = 0UL;
+            ReleaseActiveCullCapture();
             ReleaseActiveShadowCapture();
             try
             {
@@ -722,6 +729,17 @@ namespace Ugevr
             catch (Exception ex)
             {
                 TripFault("EndPair", ex);
+            }
+        }
+
+        void ReleaseActiveCullCapture()
+        {
+            var cullConsumer = activeRightEyeCullConsumer as UnitySrpRightEyeCullConsumer;
+            activeRightEyeCullConsumer = null;
+            if (cullConsumer != null)
+            {
+                try { cullConsumer.ReleaseCapturedCullResults(); }
+                catch { }
             }
         }
 
@@ -949,7 +967,8 @@ namespace Ugevr
             faulted = true;
             pairActive = false;
             eyeLeaseActive = false;
-            activeRightEyeCullConsumer = null;
+            lastCommittedCullToken = 0UL;
+            ReleaseActiveCullCapture();
             ReleaseActiveShadowCapture();
             lastVolumeScan = default(SrpVolumeScanSummary);
             lastRendererFeatureScan = default(SrpRendererFeatureScanSummary);
