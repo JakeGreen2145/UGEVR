@@ -232,6 +232,7 @@ class Program
         NativeInputRuntimeHostComfortChecks.Run(Assert);
         NativeInputPointerRayRouterChecks.Run(Assert);
         NativeInputComfortWiringChecks.Run(Assert);
+        NativeInputControllerProfileChecks.Run(Assert);
         OpenXrDepthMotionBridgeChecks.Run(Assert);
         D3D12FoveatedVrsBridgeChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
