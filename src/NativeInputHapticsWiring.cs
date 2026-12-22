@@ -83,6 +83,38 @@ namespace Ugevr
             return router;
         }
 
+        // Attaches an opt-in OpenVR haptics router to an already-active host once
+        // OpenVR.Init() has produced a live CVRSystem.
+        public static bool TryAttachOpenVrRouter(
+            NativeInputRuntimeHost host,
+            bool optInEnabled,
+            CVRSystem vrSystem,
+            Action<string> logInfo,
+            Action<string> logWarning)
+        {
+            if (!optInEnabled || host == null || !host.Active || host.HapticsRouter != null)
+            {
+                return false;
+            }
+            var router = TryCreateOpenVrRouter(true, vrSystem, logInfo, logWarning);
+            return router != null && host.AttachHapticsRouter(router);
+        }
+
+        public static bool TryAttachOpenVrRouter(
+            NativeInputRuntimeHost host,
+            bool optInEnabled,
+            IOpenVrHapticsOutput hapticsOutput,
+            Action<string> logInfo,
+            Action<string> logWarning)
+        {
+            if (!optInEnabled || host == null || !host.Active || host.HapticsRouter != null)
+            {
+                return false;
+            }
+            var router = TryCreateOpenVrRouter(true, hapticsOutput, logInfo, logWarning);
+            return router != null && host.AttachHapticsRouter(router);
+        }
+
         // Attempts clean NativeInputRuntimeHost shutdown without letting a haptics
         // StopAll() exception abort surrounding injector teardown. Retains the host
         // reference if StopAll() fails so subsequent teardown/resume calls can retry.

@@ -205,5 +205,33 @@ static class NativeInputHapticsWiringChecks
             "OpenXR TryShutdownHost retains host when StopAll is unconfirmed");
         assert(NativeInputHapticsWiring.TryShutdownHost(ref xrHost, "openxr_resume_retry", warn) && xrHost == null,
             "OpenXR TryShutdownHost retries cleanly and clears host once confirmed");
+
+        // 5. Startup-order regression: host starts at Awake() BEFORE OpenVR.Init(), then
+        // OpenVR becomes ready and TryAttachOpenVrRouter binds haptics onto the active host.
+        var lateVrOut = new FakeOpenVrOutput();
+        var lateTransport = new FakeAbiTransport();
+        var lateBridge = new NativeInputCoordinatorBridge(true, lateTransport);
+        var lateHost = new NativeInputRuntimeHost(vrConfig, lateBridge, new FakeControllerSource(), null, null, null);
+        assert(lateHost.Start() && lateHost.Active && !lateHost.HapticsEnabled && lateHost.HapticsRouter == null,
+            "Host started at Awake() before OpenVR.Init() has no haptics router yet");
+        assert(lateHost.Tick(0.011f, true, NativeInputSixDofFlags.None) && lateVrOut.Pulses == 0,
+            "Pre-OpenVR.Init() ticks run cleanly without haptics");
+
+        // OpenVR.Init() succeeds -> late-attach haptics router.
+        lastInfo = null;
+        assert(NativeInputHapticsWiring.TryAttachOpenVrRouter(lateHost, true, lateVrOut, info, warn) &&
+            lateHost.HapticsEnabled && lateHost.HapticsRouter != null &&
+            lastInfo == "NATIVE_INPUT_HAPTICS_ENABLED route=openvr",
+            "TryAttachOpenVrRouter attaches OpenVR haptics sink onto already-active host after OpenVR.Init()");
+        assert(!NativeInputHapticsWiring.TryAttachOpenVrRouter(lateHost, true, lateVrOut, info, warn),
+            "Repeated TryAttachOpenVrRouter does not replace an already-attached router");
+
+        lateTransport.Sequence++;
+        assert(lateHost.Tick(0.011f, true, NativeInputSixDofFlags.None) && lateVrOut.Pulses == 2,
+            "Late-attached OpenVR haptics router dispatches pulses on subsequent ticks");
+
+        assert(NativeInputHapticsWiring.TryShutdownHost(ref lateHost, "late_attach_done", warn) &&
+            lateHost == null && lateVrOut.Stops == 2,
+            "Late-attached OpenVR haptics router stops both hands cleanly on shutdown");
     }
 }

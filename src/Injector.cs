@@ -324,11 +324,11 @@ public partial class Injector : BaseUnityPlugin
         if (!routing.Enabled) return;
         var bridge = new NativeInputCoordinatorBridge(true, null);
         NativeInputHapticsRouter hapticsRouter = null;
-        if (NativeInputHapticsRouter.IsEnvOptInEnabled())
+        if (system != null && NativeInputHapticsRouter.IsEnvOptInEnabled())
         {
             hapticsRouter = NativeInputHapticsWiring.TryCreateOpenVrRouter(
                 true,
-                OpenVR.System,
+                system,
                 msg => Logger.LogInfo(msg),
                 msg => Logger.LogWarning(msg));
         }
@@ -340,6 +340,18 @@ public partial class Injector : BaseUnityPlugin
             msg => Logger.LogInfo(msg),
             msg => Logger.LogWarning(msg));
         nativeInputHost.Start();
+    }
+
+    void AttachOpenVrHapticsRouter(CVRSystem vrSystem)
+    {
+        if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.HapticsRouter != null) return;
+        if (!NativeInputHapticsRouter.IsEnvOptInEnabled()) return;
+        NativeInputHapticsWiring.TryAttachOpenVrRouter(
+            nativeInputHost,
+            true,
+            vrSystem,
+            msg => Logger.LogInfo(msg),
+            msg => Logger.LogWarning(msg));
     }
 
     void TickNativeInputHost()
@@ -977,6 +989,7 @@ public partial class Injector : BaseUnityPlugin
             nextSizeCheck=Time.realtimeSinceStartup+1;
             session.EyeTarget=size;
             runtimeReady=true;
+            AttachOpenVrHapticsRouter(system);
             AcquireBackground();
             Logger.LogInfo("VR_READY resolution="+size.Width+"x"+size.Height+" recommended="+width+"x"+height+" renderScale="+renderScale+" unitsPerMeter="+unitsPerMeter+" captureImages="+capturesEnabled);
             Publish(true);
