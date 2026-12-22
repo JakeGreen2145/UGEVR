@@ -13,6 +13,7 @@ namespace ugevr::d3d12 {
 // `texture`) has retired on the GPU. Makes no claim about compositor release.
 struct AppQueueCopyReceipt {
     ID3D12Resource* texture = nullptr;
+    uint64_t textureToken = 0;
     uint64_t frameIndex = 0;
     uint64_t fenceValue = 0;
     IUnknown* queueIdentity = nullptr;
@@ -105,6 +106,7 @@ private:
     struct StoredReceipt {
         ID3D12Resource* texture = nullptr;
         IUnknown* textureIdentity = nullptr;
+        uint64_t textureToken = 0;
         IUnknown* queueIdentity = nullptr;
         uint64_t frameIndex = 0;
         uint64_t fenceValue = 0;

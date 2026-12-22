@@ -151,6 +151,48 @@ static void CheckAppQueueCopyRetirement(
     CHECK(doneA2.frameIndex == 2 && doneA2.fenceValue == rep2.leftReceipt.fenceValue && doneA2.appQueueCopyRetired);
     CHECK(doneB2.frameIndex == 2 && doneB2.fenceValue == rep2.rightReceipt.fenceValue && doneB2.appQueueCopyRetired);
     CHECK(lease.Retire(f2));
+
+    // 3. Anti-aliasing regression: destroying a submitted texture and creating new textures
+    //    (even if the allocator reuses the freed address) must NEVER inherit a stale receipt.
+    {
+        auto ephemA = Texture2D(device);
+        auto ephemB = Texture2D(device);
+        Commands toSrc(device);
+        D3D12_RESOURCE_BARRIER b[2]{};
+        b[0].Transition = {ephemA.Get(), 0, rt, source};
+        b[1].Transition = {ephemB.Get(), 0, rt, source};
+        toSrc.list->ResourceBarrier(2, b);
+        toSrc.Run(queue);
+
+        const Stereo ephemPair{pair.left, pair.right, {ephemA.Get(), source}, {ephemB.Get(), source}};
+        const OpenVRFrame f3{9, 3, 1};
+        CHECK(adapter.Queue(queue, f3, ephemPair).transfer == Result::Queued);
+        Commands(device).Run(queue);
+        AsyncCompositor ephemComp{queue, {ephemA.Get(), ephemB.Get()}};
+        const auto rep3 = adapter.Submit(f3, &ephemComp);
+        CHECK(rep3.status == Status::Submitted && rep3.leftReceipt.textureToken != 0);
+        Commands(device).Run(queue);
+        CHECK(adapter.QueryAppQueueCopyRetirement(ephemA.Get(), queue).appQueueCopyRetired);
+        CHECK(lease.Retire(f3));
+
+        // Destroy the submitted textures completely so their addresses can be recycled.
+        const ID3D12Resource* oldPtrA = ephemA.Get();
+        const ID3D12Resource* oldPtrB = ephemB.Get();
+        ephemA.Reset();
+        ephemB.Reset();
+
+        // Allocate fresh textures; even if D3D12/LFH reuses oldPtrA or oldPtrB,
+        // none of them may inherit the destroyed texture's retired receipt!
+        for (int i = 0; i < 16; ++i) {
+            auto fresh = Texture2D(device);
+            const auto qRes = adapter.QueryAppQueueCopyRetirement(fresh.Get(), queue);
+            CHECK(!qRes.appQueueCopyRetired && qRes.fenceValue == 0 && qRes.textureToken == 0);
+            if (fresh.Get() == oldPtrA || fresh.Get() == oldPtrB) {
+                // Explicitly exercised address reuse!
+                CHECK(!qRes.appQueueCopyRetired);
+            }
+        }
+    }
 }
 
 int main() {

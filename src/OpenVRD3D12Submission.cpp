@@ -1,7 +1,46 @@
 #include "OpenVRD3D12Submission.h"
+#include <atomic>
 #include <utility>
 
 namespace ugevr::d3d12 {
+
+namespace {
+
+// Private-data GUID stamping each submitted ID3D12Resource with a process-wide
+// monotonic non-zero 64-bit token. Prevents address-reuse aliasing when an old
+// texture is destroyed and a new texture is allocated at the same address,
+// without holding an extra COM reference past OpenVRLease::Retire().
+// {9B4E7C12-4F8A-4D2B-A319-7E6C5B01D842}
+constexpr GUID kAppQueueTextureTokenGuid = {
+    0x9b4e7c12, 0x4f8a, 0x4d2b, {0xa3, 0x19, 0x7e, 0x6c, 0x5b, 0x01, 0xd8, 0x42}
+};
+
+std::atomic<uint64_t> g_nextAppQueueTextureToken{1};
+
+bool ReadTextureToken(ID3D12Resource* texture, uint64_t& outToken) noexcept {
+    outToken = 0;
+    if (!texture) return false;
+    UINT size = sizeof(outToken);
+    if (FAILED(texture->GetPrivateData(kAppQueueTextureTokenGuid, &size, &outToken)) ||
+        size != sizeof(outToken) || outToken == 0) {
+        outToken = 0;
+        return false;
+    }
+    return true;
+}
+
+bool EnsureTextureToken(ID3D12Resource* texture, uint64_t& outToken) noexcept {
+    if (ReadTextureToken(texture, outToken)) return true;
+    const uint64_t assigned = g_nextAppQueueTextureToken.fetch_add(1, std::memory_order_relaxed);
+    if (assigned == 0 || FAILED(texture->SetPrivateData(kAppQueueTextureTokenGuid, sizeof(assigned), &assigned))) {
+        outToken = 0;
+        return false;
+    }
+    outToken = assigned;
+    return true;
+}
+
+} // namespace
 
 bool OpenVRLease::Retire(OpenVRFrame completed) noexcept {
     if (!Held() || submitting || !(completed == frame)) return false;
@@ -40,8 +79,10 @@ AppQueueCopyReceipt OpenVRSubmission::RecordAppQueueSubmit(
 
     Microsoft::WRL::ComPtr<IUnknown> texId;
     Microsoft::WRL::ComPtr<IUnknown> queueId;
+    uint64_t texToken = 0;
     if (FAILED(texture->QueryInterface(IID_PPV_ARGS(&texId))) || !texId ||
-        FAILED(submittedQueue->QueryInterface(IID_PPV_ARGS(&queueId))) || !queueId) {
+        FAILED(submittedQueue->QueryInterface(IID_PPV_ARGS(&queueId))) || !queueId ||
+        !EnsureTextureToken(texture, texToken)) {
         return out;
     }
 
@@ -53,6 +94,7 @@ AppQueueCopyReceipt OpenVRSubmission::RecordAppQueueSubmit(
         submitQueueIdentity = queueId;
     }
 
+    out.textureToken = texToken;
     out.queueIdentity = queueId.Get();
     const uint64_t nextVal = appQueueFenceValue + 1;
     if (SUCCEEDED(submittedQueue->Signal(appQueueFence.Get(), nextVal))) {
@@ -66,7 +108,7 @@ AppQueueCopyReceipt OpenVRSubmission::RecordAppQueueSubmit(
     // Always append to the fixed-capacity ring (even on Signal failure) so a
     // failed Signal for a reused texture supersedes any older completed receipt.
     receipts[receiptWriteCursor] = StoredReceipt{
-        texture, texId.Get(), queueId.Get(), frameIndex, out.fenceValue, out.signalSucceeded
+        texture, texId.Get(), texToken, queueId.Get(), frameIndex, out.fenceValue, out.signalSucceeded
     };
     receiptWriteCursor = (receiptWriteCursor + 1u) % kMaxStoredReceipts;
     if (receiptCount < kMaxStoredReceipts) receiptCount++;
@@ -81,19 +123,23 @@ AppQueueCopyReceipt OpenVRSubmission::QueryAppQueueCopyRetirement(
 
     Microsoft::WRL::ComPtr<IUnknown> texId;
     Microsoft::WRL::ComPtr<IUnknown> queueId;
+    uint64_t texToken = 0;
     if (FAILED(texture->QueryInterface(IID_PPV_ARGS(&texId))) || !texId ||
-        FAILED(queue->QueryInterface(IID_PPV_ARGS(&queueId))) || !queueId) {
+        FAILED(queue->QueryInterface(IID_PPV_ARGS(&queueId))) || !queueId ||
+        !ReadTextureToken(texture, texToken)) {
         return out;
     }
 
     // Search newest-to-oldest so reused destination textures always evaluate
-    // against their latest submission receipt.
+    // against their latest submission receipt. Requires BOTH canonical IUnknown
+    // identity AND non-aliasing private-data token to match.
     for (size_t offset = 0; offset < receiptCount; ++offset) {
         const size_t idx = (receiptWriteCursor + kMaxStoredReceipts - 1u - offset) % kMaxStoredReceipts;
         const auto& entry = receipts[idx];
-        if (entry.textureIdentity != texId.Get()) continue;
+        if (entry.textureIdentity != texId.Get() || entry.textureToken != texToken) continue;
 
         out.texture = entry.texture;
+        out.textureToken = entry.textureToken;
         out.frameIndex = entry.frameIndex;
         out.fenceValue = entry.fenceValue;
         out.queueIdentity = entry.queueIdentity;
