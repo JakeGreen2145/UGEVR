@@ -16,11 +16,10 @@ namespace Ugevr
             internal readonly RigidPose EyeToHead;
             readonly double left, right, down, up;
 
-            internal Eye(Xr.Eye view, RigidPose pose, RigidPose head)
+            internal Eye(Xr.Eye view, RigidPose pose, Position headPosition, Orientation headInverse)
             {
-                Orientation inverse = head.Rotation.Inverse();
-                EyeToHead = new RigidPose(inverse.Rotate(pose.Position - head.Position),
-                    inverse * pose.Rotation);
+                EyeToHead = new RigidPose(headInverse.Rotate(pose.Position - headPosition),
+                    headInverse * pose.Rotation);
                 left = Tangent(view.AngleLeft);
                 right = Tangent(view.AngleRight);
                 down = Tangent(view.AngleDown);
@@ -65,8 +64,9 @@ namespace Ugevr
             double sign = a.X*b.X + a.Y*b.Y + a.Z*b.Z + a.W*b.W < 0 ? -1 : 1;
             Head = new RigidPose((left.Position + right.Position) * .5,
                 new Orientation(a.X + sign*b.X, a.Y + sign*b.Y, a.Z + sign*b.Z, a.W + sign*b.W));
-            Left = new Eye(prediction.Left, left, Head);
-            Right = new Eye(prediction.Right, right, Head);
+            Orientation headInverse = Head.Rotation.Inverse();
+            Left = new Eye(prediction.Left, left, Head.Position, headInverse);
+            Right = new Eye(prediction.Right, right, Head.Position, headInverse);
         }
 
         internal Eye this[int index]
