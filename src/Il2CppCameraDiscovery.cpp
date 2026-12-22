@@ -352,8 +352,13 @@ bool Il2CppCameraDiscovery::EnsureScratchArray(
     scratchHandle_ = std::move(newHandle);
     scratchCapacity_ = allocSize;
     ++scratchAllocations_;
-    if (outArray) *outArray = arr;
-    if (outSafeCap) *outSafeCap = std::min<uint32_t>(arrLen, allocSize);
+    auto* liveArr = reinterpret_cast<Il2CppArray*>(scratchHandle_.Target());
+    const uint32_t liveLen = liveArr ? arrayLength_(liveArr) : 0u;
+    if (!liveArr || liveLen < requiredCount) {
+        return false;
+    }
+    if (outArray) *outArray = liveArr;
+    if (outSafeCap) *outSafeCap = std::min<uint32_t>(liveLen, allocSize);
     return true;
 }
 
