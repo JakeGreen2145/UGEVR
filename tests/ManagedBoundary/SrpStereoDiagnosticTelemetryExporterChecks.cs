@@ -161,5 +161,30 @@ static class SrpStereoDiagnosticTelemetryExporterChecks
               dispExp.Record(MakeSnapshot(RenderPipelineKind.HighDefinition)) == SrpTelemetryTransitionReason.None &&
               !dispExp.Flush() && !dispExp.TryReadRingEntry(0, out dummy),
             "Disposed exporter is idempotent and fails closed on Record/Flush/TryReadRingEntry");
+
+        // 9. Regression: reentrant Flush() and Record() inside sink callback return immediately without recursing
+        SrpStereoDiagnosticTelemetryExporter reentrantExp = null;
+        int reentrantSinkCalls = 0;
+        bool nestedFlushResult = true;
+        SrpTelemetryTransitionReason nestedRecordResult = SrpTelemetryTransitionReason.InitialSnapshot;
+        reentrantExp = new SrpStereoDiagnosticTelemetryExporter(
+            envOnCfg,
+            _ =>
+            {
+                ++reentrantSinkCalls;
+                nestedFlushResult = reentrantExp.Flush();
+                nestedRecordResult = reentrantExp.Record(MakeSnapshot(RenderPipelineKind.HighDefinition, pipelineChanges: 1));
+            });
+        using (reentrantExp)
+        {
+            var rInit = reentrantExp.Record(MakeSnapshot(RenderPipelineKind.Universal, pairs: 1));
+            check(rInit == SrpTelemetryTransitionReason.InitialSnapshot &&
+                  reentrantSinkCalls == 1 &&
+                  !nestedFlushResult &&
+                  nestedRecordResult == SrpTelemetryTransitionReason.None &&
+                  reentrantExp.RingCount == 1 &&
+                  reentrantExp.ReadStats().TotalEmitted == 1,
+                "Reentrant Flush() and Record() from inside sink callback do not recurse and preserve clean state");
+        }
     }
 }

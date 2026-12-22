@@ -126,6 +126,7 @@ namespace Ugevr
         SrpCoordinatorDiagnostics baseline;
         bool hasBaseline;
         bool disposed;
+        bool emitting;
         int writeIndex;
         int count;
         long totalRecorded;
@@ -174,7 +175,7 @@ namespace Ugevr
         // disabled, disposed, or no meaningful state transition occurred since the last baseline.
         public SrpTelemetryTransitionReason Record(SrpCoordinatorDiagnostics snapshot)
         {
-            if (!config.Enabled || disposed || ring == null)
+            if (!config.Enabled || disposed || emitting || ring == null)
                 return SrpTelemetryTransitionReason.None;
 
             SrpTelemetryTransitionReason reason = ComputeTransitionReason(snapshot);
@@ -190,7 +191,7 @@ namespace Ugevr
         // Explicitly flushes the last observed baseline snapshot to the ring and sink.
         public bool Flush()
         {
-            if (!config.Enabled || disposed || ring == null || !hasBaseline)
+            if (!config.Enabled || disposed || emitting || ring == null || !hasBaseline)
                 return false;
 
             AppendAndEmit(SrpTelemetryTransitionReason.ExplicitFlush, baseline);
@@ -294,6 +295,7 @@ namespace Ugevr
 
             if (sink != null)
             {
+                emitting = true;
                 try
                 {
                     sink(FormatEntry(entry));
@@ -303,6 +305,10 @@ namespace Ugevr
                 {
                     ++sinkExceptions;
                     LastSinkException = ex;
+                }
+                finally
+                {
+                    emitting = false;
                 }
             }
         }
