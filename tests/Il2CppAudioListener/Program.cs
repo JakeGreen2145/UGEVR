@@ -405,6 +405,47 @@ namespace Ugevr.Il2CppAudioListenerTests
                     $"{label}: replacement shutdown failed");
             }
 
+            // 6. Two-client session ownership regression: client B receiving AlreadyInitialized
+            //    must release its own DLL ref on Shutdown()/Dispose() WITHOUT shutting down or restoring client A's session!
+            mock.ResetState(0u);
+            using (var clientA = new Il2CppAudioListenerClient(runtimeDllPath))
+            {
+                Require(clientA.Initialize(mock.Handle, UgevrIl2CppAudioAbiMode.Auto, marshalFn) == UgevrIl2CppAudioStatus.Ok &&
+                        clientA.OwnsNativeSession,
+                    $"{label}: clientA Initialize failed");
+                UgevrIl2CppAudioPoseNative pose1 = MakePose(6.0f, 1.8f, -3.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+                Require(clientA.SyncActiveListenerPose(in pose1) == UgevrIl2CppAudioStatus.Ok,
+                    $"{label}: clientA initial sync failed");
+
+                var clientB = new Il2CppAudioListenerClient(runtimeDllPath);
+                Require(clientB.Initialize(mock.Handle, UgevrIl2CppAudioAbiMode.Auto, marshalFn) == UgevrIl2CppAudioStatus.AlreadyInitialized &&
+                        !clientB.OwnsNativeSession,
+                    $"{label}: clientB must receive AlreadyInitialized and not own session");
+                Require(clientB.Shutdown() == UgevrIl2CppAudioStatus.Ok,
+                    $"{label}: non-owning clientB Shutdown must be a safe no-op");
+                clientB.Dispose();
+                Require(clientB.IsDisposed && !clientB.RetainedNativeLibraryOnDispose,
+                    $"{label}: non-owning clientB Dispose must release its own DLL ref cleanly");
+
+                // Verify clientA's session is completely intact: listener still at pose1 (NOT restored to {1,2,3})
+                // and clientA can continue syncing new poses!
+                IntPtr activeListener = mock.GetActiveListener();
+                Require(clientA.ReadListenerPose(activeListener, out UgevrIl2CppAudioPoseNative stillPose1) == UgevrIl2CppAudioStatus.Ok &&
+                        Near(stillPose1.PosX, 6.0f) && Near(stillPose1.PosY, 1.8f) && Near(stillPose1.PosZ, -3.0f),
+                    $"{label}: disposing non-owning clientB must NOT restore or tear down clientA's listener");
+
+                UgevrIl2CppAudioPoseNative pose2 = MakePose(8.5f, 2.2f, -4.5f, 0.0f, 0.70710678f, 0.0f, 0.70710678f);
+                Require(clientA.SyncActiveListenerPose(in pose2, out UgevrIl2CppAudioListenerInfoNative synced2) == UgevrIl2CppAudioStatus.Ok &&
+                        synced2.Found == 1 && Near(synced2.WorldPose.PosX, 8.5f),
+                    $"{label}: clientA must continue syncing after clientB is disposed");
+                Require(clientA.ReadDiagnostics(out UgevrIl2CppAudioDiagnosticsNative diagA) == UgevrIl2CppAudioStatus.Ok &&
+                        diagA.Initialized == 1 && diagA.TrackedListenerCount == 1u,
+                    $"{label}: clientA diagnostics must remain initialized after clientB disposal");
+
+                Require(clientA.Shutdown() == UgevrIl2CppAudioStatus.Ok && !clientA.OwnsNativeSession && mock.ActiveGcHandles() == 0u,
+                    $"{label}: clientA final Shutdown failed");
+            }
+
             Console.WriteLine($"Il2CppAudioListenerClient live P/Invoke suite passed ({label}, 1000-frame 0 B allocs)");
         }
 

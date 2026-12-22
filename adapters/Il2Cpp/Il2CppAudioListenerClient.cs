@@ -142,6 +142,7 @@ namespace Ugevr.Il2Cpp
         bool finalizingUnload;
         bool disposed;
         bool retainedLibraryForPendingState;
+        bool ownsNativeSession;
         int callState;
 
         readonly delegate* unmanaged[Cdecl]<uint> fnGetAbiVersion;
@@ -160,6 +161,7 @@ namespace Ugevr.Il2Cpp
         internal Action OnDiagnosticsAdmittedForTest;
 
         public uint LoadedAbiVersion { get; }
+        public bool OwnsNativeSession { get { lock (lifecycleLock) return ownsNativeSession; } }
         public bool IsDisposePending { get { lock (lifecycleLock) return disposePending; } }
         public bool IsDisposed { get { lock (lifecycleLock) return disposed; } }
         public bool RetainedNativeLibraryOnDispose { get { lock (lifecycleLock) return retainedLibraryForPendingState; } }
@@ -220,6 +222,17 @@ namespace Ugevr.Il2Cpp
             }
         }
 
+        void ClearCallStateBit(int bit)
+        {
+            while (true)
+            {
+                int state = Volatile.Read(ref callState);
+                if ((state & bit) == 0) return;
+                if (Interlocked.CompareExchange(ref callState, state & ~bit, state) == state)
+                    return;
+            }
+        }
+
         bool TryEnterCall(
             bool allowDuringDisposePending,
             out Il2CppAudioListenerClient previousClient,
@@ -273,7 +286,7 @@ namespace Ugevr.Il2Cpp
             IntPtr handleToFree = IntPtr.Zero;
             lock (lifecycleLock)
             {
-                if (disposed || finalizingUnload || !disposePending || libraryHandle == IntPtr.Zero)
+                if (disposed || finalizingUnload || !disposePending || ownsNativeSession || libraryHandle == IntPtr.Zero)
                 {
                     return;
                 }
@@ -282,6 +295,14 @@ namespace Ugevr.Il2Cpp
                 while ((Volatile.Read(ref callState) & ActiveCountMask) > 0)
                 {
                     Monitor.Wait(lifecycleLock);
+                }
+                if (ownsNativeSession)
+                {
+                    // An in-flight Initialize() acquired native session ownership before draining;
+                    // retain the DLL until the owning session shuts down cleanly.
+                    finalizingUnload = false;
+                    ClearCallStateBit(FinalizingOrDisposedBit);
+                    return;
                 }
                 handleToFree = libraryHandle;
                 libraryHandle = IntPtr.Zero;
@@ -314,7 +335,12 @@ namespace Ugevr.Il2Cpp
                 p.ArrayDataOffset = arrayDataOffset;
                 p.MarshalObject = marshalObject;
                 p.MarshalUser = marshalUser;
-                return (UgevrIl2CppAudioStatus)fnInitialize(&p);
+                UgevrIl2CppAudioStatus st = (UgevrIl2CppAudioStatus)fnInitialize(&p);
+                if (st == UgevrIl2CppAudioStatus.Ok)
+                {
+                    lock (lifecycleLock) ownsNativeSession = true;
+                }
+                return st;
             }
             finally
             {
@@ -327,10 +353,16 @@ namespace Ugevr.Il2Cpp
             if (!TryEnterCall(false, out Il2CppAudioListenerClient prev, out UgevrIl2CppAudioStatus reject)) return reject;
             try
             {
+                UgevrIl2CppAudioStatus st;
                 fixed (UgevrIl2CppAudioInitParamsNative* p = &rawParams)
                 {
-                    return (UgevrIl2CppAudioStatus)fnInitialize(p);
+                    st = (UgevrIl2CppAudioStatus)fnInitialize(p);
                 }
+                if (st == UgevrIl2CppAudioStatus.Ok)
+                {
+                    lock (lifecycleLock) ownsNativeSession = true;
+                }
+                return st;
             }
             finally
             {
@@ -345,11 +377,25 @@ namespace Ugevr.Il2Cpp
             bool canFinalizeUnload = false;
             try
             {
+                bool ownsSession;
+                lock (lifecycleLock) ownsSession = ownsNativeSession;
+                if (!ownsSession)
+                {
+                    // Non-owning client (never initialized, AlreadyInitialized, or already shut down):
+                    // never tear down another client's active native session; only release our own DLL ref if disposing.
+                    lock (lifecycleLock) canFinalizeUnload = disposePending;
+                    return UgevrIl2CppAudioStatus.Ok;
+                }
+
                 shutSt = (UgevrIl2CppAudioStatus)fnShutdown();
                 if (shutSt == UgevrIl2CppAudioStatus.Ok)
                 {
                     bool pending;
-                    lock (lifecycleLock) pending = disposePending;
+                    lock (lifecycleLock)
+                    {
+                        ownsNativeSession = false;
+                        pending = disposePending;
+                    }
                     if (pending)
                     {
                         UgevrIl2CppAudioDiagnosticsNative diag = default;
@@ -586,6 +632,7 @@ namespace Ugevr.Il2Cpp
 
         public void Dispose()
         {
+            bool ownsSession;
             lock (lifecycleLock)
             {
                 if (disposed || finalizingUnload) return;
@@ -599,9 +646,17 @@ namespace Ugevr.Il2Cpp
                     // ReadListenerPose/RestoreListener/RestoreAllListeners, ReadDiagnostics, and Shutdown usable.
                     return;
                 }
+                ownsSession = ownsNativeSession;
             }
 
-            _ = Shutdown();
+            if (ownsSession)
+            {
+                _ = Shutdown();
+            }
+            else
+            {
+                TryFinalizeUnloadIfClean();
+            }
         }
     }
 }
