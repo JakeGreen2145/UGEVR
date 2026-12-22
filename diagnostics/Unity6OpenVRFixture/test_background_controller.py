@@ -13,6 +13,34 @@ from diagnostics.UnityIl2CppOpenVr.single_scene import drain_player_job
 
 
 class BackgroundProtocol(unittest.TestCase):
+    def test_scored_worker_exit_retains_original_status_and_phase(self):
+        class Win:
+            @staticmethod
+            def WaitForSingleObject(handle, timeout):
+                if (handle, timeout) != (7, 0):
+                    raise AssertionError("must query the original worker handle")
+                return 0
+
+            @staticmethod
+            def GetExitCodeProcess(handle, code):
+                if handle != 7:
+                    raise AssertionError("must query the original worker handle")
+                code._obj.value = 15
+                return True
+
+        with tempfile.TemporaryDirectory() as scratch:
+            output = Path(scratch)
+            controller = BackgroundController(Win(), output, {}, "a" * 64)
+            controller.child = 7
+            controller.phase = "present"
+            controller.processes = {"observer": dict(pid=124, processCreated=457)}
+            with self.assertRaisesRegex(ValueError, "phase=present frame=65 exit=15 eye-write-failed"):
+                controller.step()
+            record = json.loads((output / "background-refusal.json").read_bytes())
+            self.assertEqual(record, dict(pid=124, processCreated=457, phase="present", frame=65,
+                                          exitCode=15, reason="eye-write-failed"))
+            self.assertFalse((output / "present.json").exists())
+
     def test_private_settings_are_provisioned_without_auditing_the_nonce(self):
         original = {"driver_unityvrtest": {"enable": True, "privatePoseCommand": True, "simulateHands": False},
                     "steamvr": {"forcedDriver": "unityvrtest"}}
