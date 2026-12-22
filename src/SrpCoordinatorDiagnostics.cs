@@ -26,6 +26,9 @@ namespace Ugevr
         public readonly long SharedCullFallbacks;
         public readonly long ShadowPassesSaved;
         public readonly long ShadowFallbacks;
+        public readonly long ShadowHandoffsCaptured;
+        public readonly long ShadowHandoffsApplied;
+        public readonly bool HasActiveShadowHandoff;
         public readonly long RollbackCount;
         public readonly long FaultCount;
         public readonly long DispatchEventCount;
@@ -53,7 +56,10 @@ namespace Ugevr
             long dispatchEventCount,
             int pipelineChangeCount,
             int hdrpFrameSettingsTargetsRegistered = 0,
-            int legacyPostProcessTargetsRegistered = 0)
+            int legacyPostProcessTargetsRegistered = 0,
+            long shadowHandoffsCaptured = 0,
+            long shadowHandoffsApplied = 0,
+            bool hasActiveShadowHandoff = false)
         {
             PipelineKind = pipelineKind;
             Active = active;
@@ -73,6 +79,9 @@ namespace Ugevr
             SharedCullFallbacks = sharedCullFallbacks;
             ShadowPassesSaved = shadowPassesSaved;
             ShadowFallbacks = shadowFallbacks;
+            ShadowHandoffsCaptured = shadowHandoffsCaptured;
+            ShadowHandoffsApplied = shadowHandoffsApplied;
+            HasActiveShadowHandoff = hasActiveShadowHandoff;
             RollbackCount = rollbackCount;
             FaultCount = faultCount;
             DispatchEventCount = dispatchEventCount;
@@ -102,6 +111,9 @@ namespace Ugevr
             sb.Append(" cullFallbacks=").Append(d.SharedCullFallbacks.ToString(CultureInfo.InvariantCulture));
             sb.Append(" shadowSaved=").Append(d.ShadowPassesSaved.ToString(CultureInfo.InvariantCulture));
             sb.Append(" shadowFallbacks=").Append(d.ShadowFallbacks.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" shadowHandoffsCaptured=").Append(d.ShadowHandoffsCaptured.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" shadowHandoffsApplied=").Append(d.ShadowHandoffsApplied.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" shadowHandoffActive=").Append(d.HasActiveShadowHandoff ? "true" : "false");
             sb.Append(" rollbacks=").Append(d.RollbackCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" faults=").Append(d.FaultCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" events=").Append(d.DispatchEventCount.ToString(CultureInfo.InvariantCulture));
