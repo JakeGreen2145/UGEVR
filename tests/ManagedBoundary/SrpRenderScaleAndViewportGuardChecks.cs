@@ -344,5 +344,57 @@ static class SrpRenderScaleAndViewportGuardChecks
         var afterReset = guard.ReadDiagnostics();
         check(afterReset.TotalChecks == 0 && afterReset.OkCount == 0 && afterReset.UnavailableCount == 0,
             "ResetStats zeroes all diagnostic counters");
+
+        // 12. Fixed-scale paths (Built-in RP & HDRP with dynamic resolution disabled) enforce MinRenderScale/MaxRenderScale
+        var cappedCfg = new SrpRenderScaleGuardConfig(true, minRenderScale: 0.5f, maxRenderScale: 0.9f);
+        object cappedAsset = null;
+        var cappedGuard = new SrpRenderScaleAndViewportGuard(cappedCfg, () => cappedAsset);
+
+        var builtInCapped = cappedGuard.Validate(leftCam, rightCam);
+        check(builtInCapped.Status == SrpRenderScaleStatus.RenderScaleOutOfRange &&
+              (builtInCapped.Flags & SrpRenderScaleFlags.RenderScaleOutOfBounds) != 0 &&
+              builtInCapped.PipelineKind == RenderPipelineKind.BuiltIn &&
+              Math.Abs(builtInCapped.RenderScale - 1.0f) < 1e-6f,
+            "Built-in RP fixed scale 1.0 is rejected when MaxRenderScale=0.9 excludes 1.0");
+
+        var hdrpDisabledDynRes = new FakeHDRenderPipelineAssetFields
+        {
+            currentPlatformRenderPipelineSettings = new FakeHdrpRenderPipelineSettingsFields
+            {
+                dynamicResolutionSettings = new FakeHdrpDynamicResolutionSettingsFields
+                {
+                    enabled = false,
+                    minPercentage = 60f,
+                    maxPercentage = 80f
+                }
+            }
+        };
+        cappedAsset = hdrpDisabledDynRes;
+        var hdrpFixedCapped = cappedGuard.Validate(leftCam, rightCam);
+        check(hdrpFixedCapped.Status == SrpRenderScaleStatus.RenderScaleOutOfRange &&
+              (hdrpFixedCapped.Flags & SrpRenderScaleFlags.RenderScaleOutOfBounds) != 0 &&
+              hdrpFixedCapped.PipelineKind == RenderPipelineKind.HighDefinition &&
+              !hdrpFixedCapped.HdrpDynamicResolutionEnabled &&
+              Math.Abs(hdrpFixedCapped.RenderScale - 1.0f) < 1e-6f,
+            "HDRP with dynamicResolutionSettings.enabled=false (fixed scale 1.0) is rejected when MaxRenderScale=0.9 excludes 1.0");
+
+        var urpInRange = new FakeUniversalRenderPipelineAsset { renderScale = 0.8f };
+        cappedAsset = urpInRange;
+        var urpCappedOk = cappedGuard.Validate(leftCam, rightCam);
+        check(urpCappedOk.IsOk && Math.Abs(urpCappedOk.RenderScale - 0.8f) < 1e-6f,
+            "URP renderScale=0.8 passes inside [0.5, 0.9]");
+
+        // Also check lower bound excluding 1.0 ([1.1, 1.5])
+        var floorCfg = new SrpRenderScaleGuardConfig(true, minRenderScale: 1.1f, maxRenderScale: 1.5f);
+        object floorAsset = null;
+        var floorGuard = new SrpRenderScaleAndViewportGuard(floorCfg, () => floorAsset);
+        var builtInFloor = floorGuard.Validate(leftCam, rightCam);
+        floorAsset = hdrpDisabledDynRes;
+        var hdrpFixedFloor = floorGuard.Validate(leftCam, rightCam);
+        check(builtInFloor.Status == SrpRenderScaleStatus.RenderScaleOutOfRange &&
+              (builtInFloor.Flags & SrpRenderScaleFlags.RenderScaleOutOfBounds) != 0 &&
+              hdrpFixedFloor.Status == SrpRenderScaleStatus.RenderScaleOutOfRange &&
+              (hdrpFixedFloor.Flags & SrpRenderScaleFlags.RenderScaleOutOfBounds) != 0,
+            "Built-in RP and HDRP fixed-scale 1.0 are both rejected when MinRenderScale=1.1 excludes 1.0");
     }
 }

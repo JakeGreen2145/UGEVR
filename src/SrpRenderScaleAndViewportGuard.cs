@@ -466,9 +466,17 @@ namespace Ugevr
                         else
                         {
                             effectiveRenderScale = 1.0f;
+                            if (effectiveRenderScale < config.MinRenderScale || effectiveRenderScale > config.MaxRenderScale)
+                                flags |= SrpRenderScaleFlags.RenderScaleOutOfBounds;
                         }
                     }
                 }
+            }
+            else if ((flags & SrpRenderScaleFlags.PipelinePropertiesMissing) == 0 && asset == null)
+            {
+                effectiveRenderScale = 1.0f;
+                if (effectiveRenderScale < config.MinRenderScale || effectiveRenderScale > config.MaxRenderScale)
+                    flags |= SrpRenderScaleFlags.RenderScaleOutOfBounds;
             }
 
             SrpRenderScaleStatus status;
