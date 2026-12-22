@@ -1119,6 +1119,12 @@ namespace Ugevr
             var overlayDiag = overlayStackStereoCoordinator != null
                 ? overlayStackStereoCoordinator.ReadDiagnostics()
                 : default(SrpOverlayStackStereoDiagnostics);
+            var postFxSafetyDiag = postFxSafetyGuard != null
+                ? postFxSafetyGuard.ReadDiagnostics()
+                : default(SrpPostFxSafetyDiagnostics);
+            var renderScaleDiag = renderScaleGuard != null
+                ? renderScaleGuard.ReadDiagnostics()
+                : default(SrpRenderScaleDiagnostics);
             var choke = coordinator.Chokepoint;
             var cull = coordinator.CullSession;
             var shadow = coordinator.ShadowController;
@@ -1165,10 +1171,10 @@ namespace Ugevr
                 LastMsaaHdrFlags,
                 LastStereoCapability,
                 LastStereoCapabilityFlags,
-                PostFxScopesApplied,
-                PostFxRollbackFailures,
-                RenderScaleChecks,
-                RenderScaleFailures,
+                postFxSafetyDiag.ScopesApplied,
+                postFxSafetyDiag.RollbackFailures,
+                renderScaleDiag.TotalChecks,
+                renderScaleDiag.TotalChecks - renderScaleDiag.OkCount,
                 LastRenderScaleStatus,
                 LastRenderScaleFlags);
         }
