@@ -5,7 +5,6 @@ import ctypes as c
 from ctypes import wintypes as w
 import hashlib
 import json
-import msvcrt
 import os
 from pathlib import Path
 import secrets
@@ -25,10 +24,12 @@ def encode(record):
         raise ValueError("invalid handoff")
     identities = [record[name][field] for name in PROCESSES for field in ("pid", "processCreated")]
     return PACKET.pack(1, *identities, int(record["adapterLuid"], 16),
-                       *(bytes.fromhex(record[k]) for k in ("nonce", "brokerNonce", "submitSha256")))
+                       *(bytes.fromhex(record[k]) for k in ("nonce", "brokerNonceSha256", "submitSha256")))
 
 
 def _locked_image(exe, digest, kernel):
+    import msvcrt
+
     if (not valid_hex(digest, 64) or exe.drive.upper() != "X:" or exe != exe.resolve(strict=True)
             or any(linked(p.lstat()) for p in (exe, *exe.parents))
             or not exe.is_file() or exe.stat().st_nlink != 1):
@@ -54,6 +55,8 @@ def _locked_image(exe, digest, kernel):
 
 def offline_control(exe, digest, fault=None):
     """Exercise only the built-in CPU worker using disposable, synthetic facts."""
+    import msvcrt
+
     exe = Path(exe)
     win = Win32JobRunner()
     kernel = c.WinDLL("kernel32", use_last_error=True)
@@ -91,7 +94,7 @@ def offline_control(exe, digest, fault=None):
                           observer=dict(pid=pid, processCreated=observer_created),
                           broker=dict(pid=synthetic_pids[0], processCreated=1),
                           compositor=dict(pid=synthetic_pids[1], processCreated=1), adapterLuid="0000000000000001",
-                          nonce=secrets.token_hex(32), brokerNonce=secrets.token_hex(32),
+                          nonce=secrets.token_hex(32), brokerNonceSha256=secrets.token_hex(32),
                           submitSha256=hashlib.sha256(b"inert CPU handoff control").hexdigest())
             if fault == "creation":
                 record["observer"]["processCreated"] += 1

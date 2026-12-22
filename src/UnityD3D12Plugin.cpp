@@ -13,6 +13,7 @@ using namespace ugevr::d3d12;
 bool SceneUsesExplicitTiming(vr::IVRCompositor*) noexcept;
 void SceneRecordTiming(OpenVRFrame, int) noexcept;
 void SceneCompleteExplicitPair(vr::IVRCompositor*, OpenVRFrame) noexcept;
+bool SceneAuthenticated() noexcept;
 #endif
 
 namespace {
@@ -30,8 +31,9 @@ std::optional<XRState> xr;
 OpenVRLease runtimeLease;
 #ifdef UGEVR_FIXTURE_SCENE
 // Bounded process-lifetime custody; no retirement or reuse is inferred.
-std::array<OpenVRLease*, SceneWarmupCap> parkedWarmups{};
+std::array<OpenVRLease*, SceneWarmupCap + 4> parkedWarmups{};
 unsigned warmupsParked;
+uint64_t lastParkedSceneFrame;
 std::array<AppQueueCopyReceipt, 2> scoredCopies{};
 #endif
 UnityD3D12Producer producer;
@@ -378,9 +380,14 @@ bool UNITY_INTERFACE_API UgevrD3D12SceneQueueCopy(const OpenVRFrame* frame, Scen
 
 bool UNITY_INTERFACE_API UgevrD3D12ParkWarmup(const OpenVRFrame* frame, void* finalToken) {
     std::lock_guard lock(mutex);
+    const bool expected = frame && (frame->number <= SceneWarmupCap
+        ? frame->number == uint64_t{warmupsParked} + 1
+        : frame->number < SceneScoredFrame + 4 && SceneAuthenticated() &&
+            (lastParkedSceneFrame < SceneScoredFrame ? frame->number == SceneScoredFrame
+                                                     : frame->number == lastParkedSceneFrame + 1));
     // All render events serialize here; requests are single-outstanding and
     // the last exact callback must have completed the successful warmup.
-    if (!frame || warmupsParked >= parkedWarmups.size() || frame->number != uint64_t{warmupsParked} + 1 ||
+    if (!expected || warmupsParked >= parkedWarmups.size() ||
         frame->revision != 1 || !(*frame == outcome.frame) ||
         !finalToken || reinterpret_cast<uintptr_t>(finalToken) != lastToken ||
         stopped || !adapter || frame->generation != status.generation || xr || probeFrame ||
@@ -390,6 +397,8 @@ bool UNITY_INTERFACE_API UgevrD3D12ParkWarmup(const OpenVRFrame* frame, void* fi
     std::unique_ptr<OpenVRLease> storage(new (std::nothrow) OpenVRLease);
     if (!storage || !runtimeLease.Park(*frame, *storage)) return false;
     parkedWarmups[warmupsParked++] = storage.release();
+    lastParkedSceneFrame = frame->number;
+    scoredCopies = {};
     submission.reset();
     queuedRuntime = nullptr;
     owner = {};

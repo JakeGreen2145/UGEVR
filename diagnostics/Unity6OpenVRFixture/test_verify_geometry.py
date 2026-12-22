@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from diagnostics.Unity6OpenVRFixture.verify_geometry import MARKERS, verify
-from diagnostics.Unity6OpenVRFixture.verify_association import replay as replay_association
+from diagnostics.Unity6OpenVRFixture.verify_association import OBSERVER_REPLY, replay as replay_association
 
 
 class GeometryReplay(unittest.TestCase):
@@ -118,7 +118,7 @@ class GeometryReplay(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "signed depth-dependent"):
                 replay(flat, flat)
 
-            def association(*, hud=("left", "right"), fault=None):
+            def association(*, hud=("left", "right"), fault=None, live=False):
                 replay(original, original, hud=hud)
                 mirrors = root / "mirrors"
                 mirrors.mkdir(exist_ok=True)
@@ -130,16 +130,16 @@ class GeometryReplay(unittest.TestCase):
                 def record(name, data):
                     pins[name] = write(name, json.dumps(data).encode())
 
-                scored = dict(nonce="a" * 64, brokerNonce="b" * 64, adapterLuid="0" * 15 + "1",
+                scored = dict(nonce="a" * 64, brokerNonceSha256="b" * 64, adapterLuid="0" * 15 + "1",
                               submitSha256=pins["submit.json"], scene=dict(pid=123, processCreated=456),
                               observer=dict(pid=124, processCreated=457), broker=dict(pid=125, processCreated=455),
                               compositor=dict(pid=126, processCreated=455))
-                record("handoff.json", scored)
+                record("association-handoff.json", scored)
                 observed = dict(scored)
                 if fault == "wrong PID":
                     observed["observer"] = dict(pid=129, processCreated=457)
                 if fault == "wrong nonce":
-                    observed["brokerNonce"] = "d" * 64
+                    observed["brokerNonceSha256"] = "d" * 64
                 if fault == "wrong digest":
                     observed["submitSha256"] = "d" * 64
                 record("binding.json", dict(handoff=observed, presentSha256=pins["present.json"]))
@@ -151,7 +151,7 @@ class GeometryReplay(unittest.TestCase):
                            key=dict(generation=2, frame=17 + step, revision=1)))
                 later = dict(scored, nonce=scored["nonce"] if fault == "replay" else "c" * 64,
                              submitSha256=pins["sentinel-4.json"])
-                record("sentinel-handoff.json", later)
+                record("sentinel-association-handoff.json", later)
                 index = 80 if fault == "no advance" else 92
                 sentinel_tags = dict(left=[[255, 2, 21 + i, 255] for i in range(3)],
                                      right=[[2, 255, 23 - i, 255] for i in range(3)])
@@ -169,7 +169,38 @@ class GeometryReplay(unittest.TestCase):
                     del pins["sentinel-2.json"]
                 if fault == "missing fence":
                     del pins["queue-copy.json"]
-                return replay_association(root, pins)
+                if live and fault != "offline only":
+                    for prefix in ("", "sentinel-"):
+                        typed = json.loads((root / (prefix + "present.json")).read_bytes())
+                        witness = typed["observer"]
+                        source = typed["key"]
+                        tags = bytes(v for eye in ("left", "right") for pixel in witness["tags"][eye] for v in pixel)
+                        if fault == "native tampered" and not prefix:
+                            tags = tags[12:] + tags[:12]
+                        name = prefix + "native-observer.bin"
+                        pins[name] = write(name, OBSERVER_REPLY.pack(
+                            1, witness["pid"], typed["pid"], source["present"], witness["afterCopies"],
+                            witness["afterRead"], witness["priorPresent"], witness["processCreated"], typed["processCreated"],
+                            source["generation"], source["frame"], source["revision"], 1, 2, 3,
+                            witness["openingQpc"], witness["closingQpc"], witness["qpcFrequency"],
+                            28, 87, bytes.fromhex(typed["submitSha256"]), tags))
+                    job = dict(exit_code=0, clean_pass=True, drained_cleanly=True, root_in_private_job=True,
+                               timed_out=False, terminated_on_timeout=False, terminated_stragglers=False,
+                               job_final=dict(active=0, terminated=0, pids=[], total=2))
+                    record("player-job.json", dict(job, root_pid=123, root_created_filetime=456))
+                    record("runtime-job.json", job)
+                    record("runtime-after.json", dict(samples=[dict(owned=[], runtimeOrServices=[])] * 2))
+                    loaded = {name: dict(path=name, sha256="f" * 64) for name in ("openvr_api.dll", "vrclient_x64.dll")}
+                    record("observer-module-observations.json", loaded)
+                    if fault == "foreign loader":
+                        loaded["openvr_api.dll"] = dict(path="foreign", sha256="f" * 64)
+                    record("player-module-observations.json", loaded)
+                    record("association-live.json", dict(
+                        brokerNonceSha256=scored["brokerNonceSha256"], observer=scored["observer"],
+                        broker=scored["broker"], observerExeSha256="e" * 64,
+                        playerJob=pins["player-job.json"], runtimeJob=pins["runtime-job.json"],
+                        runtimeAfter=pins["runtime-after.json"], observerModules=pins["observer-module-observations.json"]))
+                return replay_association(root, pins, live=live)
 
             evidence = association()
             self.assertTrue(evidence["associationReplayPassed"] and evidence["sentinelReplayPassed"]
@@ -187,6 +218,11 @@ class GeometryReplay(unittest.TestCase):
                                    ("missing fence", "missing external"), ("bad fence", "queue copy evidence")):
                 with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, message):
                     association(fault=fault)
+            self.assertTrue(association(live=True)["matrixQualified"])
+            for fault, message in (("offline only", "missing external"), ("native tampered", "observer tag"),
+                                   ("foreign loader", "different runtime images")):
+                with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, message):
+                    association(fault=fault, live=True)
 
 
 if __name__ == "__main__":

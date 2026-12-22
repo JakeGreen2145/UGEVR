@@ -68,6 +68,11 @@ bool SceneUsesExplicitTiming(vr::IVRCompositor* compositor) noexcept {
     return compositor && explicitTimingRuntime.load(std::memory_order_acquire) == compositor;
 }
 
+bool SceneAuthenticated() noexcept {
+    const auto& state = State();
+    return OnIssuer(state) && state.brokerPid && Current(state);
+}
+
 void SceneRecordTiming(OpenVRFrame frame, int code) noexcept {
     explicitTimingCode.store(code, std::memory_order_relaxed);
     explicitTimingFrame.store(frame.number, std::memory_order_release);
@@ -84,6 +89,12 @@ void SceneCompleteExplicitPair(vr::IVRCompositor* runtime, OpenVRFrame frame) no
 }
 
 #define SCENE extern "C" __declspec(dllexport)
+
+SCENE uint64_t UgevrSceneAdapterLuid(ID3D12Device* device) {
+    if (!device) return 0;
+    const auto luid = device->GetAdapterLuid();
+    return (uint64_t{static_cast<uint32_t>(luid.HighPart)} << 32) | luid.LowPart;
+}
 
 SCENE int UgevrSceneEnableExplicitTiming() {
     auto& state = State();

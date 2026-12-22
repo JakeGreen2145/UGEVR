@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import struct
 
 from .compact_compound import file_bytes
 from .verify_geometry import _fields, _key, _observer, verify
@@ -20,12 +21,35 @@ def process(value):
 
 
 PROCESSES = ("scene", "observer", "broker", "compositor")
-HANDOFF_FIELDS = {"nonce", "brokerNonce", "adapterLuid", "submitSha256", *PROCESSES}
+HANDOFF_FIELDS = {"nonce", "brokerNonceSha256", "adapterLuid", "submitSha256", *PROCESSES}
+OBSERVER_REPLY = struct.Struct("<Q6I11Q2I32s24s")
+
+
+def observation(data, processes, key, digest):
+    if len(data) != OBSERVER_REPLY.size:
+        raise ValueError("unexpected native observer reply extent")
+    (status, observer_pid, scene_pid, present, after_copies, after_read, prior,
+     observer_created, scene_created, generation, frame, revision, queue_us, full_us,
+     arm_us, opening, closing, frequency, left, right, observed_digest, tags) = OBSERVER_REPLY.unpack(data)
+    if (status != 1 or (generation, frame, revision) != key or observed_digest.hex() != digest
+            or (observer_pid, observer_created) != (processes["observer"]["pid"], processes["observer"]["processCreated"])
+            or (scene_pid, scene_created) != (processes["scene"]["pid"], processes["scene"]["processCreated"])
+            or not 0 <= queue_us <= full_us <= 5_000_000 or not 0 <= arm_us < 5_000_000
+            or any(fmt not in (28, 29, 87) for fmt in (left, right))):
+        raise ValueError("native observer identity, frame, format or Submit digest differs")
+    frame_key = dict(generation=generation, frame=frame, revision=revision, present=present)
+    witness = dict(pid=observer_pid, processCreated=observer_created, priorPresent=prior,
+                   afterCopies=after_copies, afterRead=after_read, openingQpc=opening,
+                   closingQpc=closing, qpcFrequency=frequency,
+                   tags={eye: [list(tags[i:i + 4]) for i in range(start, start + 12, 4)]
+                         for eye, start in (("left", 0), ("right", 12))})
+    _observer(witness, frame_key, scene_pid)
+    return dict(key=frame_key, pid=scene_pid, processCreated=scene_created, submitSha256=digest, observer=witness)
 
 
 def handoff(record):
     return (type(record) is dict and set(record) == HANDOFF_FIELDS
-            and all(valid_hex(record[field], 64) for field in ("nonce", "brokerNonce", "submitSha256"))
+            and all(valid_hex(record[field], 64) for field in ("nonce", "brokerNonceSha256", "submitSha256"))
             and valid_hex(record["adapterLuid"], 16)
             and all(process(record[name]) for name in PROCESSES)
             and len({record[name]["pid"] for name in PROCESSES}) == len(PROCESSES))
@@ -47,23 +71,26 @@ def _submit(record, scene, generation, frame, revision):
         raise ValueError("sentinel submit differs from the original Scene or ordered frame")
 
 
-def replay(root, pins):
-    """Check receipt consistency. Only a future live collector can attest custody."""
+def replay(root, pins, *, live=False):
+    """Check the sealed native and supervisor originals before enabling live qualification."""
     root = Path(root)
-    if type(pins) is not dict:
+    if type(pins) is not dict or type(live) is not bool:
         raise ValueError("expected external receipt pins")
 
-    def record(name):
+    def artifact(name, maximum=8192):
         digest = pins.get(name)
         if not valid_hex(digest, 64):
             raise ValueError(f"missing external receipt pin: {name}")
-        data = file_bytes(root / name, 4096)
+        data = file_bytes(root / name, maximum)
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError(f"receipt digest differs: {name}")
-        return json.loads(data, object_pairs_hook=_fields)
+        return data
 
-    scored = record("handoff.json")
-    later = record("sentinel-handoff.json")
+    def record(name):
+        return json.loads(artifact(name), object_pairs_hook=_fields)
+
+    scored = record("association-handoff.json")
+    later = record("sentinel-association-handoff.json")
     if not handoff(scored) or not handoff(later):
         raise ValueError("invalid supervisor handoff")
     if scored["nonce"] == later["nonce"]:
@@ -121,9 +148,45 @@ def replay(root, pins):
             or type(terminal["compositorExit"]) is not int or terminal["compositorExit"] != 0
             or terminal["sentinelPresentSha256"] != pins["sentinel-present.json"]):
         raise ValueError("sentinel lacks original clean runtime disposition")
+    if live:
+        for prefix, request, typed in (("", scored, present), ("sentinel-", later, sentinel)):
+            frame = tuple(typed["key"][name] for name in ("generation", "frame", "revision"))
+            if observation(artifact(prefix + "native-observer.bin"), request, frame, request["submitSha256"]) != typed:
+                raise ValueError("typed observation differs from the original native reply")
+        proof = record("association-live.json")
+        resources = {"playerJob": "player-job.json", "runtimeJob": "runtime-job.json",
+                     "runtimeAfter": "runtime-after.json", "observerModules": "observer-module-observations.json"}
+        if (type(proof) is not dict or set(proof) != {"brokerNonceSha256", "observer", "broker", "observerExeSha256", *resources}
+                or proof["brokerNonceSha256"] != scored["brokerNonceSha256"]
+                or not valid_hex(proof["observerExeSha256"], 64)
+                or any(not process(proof[k]) or proof[k] != scored[k] for k in ("broker", "observer"))
+                or any(proof[k] != pins.get(name) for k, name in resources.items())):
+            raise ValueError("live custody does not bind the original authenticated clients")
+        player_job, runtime_job = (record(resources[k]) for k in ("playerJob", "runtimeJob"))
+        for job in (player_job, runtime_job):
+            final = job["job_final"]
+            if (type(job["exit_code"]) is not int or job["exit_code"] != 0 or job["clean_pass"] is not True
+                    or job["drained_cleanly"] is not True or job["root_in_private_job"] is not True
+                    or any(job[k] is not False for k in ("timed_out", "terminated_on_timeout", "terminated_stragglers"))
+                    or type(final["active"]) is not int or final["active"] != 0
+                    or type(final["terminated"]) is not int or final["terminated"] != 0 or final["pids"] != []):
+                raise ValueError("live Job did not naturally drain")
+        if (player_job["root_pid"] != scored["scene"]["pid"]
+                or player_job["root_created_filetime"] != scored["scene"]["processCreated"]
+                or type(player_job["job_final"]["total"]) is not int or player_job["job_final"]["total"] < 2):
+            raise ValueError("live Scene/observer Job identity differs")
+        samples = record(resources["runtimeAfter"])["samples"]
+        if len(samples) != 2 or any(sample["owned"] != [] or sample["runtimeOrServices"] != [] for sample in samples):
+            raise ValueError("live terminal runtime scope is not empty")
+        modules = record(resources["observerModules"])
+        player_modules = record("player-module-observations.json")
+        if set(modules) != {"openvr_api.dll", "vrclient_x64.dll"} or any(
+            not valid_hex(modules[name].get("sha256"), 64) or modules[name] != player_modules.get(name) for name in modules
+        ):
+            raise ValueError("Background and Scene loaded different runtime images")
     return dict(associationReplayPassed=True, sentinelReplayPassed=True, queueCopyReplayPassed=True, scoredPresent=key["present"],
-                sentinelPresent=sentinel["key"]["present"], independentAssociation=False, consumerRetired=False,
-                appQueueCopyRetired=False, compositorRingOverwrittenAndMirrored=False, matrixQualified=False,
+                sentinelPresent=sentinel["key"]["present"], independentAssociation=live, consumerRetired=False,
+                appQueueCopyRetired=live, compositorRingOverwrittenAndMirrored=live, matrixQualified=live,
                 compositorResourceReleaseFence="notSupportedByStockOpenVR")
 
 
@@ -131,8 +194,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("pins", type=Path, help="Independently supplied receipt digests")
+    parser.add_argument("--live-replay", action="store_true", help="Require original native replies and live Job custody")
     args = parser.parse_args()
     try:
-        print(json.dumps(replay(args.root, json.loads(file_bytes(args.pins, 32768), object_pairs_hook=_fields))))
+        print(json.dumps(replay(args.root, json.loads(file_bytes(args.pins, 32768), object_pairs_hook=_fields), live=args.live_replay)))
     except (OSError, ValueError) as error:
         parser.error(str(error))
