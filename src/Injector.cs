@@ -264,6 +264,7 @@ public partial class Injector : BaseUnityPlugin
     HighDefinitionCameraPass highDefinition;
     SrpCoordinatorRuntimeHost srpCoordinator;
     NativeInputRuntimeHost nativeInputHost;
+    D3D12FoveatedVrsRuntimeHost openVrVrsHost;
     ulong submittedPairs;
     readonly SpectatorOutput spectator = new SpectatorOutput();
     BepInEx.Configuration.ConfigEntry<SpectatorEye> desktopEye;
@@ -342,6 +343,38 @@ public partial class Injector : BaseUnityPlugin
         {
             nativeInputHost.Shutdown(reason);
             nativeInputHost = null;
+        }
+    }
+
+    void InitializeOpenVrVrsHost()
+    {
+        if (openVrVrsHost != null || openXRRequested) return;
+        if (!D3D12FoveatedVrsBridge.IsEnvOptInEnabled()) return;
+        bool isD3D12 = SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D12;
+        // Managed OpenVR route does not yet expose a raw ID3D12Device*; pass honest
+        // prerequisites so D3D11 fails closed with non_d3d12_graphics_api and D3D12
+        // fails closed with missing_d3d12_device until a device provider is wired.
+        openVrVrsHost = D3D12FoveatedVrsRuntimeHost.TryStartForOpenVrRoute(
+            true,
+            isD3D12,
+            IntPtr.Zero,
+            2u, // Balanced
+            null,
+            msg => Logger.LogInfo(msg),
+            msg => Logger.LogWarning(msg));
+    }
+
+    void TickOpenVrVrsHost()
+    {
+        if (openVrVrsHost != null) openVrVrsHost.Tick();
+    }
+
+    void ShutdownOpenVrVrsHost(string reason)
+    {
+        if (openVrVrsHost == null) return;
+        if (openVrVrsHost.TryShutdown(reason) || !openVrVrsHost.Draining)
+        {
+            openVrVrsHost = null;
         }
     }
 
@@ -833,6 +866,7 @@ public partial class Injector : BaseUnityPlugin
             }
             InitializeSrpCoordinator();
             InitializeNativeInputHost();
+            InitializeOpenVrVrsHost();
             if(highDefinition!=null) highDefinition.CoordinatorHost=srpCoordinator;
             if(singleViewScript!=null)
             {
@@ -995,6 +1029,7 @@ public partial class Injector : BaseUnityPlugin
         TickRewiredSourceObservation();
         TickRewiredPairSourceObservation();
         TickNativeInputHost();
+        TickOpenVrVrsHost();
         Publish(cameraLost);
     }
 
@@ -2306,6 +2341,7 @@ public partial class Injector : BaseUnityPlugin
         CancelGamepadDiagnostic("vr_failure",true);
         CancelRewiredDiagnostic("vr_failure");
         ShutdownNativeInputHost("vr_failure");
+        ShutdownOpenVrVrsHost("vr_failure");
         try { BeginDrain(); } catch (Exception drainError) { Logger.LogError("Drain failed: "+drainError.Message); }
         Publish(true);
     }
@@ -2344,6 +2380,7 @@ public partial class Injector : BaseUnityPlugin
         // Awake already started the initial epoch. Never initialize OpenVR twice.
         if(!callbacks.Resume()) return;
         InitializeNativeInputHost();
+        InitializeOpenVrVrsHost();
         if(runtimeReady) StartCoroutine(EndFrames(callbacks.Epoch));
         Publish(true);
     }
@@ -2351,6 +2388,7 @@ public partial class Injector : BaseUnityPlugin
     void OnDisable()
     {
         if(openXRRequested) { StopOpenXR(); return; }
+        ShutdownOpenVrVrsHost("component_disabled");
         if(!callbacks.Suspend()) return;
         ReleasePacing();
         if(cameras!=null) cameras.Clear();
@@ -2379,6 +2417,7 @@ public partial class Injector : BaseUnityPlugin
     void StopOwnedWork()
     {
         if(openXRRequested) { StopOpenXR(); return; }
+        ShutdownOpenVrVrsHost("game_lifecycle_end");
         FlushFrameTimeBaseline(Stopwatch.GetTimestamp(), true);
         if(!callbacks.Stop()) return;
         ReleasePacing();

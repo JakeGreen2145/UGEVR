@@ -431,6 +431,40 @@ static class D3D12FoveatedVrsBridgeChecks
             "New TryStart succeeds cleanly once quiesced Draining host releases ownership");
         assert(recovered.TryShutdown(0UL, "recovered_cleanup") && recovered.Stopped,
             "Recovered host shuts down cleanly");
+
+        // 6. OpenVR route gate (TryStartForOpenVrRoute): 0 B disabled, D3D11 refusal,
+        //    D3D12 missing-device refusal, and D3D12 active + retryable shutdown.
+        int initBeforeOpenVr = fake.InitCalls;
+        long openVrDisabledBefore = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 200; i++)
+        {
+            if (D3D12FoveatedVrsRuntimeHost.TryStartForOpenVrRoute(false, true, new IntPtr(0x1111), 2u, fake, logInfo, logWarning) != null)
+                throw new Exception("Disabled OpenVR VRS route must return null");
+        }
+        long openVrDisabledAlloc = GC.GetTotalAllocatedBytes(true) - openVrDisabledBefore;
+        assert(openVrDisabledAlloc == 0L && fake.InitCalls == initBeforeOpenVr,
+            "Disabled TryStartForOpenVrRoute allocates 0 B and makes zero native calls (got " + openVrDisabledAlloc + ")");
+
+        assert(D3D12FoveatedVrsRuntimeHost.TryStartForOpenVrRoute(true, false, new IntPtr(0x1111), 2u, fake, logInfo, logWarning) == null &&
+            warnings[warnings.Count - 1].Contains("reason=non_d3d12_graphics_api") &&
+            fake.InitCalls == initBeforeOpenVr,
+            "OpenVR D3D11 route refuses VRS with non_d3d12_graphics_api diagnostic and zero native calls");
+
+        assert(D3D12FoveatedVrsRuntimeHost.TryStartForOpenVrRoute(true, true, IntPtr.Zero, 2u, fake, logInfo, logWarning) == null &&
+            warnings[warnings.Count - 1].Contains("reason=missing_d3d12_device") &&
+            fake.InitCalls == initBeforeOpenVr,
+            "OpenVR D3D12 route without device pointer refuses VRS cleanly");
+
+        var openVrHost = D3D12FoveatedVrsRuntimeHost.TryStartForOpenVrRoute(true, true, new IntPtr(0x1111), 2u, fake, logInfo, logWarning);
+        assert(openVrHost != null && openVrHost.Active && !openVrHost.Draining,
+            "OpenVR D3D12 route with valid device starts active VRS host");
+        fake.InFlight = 1UL;
+        fake.ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusInFlightWork;
+        assert(!openVrHost.TryShutdown("component_disabled") && openVrHost.Draining && !openVrHost.Stopped,
+            "OpenVR VRS host preserves Draining across failed OnDisable shutdown");
+        fake.ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusOk;
+        assert(openVrHost.TryShutdown("game_lifecycle_end") && !openVrHost.Draining && openVrHost.Stopped,
+            "OpenVR VRS host retry succeeds on OnDestroy/StopOwnedWork");
     }
 
     private static void VerifyRealVrsDllExports(Action<bool, string> assert)
