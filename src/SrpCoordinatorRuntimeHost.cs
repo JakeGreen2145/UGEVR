@@ -17,6 +17,7 @@ namespace Ugevr
         public const string EnvEnableMsaaGuard = "UGEVR_SRP_MSAA_GUARD";
         public const string EnvEnableSpiProbe = "UGEVR_SRP_SPI_PROBE";
         public const string EnvEnableTelemetry = "UGEVR_SRP_TELEMETRY";
+        public const string EnvEnablePostFxGuard = "UGEVR_SRP_POSTFX_GUARD";
 
         public readonly bool Enabled;
         public readonly bool NeutralizePostFx;
@@ -29,6 +30,7 @@ namespace Ugevr
         public readonly bool EnableMsaaAndHdrGuard;
         public readonly bool EnableSinglePassStereoProbe;
         public readonly bool EnableDiagnosticTelemetry;
+        public readonly bool EnablePostFxSafetyGuard;
 
         public SrpCoordinatorConfig(
             bool enabled,
@@ -39,7 +41,8 @@ namespace Ugevr
             bool enableOverlayStackStereo = false,
             bool enableMsaaAndHdrGuard = false,
             bool enableSinglePassStereoProbe = false,
-            bool enableDiagnosticTelemetry = false)
+            bool enableDiagnosticTelemetry = false,
+            bool enablePostFxSafetyGuard = false)
         {
             Enabled = enabled;
             NeutralizePostFx = enabled && neutralizePostFx;
@@ -50,6 +53,7 @@ namespace Ugevr
             EnableMsaaAndHdrGuard = enabled && enableMsaaAndHdrGuard;
             EnableSinglePassStereoProbe = enabled && enableSinglePassStereoProbe;
             EnableDiagnosticTelemetry = enabled && enableDiagnosticTelemetry;
+            EnablePostFxSafetyGuard = enabled && enablePostFxSafetyGuard;
         }
 
         public static SrpCoordinatorConfig Disabled => new SrpCoordinatorConfig(false, false, false, false, false, false, false, false, false);
@@ -64,7 +68,8 @@ namespace Ugevr
             bool configEnableOverlayStackStereo = false,
             bool configEnableMsaaAndHdrGuard = false,
             bool configEnableSinglePassStereoProbe = false,
-            bool configEnableDiagnosticTelemetry = false)
+            bool configEnableDiagnosticTelemetry = false,
+            bool configEnablePostFxSafetyGuard = false)
         {
             Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
             bool enabled = ParseEnvOverride(env(EnvEnableCoordinator), configEnabled);
@@ -83,7 +88,8 @@ namespace Ugevr
             bool msaaGuard = ParseEnvOverride(env(EnvEnableMsaaGuard), configEnableMsaaAndHdrGuard);
             bool spiProbe = ParseEnvOverride(env(EnvEnableSpiProbe), configEnableSinglePassStereoProbe);
             bool telemetry = ParseEnvOverride(env(EnvEnableTelemetry), configEnableDiagnosticTelemetry);
-            return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse, lockDynamicRes, overlayStereo, msaaGuard, spiProbe, telemetry);
+            bool postFxSafety = ParseEnvOverride(env(EnvEnablePostFxGuard), configEnablePostFxSafetyGuard);
+            return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse, lockDynamicRes, overlayStereo, msaaGuard, spiProbe, telemetry, postFxSafety);
         }
 
         static bool ParseEnvOverride(string raw, bool fallback)
@@ -310,6 +316,7 @@ namespace Ugevr
         readonly SrpSinglePassStereoCapabilityDetector singlePassStereoDetector;
         readonly SrpStereoDiagnosticTelemetryExporter telemetryExporter;
         readonly bool ownsTelemetryExporter;
+        readonly SrpPostFxStereoSafetyGuard postFxSafetyGuard;
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
         readonly SrpEyeTargetParityValidator eyeTargetParityValidator = new SrpEyeTargetParityValidator();
         readonly SrpCameraStackClassifier cameraStackClassifier;
@@ -343,6 +350,7 @@ namespace Ugevr
         Camera activeEyeCamera;
         SrpMsaaAndHdrCheckResult lastMsaaHdrResult;
         SrpSinglePassCapabilitySnapshot lastStereoCapabilitySnapshot;
+        SrpPostFxStereoSafetyGuard.StereoPostFxScope activePostFxSafetyScope;
         int scannedCameraId;
         int scannedPipelineChangeCount;
         bool hasScannedCamera;
@@ -421,6 +429,16 @@ namespace Ugevr
         public SrpStereoCapabilityFlags LastStereoCapabilityFlags =>
             singlePassStereoDetector != null ? lastStereoCapabilitySnapshot.Flags : SrpStereoCapabilityFlags.None;
         public SrpStereoDiagnosticTelemetryExporter TelemetryExporter => telemetryExporter;
+        public SrpPostFxStereoSafetyGuard PostFxSafetyGuard => postFxSafetyGuard;
+        public bool HasActivePostFxSafetyScope =>
+            Active &&
+            config.EnablePostFxSafetyGuard &&
+            postFxSafetyGuard != null &&
+            postFxSafetyGuard.IsInScope;
+        public long PostFxScopesApplied =>
+            postFxSafetyGuard != null ? postFxSafetyGuard.ReadDiagnostics().ScopesApplied : 0L;
+        public long PostFxRollbackFailures =>
+            postFxSafetyGuard != null ? postFxSafetyGuard.ReadDiagnostics().RollbackFailures : 0L;
         public SrpLightFingerprintProvider LightFingerprintProvider => lightFingerprintProvider;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => hostShadowMapHandoff;
         public ISrpShadowPassSuppressor ShadowPassSuppressor => hostShadowPassSuppressor;
@@ -563,7 +581,10 @@ namespace Ugevr
             var telemetry = config.EnableDiagnosticTelemetry
                 ? SrpStereoDiagnosticTelemetryExporter.CreateForUnity(new SrpTelemetryExporterConfig(true), logInfo)
                 : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, stackClassifier, dynResGuard, overlayStereo, msaaHdrGuard, spiDetector, telemetry, telemetry != null, logWarning, logInfo, checkpointIntervalPairs);
+            var postFxSafety = config.EnablePostFxSafetyGuard
+                ? SrpPostFxStereoSafetyGuard.CreateForUnity(new SrpPostFxSafetyGuardConfig(true))
+                : null;
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, stackClassifier, dynResGuard, overlayStereo, msaaHdrGuard, spiDetector, telemetry, telemetry != null, postFxSafety, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -585,7 +606,8 @@ namespace Ugevr
             SrpOverlayStackStereoCoordinator overlayStackStereoCoordinator = null,
             SrpMsaaAndHdrTargetGuard msaaAndHdrTargetGuard = null,
             SrpSinglePassStereoCapabilityDetector singlePassStereoDetector = null,
-            SrpStereoDiagnosticTelemetryExporter telemetryExporter = null)
+            SrpStereoDiagnosticTelemetryExporter telemetryExporter = null,
+            SrpPostFxStereoSafetyGuard postFxSafetyGuard = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = new SrpDispatchChokepoint(targets);
@@ -606,7 +628,10 @@ namespace Ugevr
                 ? (telemetryExporter ?? SrpStereoDiagnosticTelemetryExporter.CreateForUnity(new SrpTelemetryExporterConfig(true), logInfo))
                 : null;
             bool ownsTelemetry = config.EnableDiagnosticTelemetry && telemetryExporter == null && resolvedTelemetry != null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, resolvedClassifier, resolvedDynResGuard, resolvedOverlayStereo, resolvedMsaaHdrGuard, resolvedSpiDetector, resolvedTelemetry, ownsTelemetry, logWarning, logInfo, checkpointIntervalPairs);
+            var resolvedPostFxSafety = config.EnablePostFxSafetyGuard
+                ? (postFxSafetyGuard ?? SrpPostFxStereoSafetyGuard.CreateForUnity(new SrpPostFxSafetyGuardConfig(true)))
+                : null;
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, resolvedClassifier, resolvedDynResGuard, resolvedOverlayStereo, resolvedMsaaHdrGuard, resolvedSpiDetector, resolvedTelemetry, ownsTelemetry, resolvedPostFxSafety, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         SrpCoordinatorRuntimeHost(
@@ -629,6 +654,7 @@ namespace Ugevr
             SrpSinglePassStereoCapabilityDetector singlePassStereoDetector,
             SrpStereoDiagnosticTelemetryExporter telemetryExporter,
             bool ownsTelemetryExporter,
+            SrpPostFxStereoSafetyGuard postFxSafetyGuard,
             Action<string> logWarning,
             Action<string> logInfo,
             int checkpointIntervalPairs)
@@ -662,6 +688,8 @@ namespace Ugevr
             // Strictly opt-in: ignore diagnostic telemetry exporter unless EnableDiagnosticTelemetry is enabled.
             this.telemetryExporter = config.EnableDiagnosticTelemetry ? telemetryExporter : null;
             this.ownsTelemetryExporter = this.telemetryExporter != null && ownsTelemetryExporter;
+            // Strictly opt-in: ignore Post-FX stereo safety guard unless EnablePostFxSafetyGuard is enabled.
+            this.postFxSafetyGuard = config.EnablePostFxSafetyGuard ? postFxSafetyGuard : null;
             this.logWarning = logWarning;
             this.logInfo = logInfo;
             this.checkpointIntervalPairs = checkpointIntervalPairs > 0 ? checkpointIntervalPairs : 120;
@@ -1095,7 +1123,78 @@ namespace Ugevr
                 LastMsaaHdrStatus,
                 LastMsaaHdrFlags,
                 LastStereoCapability,
-                LastStereoCapabilityFlags);
+                LastStereoCapabilityFlags,
+                PostFxScopesApplied,
+                PostFxRollbackFailures);
+        }
+
+        // Begins a reversible per-eye Post-FX stereo safety scope bound strictly to the active
+        // EyeLease and activeEyeCamera. Refuses mismatched camera or inactive eye before any mutation,
+        // revalidates the eye lease generation after setup (immediately disposing the scope if a
+        // reentrant getter/setter disposed the host or ended the eye), and ties transactional
+        // restoration into EndEye(), EndPair(), TripFault(), and Dispose().
+        public bool TryBeginEyePostFxSafetyScope(Camera eyeCamera, object[] components, int count)
+        {
+            if (!Active || !eyeLeaseActive || postFxSafetyGuard == null ||
+                activePostFxSafetyScope.Active || !ReferenceEquals(eyeCamera, activeEyeCamera))
+                return false;
+
+            long expectedEyeGen = eyeLeaseGeneration;
+            try
+            {
+                var scope = postFxSafetyGuard.BeginScope(components, count);
+                if (!scope.Active)
+                    return false;
+
+                // Revalidate that the exact same eye lease is still active after component
+                // getters/setters ran. A reentrant callback may have disposed the host, faulted,
+                // or ended/rotated the eye lease before this method stored activePostFxSafetyScope.
+                if (!Active || !eyeLeaseActive || eyeLeaseGeneration != expectedEyeGen ||
+                    !ReferenceEquals(eyeCamera, activeEyeCamera) || activePostFxSafetyScope.Active)
+                {
+                    try
+                    {
+                        scope.Dispose();
+                    }
+                    catch (Exception rollbackEx)
+                    {
+                        ++rollbackCount;
+                        if (disposed || faulted)
+                        {
+                            LastFaultException = LastFaultException != null
+                                ? new SrpPostFxSafetyRollbackException(LastFaultException, rollbackEx)
+                                : rollbackEx;
+                            if (string.IsNullOrEmpty(LastFaultMessage))
+                                LastFaultMessage = "BeginEyePostFxSafetyReentrantRestore: " + rollbackEx.Message;
+                        }
+                        else
+                        {
+                            TripFault("BeginEyePostFxSafetyReentrantRestore", rollbackEx);
+                        }
+                    }
+                    return false;
+                }
+
+                activePostFxSafetyScope = scope;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                ++rollbackCount;
+                if (disposed || faulted)
+                {
+                    LastFaultException = LastFaultException != null
+                        ? new SrpPostFxSafetyRollbackException(LastFaultException, ex)
+                        : ex;
+                    if (string.IsNullOrEmpty(LastFaultMessage))
+                        LastFaultMessage = "BeginEyePostFxSafety: " + ex.Message;
+                }
+                else
+                {
+                    TripFault("BeginEyePostFxSafety", ex);
+                }
+                return false;
+            }
         }
 
         // Begins a reversible per-eye overlay-stack stereo pose/projection scope within the active
@@ -1263,6 +1362,9 @@ namespace Ugevr
                 catch (Exception ex) { TripFault("EndEyeShadowRestore", ex); }
                 try { scope.Dispose(); }
                 catch (Exception ex) { TripFault("EndEye", ex); }
+                var postFxSafetyEx = TryReleaseActivePostFxSafetyScope();
+                if (postFxSafetyEx != null)
+                    TripFault("EndEyePostFxSafetyRestore", postFxSafetyEx);
                 var overlayEx = TryReleaseActiveOverlayStereoScope();
                 if (overlayEx != null)
                     TripFault("EndEyeOverlayStereoRestore", overlayEx);
@@ -1287,6 +1389,14 @@ namespace Ugevr
             lastCommittedCullToken = 0UL;
             lastMsaaHdrResult = default(SrpMsaaAndHdrCheckResult);
             lastStereoCapabilitySnapshot = default(SrpSinglePassCapabilitySnapshot);
+            var postFxSafetyEx = TryReleaseActivePostFxSafetyScope();
+            if (postFxSafetyEx != null)
+            {
+                LastFaultException = LastFaultException != null
+                    ? new SrpPostFxSafetyRollbackException(LastFaultException, postFxSafetyEx)
+                    : postFxSafetyEx;
+                LastFaultMessage = "DisposePostFxSafetyRestore: " + LastFaultException.Message;
+            }
             var overlayEx = TryReleaseActiveOverlayStereoScope();
             if (overlayEx != null)
             {
@@ -1372,6 +1482,7 @@ namespace Ugevr
             eyeLeaseActive = false;
             activeEyeCamera = null;
             lastCommittedCullToken = 0UL;
+            var postFxSafetyEx = TryReleaseActivePostFxSafetyScope();
             var overlayEx = TryReleaseActiveOverlayStereoScope();
             var dynResEx = TryReleaseActiveDynamicResolutionScope();
             ReleaseActiveCullCapture();
@@ -1390,6 +1501,8 @@ namespace Ugevr
             catch (Exception ex)
             {
                 Exception wrapped = ex;
+                if (postFxSafetyEx != null)
+                    wrapped = new SrpPostFxSafetyRollbackException(wrapped, postFxSafetyEx);
                 if (overlayEx != null)
                     wrapped = new SrpOverlayStereoRollbackException(wrapped, overlayEx);
                 if (dynResEx != null)
@@ -1398,6 +1511,16 @@ namespace Ugevr
                 return;
             }
             if (disposed) return;
+            if (postFxSafetyEx != null)
+            {
+                Exception wrapped = postFxSafetyEx;
+                if (overlayEx != null)
+                    wrapped = new SrpOverlayStereoRollbackException(wrapped, overlayEx);
+                if (dynResEx != null)
+                    wrapped = new SrpDynamicResolutionRollbackException(wrapped, dynResEx);
+                TripFault("EndPairPostFxSafetyRestore", wrapped);
+                return;
+            }
             if (overlayEx != null)
             {
                 TripFault(
@@ -1407,6 +1530,22 @@ namespace Ugevr
             }
             if (dynResEx != null)
                 TripFault("EndPairDynamicResolutionRestore", dynResEx);
+        }
+
+        Exception TryReleaseActivePostFxSafetyScope()
+        {
+            if (!activePostFxSafetyScope.Active) return null;
+            var scope = activePostFxSafetyScope;
+            activePostFxSafetyScope = default(SrpPostFxStereoSafetyGuard.StereoPostFxScope);
+            try
+            {
+                scope.Dispose();
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return ex;
+            }
         }
 
         Exception TryReleaseActiveOverlayStereoScope()
@@ -1706,9 +1845,12 @@ namespace Ugevr
             lastCommittedCullToken = 0UL;
             lastMsaaHdrResult = default(SrpMsaaAndHdrCheckResult);
             lastStereoCapabilitySnapshot = default(SrpSinglePassCapabilitySnapshot);
+            var postFxSafetyRollbackEx = TryReleaseActivePostFxSafetyScope();
             var overlayRollbackEx = TryReleaseActiveOverlayStereoScope();
             var dynResRollbackEx = TryReleaseActiveDynamicResolutionScope();
             Exception effectiveEx = ex;
+            if (postFxSafetyRollbackEx != null)
+                effectiveEx = effectiveEx != null ? new SrpPostFxSafetyRollbackException(effectiveEx, postFxSafetyRollbackEx) : postFxSafetyRollbackEx;
             if (overlayRollbackEx != null)
                 effectiveEx = effectiveEx != null ? new SrpOverlayStereoRollbackException(effectiveEx, overlayRollbackEx) : overlayRollbackEx;
             if (dynResRollbackEx != null)
