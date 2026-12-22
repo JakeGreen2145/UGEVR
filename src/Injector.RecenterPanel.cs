@@ -163,6 +163,7 @@ public partial class Injector
     void OnApplicationFocus(bool focused)
     {
         if (focused) return;
+        ReleaseFirewatchPanelInput();
         panelMenu?.Disarm();
         panelAimHandoff?.Disarm();
         if (panelReader != null) ResetPanel();

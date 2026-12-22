@@ -12,6 +12,7 @@ namespace Ugevr
         public ETrackedControllerRole Role;
         public string Identity,Model,Signature;
         public ulong Pressed;
+        public RigidPose Aim;
         public double X,Y,Trigger;
     }
     public struct RewiredPairSample
@@ -36,9 +37,9 @@ namespace Ugevr
         public const double MaximumQuerySeconds=.25;
         public static RewiredPairSample ReadSafely(CVRSystem system)
         {return ReadSafely(system,delegate {return Stopwatch.GetTimestamp()/(double)Stopwatch.Frequency;});}
-        public static RewiredPairSample ReadSafely(CVRSystem system,Func<double> clock,string profile=PublicOwnedRewiredInput.FiveChannelProfile)
+        public static RewiredPairSample ReadSafely(CVRSystem system,Func<double> clock,string profile=PublicOwnedRewiredInput.FiveChannelProfile,bool includeAim=false)
         {
-            try {return Read(system,clock,profile);}
+            try {return Read(system,clock,profile,includeAim);}
             catch(Exception error) {return new RewiredPairSample {UnavailableReason="paired_reader_exception:"+error.GetType().FullName};}
         }
         static readonly uint ControllerStateSize=(uint)Marshal.SizeOf(typeof(VRControllerState_t));
@@ -82,13 +83,14 @@ namespace Ugevr
             hand.Identity=serial;hand.Model=model;hand.Signature=metadata?(declared?DeclaredSignature:Signature):null;
             return a && b && MatchesProfile(profile,hand);
         }
-        static bool Joint(CVRSystem system,ref RewiredHandSample hand)
+        static bool Joint(CVRSystem system,ref RewiredHandSample hand,bool includeAim)
         {
             var state=new VRControllerState_t();var pose=new TrackedDevicePose_t();
             if(!system.GetControllerStateWithPose(ETrackingUniverseOrigin.TrackingUniverseStanding,hand.Index,ref state,ControllerStateSize,ref pose) || !pose.bDeviceIsConnected || !pose.bPoseIsValid) return false;
             if(!FiniteMatrix(pose.mDeviceToAbsoluteTracking)) return false;
             if(!Finite(state.rAxis0.x) || !Finite(state.rAxis0.y) || Math.Abs(state.rAxis0.x)>1 || Math.Abs(state.rAxis0.y)>1) return false;
             if(hand.Role==ETrackedControllerRole.RightHand && (!Finite(state.rAxis1.x) || state.rAxis1.x<0 || state.rAxis1.x>1)) return false;
+            if(includeAim && pose.eTrackingResult==ETrackingResult.Running_OK) hand.Aim=StereoOptics.Pose(pose.mDeviceToAbsoluteTracking);
             hand.Packet=state.unPacketNum;hand.Pressed=state.ulButtonPressed;hand.X=state.rAxis0.x;hand.Y=state.rAxis0.y;hand.Trigger=hand.Role==ETrackedControllerRole.RightHand?state.rAxis1.x:0;return true;
         }
         static bool Repeat(CVRSystem system,RewiredHandSample expected,string profile)
@@ -96,7 +98,7 @@ namespace Ugevr
             if(!Context(system,expected.Role,expected.Index)) return false;
             var fresh=expected;return Properties(system,ref fresh,profile) && fresh.Identity==expected.Identity && fresh.Model==expected.Model && fresh.Signature==expected.Signature && Context(system,expected.Role,expected.Index);
         }
-        public static RewiredPairSample Read(CVRSystem system,Func<double> clock,string profile=PublicOwnedRewiredInput.FiveChannelProfile)
+        public static RewiredPairSample Read(CVRSystem system,Func<double> clock,string profile=PublicOwnedRewiredInput.FiveChannelProfile,bool includeAim=false)
         {
             var pair=new RewiredPairSample {UnavailableReason="runtime_unavailable"};if(system==null || clock==null) return pair;
             double started=clock();pair.UnavailableReason="query_clock_invalid";if(!Finite(started)) return pair;
@@ -108,7 +110,7 @@ namespace Ugevr
             if(!Context(system,l.Role,l.Index) || !Context(system,r.Role,r.Index)) return pair;
             // Valid roles may poll once to prime emulated application properties. The
             // failed initial bracket still refuses this read, even after successful polls.
-            pair.UnavailableReason="joint_pair_unavailable";if(!Joint(system,ref l) || !Joint(system,ref r)) return pair;
+            pair.UnavailableReason="joint_pair_unavailable";if(!Joint(system,ref l,includeAim) || !Joint(system,ref r,includeAim)) return pair;
             pair.UnavailableReason="initial_pair_properties_unavailable";if(!leftProperties || !rightProperties) return pair;
             pair.UnavailableReason="pair_identity_ambiguous";if(l.Identity==r.Identity) return pair;
             pair.UnavailableReason="post_pair_properties_changed";if(!Repeat(system,l,profile) || !Repeat(system,r,profile)) return pair;

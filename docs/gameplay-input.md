@@ -4,6 +4,12 @@ The [test game presets](session-controller.md#test-game-presets) select paired i
 
 Set `GameplayInputProfile` under `[Input]` in the game’s `BepInEx/config/dev.codex.unityvrinjector.cfg` before starting a controller-owned session. The default `none` leaves the existing timed diagnostics unchanged. Select one exact mapping. Keep `AllowOpenVrGamepadDiagnostic`, `AllowRewiredInputDiagnostic` and `AllowEngineInputExperiment` off. A conflicting input diagnostic or unknown gameplay profile refuses the paired route. Image capture is optional.
 
+## Firewatch Quick Settings
+
+Set `EnableFirewatchQuickSettings = true` under `[Input]` for a controller-owned Firewatch game-preset session with a bound profile store. The Built-in OpenVR route reserves the right stick click on the admitted Rewired pair. Click the stick to open or close the panel, then aim and use the right trigger to select. The owned Rewired feed stays neutral while the panel is open and until both hands return to neutral after closing. Focus or input ownership loss closes the panel and releases the feed through its normal teardown.
+
+Quick Settings uses the same controller review, apply, and save requests as the controlled fixture. Closing the panel leaves acknowledged live changes active for the session. Save persists acknowledged values explicitly. Review and Apply can restore the saved live values, subject to the existing mixed-plan refusal. Physical controller interaction in the retail title still requires verification.
+
 ## Camera changes during gameplay
 
 The Mono injector reselects a desktop camera for each stereo pair. It drops a selection when the active scene changes, the selected scene unloads, or the camera becomes unavailable or moves between scenes. A late render acknowledgment still counts toward the native submit total. It cannot reopen gameplay input for a replacement camera, even when Unity recycles the instance ID. A switch between two live cameras preserves an existing feed and resets the settling period for new admission.

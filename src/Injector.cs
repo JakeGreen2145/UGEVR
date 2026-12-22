@@ -738,6 +738,10 @@ public partial class Injector : BaseUnityPlugin
             string gameName=session.Available?Environment.GetEnvironmentVariable(GamePreset.EnvironmentKey):null;
             GamePreset game=String.IsNullOrEmpty(gameName)?null:GamePreset.Parse(gameName);
             var compatibility=game==null?null:new GameCompatibility(game);
+            if(game!=null && game.Firewatch && session.QuickProfiles!=null &&
+                Config.Bind("Input","EnableFirewatchQuickSettings",false,
+                    "Allow the owned Firewatch VR input route to open Quick Settings with right stick click and select with right trigger.").Value)
+                firewatchPanelReservation=ReserveFirewatchPanelInput;
             if(game!=null)
             {
                 if(allowGamepad || allowRewired || allowEngineInputExperiment)
@@ -1464,11 +1468,13 @@ public partial class Injector : BaseUnityPlugin
         var source=new RewiredPairSample();ulong sourceGeneration=generation;
         if(enabled && Application.isFocused && !rewiredFiveDiagnostic.Complete)
         {
-            source=OpenVrRewiredPairReader.ReadSafely(system,InputClock,rewiredDiagnosticProfile);
+            source=OpenVrRewiredPairReader.ReadSafely(system,InputClock,rewiredDiagnosticProfile,firewatchPanelReservation!=null);
             if(sourceGeneration!=generation) {source.Available=false;source.UnavailableReason="runtime_generation_changed_during_pair_read";}
         }
         bool wasActive=rewiredFiveDiagnostic.Started;
-        double now=InputClock();rewiredFiveDiagnostic.Tick(enabled,Application.isFocused,generation,source,now);
+        double now=InputClock();
+        rewiredFiveDiagnostic.Tick(enabled,Application.isFocused,generation,source,now,firewatchPanelReservation);
+        if(firewatchPanelBinding!=null && !rewiredFiveDiagnostic.Started) ReleaseFirewatchPanelInput();
         if(wasActive && rewiredFiveDiagnostic.Complete) nextRewiredReport=0;
         if(now<nextRewiredReport) return;nextRewiredReport=now+1;
         Logger.LogInfo("REWIRED_DIAGNOSTIC profile="+rewiredDiagnosticProfile+" channelCount="+rewiredFiveDiagnostic.ChannelCount+" status="+rewiredFiveDiagnostic.Status+" resumeCount="+rewiredFiveDiagnostic.ResumeCount+" reason="+rewiredFiveDiagnostic.Reason+" neutralReads="+rewiredFiveDiagnostic.NeutralReads+" requiredNeutralReads=3 addAttempts="+rewiredFiveDiagnostic.AddAttempts+" publicUpdateFeedsReturned="+rewiredFiveDiagnostic.AppliedUpdates+" removeAttempts="+rewiredFiveDiagnostic.RemoveAttempts+" cleanup="+rewiredFiveDiagnostic.CleanupStatus+" "+(rewiredFiveDiagnostic.Failure==null?"failureStage=none":rewiredFiveDiagnostic.Failure.ToLog())+(rewiredFiveDiagnostic.CleanupFailure==null?"":" "+rewiredFiveDiagnostic.CleanupFailure.ToCleanupLog())+" expiryRecovery="+rewiredFiveDiagnostic.ExpiryRecovery+rewiredFiveDiagnostic.CallbackTiming()+" gameConsumption=unknown");
