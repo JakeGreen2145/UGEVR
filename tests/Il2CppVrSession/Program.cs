@@ -72,6 +72,11 @@ namespace Ugevr.Il2CppVrSessionTests
         static bool s_bootstrapCallbackInvoked;
         static bool s_bootstrapCallbackSawBusyShutdown;
         static bool s_bootstrapCallbackSawPendingDispose;
+        static bool s_bootstrapStartupCallbackInvoked;
+        static bool s_bootstrapStartupCallbackSawBusyStart;
+        static bool s_bootstrapStartupCallbackSawPendingDispose;
+        static Il2CppVrBootstrapOptions s_bootstrapStartupCallbackOptions;
+        static Il2CppVrSessionInitRequest s_bootstrapStartupCallbackInitReq;
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         static int FallbackCameraRenderCallback(IntPtr user, IntPtr camera)
@@ -130,6 +135,23 @@ namespace Ugevr.Il2CppVrSessionTests
                 // must defer without waiting (zero deadlock!) so Shutdown()/Dispose() can complete cleanup.
                 boot.Dispose();
                 s_bootstrapCallbackSawPendingDispose = boot.IsDisposePending && !boot.IsDisposed;
+            }
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        static void BootstrapStartupReentrantDisposeCallback()
+        {
+            if (s_bootstrapStartupCallbackInvoked) return;
+            s_bootstrapStartupCallbackInvoked = true;
+            Il2CppVrRuntimeBootstrap boot = s_activeCallbackBootstrap;
+            if (boot != null)
+            {
+                s_bootstrapStartupCallbackSawBusyStart =
+                    (boot.TryStart(in s_bootstrapStartupCallbackOptions, in s_bootstrapStartupCallbackInitReq, out _) == Il2CppVrBootstrapStatus.Busy);
+                // Reentering Dispose() synchronously during TryStart() must defer without deadlocking
+                // AND cause TryStart() to tear down cleanly and return Disposed (never Ok!).
+                boot.Dispose();
+                s_bootstrapStartupCallbackSawPendingDispose = boot.IsDisposePending && !boot.IsDisposed;
             }
         }
 
@@ -1155,6 +1177,61 @@ namespace Ugevr.Il2CppVrSessionTests
                     Require(boot.IsDisposed && !boot.RetainedNativeLibraryOnDispose && boot.Orchestrator == null &&
                             depthMock.ActiveGcHandles() == 0u,
                         $"{label}: bootstrap Dispose with reentrant Dispose callback must complete full cleanup");
+                }
+
+                // 8. Reentrant Dispose() from a synchronous startup callback during bootstrap.TryStart():
+                //    must defer without deadlocking, resolve disposal BEFORE returning, return Disposed (never Ok!),
+                //    and unload all 5 native DLLs cleanly (verified by Directory.Delete).
+                stereoMock.ResetAll(0u);
+                ciMock.ResetAll(0u);
+                rigMock.ResetState(0u);
+                sceneMock.ResetState(0u);
+                depthMock.ResetState(0u);
+                string tempStartDisposeDir = Path.Combine(pluginDir, "boot-start-dispose-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(tempStartDisposeDir);
+                try
+                {
+                    File.Copy(stereoDll, Path.Combine(tempStartDisposeDir, Il2CppVrRuntimeBootstrap.StereoDllFileName));
+                    File.Copy(canvasInputDll, Path.Combine(tempStartDisposeDir, Il2CppVrRuntimeBootstrap.CanvasInputDllFileName));
+                    File.Copy(cameraRigDll, Path.Combine(tempStartDisposeDir, Il2CppVrRuntimeBootstrap.CameraRigDllFileName));
+                    File.Copy(sceneDiscoveryDll, Path.Combine(tempStartDisposeDir, Il2CppVrRuntimeBootstrap.SceneDiscoveryDllFileName));
+                    File.Copy(depthTextureDll, Path.Combine(tempStartDisposeDir, Il2CppVrRuntimeBootstrap.DepthTextureDllFileName));
+
+                    Il2CppVrBootstrapOptions startOpts = new Il2CppVrBootstrapOptions
+                    {
+                        PluginDirectory = tempStartDisposeDir,
+                        EnableStereo = true,
+                        EnableCanvasInput = true,
+                        EnableCameraRig = true,
+                        EnableSceneDiscovery = true,
+                        EnableDepthTexture = true,
+                    };
+                    var boot = new Il2CppVrRuntimeBootstrap();
+                    s_activeCallbackBootstrap = boot;
+                    s_bootstrapStartupCallbackInvoked = false;
+                    s_bootstrapStartupCallbackSawBusyStart = false;
+                    s_bootstrapStartupCallbackSawPendingDispose = false;
+                    s_bootstrapStartupCallbackOptions = startOpts;
+                    s_bootstrapStartupCallbackInitReq = initReq;
+                    delegate* unmanaged[Cdecl]<void> startDisposeHook = &BootstrapStartupReentrantDisposeCallback;
+                    depthMock.SetReentrancyHook((IntPtr)startDisposeHook);
+
+                    Il2CppVrBootstrapStatus startSt = boot.TryStart(in startOpts, in initReq, out Il2CppVrBootstrapStartResult startRes);
+                    depthMock.SetReentrancyHook(IntPtr.Zero);
+                    s_activeCallbackBootstrap = null;
+
+                    Require(startSt == Il2CppVrBootstrapStatus.Disposed && startRes.Status == Il2CppVrBootstrapStatus.Disposed,
+                        $"{label}: TryStart with reentrant Dispose callback must return Disposed (never Ok)");
+                    Require(s_bootstrapStartupCallbackInvoked && s_bootstrapStartupCallbackSawBusyStart &&
+                            s_bootstrapStartupCallbackSawPendingDispose,
+                        $"{label}: TryStart callback must observe Busy + deferred DisposePending without deadlocking");
+                    Require(boot.IsDisposed && !boot.IsStarted && boot.Orchestrator == null &&
+                            !boot.RetainedNativeLibraryOnDispose && depthMock.ActiveGcHandles() == 0u,
+                        $"{label}: TryStart with reentrant Dispose callback must finish disposal cleanly");
+                }
+                finally
+                {
+                    Directory.Delete(tempStartDisposeDir, recursive: true);
                 }
             }
             finally

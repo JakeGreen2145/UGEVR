@@ -242,6 +242,7 @@ namespace Ugevr.Il2Cpp
             Il2CppVrSessionOrchestrator createdOrch = null;
             Il2CppVrBootstrapStatus finalStatus = Il2CppVrBootstrapStatus.InitializeFailed;
             Il2CppVrSubsystemMask failedSubsys = Il2CppVrSubsystemMask.None;
+            bool committed = false;
 
             try
             {
@@ -372,32 +373,56 @@ namespace Ugevr.Il2Cpp
                     return finalStatus;
                 }
 
-                finalStatus = Il2CppVrBootstrapStatus.Ok;
-                result.Status = Il2CppVrBootstrapStatus.Ok;
-                return Il2CppVrBootstrapStatus.Ok;
-            }
-            finally
-            {
-                bool shouldAutoDisposeAfterStart = false;
+                // Commit startup atomically only if disposal was NOT requested while TryStart() ran.
                 lock (bootstrapLock)
                 {
-                    lastStatus = finalStatus;
-                    lastFailedSubsystem = failedSubsys;
-                    if (finalStatus == Il2CppVrBootstrapStatus.Ok && createdOrch != null)
+                    if (!disposePending)
                     {
                         activeOrchestrator = createdOrch;
                         started = true;
                         ownerManagedThreadId = callerTid;
                         enabledSubsystems = requestedMask;
                         successfulStarts++;
-                        shouldAutoDisposeAfterStart = disposePending;
+                        lastStatus = Il2CppVrBootstrapStatus.Ok;
+                        lastFailedSubsystem = Il2CppVrSubsystemMask.None;
+                        createdOrch = null;
+                        committed = true;
                     }
-                    else
+                }
+
+                if (committed)
+                {
+                    finalStatus = Il2CppVrBootstrapStatus.Ok;
+                    result.Status = Il2CppVrBootstrapStatus.Ok;
+                    return Il2CppVrBootstrapStatus.Ok;
+                }
+
+                // Disposal was requested during TryStart() (either from a synchronous startup callback
+                // or concurrently): resolve disposal BEFORE returning startup status so callers never
+                // observe Ok with a disposed/null orchestrator.
+                createdOrch.Dispose();
+                if (createdOrch.IsDisposed)
+                {
+                    createdOrch = null;
+                }
+
+                finalStatus = Il2CppVrBootstrapStatus.Disposed;
+                result.Status = finalStatus;
+                result.FailedSubsystem = Il2CppVrSubsystemMask.None;
+                return finalStatus;
+            }
+            finally
+            {
+                lock (bootstrapLock)
+                {
+                    if (!committed)
                     {
+                        lastStatus = finalStatus;
+                        lastFailedSubsystem = failedSubsys;
                         failedStarts++;
                         if (createdOrch != null)
                         {
-                            // Defensive custody retention if rollback could not fully unload a subsystem.
+                            // Defensive custody retention if rollback/disposal could not fully unload a subsystem.
                             activeOrchestrator = createdOrch;
                             started = true;
                             ownerManagedThreadId = callerTid;
@@ -412,10 +437,6 @@ namespace Ugevr.Il2Cpp
                     inLifecycleCall = false;
                     lifecycleCallThreadId = 0;
                     if (disposePending) Monitor.PulseAll(bootstrapLock);
-                }
-                if (shouldAutoDisposeAfterStart)
-                {
-                    Dispose();
                 }
             }
         }
