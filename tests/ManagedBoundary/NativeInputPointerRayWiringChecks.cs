@@ -186,8 +186,9 @@ static class NativeInputPointerRayWiringChecks
             vrHost.LastPointerRayState.JustReleased,
             "OpenVR focus loss emits JustReleased=true once");
 
-        // Press again with active haptics, then test retryable TryShutdownHost (first stop throws ->
-        // host retained & terminal JustReleased preserved -> second retry succeeds & clears host ref).
+        // Press again with active haptics, then test retryable TryShutdownHostPreservingPointerRelease
+        // (first stop throws -> host retained & terminal JustReleased preserved -> second retry succeeds,
+        // nulls host ref, and ReadPointerRayState still exposes preserved terminal JustReleased).
         transport.LeftMotor = 0.5f;
         ctrlSource.RightTrigger = 0.90f;
         vrHost.Tick(0.011f, true, NativeInputSixDofFlags.None);
@@ -195,19 +196,24 @@ static class NativeInputPointerRayWiringChecks
         assert(vrHost.LastPointerRayState.Pressed, "Precondition: pressed before retryable teardown");
         flakySink.FailNextStop = true;
         NativeInputRuntimeHost vrRef = vrHost;
-        assert(!NativeInputHapticsWiring.TryShutdownHost(ref vrRef, "openvr_stop", null) && vrRef != null,
+        var vrTerminal = default(NativeInputPointerRayState);
+        assert(!NativeInputPointerRayWiring.TryShutdownHostPreservingPointerRelease(ref vrRef, ref vrTerminal, "openvr_stop", null) && vrRef != null,
             "Failed haptics stop retains host for retry");
-        assert(!vrRef.Active && !vrRef.LastPointerRayState.Valid && !vrRef.LastPointerRayState.Pressed &&
-            vrRef.LastPointerRayState.JustReleased,
+        var vrStateDuringRetry = NativeInputPointerRayWiring.ReadPointerRayState(vrRef, ref vrTerminal);
+        assert(!vrRef.Active && !vrStateDuringRetry.Valid && !vrStateDuringRetry.Pressed &&
+            vrStateDuringRetry.JustReleased,
             "Retained host preserves invalid terminal state with JustReleased=true");
 
-        assert(NativeInputHapticsWiring.TryShutdownHost(ref vrRef, "openvr_stop_retry", null) && vrRef == null,
-            "Retryable TryShutdownHost succeeds on second attempt and clears host ref");
-        assert(!vrHost.LastPointerRayState.Valid && vrHost.LastPointerRayState.JustReleased,
-            "Terminal JustReleased remains preserved across teardown retry");
+        assert(NativeInputPointerRayWiring.TryShutdownHostPreservingPointerRelease(ref vrRef, ref vrTerminal, "openvr_stop_retry", null) && vrRef == null,
+            "Retryable TryShutdownHostPreservingPointerRelease succeeds on second attempt and clears host ref");
+        var vrStateAfterClear = NativeInputPointerRayWiring.ReadPointerRayState(vrRef, ref vrTerminal);
+        assert(!vrStateAfterClear.Valid && !vrStateAfterClear.Pressed && vrStateAfterClear.JustReleased &&
+            vrStateAfterClear.Hand == NativeInputMountHand.Right,
+            "ReadPointerRayState preserves terminal JustReleased after retry clears host ref");
 
         // 4. OpenXR route: TryStartHost with 6DOF -> attach pointer ray -> 1,000 steady-state 0 B ticks ->
-        // press -> clean TryShutdownHost preserves terminal JustReleased.
+        // press -> clean first-try TryShutdownHostPreservingPointerRelease clears host ref while
+        // ReadPointerRayState still exposes JustReleased == true && !Valid.
         var xrCtrl = new OpenXrNativeInputControllerSource();
         var xrPoseAdapter = new OpenXrSixDofPoseAdapter();
         var hmd = MakeOpenXrPose(0.0f, 1.6f, 0.0f, 1000UL);
@@ -244,10 +250,12 @@ static class NativeInputPointerRayWiringChecks
         assert(xrHost.LastPointerRayState.Pressed, "Precondition: OpenXR pointer ray pressed");
 
         NativeInputRuntimeHost xrRef = xrHost;
-        assert(NativeInputHapticsWiring.TryShutdownHost(ref xrRef, "openxr_stop", null) && xrRef == null,
-            "TryShutdownHost cleanly shuts down OpenXR pointer ray host");
-        assert(!xrHost.Active && !xrHost.LastPointerRayState.Valid && !xrHost.LastPointerRayState.Pressed &&
-            xrHost.LastPointerRayState.JustReleased,
-            "OpenXR teardown publishes invalid terminal ray with JustReleased=true");
+        var xrTerminal = default(NativeInputPointerRayState);
+        assert(NativeInputPointerRayWiring.TryShutdownHostPreservingPointerRelease(ref xrRef, ref xrTerminal, "openxr_stop", null) && xrRef == null,
+            "Clean first-try TryShutdownHostPreservingPointerRelease shuts down OpenXR host and clears host ref");
+        var xrStateAfterCleanShutdown = NativeInputPointerRayWiring.ReadPointerRayState(xrRef, ref xrTerminal);
+        assert(!xrHost.Active && !xrStateAfterCleanShutdown.Valid && !xrStateAfterCleanShutdown.Pressed &&
+            xrStateAfterCleanShutdown.JustReleased && xrStateAfterCleanShutdown.Hand == NativeInputMountHand.Right,
+            "Clean first-try shutdown preserves terminal JustReleased == true && !Valid after host ref is nulled");
     }
 }

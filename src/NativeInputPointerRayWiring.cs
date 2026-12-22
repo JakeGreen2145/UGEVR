@@ -75,5 +75,36 @@ namespace Ugevr
             }
             return true;
         }
+
+        public static bool TryShutdownHostPreservingPointerRelease(
+            ref NativeInputRuntimeHost host,
+            ref NativeInputPointerRayState terminalPointerState,
+            string reason,
+            Action<string> logWarning)
+        {
+            if (host == null) return true;
+            NativeInputRuntimeHost priorHost = host;
+            bool shutdownComplete = NativeInputHapticsWiring.TryShutdownHost(ref host, reason, logWarning);
+            if (priorHost.PointerRayEnabled)
+            {
+                NativeInputPointerRayState candidate = priorHost.LastPointerRayState;
+                if (candidate.JustReleased || !terminalPointerState.JustReleased)
+                {
+                    terminalPointerState = candidate;
+                }
+            }
+            return shutdownComplete;
+        }
+
+        public static NativeInputPointerRayState ReadPointerRayState(
+            NativeInputRuntimeHost host,
+            ref NativeInputPointerRayState terminalPointerState)
+        {
+            if (host != null && host.PointerRayEnabled)
+            {
+                return host.LastPointerRayState;
+            }
+            return terminalPointerState;
+        }
     }
 }
