@@ -99,6 +99,13 @@ class SceneProfileTest(unittest.TestCase):
                                                 dict(manifest, **{"rogue/openvr_api.dll": "a" * 64}))
             if urp:
                 self.assertEqual(scene["association"]["projection"], projection)
+                replacement = dict(path="X:/reseal/ObserverHandoff.exe", sha256="a" * 64)
+                rebound = dict(launch, association=dict(association, observer=replacement))
+                with self.assertRaisesRegex(RuntimeError, "original observer pin"):
+                    single_scene.validate_scene(packet, runtime, rebound, player, audit, manifest)
+                rebound["association"]["buildObserver"] = association["observer"]
+                bound, _ = single_scene.validate_scene(packet, runtime, rebound, player, audit, manifest)
+                self.assertEqual(bound["association"]["exe"], Path(replacement["path"]))
                 inputs["pipeline"] = "Built-in"
                 with self.assertRaisesRegex(RuntimeError, "stage pipeline changed"):
                     single_scene.validate_scene(packet, runtime, launch, player, audit, manifest)
@@ -129,6 +136,25 @@ class SceneProfileTest(unittest.TestCase):
 
 
 class BuildBindingTest(unittest.TestCase):
+    def test_observer_rebind_rejects_wrong_original_and_changed_binaries(self):
+        original = dict(path="X:/stage/ObserverHandoff.exe", sha256="a" * 64)
+        replacement = dict(path="X:/reseal/ObserverHandoff.exe", sha256="b" * 64)
+        association = dict(buildObserver=original, observer=replacement)
+        inputs = dict(offlineObserver=original)
+        for profile, binding, changed, message in (
+            ("il2cpp-d3d12", association, None, "original URP build observer"),
+            ("il2cpp-d3d12-urp", dict(association, buildObserver=replacement), None, "original URP build observer"),
+            ("mono-d3d12-urp", association, original, "Original URP build observer changed"),
+            ("il2cpp-d3d12-urp", association, replacement, "Approved observer executable changed"),
+        ):
+            digests = {Path(pin["path"]): "c" * 64 if pin == changed else pin["sha256"]
+                       for pin in (original, replacement)}
+            with self.subTest(profile=profile, message=message), patch.object(
+                    single_scene, "exact_x", side_effect=Path), patch.object(
+                    single_scene, "file_sha", side_effect=digests.__getitem__), self.assertRaisesRegex(
+                    RuntimeError, message):
+                single_scene.validate_observer(profile, binding, inputs)
+
     def test_mono_editor_cwd_supplies_project_and_audit_holds_editor_log(self):
         project = Path("X:/stage")
         log = Path("X:/stage-audit/editor.log")

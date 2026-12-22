@@ -717,6 +717,27 @@ SCENE_PROFILES = {
 }
 
 
+def validate_observer(profile, association, inputs):
+    observer = association["observer"]
+    original = inputs.get("offlineObserver")
+    if "buildObserver" in association:
+        # An independently pinned URP activation can rebind the standalone observer
+        # while retaining and rechecking the observer recorded by the original build.
+        require(profile in URP_D3D12_PROFILES and original is not None and
+                association["buildObserver"] == original and observer != original,
+                "Observer rebind does not identify the original URP build observer")
+        original_exe = exact_x(original["path"])
+        require(original_exe.name == "ObserverHandoff.exe" and file_sha(original_exe) == original["sha256"],
+                "Original URP build observer changed")
+    else:
+        require(original == observer, "Association requires the original observer pin")
+
+    exe = exact_x(observer["path"])
+    require(exe.name == "ObserverHandoff.exe" and file_sha(exe) == observer["sha256"],
+            "Approved observer executable changed")
+    return exe
+
+
 def validate_scene(packet, runtime, launch, player, out, manifest):
     profile = launch["sceneProfile"]
     require(profile in SCENE_PROFILES, "Unsupported single Scene fixture")
@@ -767,14 +788,13 @@ def validate_scene(packet, runtime, launch, player, out, manifest):
         from diagnostics.Unity6OpenVRFixture.verify_association import valid_hex
         association = launch["association"]
         observer = association["observer"]
-        exe = exact_x(observer["path"])
         inputs = read_pin(exact_x(launch["buildInputs"]), launch["buildInputsSha256"])
-        require(profile in D3D12_SCENE_PROFILES and inputs.get("offlineObserver") == observer and
-                exe.name == "ObserverHandoff.exe" and file_sha(exe) == observer["sha256"] and
+        require(profile in D3D12_SCENE_PROFILES and
                 valid_hex(association["adapterLuid"], 16) and
                 file_sha(Path(background_controller.__file__)) == association["controllerSha256"] and
                 file_sha(Path(observer_handoff.__file__)) == association["handoffSha256"],
-                "Association sources, adapter or original observer pin changed")
+                "Association sources or adapter changed")
+        exe = validate_observer(profile, association, inputs)
         if profile in D3D12_BUILD_METHODS:
             backend = "IL2CPP" if profile in IL2CPP_D3D12_PROFILES else "Mono"
             require(inputs.get("scriptingBackend") == backend and
