@@ -155,6 +155,77 @@ inline BrokerNonceSettingState ReadBrokerSessionNonceFromSettings(GetStringFn ge
     return state;
 }
 
+enum class BrokerIdentityPublishOutcome : int32_t {
+    Published = 0,
+    InvalidPid = 1,
+    NonceMissing = 2,
+    NonceMalformed = 3,
+    SettingsError = 4,
+    PidPublishFailed = 5,
+    NoncePublishFailed = 6,
+};
+
+// Publishes (kPropBrokerServerPidInt32, kPropBrokerSessionNonceString) atomically as a pair.
+// On any missing/malformed setting or property-write failure, erases BOTH properties so no
+// stale PID or stale nonce can remain in the container. Never logs raw nonce bytes.
+template<class GetStringSettingFn, class SetStringPropFn, class SetInt32PropFn, class ErasePropFn, class LogFn>
+inline BrokerIdentityPublishOutcome PublishBrokerSessionIdentityWithCallbacks(
+    uint32_t currentPid,
+    GetStringSettingFn getStringSetting,
+    SetStringPropFn setStringProp,
+    SetInt32PropFn setInt32Prop,
+    ErasePropFn eraseProp,
+    LogFn logMessage) noexcept {
+    constexpr int32_t kPropSuccess = 0;
+    constexpr uint32_t kMaxInt32Pid = 0x7FFFFFFFu;
+
+    auto eraseBoth = [&]() noexcept {
+        eraseProp(kPropBrokerSessionNonceString);
+        eraseProp(kPropBrokerServerPidInt32);
+    };
+
+    if (currentPid == 0u || currentPid > kMaxInt32Pid) {
+        eraseBoth();
+        logMessage("DIAGNOSTIC SIMULATED HMD left broker identity properties unset: invalid process ID.");
+        return BrokerIdentityPublishOutcome::InvalidPid;
+    }
+
+    BrokerSessionNonce nonce{};
+    const auto settingState = ReadBrokerSessionNonceFromSettings(getStringSetting, nonce);
+    if (settingState != BrokerNonceSettingState::Valid) {
+        eraseBoth();
+        ScrubNonce(nonce);
+        if (settingState == BrokerNonceSettingState::Missing) {
+            logMessage("DIAGNOSTIC SIMULATED HMD left broker identity properties unset: brokerSessionNonce is missing.");
+            return BrokerIdentityPublishOutcome::NonceMissing;
+        }
+        if (settingState == BrokerNonceSettingState::Malformed) {
+            logMessage("DIAGNOSTIC SIMULATED HMD left broker identity properties unset: brokerSessionNonce is malformed (expected 64 hex chars).");
+            return BrokerIdentityPublishOutcome::NonceMalformed;
+        }
+        logMessage("DIAGNOSTIC SIMULATED HMD left broker identity properties unset: brokerSessionNonce settings read failed.");
+        return BrokerIdentityPublishOutcome::SettingsError;
+    }
+
+    if (setInt32Prop(kPropBrokerServerPidInt32, static_cast<int32_t>(currentPid)) != kPropSuccess) {
+        eraseBoth();
+        ScrubNonce(nonce);
+        logMessage("DIAGNOSTIC SIMULATED HMD left broker identity properties unset: failed to publish brokerServerPid.");
+        return BrokerIdentityPublishOutcome::PidPublishFailed;
+    }
+
+    if (setStringProp(kPropBrokerSessionNonceString, nonce.text.data()) != kPropSuccess) {
+        eraseBoth();
+        ScrubNonce(nonce);
+        logMessage("DIAGNOSTIC SIMULATED HMD left broker identity properties unset: failed to publish brokerSessionNonce.");
+        return BrokerIdentityPublishOutcome::NoncePublishFailed;
+    }
+
+    ScrubNonce(nonce);
+    logMessage("DIAGNOSTIC SIMULATED HMD published brokerSessionNonce and brokerServerPid properties.");
+    return BrokerIdentityPublishOutcome::Published;
+}
+
 enum class BrokerSessionStatus : int32_t {
     Matched = 0,
     InvalidExpectedNonce = 1,

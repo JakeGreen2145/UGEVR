@@ -350,6 +350,137 @@ int TestOpenVRReaderHelper() {
     return 0;
 }
 
+struct FakePropertyContainer {
+    bool hasNonce = false;
+    std::string nonce;
+    bool hasPid = false;
+    int32_t pid = 0;
+
+    int setStringCalls = 0;
+    int setInt32Calls = 0;
+    int32_t failSetStringWith = 0;
+    int32_t failSetInt32With = 0;
+    std::string lastLog;
+
+    int32_t SetString(uint32_t propKey, const char* value) noexcept {
+        ++setStringCalls;
+        if (failSetStringWith != 0) return failSetStringWith;
+        if (propKey == ugevr::test_hmd::kPropBrokerSessionNonceString && value) {
+            nonce = value;
+            hasNonce = true;
+            return 0;
+        }
+        return vr::TrackedProp_InvalidOperation;
+    }
+
+    int32_t SetInt32(uint32_t propKey, int32_t value) noexcept {
+        ++setInt32Calls;
+        if (failSetInt32With != 0) return failSetInt32With;
+        if (propKey == ugevr::test_hmd::kPropBrokerServerPidInt32) {
+            pid = value;
+            hasPid = true;
+            return 0;
+        }
+        return vr::TrackedProp_InvalidOperation;
+    }
+
+    void Erase(uint32_t propKey) noexcept {
+        if (propKey == ugevr::test_hmd::kPropBrokerSessionNonceString) {
+            hasNonce = false;
+            nonce.clear();
+        } else if (propKey == ugevr::test_hmd::kPropBrokerServerPidInt32) {
+            hasPid = false;
+            pid = 0;
+        }
+    }
+};
+
+int TestBrokerIdentityPublisher() {
+    auto validSetting = [](const char*, const char*, char* buf, uint32_t len, int32_t* err) noexcept {
+        const std::size_t n = std::strlen(kValidUpper);
+        if (len > n) std::memcpy(buf, kValidUpper, n + 1);
+        *err = 0;
+    };
+
+    auto runPublish = [](FakePropertyContainer& container, uint32_t pid, auto settingReader) {
+        return ugevr::test_hmd::PublishBrokerSessionIdentityWithCallbacks(
+            pid,
+            settingReader,
+            [&container](uint32_t propKey, const char* value) noexcept { return container.SetString(propKey, value); },
+            [&container](uint32_t propKey, int32_t value) noexcept { return container.SetInt32(propKey, value); },
+            [&container](uint32_t propKey) noexcept { container.Erase(propKey); },
+            [&container](const char* msg) noexcept { container.lastLog = msg ? msg : ""; });
+    };
+
+    // 1. Happy path publishes canonical lowercase nonce and PID together, never logging the nonce value.
+    {
+        FakePropertyContainer c{};
+        const auto outcome = runPublish(c, 4242u, validSetting);
+        if (outcome != ugevr::test_hmd::BrokerIdentityPublishOutcome::Published) return 90;
+        if (!c.hasPid || c.pid != 4242 || !c.hasNonce || c.nonce != kValidLower) return 91;
+        if (c.lastLog.find(kValidLower) != std::string::npos || c.lastLog.find(kValidUpper) != std::string::npos) return 92;
+    }
+
+    // 2. Regression: SetInt32Property failure against a container with prior PID and prior nonce
+    //    must clear BOTH stale PID and stale nonce and must NOT publish the new nonce.
+    {
+        FakePropertyContainer c{};
+        c.hasPid = true;
+        c.pid = 1111;
+        c.hasNonce = true;
+        c.nonce = kAllZero;
+        c.failSetInt32With = vr::TrackedProp_PermissionDenied;
+        const auto outcome = runPublish(c, 4242u, validSetting);
+        if (outcome != ugevr::test_hmd::BrokerIdentityPublishOutcome::PidPublishFailed) return 93;
+        if (c.hasPid || c.pid != 0 || c.hasNonce || !c.nonce.empty()) return 94;
+        if (c.setStringCalls != 0) return 95;
+    }
+
+    // 3. SetStringProperty failure after SetInt32Property succeeds must roll back and clear BOTH.
+    {
+        FakePropertyContainer c{};
+        c.hasPid = true;
+        c.pid = 1111;
+        c.hasNonce = true;
+        c.nonce = kAllZero;
+        c.failSetStringWith = vr::TrackedProp_PermissionDenied;
+        const auto outcome = runPublish(c, 4242u, validSetting);
+        if (outcome != ugevr::test_hmd::BrokerIdentityPublishOutcome::NoncePublishFailed) return 96;
+        if (c.hasPid || c.pid != 0 || c.hasNonce || !c.nonce.empty()) return 97;
+        if (c.setInt32Calls != 1 || c.setStringCalls != 1) return 98;
+    }
+
+    // 4. Missing or malformed nonce against a container with prior values clears BOTH properties.
+    {
+        FakePropertyContainer c{};
+        c.hasPid = true;
+        c.pid = 1111;
+        c.hasNonce = true;
+        c.nonce = kAllZero;
+        const auto outcome = runPublish(c, 4242u,
+            [](const char*, const char*, char* buf, uint32_t len, int32_t* err) noexcept {
+                if (buf && len) buf[0] = '\0';
+                *err = 5;
+            });
+        if (outcome != ugevr::test_hmd::BrokerIdentityPublishOutcome::NonceMissing) return 99;
+        if (c.hasPid || c.hasNonce || c.setInt32Calls != 0 || c.setStringCalls != 0) return 100;
+    }
+
+    // 5. Invalid PID (0 or > INT32_MAX) against a container with prior values clears BOTH properties.
+    for (uint32_t badPid : {0u, 0x80000000u}) {
+        FakePropertyContainer c{};
+        c.hasPid = true;
+        c.pid = 1111;
+        c.hasNonce = true;
+        c.nonce = kAllZero;
+        const auto outcome = runPublish(c, badPid, validSetting);
+        if (outcome != ugevr::test_hmd::BrokerIdentityPublishOutcome::InvalidPid) return 101;
+        if (c.hasPid || c.hasNonce || c.setInt32Calls != 0 || c.setStringCalls != 0) return 102;
+    }
+
+    return 0;
+}
+
 } // namespace
 
 int main() {
@@ -367,6 +498,10 @@ int main() {
     }
     if (const int rc = TestOpenVRReaderHelper()) {
         std::fprintf(stderr, "TestOpenVRReaderHelper failed: %d\n", rc);
+        return rc;
+    }
+    if (const int rc = TestBrokerIdentityPublisher()) {
+        std::fprintf(stderr, "TestBrokerIdentityPublisher failed: %d\n", rc);
         return rc;
     }
     std::printf("broker_session_nonce tests passed\n");

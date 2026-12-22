@@ -4,7 +4,6 @@
 #include "pose_path.h"
 #include "broker_session_nonce.h"
 #include <Windows.h>
-#include <climits>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -57,47 +56,34 @@ class SimulatedHmd final : public vr::ITrackedDeviceServerDriver, public vr::IVR
         if (!props) return;
         const auto nonceProp = static_cast<vr::ETrackedDeviceProperty>(ugevr::test_hmd::kPropBrokerSessionNonceString);
         const auto pidProp = static_cast<vr::ETrackedDeviceProperty>(ugevr::test_hmd::kPropBrokerServerPidInt32);
-        const DWORD pid = GetCurrentProcessId();
-        if (pid > 0 && pid <= static_cast<DWORD>(INT_MAX)) {
-            if (props->SetInt32Property(container, pidProp, static_cast<int32_t>(pid)) != vr::TrackedProp_Success) {
-                vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD failed to publish brokerServerPid property.");
-            }
-        } else {
-            props->EraseProperty(container, pidProp);
-            vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD left brokerServerPid property unset: invalid process ID.");
-        }
         auto* settings = vr::VRSettings();
         if (!settings) {
             props->EraseProperty(container, nonceProp);
-            vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD left brokerSessionNonce property unset: VRSettings unavailable.");
+            props->EraseProperty(container, pidProp);
+            vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD left broker identity properties unset: VRSettings unavailable.");
             return;
         }
-        ugevr::test_hmd::BrokerSessionNonce nonce{};
-        const auto state = ugevr::test_hmd::ReadBrokerSessionNonceFromSettings(
+        ugevr::test_hmd::PublishBrokerSessionIdentityWithCallbacks(
+            static_cast<uint32_t>(GetCurrentProcessId()),
             [settings](const char* section, const char* key, char* buf, uint32_t len, int32_t* outErr) noexcept {
                 vr::EVRSettingsError err = vr::VRSettingsError_None;
                 settings->GetString(section, key, buf, len, &err);
                 if (outErr) *outErr = static_cast<int32_t>(err);
             },
-            nonce);
-        if (state == ugevr::test_hmd::BrokerNonceSettingState::Valid) {
-            if (props->SetStringProperty(container, nonceProp, nonce.text.data()) == vr::TrackedProp_Success) {
-                vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD published brokerSessionNonce property.");
-            } else {
-                props->EraseProperty(container, nonceProp);
-                vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD failed to publish brokerSessionNonce property.");
-            }
-        } else {
-            props->EraseProperty(container, nonceProp);
-            if (state == ugevr::test_hmd::BrokerNonceSettingState::Missing) {
-                vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD left brokerSessionNonce property unset: setting is missing.");
-            } else if (state == ugevr::test_hmd::BrokerNonceSettingState::Malformed) {
-                vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD left brokerSessionNonce property unset: setting is malformed (expected 64 hex chars).");
-            } else {
-                vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD left brokerSessionNonce property unset: settings read failed.");
-            }
-        }
-        ugevr::test_hmd::ScrubNonce(nonce);
+            [props, container](uint32_t propKey, const char* value) noexcept -> int32_t {
+                return static_cast<int32_t>(props->SetStringProperty(
+                    container, static_cast<vr::ETrackedDeviceProperty>(propKey), value));
+            },
+            [props, container](uint32_t propKey, int32_t value) noexcept -> int32_t {
+                return static_cast<int32_t>(props->SetInt32Property(
+                    container, static_cast<vr::ETrackedDeviceProperty>(propKey), value));
+            },
+            [props, container](uint32_t propKey) noexcept {
+                props->EraseProperty(container, static_cast<vr::ETrackedDeviceProperty>(propKey));
+            },
+            [](const char* message) noexcept {
+                vr::VRDriverLog()->Log(message);
+            });
     }
 public:
     bool Configure(bool record) {
