@@ -19,6 +19,7 @@ static class SrpShaderKeywordAndGlobalStateGuardChecks
         public int ThrowOnIntSetId = -1;
         public string ThrowOnKeywordSet;
         public bool ThrowKeywordOnRestoreOnly;
+        public Action<int, float> OnFloatSet;
         public int TotalCalls;
 
         public bool IsValid => Valid;
@@ -44,6 +45,7 @@ static class SrpShaderKeywordAndGlobalStateGuardChecks
         {
             ++TotalCalls;
             if (WriteLog != null) WriteLog.Add("F:" + propertyId + "=" + value);
+            if (OnFloatSet != null) OnFloatSet(propertyId, value);
             if (propertyId == ThrowOnFloatSetId)
             {
                 ThrowOnFloatSetId = -1;
@@ -322,5 +324,85 @@ static class SrpShaderKeywordAndGlobalStateGuardChecks
               formatted.IndexOf("SRP_SHADER_STATE_GUARD enabled=true", StringComparison.Ordinal) >= 0 &&
               formatted.IndexOf("scopes=2004", StringComparison.Ordinal) >= 0,
             "SrpShaderStateGuardDiagnostics and FormatDiagnostic match expected counts");
+
+        // 10. Reentrant BeginEye() from a restore callback during EndScope() is blocked
+        //     (preserving rollback buffer & restoring all original globals cleanly, including on throw)
+        var reBridge = new MockShaderGlobalStateBridge();
+        int rEyeId = reBridge.PropertyToId(SrpShaderKeywordAndGlobalStateGuard.StereoEyeIndexPropertyName);
+        int rBiasId = reBridge.PropertyToId("_ReBias");
+        int rPassId = reBridge.PropertyToId("_RePass");
+        reBridge.SetGlobalFloat(rEyeId, 9.0f);
+        reBridge.SetGlobalFloat(rBiasId, 0.5f);
+        reBridge.SetGlobalInt(rPassId, 42);
+        reBridge.DisableKeyword(stereoKw);
+
+        var reGuard = new SrpShaderKeywordAndGlobalStateGuard(envOnCfg, reBridge);
+        reGuard.TryRegisterGlobalFloat("_ReBias", -1.0f, 1.0f);
+        reGuard.TryRegisterGlobalInt("_RePass", 1, 2);
+        reGuard.TryRegisterKeyword(stereoKw, true, true);
+
+        bool nestedAttempted = false;
+        bool nestedScopeActive = true;
+        bool nestedRegAllowed = true;
+        var reScope = reGuard.BeginEye(0, true);
+        reBridge.OnFloatSet = (pid, val) =>
+        {
+            if (pid == rBiasId && !nestedAttempted)
+            {
+                nestedAttempted = true;
+                var nested = reGuard.BeginEye(1, true);
+                nestedScopeActive = nested.Active;
+                nestedRegAllowed = reGuard.TryRegisterGlobalFloat("_BlockedDuringRestore", 1f, 2f);
+            }
+        };
+        reScope.Dispose();
+        reBridge.OnFloatSet = null;
+
+        check(nestedAttempted &&
+              !nestedScopeActive &&
+              !nestedRegAllowed &&
+              !reGuard.IsInScope &&
+              Math.Abs(reBridge.GetGlobalFloat(rEyeId) - 9.0f) < 1e-6f &&
+              Math.Abs(reBridge.GetGlobalFloat(rBiasId) - 0.5f) < 1e-6f &&
+              reBridge.GetGlobalInt(rPassId) == 42 &&
+              !reBridge.IsKeywordEnabled(stereoKw),
+            "Reentrant BeginEye() during EndScope() restore is blocked and all original globals are restored");
+
+        // Also verify when restore setter attempts nested BeginEye() and throws, restoring clears
+        // in finally so subsequent normal scopes still work and earlier entries are restored.
+        var reScope2 = reGuard.BeginEye(0, true);
+        bool nestedAttempted2 = false;
+        bool nestedScopeActive2 = true;
+        reBridge.OnFloatSet = (pid, val) =>
+        {
+            if (pid == rBiasId && !nestedAttempted2)
+            {
+                nestedAttempted2 = true;
+                var nested = reGuard.BeginEye(1, true);
+                nestedScopeActive2 = nested.Active;
+                throw new InvalidOperationException("Simulated reentrant restore throw");
+            }
+        };
+        bool restoreThrew = false;
+        try { reScope2.Dispose(); }
+        catch (InvalidOperationException ex)
+        {
+            restoreThrew = ex.Message.IndexOf("reentrant restore throw", StringComparison.Ordinal) >= 0;
+        }
+        reBridge.OnFloatSet = null;
+        check(nestedAttempted2 &&
+              !nestedScopeActive2 &&
+              restoreThrew &&
+              !reGuard.IsInScope &&
+              Math.Abs(reBridge.GetGlobalFloat(rEyeId) - 9.0f) < 1e-6f &&
+              reBridge.GetGlobalInt(rPassId) == 42 &&
+              !reBridge.IsKeywordEnabled(stereoKw),
+            "Reentrant BeginEye() + throw during EndScope() stays blocked, restores earlier entries, and clears restoring guard");
+
+        using (var postRecovery = reGuard.BeginEye(1, true))
+        {
+            check(postRecovery.Active && Math.Abs(reBridge.GetGlobalFloat(rEyeId) - 1.0f) < 1e-6f,
+                "Guard remains usable after reentrant restore throw");
+        }
     }
 }

@@ -303,6 +303,7 @@ namespace Ugevr
 
         bool inScope;
         bool beginning;
+        bool restoring;
         long scopeGeneration;
         long scopesApplied;
         long entriesMutatedTotal;
@@ -342,7 +343,7 @@ namespace Ugevr
 
         public bool TryRegisterGlobalFloat(string propertyName, float leftValue, float rightValue)
         {
-            if (!IsReady || inScope || beginning || string.IsNullOrEmpty(propertyName))
+            if (!IsReady || inScope || beginning || restoring || string.IsNullOrEmpty(propertyName))
                 return false;
             int id = bridge.PropertyToId(propertyName);
             return TryRegisterGlobalFloatId(id, leftValue, rightValue);
@@ -350,7 +351,7 @@ namespace Ugevr
 
         public bool TryRegisterGlobalFloatId(int propertyId, float leftValue, float rightValue)
         {
-            if (!IsReady || inScope || beginning)
+            if (!IsReady || inScope || beginning || restoring)
                 return false;
             if (registeredCount >= config.MaxEntries)
             {
@@ -369,7 +370,7 @@ namespace Ugevr
 
         public bool TryRegisterGlobalInt(string propertyName, int leftValue, int rightValue)
         {
-            if (!IsReady || inScope || beginning || string.IsNullOrEmpty(propertyName))
+            if (!IsReady || inScope || beginning || restoring || string.IsNullOrEmpty(propertyName))
                 return false;
             int id = bridge.PropertyToId(propertyName);
             return TryRegisterGlobalIntId(id, leftValue, rightValue);
@@ -377,7 +378,7 @@ namespace Ugevr
 
         public bool TryRegisterGlobalIntId(int propertyId, int leftValue, int rightValue)
         {
-            if (!IsReady || inScope || beginning)
+            if (!IsReady || inScope || beginning || restoring)
                 return false;
             if (registeredCount >= config.MaxEntries)
             {
@@ -396,7 +397,7 @@ namespace Ugevr
 
         public bool TryRegisterKeyword(string keyword, bool leftEnabled, bool rightEnabled)
         {
-            if (!IsReady || inScope || beginning || string.IsNullOrEmpty(keyword))
+            if (!IsReady || inScope || beginning || restoring || string.IsNullOrEmpty(keyword))
                 return false;
             if (registeredCount >= config.MaxEntries)
             {
@@ -415,7 +416,7 @@ namespace Ugevr
 
         public bool ClearRegisteredEntries()
         {
-            if (inScope || beginning)
+            if (inScope || beginning || restoring)
                 return false;
             for (int i = 0; i < registeredCount; ++i)
                 registered[i] = default(RegisteredEntry);
@@ -450,7 +451,7 @@ namespace Ugevr
         // Fails closed with Overflowed=true (zero mutations) if total required entries exceed MaxEntries.
         public StereoShaderStateScope BeginEye(int eyeIndex, bool setStereoEyeIndex = true)
         {
-            if (!IsReady || inScope || beginning || (eyeIndex != 0 && eyeIndex != 1))
+            if (!IsReady || inScope || beginning || restoring || (eyeIndex != 0 && eyeIndex != 1))
                 return default(StereoShaderStateScope);
 
             int required = (setStereoEyeIndex ? 1 : 0) + registeredCount;
@@ -551,11 +552,20 @@ namespace Ugevr
 
         void EndScope(long generation)
         {
-            if (!inScope || generation != scopeGeneration)
+            if (!inScope || restoring || generation != scopeGeneration)
                 return;
 
+            restoring = true;
             inScope = false;
-            Exception firstRollbackEx = RestoreSavedReverseAndClear();
+            Exception firstRollbackEx;
+            try
+            {
+                firstRollbackEx = RestoreSavedReverseAndClear();
+            }
+            finally
+            {
+                restoring = false;
+            }
             if (firstRollbackEx != null)
             {
                 ++rollbackFailures;
