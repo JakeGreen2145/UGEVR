@@ -139,7 +139,38 @@ static class NativeInputRuntimeHostWeaponMountChecks
             target.position.x == 10f && target.position.y == 20f && target.position.z == 30f,
             "Second TryShutdown retries restore, recovers baseline pose, and returns true");
 
-        // 5. Clean Dispose() restores baseline and clears controller binding.
+        // 5. Injector teardown helper (NativeInputHapticsWiring.TryShutdownHost) retains host
+        // when weapon-mount restore fails once, then clears host once retry succeeds.
+        var wiringMount = new NativeInputWeaponMountController(true, NativeInputWeaponMountConfig.DefaultRightHand());
+        var wiringHost = new NativeInputRuntimeHost(
+            config, bridge, controllerSource, null,
+            new NativeInputSixDofPoseProvider(true, xrAdapter),
+            wiringMount, null, null);
+        assert(wiringHost.Start() && wiringHost.SetWeaponMountTarget(target) &&
+            wiringHost.Tick(0.011f, true, NativeInputSixDofFlags.None) && wiringHost.WeaponMountRestorePending,
+            "Wiring host mutates target before TryShutdownHost test");
+        bool failWiringRestore = true;
+        target.LocalRotationSetter = q =>
+        {
+            if (failWiringRestore)
+            {
+                failWiringRestore = false;
+                throw new InvalidOperationException("wiring_restore_error");
+            }
+            return q;
+        };
+        string wiringWarn = null;
+        assert(!NativeInputHapticsWiring.TryShutdownHost(ref wiringHost, "component_disabled", m => { wiringWarn = m; }) &&
+            wiringHost != null && !wiringHost.Active && wiringHost.WeaponMountRestorePending &&
+            wiringWarn != null && wiringWarn.Contains("weaponMountRestorePending=True"),
+            "TryShutdownHost retains host when weapon-mount restore fails");
+        target.LocalRotationSetter = null;
+        assert(NativeInputHapticsWiring.TryShutdownHost(ref wiringHost, "game_lifecycle_end", m => { wiringWarn = m; }) &&
+            wiringHost == null &&
+            target.position.x == 10f && target.position.y == 20f && target.position.z == 30f,
+            "TryShutdownHost retry succeeds, restores baseline pose, and clears host reference");
+
+        // 6. Clean Dispose() restores baseline and clears controller binding.
         var disposeMount = new NativeInputWeaponMountController(true, NativeInputWeaponMountConfig.DefaultRightHand());
         var host2 = new NativeInputRuntimeHost(
             config, bridge, controllerSource, null,
