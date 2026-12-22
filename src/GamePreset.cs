@@ -6,6 +6,12 @@ namespace Ugevr
     internal sealed class GamePreset
     {
         public const string EnvironmentKey = "UGEVR_GAME_PRESET";
+        public const string FirewatchQuickSettingsEnvironmentKey = "UGEVR_FIREWATCH_QUICK_SETTINGS";
+
+        public static bool AllowsFirewatchQuickSettings(GamePreset preset, bool quickProfileAvailable)
+        {
+            return preset != null && preset.Firewatch && quickProfileAvailable;
+        }
         public readonly string Name, SteamId, Executable, Sha256, Render, Scale, Units;
         public const string MenuFirewatch = "firewatch-observed-menu-v1";
         public const string PauseFirewatch = "firewatch-observed-pause-v1";

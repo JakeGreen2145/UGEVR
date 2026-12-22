@@ -17,6 +17,8 @@ static class GameCompatibilityChecks
             var preset = GamePreset.Parse(name);
             var policy = new GameCompatibility(preset);
             bool fire = name.StartsWith("firewatch-", StringComparison.Ordinal);
+            check(GamePreset.AllowsFirewatchQuickSettings(preset, true) == fire &&
+                  !GamePreset.AllowsFirewatchQuickSettings(preset, false), name + " Quick Settings route");
             check(policy.UsesRewired == fire && policy.InputProfile == profile &&
                   policy.InputConflict == (fire ? "refuse" : "prefer-owned"), name + " input");
             check(policy.LoadingCamera == (fire ? "LoadingCamera" : "") &&
@@ -26,6 +28,7 @@ static class GameCompatibilityChecks
                   policy.FullViewCanvas == (fire ? "" : "LoadManagerFadeCanvas"), name + " scene");
             check(GuardSupported(preset) == !fire, name + " cloud guard");
         }
+        check(!GamePreset.AllowsFirewatchQuickSettings(null, true), "A stored profile alone does not enable Firewatch Quick Settings");
         check(!GuardSupported(null), "No cloud guard without explicit preset");
     }
 

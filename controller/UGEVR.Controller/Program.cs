@@ -23,7 +23,7 @@ internal static partial class Program
         {
             if (args.Length == 0 || args[0] is "help" or "--help")
             {
-                Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--snapshot-camera true|false] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR configure --session-dir PATH --enabled true --panel-placement fixed|head-follow\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nPrepared cooperative launch: --prepared true --provider-exe ABS. Steam client launch and late attachment are unavailable.");
+                Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--firewatch-quick-settings true|false] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--snapshot-camera true|false] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR configure --session-dir PATH --enabled true --panel-placement fixed|head-follow\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nPrepared cooperative launch: --prepared true --provider-exe ABS. Steam client launch and late attachment are unavailable.");
                 Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Rendering.Spectator|Rendering.EyeNearClipLimitMeters|Rendering.PoseCompletionWaitMs|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot|Tracking.BaseXHalfLifeMs|Tracking.BaseYHalfLifeMs|Tracking.BaseZHalfLifeMs|Tracking.BaseYawHalfLifeMs --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile export|inspect-package|import --game-id ID --build-sha256 HASH --archive PATH.zip [--storage-root PATH] [--expected-plan SHA256 (import only)]\nUGEVR profile rollback --game-id ID --build-sha256 HASH --rollback-id SHA256 [--storage-root PATH]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
                 Console.WriteLine("UGEVR profile inspect-package|import accepts --keep-shared KEY[,KEY] to preserve named installed values. Import requires --expected-plan when keeping settings.");
                 Console.WriteLine("UGEVR profile export accepts --native-component PATH.dll, --managed-component PATH.dll and --lua-component PATH.lua for a v2 ZIP.");
@@ -82,7 +82,7 @@ internal static partial class Program
 
     private static async Task<int> Launch(Options o)
     {
-        o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config", "expected-adapter-sha256", "snapshot-camera", "expected-profile-sha256");
+        o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config", "expected-adapter-sha256", "snapshot-camera", "expected-profile-sha256", "firewatch-quick-settings");
         bool waitForRender = o.Boolean("wait-for-render", false);
         if (o.All("game-arg").Any(arg => arg.StartsWith("-ugevrOpenXR", StringComparison.OrdinalIgnoreCase)
             || arg.Equals("-ugevrDepth", StringComparison.OrdinalIgnoreCase)
@@ -127,9 +127,10 @@ internal static partial class Program
         };
         if (o.Has("provider-exe"))
             PrepareProvider(o, launch);
+        Ugevr.GamePreset? game = null;
         if (o.Has("game-preset"))
         {
-            var game = Ugevr.GamePreset.Parse(o.Required("game-preset"));
+            game = Ugevr.GamePreset.Parse(o.Required("game-preset"));
             if (o.Has("render-preset"))
                 throw new ArgumentException("--game-preset already selects the rendering path. Remove --render-preset.");
             game.CheckTarget(o.Required("steam-app-id"), Path.GetFileName(executable), launch["executable_sha256"]);
@@ -189,6 +190,12 @@ internal static partial class Program
                 launch["requested_" + field] = setting.Value;
                 launch[field + "_source"] = setting.Source;
             }
+        }
+        if (o.Boolean("firewatch-quick-settings", false))
+        {
+            if (!Ugevr.GamePreset.AllowsFirewatchQuickSettings(game!, QuickProfileOptions(o, directory, launch) != null))
+                throw new ArgumentException("--firewatch-quick-settings requires a verified Firewatch game preset and its stored profile, without a session overlay or provider.");
+            launch["requested_firewatch_quick_settings"] = "true";
         }
         if (o.Boolean("snapshot-camera", false))
         {
@@ -322,6 +329,9 @@ internal static partial class Program
             var quickProfiles = QuickProfileOptions(o, directory, session);
             start.Environment.Remove("UGEVR_QUICK_PROFILE");
             if (quickProfiles != null) start.Environment["UGEVR_QUICK_PROFILE"] = "1";
+            start.Environment.Remove(Ugevr.GamePreset.FirewatchQuickSettingsEnvironmentKey);
+            if (quickProfiles != null && session.GetValueOrDefault("requested_firewatch_quick_settings") == "true")
+                start.Environment[Ugevr.GamePreset.FirewatchQuickSettingsEnvironmentKey] = "1";
             start.Environment.Remove("UGEVR_SNAPSHOT_CAMERA");
             if (session.GetValueOrDefault("snapshot_camera") == "true")
                 start.Environment["UGEVR_SNAPSHOT_CAMERA"] = session["profile_game_id"] + "|" + session["executable_sha256"];
