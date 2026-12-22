@@ -115,6 +115,10 @@ public:
         std::array<XrCompositionLayerProjectionView, 2>& views,
         OpenXrProjectionExtensions::AttachResult& outResult) noexcept;
 
+    // Unlinks all provider-owned D3D11 and D3D12 depth/SpaceWarp extension nodes
+    // from reused projection views while preserving unrelated caller `next` nodes.
+    void DetachProjectionLayers(std::array<XrCompositionLayerProjectionView, 2>& views) noexcept;
+
     // Retryable shutdown. For D3D12, uses `submitQueueOverride` if non-null (refusing
     // any mismatched queue while preserving custody), or the bound submit queue when null.
     [[nodiscard]] bool Shutdown(
