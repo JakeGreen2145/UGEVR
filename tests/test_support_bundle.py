@@ -87,6 +87,7 @@ class SupportBundleTests(unittest.TestCase):
         self.assertIn("fingerprints", str(preview["manifest"]["privacy"]))
         self.assertNotIn("Firewatch", str(preview))
         self.assertIsNone(preview["contents"]["build.yaml"]["sourceRevision"])
+        self.assertIsNone(preview["contents"]["build.yaml"]["deployedComponents"])
         with self.assertRaises(SystemExit):
             self.cli(*args, "outcome", "--approve", preview["sha256"])
         self.report["worker"]["package"]["archiveSha256"] = "b"*64
@@ -94,6 +95,109 @@ class SupportBundleTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.cli(*args, "--approve", preview["sha256"])
         self.assertEqual(list(self.root.glob("*.zip")), [])
+
+    def test_failed_session_exports_only_bound_deployed_component_fields(self):
+        folder = self.path.parent / "session"
+        folder.mkdir()
+        receipt_path = folder / "receipt.yaml"
+        receipt = dict(run_id="synthetic-private-run", process_id="7654321",
+                       process_start_utc_ticks="638000000000000000",
+                       executable=r"X:\SECRET\Firewatch.exe", executable_sha256="1"*64,
+                       unity_version="2019.4.31f1", last_error="SECRET")
+        receipt_path.write_text(json.dumps(receipt))
+        (folder / "injector-status.yaml").write_text("SECRET")
+        worker = self.report["worker"]
+        worker["package"]["manifestSha256"] = "2"*64
+        worker["livePayloadVerified"] = True
+        components = dict(runId=receipt["run_id"], processId=int(receipt["process_id"]),
+                          processStartUtcTicks=int(receipt["process_start_utc_ticks"]),
+                          manifestSha256="2"*64, playerSha256="1"*64,
+                          injectorSha256="3"*64, renderBridgeSha256="4"*64, privatePath="SECRET")
+        worker["deployedComponents"] = components
+        self.path.write_text(json.dumps(self.report))
+        args = [self.run, "--select", "build"]
+        preview = yaml.safe_load(self.cli(*args))
+        expected = dict(evidence="worker_reported_deployment_files", unityVersion="2019.4.31f1",
+                        playerSha256="1"*64, injectorSha256="3"*64, renderBridgeSha256="4"*64)
+        self.assertEqual(preview["contents"]["build.yaml"]["deployedComponents"], expected)
+        approved = [*args, "--approve", preview["sha256"]]
+        for key, bad in (("run_id", "different-run"), ("process_id", "7654322"),
+                         ("process_start_utc_ticks", "638000000000000001"),
+                         ("executable_sha256", "5"*64)):
+            receipt_path.write_text(json.dumps(dict(receipt, **{key: bad})))
+            with self.assertRaises(SystemExit):
+                self.cli(*approved)
+        receipt_path.write_text(json.dumps(dict(receipt, unity_version="SECRET")))
+        changed = yaml.safe_load(self.cli(*args))
+        self.assertIsNone(changed["contents"]["build.yaml"]["deployedComponents"]["unityVersion"])
+        with self.assertRaises(SystemExit):
+            self.cli(*approved)
+        receipt_path.write_text(json.dumps(receipt))
+        for changed_hash in ("SECRET", "6"*64):
+            components["injectorSha256"] = changed_hash
+            self.path.write_text(json.dumps(self.report))
+            with self.assertRaises(SystemExit):
+                self.cli(*approved)
+        components["injectorSha256"] = "3"*64
+        self.path.write_text(json.dumps(self.report))
+        archive_path = self.root / self.cli(*approved)
+        with zipfile.ZipFile(archive_path) as archive:
+            self.assertEqual(archive.namelist(), ["manifest.yaml", "build.yaml"])
+            for name in archive.namelist():
+                page = archive.read(name)
+                for private in ("SECRET", receipt["run_id"], receipt["process_id"],
+                                receipt["process_start_utc_ticks"]):
+                    self.assertNotIn(private.encode(), page)
+
+    def test_fresh_export_checks_each_deployment_hash_against_retained_manifest(self):
+        folder = self.path.parent
+        session = folder / "session"
+        session.mkdir()
+        receipt = dict(run_id="synthetic-run", process_id="99", process_start_utc_ticks="100",
+                       executable="Firewatch.exe", executable_sha256="1"*64)
+        (session / "receipt.yaml").write_text(json.dumps(receipt))
+        raw = json.dumps(dict(files=[
+            dict(path="payload/BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll", sha256="2"*64),
+            dict(path="payload/UnityVRRenderBridge.dll", sha256="3"*64),
+            dict(path="payload/SECRET", sha256="9"*64)])).encode()
+        manifest = folder / "distribution.yaml"
+        manifest_hash = hashlib.sha256(raw).hexdigest()
+        worker = self.report["worker"]
+        worker["package"]["manifestSha256"] = manifest_hash
+        worker["livePayloadVerified"] = True
+        observed = dict(runId=receipt["run_id"], processId=99, processStartUtcTicks=100,
+                        manifestSha256=manifest_hash, playerSha256="1"*64,
+                        injectorSha256="2"*64, renderBridgeSha256="3"*64)
+        args = [self.run, "--select", "build"]
+        for key in ("injectorSha256", "renderBridgeSha256"):
+            worker["deployedComponents"] = dict(observed, **{key: "4"*64})
+            self.path.write_text(json.dumps(self.report))
+            manifest.write_bytes(raw)
+            with self.assertRaises(SystemExit):
+                self.cli(*args)
+            manifest.unlink()
+            fallback = yaml.safe_load(self.cli(*args))
+            self.assertEqual(fallback["contents"]["build.yaml"]["deployedComponents"]["evidence"],
+                             "worker_reported_deployment_files")
+            path = self.root / self.cli(*args, "--approve", fallback["sha256"])
+            self.assertTrue(path.exists())
+            manifest.write_bytes(raw)
+            with self.assertRaises(SystemExit):
+                self.cli(*args, "--approve", fallback["sha256"])
+
+        worker["deployedComponents"] = observed
+        self.path.write_text(json.dumps(self.report))
+        manifest.write_bytes(raw + b" ")
+        with self.assertRaises(SystemExit):
+            self.cli(*args)
+        manifest.write_bytes(raw)
+        preview = yaml.safe_load(self.cli(*args))
+        self.assertEqual(preview["contents"]["build.yaml"]["deployedComponents"]["evidence"],
+                         "manifest_matched_worker_reported_deployment_files")
+        path = self.root / self.cli(*args, "--approve", preview["sha256"])
+        with zipfile.ZipFile(path) as archive:
+            self.assertNotIn("distribution.yaml", archive.namelist())
+            self.assertNotIn(b"SECRET", archive.read("build.yaml"))
 
     def test_missing_timing_and_failed_collection(self):
         del self.report["worker"]["metrics"]

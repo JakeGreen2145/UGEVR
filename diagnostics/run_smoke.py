@@ -70,7 +70,7 @@ def packaged_adapter(package, payload):
     return value
 
 
-def package_identity(package):
+def package_identity(package, *, retain_manifest=None):
     manifest = (package/"distribution.yaml").read_bytes()
     record = yaml.safe_load(manifest)
     expected = {entry["path"]: entry["sha256"] for entry in record["files"]}
@@ -93,6 +93,9 @@ def package_identity(package):
                     "Distribution ZIP differs from extracted package")
             stream.seek(0)
             identity["archiveSha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+    if retain_manifest is not None:
+        with retain_manifest.open("xb") as output:
+            output.write(manifest)
     return identity, payload
 
 
@@ -262,6 +265,11 @@ class Smoke:
         require(Path(record["executable"]) == self.root/(self.game+".exe"), "Unexpected game executable")
         check_deployed_files(self.root, payload)
         self.details["livePayloadVerified"] = True
+        self.details["deployedComponents"] = dict(
+            runId=record["run_id"], processId=self.pid, processStartUtcTicks=int(record["process_start_utc_ticks"]),
+            manifestSha256=self.details["package"]["manifestSha256"],
+            playerSha256=components[self.game + ".exe"], injectorSha256=payload[ADAPTER],
+            renderBridgeSha256=payload["UnityVRRenderBridge.dll"])
         options = {name: getattr(self, name) for name in STANDARD_SWITCHES}
         if self.hmd_profile:
             options["hmdProfile"] = self.hmd_profile
@@ -328,7 +336,8 @@ class Smoke:
             slot = hmd_profiles.IDS.index(self.hmd_profile)+1 if self.hmd_profile else 0
             require(driver.get("profileSlot", 0) == slot and driver.get("observedLayout") is True
                     and driver.get("cantedEyes") is (not slot), "Unexpected smoke headset settings")
-            self.details["package"], payload = package_identity(self.package)
+            self.details["package"], payload = package_identity(
+                self.package, retain_manifest=self.base / "distribution.yaml")
             baseline = hashes(self.root / p for p in FILES)
             config = self.root/"BepInEx/config/dev.codex.unityvrinjector.cfg"
             with config.open("x") as stream:

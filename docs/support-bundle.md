@@ -30,10 +30,20 @@ and SHA-256 hashes plus one YAML document per selected section.
 | Section | Included fields and limits |
 | --- | --- |
 | `outcome` | Game name, reported scenario and worker verdicts, restoration, runtime stop, staged copy removal and categories of reported failures. Error messages are excluded. |
-| `build` | Source revision, dirty flag and archive and manifest fingerprints. These identifiers can reveal a private build. |
+| `build` | Source revision, dirty flag, archive and manifest fingerprints, and session-bound deployed component hashes when present. These identifiers can reveal a private build. |
 | `configuration` | Last injector heartbeat's tracking scale and tilt, render scale, camera slot and offset in millimeters, and acknowledged and tracking revisions. These can reveal personal calibration. Both live tracking fields must be present together with an acknowledged tracking revision. This is one snapshot, not a history of the settings used at every checkpoint. |
 | `timing` | Window validity, Unity eye and tick-to-submit samples, SteamVR client intervals and total render GPU time from compositor history. These groups have independent sampling windows. Streaming data is unavailable. |
 | `timeline` | Last 128 transitions at most, event sequence, relative stopwatch ticks and frequency, generation, frame, submitted pairs, revision, drop count and write failures. Input/session states and exception categories are allowlisted. Camera identifiers and absolute timestamps are omitted. |
+
+The build summary includes the selected player executable, deployed injector
+and deployed render bridge SHA-256 values when the worker verified the
+deployment files and the retained receipt matches the run, PID, process
+start time and executable hash. It includes the receipt's Unity version when
+that field has a recognized format. When the original distribution manifest is retained, the exporter checks its
+digest and matches the injector and bridge entries. If the manifest is absent,
+the summary labels those deployment hashes as worker-reported. This evidence
+does not establish loaded-module identity or the runtime version. Older reports and
+failures before deployment verification show this group as unavailable.
 
 To review just the transition history, run
 `python diagnostics/support_bundle.py $run --select timeline`. This selection
