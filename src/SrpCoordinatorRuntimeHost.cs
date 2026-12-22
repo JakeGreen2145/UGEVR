@@ -261,6 +261,7 @@ namespace Ugevr
         readonly SrpLegacyPostProcessScanner legacyPostProcessScanner;
         readonly SrpLightFingerprintProvider lightFingerprintProvider;
         readonly UnitySrpShadowMapHandoff hostShadowMapHandoff;
+        readonly bool ownsShadowMapHandoff;
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
         readonly List<MonoBehaviour> scratchBehaviours = new List<MonoBehaviour>(16);
         readonly Action<string> logWarning;
@@ -377,7 +378,8 @@ namespace Ugevr
             SrpCoordinatorConfig config,
             Action<string> logWarning = null,
             Action<string> logInfo = null,
-            int checkpointIntervalPairs = 120)
+            int checkpointIntervalPairs = 120,
+            ISrpShadowGlobalBridge shadowGlobalBridge = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = SrpDispatchChokepoint.CreateForUnity();
@@ -386,7 +388,21 @@ namespace Ugevr
             var hdrpScanner = config.NeutralizePostFx ? SrpHdrpFrameSettingsScanner.CreateForUnity() : null;
             var legacyScanner = config.NeutralizePostFx ? SrpLegacyPostProcessScanner.CreateForUnity() : null;
             var lightProvider = config.StereoShadowReuse ? SrpLightFingerprintProvider.CreateForUnity() : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, null, logWarning, logInfo, checkpointIntervalPairs);
+            UnitySrpShadowMapHandoff shadowHandoff = null;
+            bool ownsHandoff = false;
+            if (config.StereoShadowReuse)
+            {
+                var bridge = shadowGlobalBridge ?? UnityShaderShadowGlobalBridge.CreateForUnity();
+                if (bridge != null && bridge.IsValid)
+                {
+                    var profile = chokepoint.Descriptor.Kind == RenderPipelineKind.HighDefinition
+                        ? SrpShadowPropertyProfile.Hdrp
+                        : SrpShadowPropertyProfile.Urp;
+                    shadowHandoff = new UnitySrpShadowMapHandoff(bridge, profile);
+                    ownsHandoff = true;
+                }
+            }
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, ownsHandoff, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -404,7 +420,7 @@ namespace Ugevr
         {
             if (!config.Enabled) return null;
             var chokepoint = new SrpDispatchChokepoint(targets);
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, logWarning, logInfo, checkpointIntervalPairs);
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, false, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         SrpCoordinatorRuntimeHost(
@@ -416,6 +432,7 @@ namespace Ugevr
             SrpLegacyPostProcessScanner legacyPostProcessScanner,
             SrpLightFingerprintProvider lightFingerprintProvider,
             UnitySrpShadowMapHandoff shadowMapHandoff,
+            bool ownsShadowMapHandoff,
             Action<string> logWarning,
             Action<string> logInfo,
             int checkpointIntervalPairs)
@@ -428,6 +445,7 @@ namespace Ugevr
             this.lightFingerprintProvider = lightFingerprintProvider;
             // Strictly opt-in: ignore shadow handoff unless StereoShadowReuse is enabled.
             this.hostShadowMapHandoff = config.StereoShadowReuse ? shadowMapHandoff : null;
+            this.ownsShadowMapHandoff = config.StereoShadowReuse && ownsShadowMapHandoff && shadowMapHandoff != null;
             this.logWarning = logWarning;
             this.logInfo = logInfo;
             this.checkpointIntervalPairs = checkpointIntervalPairs > 0 ? checkpointIntervalPairs : 120;
@@ -771,6 +789,8 @@ namespace Ugevr
             lastCommittedCullToken = 0UL;
             ReleaseActiveCullCapture();
             ReleaseActiveShadowCapture();
+            if (ownsShadowMapHandoff && hostShadowMapHandoff != null)
+                hostShadowMapHandoff.Dispose();
             if (hdrpFrameSettingsScanner != null)
                 hdrpFrameSettingsScanner.ClearCameraDataCache();
             if (legacyPostProcessScanner != null)
@@ -1066,6 +1086,8 @@ namespace Ugevr
             lastCommittedCullToken = 0UL;
             ReleaseActiveCullCapture();
             ReleaseActiveShadowCapture();
+            if (ownsShadowMapHandoff && hostShadowMapHandoff != null)
+                hostShadowMapHandoff.Dispose();
             lastVolumeScan = default(SrpVolumeScanSummary);
             lastRendererFeatureScan = default(SrpRendererFeatureScanSummary);
             lastHdrpFrameSettingsScan = default(SrpHdrpFrameSettingsScanSummary);

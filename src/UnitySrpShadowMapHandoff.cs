@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
+using UnityEngine;
 
 namespace Ugevr
 {
@@ -435,6 +437,495 @@ namespace Ugevr
                 try { bridge.SetGlobalTexture(shadowMapPropId, priorTexture); }
                 catch { ++faultCount; }
             }
+        }
+    }
+
+    // Production ISrpShadowGlobalBridge backed by UnityEngine.Shader global texture/matrix/vector
+    // getters & setters and Graphics.CopyTexture via compiled DynamicMethod delegates.
+    // Fails closed (IsValid == false) if any required Unity API is missing, and performs 0 B
+    // steady-state allocations after warm-up.
+    public sealed class UnityShaderShadowGlobalBridge : ISrpShadowGlobalBridge
+    {
+        readonly Func<string, int> propertyToId;
+        readonly Func<int, object> getGlobalTexture;
+        readonly Action<int, object> setGlobalTexture;
+        readonly Func<int, ShadowVector4> getGlobalVector;
+        readonly Action<int, ShadowVector4> setGlobalVector;
+        readonly Func<int, ShadowMatrix4x4[], int> readMatrixArray;
+        readonly Action<int, ShadowMatrix4x4[], int> writeMatrixArray;
+        readonly Action<object, object> copyTexture;
+        readonly Func<object, int> getTexWidth;
+        readonly Func<object, int> getTexHeight;
+        readonly Func<object, object> createMatchingRt;
+        readonly Action<object> releaseRt;
+        readonly bool valid;
+
+        public bool IsValid => valid;
+
+        public static UnityShaderShadowGlobalBridge CreateForUnity()
+        {
+            var coreAsm = typeof(Camera).Assembly;
+            Type shaderType = coreAsm.GetType("UnityEngine.Shader", false) ??
+                              Type.GetType("UnityEngine.Shader, UnityEngine.CoreModule", false) ??
+                              Type.GetType("UnityEngine.Shader, UnityEngine", false);
+            Type graphicsType = coreAsm.GetType("UnityEngine.Graphics", false) ??
+                                Type.GetType("UnityEngine.Graphics, UnityEngine.CoreModule", false) ??
+                                Type.GetType("UnityEngine.Graphics, UnityEngine", false);
+            Type rtType = coreAsm.GetType("UnityEngine.RenderTexture", false) ??
+                          Type.GetType("UnityEngine.RenderTexture, UnityEngine.CoreModule", false) ??
+                          Type.GetType("UnityEngine.RenderTexture, UnityEngine", false);
+            Type texType = coreAsm.GetType("UnityEngine.Texture", false) ??
+                           Type.GetType("UnityEngine.Texture, UnityEngine.CoreModule", false) ??
+                           Type.GetType("UnityEngine.Texture, UnityEngine", false);
+            Type matType = coreAsm.GetType("UnityEngine.Matrix4x4", false) ??
+                           Type.GetType("UnityEngine.Matrix4x4, UnityEngine.CoreModule", false) ??
+                           Type.GetType("UnityEngine.Matrix4x4, UnityEngine", false);
+            Type vecType = coreAsm.GetType("UnityEngine.Vector4", false) ??
+                           Type.GetType("UnityEngine.Vector4, UnityEngine.CoreModule", false) ??
+                           Type.GetType("UnityEngine.Vector4, UnityEngine", false);
+
+            return new UnityShaderShadowGlobalBridge(shaderType, graphicsType, rtType, texType, matType, vecType);
+        }
+
+        public UnityShaderShadowGlobalBridge(
+            Type shaderType,
+            Type graphicsType,
+            Type renderTextureType,
+            Type textureType,
+            Type matrixType,
+            Type vectorType)
+        {
+            if (shaderType == null || graphicsType == null || renderTextureType == null ||
+                textureType == null || matrixType == null || vectorType == null)
+                return;
+
+            try
+            {
+                const BindingFlags pubStatic = BindingFlags.Public | BindingFlags.Static;
+                const BindingFlags pubInst = BindingFlags.Public | BindingFlags.Instance;
+
+                var propToIdMethod = shaderType.GetMethod("PropertyToID", pubStatic, null, new[] { typeof(string) }, null);
+                var getTexMethod = shaderType.GetMethod("GetGlobalTexture", pubStatic, null, new[] { typeof(int) }, null);
+                var setTexMethod = shaderType.GetMethod("SetGlobalTexture", pubStatic, null, new[] { typeof(int), textureType }, null);
+                var getVecMethod = shaderType.GetMethod("GetGlobalVector", pubStatic, null, new[] { typeof(int) }, null);
+                var setVecMethod = shaderType.GetMethod("SetGlobalVector", pubStatic, null, new[] { typeof(int), vectorType }, null);
+
+                var listMatType = typeof(List<>).MakeGenericType(matrixType);
+                var getMatListMethod = shaderType.GetMethod("GetGlobalMatrixArray", pubStatic, null, new[] { typeof(int), listMatType }, null);
+                var setMatListMethod = shaderType.GetMethod("SetGlobalMatrixArray", pubStatic, null, new[] { typeof(int), listMatType }, null);
+                var copyTexMethod = graphicsType.GetMethod("CopyTexture", pubStatic, null, new[] { textureType, textureType }, null);
+
+                var widthProp = textureType.GetProperty("width", pubInst);
+                var heightProp = textureType.GetProperty("height", pubInst);
+                var releaseMethod = renderTextureType.GetMethod("Release", pubInst, null, Type.EmptyTypes, null);
+
+                if (propToIdMethod == null || getTexMethod == null || setTexMethod == null ||
+                    getVecMethod == null || setVecMethod == null ||
+                    getMatListMethod == null || setMatListMethod == null ||
+                    copyTexMethod == null || widthProp == null || heightProp == null || releaseMethod == null)
+                    return;
+
+                propertyToId = (Func<string, int>)Delegate.CreateDelegate(typeof(Func<string, int>), propToIdMethod);
+                getGlobalTexture = CompileGetGlobalTexture(getTexMethod);
+                setGlobalTexture = CompileSetGlobalTexture(setTexMethod, textureType);
+                getGlobalVector = CompileGetGlobalVector(getVecMethod, vectorType);
+                setGlobalVector = CompileSetGlobalVector(setVecMethod, vectorType);
+                copyTexture = CompileCopyTexture(copyTexMethod, textureType);
+                getTexWidth = SrpReflection.BindGetter<int>(widthProp.DeclaringType, widthProp);
+                getTexHeight = SrpReflection.BindGetter<int>(heightProp.DeclaringType, heightProp);
+                releaseRt = CompileVoidInstanceCall(releaseMethod, renderTextureType);
+                createMatchingRt = BindCreateMatchingRt(renderTextureType, widthProp, heightProp);
+
+                var scratchList = Activator.CreateInstance(listMatType);
+                readMatrixArray = CompileReadMatrixList(getMatListMethod, listMatType, matrixType, scratchList);
+                writeMatrixArray = CompileWriteMatrixList(setMatListMethod, listMatType, matrixType, scratchList);
+
+                valid = propertyToId != null &&
+                        getGlobalTexture != null &&
+                        setGlobalTexture != null &&
+                        getGlobalVector != null &&
+                        setGlobalVector != null &&
+                        readMatrixArray != null &&
+                        writeMatrixArray != null &&
+                        copyTexture != null &&
+                        getTexWidth != null &&
+                        getTexHeight != null &&
+                        createMatchingRt != null &&
+                        releaseRt != null;
+            }
+            catch
+            {
+                valid = false;
+            }
+        }
+
+        public int PropertyToId(string propertyName) => valid ? propertyToId(propertyName) : -1;
+        public object GetGlobalTexture(int propertyId) => valid ? getGlobalTexture(propertyId) : null;
+        public void SetGlobalTexture(int propertyId, object texture) { if (valid) setGlobalTexture(propertyId, texture); }
+
+        public bool CopyShadowTexture(object sourceTexture, ref object capturedTarget)
+        {
+            if (!valid || sourceTexture == null) return false;
+            int srcW = getTexWidth(sourceTexture);
+            int srcH = getTexHeight(sourceTexture);
+            if (srcW <= 0 || srcH <= 0) return false;
+
+            if (capturedTarget == null || getTexWidth(capturedTarget) != srcW || getTexHeight(capturedTarget) != srcH)
+            {
+                ReleaseShadowTexture(ref capturedTarget);
+                capturedTarget = createMatchingRt(sourceTexture);
+                if (capturedTarget == null) return false;
+            }
+
+            copyTexture(sourceTexture, capturedTarget);
+            return true;
+        }
+
+        public void ReleaseShadowTexture(ref object capturedTarget)
+        {
+            var rt = capturedTarget;
+            capturedTarget = null;
+            if (rt != null && releaseRt != null)
+                releaseRt(rt);
+        }
+
+        public bool TryReadGlobalMatrixArray(int propertyId, ShadowMatrix4x4[] destination, out int count)
+        {
+            if (!valid || destination == null || destination.Length == 0)
+            {
+                count = 0;
+                return false;
+            }
+            count = readMatrixArray(propertyId, destination);
+            return count > 0;
+        }
+
+        public void SetGlobalMatrixArray(int propertyId, ShadowMatrix4x4[] matrices, int count)
+        {
+            if (valid && matrices != null && count > 0)
+                writeMatrixArray(propertyId, matrices, count);
+        }
+
+        public ShadowVector4 GetGlobalVector(int propertyId) => valid ? getGlobalVector(propertyId) : default(ShadowVector4);
+        public void SetGlobalVector(int propertyId, ShadowVector4 value) { if (valid) setGlobalVector(propertyId, value); }
+
+        static Func<int, object> CompileGetGlobalTexture(MethodInfo method)
+        {
+            var dm = new DynamicMethod("Ugevr_GetGlobalTex", typeof(object), new[] { typeof(int) }, typeof(UnityShaderShadowGlobalBridge), true);
+            var il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, method);
+            il.Emit(OpCodes.Ret);
+            return (Func<int, object>)dm.CreateDelegate(typeof(Func<int, object>));
+        }
+
+        static Action<int, object> CompileSetGlobalTexture(MethodInfo method, Type texType)
+        {
+            var dm = new DynamicMethod("Ugevr_SetGlobalTex", typeof(void), new[] { typeof(int), typeof(object) }, typeof(UnityShaderShadowGlobalBridge), true);
+            var il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Castclass, texType);
+            il.Emit(OpCodes.Call, method);
+            il.Emit(OpCodes.Ret);
+            return (Action<int, object>)dm.CreateDelegate(typeof(Action<int, object>));
+        }
+
+        static Func<int, ShadowVector4> CompileGetGlobalVector(MethodInfo method, Type vecType)
+        {
+            var fx = vecType.GetField("x", BindingFlags.Public | BindingFlags.Instance);
+            var fy = vecType.GetField("y", BindingFlags.Public | BindingFlags.Instance);
+            var fz = vecType.GetField("z", BindingFlags.Public | BindingFlags.Instance);
+            var fw = vecType.GetField("w", BindingFlags.Public | BindingFlags.Instance);
+            var ctor = typeof(ShadowVector4).GetConstructor(new[] { typeof(float), typeof(float), typeof(float), typeof(float) });
+            if (fx == null || fy == null || fz == null || fw == null || ctor == null) return null;
+
+            var dm = new DynamicMethod("Ugevr_GetGlobalVec", typeof(ShadowVector4), new[] { typeof(int) }, typeof(UnityShaderShadowGlobalBridge), true);
+            var il = dm.GetILGenerator();
+            var local = il.DeclareLocal(vecType);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, method);
+            il.Emit(OpCodes.Stloc, local);
+            il.Emit(OpCodes.Ldloca, local); il.Emit(OpCodes.Ldfld, fx);
+            il.Emit(OpCodes.Ldloca, local); il.Emit(OpCodes.Ldfld, fy);
+            il.Emit(OpCodes.Ldloca, local); il.Emit(OpCodes.Ldfld, fz);
+            il.Emit(OpCodes.Ldloca, local); il.Emit(OpCodes.Ldfld, fw);
+            il.Emit(OpCodes.Newobj, ctor);
+            il.Emit(OpCodes.Ret);
+            return (Func<int, ShadowVector4>)dm.CreateDelegate(typeof(Func<int, ShadowVector4>));
+        }
+
+        static Action<int, ShadowVector4> CompileSetGlobalVector(MethodInfo method, Type vecType)
+        {
+            var vecCtor = vecType.GetConstructor(new[] { typeof(float), typeof(float), typeof(float), typeof(float) });
+            var fx = typeof(ShadowVector4).GetField("X", BindingFlags.Public | BindingFlags.Instance);
+            var fy = typeof(ShadowVector4).GetField("Y", BindingFlags.Public | BindingFlags.Instance);
+            var fz = typeof(ShadowVector4).GetField("Z", BindingFlags.Public | BindingFlags.Instance);
+            var fw = typeof(ShadowVector4).GetField("W", BindingFlags.Public | BindingFlags.Instance);
+            if (vecCtor == null || fx == null || fy == null || fz == null || fw == null) return null;
+
+            var dm = new DynamicMethod("Ugevr_SetGlobalVec", typeof(void), new[] { typeof(int), typeof(ShadowVector4) }, typeof(UnityShaderShadowGlobalBridge), true);
+            var il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarga_S, 1); il.Emit(OpCodes.Ldfld, fx);
+            il.Emit(OpCodes.Ldarga_S, 1); il.Emit(OpCodes.Ldfld, fy);
+            il.Emit(OpCodes.Ldarga_S, 1); il.Emit(OpCodes.Ldfld, fz);
+            il.Emit(OpCodes.Ldarga_S, 1); il.Emit(OpCodes.Ldfld, fw);
+            il.Emit(OpCodes.Newobj, vecCtor);
+            il.Emit(OpCodes.Call, method);
+            il.Emit(OpCodes.Ret);
+            return (Action<int, ShadowVector4>)dm.CreateDelegate(typeof(Action<int, ShadowVector4>));
+        }
+
+        static Action<object, object> CompileCopyTexture(MethodInfo method, Type texType)
+        {
+            var dm = new DynamicMethod("Ugevr_CopyTex", typeof(void), new[] { typeof(object), typeof(object) }, typeof(UnityShaderShadowGlobalBridge), true);
+            var il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Castclass, texType);
+            il.Emit(OpCodes.Ldarg_1); il.Emit(OpCodes.Castclass, texType);
+            il.Emit(OpCodes.Call, method);
+            il.Emit(OpCodes.Ret);
+            return (Action<object, object>)dm.CreateDelegate(typeof(Action<object, object>));
+        }
+
+        static Action<object> CompileVoidInstanceCall(MethodInfo method, Type instanceType)
+        {
+            var dm = new DynamicMethod("Ugevr_VoidInst_" + method.Name, typeof(void), new[] { typeof(object) }, typeof(UnityShaderShadowGlobalBridge), true);
+            var il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Castclass, instanceType);
+            il.Emit(method.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, method);
+            il.Emit(OpCodes.Ret);
+            return (Action<object>)dm.CreateDelegate(typeof(Action<object>));
+        }
+
+        static Func<object, object> BindCreateMatchingRt(Type rtType, PropertyInfo widthProp, PropertyInfo heightProp)
+        {
+            var createMethod = rtType.GetMethod("Create", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
+            var descProp = rtType.GetProperty("descriptor", BindingFlags.Public | BindingFlags.Instance);
+            ConstructorInfo descCtor = descProp != null ? rtType.GetConstructor(new[] { descProp.PropertyType }) : null;
+            var whdCtor = rtType.GetConstructor(new[] { typeof(int), typeof(int), typeof(int) });
+            var getW = SrpReflection.BindGetter<int>(widthProp.DeclaringType, widthProp);
+            var getH = SrpReflection.BindGetter<int>(heightProp.DeclaringType, heightProp);
+
+            if (descCtor != null && descProp != null)
+            {
+                return src =>
+                {
+                    object rt;
+                    if (rtType.IsInstanceOfType(src))
+                        rt = descCtor.Invoke(new[] { descProp.GetValue(src, null) });
+                    else if (whdCtor != null)
+                        rt = whdCtor.Invoke(new object[] { getW(src), getH(src), 24 });
+                    else
+                        return null;
+                    if (createMethod != null) createMethod.Invoke(rt, null);
+                    return rt;
+                };
+            }
+
+            if (whdCtor != null)
+            {
+                return src =>
+                {
+                    object rt = whdCtor.Invoke(new object[] { getW(src), getH(src), 24 });
+                    if (createMethod != null) createMethod.Invoke(rt, null);
+                    return rt;
+                };
+            }
+
+            return null;
+        }
+
+        static readonly string[] MatFieldNames =
+        {
+            "m00", "m01", "m02", "m03",
+            "m10", "m11", "m12", "m13",
+            "m20", "m21", "m22", "m23",
+            "m30", "m31", "m32", "m33"
+        };
+
+        static readonly string[] ShadowMatFieldNames =
+        {
+            "M00", "M01", "M02", "M03",
+            "M10", "M11", "M12", "M13",
+            "M20", "M21", "M22", "M23",
+            "M30", "M31", "M32", "M33"
+        };
+
+        static Func<int, ShadowMatrix4x4[], int> CompileReadMatrixList(
+            MethodInfo getMatListMethod,
+            Type listMatType,
+            Type matrixType,
+            object scratchList)
+        {
+            var srcFields = new FieldInfo[16];
+            for (int i = 0; i < 16; ++i)
+            {
+                srcFields[i] = matrixType.GetField(MatFieldNames[i], BindingFlags.Public | BindingFlags.Instance);
+                if (srcFields[i] == null) return null;
+            }
+            var ctorTypes = new Type[16];
+            for (int i = 0; i < 16; ++i) ctorTypes[i] = typeof(float);
+            var shadowCtor = typeof(ShadowMatrix4x4).GetConstructor(ctorTypes);
+            var clearMethod = listMatType.GetMethod("Clear", Type.EmptyTypes);
+            var countProp = listMatType.GetProperty("Count");
+            var itemProp = listMatType.GetProperty("Item");
+            if (shadowCtor == null || clearMethod == null || countProp == null || itemProp == null) return null;
+
+            var dm = new DynamicMethod(
+                "Ugevr_ReadMatList",
+                typeof(int),
+                new[] { typeof(object), typeof(int), typeof(ShadowMatrix4x4[]) },
+                typeof(UnityShaderShadowGlobalBridge),
+                true);
+            var il = dm.GetILGenerator();
+            var listLocal = il.DeclareLocal(listMatType);
+            var countLocal = il.DeclareLocal(typeof(int));
+            var idxLocal = il.DeclareLocal(typeof(int));
+            var matLocal = il.DeclareLocal(matrixType);
+            var loopCheck = il.DefineLabel();
+            var loopBody = il.DefineLabel();
+            var notClamped = il.DefineLabel();
+
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Castclass, listMatType);
+            il.Emit(OpCodes.Stloc, listLocal);
+
+            il.Emit(OpCodes.Ldloc, listLocal);
+            il.Emit(OpCodes.Callvirt, clearMethod);
+
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldloc, listLocal);
+            il.Emit(OpCodes.Call, getMatListMethod);
+
+            il.Emit(OpCodes.Ldloc, listLocal);
+            il.Emit(OpCodes.Callvirt, countProp.GetGetMethod());
+            il.Emit(OpCodes.Stloc, countLocal);
+
+            // Clamp count to destination.Length
+            il.Emit(OpCodes.Ldloc, countLocal);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Ldlen);
+            il.Emit(OpCodes.Conv_I4);
+            il.Emit(OpCodes.Ble_S, notClamped);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Ldlen);
+            il.Emit(OpCodes.Conv_I4);
+            il.Emit(OpCodes.Stloc, countLocal);
+            il.MarkLabel(notClamped);
+
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Stloc, idxLocal);
+            il.Emit(OpCodes.Br, loopCheck);
+
+            il.MarkLabel(loopBody);
+            il.Emit(OpCodes.Ldloc, listLocal);
+            il.Emit(OpCodes.Ldloc, idxLocal);
+            il.Emit(OpCodes.Callvirt, itemProp.GetGetMethod());
+            il.Emit(OpCodes.Stloc, matLocal);
+
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Ldloc, idxLocal);
+            il.Emit(OpCodes.Ldelema, typeof(ShadowMatrix4x4));
+            for (int f = 0; f < 16; ++f)
+            {
+                il.Emit(OpCodes.Ldloca, matLocal);
+                il.Emit(OpCodes.Ldfld, srcFields[f]);
+            }
+            il.Emit(OpCodes.Newobj, shadowCtor);
+            il.Emit(OpCodes.Stobj, typeof(ShadowMatrix4x4));
+
+            il.Emit(OpCodes.Ldloc, idxLocal);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Stloc, idxLocal);
+
+            il.MarkLabel(loopCheck);
+            il.Emit(OpCodes.Ldloc, idxLocal);
+            il.Emit(OpCodes.Ldloc, countLocal);
+            il.Emit(OpCodes.Blt, loopBody);
+
+            il.Emit(OpCodes.Ldloc, countLocal);
+            il.Emit(OpCodes.Ret);
+
+            return (Func<int, ShadowMatrix4x4[], int>)dm.CreateDelegate(typeof(Func<int, ShadowMatrix4x4[], int>), scratchList);
+        }
+
+        static Action<int, ShadowMatrix4x4[], int> CompileWriteMatrixList(
+            MethodInfo setMatListMethod,
+            Type listMatType,
+            Type matrixType,
+            object scratchList)
+        {
+            var dstFields = new FieldInfo[16];
+            var srcFields = new FieldInfo[16];
+            for (int i = 0; i < 16; ++i)
+            {
+                dstFields[i] = matrixType.GetField(MatFieldNames[i], BindingFlags.Public | BindingFlags.Instance);
+                srcFields[i] = typeof(ShadowMatrix4x4).GetField(ShadowMatFieldNames[i], BindingFlags.Public | BindingFlags.Instance);
+                if (dstFields[i] == null || srcFields[i] == null) return null;
+            }
+            var clearMethod = listMatType.GetMethod("Clear", Type.EmptyTypes);
+            var addMethod = listMatType.GetMethod("Add", new[] { matrixType });
+            if (clearMethod == null || addMethod == null) return null;
+
+            var dm = new DynamicMethod(
+                "Ugevr_WriteMatList",
+                typeof(void),
+                new[] { typeof(object), typeof(int), typeof(ShadowMatrix4x4[]), typeof(int) },
+                typeof(UnityShaderShadowGlobalBridge),
+                true);
+            var il = dm.GetILGenerator();
+            var listLocal = il.DeclareLocal(listMatType);
+            var idxLocal = il.DeclareLocal(typeof(int));
+            var matLocal = il.DeclareLocal(matrixType);
+            var loopCheck = il.DefineLabel();
+            var loopBody = il.DefineLabel();
+
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Castclass, listMatType);
+            il.Emit(OpCodes.Stloc, listLocal);
+
+            il.Emit(OpCodes.Ldloc, listLocal);
+            il.Emit(OpCodes.Callvirt, clearMethod);
+
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Stloc, idxLocal);
+            il.Emit(OpCodes.Br, loopCheck);
+
+            il.MarkLabel(loopBody);
+            il.Emit(OpCodes.Ldloca, matLocal);
+            il.Emit(OpCodes.Initobj, matrixType);
+            for (int f = 0; f < 16; ++f)
+            {
+                il.Emit(OpCodes.Ldloca, matLocal);
+                il.Emit(OpCodes.Ldarg_2);
+                il.Emit(OpCodes.Ldloc, idxLocal);
+                il.Emit(OpCodes.Ldelema, typeof(ShadowMatrix4x4));
+                il.Emit(OpCodes.Ldfld, srcFields[f]);
+                il.Emit(OpCodes.Stfld, dstFields[f]);
+            }
+            il.Emit(OpCodes.Ldloc, listLocal);
+            il.Emit(OpCodes.Ldloc, matLocal);
+            il.Emit(OpCodes.Callvirt, addMethod);
+
+            il.Emit(OpCodes.Ldloc, idxLocal);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Stloc, idxLocal);
+
+            il.MarkLabel(loopCheck);
+            il.Emit(OpCodes.Ldloc, idxLocal);
+            il.Emit(OpCodes.Ldarg_3);
+            il.Emit(OpCodes.Blt, loopBody);
+
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldloc, listLocal);
+            il.Emit(OpCodes.Call, setMatListMethod);
+            il.Emit(OpCodes.Ret);
+
+            return (Action<int, ShadowMatrix4x4[], int>)dm.CreateDelegate(typeof(Action<int, ShadowMatrix4x4[], int>), scratchList);
         }
     }
 }

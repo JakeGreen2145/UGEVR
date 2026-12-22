@@ -164,6 +164,130 @@ static class SrpShadowMapHandoffChecks
     }
 
     sealed class MockUniversalRenderPipelineAsset { }
+    sealed class MockHDRenderPipelineAsset { }
+
+    struct MockUnityVec4
+    {
+        public float x, y, z, w;
+        public MockUnityVec4(float x, float y, float z, float w) { this.x = x; this.y = y; this.z = z; this.w = w; }
+    }
+
+#pragma warning disable 0649
+    struct MockUnityMat4
+    {
+        public float m00, m01, m02, m03;
+        public float m10, m11, m12, m13;
+        public float m20, m21, m22, m23;
+        public float m30, m31, m32, m33;
+    }
+#pragma warning restore 0649
+
+    class MockUnityTexture
+    {
+        public int width { get; set; }
+        public int height { get; set; }
+        public int Stamp;
+    }
+
+    sealed class MockUnityRenderTexture : MockUnityTexture
+    {
+        public bool Created { get; private set; }
+        public bool Released { get; private set; }
+        public static int TotalReleased;
+
+        public MockUnityRenderTexture(int w, int h, int depth)
+        {
+            width = w;
+            height = h;
+        }
+
+        public bool Create() { Created = true; return true; }
+        public void Release() { Released = true; ++TotalReleased; }
+    }
+
+    static class MockUnityShader
+    {
+        static readonly Dictionary<string, int> ids = new Dictionary<string, int>();
+        static readonly Dictionary<int, MockUnityTexture> textures = new Dictionary<int, MockUnityTexture>();
+        static readonly Dictionary<int, List<MockUnityMat4>> matrices = new Dictionary<int, List<MockUnityMat4>>();
+        static readonly Dictionary<int, MockUnityVec4> vectors = new Dictionary<int, MockUnityVec4>();
+        static int nextId = 100;
+
+        public static void Reset()
+        {
+            ids.Clear();
+            textures.Clear();
+            matrices.Clear();
+            vectors.Clear();
+            nextId = 100;
+            MockUnityRenderTexture.TotalReleased = 0;
+        }
+
+        public static int PropertyToID(string name)
+        {
+            int id;
+            if (!ids.TryGetValue(name, out id))
+            {
+                id = nextId++;
+                ids[name] = id;
+            }
+            return id;
+        }
+
+        public static MockUnityTexture GetGlobalTexture(int id)
+        {
+            MockUnityTexture t;
+            return textures.TryGetValue(id, out t) ? t : null;
+        }
+
+        public static void SetGlobalTexture(int id, MockUnityTexture tex)
+        {
+            textures[id] = tex;
+        }
+
+        public static void GetGlobalMatrixArray(int id, List<MockUnityMat4> dst)
+        {
+            dst.Clear();
+            List<MockUnityMat4> src;
+            if (matrices.TryGetValue(id, out src))
+            {
+                for (int i = 0; i < src.Count; ++i)
+                    dst.Add(src[i]);
+            }
+        }
+
+        public static void SetGlobalMatrixArray(int id, List<MockUnityMat4> src)
+        {
+            List<MockUnityMat4> dst;
+            if (!matrices.TryGetValue(id, out dst))
+            {
+                dst = new List<MockUnityMat4>(5);
+                matrices[id] = dst;
+            }
+            dst.Clear();
+            for (int i = 0; i < src.Count; ++i)
+                dst.Add(src[i]);
+        }
+
+        public static MockUnityVec4 GetGlobalVector(int id)
+        {
+            MockUnityVec4 v;
+            return vectors.TryGetValue(id, out v) ? v : default(MockUnityVec4);
+        }
+
+        public static void SetGlobalVector(int id, MockUnityVec4 v)
+        {
+            vectors[id] = v;
+        }
+    }
+
+    static class MockUnityGraphics
+    {
+        public static void CopyTexture(MockUnityTexture src, MockUnityTexture dst)
+        {
+            dst.Stamp = src.Stamp;
+        }
+    }
 
     public static void Run(Action<bool, string> check)
     {
@@ -574,6 +698,103 @@ static class SrpShadowMapHandoffChecks
                 check(!disposeHandoff.HasCapturedShadowMaps,
                     "Host Dispose() cleanly releases unconsumed Left-eye shadow capture");
                 pair.Dispose();
+            }
+
+            // 7. Production UnityShaderShadowGlobalBridge + CreateForUnity() wiring:
+            //    - Missing Shader API fails closed (IsValid == false)
+            //    - CreateForUnity() with EnableShadowReuse == false keeps ShadowMapHandoff == null (zero cost)
+            //    - CreateForUnity() with EnableShadowReuse == true activates production handoff (URP & HDRP),
+            //      runs 1,000 stereo pairs at 0 B allocated through real DynamicMethod delegates, and disposes owned RT.
+            var invalidBridge = new UnityShaderShadowGlobalBridge(typeof(object), typeof(object), typeof(object), typeof(object), typeof(object), typeof(object));
+            check(!invalidBridge.IsValid, "UnityShaderShadowGlobalBridge fails closed when required Shader APIs are missing");
+
+            MockUnityShader.Reset();
+            var prodBridge = new UnityShaderShadowGlobalBridge(
+                typeof(MockUnityShader),
+                typeof(MockUnityGraphics),
+                typeof(MockUnityRenderTexture),
+                typeof(MockUnityTexture),
+                typeof(MockUnityMat4),
+                typeof(MockUnityVec4));
+            check(prodBridge.IsValid, "UnityShaderShadowGlobalBridge bound all DynamicMethod delegates cleanly");
+
+            // CreateForUnity() with EnableShadowReuse == false -> ShadowMapHandoff stays null
+            using (var disabledHost = SrpCoordinatorRuntimeHost.CreateForUnity(disabledCfg, null, null, 120, prodBridge))
+            {
+                check(disabledHost != null && disabledHost.ShadowMapHandoff == null && !disabledHost.HasActiveShadowHandoff,
+                    "CreateForUnity() leaves ShadowMapHandoff null when EnableShadowReuse is false");
+            }
+
+            // CreateForUnity() with EnableShadowReuse == true on URP -> activates handoff, 0 B hot path, disposes owned RT
+            int uTexId = MockUnityShader.PropertyToID("_MainLightShadowmapTexture");
+            int uMatId = MockUnityShader.PropertyToID("_MainLightWorldToShadow");
+            int uParamsId = MockUnityShader.PropertyToID("_MainLightShadowParams");
+            var uSrcTex = new MockUnityTexture { width = 2048, height = 2048, Stamp = 77 };
+            MockUnityShader.SetGlobalTexture(uTexId, uSrcTex);
+            var uMatList = new List<MockUnityMat4> { new MockUnityMat4 { m00 = 1f, m11 = 1f, m22 = 1f, m33 = 1f, m03 = 42f } };
+            MockUnityShader.SetGlobalMatrixArray(uMatId, uMatList);
+            MockUnityShader.SetGlobalVector(uParamsId, new MockUnityVec4(1f, 0.5f, 0.25f, 0.1f));
+
+            using (var prodHost = SrpCoordinatorRuntimeHost.CreateForUnity(optInCfg, null, null, 120, prodBridge))
+            {
+                check(prodHost != null && prodHost.ShadowMapHandoff != null && prodHost.ShadowMapHandoff.IsReady,
+                    "CreateForUnity() activates production UnitySrpShadowMapHandoff when EnableShadowReuse is true");
+
+                const ulong prodHash = 0xAABBCCDDEEFF0011UL;
+                // Warm one pair (allocates the reusable MockUnityRenderTexture once)
+                using (var p = prodHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    using (var l = prodHost.BeginEye(0, cam, 1, 80f, 4, prodHash, true, false))
+                        l.CommitLeftEyeIfAuthorized();
+                    using (var r = prodHost.BeginEye(1, cam, 1, 80f, 4, prodHash, true, false))
+                    {
+                        check(prodHost.HasActiveShadowHandoff &&
+                              MockUnityShader.GetGlobalTexture(uTexId).Stamp == 77,
+                            "Production CreateForUnity() handoff bound captured shadow map on Right eye");
+                    }
+                }
+
+                long beforeProd = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 2; i < 1002; ++i)
+                {
+                    using (var p = prodHost.BeginPair(i, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                    {
+                        using (var l = prodHost.BeginEye(0, cam, i, 80f, 4, prodHash, true, false))
+                            l.CommitLeftEyeIfAuthorized();
+                        using (var r = prodHost.BeginEye(1, cam, i, 80f, 4, prodHash, true, false))
+                        {
+                            if (!prodHost.HasActiveShadowHandoff)
+                                throw new InvalidOperationException("Expected HasActiveShadowHandoff == true on production Right eye");
+                        }
+                    }
+                }
+                long afterProd = GC.GetAllocatedBytesForCurrentThread();
+                check(afterProd == beforeProd,
+                    "Expected 0 B allocated across 1,000 production UnityShaderShadowGlobalBridge stereo pairs, got " + (afterProd - beforeProd));
+            }
+            check(MockUnityRenderTexture.TotalReleased == 1,
+                "CreateForUnity() host Dispose() released the owned production RenderTexture");
+
+            // CreateForUnity() on HDRP selects HDRP profile (_ShadowmapAtlas)
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockHDRenderPipelineAsset();
+            int hAtlasId = MockUnityShader.PropertyToID("_ShadowmapAtlas");
+            var hSrcTex = new MockUnityTexture { width = 4096, height = 4096, Stamp = 99 };
+            MockUnityShader.SetGlobalTexture(hAtlasId, hSrcTex);
+            using (var hdrpHost = SrpCoordinatorRuntimeHost.CreateForUnity(optInCfg, null, null, 120, prodBridge))
+            {
+                check(hdrpHost != null && hdrpHost.ShadowMapHandoff != null,
+                    "CreateForUnity() activates production shadow handoff on HDRP");
+                using (var p = hdrpHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    using (var l = hdrpHost.BeginEye(0, cam, 1, 80f, 4, 0x55556666UL, true, false))
+                        l.CommitLeftEyeIfAuthorized();
+                    using (var r = hdrpHost.BeginEye(1, cam, 1, 80f, 4, 0x55556666UL, true, false))
+                    {
+                        check(hdrpHost.HasActiveShadowHandoff &&
+                              MockUnityShader.GetGlobalTexture(hAtlasId).Stamp == 99,
+                            "CreateForUnity() selected HDRP _ShadowmapAtlas profile on HDRP pipeline");
+                    }
+                }
             }
         }
         finally
