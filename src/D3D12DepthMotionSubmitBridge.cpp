@@ -219,6 +219,15 @@ bool D3D12DepthMotionSubmitBridge::CopyStereoPairToSwapchain(
     }
     if (!EnsureCopyPipeline()) return false;
 
+    Microsoft::WRL::ComPtr<IUnknown> queueIdentity;
+    if (FAILED(queue->QueryInterface(IID_PPV_ARGS(&queueIdentity))) || !queueIdentity) {
+        return false;
+    }
+    if (submitQueueIdentity_ && HasPendingOrQuarantinedWork() &&
+        submitQueueIdentity_.Get() != queueIdentity.Get()) {
+        return false;
+    }
+
     const auto dstDesc = dstSwapchainTex->GetDesc();
     const auto leftDesc = leftSrc->GetDesc();
     const auto rightDesc = rightSrc->GetDesc();
@@ -320,6 +329,7 @@ bool D3D12DepthMotionSubmitBridge::CopyStereoPairToSwapchain(
     }
     inFlight_.push_back({UINT64_MAX, dstSwapchainTex});
     alloc->fenceValue = UINT64_MAX;
+    submitQueueIdentity_ = queueIdentity;
 
     ID3D12CommandList* lists[] = {cmdList_.Get()};
     queue->ExecuteCommandLists(1, lists);
@@ -564,6 +574,13 @@ bool D3D12DepthMotionSubmitBridge::DrainForShutdown(
     if (!queue || !copyFence_) {
         return false;
     }
+    Microsoft::WRL::ComPtr<IUnknown> drainIdentity;
+    if (FAILED(queue->QueryInterface(IID_PPV_ARGS(&drainIdentity))) || !drainIdentity) {
+        return false;
+    }
+    if (submitQueueIdentity_ && drainIdentity.Get() != submitQueueIdentity_.Get()) {
+        return false;
+    }
     const uint64_t drainFence = copyFenceValue_ + 1;
     if (FAILED(queue->Signal(copyFence_.Get(), drainFence))) {
         return false;
@@ -592,6 +609,7 @@ bool D3D12DepthMotionSubmitBridge::DrainForShutdown(
     }
 
     hasQuarantinedGpuWork_ = false;
+    submitQueueIdentity_.Reset();
     inFlight_.clear();
     for (auto& slot : allocators_) {
         slot.fenceValue = 0;

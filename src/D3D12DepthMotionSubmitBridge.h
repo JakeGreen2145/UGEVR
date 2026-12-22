@@ -117,9 +117,10 @@ public:
     size_t RetireCompleted(uint64_t producerCompletedFenceValue) noexcept;
 
     // Proves queue completion (including after a prior Signal() failure) by
-    // signaling a fresh drain fence on `queue` and waiting up to `timeoutMs`.
-    // Returns true ONLY when the queue drain is proven complete and all
-    // quarantined allocators and resources have been safely released.
+    // signaling a fresh drain fence on the submitting `queue` and waiting up to
+    // `timeoutMs`. Refuses any unrelated queue (checked by canonical IUnknown
+    // identity). Returns true ONLY when the submitting queue drain is proven
+    // complete and all quarantined allocators and resources are safely released.
     [[nodiscard]] bool DrainForShutdown(
         ID3D12CommandQueue* queue,
         uint32_t timeoutMs = 5000) noexcept;
@@ -180,6 +181,7 @@ private:
     std::array<AllocatorSlot, kAllocatorRingSize> allocators_{};
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> cmdList_;
     Microsoft::WRL::ComPtr<ID3D12Fence> copyFence_;
+    Microsoft::WRL::ComPtr<IUnknown> submitQueueIdentity_;
     uint64_t copyFenceValue_ = 0;
     bool hasQuarantinedGpuWork_ = false;
     std::vector<InFlightResource> inFlight_;

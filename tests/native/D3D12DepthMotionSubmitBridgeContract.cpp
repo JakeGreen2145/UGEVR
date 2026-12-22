@@ -526,8 +526,21 @@ int main() {
         Check(!bridge.DrainForShutdown(&badQueue, 1000), "DrainForShutdown fails closed when Signal fails");
         Check(bridge.HasPendingOrQuarantinedWork(), "Failed DrainForShutdown keeps quarantine active");
 
-        // Proven DrainForShutdown on the healthy queue clears quarantine and releases resources safely.
-        Check(bridge.DrainForShutdown(queue.Get(), 5000), "DrainForShutdown succeeds on healthy queue");
+        // Two-queue regression: signaling an UNRELATED command queue must NOT release quarantine!
+        D3D12_COMMAND_QUEUE_DESC unrelatedQd{};
+        unrelatedQd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        ComPtr<ID3D12CommandQueue> unrelatedQueue;
+        Check(SUCCEEDED(device->CreateCommandQueue(&unrelatedQd, IID_PPV_ARGS(&unrelatedQueue))),
+              "Create unrelated D3D12 command queue");
+        const size_t quarantinedBefore = bridge.Diagnostics().inFlightCopyResources;
+        Check(!bridge.DrainForShutdown(unrelatedQueue.Get(), 5000),
+              "DrainForShutdown refuses an unrelated command queue");
+        Check(bridge.HasPendingOrQuarantinedWork() &&
+              bridge.Diagnostics().inFlightCopyResources == quarantinedBefore,
+              "Unrelated queue drain does NOT release quarantined resources");
+
+        // Proven DrainForShutdown on the submitting queue clears quarantine and releases resources safely.
+        Check(bridge.DrainForShutdown(queue.Get(), 5000), "DrainForShutdown succeeds on submitting queue");
         Check(!bridge.HasPendingOrQuarantinedWork(), "Proven DrainForShutdown clears quarantined state");
         Check(bridge.Diagnostics().inFlightCopyResources == 0, "Proven DrainForShutdown releases all copy resources");
     }
