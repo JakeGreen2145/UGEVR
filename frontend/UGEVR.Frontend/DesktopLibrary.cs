@@ -306,7 +306,7 @@ internal static partial class Program
             toggleVr.Enabled = false;
             RefreshLaunchActions();
             if (selected != null)
-                status.Text = Display(Path.GetFileName(selected.Executable)) + Environment.NewLine +
+                status.Text = Display(selected.Executable) + Environment.NewLine +
                     (summary ?? "Launch in VR requires a prepared player.") +
                     (firstPreflightRefusals.TryGetValue(selected, out var first)
                         ? Environment.NewLine + "First preflight refusal: " + first : "");
@@ -341,13 +341,15 @@ internal static partial class Program
 
         void EditSelectedProfile()
         {
-            if (selected == null) return;
+            if (busy || selected is not { } game) return;
             try
             {
-                var store = new ProfileStore(Path.Combine(DataRoot, "profiles"), selected.GameId);
-                using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(560, 155),
+                var store = new ProfileStore(Path.Combine(DataRoot, "profiles"), game.GameId);
+                using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(560, 175),
                     StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
                     MinimizeBox = false, MaximizeBox = false };
+                var target = new TextBox { Dock = DockStyle.Top, ReadOnly = true,
+                    AccessibleName = "Profile executable", Text = Display(game.Executable) };
                 var setting = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
                 var descriptors = ProfileModel.Settings.Values.OrderBy(entry => entry.Apply).ThenBy(entry => entry.Name).ToArray();
                 foreach (var descriptor in descriptors)
@@ -358,6 +360,7 @@ internal static partial class Program
                 setting.SelectedIndexChanged += (_, _) => value.Text = resolved.Values[descriptors[setting.SelectedIndex].Name].Value;
                 dialog.Controls.Add(value);
                 dialog.Controls.Add(setting);
+                dialog.Controls.Add(target);
                 dialog.Controls.Add(save);
                 setting.SelectedIndex = 0;
                 save.Click += (_, _) =>
@@ -368,7 +371,7 @@ internal static partial class Program
                         string key = descriptors[setting.SelectedIndex].Name;
                         string next = ProfileModel.Validate(key, value.Text);
                         var preview = store.PreviewEdit(scope, key, next);
-                        if (MessageBox.Show(dialog, $"{key}: {preview.Before.Value} → {preview.After.Value}\nSave for this game profile?",
+                        if (MessageBox.Show(dialog, $"{key}: {preview.Before.Value} → {preview.After.Value}\nSave profile for {Display(game.Executable)}?",
                             "Review profile change", MessageBoxButtons.OKCancel, MessageBoxIcon.Question,
                             MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
                         if (store.PreviewEdit(scope, key, next) != preview)
@@ -407,12 +410,14 @@ internal static partial class Program
                 var arguments = DesktopLaunchReview.Arguments(game, directory, profilesRoot);
                 int result = await launchPrepared(arguments, false, (executable, build, diagnostics) =>
                 {
-                    if (IsDisposed) return null;
+                    if (IsDisposed || selected != game) return null;
+                    if (!string.Equals(executable, game.Executable, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("The inspected executable does not match the selected game.");
                     var resolved = DesktopLaunchReview.Resolve(profilesRoot, game, build);
                     if (firstPreflightRefusals.TryGetValue(game, out var first))
                         diagnostics = ["First preflight refusal: " + first, .. diagnostics];
                     using var review = new DesktopLaunchDialog(executable, resolved, diagnostics);
-                    if (review.ShowDialog(this) != DialogResult.OK) return null;
+                    if (review.ShowDialog(this) != DialogResult.OK || selected != game) return null;
                     if (!DesktopLaunchReview.Matches(resolved, DesktopLaunchReview.Resolve(profilesRoot, game, build)))
                         throw new IOException("The profile changed during review. Reopen Launch in VR.");
                     ProfileStore.CheckPath(profilesRoot);

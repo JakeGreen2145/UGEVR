@@ -35,7 +35,7 @@ internal static partial class Program
                 if (!IsDisposed)
                 {
                     add.Enabled = true;
-                    profiles.Enabled = edit.Enabled = launch.Enabled = selected != null;
+                    RefreshLaunchActions();
                 }
             }
         }
@@ -150,7 +150,7 @@ internal static partial class Program
             var profile = await Profile("resolve", []);
             sharedProfile = profile.GetValueOrDefault("shared_profile");
             var lines = new List<string> {
-                "Selected launch profile for " + Display(Path.GetFileName(game.Executable)),
+                "Selected launch profile for " + Display(game.Executable),
                 "Shared profile: " + Display(sharedProfile ?? "absent"),
                 "Personal revision: " + Display(profile["personal_revision"])
             };
