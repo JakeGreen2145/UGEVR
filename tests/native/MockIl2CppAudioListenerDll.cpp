@@ -111,6 +111,8 @@ std::atomic<uint32_t> g_activeGcHandles{0u};
 std::atomic<uint32_t> g_freeGcHandleCalls{0u};
 std::atomic<uint32_t> g_findObjectsCalls{0u};
 uint32_t g_flags = 0u;
+using MockReentrancyHookFn = void(__cdecl*)();
+MockReentrancyHookFn g_reentrancyHook = nullptr;
 
 MockNativeListener* ResolveListenerNative(void* arg) noexcept {
     if (!arg) return nullptr;
@@ -166,6 +168,9 @@ void* Icall_Component_GetTransform(void* arg) {
 }
 
 void Icall_Transform_GetPosition(void* arg, MockVec3* outVec) {
+    if (g_reentrancyHook != nullptr) {
+        g_reentrancyHook();
+    }
     if (g_flags & kFaultOnGetPosition) {
         volatile int* bad = nullptr;
         (void)*bad;
@@ -296,6 +301,7 @@ MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
 // --- Test controls ---
 MOCK_EXPORT void MockResetState(uint32_t flags) {
     g_flags = flags;
+    g_reentrancyHook = nullptr;
     std::memset(g_gcSlots, 0, sizeof(g_gcSlots));
     g_activeGcHandles.store(0u, std::memory_order_relaxed);
     g_freeGcHandleCalls.store(0u, std::memory_order_relaxed);
@@ -318,6 +324,7 @@ MOCK_EXPORT void MockResetState(uint32_t flags) {
 }
 
 MOCK_EXPORT void MockSetFlags(uint32_t flags) { g_flags = flags; }
+MOCK_EXPORT void MockSetReentrancyHook(MockReentrancyHookFn fn) { g_reentrancyHook = fn; }
 MOCK_EXPORT void* MockGetActiveListener() { return &g_listenerActiveObj; }
 MOCK_EXPORT void* MockGetWrongTypeObject() { return &g_wrongTypeObj; }
 MOCK_EXPORT void MockReplaceActiveTransformNativePtr() {
