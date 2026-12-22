@@ -16,7 +16,8 @@ try {
         (Join-Path $repo 'src\D3D12DepthMotionCapture.cpp'),
         (Join-Path $repo 'src\D3D12DepthMotionSubmitBridge.cpp'),
         (Join-Path $repo 'src\OpenXrDepthSpaceWarpHandoff.cpp'),
-        (Join-Path $repo 'src\OpenXrDepthMotionCoordinator.cpp')
+        (Join-Path $repo 'src\OpenXrDepthMotionCoordinator.cpp'),
+        (Join-Path $repo 'src\OpenXrDepthMotionSessionProvider.cpp')
     )
     & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /LD /FeUgevrOpenXrDepthMotion.dll `
         d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib `
@@ -27,7 +28,20 @@ try {
     $dumpbin = Join-Path (Split-Path $tools.Compiler -Parent) 'dumpbin.exe'
     if (Test-Path -LiteralPath $dumpbin) {
         $exports = & $dumpbin /EXPORTS UgevrOpenXrDepthMotion.dll | Out-String
-        foreach ($sym in @('UgevrDepth_IsEnvEnabled','UgevrDepth_InitializeD3D11','UgevrDepth_InitializeD3D12','UgevrDepth_ReadDiagnostics','UgevrDepth_Shutdown')) {
+        foreach ($sym in @(
+            'UgevrDepth_IsEnvEnabled',
+            'UgevrDepth_InitializeD3D11',
+            'UgevrDepth_InitializeD3D12',
+            'UgevrDepth_ReadDiagnostics',
+            'UgevrDepth_Shutdown',
+            'UgevrDepth_DiscoverExtensions',
+            'UgevrDepth_SessionBindD3D11',
+            'UgevrDepth_SessionBindD3D12',
+            'UgevrDepth_SessionAssembleD3D11Layers',
+            'UgevrDepth_SessionAssembleD3D12Layers',
+            'UgevrDepth_SessionReadDiagnostics',
+            'UgevrDepth_SessionShutdown'
+        )) {
             if ($exports -notmatch [regex]::Escape($sym)) {
                 throw "Missing expected export $sym in UgevrOpenXrDepthMotion.dll"
             }
