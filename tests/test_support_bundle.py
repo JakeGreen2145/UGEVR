@@ -117,7 +117,7 @@ class SupportBundleTests(unittest.TestCase):
         self.path.write_text(json.dumps(self.report))
         args = [self.run, "--select", "build"]
         preview = yaml.safe_load(self.cli(*args))
-        expected = dict(evidence="verified_deployment_files", unityVersion="2019.4.31f1",
+        expected = dict(evidence="worker_reported_deployment_files", unityVersion="2019.4.31f1",
                         playerSha256="1"*64, injectorSha256="3"*64, renderBridgeSha256="4"*64)
         self.assertEqual(preview["contents"]["build.yaml"]["deployedComponents"], expected)
         approved = [*args, "--approve", preview["sha256"]]
@@ -148,6 +148,56 @@ class SupportBundleTests(unittest.TestCase):
                 for private in ("SECRET", receipt["run_id"], receipt["process_id"],
                                 receipt["process_start_utc_ticks"]):
                     self.assertNotIn(private.encode(), page)
+
+    def test_fresh_export_checks_each_deployment_hash_against_retained_manifest(self):
+        folder = self.path.parent
+        session = folder / "session"
+        session.mkdir()
+        receipt = dict(run_id="synthetic-run", process_id="99", process_start_utc_ticks="100",
+                       executable="Firewatch.exe", executable_sha256="1"*64)
+        (session / "receipt.yaml").write_text(json.dumps(receipt))
+        raw = json.dumps(dict(files=[
+            dict(path="payload/BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll", sha256="2"*64),
+            dict(path="payload/UnityVRRenderBridge.dll", sha256="3"*64),
+            dict(path="payload/SECRET", sha256="9"*64)])).encode()
+        manifest = folder / "distribution.yaml"
+        manifest_hash = hashlib.sha256(raw).hexdigest()
+        worker = self.report["worker"]
+        worker["package"]["manifestSha256"] = manifest_hash
+        worker["livePayloadVerified"] = True
+        observed = dict(runId=receipt["run_id"], processId=99, processStartUtcTicks=100,
+                        manifestSha256=manifest_hash, playerSha256="1"*64,
+                        injectorSha256="2"*64, renderBridgeSha256="3"*64)
+        args = [self.run, "--select", "build"]
+        for key in ("injectorSha256", "renderBridgeSha256"):
+            worker["deployedComponents"] = dict(observed, **{key: "4"*64})
+            self.path.write_text(json.dumps(self.report))
+            manifest.write_bytes(raw)
+            with self.assertRaises(SystemExit):
+                self.cli(*args)
+            manifest.unlink()
+            fallback = yaml.safe_load(self.cli(*args))
+            self.assertEqual(fallback["contents"]["build.yaml"]["deployedComponents"]["evidence"],
+                             "worker_reported_deployment_files")
+            path = self.root / self.cli(*args, "--approve", fallback["sha256"])
+            self.assertTrue(path.exists())
+            manifest.write_bytes(raw)
+            with self.assertRaises(SystemExit):
+                self.cli(*args, "--approve", fallback["sha256"])
+
+        worker["deployedComponents"] = observed
+        self.path.write_text(json.dumps(self.report))
+        manifest.write_bytes(raw + b" ")
+        with self.assertRaises(SystemExit):
+            self.cli(*args)
+        manifest.write_bytes(raw)
+        preview = yaml.safe_load(self.cli(*args))
+        self.assertEqual(preview["contents"]["build.yaml"]["deployedComponents"]["evidence"],
+                         "manifest_matched_worker_reported_deployment_files")
+        path = self.root / self.cli(*args, "--approve", preview["sha256"])
+        with zipfile.ZipFile(path) as archive:
+            self.assertNotIn("distribution.yaml", archive.namelist())
+            self.assertNotIn(b"SECRET", archive.read("build.yaml"))
 
     def test_missing_timing_and_failed_collection(self):
         del self.report["worker"]["metrics"]

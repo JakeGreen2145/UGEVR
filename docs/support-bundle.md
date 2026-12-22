@@ -39,8 +39,10 @@ The build summary includes the selected player executable, deployed injector
 and deployed render bridge SHA-256 values when the worker verified the
 deployment files and the retained receipt matches the run, PID, process
 start time and executable hash. It includes the receipt's Unity version when
-that field has a recognized format. It reports file identities checked by the
-worker, with no loaded-module or runtime version claim. Older reports and
+that field has a recognized format. When the original distribution manifest is retained, the exporter checks its
+digest and matches the injector and bridge entries. If the manifest is absent,
+the summary labels those deployment hashes as worker-reported. This evidence
+does not establish loaded-module identity or the runtime version. Older reports and
 failures before deployment verification show this group as unavailable.
 
 To review just the transition history, run

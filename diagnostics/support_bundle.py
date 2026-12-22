@@ -160,6 +160,28 @@ def digest(value, length):
     return value if isinstance(value, str) and re.fullmatch(f"[0-9a-f]{{{length}}}", value) else None
 
 
+def deployment_hash_evidence(root, run, expected_manifest, hashes):
+    try:
+        raw = read_local(root, root / run / "distribution.yaml")
+    except FileNotFoundError:
+        return "worker_reported_deployment_files"
+    if sha(raw) != expected_manifest:
+        raise ValueError("Retained distribution manifest differs from the smoke package")
+    paths = {"payload/BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll": "injectorSha256",
+             "payload/UnityVRRenderBridge.dll": "renderBridgeSha256"}
+    entries = yaml.safe_load(raw)["files"]
+    matched = set()
+    for entry in entries:
+        path = entry["path"]
+        if path in paths:
+            if path in matched or entry["sha256"] != hashes[paths[path]]:
+                raise ValueError("Deployment component differs from the retained manifest")
+            matched.add(path)
+    if matched != paths.keys():
+        raise ValueError("Retained manifest lacks deployment components")
+    return "manifest_matched_worker_reported_deployment_files"
+
+
 def deployed_components(root, run, report):
     worker = mapping(report.get("worker"))
     if "deployedComponents" not in worker:
@@ -183,7 +205,8 @@ def deployed_components(root, run, report):
     version = receipt.get("unity_version")
     if not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,3}\.[0-9]{1,4}[abfp][0-9]{1,4}", version):
         version = None
-    return dict(evidence="verified_deployment_files", unityVersion=version, **hashes)
+    return dict(evidence=deployment_hash_evidence(root, run, manifest, hashes),
+                unityVersion=version, **hashes)
 
 
 def summary(report, section):
