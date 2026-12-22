@@ -53,6 +53,38 @@ namespace Ugevr
             faultLogged = false;
         }
 
+        // OpenVR route startup gate used by Injector.cs: strictly zero-cost when
+        // disabled (0 B alloc, 0 P/Invokes), refuses non-D3D12 graphics APIs cleanly
+        // with an explicit diagnostic before touching native code, and delegates to
+        // TryStart() when running on D3D12.
+        public static D3D12FoveatedVrsRuntimeHost TryStartForOpenVrRoute(
+            bool optInEnabled,
+            bool isDirect3D12,
+            IntPtr d3d12Device,
+            uint preset,
+            ID3D12FoveatedVrsAbiTransport customTransport,
+            Action<string> logInfo,
+            Action<string> logWarning)
+        {
+            if (!optInEnabled) return null;
+
+            if (!isDirect3D12)
+            {
+                if (logWarning != null)
+                {
+                    logWarning("D3D12_VRS_DISABLED reason=non_d3d12_graphics_api route=openvr preset=" + preset);
+                }
+                return null;
+            }
+
+            var prerequisites = new D3D12FoveatedVrsPrerequisites
+            {
+                D3D12Device = d3d12Device,
+                Preset = preset,
+            };
+            return TryStart(true, prerequisites, customTransport, logInfo, logWarning);
+        }
+
         public static D3D12FoveatedVrsRuntimeHost TryStart(
             bool optInEnabled,
             D3D12FoveatedVrsPrerequisites prerequisites,
