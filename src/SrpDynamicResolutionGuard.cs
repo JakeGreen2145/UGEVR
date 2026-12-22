@@ -149,6 +149,9 @@ namespace Ugevr
         public bool IsCameraBindingValid => getAllowDynamicResolution != null && setAllowDynamicResolution != null;
         public bool IsRenderScaleBindingValid => urpAssetType != null && getUrpRenderScale != null && getActivePipelineAsset != null;
         public bool IsInScope => inScope;
+        public bool IsSuppressedInScope => inScope && suppressedInScope;
+        public long SuppressionsApplied => suppressionsApplied;
+        public long RollbackFailures => rollbackFailures;
 
         public static SrpDynamicResolutionGuard CreateForUnity()
         {

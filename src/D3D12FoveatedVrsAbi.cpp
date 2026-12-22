@@ -86,7 +86,7 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_Initialize(
 
     try {
         SrwLockGuard lock(gVrsAbiLock);
-        if (gVrsBridge && gVrsBridge->Status().inFlightResources > 0) {
+        if (gVrsBridge && gVrsBridge->InFlightResourceCount() > 0) {
             return UGEVR_VRS_IN_FLIGHT_WORK;
         }
 
@@ -225,7 +225,7 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_NotifyCompletedFence(
         if (completedFenceValue == UINT64_MAX) {
             if (outRemainingInFlight) {
                 *outRemainingInFlight = gVrsBridge
-                    ? static_cast<uint64_t>(gVrsBridge->Status().inFlightResources)
+                    ? static_cast<uint64_t>(gVrsBridge->InFlightResourceCount())
                     : 0u;
             }
             return UGEVR_VRS_INVALID_ARGUMENT;
@@ -236,7 +236,7 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_NotifyCompletedFence(
         }
         (void)gVrsBridge->RetireCompleted(completedFenceValue);
         if (outRemainingInFlight) {
-            *outRemainingInFlight = static_cast<uint64_t>(gVrsBridge->Status().inFlightResources);
+            *outRemainingInFlight = static_cast<uint64_t>(gVrsBridge->InFlightResourceCount());
         }
         return UGEVR_VRS_OK;
     } catch (...) {
@@ -283,7 +283,7 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_Shutdown(
             return UGEVR_VRS_OK;
         }
         (void)gVrsBridge->RetireCompleted(completedFenceValue);
-        if (gVrsBridge->Status().inFlightResources > 0) {
+        if (gVrsBridge->InFlightResourceCount() > 0) {
             return UGEVR_VRS_IN_FLIGHT_WORK;
         }
         gVrsBridge->Reset();
