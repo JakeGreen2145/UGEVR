@@ -176,5 +176,23 @@ static class NativeInputRuntimeHostSixDofChecks
         assert(!host4.Active && !host4.LastSixDofSnapshot.Valid &&
             host4.LastSixDofSnapshot.LeftHand.Position.X == 0.0f,
             "Re-entrant Shutdown() inside Sample() keeps LastSixDofSnapshot empty/invalid");
+
+        // 7. First tick with nonzero TimestampNs and all poses rejected must leave LastSixDofSnapshot default (TimestampNs == 0).
+        var rejectedSource = new ThrowingPoseSource();
+        rejectedSource.Next = new NativeInputSixDofSnapshot
+        {
+            TimestampNs = 987654321UL,
+            Hmd = MakePose(float.NaN, 1.6f, 0f, 987654321UL),
+            LeftHand = MakePose(float.PositiveInfinity, 1.1f, 0.4f, 987654321UL),
+            RightHand = MakePose(float.NegativeInfinity, 1.1f, 0.4f, 987654321UL),
+            Valid = true,
+        };
+        var host5 = new NativeInputRuntimeHost(config, bridge, controllerSource, null,
+            new NativeInputSixDofPoseProvider(true, rejectedSource), null, null);
+        assert(host5.Start() && host5.Tick(0.011f, true, NativeInputSixDofFlags.None),
+            "Host tick with rejected first 6DOF sample completes cleanly");
+        assert(!host5.LastSixDofSnapshot.Valid && host5.LastSixDofSnapshot.TimestampNs == 0UL,
+            "Rejected first 6DOF sample clears LastSixDofSnapshot including TimestampNs");
+        host5.Shutdown("done");
     }
 }
