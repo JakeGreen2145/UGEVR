@@ -135,12 +135,18 @@ static class NativeInputRuntimeHostHeightCalibrationChecks
         assert(!host.TryRecenterPlayspace() && !host.TryRecalibrateHeight(),
             "Recenter and recalibrate fail closed when HMD is untracked");
 
-        // 5. Shutdown and Dispose reset calibrator state cleanly with zero carryover.
+        // 5. Shutdown and Dispose reset calibrator state cleanly with zero carryover,
+        // and SetStandingMode() fails closed after disposal without mutating reset state.
         host.Dispose();
         assert(!host.Active && !host.LastCalibratedSixDofSnapshot.Valid &&
             host.HeightCalibrationOffset.YawOffsetRadians == 0f &&
             host.HeightCalibrationOffset.PositionOffset.Y == 0f &&
             host.HeightCalibratorDiagnostics.YawRecenters == 0UL,
             "Dispose resets height calibrator offsets and clears calibrated snapshot cleanly");
+        assert(!host.SetStandingMode(false) &&
+            host.HeightCalibrationOffset.Mode == NativeInputPlayspaceMode.Standing &&
+            host.HeightCalibrationOffset.PositionOffset.Y == 0f &&
+            host.HeightCalibratorDiagnostics.ModeToggles == 0UL,
+            "SetStandingMode returns false after Dispose and preserves reset state");
     }
 }

@@ -273,7 +273,7 @@ namespace Ugevr
 
         public bool SetStandingMode(bool standing)
         {
-            if (heightCalibrator == null || !heightCalibrator.Enabled)
+            if (!active || faulted || heightCalibrator == null || !heightCalibrator.Enabled)
             {
                 return false;
             }
