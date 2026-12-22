@@ -92,6 +92,7 @@ private:
 
         Microsoft::WRL::ComPtr<ID3D11Texture2D> submitDepthCopy;
         D3D11_TEXTURE2D_DESC submitDepthDesc{};
+        bool submitDepthOwned = false;
     };
 
     bool EnsureSubmitDepthCopy(
