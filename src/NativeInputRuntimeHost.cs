@@ -506,10 +506,9 @@ namespace Ugevr
                 {
                     try
                     {
-                        NativeInputSixDofSnapshot sampled;
-                        if (sixDofProvider.Sample(out sampled) && active && !faulted)
+                        bool sampledOk = sixDofProvider.Sample(out lastSixDofSnapshot);
+                        if (sampledOk && active && !faulted)
                         {
-                            lastSixDofSnapshot = sampled;
                             hasLastSixDofSnapshot = true;
                             if (heightCalibrator != null && heightCalibrator.Enabled)
                             {
@@ -521,22 +520,25 @@ namespace Ugevr
                                 hasLastCalibratedSixDofSnapshot = false;
                             }
                         }
-                        else if (hasLastSixDofSnapshot || hasLastCalibratedSixDofSnapshot)
+                        else
                         {
-                            lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
-                            hasLastSixDofSnapshot = false;
-                            lastCalibratedSixDofSnapshot = default(NativeInputSixDofSnapshot);
-                            hasLastCalibratedSixDofSnapshot = false;
+                            if (sampledOk || hasLastSixDofSnapshot)
+                            {
+                                lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+                                hasLastSixDofSnapshot = false;
+                            }
+                            if (hasLastCalibratedSixDofSnapshot)
+                            {
+                                lastCalibratedSixDofSnapshot = default(NativeInputSixDofSnapshot);
+                                hasLastCalibratedSixDofSnapshot = false;
+                            }
                         }
                     }
                     catch (Exception ex)
                     {
                         sixDofQuiesced = true;
-                        if (hasLastSixDofSnapshot)
-                        {
-                            lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
-                            hasLastSixDofSnapshot = false;
-                        }
+                        lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+                        hasLastSixDofSnapshot = false;
                         if (hasLastCalibratedSixDofSnapshot)
                         {
                             lastCalibratedSixDofSnapshot = default(NativeInputSixDofSnapshot);
@@ -644,17 +646,38 @@ namespace Ugevr
                 return;
             }
             lastCalibratedSixDofSnapshot.TimestampNs = lastSixDofSnapshot.TimestampNs;
-            bool hmdOk = lastSixDofSnapshot.Hmd.PoseValid &&
-                heightCalibrator.ApplyToPose(ref lastSixDofSnapshot.Hmd, out lastCalibratedSixDofSnapshot.Hmd);
-            if (!hmdOk) lastCalibratedSixDofSnapshot.Hmd = default(NativeInputHandPose);
+            bool hmdOk;
+            if (lastSixDofSnapshot.Hmd.PoseValid)
+            {
+                hmdOk = heightCalibrator.ApplyToPose(ref lastSixDofSnapshot.Hmd, out lastCalibratedSixDofSnapshot.Hmd);
+            }
+            else
+            {
+                hmdOk = false;
+                lastCalibratedSixDofSnapshot.Hmd = default(NativeInputHandPose);
+            }
 
-            bool leftOk = lastSixDofSnapshot.LeftHand.PoseValid &&
-                heightCalibrator.ApplyToPose(ref lastSixDofSnapshot.LeftHand, out lastCalibratedSixDofSnapshot.LeftHand);
-            if (!leftOk) lastCalibratedSixDofSnapshot.LeftHand = default(NativeInputHandPose);
+            bool leftOk;
+            if (lastSixDofSnapshot.LeftHand.PoseValid)
+            {
+                leftOk = heightCalibrator.ApplyToPose(ref lastSixDofSnapshot.LeftHand, out lastCalibratedSixDofSnapshot.LeftHand);
+            }
+            else
+            {
+                leftOk = false;
+                lastCalibratedSixDofSnapshot.LeftHand = default(NativeInputHandPose);
+            }
 
-            bool rightOk = lastSixDofSnapshot.RightHand.PoseValid &&
-                heightCalibrator.ApplyToPose(ref lastSixDofSnapshot.RightHand, out lastCalibratedSixDofSnapshot.RightHand);
-            if (!rightOk) lastCalibratedSixDofSnapshot.RightHand = default(NativeInputHandPose);
+            bool rightOk;
+            if (lastSixDofSnapshot.RightHand.PoseValid)
+            {
+                rightOk = heightCalibrator.ApplyToPose(ref lastSixDofSnapshot.RightHand, out lastCalibratedSixDofSnapshot.RightHand);
+            }
+            else
+            {
+                rightOk = false;
+                lastCalibratedSixDofSnapshot.RightHand = default(NativeInputHandPose);
+            }
 
             lastCalibratedSixDofSnapshot.Valid = hmdOk || leftOk || rightOk;
             hasLastCalibratedSixDofSnapshot = true;

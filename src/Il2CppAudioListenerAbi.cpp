@@ -250,11 +250,14 @@ UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_ReadDiagnostics(
     try {
         const UgevrIl2CppAudioStatus hdrSt = ValidateHeader(outDiagnostics);
         if (hdrSt != UgevrIl2CppAudio_Ok) return hdrSt;
-        ClearOutputKeepingHeader(outDiagnostics);
 
         SrwSharedGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppAudio_Busy;
+        if (guard.IsReentrant()) {
+            ClearOutputKeepingHeader(outDiagnostics);
+            return UgevrIl2CppAudio_Busy;
+        }
         if (!g_state) {
+            ClearOutputKeepingHeader(outDiagnostics);
             return UgevrIl2CppAudio_Ok;
         }
 
@@ -272,6 +275,7 @@ UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_ReadDiagnostics(
         outDiagnostics->hasWorldPoseWrite = d.hasWorldPoseWrite ? 1u : 0u;
         outDiagnostics->supportsDiscovery = d.supportsDiscovery ? 1u : 0u;
         outDiagnostics->supportsReversibleSync = d.supportsReversibleSync ? 1u : 0u;
+        std::memset(outDiagnostics->reserved, 0, sizeof(outDiagnostics->reserved));
         outDiagnostics->discoveryScans = d.discoveryScans;
         outDiagnostics->totalPoseReads = d.totalPoseReads;
         outDiagnostics->totalPoseSyncs = d.totalPoseSyncs;
@@ -281,6 +285,7 @@ UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_ReadDiagnostics(
         outDiagnostics->verificationFailures = d.verificationFailures;
         return UgevrIl2CppAudio_Ok;
     } catch (...) {
+        if (outDiagnostics) ClearOutputKeepingHeader(outDiagnostics);
         return UgevrIl2CppAudio_InternalError;
     }
 }
@@ -291,13 +296,24 @@ UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_DiscoverActiveListener(
     try {
         const UgevrIl2CppAudioStatus hdrSt = ValidateHeader(outInfo);
         if (hdrSt != UgevrIl2CppAudio_Ok) return hdrSt;
-        ClearOutputKeepingHeader(outInfo);
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppAudio_Busy;
-        if (!g_state) return UgevrIl2CppAudio_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppAudio_WrongThread;
-        if (g_state->shuttingDown) return UgevrIl2CppAudio_ShuttingDown;
+        if (guard.IsReentrant()) {
+            ClearOutputKeepingHeader(outInfo);
+            return UgevrIl2CppAudio_Busy;
+        }
+        if (!g_state) {
+            ClearOutputKeepingHeader(outInfo);
+            return UgevrIl2CppAudio_NotInitialized;
+        }
+        if (guard.CallerThreadId() != g_state->ownerThreadId) {
+            ClearOutputKeepingHeader(outInfo);
+            return UgevrIl2CppAudio_WrongThread;
+        }
+        if (g_state->shuttingDown) {
+            ClearOutputKeepingHeader(outInfo);
+            return UgevrIl2CppAudio_ShuttingDown;
+        }
 
         Il2CppAudioListenerInfo info{};
         const Il2CppAudioStatus st = g_state->audio.DiscoverActiveListener(&info, forceRediscover != 0u);
@@ -319,13 +335,24 @@ UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_ReadListenerPose(
     UgevrIl2CppAudioPoseC* outPose) noexcept {
     try {
         if (!outPose) return UgevrIl2CppAudio_InvalidArgument;
-        std::memset(outPose, 0, sizeof(*outPose));
-        if (!listenerObject) return UgevrIl2CppAudio_InvalidArgument;
+        if (!listenerObject) {
+            std::memset(outPose, 0, sizeof(*outPose));
+            return UgevrIl2CppAudio_InvalidArgument;
+        }
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppAudio_Busy;
-        if (!g_state) return UgevrIl2CppAudio_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppAudio_WrongThread;
+        if (guard.IsReentrant()) {
+            std::memset(outPose, 0, sizeof(*outPose));
+            return UgevrIl2CppAudio_Busy;
+        }
+        if (!g_state) {
+            std::memset(outPose, 0, sizeof(*outPose));
+            return UgevrIl2CppAudio_NotInitialized;
+        }
+        if (guard.CallerThreadId() != g_state->ownerThreadId) {
+            std::memset(outPose, 0, sizeof(*outPose));
+            return UgevrIl2CppAudio_WrongThread;
+        }
 
         Il2CppAudioPose pose{};
         const Il2CppAudioStatus st = g_state->audio.ReadListenerPose(
@@ -352,21 +379,36 @@ UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_SyncActiveListenerPose(
         if (outSyncedInfo != nullptr) {
             const UgevrIl2CppAudioStatus hdrSt = ValidateHeader(outSyncedInfo);
             if (hdrSt != UgevrIl2CppAudio_Ok) return hdrSt;
-            ClearOutputKeepingHeader(outSyncedInfo);
         }
-        if (!hmdWorldPose) return UgevrIl2CppAudio_InvalidArgument;
+        if (!hmdWorldPose) {
+            if (outSyncedInfo) ClearOutputKeepingHeader(outSyncedInfo);
+            return UgevrIl2CppAudio_InvalidArgument;
+        }
 
         const Il2CppAudioPose pose = FromCPose(*hmdWorldPose);
         if (!Il2CppAudioListenerBridge::IsFiniteVec3(pose.position) ||
             !Il2CppAudioListenerBridge::IsValidUnitQuat(pose.rotation)) {
+            if (outSyncedInfo) ClearOutputKeepingHeader(outSyncedInfo);
             return UgevrIl2CppAudio_InvalidValue;
         }
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppAudio_Busy;
-        if (!g_state) return UgevrIl2CppAudio_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppAudio_WrongThread;
-        if (g_state->shuttingDown) return UgevrIl2CppAudio_ShuttingDown;
+        if (guard.IsReentrant()) {
+            if (outSyncedInfo) ClearOutputKeepingHeader(outSyncedInfo);
+            return UgevrIl2CppAudio_Busy;
+        }
+        if (!g_state) {
+            if (outSyncedInfo) ClearOutputKeepingHeader(outSyncedInfo);
+            return UgevrIl2CppAudio_NotInitialized;
+        }
+        if (guard.CallerThreadId() != g_state->ownerThreadId) {
+            if (outSyncedInfo) ClearOutputKeepingHeader(outSyncedInfo);
+            return UgevrIl2CppAudio_WrongThread;
+        }
+        if (g_state->shuttingDown) {
+            if (outSyncedInfo) ClearOutputKeepingHeader(outSyncedInfo);
+            return UgevrIl2CppAudio_ShuttingDown;
+        }
 
         Il2CppAudioListenerInfo info{};
         const Il2CppAudioStatus st = g_state->audio.SyncActiveListenerPose(
@@ -439,13 +481,21 @@ UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_RestoreAll(
         if (outSummary != nullptr) {
             const UgevrIl2CppAudioStatus hdrSt = ValidateHeader(outSummary);
             if (hdrSt != UgevrIl2CppAudio_Ok) return hdrSt;
-            ClearOutputKeepingHeader(outSummary);
         }
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppAudio_Busy;
-        if (!g_state) return UgevrIl2CppAudio_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppAudio_WrongThread;
+        if (guard.IsReentrant()) {
+            if (outSummary) ClearOutputKeepingHeader(outSummary);
+            return UgevrIl2CppAudio_Busy;
+        }
+        if (!g_state) {
+            if (outSummary) ClearOutputKeepingHeader(outSummary);
+            return UgevrIl2CppAudio_NotInitialized;
+        }
+        if (guard.CallerThreadId() != g_state->ownerThreadId) {
+            if (outSummary) ClearOutputKeepingHeader(outSummary);
+            return UgevrIl2CppAudio_WrongThread;
+        }
 
         Il2CppAudioRestoreSummary summary{};
         const Il2CppAudioStatus st = g_state->audio.RestoreAll(&summary);
