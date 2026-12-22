@@ -127,6 +127,7 @@
     <Compile Include="../../src/SrpEyeTargetParityValidator.cs" Link="SrpEyeTargetParityValidator.cs" />
     <Compile Include="../../src/SrpCameraStackClassifier.cs" Link="SrpCameraStackClassifier.cs" />
     <Compile Include="../../src/SrpDynamicResolutionGuard.cs" Link="SrpDynamicResolutionGuard.cs" />
+    <Compile Include="../../src/SrpMsaaAndHdrTargetGuard.cs" Link="SrpMsaaAndHdrTargetGuard.cs" />
     <Compile Include="../../src/SrpCoordinatorDiagnostics.cs" Link="SrpCoordinatorDiagnostics.cs" />
     <Compile Include="../../src/SrpCoordinatorRuntimeHost.cs" Link="SrpCoordinatorRuntimeHost.cs" />
     <Compile Include="../../src/NativeInputCoordinatorBridge.cs" Link="NativeInputCoordinatorBridge.cs" />

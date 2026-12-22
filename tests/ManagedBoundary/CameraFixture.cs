@@ -166,6 +166,7 @@ namespace UnityEngine
     {
         public int width,height;
         public bool created=true,sRGB;
+        public int antiAliasing=1;
         public RenderTextureFormat format;
         public bool IsCreated() { return created; }
         static RenderTexture savedActive;

@@ -194,6 +194,7 @@ class Program
         SrpEyeTargetParityChecks.Run(Assert);
         SrpCameraStackClassifierChecks.Run(Assert);
         SrpDynamicResolutionGuardChecks.Run(Assert);
+        SrpMsaaAndHdrTargetGuardChecks.Run(Assert);
         NativeInputCoordinatorBridgeChecks.Run(Assert);
         NativeInputRuntimeHostChecks.Run(Assert);
         NativeInputOpenXrSourceChecks.Run(Assert);
