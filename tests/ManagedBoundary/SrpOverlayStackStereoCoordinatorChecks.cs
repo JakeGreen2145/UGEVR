@@ -62,28 +62,41 @@ static class SrpOverlayStackStereoCoordinatorChecks
         var leftEyePos = new Vector3(-0.032f, 1.6f, 0.1f);
         var leftEyeRot = new Quaternion(0f, 0.1f, 0f, 0.995f);
         var leftEyeProj = new Matrix4x4 { Marker = 101 };
+        var leftEyeView = new Matrix4x4 { Marker = 301 };
         var rightEyePos = new Vector3(+0.032f, 1.6f, 0.1f);
         var rightEyeRot = new Quaternion(0f, -0.1f, 0f, 0.995f);
         var rightEyeProj = new Matrix4x4 { Marker = 202 };
 
         // 2. Disabled coordinator is a zero-mutation no-op
         var disabledCoord = new SrpOverlayStackStereoCoordinator(SrpOverlayStackStereoConfig.Disabled, classifier);
-        using (var s = disabledCoord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj))
+        using (var s = disabledCoord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic))
         {
             check(!s.Active && UnityValue.Same(ov1.transform.position, new Vector3(1f, 2f, 3f)),
                 "Disabled coordinator returns inactive scope and mutates no overlays");
         }
 
-        // 3. Base + 2 active Overlays (with 1 disabled overlay skipped): apply & exact reverse restore
+        // 2b. Unspecified restore mode fails closed BEFORE any mutation
         var coord = new SrpOverlayStackStereoCoordinator(new SrpOverlayStackStereoConfig(true, maxOverlays: 2), classifier);
-        using (var s = coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj))
+        using (var s = coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.Unspecified))
+        {
+            check(!s.Active && !coord.IsInScope && UnityValue.Same(ov1.transform.position, new Vector3(1f, 2f, 3f)),
+                "Unspecified projectionRestoreMode fails closed with zero mutations");
+        }
+        using (var s = coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic, true, leftEyeView, SrpOverlayMatrixRestoreMode.Unspecified))
+        {
+            check(!s.Active && !coord.IsInScope && UnityValue.Same(ov1.transform.position, new Vector3(1f, 2f, 3f)),
+                "Unspecified viewRestoreMode with applyWorldToCameraMatrix=true fails closed with zero mutations");
+        }
+
+        // 3. Base + 2 active Overlays (with 1 disabled overlay skipped): apply & explicit ResetToAutomatic restore
+        using (var s = coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic))
         {
             check(s.Active && s.ConfiguredOverlayCount == 2 && s.RequiredOverlayCount == 2 && !s.Overflowed,
                 "Base + 2 active overlays configures both and skips disabled overlay");
             check(UnityValue.Same(ov1.transform.position, leftEyePos) &&
                   UnityValue.Same(ov1.transform.rotation, leftEyeRot) &&
-                  ov1.projectionMatrix.Marker == 101 && !ov1.AutomaticProjection,
-                "Overlay 1 receives left-eye pose and projection");
+                  ov1.projectionMatrix.Marker == 101 && !ov1.AutomaticProjection && ov1.AutomaticView,
+                "Overlay 1 receives left-eye pose and projection while untouched view stays automatic");
             check(UnityValue.Same(ov2.transform.position, leftEyePos) &&
                   UnityValue.Same(ov2.transform.rotation, leftEyeRot) &&
                   ov2.projectionMatrix.Marker == 101,
@@ -95,14 +108,28 @@ static class SrpOverlayStackStereoCoordinatorChecks
               UnityValue.Same(ov1.transform.position, new Vector3(1f, 2f, 3f)) &&
               ov1.AutomaticProjection && ov1.AutomaticView &&
               UnityValue.Same(ov2.transform.position, new Vector3(4f, 5f, 6f)) &&
-              !ov2.AutomaticProjection && ov2.projectionMatrix.Marker == 77 && ov2.AutomaticView,
-            "Dispose restores automatic projection on ov1 and custom projection on ov2 cleanly");
+              ov2.AutomaticProjection && ov2.AutomaticView,
+            "Dispose restores ResetToAutomatic projection and leaves untouched automatic view intact");
+
+        // 3b. Regression (P1 #1): Explicit matrix EQUAL to Unity's automatic value (Marker=11)
+        //     must NOT be downgraded to automatic mode when RestoreCapturedMatrix is specified!
+        var explicitMatchesAuto = new Matrix4x4 { Marker = 11 }; // Same numeric value as Camera's automatic projection!
+        ov2.projectionMatrix = explicitMatchesAuto;
+        check(!ov2.AutomaticProjection && ov2.projectionMatrix.Marker == 11,
+            "Fixture setup: ov2 has explicit projection override numerically equal to automatic value (Marker=11)");
+        using (var s = coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix))
+        {
+            check(s.Active && ov2.projectionMatrix.Marker == 101, "Eye projection applied over explicit equal-to-auto matrix");
+        }
+        check(!ov2.AutomaticProjection && ov2.projectionMatrix.Marker == 11,
+            "Explicit projection matrix numerically equal to automatic value preserves explicit override on restore");
+        ov2.projectionMatrix = ov2CustomProj;
 
         // 4. Stale copied EyeScope.Dispose() cannot end a later active scope
-        var s1 = coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj);
+        var s1 = coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic);
         var staleCopy = s1;
         s1.Dispose();
-        using (var s2 = coord.BeginEye(baseCam, rightEyePos, rightEyeRot, rightEyeProj))
+        using (var s2 = coord.BeginEye(baseCam, rightEyePos, rightEyeRot, rightEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic))
         {
             staleCopy.Dispose(); // Must be a complete no-op!
             check(coord.IsInScope && UnityValue.Same(ov1.transform.position, rightEyePos) && ov1.projectionMatrix.Marker == 202,
@@ -116,7 +143,7 @@ static class SrpOverlayStackStereoCoordinatorChecks
         ovDestroyed.transform.position = new Vector3(7f, 8f, 9f);
         urpMap[ovDestroyed] = new MockUrpCameraData { renderType = MockCameraRenderType.Overlay };
         baseData.cameraStack = new List<Camera> { ov1, ovDestroyed };
-        using (var s = coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj))
+        using (var s = coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic))
         {
             check(s.Active && s.ConfiguredOverlayCount == 2, "Destroyed-mid-frame fixture started with 2 overlays");
             UnityEngine.Object.Destroy(ovDestroyed); // Destroyed mid-frame while scope is active!
@@ -128,13 +155,17 @@ static class SrpOverlayStackStereoCoordinatorChecks
 
         // Restore Base + 2 overlays
         baseData.cameraStack = new List<Camera> { ov1, ovDisabled, ov2 };
+        ov1.ResetProjectionMatrix();
+        ov1.ResetWorldToCameraMatrix();
+        ov2.projectionMatrix = ov2CustomProj;
+        ov2.ResetWorldToCameraMatrix();
 
         // 6. Stack overflow refusal: 3 active overlays with MaxOverlays=2 -> fails closed with ZERO mutations!
         var ov3 = new Camera { enabled = true, depth = 5f };
         ov3.transform.position = new Vector3(10f, 11f, 12f);
         urpMap[ov3] = new MockUrpCameraData { renderType = MockCameraRenderType.Overlay };
         baseData.cameraStack.Add(ov3);
-        using (var s = coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj))
+        using (var s = coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic))
         {
             check(!s.Active && s.Overflowed && s.RequiredOverlayCount == 3 && s.ConfiguredOverlayCount == 0 &&
                   !coord.IsInScope &&
@@ -146,7 +177,8 @@ static class SrpOverlayStackStereoCoordinatorChecks
         }
         baseData.cameraStack.Remove(ov3);
 
-        // 7. Mutate-then-throw on overlay 2 rolls back BOTH overlay 2 and overlay 1 in reverse order
+        // 7. Regression (P1 #2): Setup failure on ov2 projection BEFORE view matrix is touched ->
+        //    rolls back ov2 projection/transform & ov1, and NEVER writes ov2's untouched automatic view matrix!
         bool throwOnOv2Proj = true;
         ov2.ProjectionSetter = m =>
         {
@@ -159,7 +191,15 @@ static class SrpOverlayStackStereoCoordinatorChecks
         bool primaryThrew = false;
         try
         {
-            coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj);
+            coord.BeginEye(
+                baseCam,
+                leftEyePos,
+                leftEyeRot,
+                leftEyeProj,
+                SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix,
+                applyWorldToCameraMatrix: true,
+                eyeWorldToCamera: leftEyeView,
+                viewRestoreMode: SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix);
         }
         catch (InvalidOperationException ex)
         {
@@ -168,15 +208,19 @@ static class SrpOverlayStackStereoCoordinatorChecks
         ov2.ProjectionSetter = null;
         check(primaryThrew && !coord.IsInScope &&
               UnityValue.Same(ov1.transform.position, new Vector3(1f, 2f, 3f)) &&
-              ov1.AutomaticProjection &&
               UnityValue.Same(ov2.transform.position, new Vector3(4f, 5f, 6f)) &&
               ov2.projectionMatrix.Marker == 77 &&
+              ov2.AutomaticView &&
               coord.ReadDiagnostics().RollbacksPerformed == 1 &&
               coord.ReadDiagnostics().RollbackFailures == 0,
-            "Overlay 2 setup fault rolls back both overlay 2 and overlay 1 cleanly");
+            "Setup failure before view matrix is touched rolls back mutated properties without writing untouched AutomaticView");
 
         // 8. Double-throw rollback preservation: ov2 setup throws AND ov2 restore ALSO throws ->
         //    ov1 STILL restores cleanly AND SrpOverlayStereoRollbackException preserves BOTH exceptions!
+        ov1.ResetProjectionMatrix();
+        ov1.ResetWorldToCameraMatrix();
+        ov2.projectionMatrix = ov2CustomProj;
+        ov2.ResetWorldToCameraMatrix();
         bool dblPrimary = true;
         bool dblRestore = true;
         ov2.ProjectionSetter = m =>
@@ -195,14 +239,14 @@ static class SrpOverlayStackStereoCoordinatorChecks
         SrpOverlayStereoRollbackException rbEx = null;
         try
         {
-            coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj);
+            coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix);
         }
         catch (SrpOverlayStereoRollbackException ex)
         {
             rbEx = ex;
         }
         ov2.ProjectionSetter = null;
-        ov2.projectionMatrix = ov2CustomProj; // Restore fixture state after intentional rollback fault
+        ov2.projectionMatrix = ov2CustomProj;
         check(rbEx != null &&
               rbEx.PrimaryException != null &&
               rbEx.RollbackException != null &&
@@ -210,8 +254,8 @@ static class SrpOverlayStackStereoCoordinatorChecks
               rbEx.RollbackException.Message.IndexOf("ov2 rollback restore fault", StringComparison.Ordinal) >= 0 &&
               !coord.IsInScope &&
               UnityValue.Same(ov1.transform.position, new Vector3(1f, 2f, 3f)) &&
-              ov1.AutomaticProjection &&
               UnityValue.Same(ov2.transform.position, new Vector3(4f, 5f, 6f)) &&
+              ov2.AutomaticView &&
               coord.ReadDiagnostics().RollbackFailures == 1,
             "Double-throw preserves SrpOverlayStereoRollbackException (primary + rollback) while still restoring ov1 and ov2 transform");
 
@@ -227,12 +271,12 @@ static class SrpOverlayStackStereoCoordinatorChecks
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int p = 0; p < 1000; ++p)
         {
-            using (var left = coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj))
+            using (var left = coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic))
             {
                 if (!left.Active || left.ConfiguredOverlayCount != 2 || ov1.projectionMatrix.Marker != 101)
                     throw new InvalidOperationException("Unexpected left-eye overlay state in 0-alloc loop");
             }
-            using (var right = coord.BeginEye(baseCam, rightEyePos, rightEyeRot, rightEyeProj))
+            using (var right = coord.BeginEye(baseCam, rightEyePos, rightEyeRot, rightEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic))
             {
                 if (!right.Active || right.ConfiguredOverlayCount != 2 || ov1.projectionMatrix.Marker != 202)
                     throw new InvalidOperationException("Unexpected right-eye overlay state in 0-alloc loop");
