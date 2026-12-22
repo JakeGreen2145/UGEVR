@@ -106,6 +106,7 @@ namespace Ugevr
         }
 
         private readonly ID3D12FoveatedVrsAbiTransport transport;
+        private readonly bool useDirectPInvoke;
         private readonly bool enabled;
         private bool unavailable;
         private bool draining;
@@ -120,6 +121,7 @@ namespace Ugevr
         public D3D12FoveatedVrsBridge(bool optInEnabled, ID3D12FoveatedVrsAbiTransport customTransport)
         {
             enabled = optInEnabled;
+            useDirectPInvoke = customTransport == null || ReferenceEquals(customTransport, PInvokeTransport.Instance);
             transport = customTransport ?? PInvokeTransport.Instance;
             unavailable = false;
             draining = false;
@@ -227,7 +229,9 @@ namespace Ugevr
                 input.AbiVersion = AbiVersion;
                 try
                 {
-                    lastStatus = transport.PrepareEye(d3d12CmdList, ref input);
+                    lastStatus = useDirectPInvoke
+                        ? PInvokeTransport.UgevrVrs_PrepareEye(d3d12CmdList, ref input)
+                        : transport.PrepareEye(d3d12CmdList, ref input);
                     return lastStatus == StatusOk;
                 }
                 catch (DllNotFoundException) { MarkUnavailable(); return false; }
@@ -259,7 +263,9 @@ namespace Ugevr
 
                 try
                 {
-                    lastStatus = transport.BindEye(d3d12CmdList5, eyeIndex, passKind, drawCompletionFenceValue);
+                    lastStatus = useDirectPInvoke
+                        ? PInvokeTransport.UgevrVrs_BindEye(d3d12CmdList5, eyeIndex, passKind, drawCompletionFenceValue)
+                        : transport.BindEye(d3d12CmdList5, eyeIndex, passKind, drawCompletionFenceValue);
                     return lastStatus == StatusOk;
                 }
                 catch (DllNotFoundException) { MarkUnavailable(); return false; }
@@ -292,7 +298,9 @@ namespace Ugevr
 
                 try
                 {
-                    lastStatus = transport.NotifyCompletedFence(completedFenceValue, out remainingInFlight);
+                    lastStatus = useDirectPInvoke
+                        ? PInvokeTransport.UgevrVrs_NotifyCompletedFence(completedFenceValue, out remainingInFlight)
+                        : transport.NotifyCompletedFence(completedFenceValue, out remainingInFlight);
                     return lastStatus == StatusOk;
                 }
                 catch (DllNotFoundException) { MarkUnavailable(); return false; }
@@ -362,7 +370,9 @@ namespace Ugevr
             if (!Available) return false;
             try
             {
-                lastStatus = transport.ReadDiagnostics(ref diagnostics);
+                lastStatus = useDirectPInvoke
+                    ? PInvokeTransport.UgevrVrs_ReadDiagnostics(ref diagnostics)
+                    : transport.ReadDiagnostics(ref diagnostics);
                 return lastStatus == StatusOk;
             }
             catch (DllNotFoundException) { MarkUnavailable(); return false; }
@@ -450,13 +460,13 @@ namespace Ugevr
             private static extern int UgevrVrs_Initialize(IntPtr d3d12Device, ref D3D12VrsInitConfig config);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-            private static extern int UgevrVrs_PrepareEye(IntPtr d3d12CmdList, ref D3D12VrsPrepareEyeInput input);
+            internal static extern int UgevrVrs_PrepareEye(IntPtr d3d12CmdList, ref D3D12VrsPrepareEyeInput input);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-            private static extern int UgevrVrs_BindEye(IntPtr d3d12CmdList5, uint eyeIndex, uint passKind, ulong drawCompletionFenceValue);
+            internal static extern int UgevrVrs_BindEye(IntPtr d3d12CmdList5, uint eyeIndex, uint passKind, ulong drawCompletionFenceValue);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-            private static extern int UgevrVrs_NotifyCompletedFence(ulong completedFenceValue, out ulong outRemainingInFlight);
+            internal static extern int UgevrVrs_NotifyCompletedFence(ulong completedFenceValue, out ulong outRemainingInFlight);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
             private static extern int UgevrVrs_DiscardPendingEyeUpload(uint eyeIndex);
@@ -468,7 +478,7 @@ namespace Ugevr
             private static extern int UgevrVrs_Shutdown(ulong completedFenceValue);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-            private static extern int UgevrVrs_ReadDiagnostics(ref D3D12VrsDiagnostics outDiagnostics);
+            internal static extern int UgevrVrs_ReadDiagnostics(ref D3D12VrsDiagnostics outDiagnostics);
 
             public uint GetAbiVersion() { return UgevrVrs_GetAbiVersion(); }
             public int Initialize(IntPtr d3d12Device, ref D3D12VrsInitConfig config) { return UgevrVrs_Initialize(d3d12Device, ref config); }
