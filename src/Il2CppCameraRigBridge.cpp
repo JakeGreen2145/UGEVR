@@ -493,6 +493,16 @@ Il2CppRigStatus Il2CppCameraRigBridge::WritePoseInSpace(
 
     int32_t freeIdx = -1;
     int32_t idx = FindTrackedIndex(transformObject, nativePtr, &freeIdx);
+    if (idx >= 0 && tracked_[static_cast<size_t>(idx)].nativePtr != nativePtr) {
+        // Managed wrapper was rebound to a different native Transform; retire the stale
+        // tracking entry without touching the replacement and capture its own baseline pose.
+        FreeEntryGcHandle(tracked_[static_cast<size_t>(idx)]);
+        tracked_[static_cast<size_t>(idx)] = {};
+        if (diagnostics_.trackedMountCount > 0u) --diagnostics_.trackedMountCount;
+        ++diagnostics_.destroyedSkips;
+        freeIdx = idx;
+        idx = -1;
+    }
 
     // Capture current pose before mutating (used both for initial tracking and for partial-write rollback).
     Il2CppRigPose priorPose{};
@@ -617,7 +627,8 @@ Il2CppRigStatus Il2CppCameraRigBridge::RestoreEntry(
 
     void* nativePtr = nullptr;
     const Il2CppRigStatus valSt = ValidateTransform(managedObj, &nativePtr);
-    if (valSt == Il2CppRigStatus::DestroyedObject) {
+    if (valSt == Il2CppRigStatus::DestroyedObject ||
+        (valSt == Il2CppRigStatus::Ok && nativePtr != entry.nativePtr)) {
         outSkippedDestroyed = true;
         ++diagnostics_.destroyedSkips;
         FreeEntryGcHandle(entry);
@@ -644,10 +655,11 @@ Il2CppRigStatus Il2CppCameraRigBridge::RestoreEntry(
         return Il2CppRigStatus::ReadFault;
     }
 
-    // Revalidate BEFORE writing saved rotation (guards against mid-setter destruction).
+    // Revalidate BEFORE writing saved rotation (guards against mid-setter destruction or replacement).
     void* rotNativePtr = nullptr;
     const Il2CppRigStatus rotValSt = ValidateTransform(managedObj, &rotNativePtr);
-    if (rotValSt == Il2CppRigStatus::DestroyedObject) {
+    if (rotValSt == Il2CppRigStatus::DestroyedObject ||
+        (rotValSt == Il2CppRigStatus::Ok && rotNativePtr != entry.nativePtr)) {
         outSkippedDestroyed = true;
         ++diagnostics_.destroyedSkips;
         FreeEntryGcHandle(entry);
@@ -666,7 +678,8 @@ Il2CppRigStatus Il2CppCameraRigBridge::RestoreEntry(
     // Read back and verify restored pose before releasing entry / GC handle.
     void* verifyPtr = nullptr;
     const Il2CppRigStatus verifyValSt = ValidateTransform(managedObj, &verifyPtr);
-    if (verifyValSt == Il2CppRigStatus::DestroyedObject) {
+    if (verifyValSt == Il2CppRigStatus::DestroyedObject ||
+        (verifyValSt == Il2CppRigStatus::Ok && verifyPtr != entry.nativePtr)) {
         outSkippedDestroyed = true;
         ++diagnostics_.destroyedSkips;
         FreeEntryGcHandle(entry);

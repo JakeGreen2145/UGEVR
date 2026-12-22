@@ -43,6 +43,7 @@ struct MockApi {
     void (*resetState)(uint32_t) = nullptr;
     void (*setFlags)(uint32_t) = nullptr;
     void (*destroyObject)(void*) = nullptr;
+    void (*replaceNativeTransform)(void*, float, float, float) = nullptr;
     Il2CppObject* (*getRigRoot)() = nullptr;
     Il2CppObject* (*getLeftHand)() = nullptr;
     Il2CppObject* (*getRightHand)() = nullptr;
@@ -52,6 +53,7 @@ struct MockApi {
     uint32_t (*activeGcHandles)() = nullptr;
     uint32_t (*gcHandleFreeCalls)() = nullptr;
     uint32_t (*totalIcallCalls)() = nullptr;
+    uint32_t (*setPoseCalls)() = nullptr;
     uint32_t (*deadIcallCalls)() = nullptr;
 };
 
@@ -62,6 +64,7 @@ bool LoadMockApi(HMODULE mod, MockApi& m) {
     m.resetState = reinterpret_cast<decltype(m.resetState)>(load("MockResetState"));
     m.setFlags = reinterpret_cast<decltype(m.setFlags)>(load("MockSetFlags"));
     m.destroyObject = reinterpret_cast<decltype(m.destroyObject)>(load("MockDestroyObject"));
+    m.replaceNativeTransform = reinterpret_cast<decltype(m.replaceNativeTransform)>(load("MockReplaceNativeTransform"));
     m.getRigRoot = reinterpret_cast<decltype(m.getRigRoot)>(load("MockGetRigRoot"));
     m.getLeftHand = reinterpret_cast<decltype(m.getLeftHand)>(load("MockGetLeftHand"));
     m.getRightHand = reinterpret_cast<decltype(m.getRightHand)>(load("MockGetRightHand"));
@@ -71,10 +74,12 @@ bool LoadMockApi(HMODULE mod, MockApi& m) {
     m.activeGcHandles = reinterpret_cast<decltype(m.activeGcHandles)>(load("MockActiveGcHandles"));
     m.gcHandleFreeCalls = reinterpret_cast<decltype(m.gcHandleFreeCalls)>(load("MockGcHandleFreeCalls"));
     m.totalIcallCalls = reinterpret_cast<decltype(m.totalIcallCalls)>(load("MockTotalIcallCalls"));
+    m.setPoseCalls = reinterpret_cast<decltype(m.setPoseCalls)>(load("MockSetPoseCalls"));
     m.deadIcallCalls = reinterpret_cast<decltype(m.deadIcallCalls)>(load("MockDeadIcallCalls"));
-    return m.resetState && m.setFlags && m.destroyObject && m.getRigRoot && m.getLeftHand &&
-           m.getRightHand && m.getExtraMount && m.getWrongType && m.getDestroyed &&
-           m.activeGcHandles && m.gcHandleFreeCalls && m.totalIcallCalls && m.deadIcallCalls;
+    return m.resetState && m.setFlags && m.destroyObject && m.replaceNativeTransform &&
+           m.getRigRoot && m.getLeftHand && m.getRightHand && m.getExtraMount &&
+           m.getWrongType && m.getDestroyed && m.activeGcHandles && m.gcHandleFreeCalls &&
+           m.totalIcallCalls && m.setPoseCalls && m.deadIcallCalls;
 }
 
 bool Near(float a, float b) noexcept { return std::fabs(a - b) <= 1e-3f; }
@@ -255,6 +260,32 @@ int RunAbiSuite(const char* dllName, Il2CppRigAbiMode expectedAbi) {
             suiteRc = 32; goto cleanup;
         }
         mock.resetState(0u);
+
+        // --- 7b. Replacement native Transform identity mismatch: RestoreAll must skip with 0 setters ---
+        {
+            if (rig.WriteWorldPose(mock.getRigRoot(), vrRoot) != Il2CppRigStatus::Ok ||
+                rig.TrackedMountCount() != 1u || mock.activeGcHandles() != 1u) {
+                suiteRc = 330; goto cleanup;
+            }
+            mock.replaceNativeTransform(mock.getRigRoot(), 99.0f, 88.0f, 77.0f);
+            const uint32_t settersBefore = mock.setPoseCalls();
+            Il2CppRigRestoreSummary replSum{};
+            if (rig.RestoreAll(&replSum) != Il2CppRigStatus::Ok ||
+                replSum.skippedDestroyedCount != 1u || replSum.restoredCount != 0u ||
+                rig.TrackedMountCount() != 0u || mock.activeGcHandles() != 0u ||
+                mock.setPoseCalls() != settersBefore) {
+                std::fprintf(stderr, "%s replacement-native restore violated identity guard (setters=%u->%u)\n",
+                             dllName, settersBefore, mock.setPoseCalls());
+                suiteRc = 331; goto cleanup;
+            }
+            Il2CppRigPose replPose{};
+            if (rig.ReadWorldPose(mock.getRigRoot(), &replPose) != Il2CppRigStatus::Ok ||
+                !Near(replPose.position.x, 99.0f) || !Near(replPose.position.y, 88.0f) ||
+                !Near(replPose.position.z, 77.0f)) {
+                suiteRc = 332; goto cleanup;
+            }
+            mock.resetState(0u);
+        }
 
         // --- 8. Bounded capacity (32 mounts ok, 33rd fails closed with CapacityReached) ---
         for (uint32_t i = 0u; i < Il2CppCameraRigBridge::kMaxTrackedMounts; ++i) {

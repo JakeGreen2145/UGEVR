@@ -62,6 +62,7 @@ constexpr size_t kMaxExtraMounts = 36u;
 MockNativeTransform g_rigRootNative{};
 MockNativeTransform g_leftHandNative{};
 MockNativeTransform g_rightHandNative{};
+MockNativeTransform g_replacementNative{};
 MockNativeTransform g_extraNative[kMaxExtraMounts]{};
 
 MockManagedObject g_rigRootObj{&g_transformClass, nullptr, &g_rigRootNative};
@@ -76,6 +77,7 @@ uint32_t g_nextGcSlot = 1u;
 std::atomic<uint32_t> g_activeGcHandles{0u};
 std::atomic<uint32_t> g_gcHandleFreeCalls{0u};
 std::atomic<uint32_t> g_totalIcallCalls{0u};
+std::atomic<uint32_t> g_setPoseCalls{0u};
 std::atomic<uint32_t> g_deadIcallCalls{0u};
 
 uint32_t g_flags = 0u;
@@ -108,6 +110,7 @@ void Icall_GetPosition(void* s, MockVec3* o) {
 }
 void Icall_SetPosition(void* s, const MockVec3* v) {
     g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
+    g_setPoseCalls.fetch_add(1u, std::memory_order_relaxed);
     auto* t = UnwrapTransform(s);
     if (!t || !v) return;
     if (g_flags & kDestroyOnSetPosition) {
@@ -123,6 +126,7 @@ void Icall_GetRotation(void* s, MockQuat* o) {
 }
 void Icall_SetRotation(void* s, const MockQuat* q) {
     g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
+    g_setPoseCalls.fetch_add(1u, std::memory_order_relaxed);
     if (g_flags & kFaultOnSetRotation) {
         volatile int* bad = nullptr;
         (void)*bad;
@@ -138,6 +142,7 @@ void Icall_GetLocalPosition(void* s, MockVec3* o) {
 }
 void Icall_SetLocalPosition(void* s, const MockVec3* v) {
     g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
+    g_setPoseCalls.fetch_add(1u, std::memory_order_relaxed);
     auto* t = UnwrapTransform(s);
     if (!t || !v) return;
     if (g_flags & kDestroyOnSetPosition) {
@@ -153,6 +158,7 @@ void Icall_GetLocalRotation(void* s, MockQuat* o) {
 }
 void Icall_SetLocalRotation(void* s, const MockQuat* q) {
     g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
+    g_setPoseCalls.fetch_add(1u, std::memory_order_relaxed);
     if (g_flags & kFaultOnSetRotation) {
         volatile int* bad = nullptr;
         (void)*bad;
@@ -246,6 +252,7 @@ MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
 MOCK_EXPORT void MockResetState(uint32_t flags) {
     g_flags = flags;
     g_totalIcallCalls.store(0u, std::memory_order_relaxed);
+    g_setPoseCalls.store(0u, std::memory_order_relaxed);
     g_deadIcallCalls.store(0u, std::memory_order_relaxed);
     g_gcHandleFreeCalls.store(0u, std::memory_order_relaxed);
 
@@ -270,6 +277,12 @@ MOCK_EXPORT void MockSetFlags(uint32_t flags) { g_flags = flags; }
 MOCK_EXPORT void MockDestroyObject(void* obj) {
     if (obj) static_cast<MockManagedObject*>(obj)->cachedPtr = nullptr;
 }
+MOCK_EXPORT void MockReplaceNativeTransform(void* obj, float x, float y, float z) {
+    if (!obj) return;
+    auto* m = static_cast<MockManagedObject*>(obj);
+    g_replacementNative = {m, {x, y, z}, {0.0f, 0.0f, 0.0f, 1.0f}, {x, y, z}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    m->cachedPtr = &g_replacementNative;
+}
 MOCK_EXPORT void* MockGetRigRoot() { return &g_rigRootObj; }
 MOCK_EXPORT void* MockGetLeftHand() { return &g_leftHandObj; }
 MOCK_EXPORT void* MockGetRightHand() { return &g_rightHandObj; }
@@ -279,4 +292,5 @@ MOCK_EXPORT void* MockGetDestroyed() { return &g_destroyedObj; }
 MOCK_EXPORT uint32_t MockActiveGcHandles() { return g_activeGcHandles.load(std::memory_order_relaxed); }
 MOCK_EXPORT uint32_t MockGcHandleFreeCalls() { return g_gcHandleFreeCalls.load(std::memory_order_relaxed); }
 MOCK_EXPORT uint32_t MockTotalIcallCalls() { return g_totalIcallCalls.load(std::memory_order_relaxed); }
+MOCK_EXPORT uint32_t MockSetPoseCalls() { return g_setPoseCalls.load(std::memory_order_relaxed); }
 MOCK_EXPORT uint32_t MockDeadIcallCalls() { return g_deadIcallCalls.load(std::memory_order_relaxed); }
