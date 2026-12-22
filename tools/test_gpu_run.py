@@ -390,6 +390,47 @@ class GpuRunTests(unittest.TestCase):
             md,
         )
 
+    def test_openvr_cadence_and_budget_from_retained_rows(self):
+        # Original warmup rows 1, 14, and 15 from the #1075 simulator log.
+        rows = [
+            'UGEVR_D3D12_BUDGET generation=3 frame=1 warmupSpacingFloorMs=0 priorOutcomeToPoseCallMs=-1.000 waitGetPosesMs=0.340 poseReturnToOutcomeMs=724.307 compositorIndex=910 compositorSample=0 preSubmitGpuMs=-1.000 compositorGpuMs=-1.000 totalRenderGpuMs=-1.000 compositorSubmitCpuMs=-1.000',
+            'UGEVR_D3D12_BUDGET generation=3 frame=14 warmupSpacingFloorMs=33 priorOutcomeToPoseCallMs=35.435 waitGetPosesMs=0.028 poseReturnToOutcomeMs=22.948 compositorIndex=924 compositorSample=1 preSubmitGpuMs=12.860 compositorGpuMs=1.501 totalRenderGpuMs=14.387 compositorSubmitCpuMs=0.449',
+            'UGEVR_D3D12_BUDGET generation=3 frame=15 warmupSpacingFloorMs=33 priorOutcomeToPoseCallMs=35.455 waitGetPosesMs=0.028 poseReturnToOutcomeMs=24.152 compositorIndex=925 compositorSample=1 preSubmitGpuMs=17.660 compositorGpuMs=0.203 totalRenderGpuMs=17.888 compositorSubmitCpuMs=0.477',
+
+        ]
+        art = self.root / "openvr-receipts"
+        art.mkdir()
+        metrics = art / "metrics.json"
+        log = art / "player.log"
+        data = {"basis": "focused compositor sample intervals", "fps": 17.069033, "sample_count": 11}
+        script = (
+            "from pathlib import Path; "
+            f"Path({str(metrics)!r}).write_text({json.dumps(data)!r}, encoding='utf-8'); "
+            f"Path({str(log)!r}).write_text({chr(10).join(rows)!r}, encoding='utf-8')"
+        )
+
+        def run(request, command):
+            return gpu_run.run_gpu_job(
+                repo=self.repo, command=[sys.executable, "-c", command], request_id=request,
+                queue_path=self.queue_path, artifact_dir=art, metrics_json=metrics,
+            )
+
+        report = run("gpu-openvr-budget", script)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["frame_time"]["basis"], data["basis"])
+        budget = report["openvr_budget"]
+        self.assertEqual(budget["warmupSpacingFloorMs"], {"median_ms": 33.0, "samples": 2})
+        self.assertEqual(budget["waitGetPosesMs"], {"median_ms": 0.028, "samples": 3})
+        self.assertEqual(budget["priorOutcomeToPoseCallMs"], {"median_ms": 35.445, "samples": 2})
+        self.assertEqual(budget["preSubmitGpuMs"], {"median_ms": 15.26, "samples": 2})
+        summary = gpu_run.format_markdown(report)
+        self.assertIn("Paced fixture cadence (focused compositor sample intervals): `17.07 FPS", summary)
+        self.assertIn("WaitGetPoses 0.028 ms (n=3)", summary)
+        self.assertIn("Historical OpenVR timing, may overlap host intervals (medians): pre-submit GPU 15.260 ms (n=2)", summary)
+        stale = run("gpu-openvr-stale-budget", "pass")
+        self.assertTrue(stale["ok"], stale)
+        self.assertNotIn("openvr_budget", stale)
+
     def test_non_finite_sample_count_never_strands_gpu_lease(self):
         art = self.root / "ft-nonfinite"
         art.mkdir()
