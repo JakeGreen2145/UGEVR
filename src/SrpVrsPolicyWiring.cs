@@ -84,8 +84,8 @@ namespace Ugevr
         bool disposed;
         bool loggedSrpUnavailable;
         bool loggedVrsUnavailable;
-        bool hasLastFrameTimestamp;
-        long lastFrameTimestampTicks;
+        bool inStereoFrameWork;
+        long workStartTimestampTicks;
         long totalTicks;
         long forwardedTicks;
         long failedTicks;
@@ -207,24 +207,38 @@ namespace Ugevr
             this.ticksToMilliseconds = ticksToMilliseconds;
         }
 
-        // Records a completed stereo-frame timestamp delta (zero-alloc) into
-        // SrpCoordinatorRuntimeHost.TryRecordStereoFrameTimeMs() so live stereo frame
-        // timing drives quality headroom and foveation policy escalation/relaxation.
-        public bool RecordCompletedStereoFrame()
+        // Marks the start of active stereo render/submit work (after runtime pose/frame-wait
+        // acquisition) so pacing/vsync idle time between frames is excluded from policy timing.
+        public void BeginStereoFrameWork()
         {
             if (disposed)
+                return;
+
+            workStartTimestampTicks = getTimestampTicks();
+            inStereoFrameWork = true;
+        }
+
+        // Cancels an in-progress stereo work bracket (e.g. skipped/pending/aborted frame)
+        // without recording a sample.
+        public void CancelStereoFrameWork()
+        {
+            inStereoFrameWork = false;
+            workStartTimestampTicks = 0L;
+        }
+
+        // Completes an active stereo work bracket (zero-alloc) and feeds the measured active
+        // render/submit duration (excluding pacing/vsync idle time) into
+        // SrpCoordinatorRuntimeHost.TryRecordStereoFrameTimeMs().
+        public bool CompleteStereoFrameWork()
+        {
+            if (disposed || !inStereoFrameWork)
                 return false;
 
-            long nowTicks = getTimestampTicks();
-            if (!hasLastFrameTimestamp)
-            {
-                hasLastFrameTimestamp = true;
-                lastFrameTimestampTicks = nowTicks;
-                return false;
-            }
+            long startTicks = workStartTimestampTicks;
+            inStereoFrameWork = false;
+            workStartTimestampTicks = 0L;
 
-            long deltaTicks = nowTicks - lastFrameTimestampTicks;
-            lastFrameTimestampTicks = nowTicks;
+            long deltaTicks = getTimestampTicks() - startTicks;
             if (deltaTicks <= 0L)
                 return false;
 
@@ -232,9 +246,9 @@ namespace Ugevr
             if (currentSrp == null || !currentSrp.Active)
                 return false;
 
-            float frameTimeMs = (float)(deltaTicks * ticksToMilliseconds);
+            float workDurationMs = (float)(deltaTicks * ticksToMilliseconds);
             SrpStereoQualityRecommendation ignored;
-            if (!currentSrp.TryRecordStereoFrameTimeMs(frameTimeMs, out ignored))
+            if (!currentSrp.TryRecordStereoFrameTimeMs(workDurationMs, out ignored))
                 return false;
 
             ++recordedFrameSamples;
@@ -309,8 +323,8 @@ namespace Ugevr
             failedTicks = 0;
             srpUnavailableTicks = 0;
             recordedFrameSamples = 0;
-            hasLastFrameTimestamp = false;
-            lastFrameTimestampTicks = 0L;
+            inStereoFrameWork = false;
+            workStartTimestampTicks = 0L;
             loggedSrpUnavailable = false;
             loggedVrsUnavailable = false;
         }
@@ -344,6 +358,8 @@ namespace Ugevr
                 : default(SrpVrsPolicyBridgeDiagnostics);
 
             disposed = true;
+            inStereoFrameWork = false;
+            workStartTimestampTicks = 0L;
             srpHost = null;
             vrsHost = null;
             bridge = null;

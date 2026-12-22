@@ -109,6 +109,7 @@ public partial class Injector
                 var camera = SelectCamera();
                 try
                 {
+                    if (!stopXR && openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.BeginStereoFrameWork();
                     var pass = openXR.Pump(camera);
                     if (!stopXR) DeliverPairedActions(pass);
                     if (!stopXR) TickOpenXrNativeInputHost();
@@ -116,7 +117,9 @@ public partial class Injector
                     if (!stopXR && openXrVrsPolicyWiring != null)
                     {
                         if (pass == OpenXRD3D11Scheduler.Pass.Submitted)
-                            openXrVrsPolicyWiring.RecordCompletedStereoFrame();
+                            openXrVrsPolicyWiring.CompleteStereoFrameWork();
+                        else
+                            openXrVrsPolicyWiring.CancelStereoFrameWork();
                         openXrVrsPolicyWiring.Tick();
                     }
                     if (!stopXR && openXrVrsHost != null) openXrVrsHost.Tick();
@@ -124,7 +127,11 @@ public partial class Injector
                         PublishOpenXRPose();
                     return;
                 }
-                catch (OpenXRD3D11Scheduler.HostFailed failure) { status = failure.Snapshot; }
+                catch (OpenXRD3D11Scheduler.HostFailed failure)
+                {
+                    if (openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.CancelStereoFrameWork();
+                    status = failure.Snapshot;
+                }
             }
             ReplaceOpenXR(status);
         }

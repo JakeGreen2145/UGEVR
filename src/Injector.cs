@@ -1647,7 +1647,6 @@ public partial class Injector : BaseUnityPlugin
                 AcknowledgePanelSubmit();
             }
             phase=0;
-            if(openVrVrsPolicyWiring!=null) openVrVrsPolicyWiring.RecordCompletedStereoFrame();
             if(pairTiming.Submitted!=0) Logger.LogInfo(pairTiming.Report(generation,frameId));
         }
         if (phase==0)
@@ -1878,6 +1877,7 @@ public partial class Injector : BaseUnityPlugin
         using (var farClip=eyeFarClip==null ? default(EyeFarClipLimit.Pair) : eyeFarClip.Begin(camera,unitsPerMeter))
         {
             if(guardedFailure!=null)guardedFailure.Bind(restore.CachedLocalRestoration,overlays);
+            if(openVrVrsPolicyWiring!=null) openVrVrsPolicyWiring.BeginStereoFrameWork();
             optics=new StereoOptics(system);
             var pairPipeline=highDefinition!=null?highDefinition.Select():universal==null?null:universal.Select();
             var srpPair=default(SrpCoordinatorRuntimeHost.PairLease);
@@ -2159,6 +2159,7 @@ public partial class Injector : BaseUnityPlugin
         if(measurePair) GL.IssuePluginEvent(timingEvent,15);
         GL.IssuePluginEvent(renderEvent,1);
         phase=2; mirrorQueued=false; phaseStarted=Time.realtimeSinceStartup; ++rendered;
+        if(openVrVrsPolicyWiring!=null) openVrVrsPolicyWiring.CompleteStereoFrameWork();
         PresentDesktop(pairGeneration, pairFrame);
         // A producer may still hold capture-request open. A diagnostic file
         // conflict must not tear down an already submitted stereo session.
