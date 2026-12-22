@@ -420,6 +420,53 @@ namespace Ugevr
             catch (BadImageFormatException) { MarkUnavailable(); return false; }
         }
 
+        // Zero-allocation detach-only cleanup for reused projection views while
+        // inactive or draining: invokes native SessionAssembleD3D11Layers with an
+        // invalid session so provider-owned nodes are unlinked without admitting work.
+        public void TryDetachSessionD3D11Layers(IntPtr projectionViews2)
+        {
+            if (!Available || projectionViews2 == IntPtr.Zero) return;
+            var detachInput = new OpenXrDepthD3D11AssembleInput
+            {
+                StructSize = D3D11AssembleInputSize,
+                AbiVersion = AbiVersion,
+                ActiveSession = 0UL,
+                PredictedDisplayTime = 0L,
+            };
+            var ignored = new OpenXrDepthAttachResult
+            {
+                StructSize = AttachResultSize,
+                AbiVersion = AbiVersion,
+            };
+            try
+            {
+                transport.SessionAssembleD3D11Layers(ref detachInput, projectionViews2, ref ignored);
+            }
+            catch (DllNotFoundException) { MarkUnavailable(); }
+            catch (EntryPointNotFoundException) { MarkUnavailable(); }
+            catch (BadImageFormatException) { MarkUnavailable(); }
+        }
+
+        // Zero-allocation detach-only cleanup for reused projection views while
+        // inactive or draining: invokes native SessionAssembleD3D12Layers with an
+        // invalid session so provider-owned nodes are unlinked without admitting work.
+        public void TryDetachSessionD3D12Layers(IntPtr projectionViews2)
+        {
+            if (!Available || projectionViews2 == IntPtr.Zero) return;
+            var ignored = new OpenXrDepthAttachResult
+            {
+                StructSize = AttachResultSize,
+                AbiVersion = AbiVersion,
+            };
+            try
+            {
+                transport.SessionAssembleD3D12Layers(0UL, 0UL, 0UL, 0L, projectionViews2, ref ignored);
+            }
+            catch (DllNotFoundException) { MarkUnavailable(); }
+            catch (EntryPointNotFoundException) { MarkUnavailable(); }
+            catch (BadImageFormatException) { MarkUnavailable(); }
+        }
+
         // Zero-allocation steady-state session diagnostics query.
         public bool TrySessionReadDiagnostics(out OpenXrDepthSubmitDiagnostics diagnostics)
         {
