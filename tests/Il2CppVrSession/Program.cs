@@ -64,6 +64,8 @@ namespace Ugevr.Il2CppVrSessionTests
         const uint kDepthRejectRestoreWriteOnly = 1u << 3;
         const uint kAudioStripAll = 1u << 0;
         const uint kAudioRejectRestoreWriteOnly = 1u << 3;
+        const uint kTimeStripAll = 1u << 0;
+        const uint kTimeRoundRestoreNearby = 1u << 7;
 
         static Il2CppVrSessionOrchestrator s_activeCallbackOrch;
         static Il2CppVrRuntimeBootstrap s_activeCallbackBootstrap;
@@ -97,7 +99,9 @@ namespace Ugevr.Il2CppVrSessionTests
                 bool b8 = orch.QueryGlobalDepthTextures(out _, out _) == Il2CppVrSessionStatus.Busy;
                 bool b9 = orch.DiscoverActiveAudioListener(out _, out _) == Il2CppVrSessionStatus.Busy;
                 bool b10 = orch.RestoreAllAudioListeners(out _, out _) == Il2CppVrSessionStatus.Busy;
-                s_callbackSawAllBusy = b1 && b2 && b3 && b4 && b5 && b6 && b7 && b8 && b9 && b10;
+                bool b11 = orch.ReadTimeTelemetry(out _, out _) == Il2CppVrSessionStatus.Busy;
+                bool b12 = orch.RestoreFixedDeltaTime(out _) == Il2CppVrSessionStatus.Busy;
+                s_callbackSawAllBusy = b1 && b2 && b3 && b4 && b5 && b6 && b7 && b8 && b9 && b10 && b11 && b12;
 
                 if (s_callbackTriggerDispose)
                 {
@@ -171,6 +175,27 @@ namespace Ugevr.Il2CppVrSessionTests
                 bool b3 = orch.DiscoverActiveAudioListener(out _, out _) == Il2CppVrSessionStatus.Busy;
                 bool b4 = orch.RestoreAllAudioListeners(out _, out _) == Il2CppVrSessionStatus.Busy;
                 s_callbackSawAllBusy = b1 && b2 && b3 && b4;
+
+                if (s_callbackTriggerDispose)
+                {
+                    orch.Dispose();
+                }
+            }
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        static void TimeReentrancyCallback()
+        {
+            s_callbackInvoked = true;
+            Il2CppVrSessionOrchestrator orch = s_activeCallbackOrch;
+            if (orch != null)
+            {
+                bool b1 = orch.ReadDiagnostics(out _) == Il2CppVrSessionStatus.Busy;
+                bool b2 = orch.Shutdown(out _) == Il2CppVrSessionStatus.Busy;
+                bool b3 = orch.ReadTimeTelemetry(out _, out _) == Il2CppVrSessionStatus.Busy;
+                bool b4 = orch.ApplyRefreshRateHz(90.0f, out _) == Il2CppVrSessionStatus.Busy;
+                bool b5 = orch.RestoreFixedDeltaTime(out _) == Il2CppVrSessionStatus.Busy;
+                s_callbackSawAllBusy = b1 && b2 && b3 && b4 && b5;
 
                 if (s_callbackTriggerDispose)
                 {
@@ -487,6 +512,41 @@ namespace Ugevr.Il2CppVrSessionTests
             }
         }
 
+        sealed unsafe class TimeMockDll : IDisposable
+        {
+            public IntPtr Handle { get; private set; }
+            readonly delegate* unmanaged[Cdecl]<uint, void> fnResetState;
+            readonly delegate* unmanaged[Cdecl]<uint, void> fnSetFlags;
+            readonly delegate* unmanaged[Cdecl]<IntPtr, void> fnSetReentrancyHook;
+            readonly delegate* unmanaged[Cdecl]<float> fnGetFixedDeltaTimeDirect;
+            readonly delegate* unmanaged[Cdecl]<uint> fnGetSetterCalls;
+
+            public TimeMockDll(string path)
+            {
+                Handle = NativeLibrary.Load(path);
+                fnResetState = (delegate* unmanaged[Cdecl]<uint, void>)NativeLibrary.GetExport(Handle, "MockResetState");
+                fnSetFlags = (delegate* unmanaged[Cdecl]<uint, void>)NativeLibrary.GetExport(Handle, "MockSetFlags");
+                fnSetReentrancyHook = (delegate* unmanaged[Cdecl]<IntPtr, void>)NativeLibrary.GetExport(Handle, "MockSetReentrancyHook");
+                fnGetFixedDeltaTimeDirect = (delegate* unmanaged[Cdecl]<float>)NativeLibrary.GetExport(Handle, "MockGetFixedDeltaTimeDirect");
+                fnGetSetterCalls = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockGetSetterCalls");
+            }
+
+            public void ResetState(uint flags) => fnResetState(flags);
+            public void SetFlags(uint flags) => fnSetFlags(flags);
+            public void SetReentrancyHook(IntPtr hook) => fnSetReentrancyHook(hook);
+            public float GetFixedDeltaTimeDirect() => fnGetFixedDeltaTimeDirect();
+            public uint GetSetterCalls() => fnGetSetterCalls();
+
+            public void Dispose()
+            {
+                if (Handle != IntPtr.Zero)
+                {
+                    NativeLibrary.Free(Handle);
+                    Handle = IntPtr.Zero;
+                }
+            }
+        }
+
         static Il2CppVrSessionInitRequest MakeInitRequest(
             StereoMockDll stereoMock,
             CanvasInputMockDll ciMock,
@@ -494,6 +554,7 @@ namespace Ugevr.Il2CppVrSessionTests
             SceneMockDll sceneMock,
             DepthMockDll depthMock,
             AudioMockDll audioMock,
+            TimeMockDll timeMock,
             bool isUnity6000,
             IntPtr fallbacks = default)
         {
@@ -504,6 +565,7 @@ namespace Ugevr.Il2CppVrSessionTests
             req.SceneDiscoveryGameAssemblyModule = sceneMock != null ? sceneMock.Handle : IntPtr.Zero;
             req.DepthTextureGameAssemblyModule = depthMock != null ? depthMock.Handle : IntPtr.Zero;
             req.AudioListenerGameAssemblyModule = audioMock != null ? audioMock.Handle : IntPtr.Zero;
+            req.TimePhysicsGameAssemblyModule = timeMock != null ? timeMock.Handle : IntPtr.Zero;
             req.StereoFallbacks = fallbacks;
             req.StereoMarshalObject = isUnity6000 ? stereoMock.MarshalNativeToManaged : IntPtr.Zero;
             req.CanvasInputMarshalObject = (isUnity6000 && ciMock != null) ? ciMock.MarshalNativeToManaged : IntPtr.Zero;
@@ -512,6 +574,7 @@ namespace Ugevr.Il2CppVrSessionTests
             req.DepthTextureMarshalObject = (isUnity6000 && depthMock != null) ? depthMock.MarshalNativeToManaged : IntPtr.Zero;
             req.AudioListenerAbiOverride = UgevrIl2CppAudioAbiMode.Auto;
             req.AudioListenerMarshalObject = (isUnity6000 && audioMock != null) ? audioMock.MarshalNativeToManaged : IntPtr.Zero;
+            req.TimePhysicsAbiOverride = UgevrIl2CppTimeAbiMode.Auto;
             return req;
         }
 
@@ -522,12 +585,14 @@ namespace Ugevr.Il2CppVrSessionTests
             string sceneDiscoveryDll,
             string depthTextureDll,
             string audioListenerDll,
+            string timePhysicsDll,
             string stereoMockPath,
             string canvasInputMockPath,
             string rigMockPath,
             string sceneMockPath,
             string depthMockPath,
             string audioMockPath,
+            string timeMockPath,
             bool isUnity6000)
         {
             string label = isUnity6000 ? "Unity6000_Injected" : "Direct2018To2023";
@@ -537,32 +602,41 @@ namespace Ugevr.Il2CppVrSessionTests
             using var sceneMock = new SceneMockDll(sceneMockPath);
             using var depthMock = new DepthMockDll(depthMockPath);
             using var audioMock = new AudioMockDll(audioMockPath);
+            using var timeMock = new TimeMockDll(timeMockPath);
 
-            // 1. Stereo-only mode: all 5 optional subsystems omitted -> SubsystemUnavailable with 0 B alloc.
+            // 1. Stereo-only mode: all 6 optional subsystems omitted -> SubsystemUnavailable with 0 B alloc.
             stereoMock.ResetAll(0u);
             using (var orch = new Il2CppVrSessionOrchestrator(stereoDll))
             {
                 Require(!orch.HasCanvasInput && !orch.HasCameraRig && !orch.HasSceneDiscovery &&
-                        !orch.HasDepthTexture && !orch.HasAudioListener,
+                        !orch.HasDepthTexture && !orch.HasAudioListener && !orch.HasTimePhysics,
                     $"{label}: stereo-only optional flags");
-                Require(orch.DepthTextureAbiVersion == 0u && orch.AudioListenerAbiVersion == 0u,
-                    $"{label}: absent depth/audio ABI versions must be 0");
+                Require(orch.DepthTextureAbiVersion == 0u && orch.AudioListenerAbiVersion == 0u && orch.TimePhysicsAbiVersion == 0u,
+                    $"{label}: absent depth/audio/time ABI versions must be 0");
 
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, null, null, null, null, null, isUnity6000);
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, null, null, null, null, null, null, isUnity6000);
                 Require(orch.Initialize(in initReq, out Il2CppVrSessionInitResult initRes) == Il2CppVrSessionStatus.Ok &&
-                        !initRes.HasDepthTexture && !initRes.HasAudioListener, $"{label}: stereo-only init failed");
+                        !initRes.HasDepthTexture && !initRes.HasAudioListener && !initRes.HasTimePhysics,
+                    $"{label}: stereo-only init failed");
 
-                // Warmup + verify 0 B alloc when optional depth & audio subsystems are absent.
+                // Warmup + verify 0 B alloc when optional depth, audio, & time/physics subsystems are absent.
                 Require(orch.QueryGlobalDepthTextures(out _, out _) == Il2CppVrSessionStatus.SubsystemUnavailable,
                     $"{label}: absent depth query must return SubsystemUnavailable");
                 Require(orch.DiscoverActiveAudioListener(out _, out _) == Il2CppVrSessionStatus.SubsystemUnavailable,
                     $"{label}: absent audio discover must return SubsystemUnavailable");
+                Require(orch.ReadTimeTelemetry(out _, out _) == Il2CppVrSessionStatus.SubsystemUnavailable &&
+                        orch.ApplyRefreshRateHz(90.0f, out _) == Il2CppVrSessionStatus.SubsystemUnavailable,
+                    $"{label}: absent time calls must return SubsystemUnavailable");
                 long unavailAllocBefore = GC.GetAllocatedBytesForCurrentThread();
                 Il2CppVrSessionStatus unavailDepth = orch.QueryGlobalDepthTextures(out _, out _);
                 Il2CppVrSessionStatus unavailAudio = orch.DiscoverActiveAudioListener(out _, out _);
+                Il2CppVrSessionStatus unavailTimeTel = orch.ReadTimeTelemetry(out _, out _);
+                Il2CppVrSessionStatus unavailTimeHz = orch.ApplyRefreshRateHz(90.0f, out _);
                 long unavailAllocDelta = GC.GetAllocatedBytesForCurrentThread() - unavailAllocBefore;
                 Require(unavailDepth == Il2CppVrSessionStatus.SubsystemUnavailable &&
                         unavailAudio == Il2CppVrSessionStatus.SubsystemUnavailable &&
+                        unavailTimeTel == Il2CppVrSessionStatus.SubsystemUnavailable &&
+                        unavailTimeHz == Il2CppVrSessionStatus.SubsystemUnavailable &&
                         unavailAllocDelta == 0L,
                     $"{label}: absent optional calls allocated {unavailAllocDelta} B");
 
@@ -570,17 +644,19 @@ namespace Ugevr.Il2CppVrSessionTests
                     $"{label}: stereo-only shutdown failed");
             }
 
-            // 2. Transactional 6th-subsystem startup rollback (AudioListener stripped -> rolls back all 5 prior subsystems).
+            // 2. Transactional 7th-subsystem startup rollback (TimePhysics stripped -> rolls back all 6 prior subsystems).
             stereoMock.ResetAll(0u);
             ciMock.ResetAll(0u);
             rigMock.ResetState(0u);
             sceneMock.ResetState(0u);
             depthMock.ResetState(0u);
-            audioMock.ResetState(kAudioStripAll);
+            audioMock.ResetState(0u);
+            timeMock.ResetState(kTimeStripAll);
             using (var orch = new Il2CppVrSessionOrchestrator(
-                stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll, depthTextureDll, audioListenerDll))
+                stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll, depthTextureDll, audioListenerDll, timePhysicsDll))
             {
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, isUnity6000);
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(
+                    stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, timeMock, isUnity6000);
                 Il2CppVrSessionStatus initSt = orch.Initialize(in initReq, out Il2CppVrSessionInitResult initRes);
                 Require(initSt == Il2CppVrSessionStatus.SubsystemFailed &&
                         initRes.StereoStatus == UgevrIl2CppAbiStatus.Ok &&
@@ -588,41 +664,45 @@ namespace Ugevr.Il2CppVrSessionTests
                         initRes.CameraRigStatus == UgevrIl2CppRigStatus.Ok &&
                         initRes.SceneDiscoveryStatus == UgevrIl2CppSceneStatus.Ok &&
                         initRes.DepthTextureStatus == UgevrIl2CppDepthStatus.Ok &&
-                        initRes.AudioListenerStatus == UgevrIl2CppAudioStatus.MissingCapabilities,
-                    $"{label}: 6th-subsystem rollback statuses mismatch");
+                        initRes.AudioListenerStatus == UgevrIl2CppAudioStatus.Ok &&
+                        initRes.TimePhysicsStatus == UgevrIl2CppTimeStatus.MissingCapabilities,
+                    $"{label}: 7th-subsystem rollback statuses mismatch");
                 Require(orch.ReadDiagnostics(out Il2CppVrSessionDiagnostics diag) == Il2CppVrSessionStatus.Ok && !diag.Initialized,
-                    $"{label}: orchestrator must stay uninitialized after 6th-subsystem rollback");
+                    $"{label}: orchestrator must stay uninitialized after 7th-subsystem rollback");
 
-                // Unstrip audio and re-initialize cleanly on the same orchestrator.
-                audioMock.ResetState(0u);
+                // Unstrip time/physics and re-initialize cleanly on the same orchestrator.
+                timeMock.ResetState(0u);
                 Require(orch.Initialize(in initReq, out initRes) == Il2CppVrSessionStatus.Ok &&
-                        initRes.HasDepthTexture && initRes.HasAudioListener,
-                    $"{label}: re-init after 6th-subsystem rollback failed");
+                        initRes.HasDepthTexture && initRes.HasAudioListener && initRes.HasTimePhysics,
+                    $"{label}: re-init after 7th-subsystem rollback failed");
                 Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok && shutRes.AllSubsystemsShutdown,
                     $"{label}: shutdown after re-init failed");
             }
             Require(stereoMock.LiveGpuResources() == 0u && stereoMock.RtGcHandles() == 0u &&
                     ciMock.ActiveGcHandles() == 0u && rigMock.ActiveGcHandles() == 0u &&
                     depthMock.ActiveGcHandles() == 0u && audioMock.ActiveGcHandles() == 0u,
-                $"{label}: 6th-subsystem rollback leaked handles");
+                $"{label}: 7th-subsystem rollback leaked handles");
 
-            // 3. Full 6-subsystem VR+UI+6DOF+SceneDiscovery+DepthTexture+AudioListener operation + automatic scene transition
-            //    with audio-restore partial failure recovery + 1,000-frame 0 B steady-state allocs!
+            // 3. Full 7-subsystem VR+UI+6DOF+SceneDiscovery+DepthTexture+AudioListener+TimePhysics operation +
+            //    automatic scene transition with time-restore partial failure recovery + 1,000-frame 0 B steady-state allocs!
             stereoMock.ResetAll(0u);
             ciMock.ResetAll(0u);
             rigMock.ResetState(0u);
             sceneMock.ResetState(0u);
             depthMock.ResetState(0u);
             audioMock.ResetState(0u);
+            timeMock.ResetState(0u);
             using (var orch = new Il2CppVrSessionOrchestrator(
-                stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll, depthTextureDll, audioListenerDll))
+                stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll, depthTextureDll, audioListenerDll, timePhysicsDll))
             {
-                Require(orch.HasDepthTexture && orch.HasAudioListener &&
+                Require(orch.HasDepthTexture && orch.HasAudioListener && orch.HasTimePhysics &&
                         orch.DepthTextureAbiVersion == Il2CppDepthTextureClient.ExpectedAbiVersion &&
-                        orch.AudioListenerAbiVersion == Il2CppAudioListenerClient.ExpectedAbiVersion,
-                    $"{label}: depth/audio ABI mismatch");
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, isUnity6000);
-                Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: full 6-subsys init failed");
+                        orch.AudioListenerAbiVersion == Il2CppAudioListenerClient.ExpectedAbiVersion &&
+                        orch.TimePhysicsAbiVersion == Il2CppTimeAndPhysicsClient.ExpectedAbiVersion,
+                    $"{label}: depth/audio/time ABI mismatch");
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(
+                    stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, timeMock, isUnity6000);
+                Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: full 7-subsys init failed");
 
                 IntPtr hud = ciMock.GetOverlayHud();
                 IntPtr uiCam = ciMock.GetUiCam();
@@ -630,7 +710,7 @@ namespace Ugevr.Il2CppVrSessionTests
                 IntPtr depthMainCam = depthMock.GetMainCamera();
                 IntPtr audioListenerObj = audioMock.GetActiveListener();
 
-                // Configure canvas + rig + depth + audio listener sync.
+                // Configure canvas + rig + depth + audio listener sync + VR 90 Hz fixedDeltaTime.
                 Require(orch.AdaptOverlayCanvas(hud, uiCam, 1.75f, out _) == Il2CppVrSessionStatus.Ok, $"{label}: adapt failed");
                 UgevrIl2CppRigPoseNative vrRootPose = MakePose(1.5f, 1.7f, -0.4f, 0.0f, 0.70710678f, 0.0f, 0.70710678f);
                 Require(orch.WriteWorldPose(rigRoot, in vrRootPose, out _) == Il2CppVrSessionStatus.Ok, $"{label}: write rig failed");
@@ -657,15 +737,24 @@ namespace Ugevr.Il2CppVrSessionTests
                         Near(readAudio.PosX, 4.5f),
                     $"{label}: ReadAudioListenerPose mismatch");
 
-                // Baseline scene poll must NOT spuriously restore canvas, rig, depth, or audio listener.
+                Require(orch.ApplyRefreshRateHz(90.0f, out _) == Il2CppVrSessionStatus.Ok &&
+                        Near(timeMock.GetFixedDeltaTimeDirect(), 1.0f / 90.0f),
+                    $"{label}: ApplyRefreshRateHz(90) failed");
+                Require(orch.ReadTimeTelemetry(out UgevrIl2CppTimeTelemetryNative timeTel, out _) == Il2CppVrSessionStatus.Ok &&
+                        timeTel.HasFixedDeltaTime == 1 && Near(timeTel.FixedDeltaTime, 1.0f / 90.0f),
+                    $"{label}: ReadTimeTelemetry mismatch");
+
+                // Baseline scene poll must NOT spuriously restore canvas, rig, depth, audio listener, or fixedDeltaTime.
                 Require(orch.PollSceneAndTransition(out Il2CppVrScenePollResult p0) == Il2CppVrSessionStatus.Ok &&
                         p0.IsBaselinePoll && !p0.TransitionTriggered, $"{label}: baseline poll mismatch");
                 Require(orch.ReadDepthTextureMode(depthMainCam, out depthMode, out _) == Il2CppVrSessionStatus.Ok && depthMode == 5u,
                     $"{label}: baseline poll must not restore depth camera");
                 Require(orch.ReadAudioListenerPose(audioListenerObj, out readAudio, out _) == Il2CppVrSessionStatus.Ok && Near(readAudio.PosX, 4.5f),
                     $"{label}: baseline poll must not restore audio listener");
+                Require(Near(timeMock.GetFixedDeltaTimeDirect(), 1.0f / 90.0f),
+                    $"{label}: baseline poll must not restore fixedDeltaTime");
 
-                // Single-scene transition -> auto-restores canvas, rig, depth, AND audio listener!
+                // Single-scene transition -> auto-restores canvas, rig, depth, audio listener, AND exact 0.02f fixedDeltaTime!
                 sceneMock.LoadSingleScene(200, "Level01", "Assets/Scenes/Level01.unity", 42);
                 Require(orch.PollSceneAndTransition(out Il2CppVrScenePollResult p1) == Il2CppVrSessionStatus.Ok &&
                         p1.TransitionTriggered && p1.TransitionResult.Status == Il2CppVrSessionStatus.Ok &&
@@ -676,23 +765,30 @@ namespace Ugevr.Il2CppVrSessionTests
                         p1.TransitionResult.DepthRestoreSummary.RestoredCount == 1u &&
                         p1.TransitionResult.AudioListenerAttempted &&
                         p1.TransitionResult.AudioListenerStatus == UgevrIl2CppAudioStatus.Ok &&
-                        p1.TransitionResult.AudioRestoreSummary.RestoredCount == 1u,
-                    $"{label}: auto scene-transition 6-subsystem restore failed");
+                        p1.TransitionResult.AudioRestoreSummary.RestoredCount == 1u &&
+                        p1.TransitionResult.TimePhysicsAttempted &&
+                        p1.TransitionResult.TimePhysicsStatus == UgevrIl2CppTimeStatus.Ok,
+                    $"{label}: auto scene-transition 7-subsystem restore failed");
                 Require(orch.ReadDepthTextureMode(depthMainCam, out depthMode, out _) == Il2CppVrSessionStatus.Ok && depthMode == 0u,
                     $"{label}: depth camera not auto-restored to None");
                 Require(orch.ReadAudioListenerPose(audioListenerObj, out readAudio, out _) == Il2CppVrSessionStatus.Ok &&
                         Near(readAudio.PosX, 1.0f) && Near(readAudio.PosY, 2.0f) && Near(readAudio.PosZ, 3.0f),
                     $"{label}: audio listener not auto-restored to original pose");
+                Require(timeMock.GetFixedDeltaTimeDirect() == 0.02f,
+                    $"{label}: fixedDeltaTime not auto-restored to exact 0.02f");
 
-                // Re-configure canvas + rig + depth + audio, reject ONLY audio restore, trigger additive scene transition ->
-                // PollSceneAndTransition surfaces PartialFailure while canvas, rig, & depth STILL restore and audio keeps custody!
+                // Re-configure canvas + rig + depth + audio + time, reject ONLY time restore (nearby rounding 0.02005f),
+                // trigger additive scene transition -> PollSceneAndTransition surfaces PartialFailure while canvas, rig,
+                // depth, & audio STILL restore and time/physics keeps baseline custody for exact retry!
                 Require(orch.AdaptOverlayCanvas(hud, uiCam, 2.0f, out _) == Il2CppVrSessionStatus.Ok, $"{label}: re-adapt failed");
                 Require(orch.WriteWorldPose(rigRoot, in vrRootPose, out _) == Il2CppVrSessionStatus.Ok, $"{label}: re-write rig failed");
                 Require(orch.ConfigureDepthTextureMode(depthMainCam, UgevrIl2CppDepthModeFlags.Depth, false, out _) == Il2CppVrSessionStatus.Ok,
                     $"{label}: re-configure depth failed");
                 Require(orch.SyncActiveAudioListenerPose(in hmdAudioPose, out _) == Il2CppVrSessionStatus.Ok,
                     $"{label}: re-sync audio failed");
-                audioMock.SetFlags(kAudioRejectRestoreWriteOnly);
+                Require(orch.ApplyRefreshRateHz(90.0f, out _) == Il2CppVrSessionStatus.Ok,
+                    $"{label}: re-apply 90 Hz failed");
+                timeMock.SetFlags(kTimeRoundRestoreNearby);
                 sceneMock.SetAdditiveScene(1, 201, "LightingChunk", "Assets/Scenes/LightingChunk.unity", 7);
 
                 Il2CppVrSessionStatus partialSt = orch.PollSceneAndTransition(out Il2CppVrScenePollResult p2);
@@ -701,40 +797,48 @@ namespace Ugevr.Il2CppVrSessionTests
                         p2.TransitionResult.CanvasInputStatus == UgevrIl2CppCIStatus.Ok &&
                         p2.TransitionResult.CameraRigStatus == UgevrIl2CppRigStatus.Ok &&
                         p2.TransitionResult.DepthTextureStatus == UgevrIl2CppDepthStatus.Ok &&
-                        p2.TransitionResult.AudioListenerAttempted &&
-                        p2.TransitionResult.AudioListenerStatus == UgevrIl2CppAudioStatus.WriteVerificationFailed,
-                    $"{label}: audio partial-failure scene transition mismatch");
+                        p2.TransitionResult.AudioListenerStatus == UgevrIl2CppAudioStatus.Ok &&
+                        p2.TransitionResult.TimePhysicsAttempted &&
+                        p2.TransitionResult.TimePhysicsStatus == UgevrIl2CppTimeStatus.WriteVerificationFailed,
+                    $"{label}: time partial-failure scene transition mismatch");
 
-                // Unblock audio restore and recover via RestoreAudioListener()!
-                audioMock.SetFlags(0u);
-                Require(orch.RestoreAudioListener(audioListenerObj, out _) == Il2CppVrSessionStatus.Ok,
-                    $"{label}: RestoreAudioListener recovery failed");
+                // Unblock time restore and recover exact 0.02f via RestoreFixedDeltaTime()!
+                timeMock.SetFlags(0u);
+                Require(orch.RestoreFixedDeltaTime(out _) == Il2CppVrSessionStatus.Ok &&
+                        timeMock.GetFixedDeltaTimeDirect() == 0.02f,
+                    $"{label}: RestoreFixedDeltaTime recovery failed");
 
-                // Wrong-thread enforcement on depth & audio methods + concurrent 6-subsystem ReadDiagnostics.
+                // Wrong-thread enforcement on depth, audio, & time methods + concurrent 7-subsystem ReadDiagnostics.
                 Il2CppVrSessionStatus wtDepthQuery = Il2CppVrSessionStatus.Ok;
                 Il2CppVrSessionStatus wtAudioSync = Il2CppVrSessionStatus.Ok;
+                Il2CppVrSessionStatus wtTimeApply = Il2CppVrSessionStatus.Ok;
                 Il2CppVrSessionStatus bgDiagSt = Il2CppVrSessionStatus.Busy;
                 Il2CppVrSessionDiagnostics bgDiag = default;
                 var bg = new Thread(() =>
                 {
                     wtDepthQuery = orch.QueryGlobalDepthTextures(out _, out _);
                     wtAudioSync = orch.SyncActiveAudioListenerPose(in hmdAudioPose, out _);
+                    wtTimeApply = orch.ApplyRefreshRateHz(120.0f, out _);
                     bgDiagSt = orch.ReadDiagnostics(out bgDiag);
                 });
                 bg.Start();
                 bg.Join();
-                Require(wtDepthQuery == Il2CppVrSessionStatus.WrongThread && wtAudioSync == Il2CppVrSessionStatus.WrongThread,
-                    $"{label}: wrong-thread depth/audio refusal failed");
+                Require(wtDepthQuery == Il2CppVrSessionStatus.WrongThread &&
+                        wtAudioSync == Il2CppVrSessionStatus.WrongThread &&
+                        wtTimeApply == Il2CppVrSessionStatus.WrongThread,
+                    $"{label}: wrong-thread depth/audio/time refusal failed");
                 Require(bgDiagSt == Il2CppVrSessionStatus.Ok && bgDiag.Initialized &&
                         bgDiag.HasStereoDiagnostics && bgDiag.HasCanvasInputDiagnostics &&
                         bgDiag.HasCameraRigDiagnostics && bgDiag.HasSceneDiscoveryDiagnostics &&
                         bgDiag.HasDepthTextureDiagnostics && bgDiag.HasAudioListenerDiagnostics &&
-                        bgDiag.DepthTextureActive && bgDiag.AudioListenerActive &&
+                        bgDiag.HasTimePhysicsDiagnostics &&
+                        bgDiag.DepthTextureActive && bgDiag.AudioListenerActive && bgDiag.TimePhysicsActive &&
                         bgDiag.DepthTextureDiagnostics.DepthPropertyId == 401 &&
-                        bgDiag.AudioListenerDiagnostics.SupportsDiscovery == 1,
-                    $"{label}: concurrent 6-subsystem ReadDiagnostics mismatch");
+                        bgDiag.AudioListenerDiagnostics.SupportsDiscovery == 1 &&
+                        bgDiag.TimePhysicsDiagnostics.SupportsReversibleFixedDeltaTime == 1,
+                    $"{label}: concurrent 7-subsystem ReadDiagnostics mismatch");
 
-                // 1,000-frame 0 B steady-state managed allocation probe across ALL 6 subsystems!
+                // 1,000-frame 0 B steady-state managed allocation probe across ALL 7 subsystems!
                 const string axisHoriz = "Horizontal";
                 Il2CppStereoSessionFrameRequest frameReq = MakeFrameRequest(1280, 720);
                 Require(orch.ConfigureDepthTextureMode(depthMainCam, UgevrIl2CppDepthModeFlags.Depth | UgevrIl2CppDepthModeFlags.MotionVectors, false, out _) == Il2CppVrSessionStatus.Ok,
@@ -744,6 +848,8 @@ namespace Ugevr.Il2CppVrSessionTests
                     Require(orch.PollSceneAndTransition(out _) == Il2CppVrSessionStatus.Ok, $"{label}: warmup scene");
                     Require(orch.QueryGlobalDepthTextures(out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: warmup depth");
                     Require(orch.SyncActiveAudioListenerPose(in hmdAudioPose, out _) == Il2CppVrSessionStatus.Ok, $"{label}: warmup audio");
+                    Require(orch.ReadTimeTelemetry(out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: warmup time tel");
+                    Require(orch.ApplyRefreshRateHz(90.0f, out _) == Il2CppVrSessionStatus.Ok, $"{label}: warmup time hz");
                     Require(orch.ReadWorldPose(rigRoot, out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: warmup read");
                     Require(orch.WriteWorldPose(rigRoot, in vrRootPose, out _) == Il2CppVrSessionStatus.Ok, $"{label}: warmup write");
                     Require(orch.GetAxisRaw(axisHoriz, out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: warmup axis");
@@ -768,6 +874,11 @@ namespace Ugevr.Il2CppVrSessionTests
                         throw new InvalidOperationException($"{label}: 1000-frame QueryGlobalDepthTextures failed at {i}");
                     if (orch.SyncActiveAudioListenerPose(in hmdAudioPose, out _) != Il2CppVrSessionStatus.Ok)
                         throw new InvalidOperationException($"{label}: 1000-frame SyncActiveAudioListenerPose failed at {i}");
+                    if (orch.ReadTimeTelemetry(out UgevrIl2CppTimeTelemetryNative tt, out _) != Il2CppVrSessionStatus.Ok ||
+                        tt.HasFixedDeltaTime != 1)
+                        throw new InvalidOperationException($"{label}: 1000-frame ReadTimeTelemetry failed at {i}");
+                    if (orch.ApplyRefreshRateHz((i & 1) == 0 ? 90.0f : 120.0f, out _) != Il2CppVrSessionStatus.Ok)
+                        throw new InvalidOperationException($"{label}: 1000-frame ApplyRefreshRateHz failed at {i}");
                     if (orch.ReadWorldPose(rigRoot, out _, out _) != Il2CppVrSessionStatus.Ok)
                         throw new InvalidOperationException($"{label}: 1000-frame ReadWorldPose failed at {i}");
                     if (orch.WriteWorldPose(rigRoot, in vrRootPose, out _) != Il2CppVrSessionStatus.Ok)
@@ -784,7 +895,7 @@ namespace Ugevr.Il2CppVrSessionTests
                         throw new InvalidOperationException($"{label}: 1000-frame ReadDiagnostics failed at {i}");
                 }
                 long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-                Require(allocDelta == 0L, $"{label}: expected 0 B across 1,000 full 6-subsystem frames, got {allocDelta} B");
+                Require(allocDelta == 0L, $"{label}: expected 0 B across 1,000 full 7-subsystem frames, got {allocDelta} B");
                 Require(sceneMock.NameQueryCalls() == sceneNamesBefore &&
                         depthMock.StringNewCalls() == depthStringsBefore &&
                         depthMock.PropertyToIdCalls() == depthPropBefore &&
@@ -793,26 +904,32 @@ namespace Ugevr.Il2CppVrSessionTests
 
                 Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok &&
                         shutRes.AllSubsystemsShutdown && shutRes.HasDepthTexture && shutRes.HasAudioListener &&
+                        shutRes.HasTimePhysics &&
                         shutRes.DepthTextureStatus == UgevrIl2CppDepthStatus.Ok &&
-                        shutRes.AudioListenerStatus == UgevrIl2CppAudioStatus.Ok,
-                    $"{label}: full 6-subsystem shutdown failed");
+                        shutRes.AudioListenerStatus == UgevrIl2CppAudioStatus.Ok &&
+                        shutRes.TimePhysicsStatus == UgevrIl2CppTimeStatus.Ok &&
+                        timeMock.GetFixedDeltaTimeDirect() == 0.02f,
+                    $"{label}: full 7-subsystem shutdown failed");
             }
             Require(stereoMock.LiveGpuResources() == 0u && stereoMock.RtGcHandles() == 0u &&
                     ciMock.ActiveGcHandles() == 0u && rigMock.ActiveGcHandles() == 0u &&
                     depthMock.ActiveGcHandles() == 0u && audioMock.ActiveGcHandles() == 0u,
-                $"{label}: full 6-subsystem suite leaked handles");
+                $"{label}: full 7-subsystem suite leaked handles");
 
-            // 4. 6-subsystem deferred Dispose() recovery with active GPU lease + 4 rejected restores (canvas + rig + depth + audio)!
+            // 4. 7-subsystem deferred Dispose() recovery with active GPU lease + 5 rejected restores
+            //    (canvas + rig + depth + audio + time/physics)!
             stereoMock.ResetAll(0u);
             ciMock.ResetAll(0u);
             rigMock.ResetState(0u);
             sceneMock.ResetState(0u);
             depthMock.ResetState(0u);
             audioMock.ResetState(0u);
+            timeMock.ResetState(0u);
             {
                 var orch = new Il2CppVrSessionOrchestrator(
-                    stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll, depthTextureDll, audioListenerDll);
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, isUnity6000);
+                    stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll, depthTextureDll, audioListenerDll, timePhysicsDll);
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(
+                    stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, timeMock, isUnity6000);
                 Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: deferred dispose init failed");
 
                 IntPtr hud = ciMock.GetOverlayHud();
@@ -829,6 +946,8 @@ namespace Ugevr.Il2CppVrSessionTests
                     $"{label}: depth config failed");
                 Require(orch.SyncActiveAudioListenerPose(in audioPose, out _) == Il2CppVrSessionStatus.Ok,
                     $"{label}: audio sync failed");
+                Require(orch.ApplyRefreshRateHz(90.0f, out _) == Il2CppVrSessionStatus.Ok,
+                    $"{label}: time apply failed");
                 Require(orch.RenderStereoFrame(in frameReq, out Il2CppStereoSessionFrameResult fr) == Il2CppVrSessionStatus.Ok,
                     $"{label}: render failed");
                 ulong liveLease = fr.LeaseToken;
@@ -837,23 +956,29 @@ namespace Ugevr.Il2CppVrSessionTests
                 rigMock.SetFlags(kRigRejectRestoreWrite);
                 depthMock.SetFlags(kDepthRejectRestoreWriteOnly);
                 audioMock.SetFlags(kAudioRejectRestoreWriteOnly);
+                timeMock.SetFlags(kTimeRoundRestoreNearby);
                 orch.Dispose();
 
                 Require(orch.IsDisposePending && orch.IsDraining && !orch.IsDisposed && orch.RetainedNativeLibraryOnDispose,
-                    $"{label}: 6-subsystem Dispose must defer while lease + 4 restores are blocked");
+                    $"{label}: 7-subsystem Dispose must defer while lease + 5 restores are blocked");
                 Require(orch.ReadDiagnostics(out Il2CppVrSessionDiagnostics d) == Il2CppVrSessionStatus.Ok &&
                         !d.SceneDiscoveryActive && d.StereoActive && d.CanvasInputActive &&
-                        d.CameraRigActive && d.DepthTextureActive && d.AudioListenerActive,
-                    $"{label}: expected SceneDiscovery shut down while 5 others retain custody");
+                        d.CameraRigActive && d.DepthTextureActive && d.AudioListenerActive && d.TimePhysicsActive,
+                    $"{label}: expected SceneDiscovery shut down while 6 others retain custody");
                 Require(orch.QueryGlobalDepthTextures(out _, out _) == Il2CppVrSessionStatus.ShuttingDown &&
-                        orch.SyncActiveAudioListenerPose(in audioPose, out _) == Il2CppVrSessionStatus.ShuttingDown,
-                    $"{label}: depth/audio calls must reject with ShuttingDown during deferred Dispose");
+                        orch.SyncActiveAudioListenerPose(in audioPose, out _) == Il2CppVrSessionStatus.ShuttingDown &&
+                        orch.ApplyRefreshRateHz(120.0f, out _) == Il2CppVrSessionStatus.ShuttingDown,
+                    $"{label}: depth/audio/time calls must reject with ShuttingDown during deferred Dispose");
+                Require(orch.ReadTimeTelemetry(out UgevrIl2CppTimeTelemetryNative drainTel, out _) == Il2CppVrSessionStatus.Ok &&
+                        drainTel.FixedDeltaTime == 0.02005f,
+                    $"{label}: ReadTimeTelemetry must remain callable during deferred Dispose");
 
-                // Unblock all 4 restores + retire lease on the SAME orchestrator, then complete Shutdown().
+                // Unblock all 5 restores + retire lease on the SAME orchestrator, then complete Shutdown().
                 ciMock.SetFlags(0u);
                 rigMock.SetFlags(0u);
                 depthMock.SetFlags(0u);
                 audioMock.SetFlags(0u);
+                timeMock.SetFlags(0u);
                 Require(orch.RetireFrameLease(liveLease, out _) == Il2CppVrSessionStatus.Ok, $"{label}: retire failed");
                 Require(orch.RestoreAllCanvases(out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: restore canvases failed");
                 Require(orch.RestoreAllMounts(out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: restore mounts failed");
@@ -861,23 +986,27 @@ namespace Ugevr.Il2CppVrSessionTests
                         dSum.RestoredCount == 1u, $"{label}: RestoreAllDepthCameras while draining failed");
                 Require(orch.RestoreAllAudioListeners(out UgevrIl2CppAudioRestoreSummaryNative aSum, out _) == Il2CppVrSessionStatus.Ok &&
                         aSum.RestoredCount == 1u, $"{label}: RestoreAllAudioListeners while draining failed");
+                Require(orch.RestoreFixedDeltaTime(out _) == Il2CppVrSessionStatus.Ok &&
+                        timeMock.GetFixedDeltaTimeDirect() == 0.02f,
+                    $"{label}: RestoreFixedDeltaTime while draining failed");
                 Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok && shutRes.AllSubsystemsShutdown,
-                    $"{label}: final 6-subsystem shutdown failed");
+                    $"{label}: final 7-subsystem shutdown failed");
                 Require(orch.IsDisposed && !orch.RetainedNativeLibraryOnDispose,
-                    $"{label}: all 6 native DLLs must be cleanly unloaded");
+                    $"{label}: all 7 native DLLs must be cleanly unloaded");
             }
             Require(stereoMock.LiveGpuResources() == 0u && stereoMock.RtGcHandles() == 0u &&
                     ciMock.ActiveGcHandles() == 0u && rigMock.ActiveGcHandles() == 0u &&
                     depthMock.ActiveGcHandles() == 0u && audioMock.ActiveGcHandles() == 0u,
-                $"{label}: 6-subsystem deferred dispose leaked handles");
+                $"{label}: 7-subsystem deferred dispose leaked handles");
 
-            // 5. Reentrant callback Busy + callback-time Dispose() from Stereo, Depth, AND Audio callbacks.
+            // 5. Reentrant callback Busy + callback-time Dispose() from Stereo, Depth, Audio, AND TimePhysics callbacks.
             stereoMock.ResetAll(kStereoStripCameraRenderOnly);
             ciMock.ResetAll(0u);
             rigMock.ResetState(0u);
             sceneMock.ResetState(0u);
             depthMock.ResetState(0u);
             audioMock.ResetState(0u);
+            timeMock.ResetState(0u);
             {
                 StereoFallbackTableNative fb = default;
                 fb.Size = (uint)sizeof(StereoFallbackTableNative);
@@ -885,8 +1014,9 @@ namespace Ugevr.Il2CppVrSessionTests
                 fb.CameraRender = (IntPtr)cbPtr;
 
                 var orch = new Il2CppVrSessionOrchestrator(
-                    stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll, depthTextureDll, audioListenerDll);
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, isUnity6000, (IntPtr)(&fb));
+                    stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll, depthTextureDll, audioListenerDll, timePhysicsDll);
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(
+                    stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, timeMock, isUnity6000, (IntPtr)(&fb));
                 Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: stereo cb init failed");
 
                 s_activeCallbackOrch = orch;
@@ -914,10 +1044,12 @@ namespace Ugevr.Il2CppVrSessionTests
             sceneMock.ResetState(0u);
             depthMock.ResetState(0u);
             audioMock.ResetState(0u);
+            timeMock.ResetState(0u);
             {
                 var orch = new Il2CppVrSessionOrchestrator(
-                    stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll, depthTextureDll, audioListenerDll);
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, isUnity6000);
+                    stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll, depthTextureDll, audioListenerDll, timePhysicsDll);
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(
+                    stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, timeMock, isUnity6000);
                 Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: depth cb init failed");
 
                 s_activeCallbackOrch = orch;
@@ -947,10 +1079,12 @@ namespace Ugevr.Il2CppVrSessionTests
             sceneMock.ResetState(0u);
             depthMock.ResetState(0u);
             audioMock.ResetState(0u);
+            timeMock.ResetState(0u);
             {
                 var orch = new Il2CppVrSessionOrchestrator(
-                    stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll, depthTextureDll, audioListenerDll);
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, isUnity6000);
+                    stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll, depthTextureDll, audioListenerDll, timePhysicsDll);
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(
+                    stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, timeMock, isUnity6000);
                 Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: audio cb init failed");
 
                 s_activeCallbackOrch = orch;
@@ -974,13 +1108,51 @@ namespace Ugevr.Il2CppVrSessionTests
                 Require(orch.IsDisposed && !orch.RetainedNativeLibraryOnDispose, $"{label}: audio callback Dispose incomplete");
             }
 
-            // 6. Non-owner Dispose() custody + DI constructor ownership across all 6 subsystems.
             stereoMock.ResetAll(0u);
             ciMock.ResetAll(0u);
             rigMock.ResetState(0u);
             sceneMock.ResetState(0u);
             depthMock.ResetState(0u);
             audioMock.ResetState(0u);
+            timeMock.ResetState(0u);
+            {
+                var orch = new Il2CppVrSessionOrchestrator(
+                    stereoDll, canvasInputDll, cameraRigDll, sceneDiscoveryDll, depthTextureDll, audioListenerDll, timePhysicsDll);
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(
+                    stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, timeMock, isUnity6000);
+                Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: time cb init failed");
+                Require(orch.ApplyRefreshRateHz(90.0f, out _) == Il2CppVrSessionStatus.Ok, $"{label}: time cb apply failed");
+
+                s_activeCallbackOrch = orch;
+                s_callbackInvoked = false;
+                s_callbackSawAllBusy = false;
+                s_callbackTriggerDispose = true;
+                delegate* unmanaged[Cdecl]<void> timeHookPtr = &TimeReentrancyCallback;
+                timeMock.SetReentrancyHook((IntPtr)timeHookPtr);
+
+                Require(orch.ReadTimeTelemetry(out _, out _) == Il2CppVrSessionStatus.Ok,
+                    $"{label}: time callback read failed");
+                timeMock.SetReentrancyHook(IntPtr.Zero);
+                s_activeCallbackOrch = null;
+                s_callbackTriggerDispose = false;
+
+                Require(s_callbackInvoked && s_callbackSawAllBusy, $"{label}: time callback Busy reentrancy failed");
+                Require(orch.IsDisposePending && !orch.IsDisposed && orch.RetainedNativeLibraryOnDispose,
+                    $"{label}: time callback Dispose must defer cleanly");
+                Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok && shutRes.AllSubsystemsShutdown &&
+                        timeMock.GetFixedDeltaTimeDirect() == 0.02f,
+                    $"{label}: shutdown after time callback Dispose failed");
+                Require(orch.IsDisposed && !orch.RetainedNativeLibraryOnDispose, $"{label}: time callback Dispose incomplete");
+            }
+
+            // 6. Non-owner Dispose() custody + DI constructor ownership across all 7 subsystems.
+            stereoMock.ResetAll(0u);
+            ciMock.ResetAll(0u);
+            rigMock.ResetState(0u);
+            sceneMock.ResetState(0u);
+            depthMock.ResetState(0u);
+            audioMock.ResetState(0u);
+            timeMock.ResetState(0u);
             {
                 var stereoClient = new Il2CppStereoRuntimeClient(stereoDll) { OnDiagnosticsAdmittedForTest = null };
                 var ciClient = new Il2CppCanvasInputClient(canvasInputDll) { OnDiagnosticsAdmittedForTest = null };
@@ -988,6 +1160,7 @@ namespace Ugevr.Il2CppVrSessionTests
                 var sceneClient = new Il2CppSceneDiscoveryClient(sceneDiscoveryDll) { OnDiagnosticsAdmittedForTest = null };
                 var depthClient = new Il2CppDepthTextureClient(depthTextureDll) { OnDiagnosticsAdmittedForTest = null };
                 var audioClient = new Il2CppAudioListenerClient(audioListenerDll) { OnDiagnosticsAdmittedForTest = null };
+                var timeClient = new Il2CppTimeAndPhysicsClient(timePhysicsDll) { OnDiagnosticsAdmittedForTest = null };
                 var stereoAdapter = new Il2CppStereoSessionAdapter(stereoClient, ownsClient: true);
                 var ciAdapter = new Il2CppCanvasInputSessionAdapter(ciClient, ownsClient: true);
                 var rigAdapter = new Il2CppCameraRigSessionAdapter(rigClient, ownsClient: true);
@@ -996,25 +1169,27 @@ namespace Ugevr.Il2CppVrSessionTests
                     ownsAdapters: true,
                     sceneDiscoveryClient: sceneClient,
                     depthTextureClient: depthClient,
-                    audioListenerClient: audioClient);
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, isUnity6000);
-                Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: DI 6-subsys init failed");
+                    audioListenerClient: audioClient,
+                    timePhysicsClient: timeClient);
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(
+                    stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, timeMock, isUnity6000);
+                Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: DI 7-subsys init failed");
 
                 var bgDispose = new Thread(() => orch.Dispose());
                 bgDispose.Start();
                 bgDispose.Join();
 
                 Require(orch.IsDisposePending && orch.IsDraining && !orch.IsDisposed && orch.RetainedNativeLibraryOnDispose,
-                    $"{label}: non-owner Dispose must defer cleanly across all 6 subsystems");
+                    $"{label}: non-owner Dispose must defer cleanly across all 7 subsystems");
                 Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok && shutRes.AllSubsystemsShutdown,
                     $"{label}: owner Shutdown after non-owner Dispose failed");
                 Require(orch.IsDisposed && !orch.RetainedNativeLibraryOnDispose &&
                         stereoAdapter.IsDisposed && ciAdapter.IsDisposed && rigAdapter.IsDisposed &&
-                        sceneClient.IsDisposed && depthClient.IsDisposed && audioClient.IsDisposed,
-                    $"{label}: non-owner Dispose must finalize cleanly and dispose all 6 owned subsystems");
+                        sceneClient.IsDisposed && depthClient.IsDisposed && audioClient.IsDisposed && timeClient.IsDisposed,
+                    $"{label}: non-owner Dispose must finalize cleanly and dispose all 7 owned subsystems");
             }
 
-            Console.WriteLine($"Il2CppVrSessionOrchestrator 6-subsystem live P/Invoke suite passed ({label}, 1000-frame 0 B allocs)");
+            Console.WriteLine($"Il2CppVrSessionOrchestrator 7-subsystem live P/Invoke suite passed ({label}, 1000-frame 0 B allocs)");
         }
 
         static void RunBootstrapSuite(
@@ -1024,12 +1199,14 @@ namespace Ugevr.Il2CppVrSessionTests
             string sceneDiscoveryDll,
             string depthTextureDll,
             string audioListenerDll,
+            string timePhysicsDll,
             string stereoMockPath,
             string canvasInputMockPath,
             string rigMockPath,
             string sceneMockPath,
             string depthMockPath,
             string audioMockPath,
+            string timeMockPath,
             bool isUnity6000)
         {
             string label = isUnity6000 ? "Unity6000_Injected" : "Direct2018To2023";
@@ -1040,6 +1217,7 @@ namespace Ugevr.Il2CppVrSessionTests
             using var sceneMock = new SceneMockDll(sceneMockPath);
             using var depthMock = new DepthMockDll(depthMockPath);
             using var audioMock = new AudioMockDll(audioMockPath);
+            using var timeMock = new TimeMockDll(timeMockPath);
 
             // Save & restore env vars around bootstrap tests.
             string prevStereo = Environment.GetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableStereo);
@@ -1048,6 +1226,7 @@ namespace Ugevr.Il2CppVrSessionTests
             string prevScene = Environment.GetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableSceneDiscovery);
             string prevDepth = Environment.GetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableDepthTexture);
             string prevAudio = Environment.GetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableAudioListener);
+            string prevTime = Environment.GetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableTimePhysics);
 
             try
             {
@@ -1055,7 +1234,9 @@ namespace Ugevr.Il2CppVrSessionTests
                 Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableStereo, null);
                 Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableCanvasInput, "1");
                 Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableAudioListener, "1");
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest(stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, isUnity6000);
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableTimePhysics, "1");
+                Il2CppVrSessionInitRequest initReq = MakeInitRequest(
+                    stereoMock, ciMock, rigMock, sceneMock, depthMock, audioMock, timeMock, isUnity6000);
 
                 using (var boot = new Il2CppVrRuntimeBootstrap())
                 {
@@ -1081,7 +1262,7 @@ namespace Ugevr.Il2CppVrSessionTests
                         $"{label}: disabled TryStart allocated {allocDeltaOpts} B");
                 }
 
-                // 2. Missing 6th DLL validation + corrupt 6th DLL load rollback (prove zero leaked native DLLs by deleting temp dir!).
+                // 2. Missing 7th DLL validation + corrupt 7th DLL load rollback (prove zero leaked native DLLs by deleting temp dir!).
                 string tempDir = Path.Combine(pluginDir, "boot-rollback-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(tempDir);
                 try
@@ -1091,7 +1272,8 @@ namespace Ugevr.Il2CppVrSessionTests
                     File.Copy(cameraRigDll, Path.Combine(tempDir, Il2CppVrRuntimeBootstrap.CameraRigDllFileName));
                     File.Copy(sceneDiscoveryDll, Path.Combine(tempDir, Il2CppVrRuntimeBootstrap.SceneDiscoveryDllFileName));
                     File.Copy(depthTextureDll, Path.Combine(tempDir, Il2CppVrRuntimeBootstrap.DepthTextureDllFileName));
-                    // Omit AudioListener DLL -> must fail BEFORE loading any DLL.
+                    File.Copy(audioListenerDll, Path.Combine(tempDir, Il2CppVrRuntimeBootstrap.AudioListenerDllFileName));
+                    // Omit TimePhysics DLL -> must fail BEFORE loading any DLL.
                     Il2CppVrBootstrapOptions missingOpts = new Il2CppVrBootstrapOptions
                     {
                         PluginDirectory = tempDir,
@@ -1101,22 +1283,23 @@ namespace Ugevr.Il2CppVrSessionTests
                         EnableSceneDiscovery = true,
                         EnableDepthTexture = true,
                         EnableAudioListener = true,
+                        EnableTimePhysics = true,
                     };
                     using (var boot = new Il2CppVrRuntimeBootstrap())
                     {
                         Require(boot.TryStart(in missingOpts, in initReq, out Il2CppVrBootstrapStartResult res) == Il2CppVrBootstrapStatus.MissingNativeDll &&
-                                res.FailedSubsystem == Il2CppVrSubsystemMask.AudioListener &&
+                                res.FailedSubsystem == Il2CppVrSubsystemMask.TimePhysics &&
                                 !boot.IsStarted && boot.Orchestrator == null,
-                            $"{label}: missing 6th DLL must fail closed with MissingNativeDll");
+                            $"{label}: missing 7th DLL must fail closed with MissingNativeDll");
                     }
 
-                    // Write invalid bytes as 6th DLL -> 5 prior DLLs load, 6th fails -> rollback MUST free all 5 handles!
-                    File.WriteAllBytes(Path.Combine(tempDir, Il2CppVrRuntimeBootstrap.AudioListenerDllFileName), new byte[] { 0x4D, 0x5A, 0x00, 0x00 });
+                    // Write invalid bytes as 7th DLL -> 6 prior DLLs load, 7th fails -> rollback MUST free all 6 handles!
+                    File.WriteAllBytes(Path.Combine(tempDir, Il2CppVrRuntimeBootstrap.TimePhysicsDllFileName), new byte[] { 0x4D, 0x5A, 0x00, 0x00 });
                     using (var boot = new Il2CppVrRuntimeBootstrap())
                     {
                         Require(boot.TryStart(in missingOpts, in initReq, out Il2CppVrBootstrapStartResult res) == Il2CppVrBootstrapStatus.DllLoadFailed &&
                                 !boot.IsStarted && boot.Orchestrator == null && !boot.RetainedNativeLibraryOnDispose,
-                            $"{label}: corrupt 6th DLL must fail closed with DllLoadFailed and 0 leaked handles");
+                            $"{label}: corrupt 7th DLL must fail closed with DllLoadFailed and 0 leaked handles");
                     }
                 }
                 finally
@@ -1125,13 +1308,14 @@ namespace Ugevr.Il2CppVrSessionTests
                     Directory.Delete(tempDir, recursive: true);
                 }
 
-                // 3. Init-time 6-DLL transactional rollback (all 6 real DLLs present, 6th subsystem stripped -> unloads all 6 DLLs!).
+                // 3. Init-time 7-DLL transactional rollback (all 7 real DLLs present, 7th subsystem stripped -> unloads all 7 DLLs!).
                 stereoMock.ResetAll(0u);
                 ciMock.ResetAll(0u);
                 rigMock.ResetState(0u);
                 sceneMock.ResetState(0u);
                 depthMock.ResetState(0u);
-                audioMock.ResetState(kAudioStripAll);
+                audioMock.ResetState(0u);
+                timeMock.ResetState(kTimeStripAll);
                 string tempInitDir = Path.Combine(pluginDir, "boot-init-rollback-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(tempInitDir);
                 try
@@ -1142,8 +1326,9 @@ namespace Ugevr.Il2CppVrSessionTests
                     File.Copy(sceneDiscoveryDll, Path.Combine(tempInitDir, Il2CppVrRuntimeBootstrap.SceneDiscoveryDllFileName));
                     File.Copy(depthTextureDll, Path.Combine(tempInitDir, Il2CppVrRuntimeBootstrap.DepthTextureDllFileName));
                     File.Copy(audioListenerDll, Path.Combine(tempInitDir, Il2CppVrRuntimeBootstrap.AudioListenerDllFileName));
+                    File.Copy(timePhysicsDll, Path.Combine(tempInitDir, Il2CppVrRuntimeBootstrap.TimePhysicsDllFileName));
 
-                    Il2CppVrBootstrapOptions all6Opts = new Il2CppVrBootstrapOptions
+                    Il2CppVrBootstrapOptions all7Opts = new Il2CppVrBootstrapOptions
                     {
                         PluginDirectory = tempInitDir,
                         EnableStereo = true,
@@ -1152,42 +1337,46 @@ namespace Ugevr.Il2CppVrSessionTests
                         EnableSceneDiscovery = true,
                         EnableDepthTexture = true,
                         EnableAudioListener = true,
+                        EnableTimePhysics = true,
                     };
                     using (var boot = new Il2CppVrRuntimeBootstrap())
                     {
-                        Require(boot.TryStart(in all6Opts, in initReq, out Il2CppVrBootstrapStartResult res) == Il2CppVrBootstrapStatus.InitializeFailed &&
-                                res.FailedSubsystem == Il2CppVrSubsystemMask.AudioListener &&
+                        Require(boot.TryStart(in all7Opts, in initReq, out Il2CppVrBootstrapStartResult res) == Il2CppVrBootstrapStatus.InitializeFailed &&
+                                res.FailedSubsystem == Il2CppVrSubsystemMask.TimePhysics &&
                                 res.HasInitResult && !boot.IsStarted && boot.Orchestrator == null &&
                                 !boot.RetainedNativeLibraryOnDispose,
-                            $"{label}: init rollback must unload all 6 native libraries cleanly");
+                            $"{label}: init rollback must unload all 7 native libraries cleanly");
                     }
                 }
                 finally
                 {
-                    // Deleting the directory proves all 6 loaded native DLLs were freed on init failure!
+                    // Deleting the directory proves all 7 loaded native DLLs were freed on init failure!
                     Directory.Delete(tempInitDir, recursive: true);
                 }
 
-                // 4. Full 6-DLL env-var startup + 1,000-frame 0 B steady-state loop + clean Shutdown!
+                // 4. Full 7-DLL env-var startup + 1,000-frame 0 B steady-state loop + clean Shutdown!
                 stereoMock.ResetAll(0u);
                 ciMock.ResetAll(0u);
                 rigMock.ResetState(0u);
                 sceneMock.ResetState(0u);
                 depthMock.ResetState(0u);
                 audioMock.ResetState(0u);
+                timeMock.ResetState(0u);
                 Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableStereo, "1");
                 Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableCanvasInput, "1");
                 Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableCameraRig, "1");
                 Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableSceneDiscovery, "1");
                 Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableDepthTexture, "1");
                 Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableAudioListener, "1");
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableTimePhysics, "1");
 
                 using (var boot = new Il2CppVrRuntimeBootstrap())
                 {
                     Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out Il2CppVrBootstrapStartResult startRes) == Il2CppVrBootstrapStatus.Ok &&
                             startRes.EnabledSubsystems == Il2CppVrSubsystemMask.All &&
-                            boot.IsStarted && boot.Orchestrator != null && boot.Orchestrator.HasAudioListener,
-                        $"{label}: full 6-DLL env startup failed");
+                            boot.IsStarted && boot.Orchestrator != null &&
+                            boot.Orchestrator.HasAudioListener && boot.Orchestrator.HasTimePhysics,
+                        $"{label}: full 7-DLL env startup failed");
 
                     Il2CppVrSessionOrchestrator orch = boot.Orchestrator;
                     IntPtr rigRoot = rigMock.GetRigRoot();
@@ -1205,6 +1394,8 @@ namespace Ugevr.Il2CppVrSessionTests
                         Require(orch.PollSceneAndTransition(out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot warmup scene");
                         Require(orch.QueryGlobalDepthTextures(out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot warmup depth");
                         Require(orch.SyncActiveAudioListenerPose(in audioPose, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot warmup audio");
+                        Require(orch.ReadTimeTelemetry(out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot warmup time tel");
+                        Require(orch.ApplyRefreshRateHz(90.0f, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot warmup time hz");
                         Require(orch.WriteWorldPose(rigRoot, in vrPose, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot warmup rig");
                         Require(orch.GetAxisRaw("Horizontal", out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot warmup input");
                         Require(orch.RenderStereoFrame(in frameReq, out Il2CppStereoSessionFrameResult wr) == Il2CppVrSessionStatus.Ok,
@@ -1219,31 +1410,37 @@ namespace Ugevr.Il2CppVrSessionTests
                         if (orch.PollSceneAndTransition(out _) != Il2CppVrSessionStatus.Ok ||
                             orch.QueryGlobalDepthTextures(out _, out _) != Il2CppVrSessionStatus.Ok ||
                             orch.SyncActiveAudioListenerPose(in audioPose, out _) != Il2CppVrSessionStatus.Ok ||
+                            orch.ReadTimeTelemetry(out _, out _) != Il2CppVrSessionStatus.Ok ||
+                            orch.ApplyRefreshRateHz((i & 1) == 0 ? 90.0f : 120.0f, out _) != Il2CppVrSessionStatus.Ok ||
                             orch.WriteWorldPose(rigRoot, in vrPose, out _) != Il2CppVrSessionStatus.Ok ||
                             orch.GetAxisRaw("Horizontal", out _, out _) != Il2CppVrSessionStatus.Ok ||
                             orch.RenderStereoFrame(in frameReq, out Il2CppStereoSessionFrameResult fr) != Il2CppVrSessionStatus.Ok ||
                             orch.RetireFrameLease(fr.LeaseToken, out _) != Il2CppVrSessionStatus.Ok ||
                             boot.ReadDiagnostics(out Il2CppVrBootstrapDiagnostics bd) != Il2CppVrBootstrapStatus.Ok ||
-                            !bd.Started || !bd.HasSessionDiagnostics || !bd.SessionDiagnostics.HasAudioListenerDiagnostics)
+                            !bd.Started || !bd.HasSessionDiagnostics ||
+                            !bd.SessionDiagnostics.HasAudioListenerDiagnostics ||
+                            !bd.SessionDiagnostics.HasTimePhysicsDiagnostics)
                         {
-                            throw new InvalidOperationException($"{label}: bootstrap 1000-frame 6-DLL loop failed at {i}");
+                            throw new InvalidOperationException($"{label}: bootstrap 1000-frame 7-DLL loop failed at {i}");
                         }
                     }
                     long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-                    Require(allocDelta == 0L, $"{label}: bootstrap 1000-frame 6-DLL loop allocated {allocDelta} B");
+                    Require(allocDelta == 0L, $"{label}: bootstrap 1000-frame 7-DLL loop allocated {allocDelta} B");
 
                     Require(boot.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrBootstrapStatus.Ok &&
-                            shutRes.AllSubsystemsShutdown && !boot.IsStarted && boot.Orchestrator == null,
+                            shutRes.AllSubsystemsShutdown && !boot.IsStarted && boot.Orchestrator == null &&
+                            timeMock.GetFixedDeltaTimeDirect() == 0.02f,
                         $"{label}: bootstrap clean Shutdown failed");
                 }
 
-                // 5. Deferred Dispose() recovery through bootstrap with active GPU lease + 4 rejected restores!
+                // 5. Deferred Dispose() recovery through bootstrap with active GPU lease + 5 rejected restores!
                 stereoMock.ResetAll(0u);
                 ciMock.ResetAll(0u);
                 rigMock.ResetState(0u);
                 sceneMock.ResetState(0u);
                 depthMock.ResetState(0u);
                 audioMock.ResetState(0u);
+                timeMock.ResetState(0u);
                 {
                     var boot = new Il2CppVrRuntimeBootstrap();
                     Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
@@ -1264,6 +1461,8 @@ namespace Ugevr.Il2CppVrSessionTests
                         $"{label}: boot depth cfg failed");
                     Require(orch.SyncActiveAudioListenerPose(in audioPose, out _) == Il2CppVrSessionStatus.Ok,
                         $"{label}: boot audio sync failed");
+                    Require(orch.ApplyRefreshRateHz(90.0f, out _) == Il2CppVrSessionStatus.Ok,
+                        $"{label}: boot time apply failed");
                     Require(orch.RenderStereoFrame(in frameReq, out Il2CppStereoSessionFrameResult fr) == Il2CppVrSessionStatus.Ok,
                         $"{label}: boot render failed");
 
@@ -1271,20 +1470,24 @@ namespace Ugevr.Il2CppVrSessionTests
                     rigMock.SetFlags(kRigRejectRestoreWrite);
                     depthMock.SetFlags(kDepthRejectRestoreWriteOnly);
                     audioMock.SetFlags(kAudioRejectRestoreWriteOnly);
+                    timeMock.SetFlags(kTimeRoundRestoreNearby);
 
                     boot.Dispose();
                     Require(boot.IsDisposePending && !boot.IsDisposed && boot.RetainedNativeLibraryOnDispose && boot.Orchestrator != null,
-                        $"{label}: bootstrap Dispose must defer while lease + 4 restores remain blocked");
+                        $"{label}: bootstrap Dispose must defer while lease + 5 restores remain blocked");
 
                     ciMock.SetFlags(0u);
                     rigMock.SetFlags(0u);
                     depthMock.SetFlags(0u);
                     audioMock.SetFlags(0u);
+                    timeMock.SetFlags(0u);
                     Require(boot.Orchestrator.RetireFrameLease(fr.LeaseToken, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot retire failed");
                     Require(boot.Orchestrator.RestoreAllCanvases(out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot restore canvases failed");
                     Require(boot.Orchestrator.RestoreAllMounts(out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot restore mounts failed");
                     Require(boot.Orchestrator.RestoreAllDepthCameras(out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot restore depth failed");
                     Require(boot.Orchestrator.RestoreAllAudioListeners(out _, out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot restore audio failed");
+                    Require(boot.Orchestrator.RestoreFixedDeltaTime(out _) == Il2CppVrSessionStatus.Ok &&
+                            timeMock.GetFixedDeltaTimeDirect() == 0.02f, $"{label}: boot restore time failed");
 
                     Require(boot.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrBootstrapStatus.Ok &&
                             shutRes.AllSubsystemsShutdown && boot.IsDisposed && !boot.RetainedNativeLibraryOnDispose &&
@@ -1303,6 +1506,7 @@ namespace Ugevr.Il2CppVrSessionTests
                 sceneMock.ResetState(0u);
                 depthMock.ResetState(0u);
                 audioMock.ResetState(0u);
+                timeMock.ResetState(0u);
                 {
                     var boot = new Il2CppVrRuntimeBootstrap();
                     Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
@@ -1326,6 +1530,7 @@ namespace Ugevr.Il2CppVrSessionTests
                 sceneMock.ResetState(0u);
                 depthMock.ResetState(0u);
                 audioMock.ResetState(0u);
+                timeMock.ResetState(0u);
                 {
                     var boot = new Il2CppVrRuntimeBootstrap();
                     Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
@@ -1360,6 +1565,7 @@ namespace Ugevr.Il2CppVrSessionTests
                 sceneMock.ResetState(0u);
                 depthMock.ResetState(0u);
                 audioMock.ResetState(0u);
+                timeMock.ResetState(0u);
                 {
                     var boot = new Il2CppVrRuntimeBootstrap();
                     Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
@@ -1388,13 +1594,14 @@ namespace Ugevr.Il2CppVrSessionTests
 
                 // 8. Reentrant Dispose() from a synchronous startup callback during bootstrap.TryStart():
                 //    must defer without deadlocking, resolve disposal BEFORE returning, return Disposed (never Ok!),
-                //    and unload all 6 native DLLs cleanly (verified by Directory.Delete).
+                //    and unload all 7 native DLLs cleanly (verified by Directory.Delete).
                 stereoMock.ResetAll(0u);
                 ciMock.ResetAll(0u);
                 rigMock.ResetState(0u);
                 sceneMock.ResetState(0u);
                 depthMock.ResetState(0u);
                 audioMock.ResetState(0u);
+                timeMock.ResetState(0u);
                 string tempStartDisposeDir = Path.Combine(pluginDir, "boot-start-dispose-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(tempStartDisposeDir);
                 try
@@ -1405,6 +1612,7 @@ namespace Ugevr.Il2CppVrSessionTests
                     File.Copy(sceneDiscoveryDll, Path.Combine(tempStartDisposeDir, Il2CppVrRuntimeBootstrap.SceneDiscoveryDllFileName));
                     File.Copy(depthTextureDll, Path.Combine(tempStartDisposeDir, Il2CppVrRuntimeBootstrap.DepthTextureDllFileName));
                     File.Copy(audioListenerDll, Path.Combine(tempStartDisposeDir, Il2CppVrRuntimeBootstrap.AudioListenerDllFileName));
+                    File.Copy(timePhysicsDll, Path.Combine(tempStartDisposeDir, Il2CppVrRuntimeBootstrap.TimePhysicsDllFileName));
 
                     Il2CppVrBootstrapOptions startOpts = new Il2CppVrBootstrapOptions
                     {
@@ -1415,6 +1623,7 @@ namespace Ugevr.Il2CppVrSessionTests
                         EnableSceneDiscovery = true,
                         EnableDepthTexture = true,
                         EnableAudioListener = true,
+                        EnableTimePhysics = true,
                     };
                     var boot = new Il2CppVrRuntimeBootstrap();
                     s_activeCallbackBootstrap = boot;
@@ -1453,33 +1662,34 @@ namespace Ugevr.Il2CppVrSessionTests
                 Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableSceneDiscovery, prevScene);
                 Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableDepthTexture, prevDepth);
                 Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableAudioListener, prevAudio);
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvEnableTimePhysics, prevTime);
             }
 
-            Console.WriteLine($"Il2CppVrRuntimeBootstrap 6-DLL live P/Invoke suite passed ({label}, 1000-frame 0 B allocs)");
+            Console.WriteLine($"Il2CppVrRuntimeBootstrap 7-DLL live P/Invoke suite passed ({label}, 1000-frame 0 B allocs)");
         }
 
         static int Main(string[] args)
         {
-            if (args.Length < 18)
+            if (args.Length < 21)
             {
                 Console.Error.WriteLine(
-                    "Usage: Il2CppVrSession.exe <stereoDll> <ciDll> <rigDll> <sceneDll> <depthDll> <audioDll> " +
-                    "<stereoMock2021> <ciMock2021> <rigMock2021> <sceneMock2021> <depthMock2021> <audioMock2021> " +
-                    "<stereoMock6000> <ciMock6000> <rigMock6000> <sceneMock6000> <depthMock6000> <audioMock6000>");
+                    "Usage: Il2CppVrSession.exe <stereoDll> <ciDll> <rigDll> <sceneDll> <depthDll> <audioDll> <timeDll> " +
+                    "<stereoMock2021> <ciMock2021> <rigMock2021> <sceneMock2021> <depthMock2021> <audioMock2021> <timeMock2021> " +
+                    "<stereoMock6000> <ciMock6000> <rigMock6000> <sceneMock6000> <depthMock6000> <audioMock6000> <timeMock6000>");
                 return 2;
             }
 
             try
             {
-                RunSuite(args[0], args[1], args[2], args[3], args[4], args[5],
-                         args[6], args[7], args[8], args[9], args[10], args[11], isUnity6000: false);
-                RunSuite(args[0], args[1], args[2], args[3], args[4], args[5],
-                         args[12], args[13], args[14], args[15], args[16], args[17], isUnity6000: true);
-                RunBootstrapSuite(args[0], args[1], args[2], args[3], args[4], args[5],
-                                  args[6], args[7], args[8], args[9], args[10], args[11], isUnity6000: false);
-                RunBootstrapSuite(args[0], args[1], args[2], args[3], args[4], args[5],
-                                  args[12], args[13], args[14], args[15], args[16], args[17], isUnity6000: true);
-                Console.WriteLine("All Il2CppVrSessionOrchestrator + Il2CppVrRuntimeBootstrap 6-DLL live C#->C++ tests passed (Direct 2018-2023 + Unity 6000 _Injected)");
+                RunSuite(args[0], args[1], args[2], args[3], args[4], args[5], args[6],
+                         args[7], args[8], args[9], args[10], args[11], args[12], args[13], isUnity6000: false);
+                RunSuite(args[0], args[1], args[2], args[3], args[4], args[5], args[6],
+                         args[14], args[15], args[16], args[17], args[18], args[19], args[20], isUnity6000: true);
+                RunBootstrapSuite(args[0], args[1], args[2], args[3], args[4], args[5], args[6],
+                                  args[7], args[8], args[9], args[10], args[11], args[12], args[13], isUnity6000: false);
+                RunBootstrapSuite(args[0], args[1], args[2], args[3], args[4], args[5], args[6],
+                                  args[14], args[15], args[16], args[17], args[18], args[19], args[20], isUnity6000: true);
+                Console.WriteLine("All Il2CppVrSessionOrchestrator + Il2CppVrRuntimeBootstrap 7-DLL live C#->C++ tests passed (Direct 2018-2023 + Unity 6000 _Injected)");
                 return 0;
             }
             catch (Exception ex)

@@ -18,6 +18,7 @@
     <Compile Include="../../adapters/Il2Cpp/Il2CppSceneDiscoveryClient.cs" Link="Il2CppSceneDiscoveryClient.cs" />
     <Compile Include="../../adapters/Il2Cpp/Il2CppDepthTextureClient.cs" Link="Il2CppDepthTextureClient.cs" />
     <Compile Include="../../adapters/Il2Cpp/Il2CppAudioListenerClient.cs" Link="Il2CppAudioListenerClient.cs" />
+    <Compile Include="../../adapters/Il2Cpp/Il2CppTimeAndPhysicsClient.cs" Link="Il2CppTimeAndPhysicsClient.cs" />
     <Compile Include="../../adapters/Il2Cpp/Il2CppVrSessionOrchestrator.cs" Link="Il2CppVrSessionOrchestrator.cs" />
     <Compile Include="../../adapters/Il2Cpp/Il2CppVrRuntimeBootstrap.cs" Link="Il2CppVrRuntimeBootstrap.cs" />
   </ItemGroup>

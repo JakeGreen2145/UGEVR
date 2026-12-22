@@ -32,7 +32,8 @@ namespace Ugevr.Il2Cpp
         SceneDiscovery = 1u << 3,
         DepthTexture = 1u << 4,
         AudioListener = 1u << 5,
-        All = Stereo | CanvasInput | CameraRig | SceneDiscovery | DepthTexture | AudioListener,
+        TimePhysics = 1u << 6,
+        All = Stereo | CanvasInput | CameraRig | SceneDiscovery | DepthTexture | AudioListener | TimePhysics,
     }
 
     public struct Il2CppVrBootstrapOptions
@@ -44,6 +45,7 @@ namespace Ugevr.Il2Cpp
         public bool EnableSceneDiscovery;
         public bool EnableDepthTexture;
         public bool EnableAudioListener;
+        public bool EnableTimePhysics;
 
         public Il2CppVrSubsystemMask GetEnabledMask()
         {
@@ -54,6 +56,7 @@ namespace Ugevr.Il2Cpp
             if (EnableSceneDiscovery) mask |= Il2CppVrSubsystemMask.SceneDiscovery;
             if (EnableDepthTexture) mask |= Il2CppVrSubsystemMask.DepthTexture;
             if (EnableAudioListener) mask |= Il2CppVrSubsystemMask.AudioListener;
+            if (EnableTimePhysics) mask |= Il2CppVrSubsystemMask.TimePhysics;
             return mask;
         }
 
@@ -77,6 +80,7 @@ namespace Ugevr.Il2Cpp
             opts.EnableSceneDiscovery = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvEnableSceneDiscovery);
             opts.EnableDepthTexture = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvEnableDepthTexture);
             opts.EnableAudioListener = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvEnableAudioListener);
+            opts.EnableTimePhysics = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvEnableTimePhysics);
             return opts;
         }
     }
@@ -110,17 +114,18 @@ namespace Ugevr.Il2Cpp
     }
 
     // Opt-in, zero-allocation fail-closed bootstrap host for real IL2CPP game hosts standing up
-    // the full 6-DLL Pillar #1 -> Pillar #3 VR stack:
+    // the full 7-DLL Pillar #1 -> Pillar #3 VR stack:
     //   - UGEVR_IL2CPP_STEREO=1 (required; default OFF -> returns Disabled with 0 B alloc)
     //   - UGEVR_IL2CPP_CANVAS_INPUT=1 (optional)
     //   - UGEVR_IL2CPP_CAMERA_RIG=1 (optional)
     //   - UGEVR_IL2CPP_SCENE_DISCOVERY=1 (optional)
     //   - UGEVR_IL2CPP_DEPTH_TEXTURE=1 (optional)
     //   - UGEVR_IL2CPP_AUDIO_LISTENER=1 (optional)
+    //   - UGEVR_IL2CPP_TIME_PHYSICS=1 (optional)
     //
     // Validates all enabled DLL paths before loading any native library, rolls back completely on
     // load/init failure (zero leaked DLL handles), and preserves deferred Dispose() / retryable
-    // Shutdown() custody across all 6 subsystems until every GPU lease and GC handle retires cleanly.
+    // Shutdown() custody across all 7 subsystems until every GPU lease and GC handle retires cleanly.
     public sealed class Il2CppVrRuntimeBootstrap : IDisposable
     {
         public const string EnvEnableStereo = "UGEVR_IL2CPP_STEREO";
@@ -129,6 +134,7 @@ namespace Ugevr.Il2Cpp
         public const string EnvEnableSceneDiscovery = "UGEVR_IL2CPP_SCENE_DISCOVERY";
         public const string EnvEnableDepthTexture = "UGEVR_IL2CPP_DEPTH_TEXTURE";
         public const string EnvEnableAudioListener = "UGEVR_IL2CPP_AUDIO_LISTENER";
+        public const string EnvEnableTimePhysics = "UGEVR_IL2CPP_TIME_PHYSICS";
 
         public const string StereoDllFileName = "UgevrIl2CppStereoRuntime.dll";
         public const string CanvasInputDllFileName = "UgevrIl2CppCanvasInput.dll";
@@ -136,6 +142,7 @@ namespace Ugevr.Il2Cpp
         public const string SceneDiscoveryDllFileName = "UgevrIl2CppSceneDiscovery.dll";
         public const string DepthTextureDllFileName = "UgevrIl2CppDepthTexture.dll";
         public const string AudioListenerDllFileName = "UgevrIl2CppAudioListener.dll";
+        public const string TimePhysicsDllFileName = "UgevrIl2CppTimePhysics.dll";
 
         readonly object bootstrapLock = new object();
         volatile Il2CppVrSessionOrchestrator activeOrchestrator;
@@ -353,10 +360,25 @@ namespace Ugevr.Il2Cpp
                     }
                 }
 
+                string timePath = null;
+                if (options.EnableTimePhysics)
+                {
+                    timePath = Path.Combine(options.PluginDirectory, TimePhysicsDllFileName);
+                    if (!File.Exists(timePath))
+                    {
+                        finalStatus = Il2CppVrBootstrapStatus.MissingNativeDll;
+                        failedSubsys = Il2CppVrSubsystemMask.TimePhysics;
+                        result.Status = finalStatus;
+                        result.FailedSubsystem = failedSubsys;
+                        return finalStatus;
+                    }
+                }
+
                 // Construct orchestrator (disposes any already-loaded DLLs internally on failure).
                 try
                 {
-                    createdOrch = new Il2CppVrSessionOrchestrator(stereoPath, ciPath, rigPath, scenePath, depthPath, audioPath);
+                    createdOrch = new Il2CppVrSessionOrchestrator(
+                        stereoPath, ciPath, rigPath, scenePath, depthPath, audioPath, timePath);
                 }
                 catch
                 {
@@ -383,6 +405,8 @@ namespace Ugevr.Il2Cpp
                         failedSubsys = Il2CppVrSubsystemMask.DepthTexture;
                     else if (options.EnableAudioListener && result.InitResult.AudioListenerStatus != UgevrIl2CppAudioStatus.Ok)
                         failedSubsys = Il2CppVrSubsystemMask.AudioListener;
+                    else if (options.EnableTimePhysics && result.InitResult.TimePhysicsStatus != UgevrIl2CppTimeStatus.Ok)
+                        failedSubsys = Il2CppVrSubsystemMask.TimePhysics;
 
                     // Transactional rollback: dispose orchestrator so all loaded native DLLs unload cleanly.
                     createdOrch.Dispose();
