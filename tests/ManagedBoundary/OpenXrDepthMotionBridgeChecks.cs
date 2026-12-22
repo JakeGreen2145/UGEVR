@@ -332,6 +332,12 @@ static class OpenXrDepthMotionBridgeChecks
             lease.DisposeCount == 0,
             "SessionBindD3D12 retains submit queue + custody lease");
 
+        // Rebinding with the exact same lease instance MUST NOT dispose the active lease!
+        assert(bridge.SessionBindD3D12(new IntPtr(0x2222), queue, lease, ref bind) &&
+            bridge.RetainedSessionD3D12Queue == queue && bridge.HasRetainedSessionD3D12QueueLease &&
+            lease.DisposeCount == 0,
+            "Rebinding SessionBindD3D12 with the same lease instance preserves it without disposing");
+
         // 0 B steady-state D3D12 layer assembly.
         assert(bridge.TrySessionAssembleD3D12Layers(0xA110UL, 1UL, 1UL, 654321L, new IntPtr(0x300), out attach) &&
             attach.DepthAttached == 1u && attach.SpaceWarpAttached == 1u,

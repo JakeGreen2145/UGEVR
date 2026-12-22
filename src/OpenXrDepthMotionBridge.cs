@@ -339,11 +339,18 @@ namespace Ugevr
                 lastStatus = transport.SessionBindD3D12(d3d12Device, d3d12SubmitQueue, ref binding);
                 if (lastStatus == StatusOk)
                 {
-                    ReleaseSessionQueueLease();
                     if (requiresQueue)
                     {
+                        if (!ReferenceEquals(sessionD3D12SubmitQueueLease, d3d12SubmitQueueLease))
+                        {
+                            ReleaseSessionQueueLease();
+                        }
                         sessionD3D12SubmitQueue = d3d12SubmitQueue;
                         sessionD3D12SubmitQueueLease = d3d12SubmitQueueLease;
+                    }
+                    else
+                    {
+                        ReleaseSessionQueueLease();
                     }
                     return true;
                 }
