@@ -704,12 +704,15 @@ namespace Ugevr
                     shadowDistance,
                     clampedCascades);
                 coordinator.BeginStereoFrame(frame);
-                MaybeLogPipelineSwapDiagnostics();
                 if (activeRightEyeCullConsumer == null)
                     coordinator.CullSession.Invalidate();
                 pairActive = true;
                 ++pairsStarted;
-                return new PairLease(this, ++pairGeneration, true);
+                long gen = ++pairGeneration;
+                MaybeLogPipelineSwapDiagnostics();
+                if (!Active || !pairActive || pairGeneration != gen)
+                    return default(PairLease);
+                return new PairLease(this, gen, true);
             }
             catch (Exception ex)
             {

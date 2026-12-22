@@ -396,6 +396,41 @@ static class SrpCoordinatorRuntimeHostChecks
                 check(!host.Active && !host.TryReadDiagnostics(out afterDisposeDiag) && swapInfos.Count == countBeforeDispose,
                     "Idempotent Dispose() leaves host inactive, TryReadDiagnostics=false, and emits no extra logs");
             }
+
+            // 9b. Regression: re-entrant logInfo callback that disposes the host during BeginPair()
+            //     pipeline-swap logging MUST return an inactive PairLease (never an active lease on a disposed host!).
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
+            SrpCoordinatorRuntimeHost reentrantHost = null;
+            bool disposeOnSwapLog = false;
+            reentrantHost = SrpCoordinatorRuntimeHost.CreateForTargets(
+                swapOnlyCfg,
+                CreateTargets(),
+                null,
+                logInfo: _ =>
+                {
+                    if (disposeOnSwapLog && reentrantHost != null)
+                        reentrantHost.Dispose();
+                },
+                checkpointIntervalPairs: 100000);
+            try
+            {
+                using (var p1 = reentrantHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    check(p1.Active, "Initial pair active before re-entrant pipeline-swap dispose test");
+                }
+                disposeOnSwapLog = true;
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockHDRenderPipelineAsset();
+                using (var p2 = reentrantHost.BeginPair(2, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    check(!p2.Active && !reentrantHost.Active,
+                        "Re-entrant logInfo Dispose() during BeginPair pipeline-swap logging returns inactive PairLease");
+                }
+            }
+            finally
+            {
+                if (reentrantHost != null)
+                    reentrantHost.Dispose();
+            }
         }
         finally
         {
