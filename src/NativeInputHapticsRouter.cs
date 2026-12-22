@@ -122,12 +122,14 @@ namespace Ugevr
 
         public void SetSixDofPreset(NativeInputSixDofPreset preset)
         {
+            if (currentPreset == preset) return;
             currentPreset = preset;
             effectiveSixDofFlags = ResolveFlags(currentPreset, uiPointerActive);
         }
 
         public void SetUiPointerActive(bool active)
         {
+            if (uiPointerActive == active) return;
             uiPointerActive = active;
             effectiveSixDofFlags = ResolveFlags(currentPreset, uiPointerActive);
         }
@@ -182,12 +184,19 @@ namespace Ugevr
                 return false;
             }
 
+            if (diag.HapticsActive == 0u)
+            {
+                lastHapticsSequence = diag.HapticsSequence;
+                Stop();
+                return false;
+            }
+
             float leftAmp = SanitizeAmplitude(diag.HapticsLeftAmplitude);
             float rightAmp = SanitizeAmplitude(diag.HapticsRightAmplitude);
             bool hasLeft = leftAmp >= minAmplitudeThreshold;
             bool hasRight = rightAmp >= minAmplitudeThreshold;
 
-            if (diag.HapticsActive == 0u || (!hasLeft && !hasRight))
+            if (!hasLeft && !hasRight)
             {
                 lastHapticsSequence = diag.HapticsSequence;
                 Stop();
