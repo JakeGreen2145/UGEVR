@@ -528,6 +528,38 @@ static class RewiredFiveChecks
         var b=new Backend();var d=new RewiredFiveInputDiagnostic(()=>b,15,.2,"refuse");d.Tick(false,true,1,Sample(0),0);d.Tick(true,true,1,Sample(.01),.01);d.Tick(true,true,1,Sample(.02),.02);check(b.Adds==0,"Disabled state does not count toward three neutral owner updates");d.Tick(true,true,1,Sample(.03),.03);check(b.Adds==1,"Three fresh neutral pair reads admit one compiled five-channel backend");
         var moving=Sample(.1,2);moving.Left.X=.6;moving.Left.Y=-.4;moving.Right.X=-.6;moving.Right.Y=.4;moving.Right.Trigger=.7;d.Tick(true,true,1,moving,.1);
         check(b.Values.MoveX>0 && b.Values.MoveY<0 && b.Values.LookX<0 && b.Values.LookY>0 && b.Values.Trigger==.7 && Math.Abs(b.Expires-.6)<1e-9 && b.Readbacks==0,"Independent radial sticks and raw trigger retain signs with500ms expiry and no default readback queries");
+        var panelBackend = new Backend();
+        var panelFeed = new RewiredFiveInputDiagnostic(() => panelBackend, 5, .2, "refuse", sessionInput: true);
+        var reservation = new RewiredPanelReservation();
+        bool panelOpen = true;
+        bool panelWasOpen = false;
+        int panelReads = 0;
+        Func<RewiredPairSample,bool,bool> reserve = (pair, neutral) =>
+        {
+            ++panelReads;
+            bool blocked = reservation.Sample(panelWasOpen, panelOpen, false, neutral);
+            panelWasOpen = panelOpen;
+            return blocked;
+        };
+        Admit(panelFeed);
+        panelFeed.Tick(true, true, 1, moving, .1, reserve);
+        check(panelReads == 1 && panelBackend.Values.Trigger == 0 && panelBackend.Values.MoveX == 0 &&
+            panelBackend.Values.LookX == 0, "Open panel neutralizes the validated gameplay feed");
+        panelOpen = false;
+        moving.StartedAt = moving.CompletedAt = .12;
+        panelFeed.Tick(true, true, 1, moving, .12, reserve);
+        check(panelBackend.Values.Trigger == 0, "Closing panel does not pass through a held trigger");
+        panelFeed.Tick(true, true, 1, Sample(.13, 3), .13, reserve);
+        moving = Sample(.14, 4);
+        moving.Right.Trigger = .7;
+        panelFeed.Tick(true, true, 1, moving, .14, reserve);
+        check(panelBackend.Values.Trigger == .7, "Fresh neutral re-arms gameplay after the panel closes");
+        panelFeed.Tick(true, false, 1, Sample(.15, 5), .15, reserve);
+        check(panelReads == 4 && panelBackend.Values.Trigger == 0 && panelBackend.Removes == 1,
+            "Focus loss skips panel input and releases the real feed lifecycle");
+        check(reservation.Sample(false, false, true, false), "Reserved stick press never passes through");
+        check(!reservation.Sample(false, false, false, true), "Release after failed UI open restores input");
+
         var activity=new RenderActivity();
         var camera=new RenderActivity();
         for(int i=0;i<16;i++) camera.Submitted(i*.125,11);

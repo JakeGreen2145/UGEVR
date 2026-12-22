@@ -190,10 +190,24 @@ async Task CheckQuickProfile()
         throw new TimeoutException("No Quick Settings response for " + action);
     }
 
+    var panel = new Ugevr.QuickProfileClient(launched.Directory, run!);
+    async Task PanelAction(string action, string expected)
+    {
+        panel.Send(action);
+        Require(panel.Pending, "panel queued " + action);
+        var deadline = DateTime.UtcNow.AddSeconds(7);
+        do
+        {
+            panel.Poll();
+            if (!panel.Pending) break;
+            await Task.Delay(75);
+        } while (DateTime.UtcNow < deadline);
+        Require(!panel.Pending && panel.Status == expected, "panel " + action + " acknowledged: " + panel.Status);
+    }
+    await PanelAction("review", "LIVE MATCHES SAVED");
+    Require(panel.Values == "TILT NOW OFF  SAVED OFF", "panel reviews current and saved values");
+    await PanelAction("toggle", "LIVE APPLIED");
     var review = await Request("review", "-");
-    Require(review is ["unchanged", _, "false", "1", "0", "false", "1", "0"], "review current and saved live values");
-    Require((await Request("toggle", review[1])) is ["applied"], "tilt toggle waits for acknowledgment");
-    review = await Request("review", "-");
     Require((await Request("scale-up", review[1])) is ["applied"], "world scale step waits for acknowledgment");
     review = await Request("review", "-");
     Require((await Request("slot-next", review[1])) is ["applied"], "loaded camera slot switch waits for acknowledgment");
@@ -201,7 +215,9 @@ async Task CheckQuickProfile()
     var status = await Cli("status", "--session-dir", launched.Directory);
     Require(review is ["live_pending", _, "true", "1.1", "1", "false", "1", "0"] &&
         Field(status.Output, "camera_offset", "1:25,0,0"), "live values diverge from saved values and slot uses the loaded offset");
-    Require((await Request("save", review[1])) is ["saved"], "save all acknowledged live values atomically");
+    await PanelAction("review", "LIVE CHANGES PENDING");
+    Require(panel.CanSave, "panel permits persistence of acknowledged live values");
+    await PanelAction("save", "LIVE SETTINGS SAVED");
     review = await Request("review", "-");
     var resolved = await Cli(["profile", "resolve", ..profile]);
     Require(review is ["unchanged", _, "true", "1.1", "1", "true", "1.1", "1"] &&
@@ -212,14 +228,19 @@ async Task CheckQuickProfile()
     Require(review is ["live_pending", _, "true", "1", "1", "true", "1.1", "1"] &&
         (await Request("apply", review[1])) is ["applied"], "apply the reviewed live plan");
     review = await Request("review", "-");
+    Require(review is ["unchanged", _, "true", "1.1", "1", "true", "1.1", "1"],
+        "restoring the saved live plan is acknowledged and leaves the saved values intact: " + string.Join('|', review));
     Require((await Save("Tracking.CameraPreset1", "50,0,0", "3")).Code == 0 &&
         (await Save("Tracking.RetainGamePitchAndRoll", "false", "4")).Code == 0, "stage mixed plan");
     Require((await Request("apply", review[1])) is ["stale"], "refuse an outdated plan");
     review = await Request("review", "-");
+    var mixedApply = await Request("apply", review[1]);
+    var mixedSlot = await Request("slot-next", review[1]);
+    var mixedScale = await Request("scale-up", review[1]);
     Require(review is ["restart_required", _, "true", "1.1", "1", "false", "1.1", "1"] &&
-        (await Request("apply", review[1])) is ["restart_required"] &&
-        (await Request("slot-next", review[1])) is ["restart_required"] &&
-        (await Request("scale-up", review[1])) is ["restart_required"], "refuse the entire mixed plan and preserve the live values");
+        mixedApply is ["restart_required"] && mixedSlot is ["restart_required"] && mixedScale is ["restart_required"],
+        "refuse the entire mixed plan and preserve the live values: " + string.Join('|', review) +
+        " apply=" + string.Join('|', mixedApply) + " slot=" + string.Join('|', mixedSlot) + " scale=" + string.Join('|', mixedScale));
     Require((await Save("Rendering.EyeNearClipLimitMeters", "0.05", "5")).Code == 0, "stage saved near clip");
     var restart = await Request("restart", "-");
     Require(restart is ["restart", "restart_required", "auto", "auto", "plugin", "0.05",

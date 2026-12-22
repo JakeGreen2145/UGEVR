@@ -36,34 +36,37 @@ public partial class Injector
         if (!ok) throw new Exception(message);
     }
 
+    bool HasCompetingFirewatchInput() => false;
+
     void CheckQuickProfileInput()
     {
         var camera = new Camera();
         Camera.allCameras = new[] { camera };
         pendingCamera = cameras.Select(camera);
         var head = new RigidPose(new Position(0, 0, 0), Orientation.Yaw(0));
-        var pointer = new ControlledPanelPointer { Exclusive = true, Source = 3, OriginEpoch = 2, Aim = head };
-        ReadControlledPanelPointer read = (g, f, h) =>
-        {
-            pointer.Generation = g;
-            pointer.Frame = f;
-            return pointer;
-        };
+        var aim = head;
         var optics = new StereoOptics(system);
-        void Step(bool down)
+        bool Step(bool down, bool stick = false)
         {
-            pointer.Down = down;
             ++frameId;
             now += .01;
+            var right = new RewiredPanelTestHand { Index = 2, Aim = aim, Trigger = down ? 1 : 0,
+                Pressed = stick ? FirewatchPanelStick : 0 };
+            bool captured = ReserveFirewatchPanelInput(
+                new RewiredPairSample { Right = right, CompletedAt = now }, !down && !stick);
             SamplePanel(head, ETrackingResult.Running_OK);
             if (panelSample.HasValue) CommitPanelSample(cameras.Select(camera), head);
             DrawPanel(optics, head);
+            return captured;
         }
         panelThread = Thread.CurrentThread;
-        Check(OpenControlledPanel(read), "open controller panel");
+        ReleaseProductionPanelInput = ReleaseFirewatchPanelInput;
+        Check(!Step(false), "neutral input arms the Firewatch binding without capturing gameplay");
+        Check(Step(false, stick: true) && panel.Visible && !panel.EditingPlacement,
+            "Firewatch right stick click is consumed and opens Live-capable Quick Settings");
         Step(true);
         Step(false);
-        Step(true);
+        Check(Step(true), "trigger used for the Live target stays in the panel");
         Check(panel.Pressed == PanelAction.Profiles, "aim presses the Live target");
         Step(false);
         Check(panel.Visible && panel.EditingProfile, "releasing Live opens the profile page");
@@ -79,7 +82,7 @@ public partial class Injector
             panel.ProfileSlot == "LOADED SLOT NOW 0  SAVED 0", "open page consumes the matching review");
         void Choose(float x, float y, PanelAction expected, string operation, string response)
         {
-            pointer.Aim = new RigidPose(new Position(x, y, 0), Orientation.Yaw(0));
+            aim = new RigidPose(new Position(x, y, 0), Orientation.Yaw(0));
             Step(true);
             Check(panel.Pressed == expected, "aim selects " + operation);
             Step(false);
@@ -102,7 +105,7 @@ public partial class Injector
             panel.RestartRows[1] == "NEAR CLIP  LOADED PLUGIN  SAVED 0.05" &&
             panel.RestartRows[2] == "SLOT 1 POS  LOADED 25,0,0  SAVED 50,0,0",
             "restart rows show loaded and saved values from the controller");
-        pointer.Aim = new RigidPose(new Position(0, .036, 0), Orientation.Yaw(0));
+        aim = new RigidPose(new Position(0, .036, 0), Orientation.Yaw(0));
         Step(false);
         Check(panel.RestartFocus == 1 && panel.ProfileHelp == "NEAR CLIP APPLIES AT NEXT LAUNCH",
             "laser focus shows help for the exact restart row");
@@ -117,19 +120,26 @@ public partial class Injector
         Check(!File.Exists(path), "clicking a restart row cannot issue a command");
         Choose(-.21f, -.055f, PanelAction.ShowLive, "review",
             "|restart_required|" + new string('c', 64) + "|false|1.1|1|false|1|0");
-        pointer.Aim = new RigidPose(new Position(.06, -.055, 0), Orientation.Yaw(0));
+        aim = new RigidPose(new Position(.06, -.055, 0), Orientation.Yaw(0));
         Step(false);
         Check(!panel.EditingRestart && panel.ProfileFocus == PanelAction.ScaleUp && panel.Hover == PanelAction.None &&
             panel.ProfileHelp == "MIXED PLAN NEEDS A GAME RESTART", "blocked live control explains mixed plan on focus");
-        pointer.Aim = new RigidPose(new Position(.295, 0, 0), Orientation.Yaw(0));
+        aim = new RigidPose(new Position(.295, 0, 0), Orientation.Yaw(0));
         Step(false);
         Check(panel.ProfileHelp == null, "help clears on laser exit");
-        pointer.Aim = new RigidPose(new Position(.21, -.005, 0), Orientation.Yaw(0));
+        aim = new RigidPose(new Position(.21, -.005, 0), Orientation.Yaw(0));
         Step(true);
         Check(panel.Pressed == PanelAction.Close, "profile page has a reachable Close target");
         Step(false);
         Check(!panel.Visible && !panel.EditingProfile && panelReader == null, "Close clears profile input and ownership");
-        Console.WriteLine("PASS controller Live selection, matching response, and Close");
+        Check(!Step(false), "neutral after closing restores gameplay routing");
+        Check(Step(false, stick: true) && panel.Visible, "right stick reopens after neutral");
+        OnApplicationFocus(false);
+        Check(!panel.Visible && panelReader == null && firewatchPanelBinding == null,
+            "focus loss closes the panel and releases the owning binding");
+        Check(Step(true), "held trigger after focus loss remains captured");
+        Check(!Step(false) && !Step(true), "fresh neutral clears capture and a subsequent press reaches gameplay");
+        Console.WriteLine("PASS Firewatch stick-click, Live edits, Close and focus release");
     }
     public void CheckPanel()
     {
@@ -640,7 +650,7 @@ public partial class Injector
             var originalRotation=origin.Yaw;
             var originalShortcutCount=session.CameraShortcutCount;
             var white=new Color32(248,252,255,255);
-            var accent=new Color32(88,231,213,255);
+            var accent=new Color32(255,164,104,255);
             sample.Aim=default;
             sample.Down=false;
             void Nav(ControlledPanelNavigation button)

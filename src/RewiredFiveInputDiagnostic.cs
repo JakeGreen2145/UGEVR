@@ -3,6 +3,7 @@ using Valve.VR;
 
 namespace Ugevr
 {
+
     public sealed class RewiredFiveInputDiagnostic
     {
         readonly Func<IOwnedFiveRewiredInput> factory;
@@ -159,7 +160,8 @@ namespace Ugevr
         }
         void Map(double x,double y,out double ox,out double oy)
         {double length=Math.Sqrt(x*x+y*y);ox=oy=0;if(length<=deadzone) return;double scale=Math.Min(1,(length-deadzone)/(1-deadzone))/length;ox=x*scale;oy=y*scale;}
-        public void Tick(bool enabled,bool focused,ulong runtimeGeneration,RewiredPairSample input,double now)
+        public void Tick(bool enabled,bool focused,ulong runtimeGeneration,RewiredPairSample input,double now,
+            Func<RewiredPairSample,bool,bool> reserveForPanel=null)
         {
             if(finished) return;
             if(!Finite(now) || hasTick && now<lastTick) {if(started || Resumed) Cancel("clock_invalid",lastTick);else Reset("clock_invalid");return;}
@@ -215,15 +217,24 @@ namespace Ugevr
                 validatedExpiry=expiredSourceRemoved;
                 return;
             }
+            bool reserved = false;
+            try { reserved = sessionInput && reserveForPanel != null && reserveForPanel(input, Neutral(input)); }
+            catch (Exception error)
+            {
+                CaptureFailure(error, "panel_input", "panel_input_failed");
+                Cancel("panel_input_failed", now);
+                return;
+            }
             var values=new RewiredFiveValues {Trigger=input.Right.Trigger,
                 Pause=PublicOwnedRewiredInput.HasPause(profile) &&
                       (input.Left.Pressed & (1UL<<(int)EVRButtonId.k_EButton_A))!=0,
                 Confirm=PublicOwnedRewiredInput.HasConfirm(profile) &&
                         (input.Right.Pressed & (1UL<<(int)EVRButtonId.k_EButton_A))!=0};
             Map(input.Left.X,input.Left.Y,out values.MoveX,out values.MoveY);Map(input.Right.X,input.Right.Y,out values.LookX,out values.LookY);
-            if(sessionInput && Shortcuts!=null && Shortcuts.Consume(input.Right.Pressed,input.Left.X,input.Left.Y,
+            if(reserved) values=new RewiredFiveValues();
+            else if(sessionInput && Shortcuts!=null && Shortcuts.Consume(input.Right.Pressed,input.Left.X,input.Left.Y,
                 input.Right.X,input.Right.Y,Neutral(input),input.Left.Pressed==0 && input.Right.Trigger==0,now)) values=new RewiredFiveValues();
-            if(sessionInput && Movement!=null)
+            if(!reserved && sessionInput && Movement!=null)
             {
                 values.UiX=values.MoveX;
                 values.UiY=values.MoveY;
