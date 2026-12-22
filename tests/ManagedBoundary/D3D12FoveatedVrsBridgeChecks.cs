@@ -21,6 +21,7 @@ static class D3D12FoveatedVrsBridgeChecks
         public int DiagCalls;
         public bool Active;
         public ulong InFlight;
+        public Action OnShutdownHook;
 
         public uint GetAbiVersion()
         {
@@ -82,6 +83,7 @@ static class D3D12FoveatedVrsBridgeChecks
         public int Shutdown(ulong completedFenceValue)
         {
             ShutdownCalls++;
+            if (OnShutdownHook != null) OnShutdownHook();
             if (ThrowMissingDll) throw new DllNotFoundException("missing");
             if (ShutdownReturnStatus != D3D12FoveatedVrsBridge.StatusOk) return ShutdownReturnStatus;
             Active = false;
@@ -227,6 +229,59 @@ static class D3D12FoveatedVrsBridgeChecks
             "Second wrapper can acquire ownership after prior owner cleanly shuts down");
         assert(intruder.TryShutdown(20UL) && !intruder.OwnsNativeState && !fake.Active,
             "Second wrapper cleanly shuts down and releases ownership");
+
+        // 5c. Concurrent handoff regression: pause a stale TryNotifyCompletedFence call from
+        //     owner1 across owner1.TryShutdown() and owner2.Initialize(), proving the stale
+        //     notification cannot retire owner2's in-flight GPU work!
+        var owner1 = new D3D12FoveatedVrsBridge(true, fake);
+        var owner2 = new D3D12FoveatedVrsBridge(true, fake);
+        assert(owner1.Initialize(new IntPtr(0x1111), ref cfg), "owner1 initializes for concurrent handoff test");
+        assert(owner1.PrepareEye(new IntPtr(0x2222), ref prep), "owner1 prepares eye with InFlight=1");
+
+        var shutdownEntered = new System.Threading.ManualResetEventSlim(false);
+        var allowShutdownFinish = new System.Threading.ManualResetEventSlim(false);
+        fake.OnShutdownHook = () =>
+        {
+            shutdownEntered.Set();
+            allowShutdownFinish.Wait(5000);
+        };
+
+        bool owner1ShutdownOk = false;
+        var shutdownThread = new System.Threading.Thread(() =>
+        {
+            owner1ShutdownOk = owner1.TryShutdown(15UL);
+        });
+        shutdownThread.Start();
+        assert(shutdownEntered.Wait(5000), "owner1 entered serialized Shutdown");
+
+        // Launch a concurrent stale fence notification on owner1 while owner1 is inside Shutdown.
+        int notifyCallsBeforeRace = fake.NotifyCalls;
+        bool staleNotifyOk = true;
+        ulong staleRemaining = 0UL;
+        var staleNotifyStarted = new System.Threading.ManualResetEventSlim(false);
+        var staleNotifyThread = new System.Threading.Thread(() =>
+        {
+            staleNotifyStarted.Set();
+            staleNotifyOk = owner1.TryNotifyCompletedFence(999UL, out staleRemaining);
+        });
+        staleNotifyThread.Start();
+        assert(staleNotifyStarted.Wait(5000), "stale NotifyCompletedFence thread started");
+        System.Threading.Thread.Sleep(20);
+
+        // Allow owner1's Shutdown to complete; then immediately initialize owner2 with fresh work.
+        fake.OnShutdownHook = null;
+        allowShutdownFinish.Set();
+        assert(shutdownThread.Join(5000) && owner1ShutdownOk, "owner1 Shutdown completed");
+        assert(staleNotifyThread.Join(5000), "stale NotifyCompletedFence thread completed");
+
+        assert(owner2.Initialize(new IntPtr(0x3333), ref cfg) && owner2.PrepareEye(new IntPtr(0x4444), ref prep),
+            "owner2 initializes and stages fresh in-flight GPU work");
+        // Also verify a direct stale call from owner1 while owner2 is active cannot retire owner2's work.
+        assert(!staleNotifyOk && !owner1.TryNotifyCompletedFence(999UL, out staleRemaining) &&
+            owner1.LastStatus == D3D12FoveatedVrsBridge.StatusNotActive &&
+            fake.NotifyCalls == notifyCallsBeforeRace && fake.InFlight == 1UL,
+            "Stale owner1 TryNotifyCompletedFence across shutdown/handoff never retires owner2's work");
+        assert(owner2.TryShutdown(25UL) && !owner2.OwnsNativeState, "owner2 shuts down cleanly");
 
         // 6. Missing ReadDiagnostics export does not block TryShutdown; missing DLL fails closed.
         assert(bridge.Initialize(new IntPtr(0x1111), ref cfg), "Re-init succeeds after clean shutdown");
