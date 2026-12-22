@@ -130,5 +130,38 @@ int main() {
         warp.context->ResolveSubresource(resolved.Get(), 0, msaa.Get(), i, desc.Format);
         warp.Verify(resolved.Get(), 0, 255, "MSAA target unchanged", true);
     }
+    // Regression: CopyStereoD3D11Verified refuses mismatched device context or mismatched target
+    // descriptor before issuing any copy, and succeeds cleanly when bound to the exact device+target.
+    {
+        using ugevr::openxr::VerifiedD3D11Context;
+        using ugevr::openxr::VerifiedD3D11Target;
+        using ugevr::openxr::CopyStereoD3D11Verified;
+        VerifiedD3D11Context goodCtx, otherCtx;
+        Check(goodCtx.TryVerify(device), "verify session context");
+        Check(otherCtx.TryVerify(other.device.Get()), "verify foreign context");
+        VerifiedD3D11Target goodTarget, otherTarget, wrongDeviceTarget;
+        auto secondTarget = warp.Make(Color(2), 200);
+        Check(goodTarget.TryVerify(device, image), "verify session target");
+        Check(otherTarget.TryVerify(device, secondTarget.Get()), "verify second target");
+        Check(!wrongDeviceTarget.TryVerify(device, other.Make(Color(2), 200).Get()), "reject foreign target verify");
+
+        // Mismatched context (from other device) must fail closed before any copy.
+        Check(CopyStereoD3D11Verified(device, otherCtx, goodTarget, a, b, image) == Result::WrongDevice,
+            "verified copy rejects foreign context");
+        warp.Verify(image, 0, 200, "foreign context left untouched");
+        warp.Verify(image, 1, 201, "foreign context right untouched");
+
+        // Mismatched target (descriptor for secondTarget passed with `image`) must fail closed before any copy.
+        Check(CopyStereoD3D11Verified(device, goodCtx, otherTarget, a, b, image) == Result::MissingInput,
+            "verified copy rejects mismatched target");
+        warp.Verify(image, 0, 200, "mismatched target left untouched");
+        warp.Verify(image, 1, 201, "mismatched target right untouched");
+
+        // Exact verified context + target succeeds and copies exact stereo pixels.
+        Check(CopyStereoD3D11Verified(device, goodCtx, goodTarget, a, b, image) == Result::CopiesIssued,
+            "verified copy succeeds with matching context and target");
+        warp.Verify(image, 0, 11, "verified left slice");
+        warp.Verify(image, 1, 123, "verified right slice");
+    }
     std::puts("PASS D3D11 WARP: four exact color formats, stereo readback, ownership and refusals");
 }

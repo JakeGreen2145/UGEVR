@@ -84,7 +84,7 @@ private:
         int32_t Release() noexcept override;
     };
     ImageAdapter* Depth() noexcept override { return owner.depth ? &depth : nullptr; }
-    XrResult Images(XrSwapchain, std::vector<XrSwapchainImageD3D11KHR>&, std::vector<D3D11_TEXTURE2D_DESC>* = nullptr);
+    XrResult Images(XrSwapchain, std::vector<XrSwapchainImageD3D11KHR>&, std::vector<VerifiedD3D11Target>* = nullptr);
     int32_t WaitFrame(int64_t&, bool&) noexcept override;
     int32_t BeginFrame() noexcept override;
     int32_t LocateStereo(const Frame&, bool&) noexcept override;
@@ -104,9 +104,9 @@ private:
     FrameLoop loop;
     XrTime localChange = 0;
     std::vector<XrSwapchainImageD3D11KHR> images;
-    std::vector<D3D11_TEXTURE2D_DESC> imageDescs;
+    std::vector<VerifiedD3D11Target> imageTargets;
     std::vector<XrSwapchainImageD3D11KHR> depthImages;
-    Microsoft::WRL::ComPtr<ID3D11DeviceContext> immediateContext;
+    VerifiedD3D11Context immediateContext;
     std::array<XrView, 2> views{};
     XrExtent2Di extent{};
     StereoSource* source = nullptr;

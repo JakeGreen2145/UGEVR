@@ -58,16 +58,52 @@ private:
 
 bool MatchesStorage(DXGI_FORMAT storage, DXGI_FORMAT negotiated) noexcept;
 
+// Device-verified immediate context handle (non-owning device pointer + ComPtr context).
+// Can only be populated via TryVerify(), which obtains the immediate context directly
+// from `device` so a caller cannot supply a context from another device.
+class VerifiedD3D11Context {
+public:
+    bool TryVerify(ID3D11Device* device) noexcept;
+    void Reset() noexcept { device_ = nullptr; context_.Reset(); }
+    ID3D11Device* Device() const noexcept { return device_; }
+    ID3D11DeviceContext* Context() const noexcept { return context_.Get(); }
+    explicit operator bool() const noexcept { return device_ != nullptr && context_ != nullptr; }
+private:
+    ID3D11Device* device_ = nullptr;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
+};
+
+// Device-verified swapchain target descriptor bound to an exact (device, texture) identity.
+// Non-owning: never retains a COM reference to the borrowed swapchain image.
+// Can only be populated via TryVerify(), which verifies GetDevice() == device and caches GetDesc().
+class VerifiedD3D11Target {
+public:
+    bool TryVerify(ID3D11Device* device, ID3D11Texture2D* texture) noexcept;
+    ID3D11Device* Device() const noexcept { return device_; }
+    ID3D11Texture2D* Texture() const noexcept { return texture_; }
+    const D3D11_TEXTURE2D_DESC& Desc() const noexcept { return desc_; }
+    explicit operator bool() const noexcept { return device_ != nullptr && texture_ != nullptr; }
+private:
+    ID3D11Device* device_ = nullptr;
+    ID3D11Texture2D* texture_ = nullptr;
+    D3D11_TEXTURE2D_DESC desc_{};
+};
+
 // Borrowed resources on the serialized immediate-context owner. The adapter
 // selects the successfully waited image and handles release after this call.
-// Optional `immediateContext` avoids a per-frame GetImmediateContext/Release pair,
-// and optional `prevalidatedTargetDesc` (from an already device-verified swapchain
-// image) avoids redundant GetDevice/GetDesc queries on `waitedImage`.
+// Fully self-validating on every call.
 [[nodiscard]] TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice,
     ID3D11Texture2D* left, ID3D11Texture2D* right, ID3D11Texture2D* waitedImage,
     EyeEncoding encoding = EyeEncoding::Typed, DXGI_FORMAT negotiated = DXGI_FORMAT_UNKNOWN,
-    SrgbTransfer* conversion = nullptr, bool runtimeSharedColorCopy = false,
-    ID3D11DeviceContext* immediateContext = nullptr,
-    const D3D11_TEXTURE2D_DESC* prevalidatedTargetDesc = nullptr) noexcept;
+    SrgbTransfer* conversion = nullptr, bool runtimeSharedColorCopy = false) noexcept;
+
+// Verified fast path for D3D11Frame: checks that `verifiedContext` and `verifiedTarget`
+// match `sessionDevice` and `waitedImage` before reusing the cached context/descriptor.
+// Refuses any mismatched context or target before issuing any copy.
+[[nodiscard]] TransferResult CopyStereoD3D11Verified(ID3D11Device* sessionDevice,
+    const VerifiedD3D11Context& verifiedContext, const VerifiedD3D11Target& verifiedTarget,
+    ID3D11Texture2D* left, ID3D11Texture2D* right, ID3D11Texture2D* waitedImage,
+    EyeEncoding encoding = EyeEncoding::Typed, DXGI_FORMAT negotiated = DXGI_FORMAT_UNKNOWN,
+    SrgbTransfer* conversion = nullptr, bool runtimeSharedColorCopy = false) noexcept;
 
 }
