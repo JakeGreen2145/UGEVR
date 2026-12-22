@@ -180,9 +180,65 @@ private:
     };
 
     struct ResourceStateEntry {
+        static constexpr uint32_t kInlineSubresourceCapacity = 4;
+
         bool hasDefault = false;
         TrackedState defaultState{};
-        std::vector<SubresourceStateOverride> subresources;
+        uint32_t inlineCount = 0;
+        std::array<SubresourceStateOverride, kInlineSubresourceCapacity> inlineSubresources{};
+        std::vector<SubresourceStateOverride> overflowSubresources;
+
+        void ClearSubresources() noexcept {
+            inlineCount = 0;
+            overflowSubresources.clear();
+        }
+
+        void MarkAllSplitPending() noexcept {
+            for (uint32_t i = 0; i < inlineCount; ++i) {
+                inlineSubresources[i].tracked.splitPending = true;
+            }
+            for (auto& sub : overflowSubresources) {
+                sub.tracked.splitPending = true;
+            }
+        }
+
+        void SetSubresource(uint32_t subresource, TrackedState next) noexcept {
+            for (uint32_t i = 0; i < inlineCount; ++i) {
+                if (inlineSubresources[i].subresource == subresource) {
+                    inlineSubresources[i].tracked = next;
+                    return;
+                }
+            }
+            for (auto& sub : overflowSubresources) {
+                if (sub.subresource == subresource) {
+                    sub.tracked = next;
+                    return;
+                }
+            }
+            if (inlineCount < kInlineSubresourceCapacity) {
+                inlineSubresources[inlineCount++] = SubresourceStateOverride{subresource, next};
+                return;
+            }
+            try {
+                overflowSubresources.push_back(SubresourceStateOverride{subresource, next});
+            } catch (...) {
+                hasDefault = false;
+            }
+        }
+
+        const SubresourceStateOverride* FindSubresource(uint32_t subresource) const noexcept {
+            for (uint32_t i = 0; i < inlineCount; ++i) {
+                if (inlineSubresources[i].subresource == subresource) {
+                    return &inlineSubresources[i];
+                }
+            }
+            for (const auto& sub : overflowSubresources) {
+                if (sub.subresource == subresource) {
+                    return &sub;
+                }
+            }
+            return nullptr;
+        }
     };
 
     bool TryGetSubresourceState(
@@ -237,6 +293,7 @@ private:
     uint32_t boundRtvCount_ = 0;
     int32_t boundDepthIndex_ = kNoCandidate;
     uintptr_t boundDepthCookie_ = 0;
+    SIZE_T lastBoundDsvPtr_ = 0;
 
     Microsoft::WRL::ComPtr<ID3D12Resource> depthSnapshot_[2];
     D3D12_RESOURCE_DESC depthSnapshotDesc_[2]{};

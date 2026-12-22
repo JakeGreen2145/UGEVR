@@ -118,6 +118,7 @@ void D3D12DepthMotionCapture::ClearEyeState() noexcept {
     boundRtvCount_ = 0;
     boundDepthIndex_ = kNoCandidate;
     boundDepthCookie_ = 0;
+    lastBoundDsvPtr_ = 0;
     earlyDepthSnapshotted_ = false;
     earlyDepthCookie_ = 0;
     eyeCopiedResources_.clear();
@@ -243,6 +244,9 @@ void D3D12DepthMotionCapture::OnCreateDepthStencilView(
     const D3D12_DEPTH_STENCIL_VIEW_DESC* desc,
     D3D12_CPU_DESCRIPTOR_HANDLE destDescriptor) noexcept {
     if (!destDescriptor.ptr) return;
+    if (destDescriptor.ptr == lastBoundDsvPtr_) {
+        lastBoundDsvPtr_ = 0;
+    }
     if (!resource) {
         dsvTable_.erase(destDescriptor.ptr);
         return;
@@ -268,7 +272,7 @@ void D3D12DepthMotionCapture::OnCreateResourceState(
     auto& entry = resourceStates_[resource];
     entry.hasDefault = true;
     entry.defaultState = {initialState, false};
-    entry.subresources.clear();
+    entry.ClearSubresources();
 }
 
 void D3D12DepthMotionCapture::OnDestroyResource(ID3D12Resource* resource) noexcept {
@@ -278,8 +282,12 @@ void D3D12DepthMotionCapture::OnDestroyResource(ID3D12Resource* resource) noexce
         else ++it;
     }
     for (auto it = dsvTable_.begin(); it != dsvTable_.end(); ) {
-        if (it->second.resource == resource) it = dsvTable_.erase(it);
-        else ++it;
+        if (it->second.resource == resource) {
+            if (it->first == lastBoundDsvPtr_) lastBoundDsvPtr_ = 0;
+            it = dsvTable_.erase(it);
+        } else {
+            ++it;
+        }
     }
     if (inEye_) {
         deferredStateEvictions_.push_back(resource);
@@ -297,40 +305,36 @@ void D3D12DepthMotionCapture::BeginEye(uint64_t frameNumber, uint32_t eyeIndex) 
 
 void D3D12DepthMotionCapture::OnResourceBarriers(UINT numBarriers, const D3D12_RESOURCE_BARRIER* barriers) noexcept {
     if (!barriers) return;
+    ID3D12Resource* lastRes = nullptr;
+    ResourceStateEntry* lastEntry = nullptr;
     for (UINT i = 0; i < numBarriers; ++i) {
         const auto& b = barriers[i];
         if (b.Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION || !b.Transition.pResource) continue;
         ID3D12Resource* res = b.Transition.pResource;
         const bool beginOnly = (b.Flags & D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY) != 0;
 
-        auto& entry = resourceStates_[res];
+        ResourceStateEntry* entryPtr = (res == lastRes) ? lastEntry : nullptr;
+        if (!entryPtr) {
+            entryPtr = &resourceStates_[res];
+            lastRes = res;
+            lastEntry = entryPtr;
+        }
+        auto& entry = *entryPtr;
         if (b.Transition.Subresource == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES) {
             entry.hasDefault = true;
             if (beginOnly) {
                 entry.defaultState = {b.Transition.StateBefore, true};
-                for (auto& sub : entry.subresources) {
-                    sub.tracked.splitPending = true;
-                }
+                entry.MarkAllSplitPending();
             } else {
                 entry.defaultState = {b.Transition.StateAfter, false};
-                entry.subresources.clear();
+                entry.ClearSubresources();
             }
         } else {
             const TrackedState next{
                 beginOnly ? b.Transition.StateBefore : b.Transition.StateAfter,
                 beginOnly
             };
-            bool updated = false;
-            for (auto& sub : entry.subresources) {
-                if (sub.subresource == b.Transition.Subresource) {
-                    sub.tracked = next;
-                    updated = true;
-                    break;
-                }
-            }
-            if (!updated) {
-                entry.subresources.push_back(SubresourceStateOverride{b.Transition.Subresource, next});
-            }
+            entry.SetSubresource(b.Transition.Subresource, next);
         }
     }
 }
@@ -343,12 +347,10 @@ bool D3D12DepthMotionCapture::TryGetSubresourceState(
     const auto it = resourceStates_.find(resource);
     if (it == resourceStates_.end()) return false;
     const auto& entry = it->second;
-    for (const auto& sub : entry.subresources) {
-        if (sub.subresource == subresource) {
-            if (sub.tracked.splitPending) return false;
-            outState = sub.tracked.state;
-            return true;
-        }
+    if (const auto* sub = entry.FindSubresource(subresource)) {
+        if (sub->tracked.splitPending) return false;
+        outState = sub->tracked.state;
+        return true;
     }
     if (entry.hasDefault) {
         if (entry.defaultState.splitPending) return false;
@@ -446,16 +448,22 @@ void D3D12DepthMotionCapture::OnOMSetRenderTargets(
         }
     }
 
-    boundDepthIndex_ = kNoCandidate;
-    boundDepthCookie_ = 0;
-    if (dsvDescriptor && dsvDescriptor->ptr) {
-        auto it = dsvTable_.find(dsvDescriptor->ptr);
+    const SIZE_T dsvPtr = dsvDescriptor ? dsvDescriptor->ptr : 0;
+    if (dsvPtr == 0) {
+        boundDepthIndex_ = kNoCandidate;
+        boundDepthCookie_ = 0;
+        lastBoundDsvPtr_ = 0;
+    } else if (dsvPtr != lastBoundDsvPtr_) {
+        boundDepthIndex_ = kNoCandidate;
+        boundDepthCookie_ = 0;
+        auto it = dsvTable_.find(dsvPtr);
         if (it != dsvTable_.end()) {
             boundDepthIndex_ = FindOrAddDepthIndex(it->second);
             boundDepthCookie_ = it->second.resource
                 ? EntryCookie(it->second.resource, it->second.slice)
                 : 0;
         }
+        lastBoundDsvPtr_ = dsvPtr;
     }
 }
 
@@ -747,12 +755,15 @@ CapturedD3D12Snapshot D3D12DepthMotionCapture::EndEye(
 
     // Transfer ownership of all copied source & destination resources into the
     // GPU in-flight retirement queue so they remain alive through GPU execution.
-    for (auto& copied : eyeCopiedResources_) {
-        if (copied) {
-            inFlightResources_.push_back(InFlightResource{completionFenceValue, std::move(copied)});
+    if (!eyeCopiedResources_.empty()) {
+        inFlightResources_.reserve(inFlightResources_.size() + eyeCopiedResources_.size());
+        for (auto& copied : eyeCopiedResources_) {
+            if (copied) {
+                inFlightResources_.push_back(InFlightResource{completionFenceValue, std::move(copied)});
+            }
         }
+        eyeCopiedResources_.clear();
     }
-    eyeCopiedResources_.clear();
 
     inEye_ = false;
     ClearEyeState(); // Release non-copied per-eye candidate references.
@@ -760,6 +771,7 @@ CapturedD3D12Snapshot D3D12DepthMotionCapture::EndEye(
 }
 
 size_t D3D12DepthMotionCapture::RetireCompleted(uint64_t completedFenceValue) noexcept {
+    if (inFlightResources_.empty()) return 0;
     inFlightResources_.erase(
         std::remove_if(inFlightResources_.begin(), inFlightResources_.end(),
             [completedFenceValue](const InFlightResource& entry) {
