@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace Ugevr.Il2Cpp
@@ -130,10 +131,10 @@ namespace Ugevr.Il2Cpp
         public const string DepthTextureDllFileName = "UgevrIl2CppDepthTexture.dll";
 
         readonly object bootstrapLock = new object();
-        Il2CppVrSessionOrchestrator activeOrchestrator;
-        bool started;
-        bool disposePending;
-        bool disposed;
+        volatile Il2CppVrSessionOrchestrator activeOrchestrator;
+        volatile bool started;
+        volatile bool disposePending;
+        volatile bool disposed;
         bool inLifecycleCall;
         int lifecycleCallThreadId;
         int ownerManagedThreadId;
@@ -147,10 +148,10 @@ namespace Ugevr.Il2Cpp
         ulong shutdownAttempts;
         ulong shutdownPartialFailures;
 
-        public Il2CppVrSessionOrchestrator Orchestrator { get { lock (bootstrapLock) return activeOrchestrator; } }
-        public bool IsStarted { get { lock (bootstrapLock) return started; } }
-        public bool IsDisposePending { get { lock (bootstrapLock) return disposePending; } }
-        public bool IsDisposed { get { lock (bootstrapLock) return disposed; } }
+        public Il2CppVrSessionOrchestrator Orchestrator { get { return activeOrchestrator; } }
+        public bool IsStarted { get { return started; } }
+        public bool IsDisposePending { get { return disposePending; } }
+        public bool IsDisposed { get { return disposed; } }
 
         public bool RetainedNativeLibraryOnDispose
         {
@@ -507,7 +508,7 @@ namespace Ugevr.Il2Cpp
 
         public Il2CppVrBootstrapStatus ReadDiagnostics(out Il2CppVrBootstrapDiagnostics diagnostics)
         {
-            diagnostics = default;
+            Unsafe.SkipInit(out diagnostics);
             Il2CppVrSessionOrchestrator orch;
             bool isDisposedSnap;
             bool pendingSnap;
@@ -531,21 +532,25 @@ namespace Ugevr.Il2Cpp
                 pendingSnap = disposePending && !disposed;
             }
 
-            diagnostics.RetainedNativeLibraryOnDispose =
-                pendingSnap || (orch != null && orch.RetainedNativeLibraryOnDispose);
-
             if (!isDisposedSnap && orch != null)
             {
                 if (orch.ReadDiagnostics(out diagnostics.SessionDiagnostics) == Il2CppVrSessionStatus.Ok)
                 {
                     diagnostics.HasSessionDiagnostics = true;
+                    diagnostics.RetainedNativeLibraryOnDispose =
+                        pendingSnap || diagnostics.SessionDiagnostics.RetainedNativeLibraryOnDispose;
+                    return Il2CppVrBootstrapStatus.Ok;
                 }
-                else
-                {
-                    diagnostics.SessionDiagnostics = default;
-                }
+                diagnostics.SessionDiagnostics = default;
+            }
+            else
+            {
+                diagnostics.SessionDiagnostics = default;
             }
 
+            diagnostics.HasSessionDiagnostics = false;
+            diagnostics.RetainedNativeLibraryOnDispose =
+                pendingSnap || (orch != null && orch.RetainedNativeLibraryOnDispose);
             return Il2CppVrBootstrapStatus.Ok;
         }
 
