@@ -109,5 +109,74 @@ int main() {
     Verify(d, q, array.Get(), 1, 0);
     CHECK(Transfer::Collect() == 0);
     CHECK(References(array.Get()) == arrayBefore);
-    std::puts("D3D12 WARP passed: refusals, stereo bytes, reuse, gated retirement");
+
+    // 2-slot double-buffered pipelining contract:
+    // - invalid slot counts (0, 3) fail closed
+    // - 2 overlapping frames queue without stalling on Slot 0's fence
+    // - 3rd frame while both slots are in flight returns Pending (zero use-before-retire)
+    // - retiring Slot 0 unlocks Slot 0 reuse while Slot 1 stays in flight (Poll() remains Pending)
+    // - teardown with both slots in flight retains resources until BOTH slots retire
+    CHECK(Transfer(d, q, 11, 0).Poll() == Result::InvalidBinding);
+    CHECK(Transfer(d, q, 11, 3).Poll() == Result::InvalidBinding);
+    auto left2 = Texture2D(d), right2 = Texture2D(d);
+    Paint(d, q, left2.Get(), 0);
+    Paint(d, q, right2.Get(), 1);
+    Paint(d, q, array.Get(), 2);
+    Paint(d, q, a.Get(), 2);
+    Paint(d, q, b.Get(), 2);
+    const Stereo pairA{{left2.Get(), rt}, {right2.Get(), rt}, {array.Get(), rt}};
+    const Stereo pairB{{left2.Get(), rt}, {right2.Get(), rt}, {a.Get(), rt}, {b.Get(), rt}};
+    const auto refsArray2 = References(array.Get());
+    const auto refsA2 = References(a.Get());
+    {
+        Transfer pipelined(d, q, 11, 2);
+        CHECK(pipelined.Poll() == Result::Ready && pipelined.SlotReady() == Result::Ready);
+
+        // Slot 0 blocked on gate=10
+        OK(q->Wait(gate.Get(), 10));
+        CHECK(pipelined.Copy(q, 11, pairA) == Result::Queued);
+        CHECK(pipelined.Poll() == Result::Pending);
+        CHECK(pipelined.SlotReady() == Result::Ready); // Slot 1 is free!
+
+        // Slot 1 blocked on gate=11 while Slot 0 is still pending
+        OK(q->Wait(gate.Get(), 11));
+        CHECK(pipelined.Copy(q, 11, pairB) == Result::Queued);
+        CHECK(pipelined.Poll() == Result::Pending);
+        CHECK(pipelined.SlotReady() == Result::Pending); // Both slots in flight!
+        CHECK(pipelined.Copy(q, 11, pairA) == Result::Pending); // Backpressure, zero use-before-retire
+        CHECK(References(array.Get()) > refsArray2 && References(a.Get()) > refsA2);
+
+        // Retire Slot 0 (gate=10) while Slot 1 (gate=11) stays pending
+        OK(gate->Signal(10));
+        while (pipelined.SlotReady() == Result::Pending) Sleep(1);
+        CHECK(pipelined.SlotReady() == Result::Complete);
+        CHECK(pipelined.Poll() == Result::Pending); // Slot 1 still in flight!
+        CHECK(References(array.Get()) == refsArray2); // Slot 0 resources released
+        CHECK(References(a.Get()) > refsA2); // Slot 1 resources still retained
+
+        // Reuse Slot 0 cleanly while Slot 1 is still pending (gate=12)
+        OK(q->Wait(gate.Get(), 12));
+        CHECK(pipelined.Copy(q, 11, pairA) == Result::Queued);
+        CHECK(pipelined.SlotReady() == Result::Pending);
+        CHECK(References(array.Get()) > refsArray2);
+    }
+    // Destroyed with BOTH Slot 1 (gate=11) and Slot 0 (gate=12) in flight!
+    CHECK(Transfer::Collect() == 1);
+    OK(gate->Signal(11));
+    // Slot 1 retires, but Slot 0 (gate=12) is still pending -> Collect must still retain!
+    while (References(a.Get()) > refsA2) {
+        CHECK(Transfer::Collect() == 1);
+        Sleep(1);
+    }
+    CHECK(Transfer::Collect() == 1);
+    CHECK(References(array.Get()) > refsArray2);
+    OK(gate->Signal(12));
+    Verify(d, q, array.Get(), 0, 0);
+    Verify(d, q, array.Get(), 1, 1);
+    Verify(d, q, a.Get(), 0, 0);
+    Verify(d, q, b.Get(), 0, 1);
+    CHECK(Transfer::Collect() == 0);
+    CHECK(References(array.Get()) == refsArray2 && References(a.Get()) == refsA2);
+
+    std::puts("D3D12 WARP passed: refusals, stereo bytes, reuse, gated retirement, 2-slot pipelining");
 }

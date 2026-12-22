@@ -68,12 +68,13 @@ bool D3D12Instance::Open(PFN_xrGetInstanceProcAddr get, PFN_xrDestroyInstance re
     return !state->session && state->Open(get, release);
 }
 
-bool D3D12Instance::CreateSession(ID3D12Device* device, ID3D12CommandQueue* queue, DXGI_FORMAT format) {
+bool D3D12Instance::CreateSession(ID3D12Device* device, ID3D12CommandQueue* queue, DXGI_FORMAT format,
+                                  unsigned flightSlots) {
     if (!state->status.ready || state->session) return false;
     auto& session = state->session.emplace(state->api, counter);
     return session.Create(state->instance, state->system, device, queue,
                           state->status.width, state->status.height, format,
-                          state->depthEnabled, state->spaceWarpEnabled);
+                          state->depthEnabled, state->spaceWarpEnabled, flightSlots);
 }
 
 bool D3D12Instance::AttachInput(std::unique_ptr<SessionInput> input) noexcept {
@@ -112,6 +113,10 @@ D3D12StereoReport D3D12Instance::Finish(const Frame& frame, D3D12StereoSource* s
 
 d3d12::Result D3D12Instance::Fence() noexcept {
     return state->session ? state->session->Fence() : d3d12::Result::InvalidBinding;
+}
+
+d3d12::Result D3D12Instance::SlotReady() noexcept {
+    return state->session ? state->session->SlotReady() : d3d12::Result::InvalidBinding;
 }
 
 D3D12StereoReport D3D12Instance::Run(uint64_t generation, uint64_t number, D3D12StereoSource& source) noexcept {

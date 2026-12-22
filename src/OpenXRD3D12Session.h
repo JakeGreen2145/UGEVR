@@ -50,7 +50,8 @@ public:
     [[nodiscard]] bool Create(XrInstance, XrSystemId, ID3D12Device*, ID3D12CommandQueue*, uint32_t width,
                               uint32_t height, DXGI_FORMAT,
                               bool depthExtensionEnabled = false,
-                              bool spaceWarpExtensionEnabled = false);
+                              bool spaceWarpExtensionEnabled = false,
+                              unsigned flightSlots = 1);
     [[nodiscard]] bool AttachInput(std::unique_ptr<SessionInput>) noexcept;
     [[nodiscard]] XrResult SampleInput(const Frame&) noexcept;
     void FailInput(const Frame&, XrResult) noexcept;
@@ -62,6 +63,7 @@ public:
                                  bool* positionTracked = nullptr) noexcept;
     [[nodiscard]] D3D12StereoReport Finish(const Frame&, D3D12StereoSource*) noexcept;
     [[nodiscard]] d3d12::Result Fence() noexcept;
+    [[nodiscard]] d3d12::Result SlotReady() noexcept;
     [[nodiscard]] D3D12StereoReport Run(uint64_t generation, uint64_t number, D3D12StereoSource&) noexcept;
     // False while GPU work is unaccounted for. Retry on a later owner tick.
     [[nodiscard]] bool Stop() noexcept;

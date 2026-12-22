@@ -229,10 +229,55 @@ int main() {
         std::array<XrView, 2> views{};
         auto predicted = owner.Predict(counter, 1, views);
         CHECK(predicted.outcome == Outcome::Predicted);
-        script.Expect("WBL");
+        CHECK(script.calls == "WBL");
+        script.calls.clear();
         owner.FailInput(predicted.frame, error);
         CHECK(owner.Status().stopped && owner.Status().failure == error && owner.Stop());
-        script.Expect(error == XR_ERROR_RUNTIME_FAILURE ? "Pkhs" : "khs");
+        script.Expect(error == XR_ERROR_RUNTIME_FAILURE ? "Ekhs" : "khs");
     }
-    std::puts("PASS OpenXR D3D12 instance and session: scripted dispatch, WARP stereo, restart and deferred cleanup");
+
+    // 2-slot double-buffered D3D12Session contract:
+    // invalid flightSlots (0, 3) refused; 2 overlapping frames queue cleanly while
+    // RequestExit() and Stop() require full drain of BOTH slots.
+    {
+        D3D12Session bad0(dispatch, counter), bad3(dispatch, counter);
+        CHECK(!bad0.Create(instance, 9, d, q, width, height, format, false, false, 0));
+        CHECK(!bad3.Create(instance, 9, d, q, width, height, format, false, false, 3));
+        script.Expect("");
+
+        D3D12Session pipe(dispatch, counter);
+        CHECK(pipe.Create(instance, 9, d, q, width, height, format, false, false, 2));
+        nextState = XR_SESSION_STATE_READY;
+        CHECK(pipe.Poll() && pipe.Status().generation == counter);
+        script.Expect("QSHKVGCI");
+        source.generation = counter;
+        source.number = 0;
+
+        OK(q->Wait(gate.Get(), 20));
+        auto r1 = pipe.Run(counter, ++source.number, source);
+        CHECK(r1.transfer == Result::Queued && pipe.SlotReady() == Result::Ready && pipe.Fence() == Result::Pending);
+        script.Expect("WBLATDRP");
+
+        OK(q->Wait(gate.Get(), 21));
+        auto r2 = pipe.Run(counter, ++source.number, source);
+        CHECK(r2.transfer == Result::Queued && pipe.SlotReady() == Result::Pending && pipe.Fence() == Result::Pending);
+        CHECK(!pipe.RequestExit(RequestExit)); // Both slots still in flight
+        script.Expect("WBLATDRP");
+
+        // Overlap case: Slot 0 retires while Slot 1 is still pending -> SlotReady() reports
+        // Complete for the freed slot, while Fence() continues reporting Pending (not Complete).
+        OK(gate->Signal(20));
+        while (pipe.SlotReady() == Result::Pending) Sleep(1);
+        CHECK(pipe.SlotReady() == Result::Complete && pipe.Fence() == Result::Pending);
+        CHECK(!pipe.RequestExit(RequestExit));
+        CHECK(!pipe.Stop() && pipe.Status().draining);
+
+        OK(gate->Signal(21));
+        Verify(d, q, b.Get(), 0, 0);
+        Verify(d, q, b.Get(), 1, 1);
+        CHECK(pipe.Stop() && References(b.Get()) == baseline);
+        script.Expect("khs");
+    }
+
+    std::puts("PASS OpenXR D3D12 instance and session: scripted dispatch, WARP stereo, restart, deferred cleanup, 2-slot pipelining");
 }

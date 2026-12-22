@@ -126,58 +126,73 @@ struct SteamXRRecorder {
 };
 
 struct SteamXRResourceCache {
-    Microsoft::WRL::ComPtr<ID3D12Device> device;
-    Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
-    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list;
-    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtvs;
-    Microsoft::WRL::ComPtr<ID3D12Resource> eyes[2];
-    uint32_t width{}, height{};
-    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-    bool external{};
+    static constexpr unsigned SlotCount = 2;
+    struct Slot {
+        Microsoft::WRL::ComPtr<ID3D12Device> device;
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list;
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtvs;
+        Microsoft::WRL::ComPtr<ID3D12Resource> eyes[2];
+        uint32_t width{}, height{};
+        DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+        bool external{};
+
+        void Reset() noexcept {
+            device.Reset();
+            allocator.Reset();
+            list.Reset();
+            rtvs.Reset();
+            eyes[0].Reset();
+            eyes[1].Reset();
+            width = height = 0;
+            format = DXGI_FORMAT_UNKNOWN;
+            external = false;
+        }
+    };
+
+    Slot slots[SlotCount]{};
+    unsigned cursor = 0;
 
     void Reset() noexcept {
-        device.Reset();
-        allocator.Reset();
-        list.Reset();
-        rtvs.Reset();
-        eyes[0].Reset();
-        eyes[1].Reset();
-        width = height = 0;
-        format = DXGI_FORMAT_UNKNOWN;
-        external = false;
+        for (auto& s : slots) s.Reset();
+        cursor = 0;
     }
 
     void TakeInto(SteamXRRecorder& recorder) noexcept {
-        if (device.Get() != recorder.device.Get() || width != recorder.frame.width ||
-            height != recorder.frame.height || format != recorder.format || external != recorder.external) {
-            Reset();
+        auto& s = slots[cursor];
+        if (s.device.Get() != recorder.device.Get() || s.width != recorder.frame.width ||
+            s.height != recorder.frame.height || s.format != recorder.format || s.external != recorder.external) {
+            s.Reset();
             return;
         }
-        recorder.allocator = std::move(allocator);
-        recorder.list = std::move(list);
-        if (!external) {
-            recorder.rtvs = std::move(rtvs);
-            recorder.eyes[0] = std::move(eyes[0]);
-            recorder.eyes[1] = std::move(eyes[1]);
+        recorder.allocator = std::move(s.allocator);
+        recorder.list = std::move(s.list);
+        if (!s.external) {
+            recorder.rtvs = std::move(s.rtvs);
+            recorder.eyes[0] = std::move(s.eyes[0]);
+            recorder.eyes[1] = std::move(s.eyes[1]);
         }
-        Reset();
+        s.Reset();
     }
 
     void StoreFrom(SteamXRRecorder& recorder) noexcept {
-        Reset();
-        if (!recorder.device || !recorder.allocator || !recorder.list) return;
-        device = recorder.device;
-        allocator = std::move(recorder.allocator);
-        list = std::move(recorder.list);
-        width = recorder.frame.width;
-        height = recorder.frame.height;
-        format = recorder.format;
-        external = recorder.external;
-        if (!external) {
-            rtvs = std::move(recorder.rtvs);
-            eyes[0] = std::move(recorder.eyes[0]);
-            eyes[1] = std::move(recorder.eyes[1]);
+        auto& s = slots[cursor];
+        s.Reset();
+        if (recorder.device && recorder.allocator && recorder.list) {
+            s.device = recorder.device;
+            s.allocator = std::move(recorder.allocator);
+            s.list = std::move(recorder.list);
+            s.width = recorder.frame.width;
+            s.height = recorder.frame.height;
+            s.format = recorder.format;
+            s.external = recorder.external;
+            if (!s.external) {
+                s.rtvs = std::move(recorder.rtvs);
+                s.eyes[0] = std::move(recorder.eyes[0]);
+                s.eyes[1] = std::move(recorder.eyes[1]);
+            }
         }
+        cursor = (cursor + 1) % SlotCount;
     }
 };
 

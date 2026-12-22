@@ -103,9 +103,10 @@ bool D3D12Session::Collect(XrInstance owner, D3D12SessionStatus& result) noexcep
 
 bool D3D12Session::Create(XrInstance owner, XrSystemId system, ID3D12Device* graphics,
                           ID3D12CommandQueue* queue, uint32_t width, uint32_t height, DXGI_FORMAT format,
-                          bool depthExtensionEnabled, bool spaceWarpExtensionEnabled) {
+                          bool depthExtensionEnabled, bool spaceWarpExtensionEnabled, unsigned flightSlots) {
     if (instance || status.stopped || status.reason != D3D12Stage::None) return false;
     if (!owner || !system || !graphics || !queue || !width || !height ||
+        !flightSlots || flightSlots > 2 ||
         width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
         (format != DXGI_FORMAT_UNKNOWN && format != DXGI_FORMAT_R8G8B8A8_UNORM &&
          format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
@@ -135,6 +136,7 @@ bool D3D12Session::Create(XrInstance owner, XrSystemId system, ID3D12Device* gra
     binding.blend = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     binding.depthExtensionEnabled = depthExtensionEnabled;
     binding.spaceWarpExtensionEnabled = spaceWarpExtensionEnabled;
+    binding.flightSlots = flightSlots;
     status.depthExtensionEnabled = depthExtensionEnabled;
     status.spaceWarpExtensionEnabled = spaceWarpExtensionEnabled;
     binding.graphics = {XR_TYPE_GRAPHICS_BINDING_D3D12_KHR, nullptr, graphics, queue};
@@ -349,6 +351,10 @@ D3D12StereoReport D3D12Session::Finish(const Frame& frame, D3D12StereoSource* so
 
 d3d12::Result D3D12Session::Fence() noexcept {
     return status.generation ? resources->frame->Poll() : d3d12::Result::InvalidBinding;
+}
+
+d3d12::Result D3D12Session::SlotReady() noexcept {
+    return status.generation ? resources->frame->SlotReady() : d3d12::Result::InvalidBinding;
 }
 
 D3D12StereoReport D3D12Session::Run(uint64_t generation, uint64_t number, D3D12StereoSource& source) noexcept {

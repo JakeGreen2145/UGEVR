@@ -17,7 +17,7 @@ public:
     // Borrowed dispatch must remain valid through Stop or deferred Collect.
     [[nodiscard]] bool Open(PFN_xrGetInstanceProcAddr, PFN_xrDestroyInstance destroyExport);
     [[nodiscard]] bool Load(const wchar_t* trustedAbsoluteLoaderPath);
-    [[nodiscard]] bool CreateSession(ID3D12Device*, ID3D12CommandQueue*, DXGI_FORMAT);
+    [[nodiscard]] bool CreateSession(ID3D12Device*, ID3D12CommandQueue*, DXGI_FORMAT, unsigned flightSlots = 1);
     [[nodiscard]] bool AttachInput(std::unique_ptr<SessionInput>) noexcept;
     [[nodiscard]] XrResult SampleInput(const Frame&) noexcept;
     void FailInput(const Frame&, XrResult) noexcept;
@@ -27,6 +27,7 @@ public:
                                  bool* positionTracked = nullptr) noexcept;
     [[nodiscard]] D3D12StereoReport Finish(const Frame&, D3D12StereoSource*) noexcept;
     [[nodiscard]] d3d12::Result Fence() noexcept;
+    [[nodiscard]] d3d12::Result SlotReady() noexcept;
     [[nodiscard]] D3D12StereoReport Run(uint64_t generation, uint64_t number, D3D12StereoSource&) noexcept;
     [[nodiscard]] bool Stop() noexcept;
     // Reap abandoned owners. False while any still have outstanding work.
