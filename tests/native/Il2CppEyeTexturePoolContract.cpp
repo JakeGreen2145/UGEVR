@@ -163,8 +163,10 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
                 suiteRc = 16; goto cleanup;
             }
             // Exercise GPU consumer lease acquire + retirement every steady-state frame (0-alloc!).
-            if (pool.AcquireLease(reusePair.generation) != Il2CppEyeTexturePoolStatus::Ok ||
-                pool.ReleaseLease(reusePair.generation) != Il2CppEyeTexturePoolStatus::Ok) {
+            uint64_t frameLeaseToken = 0ull;
+            if (pool.AcquireLease(reusePair.generation, &frameLeaseToken) != Il2CppEyeTexturePoolStatus::Ok ||
+                frameLeaseToken == 0ull ||
+                pool.ReleaseLease(frameLeaseToken) != Il2CppEyeTexturePoolStatus::Ok) {
                 g_trackAllocations.store(false, std::memory_order_release);
                 suiteRc = 16; goto cleanup;
             }
@@ -225,21 +227,29 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
         }
         if (pool.Reset() != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 37; goto cleanup; }
 
-        // --- 4b. GPU-work retirement & lease quarantine across resize and teardown ---
+        // --- 4b. GPU-work retirement & unique lease-token quarantine across resize and teardown ---
         {
             mock.resetPool(0u);
             if (pool.Initialize(api, rtBridge) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 61; goto cleanup; }
 
-            // Consumer acquires gen 1 and holds an in-flight GPU lease.
+            // Two independent consumers borrow gen 1 with unique monotonic lease tokens.
             Il2CppEyeTexturePair leasedPair1{};
             if (pool.AcquirePair(desc1, &leasedPair1) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 62; goto cleanup; }
-            if (pool.AcquireLease(leasedPair1.generation) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 63; goto cleanup; }
-            // Wrong generation lease must fail closed.
-            if (pool.AcquireLease(leasedPair1.generation + 99u) != Il2CppEyeTexturePoolStatus::InvalidArgument) {
+            uint64_t token1a = 0ull;
+            uint64_t token1b = 0ull;
+            if (pool.AcquireLease(leasedPair1.generation, &token1a) != Il2CppEyeTexturePoolStatus::Ok ||
+                pool.AcquireLease(leasedPair1.generation, &token1b) != Il2CppEyeTexturePoolStatus::Ok ||
+                token1a == 0ull || token1b == 0ull || token1a == token1b) {
+                suiteRc = 63; goto cleanup;
+            }
+            // Wrong generation or null output token must fail closed.
+            uint64_t badTok = 0ull;
+            if (pool.AcquireLease(leasedPair1.generation + 99u, &badTok) != Il2CppEyeTexturePoolStatus::InvalidArgument ||
+                pool.AcquireLease(leasedPair1.generation, nullptr) != Il2CppEyeTexturePoolStatus::InvalidArgument) {
                 suiteRc = 64; goto cleanup;
             }
 
-            // Resize while gen 1 is STILL in-flight -> gen 1 MUST move to quarantine with ZERO Release/DestroyImmediate!
+            // Resize while gen 1 has 2 in-flight leases -> gen 1 moves to quarantine with ZERO Release/DestroyImmediate!
             Il2CppEyeTexturePair leasedPair2{};
             if (pool.AcquirePair(desc2, &leasedPair2) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 65; goto cleanup; }
             if (pool.QuarantinedPairCount() != 1u || !pool.HasOutstandingLeases()) { suiteRc = 66; goto cleanup; }
@@ -249,7 +259,10 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
             }
 
             // Consumer also leases gen 2, then calls ReleasePair() and Reset() BEFORE retiring leases.
-            if (pool.AcquireLease(leasedPair2.generation) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 69; goto cleanup; }
+            uint64_t token2 = 0ull;
+            if (pool.AcquireLease(leasedPair2.generation, &token2) != Il2CppEyeTexturePoolStatus::Ok || token2 == 0ull) {
+                suiteRc = 69; goto cleanup;
+            }
             if (pool.ReleasePair() != Il2CppEyeTexturePoolStatus::DeferredInFlight) { suiteRc = 70; goto cleanup; }
             if (pool.QuarantinedPairCount() != 2u || mock.releaseCalls() != 0u || mock.destroyImmediateCalls() != 0u) {
                 suiteRc = 71; goto cleanup;
@@ -259,19 +272,27 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
                 suiteRc = 73; goto cleanup;
             }
 
-            // Retiring gen 1 deterministically releases ONLY gen 1 while gen 2 stays alive.
-            if (pool.ReleaseLease(leasedPair1.generation) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 74; goto cleanup; }
-            if (pool.QuarantinedPairCount() != 1u || mock.releaseCalls() != 2u || mock.destroyImmediateCalls() != 2u ||
-                mock.activeGcHandles() != 2u || mock.liveGpuResources() != 2u || mock.liveNativeObjects() != 2u) {
+            // Retire token1a -> gen 1 STILL held by token1b (zero Release/DestroyImmediate)!
+            if (pool.ReleaseLease(token1a) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 74; goto cleanup; }
+            if (pool.QuarantinedPairCount() != 2u || mock.releaseCalls() != 0u || mock.destroyImmediateCalls() != 0u) {
+                suiteRc = 74; goto cleanup;
+            }
+            // Duplicate ReleaseLease(token1a) while token1b is active MUST fail closed and MUST NOT retire token1b!
+            if (pool.ReleaseLease(token1a) != Il2CppEyeTexturePoolStatus::InvalidArgument) { suiteRc = 75; goto cleanup; }
+            if (pool.QuarantinedPairCount() != 2u || mock.releaseCalls() != 0u || mock.destroyImmediateCalls() != 0u ||
+                mock.activeGcHandles() != 4u || mock.liveGpuResources() != 4u) {
                 suiteRc = 75; goto cleanup;
             }
-            // Double-retiring gen 1 must fail closed.
-            if (pool.ReleaseLease(leasedPair1.generation) != Il2CppEyeTexturePoolStatus::InvalidArgument) {
+
+            // Now retire token1b -> gen 1 is deterministically released while gen 2 stays alive!
+            if (pool.ReleaseLease(token1b) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 76; goto cleanup; }
+            if (pool.QuarantinedPairCount() != 1u || mock.releaseCalls() != 2u || mock.destroyImmediateCalls() != 2u ||
+                mock.activeGcHandles() != 2u || mock.liveGpuResources() != 2u || mock.liveNativeObjects() != 2u) {
                 suiteRc = 76; goto cleanup;
             }
 
-            // Retiring gen 2 releases gen 2 completely, allowing Reset() to succeed cleanly.
-            if (pool.ReleaseLease(leasedPair2.generation) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 77; goto cleanup; }
+            // Retire token2 -> gen 2 is released completely, allowing Reset() to succeed cleanly.
+            if (pool.ReleaseLease(token2) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 77; goto cleanup; }
             if (pool.QuarantinedPairCount() != 0u || pool.HasOutstandingLeases() ||
                 mock.releaseCalls() != 4u || mock.destroyImmediateCalls() != 4u ||
                 mock.activeGcHandles() != 0u || mock.liveGpuResources() != 0u || mock.liveNativeObjects() != 0u) {
@@ -283,13 +304,14 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
             // next resize fails closed with QuarantineFull without releasing the active pair!
             mock.resetPool(0u);
             if (pool.Initialize(api, rtBridge) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 80; goto cleanup; }
-            uint32_t leasedGens[Il2CppEyeTexturePool::kMaxQuarantinedPairs + 1u]{};
+            uint64_t leasedTokens[Il2CppEyeTexturePool::kMaxQuarantinedPairs + 1u]{};
             for (size_t i = 0u; i <= Il2CppEyeTexturePool::kMaxQuarantinedPairs; ++i) {
                 Il2CppEyeTexturePair p{};
                 const auto d = MakeDesc(1024 + static_cast<int32_t>(i) * 64, 1024);
                 if (pool.AcquirePair(d, &p) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 81; goto cleanup; }
-                if (pool.AcquireLease(p.generation) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 82; goto cleanup; }
-                leasedGens[i] = p.generation;
+                if (pool.AcquireLease(p.generation, &leasedTokens[i]) != Il2CppEyeTexturePoolStatus::Ok) {
+                    suiteRc = 82; goto cleanup;
+                }
             }
             Il2CppEyeTexturePair overflowPair{};
             if (pool.AcquirePair(MakeDesc(4096, 4096), &overflowPair) != Il2CppEyeTexturePoolStatus::QuarantineFull) {
@@ -297,7 +319,7 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
             }
             if (mock.releaseCalls() != 0u || mock.destroyImmediateCalls() != 0u) { suiteRc = 84; goto cleanup; }
             for (size_t i = 0u; i <= Il2CppEyeTexturePool::kMaxQuarantinedPairs; ++i) {
-                if (pool.ReleaseLease(leasedGens[i]) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 85; goto cleanup; }
+                if (pool.ReleaseLease(leasedTokens[i]) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 85; goto cleanup; }
             }
             if (pool.Reset() != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 86; goto cleanup; }
             if (mock.activeGcHandles() != 0u || mock.liveGpuResources() != 0u || mock.liveNativeObjects() != 0u) {
@@ -381,9 +403,33 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
         if (pool.AcquirePair(minimalDesc, &minimalPair) != Il2CppEyeTexturePoolStatus::Ok) {
             suiteRc = 59; goto cleanup;
         }
-        pool.Reset();
+        if (pool.Reset() != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 60; goto cleanup; }
         if (mock.activeGcHandles() != 0u || mock.liveGpuResources() != 0u || mock.liveNativeObjects() != 0u) {
             suiteRc = 60; goto cleanup;
+        }
+
+        // --- 10. Destructor-while-leased custody: intentionally detaches strong GC handles ---
+        mock.resetPool(0u);
+        const uint32_t gcBeforeDtorTest = mock.activeGcHandles();
+        {
+            Il2CppEyeTexturePool scopedPool;
+            if (scopedPool.Initialize(api, rtBridge) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 88; goto cleanup; }
+            Il2CppEyeTexturePair p1{};
+            if (scopedPool.AcquirePair(desc1, &p1) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 89; goto cleanup; }
+            uint64_t unprovenToken = 0ull;
+            if (scopedPool.AcquireLease(p1.generation, &unprovenToken) != Il2CppEyeTexturePoolStatus::Ok) {
+                suiteRc = 90; goto cleanup;
+            }
+            // Resize to gen 2 (unleased) while gen 1 stays quarantined with unprovenToken.
+            Il2CppEyeTexturePair p2{};
+            if (scopedPool.AcquirePair(desc2, &p2) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 91; goto cleanup; }
+        } // ~Il2CppEyeTexturePool() runs here!
+        // Gen 2 (unleased) was released (2 release + 2 destroyImmediate), while Gen 1 (still leased)
+        // retained BOTH its 2 strong GC handles AND its 2 GPU/native textures intact!
+        if (mock.releaseCalls() != 2u || mock.destroyImmediateCalls() != 2u ||
+            mock.liveGpuResources() != 2u || mock.liveNativeObjects() != 2u ||
+            (mock.activeGcHandles() - gcBeforeDtorTest) != 2u) {
+            suiteRc = 92; goto cleanup;
         }
     }
 cleanup:

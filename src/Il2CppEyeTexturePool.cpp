@@ -29,6 +29,7 @@ const char* Il2CppEyeTexturePool::StatusName(Il2CppEyeTexturePoolStatus status) 
     case Il2CppEyeTexturePoolStatus::DeferredInFlight: return "DeferredInFlight";
     case Il2CppEyeTexturePoolStatus::InFlightLeaseActive: return "InFlightLeaseActive";
     case Il2CppEyeTexturePoolStatus::QuarantineFull: return "QuarantineFull";
+    case Il2CppEyeTexturePoolStatus::LeaseCapacityReached: return "LeaseCapacityReached";
     default: return "Unknown";
     }
 }
@@ -47,9 +48,18 @@ bool Il2CppEyeTexturePool::IsValidDesc(const Il2CppEyeTextureDesc& desc) noexcep
     return true;
 }
 
+Il2CppObject* Il2CppEyeTexturePool::GetSlotManagedTarget(const EyeSlot& slot) const noexcept {
+    if (!api_ || slot.gcHandle == 0u) return nullptr;
+    Il2CppObject* target = nullptr;
+    if (api_->GetGcHandleTarget(slot.gcHandle, &target) != Il2CppRuntimeStatus::Ok) {
+        return nullptr;
+    }
+    return target;
+}
+
 void Il2CppEyeTexturePool::DestroySlot(EyeSlot& slot) noexcept {
-    if (slot.gcHandle.IsValid()) {
-        Il2CppObject* managedObj = slot.gcHandle.Target();
+    if (slot.gcHandle != 0u) {
+        Il2CppObject* managedObj = GetSlotManagedTarget(slot);
         if (managedObj && rtBridge_ && rtBridge_->IsInitialized()) {
             const Il2CppRenderTextureHandle handle{managedObj, nullptr};
             void* currentNativePtr = nullptr;
@@ -66,7 +76,10 @@ void Il2CppEyeTexturePool::DestroySlot(EyeSlot& slot) noexcept {
                 ++diagnostics_.releasedTargets;
             }
         }
-        slot.gcHandle.Release();
+        if (api_) {
+            (void)api_->FreeGcHandle(slot.gcHandle);
+        }
+        slot.gcHandle = 0u;
     }
     slot.nativeObjectPtr = nullptr;
     slot.nativeTexturePtr = nullptr;
@@ -76,19 +89,33 @@ void Il2CppEyeTexturePool::DestroySlot(EyeSlot& slot) noexcept {
 }
 
 Il2CppEyeTexturePool::~Il2CppEyeTexturePool() noexcept {
-    // Release any unleased active/quarantined pairs cleanly; never prematurely call
-    // RenderTexture::Release() or DestroyImmediate() on pairs with outstanding GPU leases.
+    // Deterministically release all unleased active/quarantined pairs.
+    // For any pair that still has active unretired GPU leases at destruction time,
+    // intentionally detach (retain) its strong GC handles without calling Release(),
+    // DestroyImmediate(), or FreeGcHandle() so Unity GC cannot reclaim the wrappers
+    // while unproven GPU work still holds raw texture pointers.
     (void)Reset();
     for (size_t i = 0u; i < kMaxQuarantinedPairs; ++i) {
         if (quarantine_[i].occupied) {
-            quarantine_[i].left.gcHandle.Release();
-            quarantine_[i].right.gcHandle.Release();
+            if (quarantine_[i].leaseCount == 0u) {
+                DestroySlot(quarantine_[i].left);
+                DestroySlot(quarantine_[i].right);
+            } else {
+                // Detach strong GC handles so Unity retains custody while GPU work is unproven.
+                quarantine_[i].left.gcHandle = 0u;
+                quarantine_[i].right.gcHandle = 0u;
+            }
             quarantine_[i].occupied = false;
         }
     }
     if (hasActivePair_) {
-        left_.gcHandle.Release();
-        right_.gcHandle.Release();
+        if (activeLeaseCount_ == 0u) {
+            DestroySlot(left_);
+            DestroySlot(right_);
+        } else {
+            left_.gcHandle = 0u;
+            right_.gcHandle = 0u;
+        }
         hasActivePair_ = false;
     }
 }
@@ -104,10 +131,14 @@ bool Il2CppEyeTexturePool::HasOutstandingLeases() const noexcept {
 bool Il2CppEyeTexturePool::MoveActivePairToQuarantine() noexcept {
     for (size_t i = 0u; i < kMaxQuarantinedPairs; ++i) {
         if (!quarantine_[i].occupied) {
-            quarantine_[i].left = std::move(left_);
-            quarantine_[i].right = std::move(right_);
+            quarantine_[i].left = left_;
+            quarantine_[i].right = right_;
             quarantine_[i].generation = activeGeneration_;
             quarantine_[i].leaseCount = activeLeaseCount_;
+            for (size_t t = 0u; t < kMaxLeasesPerPair; ++t) {
+                quarantine_[i].leaseTokens[t] = activeLeaseTokens_[t];
+                activeLeaseTokens_[t] = 0ull;
+            }
             quarantine_[i].occupied = true;
 
             left_ = {};
@@ -126,42 +157,64 @@ bool Il2CppEyeTexturePool::MoveActivePairToQuarantine() noexcept {
     return false;
 }
 
-Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquireLease(uint32_t generation) noexcept {
+Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquireLease(
+    uint32_t generation,
+    uint64_t* outLeaseToken) noexcept {
+    if (!outLeaseToken) return Il2CppEyeTexturePoolStatus::InvalidArgument;
+    *outLeaseToken = 0ull;
     if (!initialized_) return Il2CppEyeTexturePoolStatus::NotInitialized;
     if (generation == 0u || !hasActivePair_ || generation != activeGeneration_) {
         return Il2CppEyeTexturePoolStatus::InvalidArgument;
     }
-    ++activeLeaseCount_;
-    diagnostics_.activeLeaseCount = activeLeaseCount_;
-    return Il2CppEyeTexturePoolStatus::Ok;
-}
 
-Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::ReleaseLease(uint32_t generation) noexcept {
-    if (!initialized_) return Il2CppEyeTexturePoolStatus::NotInitialized;
-    if (generation == 0u) return Il2CppEyeTexturePoolStatus::InvalidArgument;
-
-    if (hasActivePair_ && generation == activeGeneration_) {
-        if (activeLeaseCount_ == 0u) return Il2CppEyeTexturePoolStatus::InvalidArgument;
-        --activeLeaseCount_;
-        diagnostics_.activeLeaseCount = activeLeaseCount_;
-        return Il2CppEyeTexturePoolStatus::Ok;
+    for (size_t i = 0u; i < kMaxLeasesPerPair; ++i) {
+        if (activeLeaseTokens_[i] == 0ull) {
+            uint64_t token = nextLeaseToken_++;
+            if (token == 0ull) token = nextLeaseToken_++;
+            activeLeaseTokens_[i] = token;
+            ++activeLeaseCount_;
+            diagnostics_.activeLeaseCount = activeLeaseCount_;
+            *outLeaseToken = token;
+            return Il2CppEyeTexturePoolStatus::Ok;
+        }
     }
 
-    for (size_t i = 0u; i < kMaxQuarantinedPairs; ++i) {
-        if (quarantine_[i].occupied && quarantine_[i].generation == generation) {
-            if (quarantine_[i].leaseCount == 0u) return Il2CppEyeTexturePoolStatus::InvalidArgument;
-            --quarantine_[i].leaseCount;
-            if (quarantine_[i].leaseCount == 0u) {
-                DestroySlot(quarantine_[i].left);
-                DestroySlot(quarantine_[i].right);
-                quarantine_[i].generation = 0u;
-                quarantine_[i].occupied = false;
-                if (diagnostics_.quarantinedPairCount > 0u) {
-                    --diagnostics_.quarantinedPairCount;
-                }
-                ++diagnostics_.quarantineRetirements;
+    return Il2CppEyeTexturePoolStatus::LeaseCapacityReached;
+}
+
+Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::ReleaseLease(uint64_t leaseToken) noexcept {
+    if (!initialized_) return Il2CppEyeTexturePoolStatus::NotInitialized;
+    if (leaseToken == 0ull) return Il2CppEyeTexturePoolStatus::InvalidArgument;
+
+    if (hasActivePair_ && activeLeaseCount_ > 0u) {
+        for (size_t i = 0u; i < kMaxLeasesPerPair; ++i) {
+            if (activeLeaseTokens_[i] == leaseToken) {
+                activeLeaseTokens_[i] = 0ull;
+                --activeLeaseCount_;
+                diagnostics_.activeLeaseCount = activeLeaseCount_;
+                return Il2CppEyeTexturePoolStatus::Ok;
             }
-            return Il2CppEyeTexturePoolStatus::Ok;
+        }
+    }
+
+    for (size_t q = 0u; q < kMaxQuarantinedPairs; ++q) {
+        if (!quarantine_[q].occupied || quarantine_[q].leaseCount == 0u) continue;
+        for (size_t i = 0u; i < kMaxLeasesPerPair; ++i) {
+            if (quarantine_[q].leaseTokens[i] == leaseToken) {
+                quarantine_[q].leaseTokens[i] = 0ull;
+                --quarantine_[q].leaseCount;
+                if (quarantine_[q].leaseCount == 0u) {
+                    DestroySlot(quarantine_[q].left);
+                    DestroySlot(quarantine_[q].right);
+                    quarantine_[q].generation = 0u;
+                    quarantine_[q].occupied = false;
+                    if (diagnostics_.quarantinedPairCount > 0u) {
+                        --diagnostics_.quarantinedPairCount;
+                    }
+                    ++diagnostics_.quarantineRetirements;
+                }
+                return Il2CppEyeTexturePoolStatus::Ok;
+            }
         }
     }
 
@@ -183,6 +236,7 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::ReleasePair() noexcept {
     hasActivePair_ = false;
     activeGeneration_ = 0u;
     activeLeaseCount_ = 0u;
+    for (size_t i = 0u; i < kMaxLeasesPerPair; ++i) activeLeaseTokens_[i] = 0ull;
     activeDesc_ = {};
     diagnostics_.hasActivePair = false;
     diagnostics_.activeLeaseCount = 0u;
@@ -385,11 +439,12 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::CreateSlot(
     }
 
     // Pin via strong GC handle BEFORE Internal_Create so GC cannot collect the wrapper.
-    ScopedIl2CppGcHandle handle(*api_, obj, Il2CppGcHandleKind::Strong);
-    if (!handle.IsValid()) {
+    Il2CppGcHandle gcHandle = 0u;
+    if (api_->CreateGcHandle(obj, Il2CppGcHandleKind::Strong, &gcHandle) != Il2CppRuntimeStatus::Ok ||
+        gcHandle == 0u) {
         return Il2CppEyeTexturePoolStatus::CreationFailed;
     }
-    outSlot.gcHandle = std::move(handle);
+    outSlot.gcHandle = gcHandle;
 
     internalCreate_(obj);
 
@@ -493,12 +548,12 @@ bool Il2CppEyeTexturePool::RevalidateSteadyStateSlot(
     EyeSlot& slot,
     bool& outDestroyed) noexcept {
     outDestroyed = false;
-    if (!slot.active || !slot.gcHandle.IsValid()) {
+    if (!slot.active || slot.gcHandle == 0u) {
         outDestroyed = true;
         return false;
     }
 
-    Il2CppObject* managedObj = slot.gcHandle.Target();
+    Il2CppObject* managedObj = GetSlotManagedTarget(slot);
     if (!managedObj) {
         outDestroyed = true;
         return false;
@@ -606,8 +661,8 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
             const bool rightOk = RevalidateSteadyStateSlot(desc, right_, rightDestroyed);
             if (leftOk && rightOk) {
                 ++diagnostics_.steadyStateReuses;
-                PopulateTarget(left_, left_.gcHandle.Target(), outPair->left);
-                PopulateTarget(right_, right_.gcHandle.Target(), outPair->right);
+                PopulateTarget(left_, GetSlotManagedTarget(left_), outPair->left);
+                PopulateTarget(right_, GetSlotManagedTarget(right_), outPair->right);
                 outPair->reallocatedThisCall = false;
                 outPair->recoveredFromDestruction = false;
                 outPair->recoveredFromConfigChange = false;
@@ -651,15 +706,18 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
     }
 
     // Fail closed if Left and Right ever alias the same managed, native, or GPU texture identity.
-    Il2CppObject* leftObj = newLeft.gcHandle.Target();
-    Il2CppObject* rightObj = newRight.gcHandle.Target();
+    Il2CppObject* leftObj = GetSlotManagedTarget(newLeft);
+    Il2CppObject* rightObj = GetSlotManagedTarget(newRight);
     if (!leftObj || !rightObj ||
         leftObj == rightObj ||
         newLeft.nativeObjectPtr == newRight.nativeObjectPtr ||
         newLeft.nativeTexturePtr == newRight.nativeTexturePtr) {
         const bool sameUnderlyingObject = (leftObj == rightObj || newLeft.nativeObjectPtr == newRight.nativeObjectPtr);
         if (sameUnderlyingObject) {
-            newRight.gcHandle.Release();
+            if (api_ && newRight.gcHandle != 0u) {
+                (void)api_->FreeGcHandle(newRight.gcHandle);
+            }
+            newRight.gcHandle = 0u;
             newRight.nativeObjectPtr = nullptr;
             newRight.nativeTexturePtr = nullptr;
             newRight.active = false;
@@ -672,14 +730,15 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
         return Il2CppEyeTexturePoolStatus::ValidationFailed;
     }
 
-    left_ = std::move(newLeft);
-    right_ = std::move(newRight);
+    left_ = newLeft;
+    right_ = newRight;
     activeDesc_ = desc;
     hasActivePair_ = true;
     diagnostics_.hasActivePair = true;
     ++diagnostics_.generation;
     activeGeneration_ = diagnostics_.generation;
     activeLeaseCount_ = 0u;
+    for (size_t i = 0u; i < kMaxLeasesPerPair; ++i) activeLeaseTokens_[i] = 0ull;
     diagnostics_.activeLeaseCount = 0u;
     ++diagnostics_.allocations;
     if (wasActive) {
@@ -689,8 +748,8 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
         ++diagnostics_.destructionRecoveries;
     }
 
-    PopulateTarget(left_, left_.gcHandle.Target(), outPair->left);
-    PopulateTarget(right_, right_.gcHandle.Target(), outPair->right);
+    PopulateTarget(left_, GetSlotManagedTarget(left_), outPair->left);
+    PopulateTarget(right_, GetSlotManagedTarget(right_), outPair->right);
     outPair->reallocatedThisCall = true;
     outPair->recoveredFromDestruction = recoveredFromDestruction;
     outPair->recoveredFromConfigChange = recoveredFromConfigChange;
