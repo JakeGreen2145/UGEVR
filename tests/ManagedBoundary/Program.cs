@@ -66,7 +66,8 @@ class Program
             SrpShadowMapHandoffChecks.Run(Assert);
             SrpRightEyeCullConsumerChecks.Run(Assert);
             SrpEyeTargetParityChecks.Run(Assert);
-            Console.WriteLine("SRP coordinator, volume, light/shadow, Built-in, renderer-feature, HDRP FrameSettings, PPv2, shadow-handoff, right-eye cull, eye-target parity & diagnostics checks passed: " + checks);
+            SrpCameraStackClassifierChecks.Run(Assert);
+            Console.WriteLine("SRP coordinator, volume, light/shadow, Built-in, renderer-feature, HDRP FrameSettings, PPv2, shadow-handoff, right-eye cull, eye-target parity, camera-stack & diagnostics checks passed: " + checks);
             return;
         }
         if (args.Length == 1 && args[0] == "--eye-target-recovery")
@@ -190,6 +191,7 @@ class Program
         SrpShadowMapHandoffChecks.Run(Assert);
         SrpRightEyeCullConsumerChecks.Run(Assert);
         SrpEyeTargetParityChecks.Run(Assert);
+        SrpCameraStackClassifierChecks.Run(Assert);
         NativeInputCoordinatorBridgeChecks.Run(Assert);
         NativeInputRuntimeHostChecks.Run(Assert);
         NativeInputOpenXrSourceChecks.Run(Assert);
