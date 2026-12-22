@@ -13,10 +13,12 @@ int wmain(int argc, wchar_t** argv) {
     const auto current = reinterpret_cast<void* (*)()>(GetProcAddress(fixture, "UgevrSceneCurrent"));
     const auto pace = reinterpret_cast<int (*)()>(GetProcAddress(fixture, "UgevrScenePace"));
     const auto paceTimed = reinterpret_cast<int (*)(double*)>(GetProcAddress(fixture, "UgevrScenePaceTimed"));
+    const auto presentation = reinterpret_cast<int (*)(void*)>(GetProcAddress(fixture, "UgevrScenePresentation"));
+    const auto timed = reinterpret_cast<int (*)(void*, uint32_t)>(GetProcAddress(fixture, "UgevrScenePresentationTimed"));
     const auto close = reinterpret_cast<int (*)()>(GetProcAddress(fixture, "UgevrSceneClose"));
     const auto park = reinterpret_cast<bool (*)(const void*, void*)>(GetProcAddress(fixture, "UgevrD3D12ParkWarmup"));
     const auto queueCopy = reinterpret_cast<bool (*)(const void*, void*)>(GetProcAddress(fixture, "UgevrD3D12SceneQueueCopy"));
-    if (!open || !authenticated || !current || !pace || !paceTimed || !close || !park || !queueCopy) return 3;
+    if (!open || !authenticated || !current || !pace || !paceTimed || !presentation || !timed || !close || !park || !queueCopy) return 3;
     std::array<char, 65> nonce{};
     nonce.fill('a');
     nonce.back() = 0;
@@ -32,6 +34,12 @@ int wmain(int argc, wchar_t** argv) {
         GetModuleHandleW(L"openvr_api.dll") || GetModuleHandleW(L"vrclient_x64.dll")) return 4;
     double waitMs = 0;
     if (paceTimed(&waitMs) || waitMs != -1 || paceTimed(nullptr)) return 8;
+    alignas(double) std::array<unsigned char, 48 + 16> receipt{};
+    receipt.fill(0xA5);
+    const auto unchanged = receipt;
+    if (presentation(receipt.data()) || timed(receipt.data(), 48) ||
+        timed(receipt.data(), 64) || timed(receipt.data(), 65) || timed(nullptr, 64) ||
+        receipt != unchanged) return 9;
     FreeLibrary(fixture);
     std::puts("Scene exports refuse absent or wrong loader and stale warmup parking without native initialization.");
     return 0;

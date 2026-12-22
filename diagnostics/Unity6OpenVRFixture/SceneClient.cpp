@@ -273,11 +273,19 @@ struct ScenePresentation {
     uint32_t timing, pid, focus, renderer, canRender, index, presents;
     float grid, fade;
     double systemTime;
+};
+static_assert(sizeof(ScenePresentation) == 48);
+
+struct SceneGpuTiming {
     float preSubmitGpuMs, compositorGpuMs, totalRenderGpuMs, submitCpuMs;
 };
-static_assert(sizeof(ScenePresentation) == 64);
+struct SceneTimedPresentation {
+    ScenePresentation presentation;
+    SceneGpuTiming gpu;
+};
+static_assert(sizeof(SceneTimedPresentation) == 64);
 
-SCENE int UgevrScenePresentation(ScenePresentation* output) {
+static int ReadScenePresentation(ScenePresentation* output, SceneGpuTiming* gpu) {
     auto& state = State();
     if (!output || !OnIssuer(state) || !Current(state) || !state.compositor) return 0;
     auto& compositor = *state.compositor;
@@ -288,12 +296,21 @@ SCENE int UgevrScenePresentation(ScenePresentation* output) {
                compositor.GetLastFrameRenderer(), compositor.CanRenderScene() ? 1u : 0u,
                valid ? timing.m_nFrameIndex : 0u, valid ? timing.m_nNumFramePresents : 0u,
                compositor.GetCurrentGridAlpha(), compositor.GetCurrentFadeColor().a,
-               valid ? timing.m_flSystemTimeInSeconds : 0.0,
-               valid ? timing.m_flPreSubmitGpuMs : -1.f,
+               valid ? timing.m_flSystemTimeInSeconds : 0.0};
+    if (gpu) *gpu = {valid ? timing.m_flPreSubmitGpuMs : -1.f,
                valid ? timing.m_flCompositorRenderGpuMs : -1.f,
                valid ? timing.m_flTotalRenderGpuMs : -1.f,
                valid ? timing.m_flSubmitFrameMs : -1.f};
     return Current(state);
+}
+
+SCENE int UgevrScenePresentation(ScenePresentation* output) {
+    return ReadScenePresentation(output, nullptr);
+}
+
+SCENE int UgevrScenePresentationTimed(SceneTimedPresentation* output, uint32_t size) {
+    if (!output || size != sizeof(SceneTimedPresentation)) return 0;
+    return ReadScenePresentation(&output->presentation, &output->gpu);
 }
 
 SCENE int UgevrSceneArm(ID3D12Device* device, const OpenVRFrame* frame, uint32_t minimumPresent,

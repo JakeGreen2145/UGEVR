@@ -76,7 +76,6 @@ internal sealed class SceneEntry
         internal uint Timing, Pid, Focus, Renderer, CanRender, Index, Presents;
         internal float Grid, Fade;
         internal double SystemTime;
-        internal float PreSubmitGpuMs, CompositorGpuMs, TotalRenderGpuMs, SubmitCpuMs;
         internal bool Ready(uint prior) => Timing == 1 && Pid != 0 && Focus == Pid && Renderer == Pid &&
             CanRender == 1 && Index > prior && Presents != 0 &&
             Grid >= 0 && Grid <= .01f && Fade >= 0 && Fade <= .01f;
@@ -84,6 +83,17 @@ internal sealed class SceneEntry
 
     [DllImport(Plugin, ExactSpelling = true)]
     static extern int UgevrScenePresentation(out Presentation presentation);
+    [StructLayout(LayoutKind.Sequential)]
+    struct TimedPresentation
+    {
+        internal Presentation Row;
+        internal float PreSubmitGpuMs, CompositorGpuMs, TotalRenderGpuMs, SubmitCpuMs;
+        internal static readonly uint Size = (uint)Marshal.SizeOf(typeof(TimedPresentation));
+    }
+
+    [DllImport(Plugin, ExactSpelling = true)]
+    static extern int UgevrScenePresentationTimed(out TimedPresentation presentation, uint size);
+
     [StructLayout(LayoutKind.Sequential)]
     struct MirrorReceipt
     {
@@ -243,8 +253,9 @@ internal sealed class SceneEntry
 
     static float TimingMs(float value) => value > 0 && !Single.IsInfinity(value) ? value : -1;
 
-    void ReportBudget(Presentation row, bool fresh)
+    void ReportBudget(TimedPresentation sample, bool fresh)
     {
+        var row = sample.Row;
         // The newest accepted compositor row can predate this pose call.
         // It is a historical sample, never an exact Unity eye-pair duration.
         bool gpuSample = fresh && row.Pid != 0;
@@ -254,8 +265,8 @@ internal sealed class SceneEntry
             "preSubmitGpuMs={8:F3} compositorGpuMs={9:F3} totalRenderGpuMs={10:F3} compositorSubmitCpuMs={11:F3}",
             frame.Generation, frame.Number, spacingFloorMs, priorOutcomeToPoseMs, waitGetPosesMs,
             ElapsedMs(poseReturnTicks, priorOutcomeTicks), row.Index, gpuSample ? 1 : 0,
-            gpuSample ? TimingMs(row.PreSubmitGpuMs) : -1, gpuSample ? TimingMs(row.CompositorGpuMs) : -1,
-            gpuSample ? TimingMs(row.TotalRenderGpuMs) : -1, gpuSample ? TimingMs(row.SubmitCpuMs) : -1));
+            gpuSample ? TimingMs(sample.PreSubmitGpuMs) : -1, gpuSample ? TimingMs(sample.CompositorGpuMs) : -1,
+            gpuSample ? TimingMs(sample.TotalRenderGpuMs) : -1, gpuSample ? TimingMs(sample.SubmitCpuMs) : -1));
     }
 
     static double Percentile(List<double> ordered, double probability)
@@ -489,9 +500,12 @@ internal sealed class SceneEntry
             if (frame.Number < ScoredFrame)
             {
                 Presentation presentation;
-                Require(UgevrScenePresentation(out presentation) == 1, "warmup presentation unavailable");
+                TimedPresentation sample = default;
                 if (explicitTiming)
                 {
+                    Require(UgevrScenePresentationTimed(out sample, TimedPresentation.Size) == 1,
+                        "timed warmup presentation unavailable");
+                    presentation = sample.Row;
                     int timingCode;
                     Require(UgevrSceneTimingReceipt(frame.Number, out timingCode) == 1 &&
                         timingCode == 0, "explicit timing/handoff receipt refused");
@@ -500,8 +514,9 @@ internal sealed class SceneEntry
                         frame.Number, timingCode, beforeWait.Timing, beforeWait.Index, beforeWait.Presents, beforeWait.SystemTime,
                         presentation.Timing, presentation.Index, presentation.Presents, presentation.SystemTime));
                 }
+                else Require(UgevrScenePresentation(out presentation) == 1, "warmup presentation unavailable");
                 bool fresh = SampleTiming(presentation);
-                if (explicitTiming) ReportBudget(presentation, fresh);
+                if (explicitTiming) ReportBudget(sample, fresh);
                 bool ready = presentation.Ready(readyHighWater);
                 if (ready) readyHighWater = presentation.Index;
                 consecutive = ready ? consecutive + 1 : 0;
