@@ -518,7 +518,9 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Poll(Il2CppSrpInfo* outInfo) noexce
 
     ++diagnostics_.totalPolls;
 
-    bool observedAnyNullSource = false;
+    bool graphicsCurrentWasNull = false;
+    bool qualityOverrideWasNull = false;
+    bool graphicsDefaultWasNull = false;
     Il2CppSrpSource nullSource = Il2CppSrpSource::None;
     bool hadUnmarshalledNative = false;
     void* unmarshalledNativePtr = nullptr;
@@ -544,7 +546,7 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Poll(Il2CppSrpInfo* outInfo) noexce
         } else if (st != Il2CppSrpDiscoveryStatus::Ok) {
             return st;
         } else {
-            observedAnyNullSource = true;
+            graphicsCurrentWasNull = true;
             nullSource = Il2CppSrpSource::GraphicsSettingsCurrentPipeline;
         }
     }
@@ -570,9 +572,11 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Poll(Il2CppSrpInfo* outInfo) noexce
             *outInfo = {};
         } else if (st != Il2CppSrpDiscoveryStatus::Ok) {
             return st;
-        } else if (!observedAnyNullSource) {
-            observedAnyNullSource = true;
-            nullSource = Il2CppSrpSource::QualitySettingsRenderPipeline;
+        } else {
+            qualityOverrideWasNull = true;
+            if (nullSource == Il2CppSrpSource::None) {
+                nullSource = Il2CppSrpSource::QualitySettingsRenderPipeline;
+            }
         }
     }
 
@@ -597,9 +601,11 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Poll(Il2CppSrpInfo* outInfo) noexce
             *outInfo = {};
         } else if (st != Il2CppSrpDiscoveryStatus::Ok) {
             return st;
-        } else if (!observedAnyNullSource) {
-            observedAnyNullSource = true;
-            nullSource = Il2CppSrpSource::GraphicsSettingsDefaultPipeline;
+        } else {
+            graphicsDefaultWasNull = true;
+            if (nullSource == Il2CppSrpSource::None) {
+                nullSource = Il2CppSrpSource::GraphicsSettingsDefaultPipeline;
+            }
         }
     }
 
@@ -622,8 +628,7 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Poll(Il2CppSrpInfo* outInfo) noexce
         if (st != Il2CppSrpDiscoveryStatus::Ok) {
             return st;
         }
-        if (!observedAnyNullSource) {
-            observedAnyNullSource = true;
+        if (nullSource == Il2CppSrpSource::None) {
             nullSource = Il2CppSrpSource::RenderPipelineManagerIcall;
         }
     }
@@ -648,8 +653,7 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Poll(Il2CppSrpInfo* outInfo) noexce
             if (st != Il2CppSrpDiscoveryStatus::Ok) {
                 return st;
             }
-            if (!observedAnyNullSource) {
-                observedAnyNullSource = true;
+            if (nullSource == Il2CppSrpSource::None) {
                 nullSource = Il2CppSrpSource::RenderPipelineManagerStaticField;
             }
         }
@@ -664,13 +668,21 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Poll(Il2CppSrpInfo* outInfo) noexce
         return Il2CppSrpDiscoveryStatus::UnmarshalledNativeAsset;
     }
 
-    if (observedAnyNullSource) {
+    // Only declare BuiltIn when available sources authoritatively rule out an active SRP:
+    // either GraphicsSettings.currentRenderPipeline returned null, OR both QualitySettings
+    // override AND GraphicsSettings.defaultRenderPipeline returned null. A null quality
+    // override alone (or null RenderPipelineManager alone) cannot rule out an active default SRP.
+    const bool provedBuiltIn =
+        graphicsCurrentWasNull || (qualityOverrideWasNull && graphicsDefaultWasNull);
+    if (provedBuiltIn) {
         outInfo->kind = Il2CppSrpKind::BuiltIn;
         outInfo->source = nullSource;
         UpdateSwapTracking(*outInfo);
         return Il2CppSrpDiscoveryStatus::Ok;
     }
 
+    outInfo->kind = Il2CppSrpKind::Unknown;
+    outInfo->source = nullSource;
     return Il2CppSrpDiscoveryStatus::MissingExport;
 }
 

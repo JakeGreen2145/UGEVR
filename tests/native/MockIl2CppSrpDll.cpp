@@ -42,6 +42,7 @@ constexpr uint32_t kStripGraphicsCurrent = 1u << 1;
 constexpr uint32_t kStripQualityAndDefault = 1u << 2;
 constexpr uint32_t kStripManagerIcall = 1u << 3;
 constexpr uint32_t kStripManagerStaticField = 1u << 4;
+constexpr uint32_t kStripGraphicsDefault = 1u << 5;
 
 MockDomain g_domain{1};
 MockImage g_coreImage{"UnityEngine.CoreModule.dll"};
@@ -208,7 +209,8 @@ MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
         if (matches("UnityEngine.QualitySettings::get_INTERNAL_renderPipeline")) {
             return reinterpret_cast<void*>(&Icall_QualityPipeline);
         }
-        if (matches("UnityEngine.Rendering.GraphicsSettings::get_INTERNAL_defaultRenderPipeline")) {
+        if (!(g_stripFlags & kStripGraphicsDefault) &&
+            matches("UnityEngine.Rendering.GraphicsSettings::get_INTERNAL_defaultRenderPipeline")) {
             return reinterpret_cast<void*>(&Icall_GraphicsDefault);
         }
     }

@@ -38,6 +38,7 @@ constexpr uint32_t kStripGraphicsCurrent = 1u << 1;
 constexpr uint32_t kStripQualityAndDefault = 1u << 2;
 constexpr uint32_t kStripManagerIcall = 1u << 3;
 constexpr uint32_t kStripManagerStaticField = 1u << 4;
+constexpr uint32_t kStripGraphicsDefault = 1u << 5;
 
 struct MockApi {
     void (*resetState)(uint32_t) = nullptr;
@@ -266,12 +267,37 @@ int RunAbiSuite(const char* dllName, Il2CppSrpAbiMode expectedAbi) {
             }
         }
 
-        // --- 6. Stripped icall fallback chain (QualitySettings -> RenderPipelineManager icall -> static field -> full strip) ---
+        // --- 6. Stripped icall fallback chain (QualitySettings -> default+override BuiltIn proof -> static field -> full strip) ---
         {
+            // 6a. ONLY QualitySettings.renderPipeline present (GraphicsSettings current & default stripped):
+            //     - non-null quality override -> classifies HDRP
+            //     - null quality override -> MUST return Unknown / MissingExport (NOT BuiltIn!), since default SRP isn't ruled out.
+            mock.resetState(kStripGraphicsCurrent | kStripGraphicsDefault | kStripManagerIcall | kStripManagerStaticField);
+            Il2CppSrpDiscovery qualityOnlyDisc;
+            if (qualityOnlyDisc.Initialize(api, wantNative ? mock.marshalNative : nullptr, nullptr) != Il2CppSrpDiscoveryStatus::Ok) {
+                suiteRc = 48; goto cleanup;
+            }
+            if (qualityOnlyDisc.Poll(&info) != Il2CppSrpDiscoveryStatus::MissingExport ||
+                info.kind != Il2CppSrpKind::Unknown) {
+                suiteRc = 49; goto cleanup;
+            }
+            mock.setQualityPipeline(mock.getHdrp(wantNative));
+            if (qualityOnlyDisc.Poll(&info) != Il2CppSrpDiscoveryStatus::Ok ||
+                info.kind != Il2CppSrpKind::HDRP ||
+                info.source != Il2CppSrpSource::QualitySettingsRenderPipeline) {
+                suiteRc = 50; goto cleanup;
+            }
+
+            // 6b. GraphicsSettings.currentRenderPipeline stripped, BOTH QualitySettings AND GraphicsSettings.defaultRenderPipeline present:
+            //     both returning null authoritatively proves BuiltIn!
             mock.resetState(kStripGraphicsCurrent);
             Il2CppSrpDiscovery qDisc;
             if (qDisc.Initialize(api, wantNative ? mock.marshalNative : nullptr, nullptr) != Il2CppSrpDiscoveryStatus::Ok) {
-                suiteRc = 50; goto cleanup;
+                suiteRc = 51; goto cleanup;
+            }
+            if (qDisc.Poll(&info) != Il2CppSrpDiscoveryStatus::Ok ||
+                info.kind != Il2CppSrpKind::BuiltIn) {
+                suiteRc = 51; goto cleanup;
             }
             mock.setQualityPipeline(mock.getHdrp(wantNative));
             if (qDisc.Poll(&info) != Il2CppSrpDiscoveryStatus::Ok ||
