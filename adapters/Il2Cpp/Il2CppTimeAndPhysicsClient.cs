@@ -132,10 +132,10 @@ namespace Ugevr.Il2Cpp
         internal Action OnDiagnosticsAdmittedForTest;
 
         public uint LoadedAbiVersion { get; }
-        public bool OwnsNativeSession { get { lock (lifecycleLock) return ownsNativeSession; } }
-        public bool IsDisposePending { get { lock (lifecycleLock) return disposePending; } }
-        public bool IsDisposed { get { lock (lifecycleLock) return disposed; } }
-        public bool RetainedNativeLibraryOnDispose { get { lock (lifecycleLock) return retainedLibraryForPendingState; } }
+        public bool OwnsNativeSession { get { return Volatile.Read(ref ownsNativeSession); } }
+        public bool IsDisposePending { get { return Volatile.Read(ref disposePending); } }
+        public bool IsDisposed { get { return Volatile.Read(ref disposed); } }
+        public bool RetainedNativeLibraryOnDispose { get { return Volatile.Read(ref retainedLibraryForPendingState); } }
 
         public Il2CppTimeAndPhysicsClient(string dllPath)
         {
@@ -284,8 +284,8 @@ namespace Ugevr.Il2Cpp
                     deferUnloadOnExit = false;
                     handleToFree = libraryHandle;
                     libraryHandle = IntPtr.Zero;
-                    disposed = true;
-                    retainedLibraryForPendingState = false;
+                    Volatile.Write(ref disposed, true);
+                    Volatile.Write(ref retainedLibraryForPendingState, false);
                 }
                 else
                 {
@@ -306,8 +306,8 @@ namespace Ugevr.Il2Cpp
                     }
                     handleToFree = libraryHandle;
                     libraryHandle = IntPtr.Zero;
-                    disposed = true;
-                    retainedLibraryForPendingState = false;
+                    Volatile.Write(ref disposed, true);
+                    Volatile.Write(ref retainedLibraryForPendingState, false);
                 }
             }
 
@@ -389,12 +389,18 @@ namespace Ugevr.Il2Cpp
             try
             {
                 bool ownsSession;
-                lock (lifecycleLock) ownsSession = ownsNativeSession;
+                lock (lifecycleLock)
+                {
+                    ownsSession = ownsNativeSession;
+                    if (!ownsSession)
+                    {
+                        canFinalizeUnload = disposePending;
+                    }
+                }
                 if (!ownsSession)
                 {
                     // Non-owning client (never initialized, AlreadyInitialized, or already shut down):
                     // never tear down another client's active native session; only release our own DLL ref if disposing.
-                    lock (lifecycleLock) canFinalizeUnload = disposePending;
                     return UgevrIl2CppTimeStatus.Ok;
                 }
 
@@ -555,8 +561,8 @@ namespace Ugevr.Il2Cpp
             lock (lifecycleLock)
             {
                 if (disposed || finalizingUnload) return;
-                disposePending = true;
-                retainedLibraryForPendingState = true;
+                Volatile.Write(ref disposePending, true);
+                Volatile.Write(ref retainedLibraryForPendingState, true);
                 SetCallStateBit(DisposePendingBit);
                 ownsSession = ownsNativeSession;
                 if (inTimeAbiCallback && ownsSession)

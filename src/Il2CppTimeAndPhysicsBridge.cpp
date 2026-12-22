@@ -258,14 +258,23 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::Reset() noexcept {
 
 Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::ReadTelemetry(Il2CppTimeTelemetry* outTelemetry) noexcept {
     if (!outTelemetry) return Il2CppTimeStatus::InvalidArgument;
-    *outTelemetry = {};
-    if (!initialized_) return Il2CppTimeStatus::NotInitialized;
-    if (!IsOwnerThread()) return Il2CppTimeStatus::WrongThread;
-    if (!diagnostics_.supportsTelemetry) return Il2CppTimeStatus::MissingExport;
+    if (!initialized_) {
+        *outTelemetry = {};
+        return Il2CppTimeStatus::NotInitialized;
+    }
+    if (!IsOwnerThread()) {
+        *outTelemetry = {};
+        return Il2CppTimeStatus::WrongThread;
+    }
+    if (!diagnostics_.supportsTelemetry) {
+        *outTelemetry = {};
+        return Il2CppTimeStatus::MissingExport;
+    }
 
     Il2CppTimeTelemetry snap{};
     if (getDeltaTime_) {
         if (!SehGetFloat(getDeltaTime_, &snap.deltaTime)) {
+            *outTelemetry = {};
             diagnostics_.readFaults++;
             return Il2CppTimeStatus::ReadFault;
         }
@@ -273,6 +282,7 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::ReadTelemetry(Il2CppTimeTelemetry* 
     }
     if (getUnscaledDeltaTime_) {
         if (!SehGetFloat(getUnscaledDeltaTime_, &snap.unscaledDeltaTime)) {
+            *outTelemetry = {};
             diagnostics_.readFaults++;
             return Il2CppTimeStatus::ReadFault;
         }
@@ -280,6 +290,7 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::ReadTelemetry(Il2CppTimeTelemetry* 
     }
     if (getFixedDeltaTime_) {
         if (!SehGetFloat(getFixedDeltaTime_, &snap.fixedDeltaTime)) {
+            *outTelemetry = {};
             diagnostics_.readFaults++;
             return Il2CppTimeStatus::ReadFault;
         }
@@ -287,6 +298,7 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::ReadTelemetry(Il2CppTimeTelemetry* 
     }
     if (getTimeScale_) {
         if (!SehGetFloat(getTimeScale_, &snap.timeScale)) {
+            *outTelemetry = {};
             diagnostics_.readFaults++;
             return Il2CppTimeStatus::ReadFault;
         }
@@ -294,6 +306,7 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::ReadTelemetry(Il2CppTimeTelemetry* 
     }
     if (getFrameCount_) {
         if (!SehGetInt(getFrameCount_, &snap.frameCount)) {
+            *outTelemetry = {};
             diagnostics_.readFaults++;
             return Il2CppTimeStatus::ReadFault;
         }
