@@ -17,6 +17,7 @@ namespace Ugevr
         public readonly int RendererFeatureHazardsRegistered;
         public int RendererFeaturesScanned => RendererFeaturesInspected;
         public readonly int HdrpFrameSettingsTargetsRegistered;
+        public readonly int LegacyPostProcessTargetsRegistered;
         public readonly int PostFxRegisteredTargets;
         public readonly int PostFxActiveSuppressed;
         public readonly int PostFxGameMutatedCount;
@@ -51,7 +52,8 @@ namespace Ugevr
             long faultCount,
             long dispatchEventCount,
             int pipelineChangeCount,
-            int hdrpFrameSettingsTargetsRegistered = 0)
+            int hdrpFrameSettingsTargetsRegistered = 0,
+            int legacyPostProcessTargetsRegistered = 0)
         {
             PipelineKind = pipelineKind;
             Active = active;
@@ -62,6 +64,7 @@ namespace Ugevr
             RendererFeaturesInspected = rendererFeaturesInspected;
             RendererFeatureHazardsRegistered = rendererFeatureHazardsRegistered;
             HdrpFrameSettingsTargetsRegistered = hdrpFrameSettingsTargetsRegistered;
+            LegacyPostProcessTargetsRegistered = legacyPostProcessTargetsRegistered;
             PostFxRegisteredTargets = postFxRegisteredTargets;
             PostFxActiveSuppressed = postFxActiveSuppressed;
             PostFxGameMutatedCount = postFxGameMutatedCount;
@@ -91,6 +94,7 @@ namespace Ugevr
             sb.Append(" features=").Append(d.RendererFeaturesInspected.ToString(CultureInfo.InvariantCulture));
             sb.Append(" featHazards=").Append(d.RendererFeatureHazardsRegistered.ToString(CultureInfo.InvariantCulture));
             sb.Append(" hdrpFrameTargets=").Append(d.HdrpFrameSettingsTargetsRegistered.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" legacyPostFxTargets=").Append(d.LegacyPostProcessTargetsRegistered.ToString(CultureInfo.InvariantCulture));
             sb.Append(" postFxTargets=").Append(d.PostFxRegisteredTargets.ToString(CultureInfo.InvariantCulture));
             sb.Append(" postFxSuppressed=").Append(d.PostFxActiveSuppressed.ToString(CultureInfo.InvariantCulture));
             sb.Append(" postFxMutated=").Append(d.PostFxGameMutatedCount.ToString(CultureInfo.InvariantCulture));
