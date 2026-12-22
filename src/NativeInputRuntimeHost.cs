@@ -63,6 +63,7 @@ namespace Ugevr
         private NativeInputWeaponMountController weaponMountController;
         private NativeInputSeatedStandingHeightCalibrator heightCalibrator;
         private NativeInputLocomotionComfortController comfortController;
+        private NativeInputPointerRayRouter pointerRayRouter;
         private Transform weaponMountTarget;
         private readonly Action<string> logInfo;
         private readonly Action<string> logWarning;
@@ -74,6 +75,7 @@ namespace Ugevr
         private NativeInputSixDofSnapshot lastSixDofSnapshot;
         private NativeInputSixDofSnapshot lastCalibratedSixDofSnapshot;
         private NativeInputComfortOutput lastComfortOutput;
+        private NativeInputPointerRayState lastPointerRayState;
         private bool hasLastSixDofSnapshot;
         private bool hasLastCalibratedSixDofSnapshot;
         private bool sixDofInitialized;
@@ -245,6 +247,18 @@ namespace Ugevr
                 return diag;
             }
         }
+        public NativeInputPointerRayRouter PointerRayRouter { get { return pointerRayRouter; } }
+        public bool PointerRayEnabled { get { return pointerRayRouter != null && pointerRayRouter.Enabled; } }
+        public NativeInputPointerRayState LastPointerRayState { get { return lastPointerRayState; } }
+        public NativeInputPointerDiagnostics PointerRayDiagnostics
+        {
+            get
+            {
+                return pointerRayRouter != null
+                    ? pointerRayRouter.ReadDiagnostics()
+                    : default(NativeInputPointerDiagnostics);
+            }
+        }
 
         public bool AttachHeightCalibrator(NativeInputSeatedStandingHeightCalibrator calibrator)
         {
@@ -313,6 +327,17 @@ namespace Ugevr
             }
             comfortController = controller;
             lastComfortOutput = default(NativeInputComfortOutput);
+            return true;
+        }
+
+        public bool AttachPointerRayRouter(NativeInputPointerRayRouter router)
+        {
+            if (router == null || !router.Enabled || !active || faulted || pointerRayRouter != null)
+            {
+                return false;
+            }
+            pointerRayRouter = router;
+            lastPointerRayState = default(NativeInputPointerRayState);
             return true;
         }
 
@@ -439,6 +464,8 @@ namespace Ugevr
                 }
                 lastComfortOutput = default(NativeInputComfortOutput);
                 if (comfortController != null) comfortController.Reset();
+                lastPointerRayState = default(NativeInputPointerRayState);
+                if (pointerRayRouter != null) pointerRayRouter.Reset();
                 TryRestoreWeaponMountSafely(true);
             }
 
@@ -638,6 +665,31 @@ namespace Ugevr
                 }
             }
 
+            if (active && !faulted && pointerRayRouter != null && pointerRayRouter.Enabled)
+            {
+                float triggerValue = 0.0f;
+                if (vrActiveAndFocused && !sentNeutralAfterPause)
+                {
+                    triggerValue = pointerRayRouter.Config.Hand == NativeInputMountHand.Left
+                        ? pairBuffer.Left.Trigger
+                        : pairBuffer.Right.Trigger;
+                }
+
+                if (!vrActiveAndFocused || sixDofQuiesced || !hasLastSixDofSnapshot)
+                {
+                    var emptySnap = default(NativeInputSixDofSnapshot);
+                    lastPointerRayState = pointerRayRouter.Step(ref emptySnap, triggerValue, dt, vrActiveAndFocused);
+                }
+                else if (hasLastCalibratedSixDofSnapshot)
+                {
+                    lastPointerRayState = pointerRayRouter.Step(ref lastCalibratedSixDofSnapshot, triggerValue, dt, true);
+                }
+                else
+                {
+                    lastPointerRayState = pointerRayRouter.Step(ref lastSixDofSnapshot, triggerValue, dt, true);
+                }
+            }
+
             tickCount++;
             return true;
         }
@@ -754,11 +806,13 @@ namespace Ugevr
                 hasLastCalibratedSixDofSnapshot = false;
             }
             lastComfortOutput = default(NativeInputComfortOutput);
+            lastPointerRayState = default(NativeInputPointerRayState);
             if (!config.Enabled)
             {
                 active = false;
                 if (heightCalibrator != null) heightCalibrator.Reset();
                 if (comfortController != null) comfortController.Reset();
+                if (pointerRayRouter != null) pointerRayRouter.Reset();
                 TryRestoreWeaponMountSafely(true);
                 if (hapticsRouter != null) hapticsRouter.Stop();
                 return;
@@ -776,6 +830,7 @@ namespace Ugevr
             active = false;
             if (heightCalibrator != null) heightCalibrator.Reset();
             if (comfortController != null) comfortController.Reset();
+            if (pointerRayRouter != null) pointerRayRouter.Reset();
 
             ulong pendingRaw = 0UL;
             int lastStatus = bridge != null ? bridge.LastStatus : -5;
