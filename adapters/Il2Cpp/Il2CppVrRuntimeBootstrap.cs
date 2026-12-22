@@ -135,6 +135,7 @@ namespace Ugevr.Il2Cpp
         bool disposePending;
         bool disposed;
         bool inLifecycleCall;
+        int lifecycleCallThreadId;
         int ownerManagedThreadId;
 
         Il2CppVrSubsystemMask enabledSubsystems;
@@ -231,6 +232,7 @@ namespace Ugevr.Il2Cpp
                     return Il2CppVrBootstrapStatus.AlreadyStarted;
                 }
                 inLifecycleCall = true;
+                lifecycleCallThreadId = callerTid;
                 startAttempts++;
             }
 
@@ -376,6 +378,7 @@ namespace Ugevr.Il2Cpp
             }
             finally
             {
+                bool shouldAutoDisposeAfterStart = false;
                 lock (bootstrapLock)
                 {
                     lastStatus = finalStatus;
@@ -387,6 +390,7 @@ namespace Ugevr.Il2Cpp
                         ownerManagedThreadId = callerTid;
                         enabledSubsystems = requestedMask;
                         successfulStarts++;
+                        shouldAutoDisposeAfterStart = disposePending;
                     }
                     else
                     {
@@ -400,9 +404,18 @@ namespace Ugevr.Il2Cpp
                             enabledSubsystems = requestedMask;
                             disposePending = true;
                         }
+                        else if (disposePending)
+                        {
+                            disposed = true;
+                        }
                     }
                     inLifecycleCall = false;
+                    lifecycleCallThreadId = 0;
                     if (disposePending) Monitor.PulseAll(bootstrapLock);
+                }
+                if (shouldAutoDisposeAfterStart)
+                {
+                    Dispose();
                 }
             }
         }
@@ -426,6 +439,7 @@ namespace Ugevr.Il2Cpp
                 }
                 if (callerTid != ownerManagedThreadId) return Il2CppVrBootstrapStatus.WrongThread;
                 inLifecycleCall = true;
+                lifecycleCallThreadId = callerTid;
                 shutdownAttempts++;
                 orch = activeOrchestrator;
             }
@@ -464,6 +478,7 @@ namespace Ugevr.Il2Cpp
                         lastStatus = Il2CppVrBootstrapStatus.PartialShutdown;
                     }
                     inLifecycleCall = false;
+                    lifecycleCallThreadId = 0;
                     if (disposePending) Monitor.PulseAll(bootstrapLock);
                 }
             }
@@ -524,6 +539,13 @@ namespace Ugevr.Il2Cpp
                 if (disposed) return;
                 disposePending = true;
 
+                // Same-thread reentrant Dispose() from a synchronous callback inside TryStart/Shutdown/Dispose:
+                // defer without waiting so the active lifecycle call can unwind and finish cleanup without deadlocking.
+                if (inLifecycleCall && lifecycleCallThreadId == callerTid)
+                {
+                    return;
+                }
+
                 while (inLifecycleCall)
                 {
                     Monitor.Wait(bootstrapLock);
@@ -540,6 +562,7 @@ namespace Ugevr.Il2Cpp
                 isOwner = (callerTid == ownerManagedThreadId);
                 orchToDispose = activeOrchestrator;
                 inLifecycleCall = true;
+                lifecycleCallThreadId = callerTid;
             }
 
             bool finalized = false;
@@ -562,6 +585,7 @@ namespace Ugevr.Il2Cpp
                         lastStatus = Il2CppVrBootstrapStatus.Ok;
                     }
                     inLifecycleCall = false;
+                    lifecycleCallThreadId = 0;
                     Monitor.PulseAll(bootstrapLock);
                 }
             }

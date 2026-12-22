@@ -64,10 +64,14 @@ namespace Ugevr.Il2CppVrSessionTests
         const uint kDepthRejectRestoreWriteOnly = 1u << 3;
 
         static Il2CppVrSessionOrchestrator s_activeCallbackOrch;
+        static Il2CppVrRuntimeBootstrap s_activeCallbackBootstrap;
         static IntPtr s_callbackRigMount;
         static bool s_callbackInvoked;
         static bool s_callbackSawAllBusy;
         static bool s_callbackTriggerDispose;
+        static bool s_bootstrapCallbackInvoked;
+        static bool s_bootstrapCallbackSawBusyShutdown;
+        static bool s_bootstrapCallbackSawPendingDispose;
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         static int FallbackCameraRenderCallback(IntPtr user, IntPtr camera)
@@ -111,6 +115,21 @@ namespace Ugevr.Il2CppVrSessionTests
                 {
                     orch.Dispose();
                 }
+            }
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        static void BootstrapShutdownRestoreReentrantDisposeCallback()
+        {
+            s_bootstrapCallbackInvoked = true;
+            Il2CppVrRuntimeBootstrap boot = s_activeCallbackBootstrap;
+            if (boot != null)
+            {
+                s_bootstrapCallbackSawBusyShutdown = (boot.Shutdown(out _) == Il2CppVrBootstrapStatus.Busy);
+                // Reentering Dispose() synchronously from the restore callback on the same thread
+                // must defer without waiting (zero deadlock!) so Shutdown()/Dispose() can complete cleanup.
+                boot.Dispose();
+                s_bootstrapCallbackSawPendingDispose = boot.IsDisposePending && !boot.IsDisposed;
             }
         }
 
@@ -1070,6 +1089,72 @@ namespace Ugevr.Il2CppVrSessionTests
                     Require(boot.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrBootstrapStatus.Ok &&
                             shutRes.AllSubsystemsShutdown && boot.IsDisposed && !boot.RetainedNativeLibraryOnDispose,
                         $"{label}: bootstrap owner Shutdown after non-owner Dispose failed");
+                }
+
+                // 7. Reentrant Dispose() from a synchronous restore callback during bootstrap.Shutdown() AND bootstrap.Dispose():
+                //    must defer same-thread disposal without deadlocking and finish cleanup cleanly!
+                stereoMock.ResetAll(0u);
+                ciMock.ResetAll(0u);
+                rigMock.ResetState(0u);
+                sceneMock.ResetState(0u);
+                depthMock.ResetState(0u);
+                {
+                    var boot = new Il2CppVrRuntimeBootstrap();
+                    Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
+                        $"{label}: bootstrap reentrant shutdown-callback start failed");
+                    IntPtr depthCam = depthMock.GetMainCamera();
+                    Require(boot.Orchestrator.ConfigureDepthTextureMode(depthCam, UgevrIl2CppDepthModeFlags.Depth, false, out _) == Il2CppVrSessionStatus.Ok,
+                        $"{label}: bootstrap reentrant shutdown-callback depth config failed");
+
+                    s_activeCallbackBootstrap = boot;
+                    s_bootstrapCallbackInvoked = false;
+                    s_bootstrapCallbackSawBusyShutdown = false;
+                    s_bootstrapCallbackSawPendingDispose = false;
+                    delegate* unmanaged[Cdecl]<void> reenterHook = &BootstrapShutdownRestoreReentrantDisposeCallback;
+                    depthMock.SetReentrancyHook((IntPtr)reenterHook);
+
+                    Il2CppVrBootstrapStatus shutSt = boot.Shutdown(out Il2CppVrShutdownResult shutRes);
+                    depthMock.SetReentrancyHook(IntPtr.Zero);
+                    s_activeCallbackBootstrap = null;
+
+                    Require(shutSt == Il2CppVrBootstrapStatus.Ok && shutRes.AllSubsystemsShutdown,
+                        $"{label}: bootstrap Shutdown with reentrant Dispose callback failed");
+                    Require(s_bootstrapCallbackInvoked && s_bootstrapCallbackSawBusyShutdown && s_bootstrapCallbackSawPendingDispose,
+                        $"{label}: bootstrap Shutdown callback must observe Busy + deferred DisposePending without deadlocking");
+                    Require(boot.IsDisposed && !boot.RetainedNativeLibraryOnDispose && boot.Orchestrator == null &&
+                            depthMock.ActiveGcHandles() == 0u,
+                        $"{label}: bootstrap Shutdown with reentrant Dispose callback must complete full cleanup");
+                }
+
+                stereoMock.ResetAll(0u);
+                ciMock.ResetAll(0u);
+                rigMock.ResetState(0u);
+                sceneMock.ResetState(0u);
+                depthMock.ResetState(0u);
+                {
+                    var boot = new Il2CppVrRuntimeBootstrap();
+                    Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
+                        $"{label}: bootstrap reentrant dispose-callback start failed");
+                    IntPtr depthCam = depthMock.GetMainCamera();
+                    Require(boot.Orchestrator.ConfigureDepthTextureMode(depthCam, UgevrIl2CppDepthModeFlags.Depth, false, out _) == Il2CppVrSessionStatus.Ok,
+                        $"{label}: bootstrap reentrant dispose-callback depth config failed");
+
+                    s_activeCallbackBootstrap = boot;
+                    s_bootstrapCallbackInvoked = false;
+                    s_bootstrapCallbackSawBusyShutdown = false;
+                    s_bootstrapCallbackSawPendingDispose = false;
+                    delegate* unmanaged[Cdecl]<void> reenterHook = &BootstrapShutdownRestoreReentrantDisposeCallback;
+                    depthMock.SetReentrancyHook((IntPtr)reenterHook);
+
+                    boot.Dispose();
+                    depthMock.SetReentrancyHook(IntPtr.Zero);
+                    s_activeCallbackBootstrap = null;
+
+                    Require(s_bootstrapCallbackInvoked && s_bootstrapCallbackSawBusyShutdown && s_bootstrapCallbackSawPendingDispose,
+                        $"{label}: bootstrap Dispose callback must observe Busy + deferred DisposePending without deadlocking");
+                    Require(boot.IsDisposed && !boot.RetainedNativeLibraryOnDispose && boot.Orchestrator == null &&
+                            depthMock.ActiveGcHandles() == 0u,
+                        $"{label}: bootstrap Dispose with reentrant Dispose callback must complete full cleanup");
                 }
             }
             finally
