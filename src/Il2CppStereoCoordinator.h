@@ -56,6 +56,7 @@ struct Il2CppStereoEyeReport {
     void* nativeTexturePtr = nullptr;
     int32_t width = 0;
     int32_t height = 0;
+    bool renderAttempted = false;
     bool rendered = false;
     bool createdRenderTexture = false;
 };

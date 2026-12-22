@@ -685,6 +685,9 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::PrepareAndRenderEye(
             : Il2CppStereoCoordinatorStatus::EyeRenderFailed;
     }
 
+    // Mark renderAttempted BEFORE invoking CameraRender() so downstream GPU lease owners
+    // know GPU work may have been queued even if CameraRender() returns a failure status.
+    outEyeReport.renderAttempted = true;
     s = bridge_->CameraRender(cameraObj);
     if (s != Il2CppOk) {
         outEyeReport.bridgeStatus = s;
