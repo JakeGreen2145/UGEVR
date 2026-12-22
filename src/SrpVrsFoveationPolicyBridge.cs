@@ -96,20 +96,17 @@ namespace Ugevr
     }
 
     // Production ISrpVrsTierSink adapter wrapping D3D12FoveatedVrsRuntimeHost.
-    // Maps SrpFoveationTier (Disabled=0, Subtle=1, Balanced=2, Aggressive=3) to the VRS host's
-    // native preset index and invalidates both stereo eyes' Shading Rate Images so the next
-    // PrepareEye() regenerates the SRI at the new tier.
+    // Applies SrpFoveationTier (Disabled=0, Subtle=1, Balanced=2, Aggressive=3) directly to
+    // D3D12FoveatedVrsRuntimeHost via TryApplyPolicyTier() so the native VRS preset is updated
+    // (or PrepareEye/BindEye are suspended for Disabled) before the next eye preparation.
     public sealed class D3D12VrsHostTierSink : ISrpVrsTierSink
     {
         readonly D3D12FoveatedVrsRuntimeHost vrsHost;
-        uint activePreset;
-        float innerRadiusNormalized = 1.0f;
-        float middleRadiusNormalized = 1.0f;
 
         public D3D12FoveatedVrsRuntimeHost VrsHost => vrsHost;
-        public uint ActivePreset => activePreset;
-        public float InnerRadiusNormalized => innerRadiusNormalized;
-        public float MiddleRadiusNormalized => middleRadiusNormalized;
+        public uint ActivePreset => vrsHost != null ? vrsHost.ActivePolicyPreset : 0u;
+        public float InnerRadiusNormalized => vrsHost != null ? vrsHost.ActivePolicyInnerRadius : 1.0f;
+        public float MiddleRadiusNormalized => vrsHost != null ? vrsHost.ActivePolicyMiddleRadius : 1.0f;
 
         public bool IsAvailable =>
             vrsHost != null && vrsHost.Active && !vrsHost.Draining && !vrsHost.Stopped;
@@ -124,13 +121,7 @@ namespace Ugevr
             if (!IsAvailable)
                 return false;
 
-            if (!vrsHost.InvalidateEye(0u) || !vrsHost.InvalidateEye(1u))
-                return false;
-
-            activePreset = (uint)tier;
-            innerRadiusNormalized = innerRadius;
-            middleRadiusNormalized = middleRadius;
-            return true;
+            return vrsHost.TryApplyPolicyTier((uint)tier, innerRadius, middleRadius);
         }
     }
 

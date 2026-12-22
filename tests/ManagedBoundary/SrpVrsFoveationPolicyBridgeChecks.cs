@@ -200,5 +200,152 @@ static class SrpVrsFoveationPolicyBridgeChecks
               afterReset.ApplyFailures == 0 &&
               afterReset.RejectedDecisions == 0,
             "Reset() clears applied-tier tracking and zeroes all counters");
+
+        // 9. Production-path regression: SrpVrsFoveationPolicyBridge.CreateForUnity -> D3D12VrsHostTierSink
+        //    -> D3D12FoveatedVrsRuntimeHost actually updates the native preset observed on the next
+        //    PrepareEye(), waits cleanly when GPU resources are in flight, and suspends PrepareEye()/BindEye()
+        //    when Disabled is applied.
+        var transport = new ProductionVrsTransport();
+        var prereqs = new D3D12FoveatedVrsPrerequisites
+        {
+            D3D12Device = new IntPtr(0x1234),
+            Preset = 1u,
+            UseCapabilitiesOverride = true,
+            OverrideTier2Supported = true,
+            OverrideTileSize = 16u
+        };
+        var vrsHost = D3D12FoveatedVrsRuntimeHost.TryStart(true, prereqs, transport, null, null);
+        check(vrsHost != null && vrsHost.Active && transport.ActivePreset == 1u,
+            "Production D3D12FoveatedVrsRuntimeHost started at Preset=1");
+
+        var prodBridge = SrpVrsFoveationPolicyBridge.CreateForUnity(envOnCfg, vrsHost);
+        check(prodBridge != null, "CreateForUnity created production VRS policy bridge");
+
+        var eyeInput = new D3D12VrsPrepareEyeInput
+        {
+            EyeIndex = 0u,
+            RenderWidth = 1920u,
+            RenderHeight = 1080u,
+            UploadCompletionFenceValue = 1UL
+        };
+
+        // Escalate Subtle (1) -> Balanced (2): transport re-initializes at Preset=2 and next PrepareEye observes Preset=2
+        check(prodBridge.ApplyDecision(ref balancedDec) &&
+              prodBridge.AppliedTier == SrpFoveationTier.Balanced &&
+              transport.ActivePreset == 2u &&
+              vrsHost.ActivePolicyPreset == 2u &&
+              vrsHost.LastDiagnostics.Preset == 2u &&
+              Math.Abs(vrsHost.ActivePolicyInnerRadius - 0.50f) < 1e-5f &&
+              Math.Abs(vrsHost.ActivePolicyMiddleRadius - 0.75f) < 1e-5f,
+            "Production bridge escalates D3D12FoveatedVrsRuntimeHost to Preset=2 with updated radii");
+
+        check(vrsHost.PrepareEye(new IntPtr(0x5678), ref eyeInput) &&
+              transport.LastPreparedPreset == 2u &&
+              transport.PrepareCalls == 1,
+            "Next PrepareEye() on production host executes with updated Preset=2");
+
+        // Escalate Balanced (2) -> Aggressive (3) while GPU work is in flight: fails closed without latching Aggressive
+        transport.InFlightResources = 1UL;
+        check(!prodBridge.ApplyDecision(ref aggressiveDec) &&
+              prodBridge.AppliedTier == SrpFoveationTier.Balanced &&
+              transport.ActivePreset == 2u &&
+              vrsHost.Active,
+            "Preset switch fails closed while GPU resources are in flight without faulting host or latching Aggressive");
+
+        // Retire fence -> next frame retries Aggressive (3) and succeeds!
+        ulong remaining;
+        transport.InFlightResources = 0UL;
+        vrsHost.TryNotifyCompletedFence(1UL, out remaining);
+        check(prodBridge.ApplyDecision(ref aggressiveDec) &&
+              prodBridge.AppliedTier == SrpFoveationTier.Aggressive &&
+              transport.ActivePreset == 3u &&
+              vrsHost.PrepareEye(new IntPtr(0x5678), ref eyeInput) &&
+              transport.LastPreparedPreset == 3u,
+            "After fence retirement, production bridge retries Aggressive and next PrepareEye() observes Preset=3");
+
+        // Transition to Disabled (0): suspends PrepareEye() and BindEye() (zero transport calls while disabled)
+        int prepBeforeDisable = transport.PrepareCalls;
+        int bindBeforeDisable = transport.BindCalls;
+        check(prodBridge.ApplyDecision(ref offDec) &&
+              prodBridge.AppliedTier == SrpFoveationTier.Disabled &&
+              vrsHost.PolicySuspended &&
+              vrsHost.ActivePolicyPreset == 0u &&
+              !vrsHost.PrepareEye(new IntPtr(0x5678), ref eyeInput) &&
+              !vrsHost.BindEye(new IntPtr(0x5678), 0u, 0u, 2UL) &&
+              transport.PrepareCalls == prepBeforeDisable &&
+              transport.BindCalls == bindBeforeDisable,
+            "Disabled decision suspends production PrepareEye() and BindEye() with zero VRS transport calls");
+
+        // Re-enable to Subtle (1): re-initializes at Preset=1 and next PrepareEye() observes Preset=1
+        check(prodBridge.ApplyDecision(ref subtleDec) &&
+              prodBridge.AppliedTier == SrpFoveationTier.Subtle &&
+              !vrsHost.PolicySuspended &&
+              transport.ActivePreset == 1u &&
+              vrsHost.PrepareEye(new IntPtr(0x5678), ref eyeInput) &&
+              transport.LastPreparedPreset == 1u,
+            "Re-enabling from Disabled -> Subtle resumes PrepareEye() at Preset=1");
+
+        check(vrsHost.TryShutdown("test_complete"), "Production VRS host shut down cleanly");
+    }
+
+    sealed class ProductionVrsTransport : ID3D12FoveatedVrsAbiTransport
+    {
+        public uint ActivePreset;
+        public uint LastPreparedPreset;
+        public ulong InFlightResources;
+        public int PrepareCalls;
+        public int BindCalls;
+        public bool Initialized;
+
+        public uint GetAbiVersion() => D3D12FoveatedVrsBridge.AbiVersion;
+
+        public int Initialize(IntPtr d3d12Device, ref D3D12VrsInitConfig config)
+        {
+            ActivePreset = config.Preset;
+            Initialized = true;
+            return D3D12FoveatedVrsBridge.StatusOk;
+        }
+
+        public int PrepareEye(IntPtr d3d12CmdList, ref D3D12VrsPrepareEyeInput input)
+        {
+            if (!Initialized) return D3D12FoveatedVrsBridge.StatusNotActive;
+            ++PrepareCalls;
+            LastPreparedPreset = ActivePreset;
+            return D3D12FoveatedVrsBridge.StatusOk;
+        }
+
+        public int BindEye(IntPtr d3d12CmdList5, uint eyeIndex, uint passKind, ulong drawCompletionFenceValue)
+        {
+            if (!Initialized) return D3D12FoveatedVrsBridge.StatusNotActive;
+            ++BindCalls;
+            return D3D12FoveatedVrsBridge.StatusOk;
+        }
+
+        public int NotifyCompletedFence(ulong completedFenceValue, out ulong remainingInFlight)
+        {
+            remainingInFlight = InFlightResources;
+            return D3D12FoveatedVrsBridge.StatusOk;
+        }
+
+        public int DiscardPendingEyeUpload(uint eyeIndex) => D3D12FoveatedVrsBridge.StatusOk;
+        public int InvalidateEye(uint eyeIndex) => Initialized ? D3D12FoveatedVrsBridge.StatusOk : D3D12FoveatedVrsBridge.StatusNotActive;
+
+        public int Shutdown(ulong completedFenceValue)
+        {
+            if (InFlightResources != 0UL)
+                return D3D12FoveatedVrsBridge.StatusInFlightWork;
+            Initialized = false;
+            return D3D12FoveatedVrsBridge.StatusOk;
+        }
+
+        public int ReadDiagnostics(ref D3D12VrsDiagnostics outDiagnostics)
+        {
+            outDiagnostics.Preset = ActivePreset;
+            outDiagnostics.Active = Initialized ? 1u : 0u;
+            outDiagnostics.Tier2Supported = 1u;
+            outDiagnostics.TileSize = 16u;
+            outDiagnostics.InFlightResources = InFlightResources;
+            return D3D12FoveatedVrsBridge.StatusOk;
+        }
     }
 }
