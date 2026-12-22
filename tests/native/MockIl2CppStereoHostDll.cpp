@@ -111,6 +111,7 @@ struct MockNativeCamera {
 constexpr uint32_t kStripCoreStereo = 1u << 0;
 constexpr uint32_t kStripRtInternalCreate = 1u << 1;
 constexpr uint32_t kDestroyCameraOnFirstRender = 1u << 2;
+constexpr uint32_t kNoPrimaryCamera = 1u << 3;
 
 MockDomain g_domain{1};
 MockImage g_coreImage{"UnityEngine.CoreModule.dll"};
@@ -219,13 +220,16 @@ void* WrapObjectReturn(MockManagedObject* obj) noexcept {
 
 // --- Icalls ---
 MockIl2CppString* Icall_ApplicationGetUnityVersion() { return &g_unityVersionStr; }
-int32_t Icall_GetAllCamerasCount() { return 1; }
+int32_t Icall_GetAllCamerasCount() { return (g_flags & kNoPrimaryCamera) ? 0 : 1; }
 int32_t Icall_GetAllCamerasImpl(MockCameraArray* arr) {
-    if (!arr || arr->maxLength < 1u) return 0;
+    if ((g_flags & kNoPrimaryCamera) || !arr || arr->maxLength < 1u) return 0;
     arr->items[0] = &g_mainCamObj;
     return 1;
 }
-void* Icall_CameraGetMain() { return g_mainCamObj.cachedPtr ? WrapObjectReturn(&g_mainCamObj) : nullptr; }
+void* Icall_CameraGetMain() {
+    if (g_flags & kNoPrimaryCamera) return nullptr;
+    return g_mainCamObj.cachedPtr ? WrapObjectReturn(&g_mainCamObj) : nullptr;
+}
 uint8_t Icall_BehaviourGetIsActiveAndEnabled(void* s) { auto* c = Unwrap<MockNativeCamera>(s); return c ? c->activeAndEnabled : 0u; }
 float Icall_CameraGetDepth(void* s) { auto* c = Unwrap<MockNativeCamera>(s); return c ? c->depth : 0.0f; }
 uint8_t Icall_CameraGetOrthographic(void* s) { auto* c = Unwrap<MockNativeCamera>(s); return c ? c->orthographic : 0u; }

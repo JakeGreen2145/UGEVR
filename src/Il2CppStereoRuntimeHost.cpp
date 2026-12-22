@@ -172,7 +172,20 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
         return outSubmission->status;
     }
 
-    // 2. Acquire or reuse Left/Right stereo RenderTexture pair.
+    // 2. Refuse same-size reuse while the current eye pair still has an active GPU lease so
+    // the next render can never overwrite textures a downstream GPU consumer is still reading.
+    // (A descriptor change to a different size/format is allowed and quarantines the old pair.)
+    if (eyePool_.HasActivePair() &&
+        eyePool_.ActiveLeaseCount() > 0u &&
+        eyePool_.ActiveDesc() == frameDesc.eyeTextureDesc) {
+        ++diagnostics_.rejectedWhilePairLeased;
+        ++diagnostics_.framesFailed;
+        RefreshPoolDiagnostics();
+        outSubmission->status = Il2CppStereoHostStatus::InFlightLeaseActive;
+        return outSubmission->status;
+    }
+
+    // 3. Acquire or reuse Left/Right stereo RenderTexture pair.
     Il2CppEyeTexturePair pair{};
     const Il2CppEyeTexturePoolStatus poolStatus = eyePool_.AcquirePair(frameDesc.eyeTextureDesc, &pair);
     outSubmission->poolStatus = poolStatus;
@@ -219,14 +232,37 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
     const Il2CppStereoCoordinatorStatus coordStatus = coordinator_.ExecuteFrame(coordReq, &coordReport);
     outSubmission->coordinatorReport = coordReport;
 
-    // 5. Automatic lease release on coordinator failure so failed frames NEVER leak a pool lease.
+    // 5. Lease custody on coordinator failure:
+    //    - If NEITHER eye rendered, zero GPU work was queued against these textures -> auto-release lease.
+    //    - If EITHER eye already rendered, GPU work may be in flight against these textures -> RETAIN lease
+    //      and return `leaseToken` with `leaseRetained = true` so caller must call RetireFrameLease().
     if (coordStatus != Il2CppStereoCoordinatorStatus::Ok || !coordReport.BothEyesRendered()) {
-        (void)eyePool_.ReleaseLease(leaseToken);
-        ++diagnostics_.autoReleasedFailedLeases;
         ++diagnostics_.framesFailed;
+        const bool anyEyeRendered = coordReport.leftEye.rendered || coordReport.rightEye.rendered;
+        if (!anyEyeRendered) {
+            (void)eyePool_.ReleaseLease(leaseToken);
+            ++diagnostics_.autoReleasedFailedLeases;
+            outSubmission->leaseToken = 0ull;
+            outSubmission->hasValidLease = false;
+            outSubmission->leaseRetained = false;
+        } else {
+            ++diagnostics_.retainedPartialFailureLeases;
+            outSubmission->leaseToken = leaseToken;
+            outSubmission->textureGeneration = pair.generation;
+            outSubmission->hasValidLease = true;
+            outSubmission->leaseRetained = true;
+            outSubmission->reallocatedTextures = pair.reallocatedThisCall;
+            outSubmission->leftNativeTexturePtr = pair.left.nativeTexturePtr;
+            outSubmission->rightNativeTexturePtr = pair.right.nativeTexturePtr;
+            outSubmission->leftNativeDepthBufferPtr = pair.left.nativeDepthBufferPtr;
+            outSubmission->rightNativeDepthBufferPtr = pair.right.nativeDepthBufferPtr;
+            outSubmission->width = pair.left.width;
+            outSubmission->height = pair.left.height;
+            outSubmission->graphicsFormat = pair.left.graphicsFormat;
+            outSubmission->antiAliasing = pair.left.antiAliasing;
+            outSubmission->srgb = pair.left.srgb;
+        }
         RefreshPoolDiagnostics();
-        outSubmission->leaseToken = 0ull;
-        outSubmission->hasValidLease = false;
         outSubmission->status = (coordStatus != Il2CppStereoCoordinatorStatus::Ok)
             ? MapCoordinatorStatus(coordStatus)
             : Il2CppStereoHostStatus::RenderFailed;
@@ -239,6 +275,7 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
     outSubmission->leaseToken = leaseToken;
     outSubmission->textureGeneration = pair.generation;
     outSubmission->hasValidLease = true;
+    outSubmission->leaseRetained = true;
     outSubmission->reallocatedTextures = pair.reallocatedThisCall;
     outSubmission->leftNativeTexturePtr = pair.left.nativeTexturePtr;
     outSubmission->rightNativeTexturePtr = pair.right.nativeTexturePtr;

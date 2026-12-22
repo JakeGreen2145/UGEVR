@@ -51,6 +51,7 @@ struct Il2CppStereoSubmission {
     uint64_t leaseToken = 0ull;
     uint32_t textureGeneration = 0u;
     bool hasValidLease = false;
+    bool leaseRetained = false;
     bool reallocatedTextures = false;
     void* leftNativeTexturePtr = nullptr;
     void* rightNativeTexturePtr = nullptr;
@@ -77,6 +78,8 @@ struct Il2CppStereoRuntimeHostDiagnostics {
     uint64_t framesSucceeded = 0ull;
     uint64_t framesFailed = 0ull;
     uint64_t autoReleasedFailedLeases = 0ull;
+    uint64_t retainedPartialFailureLeases = 0ull;
+    uint64_t rejectedWhilePairLeased = 0ull;
     uint64_t retiredLeases = 0ull;
     uint64_t rejectedWhileShuttingDown = 0ull;
 };
@@ -88,16 +91,22 @@ struct Il2CppStereoRuntimeHostDiagnostics {
 //
 // Lease & Shutdown Contract:
 //   - Every successful `RenderStereoFrame()` returns raw Left/Right GPU texture
-//     pointers paired with a unique non-zero `leaseToken`. Callers MUST invoke
-//     `RetireFrameLease(leaseToken)` once downstream GPU submission finishes
-//     using those textures.
-//   - On any coordinator failure, the host automatically releases the acquired
-//     lease before returning so failed frames never leak a pool lease.
+//     pointers paired with a unique non-zero `leaseToken` (`hasValidLease = true`,
+//     `leaseRetained = true`). Callers MUST invoke `RetireFrameLease(leaseToken)`
+//     once downstream GPU submission finishes using those textures.
+//   - Same-size `RenderStereoFrame()` calls are refused with `InFlightLeaseActive`
+//     whenever the current eye pair still has an outstanding lease so a subsequent
+//     frame can never overwrite textures that a downstream GPU consumer is still reading.
+//     (Resizing to a different `eyeTextureDesc` quarantines the old leased pair and
+//     allocates a distinct non-leased pair.)
+//   - On coordinator failure BEFORE either eye renders (`!leftEye.rendered && !rightEye.rendered`),
+//     the host automatically releases the acquired lease (`leaseToken = 0`, `leaseRetained = false`).
+//     On partial render failure AFTER at least one eye already rendered and queued GPU work,
+//     the host RETAINS the lease (`leaseRetained = true`, non-zero `leaseToken`) so the
+//     caller MUST still invoke `RetireFrameLease(leaseToken)` after GPU work completes.
 //   - `Shutdown()` immediately quiesces new `RenderStereoFrame()` calls
 //     (returning `ShuttingDown`), releases any unleased active eye pair, and
 //     returns `InFlightLeaseActive` while any GPU lease remains unretired.
-//     Once all leases are retired via `RetireFrameLease()`, a subsequent
-//     `Shutdown()` (or destructor) completes teardown cleanly.
 class Il2CppStereoRuntimeHost final {
 public:
     Il2CppStereoRuntimeHost() = default;

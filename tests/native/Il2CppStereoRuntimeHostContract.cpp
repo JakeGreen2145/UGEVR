@@ -37,6 +37,7 @@ using namespace ugevr::il2cpp;
 constexpr uint32_t kStripCoreStereo = 1u << 0;
 constexpr uint32_t kStripRtInternalCreate = 1u << 1;
 constexpr uint32_t kDestroyCameraOnFirstRender = 1u << 2;
+constexpr uint32_t kNoPrimaryCamera = 1u << 3;
 
 struct MockApi {
     void (*resetAll)(uint32_t) = nullptr;
@@ -190,6 +191,21 @@ int RunAbiSuite(const char* dllName, bool isUnity6000) {
             suiteRc = 14; goto cleanup;
         }
 
+        // Same-size second frame while frame 1's lease is STILL open MUST fail closed with InFlightLeaseActive
+        // so leased GPU textures are NEVER overwritten while a consumer is still reading them!
+        {
+            const uint32_t rendersBeforeBusy = mock.renderCalls();
+            Il2CppStereoSubmission busySub{};
+            if (host.RenderStereoFrame(desc2k, &busySub) != Il2CppStereoHostStatus::InFlightLeaseActive) {
+                suiteRc = 14; goto cleanup;
+            }
+            if (busySub.hasValidLease || busySub.leaseRetained || busySub.leaseToken != 0ull ||
+                mock.renderCalls() != rendersBeforeBusy ||
+                host.Diagnostics().rejectedWhilePairLeased != 1u) {
+                suiteRc = 14; goto cleanup;
+            }
+        }
+
         // Retire frame 1 lease (and reject duplicate retirement).
         if (host.RetireFrameLease(sub1.leaseToken) != Il2CppStereoHostStatus::Ok) { suiteRc = 15; goto cleanup; }
         if (host.RetireFrameLease(sub1.leaseToken) != Il2CppStereoHostStatus::InvalidArgument) { suiteRc = 16; goto cleanup; }
@@ -273,26 +289,54 @@ int RunAbiSuite(const char* dllName, bool isUnity6000) {
             suiteRc = 40; goto cleanup;
         }
 
-        // --- 5. Automatic lease release on coordinator failure (camera destroyed mid-frame) ---
+        // --- 5a. Pre-render coordinator failure (NoPrimaryCamera: NEITHER eye rendered) auto-releases lease ---
+        mock.resetAll(kNoPrimaryCamera);
+        if (host.Initialize(api, bridge) != Il2CppStereoHostStatus::Ok) { suiteRc = 41; goto cleanup; }
+        {
+            Il2CppStereoSubmission noCamSub{};
+            if (host.RenderStereoFrame(desc2k, &noCamSub) != Il2CppStereoHostStatus::NoPrimaryCamera) {
+                suiteRc = 42; goto cleanup;
+            }
+            if (noCamSub.hasValidLease || noCamSub.leaseRetained || noCamSub.leaseToken != 0ull ||
+                noCamSub.coordinatorReport.leftEye.rendered || noCamSub.coordinatorReport.rightEye.rendered) {
+                suiteRc = 43; goto cleanup;
+            }
+            if (host.HasOutstandingLeases() || host.Diagnostics().autoReleasedFailedLeases != 1u) {
+                suiteRc = 44; goto cleanup;
+            }
+            if (host.Shutdown() != Il2CppStereoHostStatus::Ok ||
+                mock.liveGpuResources() != 0u || mock.liveNativeRts() != 0u || mock.rtGcHandles() != 0u) {
+                suiteRc = 44; goto cleanup;
+            }
+        }
+
+        // --- 5b. Partial render failure (Left eye rendered, camera destroyed before Right eye) RETAINS GPU lease ---
         mock.resetAll(kDestroyCameraOnFirstRender);
         if (host.Initialize(api, bridge) != Il2CppStereoHostStatus::Ok) { suiteRc = 45; goto cleanup; }
         Il2CppStereoSubmission failedSub{};
         if (host.RenderStereoFrame(desc2k, &failedSub) != Il2CppStereoHostStatus::DestroyedObject) {
             suiteRc = 46; goto cleanup;
         }
-        if (failedSub.hasValidLease || failedSub.leaseToken != 0ull ||
-            failedSub.leftNativeTexturePtr != nullptr || failedSub.rightNativeTexturePtr != nullptr ||
+        if (!failedSub.hasValidLease || !failedSub.leaseRetained || failedSub.leaseToken == 0ull ||
+            !failedSub.coordinatorReport.leftEye.rendered || failedSub.coordinatorReport.rightEye.rendered ||
             !failedSub.coordinatorReport.cameraDestroyedMidFrame) {
             suiteRc = 47; goto cleanup;
         }
-        if (host.HasOutstandingLeases() || host.Diagnostics().autoReleasedFailedLeases != 1u ||
-            mock.deadIcallCount() != 0u) {
+        if (!host.HasOutstandingLeases() || host.Diagnostics().retainedPartialFailureLeases != 1u ||
+            host.Diagnostics().autoReleasedFailedLeases != 0u || mock.deadIcallCount() != 0u) {
             suiteRc = 48; goto cleanup;
         }
-        // Because lease was auto-released on failure, Shutdown() succeeds immediately with zero leaks!
+        // Shutdown MUST refuse premature teardown while left-eye GPU work is still unretired!
+        if (host.Shutdown() != Il2CppStereoHostStatus::InFlightLeaseActive ||
+            mock.releaseCalls() != 0u || mock.destroyImmediateCalls() != 0u ||
+            mock.liveGpuResources() != 2u || mock.rtGcHandles() != 2u) {
+            suiteRc = 49; goto cleanup;
+        }
+        // Once caller retires the retained lease token, textures release deterministically and Shutdown succeeds!
+        if (host.RetireFrameLease(failedSub.leaseToken) != Il2CppStereoHostStatus::Ok) { suiteRc = 50; goto cleanup; }
         if (host.Shutdown() != Il2CppStereoHostStatus::Ok ||
             mock.liveGpuResources() != 0u || mock.liveNativeRts() != 0u || mock.rtGcHandles() != 0u) {
-            suiteRc = 49; goto cleanup;
+            suiteRc = 51; goto cleanup;
         }
 
         // --- 6. Stripped icalls fail closed during Initialize() ---
