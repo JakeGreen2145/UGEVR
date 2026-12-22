@@ -12,6 +12,9 @@ namespace Ugevr.Il2CppCanvasInputTests
         const uint kRejectRestoreRenderMode = 1u << 1;
 
         static Il2CppCanvasInputClient s_activeCallbackClient;
+        static Il2CppCanvasInputSessionAdapter s_activeCallbackSession;
+        static bool s_sessionCallbackSawBusy;
+        static bool s_sessionCallbackTriggerDispose;
         static bool s_callbackInvoked;
         static bool s_callbackSawBusyDiag;
         static bool s_callbackSawBusyShutdown;
@@ -68,6 +71,25 @@ namespace Ugevr.Il2CppCanvasInputTests
                 }
                 client.Dispose();
                 s_releaseDiagAfterDispose.Set();
+            }
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        static void SessionReentrancyNativeCallback()
+        {
+            s_callbackInvoked = true;
+            Il2CppCanvasInputSessionAdapter session = s_activeCallbackSession;
+            if (session == null) return;
+
+            bool b1 = session.ReadDiagnostics(out _) == UgevrIl2CppCIStatus.Busy;
+            bool b2 = session.Shutdown() == UgevrIl2CppCIStatus.Busy;
+            bool b3 = session.GetKeyInt(32, out _) == UgevrIl2CppCIStatus.Busy;
+            bool b4 = session.RestoreAllCanvases(out _) == UgevrIl2CppCIStatus.Busy;
+            s_sessionCallbackSawBusy = b1 && b2 && b3 && b4;
+
+            if (s_sessionCallbackTriggerDispose)
+            {
+                session.Dispose();
             }
         }
 
@@ -317,6 +339,154 @@ namespace Ugevr.Il2CppCanvasInputTests
             }
         }
 
+        static void RunSessionAdapterSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
+        {
+            string label = isUnity6000 ? "Session_Unity6000" : "Session_Direct2018To2023";
+            using var mock = new MockDll(mockDllPath);
+            IntPtr marshalFn = isUnity6000 ? mock.MarshalNativeToManaged : IntPtr.Zero;
+
+            // 1. Canvas adaptation + scene transition restore + input polling + wrong-thread guard + 1,000-frame 0 B allocs.
+            mock.ResetAll(0u);
+            using (var session = new Il2CppCanvasInputSessionAdapter(runtimeDllPath))
+            {
+                Require(session.Initialize(mock.Handle, marshalFn) == UgevrIl2CppCIStatus.Ok, $"{label}: Initialize failed");
+
+                // Reject NaN / negative plane distance fail-closed
+                Require(session.AdaptOverlayCanvas(mock.OverlayHud(), mock.UiCam(), float.NaN) == UgevrIl2CppCIStatus.InvalidValue,
+                    $"{label}: NaN planeDistance must fail closed");
+                Require(session.AdaptOverlayCanvas(mock.OverlayHud(), mock.UiCam(), -1.0f) == UgevrIl2CppCIStatus.InvalidValue,
+                    $"{label}: negative planeDistance must fail closed");
+
+                // Adapt two overlay canvases and restore cleanly on scene transition
+                Require(session.AdaptOverlayCanvas(mock.OverlayHud(), mock.UiCam(), 2.5f) == UgevrIl2CppCIStatus.Ok,
+                    $"{label}: AdaptOverlayCanvas HUD failed");
+                Require(session.AdaptOverlayCanvas(mock.OverlayWithCam(), mock.UiCam(), 3.0f) == UgevrIl2CppCIStatus.Ok,
+                    $"{label}: AdaptOverlayCanvas Menu failed");
+                Require(session.ReadDiagnostics(out Il2CppCanvasInputSessionDiagnostics diag) == UgevrIl2CppCIStatus.Ok &&
+                        diag.AdaptedCanvasCount == 2u && diag.CanvasAdaptations == 2ul,
+                    $"{label}: expected 2 adapted canvases");
+
+                Require(session.OnSceneTransition(out UgevrIl2CppCIRestoreSummaryNative sceneSum) == UgevrIl2CppCIStatus.Ok &&
+                        sceneSum.RestoredCount == 2u && mock.ActiveGcHandles() == 0u,
+                    $"{label}: OnSceneTransition restore failed");
+                Require(session.ReadDiagnostics(out diag) == UgevrIl2CppCIStatus.Ok &&
+                        diag.AdaptedCanvasCount == 0u && diag.SceneTransitionRestores == 1ul && diag.CanvasRestorations == 2ul,
+                    $"{label}: unexpected post-scene-transition diagnostics");
+
+                // Wrong-thread refusal on Canvas/Input/Shutdown while concurrent ReadDiagnostics succeeds
+                int wtRc = 0;
+                var worker = new Thread(() =>
+                {
+                    if (session.InspectCanvas(mock.OverlayHud(), out _) != UgevrIl2CppCIStatus.WrongThread) { wtRc = 1; return; }
+                    if (session.AdaptOverlayCanvas(mock.OverlayHud(), mock.UiCam(), 1.0f) != UgevrIl2CppCIStatus.WrongThread) { wtRc = 2; return; }
+                    if (session.RestoreAllCanvases(out _) != UgevrIl2CppCIStatus.WrongThread) { wtRc = 3; return; }
+                    if (session.GetAxisRaw("Horizontal", out _) != UgevrIl2CppCIStatus.WrongThread) { wtRc = 4; return; }
+                    if (session.GetKeyInt(32, out _) != UgevrIl2CppCIStatus.WrongThread) { wtRc = 5; return; }
+                    if (session.GetMouseButton(0, out _) != UgevrIl2CppCIStatus.WrongThread) { wtRc = 6; return; }
+                    if (session.GetMousePosition(out _) != UgevrIl2CppCIStatus.WrongThread) { wtRc = 7; return; }
+                    if (session.ResetInputAxes() != UgevrIl2CppCIStatus.WrongThread) { wtRc = 8; return; }
+                    if (session.Shutdown() != UgevrIl2CppCIStatus.WrongThread) { wtRc = 9; return; }
+                    if (session.ReadDiagnostics(out Il2CppCanvasInputSessionDiagnostics wd) != UgevrIl2CppCIStatus.Ok ||
+                        !wd.Initialized || !wd.HasNativeDiagnostics) { wtRc = 10; return; }
+                });
+                worker.Start();
+                Require(worker.Join(TimeSpan.FromSeconds(5)) && wtRc == 0, $"{label}: wrong-thread guard failed (rc={wtRc})");
+
+                // 1,000-frame steady-state 0 B managed allocation check
+                for (int w = 0; w < 2; w++)
+                {
+                    Require(session.InspectCanvas(mock.OverlayHud(), out _) == UgevrIl2CppCIStatus.Ok, $"{label}: warmup inspect failed");
+                    Require(session.GetAxisRaw("Horizontal", out _) == UgevrIl2CppCIStatus.Ok, $"{label}: warmup axis failed");
+                    Require(session.GetKeyInt(32, out _) == UgevrIl2CppCIStatus.Ok, $"{label}: warmup key failed");
+                    Require(session.GetMouseButton(0, out _) == UgevrIl2CppCIStatus.Ok, $"{label}: warmup btn failed");
+                    Require(session.GetMousePosition(out _) == UgevrIl2CppCIStatus.Ok, $"{label}: warmup pos failed");
+                    Require(session.ReadDiagnostics(out _) == UgevrIl2CppCIStatus.Ok, $"{label}: warmup diag failed");
+                }
+
+                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+                for (int f = 0; f < 1000; f++)
+                {
+                    if (session.InspectCanvas(mock.OverlayHud(), out _) != UgevrIl2CppCIStatus.Ok ||
+                        session.GetAxisRaw("Horizontal", out _) != UgevrIl2CppCIStatus.Ok ||
+                        session.GetKeyInt(32, out _) != UgevrIl2CppCIStatus.Ok ||
+                        session.GetMouseButton(0, out _) != UgevrIl2CppCIStatus.Ok ||
+                        session.GetMousePosition(out _) != UgevrIl2CppCIStatus.Ok ||
+                        session.ReadDiagnostics(out _) != UgevrIl2CppCIStatus.Ok)
+                    {
+                        throw new InvalidOperationException($"{label}: 1000-frame steady-state failed at {f}");
+                    }
+                }
+                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+                Require(allocDelta == 0L, $"{label}: 1000-frame steady-state allocated {allocDelta} bytes (expected 0)");
+
+                Require(session.ResetInputAxes() == UgevrIl2CppCIStatus.Ok && mock.ResetAxesCalls() == 1u,
+                    $"{label}: ResetInputAxes failed");
+                Require(session.Shutdown() == UgevrIl2CppCIStatus.Ok && mock.ActiveGcHandles() == 0u,
+                    $"{label}: clean Shutdown failed");
+
+                session.Dispose();
+                Require(session.IsDisposed && !session.RetainedNativeLibraryOnDispose,
+                    $"{label}: clean session Dispose must release native DLL");
+            }
+
+            // 2. Deferred Dispose() after rejected restore: same adapter recovers cleanly with 0 leaked GC handles.
+            mock.ResetAll(0u);
+            {
+                var session = new Il2CppCanvasInputSessionAdapter(runtimeDllPath);
+                Require(session.Initialize(mock.Handle, marshalFn) == UgevrIl2CppCIStatus.Ok, $"{label}: deferred init failed");
+                Require(session.AdaptOverlayCanvas(mock.OverlayWithCam(), mock.UiCam(), 2.0f) == UgevrIl2CppCIStatus.Ok,
+                    $"{label}: adapt MenuCanvas failed");
+
+                mock.SetFlags(kRejectRestoreRenderMode);
+                session.Dispose();
+                Require(!session.IsDisposed && session.IsDisposePending && session.IsDraining && session.RetainedNativeLibraryOnDispose,
+                    $"{label}: rejected restore during Dispose must defer disposal and retain DLL");
+                Require(session.AdaptOverlayCanvas(mock.OverlayHud(), mock.UiCam(), 1.0f) == UgevrIl2CppCIStatus.ShuttingDown,
+                    $"{label}: new adaptations while disposePending must return ShuttingDown");
+                Require(session.GetAxisRaw("Horizontal", out _) == UgevrIl2CppCIStatus.ShuttingDown,
+                    $"{label}: input reads while disposePending must return ShuttingDown");
+                Require(mock.ActiveGcHandles() > 0u, $"{label}: GC handles freed prematurely while restore pending");
+
+                mock.SetFlags(0u);
+                Require(session.RestoreAllCanvases(out UgevrIl2CppCIRestoreSummaryNative sum) == UgevrIl2CppCIStatus.Ok &&
+                        sum.RestoredCount == 1u, $"{label}: same-adapter RestoreAllCanvases retry failed");
+                Require(session.Shutdown() == UgevrIl2CppCIStatus.Ok && mock.ActiveGcHandles() == 0u,
+                    $"{label}: same-adapter Shutdown retry failed");
+                Require(session.IsDisposed && !session.RetainedNativeLibraryOnDispose,
+                    $"{label}: same-adapter Shutdown after deferred Dispose must finalize disposal and release DLL");
+            }
+
+            // 3. Reentrant callback Busy + callback-triggered Dispose() deferred until same-adapter Shutdown().
+            mock.ResetAll(0u);
+            {
+                var session = new Il2CppCanvasInputSessionAdapter(runtimeDllPath);
+                Require(session.Initialize(mock.Handle, marshalFn) == UgevrIl2CppCIStatus.Ok, $"{label}: callback init failed");
+
+                s_activeCallbackSession = session;
+                s_callbackInvoked = false;
+                s_sessionCallbackSawBusy = false;
+                s_sessionCallbackTriggerDispose = true;
+
+                mock.SetReentrancyHook((IntPtr)(delegate* unmanaged[Cdecl]<void>)&SessionReentrancyNativeCallback);
+                UgevrIl2CppCIStatus axisSt = session.GetAxisRaw("Horizontal", out float val);
+                mock.SetReentrancyHook(IntPtr.Zero);
+                s_activeCallbackSession = null;
+                s_sessionCallbackTriggerDispose = false;
+
+                Require(axisSt == UgevrIl2CppCIStatus.Ok && MathF.Abs(val - 0.6f) < 1e-4f &&
+                        s_callbackInvoked && s_sessionCallbackSawBusy,
+                    $"{label}: callback reentrancy Busy checks failed");
+                Require(!session.IsDisposed && session.IsDisposePending && session.IsDraining && session.RetainedNativeLibraryOnDispose,
+                    $"{label}: callback Dispose must defer final disposal without deadlock");
+                Require(session.GetAxisRaw("Horizontal", out _) == UgevrIl2CppCIStatus.ShuttingDown,
+                    $"{label}: new input calls after callback Dispose must return ShuttingDown");
+                Require(session.Shutdown() == UgevrIl2CppCIStatus.Ok && mock.ActiveGcHandles() == 0u,
+                    $"{label}: same-adapter Shutdown after callback Dispose failed");
+                Require(session.IsDisposed && !session.RetainedNativeLibraryOnDispose,
+                    $"{label}: same-adapter Shutdown after callback Dispose must finalize disposal cleanly");
+            }
+        }
+
         static int Main(string[] args)
         {
             if (args.Length != 3)
@@ -333,8 +503,10 @@ namespace Ugevr.Il2CppCanvasInputTests
 
             RunAbiSuite(args[0], args[1], isUnity6000: false);
             RunAbiSuite(args[0], args[2], isUnity6000: true);
+            RunSessionAdapterSuite(args[0], args[1], isUnity6000: false);
+            RunSessionAdapterSuite(args[0], args[2], isUnity6000: true);
 
-            Console.WriteLine("Il2CppCanvasInputClient live C#->C++ P/Invoke tests passed (Direct 2018-2023 + Unity 6000 _Injected, 1000-frame 0 B alloc)");
+            Console.WriteLine("Il2CppCanvasInputClient + Il2CppCanvasInputSessionAdapter live C#->C++ P/Invoke tests passed (Direct 2018-2023 + Unity 6000 _Injected, 1000-frame 0 B alloc)");
             return 0;
         }
     }
