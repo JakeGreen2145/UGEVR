@@ -67,15 +67,16 @@ public:
         const OpenXrDepthCoordinatorConfig& config) noexcept;
 
     [[nodiscard]] bool Active() const noexcept { return active_; }
+    [[nodiscard]] bool Draining() const noexcept { return draining_; }
     [[nodiscard]] bool DepthActive() const noexcept { return depthActive_; }
     [[nodiscard]] bool SpaceWarpActive() const noexcept { return spaceWarpActive_; }
 
-    // Non-null ONLY when active on the corresponding graphics API.
+    // Non-null ONLY when active (not draining) on the corresponding graphics API.
     [[nodiscard]] ugevr::d3d11::D3D11DepthMotionSubmitBridge* D3D11Bridge() noexcept {
-        return d3d11Bridge_.get();
+        return (active_ && !draining_) ? d3d11Bridge_.get() : nullptr;
     }
     [[nodiscard]] ugevr::d3d12::D3D12DepthMotionSubmitBridge* D3D12Bridge() noexcept {
-        return d3d12Bridge_.get();
+        return (active_ && !draining_) ? d3d12Bridge_.get() : nullptr;
     }
 
     // Emits verified XR_KHR_composition_layer_depth and optional XR_FB_space_warp
@@ -98,6 +99,7 @@ private:
     ugevr::depth::GraphicsApi backend_ = ugevr::depth::GraphicsApi::Unknown;
     OpenXrDepthCoordinatorConfig config_{};
     bool active_ = false;
+    bool draining_ = false;
     bool depthActive_ = false;
     bool spaceWarpActive_ = false;
 

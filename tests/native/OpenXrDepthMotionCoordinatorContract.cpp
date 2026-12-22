@@ -314,6 +314,54 @@ int main() {
         WaitQueueIdle12(queue12.Get(), fence.Get(), fenceVal);
         Check(coord.Shutdown(queue12.Get(), 5000) && !coord.Active() && coord.D3D12Bridge() == nullptr,
               "D3D12 coordinator clean proven shutdown");
+
+        // 4b. Failed-drain-then-successful-retry regression: wrong queue or timeout
+        //     quiesces the coordinator without destroying the bridge or losing pending-work diagnostics,
+        //     then a subsequent retry on the submitting queue succeeds and releases cleanly.
+        Check(coord.InitializeD3D12(dev12.Get(), cfg), "Re-initialize D3D12 for retry drain test");
+        bridge = coord.D3D12Bridge();
+        Check(SUCCEEDED(alloc->Reset()), "alloc->Reset retry");
+        Check(SUCCEEDED(cmd->Reset(alloc.Get(), nullptr)), "cmd->Reset retry");
+        const uint64_t retryCapFence = fenceVal + 1;
+        record12(0, lDepth.Get(), lDsv);
+        record12(1, rDepth.Get(), rDsv);
+        Check(SUCCEEDED(cmd->Close()), "cmd->Close retry");
+
+        // Gate queue12 behind an unsignaled fence so the copy remains in flight.
+        ComPtr<ID3D12Fence> gateFence;
+        Check(SUCCEEDED(dev12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gateFence))), "Create gateFence");
+        Check(SUCCEEDED(queue12->Wait(gateFence.Get(), 1)), "Queue12->Wait(gateFence, 1)");
+        queue12->ExecuteCommandLists(1, lists);
+        fenceVal = retryCapFence;
+        Check(SUCCEEDED(queue12->Signal(fence.Get(), fenceVal)), "Signal retryCapFence");
+
+        Frame f2{1, 1, 2000000};
+        Check(bridge->PrepareFrameForSubmit(f2, fakeSession, queue12.Get(), dBind, nullptr, nullptr, fence.Get(), fenceVal),
+              "PrepareFrameForSubmit behind gateFence");
+
+        // Create an unrelated queue and attempt Shutdown() on it -> must fail closed and preserve custody.
+        ComPtr<ID3D12CommandQueue> unrelatedQueue;
+        Check(SUCCEEDED(dev12->CreateCommandQueue(&qd, IID_PPV_ARGS(&unrelatedQueue))), "Create unrelatedQueue");
+        Check(!coord.Shutdown(unrelatedQueue.Get(), 5000), "Shutdown on wrong queue fails closed");
+        Check(!coord.Active() && coord.Draining() && coord.D3D12Bridge() == nullptr,
+              "Failed drain quiesces coordinator (no new work admitted)");
+        const auto drainingDiag = coord.Diagnostics();
+        Check(!drainingDiag.active && drainingDiag.hasUnprovenGpuWork && drainingDiag.inFlightCopyResources > 0,
+              "Failed drain preserves bridge custody and pending-work diagnostics");
+        Check(!coord.InitializeD3D12(dev12.Get(), cfg), "Re-init refused while draining");
+
+        // Timeout on the submitting queue while still gated -> also fails closed and stays retryable.
+        Check(!coord.Shutdown(queue12.Get(), 5), "Shutdown times out while gated");
+        Check(coord.Draining() && coord.Diagnostics().hasUnprovenGpuWork,
+              "Timed-out drain keeps coordinator draining and retryable");
+
+        // Release gateFence -> retry Shutdown() on submitting queue succeeds and clears state!
+        Check(SUCCEEDED(gateFence->Signal(1)), "Signal gateFence");
+        Check(coord.Shutdown(queue12.Get(), 5000), "Retry Shutdown succeeds on submitting queue");
+        const auto afterRetryDiag = coord.Diagnostics();
+        Check(!coord.Active() && !coord.Draining() && !afterRetryDiag.hasUnprovenGpuWork &&
+              afterRetryDiag.inFlightCopyResources == 0,
+              "Successful retry drain clears draining state and releases GPU custody");
     }
 
     // 5. Dynamic C-ABI DLL contract check.

@@ -20,7 +20,7 @@ OpenXrDepthMotionCoordinator::~OpenXrDepthMotionCoordinator() {
 bool OpenXrDepthMotionCoordinator::InitializeD3D11(
     ID3D11Device* device,
     const OpenXrDepthCoordinatorConfig& config) noexcept {
-    if (d3d12Bridge_ && d3d12Bridge_->HasPendingOrQuarantinedWork()) {
+    if (draining_ || (d3d12Bridge_ && d3d12Bridge_->HasPendingOrQuarantinedWork())) {
         return false;
     }
     if (!Shutdown(nullptr, 0)) {
@@ -62,7 +62,7 @@ bool OpenXrDepthMotionCoordinator::InitializeD3D11(
 bool OpenXrDepthMotionCoordinator::InitializeD3D12(
     ID3D12Device* device,
     const OpenXrDepthCoordinatorConfig& config) noexcept {
-    if (d3d12Bridge_ && d3d12Bridge_->HasPendingOrQuarantinedWork()) {
+    if (draining_ || (d3d12Bridge_ && d3d12Bridge_->HasPendingOrQuarantinedWork())) {
         return false;
     }
     if (!Shutdown(nullptr, 0)) {
@@ -141,10 +141,17 @@ bool OpenXrDepthMotionCoordinator::EmitD3D12ProjectionLayers(
 bool OpenXrDepthMotionCoordinator::Shutdown(
     ID3D12CommandQueue* d3d12SubmitQueue,
     uint32_t timeoutMs) noexcept {
-    bool drained = true;
+    active_ = false;
+    depthActive_ = false;
+    spaceWarpActive_ = false;
+
     if (d3d12Bridge_) {
-        if (d3d12Bridge_->HasPendingOrQuarantinedWork()) {
-            drained = d3d12Bridge_->DrainForShutdown(d3d12SubmitQueue, timeoutMs);
+        draining_ = true;
+        if (d3d12Bridge_->HasPendingOrQuarantinedWork() &&
+            !d3d12Bridge_->DrainForShutdown(d3d12SubmitQueue, timeoutMs)) {
+            // Keep d3d12Bridge_ and its GPU custody intact so a subsequent retry
+            // with the submitting queue can prove drain and release cleanly.
+            return false;
         }
         d3d12Bridge_->Reset();
         d3d12Bridge_.reset();
@@ -153,12 +160,10 @@ bool OpenXrDepthMotionCoordinator::Shutdown(
         d3d11Bridge_->Reset();
         d3d11Bridge_.reset();
     }
-    active_ = false;
-    depthActive_ = false;
-    spaceWarpActive_ = false;
+    draining_ = false;
     backend_ = ugevr::depth::GraphicsApi::Unknown;
     config_ = {};
-    return drained;
+    return true;
 }
 
 OpenXrDepthCoordinatorDiagnostics OpenXrDepthMotionCoordinator::Diagnostics() const noexcept {
