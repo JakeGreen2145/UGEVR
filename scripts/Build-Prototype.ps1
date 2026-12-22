@@ -58,4 +58,18 @@ try {
             throw "Expected exactly 14 exports in build\UgevrIl2CppCanvasInput.dll"
         }
     }
+    & $buildTools.Compiler /nologo /LD /EHsc /std:c++17 /W4 /WX /MD /O2 /DUGEVR_IL2CPP_CAMERA_RIG_ABI_EXPORTS 'src\Il2CppRuntimeApi.cpp' 'src\Il2CppCameraRigBridge.cpp' 'src\Il2CppCameraRigAbi.cpp' /Febuild\UgevrIl2CppCameraRig.dll /Fobuild/ /link @linkFlags
+    if ($LASTEXITCODE -ne 0) { throw 'IL2CPP camera rig native build failed' }
+    if (Test-Path -LiteralPath $dumpbin) {
+        $rigExports = (& $dumpbin /NOLOGO /EXPORTS 'build\UgevrIl2CppCameraRig.dll' | Out-String)
+        if ($LASTEXITCODE -ne 0) { throw 'dumpbin /EXPORTS failed for UgevrIl2CppCameraRig.dll' }
+        foreach ($sym in @('UgevrIl2CppRig_GetAbiVersion','UgevrIl2CppRig_Initialize','UgevrIl2CppRig_Shutdown','UgevrIl2CppRig_ReadDiagnostics','UgevrIl2CppRig_ReadWorldPose','UgevrIl2CppRig_ReadLocalPose','UgevrIl2CppRig_WriteWorldPose','UgevrIl2CppRig_WriteLocalPose','UgevrIl2CppRig_RestoreMount','UgevrIl2CppRig_RestoreAll')) {
+            if ($rigExports -notmatch "(?m)\b$([regex]::Escape($sym))\b") {
+                throw "Missing expected export '$sym' in build\UgevrIl2CppCameraRig.dll"
+            }
+        }
+        if ($rigExports -notmatch '10 number of functions') {
+            throw "Expected exactly 10 exports in build\UgevrIl2CppCameraRig.dll"
+        }
+    }
 } finally { $env:INCLUDE=$oldInclude; $env:LIB=$oldLib; Pop-Location }
