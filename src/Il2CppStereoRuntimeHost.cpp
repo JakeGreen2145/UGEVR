@@ -233,13 +233,15 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
     outSubmission->coordinatorReport = coordReport;
 
     // 5. Lease custody on coordinator failure:
-    //    - If NEITHER eye rendered, zero GPU work was queued against these textures -> auto-release lease.
-    //    - If EITHER eye already rendered, GPU work may be in flight against these textures -> RETAIN lease
-    //      and return `leaseToken` with `leaseRetained = true` so caller must call RetireFrameLease().
+    //    - If NEITHER eye attempted Camera::Render(), zero GPU work was queued against these textures -> auto-release lease.
+    //    - If EITHER eye attempted Camera::Render() (even if the first Camera::Render() returned an error after
+    //      queuing GPU work), RETAIN lease and return `leaseToken` with `leaseRetained = true` so caller must call RetireFrameLease().
     if (coordStatus != Il2CppStereoCoordinatorStatus::Ok || !coordReport.BothEyesRendered()) {
         ++diagnostics_.framesFailed;
-        const bool anyEyeRendered = coordReport.leftEye.rendered || coordReport.rightEye.rendered;
-        if (!anyEyeRendered) {
+        const bool anyEyeRenderAttempted =
+            coordReport.leftEye.renderAttempted || coordReport.rightEye.renderAttempted ||
+            coordReport.leftEye.rendered || coordReport.rightEye.rendered;
+        if (!anyEyeRenderAttempted) {
             (void)eyePool_.ReleaseLease(leaseToken);
             ++diagnostics_.autoReleasedFailedLeases;
             outSubmission->leaseToken = 0ull;

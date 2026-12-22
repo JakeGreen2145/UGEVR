@@ -99,11 +99,13 @@ struct Il2CppStereoRuntimeHostDiagnostics {
 //     frame can never overwrite textures that a downstream GPU consumer is still reading.
 //     (Resizing to a different `eyeTextureDesc` quarantines the old leased pair and
 //     allocates a distinct non-leased pair.)
-//   - On coordinator failure BEFORE either eye renders (`!leftEye.rendered && !rightEye.rendered`),
-//     the host automatically releases the acquired lease (`leaseToken = 0`, `leaseRetained = false`).
-//     On partial render failure AFTER at least one eye already rendered and queued GPU work,
-//     the host RETAINS the lease (`leaseRetained = true`, non-zero `leaseToken`) so the
-//     caller MUST still invoke `RetireFrameLease(leaseToken)` after GPU work completes.
+//   - On coordinator failure BEFORE either eye attempts `Camera::Render()`
+//     (`!leftEye.renderAttempted && !rightEye.renderAttempted`), the host automatically
+//     releases the acquired lease (`leaseToken = 0`, `leaseRetained = false`).
+//     If EITHER eye attempted `Camera::Render()` (even if that first `Camera::Render()`
+//     failed after queuing GPU work), the host RETAINS the lease (`leaseRetained = true`,
+//     non-zero `leaseToken`) so the caller MUST invoke `RetireFrameLease(leaseToken)`
+//     after GPU work completes.
 //   - `Shutdown()` immediately quiesces new `RenderStereoFrame()` calls
 //     (returning `ShuttingDown`), releases any unleased active eye pair, and
 //     returns `InFlightLeaseActive` while any GPU lease remains unretired.

@@ -38,6 +38,18 @@ constexpr uint32_t kStripCoreStereo = 1u << 0;
 constexpr uint32_t kStripRtInternalCreate = 1u << 1;
 constexpr uint32_t kDestroyCameraOnFirstRender = 1u << 2;
 constexpr uint32_t kNoPrimaryCamera = 1u << 3;
+constexpr uint32_t kStripCameraRenderOnly = 1u << 4;
+
+struct FailingRenderContext {
+    uint32_t queuedGpuWorkCount = 0u;
+};
+
+Il2CppStatus __cdecl FallbackRenderQueueWorkThenFail(void* user, void*) {
+    if (auto* ctx = static_cast<FailingRenderContext*>(user)) {
+        ++ctx->queuedGpuWorkCount;
+    }
+    return Il2CppBusy;
+}
 
 struct MockApi {
     void (*resetAll)(uint32_t) = nullptr;
@@ -117,13 +129,14 @@ bool BindBridge(
     bool isUnity6000,
     Il2CppRuntimeApi& api,
     const MockApi& mock,
-    ugevr::Il2CppIcallBridge& bridge) {
+    ugevr::Il2CppIcallBridge& bridge,
+    const Il2CppFallbackTable* fallbacks = nullptr) {
     const Il2CppStatus st = isUnity6000
-        ? bridge.BindFromModule(mod, "6000.0.23f1", nullptr,
+        ? bridge.BindFromModule(mod, "6000.0.23f1", fallbacks,
                                 &UnmarshallViaRuntimeApi,
                                 mock.marshalNative,
                                 &api)
-        : bridge.BindFromModule(mod, nullptr, nullptr);
+        : bridge.BindFromModule(mod, nullptr, fallbacks);
     return st == Il2CppOk;
 }
 
@@ -337,6 +350,47 @@ int RunAbiSuite(const char* dllName, bool isUnity6000) {
         if (host.Shutdown() != Il2CppStereoHostStatus::Ok ||
             mock.liveGpuResources() != 0u || mock.liveNativeRts() != 0u || mock.rtGcHandles() != 0u) {
             suiteRc = 51; goto cleanup;
+        }
+
+        // --- 5c. First CameraRender() queues GPU work and then fails (leftEye.renderAttempted == true, rendered == false):
+        //     Host MUST STILL retain GPU lease custody until caller invokes RetireFrameLease(leaseToken)! ---
+        {
+            mock.resetAll(kStripCameraRenderOnly);
+            FailingRenderContext failCtx{};
+            Il2CppFallbackTable fb{};
+            fb.size = sizeof(Il2CppFallbackTable);
+            fb.user = &failCtx;
+            fb.cameraRender = &FallbackRenderQueueWorkThenFail;
+
+            ugevr::Il2CppIcallBridge failRenderBridge;
+            if (!BindBridge(mod, isUnity6000, api, mock, failRenderBridge, &fb)) { suiteRc = 52; goto cleanup; }
+            if (host.Initialize(api, failRenderBridge) != Il2CppStereoHostStatus::Ok) { suiteRc = 52; goto cleanup; }
+
+            Il2CppStereoSubmission firstEyeFailSub{};
+            if (host.RenderStereoFrame(desc2k, &firstEyeFailSub) != Il2CppStereoHostStatus::RenderFailed) {
+                suiteRc = 53; goto cleanup;
+            }
+            if (failCtx.queuedGpuWorkCount != 1u ||
+                !firstEyeFailSub.coordinatorReport.leftEye.renderAttempted ||
+                firstEyeFailSub.coordinatorReport.leftEye.rendered ||
+                firstEyeFailSub.coordinatorReport.rightEye.renderAttempted ||
+                !firstEyeFailSub.hasValidLease || !firstEyeFailSub.leaseRetained ||
+                firstEyeFailSub.leaseToken == 0ull || !host.HasOutstandingLeases()) {
+                suiteRc = 53; goto cleanup;
+            }
+            // Shutdown MUST refuse premature release while the failed first CameraRender()'s GPU work is unretired!
+            if (host.Shutdown() != Il2CppStereoHostStatus::InFlightLeaseActive ||
+                mock.releaseCalls() != 0u || mock.destroyImmediateCalls() != 0u ||
+                mock.liveGpuResources() != 2u || mock.rtGcHandles() != 2u) {
+                suiteRc = 54; goto cleanup;
+            }
+            if (host.RetireFrameLease(firstEyeFailSub.leaseToken) != Il2CppStereoHostStatus::Ok) {
+                suiteRc = 54; goto cleanup;
+            }
+            if (host.Shutdown() != Il2CppStereoHostStatus::Ok ||
+                mock.liveGpuResources() != 0u || mock.liveNativeRts() != 0u || mock.rtGcHandles() != 0u) {
+                suiteRc = 54; goto cleanup;
+            }
         }
 
         // --- 6. Stripped icalls fail closed during Initialize() ---

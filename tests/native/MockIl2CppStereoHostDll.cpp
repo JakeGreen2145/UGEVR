@@ -112,6 +112,7 @@ constexpr uint32_t kStripCoreStereo = 1u << 0;
 constexpr uint32_t kStripRtInternalCreate = 1u << 1;
 constexpr uint32_t kDestroyCameraOnFirstRender = 1u << 2;
 constexpr uint32_t kNoPrimaryCamera = 1u << 3;
+constexpr uint32_t kStripCameraRenderOnly = 1u << 4;
 
 MockDomain g_domain{1};
 MockImage g_coreImage{"UnityEngine.CoreModule.dll"};
@@ -520,7 +521,9 @@ MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
         if (std::strcmp(name, "UnityEngine.Camera::get_projectionMatrix_Injected") == 0) return reinterpret_cast<void*>(&Icall_CameraGetProj);
         if (std::strcmp(name, "UnityEngine.Camera::set_projectionMatrix_Injected") == 0) return reinterpret_cast<void*>(&Icall_CameraSetProj);
         if (matches("UnityEngine.Camera::ResetProjectionMatrix")) return reinterpret_cast<void*>(&Icall_CameraResetProj);
-        if (matches("UnityEngine.Camera::Render")) return reinterpret_cast<void*>(&Icall_CameraRender);
+        if (!(g_flags & kStripCameraRenderOnly) && matches("UnityEngine.Camera::Render")) {
+            return reinterpret_cast<void*>(&Icall_CameraRender);
+        }
     }
     return nullptr;
 }
