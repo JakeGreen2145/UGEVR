@@ -294,6 +294,7 @@ namespace Ugevr
         readonly bool retainTilt;
         readonly RenderTexture left, right;
         Camera eye;
+        Transform eyeTransform;
         GameObject owner;
         long activeSelectionToken;
         RenderTexture drawTarget;
@@ -343,6 +344,7 @@ namespace Ugevr
             if (owner) UnityEngine.Object.Destroy(owner);
             owner = null;
             eye = null;
+            eyeTransform = null;
             return true;
         }
 
@@ -379,8 +381,11 @@ namespace Ugevr
                     throw new ArgumentException("Unrepresentable Unity eye view.");
                 Projection = Matrix4x4.Frustum((float)bounds.Left, (float)bounds.Right,
                     (float)bounds.Bottom, (float)bounds.Top, (float)bounds.Near, (float)bounds.Far);
-                for (int i = 0; i < 16; ++i)
-                    if (!Finite(Projection[i])) throw new ArgumentException("Nonfinite Unity projection.");
+                if (!Finite(Projection.m00) || !Finite(Projection.m01) || !Finite(Projection.m02) || !Finite(Projection.m03) ||
+                    !Finite(Projection.m10) || !Finite(Projection.m11) || !Finite(Projection.m12) || !Finite(Projection.m13) ||
+                    !Finite(Projection.m20) || !Finite(Projection.m21) || !Finite(Projection.m22) || !Finite(Projection.m23) ||
+                    !Finite(Projection.m30) || !Finite(Projection.m31) || !Finite(Projection.m32) || !Finite(Projection.m33))
+                    throw new ArgumentException("Nonfinite Unity projection.");
             }
 
             static bool Finite(float value) { return !Single.IsNaN(value) && !Single.IsInfinity(value); }
@@ -393,8 +398,9 @@ namespace Ugevr
             var leftPtr = left.GetNativeTexturePtr();
             var rightPtr = right.GetNativeTexturePtr();
             if (leftPtr == IntPtr.Zero || rightPtr == IntPtr.Zero || leftPtr == rightPtr) return false;
-            var position = source.transform.position;
-            var rotation = source.transform.rotation;
+            var sourceTransform = source.transform;
+            var position = sourceTransform.position;
+            var rotation = sourceTransform.rotation;
             float near = source.nearClipPlane, far = source.farClipPlane;
             int mask = source.cullingMask;
             var projection = source.projectionMatrix;
@@ -423,6 +429,7 @@ namespace Ugevr
                 owner = new GameObject("UGEVR OpenXR eye");
                 owner.hideFlags = HideFlags.HideAndDontSave;
                 eye = owner.AddComponent<Camera>();
+                eyeTransform = eye.transform;
                 eye.enabled = false;
             }
 
@@ -447,9 +454,12 @@ namespace Ugevr
                 {
                 for (int i = 0; i < 2; ++i)
                 {
-                    if (!Draw(i, i == 0 ? l : r, i == 0 ? left : right, srpPair.Active) ||
-                        !Valid(token, source, p) || !UnityValue.Same(source.transform.position, position) ||
-                        !UnityValue.Same(source.transform.rotation, rotation) || source.nearClipPlane != near ||
+                    bool drawn = i == 0
+                        ? Draw(0, ref l, left, srpPair.Active)
+                        : Draw(1, ref r, right, srpPair.Active);
+                    if (!drawn ||
+                        !Valid(token, source, p) || !UnityValue.Same(sourceTransform.position, position) ||
+                        !UnityValue.Same(sourceTransform.rotation, rotation) || source.nearClipPlane != near ||
                         source.farClipPlane != far || source.cullingMask != mask || source.clearFlags != clear ||
                         !UnityValue.Same(source.projectionMatrix, projection) ||
                         !UnityValue.Same(source.worldToCameraMatrix, worldToCamera)) return false;
@@ -495,11 +505,11 @@ namespace Ugevr
             if (camera == eye) drawObserved = drawObserved == 0 && DrawUnchanged() ? 1 : -1;
         }
 
-        bool Draw(int eyeIndex, View view, RenderTexture target, bool srpPairActive)
+        bool Draw(int eyeIndex, ref View view, RenderTexture target, bool srpPairActive)
         {
             eye.targetTexture = target;
-            eye.transform.position = view.Position;
-            eye.transform.rotation = view.Rotation;
+            eyeTransform.position = view.Position;
+            eyeTransform.rotation = view.Rotation;
             eye.ResetWorldToCameraMatrix();
             eye.projectionMatrix = view.Projection;
             eye.ResetCullingMatrix();
