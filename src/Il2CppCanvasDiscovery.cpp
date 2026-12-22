@@ -119,12 +119,13 @@ void Il2CppCanvasDiscovery::FreeEntryGcHandles(AdaptedCanvasEntry& entry) noexce
 
 Il2CppCanvasDiscovery::~Il2CppCanvasDiscovery() noexcept {
     (void)Reset();
-    for (size_t i = 0u; i < kMaxAdaptedCanvases; ++i) {
+    for (size_t i = 0u; i < adaptedHighWater_; ++i) {
         if (adapted_[i].occupied) {
             FreeEntryGcHandles(adapted_[i]);
             adapted_[i] = {};
         }
     }
+    adaptedHighWater_ = 0u;
 }
 
 Il2CppCanvasStatus Il2CppCanvasDiscovery::Reset() noexcept {
@@ -135,7 +136,7 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::Reset() noexcept {
             return restoreSt;
         }
     } else {
-        for (size_t i = 0u; i < kMaxAdaptedCanvases; ++i) {
+        for (size_t i = 0u; i < adaptedHighWater_; ++i) {
             if (adapted_[i].occupied) {
                 FreeEntryGcHandles(adapted_[i]);
                 adapted_[i] = {};
@@ -149,6 +150,9 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::Reset() noexcept {
     canvasClass_ = nullptr;
     cameraClass_ = nullptr;
     initialized_ = false;
+    hasAnyGetter_ = false;
+    hasStringsCapability_ = false;
+    adaptedHighWater_ = 0u;
     diagnostics_ = {};
     getRenderMode_ = nullptr;
     setRenderMode_ = nullptr;
@@ -210,13 +214,18 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::Initialize(
         "UnityEngine.Canvas::get_isRootCanvas_Injected",
     };
 
+    constexpr size_t kProbeCount = 7u;
+    void* directPtrs[kProbeCount]{};
     uint32_t directHits = 0u;
-    for (const char* name : kDirectProbes) {
-        if (resolver(name) != nullptr) ++directHits;
+    for (size_t i = 0u; i < kProbeCount; ++i) {
+        directPtrs[i] = resolver(kDirectProbes[i]);
+        if (directPtrs[i] != nullptr) ++directHits;
     }
+    void* marshalledPtrs[kProbeCount]{};
     uint32_t marshalledHits = 0u;
-    for (const char* name : kMarshalledProbes) {
-        if (resolver(name) != nullptr) ++marshalledHits;
+    for (size_t i = 0u; i < kProbeCount; ++i) {
+        marshalledPtrs[i] = resolver(kMarshalledProbes[i]);
+        if (marshalledPtrs[i] != nullptr) ++marshalledHits;
     }
 
     if (directHits == 0u && marshalledHits == 0u) {
@@ -231,20 +240,14 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::Initialize(
         ? Il2CppCanvasAbiMode::Marshalled6000
         : Il2CppCanvasAbiMode::Direct2018To2023;
 
-    getRenderMode_ = ResolveSingle<GetInt32Fn>(
-        resolver, marshalled ? "UnityEngine.Canvas::get_renderMode_Injected" : "UnityEngine.Canvas::get_renderMode");
-    setRenderMode_ = ResolveSingle<SetInt32Fn>(
-        resolver, marshalled ? "UnityEngine.Canvas::set_renderMode_Injected" : "UnityEngine.Canvas::set_renderMode");
-    getWorldCamera_ = ResolveSingle<GetPtrFn>(
-        resolver, marshalled ? "UnityEngine.Canvas::get_worldCamera_Injected" : "UnityEngine.Canvas::get_worldCamera");
-    setWorldCamera_ = ResolveSingle<SetPtrFn>(
-        resolver, marshalled ? "UnityEngine.Canvas::set_worldCamera_Injected" : "UnityEngine.Canvas::set_worldCamera");
-    getPlaneDistance_ = ResolveSingle<GetFloatFn>(
-        resolver, marshalled ? "UnityEngine.Canvas::get_planeDistance_Injected" : "UnityEngine.Canvas::get_planeDistance");
-    setPlaneDistance_ = ResolveSingle<SetFloatFn>(
-        resolver, marshalled ? "UnityEngine.Canvas::set_planeDistance_Injected" : "UnityEngine.Canvas::set_planeDistance");
-    getIsRootCanvas_ = ResolveSingle<GetBoolByteFn>(
-        resolver, marshalled ? "UnityEngine.Canvas::get_isRootCanvas_Injected" : "UnityEngine.Canvas::get_isRootCanvas");
+    void* const* selectedPtrs = marshalled ? marshalledPtrs : directPtrs;
+    getRenderMode_ = reinterpret_cast<GetInt32Fn>(selectedPtrs[0]);
+    setRenderMode_ = reinterpret_cast<SetInt32Fn>(selectedPtrs[1]);
+    getWorldCamera_ = reinterpret_cast<GetPtrFn>(selectedPtrs[2]);
+    setWorldCamera_ = reinterpret_cast<SetPtrFn>(selectedPtrs[3]);
+    getPlaneDistance_ = reinterpret_cast<GetFloatFn>(selectedPtrs[4]);
+    setPlaneDistance_ = reinterpret_cast<SetFloatFn>(selectedPtrs[5]);
+    getIsRootCanvas_ = reinterpret_cast<GetBoolByteFn>(selectedPtrs[6]);
     getIsActiveAndEnabled_ = ResolveSingle<GetBoolByteFn>(
         resolver, marshalled ? "UnityEngine.Behaviour::get_isActiveAndEnabled_Injected" : "UnityEngine.Behaviour::get_isActiveAndEnabled");
     getObjectName_ = ResolveSingle<GetStringFn>(
@@ -283,6 +286,11 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::Initialize(
     api_ = &runtimeApi;
     marshalNativeObject_ = marshalNativeObject;
     marshalUser_ = marshalUser;
+    hasAnyGetter_ =
+        getRenderMode_ != nullptr || getWorldCamera_ != nullptr ||
+        getPlaneDistance_ != nullptr || getIsRootCanvas_ != nullptr ||
+        getIsActiveAndEnabled_ != nullptr || getObjectName_ != nullptr;
+    hasStringsCapability_ = HasCapability(runtimeApi.Capabilities(), Il2CppRuntimeCapabilities::Strings);
     initialized_ = true;
     diagnostics_.initialized = true;
     return Il2CppCanvasStatus::Ok;
@@ -334,13 +342,37 @@ void* Il2CppCanvasDiscovery::CallTargetForValidated(Il2CppObject* managedObj, vo
 }
 
 int32_t Il2CppCanvasDiscovery::FindAdaptedIndex(Il2CppObject* canvasObj, void* canvasNativePtr) const noexcept {
-    for (size_t i = 0u; i < kMaxAdaptedCanvases; ++i) {
+    if (diagnostics_.adaptedCanvasCount == 0u) return -1;
+    for (size_t i = 0u; i < adaptedHighWater_; ++i) {
         if (!adapted_[i].occupied) continue;
         if (adapted_[i].canvasObject == canvasObj ||
             (canvasNativePtr != nullptr && adapted_[i].canvasNativePtr == canvasNativePtr)) {
             return static_cast<int32_t>(i);
         }
     }
+    return -1;
+}
+
+int32_t Il2CppCanvasDiscovery::FindAdaptedOrFreeSlot(
+    Il2CppObject* canvasObj,
+    void* canvasNativePtr,
+    int32_t* outFreeIdx) const noexcept {
+    int32_t freeIdx = -1;
+    for (size_t i = 0u; i < adaptedHighWater_; ++i) {
+        if (!adapted_[i].occupied) {
+            if (freeIdx < 0) freeIdx = static_cast<int32_t>(i);
+            continue;
+        }
+        if (adapted_[i].canvasObject == canvasObj ||
+            (canvasNativePtr != nullptr && adapted_[i].canvasNativePtr == canvasNativePtr)) {
+            if (outFreeIdx) *outFreeIdx = freeIdx;
+            return static_cast<int32_t>(i);
+        }
+    }
+    if (freeIdx < 0 && adaptedHighWater_ < kMaxAdaptedCanvases) {
+        freeIdx = static_cast<int32_t>(adaptedHighWater_);
+    }
+    if (outFreeIdx) *outFreeIdx = freeIdx;
     return -1;
 }
 
@@ -351,11 +383,7 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::Inspect(
     *outInfo = {};
     if (!initialized_ || !api_) return Il2CppCanvasStatus::NotInitialized;
 
-    const bool hasAnyGetter =
-        getRenderMode_ != nullptr || getWorldCamera_ != nullptr ||
-        getPlaneDistance_ != nullptr || getIsRootCanvas_ != nullptr ||
-        getIsActiveAndEnabled_ != nullptr || getObjectName_ != nullptr;
-    if (!hasAnyGetter) return Il2CppCanvasStatus::MissingExport;
+    if (!hasAnyGetter_) return Il2CppCanvasStatus::MissingExport;
 
     void* canvasNative = nullptr;
     const Il2CppCanvasStatus valSt = ValidateManagedObject(canvasObject, canvasClass_, &canvasNative);
@@ -409,7 +437,7 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::Inspect(
         outInfo->isActiveAndEnabled = (getIsActiveAndEnabled_(callTarget) != 0u);
         outInfo->hasIsActiveAndEnabled = true;
     }
-    if (getObjectName_ && HasCapability(api_->Capabilities(), Il2CppRuntimeCapabilities::Strings)) {
+    if (getObjectName_ && hasStringsCapability_) {
         Il2CppString* nameStr = getObjectName_(callTarget);
         if (nameStr) {
             const auto& exports = api_->Exports();
@@ -452,8 +480,9 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::ConvertOverlayToCamera(
     void* canvasTarget = CallTargetForValidated(canvasObject, canvasNative);
     void* uiCamTarget = CallTargetForValidated(uiCameraObject, uiCamNative);
 
-    // Check if already adapted: update camera/planeDistance idempotently WITHOUT clobbering saved originals.
-    const int32_t existingIdx = FindAdaptedIndex(canvasObject, canvasNative);
+    // Single-pass lookup: find existing adapted entry or first free tracking slot.
+    int32_t freeIdx = -1;
+    const int32_t existingIdx = FindAdaptedOrFreeSlot(canvasObject, canvasNative, &freeIdx);
     if (existingIdx >= 0) {
         AdaptedCanvasEntry& existing = adapted_[static_cast<size_t>(existingIdx)];
         if (wantPlaneDistance && !existing.modifiedPlaneDistance) {
@@ -487,14 +516,7 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::ConvertOverlayToCamera(
         return Il2CppCanvasStatus::Ok;
     }
 
-    // Find a free tracking slot BEFORE mutating any Unity Canvas state.
-    int32_t freeIdx = -1;
-    for (size_t i = 0u; i < kMaxAdaptedCanvases; ++i) {
-        if (!adapted_[i].occupied) {
-            freeIdx = static_cast<int32_t>(i);
-            break;
-        }
-    }
+    // Require a free tracking slot BEFORE mutating any Unity Canvas state.
     if (freeIdx < 0) {
         return Il2CppCanvasStatus::CapacityReached;
     }
@@ -546,7 +568,11 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::ConvertOverlayToCamera(
     const float origPlaneDistance = wantPlaneDistance ? getPlaneDistance_(canvasTarget) : 0.0f;
 
     // Record restoration intent BEFORE invoking any setter icalls.
-    AdaptedCanvasEntry& entry = adapted_[static_cast<size_t>(freeIdx)];
+    const size_t slotIdx = static_cast<size_t>(freeIdx);
+    if (slotIdx >= adaptedHighWater_) {
+        adaptedHighWater_ = slotIdx + 1u;
+    }
+    AdaptedCanvasEntry& entry = adapted_[slotIdx];
     entry = {};
     entry.occupied = true;
     entry.canvasObject = canvasObject;
@@ -744,8 +770,13 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::RestoreAll(Il2CppCanvasRestoreSummary*
         return Il2CppCanvasStatus::NotInitialized;
     }
 
+    if (diagnostics_.adaptedCanvasCount == 0u) {
+        if (outSummary) *outSummary = summary;
+        return Il2CppCanvasStatus::Ok;
+    }
+
     Il2CppCanvasStatus firstFailure = Il2CppCanvasStatus::Ok;
-    for (size_t i = 0u; i < kMaxAdaptedCanvases; ++i) {
+    for (size_t i = 0u; i < adaptedHighWater_; ++i) {
         if (!adapted_[i].occupied) continue;
         ++summary.attemptedCount;
         bool skippedCanvas = false;

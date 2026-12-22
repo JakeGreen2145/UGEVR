@@ -187,6 +187,7 @@ private:
 
     void* CallTargetForValidated(Il2CppObject* managedObj, void* nativePtr) const noexcept;
     int32_t FindAdaptedIndex(Il2CppObject* canvasObj, void* canvasNativePtr) const noexcept;
+    int32_t FindAdaptedOrFreeSlot(Il2CppObject* canvasObj, void* canvasNativePtr, int32_t* outFreeIdx) const noexcept;
     void FreeEntryGcHandles(AdaptedCanvasEntry& entry) noexcept;
     Il2CppCanvasStatus RestoreEntry(
         AdaptedCanvasEntry& entry,
@@ -199,6 +200,9 @@ private:
     Il2CppClass* canvasClass_ = nullptr;
     Il2CppClass* cameraClass_ = nullptr;
     bool initialized_ = false;
+    bool hasAnyGetter_ = false;
+    bool hasStringsCapability_ = false;
+    size_t adaptedHighWater_ = 0u;
     Il2CppCanvasDiagnostics diagnostics_{};
 
     GetInt32Fn getRenderMode_ = nullptr;
