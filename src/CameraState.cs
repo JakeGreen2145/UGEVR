@@ -75,7 +75,8 @@ namespace Ugevr
                 this.failureEvidence=failureEvidence;
                 guardedLocal=mode==CameraTransformRestoration.GuardedLocal;
                 if(mode!=CameraTransformRestoration.World && diagnostic!=null)diagnostic.SelectLocalMode(guardedLocal?"guarded-local":"local-with-world-fallback");
-                position=camera.transform.position; rotation=camera.transform.rotation;
+                var camTransform=camera.transform;
+                position=camTransform.position; rotation=camTransform.rotation;
                 if(mode!=CameraTransformRestoration.World)
                 {
                     if(pooledLocalRestoration==null) pooledLocalRestoration=new CameraLocalRestoration();

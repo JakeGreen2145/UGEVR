@@ -96,9 +96,12 @@ namespace Ugevr
                 var candidate = components[i];
                 if (candidate == null) continue;
                 var type = candidate.GetType();
-                if (type.FullName != name || type.Module.ModuleVersionId != module) continue;
+                if (type != validatedType)
+                {
+                    if (type.FullName != name || type.Module.ModuleVersionId != module) continue;
+                    CheckShape(type);
+                }
                 if (target != null) throw new InvalidOperationException("Ambiguous single-view script.");
-                CheckShape(type);
                 target = candidate;
             }
             if (target == null) throw new InvalidOperationException("Single-view script or module mismatch on selected camera.");
