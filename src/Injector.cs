@@ -264,6 +264,7 @@ public partial class Injector : BaseUnityPlugin
     HighDefinitionCameraPass highDefinition;
     SrpCoordinatorRuntimeHost srpCoordinator;
     NativeInputRuntimeHost nativeInputHost;
+    OpenVrSixDofPoseAdapter openVrSixDofAdapter;
     D3D12FoveatedVrsRuntimeHost openVrVrsHost;
     ulong submittedPairs;
     readonly SpectatorOutput spectator = new SpectatorOutput();
@@ -332,11 +333,23 @@ public partial class Injector : BaseUnityPlugin
                 msg => Logger.LogInfo(msg),
                 msg => Logger.LogWarning(msg));
         }
+        NativeInputSixDofPoseProvider sixDofProvider = null;
+        openVrSixDofAdapter = null;
+        if (system != null && NativeInputSixDofPoseProvider.IsEnvOptInEnabled())
+        {
+            sixDofProvider = NativeInputSixDofWiring.TryCreateOpenVrProvider(
+                true,
+                system,
+                msg => Logger.LogInfo(msg),
+                msg => Logger.LogWarning(msg),
+                out openVrSixDofAdapter);
+        }
         nativeInputHost = new NativeInputRuntimeHost(
             routing,
             bridge,
             new OpenVrNativeInputControllerSource(),
             hapticsRouter,
+            sixDofProvider,
             msg => Logger.LogInfo(msg),
             msg => Logger.LogWarning(msg));
         nativeInputHost.Start();
@@ -354,10 +367,34 @@ public partial class Injector : BaseUnityPlugin
             msg => Logger.LogWarning(msg));
     }
 
+    void AttachOpenVrSixDofProvider(CVRSystem vrSystem)
+    {
+        if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.SixDofProvider != null) return;
+        if (!NativeInputSixDofPoseProvider.IsEnvOptInEnabled()) return;
+        OpenVrSixDofPoseAdapter adapter;
+        if (NativeInputSixDofWiring.TryAttachOpenVrProvider(
+                nativeInputHost,
+                true,
+                vrSystem,
+                msg => Logger.LogInfo(msg),
+                msg => Logger.LogWarning(msg),
+                out adapter))
+        {
+            openVrSixDofAdapter = adapter;
+        }
+    }
+
     void TickNativeInputHost()
     {
         if (nativeInputHost == null || !nativeInputHost.Active) return;
         bool vrActiveAndFocused = !quitting && active && runtimeReady && !draining && !tracking.Paused && Application.isFocused;
+        if (openVrSixDofAdapter != null && system != null && runtimeReady)
+        {
+            uint leftIndex = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.LeftHand);
+            uint rightIndex = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.RightHand);
+            ulong tsNs = (ulong)(Stopwatch.GetTimestamp() * (1000000000.0 / (double)Stopwatch.Frequency));
+            openVrSixDofAdapter.UpdateFromTrackedPoses(poses, leftIndex, rightIndex, tsNs);
+        }
         NativeInputSixDofFlags sixDof = NativeInputSixDofFlags.None;
         if (panelReader != null && PanelRegistrationEligible() && PanelFresh(InputClock()))
             sixDof |= NativeInputSixDofFlags.UiPointerActive;
@@ -366,6 +403,11 @@ public partial class Injector : BaseUnityPlugin
 
     void ShutdownNativeInputHost(string reason)
     {
+        if (openVrSixDofAdapter != null)
+        {
+            openVrSixDofAdapter.Clear();
+            openVrSixDofAdapter = null;
+        }
         if (nativeInputHost != null)
         {
             NativeInputHapticsWiring.TryShutdownHost(
@@ -990,6 +1032,7 @@ public partial class Injector : BaseUnityPlugin
             session.EyeTarget=size;
             runtimeReady=true;
             AttachOpenVrHapticsRouter(system);
+            AttachOpenVrSixDofProvider(system);
             AcquireBackground();
             Logger.LogInfo("VR_READY resolution="+size.Width+"x"+size.Height+" recommended="+width+"x"+height+" renderScale="+renderScale+" unitsPerMeter="+unitsPerMeter+" captureImages="+capturesEnabled);
             Publish(true);

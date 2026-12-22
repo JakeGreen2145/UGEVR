@@ -143,6 +143,7 @@
     <Compile Include="../../src/NativeInputOpenVrHapticsSink.cs" Link="NativeInputOpenVrHapticsSink.cs" />
     <Compile Include="../../src/NativeInputSixDofPoseProvider.cs" Link="NativeInputSixDofPoseProvider.cs" />
     <Compile Include="../../src/NativeInputHapticsWiring.cs" Link="NativeInputHapticsWiring.cs" />
+    <Compile Include="../../src/NativeInputSixDofWiring.cs" Link="NativeInputSixDofWiring.cs" />
     <Compile Include="../../src/OpenXrDepthMotionBridge.cs" Link="OpenXrDepthMotionBridge.cs" />
     <Compile Include="../../src/OpenXrDepthMotionRuntimeHost.cs" Link="OpenXrDepthMotionRuntimeHost.cs" />
     <Compile Include="../../src/D3D12FoveatedVrsBridge.cs" Link="D3D12FoveatedVrsBridge.cs" />
