@@ -311,7 +311,7 @@ public partial class Injector : BaseUnityPlugin
 
     void InitializeNativeInputHost()
     {
-        if (nativeInputHost != null) return;
+        if (nativeInputHost != null || !NativeInputRouteGuard.AllowsOpenVrInput(openXRRequested)) return;
         string configured = Config.Bind("Input", "NativeInputRouting", "disabled",
             "Opt-in universal native VR input fallback routing (disabled|gamepad|kbm|hybrid). Overridden by UGEVR_NATIVE_INPUT_ROUTING. Off by default.").Value;
         var routing = NativeInputRoutingConfig.Resolve(configured);
@@ -2340,6 +2340,7 @@ public partial class Injector : BaseUnityPlugin
     void OnDestroy() { StopOwnedWork(); }
     void OnEnable()
     {
+        if(openXRRequested) return;
         // Awake already started the initial epoch. Never initialize OpenVR twice.
         if(!callbacks.Resume()) return;
         InitializeNativeInputHost();

@@ -2,6 +2,43 @@ using System;
 
 namespace Ugevr
 {
+    public enum NativeInputRouteKind
+    {
+        OpenVr = 0,
+        OpenXr = 1,
+        V5Mono = 2,
+    }
+
+    // Enforces route isolation so OpenVR native input initialization on OnEnable()
+    // can never bypass OpenXR or V5 Mono startup guards.
+    public static class NativeInputRouteGuard
+    {
+        public static bool AllowsOpenVrInput(bool openXrOrV5Requested)
+        {
+            return !openXrOrV5Requested;
+        }
+
+        public static bool AllowsOpenVrInput(NativeInputRouteKind route)
+        {
+            return route == NativeInputRouteKind.OpenVr;
+        }
+
+        public static NativeInputRuntimeHost TryResumeOpenVrHost(
+            NativeInputRouteKind activeRoute,
+            NativeInputRoutingConfig routing,
+            INativeInputControllerSource openVrSource,
+            INativeInputAbiTransport customTransport,
+            Action<string> logInfo,
+            Action<string> logWarning)
+        {
+            if (!routing.Enabled || !AllowsOpenVrInput(activeRoute) || openVrSource == null)
+                return null;
+            var bridge = new NativeInputCoordinatorBridge(true, customTransport);
+            var host = new NativeInputRuntimeHost(routing, bridge, openVrSource, logInfo, logWarning);
+            return host.Start() ? host : null;
+        }
+    }
+
     public struct V5ControllerSnapshot
     {
         public ulong TimestampNs;

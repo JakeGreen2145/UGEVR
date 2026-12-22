@@ -161,5 +161,33 @@ static class NativeInputV5SourceChecks
         activeHost.Shutdown("v5_mono_stop");
         assert(!activeHost.Active && transport.ResetCalls == 1 && transport.ActiveProfile == 0u,
             "V5 shutdown resets native coordinator");
+
+        // 6. Disable/re-enable route-isolation regression: OnEnable() resume must respect
+        //    the active route and NEVER construct an OpenVR source on a V5 or OpenXR route.
+        var resumeTransport = new MockAbiTransport();
+        var resumeInfos = new List<string>();
+        var resumeWarns = new List<string>();
+        var routingOn = NativeInputRoutingConfig.Resolve("kbm", null);
+        assert(!NativeInputRouteGuard.AllowsOpenVrInput(true), "openXRRequested blocks OpenVR input init");
+        assert(NativeInputRouteGuard.AllowsOpenVrInput(false), "OpenVR route allows OpenVR input init");
+
+        // Simulate V5 disable -> re-enable: V5 startup refused, then OnEnable must NOT fall back to OpenVR.
+        var v5ResumedAsOpenVr = NativeInputRouteGuard.TryResumeOpenVrHost(
+            NativeInputRouteKind.V5Mono, routingOn, validSource, resumeTransport, resumeInfos.Add, resumeWarns.Add);
+        assert(v5ResumedAsOpenVr == null && resumeTransport.SetProfileCalls == 0,
+            "OnEnable on V5Mono route never initializes OpenVR source");
+
+        var xrResumedAsOpenVr = NativeInputRouteGuard.TryResumeOpenVrHost(
+            NativeInputRouteKind.OpenXr, routingOn, validSource, resumeTransport, resumeInfos.Add, resumeWarns.Add);
+        assert(xrResumedAsOpenVr == null && resumeTransport.SetProfileCalls == 0,
+            "OnEnable on OpenXr route never initializes OpenVR source");
+
+        // On an actual OpenVr route, OnEnable resume activates cleanly and resets on subsequent disable.
+        var vrResumed = NativeInputRouteGuard.TryResumeOpenVrHost(
+            NativeInputRouteKind.OpenVr, routingOn, validSource, resumeTransport, resumeInfos.Add, resumeWarns.Add);
+        assert(vrResumed != null && vrResumed.Active && resumeTransport.SetProfileCalls == 1,
+            "OnEnable on OpenVr route resumes cleanly");
+        vrResumed.Shutdown("component_disabled");
+        assert(resumeTransport.ResetCalls == 1, "Resumed OpenVR host resets on subsequent disable");
     }
 }
