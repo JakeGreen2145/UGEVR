@@ -155,6 +155,7 @@ namespace Ugevr
         struct SavedOverlayState
         {
             public Camera Camera;
+            public Transform Transform;
             public Vector3 Position;
             public Quaternion Rotation;
             public Matrix4x4 Projection;
@@ -359,40 +360,36 @@ namespace Ugevr
                     var tr = overlay.transform;
                     Vector3 savedPos = tr.position;
                     Quaternion savedRot = tr.rotation;
-                    Matrix4x4 savedProj = projectionRestoreMode == SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix
-                        ? overlay.projectionMatrix
-                        : default(Matrix4x4);
-                    Matrix4x4 savedView = applyWorldToCameraMatrix && viewRestoreMode == SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix
-                        ? overlay.worldToCameraMatrix
-                        : default(Matrix4x4);
 
-                    savedStates[slot] = new SavedOverlayState
-                    {
-                        Camera = overlay,
-                        Position = savedPos,
-                        Rotation = savedRot,
-                        Projection = savedProj,
-                        View = savedView,
-                        ProjectionRestoreMode = projectionRestoreMode,
-                        ViewRestoreMode = viewRestoreMode,
-                        MutatedTransform = false,
-                        MutatedProjection = false,
-                        MutatedView = false
-                    };
+                    ref SavedOverlayState state = ref savedStates[slot];
+                    if (projectionRestoreMode == SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix)
+                        state.Projection = overlay.projectionMatrix;
+                    if (applyWorldToCameraMatrix && viewRestoreMode == SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix)
+                        state.View = overlay.worldToCameraMatrix;
+
+                    state.Camera = overlay;
+                    state.Transform = tr;
+                    state.Position = savedPos;
+                    state.Rotation = savedRot;
+                    state.ProjectionRestoreMode = projectionRestoreMode;
+                    state.ViewRestoreMode = viewRestoreMode;
+                    state.MutatedTransform = false;
+                    state.MutatedProjection = false;
+                    state.MutatedView = false;
                     activeCount = slot + 1;
 
                     // Apply per-eye stereo pose, projection, and optional view matrix,
                     // marking each mutation flag immediately BEFORE calling its setter.
-                    savedStates[slot].MutatedTransform = true;
+                    state.MutatedTransform = true;
                     tr.position = eyePosition;
                     tr.rotation = eyeRotation;
 
-                    savedStates[slot].MutatedProjection = true;
+                    state.MutatedProjection = true;
                     overlay.projectionMatrix = eyeProjection;
 
                     if (applyWorldToCameraMatrix)
                     {
-                        savedStates[slot].MutatedView = true;
+                        state.MutatedView = true;
                         overlay.worldToCameraMatrix = eyeWorldToCamera;
                     }
 
@@ -453,10 +450,13 @@ namespace Ugevr
             Exception firstError = null;
             for (int i = count - 1; i >= 0; --i)
             {
-                var state = savedStates[i];
-                savedStates[i] = default(SavedOverlayState);
+                ref SavedOverlayState state = ref savedStates[i];
+                Camera cam = state.Camera;
+                Transform tr = state.Transform;
+                state.Camera = null;
+                state.Transform = null;
 
-                if (IsNullOrDestroyed(state.Camera))
+                if (IsNullOrDestroyed(cam))
                 {
                     ++destroyedOverlaysSkipped;
                     continue;
@@ -467,9 +467,9 @@ namespace Ugevr
                     try
                     {
                         if (state.ViewRestoreMode == SrpOverlayMatrixRestoreMode.ResetToAutomatic)
-                            state.Camera.ResetWorldToCameraMatrix();
+                            cam.ResetWorldToCameraMatrix();
                         else if (state.ViewRestoreMode == SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix)
-                            state.Camera.worldToCameraMatrix = state.View;
+                            cam.worldToCameraMatrix = state.View;
                     }
                     catch (Exception ex)
                     {
@@ -482,9 +482,9 @@ namespace Ugevr
                     try
                     {
                         if (state.ProjectionRestoreMode == SrpOverlayMatrixRestoreMode.ResetToAutomatic)
-                            state.Camera.ResetProjectionMatrix();
+                            cam.ResetProjectionMatrix();
                         else if (state.ProjectionRestoreMode == SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix)
-                            state.Camera.projectionMatrix = state.Projection;
+                            cam.projectionMatrix = state.Projection;
                     }
                     catch (Exception ex)
                     {
@@ -496,7 +496,6 @@ namespace Ugevr
                 {
                     try
                     {
-                        var tr = state.Camera.transform;
                         if (tr != null)
                         {
                             tr.rotation = state.Rotation;

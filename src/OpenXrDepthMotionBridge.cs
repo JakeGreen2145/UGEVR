@@ -440,7 +440,10 @@ namespace Ugevr
             };
             try
             {
-                transport.SessionAssembleD3D11Layers(ref detachInput, projectionViews2, ref ignored);
+                if (useDirectPInvoke)
+                    PInvokeTransport.UgevrDepth_SessionAssembleD3D11Layers(ref detachInput, projectionViews2, ref ignored);
+                else
+                    transport.SessionAssembleD3D11Layers(ref detachInput, projectionViews2, ref ignored);
             }
             catch (DllNotFoundException) { MarkUnavailable(); }
             catch (EntryPointNotFoundException) { MarkUnavailable(); }
@@ -460,7 +463,10 @@ namespace Ugevr
             };
             try
             {
-                transport.SessionAssembleD3D12Layers(0UL, 0UL, 0UL, 0L, projectionViews2, ref ignored);
+                if (useDirectPInvoke)
+                    PInvokeTransport.UgevrDepth_SessionAssembleD3D12Layers(0UL, 0UL, 0UL, 0L, projectionViews2, ref ignored);
+                else
+                    transport.SessionAssembleD3D12Layers(0UL, 0UL, 0UL, 0L, projectionViews2, ref ignored);
             }
             catch (DllNotFoundException) { MarkUnavailable(); }
             catch (EntryPointNotFoundException) { MarkUnavailable(); }
