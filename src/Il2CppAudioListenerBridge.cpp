@@ -326,9 +326,9 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::CheckListenerActive(
     bool* outActive) noexcept {
     *outActive = false;
     if (!getIsActiveAndEnabled_) {
-        // If isActiveAndEnabled icall was stripped, fall back to liveness (already validated).
-        *outActive = true;
-        return Il2CppAudioStatus::Ok;
+        // Fail closed when Behaviour.isActiveAndEnabled is stripped so active discovery
+        // can never misclassify or move a disabled AudioListener.
+        return Il2CppAudioStatus::MissingExport;
     }
 
     uint8_t activeByte = 0u;
@@ -540,6 +540,7 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::Initialize(
     diagnostics_.supportsDiscovery =
         diagnostics_.hasAudioListenerClass &&
         diagnostics_.hasFindObjectsOfType &&
+        diagnostics_.hasIsActiveAndEnabled &&
         (listenerReflectionType_ != nullptr) &&
         diagnostics_.hasGetTransform &&
         transformCapOk;

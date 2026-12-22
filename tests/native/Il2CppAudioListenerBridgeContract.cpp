@@ -43,6 +43,7 @@ constexpr uint32_t kRejectRestoreWriteOnly = 1u << 3;
 constexpr uint32_t kFaultOnFindObjects = 1u << 4;
 constexpr uint32_t kFaultOnGetPosition = 1u << 5;
 constexpr uint32_t kNoActiveListeners = 1u << 6;
+constexpr uint32_t kStripIsActiveAndEnabled = 1u << 7;
 
 void Require(bool cond, const char* msg) {
     if (!cond) {
@@ -61,6 +62,8 @@ struct MockControls {
     void* (*GetWrongTypeObject)() = nullptr;
     void (*ReplaceActiveTransformNativePtr)() = nullptr;
     uint32_t (*GetReplacementSetterCalls)() = nullptr;
+    uint32_t (*GetDisabledSetterCalls)() = nullptr;
+    uint32_t (*GetActiveSetterCalls)() = nullptr;
     float (*GetReplacementPosX)() = nullptr;
     uint32_t (*ActiveGcHandles)() = nullptr;
     uint32_t (*FreeGcHandleCalls)() = nullptr;
@@ -76,13 +79,16 @@ struct MockControls {
         GetWrongTypeObject = reinterpret_cast<decltype(GetWrongTypeObject)>(GetProcAddress(mod, "MockGetWrongTypeObject"));
         ReplaceActiveTransformNativePtr = reinterpret_cast<decltype(ReplaceActiveTransformNativePtr)>(GetProcAddress(mod, "MockReplaceActiveTransformNativePtr"));
         GetReplacementSetterCalls = reinterpret_cast<decltype(GetReplacementSetterCalls)>(GetProcAddress(mod, "MockGetReplacementSetterCalls"));
+        GetDisabledSetterCalls = reinterpret_cast<decltype(GetDisabledSetterCalls)>(GetProcAddress(mod, "MockGetDisabledSetterCalls"));
+        GetActiveSetterCalls = reinterpret_cast<decltype(GetActiveSetterCalls)>(GetProcAddress(mod, "MockGetActiveSetterCalls"));
         GetReplacementPosX = reinterpret_cast<decltype(GetReplacementPosX)>(GetProcAddress(mod, "MockGetReplacementPosX"));
         ActiveGcHandles = reinterpret_cast<decltype(ActiveGcHandles)>(GetProcAddress(mod, "MockActiveGcHandles"));
         FreeGcHandleCalls = reinterpret_cast<decltype(FreeGcHandleCalls)>(GetProcAddress(mod, "MockFreeGcHandleCalls"));
         FindObjectsCalls = reinterpret_cast<decltype(FindObjectsCalls)>(GetProcAddress(mod, "MockFindObjectsCalls"));
         MarshalNativeToManaged = reinterpret_cast<decltype(MarshalNativeToManaged)>(GetProcAddress(mod, "MockMarshalNativeToManaged"));
         Require(ResetState && SetFlags && GetActiveListener && GetWrongTypeObject &&
-                ReplaceActiveTransformNativePtr && GetReplacementSetterCalls && GetReplacementPosX &&
+                ReplaceActiveTransformNativePtr && GetReplacementSetterCalls &&
+                GetDisabledSetterCalls && GetActiveSetterCalls && GetReplacementPosX &&
                 ActiveGcHandles && FreeGcHandleCalls && FindObjectsCalls && MarshalNativeToManaged,
             "Missing mock audio listener export");
     }
@@ -282,6 +288,26 @@ void RunSuite(const wchar_t* dllPath, bool isUnity6000) {
         Il2CppAudioListenerInfo info{};
         Require(bridge.DiscoverActiveListener(&info) == Il2CppAudioStatus::MissingExport,
             "Stripped discovery must return MissingExport");
+    }
+    // Stripped get_isActiveAndEnabled regression: disabled listener is first in FindObjectsOfType scan;
+    // active discovery and SyncActiveListenerPose MUST fail closed with MissingExport and ZERO pose writes!
+    mock.ResetState(kStripIsActiveAndEnabled);
+    {
+        Il2CppAudioListenerBridge bridge;
+        Require(bridge.Initialize(api) == Il2CppAudioStatus::Ok, "isActiveAndEnabled-stripped should still init direct pose sync");
+        Require(!bridge.Diagnostics().hasIsActiveAndEnabled &&
+                !bridge.Diagnostics().supportsDiscovery &&
+                bridge.Diagnostics().supportsReversibleSync,
+            "Stripped isActiveAndEnabled must disable active discovery");
+        Il2CppAudioListenerInfo info{};
+        Require(bridge.DiscoverActiveListener(&info) == Il2CppAudioStatus::MissingExport && !info.found,
+            "DiscoverActiveListener must fail closed when isActiveAndEnabled is stripped");
+        Il2CppAudioPose hmdPose{{3.0f, 4.0f, 5.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+        Require(bridge.SyncActiveListenerPose(hmdPose) == Il2CppAudioStatus::MissingExport,
+            "SyncActiveListenerPose must fail closed when isActiveAndEnabled is stripped");
+        Require(mock.GetDisabledSetterCalls() == 0u && mock.GetActiveSetterCalls() == 0u &&
+                bridge.TrackedListenerCount() == 0u,
+            "Stripped isActiveAndEnabled must perform ZERO pose writes");
     }
     mock.ResetState(kFaultOnFindObjects);
     {

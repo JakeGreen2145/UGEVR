@@ -69,6 +69,7 @@ constexpr uint32_t kRejectRestoreWriteOnly = 1u << 3;
 constexpr uint32_t kFaultOnFindObjects = 1u << 4;
 constexpr uint32_t kFaultOnGetPosition = 1u << 5;
 constexpr uint32_t kNoActiveListeners = 1u << 6;
+constexpr uint32_t kStripIsActiveAndEnabled = 1u << 7;
 
 MockDomain g_domain{1};
 MockImage g_coreImage{"UnityEngine.CoreModule.dll"};
@@ -279,12 +280,14 @@ MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
 #ifdef MOCK_UNITY_6000
     if (std::strcmp(name, "UnityEngine.Component::get_transform_Injected") == 0)
         return reinterpret_cast<void*>(&Icall_Component_GetTransform);
-    if (std::strcmp(name, "UnityEngine.Behaviour::get_isActiveAndEnabled_Injected") == 0)
+    if (!(g_flags & kStripIsActiveAndEnabled) &&
+        std::strcmp(name, "UnityEngine.Behaviour::get_isActiveAndEnabled_Injected") == 0)
         return reinterpret_cast<void*>(&Icall_Behaviour_GetIsActiveAndEnabled);
 #else
     if (std::strcmp(name, "UnityEngine.Component::get_transform") == 0)
         return reinterpret_cast<void*>(&Icall_Component_GetTransform);
-    if (std::strcmp(name, "UnityEngine.Behaviour::get_isActiveAndEnabled") == 0)
+    if (!(g_flags & kStripIsActiveAndEnabled) &&
+        std::strcmp(name, "UnityEngine.Behaviour::get_isActiveAndEnabled") == 0)
         return reinterpret_cast<void*>(&Icall_Behaviour_GetIsActiveAndEnabled);
 #endif
     return nullptr;
@@ -322,6 +325,8 @@ MOCK_EXPORT void MockReplaceActiveTransformNativePtr() {
     g_nativeListenerActive.transformNative = &g_nativeXfReplacement;
 }
 MOCK_EXPORT uint32_t MockGetReplacementSetterCalls() { return g_nativeXfReplacement.setterCalls; }
+MOCK_EXPORT uint32_t MockGetDisabledSetterCalls() { return g_nativeXfDisabled.setterCalls; }
+MOCK_EXPORT uint32_t MockGetActiveSetterCalls() { return g_nativeXfActive.setterCalls; }
 MOCK_EXPORT float MockGetReplacementPosX() { return g_nativeXfReplacement.pos.x; }
 MOCK_EXPORT uint32_t MockActiveGcHandles() { return g_activeGcHandles.load(std::memory_order_relaxed); }
 MOCK_EXPORT uint32_t MockFreeGcHandleCalls() { return g_freeGcHandleCalls.load(std::memory_order_relaxed); }
