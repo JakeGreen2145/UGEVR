@@ -1,0 +1,159 @@
+#pragma once
+
+#include "Il2CppEyeTexturePool.h"
+#include "Il2CppIcallBridge.h"
+#include "Il2CppRenderTextureBridge.h"
+#include "Il2CppRuntimeApi.h"
+#include "Il2CppStereoCoordinator.h"
+
+#include <cstddef>
+#include <cstdint>
+
+namespace ugevr::il2cpp {
+
+enum class Il2CppStereoHostStatus : int32_t {
+    Ok = 0,
+    NotInitialized = 1,
+    ShuttingDown = 2,
+    InvalidArgument = 3,
+    InvalidValue = 4,
+    MissingCapabilities = 5,
+    PoolError = 6,
+    QuarantineFull = 7,
+    LeaseCapacityReached = 8,
+    InFlightLeaseActive = 9,
+    NoPrimaryCamera = 10,
+    DestroyedObject = 11,
+    ReadFault = 12,
+    RenderFailed = 13,
+    RollbackFailed = 14,
+};
+
+struct Il2CppStereoHostFrameDesc {
+    Il2CppEyeTextureDesc eyeTextureDesc{};
+    Il2CppMat4 leftWorldToCameraMatrix{};
+    Il2CppMat4 leftProjectionMatrix{};
+    Il2CppMat4 rightWorldToCameraMatrix{};
+    Il2CppMat4 rightProjectionMatrix{};
+    Il2CppMatrixRestoreMode viewMatrixRestoreMode = Il2CppMatrixRestoreMode::Unspecified;
+    Il2CppMatrixRestoreMode projectionMatrixRestoreMode = Il2CppMatrixRestoreMode::Unspecified;
+    Il2CppObject* overrideCamera = nullptr;
+    bool lookupRigRoot = false;
+    const char* rigRootName = nullptr;
+    bool rigRootCaseInsensitive = true;
+    uint32_t maxRigRootAscent = 16u;
+    bool forceRediscover = false;
+};
+
+struct Il2CppStereoSubmission {
+    Il2CppStereoHostStatus status = Il2CppStereoHostStatus::NotInitialized;
+    Il2CppEyeTexturePoolStatus poolStatus = Il2CppEyeTexturePoolStatus::Ok;
+    uint64_t leaseToken = 0ull;
+    uint32_t textureGeneration = 0u;
+    bool hasValidLease = false;
+    bool reallocatedTextures = false;
+    void* leftNativeTexturePtr = nullptr;
+    void* rightNativeTexturePtr = nullptr;
+    void* leftNativeDepthBufferPtr = nullptr;
+    void* rightNativeDepthBufferPtr = nullptr;
+    int32_t width = 0;
+    int32_t height = 0;
+    int32_t graphicsFormat = 0;
+    int32_t antiAliasing = 1;
+    bool srgb = false;
+    Il2CppStereoFrameReport coordinatorReport{};
+};
+
+struct Il2CppStereoRuntimeHostDiagnostics {
+    bool initialized = false;
+    bool shuttingDown = false;
+    bool hasRenderTextureBridge = false;
+    bool hasEyeTexturePool = false;
+    bool hasStereoCoordinator = false;
+    Il2CppRenderTextureAbiMode renderTextureAbi = Il2CppRenderTextureAbiMode::Unknown;
+    uint32_t activeLeaseCount = 0u;
+    uint32_t quarantinedPairCount = 0u;
+    uint64_t framesAttempted = 0ull;
+    uint64_t framesSucceeded = 0ull;
+    uint64_t framesFailed = 0ull;
+    uint64_t autoReleasedFailedLeases = 0ull;
+    uint64_t retiredLeases = 0ull;
+    uint64_t rejectedWhileShuttingDown = 0ull;
+};
+
+// Cohesive native stereo session host for stripped IL2CPP Unity builds.
+// Composes Il2CppRuntimeApi, Il2CppRenderTextureBridge, Il2CppEyeTexturePool,
+// and Il2CppStereoCoordinator into a single zero-allocation frame-to-retire
+// lifecycle with explicit GPU lease custody and quiescing shutdown protection.
+//
+// Lease & Shutdown Contract:
+//   - Every successful `RenderStereoFrame()` returns raw Left/Right GPU texture
+//     pointers paired with a unique non-zero `leaseToken`. Callers MUST invoke
+//     `RetireFrameLease(leaseToken)` once downstream GPU submission finishes
+//     using those textures.
+//   - On any coordinator failure, the host automatically releases the acquired
+//     lease before returning so failed frames never leak a pool lease.
+//   - `Shutdown()` immediately quiesces new `RenderStereoFrame()` calls
+//     (returning `ShuttingDown`), releases any unleased active eye pair, and
+//     returns `InFlightLeaseActive` while any GPU lease remains unretired.
+//     Once all leases are retired via `RetireFrameLease()`, a subsequent
+//     `Shutdown()` (or destructor) completes teardown cleanly.
+class Il2CppStereoRuntimeHost final {
+public:
+    Il2CppStereoRuntimeHost() = default;
+    ~Il2CppStereoRuntimeHost() noexcept;
+    Il2CppStereoRuntimeHost(const Il2CppStereoRuntimeHost&) = delete;
+    Il2CppStereoRuntimeHost& operator=(const Il2CppStereoRuntimeHost&) = delete;
+
+    Il2CppStereoHostStatus Initialize(
+        Il2CppRuntimeApi& runtimeApi,
+        ugevr::Il2CppIcallBridge& icallBridge,
+        size_t cameraArrayDataOffset = Il2CppCameraDiscovery::kDefaultArrayDataOffset) noexcept;
+
+    // Acquires/reuses leased L/R eye RenderTextures, executes transactional stereo
+    // rendering via Il2CppStereoCoordinator, and outputs GPU texture pointers +
+    // unique `leaseToken` for downstream submission. Automatically releases the
+    // lease if rendering fails. Zero steady-state heap allocations.
+    Il2CppStereoHostStatus RenderStereoFrame(
+        const Il2CppStereoHostFrameDesc& frameDesc,
+        Il2CppStereoSubmission* outSubmission) noexcept;
+
+    // Retires a previously returned `leaseToken` after downstream GPU work completes.
+    // Valid both while active and during quiesced shutdown.
+    Il2CppStereoHostStatus RetireFrameLease(uint64_t leaseToken) noexcept;
+
+    // Quiesces new frames, releases any unleased active eye pair, and tears down
+    // all subcomponents once no GPU leases remain outstanding. Returns
+    // `InFlightLeaseActive` if leases are still active (never prematurely releases
+    // leased GPU textures).
+    Il2CppStereoHostStatus Shutdown() noexcept;
+
+    bool IsInitialized() const noexcept { return initialized_; }
+    bool IsShuttingDown() const noexcept { return shuttingDown_; }
+    bool HasOutstandingLeases() const noexcept { return eyePool_.HasOutstandingLeases(); }
+    const Il2CppStereoRuntimeHostDiagnostics& Diagnostics() const noexcept { return diagnostics_; }
+    const Il2CppRenderTextureBridge& RenderTextureBridge() const noexcept { return rtBridge_; }
+    const Il2CppEyeTexturePool& EyeTexturePool() const noexcept { return eyePool_; }
+    const Il2CppStereoCoordinator& StereoCoordinator() const noexcept { return coordinator_; }
+
+    static const char* StatusName(Il2CppStereoHostStatus status) noexcept;
+
+private:
+    static bool IsFiniteMat4(const Il2CppMat4& mat) noexcept;
+    static bool IsValidRestoreMode(Il2CppMatrixRestoreMode mode) noexcept;
+    static Il2CppStereoHostStatus MapPoolStatus(Il2CppEyeTexturePoolStatus st) noexcept;
+    static Il2CppStereoHostStatus MapCoordinatorStatus(Il2CppStereoCoordinatorStatus st) noexcept;
+    void RefreshPoolDiagnostics() noexcept;
+
+    // Member declaration order preserves destructor dependency safety:
+    // coordinator_ -> eyePool_ -> rtBridge_ (rtBridge_ outlives eyePool_).
+    Il2CppRenderTextureBridge rtBridge_{};
+    Il2CppEyeTexturePool eyePool_{};
+    Il2CppStereoCoordinator coordinator_{};
+
+    bool initialized_ = false;
+    bool shuttingDown_ = false;
+    Il2CppStereoRuntimeHostDiagnostics diagnostics_{};
+};
+
+} // namespace ugevr::il2cpp
