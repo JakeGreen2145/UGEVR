@@ -16,6 +16,7 @@ namespace Ugevr
         public readonly long TotalScopes;
         public readonly long SuppressionsApplied;
         public readonly long RollbacksPerformed;
+        public readonly long RollbackFailures;
         public readonly long GameMutatedCount;
         public readonly long RenderScaleMismatchCount;
 
@@ -27,7 +28,8 @@ namespace Ugevr
             long suppressionsApplied,
             long rollbacksPerformed,
             long gameMutatedCount,
-            long renderScaleMismatchCount)
+            long renderScaleMismatchCount,
+            long rollbackFailures = 0)
         {
             DynamicResolutionSuppressed = dynamicResolutionSuppressed;
             RenderScaleMismatchDetected = renderScaleMismatchDetected;
@@ -35,6 +37,7 @@ namespace Ugevr
             TotalScopes = totalScopes;
             SuppressionsApplied = suppressionsApplied;
             RollbacksPerformed = rollbacksPerformed;
+            RollbackFailures = rollbackFailures;
             GameMutatedCount = gameMutatedCount;
             RenderScaleMismatchCount = renderScaleMismatchCount;
         }
@@ -48,9 +51,30 @@ namespace Ugevr
             sb.Append(" scopes=").Append(TotalScopes.ToString(CultureInfo.InvariantCulture));
             sb.Append(" suppressions=").Append(SuppressionsApplied.ToString(CultureInfo.InvariantCulture));
             sb.Append(" rollbacks=").Append(RollbacksPerformed.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" rollbackFailures=").Append(RollbackFailures.ToString(CultureInfo.InvariantCulture));
             sb.Append(" gameMutated=").Append(GameMutatedCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" scaleMismatches=").Append(RenderScaleMismatchCount.ToString(CultureInfo.InvariantCulture));
             return sb.ToString();
+        }
+    }
+
+    // Preserves both the primary suppression failure and the rollback restoration failure
+    // whenever allowDynamicResolution suppression faults and rollback also throws.
+    public sealed class SrpDynamicResolutionRollbackException : InvalidOperationException
+    {
+        public Exception PrimaryException { get; }
+        public Exception RollbackException { get; }
+
+        public SrpDynamicResolutionRollbackException(Exception primaryException, Exception rollbackException)
+            : base(
+                "allowDynamicResolution suppression failed (" +
+                (primaryException != null ? primaryException.Message : "unknown") +
+                ") and rollback restoration also failed (" +
+                (rollbackException != null ? rollbackException.Message : "unknown") + ").",
+                primaryException)
+        {
+            PrimaryException = primaryException;
+            RollbackException = rollbackException;
         }
     }
 
@@ -116,6 +140,7 @@ namespace Ugevr
         long totalScopes;
         long suppressionsApplied;
         long rollbacksPerformed;
+        long rollbackFailures;
         long gameMutatedCount;
         long renderScaleMismatchCount;
 
@@ -166,6 +191,7 @@ namespace Ugevr
             totalScopes = 0;
             suppressionsApplied = 0;
             rollbacksPerformed = 0;
+            rollbackFailures = 0;
             gameMutatedCount = 0;
             renderScaleMismatchCount = 0;
         }
@@ -180,7 +206,8 @@ namespace Ugevr
                 suppressionsApplied,
                 rollbacksPerformed,
                 gameMutatedCount,
-                renderScaleMismatchCount);
+                renderScaleMismatchCount,
+                rollbackFailures);
         }
 
         public Scope BeginScope(object camera)
@@ -242,15 +269,20 @@ namespace Ugevr
                     setAllowDynamicResolution(camera, false);
                     ++suppressionsApplied;
                 }
-                catch
+                catch (Exception primaryEx)
                 {
                     ++rollbacksPerformed;
+                    Exception rollbackEx = null;
                     try
                     {
                         if (!IsNullOrDestroyed(camera))
                             setAllowDynamicResolution(camera, prior);
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        rollbackEx = ex;
+                        ++rollbackFailures;
+                    }
                     finally
                     {
                         activeCamera = null;
@@ -258,6 +290,8 @@ namespace Ugevr
                         suppressedInScope = false;
                         inScope = false;
                     }
+                    if (rollbackEx != null)
+                        throw new SrpDynamicResolutionRollbackException(primaryEx, rollbackEx);
                     throw;
                 }
             }

@@ -7,6 +7,7 @@ static class SrpDynamicResolutionGuardChecks
     {
         bool allowDynRes;
         public bool ThrowAfterMutateOnDisable;
+        public bool ThrowBeforeMutateOnRestore;
         public int WriteCount;
 
         public bool allowDynamicResolution
@@ -15,10 +16,15 @@ static class SrpDynamicResolutionGuardChecks
             set
             {
                 ++WriteCount;
+                if (value && ThrowBeforeMutateOnRestore)
+                {
+                    ThrowBeforeMutateOnRestore = false;
+                    throw new InvalidOperationException("Simulated rollback restore fault on allowDynamicResolution");
+                }
                 allowDynRes = value;
                 if (!value && ThrowAfterMutateOnDisable)
                 {
-                    ThrowAfterMutateOnDisable = false; // Allow rollback write to succeed
+                    ThrowAfterMutateOnDisable = false;
                     throw new InvalidOperationException("Simulated mutate-then-throw on allowDynamicResolution");
                 }
             }
@@ -115,6 +121,31 @@ static class SrpDynamicResolutionGuardChecks
         }
         check(threw && cam.allowDynamicResolution && !guard.IsInScope && guard.ReadDiagnostics().RollbacksPerformed == 1,
             "Mutate-then-throw setter rolls back allowDynamicResolution to true and exits scope cleanly");
+
+        // 5b. Regression: suppression mutates & throws AND rollback ALSO throws before restoring ->
+        //     both PrimaryException and RollbackException are preserved via SrpDynamicResolutionRollbackException!
+        cam.allowDynamicResolution = true;
+        cam.ThrowAfterMutateOnDisable = true;
+        cam.ThrowBeforeMutateOnRestore = true;
+        SrpDynamicResolutionRollbackException capturedRollbackEx = null;
+        try
+        {
+            guard.BeginScope(cam);
+        }
+        catch (SrpDynamicResolutionRollbackException ex)
+        {
+            capturedRollbackEx = ex;
+        }
+        check(capturedRollbackEx != null &&
+              capturedRollbackEx.PrimaryException != null &&
+              capturedRollbackEx.RollbackException != null &&
+              capturedRollbackEx.PrimaryException.Message.IndexOf("mutate-then-throw", StringComparison.Ordinal) >= 0 &&
+              capturedRollbackEx.RollbackException.Message.IndexOf("rollback restore fault", StringComparison.Ordinal) >= 0 &&
+              !cam.allowDynamicResolution &&
+              !guard.IsInScope &&
+              guard.ReadDiagnostics().RollbackFailures == 1,
+            "Double-throw suppression+rollback preserves both PrimaryException and RollbackException and records RollbackFailures=1");
+        cam.allowDynamicResolution = true;
 
         // 6. Stale copied Scope.Dispose() cannot end a later active scope
         cam.allowDynamicResolution = true;
