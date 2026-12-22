@@ -377,6 +377,203 @@ static class SrpShadowMapHandoffChecks
                     "Expected 0 B allocated across 1,000 URP shadow-handoff stereo pairs, got " + (after - before));
                 check(handoff.CaptureCount == 1001 && handoff.BindCount == 1001 && handoff.ReleaseCount == 1001,
                     "Exact 1:1:1 capture/bind/release lifecycle across 1,001 stereo pairs");
+                check(host.TryReadDiagnostics(out diag) &&
+                      diag.ShadowHandoffsCaptured == 1001 &&
+                      diag.ShadowHandoffsApplied == 1001 &&
+                      !diag.HasActiveShadowHandoff,
+                    "Sink-wired host diagnostics tracked all 1,001 captured and applied shadow handoffs");
+            }
+
+            // 4. Opt-in disabled path (UGEVR_SRP_SHADOW_REUSE unset / EnableShadowReuse == false):
+            //    host ignores shadow handoff completely with zero cost and 0 B allocated.
+            var disabledCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
+            check(!disabledCfg.EnableShadowReuse && !disabledCfg.StereoShadowReuse,
+                "Shadow reuse defaults to false when UGEVR_SRP_SHADOW_REUSE is unset");
+            using (var disabledHandoff = new UnitySrpShadowMapHandoff(intBridge, SrpShadowPropertyProfile.Urp))
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
+                disabledCfg, targets, null, null, null, null, null, 120, null, null, disabledHandoff))
+            {
+                check(host.ShadowMapHandoff == null && !host.HasActiveShadowHandoff,
+                    "Host ignores UnitySrpShadowMapHandoff when EnableShadowReuse is false");
+                using (var pair = host.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    using (var l = host.BeginEye(0, cam, 1, 80f, 4, 0xABCD1234UL, true, false))
+                    {
+                        l.CommitLeftEyeIfAuthorized();
+                    }
+                    using (var r = host.BeginEye(1, cam, 1, 80f, 4, 0xABCD1234UL, true, false))
+                    {
+                        check(!host.HasActiveShadowHandoff, "Disabled shadow reuse never activates handoff");
+                    }
+                }
+                SrpCoordinatorDiagnostics disabledDiag;
+                check(host.TryReadDiagnostics(out disabledDiag) &&
+                      disabledDiag.ShadowHandoffsCaptured == 0 &&
+                      disabledDiag.ShadowHandoffsApplied == 0 &&
+                      !disabledDiag.HasActiveShadowHandoff &&
+                      disabledHandoff.CaptureCount == 0 &&
+                      disabledHandoff.BindCount == 0,
+                    "Disabled path never captures or binds shadow handoff");
+
+                long beforeDis = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 2; i < 1002; ++i)
+                {
+                    using (var p = host.BeginPair(i, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                    {
+                        using (var l = host.BeginEye(0, cam, i, 80f, 4, 0xABCD1234UL, true, false))
+                            l.CommitLeftEyeIfAuthorized();
+                        using (var r = host.BeginEye(1, cam, i, 80f, 4, 0xABCD1234UL, true, false)) { }
+                    }
+                }
+                long afterDis = GC.GetAllocatedBytesForCurrentThread();
+                check(afterDis == beforeDis,
+                    "Expected 0 B allocated on disabled shadow-reuse path across 1,000 pairs, got " + (afterDis - beforeDis));
+            }
+
+            // 5. Opt-in direct host-wired UnitySrpShadowMapHandoff (UGEVR_SRP_SHADOW_REUSE=1, shadowSink == null):
+            //    captures Left eye, rebinds Right eye globals, reports diagnostics, restores on EndEye, 0 B hot path.
+            var optInCfg = SrpCoordinatorConfig.Resolve(
+                true, false, false, false,
+                name => name == SrpCoordinatorConfig.EnvStereoShadowReuse ? "1" : null);
+            check(optInCfg.EnableShadowReuse && optInCfg.StereoShadowReuse,
+                "UGEVR_SRP_SHADOW_REUSE=1 enables EnableShadowReuse");
+
+            var directBridge = new MockShadowGlobalBridge();
+            int dTexId = directBridge.PropertyToId("_MainLightShadowmapTexture");
+            int dMatId = directBridge.PropertyToId("_MainLightWorldToShadow");
+            int dParamsId = directBridge.PropertyToId("_MainLightShadowParams");
+            directBridge.SetGlobalTexture(dTexId, leftShadowTex);
+            directBridge.SetGlobalMatrixArray(dMatId, leftMats, 4);
+            directBridge.SetGlobalVector(dParamsId, new ShadowVector4(3f, 2f, 1f, 0f));
+
+            using (var directHandoff = new UnitySrpShadowMapHandoff(directBridge, SrpShadowPropertyProfile.Urp))
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
+                optInCfg, targets, null, null, null, null, null, 120, null, null, directHandoff))
+            {
+                const ulong directLightHash = 0xDEADBEEF00001234UL;
+                check(ReferenceEquals(host.ShadowMapHandoff, directHandoff),
+                    "Host stores opt-in UnitySrpShadowMapHandoff when EnableShadowReuse is true");
+
+                using (var pair = host.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    using (var l = host.BeginEye(0, cam, 1, 80f, 4, directLightHash, true, false))
+                    {
+                        check(l.Active && !host.HasActiveShadowHandoff,
+                            "Left eye does not report HasActiveShadowHandoff before Right-eye bind");
+                        l.CommitLeftEyeIfAuthorized();
+                        check(directHandoff.HasCapturedShadowMaps,
+                            "Direct host-wired handoff captured Left-eye shadow map on CommitLeftEyeIfAuthorized");
+                    }
+
+                    // Mutate globals between eyes to verify Right-eye bind & restore
+                    directBridge.SetGlobalTexture(dTexId, priorShadowTex);
+                    directBridge.SetGlobalMatrixArray(dMatId, priorMats, 1);
+                    directBridge.SetGlobalVector(dParamsId, new ShadowVector4(0f, 0f, 0f, 0f));
+
+                    using (var r = host.BeginEye(1, cam, 1, 80f, 4, directLightHash, true, false))
+                    {
+                        check(r.Active && host.HasActiveShadowHandoff && directHandoff.HasBoundRightEye,
+                            "Right eye activates direct host-wired shadow handoff");
+                        check(directBridge.GetGlobalVector(dParamsId).Equals(new ShadowVector4(3f, 2f, 1f, 0f)),
+                            "Right eye sees captured Left-eye shader globals");
+
+                        SrpCoordinatorDiagnostics activeDiag;
+                        check(host.TryReadDiagnostics(out activeDiag) &&
+                              activeDiag.ShadowHandoffsCaptured == 1 &&
+                              activeDiag.ShadowHandoffsApplied == 1 &&
+                              activeDiag.HasActiveShadowHandoff &&
+                              activeDiag.ShadowPassesSaved == 1,
+                            "Diagnostics reports ShadowHandoffsCaptured=1, ShadowHandoffsApplied=1, HasActiveShadowHandoff=true");
+                        string formatted = SrpCoordinatorDiagnostics.FormatLine(activeDiag);
+                        check(formatted.IndexOf("shadowHandoffsCaptured=1", StringComparison.Ordinal) >= 0 &&
+                              formatted.IndexOf("shadowHandoffsApplied=1", StringComparison.Ordinal) >= 0 &&
+                              formatted.IndexOf("shadowHandoffActive=true", StringComparison.Ordinal) >= 0,
+                            "FormatLine includes shadowHandoffsCaptured, shadowHandoffsApplied, and shadowHandoffActive");
+                    }
+
+                    check(!host.HasActiveShadowHandoff && !directHandoff.HasBoundRightEye && !directHandoff.HasCapturedShadowMaps,
+                        "Right eye EndEye releases direct host-wired shadow handoff");
+                    check(ReferenceEquals(directBridge.GetGlobalTexture(dTexId), priorShadowTex) &&
+                          directBridge.GetGlobalVector(dParamsId).Equals(new ShadowVector4(0f, 0f, 0f, 0f)),
+                        "Right eye EndEye restored prior shader globals cleanly");
+                }
+
+                // Restore left-eye globals for steady-state 0 B loop
+                directBridge.SetGlobalTexture(dTexId, leftShadowTex);
+                directBridge.SetGlobalMatrixArray(dMatId, leftMats, 4);
+                directBridge.SetGlobalVector(dParamsId, new ShadowVector4(3f, 2f, 1f, 0f));
+
+                long beforeDirect = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 2; i < 1002; ++i)
+                {
+                    using (var p = host.BeginPair(i, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                    {
+                        using (var l = host.BeginEye(0, cam, i, 80f, 4, directLightHash, true, false))
+                            l.CommitLeftEyeIfAuthorized();
+                        using (var r = host.BeginEye(1, cam, i, 80f, 4, directLightHash, true, false))
+                        {
+                            if (!host.HasActiveShadowHandoff)
+                                throw new InvalidOperationException("Expected HasActiveShadowHandoff == true on Right eye");
+                        }
+                    }
+                }
+                long afterDirect = GC.GetAllocatedBytesForCurrentThread();
+                check(afterDirect == beforeDirect,
+                    "Expected 0 B allocated across 1,000 direct host-wired shadow-handoff pairs, got " + (afterDirect - beforeDirect));
+            }
+
+            // 6. Direct host-wired fault rollback: Right-eye bind refusal rolls back, never increments
+            //    ShadowHandoffsApplied or ShadowPassesSaved, releases captured shadows, and fails closed;
+            //    host Dispose() also releases unconsumed Left-eye captures cleanly.
+            var failDirectBridge = new MockShadowGlobalBridge();
+            int fdTexId = failDirectBridge.PropertyToId("_MainLightShadowmapTexture");
+            int fdMatId = failDirectBridge.PropertyToId("_MainLightWorldToShadow");
+            int fdParamsId = failDirectBridge.PropertyToId("_MainLightShadowParams");
+            failDirectBridge.SetGlobalTexture(fdTexId, leftShadowTex);
+            failDirectBridge.SetGlobalMatrixArray(fdMatId, leftMats, 4);
+            failDirectBridge.SetGlobalVector(fdParamsId, new ShadowVector4(5f, 0f, 0f, 0f));
+
+            using (var failHandoff = new UnitySrpShadowMapHandoff(failDirectBridge, SrpShadowPropertyProfile.Urp))
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
+                optInCfg, targets, null, null, null, null, null, 120, null, null, failHandoff))
+            {
+                const ulong hash = 0x1122334455667788UL;
+                using (var pair = host.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    using (var l = host.BeginEye(0, cam, 1, 80f, 4, hash, true, false))
+                        l.CommitLeftEyeIfAuthorized();
+
+                    failDirectBridge.FailReadMatrixArray = true;
+                    using (var r = host.BeginEye(1, cam, 1, 80f, 4, hash, true, false))
+                    {
+                        check(!r.Active && host.Faulted && !host.HasActiveShadowHandoff && !failHandoff.HasCapturedShadowMaps,
+                            "Right-eye direct handoff refusal fails closed and releases captured shadows");
+                    }
+                    failDirectBridge.FailReadMatrixArray = false;
+                }
+
+                SrpCoordinatorDiagnostics failDiag;
+                check(host.TryReadDiagnostics(out failDiag) &&
+                      failDiag.ShadowHandoffsCaptured == 1 &&
+                      failDiag.ShadowHandoffsApplied == 0 &&
+                      failDiag.ShadowPassesSaved == 0 &&
+                      !failDiag.HasActiveShadowHandoff,
+                    "Failed Right-eye direct handoff leaves ShadowHandoffsApplied == 0 and ShadowPassesSaved == 0");
+            }
+
+            // Host Dispose() after Left-eye capture (before Right eye) releases captured shadows cleanly
+            using (var disposeHandoff = new UnitySrpShadowMapHandoff(failDirectBridge, SrpShadowPropertyProfile.Urp))
+            {
+                var host = SrpCoordinatorRuntimeHost.CreateForTargets(
+                    optInCfg, targets, null, null, null, null, null, 120, null, null, disposeHandoff);
+                var pair = host.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+                using (var l = host.BeginEye(0, cam, 1, 80f, 4, 0x99887766UL, true, false))
+                    l.CommitLeftEyeIfAuthorized();
+                check(disposeHandoff.HasCapturedShadowMaps, "Left eye captured shadows prior to host Dispose");
+                host.Dispose();
+                check(!disposeHandoff.HasCapturedShadowMaps,
+                    "Host Dispose() cleanly releases unconsumed Left-eye shadow capture");
+                pair.Dispose();
             }
         }
         finally
