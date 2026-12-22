@@ -357,7 +357,7 @@ public partial class Injector : BaseUnityPlugin
             msg => Logger.LogWarning(msg));
         nativeInputHost.Start();
         terminalPointerRayState = default(NativeInputPointerRayState);
-        ResolveControllerProfile("openvr", system != null ? NativeInputControllerProfileWiring.TryReadOpenVrControllerType(system) : null);
+        ResolveControllerProfile("openvr", system);
         AttachComfortController("openvr");
         if (system != null)
         {
@@ -380,13 +380,13 @@ public partial class Injector : BaseUnityPlugin
         get { return ControllerProfilesEnabled ? controllerProfileState.ActiveFamily : NativeInputControllerFamily.Unknown; }
     }
 
-    void ResolveControllerProfile(string route, string detectedProfilePath)
+    void ResolveControllerProfile(string route, CVRSystem vrSystem)
     {
         if (nativeInputHost == null || !nativeInputHost.Active) return;
         if (!NativeInputControllerBindingsProfile.IsEnvOptInEnabled()) return;
         string effectivePath = !string.IsNullOrEmpty(ControllerProfilePath)
             ? ControllerProfilePath
-            : detectedProfilePath;
+            : (vrSystem != null ? NativeInputControllerProfileWiring.TryReadOpenVrRightHandControllerType(vrSystem) : null);
         if (NativeInputControllerProfileWiring.TryResolveAndBind(
                 ref controllerProfileState,
                 ref controllerProfileCatalog,
@@ -1190,7 +1190,7 @@ public partial class Injector : BaseUnityPlugin
             runtimeReady=true;
             AttachOpenVrHapticsRouter(system);
             AttachOpenVrSixDofProvider(system);
-            ResolveControllerProfile("openvr", NativeInputControllerProfileWiring.TryReadOpenVrControllerType(system));
+            ResolveControllerProfile("openvr", system);
             AttachWeaponMountController("openvr");
             AttachHeightCalibrator("openvr");
             AttachPointerRayRouter("openvr");

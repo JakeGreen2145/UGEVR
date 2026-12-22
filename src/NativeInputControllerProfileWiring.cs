@@ -19,6 +19,36 @@ namespace Ugevr
     {
         public const string ProfilePathEnvironmentKey = "UGEVR_NATIVE_INPUT_PROFILE_PATH";
 
+        public static bool TryResolveAndBindFromDetector(
+            ref NativeInputControllerProfileState state,
+            ref NativeInputControllerBindingsProfile catalog,
+            bool optInEnabled,
+            string route,
+            string explicitProfilePath,
+            Func<string> detectProfilePath,
+            Action<string> logInfo,
+            Action<string> logWarning)
+        {
+            if (!optInEnabled)
+            {
+                state = default(NativeInputControllerProfileState);
+                return false;
+            }
+
+            string path = !string.IsNullOrEmpty(explicitProfilePath)
+                ? explicitProfilePath
+                : (detectProfilePath != null ? detectProfilePath() : null);
+
+            return TryResolveAndBind(
+                ref state,
+                ref catalog,
+                true,
+                route,
+                path,
+                logInfo,
+                logWarning);
+        }
+
         public static bool TryResolveAndBind(
             ref NativeInputControllerProfileState state,
             ref NativeInputControllerBindingsProfile catalog,
@@ -136,12 +166,18 @@ namespace Ugevr
                 : NativeInputLocomotionComfortConfig.DefaultSnapTurn();
         }
 
-        public static string TryReadOpenVrControllerType(CVRSystem vrSystem)
+        public static string TryReadOpenVrControllerType(CVRSystem vrSystem, NativeInputMountHand hand)
         {
             if (vrSystem == null) return null;
-            string right = TryReadRoleControllerType(vrSystem, ETrackedControllerRole.RightHand);
-            if (!string.IsNullOrEmpty(right)) return right;
-            return TryReadRoleControllerType(vrSystem, ETrackedControllerRole.LeftHand);
+            ETrackedControllerRole role = hand == NativeInputMountHand.Left
+                ? ETrackedControllerRole.LeftHand
+                : ETrackedControllerRole.RightHand;
+            return TryReadRoleControllerType(vrSystem, role);
+        }
+
+        public static string TryReadOpenVrRightHandControllerType(CVRSystem vrSystem)
+        {
+            return TryReadOpenVrControllerType(vrSystem, NativeInputMountHand.Right);
         }
 
         public static void Reset(

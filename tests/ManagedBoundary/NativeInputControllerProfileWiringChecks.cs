@@ -91,6 +91,53 @@ static class NativeInputControllerProfileWiringChecks
         assert(disAlloc == 0L && !disState.Enabled && disState.ActiveFamily == NativeInputControllerFamily.Unknown,
             "Disabled controller profile wiring allocates 0 B (got " + disAlloc + ")");
 
+        // 1b. Disabled TryResolveAndBindFromDetector must NOT invoke the OpenVR/runtime detector callback (0 calls, 0 B).
+        int detectorCalls = 0;
+        Func<string> detector = () => { detectorCalls++; return "knuckles"; };
+        long detBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; i++)
+        {
+            assert(!NativeInputControllerProfileWiring.TryResolveAndBindFromDetector(
+                ref disState, ref disCatalog, false, "openvr", null, detector, null, null),
+                "Disabled TryResolveAndBindFromDetector returns false");
+        }
+        long detAlloc = GC.GetAllocatedBytesForCurrentThread() - detBefore;
+        assert(detectorCalls == 0 && detAlloc == 0L && disCatalog == null,
+            "Disabled detection must never invoke controller detector or allocate (calls=" + detectorCalls + ", alloc=" + detAlloc + ")");
+
+        // 1c. Right-hand detection failure must NOT fall back to left-hand controller type:
+        // when right-hand detector returns null, right-hand configs fall back to defaults cleanly.
+        string priorPathEnv = Environment.GetEnvironmentVariable(NativeInputControllerProfileWiring.ProfilePathEnvironmentKey);
+        try
+        {
+            Environment.SetEnvironmentVariable(NativeInputControllerProfileWiring.ProfilePathEnvironmentKey, null);
+            var rhMissingState = default(NativeInputControllerProfileState);
+            NativeInputControllerBindingsProfile rhMissingCatalog = null;
+            int rhDetectorCalls = 0;
+            Func<string> rightHandMissingDetector = () => { rhDetectorCalls++; return null; };
+            assert(!NativeInputControllerProfileWiring.TryResolveAndBindFromDetector(
+                ref rhMissingState, ref rhMissingCatalog, true, "openvr", null, rightHandMissingDetector, null, null),
+                "Missing right-hand controller type must not fall back to left hand");
+            assert(rhDetectorCalls == 1 && rhMissingState.ActiveFamily == NativeInputControllerFamily.Unknown,
+                "Missing right-hand detection leaves ActiveFamily Unknown");
+            var defMount = NativeInputWeaponMountConfig.DefaultRightHand();
+            var resolvedMount = NativeInputControllerProfileWiring.ResolveWeaponMountConfig(
+                ref rhMissingState, rhMissingCatalog, NativeInputMountHand.Right);
+            assert(resolvedMount.LocalPositionOffset.Z == defMount.LocalPositionOffset.Z &&
+                resolvedMount.LocalRotationOffset.W == defMount.LocalRotationOffset.W,
+                "Missing right-hand detection falls back to default right-hand weapon mount config");
+            var defPtr = NativeInputPointerRayConfig.DefaultRightHand();
+            var resolvedPtr = NativeInputControllerProfileWiring.ResolvePointerRayConfig(
+                ref rhMissingState, rhMissingCatalog, NativeInputMountHand.Right);
+            assert(resolvedPtr.PressThreshold == defPtr.PressThreshold &&
+                resolvedPtr.LocalOriginOffset.Z == defPtr.LocalOriginOffset.Z,
+                "Missing right-hand detection falls back to default right-hand pointer ray config");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(NativeInputControllerProfileWiring.ProfilePathEnvironmentKey, priorPathEnv);
+        }
+
         // 2. Quest / Index / Vive / WMR profile resolution into weapon-mount + pointer-ray + comfort configs.
         string[] paths = new string[]
         {
