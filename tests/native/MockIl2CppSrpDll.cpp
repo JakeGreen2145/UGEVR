@@ -97,6 +97,7 @@ void* g_qualityRaw = nullptr;
 void* g_graphicsDefaultRaw = nullptr;
 void* g_managerIcallRaw = nullptr;
 void* g_managerStaticFieldRaw = nullptr;
+uint32_t g_classMetadataWalkCalls = 0u;
 
 MockManagedObject* LookupManagedFromNative(void* nativePtr) noexcept {
     if (nativePtr == &g_nativeUrpLow) return &g_urpLowAsset;
@@ -144,12 +145,15 @@ MOCK_EXPORT void* il2cpp_class_from_name(const void* image, const char* ns, cons
     return nullptr;
 }
 MOCK_EXPORT const char* il2cpp_class_get_name(void* klass) {
+    ++g_classMetadataWalkCalls;
     return klass ? static_cast<MockClass*>(klass)->name : nullptr;
 }
 MOCK_EXPORT const char* il2cpp_class_get_namespace(void* klass) {
+    ++g_classMetadataWalkCalls;
     return klass ? static_cast<MockClass*>(klass)->ns : nullptr;
 }
 MOCK_EXPORT void* il2cpp_class_get_parent(void* klass) {
+    ++g_classMetadataWalkCalls;
     return klass ? static_cast<MockClass*>(klass)->parent : nullptr;
 }
 MOCK_EXPORT bool il2cpp_class_is_subclass_of(void* klass, void* baseClass, bool) {
@@ -230,6 +234,7 @@ MOCK_EXPORT void MockResetState(uint32_t stripFlags) {
     g_graphicsDefaultRaw = nullptr;
     g_managerIcallRaw = nullptr;
     g_managerStaticFieldRaw = nullptr;
+    g_classMetadataWalkCalls = 0u;
     g_urpLowAsset.cachedPtr = &g_nativeUrpLow;
     g_urpHighAsset.cachedPtr = &g_nativeUrpHigh;
     g_urpSubAsset.cachedPtr = &g_nativeUrpSub;
@@ -264,3 +269,4 @@ MOCK_EXPORT void* MockGetWrongCameraObj(uint8_t wantNative) { return wantNative 
 MOCK_EXPORT void* MockGetUrpInstance() { return &g_urpInstance; }
 MOCK_EXPORT void* MockGetHdrpInstance() { return &g_hdrpInstance; }
 MOCK_EXPORT void* MockGetCustomInstance() { return &g_customInstance; }
+MOCK_EXPORT uint32_t MockClassMetadataWalkCalls() { return g_classMetadataWalkCalls; }

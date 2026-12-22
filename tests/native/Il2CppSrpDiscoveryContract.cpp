@@ -59,6 +59,7 @@ struct MockApi {
     void* (*getUrpInstance)() = nullptr;
     void* (*getHdrpInstance)() = nullptr;
     void* (*getCustomInstance)() = nullptr;
+    uint32_t (*classMetadataWalkCalls)() = nullptr;
 };
 
 bool LoadMockApi(HMODULE mod, MockApi& m) {
@@ -83,11 +84,12 @@ bool LoadMockApi(HMODULE mod, MockApi& m) {
     m.getUrpInstance = reinterpret_cast<decltype(m.getUrpInstance)>(load("MockGetUrpInstance"));
     m.getHdrpInstance = reinterpret_cast<decltype(m.getHdrpInstance)>(load("MockGetHdrpInstance"));
     m.getCustomInstance = reinterpret_cast<decltype(m.getCustomInstance)>(load("MockGetCustomInstance"));
+    m.classMetadataWalkCalls = reinterpret_cast<decltype(m.classMetadataWalkCalls)>(load("MockClassMetadataWalkCalls"));
     return m.resetState && m.marshalNative && m.setGraphicsCurrent && m.setQualityPipeline &&
            m.setGraphicsDefault && m.setManagerIcall && m.setManagerStaticField &&
            m.getUrpLow && m.getUrpHigh && m.getUrpSub && m.getLwrp && m.getHdrp &&
            m.getCustom && m.getDestroyed && m.getWrongCam && m.getUrpInstance &&
-           m.getHdrpInstance && m.getCustomInstance;
+           m.getHdrpInstance && m.getCustomInstance && m.classMetadataWalkCalls;
 }
 
 int RunAbiSuite(const char* dllName, Il2CppSrpAbiMode expectedAbi) {
@@ -187,6 +189,7 @@ int RunAbiSuite(const char* dllName, Il2CppSrpAbiMode expectedAbi) {
         g_trackAllocations.store(false, std::memory_order_release);
         if (g_allocationCount.load(std::memory_order_acquire) == 0u) { suiteRc = 27; goto cleanup; }
 
+        const uint32_t walksBeforeSteady = mock.classMetadataWalkCalls();
         g_allocationCount.store(0u, std::memory_order_relaxed);
         g_trackAllocations.store(true, std::memory_order_release);
         for (int frame = 0; frame < 1000; ++frame) {
@@ -201,6 +204,11 @@ int RunAbiSuite(const char* dllName, Il2CppSrpAbiMode expectedAbi) {
             std::fprintf(stderr, "%s steady-state 1000 polls allocated %llu times\n",
                          dllName, static_cast<unsigned long long>(g_allocationCount.load()));
             suiteRc = 29; goto cleanup;
+        }
+        if (mock.classMetadataWalkCalls() != walksBeforeSteady) {
+            std::fprintf(stderr, "%s steady-state 1000 polls performed %u unexpected class-metadata walks\n",
+                         dllName, mock.classMetadataWalkCalls() - walksBeforeSteady);
+            suiteRc = 31; goto cleanup;
         }
         if (disc.Diagnostics().pipelineSwapCount != 6u) { suiteRc = 30; goto cleanup; }
 
