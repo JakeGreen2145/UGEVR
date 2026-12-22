@@ -315,10 +315,20 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrDepth_SessionAssembleD3D12
     try {
         std::lock_guard<std::mutex> lock(AbiMutex());
         auto* rawViews = static_cast<XrCompositionLayerProjectionView*>(projectionViews2);
+        auto& provider = SessionProvider();
+        if (!provider.Active()) {
+            if (rawViews[0].next != nullptr || rawViews[1].next != nullptr) {
+                std::array<XrCompositionLayerProjectionView, 2> views{rawViews[0], rawViews[1]};
+                provider.DetachProjectionLayers(views);
+                rawViews[0].next = views[0].next;
+                rawViews[1].next = views[1].next;
+            }
+            return UGEVR_DEPTH_NOT_READY;
+        }
         std::array<XrCompositionLayerProjectionView, 2> views{rawViews[0], rawViews[1]};
         const ugevr::openxr::Frame frame{frameGeneration, frameNumber, displayTime};
         ugevr::openxr::OpenXrProjectionExtensions::AttachResult attachRes{};
-        const bool ok = SessionProvider().AssembleD3D12FrameLayers(
+        const bool ok = provider.AssembleD3D12FrameLayers(
             reinterpret_cast<XrSession>(static_cast<uintptr_t>(activeSession)),
             frame,
             views,

@@ -179,6 +179,10 @@ namespace Ugevr
 
         SrpFoveationAggressiveness aggressiveness;
         SrpFoveationTier activeTier;
+        SrpFoveationTier minTier;
+        SrpFoveationTier maxTier;
+        float cachedInnerRadius;
+        float cachedMiddleRadius;
         SrpStereoHeadroomState lastHeadroom;
         int overBudgetStreak;
         int optimalStreak;
@@ -203,7 +207,8 @@ namespace Ugevr
         {
             this.config = config;
             aggressiveness = config.InitialAggressiveness;
-            activeTier = config.Enabled ? GetBaseTier(aggressiveness) : SrpFoveationTier.Disabled;
+            CacheAggressivenessLimits(aggressiveness);
+            SetActiveTier(config.Enabled ? GetBaseTier(aggressiveness) : SrpFoveationTier.Disabled);
             lastHeadroom = config.Enabled ? SrpStereoHeadroomState.Optimal : SrpStereoHeadroomState.Disabled;
         }
 
@@ -216,7 +221,8 @@ namespace Ugevr
                 return true;
 
             aggressiveness = mode;
-            activeTier = GetBaseTier(mode);
+            CacheAggressivenessLimits(mode);
+            SetActiveTier(GetBaseTier(mode));
             overBudgetStreak = 0;
             optimalStreak = 0;
             ++modeChanges;
@@ -226,7 +232,8 @@ namespace Ugevr
         public void Reset()
         {
             aggressiveness = config.InitialAggressiveness;
-            activeTier = config.Enabled ? GetBaseTier(aggressiveness) : SrpFoveationTier.Disabled;
+            CacheAggressivenessLimits(aggressiveness);
+            SetActiveTier(config.Enabled ? GetBaseTier(aggressiveness) : SrpFoveationTier.Disabled);
             lastHeadroom = config.Enabled ? SrpStereoHeadroomState.Optimal : SrpStereoHeadroomState.Disabled;
             overBudgetStreak = 0;
             optimalStreak = 0;
@@ -251,16 +258,13 @@ namespace Ugevr
                     false);
             }
 
-            float inner;
-            float middle;
-            GetRadiiForTier(activeTier, out inner, out middle);
             return new SrpStereoFoveationDecision(
                 true,
                 aggressiveness,
                 activeTier,
                 lastHeadroom,
-                inner,
-                middle,
+                cachedInnerRadius,
+                cachedMiddleRadius,
                 false);
         }
 
@@ -268,6 +272,14 @@ namespace Ugevr
         // Returns false (zero tier mutation) when disabled or when recommendation is disabled/invalid.
         public bool Evaluate(
             SrpStereoQualityRecommendation recommendation,
+            out SrpStereoFoveationDecision decision)
+        {
+            return Evaluate(ref recommendation, out decision);
+        }
+
+        // Zero-copy ref overload for steady-state hot paths.
+        public bool Evaluate(
+            ref SrpStereoQualityRecommendation recommendation,
             out SrpStereoFoveationDecision decision)
         {
             if (!config.Enabled)
@@ -291,7 +303,8 @@ namespace Ugevr
 
             if (aggressiveness == SrpFoveationAggressiveness.Off)
             {
-                activeTier = SrpFoveationTier.Disabled;
+                if (activeTier != SrpFoveationTier.Disabled)
+                    SetActiveTier(SrpFoveationTier.Disabled);
                 overBudgetStreak = 0;
                 optimalStreak = 0;
             }
@@ -302,10 +315,9 @@ namespace Ugevr
                 if (overBudgetStreak >= config.EscalateHysteresisFrames)
                 {
                     overBudgetStreak = 0;
-                    SrpFoveationTier maxTier = GetMaxTier(aggressiveness);
                     if (activeTier < maxTier)
                     {
-                        activeTier = (SrpFoveationTier)((int)activeTier + 1);
+                        SetActiveTier((SrpFoveationTier)((int)activeTier + 1));
                         ++escalations;
                         changed = true;
                     }
@@ -318,10 +330,9 @@ namespace Ugevr
                 if (optimalStreak >= config.RelaxHysteresisFrames)
                 {
                     optimalStreak = 0;
-                    SrpFoveationTier minTier = GetMinTier(aggressiveness);
                     if (activeTier > minTier)
                     {
-                        activeTier = (SrpFoveationTier)((int)activeTier - 1);
+                        SetActiveTier((SrpFoveationTier)((int)activeTier - 1));
                         ++relaxations;
                         changed = true;
                     }
@@ -334,18 +345,27 @@ namespace Ugevr
                 optimalStreak = 0;
             }
 
-            float inner;
-            float middle;
-            GetRadiiForTier(activeTier, out inner, out middle);
             decision = new SrpStereoFoveationDecision(
                 true,
                 aggressiveness,
                 activeTier,
                 lastHeadroom,
-                inner,
-                middle,
+                cachedInnerRadius,
+                cachedMiddleRadius,
                 changed);
             return true;
+        }
+
+        void CacheAggressivenessLimits(SrpFoveationAggressiveness mode)
+        {
+            minTier = GetMinTier(mode);
+            maxTier = GetMaxTier(mode);
+        }
+
+        void SetActiveTier(SrpFoveationTier tier)
+        {
+            activeTier = tier;
+            GetRadiiForTier(tier, out cachedInnerRadius, out cachedMiddleRadius);
         }
 
         public SrpStereoFoveationPolicyDiagnostics ReadDiagnostics()
@@ -364,9 +384,8 @@ namespace Ugevr
 
         static bool IsValidActiveHeadroom(SrpStereoHeadroomState headroom)
         {
-            return headroom == SrpStereoHeadroomState.Optimal ||
-                   headroom == SrpStereoHeadroomState.Pressured ||
-                   headroom == SrpStereoHeadroomState.OverBudget;
+            return (uint)((int)headroom - (int)SrpStereoHeadroomState.Optimal) <=
+                   (uint)((int)SrpStereoHeadroomState.OverBudget - (int)SrpStereoHeadroomState.Optimal);
         }
 
         static SrpFoveationTier GetBaseTier(SrpFoveationAggressiveness mode)
