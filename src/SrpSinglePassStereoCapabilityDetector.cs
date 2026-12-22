@@ -191,7 +191,7 @@ namespace Ugevr
         }
 
         static readonly Func<object> DefaultPipelineAssetProvider =
-            () => GraphicsSettings.currentRenderPipeline;
+            UnityPipelineAccess.GetPipeline ?? (() => null);
 
         readonly SrpSinglePassStereoProbeConfig config;
         readonly Func<object> getActivePipelineAsset;

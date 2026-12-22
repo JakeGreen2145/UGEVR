@@ -7,6 +7,7 @@
     <UnityManaged>$(UnityEditorDir)/Data/Managed</UnityManaged>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/UnityPipelineAccess.cs" Link="UnityPipelineAccess.cs" />
     <Compile Include="../../src/UnityValue.cs" Link="UnityValue.cs" />
     <Compile Include="../../diagnostics/UnityPanelNavigation/PanelNavigationScenario.cs;../../diagnostics/UnityPanelNavigation/FixtureOptics.cs;../../diagnostics/UnityPanelNavigation/PanelNavigationHost.cs;../../diagnostics/UnityPanelNavigation/FlatDisplayScenario.cs;../../diagnostics/UnityPanelNavigation/CooperativeImguiScenario.cs;../../src/CooperativeImguiCapture.cs" />
     <Compile Include="../../src/Injector.RecenterPanel.cs;../../src/CameraLifetime.cs;../../src/RenderActivity.cs" />

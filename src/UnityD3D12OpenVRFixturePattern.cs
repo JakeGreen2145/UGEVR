@@ -16,7 +16,7 @@ namespace Ugevr
                 left == right || left.width != right.width || left.height != right.height)
                 throw new ArgumentException("The fixture requires distinct, equal-size private linear RGBA eyes.");
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12 ||
-                GraphicsSettings.currentRenderPipeline != null)
+                UnityPipelineAccess.GetPipeline == null || UnityPipelineAccess.GetPipeline() != null)
                 throw new NotSupportedException("The fixture requires Built-in D3D12.");
             var leftPointer = left.GetNativeTexturePtr();
             var rightPointer = right.GetNativeTexturePtr();

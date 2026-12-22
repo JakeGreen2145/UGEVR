@@ -18,7 +18,13 @@ try {
     if ($unsupported) {
         throw "Unity 2017 lacks typed equality overloads. Use UnityValue.Same for these calls. $unsupported"
     }
-    Write-Output 'Unity 2017 equality reference check passed.'
+    $modern = $module.GetMemberReferences() | Where-Object {
+        ($_.DeclaringType.FullName -eq 'UnityEngine.Renderer' -and $_.Name -in 'get_forceRenderingOff','set_forceRenderingOff') -or
+        ($_.DeclaringType.FullName -eq 'UnityEngine.Rendering.GraphicsSettings' -and $_.Name -eq 'get_currentRenderPipeline') -or
+        ($_.DeclaringType.FullName -eq 'UnityEngine.CanvasGroup' -and $_.Name -eq 'get_isActiveAndEnabled')
+    }
+    if ($modern) { throw "Direct references to unavailable Unity 2017 APIs: $($modern.FullName)" }
+    Write-Output 'Unity 2017 equality and rendering reference checks passed.'
 } finally {
     $module.Dispose()
 }

@@ -250,9 +250,9 @@ namespace UnityEngine
         public void DisableRectClipping(){++ClipDisables;ClipValue=false;}
     }
     public enum RenderMode {ScreenSpaceOverlay,ScreenSpaceCamera,WorldSpace}
-    public class CanvasGroup : Component
+    public class CanvasGroup : Behaviour
     {
-        public bool isActiveAndEnabled=true,ignoreParentGroups;
+        public bool ignoreParentGroups;
         float opacity=1;
         public System.Action<float> AlphaSetter;
         public float alpha

@@ -69,13 +69,20 @@ namespace Ugevr
             }
         }
 
+        // In Unity 2017 CanvasGroup derives directly from Component, without an enabled flag.
+        internal static bool IsGroupActive(Component group)
+        {
+            var behaviour = group as Behaviour;
+            return behaviour != null ? behaviour.isActiveAndEnabled : group.gameObject.activeInHierarchy;
+        }
+
         CanvasGroup GetGroup(Canvas root)
         {
             if (root==null) throw new InvalidOperationException("Captured HUD root disappeared.");
             try
             {
                 root.GetComponents(rootGroups);
-                if (rootGroups.Count!=1 || rootGroups[0]==null || !rootGroups[0].isActiveAndEnabled)
+                if (rootGroups.Count!=1 || rootGroups[0]==null || !IsGroupActive(rootGroups[0]))
                     throw new InvalidOperationException("Captured HUD opacity needs one active root CanvasGroup: "+root.name);
                 var group=rootGroups[0];
                 root.GetComponentsInChildren(true,descendants);

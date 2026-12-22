@@ -7,37 +7,7 @@ namespace Ugevr
     // separate clip range is encoded in the supplied per-eye projection.
     internal static class ViewmodelPass
     {
-        // Newer engines expose the effective asset including quality
-        // overrides. The older Built-in player only has renderPipelineAsset.
-        static readonly Func<object> getPipeline=BindPipelineGetter();
-
-        static Func<object> BindPipelineGetter()
-        {
-            var property=
-                typeof(UnityEngine.Rendering.GraphicsSettings).GetProperty("currentRenderPipeline") ??
-                typeof(UnityEngine.Rendering.GraphicsSettings).GetProperty("renderPipelineAsset");
-            if(property==null) return null;
-            var getter=property.GetGetMethod(false);
-            if(getter!=null && getter.IsStatic && !getter.ReturnType.IsValueType)
-            {
-                try
-                {
-                    var binder=typeof(ViewmodelPass).GetMethod("BindStaticObjectGetter",
-                        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-                    if(binder!=null)
-                        return (Func<object>)binder.MakeGenericMethod(getter.ReturnType).Invoke(null,new object[]{getter});
-                }
-                catch(Exception) { }
-            }
-            return delegate { return property.GetValue(null,null); };
-        }
-
-        static Func<object> BindStaticObjectGetter<TResult>(System.Reflection.MethodInfo getter)
-            where TResult : class
-        {
-            var typed=(Func<TResult>)Delegate.CreateDelegate(typeof(Func<TResult>),getter);
-            return delegate { return typed(); };
-        }
+        static readonly Func<object> getPipeline=UnityPipelineAccess.GetPipeline;
 
         static readonly Camera.CameraCallback ObservePreRender=OnPreRender;
         static CameraState pooledViewmodelState;

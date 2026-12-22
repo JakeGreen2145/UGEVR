@@ -214,7 +214,7 @@ namespace Ugevr
         }
 
         static readonly Func<object> DefaultPipelineAssetProvider =
-            () => GraphicsSettings.currentRenderPipeline;
+            UnityPipelineAccess.GetPipeline ?? (() => null);
         static readonly Func<RenderTexture, int> GetAntiAliasingDelegate =
             BindRenderTextureIntGetter("antiAliasing", 1);
         static readonly int[] HdrFormatCodes = BuildHdrFormatCodes();

@@ -29,6 +29,25 @@ namespace Ugevr
     // The caller owns a synchronous, render-only callback on the browser's Unity thread.
     public sealed class AuthoringRendererScope
     {
+        // Older Unity players have no forceRenderingOff property. Never substitute
+        // Renderer.enabled, which would change the component lifecycle.
+        static class Visibility
+        {
+            internal static readonly Func<Renderer, bool> Read;
+            internal static readonly Action<Renderer, bool> Write;
+
+            static Visibility()
+            {
+                var property = typeof(Renderer).GetProperty("forceRenderingOff");
+                if (property == null || property.PropertyType != typeof(bool)) return;
+                var get = property.GetGetMethod();
+                var set = property.GetSetMethod();
+                if (get == null || set == null || get.IsStatic || set.IsStatic) return;
+                Read = (Func<Renderer, bool>)Delegate.CreateDelegate(typeof(Func<Renderer, bool>), get, false);
+                Write = (Action<Renderer, bool>)Delegate.CreateDelegate(typeof(Action<Renderer, bool>), set, false);
+            }
+        }
+
         readonly AuthoringRendererBorrow borrow;
         readonly AuthoringRendererMode mode;
 
@@ -48,8 +67,12 @@ namespace Ugevr
             return borrow.Run(browser, approvedRoots, approvedRenderer, renderer =>
             {
                 if (mode == AuthoringRendererMode.Hidden)
-                    return AuthoringRendererBorrow.Draw(renderer, () => renderer.forceRenderingOff,
-                        value => renderer.forceRenderingOff = value, renderer.forceRenderingOff, true, draw);
+                {
+                    if (Visibility.Read == null || Visibility.Write == null)
+                        return AuthoringRendererResult.UnsupportedRenderer;
+                    return AuthoringRendererBorrow.Draw(renderer, () => Visibility.Read(renderer),
+                        value => Visibility.Write(renderer, value), Visibility.Read(renderer), true, draw);
+                }
 
                 var original = renderer.shadowCastingMode;
                 if (original == ShadowCastingMode.ShadowsOnly)

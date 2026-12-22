@@ -18,6 +18,12 @@ leaf.Attached.Add(new MeshRenderer());
 leaf.Attached.Add(new MeshFilter());
 var selector = new AuthoringSelector("Map", new[] { "Root", "Mesh" });
 Check(browser.Resolve(roots, selector, out var handle) == AuthoringStatus.Unique, "resolve");
+// This surface has no Renderer.forceRenderingOff property, as on Unity 2017.
+var meshSelector = new AuthoringSelector("Map", selector.Path, typeof(MeshRenderer).AssemblyQualifiedName);
+Check(browser.Resolve(roots, meshSelector, out var meshHandle) == AuthoringStatus.Unique, "resolve mesh");
+var hidden = new AuthoringRendererScope(meshHandle, AuthoringRendererMode.Hidden);
+Check(hidden.Render(browser, roots, meshHandle, () => throw new Exception("unexpected draw")) ==
+    AuthoringRendererResult.UnsupportedRenderer, "hidden scope refuses absent visibility API");
 var t = leaf.transform;
 var saved = (t.localPosition, t.localRotation, t.hasChanged);
 void Restored()
