@@ -220,6 +220,13 @@ public:
         const Il2CppRenderTextureHandle& handle,
         Il2CppRenderTextureInfo* outInfo) const noexcept;
 
+    // Single-pass zero-allocation inspection that checks IsCreated() first and returns early
+    // without invoking GetNativeTexturePtr() / GetNativeDepthBufferPtr() (or property getters)
+    // when IsCreated() is unavailable or returns false.
+    Il2CppRuntimeStatus InspectIfCreated(
+        const Il2CppRenderTextureHandle& handle,
+        Il2CppRenderTextureInfo* outInfo) const noexcept;
+
     static const char* SlotName(Il2CppRenderTextureIcallSlot slot) noexcept;
 
 private:
@@ -235,6 +242,11 @@ private:
         Il2CppClass* requiredClass,
         void** outCallTarget,
         void** outNativeObjectPtr) const noexcept;
+
+    Il2CppRuntimeStatus InspectImpl(
+        const Il2CppRenderTextureHandle& handle,
+        Il2CppRenderTextureInfo* outInfo,
+        bool stopIfUncreated) const noexcept;
 
     void RecordSlot(
         Il2CppRenderTextureIcallSlot slot,

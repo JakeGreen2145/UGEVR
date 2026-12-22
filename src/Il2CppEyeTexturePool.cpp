@@ -562,11 +562,12 @@ bool Il2CppEyeTexturePool::RevalidateSteadyStateSlot(
     }
 
     // Single-pass validation + inspection: passing slot.nativeObjectPtr verifies both
-    // m_CachedPtr liveness/equality and RenderTexture subclassing once, and Inspect()
-    // reads IsCreated alongside all dimensions/formats/native pointers.
+    // m_CachedPtr liveness/equality and RenderTexture subclassing once, checks IsCreated()
+    // first (returning early without touching native buffer getters if uncreated), and
+    // reads dimensions/formats/native pointers only for live created textures.
     const Il2CppRenderTextureHandle handle{managedObj, slot.nativeObjectPtr};
     Il2CppRenderTextureInfo info{};
-    if (rtBridge_->Inspect(handle, &info) != Il2CppRuntimeStatus::Ok ||
+    if (rtBridge_->InspectIfCreated(handle, &info) != Il2CppRuntimeStatus::Ok ||
         info.nativeObjectPtr != slot.nativeObjectPtr ||
         !info.hasIsCreated || !info.isCreated) {
         outDestroyed = true;
