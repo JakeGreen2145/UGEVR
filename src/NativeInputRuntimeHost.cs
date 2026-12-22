@@ -58,6 +58,7 @@ namespace Ugevr
         private readonly NativeInputCoordinatorBridge bridge;
         private readonly INativeInputControllerSource source;
         private readonly NativeInputHapticsRouter hapticsRouter;
+        private readonly NativeInputSixDofPoseProvider sixDofProvider;
         private readonly Action<string> logInfo;
         private readonly Action<string> logWarning;
 
@@ -65,11 +66,13 @@ namespace Ugevr
         private NativeInputControllerPair pairBuffer;
         private NativeInputControllerPair neutralPair;
         private NativeInputSixDofFlags lastSixDofFlags;
+        private NativeInputSixDofSnapshot lastSixDofSnapshot;
         private bool sixDofInitialized;
         private bool started;
         private bool active;
         private bool faulted;
         private bool hapticsQuiesced;
+        private bool sixDofQuiesced;
         private bool shutdownLogged;
         private bool sentNeutralAfterPause;
         private ulong tickCount;
@@ -80,7 +83,7 @@ namespace Ugevr
             INativeInputControllerSource controllerSource,
             Action<string> infoLogger,
             Action<string> warningLogger)
-            : this(routingConfig, coordinatorBridge, controllerSource, null, infoLogger, warningLogger)
+            : this(routingConfig, coordinatorBridge, controllerSource, null, null, infoLogger, warningLogger)
         {
         }
 
@@ -91,21 +94,36 @@ namespace Ugevr
             NativeInputHapticsRouter optionalHapticsRouter,
             Action<string> infoLogger,
             Action<string> warningLogger)
+            : this(routingConfig, coordinatorBridge, controllerSource, optionalHapticsRouter, null, infoLogger, warningLogger)
+        {
+        }
+
+        public NativeInputRuntimeHost(
+            NativeInputRoutingConfig routingConfig,
+            NativeInputCoordinatorBridge coordinatorBridge,
+            INativeInputControllerSource controllerSource,
+            NativeInputHapticsRouter optionalHapticsRouter,
+            NativeInputSixDofPoseProvider optionalSixDofProvider,
+            Action<string> infoLogger,
+            Action<string> warningLogger)
         {
             config = routingConfig;
             bridge = coordinatorBridge;
             source = controllerSource;
             hapticsRouter = optionalHapticsRouter;
+            sixDofProvider = optionalSixDofProvider;
             logInfo = infoLogger;
             logWarning = warningLogger;
             activeProfile = routingConfig.Profile;
             pairBuffer = new NativeInputControllerPair();
             neutralPair = new NativeInputControllerPair();
             lastSixDofFlags = NativeInputSixDofFlags.None;
+            lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
             sixDofInitialized = false;
             started = false;
             active = false;
             faulted = false;
+            sixDofQuiesced = false;
             shutdownLogged = false;
             sentNeutralAfterPause = true;
             tickCount = 0UL;
@@ -119,6 +137,22 @@ namespace Ugevr
         public NativeInputHapticsRouter HapticsRouter { get { return hapticsRouter; } }
         public bool HapticsEnabled { get { return hapticsRouter != null && hapticsRouter.Enabled && !hapticsQuiesced; } }
         public bool HapticsQuiesced { get { return hapticsQuiesced; } }
+        public NativeInputSixDofPoseProvider SixDofProvider { get { return sixDofProvider; } }
+        public bool SixDofEnabled { get { return sixDofProvider != null && sixDofProvider.Enabled && !sixDofQuiesced; } }
+        public bool SixDofQuiesced { get { return sixDofQuiesced; } }
+        public NativeInputSixDofSnapshot LastSixDofSnapshot { get { return lastSixDofSnapshot; } }
+        public NativeInputSixDofDiagnostics SixDofDiagnostics
+        {
+            get
+            {
+                NativeInputSixDofDiagnostics diag = default(NativeInputSixDofDiagnostics);
+                if (sixDofProvider != null)
+                {
+                    sixDofProvider.ReadDiagnostics(out diag);
+                }
+                return diag;
+            }
+        }
 
         public bool Start()
         {
@@ -158,6 +192,7 @@ namespace Ugevr
             {
                 active = false;
                 activeProfile = NativeInputRoutingProfile.Disabled;
+                lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
             }
 
             if (hapticsRouter != null)
@@ -244,6 +279,35 @@ namespace Ugevr
                 }
             }
 
+            if (sixDofProvider != null && sixDofProvider.Enabled)
+            {
+                if (!vrActiveAndFocused || sixDofQuiesced)
+                {
+                    lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+                }
+                else
+                {
+                    try
+                    {
+                        NativeInputSixDofSnapshot sampled;
+                        if (sixDofProvider.Sample(out sampled))
+                        {
+                            lastSixDofSnapshot = sampled;
+                        }
+                        else
+                        {
+                            lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        sixDofQuiesced = true;
+                        lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+                        EmitWarning("NATIVE_INPUT_SIXDOF_QUIESCED reason=source_exception error=" + ex.GetType().Name);
+                    }
+                }
+            }
+
             tickCount++;
             return true;
         }
@@ -264,6 +328,7 @@ namespace Ugevr
 
         public void Shutdown(string reason)
         {
+            lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
             if (!config.Enabled)
             {
                 active = false;
