@@ -187,6 +187,8 @@ private:
     Il2CppClass* cameraClass_ = nullptr;
     Il2CppClass* renderTextureClass_ = nullptr;
     Il2CppClass* transformClass_ = nullptr;
+    size_t cachedPtrOffset_ = 0u;
+    bool cachedPtrOffsetResolved_ = false;
     Il2CppCameraDiscovery discovery_{};
     Il2CppTransformHierarchy hierarchy_{};
     Il2CppCameraDiscoverySnapshot discoverySnapshot_{};
