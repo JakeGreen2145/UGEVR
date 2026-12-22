@@ -71,10 +71,10 @@ void FillDiagnosticsAbi(
 
 void DetachProviderNodesFromViews(void* projectionViews2) noexcept {
     if (!projectionViews2) return;
-    auto* rawViews = static_cast<XrCompositionLayerProjectionView*>(projectionViews2);
-    if (rawViews[0].next == nullptr && rawViews[1].next == nullptr) return;
     try {
         std::lock_guard<std::mutex> lock(AbiMutex());
+        auto* rawViews = static_cast<XrCompositionLayerProjectionView*>(projectionViews2);
+        if (rawViews[0].next == nullptr && rawViews[1].next == nullptr) return;
         std::array<XrCompositionLayerProjectionView, 2> views{rawViews[0], rawViews[1]};
         SessionProvider().DetachProjectionLayers(views);
         rawViews[0].next = views[0].next;
