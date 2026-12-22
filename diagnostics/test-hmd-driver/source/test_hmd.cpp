@@ -2,6 +2,7 @@
 // Interface implementation follows Valve's simplehmd sample.
 #include "openvr_driver.h"
 #include "pose_path.h"
+#include "broker_session_nonce.h"
 #include <Windows.h>
 #include <cmath>
 #include <cstring>
@@ -12,6 +13,15 @@
 #include "vsync_clock.h"
 
 namespace {
+static_assert(ugevr::test_hmd::kPropBrokerSessionNonceString >= vr::Prop_VendorSpecific_Reserved_Start &&
+              ugevr::test_hmd::kPropBrokerSessionNonceString <= vr::Prop_VendorSpecific_Reserved_End,
+              "Broker session nonce property key must stay in OpenVR vendor-specific reserved range.");
+static_assert(ugevr::test_hmd::kPropBrokerServerPidInt32 >= vr::Prop_VendorSpecific_Reserved_Start &&
+              ugevr::test_hmd::kPropBrokerServerPidInt32 <= vr::Prop_VendorSpecific_Reserved_End,
+              "Broker server PID property key must stay in OpenVR vendor-specific reserved range.");
+static_assert(static_cast<int32_t>(vr::VRSettingsError_None) == 0 &&
+              static_cast<int32_t>(vr::VRSettingsError_UnsetSettingHasNoDefault) == 5,
+              "OpenVR settings error codes must match broker_session_nonce.h constants.");
 constexpr char kSerial[] = "unityvr-diagnostic-simulated-hmd-001";
 constexpr double kPi = 3.14159265358979323846;
 struct InputPose { double x=0, y=1.7, z=0, yaw=0, pitch=0, roll=0; bool motion=false; };
@@ -42,6 +52,39 @@ class SimulatedHmd final : public vr::ITrackedDeviceServerDriver, public vr::IVR
     std::wstring privatePose_;
     DisplayProfile display{1024,1024,90,64,0,"DIAGNOSTIC SIMULATED HMD"};
     ugevr::test_hmd::VsyncClock vsync_;
+    static void PublishBrokerSessionIdentity(vr::CVRPropertyHelpers* props, vr::PropertyContainerHandle_t container) noexcept {
+        if (!props) return;
+        const auto nonceProp = static_cast<vr::ETrackedDeviceProperty>(ugevr::test_hmd::kPropBrokerSessionNonceString);
+        const auto pidProp = static_cast<vr::ETrackedDeviceProperty>(ugevr::test_hmd::kPropBrokerServerPidInt32);
+        auto* settings = vr::VRSettings();
+        if (!settings) {
+            props->EraseProperty(container, nonceProp);
+            props->EraseProperty(container, pidProp);
+            vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD left broker identity properties unset: VRSettings unavailable.");
+            return;
+        }
+        ugevr::test_hmd::PublishBrokerSessionIdentityWithCallbacks(
+            static_cast<uint32_t>(GetCurrentProcessId()),
+            [settings](const char* section, const char* key, char* buf, uint32_t len, int32_t* outErr) noexcept {
+                vr::EVRSettingsError err = vr::VRSettingsError_None;
+                settings->GetString(section, key, buf, len, &err);
+                if (outErr) *outErr = static_cast<int32_t>(err);
+            },
+            [props, container](uint32_t propKey, const char* value) noexcept -> int32_t {
+                return static_cast<int32_t>(props->SetStringProperty(
+                    container, static_cast<vr::ETrackedDeviceProperty>(propKey), value));
+            },
+            [props, container](uint32_t propKey, int32_t value) noexcept -> int32_t {
+                return static_cast<int32_t>(props->SetInt32Property(
+                    container, static_cast<vr::ETrackedDeviceProperty>(propKey), value));
+            },
+            [props, container](uint32_t propKey) noexcept {
+                props->EraseProperty(container, static_cast<vr::ETrackedDeviceProperty>(propKey));
+            },
+            [](const char* message) noexcept {
+                vr::VRDriverLog()->Log(message);
+            });
+    }
 public:
     bool Configure(bool record) {
         privatePose_.clear();
@@ -102,13 +145,24 @@ public:
             vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD failed to start vsync clock.");
             return vr::VRInitError_Driver_Failed;
         }
+        PublishBrokerSessionIdentity(props, container);
         vr::VRDriverLog()->Log(privatePose_.empty()
             ? "DIAGNOSTIC SIMULATED HMD activated. Pose file: " TEST_HMD_POSE_PATH
             : "DIAGNOSTIC SIMULATED HMD activated. Pose file: private VR_CONFIG_PATH pose.txt");
         RunFrame(false);
         return vr::VRInitError_None;
     }
-    void Deactivate() override { vsync_.Stop(); index_=vr::k_unTrackedDeviceIndexInvalid; }
+    void Deactivate() override {
+        if(index_!=vr::k_unTrackedDeviceIndexInvalid) {
+            if(auto* props=vr::VRProperties()) {
+                const auto container=props->TrackedDeviceToPropertyContainer(index_);
+                props->EraseProperty(container,static_cast<vr::ETrackedDeviceProperty>(ugevr::test_hmd::kPropBrokerSessionNonceString));
+                props->EraseProperty(container,static_cast<vr::ETrackedDeviceProperty>(ugevr::test_hmd::kPropBrokerServerPidInt32));
+            }
+        }
+        vsync_.Stop();
+        index_=vr::k_unTrackedDeviceIndexInvalid;
+    }
     void EnterStandby() override {}
     void* GetComponent(const char* name) override {
         return name && std::strcmp(name,vr::IVRDisplayComponent_Version)==0 ? static_cast<vr::IVRDisplayComponent*>(this):nullptr;
