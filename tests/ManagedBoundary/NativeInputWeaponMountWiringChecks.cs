@@ -107,15 +107,20 @@ static class NativeInputWeaponMountWiringChecks
         lastInfo = null;
         assert(NativeInputWeaponMountWiring.TryAttachWeaponMount(vrHost, true, "openvr", info, warn) &&
             vrHost.WeaponMountEnabled && vrHost.WeaponMountController != null &&
-            lastInfo != null && lastInfo.Contains("NATIVE_INPUT_WEAPON_MOUNT_ENABLED route=openvr"),
-            "OpenVR weapon mount wiring attaches after 6DOF is enabled");
+            lastInfo != null && lastInfo.Contains("NATIVE_INPUT_WEAPON_MOUNT_WAITING_FOR_TARGET route=openvr") &&
+            lastInfo.Contains("targetBound=False"),
+            "OpenVR weapon mount wiring reports WAITING_FOR_TARGET until a game Transform is bound");
         assert(!NativeInputWeaponMountWiring.TryAttachWeaponMount(vrHost, true, "openvr", info, warn),
             "Duplicate TryAttachWeaponMount is a safe no-op");
 
         var vrTarget = new Transform();
         vrTarget.position = new Vector3(10f, 20f, 30f);
         vrTarget.rotation = new Quaternion(0f, 0f, 0f, 1f);
-        assert(vrHost.SetWeaponMountTarget(vrTarget), "OpenVR host binds weapon mount target");
+        lastInfo = null;
+        assert(NativeInputWeaponMountWiring.TryBindWeaponMountTarget(vrHost, vrTarget, "openvr", info, warn) &&
+            lastInfo != null && lastInfo.Contains("NATIVE_INPUT_WEAPON_MOUNT_ENABLED route=openvr") &&
+            lastInfo.Contains("targetBound=True"),
+            "TryBindWeaponMountTarget binds target and transitions OpenVR mount to ENABLED");
         assert(vrHost.Tick(0.011f, true, NativeInputSixDofFlags.None) &&
             Math.Abs(vrTarget.position.x - 0.4f) < 1e-4f,
             "OpenVR warmup tick applies 6DOF hand pose to bound weapon target");
@@ -161,16 +166,21 @@ static class NativeInputWeaponMountWiringChecks
 
         lastInfo = null;
         assert(NativeInputWeaponMountWiring.TryAttachWeaponMount(xrHost, true, "openxr", info, warn) &&
-            xrHost.WeaponMountEnabled && lastInfo != null && lastInfo.Contains("route=openxr"),
-            "OpenXR weapon mount wiring attaches onto active 6DOF host");
+            xrHost.WeaponMountEnabled && lastInfo != null &&
+            lastInfo.Contains("NATIVE_INPUT_WEAPON_MOUNT_WAITING_FOR_TARGET route=openxr") &&
+            lastInfo.Contains("targetBound=False"),
+            "OpenXR weapon mount wiring reports WAITING_FOR_TARGET until a game Transform is bound");
 
         var xrTarget = new Transform();
         xrTarget.position = new Vector3(1f, 2f, 3f);
         xrTarget.rotation = new Quaternion(0f, 0f, 0f, 1f);
-        assert(xrHost.SetWeaponMountTarget(xrTarget) &&
+        lastInfo = null;
+        assert(NativeInputWeaponMountWiring.TryBindWeaponMountTarget(xrHost, xrTarget, "openxr", info, warn) &&
+            lastInfo != null && lastInfo.Contains("NATIVE_INPUT_WEAPON_MOUNT_ENABLED route=openxr") &&
+            lastInfo.Contains("targetBound=True") &&
             xrHost.Tick(0.011f, true, NativeInputSixDofFlags.None) &&
             Math.Abs(xrTarget.position.x - 0.5f) < 1e-4f,
-            "OpenXR warmup tick applies 6DOF hand pose to bound weapon target");
+            "OpenXR TryBindWeaponMountTarget transitions to ENABLED and applies 6DOF hand pose");
 
         long xrBefore = GC.GetTotalAllocatedBytes(true);
         for (int i = 0; i < 1000; i++)

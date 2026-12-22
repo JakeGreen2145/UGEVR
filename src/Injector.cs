@@ -357,6 +357,8 @@ public partial class Injector : BaseUnityPlugin
             AttachWeaponMountController("openvr");
     }
 
+    internal Transform WeaponMountTarget { get; set; }
+
     void AttachWeaponMountController(string route)
     {
         if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.WeaponMountController != null) return;
@@ -365,6 +367,8 @@ public partial class Injector : BaseUnityPlugin
             nativeInputHost,
             true,
             route,
+            NativeInputWeaponMountConfig.DefaultRightHand(),
+            WeaponMountTarget,
             msg => Logger.LogInfo(msg),
             msg => Logger.LogWarning(msg));
     }

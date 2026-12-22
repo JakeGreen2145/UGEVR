@@ -1,4 +1,5 @@
 using System;
+using UnityEngine;
 
 namespace Ugevr
 {
@@ -20,6 +21,7 @@ namespace Ugevr
                 true,
                 route,
                 NativeInputWeaponMountConfig.DefaultRightHand(),
+                null,
                 logInfo,
                 logWarning);
         }
@@ -29,6 +31,7 @@ namespace Ugevr
             bool optInEnabled,
             string route,
             NativeInputWeaponMountConfig config,
+            Transform initialTarget,
             Action<string> logInfo,
             Action<string> logWarning)
         {
@@ -53,10 +56,53 @@ namespace Ugevr
                 return false;
             }
 
+            bool targetBound = !ReferenceEquals(initialTarget, null) && initialTarget != null &&
+                host.SetWeaponMountTarget(initialTarget);
             if (logInfo != null)
             {
-                logInfo("NATIVE_INPUT_WEAPON_MOUNT_ENABLED route=" + (route ?? "unknown") +
-                    " hand=" + config.Hand);
+                if (targetBound)
+                {
+                    logInfo("NATIVE_INPUT_WEAPON_MOUNT_ENABLED route=" + (route ?? "unknown") +
+                        " hand=" + config.Hand + " targetBound=True");
+                }
+                else
+                {
+                    logInfo("NATIVE_INPUT_WEAPON_MOUNT_WAITING_FOR_TARGET route=" + (route ?? "unknown") +
+                        " hand=" + config.Hand + " targetBound=False");
+                }
+            }
+            return true;
+        }
+
+        // Binds a live game Transform onto an attached weapon-mount host and logs
+        // transition from WAITING_FOR_TARGET to ENABLED.
+        public static bool TryBindWeaponMountTarget(
+            NativeInputRuntimeHost host,
+            Transform target,
+            string route,
+            Action<string> logInfo,
+            Action<string> logWarning)
+        {
+            if (host == null || !host.Active || !host.WeaponMountEnabled)
+            {
+                return false;
+            }
+            if (ReferenceEquals(target, null) || target == null)
+            {
+                if (logWarning != null)
+                {
+                    logWarning("NATIVE_INPUT_WEAPON_MOUNT_WAITING_FOR_TARGET route=" + (route ?? "unknown") +
+                        " reason=null_or_destroyed_target targetBound=False");
+                }
+                return false;
+            }
+            if (!host.SetWeaponMountTarget(target))
+            {
+                return false;
+            }
+            if (logInfo != null)
+            {
+                logInfo("NATIVE_INPUT_WEAPON_MOUNT_ENABLED route=" + (route ?? "unknown") + " targetBound=True");
             }
             return true;
         }
