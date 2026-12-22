@@ -69,6 +69,19 @@ void FillDiagnosticsAbi(
     outDiagnostics->inFlightCopyResources = static_cast<uint64_t>(d.inFlightCopyResources);
 }
 
+void DetachProviderNodesFromViews(void* projectionViews2) noexcept {
+    if (!projectionViews2) return;
+    try {
+        std::lock_guard<std::mutex> lock(AbiMutex());
+        auto* rawViews = static_cast<XrCompositionLayerProjectionView*>(projectionViews2);
+        std::array<XrCompositionLayerProjectionView, 2> views{rawViews[0], rawViews[1]};
+        SessionProvider().DetachProjectionLayers(views);
+        rawViews[0] = views[0];
+        rawViews[1] = views[1];
+    } catch (...) {
+    }
+}
+
 } // namespace
 
 extern "C" __declspec(dllexport) int32_t __cdecl UgevrDepth_IsEnvEnabled() noexcept {
@@ -200,13 +213,18 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrDepth_SessionAssembleD3D11
     const UgevrDepthD3D11AssembleInputAbi* input,
     void* projectionViews2,
     UgevrDepthAttachResultAbi* outResult) noexcept {
-    if (!input || !projectionViews2 || !outResult) return UGEVR_DEPTH_INVALID_ARGUMENT;
+    if (!input || !projectionViews2 || !outResult) {
+        DetachProviderNodesFromViews(projectionViews2);
+        return UGEVR_DEPTH_INVALID_ARGUMENT;
+    }
     if (input->structSize != sizeof(UgevrDepthD3D11AssembleInputAbi) ||
         outResult->structSize != sizeof(UgevrDepthAttachResultAbi)) {
+        DetachProviderNodesFromViews(projectionViews2);
         return UGEVR_DEPTH_STRUCT_SIZE_MISMATCH;
     }
     if (input->abiVersion != UGEVR_DEPTH_ABI_VERSION ||
         outResult->abiVersion != UGEVR_DEPTH_ABI_VERSION) {
+        DetachProviderNodesFromViews(projectionViews2);
         return UGEVR_DEPTH_UNSUPPORTED_VERSION;
     }
     outResult->depthAttached = 0u;
@@ -267,11 +285,16 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrDepth_SessionAssembleD3D12
     int64_t displayTime,
     void* projectionViews2,
     UgevrDepthAttachResultAbi* outResult) noexcept {
-    if (!projectionViews2 || !outResult) return UGEVR_DEPTH_INVALID_ARGUMENT;
+    if (!projectionViews2 || !outResult) {
+        DetachProviderNodesFromViews(projectionViews2);
+        return UGEVR_DEPTH_INVALID_ARGUMENT;
+    }
     if (outResult->structSize != sizeof(UgevrDepthAttachResultAbi)) {
+        DetachProviderNodesFromViews(projectionViews2);
         return UGEVR_DEPTH_STRUCT_SIZE_MISMATCH;
     }
     if (outResult->abiVersion != UGEVR_DEPTH_ABI_VERSION) {
+        DetachProviderNodesFromViews(projectionViews2);
         return UGEVR_DEPTH_UNSUPPORTED_VERSION;
     }
     outResult->depthAttached = 0u;

@@ -179,6 +179,28 @@ int main() {
     Check(views11[0].next != &unrelated11 && views11[1].next != &unrelated11,
           "AssembleD3D11Layers prepends nodes ahead of unrelated tail");
 
+    // Struct-size mismatch on reused views MUST unlink stale provider nodes while preserving unrelated tail!
+    UgevrDepthAttachResultAbi badSizeRes = attach11;
+    badSizeRes.structSize = 4u;
+    Check(pAssemble11(&in11, views11, &badSizeRes) == UGEVR_DEPTH_STRUCT_SIZE_MISMATCH,
+          "AssembleD3D11Layers rejects bad result structSize");
+    Check(views11[0].next == &unrelated11 && views11[1].next == &unrelated11,
+          "AssembleD3D11Layers struct-size mismatch strips stale nodes and preserves unrelated tail");
+
+    // Re-attach, then test bad input structSize and bad abiVersion on the same reused views.
+    Check(pAssemble11(&in11, views11, &attach11) == UGEVR_DEPTH_OK && attach11.depthAttached == 1u,
+          "AssembleD3D11Layers re-attach succeeds before bad input size test");
+    UgevrDepthD3D11AssembleInputAbi badInSize = in11;
+    badInSize.structSize = 8u;
+    Check(pAssemble11(&badInSize, views11, &attach11) == UGEVR_DEPTH_STRUCT_SIZE_MISMATCH,
+          "AssembleD3D11Layers rejects bad input structSize");
+    Check(views11[0].next == &unrelated11 && views11[1].next == &unrelated11,
+          "AssembleD3D11Layers bad input structSize strips stale nodes and preserves unrelated tail");
+
+    // Re-attach, then test wrong-session refusal.
+    Check(pAssemble11(&in11, views11, &attach11) == UGEVR_DEPTH_OK && attach11.depthAttached == 1u,
+          "AssembleD3D11Layers re-attach succeeds before wrong-session test");
+
     // Wrong session refusal unlinks stale nodes and preserves unrelated tail.
     UgevrDepthD3D11AssembleInputAbi wrong11 = in11;
     wrong11.activeSession = 0xBEEFULL;
@@ -195,7 +217,7 @@ int main() {
     sDiag.structSize = sizeof(sDiag);
     sDiag.abiVersion = UGEVR_DEPTH_ABI_VERSION;
     Check(pSessionDiag(&sDiag) == UGEVR_DEPTH_OK && sDiag.active == 1u &&
-          sDiag.depthSubmissions == 2u && sDiag.spaceWarpSubmissions == 2u,
+          sDiag.depthSubmissions == 4u && sDiag.spaceWarpSubmissions == 4u,
           "SessionReadDiagnostics reports active D3D11 submissions");
     Check(pSessionShutdown(nullptr, 5000u) == UGEVR_DEPTH_OK, "SessionShutdown D3D11 OK");
     Check(pAssemble11(&in11, views11, &attach11) == UGEVR_DEPTH_NOT_READY,
@@ -246,6 +268,11 @@ int main() {
     Check(pAssemble12(0xD120ULL, 1ULL, 1ULL, 654321, views12, &attach12) == UGEVR_DEPTH_NOT_READY &&
           attach12.depthAttached == 0u && views12[0].next == &unrelated12 && views12[1].next == &unrelated12,
           "AssembleD3D12Layers without staged frame fails closed cleanly and preserves unrelated tail");
+    UgevrDepthAttachResultAbi badSize12 = attach12;
+    badSize12.structSize = 4u;
+    Check(pAssemble12(0xD120ULL, 1ULL, 1ULL, 654321, views12, &badSize12) == UGEVR_DEPTH_STRUCT_SIZE_MISMATCH &&
+          views12[0].next == &unrelated12 && views12[1].next == &unrelated12,
+          "AssembleD3D12Layers struct-size mismatch fails closed and preserves unrelated tail");
     Check(pSessionShutdown(nullptr, 5000u) == UGEVR_DEPTH_OK, "SessionShutdown D3D12 OK");
 
     if (infoQueue) {

@@ -250,6 +250,13 @@ bool OpenXrDepthMotionSessionProvider::AssembleD3D12FrameLayers(
     return true;
 }
 
+void OpenXrDepthMotionSessionProvider::DetachProjectionLayers(
+    std::array<XrCompositionLayerProjectionView, 2>& views) noexcept {
+    OpenXrProjectionExtensions::AttachInput disabled{};
+    (void)d3d11ProjectionExtensions_.AttachToViews(views, disabled);
+    coordinator_.DetachProjectionLayers(views);
+}
+
 bool OpenXrDepthMotionSessionProvider::Shutdown(
     ID3D12CommandQueue* submitQueueOverride,
     uint32_t timeoutMs) noexcept {
