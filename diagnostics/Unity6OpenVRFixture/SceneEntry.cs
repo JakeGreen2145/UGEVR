@@ -116,9 +116,13 @@ internal sealed class SceneEntry
     static extern int UgevrSceneClose();
 
     readonly string output, nonce, moduleObservation;
+    readonly Func<int> urpFrame;
+    int scoredUrpFrame, sentinelUrpFrame;
+    string sentinelSubmitSha256;
     string scoredSubmitSha256;
     string expectedModuleObservation;
     Stopwatch moduleDeadline;
+    const int ModuleObservationSeconds = 12;
     readonly Stopwatch deadline = Stopwatch.StartNew();
     UnityD3D12FixtureTextures textures;
     Scheduler.Frame frame;
@@ -246,7 +250,7 @@ internal sealed class SceneEntry
             pixels[index + 3] == 255;
     }
 
-    internal SceneEntry(string[] args)
+    internal SceneEntry(string[] args, Func<int> urpFrame)
     {
         Require(args.Length == 13 && args[1] == "-force-d3d12" && args[2] == "-screen-fullscreen" &&
             args[3] == "0" && args[4] == "-screen-width" && args[5] == "640" && args[6] == "-screen-height" &&
@@ -255,6 +259,8 @@ internal sealed class SceneEntry
         nonce = args[12];
         compound = Env("UGEVR_D3D12_COMPOUND") == "1";
         independent = Env("UGEVR_D3D12_ASSOCIATION") == nonce;
+        this.urpFrame = urpFrame;
+        Require(urpFrame == null || independent, "URP Scene requires authenticated association");
         if (independent)
         {
             brokerNonce = Env("UGEVR_D3D12_BROKER_NONCE");
@@ -315,7 +321,10 @@ internal sealed class SceneEntry
 
     bool ModuleObserved()
     {
-        if (moduleDeadline.Elapsed.TotalSeconds >= 5) throw new TimeoutException("live module observation not acknowledged");
+        // This includes supervisor module enumeration, file hashing and durable
+        // publication. The Scene still requires the original exact acknowledgement.
+        if (moduleDeadline.Elapsed.TotalSeconds >= ModuleObservationSeconds)
+            throw new TimeoutException("live module observation not acknowledged");
         if (!File.Exists(moduleObservation)) return false;
         Require((File.GetAttributes(moduleObservation) & FileAttributes.ReparsePoint) == 0, "module observation reparse");
         var expected = System.Text.Encoding.ASCII.GetBytes(expectedModuleObservation);
@@ -368,6 +377,8 @@ internal sealed class SceneEntry
         var state = Scheduler.Read();
         if (deadline.Elapsed.TotalSeconds >= 20)
             throw new TimeoutException("Scene submission or mirror deadline");
+        int renderedFrame = urpFrame?.Invoke() ?? 0;
+        if (!openAttempted && urpFrame != null && renderedFrame <= 0) return null;
         if (!attempted)
         {
             if (!openAttempted)
@@ -472,10 +483,19 @@ internal sealed class SceneEntry
                         frame.Generation, frame.Number, frame.Revision, pid, created, outcome.Left, outcome.Right));
                     if (frame.Number == ScoredFrame)
                     {
+                        scoredUrpFrame = urpFrame?.Invoke() ?? 0;
                         WriteAudit("submit.json", original);
                         scoredSubmitSha256 = Digest(original);
                     }
-                    else WriteAudit(String.Format(CultureInfo.InvariantCulture, "sentinel-{0}.json", frame.Number - ScoredFrame), original);
+                    else
+                    {
+                        if (frame.Number == FinalSentinel && urpFrame != null)
+                        {
+                            sentinelUrpFrame = urpFrame();
+                            sentinelSubmitSha256 = Digest(original);
+                        }
+                        WriteAudit(String.Format(CultureInfo.InvariantCulture, "sentinel-{0}.json", frame.Number - ScoredFrame), original);
+                    }
                 }
                 scoredClock = Stopwatch.StartNew();
             }
@@ -671,6 +691,18 @@ internal sealed class SceneEntry
                 handoff = true;
             }
             if (!SignalObserverWhenPresented() || !SupervisorAck("observer-closed.txt")) return null;
+            if (urpFrame != null)
+            {
+                Require(scoredUrpFrame > 0 && sentinelUrpFrame > scoredUrpFrame &&
+                    urpFrame() >= sentinelUrpFrame, "URP camera evidence missing at scored or sentinel submit");
+                Require(UgevrSceneIdentity(out uint pid, out ulong created) == 1, "URP Scene identity refused");
+                WriteAudit("urp-pipeline.json", System.Text.Encoding.ASCII.GetBytes(String.Format(CultureInfo.InvariantCulture,
+                    "{{\"pipeline\":\"URP\",\"asset\":\"{0}\",\"pid\":{1},\"processCreated\":{2}," +
+                    "\"scoredCameraFrame\":{3},\"sentinelCameraFrame\":{4},\"scoredSubmitSha256\":\"{5}\"," +
+                    "\"sentinelSubmitSha256\":\"{6}\"}}\n",
+                    FixtureEntry.UrpAssetName, pid, created, scoredUrpFrame, sentinelUrpFrame,
+                    scoredSubmitSha256, sentinelSubmitSha256)));
+            }
             Require(UgevrSceneClose() == 1, "authenticated Scene shutdown held");
             WriteAudit("scene-closed.txt", System.Text.Encoding.ASCII.GetBytes("ok\n"));
             return "SCENE_ASSOCIATION_INPUTS_RECORDED";

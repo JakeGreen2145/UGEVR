@@ -301,6 +301,16 @@ def player_modules(pid, expected):
     return result
 
 
+def acknowledge_scene_modules(win, job, handle, path, nonce, pid, filetime):
+    from diagnostics.Unity6OpenVRFixture.background_controller import write_new
+    if win.WaitForSingleObject(handle, 0) != 258:
+        return False
+    require(win.is_in_job(handle, job) and win.query_creation_filetime(handle) == filetime,
+            "Scene identity changed before module acknowledgement")
+    write_new(path, f"{nonce} {pid} {filetime}\n".encode("ascii"))
+    return True
+
+
 class PlayerRefusedAfterDrain(RuntimeError):
     """The original player Job was independently empty when refusal was retained."""
 
@@ -384,6 +394,7 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
     modules = {}
     observer = None
     observer_modules = {}
+    module_acknowledged = False
     observer_expected = {name: pin for name, pin in expected.items() if name in ("openvr_api.dll", "vrclient_x64.dll")}
     try:
         require(private_roles(win, runtime_job, runtime) == original, "Private runtime moved before player launch")
@@ -397,7 +408,7 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
         require(win.is_in_job(handle, job) and Path(win.query_image(handle)) == player,
                 "Fixture image or private Job changed")
         if broker_nonce is not None:
-            from diagnostics.Unity6OpenVRFixture.background_controller import BackgroundController, write_new
+            from diagnostics.Unity6OpenVRFixture.background_controller import BackgroundController
             roles = dict(zip(original, runtime_handles))
             observer = BackgroundController(win, out, scene["association"], broker_nonce)
             api, api_sha = expected["openvr_api.dll"]
@@ -413,7 +424,7 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
                 try:
                     if len(modules) < len(expected):
                         modules.update(player_modules(pid, expected))
-                    if observer is not None and len(observer_modules) < len(observer_expected):
+                    if module_acknowledged and len(observer_modules) < len(observer_expected):
                         observer_modules.update(player_modules(observer.processes["observer"]["pid"], observer_expected))
                 except psutil.NoSuchProcess:
                     pass
@@ -427,9 +438,15 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
             if observer is not None:
                 require(all(win.WaitForSingleObject(role, 0) == 258 for role in roles.values()),
                         "Original runtime process exited during observer handoff")
-                if len(modules) == len(expected) and not (out / "module-observed.txt").exists():
-                    write_new(out / "module-observed.txt",
-                              f"{scene['nonce']} {pid} {scene_identity['root_created_filetime']}\n".encode("ascii"))
+                # Give the blocked Scene its acknowledgement before spending time
+                # enumerating observer modules. The observer pins still gate the
+                # final association receipt independently.
+                if not module_acknowledged and len(modules) == len(expected):
+                    module_acknowledged = acknowledge_scene_modules(
+                        win, job, handle, out / "module-observed.txt", scene["nonce"], pid,
+                        scene_identity["root_created_filetime"])
+                    if not module_acknowledged:
+                        break
                 observer.step()
             time.sleep(.002 if observer is not None else .10)
         require(win.WaitForSingleObject(handle, 0) == 0, "Original player exit not observed")
@@ -500,6 +517,7 @@ def execute(packet, runtime, scope, out, player, package, originals, scene, expe
                   VR_LOG_PATH=packet["logDirectory"], VR_OVERRIDE=str(runtime),
                   STEAMVR_DISABLE_THREAD_WATCHDOGS="1", UGEVR_OPENVR_FIXTURE_SCOPE=str(scope),
                   UGEVR_OPENVR_FIXTURE_RUNTIME=str(runtime), UGEVR_OPENVR_FIXTURE_NONCE=nonce)
+    values["UGEVR_D3D12_FIXTURE_PIPELINE"] = "URP" if scene["profile"] in URP_D3D12_PROFILES else "Built-in"
     out.mkdir()
     for name, (path, digest) in originals.items():
         target = out / name
@@ -663,8 +681,10 @@ def execute(packet, runtime, scope, out, player, package, originals, scene, expe
                     "association-terminal.json", "association-live.json", "player-job.json", "runtime-job.json",
                     "runtime-after.json", "player-module-observations.json", "observer-module-observations.json",
                 )
-                if scene["profile"] == "il2cpp-d3d12":
+                if scene["profile"] in IL2CPP_D3D12_PROFILES:
                     evidence += ("package.json",)
+                if scene["profile"] in URP_D3D12_PROFILES:
+                    evidence += ("urp-pipeline.json",)
                 write_json(out / "association-replay-inputs.json", {name: file_sha(out / name) for name in evidence})
         except PlayerRefusedAfterDrain:
             raise
@@ -682,13 +702,40 @@ def execute(packet, runtime, scope, out, player, package, originals, scene, expe
 
 D3D12_SCENE = ("D3D12OpenVRFixture.exe", "-force-d3d12", "-ugevr-d3d12-openvr-scene",
                "D3D12OpenVRFixture_Data/Plugins/x86_64/UgevrUnityD3D12.dll")
-D3D12_SCENE_PROFILES = {"mono-d3d12", "il2cpp-d3d12"}
+URP_D3D12_PROFILES = {"mono-d3d12-urp", "il2cpp-d3d12-urp"}
+IL2CPP_D3D12_PROFILES = {"il2cpp-d3d12", "il2cpp-d3d12-urp"}
+D3D12_SCENE_PROFILES = {"mono-d3d12", *IL2CPP_D3D12_PROFILES, *URP_D3D12_PROFILES}
+D3D12_BUILD_METHODS = {
+    "il2cpp-d3d12": "BuildFixture.BuildIl2Cpp",
+    "mono-d3d12-urp": "BuildFixture.BuildUrp",
+    "il2cpp-d3d12-urp": "BuildFixture.BuildIl2CppUrp",
+}
 SCENE_PROFILES = {
     "il2cpp-d3d11": ("Il2CppOpenVr.exe", "-force-d3d11", "-ugevr-il2cpp-openvr",
                      "Il2CppOpenVr_Data/Plugins/x86_64/UnityVRRenderBridge.dll"),
-    "mono-d3d12": D3D12_SCENE,
-    "il2cpp-d3d12": D3D12_SCENE,
+    **dict.fromkeys(D3D12_SCENE_PROFILES, D3D12_SCENE),
 }
+
+
+def validate_observer(profile, association, inputs):
+    observer = association["observer"]
+    original = inputs.get("offlineObserver")
+    if "buildObserver" in association:
+        # An independently pinned URP activation can rebind the standalone observer
+        # while retaining and rechecking the observer recorded by the original build.
+        require(profile in URP_D3D12_PROFILES and original is not None and
+                association["buildObserver"] == original and observer != original,
+                "Observer rebind does not identify the original URP build observer")
+        original_exe = exact_x(original["path"])
+        require(original_exe.name == "ObserverHandoff.exe" and file_sha(original_exe) == original["sha256"],
+                "Original URP build observer changed")
+    else:
+        require(original == observer, "Association requires the original observer pin")
+
+    exe = exact_x(observer["path"])
+    require(exe.name == "ObserverHandoff.exe" and file_sha(exe) == observer["sha256"],
+            "Approved observer executable changed")
+    return exe
 
 
 def validate_scene(packet, runtime, launch, player, out, manifest):
@@ -723,14 +770,16 @@ def validate_scene(packet, runtime, launch, player, out, manifest):
     expected = {"openvr_api.dll": (api_path, api_digest),
                 bridge_path.name.lower(): (bridge_path, manifest[bridge]),
                 "vrclient_x64.dll": (client_path, client["sha256"].lower())}
-    if profile == "il2cpp-d3d12":
+    if profile in IL2CPP_D3D12_PROFILES:
         from diagnostics.Unity6OpenVRFixture.verify_association import IL2CPP_PAYLOAD, valid_hex
         require("association" in launch and all(valid_hex(manifest.get(name), 64) for name in IL2CPP_PAYLOAD),
                 "IL2CPP D3D12 requires independent association and a sealed AOT payload")
         expected["gameassembly.dll"] = (exact_x(player.parent / IL2CPP_PAYLOAD[0]), manifest[IL2CPP_PAYLOAD[0]])
-    elif profile == "mono-d3d12":
+    elif profile in D3D12_SCENE_PROFILES:
         require(not any(Path(name).name.casefold() == "gameassembly.dll" for name in manifest),
                 "An IL2CPP player cannot use the Mono Scene profile")
+    if profile in URP_D3D12_PROFILES:
+        require("association" in launch, "URP D3D12 requires independent association")
     for path, digest in expected.values():
         require(file_sha(path) == digest, f"Approved Scene module changed: {path}")
     scene = dict(profile=profile, nonce=nonce, appKey=app_key, playerArgv=argv)
@@ -739,18 +788,20 @@ def validate_scene(packet, runtime, launch, player, out, manifest):
         from diagnostics.Unity6OpenVRFixture.verify_association import valid_hex
         association = launch["association"]
         observer = association["observer"]
-        exe = exact_x(observer["path"])
         inputs = read_pin(exact_x(launch["buildInputs"]), launch["buildInputsSha256"])
-        require(profile in D3D12_SCENE_PROFILES and inputs.get("offlineObserver") == observer and
-                exe.name == "ObserverHandoff.exe" and file_sha(exe) == observer["sha256"] and
+        require(profile in D3D12_SCENE_PROFILES and
                 valid_hex(association["adapterLuid"], 16) and
                 file_sha(Path(background_controller.__file__)) == association["controllerSha256"] and
                 file_sha(Path(observer_handoff.__file__)) == association["handoffSha256"],
-                "Association sources, adapter or original observer pin changed")
-        if profile == "il2cpp-d3d12":
-            require(inputs.get("scriptingBackend") == "IL2CPP" and
-                    inputs.get("executeMethod") == "BuildFixture.BuildIl2Cpp",
-                    "IL2CPP Scene requires the explicit AOT stage and build method")
+                "Association sources or adapter changed")
+        exe = validate_observer(profile, association, inputs)
+        if profile in D3D12_BUILD_METHODS:
+            backend = "IL2CPP" if profile in IL2CPP_D3D12_PROFILES else "Mono"
+            require(inputs.get("scriptingBackend") == backend and
+                    inputs.get("executeMethod") == D3D12_BUILD_METHODS[profile],
+                    "Scene requires the explicit AOT stage or URP stage and build method")
+        expected_pipeline = "URP" if profile in URP_D3D12_PROFILES else "Built-in"
+        require(inputs.get("pipeline", "Built-in") == expected_pipeline, "Scene stage pipeline changed")
         projection = read_pin(exact_x(association["projection"]), association["projectionSha256"])
         require(type(projection) is dict and set(projection) == {"width", "height", "formats", "projected"},
                 "Expected independent projection without a present supplied by Scene")
@@ -773,11 +824,12 @@ def validate_build(launch, build_packet, build, package, player):
             file_sha(inputs) == package["inputs"] and file_sha(editor_log) == package["editorLog"] and
             editor["argv"][-2:] == ["-logFile", str(editor_log)],
             "Player package does not match the approved build-only packet")
-    if launch.get("sceneProfile") == "il2cpp-d3d12":
+    method = D3D12_BUILD_METHODS.get(launch.get("sceneProfile"))
+    if method:
         argv = editor["argv"]
         require(all(argv.count(flag) == 1 for flag in ("-batchmode", "-nographics", "-executeMethod")) and
-                argv[argv.index("-executeMethod") + 1:][:1] == ["BuildFixture.BuildIl2Cpp"],
-                "Original editor command did not build the IL2CPP fixture in Null batch mode")
+                argv[argv.index("-executeMethod") + 1:][:1] == [method],
+                "Original editor command did not build the selected fixture in Null batch mode")
     drains = [editor[key] for key in ("naturalDrainSeconds", "drainSeconds") if key in editor]
     final = build["job_final"]
     require(drains and all(seconds == 630 for seconds in drains) and

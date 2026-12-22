@@ -66,11 +66,15 @@ class SceneProfileTest(unittest.TestCase):
         association = dict(observer=dict(path="X:/stage/ObserverHandoff.exe", sha256="a" * 64),
                            adapterLuid="0" * 15 + "1", controllerSha256="a" * 64, handoffSha256="a" * 64,
                            projection="X:/stage/projection.json", projectionSha256="a" * 64)
-        inputs = dict(offlineObserver=association["observer"], scriptingBackend="IL2CPP",
-                      executeMethod="BuildFixture.BuildIl2Cpp")
-        if profile == "il2cpp-d3d12":
+        il2cpp = profile in single_scene.IL2CPP_D3D12_PROFILES
+        urp = profile in single_scene.URP_D3D12_PROFILES
+        inputs = dict(offlineObserver=association["observer"], scriptingBackend="IL2CPP" if il2cpp else "Mono",
+                      pipeline="URP" if urp else "Built-in",
+                      executeMethod=single_scene.D3D12_BUILD_METHODS.get(profile))
+        if il2cpp or urp:
             launch.update(association=association, buildInputs="X:/project/build-inputs.json",
                           buildInputsSha256="a" * 64)
+        if il2cpp:
             manifest.update(dict.fromkeys(IL2CPP_PAYLOAD, "a" * 64))
         projection = dict(width=32, height=32, formats={}, projected={})
 
@@ -93,7 +97,20 @@ class SceneProfileTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "absolute approved"):
                     single_scene.validate_scene(packet, runtime, launch, player, audit,
                                                 dict(manifest, **{"rogue/openvr_api.dll": "a" * 64}))
-            if profile == "il2cpp-d3d12":
+            if urp:
+                self.assertEqual(scene["association"]["projection"], projection)
+                replacement = dict(path="X:/reseal/ObserverHandoff.exe", sha256="a" * 64)
+                rebound = dict(launch, association=dict(association, observer=replacement))
+                with self.assertRaisesRegex(RuntimeError, "original observer pin"):
+                    single_scene.validate_scene(packet, runtime, rebound, player, audit, manifest)
+                rebound["association"]["buildObserver"] = association["observer"]
+                bound, _ = single_scene.validate_scene(packet, runtime, rebound, player, audit, manifest)
+                self.assertEqual(bound["association"]["exe"], Path(replacement["path"]))
+                inputs["pipeline"] = "Built-in"
+                with self.assertRaisesRegex(RuntimeError, "stage pipeline changed"):
+                    single_scene.validate_scene(packet, runtime, launch, player, audit, manifest)
+                inputs["pipeline"] = "URP"
+            if il2cpp:
                 self.assertEqual(modules["gameassembly.dll"], (player.parent / IL2CPP_PAYLOAD[0], "a" * 64))
                 self.assertEqual(scene["association"]["projection"], projection)
                 for name in IL2CPP_PAYLOAD:
@@ -114,9 +131,30 @@ class SceneProfileTest(unittest.TestCase):
         self.check_profile("il2cpp-d3d11")
         self.check_profile("mono-d3d12")
         self.check_profile("il2cpp-d3d12")
+        self.check_profile("mono-d3d12-urp")
+        self.check_profile("il2cpp-d3d12-urp")
 
 
 class BuildBindingTest(unittest.TestCase):
+    def test_observer_rebind_rejects_wrong_original_and_changed_binaries(self):
+        original = dict(path="X:/stage/ObserverHandoff.exe", sha256="a" * 64)
+        replacement = dict(path="X:/reseal/ObserverHandoff.exe", sha256="b" * 64)
+        association = dict(buildObserver=original, observer=replacement)
+        inputs = dict(offlineObserver=original)
+        for profile, binding, changed, message in (
+            ("il2cpp-d3d12", association, None, "original URP build observer"),
+            ("il2cpp-d3d12-urp", dict(association, buildObserver=replacement), None, "original URP build observer"),
+            ("mono-d3d12-urp", association, original, "Original URP build observer changed"),
+            ("il2cpp-d3d12-urp", association, replacement, "Approved observer executable changed"),
+        ):
+            digests = {Path(pin["path"]): "c" * 64 if pin == changed else pin["sha256"]
+                       for pin in (original, replacement)}
+            with self.subTest(profile=profile, message=message), patch.object(
+                    single_scene, "exact_x", side_effect=Path), patch.object(
+                    single_scene, "file_sha", side_effect=digests.__getitem__), self.assertRaisesRegex(
+                    RuntimeError, message):
+                single_scene.validate_observer(profile, binding, inputs)
+
     def test_mono_editor_cwd_supplies_project_and_audit_holds_editor_log(self):
         project = Path("X:/stage")
         log = Path("X:/stage-audit/editor.log")
@@ -261,6 +299,35 @@ class ProcessSnapshotTest(unittest.TestCase):
 
 
 class AtomicJobTest(unittest.TestCase):
+    def test_scene_module_ack_requires_original_live_job_member(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "module-observed.txt"
+            win = SimpleNamespace(WaitForSingleObject=lambda *_: 0,
+                                  is_in_job=lambda *_: True, query_creation_filetime=lambda _: 456)
+            args = (win, 1, 2, path, "a" * 32, 123, 456)
+            self.assertFalse(single_scene.acknowledge_scene_modules(*args))
+            self.assertFalse(path.exists())
+
+            win.WaitForSingleObject = lambda *_: 258
+            win.is_in_job = lambda *_: False
+            with self.assertRaisesRegex(RuntimeError, "Scene identity changed"):
+                single_scene.acknowledge_scene_modules(*args)
+            self.assertFalse(path.exists())
+
+            win.is_in_job = lambda *_: True
+            win.query_creation_filetime = lambda _: 457
+            with self.assertRaisesRegex(RuntimeError, "Scene identity changed"):
+                single_scene.acknowledge_scene_modules(*args)
+            self.assertFalse(path.exists())
+
+            win.query_creation_filetime = lambda _: 456
+            self.assertTrue(single_scene.acknowledge_scene_modules(*args))
+            original = ("a" * 32 + " 123 456\n").encode("ascii")
+            self.assertEqual(path.read_bytes(), original)
+            with self.assertRaises(FileExistsError):
+                single_scene.acknowledge_scene_modules(*args)
+            self.assertEqual(path.read_bytes(), original)
+
     def test_inert_child_has_original_identity_and_naturally_drains(self):
         win = single_scene.Win32JobRunner()
         job = win.create_job()

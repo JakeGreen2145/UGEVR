@@ -118,7 +118,7 @@ class GeometryReplay(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "signed depth-dependent"):
                 replay(flat, flat)
 
-            def association(*, hud=("left", "right"), fault=None, live=False, il2cpp=False):
+            def association(*, hud=("left", "right"), fault=None, live=False, il2cpp=False, urp=False):
                 replay(original, original, hud=hud)
                 mirrors = root / "mirrors"
                 mirrors.mkdir(exist_ok=True)
@@ -214,7 +214,23 @@ class GeometryReplay(unittest.TestCase):
                         broker=scored["broker"], observerExeSha256="e" * 64,
                         playerJob=pins["player-job.json"], runtimeJob=pins["runtime-job.json"],
                         runtimeAfter=pins["runtime-after.json"], observerModules=pins["observer-module-observations.json"]))
-                return replay_association(root, pins, live=live, require_il2cpp=il2cpp)
+                    if urp and fault != "missing URP":
+                        record("urp-pipeline.json", dict(
+                            **scored["scene"], pipeline="URP", asset="OpenVRUniversalPipeline",
+                            scoredCameraFrame=70, sentinelCameraFrame=80,
+                            scoredSubmitSha256=pins["submit.json"], sentinelSubmitSha256=pins["sentinel-4.json"]))
+                        changes = {
+                            "wrong asset": dict(asset="Unrelated"),
+                            "wrong URP type": dict(pipeline="HDRP"),
+                            "foreign camera": dict(pid=124),
+                            "stale camera": dict(sentinelCameraFrame=70),
+                            "non-integer camera": dict(scoredCameraFrame=True),
+                            "wrong URP submit digest": dict(sentinelSubmitSha256=pins["submit.json"]),
+                        }
+                        if fault in changes:
+                            pipeline_receipt = json.loads((root / "urp-pipeline.json").read_bytes())
+                            record("urp-pipeline.json", dict(pipeline_receipt, **changes[fault]))
+                return replay_association(root, pins, live=live, require_il2cpp=il2cpp, require_urp=urp)
 
             evidence = association()
             self.assertTrue(evidence["associationReplayPassed"] and evidence["sentinelReplayPassed"]
@@ -237,6 +253,17 @@ class GeometryReplay(unittest.TestCase):
             self.assertTrue(aot["matrixQualified"])
             self.assertFalse(aot["consumerRetired"])
             self.assertEqual(aot["scriptingBackend"], "IL2CPP")
+            for il2cpp in (False, True):
+                urp = association(live=True, il2cpp=il2cpp, urp=True)
+                self.assertEqual(urp["pipeline"], "URP")
+                self.assertTrue(urp["matrixQualified"])
+                self.assertFalse(urp["consumerRetired"])
+            for fault in ("wrong asset", "wrong URP type", "foreign camera", "stale camera", "non-integer camera",
+                          "wrong URP submit digest"):
+                with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "exact Scene and both submissions"):
+                    association(live=True, urp=True, fault=fault)
+            with self.assertRaisesRegex(ValueError, "original live camera evidence"):
+                association(live=True, urp=True, fault="missing URP")
             for fault in ("missing metadata", "missing assembly", "foreign assembly", "wrong assembly digest"):
                 with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "original AOT package"):
                     association(live=True, il2cpp=True, fault=fault)
