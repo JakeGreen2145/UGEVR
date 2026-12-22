@@ -159,6 +159,7 @@ private:
     using GetStringNoArgsFn = Il2CppString* (*)();
 
     bool IsOwnerThread() const noexcept;
+    Il2CppRigStatus ValidateLiveNativePtr(Il2CppObject* transformObject, void** outNativePtr) noexcept;
     Il2CppRigStatus ValidateTransform(Il2CppObject* transformObject, void** outNativePtr) noexcept;
     void* CallTarget(Il2CppObject* managedObj, void* nativePtr) const noexcept;
     int32_t FindTrackedIndex(Il2CppObject* managedObj, void* nativePtr, int32_t* outFreeIdx = nullptr) const noexcept;

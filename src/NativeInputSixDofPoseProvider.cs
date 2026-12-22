@@ -222,7 +222,6 @@ namespace Ugevr
             }
 
             available = true;
-            staged = default(NativeInputSixDofSnapshot);
             staged.TimestampNs = timestampNs;
 
             ExtractOpenVrPose(ref poses[0], timestampNs, out staged.Hmd);
@@ -230,9 +229,17 @@ namespace Ugevr
             {
                 ExtractOpenVrPose(ref poses[leftControllerIndex], timestampNs, out staged.LeftHand);
             }
+            else
+            {
+                staged.LeftHand = default(NativeInputHandPose);
+            }
             if (rightControllerIndex < (uint)poses.Length)
             {
                 ExtractOpenVrPose(ref poses[rightControllerIndex], timestampNs, out staged.RightHand);
+            }
+            else
+            {
+                staged.RightHand = default(NativeInputHandPose);
             }
             staged.Valid = true;
         }
@@ -339,33 +346,37 @@ namespace Ugevr
             if (trace > 0.0)
             {
                 double s = Math.Sqrt(trace + 1.0) * 2.0;
+                double invS = 1.0 / s;
                 qw = 0.25 * s;
-                qx = (r21 - r12) / s;
-                qy = (r02 - r20) / s;
-                qz = (r10 - r01) / s;
+                qx = (r21 - r12) * invS;
+                qy = (r02 - r20) * invS;
+                qz = (r10 - r01) * invS;
             }
             else if (r00 > r11 && r00 > r22)
             {
                 double s = Math.Sqrt(1.0 + r00 - r11 - r22) * 2.0;
-                qw = (r21 - r12) / s;
+                double invS = 1.0 / s;
+                qw = (r21 - r12) * invS;
                 qx = 0.25 * s;
-                qy = (r01 + r10) / s;
-                qz = (r02 + r20) / s;
+                qy = (r01 + r10) * invS;
+                qz = (r02 + r20) * invS;
             }
             else if (r11 > r22)
             {
                 double s = Math.Sqrt(1.0 + r11 - r00 - r22) * 2.0;
-                qw = (r02 - r20) / s;
-                qx = (r01 + r10) / s;
+                double invS = 1.0 / s;
+                qw = (r02 - r20) * invS;
+                qx = (r01 + r10) * invS;
                 qy = 0.25 * s;
-                qz = (r12 + r21) / s;
+                qz = (r12 + r21) * invS;
             }
             else
             {
                 double s = Math.Sqrt(1.0 + r22 - r00 - r11) * 2.0;
-                qw = (r10 - r01) / s;
-                qx = (r02 + r20) / s;
-                qy = (r12 + r21) / s;
+                double invS = 1.0 / s;
+                qw = (r10 - r01) * invS;
+                qx = (r02 + r20) * invS;
+                qy = (r12 + r21) * invS;
                 qz = 0.25 * s;
             }
 
@@ -384,7 +395,6 @@ namespace Ugevr
         private readonly bool enabled;
         private readonly ISixDofPoseSource source;
 
-        private NativeInputSixDofSnapshot latest;
         private NativeInputSixDofDiagnostics diagnostics;
         private bool prevHmdTracked;
         private bool prevLeftTracked;
@@ -418,7 +428,6 @@ namespace Ugevr
 
         public void Reset()
         {
-            latest = default(NativeInputSixDofSnapshot);
             diagnostics = default(NativeInputSixDofDiagnostics);
             prevHmdTracked = false;
             prevLeftTracked = false;
@@ -429,9 +438,9 @@ namespace Ugevr
         // Never carries over stale poses when tracking is lost or a pose fails validation.
         public bool Sample(out NativeInputSixDofSnapshot snapshot)
         {
-            snapshot = default(NativeInputSixDofSnapshot);
             if (!enabled)
             {
+                snapshot = default(NativeInputSixDofSnapshot);
                 return false;
             }
 
@@ -441,7 +450,7 @@ namespace Ugevr
             if (source == null || !source.IsAvailable || !source.TrySampleRawSnapshot(out raw))
             {
                 RecordTrackingLossTransitions(false, false, false);
-                latest = default(NativeInputSixDofSnapshot);
+                snapshot = default(NativeInputSixDofSnapshot);
                 return false;
             }
 
@@ -454,7 +463,6 @@ namespace Ugevr
             RecordTrackingLossTransitions(hmdOk, leftOk, rightOk);
 
             snapshot.Valid = hmdOk || leftOk || rightOk;
-            latest = snapshot;
             return snapshot.Valid;
         }
 
