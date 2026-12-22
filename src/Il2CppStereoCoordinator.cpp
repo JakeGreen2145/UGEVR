@@ -12,6 +12,59 @@ enum class SubclassCheckResult : uint8_t {
     ReadFault = 2,
 };
 
+bool IsSubclass(
+    const ugevr::il2cpp::Il2CppRuntimeExports& exports,
+    Il2CppClass* cls,
+    Il2CppClass* targetClass) noexcept {
+    if (!cls || !targetClass) return false;
+    if (cls == targetClass) return true;
+    if (exports.class_is_subclass_of) {
+        return exports.class_is_subclass_of(cls, targetClass, false);
+    }
+    if (!exports.class_get_parent) return false;
+    Il2CppClass* current = exports.class_get_parent(cls);
+    for (int depth = 0; current && depth < Il2CppRuntimeApi::kMaxInheritanceDepth; ++depth) {
+        if (current == targetClass) return true;
+        Il2CppClass* next = exports.class_get_parent(current);
+        if (next == current) break;
+        current = next;
+    }
+    return false;
+}
+
+Il2CppRuntimeStatus SafeValidateAndReadCachedPtr(
+    const ugevr::il2cpp::Il2CppRuntimeExports& exports,
+    Il2CppObject* obj,
+    Il2CppClass* requiredClass,
+    size_t cachedPtrOffset,
+    void** outNativePtr) noexcept {
+    *outNativePtr = nullptr;
+    if (!obj || !requiredClass || !exports.object_get_class) {
+        return Il2CppRuntimeStatus::NotUnityObject;
+    }
+    __try {
+        Il2CppClass* cls = exports.object_get_class(obj);
+        if (!IsSubclass(exports, cls, requiredClass)) {
+            return Il2CppRuntimeStatus::NotUnityObject;
+        }
+        void* nativePtr = nullptr;
+        const auto* addr = reinterpret_cast<const uint8_t*>(obj) + cachedPtrOffset;
+        std::memcpy(&nativePtr, addr, sizeof(void*));
+        if (!nativePtr) {
+            return Il2CppRuntimeStatus::DestroyedObject;
+        }
+        *outNativePtr = nativePtr;
+        return Il2CppRuntimeStatus::Ok;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
+                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
+                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
+                    ? EXCEPTION_EXECUTE_HANDLER
+                    : EXCEPTION_CONTINUE_SEARCH) {
+        *outNativePtr = nullptr;
+        return Il2CppRuntimeStatus::ReadFault;
+    }
+}
+
 SubclassCheckResult SafeCheckSubclass(
     const ugevr::il2cpp::Il2CppRuntimeExports& exports,
     Il2CppObject* obj,
@@ -21,22 +74,9 @@ SubclassCheckResult SafeCheckSubclass(
     }
     __try {
         Il2CppClass* cls = exports.object_get_class(obj);
-        if (!cls) return SubclassCheckResult::Mismatch;
-        if (cls == targetClass) return SubclassCheckResult::Match;
-        if (exports.class_is_subclass_of) {
-            return exports.class_is_subclass_of(cls, targetClass, false)
-                ? SubclassCheckResult::Match
-                : SubclassCheckResult::Mismatch;
-        }
-        if (!exports.class_get_parent) return SubclassCheckResult::Mismatch;
-        Il2CppClass* current = exports.class_get_parent(cls);
-        for (int depth = 0; current && depth < Il2CppRuntimeApi::kMaxInheritanceDepth; ++depth) {
-            if (current == targetClass) return SubclassCheckResult::Match;
-            Il2CppClass* next = exports.class_get_parent(current);
-            if (next == current) break;
-            current = next;
-        }
-        return SubclassCheckResult::Mismatch;
+        return IsSubclass(exports, cls, targetClass)
+            ? SubclassCheckResult::Match
+            : SubclassCheckResult::Mismatch;
     } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
                 GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
                 GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
@@ -135,6 +175,8 @@ void Il2CppStereoCoordinator::Reset() noexcept {
     cameraClass_ = nullptr;
     renderTextureClass_ = nullptr;
     transformClass_ = nullptr;
+    cachedPtrOffset_ = 0u;
+    cachedPtrOffsetResolved_ = false;
     initialized_ = false;
     diagnostics_ = {};
 }
@@ -164,6 +206,8 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::Initialize(
     (void)api_->FindClass("UnityEngine", "Camera", &cameraClass_, "UnityEngine.CoreModule", false);
     (void)api_->FindClass("UnityEngine", "RenderTexture", &renderTextureClass_, "UnityEngine.CoreModule", false);
     (void)api_->FindClass("UnityEngine", "Transform", &transformClass_, "UnityEngine.CoreModule", false);
+    cachedPtrOffsetResolved_ =
+        (api_->ResolveUnityObjectCachedPtrOffset(&cachedPtrOffset_) == Il2CppRuntimeStatus::Ok);
 
     diagnostics_.hasCameraClass = (cameraClass_ != nullptr);
     diagnostics_.hasRenderTextureClass = (renderTextureClass_ != nullptr);
@@ -232,7 +276,29 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::ValidateManagedObject(
         return Il2CppStereoCoordinatorStatus::NotInitialized;
     }
 
+    if (!requiredClass) {
+        if (outRuntimeStatus) *outRuntimeStatus = Il2CppRuntimeStatus::NotUnityObject;
+        return Il2CppStereoCoordinatorStatus::InvalidTargetObject;
+    }
+
     void* nativePtr = nullptr;
+    if (cachedPtrOffsetResolved_) {
+        const Il2CppRuntimeStatus fastStatus = SafeValidateAndReadCachedPtr(
+            api_->Exports(), obj, requiredClass, cachedPtrOffset_, &nativePtr);
+        if (outRuntimeStatus) *outRuntimeStatus = fastStatus;
+        if (fastStatus == Il2CppRuntimeStatus::Ok) {
+            if (outNativePtr) *outNativePtr = nativePtr;
+            return Il2CppStereoCoordinatorStatus::Ok;
+        }
+        if (fastStatus == Il2CppRuntimeStatus::ReadFault) {
+            return Il2CppStereoCoordinatorStatus::ReadFault;
+        }
+        if (fastStatus == Il2CppRuntimeStatus::DestroyedObject) {
+            return Il2CppStereoCoordinatorStatus::DestroyedObject;
+        }
+        return Il2CppStereoCoordinatorStatus::InvalidTargetObject;
+    }
+
     const Il2CppRuntimeStatus ptrStatus = api_->TryReadCachedNativePtr(obj, &nativePtr);
     if (outRuntimeStatus) *outRuntimeStatus = ptrStatus;
     if (ptrStatus == Il2CppRuntimeStatus::ReadFault) {
@@ -242,11 +308,6 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::ValidateManagedObject(
         return Il2CppStereoCoordinatorStatus::DestroyedObject;
     }
     if (ptrStatus != Il2CppRuntimeStatus::Ok) {
-        return Il2CppStereoCoordinatorStatus::InvalidTargetObject;
-    }
-
-    if (!requiredClass) {
-        if (outRuntimeStatus) *outRuntimeStatus = Il2CppRuntimeStatus::NotUnityObject;
         return Il2CppStereoCoordinatorStatus::InvalidTargetObject;
     }
 
@@ -429,13 +490,17 @@ void Il2CppStereoCoordinator::ResolveAndReadRigHandles(
 
             void* parentKey = nullptr;
             if (parent.managedObject != nullptr) {
-                void* parentNative = nullptr;
-                if (ValidateManagedObject(parent.managedObject, transformClass_, &parentNative, &rtStatus) !=
-                    Il2CppStereoCoordinatorStatus::Ok) {
-                    break;
+                if (parent.nativePtr != nullptr) {
+                    parentKey = parent.nativePtr;
+                } else {
+                    void* parentNative = nullptr;
+                    if (ValidateManagedObject(parent.managedObject, transformClass_, &parentNative, &rtStatus) !=
+                        Il2CppStereoCoordinatorStatus::Ok) {
+                        break;
+                    }
+                    parent.nativePtr = parentNative;
+                    parentKey = parentNative;
                 }
-                parent.nativePtr = parentNative;
-                parentKey = parentNative;
             } else if (hierarchy_.AbiMode() == Il2CppHierarchyAbiMode::Marshalled6000 && parent.nativePtr != nullptr) {
                 // Provenance is directly from Unity's GetParent_Injected in this frame; do not cache across frames.
                 parentKey = parent.nativePtr;
