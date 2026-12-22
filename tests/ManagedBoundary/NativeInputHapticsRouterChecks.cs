@@ -3,6 +3,18 @@ using Ugevr;
 
 static class NativeInputHapticsRouterChecks
 {
+    private sealed class FakeControllerSource : INativeInputControllerSource
+    {
+        public bool Connected = true;
+        public bool TrySampleControllers(ref NativeInputControllerPair pair)
+        {
+            if (!Connected) return false;
+            pair.Left.Connected = 1u;
+            pair.Right.Connected = 1u;
+            return true;
+        }
+    }
+
     private sealed class FakeHapticsSink : INativeInputHapticsSink
     {
         public int LeftPulses;
@@ -218,5 +230,86 @@ static class NativeInputHapticsRouterChecks
             "Subsequent focus-loss poll retries StopAll after prior throw and succeeds");
         assert(!router.PollAndDispatch(bridge, false) && sink.StopCalls == stopsBeforeThrow + 2,
             "Once retry StopAll succeeds, subsequent focus-loss polls do not spam StopAll");
+
+        RunRuntimeHostHapticsIntegrationChecks(assert);
+    }
+
+    private static void RunRuntimeHostHapticsIntegrationChecks(Action<bool, string> assert)
+    {
+        var transport = new FakeNativeInputTransport { HapticsActive = 1u, LeftAmp = 0.6f, RightAmp = 0.4f, Sequence = 1UL };
+        var bridge = new NativeInputCoordinatorBridge(true, transport);
+        var source = new FakeControllerSource();
+        var sink = new FakeHapticsSink();
+        var cfg = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.HybridAll };
+
+        // 1. Disabled haptics router wired into active host: 0 B steady-state alloc and zero haptics/ReadDiagnostics calls.
+        var disabledRouter = new NativeInputHapticsRouter(false, sink);
+        var hostDisabledHaptics = new NativeInputRuntimeHost(cfg, bridge, source, disabledRouter, null, null);
+        assert(hostDisabledHaptics.Start() && !hostDisabledHaptics.HapticsEnabled,
+            "Host starts cleanly with disabled haptics router");
+        assert(hostDisabledHaptics.Tick(0.011f, true, NativeInputSixDofFlags.None), "Warm tick succeeds");
+
+        long disabledSteadyBefore = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 300; i++)
+        {
+            if (!hostDisabledHaptics.Tick(0.011f, true, NativeInputSixDofFlags.None))
+                throw new Exception("Disabled-haptics host Tick failed");
+        }
+        long disabledSteadyAlloc = GC.GetTotalAllocatedBytes(true) - disabledSteadyBefore;
+        assert(disabledSteadyAlloc == 0L && transport.ReadCalls == 0 && sink.LeftPulses == 0 && sink.StopCalls == 0,
+            "Disabled haptics in NativeInputRuntimeHost allocates 0 B and makes zero haptics calls (got " + disabledSteadyAlloc + ")");
+        hostDisabledHaptics.Shutdown("done");
+
+        // 2. Enabled haptics router wired into active host: 0 B steady-state dispatch, focus-loss stop + throwing-stop retry,
+        //    6DOF preset synchronization, and native-reset-before-stop on Dispose().
+        var enabledRouter = new NativeInputHapticsRouter(true, sink);
+        enabledRouter.SetSixDofPreset(NativeInputSixDofPreset.RightHandWeapon);
+        var host = new NativeInputRuntimeHost(cfg, bridge, source, enabledRouter, null, null);
+        assert(host.Start() && host.HapticsEnabled, "Host starts with opt-in haptics router");
+
+        transport.HapticsActive = 1u;
+        transport.Sequence = 10UL;
+        assert(host.Tick(0.011f, true, NativeInputSixDofFlags.None) &&
+            sink.LeftPulses == 1 && sink.RightPulses == 1 &&
+            transport.SixDofFlags == (uint)enabledRouter.EffectiveSixDofFlags,
+            "Host Tick dispatches haptics and synchronizes 6DOF preset flags");
+
+        long steadyBefore = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 300; i++)
+        {
+            transport.Sequence = (ulong)(20 + i);
+            if (!host.Tick(0.011f, true, NativeInputSixDofFlags.None))
+                throw new Exception("Active-haptics host Tick failed");
+        }
+        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
+        assert(steadyAlloc == 0L,
+            "NativeInputRuntimeHost.Tick with enabled haptics allocates 0 B in steady state (got " + steadyAlloc + ")");
+
+        // Focus loss with throwing StopAll -> retry on next focus-loss Tick succeeds.
+        sink.ThrowOnNextStop = true;
+        int stopsBefore = sink.StopCalls;
+        bool threwOnFocusLoss = false;
+        try { host.Tick(0.011f, false, NativeInputSixDofFlags.None); }
+        catch (InvalidOperationException) { threwOnFocusLoss = true; }
+        assert(threwOnFocusLoss && sink.StopCalls == stopsBefore + 1, "First focus-loss StopAll threw");
+        assert(host.Tick(0.011f, false, NativeInputSixDofFlags.None) && sink.StopCalls == stopsBefore + 2,
+            "Next focus-loss Tick retried StopAll and succeeded");
+
+        // Trigger active pulse again, then Dispose() with throwing StopAll -> native bridge Reset() runs FIRST,
+        // and a second Dispose() retries StopAll() cleanly!
+        transport.Sequence = 999UL;
+        assert(host.Tick(0.011f, true, NativeInputSixDofFlags.None), "Pulse active before Dispose");
+        sink.ThrowOnNextStop = true;
+        int stopsBeforeDispose = sink.StopCalls;
+        bool threwOnDispose = false;
+        try { host.Dispose(); }
+        catch (InvalidOperationException) { threwOnDispose = true; }
+        assert(threwOnDispose && transport.Profile == 0u && transport.SixDofFlags == 0u &&
+            sink.StopCalls == stopsBeforeDispose + 1,
+            "Dispose resets native routing before StopAll even when StopAll throws");
+
+        host.Dispose();
+        assert(sink.StopCalls == stopsBeforeDispose + 2,
+            "Second Dispose retries StopAll after prior throw and succeeds");
     }
 }
