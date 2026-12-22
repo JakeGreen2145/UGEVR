@@ -253,7 +253,7 @@ public partial class Injector
     void ShutdownOpenXrDepthMotionHost(string reason)
     {
         if (openXrDepthHost == null) return;
-        if (openXrDepthHost.TryShutdown(IntPtr.Zero, 1000u, reason) || !openXrDepthHost.Draining)
+        if (openXrDepthHost.TryShutdown(1000u, reason) || !openXrDepthHost.Draining)
         {
             openXrDepthHost = null;
         }
