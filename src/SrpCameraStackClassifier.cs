@@ -124,8 +124,8 @@ namespace Ugevr
 
         public void ClearCache()
         {
-            for (int i = 0; i < cacheCount; ++i)
-                cache[i] = default(CameraDataCacheEntry);
+            if (cacheCount > 0)
+                Array.Clear(cache, 0, cacheCount);
             cacheCount = 0;
             lastHitSlot = -1;
             nextEvictSlot = 0;
@@ -146,7 +146,7 @@ namespace Ugevr
             ++totalClassifications;
 
             // UnityEngine.Object operator == handles both C# null and destroyed Unity objects.
-            if (camera == null)
+            if (ReferenceEquals(camera, null) || camera == null)
             {
                 return new SrpCameraClassification(
                     SrpCameraRole.Inactive, pipelineKind, 0, 0f, -1, 0, false);
@@ -162,7 +162,8 @@ namespace Ugevr
             }
 
             // Active camera targeting an explicit RenderTexture is an offscreen render camera.
-            if (camera.targetTexture != null)
+            RenderTexture targetTex = camera.targetTexture;
+            if (!ReferenceEquals(targetTex, null) && targetTex != null)
             {
                 return new SrpCameraClassification(
                     SrpCameraRole.OffscreenTarget, pipelineKind, id, depth, -1, 0, false);
@@ -176,7 +177,7 @@ namespace Ugevr
                     int renderType = getRenderTypeInt(urpData);
                     if (renderType == overlayRenderTypeValue)
                     {
-                        int stackIndex = stackBaseCamera != null
+                        int stackIndex = (!ReferenceEquals(stackBaseCamera, null) && stackBaseCamera != null)
                             ? FindOverlayStackIndex(stackBaseCamera, camera)
                             : -1;
                         return new SrpCameraClassification(
@@ -221,7 +222,7 @@ namespace Ugevr
             writtenCount = 0;
             requiredCount = 0;
             truncated = false;
-            if (!urpBound || baseCamera == null || !baseCamera.enabled || destination == null)
+            if (!urpBound || ReferenceEquals(baseCamera, null) || baseCamera == null || !baseCamera.enabled || destination == null)
                 return false;
 
             object urpData = LookupUrpDataCached(baseCamera, baseCamera.GetInstanceID());
@@ -232,6 +233,7 @@ namespace Ugevr
             if (stack == null)
                 return true;
 
+            int destLen = destination.Length;
             var typedList = stack as List<Camera>;
             if (typedList != null)
             {
@@ -239,9 +241,9 @@ namespace Ugevr
                 for (int i = 0; i < stackCount; ++i)
                 {
                     var overlay = typedList[i];
-                    if (overlay != null && overlay.enabled)
+                    if (!ReferenceEquals(overlay, null) && overlay != null && overlay.enabled)
                     {
-                        if (writtenCount < destination.Length)
+                        if (writtenCount < destLen)
                             destination[writtenCount++] = overlay;
                         ++requiredCount;
                     }
@@ -253,16 +255,16 @@ namespace Ugevr
                 for (int i = 0; i < stackCount; ++i)
                 {
                     var overlay = stack[i] as Camera;
-                    if (overlay != null && overlay.enabled)
+                    if (!ReferenceEquals(overlay, null) && overlay != null && overlay.enabled)
                     {
-                        if (writtenCount < destination.Length)
+                        if (writtenCount < destLen)
                             destination[writtenCount++] = overlay;
                         ++requiredCount;
                     }
                 }
             }
 
-            if (requiredCount > destination.Length)
+            if (requiredCount > destLen)
             {
                 truncated = true;
                 return false;
@@ -272,7 +274,8 @@ namespace Ugevr
 
         int FindOverlayStackIndex(Camera baseCamera, Camera targetOverlay)
         {
-            if (baseCamera == null || targetOverlay == null || !urpBound)
+            if (ReferenceEquals(baseCamera, null) || baseCamera == null ||
+                ReferenceEquals(targetOverlay, null) || targetOverlay == null || !urpBound)
                 return -1;
             object baseData = LookupUrpDataCached(baseCamera, baseCamera.GetInstanceID());
             if (baseData == null || getRenderTypeInt(baseData) == overlayRenderTypeValue)
@@ -288,7 +291,7 @@ namespace Ugevr
                 for (int i = 0; i < stackCount; ++i)
                 {
                     var entry = typedList[i];
-                    if (entry == null || !entry.enabled) continue;
+                    if (ReferenceEquals(entry, null) || entry == null || !entry.enabled) continue;
                     if (ReferenceEquals(entry, targetOverlay))
                         return activeIdx;
                     ++activeIdx;
@@ -300,7 +303,7 @@ namespace Ugevr
                 for (int i = 0; i < stackCount; ++i)
                 {
                     var entry = stack[i] as Camera;
-                    if (entry == null || !entry.enabled) continue;
+                    if (ReferenceEquals(entry, null) || entry == null || !entry.enabled) continue;
                     if (ReferenceEquals(entry, targetOverlay))
                         return activeIdx;
                     ++activeIdx;
@@ -321,7 +324,7 @@ namespace Ugevr
                 for (int i = 0; i < n; ++i)
                 {
                     var overlay = typedList[i];
-                    if (overlay != null && overlay.enabled)
+                    if (!ReferenceEquals(overlay, null) && overlay != null && overlay.enabled)
                         ++activeCount;
                 }
             }
@@ -331,7 +334,7 @@ namespace Ugevr
                 for (int i = 0; i < n; ++i)
                 {
                     var overlay = stack[i] as Camera;
-                    if (overlay != null && overlay.enabled)
+                    if (!ReferenceEquals(overlay, null) && overlay != null && overlay.enabled)
                         ++activeCount;
                 }
             }
@@ -341,27 +344,31 @@ namespace Ugevr
         object LookupUrpDataCached(Camera camera, int instanceId)
         {
             int mru = lastHitSlot;
-            if (mru >= 0 && mru < cacheCount &&
-                cache[mru].Occupied &&
-                cache[mru].InstanceId == instanceId &&
-                ReferenceEquals(cache[mru].Camera, camera))
+            if (mru >= 0 && mru < cacheCount)
             {
-                ++cacheHits;
-                return cache[mru].UrpData;
+                ref CameraDataCacheEntry mruEntry = ref cache[mru];
+                if (mruEntry.Occupied &&
+                    mruEntry.InstanceId == instanceId &&
+                    ReferenceEquals(mruEntry.Camera, camera))
+                {
+                    ++cacheHits;
+                    return mruEntry.UrpData;
+                }
             }
 
             int freeSlot = -1;
             for (int i = 0; i < cacheCount; ++i)
             {
-                if (cache[i].Occupied &&
-                    cache[i].InstanceId == instanceId &&
-                    ReferenceEquals(cache[i].Camera, camera))
+                ref CameraDataCacheEntry entry = ref cache[i];
+                if (entry.Occupied &&
+                    entry.InstanceId == instanceId &&
+                    ReferenceEquals(entry.Camera, camera))
                 {
                     lastHitSlot = i;
                     ++cacheHits;
-                    return cache[i].UrpData;
+                    return entry.UrpData;
                 }
-                if (freeSlot < 0 && (!cache[i].Occupied || cache[i].Camera == null))
+                if (freeSlot < 0 && (!entry.Occupied || ReferenceEquals(entry.Camera, null) || entry.Camera == null))
                     freeSlot = i;
             }
 
@@ -385,13 +392,11 @@ namespace Ugevr
                 }
             }
 
-            cache[slot] = new CameraDataCacheEntry
-            {
-                Occupied = true,
-                InstanceId = instanceId,
-                Camera = camera,
-                UrpData = urpData
-            };
+            ref CameraDataCacheEntry dst = ref cache[slot];
+            dst.Occupied = true;
+            dst.InstanceId = instanceId;
+            dst.Camera = camera;
+            dst.UrpData = urpData;
             lastHitSlot = slot;
             return urpData;
         }

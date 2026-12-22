@@ -496,7 +496,7 @@ namespace Ugevr
                 {
                     try
                     {
-                        if (tr != null)
+                        if (!ReferenceEquals(tr, null) && tr != null)
                         {
                             tr.rotation = state.Rotation;
                             tr.position = state.Position;
@@ -523,10 +523,9 @@ namespace Ugevr
 
         void ClearScratchStack(int count)
         {
-            if (scratchStack == null) return;
+            if (scratchStack == null || count <= 0) return;
             int limit = count > scratchStack.Length ? scratchStack.Length : count;
-            for (int i = 0; i < limit; ++i)
-                scratchStack[i] = null;
+            Array.Clear(scratchStack, 0, limit);
         }
 
         static bool IsValidRestoreMode(SrpOverlayMatrixRestoreMode mode)
@@ -537,7 +536,7 @@ namespace Ugevr
 
         static bool IsNullOrDestroyed(Camera camera)
         {
-            return camera == null;
+            return ReferenceEquals(camera, null) || camera == null;
         }
     }
 }
