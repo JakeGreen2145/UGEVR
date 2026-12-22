@@ -11,8 +11,8 @@ XrResult D3D11Frame::Initialize() {
         return XR_ERROR_VALIDATION_FAILURE;
 
     std::vector<XrSwapchainImageD3D11KHR> colors;
-    std::vector<XrExtent2Di> extents;
-    auto result = Images(owner.color, colors, &extents);
+    std::vector<VerifiedD3D11Target> targets;
+    auto result = Images(owner.color, colors, &targets);
     if (result != XR_SUCCESS) return result;
     if (owner.depth) {
         result = Images(owner.depth, depthImages);
@@ -20,20 +20,21 @@ XrResult D3D11Frame::Initialize() {
     }
     if (owner.fallback != SceneColor::Exact && !conversion.Initialize(owner.device, owner.fallback, owner.format))
         return XR_ERROR_FEATURE_UNSUPPORTED;
+    if (!immediateContext.TryVerify(owner.device)) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
     images.swap(colors);
-    imageExtents.swap(extents);
+    imageTargets.swap(targets);
     return XR_SUCCESS;
 }
 
 XrResult D3D11Frame::Images(XrSwapchain chain, std::vector<XrSwapchainImageD3D11KHR>& output,
-                            std::vector<XrExtent2Di>* extents) {
+                            std::vector<VerifiedD3D11Target>* targets) {
     uint32_t count = 0;
     auto result = xr.enumerate(chain, 0, &count, nullptr);
     if (result != XR_SUCCESS) return result;
     if (!count) return XR_ERROR_RUNTIME_FAILURE;
     std::vector<XrSwapchainImageD3D11KHR> table(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
-    std::vector<XrExtent2Di> measured;
-    if (extents) measured.reserve(count);
+    std::vector<VerifiedD3D11Target> measured;
+    if (targets) measured.reserve(count);
     uint32_t written = 0;
     result = xr.enumerate(chain, count, &written,
         reinterpret_cast<XrSwapchainImageBaseHeader*>(table.data()));
@@ -43,13 +44,9 @@ XrResult D3D11Frame::Images(XrSwapchain chain, std::vector<XrSwapchainImageD3D11
     // whole borrowed image table before publishing a new generation.
     for (const auto& image : table) {
         if (!image.texture) return XR_ERROR_RUNTIME_FAILURE;
-        ID3D11Device* device = nullptr;
-        image.texture->GetDevice(&device);
-        const bool matches = device == owner.device;
-        device->Release();
-        if (!matches) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
-        D3D11_TEXTURE2D_DESC desc{};
-        image.texture->GetDesc(&desc);
+        VerifiedD3D11Target verified;
+        if (!verified.TryVerify(owner.device, image.texture)) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+        const auto& desc = verified.Desc();
         if (owner.depth && (desc.Width != owner.width || desc.Height != owner.height ||
             desc.ArraySize != 2 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 ||
             desc.SampleDesc.Quality != 0 || desc.Usage != D3D11_USAGE_DEFAULT))
@@ -60,10 +57,10 @@ XrResult D3D11Frame::Images(XrSwapchain chain, std::vector<XrSwapchainImageD3D11
                 return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
         } else if (owner.format != DXGI_FORMAT_UNKNOWN && !MatchesStorage(desc.Format, owner.format))
             return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
-        if (extents) measured.push_back({static_cast<int32_t>(desc.Width), static_cast<int32_t>(desc.Height)});
+        if (targets) measured.push_back(verified);
     }
     output.swap(table);
-    if (extents) extents->swap(measured);
+    if (targets) targets->swap(measured);
     return XR_SUCCESS;
 }
 
@@ -207,16 +204,16 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
             return false;
         }
     }
-    transfer = CopyStereoD3D11(owner.device, eyes.left, eyes.right, target, eyes.encoding,
+    transfer = CopyStereoD3D11Verified(owner.device, immediateContext, imageTargets[index],
+        eyes.left, eyes.right, target, eyes.encoding,
         owner.format, owner.fallback != SceneColor::Exact ? &conversion : nullptr, owner.runtimeSharedColorCopy);
     if (transfer != TransferResult::CopiesIssued) return false;
     if (owner.depth) {
         const auto& z = eyes.depth;
         auto* destination = depthImages[depth.index].texture;
-        Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
-        owner.device->GetImmediateContext(&context);
+        ID3D11DeviceContext* context = immediateContext.Context();
         if (floating) {
-            if (!floatDepth.Draw(owner.device, context.Get(), z.left, z.right, destination, depthSource)) {
+            if (!floatDepth.Draw(owner.device, context, z.left, z.right, destination, depthSource)) {
                 transfer = FAILED(owner.device->GetDeviceRemovedReason()) ?
                     TransferResult::DeviceLost : TransferResult::DepthConversion;
                 return false;
@@ -233,7 +230,8 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
         nearZ = z.reversed ? z.farMeters : z.nearMeters;
         farZ = z.reversed ? z.nearMeters : z.farMeters;
     }
-    extent = imageExtents[index];
+    const auto& targetDesc = imageTargets[index].Desc();
+    extent = {static_cast<int32_t>(targetDesc.Width), static_cast<int32_t>(targetDesc.Height)};
     return true;
 }
 

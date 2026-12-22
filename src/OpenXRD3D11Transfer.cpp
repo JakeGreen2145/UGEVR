@@ -238,9 +238,39 @@ static_assert([] {
 }());
 }
 
-TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* left,
+bool VerifiedD3D11Context::TryVerify(ID3D11Device* device) noexcept {
+    Reset();
+    if (!device) return false;
+    ComPtr<ID3D11DeviceContext> ctx;
+    device->GetImmediateContext(&ctx);
+    if (!ctx) return false;
+    device_ = device;
+    context_.Swap(ctx);
+    return true;
+}
+
+bool VerifiedD3D11Target::TryVerify(ID3D11Device* device, ID3D11Texture2D* texture) noexcept {
+    device_ = nullptr;
+    texture_ = nullptr;
+    desc_ = {};
+    if (!device || !texture) return false;
+    ID3D11Device* owner = nullptr;
+    texture->GetDevice(&owner);
+    const bool same = owner == device;
+    if (owner) owner->Release();
+    if (!same) return false;
+    texture->GetDesc(&desc_);
+    device_ = device;
+    texture_ = texture;
+    return true;
+}
+
+namespace {
+TransferResult CopyStereoD3D11Impl(ID3D11Device* sessionDevice, ID3D11Texture2D* left,
     ID3D11Texture2D* right, ID3D11Texture2D* waitedImage, EyeEncoding encoding,
-    DXGI_FORMAT negotiated, SrgbTransfer* conversion, bool runtimeSharedColorCopy) noexcept {
+    DXGI_FORMAT negotiated, SrgbTransfer* conversion, bool runtimeSharedColorCopy,
+    ID3D11DeviceContext* immediateContext,
+    const D3D11_TEXTURE2D_DESC* prevalidatedTargetDesc) noexcept {
     if (!sessionDevice || !left || !right || !waitedImage)
         return TransferResult::MissingInput;
     if (left == right || left == waitedImage || right == waitedImage)
@@ -249,11 +279,41 @@ TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* lef
         negotiated == DXGI_FORMAT_UNKNOWN))
         return TransferResult::FormatMismatch;
 
-    // Validate the complete pair before queuing even the first slice.
-    ID3D11Texture2D* textures[] = {waitedImage, left, right};
+    const bool allowRuntimeShared = runtimeSharedColorCopy && !conversion &&
+        encoding == EyeEncoding::Typed && negotiated != DXGI_FORMAT_UNKNOWN;
+
     D3D11_TEXTURE2D_DESC target{};
+    if (prevalidatedTargetDesc) {
+        target = *prevalidatedTargetDesc;
+    } else {
+        ID3D11Device* owner = nullptr;
+        waitedImage->GetDevice(&owner);
+        const bool sameDevice = owner == sessionDevice;
+        owner->Release();
+        if (!sameDevice)
+            return TransferResult::WrongDevice;
+        waitedImage->GetDesc(&target);
+    }
+    if (!CopyLayout(target, true, allowRuntimeShared))
+        return TransferResult::UnsupportedLayout;
+    if (target.SampleDesc.Count != 1 || target.SampleDesc.Quality != 0)
+        return TransferResult::UnsupportedSamples;
+    if (negotiated != DXGI_FORMAT_UNKNOWN) {
+        if (!MatchesStorage(target.Format, negotiated)) return TransferResult::FormatMismatch;
+        target.Format = negotiated;
+    } else if (!SupportedColor(target.Format)) {
+        return TransferResult::UnsupportedFormat;
+    }
+
+    // Validate both eye inputs before queuing even the first slice.
+    ID3D11Texture2D* eyes[] = {left, right};
     DXGI_FORMAT leftFormat = DXGI_FORMAT_UNKNOWN;
-    for (auto* texture : textures) {
+    const bool linearSource = encoding == EyeEncoding::LinearRGBA8;
+    const bool needSrv = conversion && !conversion->ByteCopy();
+    if (linearSource && !conversion && target.Format != DXGI_FORMAT_R8G8B8A8_UNORM)
+        return TransferResult::FormatMismatch;
+    for (unsigned i = 0; i < 2; ++i) {
+        auto* texture = eyes[i];
         ID3D11Device* owner = nullptr;
         texture->GetDevice(&owner);
         const bool sameDevice = owner == sessionDevice;
@@ -263,24 +323,17 @@ TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* lef
 
         D3D11_TEXTURE2D_DESC desc{};
         texture->GetDesc(&desc);
-        if (!CopyLayout(desc, texture == waitedImage, runtimeSharedColorCopy && !conversion &&
-                        encoding == EyeEncoding::Typed && negotiated != DXGI_FORMAT_UNKNOWN))
+        if (!CopyLayout(desc, false, allowRuntimeShared))
             return TransferResult::UnsupportedLayout;
         if (desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality != 0)
             return TransferResult::UnsupportedSamples;
-        if (texture == waitedImage && negotiated != DXGI_FORMAT_UNKNOWN) {
-            if (!MatchesStorage(desc.Format, negotiated)) return TransferResult::FormatMismatch;
-            desc.Format = negotiated;
-        }
-        const bool linearSource = texture != waitedImage && encoding == EyeEncoding::LinearRGBA8;
         if (linearSource) {
-            if ((!conversion && target.Format != DXGI_FORMAT_R8G8B8A8_UNORM) ||
-                !MatchesStorage(desc.Format, DXGI_FORMAT_R8G8B8A8_UNORM))
+            if (!MatchesStorage(desc.Format, DXGI_FORMAT_R8G8B8A8_UNORM))
                 return TransferResult::FormatMismatch;
-            if (conversion && !conversion->ByteCopy() && !(desc.BindFlags & D3D11_BIND_SHADER_RESOURCE))
+            if (needSrv && !(desc.BindFlags & D3D11_BIND_SHADER_RESOURCE))
                 return TransferResult::UnsupportedLayout;
-            if (texture == left) leftFormat = desc.Format;
-            if (desc.Format != leftFormat) return TransferResult::FormatMismatch;
+            if (i == 0) leftFormat = desc.Format;
+            else if (desc.Format != leftFormat) return TransferResult::FormatMismatch;
         } else if (runtimeSharedColorCopy && negotiated != DXGI_FORMAT_UNKNOWN &&
                    MatchesStorage(desc.Format, negotiated)) {
             // SteamXR SRP validates the actual typed Unity view before putting
@@ -288,10 +341,6 @@ TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* lef
             desc.Format = negotiated;
         } else if (!SupportedColor(desc.Format)) {
             return TransferResult::UnsupportedFormat;
-        }
-        if (texture == waitedImage) {
-            target = desc;
-            continue;
         }
         if (!linearSource && desc.Format != target.Format)
             return TransferResult::FormatMismatch;
@@ -301,8 +350,8 @@ TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* lef
 
     if (FAILED(sessionDevice->GetDeviceRemovedReason()))
         return TransferResult::DeviceLost;
-    ID3D11DeviceContext* context = nullptr;
-    sessionDevice->GetImmediateContext(&context);
+    ID3D11DeviceContext* context = immediateContext;
+    if (!context) sessionDevice->GetImmediateContext(&context);
     bool issued = true;
     if (conversion && !conversion->ByteCopy()) issued = conversion->Draw(sessionDevice, context, left, right, waitedImage, target);
     else {
@@ -310,9 +359,33 @@ TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* lef
         context->CopySubresourceRegion(waitedImage, 0, 0, 0, 0, left, 0, nullptr);
         context->CopySubresourceRegion(waitedImage, 1, 0, 0, 0, right, 0, nullptr);
     }
-    context->Release();
+    if (!immediateContext) context->Release();
     if (FAILED(sessionDevice->GetDeviceRemovedReason())) return TransferResult::DeviceLost;
     return issued ? TransferResult::CopiesIssued : TransferResult::ConversionFailed;
+}
+} // namespace
+
+TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice, ID3D11Texture2D* left,
+    ID3D11Texture2D* right, ID3D11Texture2D* waitedImage, EyeEncoding encoding,
+    DXGI_FORMAT negotiated, SrgbTransfer* conversion, bool runtimeSharedColorCopy) noexcept {
+    return CopyStereoD3D11Impl(sessionDevice, left, right, waitedImage, encoding,
+        negotiated, conversion, runtimeSharedColorCopy, nullptr, nullptr);
+}
+
+TransferResult CopyStereoD3D11Verified(ID3D11Device* sessionDevice,
+    const VerifiedD3D11Context& verifiedContext, const VerifiedD3D11Target& verifiedTarget,
+    ID3D11Texture2D* left, ID3D11Texture2D* right, ID3D11Texture2D* waitedImage,
+    EyeEncoding encoding, DXGI_FORMAT negotiated, SrgbTransfer* conversion,
+    bool runtimeSharedColorCopy) noexcept {
+    if (!sessionDevice || !left || !right || !waitedImage || !verifiedContext || !verifiedTarget)
+        return TransferResult::MissingInput;
+    if (verifiedContext.Device() != sessionDevice || verifiedTarget.Device() != sessionDevice)
+        return TransferResult::WrongDevice;
+    if (verifiedTarget.Texture() != waitedImage)
+        return TransferResult::MissingInput;
+    return CopyStereoD3D11Impl(sessionDevice, left, right, waitedImage, encoding,
+        negotiated, conversion, runtimeSharedColorCopy,
+        verifiedContext.Context(), &verifiedTarget.Desc());
 }
 
 }
