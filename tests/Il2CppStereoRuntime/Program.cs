@@ -1,0 +1,420 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Ugevr.Il2Cpp;
+
+namespace Ugevr.Il2CppStereoRuntimeTests
+{
+    [StructLayout(LayoutKind.Sequential)]
+    unsafe struct FallbackTableNative
+    {
+        public uint Size;
+        public uint Reserved;
+        public IntPtr User;
+        public IntPtr ComponentGetTransform;
+        public IntPtr ComponentGetGameObject;
+        public IntPtr BehaviourGetEnabled;
+        public IntPtr BehaviourSetEnabled;
+        public IntPtr BehaviourGetIsActiveAndEnabled;
+        public IntPtr CameraGetMain;
+        public IntPtr CameraGetTargetTexture;
+        public IntPtr CameraSetTargetTexture;
+        public IntPtr CameraGetProjectionMatrix;
+        public IntPtr CameraSetProjectionMatrix;
+        public IntPtr CameraResetProjectionMatrix;
+        public IntPtr CameraGetWorldToCameraMatrix;
+        public IntPtr CameraSetWorldToCameraMatrix;
+        public IntPtr CameraResetWorldToCameraMatrix;
+        public IntPtr CameraGetCullingMatrix;
+        public IntPtr CameraSetCullingMatrix;
+        public IntPtr CameraResetCullingMatrix;
+        public IntPtr CameraGetRect;
+        public IntPtr CameraSetRect;
+        public IntPtr CameraGetFieldOfView;
+        public IntPtr CameraSetFieldOfView;
+        public IntPtr CameraGetNearClipPlane;
+        public IntPtr CameraGetFarClipPlane;
+        public IntPtr CameraGetCullingMask;
+        public IntPtr CameraSetCullingMask;
+        public IntPtr CameraRender;
+        public IntPtr TransformGetPosition;
+        public IntPtr TransformSetPosition;
+        public IntPtr TransformGetRotation;
+        public IntPtr TransformSetRotation;
+        public IntPtr TransformGetLocalPosition;
+        public IntPtr TransformSetLocalPosition;
+        public IntPtr TransformGetLocalRotation;
+        public IntPtr TransformSetLocalRotation;
+        public IntPtr RenderTextureCreate;
+        public IntPtr RenderTextureRelease;
+        public IntPtr RenderTextureIsCreated;
+        public IntPtr TextureGetNativeTexturePtr;
+        public IntPtr TextureGetWidth;
+        public IntPtr TextureGetHeight;
+    }
+
+    static unsafe class Program
+    {
+        const uint kStripCameraRenderOnly = 1u << 0;
+
+        static Il2CppStereoRuntimeClient s_activeCallbackClient;
+        static bool s_callbackSawBusyDiagnostics;
+        static bool s_callbackSawBusyShutdown;
+        static bool s_callbackSawBusyPollSrp;
+        static bool s_callbackInvoked;
+        static bool s_callbackTriggerReentrantDispose;
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        static int FallbackCameraRenderCallback(IntPtr user, IntPtr camera)
+        {
+            s_callbackInvoked = true;
+            Il2CppStereoRuntimeClient client = s_activeCallbackClient;
+            if (client != null)
+            {
+                s_callbackSawBusyDiagnostics =
+                    client.ReadDiagnostics(out _) == UgevrIl2CppAbiStatus.Busy;
+                s_callbackSawBusyShutdown =
+                    client.Shutdown() == UgevrIl2CppAbiStatus.Busy;
+                s_callbackSawBusyPollSrp =
+                    client.PollSrp(out _) == UgevrIl2CppAbiStatus.Busy;
+                if (s_callbackTriggerReentrantDispose)
+                {
+                    client.Dispose();
+                }
+            }
+            // Fail the render after attempting GPU submission to verify partial-render lease retention.
+            return (int)Il2CppStatus.AbiMismatch;
+        }
+
+        static Il2CppMat4 MakeMat4(float diag, float tx)
+        {
+            Il2CppMat4 m = default;
+            m.M[0] = diag;
+            m.M[5] = diag;
+            m.M[10] = diag;
+            m.M[15] = 1.0f;
+            m.M[12] = tx;
+            return m;
+        }
+
+        static UgevrIl2CppFrameDescNative MakeFrameDesc(int width, int height)
+        {
+            UgevrIl2CppFrameDescNative desc = default;
+            desc.Width = width;
+            desc.Height = height;
+            desc.GraphicsFormat = 8; // R8G8B8A8_SRGB
+            desc.LegacyFormat = 0;
+            desc.DepthStencilFormat = 92;
+            desc.DepthBits = 24;
+            desc.AntiAliasing = 1;
+            desc.ConfigureSrgb = 1;
+            desc.Srgb = 1;
+            desc.ViewMatrixRestoreMode = (byte)UgevrIl2CppMatrixRestoreMode.ResetToAutomatic;
+            desc.ProjectionMatrixRestoreMode = (byte)UgevrIl2CppMatrixRestoreMode.ResetToAutomatic;
+            desc.LookupRigRoot = 1;
+            desc.RigRootCaseInsensitive = 1;
+            desc.MaxRigRootAscent = 8;
+            desc.LeftWorldToCameraMatrix = MakeMat4(1.0f, -0.032f);
+            desc.LeftProjectionMatrix = MakeMat4(1.5f, 0.0f);
+            desc.RightWorldToCameraMatrix = MakeMat4(1.0f, 0.032f);
+            desc.RightProjectionMatrix = MakeMat4(1.5f, 0.0f);
+            return desc;
+        }
+
+        static void Require(bool condition, string message)
+        {
+            if (!condition) throw new InvalidOperationException("ASSERT FAILED: " + message);
+        }
+
+        sealed unsafe class MockDll : IDisposable
+        {
+            public IntPtr Handle { get; private set; }
+            public IntPtr MarshalNativeToManaged { get; }
+            readonly delegate* unmanaged[Cdecl]<uint, void> fnResetAll;
+            readonly delegate* unmanaged[Cdecl]<int, void> fnSetSrpMode;
+            readonly delegate* unmanaged[Cdecl]<uint> fnReleaseCalls;
+            readonly delegate* unmanaged[Cdecl]<uint> fnDestroyImmediateCalls;
+            readonly delegate* unmanaged[Cdecl]<uint> fnLiveGpuResources;
+            readonly delegate* unmanaged[Cdecl]<uint> fnLiveNativeRts;
+            readonly delegate* unmanaged[Cdecl]<uint> fnRtGcHandles;
+
+            public MockDll(string path)
+            {
+                Handle = NativeLibrary.Load(path);
+                MarshalNativeToManaged = NativeLibrary.GetExport(Handle, "MockMarshalNativeToManaged");
+                fnResetAll = (delegate* unmanaged[Cdecl]<uint, void>)NativeLibrary.GetExport(Handle, "MockResetAll");
+                fnSetSrpMode = (delegate* unmanaged[Cdecl]<int, void>)NativeLibrary.GetExport(Handle, "MockSetSrpMode");
+                fnReleaseCalls = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockReleaseCalls");
+                fnDestroyImmediateCalls = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockDestroyImmediateCalls");
+                fnLiveGpuResources = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockLiveGpuResources");
+                fnLiveNativeRts = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockLiveNativeRts");
+                fnRtGcHandles = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockRtGcHandles");
+            }
+
+            public void ResetAll(uint flags) => fnResetAll(flags);
+            public void SetSrpMode(int mode) => fnSetSrpMode(mode);
+            public uint ReleaseCalls() => fnReleaseCalls();
+            public uint DestroyImmediateCalls() => fnDestroyImmediateCalls();
+            public uint LiveGpuResources() => fnLiveGpuResources();
+            public uint LiveNativeRts() => fnLiveNativeRts();
+            public uint RtGcHandles() => fnRtGcHandles();
+
+            public void Dispose()
+            {
+                if (Handle != IntPtr.Zero)
+                {
+                    NativeLibrary.Free(Handle);
+                    Handle = IntPtr.Zero;
+                }
+            }
+        }
+
+        static void RunAbiSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
+        {
+            string label = isUnity6000 ? "Unity6000_Injected" : "Direct2018To2023";
+            using var mock = new MockDll(mockDllPath);
+            IntPtr marshalFn = isUnity6000 ? mock.MarshalNativeToManaged : IntPtr.Zero;
+
+            // 1. ABI version & struct-size mismatch checks + SRP discovery + full stereo lifecycle + 1,000-frame 0-alloc.
+            mock.ResetAll(0u);
+            using (var client = new Il2CppStereoRuntimeClient(runtimeDllPath))
+            {
+                Require(client.LoadedAbiVersion == Il2CppStereoRuntimeClient.ExpectedAbiVersion, $"{label}: ABI version mismatch");
+
+                // Bad ABI version -> AbiVersionMismatch
+                UgevrIl2CppInitParamsNative badVer = default;
+                badVer.StructSize = (uint)sizeof(UgevrIl2CppInitParamsNative);
+                badVer.AbiVersion = 99u;
+                badVer.GameAssemblyModule = mock.Handle;
+                Require(client.InitializeRaw(ref badVer) == UgevrIl2CppAbiStatus.AbiVersionMismatch, $"{label}: expected AbiVersionMismatch");
+
+                // Bad struct size -> StructSizeMismatch
+                UgevrIl2CppInitParamsNative badSize = default;
+                badSize.StructSize = 16u;
+                badSize.AbiVersion = Il2CppStereoRuntimeClient.ExpectedAbiVersion;
+                badSize.GameAssemblyModule = mock.Handle;
+                Require(client.InitializeRaw(ref badSize) == UgevrIl2CppAbiStatus.StructSizeMismatch, $"{label}: expected StructSizeMismatch");
+
+                // Clean Initialize
+                UgevrIl2CppAbiStatus initSt = client.Initialize(
+                    gameAssemblyModule: mock.Handle,
+                    marshalObject: marshalFn);
+                Require(initSt == UgevrIl2CppAbiStatus.Ok, $"{label}: Initialize failed with {initSt}");
+
+                Require(client.ReadDiagnostics(out UgevrIl2CppDiagnosticsNative diag) == UgevrIl2CppAbiStatus.Ok, $"{label}: ReadDiagnostics failed");
+                Require(diag.Initialized == 1 && diag.OwnerThreadId != 0 && diag.HasSrpDiscovery == 1 && diag.HasOutstandingLeases == 0,
+                    $"{label}: unexpected initial diagnostics");
+
+                // SRP polling: Built-In -> URP -> steady -> HDRP
+                mock.SetSrpMode(0);
+                Require(client.PollSrp(out UgevrIl2CppSrpInfoNative srp) == UgevrIl2CppAbiStatus.Ok, $"{label}: PollSrp BuiltIn failed");
+                Require(srp.SrpKind == UgevrIl2CppSrpKind.BuiltIn && srp.PipelineGeneration == 1u, $"{label}: expected BuiltIn gen 1");
+
+                mock.SetSrpMode(1);
+                Require(client.PollSrp(out srp) == UgevrIl2CppAbiStatus.Ok, $"{label}: PollSrp URP failed");
+                Require(srp.SrpKind == UgevrIl2CppSrpKind.URP && srp.Changed == 1 && srp.PipelineGeneration == 2u &&
+                        srp.ReadClassName() == "UniversalRenderPipelineAsset", $"{label}: expected URP swap");
+
+                Require(client.PollSrp(out srp) == UgevrIl2CppAbiStatus.Ok, $"{label}: PollSrp URP steady failed");
+                Require(srp.SrpKind == UgevrIl2CppSrpKind.URP && srp.Changed == 0, $"{label}: expected URP steady Changed=0");
+
+                mock.SetSrpMode(2);
+                Require(client.PollSrp(out srp) == UgevrIl2CppAbiStatus.Ok, $"{label}: PollSrp HDRP failed");
+                Require(srp.SrpKind == UgevrIl2CppSrpKind.HDRP && srp.Changed == 1 && srp.PipelineGeneration == 3u &&
+                        srp.ReadClassName() == "HDRenderPipelineAsset", $"{label}: expected HDRP swap");
+
+                // Frame 1 (1280x720)
+                UgevrIl2CppFrameDescNative desc1 = MakeFrameDesc(1280, 720);
+                Require(client.RenderStereoFrame(ref desc1, out UgevrIl2CppSubmissionNative sub1, "VRRig") == UgevrIl2CppAbiStatus.Ok,
+                    $"{label}: Frame 1 failed");
+                Require(sub1.HasValidLease == 1 && sub1.LeaseToken != 0 &&
+                        sub1.LeftNativeTexturePtr != IntPtr.Zero && sub1.RightNativeTexturePtr != IntPtr.Zero &&
+                        sub1.LeftNativeTexturePtr != sub1.RightNativeTexturePtr &&
+                        sub1.LeftEyeRendered == 1 && sub1.RightEyeRendered == 1 && sub1.RestoredCleanly == 1 &&
+                        sub1.HasRigRoot == 1 && sub1.ReadCameraName() == "MainCamera" && sub1.ReadRigRootName() == "VRRig",
+                    $"{label}: Frame 1 submission fields mismatch");
+
+                // Same-size Frame 2 while Frame 1 lease is still active -> InFlightLeaseActive
+                Require(client.RenderStereoFrame(ref desc1, out UgevrIl2CppSubmissionNative subBusy, "VRRig") == UgevrIl2CppAbiStatus.InFlightLeaseActive,
+                    $"{label}: expected InFlightLeaseActive on same-size reuse");
+                Require(subBusy.HasValidLease == 0, $"{label}: busy submission must not carry a lease");
+
+                // Resize Frame 3 (1920x1080) while Frame 1 lease is active -> quarantines old pair without premature Release/DestroyImmediate
+                UgevrIl2CppFrameDescNative descResize = MakeFrameDesc(1920, 1080);
+                Require(client.RenderStereoFrame(ref descResize, out UgevrIl2CppSubmissionNative subResize, "VRRig") == UgevrIl2CppAbiStatus.Ok,
+                    $"{label}: Resize frame failed");
+                Require(subResize.HasValidLease == 1 && subResize.LeaseToken != sub1.LeaseToken && subResize.ReallocatedTextures == 1,
+                    $"{label}: Resize frame metadata mismatch");
+                Require(mock.ReleaseCalls() == 0 && mock.DestroyImmediateCalls() == 0,
+                    $"{label}: Old pair released prematurely while Frame 1 lease was active");
+                Require(client.ReadDiagnostics(out diag) == UgevrIl2CppAbiStatus.Ok &&
+                        diag.ActiveLeaseCount == 1u && diag.QuarantinedPairCount == 1u && diag.HasOutstandingLeases == 1,
+                    $"{label}: expected 1 active-pair lease + 1 quarantined pair (got active={diag.ActiveLeaseCount}, quar={diag.QuarantinedPairCount})");
+
+                // Retire Frame 1 -> quarantined pair released & destroyed cleanly
+                Require(client.RetireFrameLease(sub1.LeaseToken) == UgevrIl2CppAbiStatus.Ok, $"{label}: Retire Frame 1 failed");
+                Require(mock.ReleaseCalls() >= 2u && mock.DestroyImmediateCalls() >= 2u,
+                    $"{label}: Quarantined pair not reclaimed upon retirement");
+                Require(client.RetireFrameLease(subResize.LeaseToken) == UgevrIl2CppAbiStatus.Ok, $"{label}: Retire Resize frame failed");
+
+                // 1,000-frame steady-state 0 B managed allocation test
+                for (int w = 0; w < 2; w++)
+                {
+                    Require(client.RenderStereoFrame(ref descResize, out UgevrIl2CppSubmissionNative warmSub, "VRRig") == UgevrIl2CppAbiStatus.Ok,
+                        $"{label}: Warmup frame failed");
+                    Require(client.RetireFrameLease(warmSub.LeaseToken) == UgevrIl2CppAbiStatus.Ok, $"{label}: Warmup retire failed");
+                    Require(client.PollSrp(out _) == UgevrIl2CppAbiStatus.Ok, $"{label}: Warmup PollSrp failed");
+                    Require(client.ReadDiagnostics(out _) == UgevrIl2CppAbiStatus.Ok, $"{label}: Warmup ReadDiagnostics failed");
+                }
+
+                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+                for (int frame = 0; frame < 1000; frame++)
+                {
+                    UgevrIl2CppAbiStatus rSt = client.RenderStereoFrame(ref descResize, out UgevrIl2CppSubmissionNative fSub, "VRRig");
+                    if (rSt != UgevrIl2CppAbiStatus.Ok) throw new InvalidOperationException($"{label}: 1000-frame render failed at {frame}: {rSt}");
+                    UgevrIl2CppAbiStatus retSt = client.RetireFrameLease(fSub.LeaseToken);
+                    if (retSt != UgevrIl2CppAbiStatus.Ok) throw new InvalidOperationException($"{label}: 1000-frame retire failed at {frame}: {retSt}");
+                    UgevrIl2CppAbiStatus srpSt = client.PollSrp(out _);
+                    if (srpSt != UgevrIl2CppAbiStatus.Ok) throw new InvalidOperationException($"{label}: 1000-frame PollSrp failed at {frame}: {srpSt}");
+                    UgevrIl2CppAbiStatus dSt = client.ReadDiagnostics(out _);
+                    if (dSt != UgevrIl2CppAbiStatus.Ok) throw new InvalidOperationException($"{label}: 1000-frame ReadDiagnostics failed at {frame}: {dSt}");
+                }
+                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+                Require(allocDelta == 0L, $"{label}: 1000-frame steady-state allocated {allocDelta} bytes (expected 0)");
+
+                // Quiescing retryable Shutdown()
+                Require(client.RenderStereoFrame(ref descResize, out UgevrIl2CppSubmissionNative holdSub, "VRRig") == UgevrIl2CppAbiStatus.Ok,
+                    $"{label}: Hold frame failed");
+                Require(client.Shutdown() == UgevrIl2CppAbiStatus.InFlightLeaseActive, $"{label}: expected Shutdown InFlightLeaseActive");
+                Require(client.RenderStereoFrame(ref descResize, out _, "VRRig") == UgevrIl2CppAbiStatus.ShuttingDown,
+                    $"{label}: expected ShuttingDown while quiescing");
+                Require(client.RetireFrameLease(holdSub.LeaseToken) == UgevrIl2CppAbiStatus.Ok, $"{label}: Retire hold frame failed");
+                Require(client.Shutdown() == UgevrIl2CppAbiStatus.Ok, $"{label}: Retry Shutdown failed");
+                Require(client.ReadDiagnostics(out diag) == UgevrIl2CppAbiStatus.Ok && diag.Initialized == 0 && diag.HasOutstandingLeases == 0,
+                    $"{label}: expected clean post-shutdown diagnostics");
+                Require(mock.LiveGpuResources() == 0 && mock.LiveNativeRts() == 0 && mock.RtGcHandles() == 0,
+                    $"{label}: expected 0 leaked RT GPU resources/handles after clean shutdown");
+
+                client.Dispose();
+                Require(client.IsDisposed && !client.RetainedNativeLibraryOnDispose,
+                    $"{label}: clean Dispose should free native library");
+            }
+
+            // 2. Partial-render lease retention + callback Busy reentrancy + Dispose() retaining native DLL while leased.
+            mock.ResetAll(kStripCameraRenderOnly);
+            ulong retainedPartialToken = 0;
+            {
+                var client = new Il2CppStereoRuntimeClient(runtimeDllPath);
+                FallbackTableNative fb = default;
+                fb.Size = (uint)sizeof(FallbackTableNative);
+                fb.CameraRender = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&FallbackCameraRenderCallback;
+
+                s_activeCallbackClient = client;
+                s_callbackInvoked = false;
+                s_callbackSawBusyDiagnostics = false;
+                s_callbackSawBusyShutdown = false;
+                s_callbackSawBusyPollSrp = false;
+                s_callbackTriggerReentrantDispose = false;
+
+                UgevrIl2CppAbiStatus initSt = client.Initialize(
+                    gameAssemblyModule: mock.Handle,
+                    fallbacks: (IntPtr)(&fb),
+                    marshalObject: marshalFn);
+                Require(initSt == UgevrIl2CppAbiStatus.Ok, $"{label}: Fallback Initialize failed: {initSt}");
+
+                UgevrIl2CppFrameDescNative desc = MakeFrameDesc(1280, 720);
+                UgevrIl2CppAbiStatus renderSt = client.RenderStereoFrame(ref desc, out UgevrIl2CppSubmissionNative sub, "VRRig");
+                s_activeCallbackClient = null;
+
+                Require(renderSt == UgevrIl2CppAbiStatus.RenderFailed, $"{label}: expected RenderFailed from failing fallback, got {renderSt}");
+                Require(s_callbackInvoked, $"{label}: fallback callback was not invoked");
+                Require(s_callbackSawBusyDiagnostics && s_callbackSawBusyShutdown && s_callbackSawBusyPollSrp,
+                    $"{label}: expected Busy on reentrant ReadDiagnostics/Shutdown/PollSrp from native callback");
+                Require(sub.LeftEyeRenderAttempted == 1 && sub.LeftEyeRendered == 0 &&
+                        sub.LeaseRetained == 1 && sub.LeaseToken != 0,
+                    $"{label}: expected retained lease on partial-render failure");
+                retainedPartialToken = sub.LeaseToken;
+
+                // Dispose() while partial-render lease is STILL unretired must NOT unload native DLL or free GPU resources!
+                client.Dispose();
+                Require(client.IsDisposed && client.RetainedNativeLibraryOnDispose,
+                    $"{label}: Dispose while leased must retain native library");
+                Require(mock.LiveGpuResources() == 2u && mock.RtGcHandles() == 2u,
+                    $"{label}: GPU textures / GC handles were released before RetireFrameLease");
+            }
+
+            // Retire the retained lease & cleanly shut down via a fresh client handle to the resident DLL.
+            using (var cleanupClient = new Il2CppStereoRuntimeClient(runtimeDllPath))
+            {
+                Require(cleanupClient.RetireFrameLease(retainedPartialToken) == UgevrIl2CppAbiStatus.Ok,
+                    $"{label}: cleanup RetireFrameLease failed");
+                Require(cleanupClient.Shutdown() == UgevrIl2CppAbiStatus.Ok,
+                    $"{label}: cleanup Shutdown failed");
+                Require(mock.LiveGpuResources() == 0 && mock.LiveNativeRts() == 0 && mock.RtGcHandles() == 0,
+                    $"{label}: expected 0 live GPU resources after cleanup shutdown");
+                cleanupClient.Dispose();
+                Require(!cleanupClient.RetainedNativeLibraryOnDispose,
+                    $"{label}: cleanup client Dispose should not retain");
+            }
+
+            // 3. Reentrant Dispose() from inside native callback must NOT deadlock and must retain the native DLL.
+            mock.ResetAll(kStripCameraRenderOnly);
+            ulong reentrantDisposeToken = 0;
+            {
+                var client = new Il2CppStereoRuntimeClient(runtimeDllPath);
+                FallbackTableNative fb = default;
+                fb.Size = (uint)sizeof(FallbackTableNative);
+                fb.CameraRender = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&FallbackCameraRenderCallback;
+
+                s_activeCallbackClient = client;
+                s_callbackInvoked = false;
+                s_callbackTriggerReentrantDispose = true;
+
+                Require(client.Initialize(
+                    gameAssemblyModule: mock.Handle,
+                    fallbacks: (IntPtr)(&fb),
+                    marshalObject: marshalFn) == UgevrIl2CppAbiStatus.Ok, $"{label}: Reentrant-Dispose init failed");
+
+                UgevrIl2CppFrameDescNative desc = MakeFrameDesc(1280, 720);
+                UgevrIl2CppAbiStatus renderSt = client.RenderStereoFrame(ref desc, out UgevrIl2CppSubmissionNative sub, "VRRig");
+                s_activeCallbackClient = null;
+                s_callbackTriggerReentrantDispose = false;
+
+                Require(renderSt == UgevrIl2CppAbiStatus.RenderFailed && s_callbackInvoked,
+                    $"{label}: reentrant-Dispose render did not complete without deadlock");
+                Require(client.IsDisposed && client.RetainedNativeLibraryOnDispose,
+                    $"{label}: reentrant Dispose must retain native DLL");
+                Require(sub.LeaseRetained == 1 && sub.LeaseToken != 0,
+                    $"{label}: reentrant Dispose test expected retained lease");
+                reentrantDisposeToken = sub.LeaseToken;
+            }
+            using (var cleanupClient2 = new Il2CppStereoRuntimeClient(runtimeDllPath))
+            {
+                Require(cleanupClient2.RetireFrameLease(reentrantDisposeToken) == UgevrIl2CppAbiStatus.Ok,
+                    $"{label}: cleanup2 RetireFrameLease failed");
+                Require(cleanupClient2.Shutdown() == UgevrIl2CppAbiStatus.Ok,
+                    $"{label}: cleanup2 Shutdown failed");
+                Require(mock.LiveGpuResources() == 0 && mock.LiveNativeRts() == 0 && mock.RtGcHandles() == 0,
+                    $"{label}: expected 0 live GPU resources after cleanup2 shutdown");
+            }
+        }
+
+        static int Main(string[] args)
+        {
+            if (args.Length != 3)
+            {
+                Console.Error.WriteLine("Usage: Il2CppStereoRuntime <UgevrIl2CppStereoRuntime.dll> <Mock2021.dll> <Mock6000.dll>");
+                return 2;
+            }
+
+            Require(sizeof(FallbackTableNative) == 336, $"FallbackTableNative size {sizeof(FallbackTableNative)} != 336");
+            Require(sizeof(UgevrIl2CppInitParamsNative) == 64, $"UgevrIl2CppInitParamsNative size {sizeof(UgevrIl2CppInitParamsNative)} != 64");
+
+            RunAbiSuite(args[0], args[1], isUnity6000: false);
+            RunAbiSuite(args[0], args[2], isUnity6000: true);
+
+            Console.WriteLine("Il2CppStereoRuntimeClient live C#->C++ P/Invoke tests passed (Direct 2018-2023 + Unity 6000 _Injected, 1000-frame 0 B alloc)");
+            return 0;
+        }
+    }
+}
