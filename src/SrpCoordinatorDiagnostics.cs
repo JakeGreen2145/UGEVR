@@ -55,6 +55,8 @@ namespace Ugevr
         public readonly long ProjectionParityFailures;
         public readonly SrpStereoProjectionParityStatus LastProjectionParityStatus;
         public readonly SrpStereoProjectionParityFlags LastProjectionParityFlags;
+        public readonly long ShaderStateScopesApplied;
+        public readonly long ShaderStateRollbackFailures;
         public readonly long RollbackCount;
         public readonly long FaultCount;
         public readonly long DispatchEventCount;
@@ -111,7 +113,9 @@ namespace Ugevr
             long projectionParityChecks = 0,
             long projectionParityFailures = 0,
             SrpStereoProjectionParityStatus lastProjectionParityStatus = SrpStereoProjectionParityStatus.Disabled,
-            SrpStereoProjectionParityFlags lastProjectionParityFlags = SrpStereoProjectionParityFlags.None)
+            SrpStereoProjectionParityFlags lastProjectionParityFlags = SrpStereoProjectionParityFlags.None,
+            long shaderStateScopesApplied = 0,
+            long shaderStateRollbackFailures = 0)
         {
             PipelineKind = pipelineKind;
             Active = active;
@@ -160,6 +164,8 @@ namespace Ugevr
             ProjectionParityFailures = projectionParityFailures;
             LastProjectionParityStatus = lastProjectionParityStatus;
             LastProjectionParityFlags = lastProjectionParityFlags;
+            ShaderStateScopesApplied = shaderStateScopesApplied;
+            ShaderStateRollbackFailures = shaderStateRollbackFailures;
             RollbackCount = rollbackCount;
             FaultCount = faultCount;
             DispatchEventCount = dispatchEventCount;
@@ -223,6 +229,8 @@ namespace Ugevr
             sb.Append(" projectionParityFailures=").Append(d.ProjectionParityFailures.ToString(CultureInfo.InvariantCulture));
             sb.Append(" lastProjectionParityStatus=").Append(d.LastProjectionParityStatus);
             sb.Append(" lastProjectionParityFlags=").Append(d.LastProjectionParityFlags);
+            sb.Append(" shaderStateScopesApplied=").Append(d.ShaderStateScopesApplied.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" shaderStateRollbackFailures=").Append(d.ShaderStateRollbackFailures.ToString(CultureInfo.InvariantCulture));
             sb.Append(" rollbacks=").Append(d.RollbackCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" faults=").Append(d.FaultCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" events=").Append(d.DispatchEventCount.ToString(CultureInfo.InvariantCulture));

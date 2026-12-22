@@ -20,6 +20,7 @@ namespace Ugevr
         public const string EnvEnablePostFxGuard = "UGEVR_SRP_POSTFX_GUARD";
         public const string EnvEnableRenderScaleGuard = "UGEVR_SRP_RENDER_SCALE_GUARD";
         public const string EnvEnableProjectionParityGuard = "UGEVR_SRP_PROJECTION_PARITY_GUARD";
+        public const string EnvEnableShaderStateGuard = "UGEVR_SRP_SHADER_STATE_GUARD";
 
         public readonly bool Enabled;
         public readonly bool NeutralizePostFx;
@@ -35,6 +36,7 @@ namespace Ugevr
         public readonly bool EnablePostFxSafetyGuard;
         public readonly bool EnableRenderScaleGuard;
         public readonly bool EnableProjectionParityGuard;
+        public readonly bool EnableShaderGlobalStateGuard;
 
         public SrpCoordinatorConfig(
             bool enabled,
@@ -48,7 +50,8 @@ namespace Ugevr
             bool enableDiagnosticTelemetry = false,
             bool enablePostFxSafetyGuard = false,
             bool enableRenderScaleGuard = false,
-            bool enableProjectionParityGuard = false)
+            bool enableProjectionParityGuard = false,
+            bool enableShaderGlobalStateGuard = false)
         {
             Enabled = enabled;
             NeutralizePostFx = enabled && neutralizePostFx;
@@ -62,6 +65,7 @@ namespace Ugevr
             EnablePostFxSafetyGuard = enabled && enablePostFxSafetyGuard;
             EnableRenderScaleGuard = enabled && enableRenderScaleGuard;
             EnableProjectionParityGuard = enabled && enableProjectionParityGuard;
+            EnableShaderGlobalStateGuard = enabled && enableShaderGlobalStateGuard;
         }
 
         public static SrpCoordinatorConfig Disabled => new SrpCoordinatorConfig(false, false, false, false, false, false, false, false, false);
@@ -79,7 +83,8 @@ namespace Ugevr
             bool configEnableDiagnosticTelemetry = false,
             bool configEnablePostFxSafetyGuard = false,
             bool configEnableRenderScaleGuard = false,
-            bool configEnableProjectionParityGuard = false)
+            bool configEnableProjectionParityGuard = false,
+            bool configEnableShaderGlobalStateGuard = false)
         {
             Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
             bool enabled = ParseEnvOverride(env(EnvEnableCoordinator), configEnabled);
@@ -101,7 +106,8 @@ namespace Ugevr
             bool postFxSafety = ParseEnvOverride(env(EnvEnablePostFxGuard), configEnablePostFxSafetyGuard);
             bool renderScaleGuard = ParseEnvOverride(env(EnvEnableRenderScaleGuard), configEnableRenderScaleGuard);
             bool projectionParityGuard = ParseEnvOverride(env(EnvEnableProjectionParityGuard), configEnableProjectionParityGuard);
-            return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse, lockDynamicRes, overlayStereo, msaaGuard, spiProbe, telemetry, postFxSafety, renderScaleGuard, projectionParityGuard);
+            bool shaderStateGuard = ParseEnvOverride(env(EnvEnableShaderStateGuard), configEnableShaderGlobalStateGuard);
+            return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse, lockDynamicRes, overlayStereo, msaaGuard, spiProbe, telemetry, postFxSafety, renderScaleGuard, projectionParityGuard, shaderStateGuard);
         }
 
         static bool ParseEnvOverride(string raw, bool fallback)
@@ -331,6 +337,7 @@ namespace Ugevr
         readonly SrpPostFxStereoSafetyGuard postFxSafetyGuard;
         readonly SrpRenderScaleAndViewportGuard renderScaleGuard;
         readonly SrpStereoProjectionParityGuard projectionParityGuard;
+        readonly SrpShaderKeywordAndGlobalStateGuard shaderGlobalStateGuard;
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
         readonly SrpEyeTargetParityValidator eyeTargetParityValidator = new SrpEyeTargetParityValidator();
         readonly SrpCameraStackClassifier cameraStackClassifier;
@@ -367,6 +374,7 @@ namespace Ugevr
         SrpPostFxStereoSafetyGuard.StereoPostFxScope activePostFxSafetyScope;
         SrpRenderScaleCheckResult lastRenderScaleResult;
         SrpStereoProjectionParityResult lastProjectionParityResult;
+        SrpShaderKeywordAndGlobalStateGuard.StereoShaderStateScope activeShaderStateScope;
         int scannedCameraId;
         int scannedPipelineChangeCount;
         bool hasScannedCamera;
@@ -489,6 +497,16 @@ namespace Ugevr
                 return d.TotalChecks - d.OkCount;
             }
         }
+        public SrpShaderKeywordAndGlobalStateGuard ShaderGlobalStateGuard => shaderGlobalStateGuard;
+        public bool HasActiveShaderGlobalStateScope =>
+            Active &&
+            config.EnableShaderGlobalStateGuard &&
+            shaderGlobalStateGuard != null &&
+            shaderGlobalStateGuard.IsInScope;
+        public long ShaderStateScopesApplied =>
+            shaderGlobalStateGuard != null ? shaderGlobalStateGuard.ReadDiagnostics().ScopesApplied : 0L;
+        public long ShaderStateRollbackFailures =>
+            shaderGlobalStateGuard != null ? shaderGlobalStateGuard.ReadDiagnostics().RollbackFailures : 0L;
         public SrpLightFingerprintProvider LightFingerprintProvider => lightFingerprintProvider;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => hostShadowMapHandoff;
         public ISrpShadowPassSuppressor ShadowPassSuppressor => hostShadowPassSuppressor;
@@ -640,7 +658,10 @@ namespace Ugevr
             var projectionParityGuard = config.EnableProjectionParityGuard
                 ? SrpStereoProjectionParityGuard.CreateForUnity(new SrpStereoProjectionParityConfig(true))
                 : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, stackClassifier, dynResGuard, overlayStereo, msaaHdrGuard, spiDetector, telemetry, telemetry != null, postFxSafety, renderScaleGuard, projectionParityGuard, logWarning, logInfo, checkpointIntervalPairs);
+            var shaderStateGuard = config.EnableShaderGlobalStateGuard
+                ? SrpShaderKeywordAndGlobalStateGuard.CreateForUnity(new SrpShaderStateGuardConfig(true))
+                : null;
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, stackClassifier, dynResGuard, overlayStereo, msaaHdrGuard, spiDetector, telemetry, telemetry != null, postFxSafety, renderScaleGuard, projectionParityGuard, shaderStateGuard, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -665,7 +686,8 @@ namespace Ugevr
             SrpStereoDiagnosticTelemetryExporter telemetryExporter = null,
             SrpPostFxStereoSafetyGuard postFxSafetyGuard = null,
             SrpRenderScaleAndViewportGuard renderScaleGuard = null,
-            SrpStereoProjectionParityGuard projectionParityGuard = null)
+            SrpStereoProjectionParityGuard projectionParityGuard = null,
+            SrpShaderKeywordAndGlobalStateGuard shaderGlobalStateGuard = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = new SrpDispatchChokepoint(targets);
@@ -695,7 +717,10 @@ namespace Ugevr
             var resolvedProjectionParityGuard = config.EnableProjectionParityGuard
                 ? (projectionParityGuard ?? SrpStereoProjectionParityGuard.CreateForUnity(new SrpStereoProjectionParityConfig(true)))
                 : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, resolvedClassifier, resolvedDynResGuard, resolvedOverlayStereo, resolvedMsaaHdrGuard, resolvedSpiDetector, resolvedTelemetry, ownsTelemetry, resolvedPostFxSafety, resolvedRenderScaleGuard, resolvedProjectionParityGuard, logWarning, logInfo, checkpointIntervalPairs);
+            var resolvedShaderStateGuard = config.EnableShaderGlobalStateGuard
+                ? (shaderGlobalStateGuard ?? SrpShaderKeywordAndGlobalStateGuard.CreateForUnity(new SrpShaderStateGuardConfig(true)))
+                : null;
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, resolvedClassifier, resolvedDynResGuard, resolvedOverlayStereo, resolvedMsaaHdrGuard, resolvedSpiDetector, resolvedTelemetry, ownsTelemetry, resolvedPostFxSafety, resolvedRenderScaleGuard, resolvedProjectionParityGuard, resolvedShaderStateGuard, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         SrpCoordinatorRuntimeHost(
@@ -721,6 +746,7 @@ namespace Ugevr
             SrpPostFxStereoSafetyGuard postFxSafetyGuard,
             SrpRenderScaleAndViewportGuard renderScaleGuard,
             SrpStereoProjectionParityGuard projectionParityGuard,
+            SrpShaderKeywordAndGlobalStateGuard shaderGlobalStateGuard,
             Action<string> logWarning,
             Action<string> logInfo,
             int checkpointIntervalPairs)
@@ -760,6 +786,8 @@ namespace Ugevr
             this.renderScaleGuard = config.EnableRenderScaleGuard ? renderScaleGuard : null;
             // Strictly opt-in: ignore stereo projection parity guard unless EnableProjectionParityGuard is enabled.
             this.projectionParityGuard = config.EnableProjectionParityGuard ? projectionParityGuard : null;
+            // Strictly opt-in: ignore shader global state guard unless EnableShaderGlobalStateGuard is enabled.
+            this.shaderGlobalStateGuard = config.EnableShaderGlobalStateGuard ? shaderGlobalStateGuard : null;
             this.logWarning = logWarning;
             this.logInfo = logInfo;
             this.checkpointIntervalPairs = checkpointIntervalPairs > 0 ? checkpointIntervalPairs : 120;
@@ -1108,6 +1136,52 @@ namespace Ugevr
                 activeEyeCamera = camera;
                 eyeLeaseActive = true;
                 long leaseGen = ++eyeLeaseGeneration;
+
+                if (shaderGlobalStateGuard != null && shaderGlobalStateGuard.IsReady)
+                {
+                    SrpShaderKeywordAndGlobalStateGuard.StereoShaderStateScope shaderScope;
+                    try
+                    {
+                        shaderScope = shaderGlobalStateGuard.BeginEye(eyeIndex, setStereoEyeIndex: true);
+                    }
+                    catch
+                    {
+                        try { scope.Dispose(); }
+                        catch { }
+                        throw;
+                    }
+                    if (!Active || !eyeLeaseActive || eyeLeaseGeneration != leaseGen ||
+                        !ReferenceEquals(camera, activeEyeCamera) || activeShaderStateScope.Active)
+                    {
+                        if (shaderScope.Active)
+                        {
+                            try
+                            {
+                                shaderScope.Dispose();
+                            }
+                            catch (Exception rollbackEx)
+                            {
+                                ++rollbackCount;
+                                if (disposed || faulted)
+                                {
+                                    LastFaultException = LastFaultException != null
+                                        ? new SrpShaderStateRollbackException(LastFaultException, rollbackEx)
+                                        : rollbackEx;
+                                    if (string.IsNullOrEmpty(LastFaultMessage))
+                                        LastFaultMessage = "BeginEyeShaderStateReentrantRestore: " + rollbackEx.Message;
+                                }
+                                else
+                                {
+                                    TripFault("BeginEyeShaderStateReentrantRestore", rollbackEx);
+                                }
+                            }
+                        }
+                        return default(EyeLease);
+                    }
+                    if (shaderScope.Active)
+                        activeShaderStateScope = shaderScope;
+                }
+
                 int leaseCullingMask = (cullPathWired && eyeIndex == 0 && activeUnityCullConsumer != null)
                     ? camera.cullingMask
                     : cullingMask;
@@ -1129,7 +1203,18 @@ namespace Ugevr
                 activeEyeCamera = null;
                 eyeLeaseActive = false;
                 ++rollbackCount;
-                TripFault("BeginEye", faultEx);
+                if (disposed || faulted)
+                {
+                    LastFaultException = LastFaultException != null
+                        ? new SrpShaderStateRollbackException(LastFaultException, faultEx)
+                        : faultEx;
+                    if (string.IsNullOrEmpty(LastFaultMessage))
+                        LastFaultMessage = "BeginEye: " + faultEx.Message;
+                }
+                else
+                {
+                    TripFault("BeginEye", faultEx);
+                }
                 return default(EyeLease);
             }
         }
@@ -1163,6 +1248,9 @@ namespace Ugevr
             var projectionParityDiag = projectionParityGuard != null
                 ? projectionParityGuard.ReadDiagnostics()
                 : default(SrpStereoProjectionParityDiagnostics);
+            var shaderStateDiag = shaderGlobalStateGuard != null
+                ? shaderGlobalStateGuard.ReadDiagnostics()
+                : default(SrpShaderStateGuardDiagnostics);
             var choke = coordinator.Chokepoint;
             var cull = coordinator.CullSession;
             var shadow = coordinator.ShadowController;
@@ -1218,7 +1306,9 @@ namespace Ugevr
                 projectionParityDiag.TotalChecks,
                 projectionParityDiag.TotalChecks - projectionParityDiag.OkCount,
                 LastProjectionParityStatus,
-                LastProjectionParityFlags);
+                LastProjectionParityFlags,
+                shaderStateDiag.ScopesApplied,
+                shaderStateDiag.RollbackFailures);
         }
 
         // Validates Left/Right stereo camera projection & view matrices, clip planes, focal scale,
@@ -1560,6 +1650,9 @@ namespace Ugevr
                 catch (Exception ex) { TripFault("EndEyeShadowRestore", ex); }
                 try { scope.Dispose(); }
                 catch (Exception ex) { TripFault("EndEye", ex); }
+                var shaderStateEx = TryReleaseActiveShaderStateScope();
+                if (shaderStateEx != null)
+                    TripFault("EndEyeShaderStateRestore", shaderStateEx);
                 var postFxSafetyEx = TryReleaseActivePostFxSafetyScope();
                 if (postFxSafetyEx != null)
                     TripFault("EndEyePostFxSafetyRestore", postFxSafetyEx);
@@ -1589,6 +1682,14 @@ namespace Ugevr
             lastStereoCapabilitySnapshot = default(SrpSinglePassCapabilitySnapshot);
             lastRenderScaleResult = default(SrpRenderScaleCheckResult);
             lastProjectionParityResult = default(SrpStereoProjectionParityResult);
+            var shaderStateEx = TryReleaseActiveShaderStateScope();
+            if (shaderStateEx != null)
+            {
+                LastFaultException = LastFaultException != null
+                    ? new SrpShaderStateRollbackException(LastFaultException, shaderStateEx)
+                    : shaderStateEx;
+                LastFaultMessage = "DisposeShaderStateRestore: " + LastFaultException.Message;
+            }
             var postFxSafetyEx = TryReleaseActivePostFxSafetyScope();
             if (postFxSafetyEx != null)
             {
@@ -1682,6 +1783,7 @@ namespace Ugevr
             eyeLeaseActive = false;
             activeEyeCamera = null;
             lastCommittedCullToken = 0UL;
+            var shaderStateEx = TryReleaseActiveShaderStateScope();
             var postFxSafetyEx = TryReleaseActivePostFxSafetyScope();
             var overlayEx = TryReleaseActiveOverlayStereoScope();
             var dynResEx = TryReleaseActiveDynamicResolutionScope();
@@ -1701,6 +1803,8 @@ namespace Ugevr
             catch (Exception ex)
             {
                 Exception wrapped = ex;
+                if (shaderStateEx != null)
+                    wrapped = new SrpShaderStateRollbackException(wrapped, shaderStateEx);
                 if (postFxSafetyEx != null)
                     wrapped = new SrpPostFxSafetyRollbackException(wrapped, postFxSafetyEx);
                 if (overlayEx != null)
@@ -1710,7 +1814,50 @@ namespace Ugevr
                 TripFault("EndPair", wrapped);
                 return;
             }
-            if (disposed) return;
+            if (disposed)
+            {
+                if (shaderStateEx != null)
+                {
+                    LastFaultException = LastFaultException != null
+                        ? new SrpShaderStateRollbackException(LastFaultException, shaderStateEx)
+                        : shaderStateEx;
+                    LastFaultMessage = "EndPairShaderStateRestore: " + LastFaultException.Message;
+                }
+                if (postFxSafetyEx != null)
+                {
+                    LastFaultException = LastFaultException != null
+                        ? new SrpPostFxSafetyRollbackException(LastFaultException, postFxSafetyEx)
+                        : postFxSafetyEx;
+                    LastFaultMessage = "EndPairPostFxSafetyRestore: " + LastFaultException.Message;
+                }
+                if (overlayEx != null)
+                {
+                    LastFaultException = LastFaultException != null
+                        ? new SrpOverlayStereoRollbackException(LastFaultException, overlayEx)
+                        : overlayEx;
+                    LastFaultMessage = "EndPairOverlayStereoRestore: " + LastFaultException.Message;
+                }
+                if (dynResEx != null)
+                {
+                    LastFaultException = LastFaultException != null
+                        ? new SrpDynamicResolutionRollbackException(LastFaultException, dynResEx)
+                        : dynResEx;
+                    LastFaultMessage = "EndPairDynamicResolutionRestore: " + LastFaultException.Message;
+                }
+                return;
+            }
+            if (shaderStateEx != null)
+            {
+                Exception wrapped = shaderStateEx;
+                if (postFxSafetyEx != null)
+                    wrapped = new SrpPostFxSafetyRollbackException(wrapped, postFxSafetyEx);
+                if (overlayEx != null)
+                    wrapped = new SrpOverlayStereoRollbackException(wrapped, overlayEx);
+                if (dynResEx != null)
+                    wrapped = new SrpDynamicResolutionRollbackException(wrapped, dynResEx);
+                TripFault("EndPairShaderStateRestore", wrapped);
+                return;
+            }
             if (postFxSafetyEx != null)
             {
                 Exception wrapped = postFxSafetyEx;
@@ -1730,6 +1877,22 @@ namespace Ugevr
             }
             if (dynResEx != null)
                 TripFault("EndPairDynamicResolutionRestore", dynResEx);
+        }
+
+        Exception TryReleaseActiveShaderStateScope()
+        {
+            if (!activeShaderStateScope.Active) return null;
+            var scope = activeShaderStateScope;
+            activeShaderStateScope = default(SrpShaderKeywordAndGlobalStateGuard.StereoShaderStateScope);
+            try
+            {
+                scope.Dispose();
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return ex;
+            }
         }
 
         Exception TryReleaseActivePostFxSafetyScope()
@@ -2047,10 +2210,13 @@ namespace Ugevr
             lastStereoCapabilitySnapshot = default(SrpSinglePassCapabilitySnapshot);
             lastRenderScaleResult = default(SrpRenderScaleCheckResult);
             lastProjectionParityResult = default(SrpStereoProjectionParityResult);
+            var shaderStateRollbackEx = TryReleaseActiveShaderStateScope();
             var postFxSafetyRollbackEx = TryReleaseActivePostFxSafetyScope();
             var overlayRollbackEx = TryReleaseActiveOverlayStereoScope();
             var dynResRollbackEx = TryReleaseActiveDynamicResolutionScope();
             Exception effectiveEx = ex;
+            if (shaderStateRollbackEx != null)
+                effectiveEx = effectiveEx != null ? new SrpShaderStateRollbackException(effectiveEx, shaderStateRollbackEx) : shaderStateRollbackEx;
             if (postFxSafetyRollbackEx != null)
                 effectiveEx = effectiveEx != null ? new SrpPostFxSafetyRollbackException(effectiveEx, postFxSafetyRollbackEx) : postFxSafetyRollbackEx;
             if (overlayRollbackEx != null)
