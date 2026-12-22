@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -172,7 +173,6 @@ namespace Ugevr
         struct SavedComponentEntry
         {
             public object Component;
-            public Func<object, bool> GetActive;
             public Action<object, bool> SetActive;
             public bool PriorActive;
             public bool Mutated;
@@ -300,19 +300,31 @@ namespace Ugevr
                 return default(StereoPostFxScope);
 
             int limit = count > components.Length ? components.Length : count;
-            return BeginScopeCore(components, null, limit);
+            return BeginScopeCore(components, null, null, limit);
         }
 
         public StereoPostFxScope BeginScope(IList components)
         {
             if (!config.Enabled || inScope || scanning || savedEntries == null ||
-                config.Mask == SrpPostFxSafetyMask.None || components == null || components.Count <= 0)
+                config.Mask == SrpPostFxSafetyMask.None || components == null)
                 return default(StereoPostFxScope);
 
-            return BeginScopeCore(null, components, components.Count);
+            var array = components as object[];
+            if (array != null)
+                return array.Length > 0 ? BeginScopeCore(array, null, null, array.Length) : default(StereoPostFxScope);
+
+            var objList = components as List<object>;
+            if (objList != null)
+                return objList.Count > 0 ? BeginScopeCore(null, objList, null, objList.Count) : default(StereoPostFxScope);
+
+            int count = components.Count;
+            if (count <= 0)
+                return default(StereoPostFxScope);
+
+            return BeginScopeCore(null, null, components, count);
         }
 
-        StereoPostFxScope BeginScopeCore(object[] arraySource, IList listSource, int count)
+        StereoPostFxScope BeginScopeCore(object[] arraySource, List<object> objListSource, IList listSource, int count)
         {
             // Pass 1: record eligible active matching components before mutating anything.
             // Guarded against reentry; clears all staged entries if preflight throws so zero
@@ -320,12 +332,16 @@ namespace Ugevr
             // Fails closed with ZERO mutations if more eligible components exist than MaxComponents.
             int eligibleCount = 0;
             int recorded = 0;
+            int maxEntries = savedEntries.Length;
+            SrpPostFxSafetyMask mask = config.Mask;
             scanning = true;
             try
             {
                 for (int i = 0; i < count; ++i)
                 {
-                    object comp = arraySource != null ? arraySource[i] : listSource[i];
+                    object comp = arraySource != null
+                        ? arraySource[i]
+                        : (objListSource != null ? objListSource[i] : listSource[i]);
                     if (IsNullOrDestroyed(comp))
                     {
                         ++destroyedSkipped;
@@ -336,7 +352,7 @@ namespace Ugevr
                     ref ComponentTypeBinding binding = ref typeCache[slot];
                     if (binding.GetActive == null || binding.SetActive == null)
                         continue;
-                    if ((binding.Category & config.Mask) == SrpPostFxSafetyMask.None)
+                    if ((binding.Category & mask) == SrpPostFxSafetyMask.None)
                         continue;
                     if (IsAlreadyRecorded(comp, recorded))
                         continue;
@@ -349,16 +365,13 @@ namespace Ugevr
                         continue;
 
                     ++eligibleCount;
-                    if (recorded < savedEntries.Length)
+                    if (recorded < maxEntries)
                     {
-                        savedEntries[recorded++] = new SavedComponentEntry
-                        {
-                            Component = comp,
-                            GetActive = binding.GetActive,
-                            SetActive = binding.SetActive,
-                            PriorActive = true,
-                            Mutated = false
-                        };
+                        ref SavedComponentEntry entry = ref savedEntries[recorded++];
+                        entry.Component = comp;
+                        entry.SetActive = binding.SetActive;
+                        entry.PriorActive = true;
+                        entry.Mutated = false;
                     }
                 }
             }
@@ -372,7 +385,7 @@ namespace Ugevr
                 scanning = false;
             }
 
-            if (eligibleCount > savedEntries.Length)
+            if (eligibleCount > maxEntries)
             {
                 ClearSavedEntries(recorded);
                 ++overflowRefusals;
@@ -392,8 +405,9 @@ namespace Ugevr
             {
                 for (int i = 0; i < recorded; ++i)
                 {
-                    savedEntries[i].Mutated = true;
-                    savedEntries[i].SetActive(savedEntries[i].Component, false);
+                    ref SavedComponentEntry entry = ref savedEntries[i];
+                    entry.Mutated = true;
+                    entry.SetActive(entry.Component, false);
                     ++componentsSuppressed;
                 }
                 return new StereoPostFxScope(this, gen, true, recorded, eligibleCount, false);
@@ -469,8 +483,8 @@ namespace Ugevr
 
         void ClearSavedEntries(int count)
         {
-            for (int i = 0; i < count; ++i)
-                savedEntries[i] = default(SavedComponentEntry);
+            if (count > 0)
+                Array.Clear(savedEntries, 0, count);
         }
 
         bool IsAlreadyRecorded(object component, int count)

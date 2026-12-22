@@ -1038,7 +1038,10 @@ namespace Ugevr
                 activeEyeCamera = camera;
                 eyeLeaseActive = true;
                 long leaseGen = ++eyeLeaseGeneration;
-                return new EyeLease(this, scope, leaseGen, eyeIndex, cullPathWired, shadowPathWired, unityShadowSink, directHandoff, clampedCascades, camera.cullingMask);
+                int leaseCullingMask = (cullPathWired && eyeIndex == 0 && activeUnityCullConsumer != null)
+                    ? camera.cullingMask
+                    : cullingMask;
+                return new EyeLease(this, scope, leaseGen, eyeIndex, cullPathWired, shadowPathWired, unityShadowSink, directHandoff, clampedCascades, leaseCullingMask);
             }
             catch (Exception ex)
             {
@@ -1078,6 +1081,9 @@ namespace Ugevr
         SrpCoordinatorDiagnostics BuildDiagnosticsSnapshot()
         {
             var postReport = postFx != null ? postFx.GetReport() : default(PostFxNeutralizationReport);
+            var overlayDiag = overlayStackStereoCoordinator != null
+                ? overlayStackStereoCoordinator.ReadDiagnostics()
+                : default(SrpOverlayStackStereoDiagnostics);
             var choke = coordinator.Chokepoint;
             var cull = coordinator.CullSession;
             var shadow = coordinator.ShadowController;
@@ -1117,8 +1123,8 @@ namespace Ugevr
                 cameraStackOverflows,
                 DynamicResolutionScopesApplied,
                 DynamicResolutionRollbackFailures,
-                OverlayStereoScopesApplied,
-                OverlayStereoRollbackFailures,
+                overlayDiag.ScopesStarted,
+                overlayDiag.RollbackFailures,
                 MsaaHdrMismatches,
                 LastMsaaHdrStatus,
                 LastMsaaHdrFlags,
@@ -1301,7 +1307,7 @@ namespace Ugevr
             SrpCoordinatorDiagnostics diag;
             if (TryReadDiagnostics(out diag))
             {
-                try { logInfo(SrpCoordinatorDiagnostics.FormatLine(diag)); }
+                try { logInfo(SrpCoordinatorDiagnostics.FormatLine(ref diag)); }
                 catch { }
             }
         }
@@ -1316,7 +1322,7 @@ namespace Ugevr
             SrpCoordinatorDiagnostics diag;
             if (TryReadDiagnostics(out diag))
             {
-                try { logInfo(SrpCoordinatorDiagnostics.FormatLine(diag)); }
+                try { logInfo(SrpCoordinatorDiagnostics.FormatLine(ref diag)); }
                 catch { }
             }
         }

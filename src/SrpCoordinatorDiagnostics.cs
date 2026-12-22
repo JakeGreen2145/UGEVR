@@ -146,7 +146,12 @@ namespace Ugevr
         // Call only on startup, periodic checkpoints, or shutdown (never per-frame).
         public static string FormatLine(SrpCoordinatorDiagnostics d)
         {
-            var sb = new StringBuilder(256);
+            return FormatLine(ref d);
+        }
+
+        internal static string FormatLine(ref SrpCoordinatorDiagnostics d)
+        {
+            var sb = new StringBuilder(768);
             sb.Append("SRP_COORDINATOR_STATS pipeline=").Append(d.PipelineKind);
             sb.Append(" active=").Append(d.Active ? "true" : "false");
             sb.Append(" faulted=").Append(d.Faulted ? "true" : "false");
