@@ -242,6 +242,13 @@ SteamXRStatus UNITY_INTERFACE_API UgevrD3D12SteamXRStatus() {
     return xr && xr->steam ? xr->steam->status : SteamXRStatus{};
 }
 
+bool UNITY_INTERFACE_API UgevrD3D12TakeSteamXRReceipt(
+    uint64_t generation, uint64_t sequence, XRStatus* report, SteamXRStatus* stream) {
+    std::lock_guard lock(mutex);
+    return !status.callbackOutstanding && xr && xr->steam &&
+        xr->steam->receipt.Take(generation, sequence, report, stream);
+}
+
 XRStatus UNITY_INTERFACE_API UgevrD3D12XRStatus() {
     std::lock_guard lock(mutex);
     return xr ? xr->report : XRStatus{};

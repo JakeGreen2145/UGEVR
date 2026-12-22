@@ -13,6 +13,7 @@ struct Source final : openxr::D3D12StereoSource {
 
 bool XRState::Prepare(XRStep next, const openxr::Frame* frame, const Texture* eyes) noexcept {
     const auto& f = report.frame;
+    if (steam && steam->receipt.pending && next != XRStep::Stop) return false;
     switch (next) {
     case XRStep::StartSteamSrp:
     case XRStep::StartSteam:
@@ -25,10 +26,18 @@ bool XRState::Prepare(XRStep next, const openxr::Frame* frame, const Texture* ey
         report.failure = report.release = report.end = report.destroyColor = report.destroySpace =
             report.destroySession = report.destroyInstance = absent;
         break;
+    case XRStep::PredictSteamSrpAhead:
     case XRStep::Predict:
         if ((report.phase != XRPhase::Waiting && report.phase != XRPhase::Ready) ||
             !frame || !frame->number || frame->number <= f.number || frame->generation != f.generation)
             return false;
+        if (next == XRStep::PredictSteamSrpAhead) {
+            if (!steam || !steam->srp || !steam->focused || !steam->status.released ||
+                !steam->status.submitted || steam->status.submitted >= 90 ||
+                report.phase != XRPhase::Ready || report.outcome != openxr::Outcome::Submitted ||
+                frame->number != f.number + 1) return false;
+            steam->predictAhead = true;
+        }
         number = frame->number;
         break;
     case XRStep::Finish:
@@ -144,6 +153,7 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         report.height = instance->Status().height;
         report.phase = XRPhase::Waiting;
     }
+    const auto priorSubmitted = steam ? steam->status.submitted : 0;
     auto finishSteamFence = [&]() noexcept {
         if (steam) {
             if (steam->producer) steam->cache.StoreFrom(steam->producer->driver);
@@ -228,7 +238,7 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         // submit and advance to Ready in this same tick instead of waiting a full tick.
         submitSteamFrame();
     };
-    if (step == XRStep::Start || step == XRStep::StartSteam || step == XRStep::StartSteamSrp || step == XRStep::Predict) {
+    auto predict = [&](bool requestPrediction) noexcept {
         // Never predict across an unobserved LOCAL change or loss event.
         unsigned budget = 16;
         while (budget && instance->Poll()) --budget;
@@ -244,7 +254,7 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         if (!session->generation) return;
         report.frame.generation = session->generation;
         report.phase = XRPhase::Ready;
-        if (step == XRStep::Start || step == XRStep::StartSteam || step == XRStep::StartSteamSrp) return;
+        if (!requestPrediction) return;
         std::array<XrView, 2> views{};
         bool tracked = false;
         auto p = instance->Predict(session->generation, number, views, steam ? &tracked : nullptr);
@@ -283,6 +293,11 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
                 else startSteamProducer(false);
             } else report.phase = XRPhase::Predicted;
         }
+    };
+    if (step == XRStep::Start || step == XRStep::StartSteam || step == XRStep::StartSteamSrp) {
+        predict(false);
+    } else if (step == XRStep::Predict || step == XRStep::PredictSteamSrpAhead) {
+        predict(true);
     } else if (step == XRStep::ProduceSteam || step == XRStep::PrepareSteamSrp || step == XRStep::AdoptSteamSrp) {
         if (step != XRStep::AdoptSteamSrp && steam->focused) {
             const auto result = instance->SampleInput(report.frame);
@@ -344,5 +359,16 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
             Stop();
         }
     }
+
+    // Only fold a prediction after this callback ended and fully retired a focused pair.
+    // Preserve the receipt before prediction can replace its frame, views or action sample.
+    if (!steam || !steam->predictAhead || steam->status.submitted == priorSubmitted ||
+        steam->status.submitted >= 90 || !steam->status.released ||
+        report.phase != XRPhase::Ready || report.transfer != Result::Complete) return;
+    if (adapter->Check(id, generation) != Result::Ready || adapter->Queue() != queue ||
+        !host.access(host.context, queue, report.frame, nullptr) ||
+        !steam->receipt.Save(report, steam->status)) return Stop();
+    number = report.frame.number + 1;
+    predict(true);
 }
 }

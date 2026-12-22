@@ -196,7 +196,37 @@ struct SteamXRResourceCache {
     }
 };
 
+struct SteamXRReceipt {
+    XRStatus report;
+    SteamXRStatus stream;
+};
+
+struct SteamXRReceiptSlot {
+    std::optional<SteamXRReceipt> pending;
+
+    bool Save(const XRStatus& report, const SteamXRStatus& stream) noexcept {
+        if (pending || report.phase != XRPhase::Ready || report.outcome != openxr::Outcome::Submitted ||
+            report.transfer != Result::Complete || report.release != XR_SUCCESS || report.end != XR_SUCCESS ||
+            !report.frame.generation || !report.frame.number || report.frame.number == UINT64_MAX ||
+            !stream.submitted || stream.submitted >= 90 || !stream.released ||
+            report.frame.displayTime != stream.displayTime) return false;
+        pending.emplace(SteamXRReceipt{report, stream});
+        return true;
+    }
+
+    bool Take(uint64_t generation, uint64_t sequence, XRStatus* report, SteamXRStatus* stream) noexcept {
+        if (!report || !stream || !pending ||
+            generation != pending->report.frame.generation || sequence != pending->stream.submitted) return false;
+        *report = pending->report;
+        *stream = pending->stream;
+        pending.reset();
+        return true;
+    }
+};
+
 struct SteamXRFixture {
+    bool predictAhead{};
+    SteamXRReceiptSlot receipt;
     openxr::ActionMailbox actions;
     SteamXRStatus status{};
     XrVector3f anchor{};
