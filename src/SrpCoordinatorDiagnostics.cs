@@ -61,6 +61,8 @@ namespace Ugevr
         public readonly SrpStereoHeadroomState LastHeadroomState;
         public readonly float LastRecommendedRenderScale;
         public readonly int LastRecommendedMaxMsaaSamples;
+        public readonly SrpFoveationTier LastFoveationTier;
+        public readonly SrpFoveationAggressiveness LastFoveationAggressiveness;
         public readonly long RollbackCount;
         public readonly long FaultCount;
         public readonly long DispatchEventCount;
@@ -123,7 +125,9 @@ namespace Ugevr
             SrpStereoQualityPreset lastQualityPreset = SrpStereoQualityPreset.Balanced,
             SrpStereoHeadroomState lastHeadroomState = SrpStereoHeadroomState.Disabled,
             float lastRecommendedRenderScale = 1.0f,
-            int lastRecommendedMaxMsaaSamples = 1)
+            int lastRecommendedMaxMsaaSamples = 1,
+            SrpFoveationTier lastFoveationTier = SrpFoveationTier.Disabled,
+            SrpFoveationAggressiveness lastFoveationAggressiveness = SrpFoveationAggressiveness.Off)
         {
             PipelineKind = pipelineKind;
             Active = active;
@@ -178,6 +182,8 @@ namespace Ugevr
             LastHeadroomState = lastHeadroomState;
             LastRecommendedRenderScale = lastRecommendedRenderScale;
             LastRecommendedMaxMsaaSamples = lastRecommendedMaxMsaaSamples;
+            LastFoveationTier = lastFoveationTier;
+            LastFoveationAggressiveness = lastFoveationAggressiveness;
             RollbackCount = rollbackCount;
             FaultCount = faultCount;
             DispatchEventCount = dispatchEventCount;
@@ -247,6 +253,8 @@ namespace Ugevr
             sb.Append(" lastHeadroomState=").Append(d.LastHeadroomState);
             sb.Append(" lastRecRenderScale=").Append(d.LastRecommendedRenderScale.ToString("0.###", CultureInfo.InvariantCulture));
             sb.Append(" lastRecMaxMsaa=").Append(d.LastRecommendedMaxMsaaSamples.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" lastFoveationTier=").Append(d.LastFoveationTier);
+            sb.Append(" lastFoveationAggressiveness=").Append(d.LastFoveationAggressiveness);
             sb.Append(" rollbacks=").Append(d.RollbackCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" faults=").Append(d.FaultCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" events=").Append(d.DispatchEventCount.ToString(CultureInfo.InvariantCulture));
