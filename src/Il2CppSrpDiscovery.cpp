@@ -41,67 +41,147 @@ void SafeCopyCString(char* dst, size_t dstCap, const char* src) noexcept {
     dst[i] = '\0';
 }
 
-struct SafeClassChain {
-    Il2CppClass* classes[Il2CppRuntimeApi::kMaxInheritanceDepth]{};
-    char namespaces[Il2CppRuntimeApi::kMaxInheritanceDepth][128]{};
-    char names[Il2CppRuntimeApi::kMaxInheritanceDepth][128]{};
-    uint32_t depth = 0u;
-    bool matchesRequiredBase = false;
-};
+bool StartsWithDotOrEnd(const char* text, const char* prefix) noexcept {
+    if (!text || !prefix) return false;
+    while (*prefix != '\0') {
+        if (*text != *prefix) return false;
+        ++text;
+        ++prefix;
+    }
+    return *text == '\0' || *text == '.';
+}
 
-SehReadResult SafeInspectObjectClassChain(
+Il2CppSrpKind ClassifyClassStrings(
+    const char* ns,
+    const char* name,
+    bool& outIsLightweight) noexcept {
+    outIsLightweight = false;
+    if (!name || name[0] == '\0') return Il2CppSrpKind::Unknown;
+
+    // HDRP
+    if (StartsWithDotOrEnd(ns, "UnityEngine.Rendering.HighDefinition") ||
+        StartsWithDotOrEnd(ns, "UnityEngine.Experimental.Rendering.HDPipeline") ||
+        std::strcmp(name, "HDRenderPipelineAsset") == 0 ||
+        std::strcmp(name, "HDRenderPipeline") == 0) {
+        return Il2CppSrpKind::HDRP;
+    }
+
+    // Legacy LWRP (Unity 2018-2019.2 precursor to URP)
+    if (StartsWithDotOrEnd(ns, "UnityEngine.Rendering.LWRP") ||
+        StartsWithDotOrEnd(ns, "UnityEngine.Experimental.Rendering.LightweightPipeline") ||
+        std::strcmp(name, "LightweightRenderPipelineAsset") == 0 ||
+        std::strcmp(name, "LightweightRenderPipeline") == 0) {
+        outIsLightweight = true;
+        return Il2CppSrpKind::URP;
+    }
+
+    // URP
+    if (StartsWithDotOrEnd(ns, "UnityEngine.Rendering.Universal") ||
+        StartsWithDotOrEnd(ns, "UnityEngine.Experimental.Rendering.Universal") ||
+        std::strcmp(name, "UniversalRenderPipelineAsset") == 0 ||
+        std::strcmp(name, "UniversalRenderPipeline") == 0) {
+        return Il2CppSrpKind::URP;
+    }
+
+    return Il2CppSrpKind::Unknown;
+}
+
+SehReadResult SafeReadObjectClass(
     const Il2CppRuntimeExports& exports,
     Il2CppObject* obj,
-    Il2CppClass* requiredBase,
-    SafeClassChain& outChain) noexcept {
-    outChain.depth = 0u;
-    outChain.matchesRequiredBase = (requiredBase == nullptr);
-    if (!obj || !exports.object_get_class || !exports.class_get_name) {
+    Il2CppClass** outClass) noexcept {
+    if (!outClass) return SehReadResult::NullOrMissing;
+    *outClass = nullptr;
+    if (!obj || !exports.object_get_class) {
         return SehReadResult::NullOrMissing;
     }
 
     __try {
         Il2CppClass* cls = exports.object_get_class(obj);
         if (!cls) return SehReadResult::NullOrMissing;
-
-        if (requiredBase != nullptr) {
-            if (cls == requiredBase) {
-                outChain.matchesRequiredBase = true;
-            } else if (exports.class_is_subclass_of) {
-                outChain.matchesRequiredBase = exports.class_is_subclass_of(cls, requiredBase, false);
-            }
-        }
-
-        Il2CppClass* current = cls;
-        for (int i = 0; current && i < Il2CppRuntimeApi::kMaxInheritanceDepth; ++i) {
-            if (requiredBase != nullptr && current == requiredBase) {
-                outChain.matchesRequiredBase = true;
-            }
-            const char* ns = exports.class_get_namespace ? exports.class_get_namespace(current) : "";
-            const char* name = exports.class_get_name(current);
-            if (outChain.depth == 0u && (!name || name[0] == '\0')) {
-                outChain.depth = 0u;
-                outChain.matchesRequiredBase = false;
-                return SehReadResult::NullOrMissing;
-            }
-            outChain.classes[outChain.depth] = current;
-            SafeCopyCString(outChain.namespaces[outChain.depth], sizeof(outChain.namespaces[0]), ns);
-            SafeCopyCString(outChain.names[outChain.depth], sizeof(outChain.names[0]), name);
-            ++outChain.depth;
-
-            if (!exports.class_get_parent) break;
-            Il2CppClass* parent = exports.class_get_parent(current);
-            if (!parent || parent == current) break;
-            current = parent;
-        }
-        return (outChain.depth > 0u) ? SehReadResult::Ok : SehReadResult::NullOrMissing;
+        *outClass = cls;
+        return SehReadResult::Ok;
     } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
                 GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
                 GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
                     ? EXCEPTION_EXECUTE_HANDLER
                     : EXCEPTION_CONTINUE_SEARCH) {
-        outChain.depth = 0u;
-        outChain.matchesRequiredBase = false;
+        *outClass = nullptr;
+        return SehReadResult::ReadFault;
+    }
+}
+
+struct ClassifiedClassResult {
+    Il2CppSrpKind kind = Il2CppSrpKind::CustomSrp;
+    bool matchesRequiredBase = false;
+    bool isLightweightLegacyUrp = false;
+    bool isCustomSubclassOfStandardSrp = false;
+    char classNamespace[128]{};
+    char className[128]{};
+};
+
+// SEH-guarded in-place class-chain validation and classification with zero 8 KB stack buffer.
+SehReadResult SafeClassifyClass(
+    const Il2CppRuntimeExports& exports,
+    Il2CppClass* cls,
+    Il2CppClass* requiredBase,
+    ClassifiedClassResult& outResult) noexcept {
+    outResult = {};
+    outResult.matchesRequiredBase = (requiredBase == nullptr);
+    if (!cls || !exports.class_get_name) {
+        return SehReadResult::NullOrMissing;
+    }
+
+    __try {
+        if (requiredBase != nullptr) {
+            if (cls == requiredBase) {
+                outResult.matchesRequiredBase = true;
+            } else if (exports.class_is_subclass_of) {
+                outResult.matchesRequiredBase = exports.class_is_subclass_of(cls, requiredBase, false);
+            }
+        }
+
+        bool matchedStandard = false;
+        Il2CppClass* current = cls;
+        for (int depth = 0; current && depth < Il2CppRuntimeApi::kMaxInheritanceDepth; ++depth) {
+            if (requiredBase != nullptr && current == requiredBase) {
+                outResult.matchesRequiredBase = true;
+            }
+            const char* ns = exports.class_get_namespace ? exports.class_get_namespace(current) : "";
+            const char* name = exports.class_get_name(current);
+            if (depth == 0) {
+                if (!name || name[0] == '\0') {
+                    outResult = {};
+                    return SehReadResult::NullOrMissing;
+                }
+                SafeCopyCString(outResult.classNamespace, sizeof(outResult.classNamespace), ns);
+                SafeCopyCString(outResult.className, sizeof(outResult.className), name);
+            }
+            if (!matchedStandard) {
+                bool lw = false;
+                const Il2CppSrpKind k = ClassifyClassStrings(ns, name, lw);
+                if (k != Il2CppSrpKind::Unknown) {
+                    outResult.kind = k;
+                    outResult.isLightweightLegacyUrp = lw;
+                    outResult.isCustomSubclassOfStandardSrp = (depth > 0);
+                    matchedStandard = true;
+                }
+            }
+            if (outResult.matchesRequiredBase && matchedStandard) {
+                break;
+            }
+            if (!exports.class_get_parent) break;
+            Il2CppClass* parent = exports.class_get_parent(current);
+            if (!parent || parent == current) break;
+            current = parent;
+        }
+        return SehReadResult::Ok;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
+                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
+                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
+                    ? EXCEPTION_EXECUTE_HANDLER
+                    : EXCEPTION_CONTINUE_SEARCH) {
+        outResult = {};
         return SehReadResult::ReadFault;
     }
 }
@@ -134,48 +214,14 @@ const char* Il2CppSrpDiscovery::StatusName(Il2CppSrpDiscoveryStatus status) noex
 }
 
 bool Il2CppSrpDiscovery::StartsWith(const char* text, const char* prefix) noexcept {
-    if (!text || !prefix) return false;
-    while (*prefix != '\0') {
-        if (*text != *prefix) return false;
-        ++text;
-        ++prefix;
-    }
-    return *text == '\0' || *text == '.';
+    return StartsWithDotOrEnd(text, prefix);
 }
 
 Il2CppSrpKind Il2CppSrpDiscovery::ClassifySingleClass(
     const char* ns,
     const char* name,
     bool& outIsLightweight) noexcept {
-    outIsLightweight = false;
-    if (!name || name[0] == '\0') return Il2CppSrpKind::Unknown;
-
-    // HDRP
-    if (StartsWith(ns, "UnityEngine.Rendering.HighDefinition") ||
-        StartsWith(ns, "UnityEngine.Experimental.Rendering.HDPipeline") ||
-        std::strcmp(name, "HDRenderPipelineAsset") == 0 ||
-        std::strcmp(name, "HDRenderPipeline") == 0) {
-        return Il2CppSrpKind::HDRP;
-    }
-
-    // Legacy LWRP (Unity 2018-2019.2 precursor to URP)
-    if (StartsWith(ns, "UnityEngine.Rendering.LWRP") ||
-        StartsWith(ns, "UnityEngine.Experimental.Rendering.LightweightPipeline") ||
-        std::strcmp(name, "LightweightRenderPipelineAsset") == 0 ||
-        std::strcmp(name, "LightweightRenderPipeline") == 0) {
-        outIsLightweight = true;
-        return Il2CppSrpKind::URP;
-    }
-
-    // URP
-    if (StartsWith(ns, "UnityEngine.Rendering.Universal") ||
-        StartsWith(ns, "UnityEngine.Experimental.Rendering.Universal") ||
-        std::strcmp(name, "UniversalRenderPipelineAsset") == 0 ||
-        std::strcmp(name, "UniversalRenderPipeline") == 0) {
-        return Il2CppSrpKind::URP;
-    }
-
-    return Il2CppSrpKind::Unknown;
+    return ClassifyClassStrings(ns, name, outIsLightweight);
 }
 
 void Il2CppSrpDiscovery::Reset() noexcept {
@@ -191,10 +237,13 @@ void Il2CppSrpDiscovery::Reset() noexcept {
     getQualityRenderPipeline_ = nullptr;
     getGraphicsDefaultPipeline_ = nullptr;
     getManagerCurrentPipeline_ = nullptr;
+    cachedAssetClass_ = {};
+    cachedInstanceClass_ = {};
     hasLastValid_ = false;
     lastKind_ = Il2CppSrpKind::Unknown;
     lastAssetNativePtr_ = nullptr;
     lastInstanceObject_ = nullptr;
+    lastClass_ = nullptr;
     lastNamespace_[0] = '\0';
     lastName_[0] = '\0';
 }
@@ -265,15 +314,17 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Initialize(
     };
 
     if (resolver) {
-        uint32_t directHits = 0u;
-        if (ResolveAny<GetPtrNoArgsFn>(resolver, kDirectGraphicsCurrent, 2u)) ++directHits;
-        if (ResolveAny<GetPtrNoArgsFn>(resolver, kDirectQualityPipeline, 2u)) ++directHits;
-        if (ResolveAny<GetPtrNoArgsFn>(resolver, kDirectGraphicsDefault, 3u)) ++directHits;
+        GetPtrNoArgsFn directCurrent = ResolveAny<GetPtrNoArgsFn>(resolver, kDirectGraphicsCurrent, 2u);
+        GetPtrNoArgsFn directQuality = ResolveAny<GetPtrNoArgsFn>(resolver, kDirectQualityPipeline, 2u);
+        GetPtrNoArgsFn directDefault = ResolveAny<GetPtrNoArgsFn>(resolver, kDirectGraphicsDefault, 3u);
+        const uint32_t directHits =
+            (directCurrent ? 1u : 0u) + (directQuality ? 1u : 0u) + (directDefault ? 1u : 0u);
 
-        uint32_t marshalledHits = 0u;
-        if (ResolveAny<GetPtrNoArgsFn>(resolver, kMarshalledGraphicsCurrent, 2u)) ++marshalledHits;
-        if (ResolveAny<GetPtrNoArgsFn>(resolver, kMarshalledQualityPipeline, 2u)) ++marshalledHits;
-        if (ResolveAny<GetPtrNoArgsFn>(resolver, kMarshalledGraphicsDefault, 3u)) ++marshalledHits;
+        GetPtrNoArgsFn marshalledCurrent = ResolveAny<GetPtrNoArgsFn>(resolver, kMarshalledGraphicsCurrent, 2u);
+        GetPtrNoArgsFn marshalledQuality = ResolveAny<GetPtrNoArgsFn>(resolver, kMarshalledQualityPipeline, 2u);
+        GetPtrNoArgsFn marshalledDefault = ResolveAny<GetPtrNoArgsFn>(resolver, kMarshalledGraphicsDefault, 3u);
+        const uint32_t marshalledHits =
+            (marshalledCurrent ? 1u : 0u) + (marshalledQuality ? 1u : 0u) + (marshalledDefault ? 1u : 0u);
 
         if (marshalledHits > 0u || directHits > 0u) {
             const bool marshalled = marshalledHits > directHits;
@@ -281,18 +332,9 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Initialize(
                 ? Il2CppSrpAbiMode::Marshalled6000
                 : Il2CppSrpAbiMode::Direct2018To2023;
 
-            getGraphicsCurrentPipeline_ = ResolveAny<GetPtrNoArgsFn>(
-                resolver,
-                marshalled ? kMarshalledGraphicsCurrent : kDirectGraphicsCurrent,
-                2u);
-            getQualityRenderPipeline_ = ResolveAny<GetPtrNoArgsFn>(
-                resolver,
-                marshalled ? kMarshalledQualityPipeline : kDirectQualityPipeline,
-                2u);
-            getGraphicsDefaultPipeline_ = ResolveAny<GetPtrNoArgsFn>(
-                resolver,
-                marshalled ? kMarshalledGraphicsDefault : kDirectGraphicsDefault,
-                3u);
+            getGraphicsCurrentPipeline_ = marshalled ? marshalledCurrent : directCurrent;
+            getQualityRenderPipeline_ = marshalled ? marshalledQuality : directQuality;
+            getGraphicsDefaultPipeline_ = marshalled ? marshalledDefault : directDefault;
         }
 
         // RenderPipelineManager.get_currentPipeline always returns managed RenderPipeline (System.Object).
@@ -334,7 +376,9 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::InspectManagedAsset(
     Il2CppObject* assetObj,
     void* expectedNativePtr,
     Il2CppSrpSource source,
-    Il2CppSrpInfo& outInfo) noexcept {
+    Il2CppSrpInfo& outInfo,
+    Il2CppClass*& outClass) noexcept {
+    outClass = nullptr;
     void* nativePtr = nullptr;
     const Il2CppRuntimeStatus ptrStatus = api_->TryReadCachedNativePtr(assetObj, &nativePtr);
     if (ptrStatus == Il2CppRuntimeStatus::ReadFault) {
@@ -355,83 +399,97 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::InspectManagedAsset(
     if (!renderPipelineAssetClass_) {
         return Il2CppSrpDiscoveryStatus::InvalidObjectType;
     }
-    SafeClassChain chain{};
-    const SehReadResult clsRes = SafeInspectObjectClassChain(
-        api_->Exports(), assetObj, renderPipelineAssetClass_, chain);
-    if (clsRes == SehReadResult::ReadFault) {
+
+    Il2CppClass* cls = nullptr;
+    const SehReadResult clsRead = SafeReadObjectClass(api_->Exports(), assetObj, &cls);
+    if (clsRead == SehReadResult::ReadFault) {
         ++diagnostics_.readFaults;
         return Il2CppSrpDiscoveryStatus::ReadFault;
     }
-    if (clsRes != SehReadResult::Ok || !chain.matchesRequiredBase) {
+    if (clsRead != SehReadResult::Ok || !cls) {
         return Il2CppSrpDiscoveryStatus::InvalidObjectType;
     }
 
-    Il2CppSrpKind kind = Il2CppSrpKind::CustomSrp;
-    bool isLightweight = false;
-    bool isSubclassOfStandard = false;
-    for (uint32_t i = 0u; i < chain.depth; ++i) {
-        bool lw = false;
-        const Il2CppSrpKind k = ClassifySingleClass(chain.namespaces[i], chain.names[i], lw);
-        if (k != Il2CppSrpKind::Unknown) {
-            kind = k;
-            isLightweight = lw;
-            isSubclassOfStandard = (i > 0u);
-            break;
+    if (cls != cachedAssetClass_.klass) {
+        ClassifiedClassResult classified{};
+        const SehReadResult clsRes = SafeClassifyClass(
+            api_->Exports(), cls, renderPipelineAssetClass_, classified);
+        if (clsRes == SehReadResult::ReadFault) {
+            ++diagnostics_.readFaults;
+            return Il2CppSrpDiscoveryStatus::ReadFault;
         }
+        if (clsRes != SehReadResult::Ok || !classified.matchesRequiredBase) {
+            return Il2CppSrpDiscoveryStatus::InvalidObjectType;
+        }
+        cachedAssetClass_.klass = cls;
+        cachedAssetClass_.kind = classified.kind;
+        cachedAssetClass_.isLightweightLegacyUrp = classified.isLightweightLegacyUrp;
+        cachedAssetClass_.isCustomSubclassOfStandardSrp = classified.isCustomSubclassOfStandardSrp;
+        SafeCopyCString(cachedAssetClass_.classNamespace, sizeof(cachedAssetClass_.classNamespace), classified.classNamespace);
+        SafeCopyCString(cachedAssetClass_.className, sizeof(cachedAssetClass_.className), classified.className);
     }
 
-    outInfo.kind = kind;
+    outClass = cls;
+    outInfo.kind = cachedAssetClass_.kind;
     outInfo.source = source;
     outInfo.pipelineAssetObject = assetObj;
     outInfo.pipelineAssetNativePtr = nativePtr;
-    outInfo.isLightweightLegacyUrp = isLightweight;
-    outInfo.isCustomSubclassOfStandardSrp = isSubclassOfStandard;
-    SafeCopyCString(outInfo.classNamespace, sizeof(outInfo.classNamespace), chain.namespaces[0]);
-    SafeCopyCString(outInfo.className, sizeof(outInfo.className), chain.names[0]);
+    outInfo.isLightweightLegacyUrp = cachedAssetClass_.isLightweightLegacyUrp;
+    outInfo.isCustomSubclassOfStandardSrp = cachedAssetClass_.isCustomSubclassOfStandardSrp;
+    SafeCopyCString(outInfo.classNamespace, sizeof(outInfo.classNamespace), cachedAssetClass_.classNamespace);
+    SafeCopyCString(outInfo.className, sizeof(outInfo.className), cachedAssetClass_.className);
     return Il2CppSrpDiscoveryStatus::Ok;
 }
 
 Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::InspectManagedPipelineInstance(
     Il2CppObject* instanceObj,
     Il2CppSrpSource source,
-    Il2CppSrpInfo& outInfo) noexcept {
+    Il2CppSrpInfo& outInfo,
+    Il2CppClass*& outClass) noexcept {
+    outClass = nullptr;
     // RenderPipeline is a pure C# System.Object subclass (NOT a UnityEngine.Object),
     // so validate via SEH-guarded class/parent inspection rather than m_CachedPtr.
     if (!renderPipelineClass_) {
         return Il2CppSrpDiscoveryStatus::InvalidObjectType;
     }
-    SafeClassChain chain{};
-    const SehReadResult clsRes = SafeInspectObjectClassChain(
-        api_->Exports(), instanceObj, renderPipelineClass_, chain);
-    if (clsRes == SehReadResult::ReadFault) {
+
+    Il2CppClass* cls = nullptr;
+    const SehReadResult clsRead = SafeReadObjectClass(api_->Exports(), instanceObj, &cls);
+    if (clsRead == SehReadResult::ReadFault) {
         ++diagnostics_.readFaults;
         return Il2CppSrpDiscoveryStatus::ReadFault;
     }
-    if (clsRes != SehReadResult::Ok || !chain.matchesRequiredBase) {
+    if (clsRead != SehReadResult::Ok || !cls) {
         return Il2CppSrpDiscoveryStatus::InvalidObjectType;
     }
 
-    Il2CppSrpKind kind = Il2CppSrpKind::CustomSrp;
-    bool isLightweight = false;
-    bool isSubclassOfStandard = false;
-    for (uint32_t i = 0u; i < chain.depth; ++i) {
-        bool lw = false;
-        const Il2CppSrpKind k = ClassifySingleClass(chain.namespaces[i], chain.names[i], lw);
-        if (k != Il2CppSrpKind::Unknown) {
-            kind = k;
-            isLightweight = lw;
-            isSubclassOfStandard = (i > 0u);
-            break;
+    if (cls != cachedInstanceClass_.klass) {
+        ClassifiedClassResult classified{};
+        const SehReadResult clsRes = SafeClassifyClass(
+            api_->Exports(), cls, renderPipelineClass_, classified);
+        if (clsRes == SehReadResult::ReadFault) {
+            ++diagnostics_.readFaults;
+            return Il2CppSrpDiscoveryStatus::ReadFault;
         }
+        if (clsRes != SehReadResult::Ok || !classified.matchesRequiredBase) {
+            return Il2CppSrpDiscoveryStatus::InvalidObjectType;
+        }
+        cachedInstanceClass_.klass = cls;
+        cachedInstanceClass_.kind = classified.kind;
+        cachedInstanceClass_.isLightweightLegacyUrp = classified.isLightweightLegacyUrp;
+        cachedInstanceClass_.isCustomSubclassOfStandardSrp = classified.isCustomSubclassOfStandardSrp;
+        SafeCopyCString(cachedInstanceClass_.classNamespace, sizeof(cachedInstanceClass_.classNamespace), classified.classNamespace);
+        SafeCopyCString(cachedInstanceClass_.className, sizeof(cachedInstanceClass_.className), classified.className);
     }
 
-    outInfo.kind = kind;
+    outClass = cls;
+    outInfo.kind = cachedInstanceClass_.kind;
     outInfo.source = source;
     outInfo.pipelineInstanceObject = instanceObj;
-    outInfo.isLightweightLegacyUrp = isLightweight;
-    outInfo.isCustomSubclassOfStandardSrp = isSubclassOfStandard;
-    SafeCopyCString(outInfo.classNamespace, sizeof(outInfo.classNamespace), chain.namespaces[0]);
-    SafeCopyCString(outInfo.className, sizeof(outInfo.className), chain.names[0]);
+    outInfo.isLightweightLegacyUrp = cachedInstanceClass_.isLightweightLegacyUrp;
+    outInfo.isCustomSubclassOfStandardSrp = cachedInstanceClass_.isCustomSubclassOfStandardSrp;
+    SafeCopyCString(outInfo.classNamespace, sizeof(outInfo.classNamespace), cachedInstanceClass_.classNamespace);
+    SafeCopyCString(outInfo.className, sizeof(outInfo.className), cachedInstanceClass_.className);
     return Il2CppSrpDiscoveryStatus::Ok;
 }
 
@@ -439,8 +497,10 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::QueryRawAssetSource(
     void* rawReturn,
     Il2CppSrpSource source,
     bool& outWasNull,
-    Il2CppSrpInfo& outInfo) noexcept {
+    Il2CppSrpInfo& outInfo,
+    Il2CppClass*& outClass) noexcept {
     outWasNull = false;
+    outClass = nullptr;
     if (!rawReturn) {
         outWasNull = true;
         return Il2CppSrpDiscoveryStatus::Ok;
@@ -458,33 +518,36 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::QueryRawAssetSource(
             outInfo.pipelineAssetNativePtr = rawReturn;
             return Il2CppSrpDiscoveryStatus::UnmarshalledNativeAsset;
         }
-        return InspectManagedAsset(managed, rawReturn, source, outInfo);
+        return InspectManagedAsset(managed, rawReturn, source, outInfo, outClass);
     }
 
-    return InspectManagedAsset(static_cast<Il2CppObject*>(rawReturn), nullptr, source, outInfo);
+    return InspectManagedAsset(static_cast<Il2CppObject*>(rawReturn), nullptr, source, outInfo, outClass);
 }
 
 Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::QueryManagedPipelineSource(
     Il2CppObject* rawInstance,
     Il2CppSrpSource source,
     bool& outWasNull,
-    Il2CppSrpInfo& outInfo) noexcept {
+    Il2CppSrpInfo& outInfo,
+    Il2CppClass*& outClass) noexcept {
     outWasNull = false;
+    outClass = nullptr;
     if (!rawInstance) {
         outWasNull = true;
         return Il2CppSrpDiscoveryStatus::Ok;
     }
-    return InspectManagedPipelineInstance(rawInstance, source, outInfo);
+    return InspectManagedPipelineInstance(rawInstance, source, outInfo, outClass);
 }
 
-void Il2CppSrpDiscovery::UpdateSwapTracking(Il2CppSrpInfo& info) noexcept {
+void Il2CppSrpDiscovery::UpdateSwapTracking(Il2CppSrpInfo& info, Il2CppClass* observedClass) noexcept {
     const bool same =
         hasLastValid_ &&
         info.kind == lastKind_ &&
         info.pipelineAssetNativePtr == lastAssetNativePtr_ &&
         info.pipelineInstanceObject == lastInstanceObject_ &&
-        std::strcmp(info.classNamespace, lastNamespace_) == 0 &&
-        std::strcmp(info.className, lastName_) == 0;
+        ((observedClass != nullptr && observedClass == lastClass_) ||
+         (std::strcmp(info.classNamespace, lastNamespace_) == 0 &&
+          std::strcmp(info.className, lastName_) == 0));
 
     if (same) {
         info.changed = false;
@@ -501,6 +564,7 @@ void Il2CppSrpDiscovery::UpdateSwapTracking(Il2CppSrpInfo& info) noexcept {
     lastKind_ = info.kind;
     lastAssetNativePtr_ = info.pipelineAssetNativePtr;
     lastInstanceObject_ = info.pipelineInstanceObject;
+    lastClass_ = observedClass;
     SafeCopyCString(lastNamespace_, sizeof(lastNamespace_), info.classNamespace);
     SafeCopyCString(lastName_, sizeof(lastName_), info.className);
 
@@ -529,13 +593,15 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Poll(Il2CppSrpInfo* outInfo) noexce
     // 1. GraphicsSettings.currentRenderPipeline (authoritative in Unity 2019.3-6000)
     if (getGraphicsCurrentPipeline_) {
         bool wasNull = false;
+        Il2CppClass* observedClass = nullptr;
         const Il2CppSrpDiscoveryStatus st = QueryRawAssetSource(
             getGraphicsCurrentPipeline_(),
             Il2CppSrpSource::GraphicsSettingsCurrentPipeline,
             wasNull,
-            *outInfo);
+            *outInfo,
+            observedClass);
         if (st == Il2CppSrpDiscoveryStatus::Ok && !wasNull) {
-            UpdateSwapTracking(*outInfo);
+            UpdateSwapTracking(*outInfo, observedClass);
             return Il2CppSrpDiscoveryStatus::Ok;
         }
         if (st == Il2CppSrpDiscoveryStatus::UnmarshalledNativeAsset) {
@@ -554,13 +620,15 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Poll(Il2CppSrpInfo* outInfo) noexce
     // 2. QualitySettings.renderPipeline (per-quality override)
     if (getQualityRenderPipeline_) {
         bool wasNull = false;
+        Il2CppClass* observedClass = nullptr;
         const Il2CppSrpDiscoveryStatus st = QueryRawAssetSource(
             getQualityRenderPipeline_(),
             Il2CppSrpSource::QualitySettingsRenderPipeline,
             wasNull,
-            *outInfo);
+            *outInfo,
+            observedClass);
         if (st == Il2CppSrpDiscoveryStatus::Ok && !wasNull) {
-            UpdateSwapTracking(*outInfo);
+            UpdateSwapTracking(*outInfo, observedClass);
             return Il2CppSrpDiscoveryStatus::Ok;
         }
         if (st == Il2CppSrpDiscoveryStatus::UnmarshalledNativeAsset) {
@@ -583,13 +651,15 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Poll(Il2CppSrpInfo* outInfo) noexce
     // 3. GraphicsSettings.defaultRenderPipeline / renderPipelineAsset
     if (getGraphicsDefaultPipeline_) {
         bool wasNull = false;
+        Il2CppClass* observedClass = nullptr;
         const Il2CppSrpDiscoveryStatus st = QueryRawAssetSource(
             getGraphicsDefaultPipeline_(),
             Il2CppSrpSource::GraphicsSettingsDefaultPipeline,
             wasNull,
-            *outInfo);
+            *outInfo,
+            observedClass);
         if (st == Il2CppSrpDiscoveryStatus::Ok && !wasNull) {
-            UpdateSwapTracking(*outInfo);
+            UpdateSwapTracking(*outInfo, observedClass);
             return Il2CppSrpDiscoveryStatus::Ok;
         }
         if (st == Il2CppSrpDiscoveryStatus::UnmarshalledNativeAsset) {
@@ -612,17 +682,19 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Poll(Il2CppSrpInfo* outInfo) noexce
     // 4. RenderPipelineManager.get_currentPipeline icall (managed RenderPipeline instance)
     if (getManagerCurrentPipeline_) {
         bool wasNull = false;
+        Il2CppClass* observedClass = nullptr;
         auto* rawInstance = static_cast<Il2CppObject*>(getManagerCurrentPipeline_());
         const Il2CppSrpDiscoveryStatus st = QueryManagedPipelineSource(
             rawInstance,
             Il2CppSrpSource::RenderPipelineManagerIcall,
             wasNull,
-            *outInfo);
+            *outInfo,
+            observedClass);
         if (st == Il2CppSrpDiscoveryStatus::Ok && !wasNull) {
             if (hadUnmarshalledNative) {
                 outInfo->pipelineAssetNativePtr = unmarshalledNativePtr;
             }
-            UpdateSwapTracking(*outInfo);
+            UpdateSwapTracking(*outInfo, observedClass);
             return Il2CppSrpDiscoveryStatus::Ok;
         }
         if (st != Il2CppSrpDiscoveryStatus::Ok) {
@@ -638,16 +710,18 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Poll(Il2CppSrpInfo* outInfo) noexce
         Il2CppObject* rawInstance = nullptr;
         if (api_->ReadStaticFieldValue(currentPipelineStaticField_, &rawInstance) == Il2CppRuntimeStatus::Ok) {
             bool wasNull = false;
+            Il2CppClass* observedClass = nullptr;
             const Il2CppSrpDiscoveryStatus st = QueryManagedPipelineSource(
                 rawInstance,
                 Il2CppSrpSource::RenderPipelineManagerStaticField,
                 wasNull,
-                *outInfo);
+                *outInfo,
+                observedClass);
             if (st == Il2CppSrpDiscoveryStatus::Ok && !wasNull) {
                 if (hadUnmarshalledNative) {
                     outInfo->pipelineAssetNativePtr = unmarshalledNativePtr;
                 }
-                UpdateSwapTracking(*outInfo);
+                UpdateSwapTracking(*outInfo, observedClass);
                 return Il2CppSrpDiscoveryStatus::Ok;
             }
             if (st != Il2CppSrpDiscoveryStatus::Ok) {
@@ -677,7 +751,7 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Poll(Il2CppSrpInfo* outInfo) noexce
     if (provedBuiltIn) {
         outInfo->kind = Il2CppSrpKind::BuiltIn;
         outInfo->source = nullSource;
-        UpdateSwapTracking(*outInfo);
+        UpdateSwapTracking(*outInfo, nullptr);
         return Il2CppSrpDiscoveryStatus::Ok;
     }
 

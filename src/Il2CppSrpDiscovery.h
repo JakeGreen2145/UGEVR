@@ -118,6 +118,7 @@ private:
     using GetPtrNoArgsFn = void* (*)();
 
     struct InspectedClassInfo {
+        Il2CppClass* klass = nullptr;
         Il2CppSrpKind kind = Il2CppSrpKind::Unknown;
         bool isLightweightLegacyUrp = false;
         bool isCustomSubclassOfStandardSrp = false;
@@ -129,26 +130,30 @@ private:
         Il2CppObject* assetObj,
         void* expectedNativePtr,
         Il2CppSrpSource source,
-        Il2CppSrpInfo& outInfo) noexcept;
+        Il2CppSrpInfo& outInfo,
+        Il2CppClass*& outClass) noexcept;
 
     Il2CppSrpDiscoveryStatus InspectManagedPipelineInstance(
         Il2CppObject* instanceObj,
         Il2CppSrpSource source,
-        Il2CppSrpInfo& outInfo) noexcept;
+        Il2CppSrpInfo& outInfo,
+        Il2CppClass*& outClass) noexcept;
 
     Il2CppSrpDiscoveryStatus QueryRawAssetSource(
         void* rawReturn,
         Il2CppSrpSource source,
         bool& outWasNull,
-        Il2CppSrpInfo& outInfo) noexcept;
+        Il2CppSrpInfo& outInfo,
+        Il2CppClass*& outClass) noexcept;
 
     Il2CppSrpDiscoveryStatus QueryManagedPipelineSource(
         Il2CppObject* rawInstance,
         Il2CppSrpSource source,
         bool& outWasNull,
-        Il2CppSrpInfo& outInfo) noexcept;
+        Il2CppSrpInfo& outInfo,
+        Il2CppClass*& outClass) noexcept;
 
-    void UpdateSwapTracking(Il2CppSrpInfo& info) noexcept;
+    void UpdateSwapTracking(Il2CppSrpInfo& info, Il2CppClass* observedClass) noexcept;
 
     static bool StartsWith(const char* text, const char* prefix) noexcept;
     static Il2CppSrpKind ClassifySingleClass(
@@ -170,11 +175,16 @@ private:
     GetPtrNoArgsFn getGraphicsDefaultPipeline_ = nullptr;
     GetPtrNoArgsFn getManagerCurrentPipeline_ = nullptr;
 
+    // Cached validated class metadata for zero-walk steady-state polling.
+    InspectedClassInfo cachedAssetClass_{};
+    InspectedClassInfo cachedInstanceClass_{};
+
     // Last valid observation for zero-alloc pipeline swap detection.
     bool hasLastValid_ = false;
     Il2CppSrpKind lastKind_ = Il2CppSrpKind::Unknown;
     void* lastAssetNativePtr_ = nullptr;
     Il2CppObject* lastInstanceObject_ = nullptr;
+    Il2CppClass* lastClass_ = nullptr;
     char lastNamespace_[128]{};
     char lastName_[128]{};
 };
