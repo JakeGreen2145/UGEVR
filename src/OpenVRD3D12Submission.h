@@ -2,9 +2,24 @@
 #include "D3D12Transfer.h"
 #include "../vendor/openvr.h"
 #include <wrl/client.h>
+#include <array>
 #include <optional>
 
 namespace ugevr::d3d12 {
+
+// Receipt for a single IVRCompositor::Submit() call on the app's D3D12 queue.
+// Proves ONLY that work queued on D3D12TextureData_t::m_pCommandQueue prior to
+// the post-Submit fence signal (including vrclient_x64.dll's copy out of
+// `texture`) has retired on the GPU. Makes no claim about compositor release.
+struct AppQueueCopyReceipt {
+    ID3D12Resource* texture = nullptr;
+    uint64_t textureToken = 0;
+    uint64_t frameIndex = 0;
+    uint64_t fenceValue = 0;
+    IUnknown* queueIdentity = nullptr;
+    bool signalSucceeded = false;
+    bool appQueueCopyRetired = false;
+};
 
 struct OpenVRFrame {
     uint64_t generation, number, revision;
@@ -39,6 +54,7 @@ struct SubmissionReport {
     SubmissionStatus status;
     std::optional<Result> transfer{};
     std::optional<vr::EVRCompositorError> left{}, right{};
+    AppQueueCopyReceipt leftReceipt{}, rightReceipt{};
 };
 
 // Serialized with the existing frame owner. No runtime lookup or pose wait.
@@ -63,19 +79,46 @@ public:
         if (report.transfer != Result::Complete) return report;
 
         const vr::VRTextureBounds_t bounds{0.f, 1.f, 1.f, 0.f};
-        const auto submit = [&](vr::EVREye eye, unsigned index) {
-            vr::D3D12TextureData_t data{lease.targets[index].Get(), lease.queue.Get(), 0};
+        const auto submit = [&](vr::EVREye eye, unsigned index, AppQueueCopyReceipt& receipt) {
+            ID3D12Resource* tex = lease.targets[index].Get();
+            ID3D12CommandQueue* submittedQueue = lease.queue.Get();
+            vr::D3D12TextureData_t data{tex, submittedQueue, 0};
             const vr::Texture_t texture{&data, vr::TextureType_DirectX12, vr::ColorSpace_Auto};
-            return runtime->Submit(eye, &texture, &bounds, vr::Submit_Default);
+            const auto error = runtime->Submit(eye, &texture, &bounds, vr::Submit_Default);
+            receipt = RecordAppQueueSubmit(tex, data.m_pCommandQueue, current.number);
+            return error;
         };
-        report.left = submit(vr::Eye_Left, 0);
-        report.right = submit(vr::Eye_Right, 1);
+        report.left = submit(vr::Eye_Left, 0, report.leftReceipt);
+        report.right = submit(vr::Eye_Right, 1, report.rightReceipt);
         lease.submitting = false;
         report.status = *report.left || *report.right ? SubmissionStatus::Rejected : SubmissionStatus::Submitted;
         return report;
     }
 
+    // Queries whether the latest post-Submit app-queue fence for `texture` has
+    // completed on the GPU. Bound to the submitting queue's canonical IUnknown
+    // identity; passing any other queue returns appQueueCopyRetired == false.
+    [[nodiscard]] AppQueueCopyReceipt QueryAppQueueCopyRetirement(
+        ID3D12Resource* texture,
+        ID3D12CommandQueue* queue) const noexcept;
+
 private:
+    struct StoredReceipt {
+        ID3D12Resource* texture = nullptr;
+        IUnknown* textureIdentity = nullptr;
+        uint64_t textureToken = 0;
+        IUnknown* queueIdentity = nullptr;
+        uint64_t frameIndex = 0;
+        uint64_t fenceValue = 0;
+        bool signalSucceeded = false;
+    };
+
+    static constexpr size_t kMaxStoredReceipts = 32;
+
+    AppQueueCopyReceipt RecordAppQueueSubmit(
+        ID3D12Resource* texture,
+        ID3D12CommandQueue* submittedQueue,
+        uint64_t frameIndex) noexcept;
     SubmissionReport Poll(OpenVRFrame current) noexcept;
     SubmissionReport Prepare(OpenVRFrame current) noexcept;
     Transfer transfer;
@@ -84,6 +127,12 @@ private:
     const uint64_t generationId;
     OpenVRFrame last{};
     Microsoft::WRL::ComPtr<ID3D12Resource> targets[2];
+    Microsoft::WRL::ComPtr<ID3D12Fence> appQueueFence;
+    Microsoft::WRL::ComPtr<IUnknown> submitQueueIdentity;
+    uint64_t appQueueFenceValue = 0;
+    std::array<StoredReceipt, kMaxStoredReceipts> receipts{};
+    size_t receiptWriteCursor = 0;
+    size_t receiptCount = 0;
     std::optional<Result> failure;
 };
 
