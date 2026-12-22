@@ -4,6 +4,11 @@ import hashlib
 import json
 from pathlib import Path
 
+if __package__:
+    from .compact_compound import has_recenter_hud
+else:
+    from compact_compound import has_recenter_hud
+
 
 MARKERS = {"near": bytes((255, 0, 255, 255)), "far": bytes((0, 255, 255, 255))}
 
@@ -85,7 +90,7 @@ def _verify_tags(image, width, height, key, eye):
             raise ValueError("wrong in-image frame or eye tag: " + eye)
 
 
-def verify(root, capture_sha256, reference_sha256, submit_sha256, present_sha256):
+def verify(root, capture_sha256, reference_sha256, submit_sha256, present_sha256, *, require_hud=False):
     """Check geometry only. Reference projections need an independent producer."""
     root = Path(root)
     capture = json.loads(_read(root / "capture.json", capture_sha256, 4096), object_pairs_hook=_fields)
@@ -138,6 +143,8 @@ def verify(root, capture_sha256, reference_sha256, submit_sha256, present_sha256
         if len(image) != count:
             raise ValueError("incomplete eye geometry")
         _verify_tags(image, width, height, capture["key"], eye)
+        if require_hud and not has_recenter_hud(image, width, height):
+            raise ValueError("same-present recenter HUD missing from " + eye)
         observed[eye] = _centers(image, width)
         points = projected[eye]
         if type(points) is not dict or set(points) != set(MARKERS):

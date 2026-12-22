@@ -14,8 +14,8 @@ static bool BrokerPropertiesRefuseMismatches() {
 
         uint32_t GetStringTrackedDeviceProperty(vr::TrackedDeviceIndex_t device, vr::ETrackedDeviceProperty property,
                                                char* output, uint32_t size, vr::ETrackedPropertyError* error) const {
-            if (device != vr::k_unTrackedDeviceIndex_Hmd || property != values.nonceProperty ||
-                size != values.nonce.size()) return 0;
+            if (device != vr::k_unTrackedDeviceIndex_Hmd || property != kBrokerSessionNonceProperty ||
+                size < values.nonce.size()) return 0;
             std::copy(values.nonce.begin(), values.nonce.end(), output);
             *error = nonceError;
             return length;
@@ -23,7 +23,7 @@ static bool BrokerPropertiesRefuseMismatches() {
 
         int32_t GetInt32TrackedDeviceProperty(vr::TrackedDeviceIndex_t device, vr::ETrackedDeviceProperty property,
                                              vr::ETrackedPropertyError* error) const {
-            if (device != vr::k_unTrackedDeviceIndex_Hmd || property != values.pidProperty) return 0;
+            if (device != vr::k_unTrackedDeviceIndex_Hmd || property != kBrokerServerPidProperty) return 0;
             if (changeTokenOnRead) ++*changeTokenOnRead;
             *error = pidError;
             return pid;

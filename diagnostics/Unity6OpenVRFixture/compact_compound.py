@@ -25,6 +25,13 @@ def file_bytes(path, maximum):
     return data
 
 
+def has_recenter_hud(data, width, height):
+    # The native Scene Submit reverses V.
+    row = height - 1 - height * 9 // 64
+    offset = (row * width + width // 2) * 4
+    return data[offset:offset + 4] == bytes((0, 255, 0, 255))
+
+
 def compact(root):
     root = root.absolute()
     if root.drive.upper() != "X:" or any(
@@ -64,13 +71,10 @@ def compact(root):
             type(width) is not int or type(height) is not int or not 6 <= width <= 2048 or not 4 <= height <= 2048):
         raise ValueError("original compound stereo bracket refused")
     caps = {}
-    # The native Scene Submit reverses V. Match the original player sample.
-    row = height - 1 - height * 9 // 64
-    offset = (row * width + width // 2) * 4
     for name in ("left.rgba", "right.rgba"):
         path = mirrors / name
         data = file_bytes(path, width * height * 4)
-        if len(data) != width * height * 4 or data[offset:offset + 4] != bytes((0, 255, 0, 255)):
+        if len(data) != width * height * 4 or not has_recenter_hud(data, width, height):
             raise ValueError("original recenter HUD pixels refused")
         caps[name] = hashlib.sha256(data).hexdigest()
     if len(set(caps.values())) != 2:

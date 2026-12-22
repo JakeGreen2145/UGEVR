@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from diagnostics.Unity6OpenVRFixture.verify_geometry import MARKERS, verify
+from diagnostics.Unity6OpenVRFixture.verify_association import replay as replay_association
 
 
 class GeometryReplay(unittest.TestCase):
@@ -16,7 +17,7 @@ class GeometryReplay(unittest.TestCase):
 
         formats = dict(left=28, right=87)
 
-        def image(points, eye, tag_key):
+        def image(points, eye, tag_key, hud):
             result = bytearray(width * height * 4)
             for name, (x, y) in points.items():
                 for row in range(int(y), int(y) + 2):
@@ -29,6 +30,9 @@ class GeometryReplay(unittest.TestCase):
                 gen, frame = tag_key["generation"], tag_key["frame"]
                 pixel = (255, gen, frame + band, 255) if eye == "left" else (gen, 255, frame + 2 - band, 255)
                 result[start:start + 4] = bytes(pixel)
+            if eye in hud:
+                offset = ((height - 1 - height * 9 // 64) * width + width // 2) * 4
+                result[offset:offset + 4] = bytes((0, 255, 0, 255))
             return result
 
         with tempfile.TemporaryDirectory() as directory:
@@ -40,8 +44,8 @@ class GeometryReplay(unittest.TestCase):
 
             def replay(actual, reference, capture_key=key, tag_key=key, capture_formats=formats,
                        after_read=None, after_copies=None, submitted=None, mapping=None, reference_key=key,
-                       reference_formats=formats, observer_changes=None):
-                eye_hashes = {eye: write(eye + ".rgba", image(points, eye, tag_key)) for eye, points in actual.items()}
+                       reference_formats=formats, observer_changes=None, hud=()):
+                eye_hashes = {eye: write(eye + ".rgba", image(points, eye, tag_key, hud)) for eye, points in actual.items()}
                 present = capture_key["present"]
                 capture = dict(key=capture_key, pid=123, processCreated=456, width=width, height=height, eyes=eye_hashes,
                                formats=capture_formats, storage="RGBA8",
@@ -113,6 +117,65 @@ class GeometryReplay(unittest.TestCase):
             flat = dict(left=left, right=left)
             with self.assertRaisesRegex(ValueError, "signed depth-dependent"):
                 replay(flat, flat)
+
+            def association(*, hud=("left", "right"), fault=None):
+                replay(original, original, hud=hud)
+                pins = {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
+                        for name in ("present.json", "reference.json", "capture.json", "submit.json")}
+
+                def record(name, data):
+                    pins[name] = write(name, json.dumps(data).encode())
+
+                scored = dict(nonce="a" * 64, brokerNonce="b" * 64, adapterLuid="0" * 15 + "1",
+                              submitSha256=pins["submit.json"], scene=dict(pid=123, processCreated=456),
+                              observer=dict(pid=124, processCreated=457), broker=dict(pid=125, processCreated=455),
+                              compositor=dict(pid=126, processCreated=455))
+                record("handoff.json", scored)
+                observed = dict(scored)
+                if fault == "wrong PID":
+                    observed["observer"] = dict(pid=129, processCreated=457)
+                if fault == "wrong nonce":
+                    observed["brokerNonce"] = "d" * 64
+                if fault == "wrong digest":
+                    observed["submitSha256"] = "d" * 64
+                record("binding.json", dict(handoff=observed, presentSha256=pins["present.json"]))
+                for step in range(1, 5):
+                    record(f"sentinel-{step}.json", dict(**scored["scene"], status="Submitted", left=0, right=0,
+                           key=dict(generation=2, frame=17 + step, revision=1)))
+                later = dict(scored, nonce=scored["nonce"] if fault == "replay" else "c" * 64,
+                             submitSha256=pins["sentinel-4.json"])
+                record("sentinel-handoff.json", later)
+                index = 80 if fault == "no advance" else 92
+                sentinel_tags = dict(left=[[255, 2, 21 + i, 255] for i in range(3)],
+                                     right=[[2, 255, 23 - i, 255] for i in range(3)])
+                if fault == "crossed":
+                    sentinel_tags["left"], sentinel_tags["right"] = sentinel_tags["right"], sentinel_tags["left"]
+                sentinel_observer = dict(**scored["observer"], priorPresent=81, afterCopies=index, afterRead=index,
+                                         openingQpc=300, closingQpc=400, qpcFrequency=1000, tags=sentinel_tags)
+                record("sentinel-present.json", dict(**scored["scene"], submitSha256=pins["sentinel-4.json"],
+                       key=dict(key, frame=21, present=index), observer=sentinel_observer))
+                record("sentinel-binding.json", dict(handoff=later, presentSha256=pins["sentinel-present.json"]))
+                record("association-terminal.json", dict(broker=scored["broker"], compositor=scored["compositor"],
+                       sceneShutdown=True, observerShutdown=True, compositorExit=128 if fault == "unclean" else 0,
+                       sentinelPresentSha256=pins["sentinel-present.json"]))
+                if fault == "missing submit":
+                    del pins["sentinel-2.json"]
+                return replay_association(root, pins)
+
+            evidence = association()
+            self.assertTrue(evidence["associationReplayPassed"] and evidence["sentinelReplayPassed"])
+            self.assertEqual((evidence["scoredPresent"], evidence["sentinelPresent"]), (80, 92))
+            for flag in ("independentAssociation", "matrixQualified", "consumerRetired", "appQueueCopyRetired",
+                         "compositorRingOverwrittenAndMirrored"):
+                self.assertFalse(evidence[flag])
+            with self.assertRaisesRegex(ValueError, "same-present recenter HUD"):
+                association(hud=("left",))
+            for fault, message in (("wrong PID", "handoff does not match"), ("wrong nonce", "handoff does not match"),
+                                   ("wrong digest", "handoff does not match"), ("replay", "replayed"),
+                                   ("crossed", "observer tag"), ("no advance", "did not advance"),
+                                   ("missing submit", "missing external"), ("unclean", "clean runtime")):
+                with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, message):
+                    association(fault=fault)
 
 
 if __name__ == "__main__":
