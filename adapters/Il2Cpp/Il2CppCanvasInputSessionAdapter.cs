@@ -161,7 +161,7 @@ namespace Ugevr.Il2Cpp
                         adaptedCanvasCount = 0u;
                     }
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -185,7 +185,7 @@ namespace Ugevr.Il2Cpp
                 {
                     if (status == UgevrIl2CppCIStatus.Ok) canvasInspections++;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -223,7 +223,7 @@ namespace Ugevr.Il2Cpp
                         if (gotDiag) adaptedCanvasCount = nativeDiag.AdaptedCanvasCount;
                     }
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -252,7 +252,7 @@ namespace Ugevr.Il2Cpp
                     else if (status != UgevrIl2CppCIStatus.NotAdapted && status != UgevrIl2CppCIStatus.InvalidArgument) restoreFailures++;
                     if (gotDiag) adaptedCanvasCount = nativeDiag.AdaptedCanvasCount;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -281,7 +281,7 @@ namespace Ugevr.Il2Cpp
                     if (status != UgevrIl2CppCIStatus.Ok) restoreFailures++;
                     if (gotDiag) adaptedCanvasCount = nativeDiag.AdaptedCanvasCount;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -312,7 +312,7 @@ namespace Ugevr.Il2Cpp
                     if (status != UgevrIl2CppCIStatus.Ok) restoreFailures++;
                     if (gotDiag) adaptedCanvasCount = nativeDiag.AdaptedCanvasCount;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -336,7 +336,7 @@ namespace Ugevr.Il2Cpp
                 {
                     if (status == UgevrIl2CppCIStatus.Ok) inputReads++;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -360,7 +360,7 @@ namespace Ugevr.Il2Cpp
                 {
                     if (status == UgevrIl2CppCIStatus.Ok) inputReads++;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -384,7 +384,7 @@ namespace Ugevr.Il2Cpp
                 {
                     if (status == UgevrIl2CppCIStatus.Ok) inputReads++;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -408,7 +408,7 @@ namespace Ugevr.Il2Cpp
                 {
                     if (status == UgevrIl2CppCIStatus.Ok) inputReads++;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -431,7 +431,7 @@ namespace Ugevr.Il2Cpp
                 {
                     if (status == UgevrIl2CppCIStatus.Ok) inputResets++;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -455,7 +455,7 @@ namespace Ugevr.Il2Cpp
                 {
                     if (status == UgevrIl2CppCIStatus.Ok) inputReads++;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -507,7 +507,7 @@ namespace Ugevr.Il2Cpp
                         restoreFailures++;
                     }
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
 
                 if (finalizeOwnedClientDispose)
@@ -546,10 +546,13 @@ namespace Ugevr.Il2Cpp
             diagnostics.RetainedNativeLibraryOnDispose = pendingSnapshot || client.RetainedNativeLibraryOnDispose;
             if (!isDisposedSnapshot)
             {
-                if (client.ReadDiagnostics(out UgevrIl2CppCIDiagnosticsNative nativeDiag) == UgevrIl2CppCIStatus.Ok)
+                if (client.ReadDiagnostics(out diagnostics.NativeDiagnostics) == UgevrIl2CppCIStatus.Ok)
                 {
-                    diagnostics.NativeDiagnostics = nativeDiag;
                     diagnostics.HasNativeDiagnostics = true;
+                }
+                else
+                {
+                    diagnostics.NativeDiagnostics = default;
                 }
             }
             return UgevrIl2CppCIStatus.Ok;
