@@ -379,6 +379,15 @@ namespace UnityEngine
             get { return hdr; }
             set { ++HdrWrites; hdr=value; AfterHdrWrite?.Invoke(value); }
         }
+        bool dynRes;
+        public int DynResWrites;
+        public System.Action<bool> BeforeDynResWrite;
+        public System.Action<bool> AfterDynResWrite;
+        public bool allowDynamicResolution
+        {
+            get { return dynRes; }
+            set { ++DynResWrites; BeforeDynResWrite?.Invoke(value); dynRes=value; AfterDynResWrite?.Invoke(value); }
+        }
         public System.Action RenderAction;
         public void Render() {if(RenderAction!=null) RenderAction();}
         public void CopyFrom(Camera source) {depthTextureMode=source.depthTextureMode;allowHDR=source.allowHDR;allowMSAA=source.allowMSAA;targetTexture=source.targetTexture;projectionMatrix=source.projectionMatrix;worldToCameraMatrix=source.worldToCameraMatrix;rect=source.rect;cullingMask=source.cullingMask;clearFlags=source.clearFlags;nearClipPlane=source.nearClipPlane;farClipPlane=source.farClipPlane;AutomaticCulling=source.AutomaticCulling;culling=source.culling;}

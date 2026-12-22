@@ -12,6 +12,7 @@ namespace Ugevr
         public const string EnvSharedStereoCulling = "UGEVR_SRP_SHARED_CULLING";
         public const string EnvCullReuseAlias = "UGEVR_SRP_CULL_REUSE";
         public const string EnvStereoShadowReuse = "UGEVR_SRP_SHADOW_REUSE";
+        public const string EnvLockDynamicRes = "UGEVR_SRP_LOCK_DYNAMIC_RES";
 
         public readonly bool Enabled;
         public readonly bool NeutralizePostFx;
@@ -19,27 +20,31 @@ namespace Ugevr
         public bool EnableCullReuse => SharedStereoCulling;
         public readonly bool StereoShadowReuse;
         public bool EnableShadowReuse => StereoShadowReuse;
+        public readonly bool EnableDynamicResolutionGuard;
 
         public SrpCoordinatorConfig(
             bool enabled,
             bool neutralizePostFx,
             bool sharedStereoCulling,
-            bool stereoShadowReuse)
+            bool stereoShadowReuse,
+            bool enableDynamicResolutionGuard = false)
         {
             Enabled = enabled;
             NeutralizePostFx = enabled && neutralizePostFx;
             SharedStereoCulling = enabled && sharedStereoCulling;
             StereoShadowReuse = enabled && stereoShadowReuse;
+            EnableDynamicResolutionGuard = enabled && enableDynamicResolutionGuard;
         }
 
-        public static SrpCoordinatorConfig Disabled => new SrpCoordinatorConfig(false, false, false, false);
+        public static SrpCoordinatorConfig Disabled => new SrpCoordinatorConfig(false, false, false, false, false);
 
         public static SrpCoordinatorConfig Resolve(
             bool configEnabled,
             bool configNeutralizePostFx,
             bool configSharedCulling,
             bool configShadowReuse,
-            Func<string, string> getEnv = null)
+            Func<string, string> getEnv = null,
+            bool configLockDynamicRes = false)
         {
             Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
             bool enabled = ParseEnvOverride(env(EnvEnableCoordinator), configEnabled);
@@ -53,7 +58,8 @@ namespace Ugevr
                 cullRaw = env(EnvCullReuseAlias);
             bool sharedCull = ParseEnvOverride(cullRaw, configSharedCulling);
             bool shadowReuse = ParseEnvOverride(env(EnvStereoShadowReuse), configShadowReuse);
-            return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse);
+            bool lockDynamicRes = ParseEnvOverride(env(EnvLockDynamicRes), configLockDynamicRes);
+            return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse, lockDynamicRes);
         }
 
         static bool ParseEnvOverride(string raw, bool fallback)
@@ -274,6 +280,7 @@ namespace Ugevr
         readonly bool ownsShadowMapHandoff;
         readonly UnitySrpRightEyeCullConsumer hostRightEyeCullConsumer;
         readonly bool ownsRightEyeCullConsumer;
+        readonly SrpDynamicResolutionGuard dynamicResolutionGuard;
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
         readonly SrpEyeTargetParityValidator eyeTargetParityValidator = new SrpEyeTargetParityValidator();
         readonly SrpCameraStackClassifier cameraStackClassifier;
@@ -299,6 +306,8 @@ namespace Ugevr
         long overlayCamerasObserved;
         long cameraStackOverflows;
         SrpCameraClassification lastCameraClassification;
+        long hostDynamicResolutionRollbackFailures;
+        SrpDynamicResolutionGuard.Scope activeDynamicResolutionScope;
         int scannedCameraId;
         int scannedPipelineChangeCount;
         bool hasScannedCamera;
@@ -334,6 +343,18 @@ namespace Ugevr
         public SrpCameraClassification LastCameraClassification => lastCameraClassification;
         public long OverlayCamerasObserved => overlayCamerasObserved;
         public long CameraStackOverflows => cameraStackOverflows;
+        public SrpDynamicResolutionGuard DynamicResolutionGuard => dynamicResolutionGuard;
+        public bool HasActiveDynamicResolutionSuppression =>
+            Active &&
+            config.EnableDynamicResolutionGuard &&
+            dynamicResolutionGuard != null &&
+            dynamicResolutionGuard.IsInScope &&
+            dynamicResolutionGuard.ReadDiagnostics().DynamicResolutionSuppressed;
+        public long DynamicResolutionScopesApplied =>
+            dynamicResolutionGuard != null ? dynamicResolutionGuard.ReadDiagnostics().SuppressionsApplied : 0L;
+        public long DynamicResolutionRollbackFailures =>
+            (dynamicResolutionGuard != null ? dynamicResolutionGuard.ReadDiagnostics().RollbackFailures : 0L) +
+            hostDynamicResolutionRollbackFailures;
         public SrpLightFingerprintProvider LightFingerprintProvider => lightFingerprintProvider;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => hostShadowMapHandoff;
         public ISrpShadowPassSuppressor ShadowPassSuppressor => hostShadowPassSuppressor;
@@ -410,6 +431,7 @@ namespace Ugevr
             postFx.GetReport().GameMutatedCount == 0;
 
         public string LastFaultMessage { get; private set; }
+        public Exception LastFaultException { get; private set; }
 
         public static SrpCoordinatorRuntimeHost CreateForUnity(
             SrpCoordinatorConfig config,
@@ -462,7 +484,8 @@ namespace Ugevr
                 }
             }
             var stackClassifier = SrpCameraStackClassifier.CreateForUnity();
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, stackClassifier, logWarning, logInfo, checkpointIntervalPairs);
+            var dynResGuard = config.EnableDynamicResolutionGuard ? SrpDynamicResolutionGuard.CreateForUnity() : null;
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, stackClassifier, dynResGuard, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -479,11 +502,15 @@ namespace Ugevr
             UnitySrpShadowMapHandoff shadowMapHandoff = null,
             ISrpShadowPassSuppressor shadowPassSuppressor = null,
             UnitySrpRightEyeCullConsumer rightEyeCullConsumer = null,
-            SrpCameraStackClassifier cameraStackClassifier = null)
+            SrpCameraStackClassifier cameraStackClassifier = null,
+            SrpDynamicResolutionGuard dynamicResolutionGuard = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = new SrpDispatchChokepoint(targets);
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, cameraStackClassifier ?? SrpCameraStackClassifier.CreateForUnity(), logWarning, logInfo, checkpointIntervalPairs);
+            var resolvedDynResGuard = config.EnableDynamicResolutionGuard
+                ? (dynamicResolutionGuard ?? SrpDynamicResolutionGuard.CreateForUnity())
+                : null;
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, cameraStackClassifier ?? SrpCameraStackClassifier.CreateForUnity(), resolvedDynResGuard, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         SrpCoordinatorRuntimeHost(
@@ -500,6 +527,7 @@ namespace Ugevr
             UnitySrpRightEyeCullConsumer rightEyeCullConsumer,
             bool ownsRightEyeCullConsumer,
             SrpCameraStackClassifier cameraStackClassifier,
+            SrpDynamicResolutionGuard dynamicResolutionGuard,
             Action<string> logWarning,
             Action<string> logInfo,
             int checkpointIntervalPairs)
@@ -522,6 +550,8 @@ namespace Ugevr
                 ? rightEyeCullConsumer
                 : null;
             this.ownsRightEyeCullConsumer = this.hostRightEyeCullConsumer != null && ownsRightEyeCullConsumer;
+            // Strictly opt-in: ignore dynamic-resolution guard unless EnableDynamicResolutionGuard is enabled.
+            this.dynamicResolutionGuard = config.EnableDynamicResolutionGuard ? dynamicResolutionGuard : null;
             this.logWarning = logWarning;
             this.logInfo = logInfo;
             this.checkpointIntervalPairs = checkpointIntervalPairs > 0 ? checkpointIntervalPairs : 120;
@@ -667,10 +697,13 @@ namespace Ugevr
             if (!Active || !pairActive || camera == null)
                 return default(EyeLease);
 
+            SrpDynamicResolutionGuard.Scope dynResScope = default(SrpDynamicResolutionGuard.Scope);
             try
             {
                 EnsureEyeHdrpFrameSettingsScanned(eyeIndex, camera);
                 EnsureEyeLegacyPostProcessScanned(eyeIndex, camera);
+                if (dynamicResolutionGuard != null)
+                    dynResScope = dynamicResolutionGuard.BeginScope(camera);
                 bool occlusion = config.SharedStereoCulling && !disableOcclusionCulling && camera.useOcclusionCulling;
                 int clampedCascades = cascadeCount < 0 ? 0 :
                     (cascadeCount > StereoShadowCascadePlanner.MaxCascades ? StereoShadowCascadePlanner.MaxCascades : cascadeCount);
@@ -841,15 +874,27 @@ namespace Ugevr
                     }
                 }
 
+                activeDynamicResolutionScope = dynResScope;
                 eyeLeaseActive = true;
                 long leaseGen = ++eyeLeaseGeneration;
                 return new EyeLease(this, scope, leaseGen, eyeIndex, cullPathWired, shadowPathWired, unityShadowSink, directHandoff, clampedCascades, camera.cullingMask);
             }
             catch (Exception ex)
             {
+                Exception faultEx = ex;
+                if (dynResScope.Active)
+                {
+                    try { dynResScope.Dispose(); }
+                    catch (Exception rollbackEx)
+                    {
+                        ++hostDynamicResolutionRollbackFailures;
+                        faultEx = new SrpDynamicResolutionRollbackException(ex, rollbackEx);
+                    }
+                }
+                activeDynamicResolutionScope = default(SrpDynamicResolutionGuard.Scope);
                 eyeLeaseActive = false;
                 ++rollbackCount;
-                TripFault("BeginEye", ex);
+                TripFault("BeginEye", faultEx);
                 return default(EyeLease);
             }
         }
@@ -901,7 +946,9 @@ namespace Ugevr
                 eyeTargetParityValidator.FailedChecks,
                 eyeTargetParityValidator.LastIssues,
                 overlayCamerasObserved,
-                cameraStackOverflows);
+                cameraStackOverflows,
+                DynamicResolutionScopesApplied,
+                DynamicResolutionRollbackFailures);
             return true;
         }
 
@@ -1009,6 +1056,7 @@ namespace Ugevr
                 catch (Exception ex) { TripFault("EndEyeShadowRestore", ex); }
                 try { scope.Dispose(); }
                 catch (Exception ex) { TripFault("EndEye", ex); }
+                ReleaseActiveDynamicResolutionScope("EndEyeDynamicResolutionRestore");
             }
             finally
             {
@@ -1022,6 +1070,7 @@ namespace Ugevr
             disposed = true;
             pairActive = false;
             lastCommittedCullToken = 0UL;
+            ReleaseActiveDynamicResolutionScope(null);
             ReleaseActiveCullCapture();
             ReleaseActiveShadowCapture();
             if (ownsShadowMapHandoff && hostShadowMapHandoff != null)
@@ -1081,6 +1130,7 @@ namespace Ugevr
             if (!pairActive || generation != pairGeneration) return;
             pairActive = false;
             lastCommittedCullToken = 0UL;
+            ReleaseActiveDynamicResolutionScope(null);
             ReleaseActiveCullCapture();
             ReleaseActiveShadowCapture();
             try
@@ -1091,6 +1141,23 @@ namespace Ugevr
             catch (Exception ex)
             {
                 TripFault("EndPair", ex);
+            }
+        }
+
+        void ReleaseActiveDynamicResolutionScope(string faultStage)
+        {
+            if (!activeDynamicResolutionScope.Active) return;
+            var scope = activeDynamicResolutionScope;
+            activeDynamicResolutionScope = default(SrpDynamicResolutionGuard.Scope);
+            try
+            {
+                scope.Dispose();
+            }
+            catch (Exception ex)
+            {
+                ++hostDynamicResolutionRollbackFailures;
+                if (faultStage != null)
+                    TripFault(faultStage, ex);
             }
         }
 
@@ -1355,6 +1422,7 @@ namespace Ugevr
             pairActive = false;
             eyeLeaseActive = false;
             lastCommittedCullToken = 0UL;
+            ReleaseActiveDynamicResolutionScope(null);
             ReleaseActiveCullCapture();
             ReleaseActiveShadowCapture();
             if (ownsShadowMapHandoff && hostShadowMapHandoff != null)
@@ -1371,6 +1439,7 @@ namespace Ugevr
             if (cameraStackClassifier != null)
                 cameraStackClassifier.ClearCache();
             lastLegacyPostProcessScan = default(SrpLegacyPostProcessScanSummary);
+            LastFaultException = ex;
             LastFaultMessage = stage + ": " + ex.Message;
             try { coordinator.Dispose(); }
             catch { }
