@@ -389,6 +389,36 @@ static class SrpSinglePassStereoCapabilityDetectorChecks
                       faultDiag.LastStereoCapability == SrpStereoRenderCapability.Disabled,
                     "TripFault() clears LastStereoCapability and LastStereoCapabilityFlags cleanly");
             }
+
+            // 12d. Regression: re-entrant SPI probe callback calling host.Dispose() during BeginPair()
+            //      MUST return an inactive PairLease and NOT publish a stale probe result.
+            SrpCoordinatorRuntimeHost reentrantHost = null;
+            var reentrantDetector = new SrpSinglePassStereoCapabilityDetector(
+                new SrpSinglePassStereoProbeConfig(true),
+                () =>
+                {
+                    if (reentrantHost != null)
+                        reentrantHost.Dispose();
+                    return urpAsset;
+                },
+                () => true);
+            reentrantHost = SrpCoordinatorRuntimeHost.CreateForTargets(
+                hostEnvOnCfg, targets, singlePassStereoDetector: reentrantDetector);
+            try
+            {
+                using (var pr = reentrantHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    check(!pr.Active && !reentrantHost.Active &&
+                          reentrantHost.LastStereoCapability == SrpStereoRenderCapability.Disabled &&
+                          reentrantHost.LastStereoCapabilityFlags == SrpStereoCapabilityFlags.None,
+                        "Re-entrant SPI probe Dispose() during BeginPair returns inactive PairLease and publishes no stale snapshot");
+                }
+            }
+            finally
+            {
+                if (reentrantHost != null)
+                    reentrantHost.Dispose();
+            }
         }
         finally
         {

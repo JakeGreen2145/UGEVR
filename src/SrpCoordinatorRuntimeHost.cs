@@ -768,13 +768,18 @@ namespace Ugevr
                     shadowDistance,
                     clampedCascades);
                 coordinator.BeginStereoFrame(frame);
-                if (singlePassStereoDetector != null)
-                    lastStereoCapabilitySnapshot = singlePassStereoDetector.Probe();
                 if (activeRightEyeCullConsumer == null)
                     coordinator.CullSession.Invalidate();
                 pairActive = true;
                 ++pairsStarted;
                 long gen = ++pairGeneration;
+                if (singlePassStereoDetector != null)
+                {
+                    var probed = singlePassStereoDetector.Probe();
+                    if (!Active || !pairActive || pairGeneration != gen)
+                        return default(PairLease);
+                    lastStereoCapabilitySnapshot = probed;
+                }
                 MaybeLogPipelineSwapDiagnostics();
                 if (!Active || !pairActive || pairGeneration != gen)
                     return default(PairLease);
