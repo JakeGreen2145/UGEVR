@@ -57,7 +57,7 @@ namespace Ugevr
         private readonly NativeInputRoutingConfig config;
         private readonly NativeInputCoordinatorBridge bridge;
         private readonly INativeInputControllerSource source;
-        private readonly NativeInputHapticsRouter hapticsRouter;
+        private NativeInputHapticsRouter hapticsRouter;
         private readonly NativeInputSixDofPoseProvider sixDofProvider;
         private readonly Action<string> logInfo;
         private readonly Action<string> logWarning;
@@ -152,6 +152,19 @@ namespace Ugevr
                 }
                 return diag;
             }
+        }
+
+        // Late-binds an opt-in haptics router after runtime init (e.g. after OpenVR.Init()
+        // succeeds following Awake()). Never replaces an already-attached router.
+        public bool AttachHapticsRouter(NativeInputHapticsRouter router)
+        {
+            if (router == null || !router.Enabled || !active || faulted || hapticsRouter != null)
+            {
+                return false;
+            }
+            hapticsRouter = router;
+            hapticsQuiesced = false;
+            return true;
         }
 
         public bool Start()
