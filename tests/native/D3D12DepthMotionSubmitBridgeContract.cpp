@@ -528,6 +528,36 @@ int main() {
         WaitQueueIdle(device.Get(), queue.Get(), prodFence.Get(), prodFenceVal);
         Check(xrFrame.Poll() == Result::Complete, "Drain frame 4 copy");
         Check(bridge.RetireCompleted(prodFenceVal) == 0, "Frame 4 in-flight resources retired");
+
+        // 5b. Equal swapchain handle aliasing regression: motionBinding naming the same
+        //     XrSwapchain as depthBinding must be rejected BEFORE motion acquire, leaving
+        //     one depth copy/acquire/release and zero motion acquires.
+        {
+            const int depthAcqBefore = xr.depthAcquires;
+            const int depthRelBefore = xr.depthReleases;
+            const int motionAcqBefore = xr.motionAcquires;
+            const int motionRelBefore = xr.motionReleases;
+
+            OpenXrSwapchainBinding aliasedMotionBinding = motionBinding;
+            aliasedMotionBinding.swapchain = depthBinding.swapchain;
+
+            CountingForwardingQueue aliasQueue(queue.Get());
+            Check(bridge.PrepareFrameForSubmit(pred.frame, xr.session, &aliasQueue, depthBinding, &aliasedMotionBinding, &delta, prodFence.Get(), prodFenceVal),
+                  "Aliased motion swapchain falls back cleanly to depth-only");
+            Check(aliasQueue.executeCalls == 1, "Aliased motion swapchain executes a single depth copy");
+            Check(xr.depthAcquires == depthAcqBefore + 1 && xr.depthReleases == depthRelBefore + 1,
+                  "Aliased motion swapchain performs exactly one depth acquire and release");
+            Check(xr.motionAcquires == motionAcqBefore && xr.motionReleases == motionRelBefore,
+                  "Aliased motion swapchain performs zero motion acquires/releases");
+
+            D3D12ProjectionExtensions aliasExt{};
+            Check(bridge.FillProjectionExtensions(pred.frame, aliasExt), "FillProjectionExtensions succeeds for aliased fallback");
+            Check(aliasExt.enableDepthLayer && !aliasExt.enableSpaceWarp,
+                  "Aliased motion swapchain attaches depth only and omits SpaceWarp");
+
+            WaitQueueIdle(device.Get(), queue.Get(), prodFence.Get(), prodFenceVal);
+            Check(bridge.RetireCompleted(prodFenceVal) == 0, "Aliased fallback resources retired cleanly");
+        }
     }
 
     // 6. Fence Signal() failure quarantines both allocator and retained source/dest resources.

@@ -446,6 +446,7 @@ bool D3D12DepthMotionSubmitBridge::PrepareFrameForSubmit(
                 // to eliminate a second allocator/cmdList reset, ExecuteCommandLists, Wait, and Signal.
                 if (config_.enableSpaceWarp &&
                     motionBinding != nullptr &&
+                    motionBinding->swapchain != depthBinding.swapchain &&
                     ValidateSwapchainBinding(*motionBinding, activeSession) &&
                     slots_[0].verifiedMotionValid && slots_[1].verifiedMotionValid &&
                     slots_[0].motionFrameNumber == frame.number &&
