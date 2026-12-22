@@ -221,6 +221,7 @@ class Program
         NativeInputWeaponMountWiringChecks.Run(Assert);
         NativeInputHeightCalibratorChecks.Run(Assert);
         NativeInputLocomotionComfortControllerChecks.Run(Assert);
+        NativeInputRuntimeHostHeightCalibrationChecks.Run(Assert);
         OpenXrDepthMotionBridgeChecks.Run(Assert);
         D3D12FoveatedVrsBridgeChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
