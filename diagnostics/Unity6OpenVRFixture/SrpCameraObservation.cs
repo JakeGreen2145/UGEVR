@@ -1,4 +1,4 @@
-internal static class UrpCameraObservation
+internal static class SrpCameraObservation
 {
     internal static int Sample(object observedInstance, int observedFrame, object currentInstance, int currentFrame)
     {

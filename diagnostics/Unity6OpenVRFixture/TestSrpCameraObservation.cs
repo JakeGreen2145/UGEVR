@@ -1,6 +1,6 @@
 using System;
 
-public static class TestUrpCameraObservation
+public static class TestSrpCameraObservation
 {
     sealed class Pipeline
     {
@@ -24,7 +24,7 @@ public static class TestUrpCameraObservation
 
     static void Check(int expected, Pipeline observed, int observedFrame, Pipeline current, int currentFrame)
     {
-        if (UrpCameraObservation.Sample(observed, observedFrame, current, currentFrame) != expected)
-            throw new InvalidOperationException("Wrong URP camera observation decision");
+        if (SrpCameraObservation.Sample(observed, observedFrame, current, currentFrame) != expected)
+            throw new InvalidOperationException("Wrong SRP camera observation decision");
     }
 }

@@ -118,7 +118,7 @@ class GeometryReplay(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "signed depth-dependent"):
                 replay(flat, flat)
 
-            def association(*, hud=("left", "right"), fault=None, live=False, il2cpp=False, urp=False):
+            def association(*, hud=("left", "right"), fault=None, live=False, il2cpp=False, urp=False, hdrp=False):
                 replay(original, original, hud=hud)
                 mirrors = root / "mirrors"
                 mirrors.mkdir(exist_ok=True)
@@ -209,11 +209,11 @@ class GeometryReplay(unittest.TestCase):
                                 "X:/foreign/GameAssembly.dll",
                                 sha256="d" * 64 if fault != "wrong assembly digest" else "e" * 64)
                     record("player-module-observations.json", loaded)
-                    record("association-live.json", dict(
+                    proof = dict(
                         brokerNonceSha256=scored["brokerNonceSha256"], observer=scored["observer"],
                         broker=scored["broker"], observerExeSha256="e" * 64,
                         playerJob=pins["player-job.json"], runtimeJob=pins["runtime-job.json"],
-                        runtimeAfter=pins["runtime-after.json"], observerModules=pins["observer-module-observations.json"]))
+                        runtimeAfter=pins["runtime-after.json"], observerModules=pins["observer-module-observations.json"])
                     if urp and fault != "missing URP":
                         record("urp-pipeline.json", dict(
                             **scored["scene"], pipeline="URP", asset="OpenVRUniversalPipeline",
@@ -230,7 +230,21 @@ class GeometryReplay(unittest.TestCase):
                         if fault in changes:
                             pipeline_receipt = json.loads((root / "urp-pipeline.json").read_bytes())
                             record("urp-pipeline.json", dict(pipeline_receipt, **changes[fault]))
-                return replay_association(root, pins, live=live, require_il2cpp=il2cpp, require_urp=urp)
+                    if hdrp:
+                        record("hdrp-pipeline.json", dict(
+                            **scored["scene"], pipeline="URP" if fault == "wrong HDRP type" else "HDRP",
+                            asset="OpenVRUniversalPipeline" if fault == "wrong HDRP asset" else "OpenVRHighDefinitionPipeline",
+                            scoredCameraFrame=70, sentinelCameraFrame=70 if fault == "stale HDRP camera" else 80,
+                            scoredSubmitSha256=pins["submit.json"], sentinelSubmitSha256=(
+                                pins["submit.json"] if fault == "wrong HDRP submit digest" else pins["sentinel-4.json"])))
+                        profile = "il2cpp-d3d12-hdrp" if il2cpp else "mono-d3d12-hdrp"
+                        proof.update(sceneProfile="mono-d3d12-urp" if fault == "wrong HDRP profile" else profile,
+                                     pipelineReceipt="d" * 64 if fault == "wrong HDRP receipt" else pins["hdrp-pipeline.json"])
+                        if fault in ("missing HDRP", "dropped HDRP pin"):
+                            del pins["hdrp-pipeline.json"]
+                    record("association-live.json", proof)
+                return replay_association(root, pins, live=live, require_il2cpp=il2cpp, require_urp=urp,
+                                          require_hdrp=hdrp and fault != "dropped HDRP pin")
 
             evidence = association()
             self.assertTrue(evidence["associationReplayPassed"] and evidence["sentinelReplayPassed"]
@@ -264,6 +278,24 @@ class GeometryReplay(unittest.TestCase):
                     association(live=True, urp=True, fault=fault)
             with self.assertRaisesRegex(ValueError, "original live camera evidence"):
                 association(live=True, urp=True, fault="missing URP")
+            for il2cpp in (False, True):
+                with self.subTest(hdrp=True, il2cpp=il2cpp):
+                    hdrp = association(live=True, il2cpp=il2cpp, hdrp=True)
+                    self.assertEqual(hdrp["pipeline"], "HDRP")
+                    self.assertTrue(hdrp["matrixQualified"])
+                    self.assertFalse(hdrp["consumerRetired"])
+                    self.assertEqual(hdrp.get("scriptingBackend"), "IL2CPP" if il2cpp else None)
+            for fault in ("wrong HDRP type", "wrong HDRP asset", "stale HDRP camera", "wrong HDRP submit digest"):
+                with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "HDRP camera evidence"):
+                    association(live=True, hdrp=True, fault=fault)
+            for fault, message in (("missing HDRP", "original live camera evidence"),
+                                   ("dropped HDRP pin", "live custody"),
+                                   ("wrong HDRP profile", "HDRP custody"),
+                                   ("wrong HDRP receipt", "HDRP custody")):
+                with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, message):
+                    association(live=True, hdrp=True, fault=fault)
+            with self.assertRaisesRegex(ValueError, "Ambiguous live render pipeline evidence"):
+                association(live=True, urp=True, hdrp=True)
             for fault in ("missing metadata", "missing assembly", "foreign assembly", "wrong assembly digest"):
                 with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "original AOT package"):
                     association(live=True, il2cpp=True, fault=fault)
