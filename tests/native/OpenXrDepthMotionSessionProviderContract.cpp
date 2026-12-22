@@ -209,11 +209,17 @@ void TestD3D11SessionProvider() {
     unreleased.depthImageReleasedForFrame = false;
     Check(!provider.AssembleD3D11FrameLayers(unreleased, views, res), "Unreleased depth image fails closed");
 
-    const auto diag = provider.Diagnostics();
-    Check(diag.depthLayersEmitted == 1 && diag.spaceWarpLayersEmitted == 1 && diag.providerFailClosedCount >= 5,
-        "D3D11 diagnostics track emissions and fail-closed count");
-
+    // Re-attach, then shut down provider and verify inactive refusal unlinks stale D3D11 nodes!
+    Check(provider.AssembleD3D11FrameLayers(layerIn, views, res) && res.depthAttached,
+        "D3D11 re-attach succeeds before shutdown");
     Check(provider.Shutdown(nullptr, 5000) && !provider.Active(), "D3D11 clean shutdown succeeds");
+    Check(!provider.AssembleD3D11FrameLayers(layerIn, views, res), "Inactive D3D11 provider fails closed");
+    Check(views[0].next == &unrelated && views[1].next == &unrelated,
+        "Inactive D3D11 refusal strips prior depth/SpaceWarp nodes and preserves unrelated tail");
+
+    const auto diag = provider.Diagnostics();
+    Check(diag.depthLayersEmitted == 2 && diag.spaceWarpLayersEmitted == 2 && diag.providerFailClosedCount >= 5,
+        "D3D11 diagnostics track emissions and fail-closed count");
 }
 
 void TestD3D12SessionProvider() {
@@ -445,22 +451,53 @@ void TestD3D12SessionProvider() {
         fence.Get(), fenceVal),
         "PrepareFrameForSubmit");
 
+    XrBaseInStructure unrelated12{XR_TYPE_UNKNOWN, nullptr};
     std::array<XrCompositionLayerProjectionView, 2> views{};
     for (int i = 0; i < 2; ++i) {
         views[i].type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+        views[i].next = &unrelated12;
     }
 
     OpenXrProjectionExtensions::AttachResult res{};
     Check(!provider.AssembleD3D12FrameLayers(wrongSession, frame, views, res),
         "D3D12 wrong session fails closed");
+    Check(views[0].next == &unrelated12 && views[1].next == &unrelated12,
+        "Initial D3D12 refusal preserves unrelated tail");
     Check(provider.AssembleD3D12FrameLayers(session, frame, views, res),
         "D3D12 layer assembly succeeds");
     Check(res.depthAttached && res.spaceWarpAttached, "D3D12 attaches depth + SpaceWarp");
+    Check(views[0].next != &unrelated12 && views[1].next != &unrelated12,
+        "D3D12 attachment prepends depth/SpaceWarp nodes ahead of unrelated tail");
+
+    // Refused frame on the exact same reused projection views MUST unlink stale D3D12 nodes
+    // while preserving the unrelated caller extension node!
+    Check(!provider.AssembleD3D12FrameLayers(wrongSession, frame, views, res),
+        "D3D12 wrong session after attachment fails closed");
+    Check(views[0].next == &unrelated12 && views[1].next == &unrelated12,
+        "D3D12 wrong-session refusal strips stale nodes and preserves unrelated tail");
+
+    // Re-attach, then test invalid displayTime refusal on the same reused views.
+    Check(provider.AssembleD3D12FrameLayers(session, frame, views, res) && res.depthAttached,
+        "D3D12 re-attach succeeds");
+    Frame badTimeFrame = frame;
+    badTimeFrame.displayTime = 0;
+    Check(!provider.AssembleD3D12FrameLayers(session, badTimeFrame, views, res),
+        "D3D12 invalid displayTime fails closed");
+    Check(views[0].next == &unrelated12 && views[1].next == &unrelated12,
+        "D3D12 invalid-displayTime refusal strips stale nodes and preserves unrelated tail");
+
+    // Re-attach once more before shutdown so we also verify inactive refusal unlinks stale nodes.
+    Check(provider.AssembleD3D12FrameLayers(session, frame, views, res) && res.depthAttached,
+        "D3D12 re-attach before shutdown succeeds");
 
     // Shutdown on an unrelated queue must fail closed; retry with bound submitQueue succeeds.
     Check(!provider.Shutdown(otherQueue.Get(), 100), "Shutdown on unrelated queue fails closed");
     Check(provider.Shutdown(nullptr, 5000), "Retry Shutdown with bound submit queue succeeds");
     Check(!provider.Active() && !provider.Draining(), "Provider fully cleared after proven drain");
+    Check(!provider.AssembleD3D12FrameLayers(session, frame, views, res),
+        "Inactive D3D12 provider fails closed");
+    Check(views[0].next == &unrelated12 && views[1].next == &unrelated12,
+        "Inactive D3D12 refusal strips stale nodes and preserves unrelated tail");
 
     if (infoQueue) {
         const UINT64 count = infoQueue->GetNumStoredMessagesAllowedByRetrievalFilter();

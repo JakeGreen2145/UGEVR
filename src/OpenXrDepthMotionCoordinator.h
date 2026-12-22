@@ -81,11 +81,16 @@ public:
 
     // Emits verified XR_KHR_composition_layer_depth and optional XR_FB_space_warp
     // structs onto `views[0..1].next` from the staged D3D12 bridge frame.
-    // Zero-cost no-op (returns false, leaves `views` untouched) when disabled.
+    // Unlinks any previously attached coordinator-owned nodes on refusal while
+    // preserving unrelated caller extension nodes.
     [[nodiscard]] bool EmitD3D12ProjectionLayers(
         const Frame& frame,
         std::array<XrCompositionLayerProjectionView, 2>& views,
         OpenXrProjectionExtensions::AttachResult& outResult) noexcept;
+
+    // Unlinks any coordinator-owned depth/SpaceWarp nodes from reused `views`
+    // while preserving unrelated caller extension nodes in the `next` chain.
+    void DetachProjectionLayers(std::array<XrCompositionLayerProjectionView, 2>& views) noexcept;
 
     // Cleanly shuts down the active backend. For D3D12, requires `d3d12SubmitQueue`
     // to prove queue drain when work is pending or quarantined.

@@ -168,7 +168,13 @@ bool OpenXrDepthMotionSessionProvider::AssembleD3D11FrameLayers(
     std::array<XrCompositionLayerProjectionView, 2>& views,
     OpenXrProjectionExtensions::AttachResult& outResult) noexcept {
     outResult = {};
+    auto detachD3D11 = [&]() noexcept {
+        OpenXrProjectionExtensions::AttachInput disabled{};
+        (void)d3d11ProjectionExtensions_.AttachToViews(views, disabled);
+    };
+
     if (!bound_ || !coordinator_.Active() || coordinator_.Draining() || !coordinator_.D3D11Bridge()) {
+        detachD3D11();
         return false;
     }
 
@@ -179,8 +185,7 @@ bool OpenXrDepthMotionSessionProvider::AssembleD3D11FrameLayers(
         input.predictedDisplayTime <= 0 ||
         !input.depthImageReleasedForFrame) {
         // Strip any previously attached nodes from reused views so fallback is clean color-only.
-        OpenXrProjectionExtensions::AttachInput disabled{};
-        (void)d3d11ProjectionExtensions_.AttachToViews(views, disabled);
+        detachD3D11();
         ++providerFailClosedCount_;
         return false;
     }
@@ -221,12 +226,14 @@ bool OpenXrDepthMotionSessionProvider::AssembleD3D12FrameLayers(
     OpenXrProjectionExtensions::AttachResult& outResult) noexcept {
     outResult = {};
     if (!bound_ || !coordinator_.Active() || coordinator_.Draining() || !coordinator_.D3D12Bridge()) {
+        coordinator_.DetachProjectionLayers(views);
         return false;
     }
 
     ++layerAssemblies_;
 
     if (activeSession != binding_.session || frame.displayTime <= 0) {
+        coordinator_.DetachProjectionLayers(views);
         ++providerFailClosedCount_;
         return false;
     }
