@@ -301,6 +301,16 @@ def player_modules(pid, expected):
     return result
 
 
+def acknowledge_scene_modules(win, job, handle, path, nonce, pid, filetime):
+    from diagnostics.Unity6OpenVRFixture.background_controller import write_new
+    if win.WaitForSingleObject(handle, 0) != 258:
+        return False
+    require(win.is_in_job(handle, job) and win.query_creation_filetime(handle) == filetime,
+            "Scene identity changed before module acknowledgement")
+    write_new(path, f"{nonce} {pid} {filetime}\n".encode("ascii"))
+    return True
+
+
 class PlayerRefusedAfterDrain(RuntimeError):
     """The original player Job was independently empty when refusal was retained."""
 
@@ -384,6 +394,7 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
     modules = {}
     observer = None
     observer_modules = {}
+    module_acknowledged = False
     observer_expected = {name: pin for name, pin in expected.items() if name in ("openvr_api.dll", "vrclient_x64.dll")}
     try:
         require(private_roles(win, runtime_job, runtime) == original, "Private runtime moved before player launch")
@@ -397,7 +408,7 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
         require(win.is_in_job(handle, job) and Path(win.query_image(handle)) == player,
                 "Fixture image or private Job changed")
         if broker_nonce is not None:
-            from diagnostics.Unity6OpenVRFixture.background_controller import BackgroundController, write_new
+            from diagnostics.Unity6OpenVRFixture.background_controller import BackgroundController
             roles = dict(zip(original, runtime_handles))
             observer = BackgroundController(win, out, scene["association"], broker_nonce)
             api, api_sha = expected["openvr_api.dll"]
@@ -413,7 +424,7 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
                 try:
                     if len(modules) < len(expected):
                         modules.update(player_modules(pid, expected))
-                    if observer is not None and len(observer_modules) < len(observer_expected):
+                    if module_acknowledged and len(observer_modules) < len(observer_expected):
                         observer_modules.update(player_modules(observer.processes["observer"]["pid"], observer_expected))
                 except psutil.NoSuchProcess:
                     pass
@@ -427,9 +438,15 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
             if observer is not None:
                 require(all(win.WaitForSingleObject(role, 0) == 258 for role in roles.values()),
                         "Original runtime process exited during observer handoff")
-                if len(modules) == len(expected) and not (out / "module-observed.txt").exists():
-                    write_new(out / "module-observed.txt",
-                              f"{scene['nonce']} {pid} {scene_identity['root_created_filetime']}\n".encode("ascii"))
+                # Give the blocked Scene its acknowledgement before spending time
+                # enumerating observer modules. The observer pins still gate the
+                # final association receipt independently.
+                if not module_acknowledged and len(modules) == len(expected):
+                    module_acknowledged = acknowledge_scene_modules(
+                        win, job, handle, out / "module-observed.txt", scene["nonce"], pid,
+                        scene_identity["root_created_filetime"])
+                    if not module_acknowledged:
+                        break
                 observer.step()
             time.sleep(.002 if observer is not None else .10)
         require(win.WaitForSingleObject(handle, 0) == 0, "Original player exit not observed")

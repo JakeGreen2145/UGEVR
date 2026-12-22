@@ -273,6 +273,35 @@ class ProcessSnapshotTest(unittest.TestCase):
 
 
 class AtomicJobTest(unittest.TestCase):
+    def test_scene_module_ack_requires_original_live_job_member(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "module-observed.txt"
+            win = SimpleNamespace(WaitForSingleObject=lambda *_: 0,
+                                  is_in_job=lambda *_: True, query_creation_filetime=lambda _: 456)
+            args = (win, 1, 2, path, "a" * 32, 123, 456)
+            self.assertFalse(single_scene.acknowledge_scene_modules(*args))
+            self.assertFalse(path.exists())
+
+            win.WaitForSingleObject = lambda *_: 258
+            win.is_in_job = lambda *_: False
+            with self.assertRaisesRegex(RuntimeError, "Scene identity changed"):
+                single_scene.acknowledge_scene_modules(*args)
+            self.assertFalse(path.exists())
+
+            win.is_in_job = lambda *_: True
+            win.query_creation_filetime = lambda _: 457
+            with self.assertRaisesRegex(RuntimeError, "Scene identity changed"):
+                single_scene.acknowledge_scene_modules(*args)
+            self.assertFalse(path.exists())
+
+            win.query_creation_filetime = lambda _: 456
+            self.assertTrue(single_scene.acknowledge_scene_modules(*args))
+            original = ("a" * 32 + " 123 456\n").encode("ascii")
+            self.assertEqual(path.read_bytes(), original)
+            with self.assertRaises(FileExistsError):
+                single_scene.acknowledge_scene_modules(*args)
+            self.assertEqual(path.read_bytes(), original)
+
     def test_inert_child_has_original_identity_and_naturally_drains(self):
         win = single_scene.Win32JobRunner()
         job = win.create_job()

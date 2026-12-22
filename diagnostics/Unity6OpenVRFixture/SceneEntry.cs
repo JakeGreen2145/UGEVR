@@ -122,6 +122,7 @@ internal sealed class SceneEntry
     string scoredSubmitSha256;
     string expectedModuleObservation;
     Stopwatch moduleDeadline;
+    const int ModuleObservationSeconds = 12;
     readonly Stopwatch deadline = Stopwatch.StartNew();
     UnityD3D12FixtureTextures textures;
     Scheduler.Frame frame;
@@ -320,7 +321,10 @@ internal sealed class SceneEntry
 
     bool ModuleObserved()
     {
-        if (moduleDeadline.Elapsed.TotalSeconds >= 5) throw new TimeoutException("live module observation not acknowledged");
+        // This includes supervisor module enumeration, file hashing and durable
+        // publication. The Scene still requires the original exact acknowledgement.
+        if (moduleDeadline.Elapsed.TotalSeconds >= ModuleObservationSeconds)
+            throw new TimeoutException("live module observation not acknowledged");
         if (!File.Exists(moduleObservation)) return false;
         Require((File.GetAttributes(moduleObservation) & FileAttributes.ReparsePoint) == 0, "module observation reparse");
         var expected = System.Text.Encoding.ASCII.GetBytes(expectedModuleObservation);
