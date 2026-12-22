@@ -266,6 +266,7 @@ public partial class Injector : BaseUnityPlugin
     NativeInputRuntimeHost nativeInputHost;
     OpenVrSixDofPoseAdapter openVrSixDofAdapter;
     D3D12FoveatedVrsRuntimeHost openVrVrsHost;
+    SrpVrsPolicyWiring openVrVrsPolicyWiring;
     ulong submittedPairs;
     readonly SpectatorOutput spectator = new SpectatorOutput();
     BepInEx.Configuration.ConfigEntry<SpectatorEye> desktopEye;
@@ -303,6 +304,8 @@ public partial class Injector : BaseUnityPlugin
 
     void DisposeSrpCoordinator()
     {
+        ShutdownOpenVrVrsPolicyWiring();
+        ShutdownOpenXrVrsPolicyWiring();
         if (highDefinition != null) highDefinition.CoordinatorHost = null;
         if (srpCoordinator != null)
         {
@@ -506,13 +509,35 @@ public partial class Injector : BaseUnityPlugin
             msg => Logger.LogWarning(msg));
     }
 
+    void InitializeOpenVrVrsPolicyWiring()
+    {
+        if (openVrVrsPolicyWiring != null || openXRRequested) return;
+        if (!SrpVrsPolicyWiring.IsEnvOptInEnabled()) return;
+        openVrVrsPolicyWiring = SrpVrsPolicyWiring.TryCreate(
+            true,
+            srpCoordinator,
+            openVrVrsHost,
+            "openvr",
+            msg => Logger.LogInfo(msg),
+            msg => Logger.LogWarning(msg));
+    }
+
+    void ShutdownOpenVrVrsPolicyWiring()
+    {
+        if (openVrVrsPolicyWiring == null) return;
+        openVrVrsPolicyWiring.Dispose();
+        openVrVrsPolicyWiring = null;
+    }
+
     void TickOpenVrVrsHost()
     {
+        if (openVrVrsPolicyWiring != null) openVrVrsPolicyWiring.Tick();
         if (openVrVrsHost != null) openVrVrsHost.Tick();
     }
 
     void ShutdownOpenVrVrsHost(string reason)
     {
+        ShutdownOpenVrVrsPolicyWiring();
         if (openVrVrsHost == null) return;
         if (openVrVrsHost.TryShutdown(reason) || !openVrVrsHost.Draining)
         {
@@ -1009,6 +1034,7 @@ public partial class Injector : BaseUnityPlugin
             InitializeSrpCoordinator();
             InitializeNativeInputHost();
             InitializeOpenVrVrsHost();
+            InitializeOpenVrVrsPolicyWiring();
             if(highDefinition!=null) highDefinition.CoordinatorHost=srpCoordinator;
             if(singleViewScript!=null)
             {
@@ -2529,6 +2555,7 @@ public partial class Injector : BaseUnityPlugin
         InitializeNativeInputHost();
         InitializeOpenVrVrsHost();
         InitializeSrpCoordinator();
+        InitializeOpenVrVrsPolicyWiring();
         if(highDefinition!=null) highDefinition.CoordinatorHost=srpCoordinator;
         if(runtimeReady) StartCoroutine(EndFrames(callbacks.Epoch));
         Publish(true);

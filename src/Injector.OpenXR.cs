@@ -12,6 +12,7 @@ public partial class Injector
     internal ISixDofPoseSource OpenXrSixDofPoseFeed { get; set; }
     OpenXrDepthMotionRuntimeHost openXrDepthHost;
     D3D12FoveatedVrsRuntimeHost openXrVrsHost;
+    SrpVrsPolicyWiring openXrVrsPolicyWiring;
     bool openXRRequested, pumpingXR, stopXR, drainingXR, restartedXR;
     static OpenXRBuiltInOwner retainedXR;
     partial void SelectPairedActions(string loader);
@@ -50,6 +51,7 @@ public partial class Injector
             InitializeOpenXrNativeInputHost();
             InitializeOpenXrDepthMotionHost();
             InitializeOpenXrVrsHost();
+            InitializeOpenXrVrsPolicyWiring();
             StartOpenXRPoseHost();
             Logger.LogInfo("OpenXR Built-in D3D11 selected. Automatic desktop camera, one unit per metre.");
         }
@@ -111,6 +113,7 @@ public partial class Injector
                     if (!stopXR) DeliverPairedActions(pass);
                     if (!stopXR) TickOpenXrNativeInputHost();
                     if (!stopXR && openXrDepthHost != null) openXrDepthHost.Tick();
+                    if (!stopXR && openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.Tick();
                     if (!stopXR && openXrVrsHost != null) openXrVrsHost.Tick();
                     if (pass == OpenXRD3D11Scheduler.Pass.Submitted && !stopXR)
                         PublishOpenXRPose();
@@ -149,6 +152,7 @@ public partial class Injector
         StartPairedActions();
         InitializeOpenXrDepthMotionHost();
         InitializeOpenXrVrsHost();
+        InitializeOpenXrVrsPolicyWiring();
         StartOpenXRPoseHost();
     }
 
@@ -317,8 +321,29 @@ public partial class Injector
             msg => Logger.LogWarning(msg));
     }
 
+    void InitializeOpenXrVrsPolicyWiring()
+    {
+        if (openXrVrsPolicyWiring != null) return;
+        if (!SrpVrsPolicyWiring.IsEnvOptInEnabled()) return;
+        openXrVrsPolicyWiring = SrpVrsPolicyWiring.TryCreate(
+            true,
+            srpCoordinator,
+            openXrVrsHost,
+            "openxr",
+            msg => Logger.LogInfo(msg),
+            msg => Logger.LogWarning(msg));
+    }
+
+    void ShutdownOpenXrVrsPolicyWiring()
+    {
+        if (openXrVrsPolicyWiring == null) return;
+        openXrVrsPolicyWiring.Dispose();
+        openXrVrsPolicyWiring = null;
+    }
+
     void ShutdownOpenXrVrsHost(string reason)
     {
+        ShutdownOpenXrVrsPolicyWiring();
         if (openXrVrsHost == null) return;
         if (openXrVrsHost.TryShutdown(reason) || !openXrVrsHost.Draining)
         {
