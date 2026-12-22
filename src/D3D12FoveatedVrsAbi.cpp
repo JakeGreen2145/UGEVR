@@ -29,6 +29,21 @@ private:
     SRWLOCK& lock_;
 };
 
+class SrwSharedLockGuard final {
+public:
+    explicit SrwSharedLockGuard(SRWLOCK& lock) noexcept : lock_(lock) {
+        AcquireSRWLockShared(&lock_);
+    }
+    ~SrwSharedLockGuard() noexcept {
+        ReleaseSRWLockShared(&lock_);
+    }
+    SrwSharedLockGuard(const SrwSharedLockGuard&) = delete;
+    SrwSharedLockGuard& operator=(const SrwSharedLockGuard&) = delete;
+
+private:
+    SRWLOCK& lock_;
+};
+
 bool TryDecodePreset(uint32_t raw, ugevr::vrs::FoveationPreset& out) noexcept {
     switch (raw) {
         case 0u: out = ugevr::vrs::FoveationPreset::Off; return true;
@@ -291,7 +306,7 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_ReadDiagnostics(
     }
 
     try {
-        SrwLockGuard lock(gVrsAbiLock);
+        SrwSharedLockGuard lock(gVrsAbiLock);
         if (!gVrsBridge) {
             outDiagnostics->preset = 0u;
             outDiagnostics->active = 0u;
