@@ -242,9 +242,11 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
 
     void Record(Scheduler.XRStatus xr, Status s)
     {
+        bool transferOk = xr.Transfer == Scheduler.Result.Complete ||
+            (s.Submitted < 90 && (xr.Transfer == Scheduler.Result.Queued || xr.Transfer == Scheduler.Result.Pending));
         Require(s.Submitted == submitted + 1 && s.Submitted <= 90 &&
             s.DisplayTime > previousDisplay && xr.Frame.DisplayTime == s.DisplayTime &&
-            xr.Outcome == Scheduler.XROutcome.Submitted && xr.Transfer == Scheduler.Result.Complete &&
+            xr.Outcome == Scheduler.XROutcome.Submitted && transferOk &&
             xr.Release == 0 && xr.End == 0 && xr.Width > 0 && xr.Height > 0, "exact fenced stereo submit");
         if (previousDisplay != 0) cadence.Add((s.DisplayTime - previousDisplay) / 1000000.0);
         previousDisplay = s.DisplayTime;

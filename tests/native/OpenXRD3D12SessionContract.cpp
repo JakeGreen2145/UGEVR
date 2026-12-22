@@ -262,10 +262,16 @@ int main() {
         auto r2 = pipe.Run(counter, ++source.number, source);
         CHECK(r2.transfer == Result::Queued && pipe.SlotReady() == Result::Pending && pipe.Fence() == Result::Pending);
         CHECK(!pipe.RequestExit(RequestExit)); // Both slots still in flight
-        CHECK(!pipe.Stop() && pipe.Status().draining);
         script.Expect("WBLATDRP");
 
+        // Overlap case: Slot 0 retires while Slot 1 is still pending -> SlotReady() reports
+        // Complete for the freed slot, while Fence() continues reporting Pending (not Complete).
         OK(gate->Signal(20));
+        while (pipe.SlotReady() == Result::Pending) Sleep(1);
+        CHECK(pipe.SlotReady() == Result::Complete && pipe.Fence() == Result::Pending);
+        CHECK(!pipe.RequestExit(RequestExit));
+        CHECK(!pipe.Stop() && pipe.Status().draining);
+
         OK(gate->Signal(21));
         Verify(d, q, b.Get(), 0, 0);
         Verify(d, q, b.Get(), 1, 1);

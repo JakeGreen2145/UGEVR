@@ -173,17 +173,29 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         report.transfer = result.transfer.value_or(Result::Ready);
         if (result.protocol.teardownRequired || report.outcome != openxr::Outcome::Submitted) return Stop();
         if (report.transfer == Result::Queued) {
-            // 2-slot double-buffered pipelining: on frames 1..89 advance straight to
-            // Ready as soon as the alternate Transfer slot is retired (zero cross-tick
-            // GPU fence stall). On the final (90th) frame require full Fence() drain
-            // so ExitSteam -> RequestExit observes all slots complete.
-            const bool finalFrame = steam->focused && steam->status.submitted + 1 >= 90;
-            const auto fence = finalFrame ? instance->Fence() : instance->SlotReady();
-            if (fence == Result::Ready || fence == Result::Complete) {
+            const auto fence = instance->Fence();
+            if (fence == Result::Complete) {
                 report.transfer = Result::Complete;
                 finishSteamFence();
             } else if (fence == Result::Pending) {
-                report.phase = XRPhase::Copying;
+                // 2-slot double-buffered pipelining: on frames 1..89 advance straight to
+                // Ready when the alternate Transfer slot is retired, while preserving
+                // report.transfer == Result::Queued (never claiming Complete until Fence()
+                // proves completion). On the final (90th) frame wait in Copying for full drain.
+                const bool finalFrame = steam->focused && steam->status.submitted + 1 >= 90;
+                if (!finalFrame) {
+                    const auto slot = instance->SlotReady();
+                    if (slot == Result::Ready || slot == Result::Complete) {
+                        finishSteamFence();
+                    } else if (slot == Result::Pending) {
+                        report.phase = XRPhase::Copying;
+                    } else {
+                        report.transfer = slot;
+                        return Stop();
+                    }
+                } else {
+                    report.phase = XRPhase::Copying;
+                }
             } else {
                 report.transfer = fence;
                 return Stop();
@@ -313,14 +325,23 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         const auto* session = instance->Session();
         if (session->stopped && !session->draining) return Stop();
     } else {
-        const bool nonFinalSteam = steam && !(steam->focused && steam->status.submitted + 1 >= 90);
-        const auto fence = nonFinalSteam ? instance->SlotReady() : instance->Fence();
-        if (fence == Result::Ready || fence == Result::Complete) {
-            report.transfer = Result::Complete;
+        const auto fence = instance->Fence();
+        report.transfer = fence;
+        if (fence == Result::Complete) {
             finishSteamFence();
+        } else if (fence == Result::Pending) {
+            const bool nonFinalSteam = steam && !(steam->focused && steam->status.submitted + 1 >= 90);
+            if (nonFinalSteam) {
+                const auto slot = instance->SlotReady();
+                if (slot == Result::Ready || slot == Result::Complete) {
+                    finishSteamFence();
+                } else if (slot != Result::Pending) {
+                    report.transfer = slot;
+                    Stop();
+                }
+            }
         } else {
-            report.transfer = fence;
-            if (fence != Result::Pending) Stop();
+            Stop();
         }
     }
 }
