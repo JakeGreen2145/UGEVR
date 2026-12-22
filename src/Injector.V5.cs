@@ -235,9 +235,10 @@ public partial class Injector
             "Opt-in universal native VR input fallback routing (disabled|gamepad|kbm|hybrid). Overridden by UGEVR_NATIVE_INPUT_ROUTING. Off by default.").Value;
         var routing = NativeInputRoutingConfig.Resolve(configured);
         if (!routing.Enabled) return;
-        // Standalone V5 Mono transport does not yet expose a controller snapshot reader;
-        // TryStartHost refuses startup cleanly with a diagnostic until one is wired.
-        var candidateSource = new NativeInputV5ControllerSource(null);
+        // Probe UgevrV5Transport's optional V5ReadActions export once at startup;
+        // if unavailable, TryStartHost refuses cleanly with a diagnostic.
+        var reader = new V5TransportControllerSnapshotReader();
+        var candidateSource = new NativeInputV5ControllerSource(reader.ProbeAvailable() ? reader : null);
         nativeInputHost = NativeInputV5ControllerSource.TryStartHost(
             routing,
             candidateSource,

@@ -1,7 +1,120 @@
 using System;
+using System.Runtime.InteropServices;
 
 namespace Ugevr
 {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct V5NativeActionSample
+    {
+        public ulong TimestampNs;
+        public uint LeftConnected;
+        public float LeftX;
+        public float LeftY;
+        public float LeftTrigger;
+        public float LeftSqueeze;
+        public uint LeftButtons;
+        public uint RightConnected;
+        public float RightX;
+        public float RightY;
+        public float RightTrigger;
+        public float RightSqueeze;
+        public uint RightButtons;
+    }
+
+    public interface IV5ActionMailboxTransport
+    {
+        // Returns 1 when a live controller sample is populated, 0 when the route
+        // is active but unfocused/no sample yet, or < 0 when unavailable/refused.
+        int ReadActions(out V5NativeActionSample sample);
+    }
+
+    // Zero-allocation V5 Mono action reader backed by UgevrV5Transport's optional
+    // V5ReadActions export (or a test transport). Fails closed on missing export/DLL.
+    public sealed class V5TransportControllerSnapshotReader : IV5ControllerSnapshotReader
+    {
+        private readonly IV5ActionMailboxTransport transport;
+        private bool unavailable;
+
+        public V5TransportControllerSnapshotReader()
+            : this(PInvokeTransport.Instance)
+        {
+        }
+
+        public V5TransportControllerSnapshotReader(IV5ActionMailboxTransport customTransport)
+        {
+            transport = customTransport ?? PInvokeTransport.Instance;
+            unavailable = false;
+        }
+
+        public bool ProbeAvailable()
+        {
+            if (unavailable) return false;
+            try
+            {
+                V5NativeActionSample probe;
+                int status = transport.ReadActions(out probe);
+                if (status < 0)
+                {
+                    unavailable = true;
+                    return false;
+                }
+                return true;
+            }
+            catch (DllNotFoundException) { unavailable = true; return false; }
+            catch (EntryPointNotFoundException) { unavailable = true; return false; }
+            catch (BadImageFormatException) { unavailable = true; return false; }
+        }
+
+        public bool TryReadSnapshot(out V5ControllerSnapshot snapshot)
+        {
+            snapshot = default(V5ControllerSnapshot);
+            if (unavailable) return false;
+            try
+            {
+                V5NativeActionSample sample;
+                int status = transport.ReadActions(out sample);
+                if (status < 0)
+                {
+                    unavailable = true;
+                    return false;
+                }
+                if (status == 0) return false;
+
+                snapshot.Valid = (sample.LeftConnected != 0u) || (sample.RightConnected != 0u);
+                snapshot.TimestampNs = sample.TimestampNs;
+                snapshot.Left.Connected = sample.LeftConnected != 0u;
+                snapshot.Left.ThumbstickX = sample.LeftX;
+                snapshot.Left.ThumbstickY = sample.LeftY;
+                snapshot.Left.Trigger = sample.LeftTrigger;
+                snapshot.Left.Squeeze = sample.LeftSqueeze;
+                snapshot.Left.Buttons = sample.LeftButtons;
+                snapshot.Right.Connected = sample.RightConnected != 0u;
+                snapshot.Right.ThumbstickX = sample.RightX;
+                snapshot.Right.ThumbstickY = sample.RightY;
+                snapshot.Right.Trigger = sample.RightTrigger;
+                snapshot.Right.Squeeze = sample.RightSqueeze;
+                snapshot.Right.Buttons = sample.RightButtons;
+                return snapshot.Valid;
+            }
+            catch (DllNotFoundException) { unavailable = true; return false; }
+            catch (EntryPointNotFoundException) { unavailable = true; return false; }
+            catch (BadImageFormatException) { unavailable = true; return false; }
+        }
+
+        private sealed class PInvokeTransport : IV5ActionMailboxTransport
+        {
+            public static readonly PInvokeTransport Instance = new PInvokeTransport();
+
+            [DllImport("UgevrV5Transport", CallingConvention = CallingConvention.Cdecl)]
+            private static extern int V5ReadActions(out V5NativeActionSample sample);
+
+            public int ReadActions(out V5NativeActionSample sample)
+            {
+                return V5ReadActions(out sample);
+            }
+        }
+    }
+
     public enum NativeInputRouteKind
     {
         OpenVr = 0,
