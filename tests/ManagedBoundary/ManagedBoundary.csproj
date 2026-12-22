@@ -125,6 +125,7 @@
     <Compile Include="../../src/UnitySrpShadowMapHandoff.cs" Link="UnitySrpShadowMapHandoff.cs" />
     <Compile Include="../../src/UnitySrpRightEyeCullConsumer.cs" Link="UnitySrpRightEyeCullConsumer.cs" />
     <Compile Include="../../src/SrpEyeTargetParityValidator.cs" Link="SrpEyeTargetParityValidator.cs" />
+    <Compile Include="../../src/SrpCameraStackClassifier.cs" Link="SrpCameraStackClassifier.cs" />
     <Compile Include="../../src/SrpCoordinatorDiagnostics.cs" Link="SrpCoordinatorDiagnostics.cs" />
     <Compile Include="../../src/SrpCoordinatorRuntimeHost.cs" Link="SrpCoordinatorRuntimeHost.cs" />
     <Compile Include="../../src/NativeInputCoordinatorBridge.cs" Link="NativeInputCoordinatorBridge.cs" />
