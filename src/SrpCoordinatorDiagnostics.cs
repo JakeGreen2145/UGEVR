@@ -40,6 +40,9 @@ namespace Ugevr
         public readonly long DynamicResolutionRollbackFailures;
         public readonly long OverlayStereoScopesApplied;
         public readonly long OverlayStereoRollbackFailures;
+        public readonly long MsaaHdrMismatches;
+        public readonly SrpMsaaHdrStatus LastMsaaHdrStatus;
+        public readonly SrpMsaaHdrMismatchFlags LastMsaaHdrFlags;
         public readonly long RollbackCount;
         public readonly long FaultCount;
         public readonly long DispatchEventCount;
@@ -81,7 +84,10 @@ namespace Ugevr
             long dynamicResolutionScopesApplied = 0,
             long dynamicResolutionRollbackFailures = 0,
             long overlayStereoScopesApplied = 0,
-            long overlayStereoRollbackFailures = 0)
+            long overlayStereoRollbackFailures = 0,
+            long msaaHdrMismatches = 0,
+            SrpMsaaHdrStatus lastMsaaHdrStatus = SrpMsaaHdrStatus.Disabled,
+            SrpMsaaHdrMismatchFlags lastMsaaHdrFlags = SrpMsaaHdrMismatchFlags.None)
         {
             PipelineKind = pipelineKind;
             Active = active;
@@ -115,6 +121,9 @@ namespace Ugevr
             DynamicResolutionRollbackFailures = dynamicResolutionRollbackFailures;
             OverlayStereoScopesApplied = overlayStereoScopesApplied;
             OverlayStereoRollbackFailures = overlayStereoRollbackFailures;
+            MsaaHdrMismatches = msaaHdrMismatches;
+            LastMsaaHdrStatus = lastMsaaHdrStatus;
+            LastMsaaHdrFlags = lastMsaaHdrFlags;
             RollbackCount = rollbackCount;
             FaultCount = faultCount;
             DispatchEventCount = dispatchEventCount;
@@ -158,6 +167,9 @@ namespace Ugevr
             sb.Append(" dynResRollbackFailures=").Append(d.DynamicResolutionRollbackFailures.ToString(CultureInfo.InvariantCulture));
             sb.Append(" overlayStereoScopesApplied=").Append(d.OverlayStereoScopesApplied.ToString(CultureInfo.InvariantCulture));
             sb.Append(" overlayStereoRollbackFailures=").Append(d.OverlayStereoRollbackFailures.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" msaaHdrMismatches=").Append(d.MsaaHdrMismatches.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" lastMsaaHdrStatus=").Append(d.LastMsaaHdrStatus);
+            sb.Append(" lastMsaaHdrFlags=").Append(d.LastMsaaHdrFlags);
             sb.Append(" rollbacks=").Append(d.RollbackCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" faults=").Append(d.FaultCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" events=").Append(d.DispatchEventCount.ToString(CultureInfo.InvariantCulture));
