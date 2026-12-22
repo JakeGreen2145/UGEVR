@@ -338,7 +338,7 @@ namespace Ugevr.Il2Cpp
                 UgevrIl2CppAudioStatus st = (UgevrIl2CppAudioStatus)fnInitialize(&p);
                 if (st == UgevrIl2CppAudioStatus.Ok)
                 {
-                    lock (lifecycleLock) ownsNativeSession = true;
+                    lock (lifecycleLock) Volatile.Write(ref ownsNativeSession, true);
                 }
                 return st;
             }
@@ -360,7 +360,7 @@ namespace Ugevr.Il2Cpp
                 }
                 if (st == UgevrIl2CppAudioStatus.Ok)
                 {
-                    lock (lifecycleLock) ownsNativeSession = true;
+                    lock (lifecycleLock) Volatile.Write(ref ownsNativeSession, true);
                 }
                 return st;
             }
@@ -393,7 +393,7 @@ namespace Ugevr.Il2Cpp
                     bool pending;
                     lock (lifecycleLock)
                     {
-                        ownsNativeSession = false;
+                        Volatile.Write(ref ownsNativeSession, false);
                         pending = disposePending;
                     }
                     if (pending)
@@ -471,6 +471,13 @@ namespace Ugevr.Il2Cpp
             info.AbiVersion = ExpectedAbiVersion;
             try
             {
+                if (!Volatile.Read(ref ownsNativeSession))
+                {
+                    info = default;
+                    info.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
+                    info.AbiVersion = ExpectedAbiVersion;
+                    return UgevrIl2CppAudioStatus.NotInitialized;
+                }
                 UgevrIl2CppAudioStatus st;
                 fixed (UgevrIl2CppAudioListenerInfoNative* p = &info)
                 {
@@ -505,6 +512,11 @@ namespace Ugevr.Il2Cpp
             Unsafe.SkipInit(out pose);
             try
             {
+                if (!Volatile.Read(ref ownsNativeSession))
+                {
+                    pose = default;
+                    return UgevrIl2CppAudioStatus.NotInitialized;
+                }
                 UgevrIl2CppAudioStatus st;
                 fixed (UgevrIl2CppAudioPoseNative* p = &pose)
                 {
@@ -536,6 +548,13 @@ namespace Ugevr.Il2Cpp
             syncedInfo.AbiVersion = ExpectedAbiVersion;
             try
             {
+                if (!Volatile.Read(ref ownsNativeSession))
+                {
+                    syncedInfo = default;
+                    syncedInfo.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
+                    syncedInfo.AbiVersion = ExpectedAbiVersion;
+                    return UgevrIl2CppAudioStatus.NotInitialized;
+                }
                 UgevrIl2CppAudioStatus st;
                 fixed (UgevrIl2CppAudioPoseNative* pPose = &hmdWorldPose)
                 fixed (UgevrIl2CppAudioListenerInfoNative* pInfo = &syncedInfo)
@@ -563,6 +582,7 @@ namespace Ugevr.Il2Cpp
             if (!TryEnterCall(false, out Il2CppAudioListenerClient prev, out UgevrIl2CppAudioStatus reject)) return reject;
             try
             {
+                if (!Volatile.Read(ref ownsNativeSession)) return UgevrIl2CppAudioStatus.NotInitialized;
                 fixed (UgevrIl2CppAudioPoseNative* pPose = &hmdWorldPose)
                 {
                     return (UgevrIl2CppAudioStatus)fnSyncActiveListenerPose(pPose, forceRediscover ? (byte)1 : (byte)0, null);
@@ -580,6 +600,7 @@ namespace Ugevr.Il2Cpp
             if (!TryEnterCall(false, out Il2CppAudioListenerClient prev, out UgevrIl2CppAudioStatus reject)) return reject;
             try
             {
+                if (!Volatile.Read(ref ownsNativeSession)) return UgevrIl2CppAudioStatus.NotInitialized;
                 fixed (UgevrIl2CppAudioPoseNative* pPose = &hmdWorldPose)
                 {
                     return (UgevrIl2CppAudioStatus)fnSyncListenerPose(listenerObject, pPose);
@@ -597,6 +618,7 @@ namespace Ugevr.Il2Cpp
             if (!TryEnterCall(true, out Il2CppAudioListenerClient prev, out UgevrIl2CppAudioStatus reject)) return reject;
             try
             {
+                if (!Volatile.Read(ref ownsNativeSession)) return UgevrIl2CppAudioStatus.NotInitialized;
                 return (UgevrIl2CppAudioStatus)fnRestoreListener(listenerObject);
             }
             finally
@@ -619,6 +641,13 @@ namespace Ugevr.Il2Cpp
             summary.AbiVersion = ExpectedAbiVersion;
             try
             {
+                if (!Volatile.Read(ref ownsNativeSession))
+                {
+                    summary = default;
+                    summary.StructSize = (uint)sizeof(UgevrIl2CppAudioRestoreSummaryNative);
+                    summary.AbiVersion = ExpectedAbiVersion;
+                    return UgevrIl2CppAudioStatus.NotInitialized;
+                }
                 fixed (UgevrIl2CppAudioRestoreSummaryNative* p = &summary)
                 {
                     return (UgevrIl2CppAudioStatus)fnRestoreAll(p);

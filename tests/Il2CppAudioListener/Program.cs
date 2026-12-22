@@ -421,18 +421,43 @@ namespace Ugevr.Il2CppAudioListenerTests
                 Require(clientB.Initialize(mock.Handle, UgevrIl2CppAudioAbiMode.Auto, marshalFn) == UgevrIl2CppAudioStatus.AlreadyInitialized &&
                         !clientB.OwnsNativeSession,
                     $"{label}: clientB must receive AlreadyInitialized and not own session");
+
+                // Non-owning client B must NEVER mutate, discover, read, or restore client A's session!
+                IntPtr activeListener = mock.GetActiveListener();
+                uint setterCallsBeforeB = mock.GetActiveSetterCalls();
+                UgevrIl2CppAudioPoseNative roguePose = MakePose(99.0f, 99.0f, 99.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+                Require(clientB.DiscoverActiveListener(out UgevrIl2CppAudioListenerInfoNative bInfo) == UgevrIl2CppAudioStatus.NotInitialized &&
+                        bInfo.Found == 0 && bInfo.ListenerObject == IntPtr.Zero,
+                    $"{label}: non-owning clientB DiscoverActiveListener must fail closed with NotInitialized");
+                Require(clientB.ReadListenerPose(activeListener, out UgevrIl2CppAudioPoseNative bRead) == UgevrIl2CppAudioStatus.NotInitialized &&
+                        bRead.PosX == 0.0f && bRead.RotW == 0.0f,
+                    $"{label}: non-owning clientB ReadListenerPose must fail closed with NotInitialized");
+                Require(clientB.SyncListenerPose(activeListener, in roguePose) == UgevrIl2CppAudioStatus.NotInitialized,
+                    $"{label}: non-owning clientB SyncListenerPose must fail closed with NotInitialized");
+                Require(clientB.SyncActiveListenerPose(in roguePose) == UgevrIl2CppAudioStatus.NotInitialized,
+                    $"{label}: non-owning clientB SyncActiveListenerPose must fail closed with NotInitialized");
+                Require(clientB.SyncActiveListenerPose(in roguePose, out bInfo) == UgevrIl2CppAudioStatus.NotInitialized &&
+                        bInfo.Found == 0,
+                    $"{label}: non-owning clientB SyncActiveListenerPose(out) must fail closed with NotInitialized");
+                Require(clientB.RestoreListener(activeListener) == UgevrIl2CppAudioStatus.NotInitialized,
+                    $"{label}: non-owning clientB RestoreListener must fail closed with NotInitialized");
+                Require(clientB.RestoreAllListeners(out UgevrIl2CppAudioRestoreSummaryNative bSum) == UgevrIl2CppAudioStatus.NotInitialized &&
+                        bSum.AttemptedCount == 0u && bSum.RestoredCount == 0u,
+                    $"{label}: non-owning clientB RestoreAllListeners must fail closed with NotInitialized");
+                Require(mock.GetActiveSetterCalls() == setterCallsBeforeB,
+                    $"{label}: non-owning clientB must perform ZERO native setter calls on clientA's session");
+
                 Require(clientB.Shutdown() == UgevrIl2CppAudioStatus.Ok,
                     $"{label}: non-owning clientB Shutdown must be a safe no-op");
                 clientB.Dispose();
                 Require(clientB.IsDisposed && !clientB.RetainedNativeLibraryOnDispose,
                     $"{label}: non-owning clientB Dispose must release its own DLL ref cleanly");
 
-                // Verify clientA's session is completely intact: listener still at pose1 (NOT restored to {1,2,3})
+                // Verify clientA's session is completely intact: listener still at pose1 (NOT restored to {1,2,3} or mutated to 99)
                 // and clientA can continue syncing new poses!
-                IntPtr activeListener = mock.GetActiveListener();
                 Require(clientA.ReadListenerPose(activeListener, out UgevrIl2CppAudioPoseNative stillPose1) == UgevrIl2CppAudioStatus.Ok &&
                         Near(stillPose1.PosX, 6.0f) && Near(stillPose1.PosY, 1.8f) && Near(stillPose1.PosZ, -3.0f),
-                    $"{label}: disposing non-owning clientB must NOT restore or tear down clientA's listener");
+                    $"{label}: non-owning clientB calls/disposal must NOT mutate, restore, or tear down clientA's listener");
 
                 UgevrIl2CppAudioPoseNative pose2 = MakePose(8.5f, 2.2f, -4.5f, 0.0f, 0.70710678f, 0.0f, 0.70710678f);
                 Require(clientA.SyncActiveListenerPose(in pose2, out UgevrIl2CppAudioListenerInfoNative synced2) == UgevrIl2CppAudioStatus.Ok &&
