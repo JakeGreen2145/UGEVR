@@ -25,6 +25,7 @@ namespace Ugevr
         readonly RenderTexture[] targets=new RenderTexture[2];
         Camera owner,rendering;
         Component ownerAdditional;
+        Type cachedPipelineAssetType;
         TemporalHistory temporal;
         bool usingTaa;
         public bool ResetHistoryOnFrameGap { get; set; }
@@ -171,9 +172,16 @@ namespace Ugevr
         public object Select()
         {
             var pipeline=getCurrentPipeline();
-            if(pipeline==null || pipeline.GetType().Assembly!=additional.Assembly ||
-               pipeline.GetType().FullName!="UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset")
+            if(pipeline==null)
                 throw new InvalidOperationException("Expected an active High Definition Render Pipeline asset.");
+            var pipelineType=pipeline.GetType();
+            if(!ReferenceEquals(pipelineType, cachedPipelineAssetType))
+            {
+                if(pipelineType.Assembly!=additional.Assembly ||
+                   pipelineType.FullName!="UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset")
+                    throw new InvalidOperationException("Expected an active High Definition Render Pipeline asset.");
+                cachedPipelineAssetType=pipelineType;
+            }
             return pipeline;
         }
 
@@ -184,10 +192,8 @@ namespace Ugevr
         {
             if(camera==null || camera!=rendering || camera.enabled || camera.targetTexture!=targets[index] ||
                !ReferenceEquals(getCurrentPipeline(),asset)) return false;
-            var v=camera.worldToCameraMatrix;
-            var p=camera.projectionMatrix;
-            for(int i=0;i<16;i++) if(v[i]!=view[i] || p[i]!=projection[i]) return false;
-            return true;
+            return UnityValue.ExactFiniteMatrixEqual(camera.worldToCameraMatrix, view) &&
+                   UnityValue.ExactFiniteMatrixEqual(camera.projectionMatrix, projection);
         }
 
         void Observe(Camera camera,int expected)
