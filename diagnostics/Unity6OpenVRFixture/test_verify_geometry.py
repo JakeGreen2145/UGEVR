@@ -120,6 +120,10 @@ class GeometryReplay(unittest.TestCase):
 
             def association(*, hud=("left", "right"), fault=None):
                 replay(original, original, hud=hud)
+                mirrors = root / "mirrors"
+                mirrors.mkdir(exist_ok=True)
+                for eye in original:
+                    (root / (eye + ".rgba")).replace(mirrors / (eye + ".rgba"))
                 pins = {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
                         for name in ("present.json", "reference.json", "capture.json", "submit.json")}
 
@@ -139,6 +143,9 @@ class GeometryReplay(unittest.TestCase):
                 if fault == "wrong digest":
                     observed["submitSha256"] = "d" * 64
                 record("binding.json", dict(handoff=observed, presentSha256=pins["present.json"]))
+                record("queue-copy.json", dict(**scored["scene"], generation=2, frame=17, revision=1,
+                       adapterLuid=scored["adapterLuid"], leftTextureToken=1, rightTextureToken=2,
+                       leftFence=1, rightFence=0 if fault == "bad fence" else 2, submitSha256=pins["submit.json"]))
                 for step in range(1, 5):
                     record(f"sentinel-{step}.json", dict(**scored["scene"], status="Submitted", left=0, right=0,
                            key=dict(generation=2, frame=17 + step, revision=1)))
@@ -160,10 +167,13 @@ class GeometryReplay(unittest.TestCase):
                        sentinelPresentSha256=pins["sentinel-present.json"]))
                 if fault == "missing submit":
                     del pins["sentinel-2.json"]
+                if fault == "missing fence":
+                    del pins["queue-copy.json"]
                 return replay_association(root, pins)
 
             evidence = association()
-            self.assertTrue(evidence["associationReplayPassed"] and evidence["sentinelReplayPassed"])
+            self.assertTrue(evidence["associationReplayPassed"] and evidence["sentinelReplayPassed"]
+                            and evidence["queueCopyReplayPassed"])
             self.assertEqual((evidence["scoredPresent"], evidence["sentinelPresent"]), (80, 92))
             for flag in ("independentAssociation", "matrixQualified", "consumerRetired", "appQueueCopyRetired",
                          "compositorRingOverwrittenAndMirrored"):
@@ -173,7 +183,8 @@ class GeometryReplay(unittest.TestCase):
             for fault, message in (("wrong PID", "handoff does not match"), ("wrong nonce", "handoff does not match"),
                                    ("wrong digest", "handoff does not match"), ("replay", "replayed"),
                                    ("crossed", "observer tag"), ("no advance", "did not advance"),
-                                   ("missing submit", "missing external"), ("unclean", "clean runtime")):
+                                   ("missing submit", "missing external"), ("unclean", "clean runtime"),
+                                   ("missing fence", "missing external"), ("bad fence", "queue copy evidence")):
                 with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, message):
                     association(fault=fault)
 

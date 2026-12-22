@@ -32,6 +32,7 @@ OpenVRLease runtimeLease;
 // Bounded process-lifetime custody; no retirement or reuse is inferred.
 std::array<OpenVRLease*, SceneWarmupCap> parkedWarmups{};
 unsigned warmupsParked;
+std::array<AppQueueCopyReceipt, 2> scoredCopies{};
 #endif
 UnityD3D12Producer producer;
 bool producing;
@@ -50,6 +51,9 @@ struct Ticket {
 std::optional<Ticket> ticket;
 
 void Invalidate(Result reason) {
+#ifdef UGEVR_FIXTURE_SCENE
+    scoredCopies = {};
+#endif
     if (xr) xr->Close();
     else if (status.ownerPending && !runtimeLease.Held() &&
         (status.inFlight || ticket) && outcome.transfer != Result::SignalFailed &&
@@ -126,8 +130,11 @@ Result RenderOpenVR(int id) {
         }
     }
 #ifdef UGEVR_FIXTURE_SCENE
-    if (report.status == SubmissionStatus::Submitted)
+    if (report.status == SubmissionStatus::Submitted) {
+        if (frame.number == SceneScoredFrame)
+            scoredCopies = {report.leftReceipt, report.rightReceipt};
         SceneCompleteExplicitPair(runtime, frame);
+    }
 #endif
     outcome.status = report.status;
     if (report.left) outcome.left = static_cast<int>(*report.left);
@@ -345,6 +352,30 @@ void UNITY_INTERFACE_API UgevrD3D12ReleaseFixture(void* allocation) {
 }
 
 #ifdef UGEVR_FIXTURE_SCENE
+bool UNITY_INTERFACE_API UgevrD3D12SceneQueueCopy(const OpenVRFrame* frame, SceneQueueCopy* output) {
+    std::lock_guard lock(mutex);
+    if (!frame || !output || frame->number != SceneScoredFrame || !(*frame == outcome.frame) ||
+        stopped || !adapter || !submission || !runtimeLease.Held() || ticket || producing || status.inFlight ||
+        status.callbackOutstanding || status.retirementRequired || outcome.status != SubmissionStatus::Submitted ||
+        frame->generation != status.generation || FAILED(adapter->Device()->GetDeviceRemovedReason()))
+        return false;
+    const auto complete = [&](const AppQueueCopyReceipt& original) {
+        const auto checked = submission->QueryAppQueueCopyRetirement(original.texture, adapter->Queue());
+        return original.queueIdentity && original.textureToken && original.fenceValue && original.signalSucceeded &&
+            checked.appQueueCopyRetired && checked.textureToken == original.textureToken &&
+            checked.fenceValue == original.fenceValue && checked.frameIndex == frame->number &&
+            original.frameIndex == frame->number && checked.queueIdentity == original.queueIdentity;
+    };
+    const auto& left = scoredCopies[0];
+    const auto& right = scoredCopies[1];
+    if (left.textureToken == right.textureToken || left.fenceValue >= right.fenceValue ||
+        left.queueIdentity != right.queueIdentity || !complete(left) || !complete(right)) return false;
+    const auto luid = adapter->Device()->GetAdapterLuid();
+    *output = {(uint64_t{static_cast<uint32_t>(luid.HighPart)} << 32) | luid.LowPart,
+               left.textureToken, right.textureToken, left.fenceValue, right.fenceValue};
+    return true;
+}
+
 bool UNITY_INTERFACE_API UgevrD3D12ParkWarmup(const OpenVRFrame* frame, void* finalToken) {
     std::lock_guard lock(mutex);
     // All render events serialize here; requests are single-outstanding and

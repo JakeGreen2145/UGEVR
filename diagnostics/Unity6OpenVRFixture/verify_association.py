@@ -73,28 +73,40 @@ def replay(root, pins):
     present = record("present.json")
     _mapping(record("binding.json"), scored, pins.get("submit.json"), pins["present.json"])
     geometry = verify(root, pins.get("capture.json"), pins.get("reference.json"), scored["submitSha256"],
-                      pins["present.json"], require_hud=True)
+                      pins["present.json"], require_hud=True, eye_root=root / "mirrors")
     if ({k: geometry[k] for k in scored["scene"]} != scored["scene"]
             or {k: present["observer"][k] for k in scored["observer"]} != scored["observer"]):
         raise ValueError("scored Scene/observer identity differs from supervisor")
 
-    # The first four consecutive submissions are sufficient to exceed the
-    # investigated ring depth. Require each original successful Submit receipt.
     key = geometry["key"]
-    for step in range(1, 5):
-        name = f"sentinel-{step}.json"
-        _submit(record(name), scored["scene"], key["generation"], key["frame"] + step, key["revision"])
+    copy = record("queue-copy.json")
+    copy_numbers = {"leftTextureToken", "rightTextureToken", "leftFence", "rightFence"}
+    copy_binding = {k: key[k] for k in ("generation", "frame", "revision")} | scored["scene"]
+    if (type(copy) is not dict or set(copy) != {*copy_binding, *copy_numbers, "adapterLuid", "submitSha256"}
+            or any(type(copy[k]) is not int or copy[k] != v for k, v in copy_binding.items())
+            or copy["adapterLuid"] != scored["adapterLuid"] or copy["submitSha256"] != scored["submitSha256"]
+            or any(type(copy[k]) is not int or not 0 < copy[k] < 2**64 - 1 for k in copy_numbers)
+            or copy["leftTextureToken"] == copy["rightTextureToken"] or copy["leftFence"] >= copy["rightFence"]):
+        raise ValueError("original scored queue copy evidence is missing or disagrees")
     sentinel = record("sentinel-present.json")
-    _mapping(record("sentinel-binding.json"), later, pins["sentinel-4.json"], pins["sentinel-present.json"])
     if (type(sentinel) is not dict or set(sentinel) != {"key", "pid", "processCreated", "submitSha256", "observer"}
             or not _key(sentinel["key"]) or not process({k: sentinel[k] for k in scored["scene"]})
             or any(sentinel[k] != scored["scene"][k] for k in scored["scene"])
-            or sentinel["submitSha256"] != pins["sentinel-4.json"]
             or sentinel["key"]["generation"] != key["generation"]
             or sentinel["key"]["revision"] != key["revision"]
-            or sentinel["key"]["frame"] != key["frame"] + 4
+            or sentinel["key"]["frame"] < key["frame"] + 4
             or sentinel["key"]["present"] <= key["present"]):
-        raise ValueError("sentinel did not advance to the fourth submitted frame")
+        raise ValueError("sentinel did not advance at least four submitted frames")
+    # Each original successful pair must be present through the observed
+    # sentinel. _key bounds the submitted frame number to 250.
+    advance = sentinel["key"]["frame"] - key["frame"]
+    for step in range(1, advance + 1):
+        name = f"sentinel-{step}.json"
+        _submit(record(name), scored["scene"], key["generation"], key["frame"] + step, key["revision"])
+    sentinel_digest = pins[f"sentinel-{advance}.json"]
+    if sentinel["submitSha256"] != sentinel_digest:
+        raise ValueError("sentinel observation does not match its submitted frame")
+    _mapping(record("sentinel-binding.json"), later, sentinel_digest, pins["sentinel-present.json"])
     observer = sentinel["observer"]
     _observer(observer, sentinel["key"], scored["scene"]["pid"])
     if ({k: observer[k] for k in scored["observer"]} != scored["observer"]
@@ -109,7 +121,7 @@ def replay(root, pins):
             or type(terminal["compositorExit"]) is not int or terminal["compositorExit"] != 0
             or terminal["sentinelPresentSha256"] != pins["sentinel-present.json"]):
         raise ValueError("sentinel lacks original clean runtime disposition")
-    return dict(associationReplayPassed=True, sentinelReplayPassed=True, scoredPresent=key["present"],
+    return dict(associationReplayPassed=True, sentinelReplayPassed=True, queueCopyReplayPassed=True, scoredPresent=key["present"],
                 sentinelPresent=sentinel["key"]["present"], independentAssociation=False, consumerRetired=False,
                 appQueueCopyRetired=False, compositorRingOverwrittenAndMirrored=False, matrixQualified=False,
                 compositorResourceReleaseFence="notSupportedByStockOpenVR")
@@ -121,6 +133,6 @@ if __name__ == "__main__":
     parser.add_argument("pins", type=Path, help="Independently supplied receipt digests")
     args = parser.parse_args()
     try:
-        print(json.dumps(replay(args.root, json.loads(file_bytes(args.pins, 4096), object_pairs_hook=_fields))))
+        print(json.dumps(replay(args.root, json.loads(file_bytes(args.pins, 32768), object_pairs_hook=_fields))))
     except (OSError, ValueError) as error:
         parser.error(str(error))

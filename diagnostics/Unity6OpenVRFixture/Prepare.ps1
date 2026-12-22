@@ -3,10 +3,12 @@ param(
     [Parameter(Mandatory)][string]$Root,
     [switch]$Geometry,
     [switch]$Scene,
+    [switch]$OfflineHandoff,
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\6000.0.64f1\Editor\Unity.exe'
 )
 $ErrorActionPreference = 'Stop'
 if ($Scene -and !$Geometry) { throw 'Scene requires the geometry producer' }
+if ($OfflineHandoff -and !$Scene) { throw 'Offline handoff requires the Scene fixture' }
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $rootPath = [IO.Path]::GetFullPath($Root)
 if ($rootPath -notmatch '^X:\\' -or (Test-Path -LiteralPath $rootPath)) { throw 'Choose a fresh X: project root' }
@@ -62,6 +64,10 @@ try {
     & $tools.Compiler @defines /nologo /EHsc /std:c++17 /W4 /WX /O2 /MT "/I$api" /LD /FeUgevrUnityD3D12.dll @sources /link /Brepro @sceneLibraries
     if ($LASTEXITCODE) { throw 'Native fixture build failed' }
     Copy-Item -LiteralPath 'UgevrUnityD3D12.dll' -Destination "$rootPath\Assets\Plugins\x86_64"
+    if ($OfflineHandoff) {
+        & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MT /FeObserverHandoff.exe "$PSScriptRoot\ObserverHandoff.cpp" /link /Brepro
+        if ($LASTEXITCODE) { throw 'Offline observer build failed' }
+    }
 } finally {
     $env:INCLUDE, $env:LIB = $oldInclude, $oldLib
     Pop-Location
@@ -75,9 +81,16 @@ foreach ($folder in 'Assets','Packages','ProjectSettings') {
 }
 $modes = @('allocation-only', $(if ($Geometry) { 'geometry-readback-only' } else { 'pattern-readback-only' }))
 if ($Scene) { $modes += 'single-scene-geometry' }
-[ordered]@{
+$manifest = [ordered]@{
     editor = $editorFile.FullName; editorSha256 = $editorHash; headers = $headers
     project = $project.FullName; inputs = $inputs; compiler = $tools.Compiler
     compilerSha256 = (Get-FileHash -LiteralPath $tools.Compiler).Hash
     executeMethod = 'BuildFixture.Build'; runtimeAuthorized = $false; modes = $modes
-} | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 "$rootPath\build-inputs.json"
+}
+if ($OfflineHandoff) {
+    $manifest.offlineObserver = [ordered]@{
+        path = "$native\ObserverHandoff.exe"
+        sha256 = (Get-FileHash -LiteralPath "$native\ObserverHandoff.exe").Hash.ToLowerInvariant()
+    }
+}
+$manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 "$rootPath\build-inputs.json"

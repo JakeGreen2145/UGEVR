@@ -14,7 +14,8 @@ int wmain(int argc, wchar_t** argv) {
     const auto pace = reinterpret_cast<int (*)()>(GetProcAddress(fixture, "UgevrScenePace"));
     const auto close = reinterpret_cast<int (*)()>(GetProcAddress(fixture, "UgevrSceneClose"));
     const auto park = reinterpret_cast<bool (*)(const void*, void*)>(GetProcAddress(fixture, "UgevrD3D12ParkWarmup"));
-    if (!open || !authenticated || !current || !pace || !close || !park) return 3;
+    const auto queueCopy = reinterpret_cast<bool (*)(const void*, void*)>(GetProcAddress(fixture, "UgevrD3D12SceneQueueCopy"));
+    if (!open || !authenticated || !current || !pace || !close || !park || !queueCopy) return 3;
     std::array<char, 65> nonce{};
     nonce.fill('a');
     nonce.back() = 0;
@@ -22,6 +23,9 @@ int wmain(int argc, wchar_t** argv) {
     if (authenticated(wrong, nonce.data(), 64, 123) || authenticated(wrong, nullptr, 65, 123) ||
         authenticated(wrong, nonce.data(), 65, 0) || authenticated(wrong, nonce.data(), 65, 123)) return 6;
     const unsigned long long warmup[] = {1, 16, 1};
+    const unsigned long long scored[] = {1, 65, 1};
+    unsigned long long queueEvidence[5]{};
+    if (queueCopy(nullptr, queueEvidence) || queueCopy(scored, nullptr) || queueCopy(scored, queueEvidence)) return 7;
     if (park(nullptr, nullptr) || park(warmup, reinterpret_cast<void*>(1))) return 5;
     if (open(nullptr) || open(L"X:\\wrong\\openvr_api.dll") || current() || pace() || close() ||
         GetModuleHandleW(L"openvr_api.dll") || GetModuleHandleW(L"vrclient_x64.dll")) return 4;

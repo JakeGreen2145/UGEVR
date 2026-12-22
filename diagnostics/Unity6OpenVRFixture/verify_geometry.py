@@ -90,9 +90,10 @@ def _verify_tags(image, width, height, key, eye):
             raise ValueError("wrong in-image frame or eye tag: " + eye)
 
 
-def verify(root, capture_sha256, reference_sha256, submit_sha256, present_sha256, *, require_hud=False):
+def verify(root, capture_sha256, reference_sha256, submit_sha256, present_sha256, *, require_hud=False, eye_root=None):
     """Check geometry only. Reference projections need an independent producer."""
     root = Path(root)
+    eye_root = root if eye_root is None else Path(eye_root)
     capture = json.loads(_read(root / "capture.json", capture_sha256, 4096), object_pairs_hook=_fields)
     reference = json.loads(_read(root / "reference.json", reference_sha256, 4096), object_pairs_hook=_fields)
     submit = json.loads(_read(root / "submit.json", submit_sha256, 4096), object_pairs_hook=_fields)
@@ -139,7 +140,7 @@ def verify(root, capture_sha256, reference_sha256, submit_sha256, present_sha256
     observed = {}
     for eye in ("left", "right"):
         count = width * height * 4
-        image = _read(root / (eye + ".rgba"), pins[eye], count)
+        image = _read(eye_root / (eye + ".rgba"), pins[eye], count)
         if len(image) != count:
             raise ValueError("incomplete eye geometry")
         _verify_tags(image, width, height, capture["key"], eye)

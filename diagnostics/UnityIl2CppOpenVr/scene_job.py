@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 
 PROC_THREAD_ATTRIBUTE_JOB_LIST = 0x0002000D
+PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
 EXTENDED_STARTUPINFO_PRESENT = 0x00080000
 JOB_OBJECT_BASIC_ACCOUNTING_INFO = 1
 JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3
@@ -213,15 +214,16 @@ class Win32JobRunner:
         self._check(bool(self.IsProcessInJob(process_handle, job, c.byref(out))))
         return bool(out.value)
 
-    def launch(self, job: int, argv: list[str], cwd: Path) -> tuple[int, int]:
+    def launch(self, job: int, argv: list[str], cwd: Path, *, inherited: tuple[int, ...] = ()) -> tuple[int, int]:
         exe = str(Path(argv[0]).resolve())
         cmdline = subprocess.list2cmdline(argv)
 
         attr_size = c.c_size_t(0)
-        self.InitializeProcThreadAttributeList(None, 1, 0, c.byref(attr_size))
+        attributes = 2 if inherited else 1
+        self.InitializeProcThreadAttributeList(None, attributes, 0, c.byref(attr_size))
         attr_buf = c.create_string_buffer(attr_size.value)
         self._check(
-            bool(self.InitializeProcThreadAttributeList(attr_buf, 1, 0, c.byref(attr_size)))
+            bool(self.InitializeProcThreadAttributeList(attr_buf, attributes, 0, c.byref(attr_size)))
         )
         try:
             job_arr = (w.HANDLE * 1)(job)
@@ -238,6 +240,11 @@ class Win32JobRunner:
                     )
                 )
             )
+            if inherited:
+                handles = (w.HANDLE * len(inherited))(*inherited)
+                self._check(bool(self.UpdateProcThreadAttribute(
+                    attr_buf, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, c.sizeof(handles), None, None
+                )))
             si = StartupInfoEx()
             si.StartupInfo.cb = c.sizeof(StartupInfoEx)
             si.lpAttributeList = c.addressof(attr_buf)
@@ -250,7 +257,7 @@ class Win32JobRunner:
                         cmd_buf,
                         None,
                         None,
-                        False,
+                        bool(inherited),
                         EXTENDED_STARTUPINFO_PRESENT,
                         None,
                         str(cwd),

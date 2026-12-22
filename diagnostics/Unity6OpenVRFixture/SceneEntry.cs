@@ -44,6 +44,14 @@ internal sealed class SceneEntry
     static extern int UgevrSceneEnableExplicitTiming();
     [DllImport(Plugin, ExactSpelling = true)]
     static extern int UgevrSceneTimingReceipt(ulong frame, out int code);
+    [StructLayout(LayoutKind.Sequential)]
+    struct QueueCopy
+    {
+        internal ulong AdapterLuid, LeftTextureToken, RightTextureToken, LeftFence, RightFence;
+    }
+    [DllImport(Plugin, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    static extern bool UgevrD3D12SceneQueueCopy(ref Scheduler.Frame frame, out QueueCopy copy);
 
     [StructLayout(LayoutKind.Sequential)]
     struct InputStatus
@@ -104,6 +112,7 @@ internal sealed class SceneEntry
     static extern int UgevrSceneClose();
 
     readonly string output, nonce, moduleObservation;
+    string scoredSubmitSha256;
     string expectedModuleObservation;
     Stopwatch moduleDeadline;
     readonly Stopwatch deadline = Stopwatch.StartNew();
@@ -411,7 +420,20 @@ internal sealed class SceneEntry
                     presentation.Focus, presentation.Renderer, presentation.CanRender, presentation.Index,
                     presentation.Presents, presentation.Grid, presentation.Fade, ready ? 1 : 0));
             }
-            else scoredClock = Stopwatch.StartNew();
+            else
+            {
+                if (compound)
+                {
+                    Require(UgevrSceneIdentity(out uint pid, out ulong created) == 1, "scored submit identity refused");
+                    var original = System.Text.Encoding.ASCII.GetBytes(String.Format(CultureInfo.InvariantCulture,
+                        "{{\"key\":{{\"generation\":{0},\"frame\":{1},\"revision\":{2}}},\"pid\":{3}," +
+                        "\"processCreated\":{4},\"status\":\"Submitted\",\"left\":{5},\"right\":{6}}}\n",
+                        frame.Generation, frame.Number, frame.Revision, pid, created, outcome.Left, outcome.Right));
+                    WriteAudit("submit.json", original);
+                    scoredSubmitSha256 = Digest(original);
+                }
+                scoredClock = Stopwatch.StartNew();
+            }
         }
 
         if (frame.Number < ScoredFrame)
@@ -504,6 +526,14 @@ internal sealed class SceneEntry
             {
                 Write("left.rgba", left);
                 Write("right.rgba", pixels);
+                WriteAudit("capture.json", System.Text.Encoding.ASCII.GetBytes(String.Format(CultureInfo.InvariantCulture,
+                    "{{\"key\":{{\"generation\":{0},\"frame\":{1},\"revision\":{2},\"present\":{3}}}," +
+                    "\"pid\":{4},\"processCreated\":{5},\"width\":{6},\"height\":{7}," +
+                    "\"eyes\":{{\"left\":\"{8}\",\"right\":\"{9}\"}},\"formats\":{{\"left\":{10},\"right\":{11}}}," +
+                    "\"storage\":\"RGBA8\",\"afterCopies\":{12},\"afterRead\":{13}}}\n",
+                    frame.Generation, frame.Number, frame.Revision, receipt.Present, receipt.Pid, receipt.ProcessCreated,
+                    receipt.Width, receipt.Height, Digest(left), Digest(pixels), receipt.LeftFormat, receipt.RightFormat,
+                    receipt.AfterCopies, receipt.AfterRead)));
             }
             Write("scene.json", System.Text.Encoding.ASCII.GetBytes(String.Format(CultureInfo.InvariantCulture,
                 "{{\"generation\":{0},\"frame\":{1},\"revision\":{2},\"present\":{3},\"width\":{4},\"height\":{5}," +
@@ -513,6 +543,15 @@ internal sealed class SceneEntry
                 frame.Generation, frame.Number, frame.Revision, receipt.Present, receipt.Width, receipt.Height,
                 receipt.LeftFormat, receipt.RightFormat, receipt.Pid, receipt.ProcessCreated, receipt.PriorPresent,
                 receipt.AfterCopies, receipt.AfterRead, receipt.OpeningQpc, receipt.ClosingQpc, receipt.QpcFrequency)));
+            if (compound && UgevrD3D12SceneQueueCopy(ref frame, out QueueCopy copy))
+            {
+                WriteAudit("queue-copy.json", System.Text.Encoding.ASCII.GetBytes(String.Format(CultureInfo.InvariantCulture,
+                    "{{\"generation\":{0},\"frame\":{1},\"revision\":{2},\"pid\":{3},\"processCreated\":{4}," +
+                    "\"adapterLuid\":\"{5:x16}\",\"leftTextureToken\":{6},\"rightTextureToken\":{7}," +
+                    "\"leftFence\":{8},\"rightFence\":{9},\"submitSha256\":\"{10}\"}}\n",
+                    frame.Generation, frame.Number, frame.Revision, receipt.Pid, receipt.ProcessCreated, copy.AdapterLuid,
+                    copy.LeftTextureToken, copy.RightTextureToken, copy.LeftFence, copy.RightFence, scoredSubmitSha256)));
+            }
         }
         Require(UgevrSceneClose() == 1, "Scene shutdown held");
         if (compound && result == 1) WriteMetrics();
@@ -532,5 +571,18 @@ internal sealed class SceneEntry
     {
         using (var stream = new FileStream(Path.Combine(output, name), FileMode.CreateNew, FileAccess.Write, FileShare.None))
             stream.Write(bytes, 0, bytes.Length);
+    }
+
+    void WriteAudit(string name, byte[] bytes)
+    {
+        using (var stream = new FileStream(Path.Combine(Path.GetDirectoryName(output), name),
+            FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            stream.Write(bytes, 0, bytes.Length);
+    }
+
+    static string Digest(byte[] bytes)
+    {
+        using (var hash = SHA256.Create())
+            return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
     }
 }
