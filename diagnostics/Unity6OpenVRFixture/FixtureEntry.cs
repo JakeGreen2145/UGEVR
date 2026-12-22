@@ -7,49 +7,58 @@ using UnityEngine.Rendering;
 using Ugevr;
 using Scheduler = Ugevr.UnityD3D12Scheduler;
 
+internal enum FixturePipeline { BuiltIn, URP, HDRP }
+
 public sealed class FixtureEntry : MonoBehaviour
 {
     [SerializeField] bool builtForIl2Cpp;
     public void ConfigureBackend(bool il2cpp) { builtForIl2Cpp = il2cpp; }
 
     public const string UrpAssetName = "OpenVRUniversalPipeline";
-    const string UrpType = "UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset";
-    const string UrpAssembly = "Unity.RenderPipelines.Universal.Runtime";
-    [SerializeField] RenderPipelineAsset authoredUrp;
-    [SerializeField] Camera urpCamera;
-    RenderPipeline lastUrpInstance;
-    int lastUrpFrame;
+    public const string HdrpAssetName = "OpenVRHighDefinitionPipeline";
+    [SerializeField] FixturePipeline authoredPipeline;
+    [SerializeField] RenderPipelineAsset authoredAsset;
+    [SerializeField] Camera fixtureCamera;
+    RenderPipeline lastPipelineInstance;
+    int lastCameraFrame;
 
-    public void ConfigureUrp(RenderPipelineAsset asset, Camera camera)
+    public void ConfigurePipeline(RenderPipelineAsset asset, Camera camera, bool hdrp)
     {
-        authoredUrp = asset;
-        urpCamera = camera;
+        authoredPipeline = hdrp ? FixturePipeline.HDRP : FixturePipeline.URP;
+        authoredAsset = asset;
+        fixtureCamera = camera;
     }
 
-    bool UrpCurrent() => authoredUrp && urpCamera && urpCamera.isActiveAndEnabled &&
-        authoredUrp.name == UrpAssetName && authoredUrp.GetType().FullName == UrpType &&
-        authoredUrp.GetType().Assembly.GetName().Name == UrpAssembly &&
-        GraphicsSettings.defaultRenderPipeline == authoredUrp && GraphicsSettings.currentRenderPipeline == authoredUrp;
+    string PipelineType => authoredPipeline == FixturePipeline.HDRP
+        ? "UnityEngine.Rendering.HighDefinition.HDRenderPipeline"
+        : "UnityEngine.Rendering.Universal.UniversalRenderPipeline";
+    string PipelineAssembly => authoredPipeline == FixturePipeline.HDRP
+        ? "Unity.RenderPipelines.HighDefinition.Runtime" : "Unity.RenderPipelines.Universal.Runtime";
+    string PipelineAssetName => authoredPipeline == FixturePipeline.HDRP ? HdrpAssetName : UrpAssetName;
 
-    void UrpRendered(ScriptableRenderContext context, Camera camera)
+    bool PipelineCurrent() => authoredAsset && fixtureCamera && fixtureCamera.isActiveAndEnabled &&
+        authoredAsset.name == PipelineAssetName && authoredAsset.GetType().FullName == PipelineType + "Asset" &&
+        authoredAsset.GetType().Assembly.GetName().Name == PipelineAssembly &&
+        GraphicsSettings.defaultRenderPipeline == authoredAsset && GraphicsSettings.currentRenderPipeline == authoredAsset;
+
+    void CameraRendered(ScriptableRenderContext context, Camera camera)
     {
-        if (camera != urpCamera) return;
+        if (camera != fixtureCamera) return;
         var pipeline = RenderPipelineManager.currentPipeline;
-        bool matches = UrpCurrent() && pipeline != null &&
-            pipeline.GetType().FullName == "UnityEngine.Rendering.Universal.UniversalRenderPipeline" &&
-            pipeline.GetType().Assembly == authoredUrp.GetType().Assembly;
-        lastUrpInstance = matches ? pipeline : null;
-        lastUrpFrame = matches ? Time.frameCount : 0;
+        bool matches = PipelineCurrent() && pipeline != null &&
+            pipeline.GetType().FullName == PipelineType && pipeline.GetType().Assembly == authoredAsset.GetType().Assembly;
+        lastPipelineInstance = matches ? pipeline : null;
+        lastCameraFrame = matches ? Time.frameCount : 0;
     }
 
-    int UrpFrame()
+    int CameraFrame()
     {
-        if (!UrpCurrent()) throw new InvalidOperationException("Authored URP asset or camera changed");
-        return UrpCameraObservation.Sample(lastUrpInstance, lastUrpFrame,
+        if (!PipelineCurrent()) throw new InvalidOperationException("Authored " + authoredPipeline + " asset or camera changed");
+        return SrpCameraObservation.Sample(lastPipelineInstance, lastCameraFrame,
             RenderPipelineManager.currentPipeline, Time.frameCount);
     }
 
-    void OnDestroy() { RenderPipelineManager.endCameraRendering -= UrpRendered; }
+    void OnDestroy() { RenderPipelineManager.endCameraRendering -= CameraRendered; }
 
     bool finished, pattern;
     Stopwatch deadline;
@@ -68,7 +77,9 @@ public sealed class FixtureEntry : MonoBehaviour
             pattern = Array.IndexOf(args, "-ugevr-d3d12-pattern") >= 0;
             bool allocation = Array.IndexOf(args, "-ugevr-d3d12-allocate") >= 0;
             bool openVrScene = Array.IndexOf(args, "-ugevr-d3d12-openvr-scene") >= 0;
-            bool urp = Environment.GetEnvironmentVariable("UGEVR_D3D12_FIXTURE_PIPELINE") == "URP";
+            string requestedPipeline = Environment.GetEnvironmentVariable("UGEVR_D3D12_FIXTURE_PIPELINE") ?? "Built-in";
+            string expectedPipeline = authoredPipeline == FixturePipeline.BuiltIn ? "Built-in" : authoredPipeline.ToString();
+            bool srp = authoredPipeline == FixturePipeline.URP || authoredPipeline == FixturePipeline.HDRP;
 #if !UGEVR_FIXTURE_SCENE
             if (openVrScene) throw new InvalidOperationException("Scene fixture was not built");
 #endif
@@ -82,14 +93,16 @@ public sealed class FixtureEntry : MonoBehaviour
                 throw new InvalidOperationException("Unexpected Unity version: " + Application.unityVersion);
             if (Application.isEditor || IntPtr.Size != 8 || Application.platform != RuntimePlatform.WindowsPlayer)
                 throw new InvalidOperationException("Expected a Win64 player");
-            if (urp ? !openVrScene || !UrpCurrent() : authoredUrp || GraphicsSettings.currentRenderPipeline != null)
-                throw new InvalidOperationException(urp ? "Expected the authored URP asset and camera" : "Expected Built-in rendering");
+            if (requestedPipeline != expectedPipeline)
+                throw new InvalidOperationException("Expected the sealed " + expectedPipeline + " route");
+            if (srp ? !openVrScene || !PipelineCurrent() : authoredAsset || GraphicsSettings.currentRenderPipeline != null)
+                throw new InvalidOperationException("Expected the authored " + expectedPipeline + " rendering fixture");
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12)
                 throw new InvalidOperationException("Unexpected graphics device: " + SystemInfo.graphicsDeviceType);
             FixtureBackend.Verify(builtForIl2Cpp);
 #if UGEVR_FIXTURE_SCENE
-            if (openVrScene) scene = new SceneEntry(args, urp ? (Func<int>)UrpFrame : null);
-            if (urp) RenderPipelineManager.endCameraRendering += UrpRendered;
+            if (openVrScene) scene = new SceneEntry(args, authoredPipeline, srp ? (Func<int>)CameraFrame : null);
+            if (srp) RenderPipelineManager.endCameraRendering += CameraRendered;
 #endif
             if (pattern) evidence = Output(args);
             UnityD3D12OpenVRFixtureHost.EnrollIssuer();

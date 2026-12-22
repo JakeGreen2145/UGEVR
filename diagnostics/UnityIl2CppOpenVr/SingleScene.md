@@ -105,12 +105,34 @@ and add `--require-il2cpp` for the AOT player. The original camera receipt
 joins the Scene PID and creation time and both submit digests. A missing
 or stale camera receipt cannot qualify a URP route.
 
+## Prepare the Mono or IL2CPP HDRP D3D12 fixture
+
+Use `-HdrpPackageRoot <local-X-package-root>` in place of `-UrpPackageRoot`.
+The same six local dependencies are combined with the editor's built-in
+HDRP, HDRP Config, Core, Shader Graph, and Visual Effect Graph at 17.0.4.
+Use `BuildFixture.BuildHdrp` for Mono, or stage with `-Il2Cpp` and use
+`BuildFixture.BuildIl2CppHdrp` for IL2CPP. Both use the Null Win64 batch
+editor and author `OpenVRHighDefinitionPipeline` in Linear color space.
+Retain the original stage, package lock, editor log, and natural Job receipt.
+
+Use `mono-d3d12-hdrp` or `il2cpp-d3d12-hdrp` in the activation. The Scene
+samples only the authored camera's end-render callback from the current
+HDRP instance at the scored and final sentinel submits. The native fixture
+still produces the test textures. The callback witnesses the HDRP context.
+
+Use `--live-replay --require-hdrp` and also `--require-il2cpp` for the AOT
+Player. The supervisor binds the exact HDRP profile and `hdrp-pipeline.json`
+in its live custody receipt. Replay checks the backend, asset, ordered
+camera frames, Scene identity, and both submit digests in addition to the
+existing independent association, HUD, and retirement checks. Stock
+OpenVR still reports `consumerRetired=false`.
+
 To check camera observation handling offline in Windows PowerShell:
 
 ```powershell
 $fixture = 'diagnostics/Unity6OpenVRFixture'
-Add-Type -Path @("$fixture/UrpCameraObservation.cs", "$fixture/TestUrpCameraObservation.cs")
-[TestUrpCameraObservation]::Run()
+Add-Type -Path @("$fixture/SrpCameraObservation.cs", "$fixture/TestSrpCameraObservation.cs")
+[TestSrpCameraObservation]::Run()
 ```
 
 ## Capture custody

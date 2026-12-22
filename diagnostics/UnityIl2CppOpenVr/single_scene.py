@@ -517,7 +517,7 @@ def execute(packet, runtime, scope, out, player, package, originals, scene, expe
                   VR_LOG_PATH=packet["logDirectory"], VR_OVERRIDE=str(runtime),
                   STEAMVR_DISABLE_THREAD_WATCHDOGS="1", UGEVR_OPENVR_FIXTURE_SCOPE=str(scope),
                   UGEVR_OPENVR_FIXTURE_RUNTIME=str(runtime), UGEVR_OPENVR_FIXTURE_NONCE=nonce)
-    values["UGEVR_D3D12_FIXTURE_PIPELINE"] = "URP" if scene["profile"] in URP_D3D12_PROFILES else "Built-in"
+    values["UGEVR_D3D12_FIXTURE_PIPELINE"] = SRP_PROFILES.get(scene["profile"], "Built-in")
     out.mkdir()
     for name, (path, digest) in originals.items():
         target = out / name
@@ -667,12 +667,16 @@ def execute(packet, runtime, scope, out, player, package, originals, scene, expe
                 nonce=nonce, appKey=app_key, player=observed, finalInventory=complete,
                 originalSteamUntouched=None))
             if broker_nonce is not None:
-                write_json(out / "association-live.json", dict(
+                proof = dict(
                     brokerNonceSha256=hashlib.sha256(bytes.fromhex(broker_nonce)).hexdigest(),
                     observer=identities["observer"], broker=identities["broker"],
                     observerExeSha256=scene["association"]["sha256"], playerJob=file_sha(out / "player-job.json"),
                     runtimeJob=file_sha(out / "runtime-job.json"), runtimeAfter=file_sha(out / "runtime-after.json"),
-                    observerModules=file_sha(out / "observer-module-observations.json")))
+                    observerModules=file_sha(out / "observer-module-observations.json"))
+                pipeline = SRP_PROFILES.get(scene["profile"])
+                if pipeline == "HDRP":
+                    proof.update(sceneProfile=scene["profile"], pipelineReceipt=file_sha(out / "hdrp-pipeline.json"))
+                write_json(out / "association-live.json", proof)
                 evidence = (
                     "submit.json", "capture.json", "reference.json", "queue-copy.json", "association-handoff.json",
                     "binding.json", "present.json", "native-observer.bin", "sentinel-association-handoff.json",
@@ -683,8 +687,8 @@ def execute(packet, runtime, scope, out, player, package, originals, scene, expe
                 )
                 if scene["profile"] in IL2CPP_D3D12_PROFILES:
                     evidence += ("package.json",)
-                if scene["profile"] in URP_D3D12_PROFILES:
-                    evidence += ("urp-pipeline.json",)
+                if pipeline is not None:
+                    evidence += (f"{pipeline.lower()}-pipeline.json",)
                 write_json(out / "association-replay-inputs.json", {name: file_sha(out / name) for name in evidence})
         except PlayerRefusedAfterDrain:
             raise
@@ -703,12 +707,16 @@ def execute(packet, runtime, scope, out, player, package, originals, scene, expe
 D3D12_SCENE = ("D3D12OpenVRFixture.exe", "-force-d3d12", "-ugevr-d3d12-openvr-scene",
                "D3D12OpenVRFixture_Data/Plugins/x86_64/UgevrUnityD3D12.dll")
 URP_D3D12_PROFILES = {"mono-d3d12-urp", "il2cpp-d3d12-urp"}
-IL2CPP_D3D12_PROFILES = {"il2cpp-d3d12", "il2cpp-d3d12-urp"}
-D3D12_SCENE_PROFILES = {"mono-d3d12", *IL2CPP_D3D12_PROFILES, *URP_D3D12_PROFILES}
+SRP_PROFILES = {**dict.fromkeys(URP_D3D12_PROFILES, "URP"),
+                "mono-d3d12-hdrp": "HDRP", "il2cpp-d3d12-hdrp": "HDRP"}
+IL2CPP_D3D12_PROFILES = {"il2cpp-d3d12", "il2cpp-d3d12-urp", "il2cpp-d3d12-hdrp"}
+D3D12_SCENE_PROFILES = {"mono-d3d12", *IL2CPP_D3D12_PROFILES, *SRP_PROFILES}
 D3D12_BUILD_METHODS = {
     "il2cpp-d3d12": "BuildFixture.BuildIl2Cpp",
     "mono-d3d12-urp": "BuildFixture.BuildUrp",
     "il2cpp-d3d12-urp": "BuildFixture.BuildIl2CppUrp",
+    "mono-d3d12-hdrp": "BuildFixture.BuildHdrp",
+    "il2cpp-d3d12-hdrp": "BuildFixture.BuildIl2CppHdrp",
 }
 SCENE_PROFILES = {
     "il2cpp-d3d11": ("Il2CppOpenVr.exe", "-force-d3d11", "-ugevr-il2cpp-openvr",
@@ -778,8 +786,8 @@ def validate_scene(packet, runtime, launch, player, out, manifest):
     elif profile in D3D12_SCENE_PROFILES:
         require(not any(Path(name).name.casefold() == "gameassembly.dll" for name in manifest),
                 "An IL2CPP player cannot use the Mono Scene profile")
-    if profile in URP_D3D12_PROFILES:
-        require("association" in launch, "URP D3D12 requires independent association")
+    if profile in SRP_PROFILES:
+        require("association" in launch, f"{SRP_PROFILES[profile]} D3D12 requires independent association")
     for path, digest in expected.values():
         require(file_sha(path) == digest, f"Approved Scene module changed: {path}")
     scene = dict(profile=profile, nonce=nonce, appKey=app_key, playerArgv=argv)
@@ -799,8 +807,8 @@ def validate_scene(packet, runtime, launch, player, out, manifest):
             backend = "IL2CPP" if profile in IL2CPP_D3D12_PROFILES else "Mono"
             require(inputs.get("scriptingBackend") == backend and
                     inputs.get("executeMethod") == D3D12_BUILD_METHODS[profile],
-                    "Scene requires the explicit AOT stage or URP stage and build method")
-        expected_pipeline = "URP" if profile in URP_D3D12_PROFILES else "Built-in"
+                    "Scene requires the explicit AOT stage or SRP stage and build method")
+        expected_pipeline = SRP_PROFILES.get(profile, "Built-in")
         require(inputs.get("pipeline", "Built-in") == expected_pipeline, "Scene stage pipeline changed")
         projection = read_pin(exact_x(association["projection"]), association["projectionSha256"])
         require(type(projection) is dict and set(projection) == {"width", "height", "formats", "projected"},

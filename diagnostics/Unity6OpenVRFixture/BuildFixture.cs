@@ -21,12 +21,14 @@ public static class BuildFixture
 
     public static void BuildUrp() { BuildPlayer(false, true); }
     public static void BuildIl2CppUrp() { BuildPlayer(true, true); }
+    public static void BuildHdrp() { BuildPlayer(false, false, true); }
+    public static void BuildIl2CppHdrp() { BuildPlayer(true, false, true); }
 
-    static void BuildPlayer(bool il2cpp, bool urp)
+    static void BuildPlayer(bool il2cpp, bool urp, bool hdrp = false)
     {
         const BuildTarget target = BuildTarget.StandaloneWindows64;
         if (Application.unityVersion != "6000.0.64f1") throw new Exception("Unexpected editor");
-        if ((il2cpp || urp) && (!Application.isBatchMode || SystemInfo.graphicsDeviceType != GraphicsDeviceType.Null ||
+        if ((il2cpp || urp || hdrp) && (!Application.isBatchMode || SystemInfo.graphicsDeviceType != GraphicsDeviceType.Null ||
                       EditorUserBuildSettings.activeBuildTarget != target))
             throw new InvalidOperationException("Expected a Win64 build in a Null batch editor");
         PlayerSettings.productName = "UGEVR D3D12 OpenVR Fixture";
@@ -38,7 +40,8 @@ public static class BuildFixture
         PlayerSettings.SetGraphicsAPIs(target, new[] { GraphicsDeviceType.Direct3D12 });
         if (GraphicsSettings.defaultRenderPipeline != null || QualitySettings.renderPipeline != null)
             throw new Exception("Expected an empty fixture project");
-        var pipeline = urp ? CreateUrp() : null;
+        if (hdrp) PlayerSettings.colorSpace = ColorSpace.Linear;
+        var pipeline = hdrp ? CreateHdrp() : urp ? CreateUrp() : null;
         var plugin = (PluginImporter)AssetImporter.GetAtPath("Assets/Plugins/x86_64/UgevrUnityD3D12.dll");
         plugin.SetCompatibleWithAnyPlatform(false);
         plugin.SetCompatibleWithEditor(false);
@@ -51,9 +54,9 @@ public static class BuildFixture
         fixture.ConfigureBackend(il2cpp);
         if (pipeline)
         {
-            var camera = new GameObject("OpenVR URP fixture camera").AddComponent<Camera>();
+            var camera = new GameObject(hdrp ? "OpenVR HDRP fixture camera" : "OpenVR URP fixture camera").AddComponent<Camera>();
             camera.cullingMask = 0;
-            fixture.ConfigureUrp(pipeline, camera);
+            fixture.ConfigurePipeline(pipeline, camera, hdrp);
         }
         const string scenePath = "Assets/Fixture.unity";
         if (!EditorSceneManager.SaveScene(scene, scenePath)) throw new Exception("Scene save failed");
@@ -62,8 +65,10 @@ public static class BuildFixture
         if (result.summary.result != BuildResult.Succeeded) throw new Exception("Fixture build failed");
         if (PlayerSettings.GetScriptingBackend(NamedBuildTarget.Standalone) != backend)
             throw new InvalidOperationException("Fixture scripting backend changed during build");
-        if (urp && (GraphicsSettings.defaultRenderPipeline != pipeline || QualitySettings.renderPipeline != pipeline))
-            throw new InvalidOperationException("Authored URP asset changed during build");
+        if (pipeline && (GraphicsSettings.defaultRenderPipeline != pipeline || QualitySettings.renderPipeline != pipeline))
+            throw new InvalidOperationException("Authored render pipeline asset changed during build");
+        if (hdrp && PlayerSettings.colorSpace != ColorSpace.Linear)
+            throw new InvalidOperationException("HDRP color space changed during build");
     }
 
     static RenderPipelineAsset CreateUrp()
@@ -81,14 +86,33 @@ public static class BuildFixture
             new[] { Resolve("ScriptableRendererData") }, null);
         var pipeline = create?.Invoke(null, new object[] { renderer }) as RenderPipelineAsset;
         if (!pipeline) throw new InvalidOperationException("Could not create the authored URP asset");
-        pipeline.name = FixtureEntry.UrpAssetName;
-        AssetDatabase.CreateAsset(pipeline, "Assets/" + FixtureEntry.UrpAssetName + ".asset");
+        return InstallPipeline(pipeline, FixtureEntry.UrpAssetName, Resolve("UniversalRenderPipelineGlobalSettings"));
+    }
+
+    static RenderPipelineAsset CreateHdrp()
+    {
+        Type Resolve(string name) => Type.GetType("UnityEngine.Rendering.HighDefinition." + name +
+            ", Unity.RenderPipelines.HighDefinition.Runtime", throwOnError: true);
+        var assetType = Resolve("HDRenderPipelineAsset");
+        var package = UnityEditor.PackageManager.PackageInfo.FindForAssembly(assetType.Assembly);
+        if (package == null || package.name != "com.unity.render-pipelines.high-definition" || package.version != "17.0.4" ||
+            package.source != UnityEditor.PackageManager.PackageSource.BuiltIn)
+            throw new InvalidOperationException("Expected the editor's built-in HDRP 17.0.4");
+        var pipeline = ScriptableObject.CreateInstance(assetType) as RenderPipelineAsset;
+        if (!pipeline) throw new InvalidOperationException("Could not create the authored HDRP asset");
+        return InstallPipeline(pipeline, FixtureEntry.HdrpAssetName, Resolve("HDRenderPipelineGlobalSettings"));
+    }
+
+    static RenderPipelineAsset InstallPipeline(RenderPipelineAsset pipeline, string assetName, Type globalSettings)
+    {
+        pipeline.name = assetName;
+        AssetDatabase.CreateAsset(pipeline, "Assets/" + assetName + ".asset");
         GraphicsSettings.defaultRenderPipeline = pipeline;
         QualitySettings.renderPipeline = pipeline;
-        var ensure = Resolve("UniversalRenderPipelineGlobalSettings").GetMethod("Ensure",
+        var ensure = globalSettings.GetMethod("Ensure",
             BindingFlags.Static | BindingFlags.NonPublic, null, new[] { typeof(bool) }, null);
         if (!(ensure?.Invoke(null, new object[] { true }) is UnityEngine.Object settings) || !settings)
-            throw new InvalidOperationException("Missing authored URP global settings");
+            throw new InvalidOperationException("Missing authored render pipeline global settings");
         AssetDatabase.SaveAssets();
         return pipeline;
     }
