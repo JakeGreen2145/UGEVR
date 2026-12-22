@@ -23,18 +23,22 @@ namespace Ugevr
     {
         readonly Thread issuer = Thread.CurrentThread;
         readonly Camera source;
+        readonly Transform sourceTransform;
         readonly Func<bool> stillOwned;
         readonly IV5StereoTransport transport;
+        readonly IV5StereoPacing pacing;
         readonly RenderTexture[] targets;
         readonly IntPtr[] pointers;
         readonly RigidPose[] eyePoses = new RigidPose[2];
         readonly Camera.CameraCallback observeCallback;
+        readonly CameraCurrentScope currentScope = new CameraCurrentScope(null, false);
         readonly TrackingOrigin origin;
         readonly double scale;
         readonly ulong revision;
         readonly int width, height;
         readonly bool resolve4x;
         Camera eye;
+        Transform eyeTransform;
         Prediction frame;
         bool busy, pending, stopping, stopped;
         RenderTexture observeTarget;
@@ -54,9 +58,11 @@ namespace Ugevr
                 dispatch == null || !(unitsPerMeter > 0) || Double.IsInfinity(unitsPerMeter))
                 throw new ArgumentException("Invalid stereo binding");
             source = desktop;
+            sourceTransform = desktop.transform;
             this.resolve4x = resolve4x;
             stillOwned = ownership;
             transport = dispatch;
+            pacing = dispatch as IV5StereoPacing;
             targets = new[] { left, right };
             pointers = new[] { left.GetNativeTexturePtr(), right.GetNativeTexturePtr() };
             observeCallback = ObserveEye;
@@ -131,7 +137,6 @@ namespace Ugevr
                 }
                 CheckLease();
                 var next = transport.Predict(pointers[0], pointers[1], revision);
-                var pacing = transport as IV5StereoPacing;
                 if (pacing != null && pacing.AwaitingFrame) return false;
                 if (next.Id.Generation == 0 || next.Id.Number <= frame.Id.Number || next.Id.DisplayTime <= frame.Id.DisplayTime ||
                     (frame.Id.Generation != 0 && next.Id.Generation != frame.Id.Generation))
@@ -161,10 +166,20 @@ namespace Ugevr
                 ++observeCount;
         }
 
+        static bool Finite(float value) { return !Single.IsNaN(value) && !Single.IsInfinity(value); }
+
+        static bool IsFiniteMatrix(ref Matrix4x4 m)
+        {
+            return Finite(m.m00) && Finite(m.m01) && Finite(m.m02) && Finite(m.m03) &&
+                   Finite(m.m10) && Finite(m.m11) && Finite(m.m12) && Finite(m.m13) &&
+                   Finite(m.m20) && Finite(m.m21) && Finite(m.m22) && Finite(m.m23) &&
+                   Finite(m.m30) && Finite(m.m31) && Finite(m.m32) && Finite(m.m33);
+        }
+
         void Render(OpenXRStereo pair)
         {
-            var position = source.transform.position;
-            var rotation = source.transform.rotation;
+            var position = sourceTransform.position;
+            var rotation = sourceTransform.rotation;
             var anchor = new RigidPose(new Position(position.x, position.y, position.z),
                 new Orientation(rotation.x, rotation.y, rotation.z, rotation.w));
             if (!origin.Initialized) origin.Recenter("true", pair.Head);
@@ -176,6 +191,7 @@ namespace Ugevr
                 var obj = new GameObject("UGEVR predicted eye");
                 obj.hideFlags = HideFlags.HideAndDontSave;
                 eye = obj.AddComponent<Camera>();
+                eyeTransform = eye.transform;
                 eye.enabled = false;
             }
             var active = RenderTexture.active;
@@ -183,6 +199,8 @@ namespace Ugevr
             var desktopView = source.worldToCameraMatrix;
             var near = source.nearClipPlane;
             var far = source.farClipPlane;
+            var leftFrustum = pair[0].Frustum(near, far);
+            var rightFrustum = pair[1].Frustum(near, far);
             try
             {
                 eye.CopyFrom(source);
@@ -192,19 +210,19 @@ namespace Ugevr
 #endif
                 eye.stereoTargetEye = StereoTargetEyeMask.None;
                 eye.rect = new Rect(0, 0, 1, 1);
-                var current = new CameraCurrentScope(source, true);
+                currentScope.Reset(source, true);
                 var host = CoordinatorHost;
                 var srpPair = (host != null && host.Active)
                     ? host.BeginPair(
                         Time.frameCount, source,
-                        poses[0], pair[0].Frustum(near, far),
-                        poses[1], pair[1].Frustum(near, far),
+                        poses[0], leftFrustum,
+                        poses[1], rightFrustum,
                         QualitySettings.shadowDistance, QualitySettings.shadowCascades, false)
                     : default(SrpCoordinatorRuntimeHost.PairLease);
-                using (current)
+                using (currentScope)
                 using (srpPair)
                 {
-                    current.AllowUiCamera(eye);
+                    currentScope.AllowUiCamera(eye);
                     for (int i = 0; i < 2; ++i)
                     {
                         CheckLease();
@@ -212,7 +230,7 @@ namespace Ugevr
                             throw new InvalidOperationException("Unexpected prediction extent");
                         var p = poses[i].Position;
                         var q = poses[i].Rotation;
-                        var b = pair[i].Frustum(near, far);
+                        var b = i == 0 ? leftFrustum : rightFrustum;
                         // D3D12 Mono captures Unity's raw RenderTexture, without
                         // the Y compensation normally applied when sampling it.
                         // Swap the full vertical bounds (including off-axis bias)
@@ -224,14 +242,13 @@ namespace Ugevr
                         var projection = Matrix4x4.Frustum((float)b.Left, (float)b.Right,
                             (float)b.Bottom, (float)b.Top, near, far);
 #endif
-                        for (int j = 0; j < 16; ++j)
-                            if (Single.IsNaN(projection[j]) || Single.IsInfinity(projection[j]))
-                                throw new InvalidOperationException("Nonfinite camera projection");
+                        if (!IsFiniteMatrix(ref projection))
+                            throw new InvalidOperationException("Nonfinite camera projection");
                         if (!(Math.Abs(p.X) <= Single.MaxValue && Math.Abs(p.Y) <= Single.MaxValue &&
                               Math.Abs(p.Z) <= Single.MaxValue)) throw new InvalidOperationException("Invalid eye position");
                         eye.targetTexture = targets[i];
-                        eye.transform.position = new Vector3((float)p.X, (float)p.Y, (float)p.Z);
-                        eye.transform.rotation = new Quaternion((float)q.X, (float)q.Y, (float)q.Z, (float)q.W);
+                        eyeTransform.position = new Vector3((float)p.X, (float)p.Y, (float)p.Z);
+                        eyeTransform.rotation = new Quaternion((float)q.X, (float)q.Y, (float)q.Z, (float)q.W);
                         eye.ResetWorldToCameraMatrix();
                         eye.projectionMatrix = projection;
                         eye.ResetCullingMatrix();
@@ -244,7 +261,7 @@ namespace Ugevr
                         bool priorWinding = GL.invertCulling;
                         observePriorWinding = priorWinding;
 #endif
-                        current.MarkRender(eye);
+                        currentScope.MarkRender(eye);
                         using (var srpEye = (srpPair.Active && host != null && host.Active)
                             ? host.BeginEye(i, eye, Time.frameCount, QualitySettings.shadowDistance, QualitySettings.shadowCascades, 0UL, QualitySettings.shadows != ShadowQuality.Disable, false)
                             : default(SrpCoordinatorRuntimeHost.EyeLease))
@@ -278,15 +295,16 @@ namespace Ugevr
 #endif
                         if (observeCount != 1 || !eye || eye.enabled || eye.targetTexture != targets[i] ||
                             !UnityValue.Same(eye.projectionMatrix, projection) || !UnityValue.Same(eye.worldToCameraMatrix, view) ||
-                            !UnityValue.Same(source.transform.position, position) || !UnityValue.Same(source.transform.rotation, rotation) ||
+                            !UnityValue.Same(sourceTransform.position, position) || !UnityValue.Same(sourceTransform.rotation, rotation) ||
                             !UnityValue.Same(source.projectionMatrix, desktopProjection) || !UnityValue.Same(source.worldToCameraMatrix, desktopView))
                             throw new InvalidOperationException("Camera changed during stereo render");
                     }
                 }
-                if (current.Conflict) throw new InvalidOperationException("Current camera restoration failed");
+                if (currentScope.Conflict) throw new InvalidOperationException("Current camera restoration failed");
             }
             finally
             {
+                currentScope.ReleaseReferences();
                 try { if (eye) { eye.enabled = false; eye.targetTexture = null; } }
                 finally { RenderTexture.active = active; }
             }
@@ -302,6 +320,8 @@ namespace Ugevr
                 stopping = stopped = true;
                 CoordinatorHost = null;
                 if (eye) UnityEngine.Object.Destroy(eye.gameObject);
+                eye = null;
+                eyeTransform = null;
             }
             finally { busy = false; }
         }
@@ -315,6 +335,8 @@ namespace Ugevr
                 stopping = true;
                 if (!transport.Stop()) return false;
                 if (eye) UnityEngine.Object.Destroy(eye.gameObject);
+                eye = null;
+                eyeTransform = null;
                 CoordinatorHost = null;
                 stopped = true;
                 return true;
