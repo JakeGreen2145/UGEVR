@@ -34,6 +34,8 @@ namespace Ugevr
         public readonly bool HasActiveShadowHandoff;
         public readonly long EyeTargetParityFailures;
         public readonly SrpEyeTargetParityIssue LastEyeTargetParityStatus;
+        public readonly long OverlayCamerasObserved;
+        public readonly long CameraStackOverflows;
         public readonly long RollbackCount;
         public readonly long FaultCount;
         public readonly long DispatchEventCount;
@@ -69,7 +71,9 @@ namespace Ugevr
             long cullHandoffsApplied = 0,
             bool hasActiveCullReuse = false,
             long eyeTargetParityFailures = 0,
-            SrpEyeTargetParityIssue lastEyeTargetParityStatus = SrpEyeTargetParityIssue.None)
+            SrpEyeTargetParityIssue lastEyeTargetParityStatus = SrpEyeTargetParityIssue.None,
+            long overlayCamerasObserved = 0,
+            long cameraStackOverflows = 0)
         {
             PipelineKind = pipelineKind;
             Active = active;
@@ -97,6 +101,8 @@ namespace Ugevr
             HasActiveShadowHandoff = hasActiveShadowHandoff;
             EyeTargetParityFailures = eyeTargetParityFailures;
             LastEyeTargetParityStatus = lastEyeTargetParityStatus;
+            OverlayCamerasObserved = overlayCamerasObserved;
+            CameraStackOverflows = cameraStackOverflows;
             RollbackCount = rollbackCount;
             FaultCount = faultCount;
             DispatchEventCount = dispatchEventCount;
@@ -134,6 +140,8 @@ namespace Ugevr
             sb.Append(" shadowHandoffActive=").Append(d.HasActiveShadowHandoff ? "true" : "false");
             sb.Append(" eyeTargetParityFailures=").Append(d.EyeTargetParityFailures.ToString(CultureInfo.InvariantCulture));
             sb.Append(" lastEyeTargetParity=").Append(d.LastEyeTargetParityStatus);
+            sb.Append(" overlaysObserved=").Append(d.OverlayCamerasObserved.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" cameraStackOverflows=").Append(d.CameraStackOverflows.ToString(CultureInfo.InvariantCulture));
             sb.Append(" rollbacks=").Append(d.RollbackCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" faults=").Append(d.FaultCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" events=").Append(d.DispatchEventCount.ToString(CultureInfo.InvariantCulture));

@@ -276,6 +276,7 @@ namespace Ugevr
         readonly bool ownsRightEyeCullConsumer;
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
         readonly SrpEyeTargetParityValidator eyeTargetParityValidator = new SrpEyeTargetParityValidator();
+        readonly SrpCameraStackClassifier cameraStackClassifier;
         readonly List<MonoBehaviour> scratchBehaviours = new List<MonoBehaviour>(16);
         readonly Action<string> logWarning;
         readonly Action<string> logInfo;
@@ -295,6 +296,9 @@ namespace Ugevr
         long shadowHandoffsApplied;
         long cullHandoffsCaptured;
         long cullHandoffsApplied;
+        long overlayCamerasObserved;
+        long cameraStackOverflows;
+        SrpCameraClassification lastCameraClassification;
         int scannedCameraId;
         int scannedPipelineChangeCount;
         bool hasScannedCamera;
@@ -326,6 +330,10 @@ namespace Ugevr
         public SrpEyeTargetParityValidator EyeTargetParityValidator => eyeTargetParityValidator;
         public long EyeTargetParityFailures => eyeTargetParityValidator.FailedChecks;
         public SrpEyeTargetParityIssue LastEyeTargetParityStatus => eyeTargetParityValidator.LastIssues;
+        public SrpCameraStackClassifier CameraStackClassifier => cameraStackClassifier;
+        public SrpCameraClassification LastCameraClassification => lastCameraClassification;
+        public long OverlayCamerasObserved => overlayCamerasObserved;
+        public long CameraStackOverflows => cameraStackOverflows;
         public SrpLightFingerprintProvider LightFingerprintProvider => lightFingerprintProvider;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => hostShadowMapHandoff;
         public ISrpShadowPassSuppressor ShadowPassSuppressor => hostShadowPassSuppressor;
@@ -453,7 +461,8 @@ namespace Ugevr
                     ownsCullConsumer = true;
                 }
             }
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, logWarning, logInfo, checkpointIntervalPairs);
+            var stackClassifier = SrpCameraStackClassifier.CreateForUnity();
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, stackClassifier, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -469,11 +478,12 @@ namespace Ugevr
             SrpLegacyPostProcessScanner legacyPostProcessScanner = null,
             UnitySrpShadowMapHandoff shadowMapHandoff = null,
             ISrpShadowPassSuppressor shadowPassSuppressor = null,
-            UnitySrpRightEyeCullConsumer rightEyeCullConsumer = null)
+            UnitySrpRightEyeCullConsumer rightEyeCullConsumer = null,
+            SrpCameraStackClassifier cameraStackClassifier = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = new SrpDispatchChokepoint(targets);
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, logWarning, logInfo, checkpointIntervalPairs);
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, cameraStackClassifier ?? SrpCameraStackClassifier.CreateForUnity(), logWarning, logInfo, checkpointIntervalPairs);
         }
 
         SrpCoordinatorRuntimeHost(
@@ -489,6 +499,7 @@ namespace Ugevr
             bool ownsShadowMapHandoff,
             UnitySrpRightEyeCullConsumer rightEyeCullConsumer,
             bool ownsRightEyeCullConsumer,
+            SrpCameraStackClassifier cameraStackClassifier,
             Action<string> logWarning,
             Action<string> logInfo,
             int checkpointIntervalPairs)
@@ -499,6 +510,7 @@ namespace Ugevr
             this.hdrpFrameSettingsScanner = hdrpFrameSettingsScanner;
             this.legacyPostProcessScanner = legacyPostProcessScanner;
             this.lightFingerprintProvider = lightFingerprintProvider;
+            this.cameraStackClassifier = cameraStackClassifier;
             // Strictly opt-in: ignore shadow handoff & suppressor unless StereoShadowReuse is enabled.
             this.hostShadowPassSuppressor = config.StereoShadowReuse && shadowPassSuppressor != null && shadowPassSuppressor.IsReady
                 ? shadowPassSuppressor
@@ -596,6 +608,18 @@ namespace Ugevr
             try
             {
                 EnsureCameraPostFxScanned(camera);
+                if (cameraStackClassifier != null)
+                {
+                    lastCameraClassification = cameraStackClassifier.Classify(
+                        camera,
+                        coordinator.Chokepoint.Descriptor.Kind);
+                    if (lastCameraClassification.OverlayCount > 0)
+                        overlayCamerasObserved += lastCameraClassification.OverlayCount;
+                }
+                else
+                {
+                    lastCameraClassification = default(SrpCameraClassification);
+                }
                 lastCommittedCullToken = 0UL;
                 var effectiveConsumer = rightEyeCullConsumer ?? hostRightEyeCullConsumer;
                 activeRightEyeCullConsumer = config.SharedStereoCulling ? effectiveConsumer : null;
@@ -875,8 +899,51 @@ namespace Ugevr
                 cullHandoffsApplied,
                 HasActiveCullReuse,
                 eyeTargetParityValidator.FailedChecks,
-                eyeTargetParityValidator.LastIssues);
+                eyeTargetParityValidator.LastIssues,
+                overlayCamerasObserved,
+                cameraStackOverflows);
             return true;
+        }
+
+        // Classifies a camera (WorldBase / Overlay / OffscreenTarget / Inactive) against the
+        // active pipeline descriptor using the host's cached zero-alloc classifier.
+        // Returns default when host is inactive/disposed (zero cost).
+        public SrpCameraClassification ClassifyCamera(Camera camera, Camera stackBaseCamera = null)
+        {
+            if (!Active || cameraStackClassifier == null || camera == null)
+                return default(SrpCameraClassification);
+            return cameraStackClassifier.Classify(
+                camera,
+                coordinator.Chokepoint.Descriptor.Kind,
+                stackBaseCamera);
+        }
+
+        // Reads the URP overlay camera stack for baseCamera into destination without allocating.
+        // Preserves overflow refusal semantics: returns false with truncated=true and requiredCount
+        // when more eligible overlays exist than destination.Length, and increments CameraStackOverflows.
+        public bool TryReadOverlayStack(
+            Camera baseCamera,
+            Camera[] destination,
+            out int writtenCount,
+            out int requiredCount,
+            out bool truncated)
+        {
+            if (!Active || cameraStackClassifier == null || baseCamera == null)
+            {
+                writtenCount = 0;
+                requiredCount = 0;
+                truncated = false;
+                return false;
+            }
+            bool ok = cameraStackClassifier.TryReadOverlayStack(
+                baseCamera,
+                destination,
+                out writtenCount,
+                out requiredCount,
+                out truncated);
+            if (!ok && truncated)
+                ++cameraStackOverflows;
+            return ok;
         }
 
         // Zero-allocation cadence check for periodic checkpoint logging (first pair and every intervalPairs).
@@ -965,6 +1032,8 @@ namespace Ugevr
                 hdrpFrameSettingsScanner.ClearCameraDataCache();
             if (legacyPostProcessScanner != null)
                 legacyPostProcessScanner.ClearCameraLayerCache();
+            if (cameraStackClassifier != null)
+                cameraStackClassifier.ClearCache();
             coordinator.Dispose();
         }
 
@@ -1273,6 +1342,8 @@ namespace Ugevr
                 hdrpFrameSettingsScanner.ClearCameraDataCache();
             if (legacyPostProcessScanner != null)
                 legacyPostProcessScanner.ClearCameraLayerCache();
+            if (cameraStackClassifier != null)
+                cameraStackClassifier.ClearCache();
             lastLegacyPostProcessScan = default(SrpLegacyPostProcessScanSummary);
         }
 
@@ -1297,6 +1368,8 @@ namespace Ugevr
                 hdrpFrameSettingsScanner.ClearCameraDataCache();
             if (legacyPostProcessScanner != null)
                 legacyPostProcessScanner.ClearCameraLayerCache();
+            if (cameraStackClassifier != null)
+                cameraStackClassifier.ClearCache();
             lastLegacyPostProcessScan = default(SrpLegacyPostProcessScanSummary);
             LastFaultMessage = stage + ": " + ex.Message;
             try { coordinator.Dispose(); }
