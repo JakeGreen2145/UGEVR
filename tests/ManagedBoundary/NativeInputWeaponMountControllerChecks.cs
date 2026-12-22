@@ -126,14 +126,37 @@ static class NativeInputWeaponMountControllerChecks
             "Mid-mutation rotation write failure rolls back position to recorded baseline");
         target.LocalRotationSetter = null;
 
-        // 7. Restore() and Dispose() clear retained Transform reference cleanly.
+        // 7. Failed Restore() preserves baseline & binding so a retry recovers the original pose.
+        assert(controller.Apply(target, ref snap) && controller.IsMutated, "Re-apply before restore-retry test succeeds");
+        bool throwOnFirstRestore = true;
+        target.LocalRotationSetter = q =>
+        {
+            if (throwOnFirstRestore)
+            {
+                throwOnFirstRestore = false;
+                throw new InvalidOperationException("transient_restore_error");
+            }
+            return q;
+        };
+        assert(!controller.Restore() && controller.IsMutated && controller.HasBoundTarget,
+            "Failed Restore() returns false and retains baseline + target binding for retry");
+        controller.ReadDiagnostics(out diag);
+        assert(diag.RollbackFailures >= 1UL, "Failed Restore() increments RollbackFailures");
+
+        target.LocalRotationSetter = null;
+        assert(controller.Restore() && !controller.IsMutated && !controller.HasBoundTarget &&
+            target.position.x == 10f && target.position.y == 20f && target.position.z == 30f &&
+            target.rotation.w == 1f && target.rotation.x == 0f && target.rotation.y == 0f && target.rotation.z == 0f,
+            "Second Restore() retry recovers original baseline position + rotation and clears binding");
+
+        // 8. Dispose() restores baseline and clears retained Transform reference cleanly.
         assert(controller.Apply(target, ref snap) && controller.IsMutated, "Re-apply before Dispose succeeds");
         controller.Dispose();
         assert(!controller.Enabled && !controller.IsMutated && !controller.HasBoundTarget &&
             target.position.x == 10f && target.position.y == 20f && target.position.z == 30f,
             "Dispose restores baseline and clears retained Transform reference");
 
-        // 8. Destroyed Transform is skipped safely without throwing.
+        // 9. Destroyed Transform is skipped safely without throwing.
         var destroyedTarget = new Transform();
         UnityEngine.Object.Destroy(destroyedTarget);
         using (var c2 = new NativeInputWeaponMountController(true, NativeInputWeaponMountConfig.DefaultLeftHand()))

@@ -132,7 +132,10 @@ namespace Ugevr
 
             if (!ReferenceEquals(boundTarget, null) && !ReferenceEquals(boundTarget, target))
             {
-                Restore();
+                if (!Restore())
+                {
+                    return false;
+                }
             }
 
             if (!handPose.IsTracked || !handPose.PoseValid)
@@ -232,21 +235,18 @@ namespace Ugevr
 
         public void Dispose()
         {
-            if (disposed) return;
-            RestoreInternal(true);
             disposed = true;
+            RestoreInternal(true);
         }
 
         private bool RestoreInternal(bool clearBinding)
         {
-            bool ok = true;
             if (hasRecordedBaseline && isMutated)
             {
                 if (ReferenceEquals(boundTarget, null) || boundTarget == null)
                 {
                     diagnostics.DestroyedTargetSkips++;
-                    isMutated = false;
-                    if (clearBinding) ClearBinding();
+                    ClearBinding();
                     return false;
                 }
 
@@ -266,16 +266,17 @@ namespace Ugevr
                 }
                 catch (Exception)
                 {
+                    // Keep isMutated, boundTarget, and recorded baseline intact so a
+                    // subsequent Restore() or Dispose() retry can recover the original pose.
                     diagnostics.RollbackFailures++;
-                    isMutated = false;
-                    ok = false;
+                    return false;
                 }
             }
             if (clearBinding)
             {
                 ClearBinding();
             }
-            return ok;
+            return true;
         }
 
         private void ClearBinding()
