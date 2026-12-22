@@ -253,7 +253,143 @@ static class OpenXrDepthMotionBridgeChecks
 
         RunRuntimeHostChecks(assert);
         RunSessionAbiBridgeChecks(assert);
+        RunSessionRuntimeHostChecks(assert);
         RunRealDllExportResolutionChecks(assert);
+    }
+
+    private static void RunSessionRuntimeHostChecks(Action<bool, string> assert)
+    {
+        var fake = new FakeDepthAbiTransport();
+        var infos = new System.Collections.Generic.List<string>();
+        var warnings = new System.Collections.Generic.List<string>();
+        Action<string> logInfo = msg => infos.Add(msg);
+        Action<string> logWarning = msg => warnings.Add(msg);
+
+        var validD3D11 = new OpenXrDepthMotionPrerequisites
+        {
+            BackendApi = OpenXrDepthBackendApi.D3D11,
+            NativeDevice = new IntPtr(0x1111),
+            DepthExtensionEnabled = true,
+            SpaceWarpExtensionEnabled = true,
+            ExpectedWidth = 1920u,
+            ExpectedHeight = 1080u,
+            MinSceneDrawCalls = 2u,
+            XrSession = 0xA110UL,
+            DepthSwapchain = 0xD110UL,
+            MotionSwapchain = 0xE110UL,
+        };
+
+        // 1. Disabled TryDiscoverExtensions & TryStartSession allocate 0 B and perform 0 P/Invokes.
+        OpenXrDepthExtensionSupport sup;
+        long disabledBefore = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 200; i++)
+        {
+            if (OpenXrDepthMotionRuntimeHost.TryDiscoverExtensions(false, IntPtr.Zero, 0u, fake, out sup))
+                throw new Exception("Disabled TryDiscoverExtensions must return false");
+            if (OpenXrDepthMotionRuntimeHost.TryStartSession(false, validD3D11, fake, logInfo, logWarning) != null)
+                throw new Exception("Disabled TryStartSession must return null");
+        }
+        long disabledAlloc = GC.GetTotalAllocatedBytes(true) - disabledBefore;
+        assert(disabledAlloc == 0L, "Disabled session host startup/discover allocates 0 B (got " + disabledAlloc + ")");
+        assert(fake.DiscoverCalls == 0 && fake.SessionBind11Calls == 0 && fake.SessionBind12Calls == 0,
+            "Disabled session host startup/discover performs zero P/Invokes");
+
+        // 2. Opt-in discovery + missing-prerequisite refusals (depth ext, session, swapchain, D3D12 queue/lease).
+        assert(OpenXrDepthMotionRuntimeHost.TryDiscoverExtensions(true, new IntPtr(0x100), 2u, fake, out sup) &&
+            sup.DepthSupported == 1u && sup.SpaceWarpSupported == 1u,
+            "Opt-in TryDiscoverExtensions discovers depth + SpaceWarp");
+
+        var noDepthExt = validD3D11;
+        noDepthExt.DepthExtensionEnabled = false;
+        assert(OpenXrDepthMotionRuntimeHost.TryStartSession(true, noDepthExt, fake, logInfo, logWarning) == null &&
+            warnings[warnings.Count - 1].Contains("reason=missing_depth_extension"),
+            "TryStartSession refuses absent depth extension");
+
+        var noSession = validD3D11;
+        noSession.XrSession = 0UL;
+        assert(OpenXrDepthMotionRuntimeHost.TryStartSession(true, noSession, fake, logInfo, logWarning) == null &&
+            warnings[warnings.Count - 1].Contains("reason=missing_xr_session"),
+            "TryStartSession refuses missing XrSession");
+
+        var noSwapchain = validD3D11;
+        noSwapchain.DepthSwapchain = 0UL;
+        assert(OpenXrDepthMotionRuntimeHost.TryStartSession(true, noSwapchain, fake, logInfo, logWarning) == null &&
+            warnings[warnings.Count - 1].Contains("reason=missing_depth_swapchain"),
+            "TryStartSession refuses missing DepthSwapchain");
+        assert(fake.SessionBind11Calls == 0 && fake.SessionBind12Calls == 0,
+            "Prerequisite refusals make zero native bind calls");
+
+        // 3. D3D11 session bind + 0 B steady-state AssembleD3D11Layers & Tick + inactive detach + shutdown.
+        var host11 = OpenXrDepthMotionRuntimeHost.TryStartSession(true, validD3D11, fake, logInfo, logWarning);
+        assert(host11 != null && host11.Active && host11.SessionMode, "D3D11 TryStartSession succeeds");
+
+        var in11 = new OpenXrDepthD3D11AssembleInput { ActiveSession = 0xA110UL, PredictedDisplayTime = 123456L };
+        OpenXrDepthAttachResult attach;
+        assert(host11.TryAssembleD3D11Layers(ref in11, new IntPtr(0x200), out attach) &&
+            attach.DepthAttached == 1u && attach.SpaceWarpAttached == 1u,
+            "D3D11 host TryAssembleD3D11Layers attaches depth + SpaceWarp");
+        assert(host11.Tick(), "D3D11 session host Tick succeeds");
+
+        long steady11Before = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 500; i++)
+        {
+            if (!host11.TryAssembleD3D11Layers(ref in11, new IntPtr(0x200), out attach))
+                throw new Exception("Steady-state D3D11 host assemble failed");
+            if (!host11.Tick())
+                throw new Exception("Steady-state D3D11 host Tick failed");
+        }
+        long steady11Alloc = GC.GetTotalAllocatedBytes(true) - steady11Before;
+        assert(steady11Alloc == 0L,
+            "D3D11 session host steady-state assemble + Tick allocates 0 B (got " + steady11Alloc + ")");
+
+        assert(host11.TryShutdown(1000u, "session_stop") && host11.Stopped && !host11.Active,
+            "D3D11 session host clean shutdown succeeds");
+        int assemble11BeforeDetach = fake.Assemble11Calls;
+        assert(!host11.TryAssembleD3D11Layers(ref in11, new IntPtr(0x200), out attach) &&
+            fake.Assemble11Calls == assemble11BeforeDetach + 1,
+            "Inactive D3D11 host delegates with invalid session to unlink stale nodes on reused views");
+
+        // 4. D3D12 session bind + 0 B steady-state AssembleD3D12Layers + retryable shutdown preserving queue lease.
+        var queue = new IntPtr(0xD120);
+        var lease = new FakeQueueLease();
+        var validD3D12 = validD3D11;
+        validD3D12.BackendApi = OpenXrDepthBackendApi.D3D12;
+        validD3D12.NativeDevice = new IntPtr(0x2222);
+        validD3D12.D3D12SubmitQueue = queue;
+        validD3D12.D3D12SubmitQueueLease = lease;
+
+        var host12 = OpenXrDepthMotionRuntimeHost.TryStartSession(true, validD3D12, fake, logInfo, logWarning);
+        assert(host12 != null && host12.Active && host12.SessionMode &&
+            host12.RetainedD3D12SubmitQueue == queue && host12.HasRetainedD3D12QueueLease &&
+            lease.DisposeCount == 0,
+            "D3D12 TryStartSession succeeds and retains queue + lease");
+
+        assert(host12.TryAssembleD3D12Layers(0xA110UL, 1UL, 1UL, 654321L, new IntPtr(0x300), out attach) &&
+            attach.DepthAttached == 1u && attach.SpaceWarpAttached == 1u,
+            "D3D12 host TryAssembleD3D12Layers attaches depth + SpaceWarp");
+
+        long steady12Before = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 500; i++)
+        {
+            if (!host12.TryAssembleD3D12Layers(0xA110UL, 1UL, (ulong)(i + 2), 654321L, new IntPtr(0x300), out attach))
+                throw new Exception("Steady-state D3D12 host assemble failed");
+            if (!host12.Tick())
+                throw new Exception("Steady-state D3D12 host Tick failed");
+        }
+        long steady12Alloc = GC.GetTotalAllocatedBytes(true) - steady12Before;
+        assert(steady12Alloc == 0L,
+            "D3D12 session host steady-state assemble + Tick allocates 0 B (got " + steady12Alloc + ")");
+
+        fake.SessionShutdownReturnStatus = OpenXrDepthMotionBridge.StatusDrainIncomplete;
+        assert(!host12.TryShutdown(500u, "session_stop_d3d12") && host12.Draining && !host12.Stopped &&
+            fake.LastSessionShutdownQueue == queue && host12.HasRetainedD3D12QueueLease && lease.DisposeCount == 0,
+            "Failed D3D12 session host shutdown preserves Draining and queue lease");
+
+        fake.SessionShutdownReturnStatus = OpenXrDepthMotionBridge.StatusOk;
+        fake.LastSessionShutdownQueue = IntPtr.Zero;
+        assert(host12.TryShutdown(5000u, "session_stop_d3d12_retry") && host12.Stopped && !host12.Draining &&
+            fake.LastSessionShutdownQueue == queue && !host12.HasRetainedD3D12QueueLease && lease.DisposeCount == 1,
+            "Successful D3D12 session host shutdown retry disposes queue lease exactly once");
     }
 
     private static void RunSessionAbiBridgeChecks(Action<bool, string> assert)
