@@ -178,13 +178,13 @@ namespace Ugevr
             if (!config.Enabled || disposed || emitting || ring == null)
                 return SrpTelemetryTransitionReason.None;
 
-            SrpTelemetryTransitionReason reason = ComputeTransitionReason(snapshot);
+            SrpTelemetryTransitionReason reason = ComputeTransitionReason(ref snapshot);
             if (reason == SrpTelemetryTransitionReason.None)
                 return SrpTelemetryTransitionReason.None;
 
             baseline = snapshot;
             hasBaseline = true;
-            AppendAndEmit(reason, snapshot);
+            AppendAndEmit(reason, ref snapshot);
             return reason;
         }
 
@@ -194,7 +194,7 @@ namespace Ugevr
             if (!config.Enabled || disposed || emitting || ring == null || !hasBaseline)
                 return false;
 
-            AppendAndEmit(SrpTelemetryTransitionReason.ExplicitFlush, baseline);
+            AppendAndEmit(SrpTelemetryTransitionReason.ExplicitFlush, ref baseline);
             return true;
         }
 
@@ -217,8 +217,7 @@ namespace Ugevr
             if (disposed) return;
             if (ring != null)
             {
-                for (int i = 0; i < ring.Length; ++i)
-                    ring[i] = default(SrpTelemetryRingEntry);
+                Array.Clear(ring, 0, ring.Length);
             }
             baseline = default(SrpCoordinatorDiagnostics);
             hasBaseline = false;
@@ -237,8 +236,7 @@ namespace Ugevr
             disposed = true;
             if (ring != null)
             {
-                for (int i = 0; i < ring.Length; ++i)
-                    ring[i] = default(SrpTelemetryRingEntry);
+                Array.Clear(ring, 0, ring.Length);
             }
             baseline = default(SrpCoordinatorDiagnostics);
             hasBaseline = false;
@@ -246,7 +244,7 @@ namespace Ugevr
             count = 0;
         }
 
-        SrpTelemetryTransitionReason ComputeTransitionReason(SrpCoordinatorDiagnostics s)
+        SrpTelemetryTransitionReason ComputeTransitionReason(ref SrpCoordinatorDiagnostics s)
         {
             if (!hasBaseline)
                 return SrpTelemetryTransitionReason.InitialSnapshot;
@@ -280,25 +278,25 @@ namespace Ugevr
             return reason;
         }
 
-        void AppendAndEmit(SrpTelemetryTransitionReason reason, SrpCoordinatorDiagnostics snapshot)
+        void AppendAndEmit(SrpTelemetryTransitionReason reason, ref SrpCoordinatorDiagnostics snapshot)
         {
             long seq = ++totalRecorded;
-            var entry = new SrpTelemetryRingEntry(seq, reason, snapshot);
+            int slot = writeIndex;
 
             if (count == ring.Length)
                 ++ringOverwrites;
             else
                 ++count;
 
-            ring[writeIndex] = entry;
-            writeIndex = (writeIndex + 1) % ring.Length;
+            ring[slot] = new SrpTelemetryRingEntry(seq, reason, snapshot);
+            writeIndex = (slot + 1) % ring.Length;
 
             if (sink != null)
             {
                 emitting = true;
                 try
                 {
-                    sink(FormatEntry(entry));
+                    sink(FormatEntry(ref ring[slot]));
                     ++totalEmitted;
                 }
                 catch (Exception ex)
@@ -314,6 +312,11 @@ namespace Ugevr
         }
 
         public static string FormatEntry(SrpTelemetryRingEntry entry)
+        {
+            return FormatEntry(ref entry);
+        }
+
+        static string FormatEntry(ref SrpTelemetryRingEntry entry)
         {
             var sb = new StringBuilder(320);
             sb.Append("SRP_TELEMETRY seq=").Append(entry.Sequence.ToString(CultureInfo.InvariantCulture));

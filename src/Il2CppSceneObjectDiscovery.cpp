@@ -307,16 +307,19 @@ bool Il2CppSceneObjectDiscovery::ReadSceneText(
 
 Il2CppSceneStatus Il2CppSceneObjectDiscovery::Poll(Il2CppSceneSnapshot* outSnapshot) noexcept {
     if (!outSnapshot) return Il2CppSceneStatus::InvalidArgument;
-    *outSnapshot = {};
-    if (!initialized_ || !api_) return Il2CppSceneStatus::NotInitialized;
-    if (!IsOwnerThread()) return Il2CppSceneStatus::WrongThread;
+    auto fail = [outSnapshot](Il2CppSceneStatus status) noexcept -> Il2CppSceneStatus {
+        *outSnapshot = {};
+        return status;
+    };
+    if (!initialized_ || !api_) return fail(Il2CppSceneStatus::NotInitialized);
+    if (!IsOwnerThread()) return fail(Il2CppSceneStatus::WrongThread);
 
     int32_t activeHandle = 0;
     if (getActiveScene_) {
         Il2CppSceneHandle h{};
         if (!SehGetActiveScene(getActiveScene_, &h)) {
             ++diagnostics_.sehFaults;
-            return Il2CppSceneStatus::Fault;
+            return fail(Il2CppSceneStatus::Fault);
         }
         activeHandle = h.handle;
     }
@@ -325,10 +328,10 @@ Il2CppSceneStatus Il2CppSceneObjectDiscovery::Poll(Il2CppSceneSnapshot* outSnaps
     if (getSceneCount_) {
         if (!SehGetSceneCount(getSceneCount_, &sceneCount)) {
             ++diagnostics_.sehFaults;
-            return Il2CppSceneStatus::Fault;
+            return fail(Il2CppSceneStatus::Fault);
         }
         if (sceneCount < 0) {
-            return Il2CppSceneStatus::InvalidValue;
+            return fail(Il2CppSceneStatus::InvalidValue);
         }
     }
 
@@ -337,7 +340,7 @@ Il2CppSceneStatus Il2CppSceneObjectDiscovery::Poll(Il2CppSceneSnapshot* outSnaps
         uint8_t loaded = 0u;
         if (!SehGetIsLoaded(getIsLoaded_, activeHandle, &loaded)) {
             ++diagnostics_.sehFaults;
-            return Il2CppSceneStatus::Fault;
+            return fail(Il2CppSceneStatus::Fault);
         }
         activeLoaded = (loaded != 0u);
     }
@@ -350,8 +353,8 @@ Il2CppSceneStatus Il2CppSceneObjectDiscovery::Poll(Il2CppSceneSnapshot* outSnaps
     loadedHash = HashMixInt32(loadedHash, activeLoaded ? 1 : 0);
     loadedHash = HashMixInt32(loadedHash, sceneCount);
 
-    int32_t handles[kMaxEnumeratedScenes]{};
-    bool entryLoaded[kMaxEnumeratedScenes]{};
+    int32_t handles[kMaxEnumeratedScenes];
+    bool entryLoaded[kMaxEnumeratedScenes];
     uint32_t enumCount = 0u;
     bool truncated = false;
 
@@ -366,19 +369,25 @@ Il2CppSceneStatus Il2CppSceneObjectDiscovery::Poll(Il2CppSceneSnapshot* outSnaps
             Il2CppSceneHandle sh{};
             if (!SehGetSceneAt(getSceneAt_, static_cast<int32_t>(i), &sh)) {
                 ++diagnostics_.sehFaults;
-                return Il2CppSceneStatus::Fault;
+                return fail(Il2CppSceneStatus::Fault);
             }
             handles[i] = sh.handle;
+            bool isLoaded = false;
             if (sh.handle != 0 && getIsLoaded_) {
-                uint8_t loaded = 0u;
-                if (!SehGetIsLoaded(getIsLoaded_, sh.handle, &loaded)) {
-                    ++diagnostics_.sehFaults;
-                    return Il2CppSceneStatus::Fault;
+                if (sh.handle == activeHandle) {
+                    isLoaded = activeLoaded;
+                } else {
+                    uint8_t loaded = 0u;
+                    if (!SehGetIsLoaded(getIsLoaded_, sh.handle, &loaded)) {
+                        ++diagnostics_.sehFaults;
+                        return fail(Il2CppSceneStatus::Fault);
+                    }
+                    isLoaded = (loaded != 0u);
                 }
-                entryLoaded[i] = (loaded != 0u);
             }
+            entryLoaded[i] = isLoaded;
             loadedHash = HashMixInt32(loadedHash, sh.handle);
-            loadedHash = HashMixInt32(loadedHash, entryLoaded[i] ? 1 : 0);
+            loadedHash = HashMixInt32(loadedHash, isLoaded ? 1 : 0);
         }
     }
 
@@ -390,7 +399,8 @@ Il2CppSceneStatus Il2CppSceneObjectDiscovery::Poll(Il2CppSceneSnapshot* outSnaps
                          loadedHash != lastLoadedHash_;
 
     if (!changed) {
-        // Steady-state fast path: zero managed string reads, zero heap allocations.
+        // Steady-state fast path: zero managed string reads, zero heap allocations,
+        // single copy from cachedSnapshot_ (no redundant pre-zero of ~2.6 KB output).
         *outSnapshot = cachedSnapshot_;
         outSnapshot->changed = false;
         return Il2CppSceneStatus::Ok;
@@ -410,36 +420,43 @@ Il2CppSceneStatus Il2CppSceneObjectDiscovery::Poll(Il2CppSceneSnapshot* outSnaps
             int32_t roots = 0;
             if (!SehGetRootCount(getRootCount_, activeHandle, &roots)) {
                 ++diagnostics_.sehFaults;
-                return Il2CppSceneStatus::Fault;
+                return fail(Il2CppSceneStatus::Fault);
             }
-            if (roots < 0) return Il2CppSceneStatus::InvalidValue;
+            if (roots < 0) return fail(Il2CppSceneStatus::InvalidValue);
             fresh.activeSceneRootCount = roots;
         }
         if (!ReadSceneText(activeHandle, getNameDirect_, getNameInjected_,
                            fresh.activeSceneName, sizeof(fresh.activeSceneName)) ||
             !ReadSceneText(activeHandle, getPathDirect_, getPathInjected_,
                            fresh.activeScenePath, sizeof(fresh.activeScenePath))) {
-            return Il2CppSceneStatus::Fault;
+            return fail(Il2CppSceneStatus::Fault);
         }
     }
 
+    static_assert(sizeof(Il2CppSceneEntry::name) == sizeof(Il2CppSceneSnapshot::activeSceneName),
+                  "Il2CppSceneEntry::name must match activeSceneName size");
     for (uint32_t i = 0u; i < enumCount; ++i) {
         Il2CppSceneEntry& dst = fresh.scenes[i];
         dst.handle = handles[i];
         dst.isLoaded = entryLoaded[i];
         if (dst.handle != 0) {
-            if (getRootCount_) {
-                int32_t roots = 0;
-                if (!SehGetRootCount(getRootCount_, dst.handle, &roots)) {
-                    ++diagnostics_.sehFaults;
-                    return Il2CppSceneStatus::Fault;
+            if (dst.handle == activeHandle) {
+                dst.rootCount = fresh.activeSceneRootCount;
+                std::memcpy(dst.name, fresh.activeSceneName, sizeof(dst.name));
+            } else {
+                if (getRootCount_) {
+                    int32_t roots = 0;
+                    if (!SehGetRootCount(getRootCount_, dst.handle, &roots)) {
+                        ++diagnostics_.sehFaults;
+                        return fail(Il2CppSceneStatus::Fault);
+                    }
+                    if (roots < 0) return fail(Il2CppSceneStatus::InvalidValue);
+                    dst.rootCount = roots;
                 }
-                if (roots < 0) return Il2CppSceneStatus::InvalidValue;
-                dst.rootCount = roots;
-            }
-            if (!ReadSceneText(dst.handle, getNameDirect_, getNameInjected_,
-                               dst.name, sizeof(dst.name))) {
-                return Il2CppSceneStatus::Fault;
+                if (!ReadSceneText(dst.handle, getNameDirect_, getNameInjected_,
+                                   dst.name, sizeof(dst.name))) {
+                    return fail(Il2CppSceneStatus::Fault);
+                }
             }
         }
     }

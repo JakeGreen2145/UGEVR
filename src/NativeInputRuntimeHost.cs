@@ -67,6 +67,7 @@ namespace Ugevr
         private NativeInputControllerPair neutralPair;
         private NativeInputSixDofFlags lastSixDofFlags;
         private NativeInputSixDofSnapshot lastSixDofSnapshot;
+        private bool hasLastSixDofSnapshot;
         private bool sixDofInitialized;
         private bool started;
         private bool active;
@@ -219,7 +220,11 @@ namespace Ugevr
             {
                 active = false;
                 activeProfile = NativeInputRoutingProfile.Disabled;
-                lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+                if (hasLastSixDofSnapshot)
+                {
+                    lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+                    hasLastSixDofSnapshot = false;
+                }
             }
 
             if (hapticsRouter != null)
@@ -310,7 +315,11 @@ namespace Ugevr
             {
                 if (!vrActiveAndFocused || sixDofQuiesced)
                 {
-                    lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+                    if (hasLastSixDofSnapshot)
+                    {
+                        lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+                        hasLastSixDofSnapshot = false;
+                    }
                 }
                 else
                 {
@@ -320,16 +329,22 @@ namespace Ugevr
                         if (sixDofProvider.Sample(out sampled) && active && !faulted)
                         {
                             lastSixDofSnapshot = sampled;
+                            hasLastSixDofSnapshot = true;
                         }
-                        else
+                        else if (hasLastSixDofSnapshot)
                         {
                             lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+                            hasLastSixDofSnapshot = false;
                         }
                     }
                     catch (Exception ex)
                     {
                         sixDofQuiesced = true;
-                        lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+                        if (hasLastSixDofSnapshot)
+                        {
+                            lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+                            hasLastSixDofSnapshot = false;
+                        }
                         EmitWarning("NATIVE_INPUT_SIXDOF_QUIESCED reason=source_exception error=" + ex.GetType().Name);
                     }
                 }
@@ -355,7 +370,11 @@ namespace Ugevr
 
         public void Shutdown(string reason)
         {
-            lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+            if (hasLastSixDofSnapshot)
+            {
+                lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+                hasLastSixDofSnapshot = false;
+            }
             if (!config.Enabled)
             {
                 active = false;
