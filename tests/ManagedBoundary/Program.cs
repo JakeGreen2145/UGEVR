@@ -196,6 +196,7 @@ class Program
         SrpOverlayStackStereoCoordinatorChecks.Run(Assert);
         SrpDynamicResolutionGuardChecks.Run(Assert);
         SrpMsaaAndHdrTargetGuardChecks.Run(Assert);
+        SrpSinglePassStereoCapabilityDetectorChecks.Run(Assert);
         NativeInputCoordinatorBridgeChecks.Run(Assert);
         NativeInputRuntimeHostChecks.Run(Assert);
         NativeInputOpenXrSourceChecks.Run(Assert);
