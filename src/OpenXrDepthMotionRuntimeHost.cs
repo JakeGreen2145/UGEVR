@@ -301,8 +301,8 @@ namespace Ugevr
         public OpenXrDepthSubmitDiagnostics LastDiagnostics { get { return lastDiagnostics; } }
 
         // Zero-allocation steady-state D3D11 projection-layer assembly.
-        // On inactive frames with valid reused projectionViews2, delegates to native
-        // SessionAssembleD3D11Layers so any stale provider-owned nodes are unlinked.
+        // On inactive or draining frames with valid reused projectionViews2,
+        // invokes detach-only cleanup so any stale provider-owned nodes are unlinked.
         public bool TryAssembleD3D11Layers(
             ref OpenXrDepthD3D11AssembleInput input,
             IntPtr projectionViews2,
@@ -312,21 +312,15 @@ namespace Ugevr
             if (!sessionMode || backendApi != OpenXrDepthBackendApi.D3D11) return false;
             if (!active || draining)
             {
-                if (projectionViews2 != IntPtr.Zero && bridge.Available && !bridge.SessionDraining)
-                {
-                    OpenXrDepthD3D11AssembleInput detachInput = input;
-                    detachInput.ActiveSession = 0UL;
-                    detachInput.PredictedDisplayTime = 0L;
-                    bridge.TrySessionAssembleD3D11Layers(ref detachInput, projectionViews2, out result);
-                }
+                bridge.TryDetachSessionD3D11Layers(projectionViews2);
                 return false;
             }
             return bridge.TrySessionAssembleD3D11Layers(ref input, projectionViews2, out result);
         }
 
         // Zero-allocation steady-state D3D12 projection-layer assembly.
-        // On inactive frames with valid reused projectionViews2, delegates to native
-        // SessionAssembleD3D12Layers so any stale provider-owned nodes are unlinked.
+        // On inactive or draining frames with valid reused projectionViews2,
+        // invokes detach-only cleanup so any stale provider-owned nodes are unlinked.
         public bool TryAssembleD3D12Layers(
             ulong activeSession,
             ulong frameGeneration,
@@ -339,10 +333,7 @@ namespace Ugevr
             if (!sessionMode || backendApi != OpenXrDepthBackendApi.D3D12) return false;
             if (!active || draining)
             {
-                if (projectionViews2 != IntPtr.Zero && bridge.Available && !bridge.SessionDraining)
-                {
-                    bridge.TrySessionAssembleD3D12Layers(0UL, 0UL, 0UL, 0L, projectionViews2, out result);
-                }
+                bridge.TryDetachSessionD3D12Layers(projectionViews2);
                 return false;
             }
             return bridge.TrySessionAssembleD3D12Layers(

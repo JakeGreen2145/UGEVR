@@ -29,6 +29,7 @@ static class OpenXrDepthMotionBridgeChecks
         public int SessionShutdownCalls;
         public IntPtr LastShutdownQueue;
         public IntPtr LastSessionShutdownQueue;
+        public IntPtr AttachedViewsPtr;
         public int SessionShutdownReturnStatus = OpenXrDepthMotionBridge.StatusOk;
         public uint ActiveBackend;
         public uint SessionActiveBackend;
@@ -119,9 +120,12 @@ static class OpenXrDepthMotionBridgeChecks
             if (input.StructSize != 184u || outResult.StructSize != 16u) return OpenXrDepthMotionBridge.StatusStructSizeMismatch;
             if (input.AbiVersion != OpenXrDepthMotionBridge.AbiVersion || outResult.AbiVersion != OpenXrDepthMotionBridge.AbiVersion)
                 return OpenXrDepthMotionBridge.StatusUnsupportedVersion;
-            outResult.DepthAttached = SessionActiveBackend == 1u ? 1u : 0u;
-            outResult.SpaceWarpAttached = SessionActiveBackend == 1u ? 1u : 0u;
-            return SessionActiveBackend == 1u ? OpenXrDepthMotionBridge.StatusOk : OpenXrDepthMotionBridge.StatusNotReady;
+            bool ok = SessionActiveBackend == 1u && input.ActiveSession != 0UL && input.PredictedDisplayTime > 0L;
+            outResult.DepthAttached = ok ? 1u : 0u;
+            outResult.SpaceWarpAttached = ok ? 1u : 0u;
+            if (ok) AttachedViewsPtr = projectionViews2;
+            else if (AttachedViewsPtr == projectionViews2) AttachedViewsPtr = IntPtr.Zero;
+            return ok ? OpenXrDepthMotionBridge.StatusOk : OpenXrDepthMotionBridge.StatusNotReady;
         }
 
         public int SessionAssembleD3D12Layers(ulong activeSession, ulong frameGeneration, ulong frameNumber, long displayTime, IntPtr projectionViews2, ref OpenXrDepthAttachResult outResult)
@@ -130,9 +134,12 @@ static class OpenXrDepthMotionBridgeChecks
             if (ThrowMissingDll) throw new DllNotFoundException("missing");
             if (outResult.StructSize != 16u) return OpenXrDepthMotionBridge.StatusStructSizeMismatch;
             if (outResult.AbiVersion != OpenXrDepthMotionBridge.AbiVersion) return OpenXrDepthMotionBridge.StatusUnsupportedVersion;
-            outResult.DepthAttached = SessionActiveBackend == 2u ? 1u : 0u;
-            outResult.SpaceWarpAttached = SessionActiveBackend == 2u ? 1u : 0u;
-            return SessionActiveBackend == 2u ? OpenXrDepthMotionBridge.StatusOk : OpenXrDepthMotionBridge.StatusNotReady;
+            bool ok = SessionActiveBackend == 2u && activeSession != 0UL && displayTime > 0L;
+            outResult.DepthAttached = ok ? 1u : 0u;
+            outResult.SpaceWarpAttached = ok ? 1u : 0u;
+            if (ok) AttachedViewsPtr = projectionViews2;
+            else if (AttachedViewsPtr == projectionViews2) AttachedViewsPtr = IntPtr.Zero;
+            return ok ? OpenXrDepthMotionBridge.StatusOk : OpenXrDepthMotionBridge.StatusNotReady;
         }
 
         public int SessionReadDiagnostics(ref OpenXrDepthSubmitDiagnostics diagnostics)
@@ -384,6 +391,17 @@ static class OpenXrDepthMotionBridgeChecks
         assert(!host12.TryShutdown(500u, "session_stop_d3d12") && host12.Draining && !host12.Stopped &&
             fake.LastSessionShutdownQueue == queue && host12.HasRetainedD3D12QueueLease && lease.DisposeCount == 0,
             "Failed D3D12 session host shutdown preserves Draining and queue lease");
+
+        // Regression: after an incomplete drain (SessionDraining == true), a refused frame
+        // reusing the exact same projectionViews2 MUST still detach stale provider nodes!
+        assert(fake.AttachedViewsPtr == new IntPtr(0x300),
+            "Projection views still have stale nodes attached immediately after incomplete drain");
+        int assemble12BeforeDrainingDetach = fake.Assemble12Calls;
+        assert(!host12.TryAssembleD3D12Layers(0xA110UL, 1UL, 999UL, 654321L, new IntPtr(0x300), out attach) &&
+            fake.Assemble12Calls == assemble12BeforeDrainingDetach + 1 &&
+            fake.AttachedViewsPtr == IntPtr.Zero &&
+            host12.Draining && host12.HasRetainedD3D12QueueLease && lease.DisposeCount == 0,
+            "Refused frame while Draining detaches stale projection nodes without releasing queue lease");
 
         fake.SessionShutdownReturnStatus = OpenXrDepthMotionBridge.StatusOk;
         fake.LastSessionShutdownQueue = IntPtr.Zero;
