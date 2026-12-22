@@ -14,7 +14,7 @@ static class DesktopFormsSmoke
     static extern uint GetGuiResources(nint process, uint kind);
 
     [STAThread]
-    static int Main()
+    static int Main(string[] args)
     {
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         Application.EnableVisualStyles();
@@ -30,6 +30,11 @@ static class DesktopFormsSmoke
                 string steam = Path.Combine(root.FullName, "Steam");
                 string exe = StageSteam(steam);
                 Environment.SetEnvironmentVariable("UGEVR_STEAM_ROOT", steam);
+                if (args is ["--profile-edit-only"])
+                {
+                    ExerciseSelectedProfile(Path.Combine(root.FullName, "selected-profile"));
+                    return;
+                }
                 await Exercise(root.FullName, exe);
                 await ExercisePreflightRetry(Path.Combine(root.FullName, "retry"), exe);
                 uint gdi = GetGuiResources(process.Handle, 0);
@@ -47,7 +52,9 @@ static class DesktopFormsSmoke
         try { Application.Run(anchor); }
         finally { root.Delete(recursive: true); }
         if (failure != null) { Console.Error.WriteLine(failure); return 1; }
-        Console.WriteLine("PASS WinForms STA layout, keyboard launch and focus restoration, help, artwork and disposal");
+        Console.WriteLine(args is ["--profile-edit-only"]
+            ? "PASS desktop profile edit identity, switching, and saved-state explanations"
+            : "PASS WinForms STA layout, keyboard launch and focus restoration, help, artwork and disposal");
         return 0;
     }
 
@@ -215,6 +222,20 @@ static class DesktopFormsSmoke
                         .FindIndex(item => item.EndsWith("Tracking.CameraPreset1", StringComparison.Ordinal));
                     Check(controls.OfType<TextBox>().Single(box => box.AccessibleName == "Saved value").Text == value,
                         "editor loads the current game's saved setting after switching");
+                    var effect = controls.OfType<Label>().Single(label => label.AccessibleName == "Effect of saving this setting");
+                    Check(effect.Text.Contains("Requires game restart") && effect.Text.Contains("next launch"),
+                        "stored camera position explains the restart before save");
+                    foreach (var key in new[] { "Tracking.UnitsPerMeter", "Tracking.CameraSlot", "Tracking.RetainGamePitchAndRoll" })
+                    {
+                        setting.SelectedIndex = setting.Items.Cast<string>().ToList()
+                            .FindIndex(item => item.EndsWith(key, StringComparison.Ordinal));
+                        Check(setting.SelectedItem?.ToString()?.StartsWith("Live-capable", StringComparison.Ordinal) == true &&
+                              effect.Text.Contains("no injector command") && effect.Text.Contains("apply separately"),
+                            "live-capable tracking edits explicitly remain saved-only");
+                        string valid = ProfileModel.Settings[key].DefaultValue;
+                        Check(DesktopProfileEdit.Saved(ProfileModel.Settings[key], valid).Contains($"Saved {key} = {valid}."),
+                            "save result identifies the exact setting and normalized value");
+                    }
                 }
                 catch (Exception error) { failure = error; }
                 finally { dialog?.Close(); }

@@ -345,7 +345,7 @@ internal static partial class Program
             try
             {
                 var store = new ProfileStore(Path.Combine(DataRoot, "profiles"), game.GameId);
-                using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(560, 175),
+                using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(560, 215),
                     StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
                     MinimizeBox = false, MaximizeBox = false };
                 var target = new TextBox { Dock = DockStyle.Top, ReadOnly = true,
@@ -353,30 +353,41 @@ internal static partial class Program
                 var setting = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
                 var descriptors = ProfileModel.Settings.Values.OrderBy(entry => entry.Apply).ThenBy(entry => entry.Name).ToArray();
                 foreach (var descriptor in descriptors)
-                    setting.Items.Add($"{(descriptor.Apply == ApplyRequirement.Live ? "Live" : "Requires game restart")} · {descriptor.Name}");
+                    setting.Items.Add(DesktopProfileEdit.Label(descriptor));
                 var value = new TextBox { Dock = DockStyle.Top, AccessibleName = "Saved value" };
+                var effect = new Label { Dock = DockStyle.Top, Height = 42, Padding = new Padding(4),
+                    AccessibleName = "Effect of saving this setting" };
                 var save = new Button { Text = "Save profile", Dock = DockStyle.Bottom };
                 var resolved = store.Resolve(null, null);
-                setting.SelectedIndexChanged += (_, _) => value.Text = resolved.Values[descriptors[setting.SelectedIndex].Name].Value;
+                setting.SelectedIndexChanged += (_, _) =>
+                {
+                    var descriptor = descriptors[setting.SelectedIndex];
+                    value.Text = resolved.Values[descriptor.Name].Value;
+                    effect.Text = DesktopProfileEdit.SaveEffect(descriptor);
+                };
+                dialog.Controls.Add(effect);
                 dialog.Controls.Add(value);
                 dialog.Controls.Add(setting);
                 dialog.Controls.Add(target);
                 dialog.Controls.Add(save);
                 setting.SelectedIndex = 0;
+                string? savedSummary = null;
                 save.Click += (_, _) =>
                 {
                     try
                     {
                         const string scope = "personal";
-                        string key = descriptors[setting.SelectedIndex].Name;
+                        var descriptor = descriptors[setting.SelectedIndex];
+                        string key = descriptor.Name;
                         string next = ProfileModel.Validate(key, value.Text);
                         var preview = store.PreviewEdit(scope, key, next);
-                        if (MessageBox.Show(dialog, $"{key}: {preview.Before.Value} → {preview.After.Value}\nSave profile for {Display(game.Executable)}?",
+                        if (MessageBox.Show(dialog, $"{key}: {preview.Before.Value} → {preview.After.Value}\nSave profile for {Display(game.Executable)}?\n\n{DesktopProfileEdit.SaveEffect(descriptor)}",
                             "Review profile change", MessageBoxButtons.OKCancel, MessageBoxIcon.Question,
                             MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
                         if (store.PreviewEdit(scope, key, next) != preview)
                             throw new IOException("The profile changed during review. Review the change again.");
                         store.Edit(scope, preview.Revision, key, next, false);
+                        savedSummary = DesktopProfileEdit.Saved(descriptor, preview.After.Value);
                         dialog.DialogResult = DialogResult.OK;
                     }
                     catch (Exception error) when (IsLibraryError(error))
@@ -385,7 +396,7 @@ internal static partial class Program
                     }
                 };
                 if (dialog.ShowDialog(this) == DialogResult.OK)
-                    ShowSelection("Profile saved. Running sessions keep their current settings.");
+                    ShowSelection(savedSummary);
             }
             catch (Exception error) when (IsLibraryError(error)) { ShowError(error); }
         }
