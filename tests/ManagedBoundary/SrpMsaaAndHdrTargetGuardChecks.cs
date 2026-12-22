@@ -354,6 +354,13 @@ static class SrpMsaaAndHdrTargetGuardChecks
                           hostOn.MsaaHdrMismatches == 1,
                         "Enabled host succeeds when URP 4x HDR targets match");
                 }
+                // Regression: diagnostics MUST retain LastMsaaHdrStatus == Ok after normal EndPair() teardown!
+                SrpCoordinatorDiagnostics postPairDiag;
+                check(hostOn.TryReadDiagnostics(out postPairDiag) &&
+                      postPairDiag.LastMsaaHdrStatus == SrpMsaaHdrStatus.Ok &&
+                      postPairDiag.LastMsaaHdrFlags == SrpMsaaHdrMismatchFlags.None &&
+                      hostOn.LastMsaaHdrStatus == SrpMsaaHdrStatus.Ok,
+                    "EndPair() teardown retains LastMsaaHdrStatus=Ok in host and diagnostics");
 
                 // Swap to HDRP with LDR ARGB32 targets -> HdrFormatMismatch (fails closed!)
                 UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = hdrpAsset;
