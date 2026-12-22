@@ -15,6 +15,58 @@ JOB_OBJECT_BASIC_ACCOUNTING_INFO = 1
 JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3
 WAIT_OBJECT_0 = 0x00000000
 WAIT_TIMEOUT = 0x00000102
+TH32CS_SNAPPROCESS = 0x00000002
+ERROR_NO_MORE_FILES = 18
+INVALID_HANDLE_VALUE = c.c_void_p(-1).value
+
+
+class ProcessEntry(c.Structure):
+    _fields_ = [
+        ("dwSize", w.DWORD),
+        ("cntUsage", w.DWORD),
+        ("th32ProcessID", w.DWORD),
+        ("th32DefaultHeapID", c.c_size_t),
+        ("th32ModuleID", w.DWORD),
+        ("cntThreads", w.DWORD),
+        ("th32ParentProcessID", w.DWORD),
+        ("pcPriClassBase", w.LONG),
+        ("dwFlags", w.DWORD),
+        ("szExeFile", w.WCHAR * 260),
+    ]
+
+
+def process_snapshot() -> list[tuple[str, int]]:
+    """Return a complete Toolhelp process snapshot or raise on inventory failure."""
+    dll = c.WinDLL("kernel32", use_last_error=True)
+    snapshot = dll.CreateToolhelp32Snapshot
+    snapshot.argtypes = (w.DWORD, w.DWORD)
+    snapshot.restype = w.HANDLE
+    first, next_entry = dll.Process32FirstW, dll.Process32NextW
+    for read in (first, next_entry):
+        read.argtypes = (w.HANDLE, c.POINTER(ProcessEntry))
+        read.restype = w.BOOL
+    close = dll.CloseHandle
+    close.argtypes = (w.HANDLE,)
+    close.restype = w.BOOL
+
+    handle = snapshot(TH32CS_SNAPPROCESS, 0)
+    if handle == INVALID_HANDLE_VALUE:
+        raise c.WinError(c.get_last_error())
+
+    try:
+        entry = ProcessEntry()
+        entry.dwSize = c.sizeof(entry)
+        if not first(handle, c.byref(entry)):
+            raise c.WinError(c.get_last_error())
+        rows = [(entry.szExeFile.lower(), entry.th32ProcessID)]
+        while next_entry(handle, c.byref(entry)):
+            rows.append((entry.szExeFile.lower(), entry.th32ProcessID))
+        error = c.get_last_error()
+        if error != ERROR_NO_MORE_FILES:
+            raise c.WinError(error)
+        return rows
+    finally:
+        close(handle)
 
 
 class StartupInfo(c.Structure):

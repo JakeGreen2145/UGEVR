@@ -1,14 +1,17 @@
 """Offline checks for the portable single-Scene gates and scoped capture cleanup."""
+import ctypes as c
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import scene_capture
+import scene_job
 import single_scene
 from diagnostics.Unity6OpenVRFixture.verify_association import IL2CPP_PAYLOAD
 
@@ -219,6 +222,42 @@ class CapturePolicyTest(unittest.TestCase):
                 patch.object(Path, "open", side_effect=OSError("telemetry unavailable")):
             single_scene.hold_owned_jobs(Path("X:/audit"), RuntimeError("refusal"), [("player", win, 1)])
         self.assertEqual(writes.count("refusal-reconciled-player.json"), 2)
+
+
+@unittest.skipUnless(os.name == "nt", "requires Windows Toolhelp")
+class ProcessSnapshotTest(unittest.TestCase):
+    def test_snapshot_contains_current_process(self):
+        self.assertIn((Path(sys.executable).name.lower(), os.getpid()), scene_job.process_snapshot())
+
+    def test_invalid_snapshot_refuses_runtime_inventory(self):
+        def fail_snapshot(*_):
+            c.set_last_error(5)  # ERROR_ACCESS_DENIED
+            return c.c_void_p(-1).value
+
+        kernel = Mock()
+        kernel.CreateToolhelp32Snapshot.side_effect = fail_snapshot
+        with patch.object(scene_job.c, "WinDLL", return_value=kernel):
+            with self.assertRaises(OSError) as failure:
+                single_scene.runtime_processes()
+        self.assertEqual(failure.exception.winerror, 5)
+        kernel.CreateToolhelp32Snapshot.assert_called_once_with(2, 0)
+        kernel.Process32FirstW.assert_not_called()
+        kernel.CloseHandle.assert_not_called()
+
+    def test_mid_enumeration_failure_discards_partial_inventory(self):
+        def fail_next(*_):
+            c.set_last_error(5)
+            return 0
+
+        kernel = Mock()
+        kernel.CreateToolhelp32Snapshot.return_value = 42
+        kernel.Process32FirstW.return_value = 1
+        kernel.Process32NextW.side_effect = fail_next
+        with patch.object(scene_job.c, "WinDLL", return_value=kernel):
+            with self.assertRaises(OSError) as failure:
+                single_scene.runtime_processes()
+        self.assertEqual(failure.exception.winerror, 5)
+        kernel.CloseHandle.assert_called_once_with(42)
 
 
 class AtomicJobTest(unittest.TestCase):

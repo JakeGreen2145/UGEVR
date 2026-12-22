@@ -1,7 +1,6 @@
 """Private OpenVR fixture supervisor. Offline verification is the default."""
 import argparse
 from contextlib import contextmanager
-import csv
 import ctypes as c
 from ctypes import wintypes as w
 from datetime import datetime, timezone
@@ -20,9 +19,9 @@ import tempfile
 import time
 
 if __package__:
-    from .scene_job import Win32JobRunner
+    from .scene_job import Win32JobRunner, process_snapshot
 else:
-    from scene_job import Win32JobRunner
+    from scene_job import Win32JobRunner, process_snapshot
 CORE = {"monitor": "vrmonitor.exe", "server": "vrserver.exe", "compositor": "vrcompositor.exe"}
 RUNTIME_IMAGES = set(CORE.values()) | {
     "vrstartup.exe", "vrdashboard.exe", "vrwebhelper.exe", "vrservice.exe", "vrserverhelper.exe"
@@ -203,10 +202,7 @@ def static_inputs(packet, *, fresh, association=False):
 
 
 def runtime_processes():
-    command = str(Path(os.environ["SystemRoot"]) / "System32/tasklist.exe")
-    result = subprocess.run([command, "/fo", "csv", "/nh"], capture_output=True, text=True, check=True, timeout=10)
-    return [(row[0].lower(), int(row[1])) for row in csv.reader(result.stdout.splitlines())
-            if len(row) >= 2 and row[0].lower() in RUNTIME_IMAGES]
+    return [(image, pid) for image, pid in process_snapshot() if image in RUNTIME_IMAGES]
 
 
 def process_record(win, job, pid, path):
