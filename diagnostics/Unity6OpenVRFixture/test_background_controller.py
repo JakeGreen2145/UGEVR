@@ -3,19 +3,47 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+from io import BytesIO
 
 from diagnostics.Unity6OpenVRFixture.background_controller import BackgroundController, broker_settings, without_broker_nonce
 from diagnostics.Unity6OpenVRFixture.verify_association import OBSERVER_REPLY
+from diagnostics.UnityIl2CppOpenVr.single_scene import drain_player_job
 
 
 class BackgroundProtocol(unittest.TestCase):
     def test_private_settings_are_provisioned_without_auditing_the_nonce(self):
-        original = {"driver_unityvrtest": {"enable": True}, "steamvr": {"forcedDriver": "unityvrtest"}}
+        original = {"driver_unityvrtest": {"enable": True, "privatePoseCommand": True, "simulateHands": False},
+                    "steamvr": {"forcedDriver": "unityvrtest"}}
         private = broker_settings(original, "a" * 64)
-        self.assertEqual(without_broker_nonce(private), original)
+        self.assertTrue(without_broker_nonce(private)["driver_unityvrtest"]["simulateHands"])
+        self.assertFalse(original["driver_unityvrtest"]["simulateHands"])
         self.assertNotIn("brokerSessionNonce", original["driver_unityvrtest"])
         with self.assertRaisesRegex(ValueError, "fresh private"):
             broker_settings(private, "b" * 64)
+        with self.assertRaisesRegex(ValueError, "private pose"):
+            broker_settings({"driver_unityvrtest": {"simulateHands": False}}, "b" * 64)
+
+    def test_scene_refusal_delivers_eof_before_waiting_for_observer_job(self):
+        controller = BackgroundController(None, Path("."), {}, "a" * 64)
+        controller.send = BytesIO()
+        controller.phase = "arm"
+        terminal = dict(active=0, total=4, terminated=0, pids=[])
+
+        class Win:
+            def accounting(self, job):
+                if not controller.send.closed:
+                    raise AssertionError("observer still waiting for pipe EOF")
+                return terminal
+
+        with patch("diagnostics.UnityIl2CppOpenVr.single_scene.check_active"):
+            self.assertEqual(drain_player_job(Win(), 1, controller, 2), terminal)
+        self.assertEqual(controller.phase, "cancelled")
+        controller.cancel()
+        controller.phase = "closed"
+        with patch("diagnostics.UnityIl2CppOpenVr.single_scene.check_active"):
+            self.assertEqual(drain_player_job(Win(), 1, controller, 0), terminal)
+        self.assertEqual(controller.phase, "closed")
 
     def test_original_submit_and_independent_reply_join_before_scene_release(self):
         class Win:

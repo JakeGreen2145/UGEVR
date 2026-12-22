@@ -156,16 +156,25 @@ OpenVRBackgroundHost::ConnectResult OpenVRBackgroundHost::Connect(const wchar_t*
 }
 
 bool OpenVRBackgroundHost::OwnedProcessesCurrent() const noexcept {
+    return OwnedBrokerCurrent() && sceneProcess.InJob(ownedClientJob);
+}
+
+bool OpenVRBackgroundHost::OwnedBrokerCurrent() const noexcept {
     BOOL observerAssigned = FALSE;
     return ownedClientJob && MatchesLocalOpenVRScene(observer) &&
         IsProcessInJob(GetCurrentProcess(), ownedClientJob, &observerAssigned) && observerAssigned &&
-        sceneProcess.InJob(ownedClientJob) && brokerProcess.InJob(ownedRuntimeJob);
+        brokerProcess.InJob(ownedRuntimeJob);
+}
+
+bool OpenVRBackgroundHost::BrokerAuthenticated() const noexcept {
+    return system && initToken && !stopAttempted && OwnedBrokerCurrent() &&
+        readToken() == initToken && brokerSession.Matches(*system, broker.pid) &&
+        readToken() == initToken && OwnedBrokerCurrent();
 }
 
 bool OpenVRBackgroundHost::Current() const noexcept {
-    return compositor && system && initToken && !stopAttempted && OwnedProcessesCurrent() &&
-        readToken() == initToken && brokerSession.Matches(*system, broker.pid) &&
-        readToken() == initToken && OwnedProcessesCurrent();
+    return compositor && sceneProcess.InJob(ownedClientJob) && BrokerAuthenticated() &&
+        sceneProcess.InJob(ownedClientJob);
 }
 
 OpenVRObserverAuthority OpenVRBackgroundHost::ObserverAuthority() noexcept {
@@ -182,6 +191,10 @@ OpenVRObserverAuthority OpenVRBackgroundHost::ObserverAuthority() noexcept {
             const auto& host = *static_cast<OpenVRBackgroundHost*>(context);
             return player.pid == host.scene.pid && player.created == host.scene.created && host.Current() &&
                 host.proof.submitted(host.proof.context, player, frame, digest);
+        },
+        [](void* context, vr::IVRCompositor* peer) {
+            const auto& host = *static_cast<OpenVRBackgroundHost*>(context);
+            return peer && peer == host.compositor && host.BrokerAuthenticated();
         }};
 }
 
@@ -217,8 +230,8 @@ bool OpenVRBackgroundHost::CloseObserver() noexcept {
 }
 
 bool OpenVRBackgroundHost::Shutdown() noexcept {
-    return initConfirmed && OwnedProcessesCurrent() && proof.allowShutdown(proof.context, initToken) &&
-        OwnedProcessesCurrent() && ShutdownKnownClient();
+    return initConfirmed && !observerToken && BrokerAuthenticated() && proof.allowShutdown(proof.context, initToken) &&
+        BrokerAuthenticated() && ShutdownKnownClient();
 }
 
 bool OpenVRBackgroundHost::ShutdownKnownClient() noexcept {

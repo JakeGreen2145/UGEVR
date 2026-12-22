@@ -133,7 +133,7 @@ def inventory_paths(packet):
     return config, log, provider / "bin/win64/driver_unityvrtest.dll"
 
 
-def static_inputs(packet, *, fresh):
+def static_inputs(packet, *, fresh, association=False):
     check_space()
     inventory_paths(packet)
     runtime = exact_x(packet["derivedRuntime"])
@@ -180,8 +180,10 @@ def static_inputs(packet, *, fresh):
     require(steam["forcedDriver"] == "unityvrtest" and steam["enableHomeApp"] is False and
             steam["activateMultipleDrivers"] is False and steam["neverKillProcesses"] is True and
             flags["enable"] is True and "profileSlot" not in flags and
+            flags["simulateHands"] is association and
+            (not association or flags.get("privatePoseCommand") is True) and
             all(flags[name] is False for name in
-                ("simulateHands", "cantedEyes", "observedLayout", "testTrackingPause", "testTrackingLoss")),
+                ("cantedEyes", "observedLayout", "testTrackingPause", "testTrackingLoss")),
             "Unexpected simulator profile")
     for name in packet["omittedStockDrivers"]:
         require(settings[f"driver_{name}"]["enable"] is False, "Stock provider setting enabled")
@@ -363,6 +365,19 @@ def hold_owned_jobs(out, first_failure, jobs):
             continue
 
 
+def drain_player_job(win, job, observer, scene_exit):
+    if observer is not None:
+        observer.cancel()
+    deadline = time.monotonic() + PLAYER_DRAIN
+    while True:
+        check_active()
+        final = win.accounting(job)
+        if final["active"] == 0 and not final["pids"]:
+            return final
+        require(time.monotonic() < deadline, f"Player Job did not naturally drain after Scene exit {scene_exit}")
+        time.sleep(.10)
+
+
 def run_player(original, runtime_handles, runtime_job, runtime, player, expected, out, scene, broker_nonce=None):
     argv = scene["playerArgv"]
     win = Win32JobRunner()
@@ -424,14 +439,7 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
         require(win.WaitForSingleObject(handle, 0) == 0, "Original player exit not observed")
         exit_code = w.DWORD()
         win._check(bool(win.GetExitCodeProcess(handle, c.byref(exit_code))))
-        deadline = time.monotonic() + PLAYER_DRAIN
-        while True:
-            check_active()
-            final = win.accounting(job)
-            if final["active"] == 0 and not final["pids"]:
-                break
-            require(time.monotonic() < deadline, "Player Job did not naturally drain")
-            time.sleep(.10)
+        final = drain_player_job(win, job, observer, exit_code.value)
         write_json(out / "player-job.json", dict(
             schema="ugevr.job_phase_receipt.v1", argv=argv, cwd=str(player.parent),
             started_at=started, finished_at=utc(), root_pid=pid, root_image=str(player),
@@ -440,7 +448,14 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
             timed_out=False, terminated_on_timeout=False, terminated_stragglers=False,
             drained_cleanly=True, job_final=final, **scene_identity))
         write_json(out / "player-module-observations.json", modules)
-        require(exit_code.value == 0 and set(modules) == set(expected), "Fixture failed or module observations are incomplete")
+        if observer is not None:
+            observer_exit = w.DWORD()
+            require(observer.child and win.WaitForSingleObject(observer.child, 0) == 0 and
+                    win.GetExitCodeProcess(observer.child, c.byref(observer_exit)), "Original observer exit unavailable")
+            write_json(out / "background-exit.json", dict(pid=observer.processes["observer"]["pid"],
+                       exitCode=observer_exit.value, cancelled=observer.phase == "cancelled"))
+        require(exit_code.value == 0, f"Original Scene exited {exit_code.value}")
+        require(set(modules) == set(expected), "Fixture module observations are incomplete")
         observed = dict(pid=pid, creationUtc=created, modules=modules)
         if observer is not None:
             require(observer.phase == "closed" and (out / "scene-closed.txt").read_bytes() == b"ok\n" and
@@ -451,8 +466,8 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
             observed["association"] = observer.processes
         return observed
     except BaseException as error:
-        if observer is not None and observer.send is not None:
-            observer.send.close()
+        if observer is not None:
+            observer.cancel()
         try:
             scope = win.accounting(job)
             if scope["active"] == 0 and scope["pids"] == []:
@@ -532,7 +547,7 @@ def execute(packet, runtime, scope, out, player, package, originals, scene, expe
                 require(time.monotonic() < boot_deadline, "Private server admission deadline exceeded")
                 time.sleep(.25)
             # Rehash expensive inputs before the final original-server audit.
-            static_inputs(packet, fresh=False)
+            static_inputs(packet, fresh=False, association=broker_nonce is not None)
             require(manifest_files(player.parent) == package["player"], "Actual player package changed")
             observed_settings = out / "runtime-settings-before-player.json"
             if broker_nonce is None:
@@ -612,7 +627,7 @@ def execute(packet, runtime, scope, out, player, package, originals, scene, expe
             write_json(out / "runtime-after.json", {"samples": samples})
             require(code.value == 0 and all(not row["owned"] and not row["runtimeOrServices"] for row in samples),
                     "Private runtime did not exit cleanly")
-            static_inputs(packet, fresh=False)
+            static_inputs(packet, fresh=False, association=broker_nonce is not None)
             complete, final_stream = inventory(packet, original, completed=True)
             require(final_stream.startswith(prefix), "Original admitted log prefix changed")
             if player_refusal is not None:

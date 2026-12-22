@@ -102,7 +102,8 @@ int wmain(int argc, wchar_t** argv) {
         destructions || !context || context->count != &destructions ||
         !ReclaimBackgroundContext(false, 0, destroy) || destructions != 1 || context) return 5;
 
-    // Natural scene exit closes the normal retirement window. This child does
+    // Natural Scene exit revokes observation but not the original observer's
+    // local Init custody. This child does
     // no loader, editor, game or graphics work, and is never terminated by us.
     std::wstring command = L"\"" + std::wstring(image) + L"\" --inert-scene";
     STARTUPINFOW startup{};
@@ -136,10 +137,24 @@ int wmain(int argc, wchar_t** argv) {
     if (job) CloseHandle(job);
     if (!before || !member || !missingAuthority || !exited || stale || childPin.Current() ||
         GetModuleHandleW(L"openvr_api.dll")) return 7;
-    if (!CanShutdownKnownBackground(true, true, 0, false, before, 4, 4) ||
-        CanShutdownKnownBackground(true, true, 0, false, childPin.Current(), 4, 4) ||
-        CanShutdownKnownBackground(true, false, 0, false, before, 4, 4) ||
-        CanShutdownKnownBackground(true, true, 9, false, before, 4, 4) ||
-        CanShutdownKnownBackground(true, true, 0, false, before, 4, 5)) return 8;
+    const bool local = MatchesLocalOpenVRScene(self);
+    if (!CanShutdownKnownBackground(true, true, 0, false, local, 4, 4) ||
+        CanShutdownKnownBackground(true, true, 0, false, false, 4, 4) ||
+        CanShutdownKnownBackground(true, false, 0, false, local, 4, 4) ||
+        CanShutdownKnownBackground(true, true, 9, false, local, 4, 4) ||
+        CanShutdownKnownBackground(true, true, 0, false, local, 4, 5)) return 8;
+    using Clock = std::chrono::steady_clock;
+    auto time = Clock::time_point{};
+    unsigned queries = 0, closes = 0, shutdowns = 0;
+    const auto now = [&] { return time; };
+    const auto tick = [&] { time += std::chrono::milliseconds(500); };
+    const auto join = [&] { return ++queries == 2; };
+    const auto close = [&] { ++closes; return queries == 2; };
+    const auto shutdown = [&] {
+        ++shutdowns;
+        return closes == 1 && !childPin.Current() && CanShutdownKnownBackground(true, true, 0, false, local, 4, 4);
+    };
+    if (!StopBackground(join, close, shutdown, now, tick) || closes != 1 || shutdowns != 1 ||
+        StopBackground([] { return false; }, close, shutdown, now, tick) || closes != 1 || shutdowns != 1) return 10;
     std::puts("Background broker properties, original process/Job custody and exact shutdown window passed.");
 }

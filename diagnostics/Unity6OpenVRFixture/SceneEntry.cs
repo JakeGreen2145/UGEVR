@@ -170,7 +170,22 @@ internal sealed class SceneEntry
             Require(UgevrScenePresentation(out beforeWait) == 1, "pre-wait timing unavailable");
         Require(UgevrScenePace() == 1, "simulator pose refused");
         if (!compound) return;
-        Require(UgevrSceneInteraction(out input) == 1, "private simulator pose/input sample refused");
+        int sampled = UgevrSceneInteraction(out input);
+        if (sampled != 1)
+        {
+            string reason;
+            switch (sampled)
+            {
+                case -1: reason = "Scene identity"; break;
+                case -2: reason = "Scene focus"; break;
+                case -3: reason = "right hand missing"; break;
+                case -4: reason = "right hand serial"; break;
+                case -5: reason = "right hand state"; break;
+                case -6: reason = "pose or trigger transition"; break;
+                default: reason = "unknown status"; break;
+            }
+            throw new InvalidOperationException("private simulator pose/input sample refused: " + reason);
+        }
         if (!poseCommanded)
         {
             Command("pose.txt", "0.15 1.7 0 0 0 0\n");

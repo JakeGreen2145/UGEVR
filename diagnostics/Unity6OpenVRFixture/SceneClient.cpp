@@ -240,21 +240,21 @@ struct SceneInputStatus {
 
 SCENE int UgevrSceneInteraction(SceneInputStatus* output) {
     auto& state = State();
-    if (!output || !OnIssuer(state) || !Current(state) || !state.system ||
-        state.compositor->GetCurrentSceneFocusProcess() != GetCurrentProcessId()) return 0;
+    if (!output || !OnIssuer(state) || !Current(state) || !state.system) return -1;
+    if (state.compositor->GetCurrentSceneFocusProcess() != GetCurrentProcessId()) return -2;
     const auto index = state.system->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_RightHand);
     constexpr char expected[] = "unityvr-diagnostic-right";
     char actual[sizeof(expected)]{};
     vr::ETrackedPropertyError error = vr::TrackedProp_Success;
     vr::VRControllerState_t hand{};
-    if (index == vr::k_unTrackedDeviceIndexInvalid ||
-        state.system->GetStringTrackedDeviceProperty(index, vr::Prop_SerialNumber_String,
+    if (index == vr::k_unTrackedDeviceIndexInvalid) return -3;
+    if (state.system->GetStringTrackedDeviceProperty(index, vr::Prop_SerialNumber_String,
             actual, sizeof(actual), &error) != sizeof(expected) ||
-        error != vr::TrackedProp_Success || std::memcmp(actual, expected, sizeof(expected)) ||
-        !state.system->GetControllerState(index, &hand, sizeof(hand))) return 0;
+        error != vr::TrackedProp_Success || std::memcmp(actual, expected, sizeof(expected))) return -4;
+    if (!state.system->GetControllerState(index, &hand, sizeof(hand))) return -5;
     const bool pressed = (hand.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_SteamVR_Trigger)) != 0;
     auto& interaction = state.interaction;
-    if (!interaction.Sample(state.lastHeadX, pressed)) return 0;
+    if (!interaction.Sample(state.lastHeadX, pressed)) return -6;
     sceneVisual.store(interaction.Visual(), std::memory_order_release);
     *output = {interaction.raw, interaction.relative, pressed, interaction.moved,
                interaction.recentered, interaction.released};

@@ -21,9 +21,12 @@ EMPTY = bytes(32)
 
 
 def broker_settings(settings, nonce):
-    if not valid_hex(nonce, 64) or "brokerSessionNonce" in settings["driver_unityvrtest"]:
+    driver = settings["driver_unityvrtest"]
+    if not valid_hex(nonce, 64) or "brokerSessionNonce" in driver:
         raise ValueError("expected fresh private broker settings")
-    return dict(settings, driver_unityvrtest=dict(settings["driver_unityvrtest"], brokerSessionNonce=nonce))
+    if driver.get("privatePoseCommand") is not True:
+        raise ValueError("association requires the private pose command")
+    return dict(settings, driver_unityvrtest=dict(driver, brokerSessionNonce=nonce, simulateHands=True))
 
 
 def without_broker_nonce(settings):
@@ -213,9 +216,15 @@ class BackgroundController:
             self._ack("observer-complete-65")
             self.frame, self.phase = 69, "arm"
 
-    def close(self):
-        if self.send is not None:
+    def cancel(self):
+        if self.phase == "closed":
+            return
+        if self.send is not None and not self.send.closed:
             self.send.close()
+        self.phase = "cancelled"
+
+    def close(self):
+        self.cancel()
         if self.child is not None and self.win.WaitForSingleObject(self.child, 0) == 0:
             self.win.CloseHandle(self.child)
         self.resources.close()

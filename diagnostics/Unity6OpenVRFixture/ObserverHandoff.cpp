@@ -154,7 +154,9 @@ int Background(wchar_t** argv) {
     if (connected == OpenVRBackgroundHost::ConnectResult::Held) return hold();
     if (connected != OpenVRBackgroundHost::ConnectResult::Connected) return 4;
     const auto stop = [&](int code) {
-        if (!host->ReconcileObserver() || !host->CloseObserver() || !host->Shutdown()) return hold();
+        if (!StopBackground([&] { return host->ReconcileObserver(); }, [&] { return host->CloseObserver(); },
+                            [&] { return host->Shutdown(); }, std::chrono::steady_clock::now, [] { Sleep(1); }))
+            return hold();
         return code;
     };
     OpenVRFrame scored{};

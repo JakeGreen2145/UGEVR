@@ -42,10 +42,20 @@ bool ReclaimBackgroundContext(bool initEntered, uintptr_t observerToken, Destroy
 }
 
 inline bool CanShutdownKnownBackground(bool initEntered, bool initConfirmed, uintptr_t observerToken,
-                                       bool stopping, bool sceneLive, uint32_t originalToken,
+                                       bool stopping, bool localObserver, uint32_t originalToken,
                                        uint32_t currentToken) noexcept {
-    return initEntered && initConfirmed && !observerToken && !stopping && sceneLive &&
+    return initEntered && initConfirmed && !observerToken && !stopping && localObserver &&
         originalToken && currentToken == originalToken;
+}
+
+template<class Reconcile, class Close, class Shutdown, class Now, class Yield>
+bool StopBackground(Reconcile reconcile, Close close, Shutdown shutdown, Now now, Yield yield) noexcept {
+    const auto deadline = now() + std::chrono::seconds(2);
+    while (!reconcile()) {
+        if (now() >= deadline) return false;
+        yield();
+    }
+    return close() && shutdown();
 }
 
 // One directly owned Background client. All methods are issued on one host
@@ -75,6 +85,8 @@ private:
     OpenVRObserverAuthority ObserverAuthority() noexcept;
     bool Current() const noexcept;
     bool OwnedProcessesCurrent() const noexcept;
+    bool OwnedBrokerCurrent() const noexcept;
+    bool BrokerAuthenticated() const noexcept;
     bool ShutdownKnownClient() noexcept;
     void ReleaseBeforeInit() noexcept;
     HANDLE loaderFile = INVALID_HANDLE_VALUE;

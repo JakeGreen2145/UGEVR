@@ -15,6 +15,9 @@ struct OpenVRObserverAuthority {
                     vr::IVRCompositor*, LUID);
     bool (*submitted)(void*, OpenVRSceneIdentity scene, OpenVRFrame source,
                       const OpenVRSubmitDigest& originalSubmit);
+    // Releases only this Background client's views after a refused capture.
+    // A lost Scene can never authorize a new observation.
+    bool (*release)(void*, vr::IVRCompositor*);
 };
 
 // Issuer-owned monotonic tag allocation for one observed scene lifetime.
@@ -94,20 +97,25 @@ public:
     }
 
     bool CloseMirror() noexcept {
-        if (custody.Observing() || (mirror.HasViews() && !Current())) return false;
+        if (custody.Observing() || (mirror.HasViews() && !MayRelease())) return false;
         return mirror.ReleaseUnqueued(compositor);
     }
 
     bool Reconcile() noexcept {
         if (!custody.Observing()) return true;
-        if (!custody.Held() || !Current()) return false;
+        if (!MayRelease()) return false;
         mirror.InvalidateEvidence();
+        custody.Read(Result::Held);
         OpenVRD3D12Mirror::Evidence discarded{};
         custody.Reconciled(mirror.Finish(discarded));
         return !custody.Observing();
     }
 
 private:
+    bool MayRelease() const noexcept {
+        return authority.release ? authority.release(authority.context, compositor) : Current();
+    }
+
     bool Current() const noexcept {
         return compositor && observer.pid != scene.pid && scene.pid && scene.created &&
             MatchesLocalOpenVRScene(observer) && authority.current &&
