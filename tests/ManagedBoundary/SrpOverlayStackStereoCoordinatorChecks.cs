@@ -87,6 +87,20 @@ static class SrpOverlayStackStereoCoordinatorChecks
             check(!s.Active && !coord.IsInScope && UnityValue.Same(ov1.transform.position, new Vector3(1f, 2f, 3f)),
                 "Unspecified viewRestoreMode with applyWorldToCameraMatrix=true fails closed with zero mutations");
         }
+        using (var s = coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj, (SrpOverlayMatrixRestoreMode)99))
+        {
+            check(!s.Active && !coord.IsInScope &&
+                  UnityValue.Same(ov1.transform.position, new Vector3(1f, 2f, 3f)) &&
+                  ov1.AutomaticProjection && ov2.projectionMatrix.Marker == 77,
+                "Out-of-range projectionRestoreMode fails closed with zero mutations");
+        }
+        using (var s = coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic, true, leftEyeView, (SrpOverlayMatrixRestoreMode)99))
+        {
+            check(!s.Active && !coord.IsInScope &&
+                  UnityValue.Same(ov1.transform.position, new Vector3(1f, 2f, 3f)) &&
+                  ov1.AutomaticProjection && ov1.AutomaticView,
+                "Out-of-range viewRestoreMode with applyWorldToCameraMatrix=true fails closed with zero mutations");
+        }
 
         // 3. Base + 2 active Overlays (with 1 disabled overlay skipped): apply & explicit ResetToAutomatic restore
         using (var s = coord.BeginEye(baseCam, leftEyePos, leftEyeRot, leftEyeProj, SrpOverlayMatrixRestoreMode.ResetToAutomatic))

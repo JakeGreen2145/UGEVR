@@ -296,9 +296,9 @@ namespace Ugevr
         {
             if (!config.Enabled || inScope || classifier == null || IsNullOrDestroyed(baseCamera))
                 return default(EyeScope);
-            if (projectionRestoreMode == SrpOverlayMatrixRestoreMode.Unspecified)
+            if (!IsValidRestoreMode(projectionRestoreMode))
                 return default(EyeScope);
-            if (applyWorldToCameraMatrix && viewRestoreMode == SrpOverlayMatrixRestoreMode.Unspecified)
+            if (applyWorldToCameraMatrix && !IsValidRestoreMode(viewRestoreMode))
                 return default(EyeScope);
 
             int writtenCount;
@@ -528,6 +528,12 @@ namespace Ugevr
             int limit = count > scratchStack.Length ? scratchStack.Length : count;
             for (int i = 0; i < limit; ++i)
                 scratchStack[i] = null;
+        }
+
+        static bool IsValidRestoreMode(SrpOverlayMatrixRestoreMode mode)
+        {
+            return mode == SrpOverlayMatrixRestoreMode.ResetToAutomatic ||
+                   mode == SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix;
         }
 
         static bool IsNullOrDestroyed(Camera camera)
