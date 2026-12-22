@@ -1043,12 +1043,18 @@ namespace Ugevr
                 return false;
             }
 
+            snapshot = BuildDiagnosticsSnapshot();
+            return true;
+        }
+
+        SrpCoordinatorDiagnostics BuildDiagnosticsSnapshot()
+        {
             var postReport = postFx != null ? postFx.GetReport() : default(PostFxNeutralizationReport);
             var choke = coordinator.Chokepoint;
             var cull = coordinator.CullSession;
             var shadow = coordinator.ShadowController;
 
-            snapshot = new SrpCoordinatorDiagnostics(
+            return new SrpCoordinatorDiagnostics(
                 choke.Descriptor.Kind,
                 Active,
                 faulted,
@@ -1090,7 +1096,6 @@ namespace Ugevr
                 LastMsaaHdrFlags,
                 LastStereoCapability,
                 LastStereoCapabilityFlags);
-            return true;
         }
 
         // Begins a reversible per-eye overlay-stack stereo pose/projection scope within the active
@@ -1312,7 +1317,9 @@ namespace Ugevr
                 cameraStackClassifier.ClearCache();
             if (telemetryExporter != null)
             {
-                telemetryExporter.Flush();
+                var terminalDiag = BuildDiagnosticsSnapshot();
+                if (telemetryExporter.Record(terminalDiag) == SrpTelemetryTransitionReason.None)
+                    telemetryExporter.Flush();
                 if (ownsTelemetryExporter)
                     telemetryExporter.Dispose();
             }

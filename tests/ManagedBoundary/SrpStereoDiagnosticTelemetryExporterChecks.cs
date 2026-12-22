@@ -286,11 +286,27 @@ static class SrpStereoDiagnosticTelemetryExporterChecks
                       hostLines[1].IndexOf("pipeline=HighDefinition", StringComparison.Ordinal) >= 0,
                     "Pipeline swap emits PipelineChanged telemetry line on EndPair");
             }
-            // Host Dispose() flushes exporter
+            // Host Dispose() records & emits terminal active=false state after a normal pair
             check(hostLines.Count == 3 &&
-                  hostLines[2].IndexOf("ExplicitFlush", StringComparison.Ordinal) >= 0,
-                "Host Dispose() flushes telemetry exporter with ExplicitFlush");
+                  hostLines[2].IndexOf("ActiveStateChanged", StringComparison.Ordinal) >= 0 &&
+                  hostLines[2].IndexOf("active=false", StringComparison.Ordinal) >= 0,
+                "Host Dispose() after normal pair records terminal telemetry with active=false");
             injectedExporter.Dispose();
+
+            // 10b-pre. Regression: Host Dispose() BEFORE the first completed pair records terminal active=false telemetry
+            var prePairLines = new List<string>();
+            var prePairExporter = new SrpStereoDiagnosticTelemetryExporter(
+                new SrpTelemetryExporterConfig(true, ringCapacity: 8),
+                line => prePairLines.Add(line));
+            using (var prePairHost = SrpCoordinatorRuntimeHost.CreateForTargets(
+                hostEnvOnCfg, targets, telemetryExporter: prePairExporter))
+            {
+                check(prePairLines.Count == 0, "No telemetry emitted before first pair or disposal");
+            }
+            check(prePairLines.Count == 1 &&
+                  prePairLines[0].IndexOf("active=false", StringComparison.Ordinal) >= 0,
+                "Host Dispose() before first completed pair emits terminal telemetry with active=false");
+            prePairExporter.Dispose();
 
             // 10c. TripFault() emits faulted telemetry + throwing sink is isolated without corrupting host
             var faultLines = new List<string>();
@@ -321,8 +337,11 @@ static class SrpStereoDiagnosticTelemetryExporterChecks
                       faultExporter.RingCount >= 1,
                     "TripFault records fault telemetry and isolates throwing sink without corrupting host state");
             }
-            check(faultLines.Count == 1 && faultLines[0].IndexOf("ExplicitFlush", StringComparison.Ordinal) >= 0,
-                "Dispose() after isolated sink throw recovers and flushes cleanly");
+            check(faultLines.Count == 1 &&
+                  faultLines[0].IndexOf("ExplicitFlush", StringComparison.Ordinal) >= 0 &&
+                  faultLines[0].IndexOf("active=false", StringComparison.Ordinal) >= 0 &&
+                  faultLines[0].IndexOf("faulted=true", StringComparison.Ordinal) >= 0,
+                "Dispose() after isolated sink throw recovers and flushes active=false faulted=true cleanly");
             faultExporter.Dispose();
 
             // 10d. Reentrant host.Dispose() from inside telemetry sink callback during EndPair() completes cleanly
