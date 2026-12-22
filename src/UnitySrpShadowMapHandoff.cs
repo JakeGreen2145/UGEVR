@@ -301,8 +301,15 @@ namespace Ugevr
                 if (matrixArrayPropId >= 0 && capturedMatrixCount > 0)
                 {
                     int priorCount;
-                    if (!bridge.TryReadGlobalMatrixArray(matrixArrayPropId, priorMatrices, out priorCount))
-                        priorCount = 0;
+                    if (!bridge.TryReadGlobalMatrixArray(matrixArrayPropId, priorMatrices, out priorCount) ||
+                        priorCount <= 0 || priorCount > MaxShadowMatrices)
+                    {
+                        // Refuse bind if prior shadow matrices cannot be read: proceeding would
+                        // lose the state needed to restore the original global binding.
+                        priorTexture = null;
+                        priorMatrixCount = 0;
+                        return false;
+                    }
                     priorMatrixCount = priorCount;
                 }
                 else
@@ -324,7 +331,8 @@ namespace Ugevr
                 return false;
             }
 
-            // Track exact progress so a mid-bind fault restores only what was written, in reverse order.
+            // Record restore intent BEFORE calling each setter so that even if a setter
+            // mutates global state and then throws, rollback still restores that property.
             bool wroteTexture = false;
             bool wroteMatrices = false;
             int vectorsWritten = 0;
@@ -332,20 +340,20 @@ namespace Ugevr
             try
             {
                 hasPriorSnapshot = true;
-                bridge.SetGlobalTexture(shadowMapPropId, capturedTexture);
                 wroteTexture = true;
+                bridge.SetGlobalTexture(shadowMapPropId, capturedTexture);
 
                 if (matrixArrayPropId >= 0 && capturedMatrixCount > 0)
                 {
-                    bridge.SetGlobalMatrixArray(matrixArrayPropId, capturedMatrices, capturedMatrixCount);
                     wroteMatrices = true;
+                    bridge.SetGlobalMatrixArray(matrixArrayPropId, capturedMatrices, capturedMatrixCount);
                 }
 
                 for (int i = 0; i < vectorPropIds.Length; ++i)
                 {
+                    vectorsWritten = i + 1;
                     if (vectorPropIds[i] >= 0)
                         bridge.SetGlobalVector(vectorPropIds[i], capturedVectors[i]);
-                    vectorsWritten = i + 1;
                 }
 
                 hasBoundRightEye = true;

@@ -33,7 +33,9 @@ static class SrpShadowMapHandoffChecks
 
         public bool IsValid { get; set; } = true;
         public bool FailCopy { get; set; }
+        public bool FailReadMatrixArray { get; set; }
         public int ThrowOnSetVectorId { get; set; } = -1;
+        public bool MutateBeforeThrowOnSetVector { get; set; }
         public int CopyCount { get; private set; }
         public int ReleaseTextureCount { get; private set; }
         public List<string> WriteLog { get; set; }
@@ -99,6 +101,11 @@ static class SrpShadowMapHandoffChecks
 
         public bool TryReadGlobalMatrixArray(int propertyId, ShadowMatrix4x4[] destination, out int count)
         {
+            if (FailReadMatrixArray)
+            {
+                count = 0;
+                return false;
+            }
             ShadowMatrix4x4[] src;
             int srcCount;
             if (!matrixArrays.TryGetValue(propertyId, out src) || !matrixCounts.TryGetValue(propertyId, out srcCount))
@@ -137,7 +144,14 @@ static class SrpShadowMapHandoffChecks
         public void SetGlobalVector(int propertyId, ShadowVector4 value)
         {
             if (propertyId == ThrowOnSetVectorId)
+            {
+                if (MutateBeforeThrowOnSetVector)
+                {
+                    vectors[propertyId] = value;
+                    ThrowOnSetVectorId = -1; // Allow rollback restore call to succeed
+                }
                 throw new InvalidOperationException("Simulated SetGlobalVector fault on " + propertyId);
+            }
             vectors[propertyId] = value;
             if (WriteLog != null)
                 WriteLog.Add("vec:" + propertyId + "=" + value.X);
@@ -249,15 +263,19 @@ static class SrpShadowMapHandoffChecks
                 faultBridge.SetGlobalVector(fParamsId, new ShadowVector4(1f, 0f, 0f, 0f));
                 faultBridge.SetGlobalVector(fSizeId, new ShadowVector4(2f, 0f, 0f, 0f));
 
-                // Fault when writing _MainLightShadowmapSize (after texture, matrices, and _MainLightShadowParams!)
+                // Fault when writing _MainLightShadowmapSize: mutate global first, THEN throw!
+                // Rollback must restore _MainLightShadowmapSize itself as well as all earlier properties.
                 faultBridge.ThrowOnSetVectorId = fSizeId;
+                faultBridge.MutateBeforeThrowOnSetVector = true;
                 var log = new List<string>();
                 faultBridge.WriteLog = log;
 
                 check(!handoff.BindCapturedShadowsForRightEye(),
-                    "Mid-bind SetGlobalVector fault returns false");
+                    "Mid-bind mutate-then-throw SetGlobalVector fault returns false");
                 check(!handoff.HasBoundRightEye && handoff.FaultCount == 1,
                     "Mid-bind fault increments FaultCount and leaves HasBoundRightEye false");
+                check(faultBridge.GetGlobalVector(fSizeId).Equals(new ShadowVector4(2f, 0f, 0f, 0f)),
+                    "Mutate-then-throw rollback restored the throwing vector property itself to prior value");
                 check(ReferenceEquals(faultBridge.GetGlobalTexture(fTexId), priorShadowTex),
                     "Mid-bind fault rolled back shadow texture to prior value");
                 var rolledMats = new ShadowMatrix4x4[5];
@@ -267,6 +285,17 @@ static class SrpShadowMapHandoffChecks
                     "Mid-bind fault rolled back shadow matrices to prior value");
                 check(faultBridge.GetGlobalVector(fParamsId).Equals(new ShadowVector4(1f, 0f, 0f, 0f)),
                     "Mid-bind fault rolled back _MainLightShadowParams to prior value");
+
+                // 2b. Unreadable prior matrix array -> refuse bind without mutating any globals
+                faultBridge.FailReadMatrixArray = true;
+                check(!handoff.BindCapturedShadowsForRightEye(),
+                    "BindCapturedShadowsForRightEye refuses bind when prior matrix array cannot be read");
+                check(!handoff.HasBoundRightEye,
+                    "Refused bind leaves HasBoundRightEye false");
+                check(ReferenceEquals(faultBridge.GetGlobalTexture(fTexId), priorShadowTex) &&
+                      faultBridge.GetGlobalVector(fParamsId).Equals(new ShadowVector4(1f, 0f, 0f, 0f)),
+                    "Refused bind leaves all existing globals untouched");
+                faultBridge.FailReadMatrixArray = false;
             }
 
             // 3. End-to-end integration with SrpCoordinatorRuntimeHost + UnityShadowCascadeSink + 0 B hot path!
