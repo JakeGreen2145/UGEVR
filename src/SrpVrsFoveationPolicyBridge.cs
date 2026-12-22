@@ -42,9 +42,16 @@ namespace Ugevr
         }
     }
 
+    public enum SrpVrsTierApplyMode
+    {
+        PresetOnly = 0,
+        PresetAndRadii = 1
+    }
+
     public readonly struct SrpVrsPolicyBridgeDiagnostics
     {
         public readonly bool Enabled;
+        public readonly SrpVrsTierApplyMode ApplyMode;
         public readonly bool HasAppliedTier;
         public readonly SrpFoveationTier AppliedTier;
         public readonly long AppliedTransitions;
@@ -55,6 +62,7 @@ namespace Ugevr
 
         public SrpVrsPolicyBridgeDiagnostics(
             bool enabled,
+            SrpVrsTierApplyMode applyMode,
             bool hasAppliedTier,
             SrpFoveationTier appliedTier,
             long appliedTransitions,
@@ -64,6 +72,7 @@ namespace Ugevr
             long rejectedDecisions)
         {
             Enabled = enabled;
+            ApplyMode = applyMode;
             HasAppliedTier = hasAppliedTier;
             AppliedTier = appliedTier;
             AppliedTransitions = appliedTransitions;
@@ -75,8 +84,9 @@ namespace Ugevr
 
         public string FormatDiagnostic()
         {
-            var sb = new StringBuilder(224);
+            var sb = new StringBuilder(256);
             sb.Append("SRP_VRS_POLICY_BRIDGE enabled=").Append(Enabled ? "true" : "false");
+            sb.Append(" applyMode=").Append(ApplyMode);
             sb.Append(" hasApplied=").Append(HasAppliedTier ? "true" : "false");
             sb.Append(" tier=").Append(AppliedTier);
             sb.Append(" applied=").Append(AppliedTransitions.ToString(CultureInfo.InvariantCulture));
@@ -92,21 +102,22 @@ namespace Ugevr
     public interface ISrpVrsTierSink
     {
         bool IsAvailable { get; }
+        SrpVrsTierApplyMode ApplyMode { get; }
         bool TryApplyTier(SrpFoveationTier tier, float innerRadiusNormalized, float middleRadiusNormalized);
     }
 
     // Production ISrpVrsTierSink adapter wrapping D3D12FoveatedVrsRuntimeHost.
-    // Applies SrpFoveationTier (Disabled=0, Subtle=1, Balanced=2, Aggressive=3) directly to
-    // D3D12FoveatedVrsRuntimeHost via TryApplyPolicyTier() so the native VRS preset is updated
-    // (or PrepareEye/BindEye are suspended for Disabled) before the next eye preparation.
+    // Explicit preset-only contract (ApplyMode == PresetOnly): native UgevrD3D12FoveatedVrs
+    // ABI v1 selects shading-rate radii internally from D3D12VrsInitConfig.Preset, so this sink
+    // forwards SrpFoveationTier (Disabled=0, Subtle=1, Balanced=2, Aggressive=3) via
+    // TryApplyPolicyTier() and does not store or claim custom policy radii.
     public sealed class D3D12VrsHostTierSink : ISrpVrsTierSink
     {
         readonly D3D12FoveatedVrsRuntimeHost vrsHost;
 
         public D3D12FoveatedVrsRuntimeHost VrsHost => vrsHost;
         public uint ActivePreset => vrsHost != null ? vrsHost.ActivePolicyPreset : 0u;
-        public float InnerRadiusNormalized => vrsHost != null ? vrsHost.ActivePolicyInnerRadius : 1.0f;
-        public float MiddleRadiusNormalized => vrsHost != null ? vrsHost.ActivePolicyMiddleRadius : 1.0f;
+        public SrpVrsTierApplyMode ApplyMode => SrpVrsTierApplyMode.PresetOnly;
 
         public bool IsAvailable =>
             vrsHost != null && vrsHost.Active && !vrsHost.Draining && !vrsHost.Stopped;
@@ -121,7 +132,7 @@ namespace Ugevr
             if (!IsAvailable)
                 return false;
 
-            return vrsHost.TryApplyPolicyTier((uint)tier, innerRadius, middleRadius);
+            return vrsHost.TryApplyPolicyTier((uint)tier);
         }
     }
 
@@ -242,6 +253,7 @@ namespace Ugevr
         {
             return new SrpVrsPolicyBridgeDiagnostics(
                 config.Enabled,
+                sink != null ? sink.ApplyMode : SrpVrsTierApplyMode.PresetOnly,
                 hasAppliedTier,
                 AppliedTier,
                 appliedTransitions,

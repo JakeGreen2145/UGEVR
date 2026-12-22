@@ -14,6 +14,7 @@ static class SrpVrsFoveationPolicyBridgeChecks
         public float LastMiddle;
 
         public bool IsAvailable => Available;
+        public SrpVrsTierApplyMode ApplyMode => SrpVrsTierApplyMode.PresetAndRadii;
 
         public bool TryApplyTier(SrpFoveationTier tier, float innerRadiusNormalized, float middleRadiusNormalized)
         {
@@ -229,15 +230,16 @@ static class SrpVrsFoveationPolicyBridgeChecks
             UploadCompletionFenceValue = 1UL
         };
 
-        // Escalate Subtle (1) -> Balanced (2): transport re-initializes at Preset=2 and next PrepareEye observes Preset=2
+        // Escalate Subtle (1) -> Balanced (2): transport re-initializes at Preset=2 and next PrepareEye observes Preset=2;
+        // production D3D12VrsHostTierSink explicitly advertises ApplyMode == PresetOnly in diagnostics.
         check(prodBridge.ApplyDecision(ref balancedDec) &&
               prodBridge.AppliedTier == SrpFoveationTier.Balanced &&
               transport.ActivePreset == 2u &&
               vrsHost.ActivePolicyPreset == 2u &&
               vrsHost.LastDiagnostics.Preset == 2u &&
-              Math.Abs(vrsHost.ActivePolicyInnerRadius - 0.50f) < 1e-5f &&
-              Math.Abs(vrsHost.ActivePolicyMiddleRadius - 0.75f) < 1e-5f,
-            "Production bridge escalates D3D12FoveatedVrsRuntimeHost to Preset=2 with updated radii");
+              prodBridge.ReadDiagnostics().ApplyMode == SrpVrsTierApplyMode.PresetOnly &&
+              prodBridge.ReadDiagnostics().FormatDiagnostic().IndexOf("applyMode=PresetOnly", StringComparison.Ordinal) >= 0,
+            "Production bridge escalates D3D12FoveatedVrsRuntimeHost to Preset=2 and reports explicit PresetOnly apply mode");
 
         check(vrsHost.PrepareEye(new IntPtr(0x5678), ref eyeInput) &&
               transport.LastPreparedPreset == 2u &&

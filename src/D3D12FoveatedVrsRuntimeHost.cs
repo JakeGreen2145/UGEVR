@@ -33,8 +33,6 @@ namespace Ugevr
         private D3D12VrsDiagnostics lastDiagnostics;
         private ulong lastCompletedFence;
         private uint activePolicyPreset;
-        private float activePolicyInnerRadius = 1.0f;
-        private float activePolicyMiddleRadius = 1.0f;
         private bool policySuspended;
         private bool active;
         private bool draining;
@@ -184,19 +182,19 @@ namespace Ugevr
         public bool Stopped { get { return stopped; } }
         public bool PolicySuspended { get { return policySuspended; } }
         public uint ActivePolicyPreset { get { return policySuspended ? 0u : activePolicyPreset; } }
-        public float ActivePolicyInnerRadius { get { return activePolicyInnerRadius; } }
-        public float ActivePolicyMiddleRadius { get { return activePolicyMiddleRadius; } }
         public int LastStatus { get { return bridge.LastStatus; } }
         public ulong LastCompletedFence { get { return lastCompletedFence; } }
         public D3D12VrsDiagnostics LastDiagnostics { get { return lastDiagnostics; } }
 
         // Applies a dynamic foveation policy preset (0 = Disabled/Suspended, 1 = Subtle/Conservative,
         // 2 = Balanced, 3 = Aggressive/Performance) to the active D3D12 VRS host.
+        // Contract is preset-only (native UgevrD3D12FoveatedVrs ABI v1 selects shading-rate radii
+        // internally from D3D12VrsInitConfig.Preset):
         // - Preset 0 suspends PrepareEye()/BindEye() and invalidates both eye SRIs.
         // - Switching between native presets 1..3 checks that zero GPU resources are in flight
         //   (returning false so the caller retries cleanly after fence retirement) and re-initializes
         //   the native VRS bridge at the new preset so the next PrepareEye() generates the new SRI.
-        public bool TryApplyPolicyTier(uint targetPreset, float innerRadiusNormalized, float middleRadiusNormalized)
+        public bool TryApplyPolicyTier(uint targetPreset)
         {
             if (!active || draining || stopped || targetPreset > 3u)
                 return false;
@@ -205,8 +203,6 @@ namespace Ugevr
             {
                 policySuspended = true;
                 activePolicyPreset = 0u;
-                activePolicyInnerRadius = innerRadiusNormalized;
-                activePolicyMiddleRadius = middleRadiusNormalized;
                 bridge.InvalidateEye(0u);
                 bridge.InvalidateEye(1u);
                 return true;
@@ -218,8 +214,6 @@ namespace Ugevr
                     return false;
                 policySuspended = false;
                 activePolicyPreset = targetPreset;
-                activePolicyInnerRadius = innerRadiusNormalized;
-                activePolicyMiddleRadius = middleRadiusNormalized;
                 return true;
             }
 
@@ -257,8 +251,6 @@ namespace Ugevr
             lastDiagnostics = nextDiag;
             policySuspended = false;
             activePolicyPreset = targetPreset;
-            activePolicyInnerRadius = innerRadiusNormalized;
-            activePolicyMiddleRadius = middleRadiusNormalized;
             return true;
         }
 
