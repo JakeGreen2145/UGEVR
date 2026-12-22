@@ -106,10 +106,27 @@ UgevrIl2CppFrameDescC MakeFrameDesc(int32_t w, int32_t h) {
 
 struct PartialFailCtx {
     uint32_t workCount = 0u;
+    const AbiExports* abi = nullptr;
+    int32_t reentrantDiagStatus = 0;
+    int32_t reentrantShutdownStatus = 0;
+    int32_t reentrantPollSrpStatus = 0;
 };
 
 Il2CppStatus __cdecl FallbackQueueWorkThenFail(void* user, void*) {
-    if (auto* ctx = static_cast<PartialFailCtx*>(user)) ++ctx->workCount;
+    if (auto* ctx = static_cast<PartialFailCtx*>(user)) {
+        ++ctx->workCount;
+        if (ctx->abi) {
+            UgevrIl2CppDiagnosticsC d{};
+            d.structSize = sizeof(UgevrIl2CppDiagnosticsC);
+            d.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
+            ctx->reentrantDiagStatus = ctx->abi->readDiagnostics(&d);
+            ctx->reentrantShutdownStatus = ctx->abi->shutdown();
+            UgevrIl2CppSrpInfoC s{};
+            s.structSize = sizeof(UgevrIl2CppSrpInfoC);
+            s.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
+            ctx->reentrantPollSrpStatus = ctx->abi->pollSrp(&s);
+        }
+    }
     return Il2CppBusy;
 }
 
@@ -260,10 +277,12 @@ int RunAbiSuite(const wchar_t* mockDllName, bool isUnity6000, const AbiExports& 
         if (abi.shutdown() != UgevrIl2CppAbi_Ok) { rc = 29; goto done; }
     }
 
-    // 5. Partial-render failure retains GPU lease across shutdown retries until RetireFrameLease!
+    // 5. Partial-render failure retains GPU lease across shutdown retries AND same-thread
+    //    callback re-entry into ReadDiagnostics / Shutdown / PollSrp fails closed with Busy (no deadlock)!
     {
         mock.resetAll(kStripCameraRenderOnly);
         PartialFailCtx failCtx{};
+        failCtx.abi = &abi;
         Il2CppFallbackTable fb{};
         fb.size = sizeof(Il2CppFallbackTable);
         fb.user = &failCtx;
@@ -283,7 +302,11 @@ int RunAbiSuite(const wchar_t* mockDllName, bool isUnity6000, const AbiExports& 
         partialSub.structSize = sizeof(UgevrIl2CppSubmissionC);
         partialSub.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
         if (abi.renderStereoFrame(&desc2k, &partialSub) != UgevrIl2CppAbi_RenderFailed) { rc = 31; goto done; }
-        if (failCtx.workCount != 1u || !partialSub.leftEyeRenderAttempted || partialSub.leftEyeRendered ||
+        if (failCtx.workCount != 1u ||
+            failCtx.reentrantDiagStatus != UgevrIl2CppAbi_Busy ||
+            failCtx.reentrantShutdownStatus != UgevrIl2CppAbi_Busy ||
+            failCtx.reentrantPollSrpStatus != UgevrIl2CppAbi_Busy ||
+            !partialSub.leftEyeRenderAttempted || partialSub.leftEyeRendered ||
             !partialSub.hasValidLease || !partialSub.leaseRetained || partialSub.leaseToken == 0ull) {
             rc = 32; goto done;
         }

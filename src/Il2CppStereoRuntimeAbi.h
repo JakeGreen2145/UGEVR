@@ -38,6 +38,7 @@ enum UgevrIl2CppAbiStatus : int32_t {
     UgevrIl2CppAbi_RollbackFailed = 18,
     UgevrIl2CppAbi_OutOfMemory = 19,
     UgevrIl2CppAbi_InternalError = 20,
+    UgevrIl2CppAbi_Busy = 21,
 };
 
 struct UgevrIl2CppInitParams {
