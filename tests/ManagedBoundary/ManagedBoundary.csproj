@@ -135,6 +135,7 @@
     <Compile Include="../../src/NativeInputOpenVrSource.cs" Link="NativeInputOpenVrSource.cs" />
     <Compile Include="../../src/NativeInputOpenXrSource.cs" Link="NativeInputOpenXrSource.cs" />
     <Compile Include="../../src/NativeInputV5Source.cs" Link="NativeInputV5Source.cs" />
+    <Compile Include="../../src/NativeInputHapticsRouter.cs" Link="NativeInputHapticsRouter.cs" />
     <Compile Include="../../src/OpenXrDepthMotionBridge.cs" Link="OpenXrDepthMotionBridge.cs" />
     <Compile Include="../../src/OpenXrDepthMotionRuntimeHost.cs" Link="OpenXrDepthMotionRuntimeHost.cs" />
     <Compile Include="../../src/D3D12FoveatedVrsBridge.cs" Link="D3D12FoveatedVrsBridge.cs" />
