@@ -23,6 +23,9 @@ internal static partial class Program
         readonly FlowLayoutPanel games = new() { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(16) };
         readonly Button add = new() { Text = "Add game", AutoSize = true, BackColor = Color.FromArgb(255, 164, 104), ForeColor = Color.Black };
         readonly Label status = new() { AutoSize = true, MaximumSize = new Size(740, 0), Padding = new Padding(16, 8, 16, 8) };
+        readonly Button largerText = new() { Text = "&Larger text", AutoSize = true };
+        readonly Button resetText = new() { Text = "&Reset text size", AutoSize = true };
+        Font? largerFont;
         readonly string DataRoot;
         readonly DesktopLibraryStore library;
         readonly Func<string[], bool, Func<string, string, IReadOnlyList<string>, DesktopLaunchApproval?>?, Task<int>> launchPrepared;
@@ -52,13 +55,17 @@ internal static partial class Program
             MinimumSize = new Size(640, 400);
             BackColor = Color.FromArgb(22, 23, 25);
             ForeColor = Color.WhiteSmoke;
-            var header = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 56, Padding = new Padding(16, 8, 16, 8) };
+            var header = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(16, 8, 16, 8) };
             header.Controls.Add(new Label { Text = "Game library", AutoSize = true, Padding = new Padding(0, 6, 16, 0) });
             header.Controls.Add(add);
             header.Controls.Add(edit);
             header.Controls.Add(profiles);
             header.Controls.Add(launch);
             header.Controls.Add(retryPreflight);
+            header.Controls.Add(largerText);
+            header.Controls.Add(resetText);
+            largerText.Click += (_, _) => ChangeTextSize(true);
+            resetText.Click += (_, _) => ChangeTextSize(false);
             status.Text = "Choose a game executable to inspect.";
             var footer = new Panel { Dock = DockStyle.Bottom, AutoSize = true };
             footer.Controls.Add(status);
@@ -66,6 +73,8 @@ internal static partial class Program
             Controls.Add(games);
             Controls.Add(footer);
             Controls.Add(header);
+            ClientSizeChanged += (_, _) => status.MaximumSize = new Size(Math.Max(1, ClientSize.Width - 24), 0);
+            ApplyTextSize(DisplayPreferences.LoadLargerDesktopText());
             add.Click += async (_, _) => await AddGame();
             edit.Click += (_, _) => EditSelectedProfile();
             profiles.Click += async (_, _) => await OpenProfiles();
@@ -79,6 +88,7 @@ internal static partial class Program
                 libraryLifetime.Cancel();
                 libraryLifetime.Dispose();
                 foreach (var tile in tiles.Values) tile.Image?.Dispose();
+                largerFont?.Dispose();
             }
             try
             {
@@ -93,6 +103,38 @@ internal static partial class Program
                 ShowSelection();
             }
             catch (Exception error) when (IsLibraryError(error)) { ShowError(error); }
+        }
+
+        void ApplyTextSize(bool larger)
+        {
+            if (larger)
+                Font = largerFont ??= new Font(DefaultFont.FontFamily, DefaultFont.SizeInPoints * 1.35f, DefaultFont.Style);
+            else if (largerFont != null)
+                Font = DefaultFont;
+            largerText.Enabled = !larger;
+            foreach (var tile in tiles.Values) FitTileText(tile);
+        }
+
+        void ChangeTextSize(bool larger)
+        {
+            try
+            {
+                DisplayPreferences.SaveDesktopText(larger);
+                ApplyTextSize(larger);
+            }
+            catch (Exception error) when (IsLibraryError(error))
+            {
+                if (!larger) ApplyTextSize(false);
+                ShowError(new IOException("Could not save desktop text size. " + error.Message));
+            }
+        }
+
+        static void FitTileText(Button tile)
+        {
+            int width = tile.Image == null ? 194 : 120;
+            int height = TextRenderer.MeasureText(tile.Text, tile.Font, new Size(width, int.MaxValue),
+                TextFormatFlags.WordBreak).Height;
+            tile.Height = Math.Max(88, height + 24);
         }
 
         async Task AddGame()
@@ -207,6 +249,7 @@ internal static partial class Program
                         discovered[game.Executable] = game;
                         var tile = AddTile(new LibraryGame(game.Executable, game.GameId));
                         tile.Text = Display(game.Name);
+                    FitTileText(tile);
                         pendingArtwork.Add((game, tile));
                     }
                 }
@@ -244,6 +287,7 @@ internal static partial class Program
                     targetTile.Image = artwork;
                     targetTile.ImageAlign = ContentAlignment.MiddleLeft;
                     targetTile.TextImageRelation = TextImageRelation.ImageBeforeText;
+                    FitTileText(targetTile);
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -297,6 +341,7 @@ internal static partial class Program
             };
             tiles.Add(game.Executable, tile);
             games.Controls.Add(tile);
+            FitTileText(tile);
             return tile;
         }
 
@@ -349,6 +394,7 @@ internal static partial class Program
                 using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(560, 245),
                     StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
                     MinimizeBox = false, MaximizeBox = false };
+                if (ReferenceEquals(Font, largerFont)) dialog.Font = Font;
                 var target = new TextBox { Dock = DockStyle.Top, ReadOnly = true,
                     AccessibleName = "Profile executable", Text = Display(game.Executable) };
                 var setting = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
@@ -356,11 +402,11 @@ internal static partial class Program
                 foreach (var descriptor in descriptors)
                     setting.Items.Add(DesktopProfileEdit.Label(descriptor));
                 var value = new TextBox { Dock = DockStyle.Top, AccessibleName = "Saved value" };
-                var effect = new Label { Dock = DockStyle.Top, Height = 42, Padding = new Padding(4),
+                var effect = new Label { Dock = DockStyle.Top, AutoSize = true, MaximumSize = new Size(550, 0), Padding = new Padding(4),
                     AccessibleName = "Effect of saving this setting" };
-                var evidence = new Label { Dock = DockStyle.Top, Height = 32, Padding = new Padding(4),
+                var evidence = new Label { Dock = DockStyle.Top, AutoSize = true, MaximumSize = new Size(550, 0), Padding = new Padding(4),
                     AccessibleName = "Injector acknowledgment" };
-                var save = new Button { Text = "Save profile", Dock = DockStyle.Bottom };
+                var save = new Button { Text = "Save profile", Dock = DockStyle.Bottom, AutoSize = true };
                 var resolved = store.Resolve(null, null);
                 void RefreshEvidence()
                 {
@@ -446,7 +492,7 @@ internal static partial class Program
                     if (firstPreflightRefusals.TryGetValue(game, out var first))
                         diagnostics = ["First preflight refusal: " + first, .. diagnostics];
                     using var review = new DesktopLaunchDialog(executable, resolved, diagnostics,
-                        DesktopLaunchReview.OffersFirewatchQuickSettings(game, build, resolved));
+                        DesktopLaunchReview.OffersFirewatchQuickSettings(game, build, resolved), ReferenceEquals(Font, largerFont) ? Font : null);
                     if (review.ShowDialog(this) != DialogResult.OK || selected != game) return null;
                     if (!DesktopLaunchReview.Matches(resolved, DesktopLaunchReview.Resolve(profilesRoot, game, build)))
                         throw new IOException("The profile changed during review. Reopen Launch in VR.");

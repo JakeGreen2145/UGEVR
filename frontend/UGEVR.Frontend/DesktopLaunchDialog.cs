@@ -13,15 +13,16 @@ internal sealed class DesktopLaunchDialog : Form
     internal bool FirewatchQuickSettings => firewatchQuickSettings?.Checked == true;
 
     internal DesktopLaunchDialog(string executable, ProfileResolution profile, IReadOnlyList<string> diagnostics,
-        bool offerFirewatchQuickSettings)
+        bool offerFirewatchQuickSettings, Font? font = null)
     {
+        if (font != null) Font = font;
         Text = "Launch in VR";
         ClientSize = new(700, 520);
         MinimumSize = new(600, 420);
         StartPosition = FormStartPosition.CenterParent;
         BackColor = Color.FromArgb(22, 23, 25);
         ForeColor = Color.WhiteSmoke;
-        var header = new Label { Dock = DockStyle.Top, Height = 84, Padding = new(12, 9, 12, 0),
+        var header = new Label { Dock = DockStyle.Top, AutoSize = true, Padding = new(12, 9, 12, 8),
             Text = Path.GetFileName(executable) + Environment.NewLine + executable + Environment.NewLine + "Launch profile · " +
                 (profile.Metadata.GetValueOrDefault("shared_profile") is { } shared && shared != "absent"
                     ? shared + " + personal settings" : "Personal settings and defaults") };
@@ -54,7 +55,7 @@ internal sealed class DesktopLaunchDialog : Form
 
         void AddSettingRow(string name, string value, string description)
         {
-            var row = new TextBox { Width = 550, ReadOnly = true, Text = $"{name}   {value}",
+            var row = new TextBox { Multiline = true, ReadOnly = true, Text = $"{name}   {value}",
                 AccessibleName = name, AccessibleDescription = description,
                 BackColor = Color.FromArgb(43, 44, 47), ForeColor = Color.WhiteSmoke };
             help.SetToolTip(row, description);
@@ -62,6 +63,19 @@ internal sealed class DesktopLaunchDialog : Form
             row.Leave += (_, _) => help.Hide(row);
             list.Controls.Add(row);
         }
+        void FitRows()
+        {
+            header.MaximumSize = new Size(Math.Max(1, ClientSize.Width), 0);
+            int width = Math.Max(1, ClientSize.Width - 48);
+            foreach (var row in list.Controls.OfType<TextBox>())
+            {
+                row.Width = width;
+                row.Height = TextRenderer.MeasureText(row.Text, row.Font, new Size(Math.Max(1, width - 10), int.MaxValue),
+                    TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + 8;
+            }
+        }
+        ClientSizeChanged += (_, _) => FitRows();
+
         var footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft,
             AutoSize = true, Padding = new(8) };
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
@@ -82,6 +96,7 @@ internal sealed class DesktopLaunchDialog : Form
         Controls.Add(details);
         Controls.Add(footer);
         Controls.Add(header);
+        FitRows();
         CancelButton = cancel;
         Shown += (_, _) => cancel.Focus();
         Disposed += (_, _) => help.Dispose();

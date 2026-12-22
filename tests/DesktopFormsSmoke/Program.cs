@@ -30,6 +30,14 @@ static class DesktopFormsSmoke
                 string steam = Path.Combine(root.FullName, "Steam");
                 string exe = StageSteam(steam);
                 Environment.SetEnvironmentVariable("UGEVR_STEAM_ROOT", steam);
+                var preferences = Path.Combine(root.FullName, "preferences");
+                Directory.CreateDirectory(preferences);
+                Environment.SetEnvironmentVariable("UGEVR_FRONTEND_HOME", preferences);
+                if (args is ["--desktop-text-only"])
+                {
+                    await ExerciseDesktopText(root.FullName, preferences);
+                    return;
+                }
                 if (args is ["--profile-edit-only"])
                 {
                     ExerciseSelectedProfile(Path.Combine(root.FullName, "selected-profile"));
@@ -45,6 +53,7 @@ static class DesktopFormsSmoke
                 Check(GetGuiResources(process.Handle, 1) <= user, "USER handle count grew after form disposal");
                 ExerciseSelectedProfile(Path.Combine(root.FullName, "selected-profile"));
                 ExerciseFirewatchConsent(Path.Combine(root.FullName, "firewatch-consent"));
+                await ExerciseDesktopText(Path.Combine(root.FullName, "text-size"), preferences);
             }
             catch (Exception error) { failure = error; }
             finally { anchor.Close(); }
@@ -56,6 +65,90 @@ static class DesktopFormsSmoke
             ? "PASS desktop profile edit identity, switching, and saved-state explanations"
             : "PASS WinForms STA layout, keyboard launch and focus restoration, help, artwork and disposal");
         return 0;
+    }
+
+    static async Task ExerciseDesktopText(string root, string preferences)
+    {
+        string config = Path.Combine(preferences, "desktop-text.yaml");
+        string console = Path.Combine(preferences, "preferences.yaml");
+        const string consoleOptions = "schema_version: 1\nspacing: spacious\nlabels: expanded\n";
+        File.WriteAllText(console, consoleOptions);
+        File.WriteAllText(config, "schema_version: 1\ntext_size: unreasonable\n");
+        var library = new DesktopLibraryStore(Path.Combine(root, "Frontend", "library.json"));
+        var game = library.Select(Path.Combine(root, "Long Name Synthetic Firewatch.exe"), true);
+        const string build = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        var profilesRoot = Path.Combine(root, "profiles");
+        var saved = DesktopLaunchReview.Resolve(profilesRoot, game, build);
+        static Task<int> NeverLaunch(string[] args, bool retry, Func<string, string, IReadOnlyList<string>, DesktopLaunchApproval?>? approve) =>
+            throw new InvalidOperationException("Text preference exercise must never launch");
+
+        using (var form = new Frontend.DesktopLibrary(root, NeverLaunch))
+        {
+            form.Show();
+            Check(form.Font.SizeInPoints == Control.DefaultFont.SizeInPoints, "invalid text preference uses default font");
+            var larger = Descendants(form).OfType<Button>().Single(button => button.Text == "&Larger text");
+            larger.PerformClick();
+            Check(form.Font.SizeInPoints > Control.DefaultFont.SizeInPoints && DisplayPreferences.LoadLargerDesktopText(),
+                "desktop can select and persist larger text");
+        }
+
+        using (var reopened = new Frontend.DesktopLibrary(root, NeverLaunch))
+        {
+            reopened.Size = reopened.MinimumSize;
+            reopened.Show();
+            Check(reopened.Font.SizeInPoints > Control.DefaultFont.SizeInPoints, "larger text survives reopening");
+            CheckLayout(reopened);
+            foreach (var button in reopened.Controls.OfType<FlowLayoutPanel>().SelectMany(panel => panel.Controls.OfType<Button>()))
+                if (button.Visible) Check(button.Parent!.ClientRectangle.Contains(button.Bounds), "header action remains fully visible");
+
+            using (var review = new DesktopLaunchDialog(game.Executable, saved, ["Synthetic adapter review"], true, reopened.Font))
+            {
+                review.Size = review.MinimumSize;
+                review.Show(reopened);
+                CheckLayout(review);
+                var rows = Descendants(review).OfType<TextBox>().Where(row => row.AccessibleName != null);
+                foreach (var row in rows)
+                {
+                    int needed = TextRenderer.MeasureText(row.Text, row.Font, new Size(row.Width - 10, int.MaxValue),
+                        TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+                    Check(row.Font.SizeInPoints == reopened.Font.SizeInPoints && row.Height >= needed &&
+                        row.Right <= row.Parent!.ClientSize.Width, "larger launch settings fit without horizontal clipping");
+                }
+                Check(Descendants(review).OfType<CheckBox>().Single().Font.SizeInPoints == reopened.Font.SizeInPoints,
+                    "launch consent inherits the larger font");
+            }
+
+            using (var profiles = new Frontend.DesktopProfiles(game, build, profilesRoot, reopened.Font))
+            {
+                profiles.Size = profiles.MinimumSize;
+                profiles.Show(reopened);
+                await Until(() => Descendants(profiles).OfType<TextBox>()
+                    .Any(box => box.Text.Contains("Personal revision:", StringComparison.Ordinal)), "larger profiles binding");
+                CheckLayout(profiles);
+                foreach (var control in profiles.Controls.OfType<FlowLayoutPanel>().SelectMany(panel => panel.Controls.Cast<Control>()))
+                    Check(control.Font.SizeInPoints == reopened.Font.SizeInPoints &&
+                        control.Parent!.ClientRectangle.Contains(control.Bounds), "profile actions and rollback input fit");
+            }
+
+            ExerciseSelectedProfile(Path.Combine(root, "larger-profile-editor"));
+            var reset = Descendants(reopened).OfType<Button>().Single(button => button.Text == "&Reset text size");
+            reopened.Activate();
+            Check(reset.TabStop && reset.Focus() && reset.Focused, "reset is keyboard reachable");
+            SendMessage(reset.Handle, 0x0100, (nint)Keys.Space, 1);
+            SendMessage(reset.Handle, 0x0101, (nint)Keys.Space, unchecked((nint)0xC0000001));
+            Check(!DisplayPreferences.LoadLargerDesktopText() && reopened.Font.SizeInPoints == Control.DefaultFont.SizeInPoints,
+                "keyboard reset applies and persists the default");
+        }
+        File.WriteAllText(config, "malformed preferences");
+        using (var recovery = new Frontend.DesktopLibrary(root, NeverLaunch))
+        {
+            recovery.Show();
+            Check(recovery.Font.SizeInPoints == Control.DefaultFont.SizeInPoints, "malformed preferences fall back to default");
+            Descendants(recovery).OfType<Button>().Single(button => button.Text == "&Reset text size").PerformClick();
+            Check(File.ReadAllText(config).Contains("default", StringComparison.Ordinal) &&
+                  File.ReadAllText(console) == consoleOptions, "reset repairs the text choice and preserves console preferences");
+        }
+        Console.WriteLine("PASS desktop text scaling, persistence, dialog layout, and keyboard recovery");
     }
 
     static async Task Exercise(string root, string executable)
@@ -214,7 +307,9 @@ static class DesktopFormsSmoke
                 try
                 {
                     Check(dialog != null, "profile editor is owned by the library");
-                    var controls = Descendants(dialog!).ToArray();
+                    CheckLayout(dialog!);
+                    Check(dialog!.Font.SizeInPoints == form.Font.SizeInPoints, "profile editor inherits the desktop font");
+                    var controls = Descendants(dialog).ToArray();
                     Check(controls.OfType<TextBox>().Single(box => box.AccessibleName == "Profile executable")
                         .Text == game.Executable, "editor shows the selected executable's full path");
                     var setting = controls.OfType<ComboBox>().Single();
