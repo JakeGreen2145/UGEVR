@@ -153,6 +153,7 @@ MockNativeRenderTexture g_failCreateRtNative{};
 MockNativeRenderTexture g_tex2dNative{};
 
 MockManagedObject g_leftRtObj{&g_renderTextureClass, nullptr, &g_leftRtNative};
+MockManagedObject g_leftRtAliasObj{&g_renderTextureClass, nullptr, &g_leftRtNative};
 MockManagedObject g_rightRtObj{&g_renderTextureClass, nullptr, &g_rightRtNative};
 MockManagedObject g_origRtObj{&g_renderTextureClass, nullptr, &g_origRtNative};
 MockManagedObject g_failCreateRtObj{&g_renderTextureClass, nullptr, &g_failCreateRtNative};
@@ -774,6 +775,7 @@ MOCK_EXPORT void MockResetScene(uint32_t flags) {
     g_tex2dNative = {&g_tex2dObj, 256, 256, 1u, 0u, reinterpret_cast<void*>(0x0000A000D3D11004ull), 0u};
 
     g_leftRtObj.cachedPtr = &g_leftRtNative;
+    g_leftRtAliasObj.cachedPtr = &g_leftRtNative;
     g_rightRtObj.cachedPtr = &g_rightRtNative;
     g_origRtObj.cachedPtr = &g_origRtNative;
     g_failCreateRtObj.cachedPtr = &g_failCreateRtNative;
@@ -831,6 +833,7 @@ MOCK_EXPORT void MockResetScene(uint32_t flags) {
 
 MOCK_EXPORT void* MockGetMainCamera() { return &g_mainCamObj; }
 MOCK_EXPORT void* MockGetLeftRt() { return &g_leftRtObj; }
+MOCK_EXPORT void* MockGetLeftRtAlias() { return &g_leftRtAliasObj; }
 MOCK_EXPORT void* MockGetRightRt() { return &g_rightRtObj; }
 MOCK_EXPORT void* MockGetOrigRt() { return &g_origRtObj; }
 MOCK_EXPORT void* MockGetFailCreateRt() { return &g_failCreateRtObj; }

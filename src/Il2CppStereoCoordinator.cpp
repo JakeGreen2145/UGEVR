@@ -692,7 +692,8 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::ExecuteFrame(
     }
 
     // 4. Validate eye RenderTexture handles and eye matrices up front before touching any camera state.
-    if (!request.leftEye.renderTexture || !request.rightEye.renderTexture) {
+    if (!request.leftEye.renderTexture || !request.rightEye.renderTexture ||
+        request.leftEye.renderTexture == request.rightEye.renderTexture) {
         outReport->status = Il2CppStereoCoordinatorStatus::InvalidArgument;
         return outReport->status;
     }
@@ -705,18 +706,25 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::ExecuteFrame(
     }
 
     Il2CppRuntimeStatus rtStatus = Il2CppRuntimeStatus::Ok;
+    void* leftRtNative = nullptr;
     const Il2CppStereoCoordinatorStatus leftRtVal =
-        ValidateManagedObject(request.leftEye.renderTexture, renderTextureClass_, nullptr, &rtStatus);
+        ValidateManagedObject(request.leftEye.renderTexture, renderTextureClass_, &leftRtNative, &rtStatus);
     if (leftRtVal != Il2CppStereoCoordinatorStatus::Ok) {
         outReport->runtimeStatus = rtStatus;
         outReport->status = leftRtVal;
         return outReport->status;
     }
+    void* rightRtNative = nullptr;
     const Il2CppStereoCoordinatorStatus rightRtVal =
-        ValidateManagedObject(request.rightEye.renderTexture, renderTextureClass_, nullptr, &rtStatus);
+        ValidateManagedObject(request.rightEye.renderTexture, renderTextureClass_, &rightRtNative, &rtStatus);
     if (rightRtVal != Il2CppStereoCoordinatorStatus::Ok) {
         outReport->runtimeStatus = rtStatus;
         outReport->status = rightRtVal;
+        return outReport->status;
+    }
+    // Reject distinct managed wrappers aliasing the same native RenderTexture m_CachedPtr.
+    if (leftRtNative == rightRtNative) {
+        outReport->status = Il2CppStereoCoordinatorStatus::InvalidArgument;
         return outReport->status;
     }
 

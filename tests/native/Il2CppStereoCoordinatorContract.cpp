@@ -52,6 +52,7 @@ struct MockApi {
     void* (*marshalNativeToManaged)(void*, void*) = nullptr;
     void* (*getMainCamera)() = nullptr;
     void* (*getLeftRt)() = nullptr;
+    void* (*getLeftRtAlias)() = nullptr;
     void* (*getRightRt)() = nullptr;
     void* (*getOrigRt)() = nullptr;
     void* (*getFailCreateRt)() = nullptr;
@@ -83,6 +84,7 @@ bool LoadMockApi(HMODULE mod, MockApi& m) {
     m.marshalNativeToManaged = reinterpret_cast<decltype(m.marshalNativeToManaged)>(load("MockMarshalNativeToManaged"));
     m.getMainCamera = reinterpret_cast<decltype(m.getMainCamera)>(load("MockGetMainCamera"));
     m.getLeftRt = reinterpret_cast<decltype(m.getLeftRt)>(load("MockGetLeftRt"));
+    m.getLeftRtAlias = reinterpret_cast<decltype(m.getLeftRtAlias)>(load("MockGetLeftRtAlias"));
     m.getRightRt = reinterpret_cast<decltype(m.getRightRt)>(load("MockGetRightRt"));
     m.getOrigRt = reinterpret_cast<decltype(m.getOrigRt)>(load("MockGetOrigRt"));
     m.getFailCreateRt = reinterpret_cast<decltype(m.getFailCreateRt)>(load("MockGetFailCreateRt"));
@@ -104,7 +106,7 @@ bool LoadMockApi(HMODULE mod, MockApi& m) {
     m.totalIcallCount = reinterpret_cast<decltype(m.totalIcallCount)>(load("MockTotalIcallCount"));
     m.getMainCameraMatrices = reinterpret_cast<decltype(m.getMainCameraMatrices)>(load("MockGetMainCameraMatrices"));
     m.getRenderedEyeTarget = reinterpret_cast<decltype(m.getRenderedEyeTarget)>(load("MockGetRenderedEyeTarget"));
-    return m.resetScene && m.marshalNativeToManaged && m.getMainCamera && m.getLeftRt &&
+    return m.resetScene && m.marshalNativeToManaged && m.getMainCamera && m.getLeftRt && m.getLeftRtAlias &&
            m.getRightRt && m.getOrigRt && m.getFailCreateRt && m.getTexture2D && m.getPlainObject &&
            m.getRigTransform && m.setMainCameraOriginalTarget && m.setMainCameraExplicitMatrices &&
            m.moveMainCameraAndChangeFov && m.moveRigRoot && m.mainCameraIsExplicitView &&
@@ -216,6 +218,18 @@ int RunAbiSuite(const char* dllName, bool isUnity6000) {
         badReq = MakeBaseRequest(mock);
         badReq.projectionMatrixRestoreMode = Il2CppMatrixRestoreMode::Unspecified;
         if (coord.ExecuteFrame(badReq, &rep) != Il2CppStereoCoordinatorStatus::InvalidArgument) return 9;
+        if (mock.totalIcallCount() != beforeIcalls || mock.mainCameraRenderCalls() != 0u) return 10;
+
+        // Aliased left/right eye RenderTextures (same managed wrapper AND distinct wrappers sharing m_CachedPtr)
+        // MUST fail closed before ANY camera icall or mutation.
+        Il2CppStereoFrameRequest sameManagedAlias = MakeBaseRequest(mock);
+        sameManagedAlias.rightEye.renderTexture = sameManagedAlias.leftEye.renderTexture;
+        if (coord.ExecuteFrame(sameManagedAlias, &rep) != Il2CppStereoCoordinatorStatus::InvalidArgument) return 10;
+        if (mock.totalIcallCount() != beforeIcalls || mock.mainCameraRenderCalls() != 0u) return 10;
+
+        Il2CppStereoFrameRequest sameNativeAlias = MakeBaseRequest(mock);
+        sameNativeAlias.rightEye.renderTexture = static_cast<Il2CppObject*>(mock.getLeftRtAlias());
+        if (coord.ExecuteFrame(sameNativeAlias, &rep) != Il2CppStereoCoordinatorStatus::InvalidArgument) return 10;
         if (mock.totalIcallCount() != beforeIcalls || mock.mainCameraRenderCalls() != 0u) return 10;
     }
 
