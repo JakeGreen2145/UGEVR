@@ -22,6 +22,7 @@ enum class Il2CppInputStatus : int32_t {
     CacheFull = 5,
     AllocationFailed = 6,
     Fault = 7,
+    WrongThread = 8,
 };
 
 struct Il2CppInputVec3 {
@@ -53,17 +54,19 @@ struct Il2CppInputDiagnostics {
     bool hasResetInputAxes = false;
     bool hasGetJoystickNames = false;
     uint32_t resolvedIcallCount = 0u;
+    uint32_t ownerThreadId = 0u;
     uint32_t cachedAxisCount = 0u;
     uint64_t axisCacheHits = 0ull;
     uint64_t axisCacheMisses = 0ull;
     uint64_t sehFaults = 0ull;
 };
 
-// Native IL2CPP legacy UnityEngine.Input icall bridge for stripped IL2CPP Unity builds.
-// Composes Il2CppRuntimeApi + il2cpp_resolve_icall across Unity 2018-2023 direct
-// (Il2CppString*) and Unity 6000 _Injected (ManagedSpanWrapper*) ABIs with bounded
-// pinned axis-name caching, SEH fault protection, fail-closed diagnostics, and zero
-// steady-state heap allocations.
+    // Native IL2CPP legacy UnityEngine.Input icall bridge for stripped IL2CPP Unity builds.
+    // Composes Il2CppRuntimeApi + il2cpp_resolve_icall across Unity 2018-2023 direct
+    // (Il2CppString* retained via strong GC handle) and Unity 6000 _Injected
+    // (ManagedSpanWrapper* backed by stable inline UTF-16 storage, zero GC handles) ABIs
+    // with owner-thread enforcement, SEH fault protection, fail-closed diagnostics, and
+    // zero steady-state heap allocations.
 class Il2CppInputBridge final {
 public:
     static constexpr size_t kMaxCachedAxisNames = 32u;
@@ -81,13 +84,16 @@ public:
     // while retaining Diagnostics() for callers.
     Il2CppInputStatus Initialize(Il2CppRuntimeApi& runtimeApi) noexcept;
 
-    // Deterministically frees all pinned axis-name GC handles without unbinding icalls.
-    void ClearAxisCache() noexcept;
+    // Deterministically frees all cached axis entries and GC handles without unbinding icalls.
+    // Fails closed with WrongThread if called from a non-owner thread while initialized.
+    Il2CppInputStatus ClearAxisCache() noexcept;
 
-    // Frees all pinned axis-name GC handles and resets all resolved state.
-    void Reset() noexcept;
+    // Frees all cached axis entries and resets all resolved state.
+    // Fails closed with WrongThread if called from a non-owner thread while initialized.
+    Il2CppInputStatus Reset() noexcept;
 
     bool IsInitialized() const noexcept { return initialized_; }
+    uint32_t OwnerThreadId() const noexcept { return ownerThreadId_; }
     Il2CppInputAbiMode AbiMode() const noexcept { return diagnostics_.abiMode; }
     const Il2CppInputDiagnostics& Diagnostics() const noexcept { return diagnostics_; }
 
@@ -133,10 +139,12 @@ private:
     using VoidNoArgsFn = void (*)();
     using GetPtrNoArgsFn = void* (*)();
 
+    bool IsOwnerThread() const noexcept;
     Il2CppInputStatus GetOrCacheAxis(const char* axisName, CachedAxisEntry** outEntry) noexcept;
 
     Il2CppRuntimeApi* api_ = nullptr;
     bool initialized_ = false;
+    uint32_t ownerThreadId_ = 0u;
     Il2CppInputDiagnostics diagnostics_{};
 
     StringNewFn stringNew_ = nullptr;

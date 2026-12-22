@@ -28,28 +28,6 @@ bool SehStringNew(Il2CppString* (*fn)(const char*), const char* text, Il2CppStri
     }
 }
 
-bool SehReadStringSpan(
-    const Il2CppRuntimeExports& exports,
-    Il2CppString* strObj,
-    const wchar_t** outChars,
-    int32_t* outLen) noexcept {
-    *outChars = nullptr;
-    *outLen = 0;
-    __try {
-        *outChars = exports.string_chars(strObj);
-        *outLen = exports.string_length(strObj);
-        return true;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
-        *outChars = nullptr;
-        *outLen = 0;
-        return false;
-    }
-}
-
 bool SehCallAxisDirect(float (*fn)(Il2CppString*), Il2CppString* str, float* outVal) noexcept {
     __try {
         *outVal = fn(str);
@@ -153,11 +131,19 @@ const char* Il2CppInputBridge::StatusName(Il2CppInputStatus status) noexcept {
     case Il2CppInputStatus::CacheFull: return "CacheFull";
     case Il2CppInputStatus::AllocationFailed: return "AllocationFailed";
     case Il2CppInputStatus::Fault: return "Fault";
+    case Il2CppInputStatus::WrongThread: return "WrongThread";
     default: return "Unknown";
     }
 }
 
-void Il2CppInputBridge::ClearAxisCache() noexcept {
+bool Il2CppInputBridge::IsOwnerThread() const noexcept {
+    return ownerThreadId_ != 0u && GetCurrentThreadId() == ownerThreadId_;
+}
+
+Il2CppInputStatus Il2CppInputBridge::ClearAxisCache() noexcept {
+    if (initialized_ && !IsOwnerThread()) {
+        return Il2CppInputStatus::WrongThread;
+    }
     for (size_t i = 0u; i < kMaxCachedAxisNames; ++i) {
         if (axisCache_[i].occupied) {
             axisCache_[i].gcHandle.Release();
@@ -168,12 +154,17 @@ void Il2CppInputBridge::ClearAxisCache() noexcept {
         }
     }
     diagnostics_.cachedAxisCount = 0u;
+    return Il2CppInputStatus::Ok;
 }
 
-void Il2CppInputBridge::Reset() noexcept {
-    ClearAxisCache();
+Il2CppInputStatus Il2CppInputBridge::Reset() noexcept {
+    if (initialized_ && !IsOwnerThread()) {
+        return Il2CppInputStatus::WrongThread;
+    }
+    (void)ClearAxisCache();
     api_ = nullptr;
     initialized_ = false;
+    ownerThreadId_ = 0u;
     diagnostics_ = {};
     stringNew_ = nullptr;
     arrayLength_ = nullptr;
@@ -186,10 +177,14 @@ void Il2CppInputBridge::Reset() noexcept {
     getMousePosition_ = nullptr;
     resetInputAxes_ = nullptr;
     getJoystickNames_ = nullptr;
+    return Il2CppInputStatus::Ok;
 }
 
 Il2CppInputStatus Il2CppInputBridge::Initialize(Il2CppRuntimeApi& runtimeApi) noexcept {
-    Reset();
+    if (initialized_ && !IsOwnerThread()) {
+        return Il2CppInputStatus::WrongThread;
+    }
+    (void)Reset();
 
     if (!runtimeApi.IsInitialized() || !runtimeApi.Module()) {
         return Il2CppInputStatus::NotInitialized;
@@ -276,7 +271,9 @@ Il2CppInputStatus Il2CppInputBridge::Initialize(Il2CppRuntimeApi& runtimeApi) no
 
     api_ = &runtimeApi;
     initialized_ = true;
+    ownerThreadId_ = GetCurrentThreadId();
     diagnostics_.initialized = true;
+    diagnostics_.ownerThreadId = ownerThreadId_;
     return Il2CppInputStatus::Ok;
 }
 
@@ -336,16 +333,10 @@ Il2CppInputStatus Il2CppInputBridge::GetOrCacheAxis(
             return Il2CppInputStatus::AllocationFailed;
         }
         slot.gcHandle = std::move(pinned);
-    } else if (stringNew_ && diagnostics_.hasGcHandles) {
-        // Optional managed string pinning on Unity 6000 when exports exist; UTF-16 span works either way.
-        Il2CppString* managedStr = nullptr;
-        if (SehStringNew(stringNew_, axisName, &managedStr) && managedStr) {
-            ScopedIl2CppGcHandle pinned(*api_, reinterpret_cast<Il2CppObject*>(managedStr), Il2CppGcHandleKind::Strong);
-            if (pinned.IsValid()) {
-                slot.gcHandle = std::move(pinned);
-            }
-        }
     }
+    // On Unity 6000 Marshalled6000, ManagedSpanWrapper consumes the stable inline native
+    // UTF-16 buffer stored in slot.utf16Name directly (avoiding unpinned managed string
+    // interior pointers and requiring zero managed string / GC handle allocations).
 
     std::memcpy(slot.asciiName, axisName, len);
     slot.asciiName[len] = '\0';
@@ -366,6 +357,7 @@ Il2CppInputStatus Il2CppInputBridge::GetAxisRaw(const char* axisName, float* out
     if (!outValue) return Il2CppInputStatus::InvalidArgument;
     *outValue = 0.0f;
     if (!initialized_ || !api_) return Il2CppInputStatus::NotInitialized;
+    if (!IsOwnerThread()) return Il2CppInputStatus::WrongThread;
 
     const bool useMarshalled = (diagnostics_.abiMode == Il2CppInputAbiMode::Marshalled6000);
     if (useMarshalled) {
@@ -376,21 +368,11 @@ Il2CppInputStatus Il2CppInputBridge::GetAxisRaw(const char* axisName, float* out
         const Il2CppInputStatus cacheSt = GetOrCacheAxis(axisName, &entry);
         if (cacheSt != Il2CppInputStatus::Ok) return cacheSt;
 
+        // Pass the stable inline UTF-16 buffer directly (never borrow an unpinned
+        // Il2CppString* interior pointer across a managed/native call boundary).
         Il2CppManagedSpanWrapper span{};
         span.begin = entry->utf16Name;
         span.length = entry->length;
-        if (entry->gcHandle.IsValid() && HasCapability(api_->Capabilities(), Il2CppRuntimeCapabilities::Strings)) {
-            auto* strObj = reinterpret_cast<Il2CppString*>(entry->gcHandle.Target());
-            if (strObj) {
-                const wchar_t* chars = nullptr;
-                int32_t strLen = 0;
-                if (SehReadStringSpan(api_->Exports(), strObj, &chars, &strLen) &&
-                    chars && strLen == entry->length) {
-                    span.begin = chars;
-                    span.length = strLen;
-                }
-            }
-        }
 
         float value = 0.0f;
         if (!SehCallAxisInjected(fn, &span, &value)) {
@@ -426,6 +408,7 @@ Il2CppInputStatus Il2CppInputBridge::GetKeyInt(int32_t keyCode, bool* outPressed
     if (!outPressed) return Il2CppInputStatus::InvalidArgument;
     *outPressed = false;
     if (!initialized_) return Il2CppInputStatus::NotInitialized;
+    if (!IsOwnerThread()) return Il2CppInputStatus::WrongThread;
     if (keyCode < 0 || keyCode > kMaxKeyCode) return Il2CppInputStatus::InvalidArgument;
     if (!getKeyInt_) return Il2CppInputStatus::MissingExport;
 
@@ -442,6 +425,7 @@ Il2CppInputStatus Il2CppInputBridge::GetMouseButton(int32_t button, bool* outPre
     if (!outPressed) return Il2CppInputStatus::InvalidArgument;
     *outPressed = false;
     if (!initialized_) return Il2CppInputStatus::NotInitialized;
+    if (!IsOwnerThread()) return Il2CppInputStatus::WrongThread;
     if (button < 0 || button > kMaxMouseButton) return Il2CppInputStatus::InvalidArgument;
     if (!getMouseButton_) return Il2CppInputStatus::MissingExport;
 
@@ -458,6 +442,7 @@ Il2CppInputStatus Il2CppInputBridge::GetMousePosition(Il2CppInputVec3* outPositi
     if (!outPosition) return Il2CppInputStatus::InvalidArgument;
     *outPosition = {};
     if (!initialized_) return Il2CppInputStatus::NotInitialized;
+    if (!IsOwnerThread()) return Il2CppInputStatus::WrongThread;
     if (!getMousePosition_) return Il2CppInputStatus::MissingExport;
 
     Il2CppInputVec3 pos{};
@@ -474,6 +459,7 @@ Il2CppInputStatus Il2CppInputBridge::GetMousePosition(Il2CppInputVec3* outPositi
 
 Il2CppInputStatus Il2CppInputBridge::ResetInputAxes() noexcept {
     if (!initialized_) return Il2CppInputStatus::NotInitialized;
+    if (!IsOwnerThread()) return Il2CppInputStatus::WrongThread;
     if (!resetInputAxes_) return Il2CppInputStatus::MissingExport;
 
     if (!SehCallVoid(resetInputAxes_)) {
@@ -487,6 +473,7 @@ Il2CppInputStatus Il2CppInputBridge::ProbeJoystickCount(uint32_t* outCount) noex
     if (!outCount) return Il2CppInputStatus::InvalidArgument;
     *outCount = 0u;
     if (!initialized_) return Il2CppInputStatus::NotInitialized;
+    if (!IsOwnerThread()) return Il2CppInputStatus::WrongThread;
     if (!getJoystickNames_ || !arrayLength_) return Il2CppInputStatus::MissingExport;
 
     uint32_t count = 0u;

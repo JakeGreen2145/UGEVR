@@ -2,6 +2,7 @@
 // Supports Unity 2018-2023 direct (Il2CppString*) and Unity 6000 _Injected
 // (ManagedSpanWrapper*) ABIs, axis/key/mouse/joystick state, pinned string GC
 // handle tracking, SEH fault simulation, and stripped icalls.
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -54,6 +55,7 @@ uint8_t g_keys[513]{};
 uint8_t g_mouseButtons[7]{};
 MockVec3 g_mousePos{0.0f, 0.0f, 0.0f};
 uint32_t g_resetAxesCalls = 0u;
+std::atomic<uint32_t> g_totalIcallCalls{0u};
 
 bool WideEqualsAscii(const wchar_t* wide, int32_t len, const char* ascii) noexcept {
     if (!wide || !ascii || len < 0) return false;
@@ -74,17 +76,20 @@ float LookupAxisValue(const wchar_t* wide, int32_t len) noexcept {
 
 #ifndef MOCK_UNITY_6000
 float Icall_GetAxisRawDirect(MockIl2CppString* str) {
+    g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
     if (!str) return 0.0f;
     return LookupAxisValue(str->chars, str->length);
 }
 #else
 float Icall_GetAxisRawInjected(const MockSpan* span) {
+    g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
     if (!span || !span->begin) return 0.0f;
     return LookupAxisValue(static_cast<const wchar_t*>(span->begin), span->length);
 }
 #endif
 
 uint8_t Icall_GetKeyInt(int32_t keyCode) {
+    g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
     if (g_flags & kFaultOnGetKey) {
         volatile int* bad = nullptr;
         return static_cast<uint8_t>(*bad);
@@ -94,15 +99,18 @@ uint8_t Icall_GetKeyInt(int32_t keyCode) {
 }
 
 uint8_t Icall_GetMouseButton(int32_t btn) {
+    g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
     if (btn < 0 || btn > 6) return 0u;
     return g_mouseButtons[btn];
 }
 
 void Icall_GetMousePosition(MockVec3* outPos) {
+    g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
     if (outPos) *outPos = g_mousePos;
 }
 
 void Icall_ResetInputAxes() {
+    g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
     ++g_resetAxesCalls;
     g_axisHorizontal = 0.0f;
     g_axisVertical = 0.0f;
@@ -111,6 +119,7 @@ void Icall_ResetInputAxes() {
 }
 
 void* Icall_GetJoystickNames() {
+    g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
     return &g_joystickArray;
 }
 
@@ -218,6 +227,7 @@ MOCK_EXPORT void MockResetState(uint32_t flags) {
     g_mousePos = {960.0f, 540.0f, 0.0f};
     g_joystickArray.length = 2u;
     g_resetAxesCalls = 0u;
+    g_totalIcallCalls.store(0u, std::memory_order_relaxed);
 }
 
 MOCK_EXPORT void MockSetFlags(uint32_t flags) { g_flags = flags; }
@@ -225,3 +235,4 @@ MOCK_EXPORT void MockSetAxes(float h, float v) { g_axisHorizontal = h; g_axisVer
 MOCK_EXPORT uint32_t MockStringAllocCalls() { return g_stringAllocCalls; }
 MOCK_EXPORT uint32_t MockActiveGcHandles() { return g_activeGcHandles; }
 MOCK_EXPORT uint32_t MockResetAxesCalls() { return g_resetAxesCalls; }
+MOCK_EXPORT uint32_t MockTotalIcallCalls() { return g_totalIcallCalls.load(std::memory_order_relaxed); }

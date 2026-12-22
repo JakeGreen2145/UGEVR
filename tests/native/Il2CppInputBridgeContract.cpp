@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <new>
+#include <thread>
 
 namespace {
 
@@ -45,6 +46,7 @@ struct MockApi {
     uint32_t (*stringAllocCalls)() = nullptr;
     uint32_t (*activeGcHandles)() = nullptr;
     uint32_t (*resetAxesCalls)() = nullptr;
+    uint32_t (*totalIcallCalls)() = nullptr;
 };
 
 bool LoadMockApi(HMODULE mod, MockApi& m) {
@@ -57,8 +59,9 @@ bool LoadMockApi(HMODULE mod, MockApi& m) {
     m.stringAllocCalls = reinterpret_cast<decltype(m.stringAllocCalls)>(load("MockStringAllocCalls"));
     m.activeGcHandles = reinterpret_cast<decltype(m.activeGcHandles)>(load("MockActiveGcHandles"));
     m.resetAxesCalls = reinterpret_cast<decltype(m.resetAxesCalls)>(load("MockResetAxesCalls"));
+    m.totalIcallCalls = reinterpret_cast<decltype(m.totalIcallCalls)>(load("MockTotalIcallCalls"));
     return m.resetState && m.setFlags && m.setAxes &&
-           m.stringAllocCalls && m.activeGcHandles && m.resetAxesCalls;
+           m.stringAllocCalls && m.activeGcHandles && m.resetAxesCalls && m.totalIcallCalls;
 }
 
 int RunAbiSuite(const char* dllName, Il2CppInputAbiMode expectedAbi) {
@@ -97,8 +100,12 @@ int RunAbiSuite(const char* dllName, Il2CppInputAbiMode expectedAbi) {
         if (input.GetAxisRaw("Vertical", &v) != Il2CppInputStatus::Ok || std::fabs(v - (-0.5f)) > 1e-4f) {
             suiteRc = 11; goto cleanup;
         }
-        if (input.Diagnostics().cachedAxisCount != 2u || mock.stringAllocCalls() != 2u ||
-            mock.activeGcHandles() != 2u) {
+        const uint32_t expectedManagedStrings =
+            (expectedAbi == Il2CppInputAbiMode::Marshalled6000) ? 0u : 2u;
+        if (input.Diagnostics().cachedAxisCount != 2u ||
+            input.Diagnostics().ownerThreadId != GetCurrentThreadId() ||
+            mock.stringAllocCalls() != expectedManagedStrings ||
+            mock.activeGcHandles() != expectedManagedStrings) {
             suiteRc = 12; goto cleanup;
         }
 
@@ -125,6 +132,42 @@ int RunAbiSuite(const char* dllName, Il2CppInputAbiMode expectedAbi) {
         uint32_t joyCount = 0u;
         if (input.ProbeJoystickCount(&joyCount) != Il2CppInputStatus::Ok || joyCount != 2u) {
             suiteRc = 20; goto cleanup;
+        }
+
+        // --- 1b. Owner-thread guard regression: wrong thread touches neither cache nor icalls ---
+        {
+            const uint32_t cachedBefore = input.Diagnostics().cachedAxisCount;
+            const uint32_t strAllocsBeforeThread = mock.stringAllocCalls();
+            const uint32_t gcBeforeThread = mock.activeGcHandles();
+            const uint32_t icallsBeforeThread = mock.totalIcallCalls();
+            std::atomic<int> wrongThreadRc{0};
+            std::thread worker([&]() {
+                float wf = 1.0f;
+                bool wb = true;
+                Il2CppInputVec3 wp{1.0f, 2.0f, 3.0f};
+                uint32_t wj = 9u;
+                if (input.GetAxisRaw("CrossThreadAxis", &wf) != Il2CppInputStatus::WrongThread) { wrongThreadRc = 1; return; }
+                if (input.GetAxisRaw("Horizontal", &wf) != Il2CppInputStatus::WrongThread) { wrongThreadRc = 2; return; }
+                if (input.GetKeyInt(32, &wb) != Il2CppInputStatus::WrongThread) { wrongThreadRc = 3; return; }
+                if (input.GetMouseButton(0, &wb) != Il2CppInputStatus::WrongThread) { wrongThreadRc = 4; return; }
+                if (input.GetMousePosition(&wp) != Il2CppInputStatus::WrongThread) { wrongThreadRc = 5; return; }
+                if (input.ResetInputAxes() != Il2CppInputStatus::WrongThread) { wrongThreadRc = 6; return; }
+                if (input.ProbeJoystickCount(&wj) != Il2CppInputStatus::WrongThread) { wrongThreadRc = 7; return; }
+                if (input.ClearAxisCache() != Il2CppInputStatus::WrongThread) { wrongThreadRc = 8; return; }
+                if (input.Reset() != Il2CppInputStatus::WrongThread) { wrongThreadRc = 9; return; }
+                if (input.Initialize(api) != Il2CppInputStatus::WrongThread) { wrongThreadRc = 10; return; }
+            });
+            worker.join();
+            if (wrongThreadRc.load() != 0 ||
+                !input.IsInitialized() ||
+                input.Diagnostics().cachedAxisCount != cachedBefore ||
+                mock.stringAllocCalls() != strAllocsBeforeThread ||
+                mock.activeGcHandles() != gcBeforeThread ||
+                mock.totalIcallCalls() != icallsBeforeThread) {
+                std::fprintf(stderr, "%s wrong-thread guard failed (rc=%d, icalls=%u->%u)\n",
+                             dllName, wrongThreadRc.load(), icallsBeforeThread, mock.totalIcallCalls());
+                suiteRc = 205; goto cleanup;
+            }
         }
 
         // --- 2. 1,000-frame steady-state 0-heap-alloc AND 0-IL2CPP-string-alloc reuse ---
@@ -182,8 +225,8 @@ int RunAbiSuite(const char* dllName, Il2CppInputAbiMode expectedAbi) {
         mock.setFlags(0u);
 
         // --- 5. Bounded axis cache capacity & clean Reset() GC-handle release ---
-        input.ClearAxisCache();
-        if (input.Diagnostics().cachedAxisCount != 0u || mock.activeGcHandles() != 0u) {
+        if (input.ClearAxisCache() != Il2CppInputStatus::Ok ||
+            input.Diagnostics().cachedAxisCount != 0u || mock.activeGcHandles() != 0u) {
             suiteRc = 35; goto cleanup;
         }
         for (size_t i = 0u; i < Il2CppInputBridge::kMaxCachedAxisNames; ++i) {
@@ -200,8 +243,10 @@ int RunAbiSuite(const char* dllName, Il2CppInputAbiMode expectedAbi) {
             input.GetAxisRaw(nullptr, &overflowVal) != Il2CppInputStatus::InvalidArgument) {
             suiteRc = 38; goto cleanup;
         }
-        input.Reset();
-        if (input.IsInitialized() || mock.activeGcHandles() != 0u) { suiteRc = 39; goto cleanup; }
+        if (input.Reset() != Il2CppInputStatus::Ok ||
+            input.IsInitialized() || mock.activeGcHandles() != 0u) {
+            suiteRc = 39; goto cleanup;
+        }
 
         // --- 6. Stripped icalls: GetAxisRaw -> GetAxis fallback, partial strip, full strip ---
         mock.resetState(kStripAxisRaw | kStripMousePos);
