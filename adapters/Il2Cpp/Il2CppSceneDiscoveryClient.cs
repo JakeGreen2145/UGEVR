@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -337,16 +338,32 @@ namespace Ugevr.Il2Cpp
 
         public UgevrIl2CppSceneStatus PollScene(out UgevrIl2CppSceneSnapshotNative snapshot)
         {
-            snapshot = default;
+            if (!TryEnterCall(false, out Il2CppSceneDiscoveryClient prev, out UgevrIl2CppSceneStatus reject))
+            {
+                snapshot = default;
+                snapshot.StructSize = (uint)sizeof(UgevrIl2CppSceneSnapshotNative);
+                snapshot.AbiVersion = ExpectedAbiVersion;
+                return reject;
+            }
+            // Skip redundant 2,664-byte managed zero-fill: UgevrIl2CppScene_PollScene writes
+            // the full struct via memcpy on steady-state or zeroes it via ClearOutputKeepingHeader on error.
+            Unsafe.SkipInit(out snapshot);
             snapshot.StructSize = (uint)sizeof(UgevrIl2CppSceneSnapshotNative);
             snapshot.AbiVersion = ExpectedAbiVersion;
-            if (!TryEnterCall(false, out Il2CppSceneDiscoveryClient prev, out UgevrIl2CppSceneStatus reject)) return reject;
             try
             {
+                UgevrIl2CppSceneStatus st;
                 fixed (UgevrIl2CppSceneSnapshotNative* p = &snapshot)
                 {
-                    return (UgevrIl2CppSceneStatus)fnPollScene(p);
+                    st = (UgevrIl2CppSceneStatus)fnPollScene(p);
                 }
+                if (st != UgevrIl2CppSceneStatus.Ok)
+                {
+                    snapshot = default;
+                    snapshot.StructSize = (uint)sizeof(UgevrIl2CppSceneSnapshotNative);
+                    snapshot.AbiVersion = ExpectedAbiVersion;
+                }
+                return st;
             }
             finally
             {

@@ -107,17 +107,16 @@ namespace Ugevr
             out NativeInputHandPose solvedPose,
             out bool isTwoHanded)
         {
-            solvedPose = default(NativeInputHandPose);
-            isTwoHanded = false;
-            if (!enabled) return false;
+            if (!enabled)
+            {
+                solvedPose = default(NativeInputHandPose);
+                isTwoHanded = false;
+                return false;
+            }
 
-            NativeInputHandPose dominant = config.DominantHand == NativeInputDominantHand.Left
-                ? snapshot.LeftHand
-                : snapshot.RightHand;
-            NativeInputHandPose support = config.DominantHand == NativeInputDominantHand.Left
-                ? snapshot.RightHand
-                : snapshot.LeftHand;
-            return SolveHands(ref dominant, ref support, out solvedPose, out isTwoHanded);
+            return config.DominantHand == NativeInputDominantHand.Left
+                ? SolveHands(ref snapshot.LeftHand, ref snapshot.RightHand, out solvedPose, out isTwoHanded)
+                : SolveHands(ref snapshot.RightHand, ref snapshot.LeftHand, out solvedPose, out isTwoHanded);
         }
 
         // Zero-allocation steady-state two-handed aim solve from explicit dominant + support hand poses.
@@ -144,19 +143,10 @@ namespace Ugevr
                 return false;
             }
 
-            // Prepare single-hand fallback baseline.
-            NativeInputHandPose fallback = default(NativeInputHandPose);
-            fallback.IsTracked = true;
-            fallback.PoseValid = true;
-            fallback.Position = dominantHand.Position;
-            fallback.Rotation = domRot;
-            fallback.TimestampNs = dominantHand.TimestampNs;
-            if (dominantHand.VelocityValid && dominantHand.LinearVelocity.IsFinite() && dominantHand.AngularVelocity.IsFinite())
-            {
-                fallback.LinearVelocity = dominantHand.LinearVelocity;
-                fallback.AngularVelocity = dominantHand.AngularVelocity;
-                fallback.VelocityValid = true;
-            }
+            solvedPose.IsTracked = true;
+            solvedPose.PoseValid = true;
+            solvedPose.Position = dominantHand.Position;
+            solvedPose.TimestampNs = dominantHand.TimestampNs;
 
             diagnostics.FramesSolved++;
 
@@ -165,7 +155,7 @@ namespace Ugevr
             {
                 hasSmoothedRotation = false;
                 diagnostics.SingleHandFallbacks++;
-                solvedPose = fallback;
+                PopulateFallbackPose(ref dominantHand, ref domRot, ref solvedPose);
                 return true;
             }
             if (!supportHand.Position.IsFinite())
@@ -173,7 +163,7 @@ namespace Ugevr
                 hasSmoothedRotation = false;
                 diagnostics.DegenerateGripRejections++;
                 diagnostics.SingleHandFallbacks++;
-                solvedPose = fallback;
+                PopulateFallbackPose(ref dominantHand, ref domRot, ref solvedPose);
                 return true;
             }
 
@@ -181,28 +171,23 @@ namespace Ugevr
             double dy = (double)supportHand.Position.Y - (double)dominantHand.Position.Y;
             double dz = (double)supportHand.Position.Z - (double)dominantHand.Position.Z;
             double distSq = dx * dx + dy * dy + dz * dz;
-            if (double.IsNaN(distSq) || double.IsInfinity(distSq))
+            double minD = (double)config.MinGripDistanceMeters;
+            double maxD = (double)config.MaxGripDistanceMeters;
+            if (double.IsNaN(distSq) || double.IsInfinity(distSq) ||
+                distSq < minD * minD || distSq > maxD * maxD)
             {
                 hasSmoothedRotation = false;
                 diagnostics.DegenerateGripRejections++;
                 diagnostics.SingleHandFallbacks++;
-                solvedPose = fallback;
+                PopulateFallbackPose(ref dominantHand, ref domRot, ref solvedPose);
                 return true;
             }
-            double dist = Math.Sqrt(distSq);
-            if (dist < (double)config.MinGripDistanceMeters || dist > (double)config.MaxGripDistanceMeters)
-            {
-                hasSmoothedRotation = false;
-                diagnostics.DegenerateGripRejections++;
-                diagnostics.SingleHandFallbacks++;
-                solvedPose = fallback;
-                return true;
-            }
+            double invDist = 1.0 / Math.Sqrt(distSq);
 
             NativeInputVec3 forward = new NativeInputVec3(
-                (float)(dx / dist),
-                (float)(dy / dist),
-                (float)(dz / dist));
+                (float)(dx * invDist),
+                (float)(dy * invDist),
+                (float)(dz * invDist));
 
             NativeInputVec3 unitY = new NativeInputVec3(0.0f, 1.0f, 0.0f);
             NativeInputVec3 domUp = NativeInputQuat.RotateVector(ref domRot, ref unitY);
@@ -213,7 +198,7 @@ namespace Ugevr
                 hasSmoothedRotation = false;
                 diagnostics.DegenerateGripRejections++;
                 diagnostics.SingleHandFallbacks++;
-                solvedPose = fallback;
+                PopulateFallbackPose(ref dominantHand, ref domRot, ref solvedPose);
                 return true;
             }
 
@@ -239,23 +224,33 @@ namespace Ugevr
                 hasSmoothedRotation = false;
                 diagnostics.DegenerateGripRejections++;
                 diagnostics.SingleHandFallbacks++;
-                solvedPose = fallback;
+                PopulateFallbackPose(ref dominantHand, ref domRot, ref solvedPose);
                 return true;
             }
 
             smoothedRotation = validatedFinal;
             hasSmoothedRotation = true;
 
-            solvedPose = fallback;
-            solvedPose.Rotation = validatedFinal;
             // Synthesized two-hand orientation does not compute combined velocity;
-            // never report the dominant controller's uncoupled velocity as valid.
-            solvedPose.LinearVelocity = NativeInputVec3.Zero;
-            solvedPose.AngularVelocity = NativeInputVec3.Zero;
-            solvedPose.VelocityValid = false;
+            // solvedPose velocities are already zeroed with VelocityValid = false.
+            solvedPose.Rotation = validatedFinal;
             isTwoHanded = true;
             diagnostics.TwoHandedFrames++;
             return true;
+        }
+
+        private static void PopulateFallbackPose(
+            ref NativeInputHandPose dominantHand,
+            ref NativeInputQuat domRot,
+            ref NativeInputHandPose solvedPose)
+        {
+            solvedPose.Rotation = domRot;
+            if (dominantHand.VelocityValid && dominantHand.LinearVelocity.IsFinite() && dominantHand.AngularVelocity.IsFinite())
+            {
+                solvedPose.LinearVelocity = dominantHand.LinearVelocity;
+                solvedPose.AngularVelocity = dominantHand.AngularVelocity;
+                solvedPose.VelocityValid = true;
+            }
         }
 
         // Builds a left-handed (+X right, +Y up, +Z forward) unit quaternion aligning
@@ -326,33 +321,37 @@ namespace Ugevr
             if (trace > 0.0)
             {
                 double s = Math.Sqrt(trace + 1.0) * 2.0;
+                double invS = 1.0 / s;
                 qw = 0.25 * s;
-                qx = (uz - fy) / s;
-                qy = (fx - rz) / s;
-                qz = (ry - ux) / s;
+                qx = (uz - fy) * invS;
+                qy = (fx - rz) * invS;
+                qz = (ry - ux) * invS;
             }
             else if (rx > uy && rx > fz)
             {
                 double s = Math.Sqrt(1.0 + rx - uy - fz) * 2.0;
-                qw = (uz - fy) / s;
+                double invS = 1.0 / s;
+                qw = (uz - fy) * invS;
                 qx = 0.25 * s;
-                qy = (ux + ry) / s;
-                qz = (fx + rz) / s;
+                qy = (ux + ry) * invS;
+                qz = (fx + rz) * invS;
             }
             else if (uy > fz)
             {
                 double s = Math.Sqrt(1.0 + uy - rx - fz) * 2.0;
-                qw = (fx - rz) / s;
-                qx = (ux + ry) / s;
+                double invS = 1.0 / s;
+                qw = (fx - rz) * invS;
+                qx = (ux + ry) * invS;
                 qy = 0.25 * s;
-                qz = (fy + uz) / s;
+                qz = (fy + uz) * invS;
             }
             else
             {
                 double s = Math.Sqrt(1.0 + fz - rx - uy) * 2.0;
-                qw = (ry - ux) / s;
-                qx = (fx + rz) / s;
-                qy = (fy + uz) / s;
+                double invS = 1.0 / s;
+                qw = (ry - ux) * invS;
+                qx = (fx + rz) * invS;
+                qy = (fy + uz) * invS;
                 qz = 0.25 * s;
             }
 
@@ -381,9 +380,9 @@ namespace Ugevr
             {
                 if (dot > 1.0) dot = 1.0;
                 double theta = Math.Acos(dot);
-                double sinTheta = Math.Sin(theta);
-                double w0 = Math.Sin((1.0 - t) * theta) / sinTheta;
-                double w1 = Math.Sin(t * theta) / sinTheta;
+                double invSinTheta = 1.0 / Math.Sin(theta);
+                double w0 = Math.Sin((1.0 - t) * theta) * invSinTheta;
+                double w1 = Math.Sin(t * theta) * invSinTheta;
                 x = w0 * a.X + w1 * bx;
                 y = w0 * a.Y + w1 * by;
                 z = w0 * a.Z + w1 * bz;

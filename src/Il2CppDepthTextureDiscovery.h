@@ -192,6 +192,10 @@ private:
         Il2CppClass* requiredClass,
         void* expectedNativePtr,
         void** outNativePtr) noexcept;
+    Il2CppDepthStatus ValidateLiveNativePtr(
+        Il2CppObject* object,
+        void* expectedNativePtr,
+        void** outNativePtr) noexcept;
     void* CallTarget(Il2CppObject* managedObj, void* nativePtr) const noexcept;
     int32_t FindTrackedByNativePtr(void* nativePtr, int32_t* outFreeIdx = nullptr) const noexcept;
     void FreeEntryGcHandle(TrackedCameraEntry& entry) noexcept;
