@@ -1,4 +1,5 @@
 using System;
+using UnityEngine;
 
 namespace Ugevr
 {
@@ -59,6 +60,8 @@ namespace Ugevr
         private readonly INativeInputControllerSource source;
         private NativeInputHapticsRouter hapticsRouter;
         private NativeInputSixDofPoseProvider sixDofProvider;
+        private NativeInputWeaponMountController weaponMountController;
+        private Transform weaponMountTarget;
         private readonly Action<string> logInfo;
         private readonly Action<string> logWarning;
 
@@ -74,6 +77,7 @@ namespace Ugevr
         private bool faulted;
         private bool hapticsQuiesced;
         private bool sixDofQuiesced;
+        private bool weaponMountQuiesced;
         private bool shutdownLogged;
         private bool sentNeutralAfterPause;
         private ulong tickCount;
@@ -84,7 +88,7 @@ namespace Ugevr
             INativeInputControllerSource controllerSource,
             Action<string> infoLogger,
             Action<string> warningLogger)
-            : this(routingConfig, coordinatorBridge, controllerSource, null, null, infoLogger, warningLogger)
+            : this(routingConfig, coordinatorBridge, controllerSource, null, null, null, infoLogger, warningLogger)
         {
         }
 
@@ -95,7 +99,7 @@ namespace Ugevr
             NativeInputHapticsRouter optionalHapticsRouter,
             Action<string> infoLogger,
             Action<string> warningLogger)
-            : this(routingConfig, coordinatorBridge, controllerSource, optionalHapticsRouter, null, infoLogger, warningLogger)
+            : this(routingConfig, coordinatorBridge, controllerSource, optionalHapticsRouter, null, null, infoLogger, warningLogger)
         {
         }
 
@@ -107,12 +111,27 @@ namespace Ugevr
             NativeInputSixDofPoseProvider optionalSixDofProvider,
             Action<string> infoLogger,
             Action<string> warningLogger)
+            : this(routingConfig, coordinatorBridge, controllerSource, optionalHapticsRouter, optionalSixDofProvider, null, infoLogger, warningLogger)
+        {
+        }
+
+        public NativeInputRuntimeHost(
+            NativeInputRoutingConfig routingConfig,
+            NativeInputCoordinatorBridge coordinatorBridge,
+            INativeInputControllerSource controllerSource,
+            NativeInputHapticsRouter optionalHapticsRouter,
+            NativeInputSixDofPoseProvider optionalSixDofProvider,
+            NativeInputWeaponMountController optionalWeaponMountController,
+            Action<string> infoLogger,
+            Action<string> warningLogger)
         {
             config = routingConfig;
             bridge = coordinatorBridge;
             source = controllerSource;
             hapticsRouter = optionalHapticsRouter;
             sixDofProvider = optionalSixDofProvider;
+            weaponMountController = optionalWeaponMountController;
+            weaponMountTarget = null;
             logInfo = infoLogger;
             logWarning = warningLogger;
             activeProfile = routingConfig.Profile;
@@ -120,11 +139,13 @@ namespace Ugevr
             neutralPair = new NativeInputControllerPair();
             lastSixDofFlags = NativeInputSixDofFlags.None;
             lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+            hasLastSixDofSnapshot = false;
             sixDofInitialized = false;
             started = false;
             active = false;
             faulted = false;
             sixDofQuiesced = false;
+            weaponMountQuiesced = false;
             shutdownLogged = false;
             sentNeutralAfterPause = true;
             tickCount = 0UL;
@@ -141,6 +162,46 @@ namespace Ugevr
         public NativeInputSixDofPoseProvider SixDofProvider { get { return sixDofProvider; } }
         public bool SixDofEnabled { get { return sixDofProvider != null && sixDofProvider.Enabled && !sixDofQuiesced; } }
         public bool SixDofQuiesced { get { return sixDofQuiesced; } }
+        public NativeInputWeaponMountController WeaponMountController { get { return weaponMountController; } }
+        public bool WeaponMountEnabled { get { return weaponMountController != null && weaponMountController.Enabled && !weaponMountQuiesced; } }
+        public bool WeaponMountQuiesced { get { return weaponMountQuiesced; } }
+        public bool WeaponMountRestorePending { get { return weaponMountController != null && weaponMountController.IsMutated; } }
+        public NativeInputWeaponMountDiagnostics WeaponMountDiagnostics
+        {
+            get
+            {
+                NativeInputWeaponMountDiagnostics diag = default(NativeInputWeaponMountDiagnostics);
+                if (weaponMountController != null)
+                {
+                    weaponMountController.ReadDiagnostics(out diag);
+                }
+                return diag;
+            }
+        }
+
+        public bool AttachWeaponMountController(NativeInputWeaponMountController controller)
+        {
+            if (controller == null || !controller.Enabled || !active || faulted || weaponMountController != null)
+            {
+                return false;
+            }
+            weaponMountController = controller;
+            weaponMountQuiesced = false;
+            return true;
+        }
+
+        public bool SetWeaponMountTarget(Transform target)
+        {
+            if (weaponMountController != null && !ReferenceEquals(weaponMountTarget, target) && weaponMountController.IsMutated)
+            {
+                if (!TryRestoreWeaponMountSafely(true))
+                {
+                    return false;
+                }
+            }
+            weaponMountTarget = target;
+            return true;
+        }
 
         // Late-binds an opt-in 6DOF pose provider after runtime init (e.g. after OpenVR.Init()
         // succeeds following Awake()). Never replaces an already-attached provider.
@@ -225,6 +286,7 @@ namespace Ugevr
                     lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
                     hasLastSixDofSnapshot = false;
                 }
+                TryRestoreWeaponMountSafely(true);
             }
 
             if (hapticsRouter != null)
@@ -350,6 +412,30 @@ namespace Ugevr
                 }
             }
 
+            if (weaponMountController != null && weaponMountController.Enabled)
+            {
+                if (!active || faulted || !vrActiveAndFocused || sixDofQuiesced || weaponMountQuiesced || !hasLastSixDofSnapshot)
+                {
+                    if (weaponMountController.IsMutated)
+                    {
+                        TryRestoreWeaponMountSafely(false);
+                    }
+                }
+                else if (!ReferenceEquals(weaponMountTarget, null))
+                {
+                    try
+                    {
+                        weaponMountController.Apply(weaponMountTarget, ref lastSixDofSnapshot);
+                    }
+                    catch (Exception ex)
+                    {
+                        weaponMountQuiesced = true;
+                        EmitWarning("NATIVE_INPUT_WEAPON_MOUNT_QUIESCED reason=apply_exception error=" + ex.GetType().Name);
+                        TryRestoreWeaponMountSafely(false);
+                    }
+                }
+            }
+
             tickCount++;
             return true;
         }
@@ -368,6 +454,46 @@ namespace Ugevr
             }
         }
 
+        private bool TryRestoreWeaponMountSafely(bool clearTarget)
+        {
+            if (weaponMountController == null)
+            {
+                if (clearTarget) weaponMountTarget = null;
+                return true;
+            }
+            bool restored;
+            try
+            {
+                restored = weaponMountController.Restore();
+            }
+            catch (Exception)
+            {
+                restored = false;
+            }
+            if (!weaponMountController.IsMutated)
+            {
+                if (clearTarget) weaponMountTarget = null;
+                return true;
+            }
+            return restored;
+        }
+
+        // Retryable shutdown returning true only when native bridge reset, haptics stop,
+        // and any mutated weapon-mount baseline restoration have all succeeded (or target destroyed).
+        public bool TryShutdown(string reason)
+        {
+            bool hapticsOk = true;
+            try
+            {
+                Shutdown(reason);
+            }
+            catch (Exception)
+            {
+                hapticsOk = false;
+            }
+            return hapticsOk && !WeaponMountRestorePending;
+        }
+
         public void Shutdown(string reason)
         {
             if (hasLastSixDofSnapshot)
@@ -378,13 +504,15 @@ namespace Ugevr
             if (!config.Enabled)
             {
                 active = false;
+                TryRestoreWeaponMountSafely(true);
                 if (hapticsRouter != null) hapticsRouter.Stop();
                 return;
             }
             if (!active && shutdownLogged)
             {
-                // Retry haptics Stop() even after native shutdown was already logged
-                // in case a prior StopAll() threw transiently.
+                // Retry weapon-mount restore and haptics Stop() even after native shutdown
+                // was already logged in case a prior restore/stop failed transiently.
+                TryRestoreWeaponMountSafely(true);
                 if (hapticsRouter != null) hapticsRouter.Stop();
                 return;
             }
@@ -416,8 +544,9 @@ namespace Ugevr
                     " lastStatus=" + lastStatus);
             }
 
-            // Stop haptics AFTER native bridge.Reset() so a throwing sink never
-            // leaves native input routing enabled and remains retryable.
+            // Restore weapon mount and stop haptics AFTER native bridge.Reset() so a
+            // transient restore/stop failure never leaves native input routing enabled.
+            TryRestoreWeaponMountSafely(true);
             if (hapticsRouter != null)
             {
                 hapticsRouter.Stop();
@@ -427,6 +556,14 @@ namespace Ugevr
         public void Dispose()
         {
             Shutdown("dispose");
+            if (weaponMountController != null)
+            {
+                weaponMountController.Dispose();
+                if (!weaponMountController.IsMutated)
+                {
+                    weaponMountTarget = null;
+                }
+            }
         }
 
         private void HandleNativeFault(string reason)
