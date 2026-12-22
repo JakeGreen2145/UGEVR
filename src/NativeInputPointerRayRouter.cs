@@ -80,6 +80,15 @@ namespace Ugevr
 
         private readonly bool enabled;
         private NativeInputPointerRayConfig config;
+        private bool hasLocalOriginOffset;
+        private bool hasLocalRotationOffset;
+        private NativeInputVec3 localRayDir;
+        private double negTwoPiPosCutoff;
+        private double negTwoPiDirCutoff;
+        private bool sameSmoothingCutoff;
+        private float lastSmoothingDt;
+        private double cachedAlphaPos;
+        private double cachedAlphaDir;
         private NativeInputPointerDiagnostics diagnostics;
         private NativeInputPointerRayState lastState;
 
@@ -97,6 +106,32 @@ namespace Ugevr
         {
             enabled = optInEnabled;
             config = SanitizeConfig(pointerConfig);
+            CacheDerivedConfig();
+        }
+
+        private void CacheDerivedConfig()
+        {
+            hasLocalOriginOffset =
+                config.LocalOriginOffset.X != 0.0f ||
+                config.LocalOriginOffset.Y != 0.0f ||
+                config.LocalOriginOffset.Z != 0.0f;
+            hasLocalRotationOffset =
+                config.LocalRotationOffset.X != 0.0f ||
+                config.LocalRotationOffset.Y != 0.0f ||
+                config.LocalRotationOffset.Z != 0.0f;
+            if (hasLocalRotationOffset)
+            {
+                var unitZ = new NativeInputVec3(0.0f, 0.0f, 1.0f);
+                localRayDir = NativeInputQuat.RotateVector(ref config.LocalRotationOffset, ref unitZ);
+            }
+            else
+            {
+                localRayDir = new NativeInputVec3(0.0f, 0.0f, 1.0f);
+            }
+            negTwoPiPosCutoff = -TwoPi * (double)config.PositionSmoothingCutoffHz;
+            negTwoPiDirCutoff = -TwoPi * (double)config.DirectionSmoothingCutoffHz;
+            sameSmoothingCutoff = config.PositionSmoothingCutoffHz == config.DirectionSmoothingCutoffHz;
+            lastSmoothingDt = -1.0f;
         }
 
         public static bool IsEnvOptInEnabled()
@@ -129,6 +164,7 @@ namespace Ugevr
             {
                 NativeInputMountHand previousHand = config.Hand;
                 config = sanitized;
+                CacheDerivedConfig();
                 hasSmoothedRay = false;
                 smoothedOrigin = NativeInputVec3.Zero;
                 smoothedDirection = NativeInputVec3.Zero;
@@ -149,6 +185,7 @@ namespace Ugevr
             }
 
             config = sanitized;
+            CacheDerivedConfig();
             output.Hand = config.Hand;
             return output;
         }
@@ -190,17 +227,18 @@ namespace Ugevr
                 return default(NativeInputPointerRayState);
             }
 
-            NativeInputHandPose hand = config.Hand == NativeInputMountHand.Left
-                ? snapshot.LeftHand
-                : snapshot.RightHand;
-
             if (!snapshot.Valid)
             {
-                hand.IsTracked = false;
-                hand.PoseValid = false;
+                NativeInputHandPose untracked = default(NativeInputHandPose);
+                return Step(ref untracked, triggerValue, deltaSeconds, vrActiveAndFocused);
             }
 
-            return Step(ref hand, triggerValue, deltaSeconds, vrActiveAndFocused);
+            if (config.Hand == NativeInputMountHand.Left)
+            {
+                return Step(ref snapshot.LeftHand, triggerValue, deltaSeconds, vrActiveAndFocused);
+            }
+
+            return Step(ref snapshot.RightHand, triggerValue, deltaSeconds, vrActiveAndFocused);
         }
 
         public NativeInputPointerRayState Step(
@@ -252,8 +290,8 @@ namespace Ugevr
                 return output;
             }
 
-            if (!IsFinite(deltaSeconds) || deltaSeconds < 0.0f ||
-                !IsFinite(triggerValue) || triggerValue < 0.0f || triggerValue > 1.0f ||
+            if (!(deltaSeconds >= 0.0f) || float.IsInfinity(deltaSeconds) ||
+                !(triggerValue >= 0.0f && triggerValue <= 1.0f) ||
                 !handPose.Position.IsFinite())
             {
                 return RejectInvalidInput(ref output);
@@ -267,17 +305,32 @@ namespace Ugevr
 
             float dt = deltaSeconds > MaxDeltaSeconds ? MaxDeltaSeconds : deltaSeconds;
 
-            NativeInputVec3 rotatedOffset = NativeInputQuat.RotateVector(ref handRot, ref config.LocalOriginOffset);
-            var rawOrigin = new NativeInputVec3(
-                handPose.Position.X + rotatedOffset.X,
-                handPose.Position.Y + rotatedOffset.Y,
-                handPose.Position.Z + rotatedOffset.Z);
+            NativeInputVec3 rawOrigin;
+            if (hasLocalOriginOffset)
+            {
+                NativeInputVec3 rotatedOffset = NativeInputQuat.RotateVector(ref handRot, ref config.LocalOriginOffset);
+                rawOrigin.X = handPose.Position.X + rotatedOffset.X;
+                rawOrigin.Y = handPose.Position.Y + rotatedOffset.Y;
+                rawOrigin.Z = handPose.Position.Z + rotatedOffset.Z;
+            }
+            else
+            {
+                rawOrigin = handPose.Position;
+            }
 
-            NativeInputQuat worldRot = NativeInputQuat.Multiply(ref handRot, ref config.LocalRotationOffset);
-            var localForward = new NativeInputVec3(0.0f, 0.0f, 1.0f);
-            NativeInputVec3 rawDir = NativeInputQuat.RotateVector(ref worldRot, ref localForward);
+            NativeInputVec3 rawDir;
+            if (hasLocalRotationOffset)
+            {
+                rawDir = NativeInputQuat.RotateVector(ref handRot, ref localRayDir);
+            }
+            else
+            {
+                rawDir.X = 2.0f * (handRot.X * handRot.Z + handRot.W * handRot.Y);
+                rawDir.Y = 2.0f * (handRot.Y * handRot.Z - handRot.W * handRot.X);
+                rawDir.Z = 1.0f - 2.0f * (handRot.X * handRot.X + handRot.Y * handRot.Y);
+            }
+
             NativeInputVec3 normalizedRawDir;
-
             if (!rawOrigin.IsFinite() || !TryNormalizeVector(ref rawDir, out normalizedRawDir))
             {
                 return RejectInvalidInput(ref output);
@@ -291,9 +344,24 @@ namespace Ugevr
             }
             else
             {
+                if (dt > 0.0f && dt != lastSmoothingDt)
+                {
+                    if (config.PositionSmoothingCutoffHz > 0.0f)
+                    {
+                        cachedAlphaPos = ComputeSmoothingAlphaPrecomputed(negTwoPiPosCutoff, dt);
+                    }
+                    if (config.DirectionSmoothingCutoffHz > 0.0f)
+                    {
+                        cachedAlphaDir = sameSmoothingCutoff
+                            ? cachedAlphaPos
+                            : ComputeSmoothingAlphaPrecomputed(negTwoPiDirCutoff, dt);
+                    }
+                    lastSmoothingDt = dt;
+                }
+
                 if (config.PositionSmoothingCutoffHz > 0.0f && dt > 0.0f)
                 {
-                    double alphaPos = ComputeSmoothingAlpha(config.PositionSmoothingCutoffHz, dt);
+                    double alphaPos = cachedAlphaPos;
                     double oneMinusPos = 1.0 - alphaPos;
                     smoothedOrigin.X = (float)(oneMinusPos * smoothedOrigin.X + alphaPos * rawOrigin.X);
                     smoothedOrigin.Y = (float)(oneMinusPos * smoothedOrigin.Y + alphaPos * rawOrigin.Y);
@@ -306,12 +374,12 @@ namespace Ugevr
 
                 if (config.DirectionSmoothingCutoffHz > 0.0f && dt > 0.0f)
                 {
-                    double alphaDir = ComputeSmoothingAlpha(config.DirectionSmoothingCutoffHz, dt);
+                    double alphaDir = cachedAlphaDir;
                     double oneMinusDir = 1.0 - alphaDir;
-                    var blendedDir = new NativeInputVec3(
-                        (float)(oneMinusDir * smoothedDirection.X + alphaDir * normalizedRawDir.X),
-                        (float)(oneMinusDir * smoothedDirection.Y + alphaDir * normalizedRawDir.Y),
-                        (float)(oneMinusDir * smoothedDirection.Z + alphaDir * normalizedRawDir.Z));
+                    NativeInputVec3 blendedDir;
+                    blendedDir.X = (float)(oneMinusDir * smoothedDirection.X + alphaDir * normalizedRawDir.X);
+                    blendedDir.Y = (float)(oneMinusDir * smoothedDirection.Y + alphaDir * normalizedRawDir.Y);
+                    blendedDir.Z = (float)(oneMinusDir * smoothedDirection.Z + alphaDir * normalizedRawDir.Z);
 
                     NativeInputVec3 normalizedDir;
                     smoothedDirection = TryNormalizeVector(ref blendedDir, out normalizedDir)
@@ -370,9 +438,9 @@ namespace Ugevr
             return output;
         }
 
-        private static double ComputeSmoothingAlpha(float cutoffHz, float dt)
+        private static double ComputeSmoothingAlphaPrecomputed(double negTwoPiCutoff, float dt)
         {
-            double alpha = 1.0 - Math.Exp(-TwoPi * (double)cutoffHz * (double)dt);
+            double alpha = 1.0 - Math.Exp(negTwoPiCutoff * (double)dt);
             if (alpha < 0.0) return 0.0;
             if (alpha > 1.0) return 1.0;
             return alpha;
@@ -383,12 +451,15 @@ namespace Ugevr
             float vx = v.X;
             float vy = v.Y;
             float vz = v.Z;
-            bool finite = v.IsFinite();
-            normalized = default(NativeInputVec3);
-            if (!finite) return false;
+            if (!v.IsFinite())
+            {
+                normalized = default(NativeInputVec3);
+                return false;
+            }
             double lenSq = (double)vx * vx + (double)vy * vy + (double)vz * vz;
             if (double.IsNaN(lenSq) || double.IsInfinity(lenSq) || lenSq < MinDirectionLengthSq)
             {
+                normalized = default(NativeInputVec3);
                 return false;
             }
 
@@ -396,7 +467,12 @@ namespace Ugevr
             normalized.X = (float)(vx * invLen);
             normalized.Y = (float)(vy * invLen);
             normalized.Z = (float)(vz * invLen);
-            return normalized.IsFinite();
+            if (!normalized.IsFinite())
+            {
+                normalized = default(NativeInputVec3);
+                return false;
+            }
+            return true;
         }
 
         private static NativeInputPointerRayConfig SanitizeConfig(NativeInputPointerRayConfig raw)
@@ -435,7 +511,7 @@ namespace Ugevr
 
         private static bool IsFinite(float v)
         {
-            return !float.IsNaN(v) && !float.IsInfinity(v);
+            return (v - v) == 0.0f;
         }
 
         private static float Clamp(float value, float min, float max, float fallback)

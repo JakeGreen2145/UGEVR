@@ -138,10 +138,10 @@ namespace Ugevr.Il2Cpp
 
         readonly object lifecycleLock = new object();
         IntPtr libraryHandle;
-        bool disposePending;
+        volatile bool disposePending;
         bool finalizingUnload;
-        bool disposed;
-        bool retainedLibraryForPendingState;
+        volatile bool disposed;
+        volatile bool retainedLibraryForPendingState;
         bool ownsNativeSession;
         int callState;
 
@@ -161,10 +161,10 @@ namespace Ugevr.Il2Cpp
         internal Action OnDiagnosticsAdmittedForTest;
 
         public uint LoadedAbiVersion { get; }
-        public bool OwnsNativeSession { get { lock (lifecycleLock) return ownsNativeSession; } }
-        public bool IsDisposePending { get { lock (lifecycleLock) return disposePending; } }
-        public bool IsDisposed { get { lock (lifecycleLock) return disposed; } }
-        public bool RetainedNativeLibraryOnDispose { get { lock (lifecycleLock) return retainedLibraryForPendingState; } }
+        public bool OwnsNativeSession { get { return Volatile.Read(ref ownsNativeSession); } }
+        public bool IsDisposePending { get { return disposePending; } }
+        public bool IsDisposed { get { return disposed; } }
+        public bool RetainedNativeLibraryOnDispose { get { return retainedLibraryForPendingState; } }
 
         public Il2CppAudioListenerClient(string dllPath)
         {
