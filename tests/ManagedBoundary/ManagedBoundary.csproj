@@ -130,5 +130,6 @@
     <Compile Include="../../src/NativeInputRuntimeHost.cs" Link="NativeInputRuntimeHost.cs" />
     <Compile Include="../../src/NativeInputOpenVrSource.cs" Link="NativeInputOpenVrSource.cs" />
     <Compile Include="../../src/NativeInputOpenXrSource.cs" Link="NativeInputOpenXrSource.cs" />
+    <Compile Include="../../src/NativeInputV5Source.cs" Link="NativeInputV5Source.cs" />
   </ItemGroup>
 </Project>
