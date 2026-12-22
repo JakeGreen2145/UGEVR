@@ -68,6 +68,11 @@ inline constexpr bool HasCapability(Il2CppRenderTextureCapabilities caps,
     return (caps & flag) == static_cast<uint32_t>(flag);
 }
 
+// Handle identifying a Unity Texture / RenderTexture.
+// managedObject is always required (including on Unity 6000 _Injected ABIs) so the bridge
+// can SEH-safely validate liveness (m_CachedPtr != nullptr) and UnityEngine.RenderTexture /
+// Texture class inheritance before invoking any icall. Optional nativePtr, when non-null,
+// must match the validated managedObject's m_CachedPtr.
 struct Il2CppRenderTextureHandle {
     Il2CppObject* managedObject = nullptr;
     void* nativePtr = nullptr;

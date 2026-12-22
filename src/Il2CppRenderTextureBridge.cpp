@@ -324,41 +324,34 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::ValidateAndResolveTarget(
     if (outNativeObjectPtr) *outNativeObjectPtr = nullptr;
 
     if (!initialized_ || !api_) return Il2CppRuntimeStatus::NotInitialized;
-    if (handle.IsEmpty()) return Il2CppRuntimeStatus::InvalidArgument;
+    // Always require a managed IL2CPP wrapper (including on Unity 6000 _Injected ABIs) so
+    // we can SEH-safely validate both liveness (m_CachedPtr) and Unity class inheritance
+    // before passing a target pointer to any icall.
+    if (handle.managedObject == nullptr) return Il2CppRuntimeStatus::InvalidArgument;
 
-    if (handle.managedObject != nullptr) {
-        void* nativePtr = nullptr;
-        const Il2CppRuntimeStatus ptrStatus = api_->TryReadCachedNativePtr(handle.managedObject, &nativePtr);
-        if (ptrStatus != Il2CppRuntimeStatus::Ok) {
-            return ptrStatus;
-        }
-        if (handle.nativePtr != nullptr && handle.nativePtr != nativePtr) {
-            return Il2CppRuntimeStatus::InvalidArgument;
-        }
-        // Fail closed when the required UnityEngine.RenderTexture / Texture class could not be resolved.
-        if (!requiredClass) {
-            return Il2CppRuntimeStatus::NotUnityObject;
-        }
-        const SubclassCheckResult sub = SafeCheckSubclass(api_->Exports(), handle.managedObject, requiredClass);
-        if (sub == SubclassCheckResult::ReadFault) {
-            return Il2CppRuntimeStatus::ReadFault;
-        }
-        if (sub != SubclassCheckResult::Match) {
-            return Il2CppRuntimeStatus::NotUnityObject;
-        }
-        *outCallTarget = (diagnostics_.abiMode == Il2CppRenderTextureAbiMode::Marshalled6000)
-            ? nativePtr
-            : static_cast<void*>(handle.managedObject);
-        if (outNativeObjectPtr) *outNativeObjectPtr = nativePtr;
-        return Il2CppRuntimeStatus::Ok;
+    void* nativePtr = nullptr;
+    const Il2CppRuntimeStatus ptrStatus = api_->TryReadCachedNativePtr(handle.managedObject, &nativePtr);
+    if (ptrStatus != Il2CppRuntimeStatus::Ok) {
+        return ptrStatus;
     }
-
-    // Native-pointer-only handles are valid only in Unity 6000 marshalled mode.
-    if (diagnostics_.abiMode != Il2CppRenderTextureAbiMode::Marshalled6000) {
+    if (handle.nativePtr != nullptr && handle.nativePtr != nativePtr) {
         return Il2CppRuntimeStatus::InvalidArgument;
     }
-    *outCallTarget = handle.nativePtr;
-    if (outNativeObjectPtr) *outNativeObjectPtr = handle.nativePtr;
+    // Fail closed when the required UnityEngine.RenderTexture / Texture class could not be resolved.
+    if (!requiredClass) {
+        return Il2CppRuntimeStatus::NotUnityObject;
+    }
+    const SubclassCheckResult sub = SafeCheckSubclass(api_->Exports(), handle.managedObject, requiredClass);
+    if (sub == SubclassCheckResult::ReadFault) {
+        return Il2CppRuntimeStatus::ReadFault;
+    }
+    if (sub != SubclassCheckResult::Match) {
+        return Il2CppRuntimeStatus::NotUnityObject;
+    }
+    *outCallTarget = (diagnostics_.abiMode == Il2CppRenderTextureAbiMode::Marshalled6000)
+        ? nativePtr
+        : static_cast<void*>(handle.managedObject);
+    if (outNativeObjectPtr) *outNativeObjectPtr = nativePtr;
     return Il2CppRuntimeStatus::Ok;
 }
 

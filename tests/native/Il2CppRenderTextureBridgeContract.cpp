@@ -197,15 +197,23 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
     if (bridge.GetWidth(tex2dHandle, &dummyW) != Il2CppRuntimeStatus::NotUnityObject || dummyW != 0) return 34;
     if (bridge.Inspect(tex2dHandle, &info) != Il2CppRuntimeStatus::NotUnityObject) return 35;
 
-    // Native-pointer-only handle: allowed ONLY in Unity 6000 marshalled mode, rejected in Direct 2018-2023.
+    // Native-pointer-only handles must be rejected fail-closed on BOTH Direct 2018-2023 and
+    // Marshalled 6000 ABIs so unvalidated pointers never reach icalls.
     const Il2CppRenderTextureHandle nativeOnlyHandle{nullptr, mock.getLeftEyeNative()};
     int32_t w = 0, h = 0;
-    const Il2CppRuntimeStatus nativeOnlyStatus = bridge.GetDimensions(nativeOnlyHandle, &w, &h);
-    if (expectedAbi == Il2CppRenderTextureAbiMode::Marshalled6000) {
-        if (nativeOnlyStatus != Il2CppRuntimeStatus::Ok || w != 2048 || h != 2048) return 36;
-    } else {
-        if (nativeOnlyStatus != Il2CppRuntimeStatus::InvalidArgument || w != 0 || h != 0) return 37;
+    const uint32_t icallCountBeforeNativeOnly = mock.getIcallCount();
+    if (bridge.GetDimensions(nativeOnlyHandle, &w, &h) != Il2CppRuntimeStatus::InvalidArgument || w != 0 || h != 0) {
+        return 36;
     }
+    if (bridge.Release(nativeOnlyHandle) != Il2CppRuntimeStatus::InvalidArgument) return 36;
+    if (mock.getIcallCount() != icallCountBeforeNativeOnly) return 37;
+
+    // Matching (managedObject, nativePtr) pair succeeds on both ABIs.
+    const Il2CppRenderTextureHandle matchedPair{
+        static_cast<Il2CppObject*>(mock.getLeftEyeManaged()),
+        mock.getLeftEyeNative()
+    };
+    if (bridge.GetDimensions(matchedPair, &w, &h) != Il2CppRuntimeStatus::Ok || w != 2048 || h != 2048) return 37;
 
     // Mismatched (managedObject, nativePtr) pair must fail closed.
     const Il2CppRenderTextureHandle mismatchedPair{
@@ -237,10 +245,26 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
 
     void* noAccessPage = VirtualAlloc(nullptr, 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
     if (!noAccessPage) return 46;
-    const Il2CppRenderTextureHandle unreadableHandle{static_cast<Il2CppObject*>(noAccessPage), nullptr};
-    const Il2CppRuntimeStatus faultStatus = bridge.Inspect(unreadableHandle, &info);
+    const uint32_t icallCountBeforeNoAccess = mock.getIcallCount();
+    const Il2CppRenderTextureHandle unreadableManagedHandle{static_cast<Il2CppObject*>(noAccessPage), nullptr};
+    const Il2CppRuntimeStatus faultStatus = bridge.Inspect(unreadableManagedHandle, &info);
+
+    // Native-only PAGE_NOACCESS pointer must fail closed before invoking any icall (on both 2018-2023 and 6000).
+    const Il2CppRenderTextureHandle unreadableNativeOnlyHandle{nullptr, noAccessPage};
+    bool createdOut = true;
+    void* nativePtrOut = reinterpret_cast<void*>(0x1);
+    const Il2CppRuntimeStatus createNoAccessStatus = bridge.Create(unreadableNativeOnlyHandle, &createdOut);
+    const Il2CppRuntimeStatus releaseNoAccessStatus = bridge.Release(unreadableNativeOnlyHandle);
+    const Il2CppRuntimeStatus dimNoAccessStatus = bridge.GetDimensions(unreadableNativeOnlyHandle, &w, &h);
+    const Il2CppRuntimeStatus ptrNoAccessStatus = bridge.GetNativeTexturePtr(unreadableNativeOnlyHandle, &nativePtrOut);
+    const uint32_t icallCountAfterNoAccess = mock.getIcallCount();
     VirtualFree(noAccessPage, 0u, MEM_RELEASE);
     if (faultStatus != Il2CppRuntimeStatus::ReadFault) return 47;
+    if (createNoAccessStatus != Il2CppRuntimeStatus::InvalidArgument || createdOut) return 48;
+    if (releaseNoAccessStatus != Il2CppRuntimeStatus::InvalidArgument) return 48;
+    if (dimNoAccessStatus != Il2CppRuntimeStatus::InvalidArgument || w != 0 || h != 0) return 48;
+    if (ptrNoAccessStatus != Il2CppRuntimeStatus::InvalidArgument || nativePtrOut != nullptr) return 48;
+    if (icallCountAfterNoAccess != icallCountBeforeNoAccess) return 48;
 
     // --- 3. Zero steady-state heap allocation verification ---
     // First prove our global operator new hook is active under /MD.
