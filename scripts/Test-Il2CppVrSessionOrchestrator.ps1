@@ -11,7 +11,7 @@ try {
     $env:LIB = $tools.Lib
     $options = '/nologo','/EHsc','/std:c++17','/W4','/WX','/O2','/MD'
 
-    # 1. Build all 4 real Pillar #1 native C-ABI DLLs.
+    # 1. Build all 5 real Pillar #1 -> Pillar #3 native C-ABI DLLs.
     & $tools.Compiler @options /LD /DUGEVR_IL2CPP_STEREO_ABI_EXPORTS /DUGEVR_IL2CPP_ICALL_NO_GLOBAL_EXPORTS `
         /FeUgevrIl2CppStereoRuntime.dll `
         "$repo\src\Il2CppRuntimeApi.cpp" `
@@ -48,7 +48,14 @@ try {
         "$repo\src\Il2CppSceneDiscoveryAbi.cpp"
     if ($LASTEXITCODE) { throw 'UgevrIl2CppSceneDiscovery.dll compilation failed.' }
 
-    # 2. Build Direct 2018-2023 and Unity 6000 _Injected mock GameAssembly DLLs for all 4 subsystems.
+    & $tools.Compiler @options /LD /DUGEVR_IL2CPP_DEPTH_TEXTURE_ABI_EXPORTS `
+        /FeUgevrIl2CppDepthTexture.dll `
+        "$repo\src\Il2CppRuntimeApi.cpp" `
+        "$repo\src\Il2CppDepthTextureDiscovery.cpp" `
+        "$repo\src\Il2CppDepthTextureAbi.cpp"
+    if ($LASTEXITCODE) { throw 'UgevrIl2CppDepthTexture.dll compilation failed.' }
+
+    # 2. Build Direct 2018-2023 and Unity 6000 _Injected mock GameAssembly DLLs for all 5 subsystems.
     & $tools.Compiler @options /LD /FeMockIl2CppStereoAbi2021.dll "$repo\tests\native\MockIl2CppStereoAbiDll.cpp"
     if ($LASTEXITCODE) { throw 'MockIl2CppStereoAbi2021.dll compilation failed.' }
     & $tools.Compiler @options /LD /DMOCK_UNITY_6000 /FeMockIl2CppStereoAbi6000.dll "$repo\tests\native\MockIl2CppStereoAbiDll.cpp"
@@ -69,7 +76,12 @@ try {
     & $tools.Compiler @options /LD /DMOCK_UNITY_6000 /FeMockIl2CppScene6000.dll "$repo\tests\native\MockIl2CppSceneDll.cpp"
     if ($LASTEXITCODE) { throw 'MockIl2CppScene6000.dll compilation failed.' }
 
-    # 3. Build and run managed C#->C++ live P/Invoke orchestrator suite (warnings as errors).
+    & $tools.Compiler @options /LD /FeMockIl2CppDepth2021.dll "$repo\tests\native\MockIl2CppDepthDll.cpp"
+    if ($LASTEXITCODE) { throw 'MockIl2CppDepth2021.dll compilation failed.' }
+    & $tools.Compiler @options /LD /DMOCK_UNITY_6000 /FeMockIl2CppDepth6000.dll "$repo\tests\native\MockIl2CppDepthDll.cpp"
+    if ($LASTEXITCODE) { throw 'MockIl2CppDepth6000.dll compilation failed.' }
+
+    # 3. Build and run managed C#->C++ live P/Invoke 5-subsystem orchestrator suite (warnings as errors).
     $managedOut = Join-Path $output.FullName 'managed'
     & dotnet build "$repo\tests\Il2CppVrSession\Il2CppVrSession.csproj" -c Release -o $managedOut --nologo
     if ($LASTEXITCODE) { throw 'Il2CppVrSession managed test build failed.' }
@@ -80,14 +92,17 @@ try {
         (Join-Path $output.FullName 'UgevrIl2CppCanvasInput.dll') `
         (Join-Path $output.FullName 'UgevrIl2CppCameraRig.dll') `
         (Join-Path $output.FullName 'UgevrIl2CppSceneDiscovery.dll') `
+        (Join-Path $output.FullName 'UgevrIl2CppDepthTexture.dll') `
         (Join-Path $output.FullName 'MockIl2CppStereoAbi2021.dll') `
         (Join-Path $output.FullName 'MockIl2CppCanvasInput2021.dll') `
         (Join-Path $output.FullName 'MockIl2CppRig2021.dll') `
         (Join-Path $output.FullName 'MockIl2CppScene2021.dll') `
+        (Join-Path $output.FullName 'MockIl2CppDepth2021.dll') `
         (Join-Path $output.FullName 'MockIl2CppStereoAbi6000.dll') `
         (Join-Path $output.FullName 'MockIl2CppCanvasInput6000.dll') `
         (Join-Path $output.FullName 'MockIl2CppRig6000.dll') `
-        (Join-Path $output.FullName 'MockIl2CppScene6000.dll')
+        (Join-Path $output.FullName 'MockIl2CppScene6000.dll') `
+        (Join-Path $output.FullName 'MockIl2CppDepth6000.dll')
     if ($LASTEXITCODE) { throw 'Il2CppVrSessionOrchestrator live P/Invoke test execution failed.' }
 } finally {
     $env:INCLUDE = $oldInclude
