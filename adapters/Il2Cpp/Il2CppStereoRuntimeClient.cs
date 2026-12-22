@@ -230,6 +230,8 @@ namespace Ugevr.Il2Cpp
     {
         public const uint ExpectedAbiVersion = 1u;
 
+        const int DisposedBit = unchecked((int)0x80000000);
+
         [ThreadStatic]
         static Il2CppStereoRuntimeClient currentCallClient;
 
@@ -237,7 +239,10 @@ namespace Ugevr.Il2Cpp
         IntPtr libraryHandle;
         bool disposed;
         bool retainedLibraryForUnprovenLeases;
-        int activeCalls;
+        // High bit = DisposedBit; low 31 bits = active in-flight call count.
+        // Lock-free on steady-state TryEnterCall/ExitCall; lifecycleLock is only taken
+        // during Dispose() and on the final ExitCall() edge after DisposedBit is set.
+        int callState;
 
         readonly delegate* unmanaged[Cdecl]<uint> fnGetAbiVersion;
         readonly delegate* unmanaged[Cdecl]<UgevrIl2CppInitParamsNative*, int> fnInitialize;
@@ -291,22 +296,24 @@ namespace Ugevr.Il2Cpp
         bool TryEnterCall(out Il2CppStereoRuntimeClient previousClient)
         {
             previousClient = currentCallClient;
-            lock (lifecycleLock)
+            while (true)
             {
-                if (disposed || libraryHandle == IntPtr.Zero) return false;
-                activeCalls++;
+                int state = Volatile.Read(ref callState);
+                if ((uint)state >= (uint)int.MaxValue) return false;
+                if (Interlocked.CompareExchange(ref callState, state + 1, state) == state)
+                {
+                    currentCallClient = this;
+                    return true;
+                }
             }
-            currentCallClient = this;
-            return true;
         }
 
         void ExitCall(Il2CppStereoRuntimeClient previousClient)
         {
             currentCallClient = previousClient;
-            lock (lifecycleLock)
+            if (Interlocked.Decrement(ref callState) == DisposedBit)
             {
-                activeCalls--;
-                if (activeCalls == 0 && disposed)
+                lock (lifecycleLock)
                 {
                     Monitor.PulseAll(lifecycleLock);
                 }
@@ -408,11 +415,11 @@ namespace Ugevr.Il2Cpp
             if (!TryEnterCall(out Il2CppStereoRuntimeClient prev)) return UgevrIl2CppAbiStatus.NotInitialized;
             try
             {
-                byte* stackName = stackalloc byte[64];
                 IntPtr savedRigPtr = frameDesc.RigRootName;
                 if (rigRootName != null)
                 {
                     if (rigRootName.Length >= 63) return UgevrIl2CppAbiStatus.InvalidArgument;
+                    byte* stackName = stackalloc byte[64];
                     for (int i = 0; i < rigRootName.Length; i++)
                     {
                         char ch = rigRootName[i];
@@ -499,16 +506,22 @@ namespace Ugevr.Il2Cpp
             {
                 if (disposed) return;
                 disposed = true;
+                while (true)
+                {
+                    int state = Volatile.Read(ref callState);
+                    if (Interlocked.CompareExchange(ref callState, state | DisposedBit, state) == state)
+                        break;
+                }
                 if (ReferenceEquals(currentCallClient, this))
                 {
                     // Reentrant Dispose() from inside a native callback on this thread:
-                    // reject future calls (disposed = true) without deadlocking on activeCalls,
+                    // reject future calls (DisposedBit set) without deadlocking on activeCalls,
                     // and keep the DLL handle and readonly export pointers intact so any
                     // concurrent already-admitted calls and the active native frame complete safely.
                     retainedLibraryForUnprovenLeases = true;
                     return;
                 }
-                while (activeCalls > 0)
+                while ((Volatile.Read(ref callState) & ~DisposedBit) > 0)
                 {
                     Monitor.Wait(lifecycleLock);
                 }
