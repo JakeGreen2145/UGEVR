@@ -24,6 +24,9 @@ namespace Ugevr
         public readonly long PairsStarted;
         public readonly long SharedCullHits;
         public readonly long SharedCullFallbacks;
+        public readonly long CullHandoffsCaptured;
+        public readonly long CullHandoffsApplied;
+        public readonly bool HasActiveCullReuse;
         public readonly long ShadowPassesSaved;
         public readonly long ShadowFallbacks;
         public readonly long ShadowHandoffsCaptured;
@@ -59,7 +62,10 @@ namespace Ugevr
             int legacyPostProcessTargetsRegistered = 0,
             long shadowHandoffsCaptured = 0,
             long shadowHandoffsApplied = 0,
-            bool hasActiveShadowHandoff = false)
+            bool hasActiveShadowHandoff = false,
+            long cullHandoffsCaptured = 0,
+            long cullHandoffsApplied = 0,
+            bool hasActiveCullReuse = false)
         {
             PipelineKind = pipelineKind;
             Active = active;
@@ -77,6 +83,9 @@ namespace Ugevr
             PairsStarted = pairsStarted;
             SharedCullHits = sharedCullHits;
             SharedCullFallbacks = sharedCullFallbacks;
+            CullHandoffsCaptured = cullHandoffsCaptured;
+            CullHandoffsApplied = cullHandoffsApplied;
+            HasActiveCullReuse = hasActiveCullReuse;
             ShadowPassesSaved = shadowPassesSaved;
             ShadowFallbacks = shadowFallbacks;
             ShadowHandoffsCaptured = shadowHandoffsCaptured;
@@ -109,6 +118,9 @@ namespace Ugevr
             sb.Append(" postFxMutated=").Append(d.PostFxGameMutatedCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" cullHits=").Append(d.SharedCullHits.ToString(CultureInfo.InvariantCulture));
             sb.Append(" cullFallbacks=").Append(d.SharedCullFallbacks.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" cullHandoffsCaptured=").Append(d.CullHandoffsCaptured.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" cullHandoffsApplied=").Append(d.CullHandoffsApplied.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" cullReuseActive=").Append(d.HasActiveCullReuse ? "true" : "false");
             sb.Append(" shadowSaved=").Append(d.ShadowPassesSaved.ToString(CultureInfo.InvariantCulture));
             sb.Append(" shadowFallbacks=").Append(d.ShadowFallbacks.ToString(CultureInfo.InvariantCulture));
             sb.Append(" shadowHandoffsCaptured=").Append(d.ShadowHandoffsCaptured.ToString(CultureInfo.InvariantCulture));

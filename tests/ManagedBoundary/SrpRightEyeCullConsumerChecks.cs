@@ -79,6 +79,26 @@ static class SrpRightEyeCullConsumerChecks
 
     sealed class MockUniversalRenderPipelineAsset { }
 
+#pragma warning disable 0649
+    struct MockScriptableCullingParameters { public int Flags; }
+#pragma warning restore 0649
+    struct MockCullingResults { public int Id; }
+    struct MockScriptableRenderContext
+    {
+        public MockCullingResults Cull(ref MockScriptableCullingParameters parameters)
+        {
+            return new MockCullingResults { Id = parameters.Flags + 1 };
+        }
+    }
+    sealed class MockSrpCamera
+    {
+        public bool TryGetCullingParameters(out MockScriptableCullingParameters parameters)
+        {
+            parameters = default(MockScriptableCullingParameters);
+            return true;
+        }
+    }
+
     public static void Run(Action<bool, string> check)
     {
         var prevPipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
@@ -238,6 +258,211 @@ static class SrpRightEyeCullConsumerChecks
                     "Expected 0 B allocated across 1,000 UnitySrpRightEyeCullConsumer capture/consume/release cycles, got " + (after - before));
                 check(consumer.ConsumeCount == 1001,
                     "Exact ConsumeCount tracked across 1,001 verified consumptions");
+            }
+
+            // 4. Opt-in disabled path (UGEVR_SRP_CULL_REUSE unset / EnableCullReuse == false):
+            //    CreateForUnity() & CreateForTargets() leave RightEyeCullConsumer null, 0 B across 1,000 pairs.
+            var disabledCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
+            check(!disabledCfg.EnableCullReuse && !disabledCfg.SharedStereoCulling,
+                "Cull reuse defaults to false when UGEVR_SRP_CULL_REUSE is unset");
+
+            bool rightEyeBoundFlag = false;
+            int restoreCallbacks = 0;
+            object sharedCapturedCullPayload = new object();
+            var prodCullBridge = new UnitySrpCullResultsBridge(
+                typeof(MockScriptableRenderContext),
+                typeof(MockCullingResults),
+                typeof(MockScriptableCullingParameters),
+                typeof(MockSrpCamera),
+                (tok, mask) => sharedCapturedCullPayload,
+                (tok, payload) => { rightEyeBoundFlag = ReferenceEquals(payload, sharedCapturedCullPayload); return rightEyeBoundFlag; },
+                () => { rightEyeBoundFlag = false; ++restoreCallbacks; });
+            check(prodCullBridge.IsValid, "UnitySrpCullResultsBridge bound mock SRP culling APIs and capture/bind/restore callbacks cleanly");
+
+            using (var disabledHost = SrpCoordinatorRuntimeHost.CreateForUnity(disabledCfg, null, null, 120, null, null, prodCullBridge))
+            {
+                check(disabledHost != null && disabledHost.RightEyeCullConsumer == null && !disabledHost.HasActiveCullReuse,
+                    "CreateForUnity() leaves RightEyeCullConsumer null when EnableCullReuse is false");
+                using (var p = disabledHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var l = disabledHost.BeginEye(0, cam, 1, 80f, 4, 0UL, true, true))
+                        l.CommitLeftEyeIfAuthorized();
+                    using (var r = disabledHost.BeginEye(1, cam, 1, 80f, 4, 0UL, true, true))
+                    {
+                        check(!disabledHost.HasActiveCullReuse && !rightEyeBoundFlag,
+                            "Disabled cull reuse never activates Right-eye cull bind");
+                    }
+                }
+                SrpCoordinatorDiagnostics disabledDiag;
+                check(disabledHost.TryReadDiagnostics(out disabledDiag) &&
+                      disabledDiag.CullHandoffsCaptured == 0 &&
+                      disabledDiag.CullHandoffsApplied == 0 &&
+                      disabledDiag.SharedCullHits == 0 &&
+                      !disabledDiag.HasActiveCullReuse,
+                    "Disabled path leaves CullHandoffsCaptured/Applied/SharedCullHits all at 0");
+
+                long beforeDis = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 2; i < 1002; ++i)
+                {
+                    using (var p = disabledHost.BeginPair(i, cam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                    {
+                        using (var l = disabledHost.BeginEye(0, cam, i, 80f, 4, 0UL, true, true))
+                            l.CommitLeftEyeIfAuthorized();
+                        using (var r = disabledHost.BeginEye(1, cam, i, 80f, 4, 0UL, true, true)) { }
+                    }
+                }
+                long afterDis = GC.GetAllocatedBytesForCurrentThread();
+                check(afterDis == beforeDis,
+                    "Expected 0 B allocated on disabled cull-reuse path across 1,000 pairs, got " + (afterDis - beforeDis));
+            }
+
+            // 5. Fail-closed checks for UnitySrpCullResultsBridge & CreateForUnity():
+            //    - Missing SRP APIs -> IsValid == false
+            //    - Missing bind/restore callbacks -> IsValid == false (never fakes SharedCullHits)
+            //    - Missing captureCallback (even with bind & restore callbacks present) -> IsValid == false!
+            var missingApiBridge = new UnitySrpCullResultsBridge(
+                typeof(object), typeof(object), typeof(object), typeof(object),
+                (t, m) => sharedCapturedCullPayload, (t, p) => true, () => { });
+            check(!missingApiBridge.IsValid, "UnitySrpCullResultsBridge fails closed when SRP culling APIs are absent");
+
+            var noCallbackBridge = new UnitySrpCullResultsBridge(
+                typeof(MockScriptableRenderContext),
+                typeof(MockCullingResults),
+                typeof(MockScriptableCullingParameters),
+                typeof(MockSrpCamera));
+            check(!noCallbackBridge.IsValid, "UnitySrpCullResultsBridge fails closed when bind/restore callbacks are absent");
+
+            var noCaptureBridge = new UnitySrpCullResultsBridge(
+                typeof(MockScriptableRenderContext),
+                typeof(MockCullingResults),
+                typeof(MockScriptableCullingParameters),
+                typeof(MockSrpCamera),
+                null,
+                (t, p) => true,
+                () => { });
+            check(!noCaptureBridge.IsValid,
+                "UnitySrpCullResultsBridge fails closed when captureCallback is null even if bind/restore callbacks exist");
+
+            var optInCfg = SrpCoordinatorConfig.Resolve(
+                true, false, false, false,
+                name => name == SrpCoordinatorConfig.EnvCullReuseAlias ? "1" : null);
+            check(optInCfg.EnableCullReuse && optInCfg.SharedStereoCulling,
+                "UGEVR_SRP_CULL_REUSE=1 enables EnableCullReuse");
+
+            using (var unbackedHost = SrpCoordinatorRuntimeHost.CreateForUnity(optInCfg, null, null, 120, null, null, noCaptureBridge))
+            {
+                check(unbackedHost != null && unbackedHost.RightEyeCullConsumer == null && !unbackedHost.HasActiveCullReuse,
+                    "CreateForUnity() fails closed (RightEyeCullConsumer == null) when captureCallback is missing");
+                using (var p = unbackedHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var l = unbackedHost.BeginEye(0, cam, 1, 80f, 4, 0UL, true, true))
+                        l.CommitLeftEyeIfAuthorized();
+                    using (var r = unbackedHost.BeginEye(1, cam, 1, 80f, 4, 0UL, true, true))
+                    {
+                        check(!unbackedHost.HasActiveCullReuse,
+                            "Missing captureCallback never claims HasActiveCullReuse");
+                    }
+                }
+                SrpCoordinatorDiagnostics noCapDiag;
+                check(unbackedHost.TryReadDiagnostics(out noCapDiag) &&
+                      noCapDiag.CullHandoffsCaptured == 0 &&
+                      noCapDiag.CullHandoffsApplied == 0 &&
+                      noCapDiag.SharedCullHits == 0 &&
+                      !noCapDiag.HasActiveCullReuse,
+                    "Bind/restore callbacks without captureCallback leave CullHandoffsCaptured/Applied/SharedCullHits at 0 and HasActiveCullReuse false");
+            }
+
+            // 6. Opt-in CreateForUnity() with valid UnitySrpCullResultsBridge:
+            //    Left eye automatically captures on CommitLeftEyeIfAuthorized, Right eye binds & reports diagnostics,
+            //    EndEye restores cleanly, and 1,000 steady-state pairs allocate 0 B (using a 0-alloc culling sink check).
+            restoreCallbacks = 0;
+            rightEyeBoundFlag = false;
+            using (var prodHost = SrpCoordinatorRuntimeHost.CreateForUnity(optInCfg, null, null, 120, null, null, prodCullBridge))
+            {
+                check(prodHost != null && prodHost.RightEyeCullConsumer != null && prodHost.RightEyeCullConsumer.IsReady,
+                    "CreateForUnity() activates production UnitySrpRightEyeCullConsumer when EnableCullReuse is true");
+
+                using (var p = prodHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var l = prodHost.BeginEye(0, cam, 1, 80f, 4, 0UL, true, true))
+                    {
+                        check(l.Active && !prodHost.HasActiveCullReuse,
+                            "Left eye does not report HasActiveCullReuse before Right-eye bind");
+                        l.CommitLeftEyeIfAuthorized();
+                        check(prodHost.LastCommittedCullToken != 0UL && prodHost.RightEyeCullConsumer.HasCapturedCullResults,
+                            "Host automatically captured Left-eye CullingResults on CommitLeftEyeIfAuthorized");
+                    }
+
+                    using (var r = prodHost.BeginEye(1, cam, 1, 80f, 4, 0UL, true, true))
+                    {
+                        check(r.Active && prodHost.HasActiveCullReuse && rightEyeBoundFlag && prodCullBridge.IsRightEyeBound,
+                            "Right eye activated host-wired UnitySrpRightEyeCullConsumer");
+                        SrpCoordinatorDiagnostics activeDiag;
+                        check(prodHost.TryReadDiagnostics(out activeDiag) &&
+                              activeDiag.CullHandoffsCaptured == 1 &&
+                              activeDiag.CullHandoffsApplied == 1 &&
+                              activeDiag.SharedCullHits == 1 &&
+                              activeDiag.HasActiveCullReuse,
+                            "Diagnostics reports CullHandoffsCaptured=1, CullHandoffsApplied=1, SharedCullHits=1, HasActiveCullReuse=true");
+                        string line = SrpCoordinatorDiagnostics.FormatLine(activeDiag);
+                        check(line.IndexOf("cullHandoffsCaptured=1", StringComparison.Ordinal) >= 0 &&
+                              line.IndexOf("cullHandoffsApplied=1", StringComparison.Ordinal) >= 0 &&
+                              line.IndexOf("cullReuseActive=true", StringComparison.Ordinal) >= 0,
+                            "FormatLine includes cullHandoffsCaptured, cullHandoffsApplied, and cullReuseActive");
+                    }
+                    check(!prodHost.HasActiveCullReuse && !rightEyeBoundFlag && restoreCallbacks == 1,
+                        "Right eye EndEye restored Right-eye cull override cleanly");
+                }
+
+                // 0 B hot-path check on UnitySrpCullResultsBridge + UnitySrpRightEyeCullConsumer
+                var prodConsumer = prodHost.RightEyeCullConsumer;
+                long beforeProd = GC.GetAllocatedBytesForCurrentThread();
+                for (ulong tok = 5000UL; tok < 6000UL; ++tok)
+                {
+                    if (!prodConsumer.CaptureLeftEyeCullResults(tok, -1))
+                        throw new InvalidOperationException("Production bridge capture failed");
+                    if (!prodConsumer.ConsumeCullToken(tok))
+                        throw new InvalidOperationException("Production bridge consume failed");
+                    prodConsumer.ReleaseCapturedCullResults();
+                }
+                long afterProd = GC.GetAllocatedBytesForCurrentThread();
+                check(afterProd == beforeProd,
+                    "Expected 0 B allocated across 1,000 production UnitySrpCullResultsBridge cycles, got " + (afterProd - beforeProd));
+            }
+
+            // 7. Host-wired fault rollback: Right-eye bind refusal rolls back via restoreCallback,
+            //    leaves CullHandoffsApplied == 0 and SharedCullHits == 0, and fails closed.
+            bool failBound = false;
+            int failRestores = 0;
+            var failProdBridge = new UnitySrpCullResultsBridge(
+                typeof(MockScriptableRenderContext),
+                typeof(MockCullingResults),
+                typeof(MockScriptableCullingParameters),
+                typeof(MockSrpCamera),
+                (tok, mask) => sharedCapturedCullPayload,
+                (tok, payload) => { failBound = true; return false; },
+                () => { failBound = false; ++failRestores; });
+
+            using (var failHost = SrpCoordinatorRuntimeHost.CreateForUnity(optInCfg, null, null, 120, null, null, failProdBridge))
+            {
+                using (var p = failHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var l = failHost.BeginEye(0, cam, 1, 80f, 4, 0UL, true, true))
+                        l.CommitLeftEyeIfAuthorized();
+                    using (var r = failHost.BeginEye(1, cam, 1, 80f, 4, 0UL, true, true))
+                    {
+                        check(!r.Active && failHost.Faulted && !failHost.HasActiveCullReuse &&
+                              !failBound && failRestores >= 1,
+                            "Host-wired Right-eye cull bind refusal rolls back cleanly and fails closed");
+                    }
+                }
+                SrpCoordinatorDiagnostics failDiag;
+                check(failHost.TryReadDiagnostics(out failDiag) &&
+                      failDiag.CullHandoffsCaptured == 1 &&
+                      failDiag.CullHandoffsApplied == 0 &&
+                      failDiag.SharedCullHits == 0 &&
+                      !failDiag.HasActiveCullReuse,
+                    "Failed Right-eye cull bind leaves CullHandoffsApplied == 0 and SharedCullHits == 0");
             }
         }
         finally

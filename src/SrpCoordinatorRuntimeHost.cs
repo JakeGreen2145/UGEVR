@@ -10,11 +10,13 @@ namespace Ugevr
         public const string EnvNeutralizePostFx = "UGEVR_SRP_NEUTRALIZE_POSTFX";
         public const string EnvPostFxAlias = "UGEVR_SRP_POSTFX";
         public const string EnvSharedStereoCulling = "UGEVR_SRP_SHARED_CULLING";
+        public const string EnvCullReuseAlias = "UGEVR_SRP_CULL_REUSE";
         public const string EnvStereoShadowReuse = "UGEVR_SRP_SHADOW_REUSE";
 
         public readonly bool Enabled;
         public readonly bool NeutralizePostFx;
         public readonly bool SharedStereoCulling;
+        public bool EnableCullReuse => SharedStereoCulling;
         public readonly bool StereoShadowReuse;
         public bool EnableShadowReuse => StereoShadowReuse;
 
@@ -46,7 +48,10 @@ namespace Ugevr
             if (string.IsNullOrEmpty(postFxRaw))
                 postFxRaw = env(EnvPostFxAlias);
             bool postFx = ParseEnvOverride(postFxRaw, configNeutralizePostFx);
-            bool sharedCull = ParseEnvOverride(env(EnvSharedStereoCulling), configSharedCulling);
+            string cullRaw = env(EnvSharedStereoCulling);
+            if (string.IsNullOrEmpty(cullRaw))
+                cullRaw = env(EnvCullReuseAlias);
+            bool sharedCull = ParseEnvOverride(cullRaw, configSharedCulling);
             bool shadowReuse = ParseEnvOverride(env(EnvStereoShadowReuse), configShadowReuse);
             return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse);
         }
@@ -192,6 +197,7 @@ namespace Ugevr
             readonly bool hasCullingSink;
             readonly bool hasShadowSink;
             readonly int shadowCascadeCount;
+            readonly int cameraCullingMask;
             readonly UnityShadowCascadeSink unityShadowSink;
             readonly UnitySrpShadowMapHandoff directShadowHandoff;
             public readonly bool Active;
@@ -207,7 +213,8 @@ namespace Ugevr
                 bool hasShadowSink,
                 UnityShadowCascadeSink unityShadowSink = null,
                 UnitySrpShadowMapHandoff directShadowHandoff = null,
-                int shadowCascadeCount = 0)
+                int shadowCascadeCount = 0,
+                int cameraCullingMask = 0)
             {
                 this.owner = owner;
                 this.scope = scope;
@@ -217,6 +224,7 @@ namespace Ugevr
                 this.unityShadowSink = unityShadowSink;
                 this.directShadowHandoff = directShadowHandoff;
                 this.shadowCascadeCount = shadowCascadeCount;
+                this.cameraCullingMask = cameraCullingMask;
                 Active = true;
                 EyeIndex = eyeIndex;
             }
@@ -238,7 +246,8 @@ namespace Ugevr
                 owner.CommitLeftEyeIfAuthorized(
                     hasCullingSink ? scope.CullDecision.Action : StereoCullAction.FallbackPerEyeCull,
                     shadowCaptureOk ? scope.ShadowDecision.Action : ShadowEyeAction.FallbackRenderPerEye,
-                    shadowCaptureOk && (unityShadowSink != null || directShadowHandoff != null));
+                    shadowCaptureOk && (unityShadowSink != null || directShadowHandoff != null),
+                    cameraCullingMask);
             }
 
             public void Dispose()
@@ -263,6 +272,8 @@ namespace Ugevr
         readonly UnitySrpShadowMapHandoff hostShadowMapHandoff;
         readonly ISrpShadowPassSuppressor hostShadowPassSuppressor;
         readonly bool ownsShadowMapHandoff;
+        readonly UnitySrpRightEyeCullConsumer hostRightEyeCullConsumer;
+        readonly bool ownsRightEyeCullConsumer;
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
         readonly List<MonoBehaviour> scratchBehaviours = new List<MonoBehaviour>(16);
         readonly Action<string> logWarning;
@@ -281,6 +292,8 @@ namespace Ugevr
         long faultCount;
         long shadowHandoffsCaptured;
         long shadowHandoffsApplied;
+        long cullHandoffsCaptured;
+        long cullHandoffsApplied;
         int scannedCameraId;
         int scannedPipelineChangeCount;
         bool hasScannedCamera;
@@ -300,6 +313,7 @@ namespace Ugevr
         SrpHdrpFrameSettingsScanSummary lastHdrpFrameSettingsScan;
         SrpLegacyPostProcessScanSummary lastLegacyPostProcessScan;
         ISrpRightEyeCullConsumer activeRightEyeCullConsumer;
+        UnitySrpRightEyeCullConsumer activeUnityCullConsumer;
         UnityShadowCascadeSink activeUnityShadowSink;
         ulong lastCommittedCullToken;
         UnitySrpShadowMapHandoff activeShadowHandoff;
@@ -319,6 +333,13 @@ namespace Ugevr
             activeShadowHandoff.HasBoundRightEye &&
             (activeUnityShadowSink != null ||
              (hostShadowPassSuppressor != null && hostShadowPassSuppressor.IsSuppressed));
+        public UnitySrpRightEyeCullConsumer RightEyeCullConsumer => hostRightEyeCullConsumer;
+        public bool HasActiveCullReuse =>
+            Active &&
+            config.SharedStereoCulling &&
+            coordinator.IsEyeActive &&
+            activeUnityCullConsumer != null &&
+            activeUnityCullConsumer.HasBoundRightEye;
         public SrpVolumeScanSummary LastVolumeScan => lastVolumeScan;
         public SrpRendererFeatureScanSummary LastRendererFeatureScan => lastRendererFeatureScan;
         public SrpHdrpFrameSettingsScanSummary LastHdrpFrameSettingsScan => lastHdrpFrameSettingsScan;
@@ -384,7 +405,8 @@ namespace Ugevr
             Action<string> logInfo = null,
             int checkpointIntervalPairs = 120,
             ISrpShadowGlobalBridge shadowGlobalBridge = null,
-            ISrpShadowPassSuppressor shadowPassSuppressor = null)
+            ISrpShadowPassSuppressor shadowPassSuppressor = null,
+            ISrpCullResultsBridge cullResultsBridge = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = SrpDispatchChokepoint.CreateForUnity();
@@ -416,7 +438,18 @@ namespace Ugevr
                     }
                 }
             }
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, logWarning, logInfo, checkpointIntervalPairs);
+            UnitySrpRightEyeCullConsumer cullConsumer = null;
+            bool ownsCullConsumer = false;
+            if (config.SharedStereoCulling)
+            {
+                var cullBridge = cullResultsBridge ?? UnitySrpCullResultsBridge.CreateForUnity();
+                if (cullBridge != null && cullBridge.IsValid)
+                {
+                    cullConsumer = new UnitySrpRightEyeCullConsumer(cullBridge);
+                    ownsCullConsumer = true;
+                }
+            }
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -431,11 +464,12 @@ namespace Ugevr
             SrpHdrpFrameSettingsScanner hdrpFrameSettingsScanner = null,
             SrpLegacyPostProcessScanner legacyPostProcessScanner = null,
             UnitySrpShadowMapHandoff shadowMapHandoff = null,
-            ISrpShadowPassSuppressor shadowPassSuppressor = null)
+            ISrpShadowPassSuppressor shadowPassSuppressor = null,
+            UnitySrpRightEyeCullConsumer rightEyeCullConsumer = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = new SrpDispatchChokepoint(targets);
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, logWarning, logInfo, checkpointIntervalPairs);
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         SrpCoordinatorRuntimeHost(
@@ -449,6 +483,8 @@ namespace Ugevr
             UnitySrpShadowMapHandoff shadowMapHandoff,
             ISrpShadowPassSuppressor shadowPassSuppressor,
             bool ownsShadowMapHandoff,
+            UnitySrpRightEyeCullConsumer rightEyeCullConsumer,
+            bool ownsRightEyeCullConsumer,
             Action<string> logWarning,
             Action<string> logInfo,
             int checkpointIntervalPairs)
@@ -465,6 +501,11 @@ namespace Ugevr
                 : null;
             this.hostShadowMapHandoff = config.StereoShadowReuse ? shadowMapHandoff : null;
             this.ownsShadowMapHandoff = config.StereoShadowReuse && ownsShadowMapHandoff && shadowMapHandoff != null;
+            // Strictly opt-in: ignore cull consumer unless SharedStereoCulling (EnableCullReuse) is enabled.
+            this.hostRightEyeCullConsumer = config.SharedStereoCulling && rightEyeCullConsumer != null && rightEyeCullConsumer.IsReady
+                ? rightEyeCullConsumer
+                : null;
+            this.ownsRightEyeCullConsumer = this.hostRightEyeCullConsumer != null && ownsRightEyeCullConsumer;
             this.logWarning = logWarning;
             this.logInfo = logInfo;
             this.checkpointIntervalPairs = checkpointIntervalPairs > 0 ? checkpointIntervalPairs : 120;
@@ -500,7 +541,9 @@ namespace Ugevr
             {
                 EnsureCameraPostFxScanned(camera);
                 lastCommittedCullToken = 0UL;
-                activeRightEyeCullConsumer = config.SharedStereoCulling ? rightEyeCullConsumer : null;
+                var effectiveConsumer = rightEyeCullConsumer ?? hostRightEyeCullConsumer;
+                activeRightEyeCullConsumer = config.SharedStereoCulling ? effectiveConsumer : null;
+                activeUnityCullConsumer = activeRightEyeCullConsumer as UnitySrpRightEyeCullConsumer;
                 bool occlusion = !disableOcclusionCulling && camera.useOcclusionCulling;
                 int clampedCascades = cascadeCount < 0 ? 0 :
                     (cascadeCount > StereoShadowCascadePlanner.MaxCascades ? StereoShadowCascadePlanner.MaxCascades : cascadeCount);
@@ -620,6 +663,7 @@ namespace Ugevr
                         scope.Dispose();
                         throw new InvalidOperationException("Right-eye cull consumer rejected shared cull token.");
                     }
+                    ++cullHandoffsApplied;
                 }
 
                 if (eyeIndex == 1 && shadowPathWired &&
@@ -714,7 +758,7 @@ namespace Ugevr
 
                 eyeLeaseActive = true;
                 long leaseGen = ++eyeLeaseGeneration;
-                return new EyeLease(this, scope, leaseGen, eyeIndex, cullPathWired, shadowPathWired, unityShadowSink, directHandoff, clampedCascades);
+                return new EyeLease(this, scope, leaseGen, eyeIndex, cullPathWired, shadowPathWired, unityShadowSink, directHandoff, clampedCascades, camera.cullingMask);
             }
             catch (Exception ex)
             {
@@ -765,7 +809,10 @@ namespace Ugevr
                 lastLegacyPostProcessScan.TargetsRegistered,
                 shadowHandoffsCaptured,
                 shadowHandoffsApplied,
-                HasActiveShadowHandoff);
+                HasActiveShadowHandoff,
+                cullHandoffsCaptured,
+                cullHandoffsApplied,
+                HasActiveCullReuse);
             return true;
         }
 
@@ -826,6 +873,8 @@ namespace Ugevr
                         }
                         activeShadowHandoff = null;
                     }
+                    if (eyeIndex == 1 && activeUnityCullConsumer != null)
+                        activeUnityCullConsumer.ReleaseCapturedCullResults();
                 }
                 catch (Exception ex) { TripFault("EndEyeShadowRestore", ex); }
                 try { scope.Dispose(); }
@@ -847,6 +896,8 @@ namespace Ugevr
             ReleaseActiveShadowCapture();
             if (ownsShadowMapHandoff && hostShadowMapHandoff != null)
                 hostShadowMapHandoff.Dispose();
+            if (ownsRightEyeCullConsumer && hostRightEyeCullConsumer != null)
+                hostRightEyeCullConsumer.Dispose();
             if (hdrpFrameSettingsScanner != null)
                 hdrpFrameSettingsScanner.ClearCameraDataCache();
             if (legacyPostProcessScanner != null)
@@ -854,13 +905,32 @@ namespace Ugevr
             coordinator.Dispose();
         }
 
-        void CommitLeftEyeIfAuthorized(StereoCullAction cullAction, ShadowEyeAction shadowAction, bool recordHandoffCapture)
+        void CommitLeftEyeIfAuthorized(StereoCullAction cullAction, ShadowEyeAction shadowAction, bool recordHandoffCapture, int cameraCullingMask)
         {
             if (!Active || !pairActive) return;
             try
             {
                 if (cullAction == StereoCullAction.ExecuteUnionCull)
-                    lastCommittedCullToken = coordinator.CommitLeftEyeUnionCull();
+                {
+                    ulong token = coordinator.CommitLeftEyeUnionCull();
+                    if (activeUnityCullConsumer != null)
+                    {
+                        if (activeUnityCullConsumer.CaptureLeftEyeCullResults(token, cameraCullingMask))
+                        {
+                            lastCommittedCullToken = token;
+                            ++cullHandoffsCaptured;
+                        }
+                        else
+                        {
+                            lastCommittedCullToken = 0UL;
+                            coordinator.CullSession.Invalidate();
+                        }
+                    }
+                    else
+                    {
+                        lastCommittedCullToken = token;
+                    }
+                }
                 if (shadowAction == ShadowEyeAction.RenderAndCapture)
                 {
                     coordinator.CommitLeftEyeShadowCapture();
@@ -894,11 +964,17 @@ namespace Ugevr
 
         void ReleaseActiveCullCapture()
         {
-            var cullConsumer = activeRightEyeCullConsumer as UnitySrpRightEyeCullConsumer;
+            var cullConsumer = activeUnityCullConsumer ?? (activeRightEyeCullConsumer as UnitySrpRightEyeCullConsumer);
             activeRightEyeCullConsumer = null;
+            activeUnityCullConsumer = null;
             if (cullConsumer != null)
             {
                 try { cullConsumer.ReleaseCapturedCullResults(); }
+                catch { }
+            }
+            if (hostRightEyeCullConsumer != null && hostRightEyeCullConsumer.HasCapturedCullResults)
+            {
+                try { hostRightEyeCullConsumer.ReleaseCapturedCullResults(); }
                 catch { }
             }
         }
@@ -1149,6 +1225,8 @@ namespace Ugevr
             ReleaseActiveShadowCapture();
             if (ownsShadowMapHandoff && hostShadowMapHandoff != null)
                 hostShadowMapHandoff.Dispose();
+            if (ownsRightEyeCullConsumer && hostRightEyeCullConsumer != null)
+                hostRightEyeCullConsumer.Dispose();
             lastVolumeScan = default(SrpVolumeScanSummary);
             lastRendererFeatureScan = default(SrpRendererFeatureScanSummary);
             lastHdrpFrameSettingsScan = default(SrpHdrpFrameSettingsScanSummary);

@@ -1,4 +1,6 @@
 using System;
+using System.Reflection;
+using UnityEngine;
 
 namespace Ugevr
 {
@@ -184,6 +186,155 @@ namespace Ugevr
             hasCapturedCull = false;
             capturedCullToken = 0UL;
             capturedCullingMask = 0;
+        }
+    }
+
+    // Production ISrpCullResultsBridge verifying Unity's SRP culling APIs
+    // (ScriptableRenderContext.Cull, CullingResults, ScriptableCullingParameters,
+    // Camera.TryGetCullingParameters) via reflection at startup. Fails closed
+    // (IsValid == false) if any required Unity SRP culling API is absent, and
+    // reuses a single handle slot for 0 B steady-state allocations.
+    public sealed class UnitySrpCullResultsBridge : ISrpCullResultsBridge
+    {
+        sealed class CullHandleSlot
+        {
+            public ulong Token;
+            public int CullingMask;
+            public object Payload;
+        }
+
+        readonly Func<ulong, int, object> captureCallback;
+        readonly Func<ulong, object, bool> bindCallback;
+        readonly Action restoreCallback;
+        readonly bool valid;
+
+        bool rightEyeBound;
+        ulong activeBoundToken;
+
+        public bool IsValid => valid;
+        public bool IsRightEyeBound => rightEyeBound;
+        public ulong ActiveBoundToken => activeBoundToken;
+
+        public static UnitySrpCullResultsBridge CreateForUnity(
+            Func<ulong, int, object> captureCallback = null,
+            Func<ulong, object, bool> bindCallback = null,
+            Action restoreCallback = null)
+        {
+            var coreAsm = typeof(Camera).Assembly;
+            Type contextType = coreAsm.GetType("UnityEngine.Rendering.ScriptableRenderContext", false) ??
+                               Type.GetType("UnityEngine.Rendering.ScriptableRenderContext, UnityEngine.CoreModule", false) ??
+                               Type.GetType("UnityEngine.Rendering.ScriptableRenderContext, UnityEngine", false);
+            Type resultsType = coreAsm.GetType("UnityEngine.Rendering.CullingResults", false) ??
+                               Type.GetType("UnityEngine.Rendering.CullingResults, UnityEngine.CoreModule", false) ??
+                               Type.GetType("UnityEngine.Rendering.CullingResults, UnityEngine", false);
+            Type paramsType = coreAsm.GetType("UnityEngine.Rendering.ScriptableCullingParameters", false) ??
+                              Type.GetType("UnityEngine.Rendering.ScriptableCullingParameters, UnityEngine.CoreModule", false) ??
+                              Type.GetType("UnityEngine.Rendering.ScriptableCullingParameters, UnityEngine", false);
+
+            return new UnitySrpCullResultsBridge(
+                contextType,
+                resultsType,
+                paramsType,
+                typeof(Camera),
+                captureCallback,
+                bindCallback,
+                restoreCallback);
+        }
+
+        public UnitySrpCullResultsBridge(
+            Type scriptableRenderContextType,
+            Type cullingResultsType,
+            Type cullingParametersType,
+            Type cameraType,
+            Func<ulong, int, object> captureCallback = null,
+            Func<ulong, object, bool> bindCallback = null,
+            Action restoreCallback = null)
+        {
+            this.captureCallback = captureCallback;
+            this.bindCallback = bindCallback;
+            this.restoreCallback = restoreCallback;
+
+            if (scriptableRenderContextType == null || cullingResultsType == null ||
+                cullingParametersType == null || cameraType == null)
+                return;
+
+            try
+            {
+                const BindingFlags pubInst = BindingFlags.Public | BindingFlags.Instance;
+                var refParamsType = cullingParametersType.MakeByRefType();
+
+                var cullMethod = scriptableRenderContextType.GetMethod(
+                    "Cull", pubInst, null, new[] { refParamsType }, null);
+                var tryGetParamsSingle = cameraType.GetMethod(
+                    "TryGetCullingParameters", pubInst, null, new[] { refParamsType }, null);
+                var tryGetParamsStereo = cameraType.GetMethod(
+                    "TryGetCullingParameters", pubInst, null, new[] { typeof(bool), refParamsType }, null);
+
+                // Fail-closed: require Unity's SRP culling APIs AND real capture/bind/restore callbacks
+                // proving Left-eye CullingResults are actually captured and consumed on Right eye.
+                valid = cullMethod != null &&
+                        cullMethod.ReturnType == cullingResultsType &&
+                        (tryGetParamsSingle != null || tryGetParamsStereo != null) &&
+                        captureCallback != null &&
+                        bindCallback != null &&
+                        restoreCallback != null;
+            }
+            catch
+            {
+                valid = false;
+            }
+        }
+
+        public bool TryCaptureLeftEyeCull(ulong cullToken, int cullingMask, ref object capturedHandle)
+        {
+            if (!valid || cullToken == 0UL || captureCallback == null) return false;
+            object payload = captureCallback(cullToken, cullingMask);
+            if (payload == null) return false;
+            var slot = capturedHandle as CullHandleSlot;
+            if (slot == null)
+            {
+                slot = new CullHandleSlot();
+                capturedHandle = slot;
+            }
+            slot.Token = cullToken;
+            slot.CullingMask = cullingMask;
+            slot.Payload = payload;
+            return true;
+        }
+
+        public bool TryBindRightEyeCull(ulong cullToken, object capturedHandle)
+        {
+            if (!valid || cullToken == 0UL) return false;
+            var slot = capturedHandle as CullHandleSlot;
+            if (slot == null || slot.Token != cullToken || slot.Payload == null)
+                return false;
+
+            if (bindCallback != null && !bindCallback(cullToken, slot.Payload))
+                return false;
+
+            rightEyeBound = true;
+            activeBoundToken = cullToken;
+            return true;
+        }
+
+        public void RestoreRightEyeCull()
+        {
+            rightEyeBound = false;
+            activeBoundToken = 0UL;
+            if (restoreCallback != null)
+                restoreCallback();
+        }
+
+        public void ReleaseCullHandle(ref object capturedHandle)
+        {
+            var slot = capturedHandle as CullHandleSlot;
+            if (slot != null)
+            {
+                slot.Token = 0UL;
+                slot.CullingMask = 0;
+                slot.Payload = null;
+            }
+            capturedHandle = null;
         }
     }
 }
