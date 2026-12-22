@@ -27,6 +27,7 @@ namespace Ugevr.Il2Cpp
         public IntPtr CameraRigGameAssemblyModule;
         public IntPtr SceneDiscoveryGameAssemblyModule;
         public IntPtr DepthTextureGameAssemblyModule;
+        public IntPtr AudioListenerGameAssemblyModule;
         public string UnityVersionOverride;
         public IntPtr StereoFallbacks;
         public IntPtr StereoUnmarshallObject;
@@ -39,6 +40,10 @@ namespace Ugevr.Il2Cpp
         public UgevrIl2CppDepthAbiMode DepthTextureAbiOverride;
         public IntPtr DepthTextureMarshalObject;
         public IntPtr DepthTextureMarshalUser;
+        public UgevrIl2CppAudioAbiMode AudioListenerAbiOverride;
+        public IntPtr AudioListenerMarshalObject;
+        public IntPtr AudioListenerMarshalUser;
+        public uint AudioListenerArrayDataOffset;
     }
 
     public struct Il2CppVrSessionInitResult
@@ -49,10 +54,12 @@ namespace Ugevr.Il2Cpp
         public UgevrIl2CppRigStatus CameraRigStatus;
         public UgevrIl2CppSceneStatus SceneDiscoveryStatus;
         public UgevrIl2CppDepthStatus DepthTextureStatus;
+        public UgevrIl2CppAudioStatus AudioListenerStatus;
         public bool HasCanvasInput;
         public bool HasCameraRig;
         public bool HasSceneDiscovery;
         public bool HasDepthTexture;
+        public bool HasAudioListener;
     }
 
     public struct Il2CppVrSceneTransitionResult
@@ -67,6 +74,9 @@ namespace Ugevr.Il2Cpp
         public bool DepthTextureAttempted;
         public UgevrIl2CppDepthStatus DepthTextureStatus;
         public UgevrIl2CppDepthRestoreSummaryNative DepthRestoreSummary;
+        public bool AudioListenerAttempted;
+        public UgevrIl2CppAudioStatus AudioListenerStatus;
+        public UgevrIl2CppAudioRestoreSummaryNative AudioRestoreSummary;
     }
 
     public struct Il2CppVrScenePollResult
@@ -92,6 +102,8 @@ namespace Ugevr.Il2Cpp
         public UgevrIl2CppSceneStatus SceneDiscoveryStatus;
         public bool HasDepthTexture;
         public UgevrIl2CppDepthStatus DepthTextureStatus;
+        public bool HasAudioListener;
+        public UgevrIl2CppAudioStatus AudioListenerStatus;
         public bool AllSubsystemsShutdown;
     }
 
@@ -107,11 +119,13 @@ namespace Ugevr.Il2Cpp
         public bool HasCameraRig;
         public bool HasSceneDiscovery;
         public bool HasDepthTexture;
+        public bool HasAudioListener;
         public bool StereoActive;
         public bool CanvasInputActive;
         public bool CameraRigActive;
         public bool SceneDiscoveryActive;
         public bool DepthTextureActive;
+        public bool AudioListenerActive;
         public ulong ActiveLeaseToken;
         public uint CurrentSceneGeneration;
         public ulong ScenePolls;
@@ -130,14 +144,17 @@ namespace Ugevr.Il2Cpp
         public bool HasSceneDiscoveryDiagnostics;
         public UgevrIl2CppDepthDiagnosticsNative DepthTextureDiagnostics;
         public bool HasDepthTextureDiagnostics;
+        public UgevrIl2CppAudioDiagnosticsNative AudioListenerDiagnostics;
+        public bool HasAudioListenerDiagnostics;
     }
 
-    // Unified zero-allocation managed IL2CPP VR runtime orchestrator composing all 5 Pillar #1 -> Pillar #3 subsystems:
+    // Unified zero-allocation managed IL2CPP VR runtime orchestrator composing all 6 Pillar #1 -> Pillar #3 subsystems:
     //   - Il2CppStereoSessionAdapter (required: eye textures, camera discovery, SRP, stereo leases)
     //   - Il2CppCanvasInputSessionAdapter (optional: reversible UI Canvas adaptation + legacy Input)
     //   - Il2CppCameraRigSessionAdapter (optional: reversible 6DOF Transform rig mounts)
     //   - Il2CppSceneDiscoveryClient (optional: automatic Unity SceneManager transition detection)
     //   - Il2CppDepthTextureClient (optional: reversible Camera.depthTextureMode + global depth/motion textures)
+    //   - Il2CppAudioListenerClient (optional: spatial-audio AudioListener discovery + reversible HMD pose sync)
     //
     // Provides transactional startup rollback, coordinated scene-transition restoration (manual or
     // automatic via PollSceneAndTransition), owner-thread discipline, same-thread callback Busy
@@ -154,6 +171,7 @@ namespace Ugevr.Il2Cpp
         readonly Il2CppCameraRigSessionAdapter cameraRig;
         readonly Il2CppSceneDiscoveryClient sceneDiscovery;
         readonly Il2CppDepthTextureClient depthTexture;
+        readonly Il2CppAudioListenerClient audioListener;
         readonly bool ownsAdapters;
 
         bool initialized;
@@ -168,6 +186,7 @@ namespace Ugevr.Il2Cpp
         bool cameraRigActive;
         bool sceneDiscoveryActive;
         bool depthTextureActive;
+        bool audioListenerActive;
 
         bool hasObservedSceneBaseline;
         uint currentSceneGeneration;
@@ -182,11 +201,13 @@ namespace Ugevr.Il2Cpp
         public bool HasCameraRig => cameraRig != null;
         public bool HasSceneDiscovery => sceneDiscovery != null;
         public bool HasDepthTexture => depthTexture != null;
+        public bool HasAudioListener => audioListener != null;
         public uint StereoAbiVersion => stereo.LoadedAbiVersion;
         public uint CanvasInputAbiVersion => canvasInput != null ? canvasInput.LoadedAbiVersion : 0u;
         public uint CameraRigAbiVersion => cameraRig != null ? cameraRig.LoadedAbiVersion : 0u;
         public uint SceneDiscoveryAbiVersion => sceneDiscovery != null ? sceneDiscovery.LoadedAbiVersion : 0u;
         public uint DepthTextureAbiVersion => depthTexture != null ? depthTexture.LoadedAbiVersion : 0u;
+        public uint AudioListenerAbiVersion => audioListener != null ? audioListener.LoadedAbiVersion : 0u;
         public bool IsDisposed { get { lock (orchestratorLock) return disposed; } }
         public bool IsDisposePending { get { lock (orchestratorLock) return disposePending; } }
         public bool IsDraining { get { lock (orchestratorLock) return draining; } }
@@ -203,7 +224,8 @@ namespace Ugevr.Il2Cpp
                     || (canvasInput != null && canvasInput.RetainedNativeLibraryOnDispose)
                     || (cameraRig != null && cameraRig.RetainedNativeLibraryOnDispose)
                     || (sceneDiscovery != null && sceneDiscovery.RetainedNativeLibraryOnDispose)
-                    || (depthTexture != null && depthTexture.RetainedNativeLibraryOnDispose);
+                    || (depthTexture != null && depthTexture.RetainedNativeLibraryOnDispose)
+                    || (audioListener != null && audioListener.RetainedNativeLibraryOnDispose);
             }
         }
 
@@ -212,7 +234,8 @@ namespace Ugevr.Il2Cpp
             string canvasInputDllPath = null,
             string cameraRigDllPath = null,
             string sceneDiscoveryDllPath = null,
-            string depthTextureDllPath = null)
+            string depthTextureDllPath = null,
+            string audioListenerDllPath = null)
         {
             if (string.IsNullOrWhiteSpace(stereoRuntimeDllPath))
                 throw new ArgumentException("Stereo runtime DLL path is required.", nameof(stereoRuntimeDllPath));
@@ -222,6 +245,7 @@ namespace Ugevr.Il2Cpp
             Il2CppCameraRigSessionAdapter createdCameraRig = null;
             Il2CppSceneDiscoveryClient createdSceneDiscovery = null;
             Il2CppDepthTextureClient createdDepthTexture = null;
+            Il2CppAudioListenerClient createdAudioListener = null;
             try
             {
                 createdStereo = new Il2CppStereoSessionAdapter(stereoRuntimeDllPath);
@@ -241,9 +265,14 @@ namespace Ugevr.Il2Cpp
                 {
                     createdDepthTexture = new Il2CppDepthTextureClient(depthTextureDllPath);
                 }
+                if (!string.IsNullOrWhiteSpace(audioListenerDllPath))
+                {
+                    createdAudioListener = new Il2CppAudioListenerClient(audioListenerDllPath);
+                }
             }
             catch
             {
+                createdAudioListener?.Dispose();
                 createdDepthTexture?.Dispose();
                 createdSceneDiscovery?.Dispose();
                 createdCameraRig?.Dispose();
@@ -257,6 +286,7 @@ namespace Ugevr.Il2Cpp
             cameraRig = createdCameraRig;
             sceneDiscovery = createdSceneDiscovery;
             depthTexture = createdDepthTexture;
+            audioListener = createdAudioListener;
             ownsAdapters = true;
         }
 
@@ -266,13 +296,15 @@ namespace Ugevr.Il2Cpp
             Il2CppCameraRigSessionAdapter cameraRigAdapter = null,
             bool ownsAdapters = true,
             Il2CppSceneDiscoveryClient sceneDiscoveryClient = null,
-            Il2CppDepthTextureClient depthTextureClient = null)
+            Il2CppDepthTextureClient depthTextureClient = null,
+            Il2CppAudioListenerClient audioListenerClient = null)
         {
             stereo = stereoAdapter ?? throw new ArgumentNullException(nameof(stereoAdapter));
             canvasInput = canvasInputAdapter;
             cameraRig = cameraRigAdapter;
             sceneDiscovery = sceneDiscoveryClient;
             depthTexture = depthTextureClient;
+            audioListener = audioListenerClient;
             this.ownsAdapters = ownsAdapters;
         }
 
@@ -357,9 +389,26 @@ namespace Ugevr.Il2Cpp
             }
         }
 
+        static Il2CppVrSessionStatus MapAudioStatus(UgevrIl2CppAudioStatus status)
+        {
+            switch (status)
+            {
+                case UgevrIl2CppAudioStatus.Ok: return Il2CppVrSessionStatus.Ok;
+                case UgevrIl2CppAudioStatus.NotInitialized: return Il2CppVrSessionStatus.NotInitialized;
+                case UgevrIl2CppAudioStatus.AlreadyInitialized: return Il2CppVrSessionStatus.AlreadyInitialized;
+                case UgevrIl2CppAudioStatus.WrongThread: return Il2CppVrSessionStatus.WrongThread;
+                case UgevrIl2CppAudioStatus.InvalidArgument: return Il2CppVrSessionStatus.InvalidArgument;
+                case UgevrIl2CppAudioStatus.InvalidValue: return Il2CppVrSessionStatus.InvalidValue;
+                case UgevrIl2CppAudioStatus.ShuttingDown: return Il2CppVrSessionStatus.ShuttingDown;
+                case UgevrIl2CppAudioStatus.Busy: return Il2CppVrSessionStatus.Busy;
+                default: return Il2CppVrSessionStatus.SubsystemFailed;
+            }
+        }
+
         void DisposeOwnedAdapters()
         {
             if (!ownsAdapters) return;
+            audioListener?.Dispose();
             depthTexture?.Dispose();
             sceneDiscovery?.Dispose();
             cameraRig?.Dispose();
@@ -373,7 +422,7 @@ namespace Ugevr.Il2Cpp
             out Il2CppVrSessionOrchestrator previousOrchestrator,
             out Il2CppVrSessionStatus rejectStatus)
         {
-            // requiredSubsystem: 0 = coordinator, 1 = stereo, 2 = canvasInput, 3 = cameraRig, 4 = sceneDiscovery, 5 = depthTexture
+            // requiredSubsystem: 0 = coordinator, 1 = stereo, 2 = canvasInput, 3 = cameraRig, 4 = sceneDiscovery, 5 = depthTexture, 6 = audioListener
             previousOrchestrator = currentCallOrchestrator;
             if (ReferenceEquals(currentCallOrchestrator, this))
             {
@@ -397,6 +446,11 @@ namespace Ugevr.Il2Cpp
                 return false;
             }
             if (requiredSubsystem == 5 && depthTexture == null)
+            {
+                rejectStatus = Il2CppVrSessionStatus.SubsystemUnavailable;
+                return false;
+            }
+            if (requiredSubsystem == 6 && audioListener == null)
             {
                 rejectStatus = Il2CppVrSessionStatus.SubsystemUnavailable;
                 return false;
@@ -450,6 +504,11 @@ namespace Ugevr.Il2Cpp
                     rejectStatus = Il2CppVrSessionStatus.NotInitialized;
                     return false;
                 }
+                if (requiredSubsystem == 6 && !audioListenerActive)
+                {
+                    rejectStatus = Il2CppVrSessionStatus.NotInitialized;
+                    return false;
+                }
                 inCall = true;
             }
 
@@ -477,6 +536,7 @@ namespace Ugevr.Il2Cpp
             result.HasCameraRig = cameraRig != null;
             result.HasSceneDiscovery = sceneDiscovery != null;
             result.HasDepthTexture = depthTexture != null;
+            result.HasAudioListener = audioListener != null;
 
             if (request.StereoGameAssemblyModule == IntPtr.Zero)
             {
@@ -524,6 +584,7 @@ namespace Ugevr.Il2Cpp
             bool cameraRigStartedHere = false;
             bool sceneDiscoveryStartedHere = false;
             bool depthTextureStartedHere = false;
+            bool audioListenerStartedHere = false;
             bool allOk = false;
 
             try
@@ -625,6 +686,35 @@ namespace Ugevr.Il2Cpp
                     depthTextureStartedHere = true;
                 }
 
+                if (audioListener != null)
+                {
+                    IntPtr audioModule = request.AudioListenerGameAssemblyModule != IntPtr.Zero
+                        ? request.AudioListenerGameAssemblyModule
+                        : request.StereoGameAssemblyModule;
+                    result.AudioListenerStatus = audioListener.Initialize(
+                        audioModule,
+                        request.AudioListenerAbiOverride,
+                        request.AudioListenerMarshalObject,
+                        request.AudioListenerMarshalUser,
+                        request.AudioListenerArrayDataOffset);
+                    if (result.AudioListenerStatus != UgevrIl2CppAudioStatus.Ok)
+                    {
+                        if (depthTextureStartedHere && depthTexture.Shutdown() == UgevrIl2CppDepthStatus.Ok)
+                            depthTextureStartedHere = false;
+                        if (sceneDiscoveryStartedHere && sceneDiscovery.Shutdown() == UgevrIl2CppSceneStatus.Ok)
+                            sceneDiscoveryStartedHere = false;
+                        if (cameraRigStartedHere && cameraRig.Shutdown() == UgevrIl2CppRigStatus.Ok)
+                            cameraRigStartedHere = false;
+                        if (canvasInputStartedHere && canvasInput.Shutdown() == UgevrIl2CppCIStatus.Ok)
+                            canvasInputStartedHere = false;
+                        if (stereoStartedHere && stereo.Shutdown() == UgevrIl2CppAbiStatus.Ok)
+                            stereoStartedHere = false;
+                        result.Status = MapAudioStatus(result.AudioListenerStatus);
+                        return result.Status;
+                    }
+                    audioListenerStartedHere = true;
+                }
+
                 allOk = true;
                 result.Status = Il2CppVrSessionStatus.Ok;
                 return Il2CppVrSessionStatus.Ok;
@@ -644,11 +734,12 @@ namespace Ugevr.Il2Cpp
                         cameraRigActive = (cameraRig != null);
                         sceneDiscoveryActive = (sceneDiscovery != null);
                         depthTextureActive = (depthTexture != null);
+                        audioListenerActive = (audioListener != null);
                         hasObservedSceneBaseline = false;
                         currentSceneGeneration = 0u;
                     }
                     else if (stereoStartedHere || canvasInputStartedHere || cameraRigStartedHere ||
-                             sceneDiscoveryStartedHere || depthTextureStartedHere)
+                             sceneDiscoveryStartedHere || depthTextureStartedHere || audioListenerStartedHere)
                     {
                         // Defensive custody preservation if a rollback shutdown did not complete.
                         initialized = true;
@@ -659,6 +750,7 @@ namespace Ugevr.Il2Cpp
                         cameraRigActive = cameraRigStartedHere;
                         sceneDiscoveryActive = sceneDiscoveryStartedHere;
                         depthTextureActive = depthTextureStartedHere;
+                        audioListenerActive = audioListenerStartedHere;
                     }
                     inCall = false;
                     if (disposePending) Monitor.PulseAll(orchestratorLock);
@@ -1175,12 +1267,172 @@ namespace Ugevr.Il2Cpp
             }
         }
 
+        // --- Spatial Audio Listener subsystem (optional, Pillar #1) ---
+
+        public Il2CppVrSessionStatus DiscoverActiveAudioListener(
+            out UgevrIl2CppAudioListenerInfoNative info,
+            out UgevrIl2CppAudioStatus audioStatus,
+            bool forceRediscover = false)
+        {
+            if (!TryBeginOwnerCall(false, 6, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                info = default;
+                audioStatus = UgevrIl2CppAudioStatus.Ok;
+                return reject;
+            }
+
+            try
+            {
+                audioStatus = audioListener.DiscoverActiveListener(out info, forceRediscover);
+                return MapAudioStatus(audioStatus);
+            }
+            finally
+            {
+                EndOwnerCall(prev);
+            }
+        }
+
+        public Il2CppVrSessionStatus ReadAudioListenerPose(
+            IntPtr listenerObject,
+            out UgevrIl2CppAudioPoseNative pose,
+            out UgevrIl2CppAudioStatus audioStatus)
+        {
+            if (!TryBeginOwnerCall(true, 6, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                pose = default;
+                audioStatus = UgevrIl2CppAudioStatus.Ok;
+                return reject;
+            }
+
+            try
+            {
+                audioStatus = audioListener.ReadListenerPose(listenerObject, out pose);
+                return MapAudioStatus(audioStatus);
+            }
+            finally
+            {
+                EndOwnerCall(prev);
+            }
+        }
+
+        public Il2CppVrSessionStatus SyncActiveAudioListenerPose(
+            in UgevrIl2CppAudioPoseNative hmdWorldPose,
+            out UgevrIl2CppAudioListenerInfoNative syncedInfo,
+            out UgevrIl2CppAudioStatus audioStatus,
+            bool forceRediscover = false)
+        {
+            if (!TryBeginOwnerCall(false, 6, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                syncedInfo = default;
+                audioStatus = UgevrIl2CppAudioStatus.Ok;
+                return reject;
+            }
+
+            try
+            {
+                audioStatus = audioListener.SyncActiveListenerPose(in hmdWorldPose, out syncedInfo, forceRediscover);
+                return MapAudioStatus(audioStatus);
+            }
+            finally
+            {
+                EndOwnerCall(prev);
+            }
+        }
+
+        public Il2CppVrSessionStatus SyncActiveAudioListenerPose(
+            in UgevrIl2CppAudioPoseNative hmdWorldPose,
+            out UgevrIl2CppAudioStatus audioStatus,
+            bool forceRediscover = false)
+        {
+            if (!TryBeginOwnerCall(false, 6, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                audioStatus = UgevrIl2CppAudioStatus.Ok;
+                return reject;
+            }
+
+            try
+            {
+                audioStatus = audioListener.SyncActiveListenerPose(in hmdWorldPose, forceRediscover);
+                return MapAudioStatus(audioStatus);
+            }
+            finally
+            {
+                EndOwnerCall(prev);
+            }
+        }
+
+        public Il2CppVrSessionStatus SyncAudioListenerPose(
+            IntPtr listenerObject,
+            in UgevrIl2CppAudioPoseNative hmdWorldPose,
+            out UgevrIl2CppAudioStatus audioStatus)
+        {
+            if (!TryBeginOwnerCall(false, 6, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                audioStatus = UgevrIl2CppAudioStatus.Ok;
+                return reject;
+            }
+
+            try
+            {
+                audioStatus = audioListener.SyncListenerPose(listenerObject, in hmdWorldPose);
+                return MapAudioStatus(audioStatus);
+            }
+            finally
+            {
+                EndOwnerCall(prev);
+            }
+        }
+
+        public Il2CppVrSessionStatus RestoreAudioListener(
+            IntPtr listenerObject,
+            out UgevrIl2CppAudioStatus audioStatus)
+        {
+            if (!TryBeginOwnerCall(true, 6, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                audioStatus = UgevrIl2CppAudioStatus.Ok;
+                return reject;
+            }
+
+            try
+            {
+                audioStatus = audioListener.RestoreListener(listenerObject);
+                return MapAudioStatus(audioStatus);
+            }
+            finally
+            {
+                EndOwnerCall(prev);
+            }
+        }
+
+        public Il2CppVrSessionStatus RestoreAllAudioListeners(
+            out UgevrIl2CppAudioRestoreSummaryNative summary,
+            out UgevrIl2CppAudioStatus audioStatus)
+        {
+            if (!TryBeginOwnerCall(true, 6, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                summary = default;
+                audioStatus = UgevrIl2CppAudioStatus.Ok;
+                return reject;
+            }
+
+            try
+            {
+                audioStatus = audioListener.RestoreAllListeners(out summary);
+                return MapAudioStatus(audioStatus);
+            }
+            finally
+            {
+                EndOwnerCall(prev);
+            }
+        }
+
         // --- Coordinated Scene Discovery, Transition & Shutdown ---
 
         bool ExecuteSceneTransitionCore(
             bool runCanvas,
             bool runRig,
             bool runDepth,
+            bool runAudio,
             out Il2CppVrSceneTransitionResult result)
         {
             result = default;
@@ -1215,13 +1467,23 @@ namespace Ugevr.Il2Cpp
                 }
             }
 
+            if (runAudio)
+            {
+                result.AudioListenerAttempted = true;
+                result.AudioListenerStatus = audioListener.RestoreAllListeners(out result.AudioRestoreSummary);
+                if (result.AudioListenerStatus != UgevrIl2CppAudioStatus.Ok)
+                {
+                    anyFailed = true;
+                }
+            }
+
             result.Status = anyFailed ? Il2CppVrSessionStatus.PartialFailure : Il2CppVrSessionStatus.Ok;
             return anyFailed;
         }
 
         // Polls optional Il2CppSceneDiscoveryClient and, whenever a scene transition is detected
         // (Changed != 0 or SceneGeneration advanced after baseline observation), automatically
-        // drives non-short-circuiting canvas/input, camera-rig, and depth-camera restoration
+        // drives non-short-circuiting canvas/input, camera-rig, depth-camera, and audio-listener restoration
         // without dropping custody on partial failure. Returns SubsystemUnavailable with 0 allocs when absent.
         bool TryBeginScenePollCall(
             out Il2CppVrSessionOrchestrator previousOrchestrator,
@@ -1229,6 +1491,7 @@ namespace Ugevr.Il2Cpp
             out bool runCanvas,
             out bool runRig,
             out bool runDepth,
+            out bool runAudio,
             out bool hadBaseline,
             out uint prevGeneration)
         {
@@ -1236,6 +1499,7 @@ namespace Ugevr.Il2Cpp
             runCanvas = false;
             runRig = false;
             runDepth = false;
+            runAudio = false;
             hadBaseline = false;
             prevGeneration = 0u;
             if (ReferenceEquals(currentCallOrchestrator, this))
@@ -1281,6 +1545,7 @@ namespace Ugevr.Il2Cpp
                 runCanvas = (canvasInput != null) && canvasInputActive;
                 runRig = (cameraRig != null) && cameraRigActive;
                 runDepth = (depthTexture != null) && depthTextureActive;
+                runAudio = (audioListener != null) && audioListenerActive;
                 hadBaseline = hasObservedSceneBaseline;
                 prevGeneration = currentSceneGeneration;
             }
@@ -1300,6 +1565,7 @@ namespace Ugevr.Il2Cpp
                     out bool runCanvas,
                     out bool runRig,
                     out bool runDepth,
+                    out bool runAudio,
                     out bool hadBaseline,
                     out uint prevGeneration))
             {
@@ -1343,7 +1609,7 @@ namespace Ugevr.Il2Cpp
                 {
                     triggered = true;
                     result.TransitionTriggered = true;
-                    transitionFailed = ExecuteSceneTransitionCore(runCanvas, runRig, runDepth, out result.TransitionResult);
+                    transitionFailed = ExecuteSceneTransitionCore(runCanvas, runRig, runDepth, runAudio, out result.TransitionResult);
                     result.Status = transitionFailed ? Il2CppVrSessionStatus.PartialFailure : Il2CppVrSessionStatus.Ok;
                     return result.Status;
                 }
@@ -1379,12 +1645,14 @@ namespace Ugevr.Il2Cpp
             out Il2CppVrSessionStatus rejectStatus,
             out bool runCanvas,
             out bool runRig,
-            out bool runDepth)
+            out bool runDepth,
+            out bool runAudio)
         {
             previousOrchestrator = currentCallOrchestrator;
             runCanvas = false;
             runRig = false;
             runDepth = false;
+            runAudio = false;
             if (ReferenceEquals(currentCallOrchestrator, this))
             {
                 rejectStatus = Il2CppVrSessionStatus.Busy;
@@ -1418,6 +1686,7 @@ namespace Ugevr.Il2Cpp
                 runCanvas = (canvasInput != null) && canvasInputActive;
                 runRig = (cameraRig != null) && cameraRigActive;
                 runDepth = (depthTexture != null) && depthTextureActive;
+                runAudio = (audioListener != null) && audioListenerActive;
             }
 
             currentCallOrchestrator = this;
@@ -1425,9 +1694,10 @@ namespace Ugevr.Il2Cpp
             return true;
         }
 
-        // Transactionally restores adapted canvases, tracked rig mounts, and tracked depth cameras
-        // across a Unity scene transition. Always attempts every configured active subsystem so a
-        // failure in one does not prevent restoring the others, while preserving custody for retry.
+        // Transactionally restores adapted canvases, tracked rig mounts, tracked depth cameras,
+        // and tracked spatial audio listeners across a Unity scene transition. Always attempts every
+        // configured active subsystem so a failure in one does not prevent restoring the others,
+        // while preserving custody for retry.
         public Il2CppVrSessionStatus OnSceneTransition(out Il2CppVrSceneTransitionResult result)
         {
             if (!TryBeginSceneTransitionCall(
@@ -1435,7 +1705,8 @@ namespace Ugevr.Il2Cpp
                     out Il2CppVrSessionStatus reject,
                     out bool runCanvas,
                     out bool runRig,
-                    out bool runDepth))
+                    out bool runDepth,
+                    out bool runAudio))
             {
                 result = default;
                 result.Status = reject;
@@ -1445,7 +1716,7 @@ namespace Ugevr.Il2Cpp
             bool anyFailed = false;
             try
             {
-                anyFailed = ExecuteSceneTransitionCore(runCanvas, runRig, runDepth, out result);
+                anyFailed = ExecuteSceneTransitionCore(runCanvas, runRig, runDepth, runAudio, out result);
                 return result.Status;
             }
             finally
@@ -1468,6 +1739,7 @@ namespace Ugevr.Il2Cpp
             result.HasCameraRig = cameraRig != null;
             result.HasSceneDiscovery = sceneDiscovery != null;
             result.HasDepthTexture = depthTexture != null;
+            result.HasAudioListener = audioListener != null;
 
             if (ReferenceEquals(currentCallOrchestrator, this))
             {
@@ -1482,6 +1754,7 @@ namespace Ugevr.Il2Cpp
             bool shutRig;
             bool shutScene;
             bool shutDepth;
+            bool shutAudio;
             bool finalizeUninitDispose = false;
 
             lock (orchestratorLock)
@@ -1506,6 +1779,7 @@ namespace Ugevr.Il2Cpp
                     shutRig = false;
                     shutScene = false;
                     shutDepth = false;
+                    shutAudio = false;
                 }
                 else
                 {
@@ -1526,6 +1800,7 @@ namespace Ugevr.Il2Cpp
                     shutRig = (cameraRig != null) && cameraRigActive;
                     shutScene = (sceneDiscovery != null) && sceneDiscoveryActive;
                     shutDepth = (depthTexture != null) && depthTextureActive;
+                    shutAudio = (audioListener != null) && audioListenerActive;
                 }
             }
 
@@ -1534,7 +1809,7 @@ namespace Ugevr.Il2Cpp
                 DisposeOwnedAdapters();
                 return Il2CppVrSessionStatus.Ok;
             }
-            if (!shutStereo && !shutCanvas && !shutRig && !shutScene && !shutDepth)
+            if (!shutStereo && !shutCanvas && !shutRig && !shutScene && !shutDepth && !shutAudio)
             {
                 return Il2CppVrSessionStatus.Ok;
             }
@@ -1545,6 +1820,7 @@ namespace Ugevr.Il2Cpp
             bool rigOk = !shutRig;
             bool sceneOk = !shutScene;
             bool depthOk = !shutDepth;
+            bool audioOk = !shutAudio;
             bool finalizeOwnedDispose = false;
 
             try
@@ -1555,6 +1831,12 @@ namespace Ugevr.Il2Cpp
                 {
                     result.SceneDiscoveryStatus = sceneDiscovery.Shutdown();
                     sceneOk = (result.SceneDiscoveryStatus == UgevrIl2CppSceneStatus.Ok);
+                }
+
+                if (shutAudio)
+                {
+                    result.AudioListenerStatus = audioListener.Shutdown();
+                    audioOk = (result.AudioListenerStatus == UgevrIl2CppAudioStatus.Ok);
                 }
 
                 if (shutDepth)
@@ -1581,7 +1863,7 @@ namespace Ugevr.Il2Cpp
                     stereoOk = (result.StereoStatus == UgevrIl2CppAbiStatus.Ok);
                 }
 
-                bool allDone = stereoOk && canvasOk && rigOk && sceneOk && depthOk;
+                bool allDone = stereoOk && canvasOk && rigOk && sceneOk && depthOk && audioOk;
                 result.AllSubsystemsShutdown = allDone;
                 result.Status = allDone ? Il2CppVrSessionStatus.Ok : Il2CppVrSessionStatus.PartialFailure;
                 return result.Status;
@@ -1597,9 +1879,10 @@ namespace Ugevr.Il2Cpp
                     if (shutRig && rigOk) cameraRigActive = false;
                     if (shutScene && sceneOk) sceneDiscoveryActive = false;
                     if (shutDepth && depthOk) depthTextureActive = false;
+                    if (shutAudio && audioOk) audioListenerActive = false;
 
                     bool allDone = !stereoActive && !canvasInputActive && !cameraRigActive &&
-                                   !sceneDiscoveryActive && !depthTextureActive;
+                                   !sceneDiscoveryActive && !depthTextureActive && !audioListenerActive;
                     if (allDone)
                     {
                         initialized = false;
@@ -1646,11 +1929,13 @@ namespace Ugevr.Il2Cpp
                 diagnostics.HasCameraRig = (cameraRig != null);
                 diagnostics.HasSceneDiscovery = (sceneDiscovery != null);
                 diagnostics.HasDepthTexture = (depthTexture != null);
+                diagnostics.HasAudioListener = (audioListener != null);
                 diagnostics.StereoActive = stereoActive;
                 diagnostics.CanvasInputActive = canvasInputActive;
                 diagnostics.CameraRigActive = cameraRigActive;
                 diagnostics.SceneDiscoveryActive = sceneDiscoveryActive;
                 diagnostics.DepthTextureActive = depthTextureActive;
+                diagnostics.AudioListenerActive = audioListenerActive;
                 diagnostics.CurrentSceneGeneration = currentSceneGeneration;
                 diagnostics.ScenePolls = scenePolls;
                 diagnostics.AutoSceneTransitions = autoSceneTransitions;
@@ -1669,7 +1954,8 @@ namespace Ugevr.Il2Cpp
                 || (canvasInput != null && canvasInput.RetainedNativeLibraryOnDispose)
                 || (cameraRig != null && cameraRig.RetainedNativeLibraryOnDispose)
                 || (sceneDiscovery != null && sceneDiscovery.RetainedNativeLibraryOnDispose)
-                || (depthTexture != null && depthTexture.RetainedNativeLibraryOnDispose);
+                || (depthTexture != null && depthTexture.RetainedNativeLibraryOnDispose)
+                || (audioListener != null && audioListener.RetainedNativeLibraryOnDispose);
 
             if (!isDisposedSnapshot)
             {
@@ -1727,6 +2013,18 @@ namespace Ugevr.Il2Cpp
                     else
                     {
                         diagnostics.DepthTextureDiagnostics = default;
+                    }
+                }
+
+                if (audioListener != null)
+                {
+                    if (audioListener.ReadDiagnostics(out diagnostics.AudioListenerDiagnostics) == UgevrIl2CppAudioStatus.Ok)
+                    {
+                        diagnostics.HasAudioListenerDiagnostics = true;
+                    }
+                    else
+                    {
+                        diagnostics.AudioListenerDiagnostics = default;
                     }
                 }
             }
