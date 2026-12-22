@@ -145,7 +145,7 @@ Il2CppInputBridge::~Il2CppInputBridge() noexcept {
     // If destroyed on a non-owner thread while initialized, detach any live GC handles
     // without calling il2cpp_gchandle_free off-thread.
     if (Reset() != Il2CppInputStatus::Ok) {
-        for (size_t i = 0u; i < kMaxCachedAxisNames; ++i) {
+        for (size_t i = 0u; i < diagnostics_.cachedAxisCount && i < kMaxCachedAxisNames; ++i) {
             axisCache_[i].gcHandle = 0u;
             axisCache_[i].occupied = false;
         }
@@ -159,7 +159,10 @@ Il2CppInputStatus Il2CppInputBridge::ClearAxisCache() noexcept {
     if (initialized_ && !IsOwnerThread()) {
         return Il2CppInputStatus::WrongThread;
     }
-    for (size_t i = 0u; i < kMaxCachedAxisNames; ++i) {
+    const size_t count = diagnostics_.cachedAxisCount < kMaxCachedAxisNames
+        ? static_cast<size_t>(diagnostics_.cachedAxisCount)
+        : kMaxCachedAxisNames;
+    for (size_t i = 0u; i < count; ++i) {
         if (axisCache_[i].occupied) {
             if (axisCache_[i].gcHandle != 0u) {
                 if (api_) {
@@ -170,6 +173,8 @@ Il2CppInputStatus Il2CppInputBridge::ClearAxisCache() noexcept {
             axisCache_[i].asciiName[0] = '\0';
             axisCache_[i].utf16Name[0] = L'\0';
             axisCache_[i].length = 0;
+            axisCache_[i].nameHash = 0u;
+            axisCache_[i].span = {};
             axisCache_[i].occupied = false;
         }
     }
@@ -190,8 +195,10 @@ Il2CppInputStatus Il2CppInputBridge::Reset() noexcept {
     arrayLength_ = nullptr;
     getAxisRawDirect_ = nullptr;
     getAxisDirect_ = nullptr;
+    activeAxisDirect_ = nullptr;
     getAxisRawInjected_ = nullptr;
     getAxisInjected_ = nullptr;
+    activeAxisInjected_ = nullptr;
     getKeyInt_ = nullptr;
     getMouseButton_ = nullptr;
     getMousePosition_ = nullptr;
@@ -238,10 +245,12 @@ Il2CppInputStatus Il2CppInputBridge::Initialize(Il2CppRuntimeApi& runtimeApi) no
         diagnostics_.abiMode = Il2CppInputAbiMode::Marshalled6000;
         getAxisRawInjected_ = rawInjected;
         getAxisInjected_ = axisInjected;
+        activeAxisInjected_ = rawInjected ? rawInjected : axisInjected;
     } else if (directHits > 0u) {
         diagnostics_.abiMode = Il2CppInputAbiMode::Direct2018To2023;
         getAxisRawDirect_ = rawDirect;
         getAxisDirect_ = axisDirect;
+        activeAxisDirect_ = rawDirect ? rawDirect : axisDirect;
     }
 
     // Static primitive/out-param icalls (same signature across Unity 2018-2023 and Unity 6000).
@@ -306,36 +315,38 @@ Il2CppInputStatus Il2CppInputBridge::GetOrCacheAxis(
     }
 
     size_t len = 0u;
+    uint32_t hash = 2166136261u;
     while (len <= kMaxAxisNameLen && axisName[len] != '\0') {
         const unsigned char ch = static_cast<unsigned char>(axisName[len]);
         if (ch < 0x20u || ch > 0x7Eu) {
             return Il2CppInputStatus::InvalidArgument;
         }
+        hash ^= static_cast<uint32_t>(ch);
+        hash *= 16777619u;
         ++len;
     }
     if (len == 0u || len > kMaxAxisNameLen) {
         return Il2CppInputStatus::InvalidArgument;
     }
 
-    int32_t freeIdx = -1;
-    for (size_t i = 0u; i < kMaxCachedAxisNames; ++i) {
-        if (axisCache_[i].occupied) {
-            if (static_cast<size_t>(axisCache_[i].length) == len &&
-                std::strcmp(axisCache_[i].asciiName, axisName) == 0) {
-                ++diagnostics_.axisCacheHits;
-                *outEntry = &axisCache_[i];
-                return Il2CppInputStatus::Ok;
-            }
-        } else if (freeIdx < 0) {
-            freeIdx = static_cast<int32_t>(i);
+    const size_t activeCount = static_cast<size_t>(diagnostics_.cachedAxisCount);
+    const int32_t lenI32 = static_cast<int32_t>(len);
+    for (size_t i = 0u; i < activeCount; ++i) {
+        CachedAxisEntry& entry = axisCache_[i];
+        if (entry.length == lenI32 &&
+            entry.nameHash == hash &&
+            std::memcmp(entry.asciiName, axisName, len) == 0) {
+            ++diagnostics_.axisCacheHits;
+            *outEntry = &entry;
+            return Il2CppInputStatus::Ok;
         }
     }
 
-    if (freeIdx < 0) {
+    if (activeCount >= kMaxCachedAxisNames) {
         return Il2CppInputStatus::CacheFull;
     }
 
-    CachedAxisEntry& slot = axisCache_[static_cast<size_t>(freeIdx)];
+    CachedAxisEntry& slot = axisCache_[activeCount];
     if (diagnostics_.abiMode == Il2CppInputAbiMode::Direct2018To2023) {
         if (!stringNew_ || !diagnostics_.hasGcHandles) {
             return Il2CppInputStatus::MissingExport;
@@ -357,18 +368,25 @@ Il2CppInputStatus Il2CppInputBridge::GetOrCacheAxis(
             return Il2CppInputStatus::AllocationFailed;
         }
         slot.gcHandle = gcHandle;
+        slot.utf16Name[0] = L'\0';
+        slot.span = {};
+    } else {
+        // On Unity 6000 Marshalled6000, ManagedSpanWrapper consumes the stable inline native
+        // UTF-16 buffer stored in slot.utf16Name directly (avoiding unpinned managed string
+        // interior pointers and requiring zero managed string / GC handle allocations).
+        for (size_t i = 0u; i < len; ++i) {
+            slot.utf16Name[i] = static_cast<wchar_t>(static_cast<unsigned char>(axisName[i]));
+        }
+        slot.utf16Name[len] = L'\0';
+        slot.span.begin = slot.utf16Name;
+        slot.span.length = lenI32;
+        slot.span.padding = 0;
     }
-    // On Unity 6000 Marshalled6000, ManagedSpanWrapper consumes the stable inline native
-    // UTF-16 buffer stored in slot.utf16Name directly (avoiding unpinned managed string
-    // interior pointers and requiring zero managed string / GC handle allocations).
 
     std::memcpy(slot.asciiName, axisName, len);
     slot.asciiName[len] = '\0';
-    for (size_t i = 0u; i < len; ++i) {
-        slot.utf16Name[i] = static_cast<wchar_t>(static_cast<unsigned char>(axisName[i]));
-    }
-    slot.utf16Name[len] = L'\0';
-    slot.length = static_cast<int32_t>(len);
+    slot.length = lenI32;
+    slot.nameHash = hash;
     slot.occupied = true;
 
     ++diagnostics_.axisCacheMisses;
@@ -383,23 +401,15 @@ Il2CppInputStatus Il2CppInputBridge::GetAxisRaw(const char* axisName, float* out
     if (!initialized_ || !api_) return Il2CppInputStatus::NotInitialized;
     if (!IsOwnerThread()) return Il2CppInputStatus::WrongThread;
 
-    const bool useMarshalled = (diagnostics_.abiMode == Il2CppInputAbiMode::Marshalled6000);
-    if (useMarshalled) {
-        GetAxisInjectedFn fn = getAxisRawInjected_ ? getAxisRawInjected_ : getAxisInjected_;
-        if (!fn) return Il2CppInputStatus::MissingExport;
+    if (diagnostics_.abiMode == Il2CppInputAbiMode::Marshalled6000) {
+        if (!activeAxisInjected_) return Il2CppInputStatus::MissingExport;
 
         CachedAxisEntry* entry = nullptr;
         const Il2CppInputStatus cacheSt = GetOrCacheAxis(axisName, &entry);
         if (cacheSt != Il2CppInputStatus::Ok) return cacheSt;
 
-        // Pass the stable inline UTF-16 buffer directly (never borrow an unpinned
-        // Il2CppString* interior pointer across a managed/native call boundary).
-        Il2CppManagedSpanWrapper span{};
-        span.begin = entry->utf16Name;
-        span.length = entry->length;
-
         float value = 0.0f;
-        if (!SehCallAxisInjected(fn, &span, &value)) {
+        if (!SehCallAxisInjected(activeAxisInjected_, &entry->span, &value)) {
             ++diagnostics_.sehFaults;
             return Il2CppInputStatus::Fault;
         }
@@ -408,8 +418,7 @@ Il2CppInputStatus Il2CppInputBridge::GetAxisRaw(const char* axisName, float* out
         return Il2CppInputStatus::Ok;
     }
 
-    GetAxisDirectFn fn = getAxisRawDirect_ ? getAxisRawDirect_ : getAxisDirect_;
-    if (!fn) return Il2CppInputStatus::MissingExport;
+    if (!activeAxisDirect_) return Il2CppInputStatus::MissingExport;
 
     CachedAxisEntry* entry = nullptr;
     const Il2CppInputStatus cacheSt = GetOrCacheAxis(axisName, &entry);
@@ -424,7 +433,7 @@ Il2CppInputStatus Il2CppInputBridge::GetAxisRaw(const char* axisName, float* out
     auto* strObj = reinterpret_cast<Il2CppString*>(targetObj);
 
     float value = 0.0f;
-    if (!SehCallAxisDirect(fn, strObj, &value)) {
+    if (!SehCallAxisDirect(activeAxisDirect_, strObj, &value)) {
         ++diagnostics_.sehFaults;
         return Il2CppInputStatus::Fault;
     }

@@ -126,6 +126,8 @@ private:
         char asciiName[64]{};
         wchar_t utf16Name[64]{};
         int32_t length = 0;
+        uint32_t nameHash = 0u;
+        Il2CppManagedSpanWrapper span{};
         Il2CppGcHandle gcHandle = 0u;
     };
 
@@ -152,8 +154,10 @@ private:
 
     GetAxisDirectFn getAxisRawDirect_ = nullptr;
     GetAxisDirectFn getAxisDirect_ = nullptr;
+    GetAxisDirectFn activeAxisDirect_ = nullptr;
     GetAxisInjectedFn getAxisRawInjected_ = nullptr;
     GetAxisInjectedFn getAxisInjected_ = nullptr;
+    GetAxisInjectedFn activeAxisInjected_ = nullptr;
     GetBoolByIntFn getKeyInt_ = nullptr;
     GetBoolByIntFn getMouseButton_ = nullptr;
     GetVec3OutFn getMousePosition_ = nullptr;
