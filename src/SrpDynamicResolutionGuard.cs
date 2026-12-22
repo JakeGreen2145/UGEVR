@@ -128,6 +128,8 @@ namespace Ugevr
         readonly Type urpAssetType;
         readonly Func<object, float> getUrpRenderScale;
         readonly Func<object> getActivePipelineAsset;
+        Type lastCheckedAssetType;
+        bool lastCheckedAssetIsUrp;
 
         bool inScope;
         long scopeGeneration;
@@ -223,14 +225,34 @@ namespace Ugevr
                 try
                 {
                     object asset = getActivePipelineAsset();
-                    if (asset != null && urpAssetType.IsInstanceOfType(asset))
+                    if (asset != null)
                     {
-                        observedScale = getUrpRenderScale(asset);
-                        if (float.IsNaN(observedScale) || float.IsInfinity(observedScale) ||
-                            Math.Abs(observedScale - 1.0f) > RenderScaleEpsilon)
+                        Type assetType = asset.GetType();
+                        bool isUrpAsset;
+                        if (ReferenceEquals(assetType, urpAssetType))
                         {
-                            scaleMismatch = true;
-                            ++renderScaleMismatchCount;
+                            isUrpAsset = true;
+                        }
+                        else if (ReferenceEquals(assetType, lastCheckedAssetType))
+                        {
+                            isUrpAsset = lastCheckedAssetIsUrp;
+                        }
+                        else
+                        {
+                            isUrpAsset = urpAssetType.IsInstanceOfType(asset);
+                            lastCheckedAssetType = assetType;
+                            lastCheckedAssetIsUrp = isUrpAsset;
+                        }
+
+                        if (isUrpAsset)
+                        {
+                            observedScale = getUrpRenderScale(asset);
+                            if (float.IsNaN(observedScale) || float.IsInfinity(observedScale) ||
+                                Math.Abs(observedScale - 1.0f) > RenderScaleEpsilon)
+                            {
+                                scaleMismatch = true;
+                                ++renderScaleMismatchCount;
+                            }
                         }
                     }
                 }
