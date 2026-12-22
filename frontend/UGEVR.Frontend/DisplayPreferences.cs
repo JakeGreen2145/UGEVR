@@ -4,13 +4,13 @@ namespace UGEVR.Frontend;
 
 internal sealed record DisplayPreferences(string Spacing = "compact", string Labels = "short")
 {
-    static string FilePath()
+    static string FilePath(string name = "preferences.yaml")
     {
         var directory = Environment.GetEnvironmentVariable("UGEVR_FRONTEND_HOME") ??
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR", "Frontend");
         if (!Path.IsPathFullyQualified(directory))
             throw new IOException("An absolute frontend preferences directory is required.");
-        return Path.Combine(Path.GetFullPath(directory), "preferences.yaml");
+        return Path.Combine(Path.GetFullPath(directory), name);
     }
 
     static DisplayPreferences Validate(string? spacing, string? labels)
@@ -36,6 +36,34 @@ internal sealed record DisplayPreferences(string Spacing = "compact", string Lab
     }
 
     public static DisplayPreferences Load() => Read(FilePath()) ?? new();
+
+    internal static bool LoadLargerDesktopText()
+    {
+        try
+        {
+            var path = FilePath("desktop-text.yaml");
+            ProfileStore.CheckPath(path);
+            var values = FlatYaml.Read(path);
+            return values.Count == 2 && values.GetValueOrDefault("schema_version") == "1" &&
+                values.GetValueOrDefault("text_size") == "larger";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or FormatException or
+                                       System.Text.Json.JsonException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    internal static void SaveDesktopText(bool larger)
+    {
+        var path = FilePath("desktop-text.yaml");
+        ProfileStore.CheckPath(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        ProfileStore.CheckPath(path + ".lock");
+        using var lease = new FileStream(path + ".lock", FileMode.CreateNew, FileAccess.Write,
+            FileShare.None, 1, FileOptions.DeleteOnClose);
+        FlatYaml.Write(path, new() { ["schema_version"] = "1", ["text_size"] = larger ? "larger" : "default" });
+    }
 
     public static void Manage(string[] args)
     {

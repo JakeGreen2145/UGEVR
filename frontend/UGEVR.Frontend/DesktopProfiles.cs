@@ -21,7 +21,7 @@ internal static partial class Program
             {
                 var build = await ProfileBuild(game.Executable);
                 if (IsDisposed) return;
-                using var dialog = new DesktopProfiles(game, build, Path.Combine(DataRoot, "profiles"));
+                using var dialog = new DesktopProfiles(game, build, Path.Combine(DataRoot, "profiles"), ReferenceEquals(Font, largerFont) ? Font : null);
                 dialog.ShowDialog(this);
                 ShowSelection();
             }
@@ -86,8 +86,9 @@ internal static partial class Program
         string? sharedProfile;
         bool pending;
 
-        internal DesktopProfiles(LibraryGame game, string build, string root)
+        internal DesktopProfiles(LibraryGame game, string build, string root, System.Drawing.Font? font = null)
         {
+            if (font != null) Font = font;
             this.game = game;
             this.build = build;
             this.root = root;
@@ -95,6 +96,9 @@ internal static partial class Program
             StartPosition = FormStartPosition.CenterParent;
             ClientSize = new(760, 460);
             MinimumSize = new(620, 360);
+            void FitNotice() => notice.MaximumSize = new System.Drawing.Size(Math.Max(1, ClientSize.Width - 16), 0);
+            ClientSizeChanged += (_, _) => FitNotice();
+            FitNotice();
             Controls.Add(details);
             Controls.Add(notice);
             Controls.Add(commands);
@@ -172,6 +176,7 @@ internal static partial class Program
                 MinimizeBox = false, MaximizeBox = false
             };
             var body = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Text = summary };
+            if (!ReferenceEquals(Font, DefaultFont)) review.Font = Font;
             var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft };
             var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
             var confirm = new Button { Text = "Confirm", AutoSize = true, DialogResult = DialogResult.OK };
