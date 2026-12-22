@@ -34,6 +34,8 @@ namespace Ugevr
         readonly AuthoringSelector selector;
         readonly RigidPose calibration;
         readonly Func<IDictionary<string, string>> loadSelector, loadMount;
+        readonly List<Component> componentScratch = new List<Component>(4);
+        readonly CameraLocalRestoration pooledRestore = new CameraLocalRestoration();
 
         static string[] BuildPathKeys()
         {
@@ -207,18 +209,30 @@ namespace Ugevr
             if (cameraBrowser == null || cameraBrowser.Validate(roots, handle) != AuthoringStatus.Unique)
                 return null;
             var camera = handle.Target as Camera;
-            if (camera == null || camera.enabled || camera.transform.childCount != 0) return null;
+            if (camera == null || camera.enabled) return null;
+            var camTransform = camera.transform;
+            if (camTransform.childCount != 0) return null;
+            var camObject = camera.gameObject;
             AuthoringHandle cameraObject;
             var objectPath = new AuthoringSelector(handle.Selector.SceneName, handle.Selector.Path);
             if (cameraBrowser.Resolve(roots, objectPath, out cameraObject) != AuthoringStatus.Unique ||
-                !ReferenceEquals(cameraObject.Target, camera.gameObject)) return null;
+                !ReferenceEquals(cameraObject.Target, camObject)) return null;
             // The approved camera is dedicated to drawing. It cannot be the mount anchor.
             var anchorObject = attached.Target as GameObject;
             var anchor = anchorObject != null ? anchorObject.transform : attached.Target as Transform;
-            if (ReferenceEquals(camera.transform, anchor)) return null;
-            foreach (var component in camera.gameObject.GetComponents<Component>())
-                if (component == null || (!ReferenceEquals(component, camera) &&
-                    !ReferenceEquals(component, camera.transform))) return null;
+            if (ReferenceEquals(camTransform, anchor)) return null;
+            componentScratch.Clear();
+            try
+            {
+                camObject.GetComponents(componentScratch);
+                for (int i = 0; i < componentScratch.Count; ++i)
+                {
+                    var component = componentScratch[i];
+                    if (component == null || (!ReferenceEquals(component, camera) &&
+                        !ReferenceEquals(component, camTransform))) return null;
+                }
+            }
+            finally { componentScratch.Clear(); }
             return camera;
         }
 
@@ -241,11 +255,14 @@ namespace Ugevr
                 throw new InvalidOperationException("Mounted stereo target changed during the draw. Discard the pair.");
         }
 
-        static void RenderEye(Camera camera, RigidPose eye, int index, Action<Camera, int> draw)
+        void RenderEye(Camera camera, RigidPose eye, int index, Action<Camera, int> draw)
         {
             var target = camera.transform;
             bool savedChanged = target.hasChanged;
-            var restore = new CameraLocalRestoration(camera, target.position, target.rotation, true);
+            var restore = pooledRestore;
+            restore.Reset(camera, target.position, target.rotation, true);
+            try
+            {
             if (restore.AdmissionRefusal != null)
                 throw new InvalidOperationException("Mounted camera pose admission refused: " + restore.AdmissionRefusal);
 
@@ -292,6 +309,8 @@ namespace Ugevr
                     throw new CameraMountRestorationException(operation, error);
                 }
             }
+            }
+            finally { restore.ReleaseEngineReferences(); }
         }
 
         bool Current()
