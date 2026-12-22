@@ -139,6 +139,17 @@ namespace Ugevr.Il2Cpp
     {
         public const uint ExpectedAbiVersion = 1u;
 
+        // Bit 31 (sign bit): FinalizingOrDisposedBit (no calls admitted; Reject = NotInitialized).
+        // Bit 30: DisposePendingBit (only allowDuringDisposePending calls admitted; otherwise ShuttingDown).
+        // Bits 0..29: active in-flight call count.
+        // Lock-free on steady-state TryEnterCall/ExitCall; lifecycleLock is only taken
+        // during Dispose/TryFinalizeUnloadIfClean and on the activeCount==0 edge after
+        // DisposePendingBit or FinalizingOrDisposedBit is set.
+        const int FinalizingOrDisposedBit = unchecked((int)0x80000000);
+        const int DisposePendingBit = 0x40000000;
+        const int StateFlagsMask = FinalizingOrDisposedBit | DisposePendingBit;
+        const int ActiveCountMask = ~StateFlagsMask;
+
         [ThreadStatic]
         static Il2CppCanvasInputClient currentCallClient;
 
@@ -148,7 +159,7 @@ namespace Ugevr.Il2Cpp
         bool finalizingUnload;
         bool disposed;
         bool retainedLibraryForPendingState;
-        int activeCalls;
+        int callState;
 
         readonly delegate* unmanaged[Cdecl]<uint> fnGetAbiVersion;
         readonly delegate* unmanaged[Cdecl]<UgevrIl2CppCIInitParamsNative*, int> fnInitialize;
@@ -214,38 +225,57 @@ namespace Ugevr.Il2Cpp
             }
         }
 
+        void SetCallStateBit(int bit)
+        {
+            while (true)
+            {
+                int state = Volatile.Read(ref callState);
+                if ((state & bit) != 0) return;
+                if (Interlocked.CompareExchange(ref callState, state | bit, state) == state)
+                    return;
+            }
+        }
+
         bool TryEnterCall(
             bool allowDuringDisposePending,
             out Il2CppCanvasInputClient previousClient,
             out UgevrIl2CppCIStatus rejectStatus)
         {
             previousClient = currentCallClient;
-            lock (lifecycleLock)
+            while (true)
             {
-                if (disposed || finalizingUnload || libraryHandle == IntPtr.Zero)
+                int state = Volatile.Read(ref callState);
+                if (state < 0)
                 {
                     rejectStatus = UgevrIl2CppCIStatus.NotInitialized;
                     return false;
                 }
-                if (disposePending && !allowDuringDisposePending)
+                if ((state & DisposePendingBit) != 0 && !allowDuringDisposePending)
                 {
                     rejectStatus = UgevrIl2CppCIStatus.ShuttingDown;
                     return false;
                 }
-                activeCalls++;
+                if ((state & ActiveCountMask) == ActiveCountMask)
+                {
+                    rejectStatus = UgevrIl2CppCIStatus.Busy;
+                    return false;
+                }
+                if (Interlocked.CompareExchange(ref callState, state + 1, state) == state)
+                {
+                    currentCallClient = this;
+                    rejectStatus = UgevrIl2CppCIStatus.Ok;
+                    return true;
+                }
             }
-            currentCallClient = this;
-            rejectStatus = UgevrIl2CppCIStatus.Ok;
-            return true;
         }
 
         void ExitCall(Il2CppCanvasInputClient previousClient)
         {
             currentCallClient = previousClient;
-            lock (lifecycleLock)
+            int after = Interlocked.Decrement(ref callState);
+            if ((after & ActiveCountMask) == 0 && (after & StateFlagsMask) != 0)
             {
-                activeCalls--;
-                if (activeCalls == 0 && (finalizingUnload || disposePending))
+                lock (lifecycleLock)
                 {
                     Monitor.PulseAll(lifecycleLock);
                 }
@@ -264,7 +294,8 @@ namespace Ugevr.Il2Cpp
                     return;
                 }
                 finalizingUnload = true;
-                while (activeCalls > 0)
+                SetCallStateBit(FinalizingOrDisposedBit);
+                while ((Volatile.Read(ref callState) & ActiveCountMask) > 0)
                 {
                     Monitor.Wait(lifecycleLock);
                 }
@@ -329,9 +360,7 @@ namespace Ugevr.Il2Cpp
                 shutSt = (UgevrIl2CppCIStatus)fnShutdown();
                 if (shutSt == UgevrIl2CppCIStatus.Ok)
                 {
-                    bool pending;
-                    lock (lifecycleLock) pending = disposePending;
-                    if (pending)
+                    if ((Volatile.Read(ref callState) & DisposePendingBit) != 0)
                     {
                         UgevrIl2CppCIDiagnosticsNative diag = default;
                         diag.StructSize = (uint)sizeof(UgevrIl2CppCIDiagnosticsNative);
@@ -569,6 +598,7 @@ namespace Ugevr.Il2Cpp
                 if (disposed || finalizingUnload) return;
                 disposePending = true;
                 retainedLibraryForPendingState = true;
+                SetCallStateBit(DisposePendingBit);
                 if (ReferenceEquals(currentCallClient, this))
                 {
                     // Reentrant Dispose() from inside a native callback on this thread:
