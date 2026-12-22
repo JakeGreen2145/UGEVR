@@ -144,6 +144,10 @@ private:
         const char* target,
         size_t targetLen,
         bool caseInsensitive) const noexcept;
+    Il2CppRuntimeStatus ValidateLiveTarget(
+        const Il2CppTransformHandle& handle,
+        void** outCallTarget,
+        void** outIdentityKey = nullptr) const noexcept;
 
     static bool IsFiniteVec3(const Il2CppVec3f& v) noexcept;
     static bool IsValidUnitQuat(const Il2CppQuatf& q) noexcept;
@@ -153,6 +157,7 @@ private:
     Il2CppClass* gameObjectClass_ = nullptr;
     Il2CppHierarchyAbiMode abiMode_ = Il2CppHierarchyAbiMode::Direct2018To2023;
     bool initialized_ = false;
+    bool hasStringsCapability_ = false;
 
     GetPtrFn getParent_ = nullptr;
     GetIntFn getChildCount_ = nullptr;

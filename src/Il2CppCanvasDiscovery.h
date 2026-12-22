@@ -184,6 +184,9 @@ private:
         Il2CppObject* obj,
         Il2CppClass* requiredClass,
         void** outNativePtr) noexcept;
+    Il2CppCanvasStatus ValidateLiveNativePtr(
+        Il2CppObject* obj,
+        void* expectedNativePtr) noexcept;
 
     void* CallTargetForValidated(Il2CppObject* managedObj, void* nativePtr) const noexcept;
     int32_t FindAdaptedIndex(Il2CppObject* canvasObj, void* canvasNativePtr) const noexcept;

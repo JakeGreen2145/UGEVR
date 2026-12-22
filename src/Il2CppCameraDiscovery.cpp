@@ -367,7 +367,6 @@ void Il2CppCameraDiscovery::InspectCameraHandle(
     void* nativePtr,
     void* mainCameraRaw,
     Il2CppCameraInfo& outInfo) const noexcept {
-    outInfo = {};
     outInfo.managedObject = managedObject;
     outInfo.nativePtr = nativePtr;
 
@@ -542,7 +541,7 @@ Il2CppRuntimeStatus Il2CppCameraDiscovery::Discover(Il2CppCameraDiscoverySnapsho
                     outSnapshot.cameras.reserve(written);
                 }
 
-                Il2CppObject* rawCameras[kMaxCameras]{};
+                Il2CppObject* rawCameras[kMaxCameras];
                 const bool batchReadOk = SafeReadArrayElements(scratchArray, arrayDataOffset_, written, rawCameras);
                 for (uint32_t i = 0u; i < written; ++i) {
                     Il2CppObject* camObj = nullptr;
