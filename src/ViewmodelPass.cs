@@ -40,6 +40,7 @@ namespace Ugevr
         }
 
         static readonly Camera.CameraCallback ObservePreRender=OnPreRender;
+        static CameraState pooledViewmodelState;
         static Camera activeChild;
         static RenderTexture activeTarget;
         static int activeMask;
@@ -66,12 +67,15 @@ namespace Ugevr
 
         public static bool Compatible(Camera scene,Camera child)
         {
-            if(scene==null || child==null || child.transform.parent!=scene.transform ||
+            if(scene==null || child==null) return false;
+            var childTransform=child.transform;
+            int childMask;
+            if(childTransform.parent!=scene.transform ||
                child.targetDisplay!=scene.targetDisplay || !(child.depth>scene.depth) ||
-               child.clearFlags!=CameraClearFlags.Depth || child.cullingMask==0 ||
-               (child.cullingMask & scene.cullingMask)!=0) return false;
-            var p=child.transform.localPosition;
-            var q=child.transform.localRotation;
+               child.clearFlags!=CameraClearFlags.Depth || (childMask=child.cullingMask)==0 ||
+               (childMask & scene.cullingMask)!=0) return false;
+            var p=childTransform.localPosition;
+            var q=childTransform.localRotation;
             return p.x==0 && p.y==0 && p.z==0 && q.x==0 && q.y==0 && q.z==0 && Math.Abs(q.w)==1;
         }
 
@@ -83,13 +87,18 @@ namespace Ugevr
         public static void Render(Camera scene,Camera child,RenderTexture target,Matrix4x4 view,
                                   Matrix4x4 projection,int uiMask)
         {
+            int mask;
             if(!BuiltIn || !Compatible(scene,child) || !CameraLifetime.DesktopCandidate(child) ||
-               target==null || scene.targetTexture!=target || (child.cullingMask & uiMask)!=0)
+               target==null || scene.targetTexture!=target || ((mask=child.cullingMask) & uiMask)!=0)
                 throw new InvalidOperationException("Viewmodel camera changed or shares a UI layer.");
-            var mask=child.cullingMask;
             var desktop=child.rect;
             var full=new Rect(0,0,1,1);
-            using(var restore=CameraState.ForViewmodel(child))
+            var rented=pooledViewmodelState;
+            pooledViewmodelState=null;
+            if(rented==null) rented=new CameraState();
+            try
+            {
+            using(var restore=rented.BeginForViewmodel(child))
             {
                 child.targetTexture=target;
                 child.rect=full;
@@ -128,6 +137,11 @@ namespace Ugevr
                 restore.VerifyEyeCulling();
                 if(changed || !Compatible(scene,child))
                     throw new InvalidOperationException("Viewmodel camera changed during eye rendering.");
+            }
+            }
+            finally
+            {
+                if(pooledViewmodelState==null) pooledViewmodelState=rented;
             }
             if(!CameraLifetime.DesktopCandidate(child) || !UnityValue.Same(child.rect, desktop))
                 throw new InvalidOperationException("Viewmodel camera did not return to the desktop.");
