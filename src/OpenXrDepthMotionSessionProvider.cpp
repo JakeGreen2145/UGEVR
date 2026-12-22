@@ -12,10 +12,14 @@ OpenXrDepthMotionExtensionSupport DiscoverOpenXrDepthMotionExtensions(
     }
     for (uint32_t i = 0; i < propertyCount; ++i) {
         const char* name = properties[i].extensionName;
-        if (std::strncmp(name, XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME, XR_MAX_EXTENSION_NAME_SIZE) == 0) {
+        if (!support.depthSupported &&
+            std::strncmp(name, XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME, XR_MAX_EXTENSION_NAME_SIZE) == 0) {
             support.depthSupported = true;
-        } else if (std::strncmp(name, XR_FB_SPACE_WARP_EXTENSION_NAME, XR_MAX_EXTENSION_NAME_SIZE) == 0) {
+            if (support.spaceWarpSupported) break;
+        } else if (!support.spaceWarpSupported &&
+                   std::strncmp(name, XR_FB_SPACE_WARP_EXTENSION_NAME, XR_MAX_EXTENSION_NAME_SIZE) == 0) {
             support.spaceWarpSupported = true;
+            if (support.depthSupported) break;
         }
     }
     return support;
@@ -41,6 +45,7 @@ std::vector<const char*> SelectOpenXrDepthMotionExtensions(
 
 bool OpenXrDepthMotionSessionProvider::SameComObject(IUnknown* a, IUnknown* b) noexcept {
     if (!a || !b) return false;
+    if (a == b) return true;
     Microsoft::WRL::ComPtr<IUnknown> ua;
     Microsoft::WRL::ComPtr<IUnknown> ub;
     if (FAILED(a->QueryInterface(IID_PPV_ARGS(&ua))) ||
@@ -169,6 +174,7 @@ bool OpenXrDepthMotionSessionProvider::AssembleD3D11FrameLayers(
     OpenXrProjectionExtensions::AttachResult& outResult) noexcept {
     outResult = {};
     auto detachD3D11 = [&]() noexcept {
+        if (views[0].next == nullptr && views[1].next == nullptr) return;
         OpenXrProjectionExtensions::AttachInput disabled{};
         (void)d3d11ProjectionExtensions_.AttachToViews(views, disabled);
     };
@@ -226,14 +232,18 @@ bool OpenXrDepthMotionSessionProvider::AssembleD3D12FrameLayers(
     OpenXrProjectionExtensions::AttachResult& outResult) noexcept {
     outResult = {};
     if (!bound_ || !coordinator_.Active() || coordinator_.Draining() || !coordinator_.D3D12Bridge()) {
-        coordinator_.DetachProjectionLayers(views);
+        if (views[0].next != nullptr || views[1].next != nullptr) {
+            coordinator_.DetachProjectionLayers(views);
+        }
         return false;
     }
 
     ++layerAssemblies_;
 
     if (activeSession != binding_.session || frame.displayTime <= 0) {
-        coordinator_.DetachProjectionLayers(views);
+        if (views[0].next != nullptr || views[1].next != nullptr) {
+            coordinator_.DetachProjectionLayers(views);
+        }
         ++providerFailClosedCount_;
         return false;
     }

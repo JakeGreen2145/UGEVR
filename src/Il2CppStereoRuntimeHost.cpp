@@ -189,8 +189,8 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
     Il2CppEyeTexturePair pair{};
     const Il2CppEyeTexturePoolStatus poolStatus = eyePool_.AcquirePair(frameDesc.eyeTextureDesc, &pair);
     outSubmission->poolStatus = poolStatus;
-    RefreshPoolDiagnostics();
     if (poolStatus != Il2CppEyeTexturePoolStatus::Ok) {
+        RefreshPoolDiagnostics();
         ++diagnostics_.framesFailed;
         outSubmission->status = MapPoolStatus(poolStatus);
         return outSubmission->status;
@@ -200,8 +200,8 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
     uint64_t leaseToken = 0ull;
     const Il2CppEyeTexturePoolStatus leaseStatus = eyePool_.AcquireLease(pair.generation, &leaseToken);
     outSubmission->poolStatus = leaseStatus;
-    RefreshPoolDiagnostics();
     if (leaseStatus != Il2CppEyeTexturePoolStatus::Ok || leaseToken == 0ull) {
+        RefreshPoolDiagnostics();
         ++diagnostics_.framesFailed;
         outSubmission->status = MapPoolStatus(leaseStatus);
         return outSubmission->status;
@@ -228,9 +228,8 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
     coordReq.maxRigRootAscent = frameDesc.maxRigRootAscent;
     coordReq.forceRediscover = frameDesc.forceRediscover;
 
-    Il2CppStereoFrameReport coordReport{};
+    Il2CppStereoFrameReport& coordReport = outSubmission->coordinatorReport;
     const Il2CppStereoCoordinatorStatus coordStatus = coordinator_.ExecuteFrame(coordReq, &coordReport);
-    outSubmission->coordinatorReport = coordReport;
 
     // 5. Lease custody on coordinator failure:
     //    - If NEITHER eye attempted Camera::Render(), zero GPU work was queued against these textures -> auto-release lease.

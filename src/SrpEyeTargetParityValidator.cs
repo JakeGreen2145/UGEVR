@@ -136,6 +136,8 @@ namespace Ugevr
         static readonly Func<RenderTexture, int> GetAntiAliasing = BindOptionalIntGetter("antiAliasing", 1);
         static readonly Func<RenderTexture, int> GetDepthBits = BindOptionalIntGetter("depth", 24);
         static readonly int[] HdrFormatCodes = BuildHdrFormatCodes();
+        static readonly ulong HdrFormatMask = BuildHdrFormatMask(HdrFormatCodes);
+        static readonly bool HasHighHdrFormatCodes = CheckHighHdrFormatCodes(HdrFormatCodes);
 
         long totalChecks;
         long passedChecks;
@@ -285,9 +287,35 @@ namespace Ugevr
 
         static bool IsHdrFormatCode(int formatCode)
         {
+            if ((uint)formatCode < 64u)
+                return (HdrFormatMask & (1UL << formatCode)) != 0UL;
+            if (!HasHighHdrFormatCodes)
+                return false;
             for (int i = 0; i < HdrFormatCodes.Length; ++i)
             {
                 if (HdrFormatCodes[i] == formatCode)
+                    return true;
+            }
+            return false;
+        }
+
+        static ulong BuildHdrFormatMask(int[] codes)
+        {
+            ulong mask = 0UL;
+            for (int i = 0; i < codes.Length; ++i)
+            {
+                int c = codes[i];
+                if ((uint)c < 64u)
+                    mask |= (1UL << c);
+            }
+            return mask;
+        }
+
+        static bool CheckHighHdrFormatCodes(int[] codes)
+        {
+            for (int i = 0; i < codes.Length; ++i)
+            {
+                if ((uint)codes[i] >= 64u)
                     return true;
             }
             return false;
