@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using Ugevr;
 
 static class NativeInputV5SourceChecks
@@ -65,6 +66,21 @@ static class NativeInputV5SourceChecks
             Next.TimestampNs += 11111111UL;
             snapshot = Next;
             return true;
+        }
+    }
+
+    private sealed class MockV5ActionMailbox : IV5ActionMailboxTransport
+    {
+        public bool ThrowMissingExport;
+        public int Status = 1;
+        public V5NativeActionSample Sample;
+
+        public int ReadActions(out V5NativeActionSample sample)
+        {
+            if (ThrowMissingExport) throw new EntryPointNotFoundException("V5ReadActions");
+            Sample.TimestampNs += 11111111UL;
+            sample = Sample;
+            return Status;
         }
     }
 
@@ -189,5 +205,61 @@ static class NativeInputV5SourceChecks
             "OnEnable on OpenVr route resumes cleanly");
         vrResumed.Shutdown("component_disabled");
         assert(resumeTransport.ResetCalls == 1, "Resumed OpenVR host resets on subsequent disable");
+
+        // 7. V5TransportControllerSnapshotReader: missing V5ReadActions export fails closed;
+        //    live V5ReadActions export forwards snapshots with 0 B steady-state allocations.
+        assert(Marshal.SizeOf(typeof(V5NativeActionSample)) == 56, "V5NativeActionSample ABI size == 56");
+
+        var missingMailbox = new MockV5ActionMailbox { ThrowMissingExport = true };
+        var missingReader = new V5TransportControllerSnapshotReader(missingMailbox);
+        assert(!missingReader.ProbeAvailable(), "Missing V5ReadActions export fails closed");
+        var refusedV5Infos = new List<string>();
+        var refusedV5Warns = new List<string>();
+        var refusedV5Transport = new MockAbiTransport();
+        var refusedV5Host = NativeInputV5ControllerSource.TryStartHost(
+            routingOn,
+            new NativeInputV5ControllerSource(missingReader.ProbeAvailable() ? missingReader : null),
+            refusedV5Transport,
+            refusedV5Infos.Add,
+            refusedV5Warns.Add);
+        assert(refusedV5Host == null && refusedV5Transport.SetProfileCalls == 0 &&
+               refusedV5Warns.Count == 1 &&
+               refusedV5Warns[0].Contains("NATIVE_INPUT_DISABLED reason=missing_v5_controller_source"),
+            "Missing V5ReadActions export refuses startup with clear diagnostic and zero native calls");
+
+        var liveMailbox = new MockV5ActionMailbox();
+        liveMailbox.Sample.LeftConnected = 1u;
+        liveMailbox.Sample.LeftX = 0.6f;
+        liveMailbox.Sample.LeftTrigger = 0.9f;
+        liveMailbox.Sample.RightConnected = 1u;
+        liveMailbox.Sample.RightY = -0.4f;
+        liveMailbox.Sample.RightButtons = (uint)NativeInputHandButtons.Primary;
+        var liveReader = new V5TransportControllerSnapshotReader(liveMailbox);
+        assert(liveReader.ProbeAvailable(), "Live V5ReadActions export probes available");
+
+        var liveV5Transport = new MockAbiTransport();
+        var liveV5Source = new NativeInputV5ControllerSource(liveReader);
+        var liveV5Host = NativeInputV5ControllerSource.TryStartHost(
+            routingOn, liveV5Source, liveV5Transport, refusedV5Infos.Add, refusedV5Warns.Add);
+        assert(liveV5Host != null && liveV5Host.Active, "Live V5 transport reader activates NativeInputRuntimeHost");
+        assert(liveV5Host.Tick(0.011f, true, NativeInputSixDofFlags.None), "Live V5 tick succeeds");
+        assert(liveV5Transport.UpdateCalls == 1 &&
+               liveV5Transport.LastPair.Left.Connected == 1u &&
+               Math.Abs(liveV5Transport.LastPair.Left.Trigger - 0.9f) < 1e-5f &&
+               liveV5Transport.LastPair.Right.Buttons == (uint)NativeInputHandButtons.Primary,
+            "Live V5 mailbox snapshot forwarded into NativeInputRuntimeHost");
+
+        // 0 B steady-state allocation check over 500 live V5TransportControllerSnapshotReader ticks.
+        long liveBefore = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 500; i++)
+        {
+            liveV5Host.Tick(0.011f, true, NativeInputSixDofFlags.None);
+        }
+        long liveAlloc = GC.GetTotalAllocatedBytes(true) - liveBefore;
+        assert(liveAlloc == 0L,
+            "V5TransportControllerSnapshotReader + NativeInputRuntimeHost allocates 0 B in steady state (got " + liveAlloc + ")");
+
+        liveV5Host.Shutdown("v5_mono_stop");
+        assert(!liveV5Host.Active && liveV5Transport.ResetCalls == 1, "Live V5 host resets cleanly on shutdown");
     }
 }
