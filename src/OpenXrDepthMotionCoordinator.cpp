@@ -108,6 +108,9 @@ bool OpenXrDepthMotionCoordinator::InitializeD3D12(
 
 void OpenXrDepthMotionCoordinator::DetachProjectionLayers(
     std::array<XrCompositionLayerProjectionView, 2>& views) noexcept {
+    if (views[0].next == nullptr && views[1].next == nullptr) {
+        return;
+    }
     OpenXrProjectionExtensions::AttachInput disabled{};
     (void)projectionExtensions_.AttachToViews(views, disabled);
 }
@@ -116,14 +119,15 @@ bool OpenXrDepthMotionCoordinator::EmitD3D12ProjectionLayers(
     const Frame& frame,
     std::array<XrCompositionLayerProjectionView, 2>& views,
     OpenXrProjectionExtensions::AttachResult& outResult) noexcept {
-    outResult = {};
     if (!active_ || !depthActive_ || !d3d12Bridge_) {
+        outResult = {};
         DetachProjectionLayers(views);
         return false;
     }
 
     D3D12ProjectionExtensions ext{};
     if (!d3d12Bridge_->FillProjectionExtensions(frame, ext)) {
+        outResult = {};
         DetachProjectionLayers(views);
         return false;
     }

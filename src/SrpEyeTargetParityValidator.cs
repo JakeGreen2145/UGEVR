@@ -163,7 +163,7 @@ namespace Ugevr
         public static SrpEyeTargetDescriptor Describe(RenderTexture rt, IntPtr nativeTexturePtr = default(IntPtr))
         {
             // UnityEngine.Object operator == detects both C# null and destroyed native objects.
-            if (rt == null)
+            if (ReferenceEquals(rt, null) || rt == null)
                 return default(SrpEyeTargetDescriptor);
 
             int fmtCode = (int)rt.format;
@@ -194,14 +194,14 @@ namespace Ugevr
         {
             var leftDesc = Describe(left, leftNativeTexturePtr);
             var rightDesc = Describe(right, rightNativeTexturePtr);
-            var expectation = sourceCamera != null
+            var expectation = (!ReferenceEquals(sourceCamera, null) && sourceCamera != null)
                 ? new SrpEyeTargetCameraExpectation(sourceCamera.allowHDR, sourceCamera.allowMSAA, pipelineKind, requireDepthBuffer)
                 : new SrpEyeTargetCameraExpectation(false, true, pipelineKind, requireDepthBuffer);
 
-            var result = Validate(leftDesc, rightDesc, expectation);
+            var result = ValidateCore(ref leftDesc, ref rightDesc, ref expectation);
 
             // Also guard direct managed reference aliasing even when InstanceId/NativePtr are 0.
-            if (left != null && ReferenceEquals(left, right) &&
+            if (ReferenceEquals(left, right) && leftDesc.IsPresent &&
                 (result.Issues & SrpEyeTargetParityIssue.AliasedTargets) == 0)
             {
                 var issues = result.Issues | SrpEyeTargetParityIssue.AliasedTargets;
@@ -221,6 +221,14 @@ namespace Ugevr
             SrpEyeTargetDescriptor left,
             SrpEyeTargetDescriptor right,
             SrpEyeTargetCameraExpectation camera)
+        {
+            return ValidateCore(ref left, ref right, ref camera);
+        }
+
+        SrpEyeTargetParityResult ValidateCore(
+            ref SrpEyeTargetDescriptor left,
+            ref SrpEyeTargetDescriptor right,
+            ref SrpEyeTargetCameraExpectation camera)
         {
             SrpEyeTargetParityIssue issues = SrpEyeTargetParityIssue.None;
 
