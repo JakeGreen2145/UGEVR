@@ -215,6 +215,51 @@ private:
     ULONG refs_ = 1;
 };
 
+class CountingForwardingQueue final : public ID3D12CommandQueue {
+public:
+    explicit CountingForwardingQueue(ID3D12CommandQueue* inner) : inner_(inner) {}
+    int executeCalls = 0;
+    int waitCalls = 0;
+    int signalCalls = 0;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override { return inner_->QueryInterface(riid, ppv); }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+    ULONG STDMETHODCALLTYPE Release() override { return --refs_; }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID g, UINT* s, void* d) override { return inner_->GetPrivateData(g, s, d); }
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID g, UINT s, const void* d) override { return inner_->SetPrivateData(g, s, d); }
+    HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID g, const IUnknown* d) override { return inner_->SetPrivateDataInterface(g, d); }
+    HRESULT STDMETHODCALLTYPE SetName(LPCWSTR n) override { return inner_->SetName(n); }
+    HRESULT STDMETHODCALLTYPE GetDevice(REFIID riid, void** ppv) override { return inner_->GetDevice(riid, ppv); }
+    void STDMETHODCALLTYPE UpdateTileMappings(ID3D12Resource* a, UINT b, const D3D12_TILED_RESOURCE_COORDINATE* c, const D3D12_TILE_REGION_SIZE* d, ID3D12Heap* e, UINT f, const D3D12_TILE_RANGE_FLAGS* g, const UINT* h, const UINT* i, D3D12_TILE_MAPPING_FLAGS j) override {
+        inner_->UpdateTileMappings(a, b, c, d, e, f, g, h, i, j);
+    }
+    void STDMETHODCALLTYPE CopyTileMappings(ID3D12Resource* a, const D3D12_TILED_RESOURCE_COORDINATE* b, ID3D12Resource* c, const D3D12_TILED_RESOURCE_COORDINATE* d, const D3D12_TILE_REGION_SIZE* e, D3D12_TILE_MAPPING_FLAGS f) override {
+        inner_->CopyTileMappings(a, b, c, d, e, f);
+    }
+    void STDMETHODCALLTYPE ExecuteCommandLists(UINT n, ID3D12CommandList* const* lists) override {
+        executeCalls++;
+        inner_->ExecuteCommandLists(n, lists);
+    }
+    void STDMETHODCALLTYPE SetMarker(UINT m, const void* d, UINT s) override { inner_->SetMarker(m, d, s); }
+    void STDMETHODCALLTYPE BeginEvent(UINT m, const void* d, UINT s) override { inner_->BeginEvent(m, d, s); }
+    void STDMETHODCALLTYPE EndEvent() override { inner_->EndEvent(); }
+    HRESULT STDMETHODCALLTYPE Signal(ID3D12Fence* f, UINT64 v) override {
+        signalCalls++;
+        return inner_->Signal(f, v);
+    }
+    HRESULT STDMETHODCALLTYPE Wait(ID3D12Fence* f, UINT64 v) override {
+        waitCalls++;
+        return inner_->Wait(f, v);
+    }
+    HRESULT STDMETHODCALLTYPE GetTimestampFrequency(UINT64* f) override { return inner_->GetTimestampFrequency(f); }
+    HRESULT STDMETHODCALLTYPE GetClockCalibration(UINT64* g, UINT64* c) override { return inner_->GetClockCalibration(g, c); }
+    D3D12_COMMAND_QUEUE_DESC STDMETHODCALLTYPE GetDesc() override { return inner_->GetDesc(); }
+
+private:
+    ID3D12CommandQueue* inner_;
+    ULONG refs_ = 1;
+};
+
 } // namespace
 
 int main() {
@@ -466,8 +511,11 @@ int main() {
         SpaceWarpPoseDelta delta{};
         delta.qw = 1.0f;
         delta.frameSkip = 0u;
-        Check(bridge.PrepareFrameForSubmit(pred.frame, xr.session, queue.Get(), depthBinding, &motionBinding, &delta, prodFence.Get(), prodFenceVal),
+        CountingForwardingQueue countingQueue(queue.Get());
+        Check(bridge.PrepareFrameForSubmit(pred.frame, xr.session, &countingQueue, depthBinding, &motionBinding, &delta, prodFence.Get(), prodFenceVal),
               "PrepareFrameForSubmit succeeds with verified SpaceWarp");
+        Check(countingQueue.executeCalls == 1 && countingQueue.waitCalls == 1 && countingQueue.signalCalls == 1,
+              "Depth + SpaceWarp copies batch into a single ExecuteCommandLists, Wait, and Signal");
 
         BridgedSource src{};
         src.eyes = {queue.Get(), {leftColor.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET}, {rightColor.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET}};
@@ -480,6 +528,36 @@ int main() {
         WaitQueueIdle(device.Get(), queue.Get(), prodFence.Get(), prodFenceVal);
         Check(xrFrame.Poll() == Result::Complete, "Drain frame 4 copy");
         Check(bridge.RetireCompleted(prodFenceVal) == 0, "Frame 4 in-flight resources retired");
+
+        // 5b. Equal swapchain handle aliasing regression: motionBinding naming the same
+        //     XrSwapchain as depthBinding must be rejected BEFORE motion acquire, leaving
+        //     one depth copy/acquire/release and zero motion acquires.
+        {
+            const int depthAcqBefore = xr.depthAcquires;
+            const int depthRelBefore = xr.depthReleases;
+            const int motionAcqBefore = xr.motionAcquires;
+            const int motionRelBefore = xr.motionReleases;
+
+            OpenXrSwapchainBinding aliasedMotionBinding = motionBinding;
+            aliasedMotionBinding.swapchain = depthBinding.swapchain;
+
+            CountingForwardingQueue aliasQueue(queue.Get());
+            Check(bridge.PrepareFrameForSubmit(pred.frame, xr.session, &aliasQueue, depthBinding, &aliasedMotionBinding, &delta, prodFence.Get(), prodFenceVal),
+                  "Aliased motion swapchain falls back cleanly to depth-only");
+            Check(aliasQueue.executeCalls == 1, "Aliased motion swapchain executes a single depth copy");
+            Check(xr.depthAcquires == depthAcqBefore + 1 && xr.depthReleases == depthRelBefore + 1,
+                  "Aliased motion swapchain performs exactly one depth acquire and release");
+            Check(xr.motionAcquires == motionAcqBefore && xr.motionReleases == motionRelBefore,
+                  "Aliased motion swapchain performs zero motion acquires/releases");
+
+            D3D12ProjectionExtensions aliasExt{};
+            Check(bridge.FillProjectionExtensions(pred.frame, aliasExt), "FillProjectionExtensions succeeds for aliased fallback");
+            Check(aliasExt.enableDepthLayer && !aliasExt.enableSpaceWarp,
+                  "Aliased motion swapchain attaches depth only and omits SpaceWarp");
+
+            WaitQueueIdle(device.Get(), queue.Get(), prodFence.Get(), prodFenceVal);
+            Check(bridge.RetireCompleted(prodFenceVal) == 0, "Aliased fallback resources retired cleanly");
+        }
     }
 
     // 6. Fence Signal() failure quarantines both allocator and retained source/dest resources.
