@@ -160,6 +160,32 @@ def digest(value, length):
     return value if isinstance(value, str) and re.fullmatch(f"[0-9a-f]{{{length}}}", value) else None
 
 
+def deployed_components(root, run, report):
+    worker = mapping(report.get("worker"))
+    if "deployedComponents" not in worker:
+        return None
+    recorded = mapping(worker["deployedComponents"])
+    receipt = mapping(yaml.safe_load(read_local(root, root / run / "session" / "receipt.yaml")))
+    manifest = digest(mapping(worker.get("package")).get("manifestSha256"), 64)
+    hashes = {key: digest(recorded.get(key), 64)
+              for key in ("playerSha256", "injectorSha256", "renderBridgeSha256")}
+    if (worker.get("livePayloadVerified") is not True or manifest is None
+            or recorded.get("manifestSha256") != manifest or None in hashes.values()
+            or hashes["playerSha256"] != receipt.get("executable_sha256")
+            or PureWindowsPath(receipt["executable"]).name != report["scenario"] + ".exe"
+            or not isinstance(receipt.get("run_id"), str) or not receipt["run_id"]
+            or receipt["run_id"] != recorded.get("runId")
+            or any(type(recorded.get(key)) is not int or recorded[key] <= 0
+                   or str(recorded[key]) != str(receipt.get(field))
+                   for key, field in (("processId", "process_id"),
+                                      ("processStartUtcTicks", "process_start_utc_ticks")))):
+        raise ValueError("Inconsistent deployment and session component evidence")
+    version = receipt.get("unity_version")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,3}\.[0-9]{1,4}[abfp][0-9]{1,4}", version):
+        version = None
+    return dict(evidence="verified_deployment_files", unityVersion=version, **hashes)
+
+
 def summary(report, section):
     worker = mapping(report.get("worker"))
     if worker.get("scenario", report["scenario"]) != report["scenario"]:
@@ -195,7 +221,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def prepare(report, selected, *, timeline=None, configuration=None, retained=None, render=None):
+def prepare(report, selected, *, timeline=None, configuration=None, retained=None, render=None, components=None):
     if not selected or not set(selected) <= set(SELECTABLE):
         raise ValueError("Select one or more known sections")
     documents = {}
@@ -203,7 +229,7 @@ def prepare(report, selected, *, timeline=None, configuration=None, retained=Non
     if "outcome" in selected:
         disclosure.append("Game name, test and cleanup outcomes")
     if "build" in selected:
-        disclosure.append("Source revision, dirty flag and package fingerprints")
+        disclosure.append("Source revision, dirty flag, package and deployed component fingerprints, reported Unity version")
     if "timing" in selected:
         disclosure.append("Performance samples may identify a hardware configuration")
     if "timeline" in selected:
@@ -229,6 +255,8 @@ def prepare(report, selected, *, timeline=None, configuration=None, retained=Non
     for section in SELECTABLE:
         if section in selected:
             documents[section + ".yaml"] = collected[section] if section in collected else summary(report, section)
+    if "build" in selected:
+        documents["build.yaml"]["deployedComponents"] = components
     files = {name: encode(value) for name, value in documents.items()}
     excluded = "Local paths, run IDs, raw reports, error text, logs, saves, images and dumps"
     if {RETAINED_SECTION, RENDER_SECTION}.intersection(selected):
@@ -255,6 +283,8 @@ def main(argv=None):
     try:
         report = load_report(EVIDENCE, args.run)
         collected = {}
+        if "build" in args.select:
+            collected["components"] = deployed_components(EVIDENCE, args.run, report)
         if RENDER_SECTION in args.select:
             if __package__:
                 from .render_evidence import render_summary

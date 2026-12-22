@@ -262,6 +262,11 @@ class Smoke:
         require(Path(record["executable"]) == self.root/(self.game+".exe"), "Unexpected game executable")
         check_deployed_files(self.root, payload)
         self.details["livePayloadVerified"] = True
+        self.details["deployedComponents"] = dict(
+            runId=record["run_id"], processId=self.pid, processStartUtcTicks=int(record["process_start_utc_ticks"]),
+            manifestSha256=self.details["package"]["manifestSha256"],
+            playerSha256=components[self.game + ".exe"], injectorSha256=payload[ADAPTER],
+            renderBridgeSha256=payload["UnityVRRenderBridge.dll"])
         options = {name: getattr(self, name) for name in STANDARD_SWITCHES}
         if self.hmd_profile:
             options["hmdProfile"] = self.hmd_profile

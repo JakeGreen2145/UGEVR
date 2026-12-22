@@ -87,6 +87,7 @@ class SupportBundleTests(unittest.TestCase):
         self.assertIn("fingerprints", str(preview["manifest"]["privacy"]))
         self.assertNotIn("Firewatch", str(preview))
         self.assertIsNone(preview["contents"]["build.yaml"]["sourceRevision"])
+        self.assertIsNone(preview["contents"]["build.yaml"]["deployedComponents"])
         with self.assertRaises(SystemExit):
             self.cli(*args, "outcome", "--approve", preview["sha256"])
         self.report["worker"]["package"]["archiveSha256"] = "b"*64
@@ -94,6 +95,59 @@ class SupportBundleTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.cli(*args, "--approve", preview["sha256"])
         self.assertEqual(list(self.root.glob("*.zip")), [])
+
+    def test_failed_session_exports_only_bound_deployed_component_fields(self):
+        folder = self.path.parent / "session"
+        folder.mkdir()
+        receipt_path = folder / "receipt.yaml"
+        receipt = dict(run_id="synthetic-private-run", process_id="7654321",
+                       process_start_utc_ticks="638000000000000000",
+                       executable=r"X:\SECRET\Firewatch.exe", executable_sha256="1"*64,
+                       unity_version="2019.4.31f1", last_error="SECRET")
+        receipt_path.write_text(json.dumps(receipt))
+        (folder / "injector-status.yaml").write_text("SECRET")
+        worker = self.report["worker"]
+        worker["package"]["manifestSha256"] = "2"*64
+        worker["livePayloadVerified"] = True
+        components = dict(runId=receipt["run_id"], processId=int(receipt["process_id"]),
+                          processStartUtcTicks=int(receipt["process_start_utc_ticks"]),
+                          manifestSha256="2"*64, playerSha256="1"*64,
+                          injectorSha256="3"*64, renderBridgeSha256="4"*64, privatePath="SECRET")
+        worker["deployedComponents"] = components
+        self.path.write_text(json.dumps(self.report))
+        args = [self.run, "--select", "build"]
+        preview = yaml.safe_load(self.cli(*args))
+        expected = dict(evidence="verified_deployment_files", unityVersion="2019.4.31f1",
+                        playerSha256="1"*64, injectorSha256="3"*64, renderBridgeSha256="4"*64)
+        self.assertEqual(preview["contents"]["build.yaml"]["deployedComponents"], expected)
+        approved = [*args, "--approve", preview["sha256"]]
+        for key, bad in (("run_id", "different-run"), ("process_id", "7654322"),
+                         ("process_start_utc_ticks", "638000000000000001"),
+                         ("executable_sha256", "5"*64)):
+            receipt_path.write_text(json.dumps(dict(receipt, **{key: bad})))
+            with self.assertRaises(SystemExit):
+                self.cli(*approved)
+        receipt_path.write_text(json.dumps(dict(receipt, unity_version="SECRET")))
+        changed = yaml.safe_load(self.cli(*args))
+        self.assertIsNone(changed["contents"]["build.yaml"]["deployedComponents"]["unityVersion"])
+        with self.assertRaises(SystemExit):
+            self.cli(*approved)
+        receipt_path.write_text(json.dumps(receipt))
+        for changed_hash in ("SECRET", "6"*64):
+            components["injectorSha256"] = changed_hash
+            self.path.write_text(json.dumps(self.report))
+            with self.assertRaises(SystemExit):
+                self.cli(*approved)
+        components["injectorSha256"] = "3"*64
+        self.path.write_text(json.dumps(self.report))
+        archive_path = self.root / self.cli(*approved)
+        with zipfile.ZipFile(archive_path) as archive:
+            self.assertEqual(archive.namelist(), ["manifest.yaml", "build.yaml"])
+            for name in archive.namelist():
+                page = archive.read(name)
+                for private in ("SECRET", receipt["run_id"], receipt["process_id"],
+                                receipt["process_start_utc_ticks"]):
+                    self.assertNotIn(private.encode(), page)
 
     def test_missing_timing_and_failed_collection(self):
         del self.report["worker"]["metrics"]
