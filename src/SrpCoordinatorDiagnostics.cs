@@ -36,6 +36,8 @@ namespace Ugevr
         public readonly SrpEyeTargetParityIssue LastEyeTargetParityStatus;
         public readonly long OverlayCamerasObserved;
         public readonly long CameraStackOverflows;
+        public readonly long DynamicResolutionScopesApplied;
+        public readonly long DynamicResolutionRollbackFailures;
         public readonly long RollbackCount;
         public readonly long FaultCount;
         public readonly long DispatchEventCount;
@@ -73,7 +75,9 @@ namespace Ugevr
             long eyeTargetParityFailures = 0,
             SrpEyeTargetParityIssue lastEyeTargetParityStatus = SrpEyeTargetParityIssue.None,
             long overlayCamerasObserved = 0,
-            long cameraStackOverflows = 0)
+            long cameraStackOverflows = 0,
+            long dynamicResolutionScopesApplied = 0,
+            long dynamicResolutionRollbackFailures = 0)
         {
             PipelineKind = pipelineKind;
             Active = active;
@@ -103,6 +107,8 @@ namespace Ugevr
             LastEyeTargetParityStatus = lastEyeTargetParityStatus;
             OverlayCamerasObserved = overlayCamerasObserved;
             CameraStackOverflows = cameraStackOverflows;
+            DynamicResolutionScopesApplied = dynamicResolutionScopesApplied;
+            DynamicResolutionRollbackFailures = dynamicResolutionRollbackFailures;
             RollbackCount = rollbackCount;
             FaultCount = faultCount;
             DispatchEventCount = dispatchEventCount;
@@ -142,6 +148,8 @@ namespace Ugevr
             sb.Append(" lastEyeTargetParity=").Append(d.LastEyeTargetParityStatus);
             sb.Append(" overlaysObserved=").Append(d.OverlayCamerasObserved.ToString(CultureInfo.InvariantCulture));
             sb.Append(" cameraStackOverflows=").Append(d.CameraStackOverflows.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" dynResScopesApplied=").Append(d.DynamicResolutionScopesApplied.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" dynResRollbackFailures=").Append(d.DynamicResolutionRollbackFailures.ToString(CultureInfo.InvariantCulture));
             sb.Append(" rollbacks=").Append(d.RollbackCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" faults=").Append(d.FaultCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" events=").Append(d.DispatchEventCount.ToString(CultureInfo.InvariantCulture));
