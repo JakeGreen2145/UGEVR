@@ -21,49 +21,94 @@ inline char ToLowerAscii(char c) noexcept {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c | 0x20) : c;
 }
 
-bool ContainsCaseInsensitive(const char* haystack, const char* needle) noexcept {
-    if (!haystack || !needle || haystack[0] == '\0' || needle[0] == '\0') return false;
-    const size_t nLen = std::strlen(needle);
-    for (const char* p = haystack; *p != '\0'; ++p) {
-        size_t i = 0u;
-        while (i < nLen && p[i] != '\0' &&
-               ToLowerAscii(p[i]) == ToLowerAscii(needle[i])) {
-            ++i;
+struct NameHint {
+    const char* text;
+    size_t len;
+};
+
+template <size_t N>
+constexpr NameHint MakeHint(const char (&lit)[N]) noexcept {
+    return NameHint{lit, N - 1u};
+}
+
+size_t ToLowerAscii64(const char* src, char (&dst)[64]) noexcept {
+    if (!src) {
+        dst[0] = '\0';
+        return 0u;
+    }
+    size_t len = 0u;
+    while (len < 63u && src[len] != '\0') {
+        dst[len] = ToLowerAscii(src[len]);
+        ++len;
+    }
+    dst[len] = '\0';
+    return len;
+}
+
+bool ContainsLower(const char* lower, size_t lowerLen, const NameHint& hint) noexcept {
+    if (hint.len == 0u || lowerLen < hint.len) return false;
+    const size_t lastStart = lowerLen - hint.len;
+    const char first = hint.text[0];
+    for (size_t i = 0u; i <= lastStart; ++i) {
+        if (lower[i] == first && std::memcmp(lower + i, hint.text, hint.len) == 0) {
+            return true;
         }
-        if (i == nLen) return true;
     }
     return false;
 }
 
-bool HasNegativeCameraNameHint(const char* name) noexcept {
-    static constexpr const char* kHints[] = {
-        "ui", "hud", "minimap", "preview", "portrait",
-        "inventory", "overlay", "viewmodel", "weapon", "fpsarms"
+bool HasNegativeCameraNameHintLower(const char* lower, size_t lowerLen) noexcept {
+    static constexpr NameHint kHints[] = {
+        MakeHint("ui"), MakeHint("hud"), MakeHint("minimap"), MakeHint("preview"), MakeHint("portrait"),
+        MakeHint("inventory"), MakeHint("overlay"), MakeHint("viewmodel"), MakeHint("weapon"), MakeHint("fpsarms")
     };
-    for (const char* hint : kHints) {
-        if (ContainsCaseInsensitive(name, hint)) return true;
+    for (const auto& hint : kHints) {
+        if (ContainsLower(lower, lowerLen, hint)) return true;
     }
     return false;
 }
 
 bool HasViewmodelNameHint(const char* name) noexcept {
-    static constexpr const char* kHints[] = {
-        "viewmodel", "weapon", "fpsarms", "hands", "overlay"
+    char lower[64];
+    const size_t lowerLen = ToLowerAscii64(name, lower);
+    if (lowerLen == 0u) return false;
+    static constexpr NameHint kHints[] = {
+        MakeHint("viewmodel"), MakeHint("weapon"), MakeHint("fpsarms"), MakeHint("hands"), MakeHint("overlay")
     };
-    for (const char* hint : kHints) {
-        if (ContainsCaseInsensitive(name, hint)) return true;
+    for (const auto& hint : kHints) {
+        if (ContainsLower(lower, lowerLen, hint)) return true;
     }
     return false;
 }
 
-bool HasPositiveWorldNameHint(const char* name) noexcept {
-    static constexpr const char* kHints[] = {
-        "main", "player", "world", "gameplay", "scene"
+bool HasPositiveWorldNameHintLower(const char* lower, size_t lowerLen) noexcept {
+    static constexpr NameHint kHints[] = {
+        MakeHint("main"), MakeHint("player"), MakeHint("world"), MakeHint("gameplay"), MakeHint("scene")
     };
-    for (const char* hint : kHints) {
-        if (ContainsCaseInsensitive(name, hint)) return true;
+    for (const auto& hint : kHints) {
+        if (ContainsLower(lower, lowerLen, hint)) return true;
     }
     return false;
+}
+
+bool SafeReadArrayElements(
+    const Il2CppArray* array,
+    size_t dataOffset,
+    uint32_t count,
+    Il2CppObject** outElems) noexcept {
+    if (!array || !outElems) return false;
+    if (count == 0u) return true;
+    __try {
+        const uint8_t* addr = reinterpret_cast<const uint8_t*>(array) + dataOffset;
+        std::memcpy(outElems, addr, static_cast<size_t>(count) * sizeof(void*));
+        return true;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
+                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
+                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
+                    ? EXCEPTION_EXECUTE_HANDLER
+                    : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
 }
 
 bool SafeReadArrayElement(
@@ -268,12 +313,22 @@ bool Il2CppCameraDiscovery::SupportsMultiCameraEnumeration() const noexcept {
            HasCapability(api_->Capabilities(), Il2CppRuntimeCapabilities::GcHandles);
 }
 
-bool Il2CppCameraDiscovery::EnsureScratchArray(uint32_t requiredCount) noexcept {
+bool Il2CppCameraDiscovery::EnsureScratchArray(
+    uint32_t requiredCount,
+    Il2CppArray** outArray,
+    uint32_t* outSafeCap) noexcept {
+    if (outArray) *outArray = nullptr;
+    if (outSafeCap) *outSafeCap = 0u;
     if (requiredCount == 0u || requiredCount > kMaxCameras) return false;
     if (scratchHandle_.IsValid() && scratchCapacity_ >= requiredCount) {
         auto* existing = reinterpret_cast<Il2CppArray*>(scratchHandle_.Target());
-        if (existing && arrayLength_(existing) >= requiredCount) {
-            return true;
+        if (existing) {
+            const uint32_t existingLen = arrayLength_(existing);
+            if (existingLen >= requiredCount) {
+                if (outArray) *outArray = existing;
+                if (outSafeCap) *outSafeCap = std::min<uint32_t>(existingLen, scratchCapacity_);
+                return true;
+            }
         }
     }
 
@@ -281,7 +336,8 @@ bool Il2CppCameraDiscovery::EnsureScratchArray(uint32_t requiredCount) noexcept 
         kMaxCameras,
         std::max<uint32_t>(requiredCount, 8u));
     Il2CppArray* arr = arrayNew_(cameraClass_, static_cast<uintptr_t>(allocSize));
-    if (!arr || arrayLength_(arr) < requiredCount) {
+    const uint32_t arrLen = arr ? arrayLength_(arr) : 0u;
+    if (!arr || arrLen < requiredCount) {
         return false;
     }
 
@@ -296,6 +352,13 @@ bool Il2CppCameraDiscovery::EnsureScratchArray(uint32_t requiredCount) noexcept 
     scratchHandle_ = std::move(newHandle);
     scratchCapacity_ = allocSize;
     ++scratchAllocations_;
+    auto* liveArr = reinterpret_cast<Il2CppArray*>(scratchHandle_.Target());
+    const uint32_t liveLen = liveArr ? arrayLength_(liveArr) : 0u;
+    if (!liveArr || liveLen < requiredCount) {
+        return false;
+    }
+    if (outArray) *outArray = liveArr;
+    if (outSafeCap) *outSafeCap = std::min<uint32_t>(liveLen, allocSize);
     return true;
 }
 
@@ -360,8 +423,12 @@ int32_t Il2CppCameraDiscovery::ScoreCandidate(const Il2CppCameraInfo& info) noex
         score -= 150; // Depth-only or Nothing clear => likely overlay / viewmodel
     }
     if (info.farClip >= 50.0f) score += 100;
-    if (HasNegativeCameraNameHint(info.name)) score -= 300;
-    if (HasPositiveWorldNameHint(info.name)) score += 100;
+    if (info.name[0] != '\0') {
+        char lower[64];
+        const size_t lowerLen = ToLowerAscii64(info.name, lower);
+        if (HasNegativeCameraNameHintLower(lower, lowerLen)) score -= 300;
+        if (HasPositiveWorldNameHintLower(lower, lowerLen)) score += 100;
+    }
     return score;
 }
 
@@ -457,13 +524,11 @@ Il2CppRuntimeStatus Il2CppCameraDiscovery::Discover(Il2CppCameraDiscoverySnapsho
             outSnapshot.reportedCameraCount = count;
 
             if (count > 0u) {
-                if (!EnsureScratchArray(count)) {
+                Il2CppArray* scratchArray = nullptr;
+                uint32_t safeCap = 0u;
+                if (!EnsureScratchArray(count, &scratchArray, &safeCap)) {
                     return Il2CppRuntimeStatus::BufferTooSmall;
                 }
-                auto* scratchArray = reinterpret_cast<Il2CppArray*>(scratchHandle_.Target());
-                const uint32_t safeCap = scratchArray
-                    ? std::min<uint32_t>(arrayLength_(scratchArray), scratchCapacity_)
-                    : 0u;
                 if (!scratchArray || safeCap < count || !SafeZeroArrayElements(scratchArray, arrayDataOffset_, safeCap)) {
                     return Il2CppRuntimeStatus::ReadFault;
                 }
@@ -476,9 +541,18 @@ Il2CppRuntimeStatus Il2CppCameraDiscovery::Discover(Il2CppCameraDiscoverySnapsho
                 if (outSnapshot.cameras.capacity() < written) {
                     outSnapshot.cameras.reserve(written);
                 }
+
+                Il2CppObject* rawCameras[kMaxCameras]{};
+                const bool batchReadOk = SafeReadArrayElements(scratchArray, arrayDataOffset_, written, rawCameras);
                 for (uint32_t i = 0u; i < written; ++i) {
                     Il2CppObject* camObj = nullptr;
-                    if (!SafeReadArrayElement(scratchArray, arrayDataOffset_, i, &camObj) || !camObj) {
+                    if (batchReadOk) {
+                        camObj = rawCameras[i];
+                    } else if (!SafeReadArrayElement(scratchArray, arrayDataOffset_, i, &camObj)) {
+                        ++outSnapshot.skippedInvalidCount;
+                        continue;
+                    }
+                    if (!camObj) {
                         ++outSnapshot.skippedInvalidCount;
                         continue;
                     }
@@ -489,9 +563,8 @@ Il2CppRuntimeStatus Il2CppCameraDiscovery::Discover(Il2CppCameraDiscoverySnapsho
                         continue;
                     }
 
-                    Il2CppCameraInfo info{};
-                    InspectCameraHandle(camObj, nativePtr, mainCameraRaw, info);
-                    outSnapshot.cameras.push_back(info);
+                    outSnapshot.cameras.emplace_back();
+                    InspectCameraHandle(camObj, nativePtr, mainCameraRaw, outSnapshot.cameras.back());
                 }
             }
         } else if (SupportsMainCameraFallback()) {
@@ -499,16 +572,14 @@ Il2CppRuntimeStatus Il2CppCameraDiscovery::Discover(Il2CppCameraDiscoverySnapsho
             if (mainCameraRaw) {
                 outSnapshot.reportedCameraCount = 1u;
                 if (abiMode_ == Il2CppCameraAbiMode::Marshalled6000) {
-                    Il2CppCameraInfo info{};
-                    InspectCameraHandle(nullptr, mainCameraRaw, mainCameraRaw, info);
-                    outSnapshot.cameras.push_back(info);
+                    outSnapshot.cameras.emplace_back();
+                    InspectCameraHandle(nullptr, mainCameraRaw, mainCameraRaw, outSnapshot.cameras.back());
                 } else {
                     auto* camObj = reinterpret_cast<Il2CppObject*>(mainCameraRaw);
                     void* nativePtr = nullptr;
                     if (ValidateManagedCamera(camObj, &nativePtr)) {
-                        Il2CppCameraInfo info{};
-                        InspectCameraHandle(camObj, nativePtr, mainCameraRaw, info);
-                        outSnapshot.cameras.push_back(info);
+                        outSnapshot.cameras.emplace_back();
+                        InspectCameraHandle(camObj, nativePtr, mainCameraRaw, outSnapshot.cameras.back());
                     } else {
                         ++outSnapshot.skippedInvalidCount;
                     }
