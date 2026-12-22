@@ -238,6 +238,7 @@ public partial class Injector
         if (nativeInputHost != null)
         {
             terminalPointerRayState = default(NativeInputPointerRayState);
+            ResolveControllerProfile("openxr", null);
             AttachComfortController("openxr");
             AttachWeaponMountController("openxr");
             AttachHeightCalibrator("openxr");

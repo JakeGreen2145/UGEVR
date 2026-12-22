@@ -265,6 +265,8 @@ public partial class Injector : BaseUnityPlugin
     SrpCoordinatorRuntimeHost srpCoordinator;
     NativeInputRuntimeHost nativeInputHost;
     NativeInputPointerRayState terminalPointerRayState;
+    NativeInputControllerBindingsProfile controllerProfileCatalog;
+    NativeInputControllerProfileState controllerProfileState;
     OpenVrSixDofPoseAdapter openVrSixDofAdapter;
     D3D12FoveatedVrsRuntimeHost openVrVrsHost;
     ulong submittedPairs;
@@ -355,6 +357,7 @@ public partial class Injector : BaseUnityPlugin
             msg => Logger.LogWarning(msg));
         nativeInputHost.Start();
         terminalPointerRayState = default(NativeInputPointerRayState);
+        ResolveControllerProfile("openvr", system != null ? NativeInputControllerProfileWiring.TryReadOpenVrControllerType(system) : null);
         AttachComfortController("openvr");
         if (system != null)
         {
@@ -365,6 +368,42 @@ public partial class Injector : BaseUnityPlugin
     }
 
     internal Transform WeaponMountTarget { get; set; }
+    internal string ControllerProfilePath { get; set; }
+
+    internal bool ControllerProfilesEnabled
+    {
+        get { return nativeInputHost != null && nativeInputHost.Active && controllerProfileState.Enabled; }
+    }
+
+    internal NativeInputControllerFamily ActiveControllerProfileFamily
+    {
+        get { return ControllerProfilesEnabled ? controllerProfileState.ActiveFamily : NativeInputControllerFamily.Unknown; }
+    }
+
+    void ResolveControllerProfile(string route, string detectedProfilePath)
+    {
+        if (nativeInputHost == null || !nativeInputHost.Active) return;
+        if (!NativeInputControllerBindingsProfile.IsEnvOptInEnabled()) return;
+        string effectivePath = !string.IsNullOrEmpty(ControllerProfilePath)
+            ? ControllerProfilePath
+            : detectedProfilePath;
+        if (NativeInputControllerProfileWiring.TryResolveAndBind(
+                ref controllerProfileState,
+                ref controllerProfileCatalog,
+                true,
+                route,
+                effectivePath,
+                msg => Logger.LogInfo(msg),
+                msg => Logger.LogWarning(msg)) &&
+            nativeInputHost.ComfortController != null)
+        {
+            nativeInputHost.ComfortController.UpdateConfig(
+                NativeInputControllerProfileWiring.ResolveComfortConfig(
+                    ref controllerProfileState,
+                    controllerProfileCatalog,
+                    NativeInputTurnMode.Snap));
+        }
+    }
 
     internal bool TryRecenterPlayspace()
     {
@@ -405,10 +444,15 @@ public partial class Injector : BaseUnityPlugin
     {
         if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.PointerRayRouter != null) return;
         if (!NativeInputPointerRayRouter.IsEnvOptInEnabled()) return;
+        var ptrCfg = NativeInputControllerProfileWiring.ResolvePointerRayConfig(
+            ref controllerProfileState,
+            controllerProfileCatalog,
+            NativeInputMountHand.Right);
         if (NativeInputPointerRayWiring.TryAttachPointerRayRouter(
                 nativeInputHost,
                 true,
                 route,
+                ptrCfg,
                 msg => Logger.LogInfo(msg),
                 msg => Logger.LogWarning(msg)))
         {
@@ -420,10 +464,15 @@ public partial class Injector : BaseUnityPlugin
     {
         if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.ComfortController != null) return;
         if (!NativeInputLocomotionComfortController.IsEnvOptInEnabled()) return;
+        var comfortCfg = NativeInputControllerProfileWiring.ResolveComfortConfig(
+            ref controllerProfileState,
+            controllerProfileCatalog,
+            NativeInputTurnMode.Snap);
         NativeInputComfortWiring.TryAttachComfortController(
             nativeInputHost,
             true,
             route,
+            comfortCfg,
             msg => Logger.LogInfo(msg),
             msg => Logger.LogWarning(msg));
     }
@@ -432,11 +481,15 @@ public partial class Injector : BaseUnityPlugin
     {
         if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.WeaponMountController != null) return;
         if (!NativeInputWeaponMountController.IsEnvOptInEnabled()) return;
+        var mountCfg = NativeInputControllerProfileWiring.ResolveWeaponMountConfig(
+            ref controllerProfileState,
+            controllerProfileCatalog,
+            NativeInputMountHand.Right);
         NativeInputWeaponMountWiring.TryAttachWeaponMount(
             nativeInputHost,
             true,
             route,
-            NativeInputWeaponMountConfig.DefaultRightHand(),
+            mountCfg,
             WeaponMountTarget,
             msg => Logger.LogInfo(msg),
             msg => Logger.LogWarning(msg));
@@ -514,6 +567,10 @@ public partial class Injector : BaseUnityPlugin
                 ref terminalPointerRayState,
                 reason,
                 msg => Logger.LogWarning(msg));
+        }
+        if (nativeInputHost == null || !nativeInputHost.Active)
+        {
+            NativeInputControllerProfileWiring.Reset(ref controllerProfileState, ref controllerProfileCatalog);
         }
     }
 
@@ -1133,6 +1190,7 @@ public partial class Injector : BaseUnityPlugin
             runtimeReady=true;
             AttachOpenVrHapticsRouter(system);
             AttachOpenVrSixDofProvider(system);
+            ResolveControllerProfile("openvr", NativeInputControllerProfileWiring.TryReadOpenVrControllerType(system));
             AttachWeaponMountController("openvr");
             AttachHeightCalibrator("openvr");
             AttachPointerRayRouter("openvr");
