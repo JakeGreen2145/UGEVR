@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using UnityEngine;
 using Ugevr;
 
 static class SrpStereoDiagnosticTelemetryExporterChecks
@@ -186,5 +187,183 @@ static class SrpStereoDiagnosticTelemetryExporterChecks
                   reentrantExp.ReadStats().TotalEmitted == 1,
                 "Reentrant Flush() and Record() from inside sink callback do not recurse and preserve clean state");
         }
+
+        // 10. SrpCoordinatorRuntimeHost integration: strictly opt-in UGEVR_SRP_TELEMETRY=1,
+        //     0 B disabled + 0 B across 1,000 unchanged steady-state pairs, transition emission,
+        //     TripFault()/Dispose() flush, sink exception isolation, and reentrant Dispose() from sink.
+        var hostDefaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
+        check(hostDefaultCfg.Enabled && !hostDefaultCfg.EnableDiagnosticTelemetry,
+            "EnableDiagnosticTelemetry defaults to false when UGEVR_SRP_TELEMETRY is unset");
+
+        var hostEnvOnCfg = SrpCoordinatorConfig.Resolve(
+            true, false, false, false,
+            k => k == SrpCoordinatorConfig.EnvEnableTelemetry ? "1" : null);
+        check(hostEnvOnCfg.Enabled && hostEnvOnCfg.EnableDiagnosticTelemetry,
+            "UGEVR_SRP_TELEMETRY=1 enables EnableDiagnosticTelemetry on SrpCoordinatorConfig");
+
+        var hostDisabledCoordCfg = SrpCoordinatorConfig.Resolve(
+            false, false, false, false,
+            k => k == SrpCoordinatorConfig.EnvEnableTelemetry ? "1" : null);
+        check(!hostDisabledCoordCfg.Enabled && !hostDisabledCoordCfg.EnableDiagnosticTelemetry,
+            "EnableDiagnosticTelemetry stays false when coordinator is disabled");
+
+        using (var unityHostOff = SrpCoordinatorRuntimeHost.CreateForUnity(hostDefaultCfg))
+        {
+            check(unityHostOff != null && unityHostOff.TelemetryExporter == null,
+                "CreateForUnity leaves TelemetryExporter null when EnableDiagnosticTelemetry=false");
+        }
+        using (var unityHostOn = SrpCoordinatorRuntimeHost.CreateForUnity(hostEnvOnCfg))
+        {
+            check(unityHostOn != null && unityHostOn.TelemetryExporter != null,
+                "CreateForUnity wires TelemetryExporter when EnableDiagnosticTelemetry=true");
+        }
+
+        var prevPipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+        try
+        {
+            var targets = new SrpBindingTargets
+            {
+                GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
+                CameraType = typeof(Camera)
+            };
+            var leftPose = new RigidPose(new Position(-0.032, 1.6, 0), Orientation.Identity);
+            var rightPose = new RigidPose(new Position(+0.032, 1.6, 0), Orientation.Identity);
+            var leftF = EyeProjection.FromOpenVrRaw(-1.05, 0.88, -0.95, 0.98, 0.05, 250.0);
+            var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
+            var cam = new Camera { enabled = true };
+
+            // 10a. Disabled-by-default host: 0 B steady-state, TelemetryExporter == null
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
+            using (var hostOff = SrpCoordinatorRuntimeHost.CreateForTargets(hostDefaultCfg, targets))
+            {
+                using (var p0 = hostOff.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false)) { }
+                long beforeOff = GC.GetAllocatedBytesForCurrentThread();
+                for (int f = 2; f < 202; ++f)
+                {
+                    using (var p = hostOff.BeginPair(f, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                    {
+                        if (!p.Active || hostOff.TelemetryExporter != null)
+                            throw new InvalidOperationException("Disabled telemetry host must stay null");
+                    }
+                }
+                long afterOff = GC.GetAllocatedBytesForCurrentThread();
+                check(afterOff == beforeOff,
+                    "Disabled telemetry host allocates 0 B across 200 pairs, got " + (afterOff - beforeOff));
+            }
+
+            // 10b. Enabled host: initial EndPair emission, 0 B across 1,000 unchanged steady-state pairs,
+            //      pipeline-swap transition emission, and Dispose() flush.
+            var hostLines = new List<string>();
+            var injectedExporter = new SrpStereoDiagnosticTelemetryExporter(
+                new SrpTelemetryExporterConfig(true, ringCapacity: 16),
+                line => hostLines.Add(line));
+
+            using (var hostOn = SrpCoordinatorRuntimeHost.CreateForTargets(
+                hostEnvOnCfg, targets, telemetryExporter: injectedExporter))
+            {
+                using (var p1 = hostOn.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false)) { }
+                check(hostLines.Count == 1 &&
+                      hostLines[0].IndexOf("SRP_TELEMETRY seq=1 reason=InitialSnapshot", StringComparison.Ordinal) == 0,
+                    "Host EndPair emits InitialSnapshot telemetry line");
+
+                long beforeSteady = GC.GetAllocatedBytesForCurrentThread();
+                for (int f = 2; f < 1002; ++f)
+                {
+                    using (var p = hostOn.BeginPair(f, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                    {
+                        if (!p.Active) throw new InvalidOperationException("Expected active pair in 0-alloc loop");
+                    }
+                }
+                long afterSteady = GC.GetAllocatedBytesForCurrentThread();
+                check(afterSteady == beforeSteady && hostLines.Count == 1,
+                    "Host allocates 0 B across 1,000 unchanged steady-state pairs (got " + (afterSteady - beforeSteady) + ") with 0 extra emissions");
+
+                // Pipeline swap triggers PipelineChanged transition on EndPair
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockHDRenderPipelineAsset();
+                using (var pSwap = hostOn.BeginPair(1002, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false)) { }
+                check(hostLines.Count == 2 &&
+                      hostLines[1].IndexOf("PipelineChanged", StringComparison.Ordinal) >= 0 &&
+                      hostLines[1].IndexOf("pipeline=HighDefinition", StringComparison.Ordinal) >= 0,
+                    "Pipeline swap emits PipelineChanged telemetry line on EndPair");
+            }
+            // Host Dispose() flushes exporter
+            check(hostLines.Count == 3 &&
+                  hostLines[2].IndexOf("ExplicitFlush", StringComparison.Ordinal) >= 0,
+                "Host Dispose() flushes telemetry exporter with ExplicitFlush");
+            injectedExporter.Dispose();
+
+            // 10c. TripFault() emits faulted telemetry + throwing sink is isolated without corrupting host
+            var faultLines = new List<string>();
+            bool throwOnFaultSink = true;
+            var faultExporter = new SrpStereoDiagnosticTelemetryExporter(
+                new SrpTelemetryExporterConfig(true, ringCapacity: 8),
+                line =>
+                {
+                    if (throwOnFaultSink)
+                    {
+                        throwOnFaultSink = false;
+                        throw new InvalidOperationException("Simulated host telemetry sink failure");
+                    }
+                    faultLines.Add(line);
+                });
+            var faultCfg = new SrpCoordinatorConfig(true, false, true, false, false, false, false, false, true);
+            var throwingConsumer = new ThrowingCullConsumer();
+            using (var faultHost = SrpCoordinatorRuntimeHost.CreateForTargets(
+                faultCfg, targets, telemetryExporter: faultExporter))
+            {
+                using (var pf = faultHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, throwingConsumer))
+                {
+                    using (var el = faultHost.BeginEye(0, cam, 1, 80f, 4, 0UL, true, false)) { el.CommitLeftEyeIfAuthorized(); }
+                    using (var er = faultHost.BeginEye(1, cam, 1, 80f, 4, 0UL, true, false)) { }
+                }
+                check(faultHost.Faulted &&
+                      faultExporter.ReadStats().SinkExceptions == 1 &&
+                      faultExporter.RingCount >= 1,
+                    "TripFault records fault telemetry and isolates throwing sink without corrupting host state");
+            }
+            check(faultLines.Count == 1 && faultLines[0].IndexOf("ExplicitFlush", StringComparison.Ordinal) >= 0,
+                "Dispose() after isolated sink throw recovers and flushes cleanly");
+            faultExporter.Dispose();
+
+            // 10d. Reentrant host.Dispose() from inside telemetry sink callback during EndPair() completes cleanly
+            SrpCoordinatorRuntimeHost reentrantHost = null;
+            int reentrantCallbacks = 0;
+            var reentrantHostExporter = new SrpStereoDiagnosticTelemetryExporter(
+                new SrpTelemetryExporterConfig(true, ringCapacity: 8),
+                _ =>
+                {
+                    ++reentrantCallbacks;
+                    if (reentrantHost != null)
+                        reentrantHost.Dispose();
+                });
+            reentrantHost = SrpCoordinatorRuntimeHost.CreateForTargets(
+                hostEnvOnCfg, targets, telemetryExporter: reentrantHostExporter);
+            try
+            {
+                using (var p = reentrantHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    check(p.Active, "Pair active before reentrant telemetry Dispose test");
+                }
+                check(!reentrantHost.Active && reentrantCallbacks == 1 && reentrantHostExporter.ReadStats().TotalEmitted == 1,
+                    "Reentrant host.Dispose() from telemetry sink during EndPair completes cleanly with zero recursion");
+            }
+            finally
+            {
+                if (reentrantHost != null) reentrantHost.Dispose();
+                reentrantHostExporter.Dispose();
+            }
+        }
+        finally
+        {
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = prevPipeline;
+        }
+    }
+
+    sealed class MockUniversalRenderPipelineAsset { }
+    sealed class MockHDRenderPipelineAsset { }
+
+    sealed class ThrowingCullConsumer : ISrpRightEyeCullConsumer
+    {
+        public bool ConsumeCullToken(ulong cullToken) => throw new InvalidOperationException("Simulated cull consumer fault");
     }
 }
