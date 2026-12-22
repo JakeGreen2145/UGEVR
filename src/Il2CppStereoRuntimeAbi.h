@@ -1,0 +1,188 @@
+#pragma once
+
+#include "Il2CppIcallBridge.h"
+
+#include <cstdint>
+
+#ifndef _M_X64
+#error Il2CppStereoRuntimeAbi requires Windows x64
+#endif
+
+#ifdef UGEVR_IL2CPP_STEREO_ABI_EXPORTS
+#define UGEVR_IL2CPP_STEREO_API extern "C" __declspec(dllexport)
+#else
+#define UGEVR_IL2CPP_STEREO_API extern "C"
+#endif
+
+constexpr uint32_t UGEVR_IL2CPP_STEREO_ABI_VERSION = 1u;
+
+enum UgevrIl2CppAbiStatus : int32_t {
+    UgevrIl2CppAbi_Ok = 0,
+    UgevrIl2CppAbi_NotInitialized = 1,
+    UgevrIl2CppAbi_AlreadyInitialized = 2,
+    UgevrIl2CppAbi_ShuttingDown = 3,
+    UgevrIl2CppAbi_WrongThread = 4,
+    UgevrIl2CppAbi_InvalidArgument = 5,
+    UgevrIl2CppAbi_InvalidValue = 6,
+    UgevrIl2CppAbi_AbiVersionMismatch = 7,
+    UgevrIl2CppAbi_StructSizeMismatch = 8,
+    UgevrIl2CppAbi_MissingCapabilities = 9,
+    UgevrIl2CppAbi_PoolError = 10,
+    UgevrIl2CppAbi_QuarantineFull = 11,
+    UgevrIl2CppAbi_LeaseCapacityReached = 12,
+    UgevrIl2CppAbi_InFlightLeaseActive = 13,
+    UgevrIl2CppAbi_NoPrimaryCamera = 14,
+    UgevrIl2CppAbi_DestroyedObject = 15,
+    UgevrIl2CppAbi_ReadFault = 16,
+    UgevrIl2CppAbi_RenderFailed = 17,
+    UgevrIl2CppAbi_RollbackFailed = 18,
+    UgevrIl2CppAbi_OutOfMemory = 19,
+    UgevrIl2CppAbi_InternalError = 20,
+};
+
+struct UgevrIl2CppInitParams {
+    uint32_t structSize;
+    uint32_t abiVersion;
+    void* gameAssemblyModule;
+    const char* unityVersionOverride;
+    const Il2CppFallbackTable* fallbacks;
+    // Optional on Unity 6000: if null, the ABI host supplies an SEH-guarded m_CachedPtr unmarshaller.
+    Il2CppUnmarshallObjectFn unmarshallObject;
+    // Required on Unity 6000 for icalls returning UnityEngine.Object* and SRP asset marshalling.
+    Il2CppMarshalObjectFn marshalObject;
+    void* marshalUser;
+    // 0 selects Il2CppCameraDiscovery::kDefaultArrayDataOffset (0x20).
+    uint64_t cameraArrayDataOffset;
+};
+
+struct UgevrIl2CppSrpInfoC {
+    uint32_t structSize;
+    uint32_t abiVersion;
+    int32_t discoveryStatus;
+    uint32_t kind;
+    uint32_t source;
+    uint32_t pipelineGeneration;
+    uint8_t changed;
+    uint8_t isLightweightLegacyUrp;
+    uint8_t isCustomSubclassOfStandardSrp;
+    uint8_t reserved;
+    uint32_t reserved2;
+    void* pipelineAssetObject;
+    void* pipelineAssetNativePtr;
+    void* pipelineInstanceObject;
+    char classNamespace[128];
+    char className[128];
+};
+
+struct UgevrIl2CppFrameDescC {
+    uint32_t structSize;
+    uint32_t abiVersion;
+    int32_t width;
+    int32_t height;
+    int32_t graphicsFormat;
+    int32_t legacyFormat;
+    int32_t depthStencilFormat;
+    int32_t depthBits;
+    int32_t antiAliasing;
+    uint8_t configureSrgb;
+    uint8_t srgb;
+    uint8_t viewMatrixRestoreMode;
+    uint8_t projectionMatrixRestoreMode;
+    uint8_t lookupRigRoot;
+    uint8_t rigRootCaseInsensitive;
+    uint8_t forceRediscover;
+    uint8_t reserved;
+    uint32_t maxRigRootAscent;
+    uint32_t reserved2;
+    void* overrideCamera;
+    const char* rigRootName;
+    Il2CppMat4 leftWorldToCameraMatrix;
+    Il2CppMat4 leftProjectionMatrix;
+    Il2CppMat4 rightWorldToCameraMatrix;
+    Il2CppMat4 rightProjectionMatrix;
+};
+
+struct UgevrIl2CppSubmissionC {
+    uint32_t structSize;
+    uint32_t abiVersion;
+    int32_t hostStatus;
+    int32_t poolStatus;
+    int32_t coordinatorStatus;
+    uint32_t textureGeneration;
+    uint64_t leaseToken;
+    uint8_t hasValidLease;
+    uint8_t leaseRetained;
+    uint8_t reallocatedTextures;
+    uint8_t leftEyeRenderAttempted;
+    uint8_t leftEyeRendered;
+    uint8_t rightEyeRenderAttempted;
+    uint8_t rightEyeRendered;
+    uint8_t restoredCleanly;
+    uint8_t cameraDestroyedMidFrame;
+    uint8_t hasRigRoot;
+    uint8_t hasRigRootPose;
+    uint8_t srgb;
+    int32_t width;
+    int32_t height;
+    int32_t graphicsFormat;
+    int32_t antiAliasing;
+    void* leftNativeTexturePtr;
+    void* rightNativeTexturePtr;
+    void* leftNativeDepthBufferPtr;
+    void* rightNativeDepthBufferPtr;
+    void* cameraObject;
+    float nearClip;
+    float farClip;
+    Il2CppVec3 rigRootPosition;
+    Il2CppQuat rigRootRotation;
+    char cameraName[64];
+    char rigRootName[64];
+};
+
+struct UgevrIl2CppDiagnosticsC {
+    uint32_t structSize;
+    uint32_t abiVersion;
+    uint32_t ownerThreadId;
+    uint32_t renderTextureAbi;
+    uint32_t srpAbi;
+    uint32_t activeLeaseCount;
+    uint32_t quarantinedPairCount;
+    uint32_t srpGeneration;
+    uint8_t initialized;
+    uint8_t shuttingDown;
+    uint8_t hasSrpDiscovery;
+    uint8_t hasOutstandingLeases;
+    uint32_t reserved;
+    uint64_t framesAttempted;
+    uint64_t framesSucceeded;
+    uint64_t framesFailed;
+    uint64_t autoReleasedFailedLeases;
+    uint64_t retainedPartialFailureLeases;
+    uint64_t rejectedWhilePairLeased;
+    uint64_t retiredLeases;
+    uint64_t rejectedWhileShuttingDown;
+    uint64_t srpTotalPolls;
+    uint64_t srpSwapCount;
+};
+
+// Version-gated, noexcept C-ABI surface for stripped-IL2CPP native stereo runtime.
+// Zero DllMain, zero static constructors, zero global hooks.
+UGEVR_IL2CPP_STEREO_API uint32_t __cdecl UgevrIl2Cpp_GetAbiVersion() noexcept;
+
+UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_Initialize(
+    const UgevrIl2CppInitParams* params) noexcept;
+
+UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_PollSrp(
+    UgevrIl2CppSrpInfoC* outInfo) noexcept;
+
+UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RenderStereoFrame(
+    const UgevrIl2CppFrameDescC* frameDesc,
+    UgevrIl2CppSubmissionC* outSubmission) noexcept;
+
+UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RetireFrameLease(
+    uint64_t leaseToken) noexcept;
+
+UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_Shutdown() noexcept;
+
+UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_ReadDiagnostics(
+    UgevrIl2CppDiagnosticsC* outDiagnostics) noexcept;
