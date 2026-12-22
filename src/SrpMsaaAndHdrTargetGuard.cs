@@ -198,6 +198,9 @@ namespace Ugevr
             public RenderPipelineKind Kind;
             public Func<object, int> GetMsaaSampleCount;
             public Func<object, bool> GetSupportsHdr;
+            public Func<object, int> GetColorBufferFormat;
+            public ulong RecognizedHdrColorBufferMask;
+            public int[] RecognizedHdrColorBufferValues;
             public bool HasMsaaBinding;
             public bool HasHdrBinding;
         }
@@ -363,7 +366,23 @@ namespace Ugevr
             try
             {
                 pipeMsaa = binding.GetMsaaSampleCount(pipelineAsset);
-                pipeHdr = binding.GetSupportsHdr(pipelineAsset);
+                if (binding.GetSupportsHdr != null)
+                {
+                    pipeHdr = binding.GetSupportsHdr(pipelineAsset);
+                }
+                else
+                {
+                    int colorFormat = binding.GetColorBufferFormat(pipelineAsset);
+                    if (!IsRecognizedHdrColorBuffer(ref binding, colorFormat))
+                    {
+                        return RecordResult(
+                            SrpMsaaHdrStatus.UnsupportedOrUnavailable,
+                            SrpMsaaHdrMismatchFlags.PipelineAssetUnavailable,
+                            binding.Kind,
+                            0, false, laa, raa, lhdr, rhdr, lw, lh, rw, rh);
+                    }
+                    pipeHdr = true;
+                }
             }
             catch
             {
@@ -503,6 +522,9 @@ namespace Ugevr
 
             Func<object, int> msaaGetter = BindIntOrEnumGetter(assetType, "msaaSampleCount");
             Func<object, bool> hdrGetter = BindBoolGetter(assetType, "supportsHDR");
+            Func<object, int> colorBufGetter = null;
+            ulong recognizedColorBufMask = 0UL;
+            int[] recognizedColorBufValues = null;
 
             // HDRP stores MSAA/HDR configuration under currentPlatformRenderPipelineSettings
             if (msaaGetter == null || hdrGetter == null)
@@ -517,8 +539,16 @@ namespace Ugevr
                         msaaGetter = BindNestedIntOrEnumGetter(assetType, settingsProp, settingsField, settingsType, "msaaSampleCount");
                     if (hdrGetter == null)
                         hdrGetter = BindNestedBoolGetter(assetType, settingsProp, settingsField, settingsType, "supportsHDR");
-                    if (hdrGetter == null && HasMember(settingsType, "colorBufferFormat"))
-                        hdrGetter = _ => true; // HDRP colorBufferFormat is always HDR (R11G11B10 / R16G16B16A16)
+                    if (hdrGetter == null)
+                    {
+                        Type colorBufType;
+                        var candidateGetter = BindNestedIntOrEnumGetter(assetType, settingsProp, settingsField, settingsType, "colorBufferFormat", out colorBufType);
+                        if (candidateGetter != null && colorBufType != null && colorBufType.IsEnum)
+                        {
+                            if (TryBuildRecognizedHdrColorBufferSet(colorBufType, out recognizedColorBufMask, out recognizedColorBufValues))
+                                colorBufGetter = candidateGetter;
+                        }
+                    }
                 }
             }
 
@@ -528,15 +558,72 @@ namespace Ugevr
                 Kind = kind,
                 GetMsaaSampleCount = msaaGetter,
                 GetSupportsHdr = hdrGetter,
+                GetColorBufferFormat = colorBufGetter,
+                RecognizedHdrColorBufferMask = recognizedColorBufMask,
+                RecognizedHdrColorBufferValues = recognizedColorBufValues,
                 HasMsaaBinding = msaaGetter != null,
-                HasHdrBinding = hdrGetter != null
+                HasHdrBinding = hdrGetter != null || colorBufGetter != null
             };
         }
 
-        static bool HasMember(Type type, string name)
+        static bool IsRecognizedHdrColorBuffer(ref PipelineTypeBinding binding, int value)
         {
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-            return type.GetProperty(name, flags) != null || type.GetField(name, flags) != null;
+            if ((uint)value < 64u)
+                return (binding.RecognizedHdrColorBufferMask & (1UL << value)) != 0UL;
+            var arr = binding.RecognizedHdrColorBufferValues;
+            if (arr == null) return false;
+            for (int i = 0; i < arr.Length; ++i)
+            {
+                if (arr[i] == value)
+                    return true;
+            }
+            return false;
+        }
+
+        static bool TryBuildRecognizedHdrColorBufferSet(
+            Type enumType,
+            out ulong mask,
+            out int[] highValues)
+        {
+            mask = 0UL;
+            highValues = null;
+            var names = new[]
+            {
+                "R11G11B10",
+                "R16G16B16A16",
+                "R11G11B10Float",
+                "R16G16B16A16Float"
+            };
+            int foundCount = 0;
+            int highCount = 0;
+            int[] scratchHigh = null;
+            for (int i = 0; i < names.Length; ++i)
+            {
+                try
+                {
+                    if (!Enum.IsDefined(enumType, names[i]))
+                        continue;
+                    int val = Convert.ToInt32(Enum.Parse(enumType, names[i]));
+                    ++foundCount;
+                    if ((uint)val < 64u)
+                    {
+                        mask |= (1UL << val);
+                    }
+                    else
+                    {
+                        if (scratchHigh == null) scratchHigh = new int[names.Length];
+                        scratchHigh[highCount++] = val;
+                    }
+                }
+                catch { }
+            }
+            if (highCount > 0)
+            {
+                highValues = new int[highCount];
+                for (int i = 0; i < highCount; ++i)
+                    highValues[i] = scratchHigh[i];
+            }
+            return foundCount > 0;
         }
 
         static Func<object, int> BindIntOrEnumGetter(Type type, string name)
@@ -624,6 +711,19 @@ namespace Ugevr
             Type innerType,
             string innerName)
         {
+            Type unused;
+            return BindNestedIntOrEnumGetter(assetType, outerProp, outerField, innerType, innerName, out unused);
+        }
+
+        static Func<object, int> BindNestedIntOrEnumGetter(
+            Type assetType,
+            PropertyInfo outerProp,
+            FieldInfo outerField,
+            Type innerType,
+            string innerName,
+            out Type resolvedMemberType)
+        {
+            resolvedMemberType = null;
             const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
             try
             {
@@ -632,6 +732,7 @@ namespace Ugevr
                 Type memberType = innerProp != null ? innerProp.PropertyType : (innerField != null ? innerField.FieldType : null);
                 if (memberType == null || (memberType != typeof(int) && !memberType.IsEnum))
                     return null;
+                resolvedMemberType = memberType;
 
                 var outerGet = outerProp != null ? outerProp.GetGetMethod(false) : null;
                 if (outerProp != null && (outerGet == null || outerGet.IsStatic)) return null;

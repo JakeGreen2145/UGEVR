@@ -115,6 +115,14 @@ static class SrpMsaaAndHdrTargetGuardChecks
               hdrpOk.PipelineMsaaSamples == 4 && hdrpOk.PipelineHdrEnabled,
             "Pipeline asset swap to HDRP binds nested settings and passes with Ok");
 
+        // 7b. Regression: unrecognized HDRP colorBufferFormat value fails closed -> UnsupportedOrUnavailable
+        hdrpAsset.currentPlatformRenderPipelineSettings.colorBufferFormat = (MockHdrpColorBufferFormat)99;
+        var unknownColorBufRes = guard.CheckTargets(leftRt, rightRt);
+        check(unknownColorBufRes.Status == SrpMsaaHdrStatus.UnsupportedOrUnavailable &&
+              (unknownColorBufRes.Flags & SrpMsaaHdrMismatchFlags.PipelineAssetUnavailable) != 0,
+            "Unrecognized HDRP colorBufferFormat value fails closed with UnsupportedOrUnavailable");
+        hdrpAsset.currentPlatformRenderPipelineSettings.colorBufferFormat = MockHdrpColorBufferFormat.R16G16B16A16;
+
         // 8. Missing-property pipeline asset & null pipeline asset fail closed -> UnsupportedOrUnavailable
         currentAsset = new MockIncompletePipelineAsset();
         var incompleteRes = guard.CheckTargets(leftRt, rightRt);
@@ -136,9 +144,9 @@ static class SrpMsaaAndHdrTargetGuardChecks
 
         // 9. Diagnostics counters & FormatDiagnostic
         var diag = guard.ReadDiagnostics();
-        check(diag.TotalChecks == 10 && diag.OkCount == 4 &&
+        check(diag.TotalChecks == 11 && diag.OkCount == 4 &&
               diag.MsaaMismatchCount == 1 && diag.HdrMismatchCount == 1 &&
-              diag.EyePairAsymmetryCount == 1 && diag.UnavailableCount == 3 &&
+              diag.EyePairAsymmetryCount == 1 && diag.UnavailableCount == 4 &&
               diag.TypeCacheMisses == 3,
             "Monotonic diagnostic counters match exact check history");
         string line = diag.FormatDiagnostic();
