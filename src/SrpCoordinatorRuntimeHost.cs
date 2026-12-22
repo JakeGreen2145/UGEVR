@@ -261,6 +261,7 @@ namespace Ugevr
         readonly SrpLegacyPostProcessScanner legacyPostProcessScanner;
         readonly SrpLightFingerprintProvider lightFingerprintProvider;
         readonly UnitySrpShadowMapHandoff hostShadowMapHandoff;
+        readonly ISrpShadowPassSuppressor hostShadowPassSuppressor;
         readonly bool ownsShadowMapHandoff;
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
         readonly List<MonoBehaviour> scratchBehaviours = new List<MonoBehaviour>(16);
@@ -309,12 +310,15 @@ namespace Ugevr
         public UnityCameraCullingSink CullingSink => cullingSink;
         public SrpLightFingerprintProvider LightFingerprintProvider => lightFingerprintProvider;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => hostShadowMapHandoff;
+        public ISrpShadowPassSuppressor ShadowPassSuppressor => hostShadowPassSuppressor;
         public bool HasActiveShadowHandoff =>
             Active &&
             config.StereoShadowReuse &&
             coordinator.IsEyeActive &&
             activeShadowHandoff != null &&
-            activeShadowHandoff.HasBoundRightEye;
+            activeShadowHandoff.HasBoundRightEye &&
+            (activeUnityShadowSink != null ||
+             (hostShadowPassSuppressor != null && hostShadowPassSuppressor.IsSuppressed));
         public SrpVolumeScanSummary LastVolumeScan => lastVolumeScan;
         public SrpRendererFeatureScanSummary LastRendererFeatureScan => lastRendererFeatureScan;
         public SrpHdrpFrameSettingsScanSummary LastHdrpFrameSettingsScan => lastHdrpFrameSettingsScan;
@@ -379,7 +383,8 @@ namespace Ugevr
             Action<string> logWarning = null,
             Action<string> logInfo = null,
             int checkpointIntervalPairs = 120,
-            ISrpShadowGlobalBridge shadowGlobalBridge = null)
+            ISrpShadowGlobalBridge shadowGlobalBridge = null,
+            ISrpShadowPassSuppressor shadowPassSuppressor = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = SrpDispatchChokepoint.CreateForUnity();
@@ -389,20 +394,30 @@ namespace Ugevr
             var legacyScanner = config.NeutralizePostFx ? SrpLegacyPostProcessScanner.CreateForUnity() : null;
             var lightProvider = config.StereoShadowReuse ? SrpLightFingerprintProvider.CreateForUnity() : null;
             UnitySrpShadowMapHandoff shadowHandoff = null;
+            ISrpShadowPassSuppressor resolvedSuppressor = null;
             bool ownsHandoff = false;
             if (config.StereoShadowReuse)
             {
-                var bridge = shadowGlobalBridge ?? UnityShaderShadowGlobalBridge.CreateForUnity();
-                if (bridge != null && bridge.IsValid)
+                resolvedSuppressor = shadowPassSuppressor ??
+                    (chokepoint.Descriptor.Kind == RenderPipelineKind.Universal
+                        ? UnityUrpShadowPassSuppressor.CreateForUrp()
+                        : null);
+                // Fail-closed: only activate direct shadow-map handoff when a pipeline-owned
+                // shadow-pass suppressor proves Right-eye shadow rendering will be suppressed.
+                if (resolvedSuppressor != null && resolvedSuppressor.IsReady)
                 {
-                    var profile = chokepoint.Descriptor.Kind == RenderPipelineKind.HighDefinition
-                        ? SrpShadowPropertyProfile.Hdrp
-                        : SrpShadowPropertyProfile.Urp;
-                    shadowHandoff = new UnitySrpShadowMapHandoff(bridge, profile);
-                    ownsHandoff = true;
+                    var bridge = shadowGlobalBridge ?? UnityShaderShadowGlobalBridge.CreateForUnity();
+                    if (bridge != null && bridge.IsValid)
+                    {
+                        var profile = chokepoint.Descriptor.Kind == RenderPipelineKind.HighDefinition
+                            ? SrpShadowPropertyProfile.Hdrp
+                            : SrpShadowPropertyProfile.Urp;
+                        shadowHandoff = new UnitySrpShadowMapHandoff(bridge, profile);
+                        ownsHandoff = true;
+                    }
                 }
             }
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, ownsHandoff, logWarning, logInfo, checkpointIntervalPairs);
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -416,11 +431,12 @@ namespace Ugevr
             int checkpointIntervalPairs = 120,
             SrpHdrpFrameSettingsScanner hdrpFrameSettingsScanner = null,
             SrpLegacyPostProcessScanner legacyPostProcessScanner = null,
-            UnitySrpShadowMapHandoff shadowMapHandoff = null)
+            UnitySrpShadowMapHandoff shadowMapHandoff = null,
+            ISrpShadowPassSuppressor shadowPassSuppressor = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = new SrpDispatchChokepoint(targets);
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, false, logWarning, logInfo, checkpointIntervalPairs);
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         SrpCoordinatorRuntimeHost(
@@ -432,6 +448,7 @@ namespace Ugevr
             SrpLegacyPostProcessScanner legacyPostProcessScanner,
             SrpLightFingerprintProvider lightFingerprintProvider,
             UnitySrpShadowMapHandoff shadowMapHandoff,
+            ISrpShadowPassSuppressor shadowPassSuppressor,
             bool ownsShadowMapHandoff,
             Action<string> logWarning,
             Action<string> logInfo,
@@ -443,7 +460,10 @@ namespace Ugevr
             this.hdrpFrameSettingsScanner = hdrpFrameSettingsScanner;
             this.legacyPostProcessScanner = legacyPostProcessScanner;
             this.lightFingerprintProvider = lightFingerprintProvider;
-            // Strictly opt-in: ignore shadow handoff unless StereoShadowReuse is enabled.
+            // Strictly opt-in: ignore shadow handoff & suppressor unless StereoShadowReuse is enabled.
+            this.hostShadowPassSuppressor = config.StereoShadowReuse && shadowPassSuppressor != null && shadowPassSuppressor.IsReady
+                ? shadowPassSuppressor
+                : null;
             this.hostShadowMapHandoff = config.StereoShadowReuse ? shadowMapHandoff : null;
             this.ownsShadowMapHandoff = config.StereoShadowReuse && ownsShadowMapHandoff && shadowMapHandoff != null;
             this.logWarning = logWarning;
@@ -537,11 +557,13 @@ namespace Ugevr
                 if (effectiveLightHash == 0UL && lightFingerprintProvider != null)
                     effectiveLightHash = lightFingerprintProvider.ComputeFingerprint(shadowDistance, clampedCascades);
 
-                // Gate shadow reuse strictly on an actual capture/consumption sink or host-wired
-                // UnitySrpShadowMapHandoff with a non-zero light-state fingerprint so ordinary
-                // renders never emit false shadow-reuse receipts.
+                // Gate shadow reuse strictly on an actual capture/consumption sink OR a host-wired
+                // UnitySrpShadowMapHandoff paired with a ready ISrpShadowPassSuppressor proving
+                // Right-eye shadow rendering will be suppressed (fail-closed otherwise!).
                 var unityShadowSink = shadowSink as UnityShadowCascadeSink;
-                var directHandoff = shadowSink == null && hostShadowMapHandoff != null && hostShadowMapHandoff.IsReady
+                var directHandoff = shadowSink == null &&
+                                    hostShadowMapHandoff != null && hostShadowMapHandoff.IsReady &&
+                                    hostShadowPassSuppressor != null && hostShadowPassSuppressor.IsReady
                     ? hostShadowMapHandoff
                     : null;
                 bool sinkReady = (shadowSink != null && (unityShadowSink == null || unityShadowSink.IsWiredForReuse)) ||
@@ -634,6 +656,33 @@ namespace Ugevr
                     }
                     else if (directHandoff != null)
                     {
+                        bool suppressed = false;
+                        try
+                        {
+                            suppressed = hostShadowPassSuppressor != null &&
+                                         hostShadowPassSuppressor.SuppressRightEyeShadows(camera);
+                        }
+                        catch
+                        {
+                            if (hostShadowPassSuppressor != null)
+                                hostShadowPassSuppressor.RestoreRightEyeShadows();
+                            coordinator.ShadowController.RevertRightEyeReuse();
+                            directHandoff.ReleaseCapturedShadows();
+                            activeShadowHandoff = null;
+                            scope.Dispose();
+                            throw;
+                        }
+                        if (!suppressed)
+                        {
+                            if (hostShadowPassSuppressor != null)
+                                hostShadowPassSuppressor.RestoreRightEyeShadows();
+                            coordinator.ShadowController.RevertRightEyeReuse();
+                            directHandoff.ReleaseCapturedShadows();
+                            activeShadowHandoff = null;
+                            scope.Dispose();
+                            throw new InvalidOperationException("Shadow-pass suppressor failed to suppress Right-eye shadow rendering.");
+                        }
+
                         bool bound = false;
                         try
                         {
@@ -641,6 +690,8 @@ namespace Ugevr
                         }
                         catch
                         {
+                            if (hostShadowPassSuppressor != null)
+                                hostShadowPassSuppressor.RestoreRightEyeShadows();
                             coordinator.ShadowController.RevertRightEyeReuse();
                             directHandoff.ReleaseCapturedShadows();
                             activeShadowHandoff = null;
@@ -649,6 +700,8 @@ namespace Ugevr
                         }
                         if (!bound)
                         {
+                            if (hostShadowPassSuppressor != null)
+                                hostShadowPassSuppressor.RestoreRightEyeShadows();
                             coordinator.ShadowController.RevertRightEyeReuse();
                             directHandoff.ReleaseCapturedShadows();
                             activeShadowHandoff = null;
@@ -767,7 +820,11 @@ namespace Ugevr
                             unityShadowSink.ReleaseCapturedShadows();
                         }
                         if (directShadowHandoff != null)
+                        {
+                            if (hostShadowPassSuppressor != null)
+                                hostShadowPassSuppressor.RestoreRightEyeShadows();
                             directShadowHandoff.ReleaseCapturedShadows();
+                        }
                         activeShadowHandoff = null;
                     }
                 }
@@ -854,6 +911,11 @@ namespace Ugevr
             if (sink != null)
             {
                 try { sink.ReleaseCapturedShadows(); }
+                catch { }
+            }
+            if (hostShadowPassSuppressor != null && hostShadowPassSuppressor.IsSuppressed)
+            {
+                try { hostShadowPassSuppressor.RestoreRightEyeShadows(); }
                 catch { }
             }
             var handoff = activeShadowHandoff;
