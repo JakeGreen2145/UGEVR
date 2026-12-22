@@ -353,6 +353,24 @@ public partial class Injector : BaseUnityPlugin
             msg => Logger.LogInfo(msg),
             msg => Logger.LogWarning(msg));
         nativeInputHost.Start();
+        if (system != null)
+            AttachWeaponMountController("openvr");
+    }
+
+    internal Transform WeaponMountTarget { get; set; }
+
+    void AttachWeaponMountController(string route)
+    {
+        if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.WeaponMountController != null) return;
+        if (!NativeInputWeaponMountController.IsEnvOptInEnabled()) return;
+        NativeInputWeaponMountWiring.TryAttachWeaponMount(
+            nativeInputHost,
+            true,
+            route,
+            NativeInputWeaponMountConfig.DefaultRightHand(),
+            WeaponMountTarget,
+            msg => Logger.LogInfo(msg),
+            msg => Logger.LogWarning(msg));
     }
 
     void AttachOpenVrHapticsRouter(CVRSystem vrSystem)
@@ -1033,6 +1051,7 @@ public partial class Injector : BaseUnityPlugin
             runtimeReady=true;
             AttachOpenVrHapticsRouter(system);
             AttachOpenVrSixDofProvider(system);
+            AttachWeaponMountController("openvr");
             AcquireBackground();
             Logger.LogInfo("VR_READY resolution="+size.Width+"x"+size.Height+" recommended="+width+"x"+height+" renderScale="+renderScale+" unitsPerMeter="+unitsPerMeter+" captureImages="+capturesEnabled);
             Publish(true);
