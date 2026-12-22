@@ -193,6 +193,7 @@ class Program
         SrpRightEyeCullConsumerChecks.Run(Assert);
         SrpEyeTargetParityChecks.Run(Assert);
         SrpCameraStackClassifierChecks.Run(Assert);
+        SrpOverlayStackStereoCoordinatorChecks.Run(Assert);
         SrpDynamicResolutionGuardChecks.Run(Assert);
         NativeInputCoordinatorBridgeChecks.Run(Assert);
         NativeInputRuntimeHostChecks.Run(Assert);
