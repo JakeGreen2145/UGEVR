@@ -517,9 +517,82 @@ int main() {
 
         // Drain real WARP queue before destroying resources; quarantined entries must still stay retained.
         WaitQueueIdle(device.Get(), queue.Get(), prodFence.Get(), prodFenceVal);
+        Check(bridge.HasPendingOrQuarantinedWork(), "Bridge reports quarantined work before DrainForShutdown");
         Check(bridge.RetireCompleted(prodFenceVal) >= D3D12DepthMotionSubmitBridge::kAllocatorRingSize * 3,
               "Quarantined resources are not prematurely retired");
         Check(xr.depthAcquires == xr.depthReleases, "All depth swapchain acquires balanced after Signal failures");
+
+        // DrainForShutdown on a failing queue must fail closed and keep quarantine intact.
+        Check(!bridge.DrainForShutdown(&badQueue, 1000), "DrainForShutdown fails closed when Signal fails");
+        Check(bridge.HasPendingOrQuarantinedWork(), "Failed DrainForShutdown keeps quarantine active");
+
+        // Proven DrainForShutdown on the healthy queue clears quarantine and releases resources safely.
+        Check(bridge.DrainForShutdown(queue.Get(), 5000), "DrainForShutdown succeeds on healthy queue");
+        Check(!bridge.HasPendingOrQuarantinedWork(), "Proven DrainForShutdown clears quarantined state");
+        Check(bridge.Diagnostics().inFlightCopyResources == 0, "Proven DrainForShutdown releases all copy resources");
+    }
+
+    // 7. Destroying a bridge with unproven quarantined work after Signal() failure must NOT
+    //    release the quarantined swapchain texture while GPU completion is unproven.
+    {
+        FailingSignalQueue badQueue(queue.Get());
+        auto scopedDepthSwap = CreateTex2D(device.Get(), W, H, 2, DXGI_FORMAT_D32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        XrSwapchainImageD3D12KHR scopedDepthImg{XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR, nullptr, scopedDepthSwap.Get()};
+        OpenXrSwapchainBinding scopedBinding = depthBinding;
+        scopedBinding.images = &scopedDepthImg;
+
+        auto leftDepth = CreateTex2D(device.Get(), W, H, 1, DXGI_FORMAT_D32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        auto rightDepth = CreateTex2D(device.Get(), W, H, 1, DXGI_FORMAT_D32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+
+        // Measure baseline refcount on scopedDepthSwap.
+        scopedDepthSwap->AddRef();
+        const ULONG baseRefs = scopedDepthSwap->Release();
+
+        {
+            D3D12DepthMotionSubmitBridge scopedBridge(device.Get(), onCfg);
+            Check(scopedBridge.Ready(), "Scoped bridge ready");
+            Check(SUCCEEDED(prodAlloc->Reset()), "prodAlloc->Reset frame 6");
+            Check(SUCCEEDED(prodCmd->Reset(prodAlloc.Get(), nullptr)), "prodCmd->Reset frame 6");
+            const uint64_t captureFence = prodFenceVal + 1;
+
+            auto recordScoped = [&](uint32_t eye, ID3D12Resource* tex, D3D12_CPU_DESCRIPTOR_HANDLE dsv) {
+                auto* cap = scopedBridge.EyeCapture(eye);
+                cap->OnCreateResourceState(tex, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+                D3D12_DEPTH_STENCIL_VIEW_DESC dsvDesc{};
+                dsvDesc.Format = DXGI_FORMAT_D32_FLOAT;
+                dsvDesc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+                device->CreateDepthStencilView(tex, &dsvDesc, dsv);
+                cap->OnCreateDepthStencilView(tex, &dsvDesc, dsv);
+                cap->BeginEye(6, eye);
+                cap->OnOMSetRenderTargets(0, nullptr, FALSE, &dsv);
+                cap->OnClearDepthStencilView(prodCmd.Get(), dsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f);
+                cap->OnDraw(300, 1);
+                cap->OnDraw(600, 1);
+                Check(scopedBridge.FinishEyeCapture(eye, 6, prodCmd.Get(), captureFence, 0.1f, 500.0f), "Scoped FinishEyeCapture");
+            };
+            recordScoped(0, leftDepth.Get(), leftDsv);
+            recordScoped(1, rightDepth.Get(), rightDsv);
+            Check(SUCCEEDED(prodCmd->Close()), "prodCmd->Close frame 6");
+            ID3D12CommandList* lists[] = {prodCmd.Get()};
+            queue->ExecuteCommandLists(1, lists);
+            prodFenceVal = captureFence;
+            Check(SUCCEEDED(queue->Signal(prodFence.Get(), prodFenceVal)), "Signal frame 6");
+
+            Frame f6{1, 6, 6000000};
+            Check(!scopedBridge.PrepareFrameForSubmit(f6, xr.session, &badQueue, scopedBinding, nullptr, nullptr, prodFence.Get(), prodFenceVal),
+                  "Scoped Signal failure fails closed");
+            Check(scopedBridge.HasPendingOrQuarantinedWork(), "Scoped bridge has unproven quarantined work");
+            // Intentionally destroy scopedBridge WITHOUT calling DrainForShutdown().
+        }
+
+        // Destructor must have detached (kept alive) the quarantined swapchain texture!
+        scopedDepthSwap->AddRef();
+        const ULONG afterDestructRefs = scopedDepthSwap->Release();
+        Check(afterDestructRefs > baseRefs,
+              "Destructor without proven DrainForShutdown retains quarantined resources instead of releasing them");
+
+        // Drain the WARP queue before process exit so WARP shuts down cleanly.
+        WaitQueueIdle(device.Get(), queue.Get(), prodFence.Get(), prodFenceVal);
     }
 
     bridge.Reset();

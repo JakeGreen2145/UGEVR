@@ -56,7 +56,10 @@ public:
     D3D12DepthMotionSubmitBridge(
         ID3D12Device* device,
         const DepthMotionSubmitConfig& config = {}) noexcept;
-    ~D3D12DepthMotionSubmitBridge() = default;
+    // Safe destructor: if GPU completion of copied/quarantined resources has NOT
+    // been proven via RetireCompleted() or DrainForShutdown(), unproven GPU
+    // objects are detached rather than released while the GPU may still access them.
+    ~D3D12DepthMotionSubmitBridge();
     D3D12DepthMotionSubmitBridge(const D3D12DepthMotionSubmitBridge&) = delete;
     D3D12DepthMotionSubmitBridge& operator=(const D3D12DepthMotionSubmitBridge&) = delete;
 
@@ -113,6 +116,16 @@ public:
     // Retires completed producer capture resources and internal copy-queue resources.
     size_t RetireCompleted(uint64_t producerCompletedFenceValue) noexcept;
 
+    // Proves queue completion (including after a prior Signal() failure) by
+    // signaling a fresh drain fence on `queue` and waiting up to `timeoutMs`.
+    // Returns true ONLY when the queue drain is proven complete and all
+    // quarantined allocators and resources have been safely released.
+    [[nodiscard]] bool DrainForShutdown(
+        ID3D12CommandQueue* queue,
+        uint32_t timeoutMs = 5000) noexcept;
+
+    [[nodiscard]] bool HasPendingOrQuarantinedWork() const noexcept;
+
     void Reset() noexcept;
     [[nodiscard]] DepthMotionSubmitDiagnostics Diagnostics() const noexcept;
 
@@ -168,6 +181,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> cmdList_;
     Microsoft::WRL::ComPtr<ID3D12Fence> copyFence_;
     uint64_t copyFenceValue_ = 0;
+    bool hasQuarantinedGpuWork_ = false;
     std::vector<InFlightResource> inFlight_;
 
     bool preparedValid_ = false;

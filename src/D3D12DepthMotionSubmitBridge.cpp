@@ -74,6 +74,32 @@ D3D12DepthMotionSubmitBridge::D3D12DepthMotionSubmitBridge(
     }
 }
 
+D3D12DepthMotionSubmitBridge::~D3D12DepthMotionSubmitBridge() {
+    RetireInternalCompleted();
+    if (!HasPendingOrQuarantinedWork()) {
+        return;
+    }
+    // GPU completion was NOT proven before destruction (e.g. after a Signal()
+    // failure without a successful DrainForShutdown()). Detach unproven GPU
+    // objects rather than calling Release() while the GPU may still read them.
+    const uint64_t completed = copyFence_ ? copyFence_->GetCompletedValue() : 0;
+    for (auto& entry : inFlight_) {
+        if (entry.resource &&
+            (completed == UINT64_MAX || entry.fenceValue == UINT64_MAX || entry.fenceValue > completed)) {
+            entry.resource.Detach();
+        }
+    }
+    inFlight_.clear();
+    for (auto& slot : allocators_) {
+        if (slot.allocator &&
+            (completed == UINT64_MAX || slot.fenceValue == UINT64_MAX || slot.fenceValue > completed)) {
+            slot.allocator.Detach();
+        }
+    }
+    if (cmdList_) cmdList_.Detach();
+    if (copyFence_) copyFence_.Detach();
+}
+
 bool D3D12DepthMotionSubmitBridge::EnsureCopyPipeline() noexcept {
     if (initialized_) return true;
     if (!device_) return false;
@@ -300,6 +326,7 @@ bool D3D12DepthMotionSubmitBridge::CopyStereoPairToSwapchain(
 
     const uint64_t nextFence = copyFenceValue_ + 1;
     if (FAILED(queue->Signal(copyFence_.Get(), nextFence))) {
+        hasQuarantinedGpuWork_ = true;
         return false;
     }
     copyFenceValue_ = nextFence;
@@ -511,6 +538,65 @@ size_t D3D12DepthMotionSubmitBridge::RetireCompleted(uint64_t producerCompletedF
     RetireInternalCompleted();
     remaining += inFlight_.size();
     return remaining;
+}
+
+bool D3D12DepthMotionSubmitBridge::HasPendingOrQuarantinedWork() const noexcept {
+    if (hasQuarantinedGpuWork_) return true;
+    if (!copyFence_) return !inFlight_.empty();
+    const uint64_t completed = copyFence_->GetCompletedValue();
+    if (completed == UINT64_MAX) return !inFlight_.empty() || copyFenceValue_ > 0;
+    for (const auto& entry : inFlight_) {
+        if (entry.fenceValue == UINT64_MAX || entry.fenceValue > completed) return true;
+    }
+    for (const auto& slot : allocators_) {
+        if (slot.allocator && (slot.fenceValue == UINT64_MAX || slot.fenceValue > completed)) return true;
+    }
+    return false;
+}
+
+bool D3D12DepthMotionSubmitBridge::DrainForShutdown(
+    ID3D12CommandQueue* queue,
+    uint32_t timeoutMs) noexcept {
+    RetireInternalCompleted();
+    if (!HasPendingOrQuarantinedWork()) {
+        return true;
+    }
+    if (!queue || !copyFence_) {
+        return false;
+    }
+    const uint64_t drainFence = copyFenceValue_ + 1;
+    if (FAILED(queue->Signal(copyFence_.Get(), drainFence))) {
+        return false;
+    }
+    copyFenceValue_ = drainFence;
+    const uint64_t current = copyFence_->GetCompletedValue();
+    if (current == UINT64_MAX) {
+        return false;
+    }
+    if (current < drainFence) {
+        HANDLE evt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!evt) return false;
+        const HRESULT hr = copyFence_->SetEventOnCompletion(drainFence, evt);
+        DWORD waitResult = WAIT_FAILED;
+        if (SUCCEEDED(hr)) {
+            waitResult = WaitForSingleObject(evt, timeoutMs);
+        }
+        CloseHandle(evt);
+        if (FAILED(hr) || waitResult != WAIT_OBJECT_0) {
+            return false;
+        }
+        const uint64_t after = copyFence_->GetCompletedValue();
+        if (after == UINT64_MAX || after < drainFence) {
+            return false;
+        }
+    }
+
+    hasQuarantinedGpuWork_ = false;
+    inFlight_.clear();
+    for (auto& slot : allocators_) {
+        slot.fenceValue = 0;
+    }
+    return true;
 }
 
 void D3D12DepthMotionSubmitBridge::ClearPrepared() noexcept {
