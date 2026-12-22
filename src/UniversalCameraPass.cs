@@ -16,6 +16,7 @@ namespace Ugevr
         readonly Func<object,bool> isBaseRenderType,isOverlayRenderType,getPost,getClearDepth;
         Camera cachedBaseCamera,cachedOverlayCamera;
         Component cachedBaseData,cachedOverlayData;
+        Type cachedPipelineAssetType;
         Camera overlay;
         readonly CameraState viewmodelState=new CameraState();
         CameraState overlayState;
@@ -111,16 +112,14 @@ namespace Ugevr
         {
             if(camera==null || target==null || camera.targetTexture!=target ||
                !ReferenceEquals(getCurrentPipeline(),asset)) return false;
-            var v=camera.worldToCameraMatrix;
-            var p=camera.projectionMatrix;
-            for(int i=0;i<16;i++) if(v[i]!=view[i] || p[i]!=projection[i]) return false;
+            if(!UnityValue.ExactFiniteMatrixEqual(camera.worldToCameraMatrix, view) ||
+               !UnityValue.ExactFiniteMatrixEqual(camera.projectionMatrix, projection)) return false;
             if(!ReferenceEquals(overlay,null))
             {
                 if(overlay==null || !overlay.isActiveAndEnabled || overlay.targetTexture!=target ||
                    overlay.cullingMask!=overlayMask || !UnityValue.Same(overlay.pixelRect, camera.pixelRect)) return false;
-                v=overlay.worldToCameraMatrix;
-                p=overlay.projectionMatrix;
-                for(int i=0;i<16;i++) if(v[i]!=view[i] || p[i]!=overlayProjection[i]) return false;
+                if(!UnityValue.ExactFiniteMatrixEqual(overlay.worldToCameraMatrix, view) ||
+                   !UnityValue.ExactFiniteMatrixEqual(overlay.projectionMatrix, overlayProjection)) return false;
             }
             return true;
         }
@@ -128,9 +127,16 @@ namespace Ugevr
         public object Select()
         {
             var pipeline=getCurrentPipeline();
-            if(pipeline==null || pipeline.GetType().Assembly!=additional.Assembly ||
-               pipeline.GetType().FullName!="UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset")
+            if(pipeline==null)
                 throw new InvalidOperationException("Expected an active Universal Render Pipeline asset.");
+            var pipelineType=pipeline.GetType();
+            if(!ReferenceEquals(pipelineType, cachedPipelineAssetType))
+            {
+                if(pipelineType.Assembly!=additional.Assembly ||
+                   pipelineType.FullName!="UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset")
+                    throw new InvalidOperationException("Expected an active Universal Render Pipeline asset.");
+                cachedPipelineAssetType=pipelineType;
+            }
             return pipeline;
         }
 
