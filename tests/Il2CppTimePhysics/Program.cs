@@ -26,6 +26,77 @@ namespace Ugevr.Il2CppTimePhysicsTests
         static UgevrIl2CppTimeDiagnosticsNative s_concurrentDiagOutput;
         static Exception s_concurrentDiagException;
 
+        // Cross-client callback disposal deadlock regression state:
+        // clientA holds native g_stateLock exclusive inside ReadTelemetry() -> callback spawns
+        // background thread calling clientB.ReadDiagnostics() (blocks on native g_stateLock) ->
+        // callback calls clientB.Dispose() (and idle clientC.Dispose()) without deadlocking.
+        static Il2CppTimeAndPhysicsClient s_crossClientB;
+        static Il2CppTimeAndPhysicsClient s_crossClientC;
+        static bool s_crossCallbackInvoked;
+        static bool s_crossCallbackSawBDeferred;
+        static bool s_crossCallbackSawBRejectedNewCall;
+        static bool s_crossCallbackSawCImmediateUnload;
+        static ManualResetEventSlim s_crossDiagAdmitted;
+        static Thread s_crossDiagThread;
+        static UgevrIl2CppTimeStatus s_crossDiagStatus;
+        static UgevrIl2CppTimeDiagnosticsNative s_crossDiagOutput;
+        static Exception s_crossDiagException;
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        static void CrossClientDisposalNativeCallback()
+        {
+            if (s_crossCallbackInvoked) return;
+            s_crossCallbackInvoked = true;
+
+            Il2CppTimeAndPhysicsClient clientB = s_crossClientB;
+            Il2CppTimeAndPhysicsClient clientC = s_crossClientC;
+            if (clientB == null) return;
+
+            int hookArmed = 1;
+            clientB.OnDiagnosticsAdmittedForTest = () =>
+            {
+                if (Interlocked.Exchange(ref hookArmed, 0) == 1)
+                {
+                    s_crossDiagAdmitted.Set();
+                }
+            };
+
+            s_crossDiagThread = new Thread(() =>
+            {
+                try
+                {
+                    // Admitted on B, then genuinely blocks on native g_stateLock (held exclusive by clientA!).
+                    s_crossDiagStatus = clientB.ReadDiagnostics(out s_crossDiagOutput);
+                }
+                catch (Exception ex)
+                {
+                    s_crossDiagException = ex;
+                }
+            });
+            s_crossDiagThread.Start();
+
+            if (!s_crossDiagAdmitted.Wait(TimeSpan.FromSeconds(5)))
+            {
+                s_crossDiagException = new TimeoutException("Timed out waiting for cross-client B ReadDiagnostics admission.");
+                return;
+            }
+
+            // Give background thread time to enter native UgevrIl2CppTime_ReadDiagnostics and block on g_stateLock.
+            Thread.Sleep(25);
+
+            // Disposing non-owning B from inside A's native callback must NOT deadlock waiting for B's ReadDiagnostics!
+            clientB.Dispose();
+            s_crossCallbackSawBDeferred = clientB.IsDisposePending && !clientB.IsDisposed && clientB.RetainedNativeLibraryOnDispose;
+            s_crossCallbackSawBRejectedNewCall = clientB.ReadDiagnostics(out _) == UgevrIl2CppTimeStatus.NotInitialized;
+
+            // Also verify an idle non-owning client C (0 active calls) finishes unloading cleanly without blocking.
+            if (clientC != null)
+            {
+                clientC.Dispose();
+                s_crossCallbackSawCImmediateUnload = clientC.IsDisposed && !clientC.RetainedNativeLibraryOnDispose;
+            }
+        }
+
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         static void ReentrancyNativeCallback()
         {
@@ -343,6 +414,78 @@ namespace Ugevr.Il2CppTimePhysicsTests
                 Require(clientA.Shutdown() == UgevrIl2CppTimeStatus.Ok && !clientA.OwnsNativeSession &&
                         mock.GetFixedDeltaTimeDirect() == 0.02f,
                     $"{label}: clientA final Shutdown must restore exact 0.02f");
+            }
+
+            // 4b. Cross-client callback disposal deadlock regression:
+            //     clientA holds native ABI lock inside ReadTelemetry() -> background thread calls
+            //     non-owning clientB.ReadDiagnostics() (admitted, blocked on native lock) -> A's callback
+            //     calls clientB.Dispose() (and idle clientC.Dispose()) -> zero deadlock, B's ReadDiagnostics()
+            //     finishes Ok after A's callback returns, and B automatically finalizes/unloads on exit!
+            mock.ResetState(0u);
+            using (var clientA = new Il2CppTimeAndPhysicsClient(runtimeDllPath))
+            {
+                Require(clientA.Initialize(mock.Handle) == UgevrIl2CppTimeStatus.Ok && clientA.OwnsNativeSession,
+                    $"{label}: cross-client clientA init failed");
+                Require(clientA.ApplyRefreshRateHz(90.0f) == UgevrIl2CppTimeStatus.Ok,
+                    $"{label}: cross-client clientA apply 90 Hz failed");
+
+                var clientB = new Il2CppTimeAndPhysicsClient(runtimeDllPath);
+                Require(clientB.Initialize(mock.Handle) == UgevrIl2CppTimeStatus.AlreadyInitialized &&
+                        !clientB.OwnsNativeSession,
+                    $"{label}: cross-client clientB must be non-owning");
+
+                var clientC = new Il2CppTimeAndPhysicsClient(runtimeDllPath);
+                Require(clientC.Initialize(mock.Handle) == UgevrIl2CppTimeStatus.AlreadyInitialized &&
+                        !clientC.OwnsNativeSession,
+                    $"{label}: cross-client clientC must be non-owning");
+
+                s_crossClientB = clientB;
+                s_crossClientC = clientC;
+                s_crossCallbackInvoked = false;
+                s_crossCallbackSawBDeferred = false;
+                s_crossCallbackSawBRejectedNewCall = false;
+                s_crossCallbackSawCImmediateUnload = false;
+                s_crossDiagAdmitted = new ManualResetEventSlim(false);
+                s_crossDiagThread = null;
+                s_crossDiagStatus = UgevrIl2CppTimeStatus.Busy;
+                s_crossDiagOutput = default;
+                s_crossDiagException = null;
+
+                delegate* unmanaged[Cdecl]<void> crossHookPtr = &CrossClientDisposalNativeCallback;
+                mock.SetReentrancyHook((IntPtr)crossHookPtr);
+
+                Require(clientA.ReadTelemetry(out _) == UgevrIl2CppTimeStatus.Ok,
+                    $"{label}: cross-client ReadTelemetry failed");
+                mock.SetReentrancyHook(IntPtr.Zero);
+                clientB.OnDiagnosticsAdmittedForTest = null;
+                s_crossClientB = null;
+                s_crossClientC = null;
+
+                Require(s_crossDiagThread != null, $"{label}: cross-client diag thread not started");
+                Require(s_crossDiagThread.Join(TimeSpan.FromSeconds(5)),
+                    $"{label}: cross-client diag thread deadlocked or timed out");
+                s_crossDiagAdmitted.Dispose();
+
+                Require(s_crossCallbackInvoked && s_crossCallbackSawBDeferred &&
+                        s_crossCallbackSawBRejectedNewCall && s_crossCallbackSawCImmediateUnload,
+                    $"{label}: cross-client callback assertions failed (invoked={s_crossCallbackInvoked}, deferred={s_crossCallbackSawBDeferred}, rejected={s_crossCallbackSawBRejectedNewCall}, cUnloaded={s_crossCallbackSawCImmediateUnload})");
+                Require(s_crossDiagException == null &&
+                        s_crossDiagStatus == UgevrIl2CppTimeStatus.Ok &&
+                        s_crossDiagOutput.Initialized == 1 &&
+                        s_crossDiagOutput.OverrideActive == 1,
+                    $"{label}: cross-client B ReadDiagnostics failed: status={s_crossDiagStatus}, ex={s_crossDiagException}");
+                Require(clientB.IsDisposed && !clientB.RetainedNativeLibraryOnDispose,
+                    $"{label}: clientB must finish unloading automatically after its in-flight ReadDiagnostics exits");
+
+                // clientA's session remains fully intact and restores exact 0.02f on shutdown.
+                Require(Near(mock.GetFixedDeltaTimeDirect(), 1.0f / 90.0f),
+                    $"{label}: cross-client B/C disposal must not affect clientA's 90 Hz fixedDeltaTime");
+                Require(clientA.ApplyRefreshRateHz(120.0f) == UgevrIl2CppTimeStatus.Ok &&
+                        Near(mock.GetFixedDeltaTimeDirect(), 1.0f / 120.0f),
+                    $"{label}: clientA must continue applying 120 Hz after cross-client B/C disposal");
+                Require(clientA.Shutdown() == UgevrIl2CppTimeStatus.Ok && !clientA.OwnsNativeSession &&
+                        mock.GetFixedDeltaTimeDirect() == 0.02f,
+                    $"{label}: cross-client clientA final Shutdown must restore exact 0.02f");
             }
 
             // 5. Stripped icalls fail closed.

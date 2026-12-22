@@ -106,11 +106,12 @@ namespace Ugevr.Il2Cpp
         const int ActiveCountMask = ~StateFlagsMask;
 
         [ThreadStatic]
-        static Il2CppTimeAndPhysicsClient currentCallClient;
+        static int activeTimeAbiCallDepth;
 
         readonly object lifecycleLock = new object();
         IntPtr libraryHandle;
         bool disposePending;
+        bool deferUnloadOnExit;
         bool finalizingUnload;
         bool disposed;
         bool retainedLibraryForPendingState;
@@ -201,10 +202,8 @@ namespace Ugevr.Il2Cpp
 
         bool TryEnterCall(
             bool allowDuringDisposePending,
-            out Il2CppTimeAndPhysicsClient previousClient,
             out UgevrIl2CppTimeStatus rejectStatus)
         {
-            previousClient = currentCallClient;
             while (true)
             {
                 int state = Volatile.Read(ref callState);
@@ -225,55 +224,91 @@ namespace Ugevr.Il2Cpp
                 }
                 if (Interlocked.CompareExchange(ref callState, state + 1, state) == state)
                 {
-                    currentCallClient = this;
+                    activeTimeAbiCallDepth++;
                     rejectStatus = UgevrIl2CppTimeStatus.Ok;
                     return true;
                 }
             }
         }
 
-        void ExitCall(Il2CppTimeAndPhysicsClient previousClient)
+        void ExitCall()
         {
-            currentCallClient = previousClient;
+            activeTimeAbiCallDepth--;
             int after = Interlocked.Decrement(ref callState);
             if ((after & ActiveCountMask) == 0 && (after & StateFlagsMask) != 0)
             {
+                bool shouldFinalize;
                 lock (lifecycleLock)
                 {
                     Monitor.PulseAll(lifecycleLock);
+                    shouldFinalize = deferUnloadOnExit && !disposed && !finalizingUnload && disposePending && !ownsNativeSession;
+                }
+                if (shouldFinalize)
+                {
+                    TryFinalizeUnloadIfClean();
                 }
             }
         }
 
         void TryFinalizeUnloadIfClean()
         {
-            if (ReferenceEquals(currentCallClient, this)) return;
-
             IntPtr handleToFree = IntPtr.Zero;
+            bool inTimeAbiCallback = activeTimeAbiCallDepth > 0;
             lock (lifecycleLock)
             {
                 if (disposed || finalizingUnload || !disposePending || ownsNativeSession || libraryHandle == IntPtr.Zero)
                 {
                     return;
                 }
-                finalizingUnload = true;
-                SetCallStateBit(FinalizingOrDisposedBit);
-                while ((Volatile.Read(ref callState) & ActiveCountMask) > 0)
+
+                if (inTimeAbiCallback)
                 {
-                    Monitor.Wait(lifecycleLock);
+                    // Inside a native time-ABI callback on this thread (same client or another client
+                    // sharing the native ABI lock): never block in Monitor.Wait for an active call on
+                    // another thread that may be waiting on the same native lock. Reject further calls
+                    // immediately and finalize either right now (if no active calls remain) or
+                    // automatically when the last admitted call exits in ExitCall().
+                    deferUnloadOnExit = true;
+                    SetCallStateBit(FinalizingOrDisposedBit);
+                    if ((Volatile.Read(ref callState) & ActiveCountMask) > 0)
+                    {
+                        return;
+                    }
+                    if (ownsNativeSession)
+                    {
+                        deferUnloadOnExit = false;
+                        ClearCallStateBit(FinalizingOrDisposedBit);
+                        return;
+                    }
+                    finalizingUnload = true;
+                    deferUnloadOnExit = false;
+                    handleToFree = libraryHandle;
+                    libraryHandle = IntPtr.Zero;
+                    disposed = true;
+                    retainedLibraryForPendingState = false;
                 }
-                if (ownsNativeSession)
+                else
                 {
-                    // An in-flight Initialize() acquired native session ownership before draining;
-                    // retain the DLL until the owning session shuts down cleanly.
-                    finalizingUnload = false;
-                    ClearCallStateBit(FinalizingOrDisposedBit);
-                    return;
+                    finalizingUnload = true;
+                    deferUnloadOnExit = false;
+                    SetCallStateBit(FinalizingOrDisposedBit);
+                    while ((Volatile.Read(ref callState) & ActiveCountMask) > 0)
+                    {
+                        Monitor.Wait(lifecycleLock);
+                    }
+                    if (ownsNativeSession)
+                    {
+                        // An in-flight Initialize() acquired native session ownership before draining;
+                        // retain the DLL until the owning session shuts down cleanly.
+                        finalizingUnload = false;
+                        ClearCallStateBit(FinalizingOrDisposedBit);
+                        return;
+                    }
+                    handleToFree = libraryHandle;
+                    libraryHandle = IntPtr.Zero;
+                    disposed = true;
+                    retainedLibraryForPendingState = false;
                 }
-                handleToFree = libraryHandle;
-                libraryHandle = IntPtr.Zero;
-                disposed = true;
-                retainedLibraryForPendingState = false;
             }
 
             if (handleToFree != IntPtr.Zero)
@@ -287,7 +322,7 @@ namespace Ugevr.Il2Cpp
             UgevrIl2CppTimeAbiMode abiOverride = UgevrIl2CppTimeAbiMode.Auto)
         {
             if (gameAssemblyModule == IntPtr.Zero) return UgevrIl2CppTimeStatus.InvalidArgument;
-            if (!TryEnterCall(false, out Il2CppTimeAndPhysicsClient prev, out UgevrIl2CppTimeStatus reject)) return reject;
+            if (!TryEnterCall(false, out UgevrIl2CppTimeStatus reject)) return reject;
             try
             {
                 UgevrIl2CppTimeInitParamsNative p = default;
@@ -298,19 +333,27 @@ namespace Ugevr.Il2Cpp
                 UgevrIl2CppTimeStatus st = (UgevrIl2CppTimeStatus)fnInitialize(&p);
                 if (st == UgevrIl2CppTimeStatus.Ok)
                 {
-                    lock (lifecycleLock) Volatile.Write(ref ownsNativeSession, true);
+                    lock (lifecycleLock)
+                    {
+                        Volatile.Write(ref ownsNativeSession, true);
+                        if (deferUnloadOnExit)
+                        {
+                            deferUnloadOnExit = false;
+                            ClearCallStateBit(FinalizingOrDisposedBit);
+                        }
+                    }
                 }
                 return st;
             }
             finally
             {
-                ExitCall(prev);
+                ExitCall();
             }
         }
 
         public UgevrIl2CppTimeStatus InitializeRaw(ref UgevrIl2CppTimeInitParamsNative rawParams)
         {
-            if (!TryEnterCall(false, out Il2CppTimeAndPhysicsClient prev, out UgevrIl2CppTimeStatus reject)) return reject;
+            if (!TryEnterCall(false, out UgevrIl2CppTimeStatus reject)) return reject;
             try
             {
                 UgevrIl2CppTimeStatus st;
@@ -320,19 +363,27 @@ namespace Ugevr.Il2Cpp
                 }
                 if (st == UgevrIl2CppTimeStatus.Ok)
                 {
-                    lock (lifecycleLock) Volatile.Write(ref ownsNativeSession, true);
+                    lock (lifecycleLock)
+                    {
+                        Volatile.Write(ref ownsNativeSession, true);
+                        if (deferUnloadOnExit)
+                        {
+                            deferUnloadOnExit = false;
+                            ClearCallStateBit(FinalizingOrDisposedBit);
+                        }
+                    }
                 }
                 return st;
             }
             finally
             {
-                ExitCall(prev);
+                ExitCall();
             }
         }
 
         public UgevrIl2CppTimeStatus Shutdown()
         {
-            if (!TryEnterCall(true, out Il2CppTimeAndPhysicsClient prev, out UgevrIl2CppTimeStatus reject)) return reject;
+            if (!TryEnterCall(true, out UgevrIl2CppTimeStatus reject)) return reject;
             UgevrIl2CppTimeStatus shutSt = UgevrIl2CppTimeStatus.InternalError;
             bool canFinalizeUnload = false;
             try
@@ -372,7 +423,7 @@ namespace Ugevr.Il2Cpp
             }
             finally
             {
-                ExitCall(prev);
+                ExitCall();
                 if (canFinalizeUnload)
                 {
                     TryFinalizeUnloadIfClean();
@@ -382,7 +433,7 @@ namespace Ugevr.Il2Cpp
 
         public UgevrIl2CppTimeStatus ReadDiagnostics(out UgevrIl2CppTimeDiagnosticsNative diagnostics)
         {
-            if (!TryEnterCall(true, out Il2CppTimeAndPhysicsClient prev, out UgevrIl2CppTimeStatus reject))
+            if (!TryEnterCall(true, out UgevrIl2CppTimeStatus reject))
             {
                 diagnostics = default;
                 diagnostics.StructSize = (uint)sizeof(UgevrIl2CppTimeDiagnosticsNative);
@@ -411,13 +462,13 @@ namespace Ugevr.Il2Cpp
             }
             finally
             {
-                ExitCall(prev);
+                ExitCall();
             }
         }
 
         public UgevrIl2CppTimeStatus ReadTelemetry(out UgevrIl2CppTimeTelemetryNative telemetry)
         {
-            if (!TryEnterCall(true, out Il2CppTimeAndPhysicsClient prev, out UgevrIl2CppTimeStatus reject))
+            if (!TryEnterCall(true, out UgevrIl2CppTimeStatus reject))
             {
                 telemetry = default;
                 telemetry.StructSize = (uint)sizeof(UgevrIl2CppTimeTelemetryNative);
@@ -451,13 +502,13 @@ namespace Ugevr.Il2Cpp
             }
             finally
             {
-                ExitCall(prev);
+                ExitCall();
             }
         }
 
         public UgevrIl2CppTimeStatus ApplyFixedDeltaTime(float targetSeconds)
         {
-            if (!TryEnterCall(false, out Il2CppTimeAndPhysicsClient prev, out UgevrIl2CppTimeStatus reject)) return reject;
+            if (!TryEnterCall(false, out UgevrIl2CppTimeStatus reject)) return reject;
             try
             {
                 if (!Volatile.Read(ref ownsNativeSession)) return UgevrIl2CppTimeStatus.NotInitialized;
@@ -465,13 +516,13 @@ namespace Ugevr.Il2Cpp
             }
             finally
             {
-                ExitCall(prev);
+                ExitCall();
             }
         }
 
         public UgevrIl2CppTimeStatus ApplyRefreshRateHz(float refreshHz)
         {
-            if (!TryEnterCall(false, out Il2CppTimeAndPhysicsClient prev, out UgevrIl2CppTimeStatus reject)) return reject;
+            if (!TryEnterCall(false, out UgevrIl2CppTimeStatus reject)) return reject;
             try
             {
                 if (!Volatile.Read(ref ownsNativeSession)) return UgevrIl2CppTimeStatus.NotInitialized;
@@ -479,13 +530,13 @@ namespace Ugevr.Il2Cpp
             }
             finally
             {
-                ExitCall(prev);
+                ExitCall();
             }
         }
 
         public UgevrIl2CppTimeStatus RestoreFixedDeltaTime()
         {
-            if (!TryEnterCall(true, out Il2CppTimeAndPhysicsClient prev, out UgevrIl2CppTimeStatus reject)) return reject;
+            if (!TryEnterCall(true, out UgevrIl2CppTimeStatus reject)) return reject;
             try
             {
                 if (!Volatile.Read(ref ownsNativeSession)) return UgevrIl2CppTimeStatus.NotInitialized;
@@ -493,27 +544,29 @@ namespace Ugevr.Il2Cpp
             }
             finally
             {
-                ExitCall(prev);
+                ExitCall();
             }
         }
 
         public void Dispose()
         {
             bool ownsSession;
+            bool inTimeAbiCallback = activeTimeAbiCallDepth > 0;
             lock (lifecycleLock)
             {
                 if (disposed || finalizingUnload) return;
                 disposePending = true;
                 retainedLibraryForPendingState = true;
                 SetCallStateBit(DisposePendingBit);
-                if (ReferenceEquals(currentCallClient, this))
+                ownsSession = ownsNativeSession;
+                if (inTimeAbiCallback && ownsSession)
                 {
-                    // Reentrant Dispose() from inside a native callback: quiesce future overrides
-                    // without deadlocking on activeCalls, keeping export pointers, DLL handle,
-                    // ReadTelemetry/RestoreFixedDeltaTime, ReadDiagnostics, and Shutdown usable.
+                    // Reentrant Dispose() from inside a native callback while owning the session:
+                    // quiesce future overrides without deadlocking on activeCalls, keeping export
+                    // pointers, DLL handle, ReadTelemetry/RestoreFixedDeltaTime, ReadDiagnostics,
+                    // and Shutdown usable.
                     return;
                 }
-                ownsSession = ownsNativeSession;
             }
 
             if (ownsSession)
