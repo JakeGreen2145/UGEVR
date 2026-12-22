@@ -1,4 +1,5 @@
 using System;
+using UnityEngine;
 using Ugevr;
 
 static class SrpSinglePassStereoCapabilityDetectorChecks
@@ -236,5 +237,197 @@ static class SrpSinglePassStereoCapabilityDetectorChecks
         var steadyDiag = detector.ReadDiagnostics();
         check(steadyDiag.TotalProbes == 2000 && steadyDiag.TypeCacheMisses == 0,
             "Exact 2,000 steady-state probes with 0 type cache misses");
+
+        // 12. SrpCoordinatorRuntimeHost integration: strictly opt-in UGEVR_SRP_SPI_PROBE=1,
+        //     BeginPair probing, post-EndPair diagnostics preservation, pipeline-swap updates,
+        //     Dispose()/TripFault() cleanup, and 0 B disabled + steady-state allocations.
+        var hostDefaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
+        check(hostDefaultCfg.Enabled && !hostDefaultCfg.EnableSinglePassStereoProbe,
+            "EnableSinglePassStereoProbe defaults to false when UGEVR_SRP_SPI_PROBE is unset");
+
+        var hostEnvOnCfg = SrpCoordinatorConfig.Resolve(
+            true, false, false, false,
+            k => k == SrpCoordinatorConfig.EnvEnableSpiProbe ? "1" : null);
+        check(hostEnvOnCfg.Enabled && hostEnvOnCfg.EnableSinglePassStereoProbe,
+            "UGEVR_SRP_SPI_PROBE=1 enables EnableSinglePassStereoProbe on SrpCoordinatorConfig");
+
+        var hostDisabledCoordCfg = SrpCoordinatorConfig.Resolve(
+            false, false, false, false,
+            k => k == SrpCoordinatorConfig.EnvEnableSpiProbe ? "1" : null);
+        check(!hostDisabledCoordCfg.Enabled && !hostDisabledCoordCfg.EnableSinglePassStereoProbe,
+            "EnableSinglePassStereoProbe stays false when coordinator is disabled");
+
+        using (var unityHostOff = SrpCoordinatorRuntimeHost.CreateForUnity(hostDefaultCfg))
+        {
+            check(unityHostOff != null && unityHostOff.SinglePassStereoDetector == null &&
+                  unityHostOff.LastStereoCapability == SrpStereoRenderCapability.Disabled &&
+                  unityHostOff.LastStereoCapabilityFlags == SrpStereoCapabilityFlags.None,
+                "CreateForUnity leaves SinglePassStereoDetector null when EnableSinglePassStereoProbe=false");
+        }
+        using (var unityHostOn = SrpCoordinatorRuntimeHost.CreateForUnity(hostEnvOnCfg))
+        {
+            check(unityHostOn != null && unityHostOn.SinglePassStereoDetector != null,
+                "CreateForUnity wires SinglePassStereoDetector when EnableSinglePassStereoProbe=true");
+        }
+
+        var prevPipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+        try
+        {
+            var targets = new SrpBindingTargets
+            {
+                GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
+                CameraType = typeof(Camera)
+            };
+            var leftPose = new RigidPose(new Position(-0.032, 1.6, 0), Orientation.Identity);
+            var rightPose = new RigidPose(new Position(+0.032, 1.6, 0), Orientation.Identity);
+            var leftF = EyeProjection.FromOpenVrRaw(-1.05, 0.88, -0.95, 0.98, 0.05, 250.0);
+            var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
+            var cam = new Camera { enabled = true };
+
+            // 12a. Disabled-by-default host: 0 B steady-state, SinglePassStereoDetector == null
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = urpAsset;
+            using (var hostOff = SrpCoordinatorRuntimeHost.CreateForTargets(hostDefaultCfg, targets))
+            {
+                // Warm 1 pair
+                using (var p0 = hostOff.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false)) { }
+                long beforeOff = GC.GetAllocatedBytesForCurrentThread();
+                for (int f = 2; f < 202; ++f)
+                {
+                    using (var p = hostOff.BeginPair(f, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                    {
+                        if (!p.Active || hostOff.SinglePassStereoDetector != null)
+                            throw new InvalidOperationException("Disabled SPI probe host must not allocate or activate detector");
+                    }
+                }
+                long afterOff = GC.GetAllocatedBytesForCurrentThread();
+                check(afterOff == beforeOff && hostOff.LastStereoCapability == SrpStereoRenderCapability.Disabled,
+                    "Disabled SPI probe host allocates 0 B and keeps LastStereoCapability=Disabled");
+            }
+
+            // 12b. Enabled host: URP SPI candidate -> post-EndPair preservation -> HDRP swap -> 0 B across 1,000 pairs -> Dispose cleanup
+            var hostSpiDetector = new SrpSinglePassStereoCapabilityDetector(
+                new SrpSinglePassStereoProbeConfig(true),
+                () => UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline,
+                () => true);
+
+            SrpCoordinatorRuntimeHost hostRef;
+            using (var hostOn = SrpCoordinatorRuntimeHost.CreateForTargets(
+                hostEnvOnCfg, targets, singlePassStereoDetector: hostSpiDetector))
+            {
+                hostRef = hostOn;
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = urpAsset;
+                using (var p1 = hostOn.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    check(p1.Active &&
+                          hostOn.LastStereoCapability == SrpStereoRenderCapability.SinglePassInstancedCandidate &&
+                          (hostOn.LastStereoCapabilityFlags & SrpStereoCapabilityFlags.UniversalPipeline) != 0,
+                        "Host BeginPair probes URP as SinglePassInstancedCandidate");
+                }
+                // Post-EndPair diagnostics preservation
+                SrpCoordinatorDiagnostics postEndPairDiag;
+                check(hostOn.TryReadDiagnostics(out postEndPairDiag) &&
+                      postEndPairDiag.LastStereoCapability == SrpStereoRenderCapability.SinglePassInstancedCandidate &&
+                      (postEndPairDiag.LastStereoCapabilityFlags & SrpStereoCapabilityFlags.UniversalPipeline) != 0 &&
+                      hostOn.LastStereoCapability == SrpStereoRenderCapability.SinglePassInstancedCandidate,
+                    "Normal EndPair() preserves LastStereoCapability and LastStereoCapabilityFlags in host and diagnostics");
+                string lineDiag = SrpCoordinatorDiagnostics.FormatLine(postEndPairDiag);
+                check(lineDiag.IndexOf("lastStereoCapability=SinglePassInstancedCandidate", StringComparison.Ordinal) >= 0 &&
+                      lineDiag.IndexOf("lastStereoCapabilityFlags=", StringComparison.Ordinal) >= 0,
+                    "FormatLine includes lastStereoCapability and lastStereoCapabilityFlags");
+
+                // Pipeline swap URP -> HDRP updates snapshot cleanly
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = hdrpAsset;
+                using (var p2 = hostOn.BeginPair(2, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    check(p2.Active &&
+                          hostOn.LastStereoCapability == SrpStereoRenderCapability.SinglePassInstancedCandidate &&
+                          (hostOn.LastStereoCapabilityFlags & SrpStereoCapabilityFlags.HighDefinitionPipeline) != 0,
+                        "Pipeline swap URP -> HDRP updates LastStereoCapabilityFlags to HighDefinitionPipeline");
+                }
+
+                // 0 B steady-state across 1,000 host BeginPair cycles
+                long beforeHost = GC.GetAllocatedBytesForCurrentThread();
+                for (int f = 3; f < 1003; ++f)
+                {
+                    using (var p = hostOn.BeginPair(f, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                    {
+                        if (!p.Active || hostOn.LastStereoCapability != SrpStereoRenderCapability.SinglePassInstancedCandidate)
+                            throw new InvalidOperationException("Unexpected host SPI capability state in 0-alloc loop");
+                    }
+                }
+                long afterHost = GC.GetAllocatedBytesForCurrentThread();
+                check(afterHost == beforeHost,
+                    "Expected 0 B allocated across 1,000 host BeginPair cycles with SPI probe, got " + (afterHost - beforeHost));
+            }
+            // Dispose cleanup
+            check(hostRef.LastStereoCapability == SrpStereoRenderCapability.Disabled &&
+                  hostRef.LastStereoCapabilityFlags == SrpStereoCapabilityFlags.None,
+                "Host Dispose() clears LastStereoCapability and LastStereoCapabilityFlags");
+
+            // 12c. TripFault() cleanup clears LastStereoCapabilitySnapshot
+            var faultDetector = new SrpSinglePassStereoCapabilityDetector(
+                new SrpSinglePassStereoProbeConfig(true),
+                () => UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline,
+                () => true);
+            var faultCfg = new SrpCoordinatorConfig(true, false, true, false, false, false, false, true);
+            var throwingConsumer = new ThrowingCullConsumer();
+            using (var faultHost = SrpCoordinatorRuntimeHost.CreateForTargets(
+                faultCfg, targets, singlePassStereoDetector: faultDetector))
+            {
+                using (var pf = faultHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, throwingConsumer))
+                {
+                    check(pf.Active && faultHost.LastStereoCapability == SrpStereoRenderCapability.SinglePassInstancedCandidate,
+                        "Fault fixture probed SinglePassInstancedCandidate before fault");
+                    using (var el = faultHost.BeginEye(0, cam, 1, 80f, 4, 0UL, true, false)) { el.CommitLeftEyeIfAuthorized(); }
+                    using (var er = faultHost.BeginEye(1, cam, 1, 80f, 4, 0UL, true, false)) { }
+                }
+                SrpCoordinatorDiagnostics faultDiag;
+                check(faultHost.Faulted &&
+                      faultHost.LastStereoCapability == SrpStereoRenderCapability.Disabled &&
+                      faultHost.LastStereoCapabilityFlags == SrpStereoCapabilityFlags.None &&
+                      faultHost.TryReadDiagnostics(out faultDiag) &&
+                      faultDiag.LastStereoCapability == SrpStereoRenderCapability.Disabled,
+                    "TripFault() clears LastStereoCapability and LastStereoCapabilityFlags cleanly");
+            }
+
+            // 12d. Regression: re-entrant SPI probe callback calling host.Dispose() during BeginPair()
+            //      MUST return an inactive PairLease and NOT publish a stale probe result.
+            SrpCoordinatorRuntimeHost reentrantHost = null;
+            var reentrantDetector = new SrpSinglePassStereoCapabilityDetector(
+                new SrpSinglePassStereoProbeConfig(true),
+                () =>
+                {
+                    if (reentrantHost != null)
+                        reentrantHost.Dispose();
+                    return urpAsset;
+                },
+                () => true);
+            reentrantHost = SrpCoordinatorRuntimeHost.CreateForTargets(
+                hostEnvOnCfg, targets, singlePassStereoDetector: reentrantDetector);
+            try
+            {
+                using (var pr = reentrantHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    check(!pr.Active && !reentrantHost.Active &&
+                          reentrantHost.LastStereoCapability == SrpStereoRenderCapability.Disabled &&
+                          reentrantHost.LastStereoCapabilityFlags == SrpStereoCapabilityFlags.None,
+                        "Re-entrant SPI probe Dispose() during BeginPair returns inactive PairLease and publishes no stale snapshot");
+                }
+            }
+            finally
+            {
+                if (reentrantHost != null)
+                    reentrantHost.Dispose();
+            }
+        }
+        finally
+        {
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = prevPipeline;
+        }
+    }
+
+    sealed class ThrowingCullConsumer : ISrpRightEyeCullConsumer
+    {
+        public bool ConsumeCullToken(ulong cullToken) => throw new InvalidOperationException("Simulated cull consumer fault");
     }
 }

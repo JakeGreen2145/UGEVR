@@ -15,6 +15,7 @@ namespace Ugevr
         public const string EnvLockDynamicRes = "UGEVR_SRP_LOCK_DYNAMIC_RES";
         public const string EnvEnableOverlayStereo = "UGEVR_SRP_OVERLAY_STEREO";
         public const string EnvEnableMsaaGuard = "UGEVR_SRP_MSAA_GUARD";
+        public const string EnvEnableSpiProbe = "UGEVR_SRP_SPI_PROBE";
 
         public readonly bool Enabled;
         public readonly bool NeutralizePostFx;
@@ -25,6 +26,7 @@ namespace Ugevr
         public readonly bool EnableDynamicResolutionGuard;
         public readonly bool EnableOverlayStackStereo;
         public readonly bool EnableMsaaAndHdrGuard;
+        public readonly bool EnableSinglePassStereoProbe;
 
         public SrpCoordinatorConfig(
             bool enabled,
@@ -33,7 +35,8 @@ namespace Ugevr
             bool stereoShadowReuse,
             bool enableDynamicResolutionGuard = false,
             bool enableOverlayStackStereo = false,
-            bool enableMsaaAndHdrGuard = false)
+            bool enableMsaaAndHdrGuard = false,
+            bool enableSinglePassStereoProbe = false)
         {
             Enabled = enabled;
             NeutralizePostFx = enabled && neutralizePostFx;
@@ -42,9 +45,10 @@ namespace Ugevr
             EnableDynamicResolutionGuard = enabled && enableDynamicResolutionGuard;
             EnableOverlayStackStereo = enabled && enableOverlayStackStereo;
             EnableMsaaAndHdrGuard = enabled && enableMsaaAndHdrGuard;
+            EnableSinglePassStereoProbe = enabled && enableSinglePassStereoProbe;
         }
 
-        public static SrpCoordinatorConfig Disabled => new SrpCoordinatorConfig(false, false, false, false, false, false, false);
+        public static SrpCoordinatorConfig Disabled => new SrpCoordinatorConfig(false, false, false, false, false, false, false, false);
 
         public static SrpCoordinatorConfig Resolve(
             bool configEnabled,
@@ -54,7 +58,8 @@ namespace Ugevr
             Func<string, string> getEnv = null,
             bool configLockDynamicRes = false,
             bool configEnableOverlayStackStereo = false,
-            bool configEnableMsaaAndHdrGuard = false)
+            bool configEnableMsaaAndHdrGuard = false,
+            bool configEnableSinglePassStereoProbe = false)
         {
             Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
             bool enabled = ParseEnvOverride(env(EnvEnableCoordinator), configEnabled);
@@ -71,7 +76,8 @@ namespace Ugevr
             bool lockDynamicRes = ParseEnvOverride(env(EnvLockDynamicRes), configLockDynamicRes);
             bool overlayStereo = ParseEnvOverride(env(EnvEnableOverlayStereo), configEnableOverlayStackStereo);
             bool msaaGuard = ParseEnvOverride(env(EnvEnableMsaaGuard), configEnableMsaaAndHdrGuard);
-            return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse, lockDynamicRes, overlayStereo, msaaGuard);
+            bool spiProbe = ParseEnvOverride(env(EnvEnableSpiProbe), configEnableSinglePassStereoProbe);
+            return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse, lockDynamicRes, overlayStereo, msaaGuard, spiProbe);
         }
 
         static bool ParseEnvOverride(string raw, bool fallback)
@@ -295,6 +301,7 @@ namespace Ugevr
         readonly SrpDynamicResolutionGuard dynamicResolutionGuard;
         readonly SrpOverlayStackStereoCoordinator overlayStackStereoCoordinator;
         readonly SrpMsaaAndHdrTargetGuard msaaAndHdrTargetGuard;
+        readonly SrpSinglePassStereoCapabilityDetector singlePassStereoDetector;
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
         readonly SrpEyeTargetParityValidator eyeTargetParityValidator = new SrpEyeTargetParityValidator();
         readonly SrpCameraStackClassifier cameraStackClassifier;
@@ -327,6 +334,7 @@ namespace Ugevr
         SrpOverlayStackStereoCoordinator.EyeScope activeOverlayStereoScope;
         Camera activeEyeCamera;
         SrpMsaaAndHdrCheckResult lastMsaaHdrResult;
+        SrpSinglePassCapabilitySnapshot lastStereoCapabilitySnapshot;
         int scannedCameraId;
         int scannedPipelineChangeCount;
         bool hasScannedCamera;
@@ -398,6 +406,12 @@ namespace Ugevr
                 return d.TotalChecks - d.OkCount;
             }
         }
+        public SrpSinglePassStereoCapabilityDetector SinglePassStereoDetector => singlePassStereoDetector;
+        public SrpSinglePassCapabilitySnapshot LastStereoCapabilitySnapshot => lastStereoCapabilitySnapshot;
+        public SrpStereoRenderCapability LastStereoCapability =>
+            singlePassStereoDetector != null ? lastStereoCapabilitySnapshot.Capability : SrpStereoRenderCapability.Disabled;
+        public SrpStereoCapabilityFlags LastStereoCapabilityFlags =>
+            singlePassStereoDetector != null ? lastStereoCapabilitySnapshot.Flags : SrpStereoCapabilityFlags.None;
         public SrpLightFingerprintProvider LightFingerprintProvider => lightFingerprintProvider;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => hostShadowMapHandoff;
         public ISrpShadowPassSuppressor ShadowPassSuppressor => hostShadowPassSuppressor;
@@ -534,7 +548,10 @@ namespace Ugevr
             var msaaHdrGuard = config.EnableMsaaAndHdrGuard
                 ? SrpMsaaAndHdrTargetGuard.CreateForUnity(new SrpMsaaAndHdrTargetGuardConfig(true))
                 : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, stackClassifier, dynResGuard, overlayStereo, msaaHdrGuard, logWarning, logInfo, checkpointIntervalPairs);
+            var spiDetector = config.EnableSinglePassStereoProbe
+                ? SrpSinglePassStereoCapabilityDetector.CreateForUnity(new SrpSinglePassStereoProbeConfig(true))
+                : null;
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, stackClassifier, dynResGuard, overlayStereo, msaaHdrGuard, spiDetector, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -554,7 +571,8 @@ namespace Ugevr
             SrpCameraStackClassifier cameraStackClassifier = null,
             SrpDynamicResolutionGuard dynamicResolutionGuard = null,
             SrpOverlayStackStereoCoordinator overlayStackStereoCoordinator = null,
-            SrpMsaaAndHdrTargetGuard msaaAndHdrTargetGuard = null)
+            SrpMsaaAndHdrTargetGuard msaaAndHdrTargetGuard = null,
+            SrpSinglePassStereoCapabilityDetector singlePassStereoDetector = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = new SrpDispatchChokepoint(targets);
@@ -568,7 +586,10 @@ namespace Ugevr
             var resolvedMsaaHdrGuard = config.EnableMsaaAndHdrGuard
                 ? (msaaAndHdrTargetGuard ?? SrpMsaaAndHdrTargetGuard.CreateForUnity(new SrpMsaaAndHdrTargetGuardConfig(true)))
                 : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, resolvedClassifier, resolvedDynResGuard, resolvedOverlayStereo, resolvedMsaaHdrGuard, logWarning, logInfo, checkpointIntervalPairs);
+            var resolvedSpiDetector = config.EnableSinglePassStereoProbe
+                ? (singlePassStereoDetector ?? SrpSinglePassStereoCapabilityDetector.CreateForUnity(new SrpSinglePassStereoProbeConfig(true)))
+                : null;
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, resolvedClassifier, resolvedDynResGuard, resolvedOverlayStereo, resolvedMsaaHdrGuard, resolvedSpiDetector, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         SrpCoordinatorRuntimeHost(
@@ -588,6 +609,7 @@ namespace Ugevr
             SrpDynamicResolutionGuard dynamicResolutionGuard,
             SrpOverlayStackStereoCoordinator overlayStackStereoCoordinator,
             SrpMsaaAndHdrTargetGuard msaaAndHdrTargetGuard,
+            SrpSinglePassStereoCapabilityDetector singlePassStereoDetector,
             Action<string> logWarning,
             Action<string> logInfo,
             int checkpointIntervalPairs)
@@ -616,6 +638,8 @@ namespace Ugevr
             this.overlayStackStereoCoordinator = config.EnableOverlayStackStereo ? overlayStackStereoCoordinator : null;
             // Strictly opt-in: ignore MSAA/HDR target guard unless EnableMsaaAndHdrGuard is enabled.
             this.msaaAndHdrTargetGuard = config.EnableMsaaAndHdrGuard ? msaaAndHdrTargetGuard : null;
+            // Strictly opt-in: ignore SPI capability detector unless EnableSinglePassStereoProbe is enabled.
+            this.singlePassStereoDetector = config.EnableSinglePassStereoProbe ? singlePassStereoDetector : null;
             this.logWarning = logWarning;
             this.logInfo = logInfo;
             this.checkpointIntervalPairs = checkpointIntervalPairs > 0 ? checkpointIntervalPairs : 120;
@@ -749,6 +773,13 @@ namespace Ugevr
                 pairActive = true;
                 ++pairsStarted;
                 long gen = ++pairGeneration;
+                if (singlePassStereoDetector != null)
+                {
+                    var probed = singlePassStereoDetector.Probe();
+                    if (!Active || !pairActive || pairGeneration != gen)
+                        return default(PairLease);
+                    lastStereoCapabilitySnapshot = probed;
+                }
                 MaybeLogPipelineSwapDiagnostics();
                 if (!Active || !pairActive || pairGeneration != gen)
                     return default(PairLease);
@@ -1034,7 +1065,9 @@ namespace Ugevr
                 OverlayStereoRollbackFailures,
                 MsaaHdrMismatches,
                 LastMsaaHdrStatus,
-                LastMsaaHdrFlags);
+                LastMsaaHdrFlags,
+                LastStereoCapability,
+                LastStereoCapabilityFlags);
             return true;
         }
 
@@ -1226,6 +1259,7 @@ namespace Ugevr
             activeEyeCamera = null;
             lastCommittedCullToken = 0UL;
             lastMsaaHdrResult = default(SrpMsaaAndHdrCheckResult);
+            lastStereoCapabilitySnapshot = default(SrpSinglePassCapabilitySnapshot);
             var overlayEx = TryReleaseActiveOverlayStereoScope();
             if (overlayEx != null)
             {
@@ -1629,6 +1663,7 @@ namespace Ugevr
             activeEyeCamera = null;
             lastCommittedCullToken = 0UL;
             lastMsaaHdrResult = default(SrpMsaaAndHdrCheckResult);
+            lastStereoCapabilitySnapshot = default(SrpSinglePassCapabilitySnapshot);
             var overlayRollbackEx = TryReleaseActiveOverlayStereoScope();
             var dynResRollbackEx = TryReleaseActiveDynamicResolutionScope();
             Exception effectiveEx = ex;
