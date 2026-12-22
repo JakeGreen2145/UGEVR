@@ -107,6 +107,9 @@ namespace Ugevr
                 if (!bridge.TryBindRightEyeCull(cullToken, capturedHandle))
                 {
                     ++rejectCount;
+                    try { bridge.RestoreRightEyeCull(); }
+                    catch { ++faultCount; }
+                    hasBoundRightEye = false;
                     return false;
                 }
 

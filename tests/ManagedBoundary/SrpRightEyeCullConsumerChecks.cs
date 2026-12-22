@@ -16,6 +16,7 @@ static class SrpRightEyeCullConsumerChecks
         public bool IsValid { get; set; } = true;
         public bool FailCapture { get; set; }
         public bool FailBind { get; set; }
+        public bool MutateBeforeFailBind { get; set; }
         public bool ThrowOnBind { get; set; }
         public bool RightEyeBound { get; private set; }
         public ulong BoundToken { get; private set; }
@@ -41,7 +42,15 @@ static class SrpRightEyeCullConsumerChecks
         {
             if (ThrowOnBind)
                 throw new InvalidOperationException("Simulated TryBindRightEyeCull fault");
-            if (FailBind) return false;
+            if (FailBind)
+            {
+                if (MutateBeforeFailBind)
+                {
+                    RightEyeBound = true;
+                    BoundToken = cullToken;
+                }
+                return false;
+            }
             var h = capturedHandle as MockCullHandle;
             if (h == null || h.Token != cullToken) return false;
             RightEyeBound = true;
@@ -117,6 +126,15 @@ static class SrpRightEyeCullConsumerChecks
                     "Throwing TryBindRightEyeCull rolls back via RestoreRightEyeCull and returns false");
                 bridge.ThrowOnBind = false;
 
+                // Mutate-then-false bind ALSO rolls back via RestoreRightEyeCull and returns false
+                bridge.FailBind = true;
+                bridge.MutateBeforeFailBind = true;
+                check(!consumer.ConsumeCullToken(777UL) && !consumer.HasBoundRightEye &&
+                      !bridge.RightEyeBound && bridge.BoundToken == 0UL && bridge.RestoreCount == 2,
+                    "Mutate-then-false TryBindRightEyeCull rolls back via RestoreRightEyeCull and returns false");
+                bridge.FailBind = false;
+                bridge.MutateBeforeFailBind = false;
+
                 // Valid token consumes and binds
                 check(consumer.ConsumeCullToken(777UL) && consumer.HasBoundRightEye &&
                       bridge.RightEyeBound && bridge.BoundToken == 777UL,
@@ -125,7 +143,7 @@ static class SrpRightEyeCullConsumerChecks
                 // Release restores right-eye cull and invalidates token
                 consumer.ReleaseCapturedCullResults();
                 check(!consumer.HasBoundRightEye && !consumer.HasCapturedCullResults &&
-                      !bridge.RightEyeBound && bridge.RestoreCount == 2,
+                      !bridge.RightEyeBound && bridge.RestoreCount == 3,
                     "ReleaseCapturedCullResults restores Right-eye cull and clears captured state");
 
                 // Stale token rejected after release
