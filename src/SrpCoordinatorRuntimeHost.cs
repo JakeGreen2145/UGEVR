@@ -660,6 +660,8 @@ namespace Ugevr
             disposed = true;
             pairActive = false;
             ReleaseActiveShadowCapture();
+            if (hdrpFrameSettingsScanner != null)
+                hdrpFrameSettingsScanner.ClearCameraDataCache();
             coordinator.Dispose();
         }
 
@@ -785,6 +787,7 @@ namespace Ugevr
                 // private eye cameras are never mutated by later scopes, then re-register the active
                 // source camera (if any) before registering the current eye camera.
                 postFx.RemoveTargetsByKind(PostFxTargetKind.HdrpFrameSettings);
+                hdrpFrameSettingsScanner.ClearCameraDataCache();
                 hasScannedHdrpEyeCamera[0] = false;
                 hasScannedHdrpEyeCamera[1] = false;
                 scannedHdrpEyeCustomEnabled[0] = false;
@@ -822,6 +825,8 @@ namespace Ugevr
             lastVolumeScan = default(SrpVolumeScanSummary);
             lastRendererFeatureScan = default(SrpRendererFeatureScanSummary);
             lastHdrpFrameSettingsScan = default(SrpHdrpFrameSettingsScanSummary);
+            if (hdrpFrameSettingsScanner != null)
+                hdrpFrameSettingsScanner.ClearCameraDataCache();
         }
 
         void TripFault(string stage, Exception ex)
@@ -836,6 +841,8 @@ namespace Ugevr
             lastVolumeScan = default(SrpVolumeScanSummary);
             lastRendererFeatureScan = default(SrpRendererFeatureScanSummary);
             lastHdrpFrameSettingsScan = default(SrpHdrpFrameSettingsScanSummary);
+            if (hdrpFrameSettingsScanner != null)
+                hdrpFrameSettingsScanner.ClearCameraDataCache();
             LastFaultMessage = stage + ": " + ex.Message;
             try { coordinator.Dispose(); }
             catch { }

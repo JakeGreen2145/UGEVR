@@ -82,20 +82,87 @@ namespace Ugevr
             }
         }
 
+        struct CameraDataCacheEntry
+        {
+            public int CameraInstanceId;
+            public bool Occupied;
+            public UnityEngine.Object Data;
+        }
+
+        const int CameraDataCacheCapacity = 4;
+
         readonly Type hdCameraDataType;
         readonly Func<Camera, object> getCameraData;
+        readonly bool usingUnityGetComponent;
         readonly Func<object, bool> getCustomRenderingSettings;
         readonly FieldBinding[] fieldBindings;
+        readonly CameraDataCacheEntry[] cameraDataCache;
+        int nextCameraDataCacheSlot;
 
         public bool IsBindingValid => getCameraData != null && getCustomRenderingSettings != null && fieldBindings.Length > 0;
         public int BoundHazardFieldCount => fieldBindings.Length;
+
+        public void ClearCameraDataCache()
+        {
+            if (cameraDataCache == null) return;
+            for (int i = 0; i < cameraDataCache.Length; ++i)
+                cameraDataCache[i] = default(CameraDataCacheEntry);
+            nextCameraDataCacheSlot = 0;
+        }
+
+        object ResolveCameraData(Camera camera)
+        {
+            if (camera == null || getCameraData == null) return null;
+            if (!usingUnityGetComponent)
+                return getCameraData(camera);
+
+            int id = camera.GetInstanceID();
+            for (int i = 0; i < cameraDataCache.Length; ++i)
+            {
+                if (cameraDataCache[i].Occupied && cameraDataCache[i].CameraInstanceId == id)
+                {
+                    var cached = cameraDataCache[i].Data;
+                    if (cached != null)
+                        return cached;
+                    cameraDataCache[i] = default(CameraDataCacheEntry);
+                    break;
+                }
+            }
+
+            object resolved = getCameraData(camera);
+            var unityObj = resolved as UnityEngine.Object;
+            if (unityObj != null)
+            {
+                int slot = -1;
+                for (int i = 0; i < cameraDataCache.Length; ++i)
+                {
+                    if (!cameraDataCache[i].Occupied || cameraDataCache[i].CameraInstanceId == id)
+                    {
+                        slot = i;
+                        break;
+                    }
+                }
+                if (slot < 0)
+                {
+                    slot = nextCameraDataCacheSlot;
+                    nextCameraDataCacheSlot = (nextCameraDataCacheSlot + 1) % cameraDataCache.Length;
+                }
+                cameraDataCache[slot] = new CameraDataCacheEntry
+                {
+                    CameraInstanceId = id,
+                    Occupied = true,
+                    Data = unityObj
+                };
+            }
+            return resolved;
+        }
 
         public bool IsCustomRenderingSettingsEnabled(Camera camera)
         {
             if (camera == null || !IsBindingValid) return false;
             try
             {
-                object hdData = getCameraData(camera);
+                object hdData = ResolveCameraData(camera);
                 return hdData != null && getCustomRenderingSettings(hdData);
             }
             catch
@@ -116,6 +183,9 @@ namespace Ugevr
         {
             this.hdCameraDataType = hdCameraDataType;
             fieldBindings = new FieldBinding[0];
+            usingUnityGetComponent = cameraDataLookup == null;
+            if (usingUnityGetComponent)
+                cameraDataCache = new CameraDataCacheEntry[CameraDataCacheCapacity];
             if (hdCameraDataType == null) return;
 
             getCameraData = cameraDataLookup ?? BindUnityGetComponent(hdCameraDataType);
@@ -187,7 +257,7 @@ namespace Ugevr
 
             try
             {
-                object hdData = getCameraData(camera);
+                object hdData = ResolveCameraData(camera);
                 if (hdData == null)
                     return new SrpHdrpFrameSettingsScanSummary(0, 0, 0, true);
 
