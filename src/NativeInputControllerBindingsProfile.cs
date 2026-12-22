@@ -118,8 +118,9 @@ namespace Ugevr
                    family == NativeInputControllerFamily.WindowsMixedReality;
         }
 
-        // Zero-allocation interaction-profile path classifier (OpenXR / OpenVR profile paths).
-        // Returns Unknown fail-closed for null, empty, or unrecognized paths.
+        // Zero-allocation exact-allowlist interaction-profile path classifier
+        // (canonical OpenXR paths and OpenVR controller-type aliases).
+        // Returns Unknown fail-closed for null, empty, or any unlisted path.
         public static NativeInputControllerFamily ClassifyInteractionProfilePath(string interactionProfilePath)
         {
             if (string.IsNullOrEmpty(interactionProfilePath))
@@ -127,42 +128,40 @@ namespace Ugevr
                 return NativeInputControllerFamily.Unknown;
             }
 
-            if (ContainsIgnoreCase(interactionProfilePath, "oculus/touch_controller") ||
-                ContainsIgnoreCase(interactionProfilePath, "meta/touch_controller") ||
-                ContainsIgnoreCase(interactionProfilePath, "facebook/touch_controller") ||
-                ContainsIgnoreCase(interactionProfilePath, "touch_controller_pro") ||
-                ContainsIgnoreCase(interactionProfilePath, "touch_controller_plus") ||
-                ContainsIgnoreCase(interactionProfilePath, "touch_pro") ||
-                ContainsIgnoreCase(interactionProfilePath, "touch_plus") ||
-                ContainsIgnoreCase(interactionProfilePath, "oculus_touch"))
+            if (EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/oculus/touch_controller") ||
+                EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/facebook/touch_controller_pro") ||
+                EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/meta/touch_controller_plus") ||
+                EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/meta/touch_pro_controller") ||
+                EqualsIgnoreCase(interactionProfilePath, "oculus_touch"))
             {
                 return NativeInputControllerFamily.MetaTouch;
             }
 
-            if (ContainsIgnoreCase(interactionProfilePath, "valve/index_controller") ||
-                ContainsIgnoreCase(interactionProfilePath, "index_controller") ||
-                ContainsIgnoreCase(interactionProfilePath, "knuckles"))
+            if (EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/valve/index_controller") ||
+                EqualsIgnoreCase(interactionProfilePath, "knuckles") ||
+                EqualsIgnoreCase(interactionProfilePath, "index_controller"))
             {
                 return NativeInputControllerFamily.ValveIndex;
             }
 
-            if (ContainsIgnoreCase(interactionProfilePath, "htc/vive_controller") ||
-                ContainsIgnoreCase(interactionProfilePath, "vive_controller") ||
-                ContainsIgnoreCase(interactionProfilePath, "vive_wand"))
+            if (EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/htc/vive_controller") ||
+                EqualsIgnoreCase(interactionProfilePath, "vive_controller") ||
+                EqualsIgnoreCase(interactionProfilePath, "vive_wand"))
             {
                 return NativeInputControllerFamily.ViveWand;
             }
 
-            if (ContainsIgnoreCase(interactionProfilePath, "microsoft/motion_controller") ||
-                ContainsIgnoreCase(interactionProfilePath, "hpmotioncontroller") ||
-                ContainsIgnoreCase(interactionProfilePath, "windows_mixed_reality"))
+            if (EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/microsoft/motion_controller") ||
+                EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/hp/mixed_reality_controller") ||
+                EqualsIgnoreCase(interactionProfilePath, "hpmotioncontroller") ||
+                EqualsIgnoreCase(interactionProfilePath, "windows_mixed_reality"))
             {
                 return NativeInputControllerFamily.WindowsMixedReality;
             }
 
-            if (ContainsIgnoreCase(interactionProfilePath, "khr/simple_controller") ||
-                ContainsIgnoreCase(interactionProfilePath, "simple_controller") ||
-                ContainsIgnoreCase(interactionProfilePath, "generic_openxr"))
+            if (EqualsIgnoreCase(interactionProfilePath, "/interaction_profiles/khr/simple_controller") ||
+                EqualsIgnoreCase(interactionProfilePath, "simple_controller") ||
+                EqualsIgnoreCase(interactionProfilePath, "generic_openxr"))
             {
                 return NativeInputControllerFamily.GenericOpenXr;
             }
@@ -354,9 +353,9 @@ namespace Ugevr
             return TryCreateComfortConfig(ClassifyInteractionProfilePath(interactionProfilePath), turnMode, out config);
         }
 
-        private static bool ContainsIgnoreCase(string haystack, string needle)
+        private static bool EqualsIgnoreCase(string a, string b)
         {
-            return haystack.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0;
+            return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool IsValidHand(NativeInputMountHand hand)
