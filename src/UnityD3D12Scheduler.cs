@@ -136,17 +136,17 @@ namespace Ugevr
         {
             static readonly List<WeakReference> claims = new List<WeakReference>();
             IDisposable value;
-            readonly object callbackOwner;
+            readonly Action releaseCallbackContext;
             internal Action<IntPtr> TicketIssued { get; private set; }
 
-            Resources(IDisposable value, object callbackOwner, Action<IntPtr> ticketIssued)
+            Resources(IDisposable value, Action releaseCallbackContext, Action<IntPtr> ticketIssued)
             {
                 this.value = value;
-                this.callbackOwner = callbackOwner;
+                this.releaseCallbackContext = releaseCallbackContext;
                 TicketIssued = ticketIssued;
             }
 
-            internal static Resources Claim(IDisposable value, object callbackOwner = null, Action<IntPtr> ticketIssued = null)
+            internal static Resources Claim(IDisposable value, Action releaseCallbackContext = null, Action<IntPtr> ticketIssued = null)
             {
                 if (value == null) throw new ArgumentNullException("resources");
                 lock (claims)
@@ -157,7 +157,7 @@ namespace Ugevr
                         if (ReferenceEquals(claimed, value)) return null;
                         if (claimed == null) claims.RemoveAt(i);
                     }
-                    var release = new Resources(value, callbackOwner, ticketIssued);
+                    var release = new Resources(value, releaseCallbackContext, ticketIssued);
                     claims.Add(new WeakReference(value));
                     return release;
                 }
@@ -175,7 +175,7 @@ namespace Ugevr
                 }
                 if (previous == null) return;
                 try { previous.Dispose(); }
-                finally { GC.KeepAlive(callbackOwner); }
+                finally { if (releaseCallbackContext != null) releaseCallbackContext(); }
             }
         }
 

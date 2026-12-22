@@ -5,6 +5,16 @@ using UnityEngine.Rendering;
 using Scheduler = Ugevr.UnityD3D12Scheduler;
 using Texture = Ugevr.UnityD3D12Scheduler.Texture;
 
+namespace AOT
+{
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class MonoPInvokeCallbackAttribute : Attribute
+    {
+        public MonoPInvokeCallbackAttribute(Type delegateType) { DelegateType = delegateType; }
+        public Type DelegateType { get; private set; }
+    }
+}
+
 namespace UnityEngine.Rendering
 {
     public enum GraphicsDeviceType { Other, Direct3D12 }

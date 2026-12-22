@@ -2,6 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Collections.Generic;
+using System.Reflection;
 using FixtureTextures = Ugevr.UnityD3D12FixtureTextures;
 using Host = Ugevr.UnityD3D12OpenVRFixtureHost;
 using UnityEngine;
@@ -22,6 +23,25 @@ static partial class Contract
     [DllImport(OwnerFixture)]
     [return: MarshalAs(UnmanagedType.I1)]
     static extern bool TestSubmitted();
+
+    static Owner.Callbacks CheckCallbackTable(Owner owner)
+    {
+        var create = typeof(Owner).GetMethod("CreateCallbacks", BindingFlags.Instance | BindingFlags.NonPublic);
+        var table = (Owner.Callbacks)create.Invoke(owner, null);
+        var count = 0;
+        foreach (var field in typeof(Owner.Callbacks).GetFields(BindingFlags.Instance | BindingFlags.NonPublic))
+        {
+            if (!typeof(Delegate).IsAssignableFrom(field.FieldType)) continue;
+            var del = (Delegate)field.GetValue(table);
+            Check(del != null && del.Method.IsStatic && del.Target == null);
+            var annotation = (AOT.MonoPInvokeCallbackAttribute)Attribute.GetCustomAttribute(
+                del.Method, typeof(AOT.MonoPInvokeCallbackAttribute));
+            Check(annotation != null && annotation.DelegateType == field.FieldType);
+            ++count;
+        }
+        Check(count == 3 && table.Context != IntPtr.Zero);
+        return table;
+    }
 
     static void OpenVROwner()
     {
@@ -86,6 +106,8 @@ static partial class Contract
         var pair = new Lease();
         var accepted = create(pair, binding);
         Check(accepted.Queue(texture, texture, texture, texture));
+        var original = CheckCallbackTable(accepted);
+        Check(original.Current(original.Context, frame, binding.Queue) == compositor);
         Check(!accepted.Queue(texture, texture, texture, texture));
         var mismatched = new Owner.Binding { Device = binding.Device, Queue = binding.Device };
         Throws<InvalidOperationException>(() => create(pair, mismatched).Queue(texture, texture, texture, texture));
@@ -109,6 +131,8 @@ static partial class Contract
         Check(!TestRetired(2) && retireCalls == 1);
         retired = true;
         Check(Scheduler.TryDrain(false) && pair.Released && retireCalls == 2);
+        Check(original.Current(original.Context, frame, binding.Queue) == IntPtr.Zero &&
+              !original.Joined(original.Context, joined) && !original.Retired(original.Context, frame));
         Throws<InvalidOperationException>(() => create(pair, binding).Dispose());
         Check(!Scheduler.Copy(17, pair, texture, texture, texture) &&
               !Scheduler.StartXR(17, compositor, pair));
@@ -121,6 +145,10 @@ static partial class Contract
                 token => token == joined, retirement))
             {
                 Check(owner.Queue(texture, texture, texture, texture));
+                var replacement = CheckCallbackTable(owner);
+                Check(replacement.Context != original.Context &&
+                      replacement.Current(original.Context, frame, binding.Queue) == IntPtr.Zero &&
+                      !replacement.Joined(original.Context, joined) && !replacement.Retired(original.Context, frame));
                 if (drift == "queue") Check(TestCurrent(1, new UIntPtr(0x201)) == IntPtr.Zero);
                 if (drift == "frame") Check(TestCurrent(2, new UIntPtr(0x200)) == IntPtr.Zero);
                 if (drift == "compositor")
@@ -137,7 +165,7 @@ static partial class Contract
         FixtureHost(frame, compositor);
         AllocationLifetime(frame, compositor);
         PatternReadback(frame);
-        Console.WriteLine("Managed D3D12 OpenVR owner: exact binding, stale frame/queue/compositor, exclusive resource custody, shared issuer, full callback lineage and split retirement pass.");
+        Console.WriteLine("Managed D3D12 OpenVR owner: static AOT callbacks, stale contexts, exact binding, resource custody, callback lineage and split retirement pass.");
     }
     static void FixtureHost(Scheduler.Frame frame, IntPtr compositor)
     {

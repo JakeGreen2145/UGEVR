@@ -47,7 +47,14 @@ namespace Ugevr
         readonly Func<IntPtr> currentCompositor;
         readonly Func<IntPtr, bool> callbackJoined;
         readonly Func<Scheduler.Frame, bool> compositorRetired;
-        readonly Callbacks callbacks;
+        // The scheduler permits one native owner. Never reuse a context value,
+        // including after an early refusal or a successful park/drain.
+        static UnityD3D12OpenVROwner activeOwner;
+        static long lastContext;
+        static readonly CurrentCallback currentThunk = Current;
+        static readonly JoinedCallback joinedThunk = Joined;
+        static readonly RetiredCallback retiredThunk = Retired;
+        IntPtr context;
         readonly Scheduler.Resources resources;
         bool attempted, refused, joined;
 
@@ -68,8 +75,7 @@ namespace Ugevr
             this.currentCompositor = currentCompositor;
             this.callbackJoined = callbackJoined;
             this.compositorRetired = compositorRetired;
-            callbacks = new Callbacks { Current = Current, Joined = Joined, Retired = Retired };
-            this.resources = Scheduler.Resources.Claim(resources, this, ticketIssued);
+            this.resources = Scheduler.Resources.Claim(resources, ReleaseContext, ticketIssued);
             if (this.resources == null)
                 throw new InvalidOperationException("The D3D12 pair resources already have an owner.");
         }
@@ -80,31 +86,54 @@ namespace Ugevr
                 candidate.Revision == frame.Revision;
         }
 
-        // Called under the plugin lock. Delegates must not call into the scheduler.
-        IntPtr Current(IntPtr context, Scheduler.Frame candidate, IntPtr queue)
+        Callbacks CreateCallbacks()
         {
-            if (!resources.Held || refused || joined) return IntPtr.Zero;
+            return new Callbacks { Context = context, Current = currentThunk, Joined = joinedThunk, Retired = retiredThunk };
+        }
+
+        void ReleaseContext()
+        {
+            Interlocked.CompareExchange(ref activeOwner, null, this);
+        }
+
+        static UnityD3D12OpenVROwner Active(IntPtr requested)
+        {
+            var owner = Interlocked.CompareExchange(ref activeOwner, null, null);
+            return owner != null && requested != IntPtr.Zero && owner.context == requested &&
+                owner.resources.Held ? owner : null;
+        }
+
+        // Called under the plugin lock. Delegates must not call into the scheduler.
+        [AOT.MonoPInvokeCallback(typeof(CurrentCallback))]
+        static IntPtr Current(IntPtr context, Scheduler.Frame candidate, IntPtr queue)
+        {
+            var owner = Active(context);
+            if (owner == null || owner.refused || owner.joined) return IntPtr.Zero;
             try
             {
-                if (Matches(candidate) && queue == binding.Queue && currentCompositor() == compositor)
-                    return compositor;
+                if (owner.Matches(candidate) && queue == owner.binding.Queue && owner.currentCompositor() == owner.compositor)
+                    return owner.compositor;
             }
             catch (Exception) { }
-            refused = true;
+            owner.refused = true;
             return IntPtr.Zero;
         }
 
-        bool Joined(IntPtr context, IntPtr token)
+        [AOT.MonoPInvokeCallback(typeof(JoinedCallback))]
+        static bool Joined(IntPtr context, IntPtr token)
         {
-            if (!resources.Held || token == IntPtr.Zero) return false;
-            try { return joined = callbackJoined(token); }
-            catch (Exception) { return joined = false; }
+            var owner = Active(context);
+            if (owner == null || token == IntPtr.Zero) return false;
+            try { return owner.joined = owner.callbackJoined(token); }
+            catch (Exception) { return owner.joined = false; }
         }
 
-        bool Retired(IntPtr context, Scheduler.Frame candidate)
+        [AOT.MonoPInvokeCallback(typeof(RetiredCallback))]
+        static bool Retired(IntPtr context, Scheduler.Frame candidate)
         {
-            if (!resources.Held || !joined || !Matches(candidate)) return false;
-            try { return compositorRetired(candidate); }
+            var owner = Active(context);
+            if (owner == null || !owner.joined || !owner.Matches(candidate)) return false;
+            try { return owner.compositorRetired(candidate); }
             catch (Exception) { return false; }
         }
 
@@ -120,10 +149,13 @@ namespace Ugevr
             {
                 var actual = UgevrD3D12OpenVRBinding(frame.Generation);
                 if (actual.Device != binding.Device || actual.Queue != binding.Queue) return false;
+                if (lastContext == long.MaxValue) return false;
+                context = new IntPtr(++lastContext);
+                if (Interlocked.CompareExchange(ref activeOwner, this, null) != null) return false;
                 native = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Callbacks)));
                 // The plugin copies this table during request. The scheduler
                 // owns a reference to this object until both proofs and drain.
-                Marshal.StructureToPtr(callbacks, native, false);
+                Marshal.StructureToPtr(CreateCallbacks(), native, false);
                 handedOff = true;
                 return Scheduler.SubmitOwnedOpenVR(frame, native, resources, left, right, first, second, pattern);
             }
@@ -143,7 +175,7 @@ namespace Ugevr
         {
             RequireIssuer();
             // After request ownership transfers, only scheduler drain may
-            // release a pair. Keep callback delegates rooted through the lease.
+            // release a pair. The resource lease owns the callback context.
             if (!attempted) resources.Dispose();
         }
     }
