@@ -1,10 +1,8 @@
 #include "Il2CppCameraDiscovery.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstring>
-#include <string>
 
 namespace ugevr::il2cpp {
 namespace {
@@ -19,14 +17,17 @@ FnPtr ResolveIcall(void* (*resolver)(const char*), const char* primary, const ch
     return reinterpret_cast<FnPtr>(fn);
 }
 
+inline char ToLowerAscii(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c | 0x20) : c;
+}
+
 bool ContainsCaseInsensitive(const char* haystack, const char* needle) noexcept {
     if (!haystack || !needle || haystack[0] == '\0' || needle[0] == '\0') return false;
     const size_t nLen = std::strlen(needle);
     for (const char* p = haystack; *p != '\0'; ++p) {
         size_t i = 0u;
         while (i < nLen && p[i] != '\0' &&
-               std::tolower(static_cast<unsigned char>(p[i])) ==
-               std::tolower(static_cast<unsigned char>(needle[i]))) {
+               ToLowerAscii(p[i]) == ToLowerAscii(needle[i])) {
             ++i;
         }
         if (i == nLen) return true;
@@ -137,10 +138,14 @@ bool SafeCheckCameraSubclass(
     }
 }
 
-void CopyWideToAscii64(const std::wstring& wide, char (&dest)[64]) noexcept {
-    const size_t n = std::min<size_t>(wide.size(), 63u);
+void CopyWidePtrToAscii64(const wchar_t* chars, int32_t len, char (&dest)[64]) noexcept {
+    if (!chars || len <= 0) {
+        dest[0] = '\0';
+        return;
+    }
+    const size_t n = std::min<size_t>(static_cast<size_t>(len), 63u);
     for (size_t i = 0u; i < n; ++i) {
-        const wchar_t ch = wide[i];
+        const wchar_t ch = chars[i];
         dest[i] = (ch >= 32 && ch <= 126) ? static_cast<char>(ch) : '?';
     }
     dest[n] = '\0';
@@ -327,9 +332,10 @@ void Il2CppCameraDiscovery::InspectCameraHandle(
     if (getObjectName_ && HasCapability(api_->Capabilities(), Il2CppRuntimeCapabilities::Strings)) {
         Il2CppString* nameStr = getObjectName_(callTarget);
         if (nameStr) {
-            std::wstring wide;
-            if (api_->ReadStringUtf16(nameStr, &wide) == Il2CppRuntimeStatus::Ok) {
-                CopyWideToAscii64(wide, outInfo.name);
+            const auto& exports = api_->Exports();
+            const int32_t len = exports.string_length(nameStr);
+            if (len > 0) {
+                CopyWidePtrToAscii64(exports.string_chars(nameStr), len, outInfo.name);
             }
         }
     }

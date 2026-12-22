@@ -136,6 +136,15 @@ private:
         void* rawReturn,
         Il2CppTransformHandle* outHandle) const noexcept;
 
+    void* CallTargetForValidated(const Il2CppTransformHandle& handle) const noexcept;
+    Il2CppRuntimeStatus ReadNameDirect(void* callTarget, std::string* outName) const noexcept;
+    void ReadAsciiNameFixed(void* callTarget, char* outBuf, size_t outCap) const noexcept;
+    bool MatchesAsciiNameDirect(
+        void* callTarget,
+        const char* target,
+        size_t targetLen,
+        bool caseInsensitive) const noexcept;
+
     static bool IsFiniteVec3(const Il2CppVec3f& v) noexcept;
     static bool IsValidUnitQuat(const Il2CppQuatf& q) noexcept;
 
