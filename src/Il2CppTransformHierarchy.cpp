@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <unordered_set>
 #include <vector>
 
 namespace ugevr::il2cpp {
@@ -54,6 +53,88 @@ bool SafeCheckSubclass(
         return false;
     }
 }
+
+struct SmallTransformQueue {
+    static constexpr size_t kInlineCapacity = 128u;
+    Il2CppTransformHandle inlineItems[kInlineCapacity]{};
+    std::vector<Il2CppTransformHandle> heapItems;
+    size_t size = 0u;
+    bool spilled = false;
+
+    void Push(const Il2CppTransformHandle& h) {
+        if (!spilled) {
+            if (size < kInlineCapacity) {
+                inlineItems[size++] = h;
+                return;
+            }
+            heapItems.reserve(kInlineCapacity * 2u);
+            heapItems.assign(inlineItems, inlineItems + size);
+            spilled = true;
+        }
+        heapItems.push_back(h);
+        size = heapItems.size();
+    }
+
+    const Il2CppTransformHandle& At(size_t i) const noexcept {
+        return spilled ? heapItems[i] : inlineItems[i];
+    }
+};
+
+struct FlatPtrSet {
+    static constexpr size_t kInlineBuckets = 256u; // <= 50% load for up to 128 keys
+    void* inlineBuckets[kInlineBuckets]{};
+    std::vector<void*> heapBuckets;
+    void** buckets = inlineBuckets;
+    size_t mask = kInlineBuckets - 1u;
+    size_t count = 0u;
+
+    static size_t HashPtr(void* p) noexcept {
+        uintptr_t x = reinterpret_cast<uintptr_t>(p);
+        x ^= x >> 33;
+        x *= 0xff51afd7ed558ccdULL;
+        x ^= x >> 33;
+        return static_cast<size_t>(x);
+    }
+
+    bool Insert(void* key) {
+        if (!key) return false;
+        if ((count + 1u) * 2u > (mask + 1u)) {
+            Grow();
+        }
+        size_t idx = HashPtr(key) & mask;
+        while (true) {
+            void* cur = buckets[idx];
+            if (cur == nullptr) {
+                buckets[idx] = key;
+                ++count;
+                return true;
+            }
+            if (cur == key) {
+                return false;
+            }
+            idx = (idx + 1u) & mask;
+        }
+    }
+
+    void Grow() {
+        const size_t oldCap = mask + 1u;
+        const size_t newCap = oldCap * 2u;
+        std::vector<void*> next(newCap, nullptr);
+        const size_t newMask = newCap - 1u;
+        for (size_t i = 0u; i < oldCap; ++i) {
+            void* key = buckets[i];
+            if (!key) continue;
+            size_t idx = HashPtr(key) & newMask;
+            while (next[idx] != nullptr) {
+                idx = (idx + 1u) & newMask;
+            }
+            next[idx] = key;
+        }
+        heapBuckets.swap(next);
+        buckets = heapBuckets.data();
+        mask = newMask;
+    }
+};
 
 } // namespace
 
@@ -539,14 +620,11 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::FindDescendantByName(
     const size_t targetLen = std::strlen(targetName);
 
     try {
-        const size_t initialReserve = std::min<uint32_t>(limit, 64u);
-        std::vector<Il2CppTransformHandle> queue;
-        queue.reserve(initialReserve);
-        std::unordered_set<void*> visited;
-        visited.reserve(initialReserve);
+        SmallTransformQueue queue;
+        FlatPtrSet visited;
 
-        queue.push_back(root);
-        visited.insert(rootKey);
+        queue.Push(root);
+        visited.Insert(rootKey);
 
         // The budget bounds every node admitted to the queue (including the root) and every
         // child lookup, so no child count or index read happens once the budget is spent.
@@ -554,12 +632,15 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::FindDescendantByName(
         uint32_t admittedCount = 1u;
         uint32_t childReads = 0u;
         size_t head = 0u;
-        while (head < queue.size() && visitedCount < limit) {
-            const Il2CppTransformHandle node = queue[head++];
+        while (head < queue.size && visitedCount < limit) {
+            const bool isRoot = (head == 0u);
+            const Il2CppTransformHandle node = queue.At(head++);
             ++visitedCount;
 
             void* nodeTarget = nullptr;
-            if (ValidateAndResolveTarget(node, &nodeTarget) != Il2CppRuntimeStatus::Ok) {
+            if (isRoot) {
+                nodeTarget = rootTarget;
+            } else if (ValidateAndResolveTarget(node, &nodeTarget) != Il2CppRuntimeStatus::Ok) {
                 continue;
             }
 
@@ -582,8 +663,8 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::FindDescendantByName(
                 if (WrapReturnedTransform(rawChild, &child) != Il2CppRuntimeStatus::Ok) continue;
                 void* childKey = child.nativePtr;
                 if (!childKey) continue;
-                if (visited.insert(childKey).second) {
-                    queue.push_back(child);
+                if (visited.Insert(childKey)) {
+                    queue.Push(child);
                     ++admittedCount;
                 }
             }
@@ -683,5 +764,87 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::WriteLocalPose(
     setLocalRotation_(callTarget, &localRotation);
     return Il2CppRuntimeStatus::Ok;
 }
+
+struct SmallTransformQueue {
+    static constexpr size_t kInlineCapacity = 128u;
+    Il2CppTransformHandle inlineItems[kInlineCapacity]{};
+    std::vector<Il2CppTransformHandle> heapItems;
+    size_t size = 0u;
+    bool spilled = false;
+
+    void Push(const Il2CppTransformHandle& h) {
+        if (!spilled) {
+            if (size < kInlineCapacity) {
+                inlineItems[size++] = h;
+                return;
+            }
+            heapItems.reserve(kInlineCapacity * 2u);
+            heapItems.assign(inlineItems, inlineItems + size);
+            spilled = true;
+        }
+        heapItems.push_back(h);
+        size = heapItems.size();
+    }
+
+    const Il2CppTransformHandle& At(size_t i) const noexcept {
+        return spilled ? heapItems[i] : inlineItems[i];
+    }
+};
+
+struct FlatPtrSet {
+    static constexpr size_t kInlineBuckets = 256u; // <= 50% load for up to 128 keys
+    void* inlineBuckets[kInlineBuckets]{};
+    std::vector<void*> heapBuckets;
+    void** buckets = inlineBuckets;
+    size_t mask = kInlineBuckets - 1u;
+    size_t count = 0u;
+
+    static size_t HashPtr(void* p) noexcept {
+        uintptr_t x = reinterpret_cast<uintptr_t>(p);
+        x ^= x >> 33;
+        x *= 0xff51afd7ed558ccdULL;
+        x ^= x >> 33;
+        return static_cast<size_t>(x);
+    }
+
+    bool Insert(void* key) {
+        if (!key) return false;
+        if ((count + 1u) * 2u > (mask + 1u)) {
+            Grow();
+        }
+        size_t idx = HashPtr(key) & mask;
+        while (true) {
+            void* cur = buckets[idx];
+            if (cur == nullptr) {
+                buckets[idx] = key;
+                ++count;
+                return true;
+            }
+            if (cur == key) {
+                return false;
+            }
+            idx = (idx + 1u) & mask;
+        }
+    }
+
+    void Grow() {
+        const size_t oldCap = mask + 1u;
+        const size_t newCap = oldCap * 2u;
+        std::vector<void*> next(newCap, nullptr);
+        const size_t newMask = newCap - 1u;
+        for (size_t i = 0u; i < oldCap; ++i) {
+            void* key = buckets[i];
+            if (!key) continue;
+            size_t idx = HashPtr(key) & newMask;
+            while (next[idx] != nullptr) {
+                idx = (idx + 1u) & newMask;
+            }
+            next[idx] = key;
+        }
+        heapBuckets.swap(next);
+        buckets = heapBuckets.data();
+        mask = newMask;
+    }
+};
 
 } // namespace ugevr::il2cpp

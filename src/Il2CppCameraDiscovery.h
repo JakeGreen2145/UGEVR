@@ -119,7 +119,7 @@ private:
     using GetPtrFn = void* (*)(void*);
     using GetStringFn = Il2CppString* (*)(void*);
 
-    bool EnsureScratchArray(uint32_t requiredCount) noexcept;
+    bool EnsureScratchArray(uint32_t requiredCount, Il2CppArray** outArray, uint32_t* outSafeCap) noexcept;
     bool ValidateManagedCamera(Il2CppObject* camObj, void** outNativePtr) const noexcept;
     void InspectCameraHandle(
         Il2CppObject* managedObject,
