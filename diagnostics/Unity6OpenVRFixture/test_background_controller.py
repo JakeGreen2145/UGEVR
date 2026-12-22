@@ -46,6 +46,20 @@ class BackgroundProtocol(unittest.TestCase):
             self.assertEqual(drain_player_job(Win(), 1, controller, 0), terminal)
         self.assertEqual(controller.phase, "closed")
 
+    def test_startup_leaves_scene_mirrors_empty_while_eye_handles_are_open(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            output = Path(scratch)
+            mirrors = output / "mirrors"
+            mirrors.mkdir()
+            controller = BackgroundController(None, output, {}, "a" * 64)
+            handles = controller._stage_eye_handles()
+            self.assertEqual(list(mirrors.iterdir()), [])
+            self.assertTrue(all(not stream.closed for stream in handles))
+            self.assertEqual({path.name for path in (output / "observer-staging").iterdir()},
+                             {"left.rgba", "right.rgba"})
+            controller.close()
+            self.assertEqual(list(output.iterdir()), [mirrors])
+
     def test_original_submit_and_independent_reply_join_before_scene_release(self):
         class Win:
             @staticmethod
@@ -83,6 +97,8 @@ class BackgroundProtocol(unittest.TestCase):
             tags += bytes(v for band in range(3) for v in (2, 255, 67 - band, 255))
             mirror = output / "mirrors"
             mirror.mkdir()
+            eye_streams = controller._stage_eye_handles()
+            self.assertEqual(list(mirror.iterdir()), [])
             eye_hashes = b""
             for i, eye in enumerate(("left", "right")):
                 pixels = bytearray(32 * 32 * 4)
@@ -97,9 +113,8 @@ class BackgroundProtocol(unittest.TestCase):
                     for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1)):
                         pixel(int(x) + dx, int(y) + dy, MARKERS[name])
                 eye_hashes += hashlib.sha256(pixels).digest()
-                path = mirror / (eye + ".observer-staged")
-                path.write_bytes(pixels)
-                controller.pending_eyes.append(path)
+                with eye_streams[i] as stream:
+                    stream.write(pixels)
             native = OBSERVER_REPLY.pack(1, 124, 123, 1175, 1175, 1175, 1100, 457, 456,
                                          2, 65, 1, 1, 2, 3, 100, 101, 1000, 29, 29, digest, tags, 32, 32,
                                          eye_hashes)
@@ -118,4 +133,6 @@ class BackgroundProtocol(unittest.TestCase):
             self.assertEqual(json.loads((output / "capture.json").read_bytes())["key"]["present"], 1175)
             self.assertEqual(controller.frame, 69)
             self.assertEqual((output / "observer-complete-65.txt").read_bytes(), b"ok\n")
+            self.assertEqual({path.name for path in mirror.iterdir()}, {"left.rgba", "right.rgba", "scene.json"})
             controller.close()
+            self.assertFalse((output / "observer-staging").exists())

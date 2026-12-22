@@ -62,11 +62,23 @@ class BackgroundController:
         self.resources = ExitStack()
         self.child = None
         self.send = self.receive = None
+        self.eye_staging = None
         self.pending_eyes = []
         self.processes = {}
         self.phase = "arm"
         self.frame = 65
         self.key = self.request = self.present = None
+
+    def _stage_eye_handles(self):
+        staging = self.output / "observer-staging"
+        staging.mkdir()
+        self.eye_staging = staging
+        handles = []
+        for eye in ("left", "right"):
+            path = staging / (eye + ".rgba")
+            handles.append(self.resources.enter_context(path.open("xb", buffering=0)))
+            self.pending_eyes.append(path)
+        return handles
 
     def start(self, client_job, runtime_job, scene, scene_pid, broker, broker_pid, compositor, compositor_pid,
               loader, loader_sha):
@@ -86,11 +98,7 @@ class BackgroundController:
         exe = self.config["exe"]
         self.resources.enter_context(_locked_image(exe, self.config["sha256"], self.kernel))
         pinned_loader = self.resources.enter_context(_locked_image(loader, loader_sha, self.kernel))
-        eye_handles = []
-        for eye in ("left", "right"):
-            fd, path = tempfile.mkstemp(dir=self.output / "mirrors", prefix=eye + ".observer-")
-            self.pending_eyes.append(Path(path))
-            eye_handles.append(self.resources.enter_context(os.fdopen(fd, "wb", buffering=0)))
+        eye_handles = self._stage_eye_handles()
         pipe_in, self.send = (self.resources.enter_context(os.fdopen(fd, mode, buffering=0))
                               for fd, mode in zip(os.pipe(), ("rb", "wb")))
         self.receive, pipe_out = (self.resources.enter_context(os.fdopen(fd, mode, buffering=0))
@@ -221,6 +229,8 @@ class BackgroundController:
         if len(self.pending_eyes) != 2:
             raise ValueError("missing original independent eye files")
         mirror_root = self.output / "mirrors"
+        if any(mirror_root.iterdir()):
+            raise ValueError("mirror output directory already contains evidence")
         for eye, original in zip(("left", "right"), self.pending_eyes):
             raw = file_bytes(original, pixels)
             if len(raw) != pixels or hashlib.sha256(raw).hexdigest() != layout["eyes"][eye]:
@@ -262,3 +272,6 @@ class BackgroundController:
             for path in self.pending_eyes:
                 if path.is_file() and path.stat().st_size == 0:
                     path.unlink()
+            if self.eye_staging is not None and not any(self.eye_staging.iterdir()):
+                self.eye_staging.rmdir()
+                self.eye_staging = None
