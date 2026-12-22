@@ -346,8 +346,8 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::ApplyFixedDeltaTime(float targetSec
 
     if (!FloatClose(readBack, targetSeconds)) {
         diagnostics_.verificationFailures++;
-        if (newlyRecorded && FloatClose(readBack, original)) {
-            // Setter rejected cleanly without mutating -> release newly recorded override state.
+        if (newlyRecorded && readBack == original) {
+            // Setter rejected cleanly leaving the exact unchanged baseline -> release newly recorded override state.
             hasSavedOriginalFixedDeltaTime_ = false;
             savedOriginalFixedDeltaTime_ = 0.0f;
             diagnostics_.overrideActive = false;
@@ -398,7 +398,7 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::RestoreFixedDeltaTime() noexcept {
         return Il2CppTimeStatus::ReadFault;
     }
 
-    if (!FloatClose(readBack, savedOriginalFixedDeltaTime_)) {
+    if (readBack != savedOriginalFixedDeltaTime_) {
         diagnostics_.verificationFailures++;
         // Retain savedOriginalFixedDeltaTime_ so caller can retry restoration cleanly.
         return Il2CppTimeStatus::WriteVerificationFailed;

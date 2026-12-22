@@ -27,6 +27,8 @@ constexpr uint32_t kRejectRestoreWriteOnly = 1u << 3;
 constexpr uint32_t kFaultOnGetDeltaTime = 1u << 4;
 constexpr uint32_t kFaultOnSetFixedDeltaTime = 1u << 5;
 constexpr uint32_t kFaultOnGetFixedDeltaTime = 1u << 6;
+constexpr uint32_t kRoundRestoreNearby = 1u << 7;
+constexpr uint32_t kNudgeFirstWriteNearby = 1u << 8;
 
 MockDomain g_domain{1};
 MockImage g_coreImage{"UnityEngine.CoreModule.dll"};
@@ -75,6 +77,16 @@ void Icall_Time_SetFixedDeltaTime(float value) {
         return;
     }
     if ((g_flags & kRejectRestoreWriteOnly) && std::fabs(value - 0.02f) <= 1e-4f) {
+        return;
+    }
+    if ((g_flags & kRoundRestoreNearby) && value == 0.02f) {
+        // Leaves a nearby value within FloatClose tolerance (1e-4f) but not equal to exact baseline 0.02f.
+        g_fixedDeltaTime = 0.02005f;
+        return;
+    }
+    if (g_flags & kNudgeFirstWriteNearby) {
+        // Simulates a partial/clamped mutation near baseline 0.02f (within 1e-4f) rather than target.
+        g_fixedDeltaTime = 0.02005f;
         return;
     }
     g_fixedDeltaTime = value;

@@ -21,6 +21,8 @@ constexpr uint32_t kRejectAllWrites = 1u << 2;
 constexpr uint32_t kRejectRestoreWriteOnly = 1u << 3;
 constexpr uint32_t kFaultOnGetDeltaTime = 1u << 4;
 constexpr uint32_t kFaultOnSetFixedDeltaTime = 1u << 5;
+constexpr uint32_t kRoundRestoreNearby = 1u << 7;
+constexpr uint32_t kNudgeFirstWriteNearby = 1u << 8;
 
 void Require(bool cond, const char* msg) {
     if (!cond) {
@@ -177,8 +179,47 @@ void RunSuite(const wchar_t* mockDllPath, bool isUnity6000) {
         // Unblock restore -> retry Reset() succeeds cleanly and restores exact 0.02s!
         mock.SetFlags(0u);
         Require(bridge.Reset() == Il2CppTimeStatus::Ok && !bridge.IsInitialized() &&
-                Near(mock.GetFixedDeltaTimeDirect(), 0.02f),
+                mock.GetFixedDeltaTimeDirect() == 0.02f,
             "Retry Reset failed to restore exact original 0.02s");
+    }
+
+    // 1b. Exact baseline equality regression: a restore rounded within FloatClose tolerance (0.02005f vs 0.02f)
+    //     MUST fail closed and stay retryable; likewise a first-write nudged within tolerance of baseline MUST keep custody!
+    mock.ResetState(0u);
+    {
+        Il2CppRuntimeApi api;
+        Require(api.Initialize(mock.mod) == Il2CppRuntimeStatus::Ok, "Exact-baseline RuntimeApi init failed");
+        Il2CppTimeAndPhysicsBridge bridge;
+        Require(bridge.Initialize(api) == Il2CppTimeStatus::Ok, "Exact-baseline bridge init failed");
+
+        Require(bridge.ApplyRefreshRateHz(90.0f) == Il2CppTimeStatus::Ok && bridge.IsOverrideActive(),
+            "Exact-baseline apply 90 Hz failed");
+
+        mock.SetFlags(kRoundRestoreNearby);
+        Require(bridge.RestoreFixedDeltaTime() == Il2CppTimeStatus::WriteVerificationFailed &&
+                bridge.IsOverrideActive() && bridge.Diagnostics().originalFixedDeltaTime == 0.02f &&
+                mock.GetFixedDeltaTimeDirect() == 0.02005f,
+            "Nearby-rounded restore (0.02005f vs 0.02f) must fail closed and retain saved baseline");
+        Require(bridge.Reset() == Il2CppTimeStatus::WriteVerificationFailed &&
+                bridge.IsInitialized() && bridge.IsOverrideActive(),
+            "Reset must fail closed on nearby-rounded restore");
+
+        mock.SetFlags(0u);
+        Require(bridge.RestoreFixedDeltaTime() == Il2CppTimeStatus::Ok &&
+                !bridge.IsOverrideActive() && mock.GetFixedDeltaTimeDirect() == 0.02f,
+            "Retry restore after unblocking must succeed with exact 0.02f baseline");
+
+        // First-write partial mutation within FloatClose tolerance of original 0.02f -> MUST retain baseline for restore!
+        mock.SetFlags(kNudgeFirstWriteNearby);
+        Require(bridge.ApplyRefreshRateHz(90.0f) == Il2CppTimeStatus::WriteVerificationFailed &&
+                bridge.IsOverrideActive() && bridge.Diagnostics().originalFixedDeltaTime == 0.02f &&
+                mock.GetFixedDeltaTimeDirect() == 0.02005f,
+            "First-write nudged within FloatClose of baseline must retain saved baseline custody");
+
+        mock.SetFlags(0u);
+        Require(bridge.Reset() == Il2CppTimeStatus::Ok && !bridge.IsInitialized() &&
+                mock.GetFixedDeltaTimeDirect() == 0.02f,
+            "Reset after nudged first-write must restore exact original 0.02f");
     }
 
     // 2. Rejected first-write cleans up override flag (never claims overrideActive on rejected write).
