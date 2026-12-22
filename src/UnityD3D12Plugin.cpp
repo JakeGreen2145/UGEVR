@@ -13,6 +13,7 @@ using namespace ugevr::d3d12;
 bool SceneUsesExplicitTiming(vr::IVRCompositor*) noexcept;
 void SceneRecordTiming(OpenVRFrame, int) noexcept;
 void SceneCompleteExplicitPair(vr::IVRCompositor*, OpenVRFrame) noexcept;
+bool SceneAuthenticated() noexcept;
 #endif
 
 namespace {
@@ -30,8 +31,10 @@ std::optional<XRState> xr;
 OpenVRLease runtimeLease;
 #ifdef UGEVR_FIXTURE_SCENE
 // Bounded process-lifetime custody; no retirement or reuse is inferred.
-std::array<OpenVRLease*, SceneWarmupCap> parkedWarmups{};
+std::array<OpenVRLease*, SceneWarmupCap + 4> parkedWarmups{};
 unsigned warmupsParked;
+uint64_t lastParkedSceneFrame;
+std::array<AppQueueCopyReceipt, 2> scoredCopies{};
 #endif
 UnityD3D12Producer producer;
 bool producing;
@@ -50,6 +53,9 @@ struct Ticket {
 std::optional<Ticket> ticket;
 
 void Invalidate(Result reason) {
+#ifdef UGEVR_FIXTURE_SCENE
+    scoredCopies = {};
+#endif
     if (xr) xr->Close();
     else if (status.ownerPending && !runtimeLease.Held() &&
         (status.inFlight || ticket) && outcome.transfer != Result::SignalFailed &&
@@ -126,8 +132,11 @@ Result RenderOpenVR(int id) {
         }
     }
 #ifdef UGEVR_FIXTURE_SCENE
-    if (report.status == SubmissionStatus::Submitted)
+    if (report.status == SubmissionStatus::Submitted) {
+        if (frame.number == SceneScoredFrame)
+            scoredCopies = {report.leftReceipt, report.rightReceipt};
         SceneCompleteExplicitPair(runtime, frame);
+    }
 #endif
     outcome.status = report.status;
     if (report.left) outcome.left = static_cast<int>(*report.left);
@@ -345,11 +354,40 @@ void UNITY_INTERFACE_API UgevrD3D12ReleaseFixture(void* allocation) {
 }
 
 #ifdef UGEVR_FIXTURE_SCENE
+bool UNITY_INTERFACE_API UgevrD3D12SceneQueueCopy(const OpenVRFrame* frame, SceneQueueCopy* output) {
+    std::lock_guard lock(mutex);
+    if (!frame || !output || frame->number != SceneScoredFrame || !(*frame == outcome.frame) ||
+        stopped || !adapter || !submission || !runtimeLease.Held() || ticket || producing || status.inFlight ||
+        status.callbackOutstanding || status.retirementRequired || outcome.status != SubmissionStatus::Submitted ||
+        frame->generation != status.generation || FAILED(adapter->Device()->GetDeviceRemovedReason()))
+        return false;
+    const auto complete = [&](const AppQueueCopyReceipt& original) {
+        const auto checked = submission->QueryAppQueueCopyRetirement(original.texture, adapter->Queue());
+        return original.queueIdentity && original.textureToken && original.fenceValue && original.signalSucceeded &&
+            checked.appQueueCopyRetired && checked.textureToken == original.textureToken &&
+            checked.fenceValue == original.fenceValue && checked.frameIndex == frame->number &&
+            original.frameIndex == frame->number && checked.queueIdentity == original.queueIdentity;
+    };
+    const auto& left = scoredCopies[0];
+    const auto& right = scoredCopies[1];
+    if (left.textureToken == right.textureToken || left.fenceValue >= right.fenceValue ||
+        left.queueIdentity != right.queueIdentity || !complete(left) || !complete(right)) return false;
+    const auto luid = adapter->Device()->GetAdapterLuid();
+    *output = {(uint64_t{static_cast<uint32_t>(luid.HighPart)} << 32) | luid.LowPart,
+               left.textureToken, right.textureToken, left.fenceValue, right.fenceValue};
+    return true;
+}
+
 bool UNITY_INTERFACE_API UgevrD3D12ParkWarmup(const OpenVRFrame* frame, void* finalToken) {
     std::lock_guard lock(mutex);
+    const bool expected = frame && (frame->number <= SceneWarmupCap
+        ? frame->number == uint64_t{warmupsParked} + 1
+        : frame->number < SceneScoredFrame + 4 && SceneAuthenticated() &&
+            (lastParkedSceneFrame < SceneScoredFrame ? frame->number == SceneScoredFrame
+                                                     : frame->number == lastParkedSceneFrame + 1));
     // All render events serialize here; requests are single-outstanding and
     // the last exact callback must have completed the successful warmup.
-    if (!frame || warmupsParked >= parkedWarmups.size() || frame->number != uint64_t{warmupsParked} + 1 ||
+    if (!expected || warmupsParked >= parkedWarmups.size() ||
         frame->revision != 1 || !(*frame == outcome.frame) ||
         !finalToken || reinterpret_cast<uintptr_t>(finalToken) != lastToken ||
         stopped || !adapter || frame->generation != status.generation || xr || probeFrame ||
@@ -359,6 +397,8 @@ bool UNITY_INTERFACE_API UgevrD3D12ParkWarmup(const OpenVRFrame* frame, void* fi
     std::unique_ptr<OpenVRLease> storage(new (std::nothrow) OpenVRLease);
     if (!storage || !runtimeLease.Park(*frame, *storage)) return false;
     parkedWarmups[warmupsParked++] = storage.release();
+    lastParkedSceneFrame = frame->number;
+    scoredCopies = {};
     submission.reset();
     queuedRuntime = nullptr;
     owner = {};

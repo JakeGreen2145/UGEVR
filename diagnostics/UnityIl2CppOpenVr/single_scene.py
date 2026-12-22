@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
 import stat
@@ -18,7 +19,10 @@ import sys
 import tempfile
 import time
 
-from scene_job import Win32JobRunner
+if __package__:
+    from .scene_job import Win32JobRunner
+else:
+    from scene_job import Win32JobRunner
 CORE = {"monitor": "vrmonitor.exe", "server": "vrserver.exe", "compositor": "vrcompositor.exe"}
 RUNTIME_IMAGES = set(CORE.values()) | {
     "vrstartup.exe", "vrdashboard.exe", "vrwebhelper.exe", "vrservice.exe", "vrserverhelper.exe"
@@ -129,7 +133,7 @@ def inventory_paths(packet):
     return config, log, provider / "bin/win64/driver_unityvrtest.dll"
 
 
-def static_inputs(packet, *, fresh):
+def static_inputs(packet, *, fresh, association=False):
     check_space()
     inventory_paths(packet)
     runtime = exact_x(packet["derivedRuntime"])
@@ -171,11 +175,15 @@ def static_inputs(packet, *, fresh):
         settings = json.loads(settings_path.read_bytes())
     steam = settings["steamvr"]
     flags = settings["driver_unityvrtest"]
+    if fresh:
+        require("brokerSessionNonce" not in flags, "Private settings already contain a broker session nonce")
     require(steam["forcedDriver"] == "unityvrtest" and steam["enableHomeApp"] is False and
             steam["activateMultipleDrivers"] is False and steam["neverKillProcesses"] is True and
             flags["enable"] is True and "profileSlot" not in flags and
+            flags["simulateHands"] is association and
+            (not association or flags.get("privatePoseCommand") is True) and
             all(flags[name] is False for name in
-                ("simulateHands", "cantedEyes", "observedLayout", "testTrackingPause", "testTrackingLoss")),
+                ("cantedEyes", "observedLayout", "testTrackingPause", "testTrackingLoss")),
             "Unexpected simulator profile")
     for name in packet["omittedStockDrivers"]:
         require(settings[f"driver_{name}"]["enable"] is False, "Stock provider setting enabled")
@@ -357,7 +365,20 @@ def hold_owned_jobs(out, first_failure, jobs):
             continue
 
 
-def run_player(original, runtime_handles, runtime_job, runtime, player, expected, out, scene):
+def drain_player_job(win, job, observer, scene_exit):
+    if observer is not None:
+        observer.cancel()
+    deadline = time.monotonic() + PLAYER_DRAIN
+    while True:
+        check_active()
+        final = win.accounting(job)
+        if final["active"] == 0 and not final["pids"]:
+            return final
+        require(time.monotonic() < deadline, f"Player Job did not naturally drain after Scene exit {scene_exit}")
+        time.sleep(.10)
+
+
+def run_player(original, runtime_handles, runtime_job, runtime, player, expected, out, scene, broker_nonce=None):
     argv = scene["playerArgv"]
     win = Win32JobRunner()
     (out / "mirrors").mkdir()
@@ -365,6 +386,9 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
     start = time.monotonic()
     job, handle = win.create_job(), None
     modules = {}
+    observer = None
+    observer_modules = {}
+    observer_expected = {name: pin for name, pin in expected.items() if name in ("openvr_api.dll", "vrclient_x64.dll")}
     try:
         require(private_roles(win, runtime_job, runtime) == original, "Private runtime moved before player launch")
         for module_path, digest in expected.values():
@@ -376,33 +400,46 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
                           if scene["profile"] == "mono-d3d12" else {})
         require(win.is_in_job(handle, job) and Path(win.query_image(handle)) == player,
                 "Fixture image or private Job changed")
+        if broker_nonce is not None:
+            from diagnostics.Unity6OpenVRFixture.background_controller import BackgroundController, write_new
+            roles = dict(zip(original, runtime_handles))
+            observer = BackgroundController(win, out, scene["association"], broker_nonce)
+            api, api_sha = expected["openvr_api.dll"]
+            observer.start(job, runtime_job, handle, pid, roles["server"], original["server"]["pid"],
+                           roles["compositor"], original["compositor"]["pid"], api, api_sha)
+        next_inventory = 0
         while win.WaitForSingleObject(handle, 0) == 258:
             check_active()
             require(time.monotonic() - start < PLAYER_LIMIT, "Player deadline exceeded")
-            if len(modules) < len(expected):
+            if time.monotonic() >= next_inventory:
+                next_inventory = time.monotonic() + .10
                 import psutil
                 try:
-                    modules.update(player_modules(pid, expected))
+                    if len(modules) < len(expected):
+                        modules.update(player_modules(pid, expected))
+                    if observer is not None and len(observer_modules) < len(observer_expected):
+                        observer_modules.update(player_modules(observer.processes["observer"]["pid"], observer_expected))
                 except psutil.NoSuchProcess:
                     pass
-            live = runtime_processes()
-            require(all(win.WaitForSingleObject(role, 0) == 258 and win.is_in_job(role, runtime_job)
-                        for role in runtime_handles) and
-                    all(item["pid"] in {process_id for _, process_id in live} for item in original.values()) and
-                    all(process_id in win.accounting(runtime_job)["pids"] for _, process_id in live),
-                    "Private runtime changed while player was active")
-            time.sleep(.10)
+                live = runtime_processes()
+                owned = win.accounting(runtime_job)["pids"]
+                require(all(win.WaitForSingleObject(role, 0) == 258 and win.is_in_job(role, runtime_job)
+                            for role in runtime_handles) and
+                        all(item["pid"] in {process_id for _, process_id in live} for item in original.values()) and
+                        all(process_id in owned for _, process_id in live),
+                        "Private runtime changed while player was active")
+            if observer is not None:
+                require(all(win.WaitForSingleObject(role, 0) == 258 for role in roles.values()),
+                        "Original runtime process exited during observer handoff")
+                if len(modules) == len(expected) and not (out / "module-observed.txt").exists():
+                    write_new(out / "module-observed.txt",
+                              f"{scene['nonce']} {pid} {scene_identity['root_created_filetime']}\n".encode("ascii"))
+                observer.step()
+            time.sleep(.002 if observer is not None else .10)
         require(win.WaitForSingleObject(handle, 0) == 0, "Original player exit not observed")
         exit_code = w.DWORD()
         win._check(bool(win.GetExitCodeProcess(handle, c.byref(exit_code))))
-        deadline = time.monotonic() + PLAYER_DRAIN
-        while True:
-            check_active()
-            final = win.accounting(job)
-            if final["active"] == 0 and not final["pids"]:
-                break
-            require(time.monotonic() < deadline, "Player Job did not naturally drain")
-            time.sleep(.10)
+        final = drain_player_job(win, job, observer, exit_code.value)
         write_json(out / "player-job.json", dict(
             schema="ugevr.job_phase_receipt.v1", argv=argv, cwd=str(player.parent),
             started_at=started, finished_at=utc(), root_pid=pid, root_image=str(player),
@@ -411,9 +448,26 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
             timed_out=False, terminated_on_timeout=False, terminated_stragglers=False,
             drained_cleanly=True, job_final=final, **scene_identity))
         write_json(out / "player-module-observations.json", modules)
-        require(exit_code.value == 0 and set(modules) == set(expected), "Fixture failed or module observations are incomplete")
-        return dict(pid=pid, creationUtc=created, modules=modules)
+        if observer is not None:
+            observer_exit = w.DWORD()
+            require(observer.child and win.WaitForSingleObject(observer.child, 0) == 0 and
+                    win.GetExitCodeProcess(observer.child, c.byref(observer_exit)), "Original observer exit unavailable")
+            write_json(out / "background-exit.json", dict(pid=observer.processes["observer"]["pid"],
+                       exitCode=observer_exit.value, cancelled=observer.phase == "cancelled"))
+        require(exit_code.value == 0, f"Original Scene exited {exit_code.value}")
+        require(set(modules) == set(expected), "Fixture module observations are incomplete")
+        observed = dict(pid=pid, creationUtc=created, modules=modules)
+        if observer is not None:
+            require(observer.phase == "closed" and (out / "scene-closed.txt").read_bytes() == b"ok\n" and
+                    final["total"] >= 2 and final["terminated"] == 0 and
+                    set(observer_modules) == set(observer_expected),
+                    "Original Scene and observer did not close in the same owned Job")
+            write_json(out / "observer-module-observations.json", observer_modules)
+            observed["association"] = observer.processes
+        return observed
     except BaseException as error:
+        if observer is not None:
+            observer.cancel()
         try:
             scope = win.accounting(job)
             if scope["active"] == 0 and scope["pids"] == []:
@@ -428,6 +482,8 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
         hold_owned_jobs(out, error, [("player", win, job), ("runtime", win, runtime_job)])
         raise
     finally:
+        if observer is not None:
+            observer.close()
         if handle:
             win.CloseHandle(handle)
         win.CloseHandle(job)
@@ -437,6 +493,7 @@ def execute(packet, runtime, scope, out, player, package, originals, scene, expe
     nonce = scene["nonce"]
     app_key = scene["appKey"]
     require(not runtime_processes(), "Pre-existing SteamVR runtime")
+    broker_nonce = secrets.token_hex(32) if "association" in scene else None
     win = Win32JobRunner()
     job, monitor_handle = win.create_job(), None
     runtime_handles = []
@@ -460,6 +517,22 @@ def execute(packet, runtime, scope, out, player, package, originals, scene, expe
         deadline = time.monotonic() + RUNTIME_LIMIT
         try:
             check_active()
+            require(not runtime_processes(), "Pre-existing SteamVR runtime at launch gate")
+            if broker_nonce is not None:
+                from diagnostics.Unity6OpenVRFixture.background_controller import broker_settings, without_broker_nonce
+                settings = exact_x(packet["settings"])
+                private = broker_settings(read_pin(settings, packet["settingsSha256"].lower()), broker_nonce)
+                fd, staged = tempfile.mkstemp(dir=settings.parent, prefix=".broker-settings-")
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+                        json.dump(private, stream)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    require(file_sha(settings) == packet["settingsSha256"].lower(), "Private settings changed")
+                    os.replace(staged, settings)
+                finally:
+                    Path(staged).unlink(missing_ok=True)
+                require(not runtime_processes(), "External SteamVR runtime appeared during nonce provisioning")
             monitor_handle, monitor_pid = win.launch(job, argv, runtime)
             boot_deadline = time.monotonic() + 35
             while True:
@@ -474,10 +547,16 @@ def execute(packet, runtime, scope, out, player, package, originals, scene, expe
                 require(time.monotonic() < boot_deadline, "Private server admission deadline exceeded")
                 time.sleep(.25)
             # Rehash expensive inputs before the final original-server audit.
-            static_inputs(packet, fresh=False)
+            static_inputs(packet, fresh=False, association=broker_nonce is not None)
             require(manifest_files(player.parent) == package["player"], "Actual player package changed")
             observed_settings = out / "runtime-settings-before-player.json"
-            shutil.copyfile(packet["settings"], observed_settings)
+            if broker_nonce is None:
+                shutil.copyfile(packet["settings"], observed_settings)
+            else:
+                current_settings = json.loads(Path(packet["settings"]).read_bytes())
+                require(secrets.compare_digest(current_settings["driver_unityvrtest"].get("brokerSessionNonce", ""),
+                                               broker_nonce), "Private driver broker setting changed")
+                write_json(observed_settings, without_broker_nonce(current_settings))
             original_final = private_roles(win, job, runtime)
             require(original_final == original, "Runtime changed during pre-player checks")
             open_process = c.WinDLL("kernel32", use_last_error=True).OpenProcess
@@ -505,7 +584,14 @@ def execute(packet, runtime, scope, out, player, package, originals, scene, expe
                                                  observedSettingsSha256=file_sha(observed_settings)))
             player_refusal = None
             try:
-                observed = run_player(original, runtime_handles, job, runtime, player, expected, out, scene)
+                if broker_nonce is None:
+                    observed = run_player(original, runtime_handles, job, runtime, player, expected, out, scene)
+                else:
+                    with process_environment(dict(UGEVR_D3D12_ASSOCIATION=nonce, UGEVR_D3D12_COMPOUND="1",
+                          UGEVR_D3D12_COMPOUND_NONCE=nonce, UGEVR_D3D12_TIMING_NONCE=nonce, UGEVR_D3D12_BROKER_NONCE=broker_nonce,
+                          UGEVR_D3D12_BROKER_PID=str(original["server"]["pid"]),
+                          UGEVR_D3D12_OBSERVER_ADAPTER=scene["association"]["adapterLuid"])):
+                        observed = run_player(original, runtime_handles, job, runtime, player, expected, out, scene, broker_nonce)
             except PlayerRefusedAfterDrain as error:
                 player_refusal = error
             require(private_roles(win, job, runtime) == original, "Runtime identity changed before shutdown")
@@ -541,7 +627,7 @@ def execute(packet, runtime, scope, out, player, package, originals, scene, expe
             write_json(out / "runtime-after.json", {"samples": samples})
             require(code.value == 0 and all(not row["owned"] and not row["runtimeOrServices"] for row in samples),
                     "Private runtime did not exit cleanly")
-            static_inputs(packet, fresh=False)
+            static_inputs(packet, fresh=False, association=broker_nonce is not None)
             complete, final_stream = inventory(packet, original, completed=True)
             require(final_stream.startswith(prefix), "Original admitted log prefix changed")
             if player_refusal is not None:
@@ -550,10 +636,37 @@ def execute(packet, runtime, scope, out, player, package, originals, scene, expe
                 raise player_refusal
             exact = f"AppInfoManager.ProcessConnected BEGIN {observed['pid']} {player} 1 {app_key}".encode()
             require(final_stream.count(exact) == 1 and exact not in prefix, "Unexpected fixture AppKey or path")
+            if broker_nonce is not None:
+                roles = dict(zip(original, runtime_handles))
+                code = w.DWORD()
+                require(win.WaitForSingleObject(roles["compositor"], 0) == 0 and
+                        win.GetExitCodeProcess(roles["compositor"], c.byref(code)) and code.value == 0,
+                        "Original compositor did not exit zero")
+                identities = observed["association"]
+                write_json(out / "association-terminal.json", dict(
+                    broker=identities["broker"], compositor=identities["compositor"],
+                    sceneShutdown=True, observerShutdown=True, compositorExit=code.value,
+                    sentinelPresentSha256=file_sha(out / "sentinel-present.json")))
             # Independent review must attest installed Steam files before constructing the final route receipt.
             write_json(out / "runtime-observations.json", dict(
                 nonce=nonce, appKey=app_key, player=observed, finalInventory=complete,
                 originalSteamUntouched=None))
+            if broker_nonce is not None:
+                write_json(out / "association-live.json", dict(
+                    brokerNonceSha256=hashlib.sha256(bytes.fromhex(broker_nonce)).hexdigest(),
+                    observer=identities["observer"], broker=identities["broker"],
+                    observerExeSha256=scene["association"]["sha256"], playerJob=file_sha(out / "player-job.json"),
+                    runtimeJob=file_sha(out / "runtime-job.json"), runtimeAfter=file_sha(out / "runtime-after.json"),
+                    observerModules=file_sha(out / "observer-module-observations.json")))
+                evidence = (
+                    "submit.json", "capture.json", "reference.json", "queue-copy.json", "association-handoff.json",
+                    "binding.json", "present.json", "native-observer.bin", "sentinel-association-handoff.json",
+                    "sentinel-binding.json", "sentinel-present.json", "sentinel-native-observer.bin",
+                    "sentinel-1.json", "sentinel-2.json", "sentinel-3.json", "sentinel-4.json",
+                    "association-terminal.json", "association-live.json", "player-job.json", "runtime-job.json",
+                    "runtime-after.json", "player-module-observations.json", "observer-module-observations.json",
+                )
+                write_json(out / "association-replay-inputs.json", {name: file_sha(out / name) for name in evidence})
         except PlayerRefusedAfterDrain:
             raise
         except BaseException as error:
@@ -610,7 +723,29 @@ def validate_scene(packet, runtime, launch, player, out, manifest):
                 "vrclient_x64.dll": (client_path, client["sha256"].lower())}
     for path, digest in expected.values():
         require(file_sha(path) == digest, f"Approved Scene module changed: {path}")
-    return dict(profile=profile, nonce=nonce, appKey=app_key, playerArgv=argv), expected
+    scene = dict(profile=profile, nonce=nonce, appKey=app_key, playerArgv=argv)
+    if "association" in launch:
+        from diagnostics.Unity6OpenVRFixture import background_controller, observer_handoff
+        from diagnostics.Unity6OpenVRFixture.verify_association import valid_hex
+        association = launch["association"]
+        observer = association["observer"]
+        exe = exact_x(observer["path"])
+        inputs = read_pin(exact_x(launch["buildInputs"]), launch["buildInputsSha256"])
+        require(profile == "mono-d3d12" and inputs.get("offlineObserver") == observer and
+                exe.name == "ObserverHandoff.exe" and file_sha(exe) == observer["sha256"] and
+                valid_hex(association["adapterLuid"], 16) and
+                file_sha(Path(background_controller.__file__)) == association["controllerSha256"] and
+                file_sha(Path(observer_handoff.__file__)) == association["handoffSha256"],
+                "Association sources, adapter or original observer pin changed")
+        projection = read_pin(exact_x(association["projection"]), association["projectionSha256"])
+        require(type(projection) is dict and set(projection) == {"width", "height", "formats", "projected"},
+                "Expected independent projection without a present supplied by Scene")
+        scene["association"] = dict(exe=exe, sha256=observer["sha256"], adapterLuid=association["adapterLuid"],
+                                    projection=projection)
+    else:
+        require(not any(name in os.environ for name in ("UGEVR_D3D12_ASSOCIATION", "UGEVR_D3D12_BROKER_NONCE",
+                                                        "UGEVR_D3D12_BROKER_PID")), "Ambient association inputs")
+    return scene, expected
 
 
 def validate_build(launch, build_packet, build, package, player):
@@ -683,7 +818,10 @@ def main():
     for signum in (signal.SIGINT, signal.SIGBREAK):
         signal.signal(signum, note_interrupt)
     if launch["sceneProfile"] == "il2cpp-d3d11":
-        from scene_finalize import admit_installation
+        if __package__:
+            from .scene_finalize import admit_installation
+        else:
+            from scene_finalize import admit_installation
         originals["installed-steamvr-baseline.json"] = admit_installation(launch, packet, runtime)
     check_active()
     execute(packet, runtime, scope, out, player, package, originals, scene, expected)

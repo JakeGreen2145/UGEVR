@@ -4,6 +4,11 @@ import hashlib
 import json
 from pathlib import Path
 
+if __package__:
+    from .compact_compound import has_recenter_hud
+else:
+    from compact_compound import has_recenter_hud
+
 
 MARKERS = {"near": bytes((255, 0, 255, 255)), "far": bytes((0, 255, 255, 255))}
 
@@ -85,9 +90,10 @@ def _verify_tags(image, width, height, key, eye):
             raise ValueError("wrong in-image frame or eye tag: " + eye)
 
 
-def verify(root, capture_sha256, reference_sha256, submit_sha256, present_sha256):
+def verify(root, capture_sha256, reference_sha256, submit_sha256, present_sha256, *, require_hud=False, eye_root=None):
     """Check geometry only. Reference projections need an independent producer."""
     root = Path(root)
+    eye_root = root if eye_root is None else Path(eye_root)
     capture = json.loads(_read(root / "capture.json", capture_sha256, 4096), object_pairs_hook=_fields)
     reference = json.loads(_read(root / "reference.json", reference_sha256, 4096), object_pairs_hook=_fields)
     submit = json.loads(_read(root / "submit.json", submit_sha256, 4096), object_pairs_hook=_fields)
@@ -125,7 +131,7 @@ def verify(root, capture_sha256, reference_sha256, submit_sha256, present_sha256
     formats = capture["formats"]
     if (capture["storage"] != "RGBA8" or type(formats) is not dict or
             set(formats) != {"left", "right"} or formats != reference["formats"] or
-            any(type(value) is not int or value not in (28, 87) for value in formats.values())):
+            any(type(value) is not int or value not in (28, 29, 87) for value in formats.values())):
         raise ValueError("invalid active mirror format")
     pins, projected = capture["eyes"], reference["projected"]
     if (type(pins) is not dict or type(projected) is not dict or
@@ -134,10 +140,12 @@ def verify(root, capture_sha256, reference_sha256, submit_sha256, present_sha256
     observed = {}
     for eye in ("left", "right"):
         count = width * height * 4
-        image = _read(root / (eye + ".rgba"), pins[eye], count)
+        image = _read(eye_root / (eye + ".rgba"), pins[eye], count)
         if len(image) != count:
             raise ValueError("incomplete eye geometry")
         _verify_tags(image, width, height, capture["key"], eye)
+        if require_hud and not has_recenter_hud(image, width, height):
+            raise ValueError("same-present recenter HUD missing from " + eye)
         observed[eye] = _centers(image, width)
         points = projected[eye]
         if type(points) is not dict or set(points) != set(MARKERS):

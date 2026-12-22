@@ -18,6 +18,10 @@ internal sealed class SceneEntry
 
     [DllImport(Plugin, ExactSpelling = true, CharSet = CharSet.Unicode)]
     static extern IntPtr UgevrSceneOpen(string path);
+    [DllImport(Plugin, ExactSpelling = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr UgevrSceneOpenAuthenticated(string path, byte[] nonce, uint size, uint brokerPid);
+    [DllImport(Plugin, ExactSpelling = true)]
+    static extern ulong UgevrSceneAdapterLuid(IntPtr device);
     [DllImport(Plugin, ExactSpelling = true)]
     static extern IntPtr UgevrSceneCurrent();
     [DllImport(Plugin, ExactSpelling = true)]
@@ -44,6 +48,14 @@ internal sealed class SceneEntry
     static extern int UgevrSceneEnableExplicitTiming();
     [DllImport(Plugin, ExactSpelling = true)]
     static extern int UgevrSceneTimingReceipt(ulong frame, out int code);
+    [StructLayout(LayoutKind.Sequential)]
+    struct QueueCopy
+    {
+        internal ulong AdapterLuid, LeftTextureToken, RightTextureToken, LeftFence, RightFence;
+    }
+    [DllImport(Plugin, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    static extern bool UgevrD3D12SceneQueueCopy(ref Scheduler.Frame frame, out QueueCopy copy);
 
     [StructLayout(LayoutKind.Sequential)]
     struct InputStatus
@@ -104,6 +116,7 @@ internal sealed class SceneEntry
     static extern int UgevrSceneClose();
 
     readonly string output, nonce, moduleObservation;
+    string scoredSubmitSha256;
     string expectedModuleObservation;
     Stopwatch moduleDeadline;
     readonly Stopwatch deadline = Stopwatch.StartNew();
@@ -113,6 +126,7 @@ internal sealed class SceneEntry
     UnityD3D12OpenVROwner.Binding binding;
     bool attempted, submitted, openAttempted, captureReported;
     const ulong ScoredFrame = 65;
+    const ulong FinalSentinel = ScoredFrame + 4;
     const int MinimumWarmups = 24, MinimumWarmupMs = 1800, WarmupSpacingMs = 33, RequiredFreshRows = 4;
     Stopwatch warmupClock, scoredClock;
     long lastWarmupMs;
@@ -120,6 +134,11 @@ internal sealed class SceneEntry
     int consecutive;
     bool handoff;
     readonly bool compound;
+    readonly bool independent;
+    readonly string brokerNonce;
+    readonly uint brokerPid;
+    readonly ulong approvedAdapter;
+    bool armWritten, mirrorDone, observerReadyWritten;
     readonly bool explicitTiming;
     Presentation beforeWait;
     readonly string simulatorConfig;
@@ -151,7 +170,22 @@ internal sealed class SceneEntry
             Require(UgevrScenePresentation(out beforeWait) == 1, "pre-wait timing unavailable");
         Require(UgevrScenePace() == 1, "simulator pose refused");
         if (!compound) return;
-        Require(UgevrSceneInteraction(out input) == 1, "private simulator pose/input sample refused");
+        int sampled = UgevrSceneInteraction(out input);
+        if (sampled != 1)
+        {
+            string reason;
+            switch (sampled)
+            {
+                case -1: reason = "Scene identity"; break;
+                case -2: reason = "Scene focus"; break;
+                case -3: reason = "right hand missing"; break;
+                case -4: reason = "right hand serial"; break;
+                case -5: reason = "right hand state"; break;
+                case -6: reason = "pose or trigger transition"; break;
+                default: reason = "unknown status"; break;
+            }
+            throw new InvalidOperationException("private simulator pose/input sample refused: " + reason);
+        }
         if (!poseCommanded)
         {
             Command("pose.txt", "0.15 1.7 0 0 0 0\n");
@@ -220,6 +254,15 @@ internal sealed class SceneEntry
             args[11] == "-ugevr-openvr-nonce" && Regex.IsMatch(args[12], "\\A[0-9a-f]{32}\\z"), "exact Scene argv");
         nonce = args[12];
         compound = Env("UGEVR_D3D12_COMPOUND") == "1";
+        independent = Env("UGEVR_D3D12_ASSOCIATION") == nonce;
+        if (independent)
+        {
+            brokerNonce = Env("UGEVR_D3D12_BROKER_NONCE");
+            Require(compound && brokerNonce != null && Regex.IsMatch(brokerNonce, "\\A[0-9a-f]{64}\\z") &&
+                UInt32.TryParse(Env("UGEVR_D3D12_BROKER_PID"), NumberStyles.None, CultureInfo.InvariantCulture, out brokerPid) &&
+                brokerPid != 0 && UInt64.TryParse(Env("UGEVR_D3D12_OBSERVER_ADAPTER"), NumberStyles.AllowHexSpecifier,
+                    CultureInfo.InvariantCulture, out approvedAdapter) && approvedAdapter != 0, "association expectations refused");
+        }
         explicitTiming = compound && Env("UGEVR_D3D12_TIMING_NONCE") == nonce;
         Require(nonce == Env("UGEVR_OPENVR_FIXTURE_NONCE"), "fixture nonce");
         string scope = Full(Env("UGEVR_OPENVR_FIXTURE_SCOPE"));
@@ -344,7 +387,14 @@ internal sealed class SceneEntry
                 {
                     Require(BitConverter.ToString(hash.ComputeHash(file)).Replace("-", "") == LoaderSha, "private loader bytes");
                     openAttempted = true;
-                    compositor = UgevrSceneOpen(loader);
+                    if (independent)
+                    {
+                        Require(UgevrSceneAdapterLuid(binding.Device) == approvedAdapter, "Scene adapter differs before Init");
+                        var bytes = System.Text.Encoding.ASCII.GetBytes(brokerNonce + "\0");
+                        try { compositor = UgevrSceneOpenAuthenticated(loader, bytes, (uint)bytes.Length, brokerPid); }
+                        finally { Array.Clear(bytes, 0, bytes.Length); }
+                    }
+                    else compositor = UgevrSceneOpen(loader);
                 }
                 Require(compositor != IntPtr.Zero, "private Scene refused");
                 uint pid;
@@ -411,7 +461,24 @@ internal sealed class SceneEntry
                     presentation.Focus, presentation.Renderer, presentation.CanRender, presentation.Index,
                     presentation.Presents, presentation.Grid, presentation.Fade, ready ? 1 : 0));
             }
-            else scoredClock = Stopwatch.StartNew();
+            else
+            {
+                if (compound)
+                {
+                    Require(UgevrSceneIdentity(out uint pid, out ulong created) == 1, "scored submit identity refused");
+                    var original = System.Text.Encoding.ASCII.GetBytes(String.Format(CultureInfo.InvariantCulture,
+                        "{{\"key\":{{\"generation\":{0},\"frame\":{1},\"revision\":{2}}},\"pid\":{3}," +
+                        "\"processCreated\":{4},\"status\":\"Submitted\",\"left\":{5},\"right\":{6}}}\n",
+                        frame.Generation, frame.Number, frame.Revision, pid, created, outcome.Left, outcome.Right));
+                    if (frame.Number == ScoredFrame)
+                    {
+                        WriteAudit("submit.json", original);
+                        scoredSubmitSha256 = Digest(original);
+                    }
+                    else WriteAudit(String.Format(CultureInfo.InvariantCulture, "sentinel-{0}.json", frame.Number - ScoredFrame), original);
+                }
+                scoredClock = Stopwatch.StartNew();
+            }
         }
 
         if (frame.Number < ScoredFrame)
@@ -432,13 +499,18 @@ internal sealed class SceneEntry
             next.Number = readyToScore ? ScoredFrame : frame.Number + 1;
             if (readyToScore)
             {
-                int preparation = UgevrSceneArm(binding.Device, ref next, readyHighWater, out priorPresent);
-                if (preparation != 0) ReportPrepare();
-                if (preparation != 1)
+                if (independent && !ObserverArmed(next)) return null;
+                if (independent) priorPresent = readyHighWater;
+                else
                 {
-                    Require(UgevrSceneClose() == 1, "Scene shutdown held");
-                    return preparation == 0 ? "SCENE_SUBMIT_ONLY ready warmup baseline changed before arm" :
-                        "SCENE_SUBMIT_ONLY matched mirror setup refused";
+                    int preparation = UgevrSceneArm(binding.Device, ref next, readyHighWater, out priorPresent);
+                    if (preparation != 0) ReportPrepare();
+                    if (preparation != 1)
+                    {
+                        Require(UgevrSceneClose() == 1, "Scene shutdown held");
+                        return preparation == 0 ? "SCENE_SUBMIT_ONLY ready warmup baseline changed before arm" :
+                            "SCENE_SUBMIT_ONLY matched mirror setup refused";
+                    }
                 }
             }
 
@@ -451,6 +523,9 @@ internal sealed class SceneEntry
             Require(textures.Queue(frame, compositor, UgevrSceneCurrent, _ => false, _ => false), "paced geometry ticket refused");
             return null;
         }
+
+        if (independent && (mirrorDone || frame.Number > ScoredFrame))
+            return AdvanceSentinels();
 
         long elapsed = scoredClock.ElapsedMilliseconds;
         if (!handoff)
@@ -470,6 +545,16 @@ internal sealed class SceneEntry
                 "UGEVR_D3D12_SCENE handoff nonce={0} generation={1} frame=65 priorPresent={2} wait=0",
                 nonce, frame.Generation, priorPresent));
             handoff = true;
+        }
+        if (independent)
+        {
+            Require(elapsed < 12000, "independent scored eye evidence deadline");
+            if (!SignalObserverWhenPresented() || !SupervisorAck("observer-complete-65.txt")) return null;
+            Require(UgevrSceneIdentity(out uint pid, out ulong created) == 1 &&
+                    WriteQueueCopy(pid, created), "independent scored app-queue copy evidence refused");
+            mirrorDone = true;
+            WriteMetrics();
+            return null;
         }
 
         MirrorReceipt receipt;
@@ -504,6 +589,14 @@ internal sealed class SceneEntry
             {
                 Write("left.rgba", left);
                 Write("right.rgba", pixels);
+                WriteAudit("capture.json", System.Text.Encoding.ASCII.GetBytes(String.Format(CultureInfo.InvariantCulture,
+                    "{{\"key\":{{\"generation\":{0},\"frame\":{1},\"revision\":{2},\"present\":{3}}}," +
+                    "\"pid\":{4},\"processCreated\":{5},\"width\":{6},\"height\":{7}," +
+                    "\"eyes\":{{\"left\":\"{8}\",\"right\":\"{9}\"}},\"formats\":{{\"left\":{10},\"right\":{11}}}," +
+                    "\"storage\":\"RGBA8\",\"afterCopies\":{12},\"afterRead\":{13}}}\n",
+                    frame.Generation, frame.Number, frame.Revision, receipt.Present, receipt.Pid, receipt.ProcessCreated,
+                    receipt.Width, receipt.Height, Digest(left), Digest(pixels), receipt.LeftFormat, receipt.RightFormat,
+                    receipt.AfterCopies, receipt.AfterRead)));
             }
             Write("scene.json", System.Text.Encoding.ASCII.GetBytes(String.Format(CultureInfo.InvariantCulture,
                 "{{\"generation\":{0},\"frame\":{1},\"revision\":{2},\"present\":{3},\"width\":{4},\"height\":{5}," +
@@ -513,6 +606,7 @@ internal sealed class SceneEntry
                 frame.Generation, frame.Number, frame.Revision, receipt.Present, receipt.Width, receipt.Height,
                 receipt.LeftFormat, receipt.RightFormat, receipt.Pid, receipt.ProcessCreated, receipt.PriorPresent,
                 receipt.AfterCopies, receipt.AfterRead, receipt.OpeningQpc, receipt.ClosingQpc, receipt.QpcFrequency)));
+            if (compound) WriteQueueCopy(receipt.Pid, receipt.ProcessCreated);
         }
         Require(UgevrSceneClose() == 1, "Scene shutdown held");
         if (compound && result == 1) WriteMetrics();
@@ -520,10 +614,88 @@ internal sealed class SceneEntry
             "SCENE_SUBMIT_ONLY mirror bracket or tags refused";
     }
 
+    bool WriteQueueCopy(uint pid, ulong created)
+    {
+        if (!UgevrD3D12SceneQueueCopy(ref frame, out QueueCopy copy)) return false;
+        WriteAudit("queue-copy.json", System.Text.Encoding.ASCII.GetBytes(String.Format(CultureInfo.InvariantCulture,
+            "{{\"generation\":{0},\"frame\":{1},\"revision\":{2},\"pid\":{3},\"processCreated\":{4}," +
+            "\"adapterLuid\":\"{5:x16}\",\"leftTextureToken\":{6},\"rightTextureToken\":{7}," +
+            "\"leftFence\":{8},\"rightFence\":{9},\"submitSha256\":\"{10}\"}}\n",
+            frame.Generation, frame.Number, frame.Revision, pid, created, copy.AdapterLuid,
+            copy.LeftTextureToken, copy.RightTextureToken, copy.LeftFence, copy.RightFence, scoredSubmitSha256)));
+        return true;
+    }
+
+    bool ObserverArmed(Scheduler.Frame next)
+    {
+        if (!armWritten)
+        {
+            var bytes = System.Text.Encoding.ASCII.GetBytes(String.Format(CultureInfo.InvariantCulture,
+                "{0} {1} {2}\n", next.Generation, next.Number, next.Revision));
+            WriteAudit($"observer-arm-{next.Number}.txt", bytes);
+            armWritten = true;
+        }
+        return SupervisorAck($"observer-armed-{next.Number}.txt");
+    }
+
+    bool SupervisorAck(string name)
+    {
+        var path = Path.Combine(Path.GetDirectoryName(output), name);
+        if (!File.Exists(path)) return false;
+        Require((File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 && new FileInfo(path).Length == 3 &&
+            File.ReadAllText(path) == "ok\n", "invalid supervisor acknowledgement");
+        return true;
+    }
+
+    bool SignalObserverWhenPresented()
+    {
+        if (observerReadyWritten) return true;
+        Require(UgevrScenePresentation(out Presentation presentation) == 1, "association presentation refused");
+        if (!presentation.Ready(priorPresent)) return false;
+        WriteAudit($"observer-ready-{frame.Number}.txt", System.Text.Encoding.ASCII.GetBytes("ok\n"));
+        observerReadyWritten = true;
+        return true;
+    }
+
+    string AdvanceSentinels()
+    {
+        Require(scoredClock.ElapsedMilliseconds < 12000, "association acknowledgement deadline");
+        if (frame.Number == ScoredFrame && !SupervisorAck("observer-complete-65.txt")) return null;
+        if (scoredClock.ElapsedMilliseconds < 33) return null;
+        if (frame.Number == FinalSentinel)
+        {
+            if (!handoff)
+            {
+                Require(explicitTiming ? UgevrSceneTimingReceipt(frame.Number, out int code) == 1 && code == 0 :
+                    UgevrScenePace() == 1, "sentinel handoff refused");
+                handoff = true;
+            }
+            if (!SignalObserverWhenPresented() || !SupervisorAck("observer-closed.txt")) return null;
+            Require(UgevrSceneClose() == 1, "authenticated Scene shutdown held");
+            WriteAudit("scene-closed.txt", System.Text.Encoding.ASCII.GetBytes("ok\n"));
+            return "SCENE_ASSOCIATION_INPUTS_RECORDED";
+        }
+        var next = frame;
+        ++next.Number;
+        if (next.Number == FinalSentinel && !ObserverArmed(next)) return null;
+        var actual = UnityD3D12OpenVROwner.UgevrD3D12OpenVRBinding(frame.Generation);
+        Require(actual.Device == binding.Device && actual.Queue == binding.Queue, "sentinel binding changed");
+        Require(UgevrScenePresentation(out Presentation before) == 1, "sentinel baseline refused");
+        priorPresent = before.Index;
+        Require(Scheduler.ParkWarmup(frame), "sentinel custody transfer refused");
+        textures = UnityD3D12FixtureTextures.Allocate(next.Generation);
+        Require(textures != null, "typed sentinel textures");
+        frame = next;
+        PacePair();
+        submitted = handoff = observerReadyWritten = armWritten = false;
+        Require(textures.Queue(frame, compositor, UgevrSceneCurrent, _ => false, _ => false), "sentinel ticket refused");
+        return null;
+    }
+
     internal bool CloseAfterFailure()
     {
         if (!openAttempted) return true;
-        if (submitted && frame.Number == ScoredFrame) ReportCapture();
+        if (!independent && submitted && frame.Number == ScoredFrame) ReportCapture();
         var status = Scheduler.Read();
         return !status.Outstanding && !status.InFlight && UgevrSceneClose() == 1;
     }
@@ -532,5 +704,27 @@ internal sealed class SceneEntry
     {
         using (var stream = new FileStream(Path.Combine(output, name), FileMode.CreateNew, FileAccess.Write, FileShare.None))
             stream.Write(bytes, 0, bytes.Length);
+    }
+
+    void WriteAudit(string name, byte[] bytes)
+    {
+        var target = Path.Combine(Path.GetDirectoryName(output), name);
+        var temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(true);
+            }
+            File.Move(temporary, target);
+        }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+    }
+
+    static string Digest(byte[] bytes)
+    {
+        using (var hash = SHA256.Create())
+            return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
     }
 }

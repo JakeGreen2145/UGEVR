@@ -42,6 +42,12 @@ struct OpenVROutcome {
     int left, right; // -1 when no call was made
 };
 
+#ifdef UGEVR_FIXTURE_SCENE
+struct SceneQueueCopy {
+    uint64_t adapterLuid, leftTextureToken, rightTextureToken, leftFence, rightFence;
+};
+#endif
+
 struct RenderRequest {
     UnityRenderingEventAndData callback;
     int eventId;
@@ -84,6 +90,8 @@ UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12AllocateFixture(
 UGEVR_PLUGIN void UNITY_INTERFACE_API UgevrD3D12ReleaseFixture(void* owner);
 UGEVR_PLUGIN ugevr::d3d12::OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome();
 #ifdef UGEVR_FIXTURE_SCENE
+UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12SceneQueueCopy(
+    const ugevr::d3d12::OpenVRFrame*, ugevr::d3d12::SceneQueueCopy*);
 UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12ParkWarmup(
     const ugevr::d3d12::OpenVRFrame*, void* finalToken);
 #endif

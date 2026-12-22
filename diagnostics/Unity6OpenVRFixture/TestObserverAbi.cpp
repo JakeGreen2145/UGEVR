@@ -3,7 +3,8 @@
 #include <cstring>
 
 static_assert(sizeof(OpenVRSceneIdentity) == 16 && sizeof(OpenVRFrame) == 24);
-static_assert(sizeof(ObserverReceipt) == 176 && offsetof(ObserverReceipt, submitSha256) == 120);
+static_assert(sizeof(ObserverReceipt) == 248 && offsetof(ObserverReceipt, submitSha256) == 120 &&
+              offsetof(ObserverReceipt, eyeSha256) == 184);
 
 int wmain(int argc, wchar_t** argv) {
     if (argc != 2) return 1;
@@ -25,10 +26,10 @@ int wmain(int argc, wchar_t** argv) {
     const LUID luid{1, 0};
     const OpenVRObserverAuthority absent{};
     ArmStatus status = ArmStatus::Armed;
-    if (arm(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &status) ||
+    if (arm(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &status, true) ||
         status != ArmStatus::Refused) return 5;
     status = ArmStatus::Held;
-    auto token = arm(&self, &self, &frame, &luid, nullptr, &absent, &status);
+    auto token = arm(&self, &self, &frame, &luid, nullptr, &absent, &status, true);
     if (token || status != ArmStatus::Refused || close(&token) || close(&token)) return 6;
 
     ObserverReceipt receipt{};
@@ -37,7 +38,7 @@ int wmain(int argc, wchar_t** argv) {
     constexpr uint8_t digest[32]{1};
     token = 1; // Never issued by this exact DLL instance.
     if (score(token, digest, sizeof(digest)) != ObserverResult::Refused ||
-        poll(token, &receipt) != ObserverResult::Refused ||
+        poll(token, &receipt, nullptr) != ObserverResult::Refused ||
         std::memcmp(&receipt, &before, sizeof(receipt)) || reconcile(token) ||
         close(&token) || close(&token) || token != 1 || close(nullptr)) return 7;
     if (!FreeLibrary(module)) return 8;

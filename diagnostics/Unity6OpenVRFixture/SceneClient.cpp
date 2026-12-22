@@ -1,5 +1,6 @@
 #include "../../src/OpenVRD3D12Mirror.h"
 #include "../../src/OpenVRD3D12SceneInteraction.h"
+#include "BrokerSession.h"
 #include <cstring>
 #include <cwchar>
 
@@ -24,6 +25,8 @@ struct Scene {
     decltype(&vr::VR_ShutdownInternal) shutdown{};
     vr::IVRCompositor* compositor{};
     vr::IVRSystem* system{};
+    BrokerSession brokerSession{};
+    uint32_t brokerPid{};
     SceneInteraction interaction;
     float lastHeadX{};
     OpenVRD3D12Mirror mirror;
@@ -41,8 +44,17 @@ Function Symbol(HMODULE module, const char* name) noexcept {
     return reinterpret_cast<Function>(GetProcAddress(module, name));
 }
 
-bool Current(const Scene& state) noexcept {
+bool ClientCurrent(const Scene& state) noexcept {
     return state.entered && !state.closing && state.token && state.readToken() == state.token;
+}
+
+bool BrokerCurrent(const Scene& state, vr::IVRSystem* system) noexcept {
+    return system && state.brokerSession.MatchesCurrent(*system, state.brokerPid,
+        [&state] { return ClientCurrent(state); });
+}
+
+bool Current(const Scene& state) noexcept {
+    return state.brokerPid ? BrokerCurrent(state, state.system) : ClientCurrent(state);
 }
 
 bool OnIssuer(const Scene& state) noexcept {
@@ -54,6 +66,11 @@ bool OnIssuer(const Scene& state) noexcept {
 
 bool SceneUsesExplicitTiming(vr::IVRCompositor* compositor) noexcept {
     return compositor && explicitTimingRuntime.load(std::memory_order_acquire) == compositor;
+}
+
+bool SceneAuthenticated() noexcept {
+    const auto& state = State();
+    return OnIssuer(state) && state.brokerPid && Current(state);
 }
 
 void SceneRecordTiming(OpenVRFrame frame, int code) noexcept {
@@ -73,6 +90,12 @@ void SceneCompleteExplicitPair(vr::IVRCompositor* runtime, OpenVRFrame frame) no
 
 #define SCENE extern "C" __declspec(dllexport)
 
+SCENE uint64_t UgevrSceneAdapterLuid(ID3D12Device* device) {
+    if (!device) return 0;
+    const auto luid = device->GetAdapterLuid();
+    return (uint64_t{static_cast<uint32_t>(luid.HighPart)} << 32) | luid.LowPart;
+}
+
 SCENE int UgevrSceneEnableExplicitTiming() {
     auto& state = State();
     if (!OnIssuer(state) || !Current(state) || !state.compositor ||
@@ -91,11 +114,23 @@ SCENE int UgevrSceneTimingReceipt(uint64_t frame, int* code) {
     return 1;
 }
 
-SCENE void* UgevrSceneOpen(const wchar_t* path) {
+namespace {
+void RefuseBroker(Scene& state) noexcept {
+    if (!ClientCurrent(state)) return;
+    state.closing = true;
+    state.shutdown();
+    if (state.readToken() != state.token) state.initCalled = state.entered = false;
+}
+
+void* OpenScene(const wchar_t* path, const BrokerSession* session, uint32_t brokerPid) {
     auto& state = State();
     if (state.attempted || !path || _wcsicmp(path, loaderPath)) return nullptr;
     state.attempted = true;
     state.issuer = GetCurrentThreadId();
+    if (session) {
+        state.brokerSession = *session;
+        state.brokerPid = brokerPid;
+    }
     state.file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                              FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     BY_HANDLE_FILE_INFORMATION info{};
@@ -126,6 +161,10 @@ SCENE void* UgevrSceneOpen(const wchar_t* path) {
         return error == vr::VRInitError_None ? result : nullptr;
     };
     auto* system = static_cast<vr::IVRSystem*>(getInterface(vr::IVRSystem_Version));
+    if (session && !BrokerCurrent(state, system)) {
+        RefuseBroker(state);
+        return nullptr;
+    }
     auto* apps = static_cast<vr::IVRApplications*>(getInterface(vr::IVRApplications_Version));
     auto* compositor = static_cast<vr::IVRCompositor*>(getInterface(vr::IVRCompositor_Version));
     char actualSerial[128]{}, actualKey[128]{};
@@ -135,10 +174,28 @@ SCENE void* UgevrSceneOpen(const wchar_t* path) {
         std::memcmp(actualKey, appKey, sizeof(appKey)) ||
         system->GetStringTrackedDeviceProperty(vr::k_unTrackedDeviceIndex_Hmd, vr::Prop_SerialNumber_String,
             actualSerial, sizeof(actualSerial), &property) != sizeof(serial) || property != vr::TrackedProp_Success ||
-        std::memcmp(actualSerial, serial, sizeof(serial)) || !Current(state)) return nullptr;
+        std::memcmp(actualSerial, serial, sizeof(serial)) || !ClientCurrent(state)) return nullptr;
+    if (session && !BrokerCurrent(state, system)) {
+        RefuseBroker(state);
+        return nullptr;
+    }
     state.system = system;
     state.compositor = compositor;
     return compositor;
+}
+}
+
+SCENE void* UgevrSceneOpen(const wchar_t* path) {
+    return OpenScene(path, nullptr, 0);
+}
+
+// The owned controller must supply its sealed broker expectations. This entry
+// authenticates the runtime before handing the compositor to the Scene.
+SCENE void* UgevrSceneOpenAuthenticated(const wchar_t* path, const char* nonce, uint32_t nonceSize, uint32_t brokerPid) {
+    BrokerSession session{};
+    if (!nonce || nonceSize != session.nonce.size() || !brokerPid) return nullptr;
+    std::memcpy(session.nonce.data(), nonce, session.nonce.size());
+    return session.Valid() ? OpenScene(path, &session, brokerPid) : nullptr;
 }
 
 SCENE void* UgevrSceneCurrent() {
@@ -183,21 +240,21 @@ struct SceneInputStatus {
 
 SCENE int UgevrSceneInteraction(SceneInputStatus* output) {
     auto& state = State();
-    if (!output || !OnIssuer(state) || !Current(state) || !state.system ||
-        state.compositor->GetCurrentSceneFocusProcess() != GetCurrentProcessId()) return 0;
+    if (!output || !OnIssuer(state) || !Current(state) || !state.system) return -1;
+    if (state.compositor->GetCurrentSceneFocusProcess() != GetCurrentProcessId()) return -2;
     const auto index = state.system->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_RightHand);
     constexpr char expected[] = "unityvr-diagnostic-right";
     char actual[sizeof(expected)]{};
     vr::ETrackedPropertyError error = vr::TrackedProp_Success;
     vr::VRControllerState_t hand{};
-    if (index == vr::k_unTrackedDeviceIndexInvalid ||
-        state.system->GetStringTrackedDeviceProperty(index, vr::Prop_SerialNumber_String,
+    if (index == vr::k_unTrackedDeviceIndexInvalid) return -3;
+    if (state.system->GetStringTrackedDeviceProperty(index, vr::Prop_SerialNumber_String,
             actual, sizeof(actual), &error) != sizeof(expected) ||
-        error != vr::TrackedProp_Success || std::memcmp(actual, expected, sizeof(expected)) ||
-        !state.system->GetControllerState(index, &hand, sizeof(hand))) return 0;
+        error != vr::TrackedProp_Success || std::memcmp(actual, expected, sizeof(expected))) return -4;
+    if (!state.system->GetControllerState(index, &hand, sizeof(hand))) return -5;
     const bool pressed = (hand.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_SteamVR_Trigger)) != 0;
     auto& interaction = state.interaction;
-    if (!interaction.Sample(state.lastHeadX, pressed)) return 0;
+    if (!interaction.Sample(state.lastHeadX, pressed)) return -6;
     sceneVisual.store(interaction.Visual(), std::memory_order_release);
     *output = {interaction.raw, interaction.relative, pressed, interaction.moved,
                interaction.recentered, interaction.released};
@@ -306,11 +363,12 @@ SCENE int UgevrSceneClose() {
     auto& state = State();
     if (!OnIssuer(state)) return 0;
     if (!state.initCalled) return 1;
-    if (!Current(state) || state.copyQueued ||
+    if (!ClientCurrent(state) || state.copyQueued ||
         !state.mirror.ReleaseUnqueued(state.compositor)) return 0;
+    const bool clearFrame = state.compositor && Current(state);
     state.closing = true;
     explicitTimingRuntime.store(nullptr, std::memory_order_release);
-    if (state.compositor) state.compositor->ClearLastSubmittedFrame();
+    if (clearFrame) state.compositor->ClearLastSubmittedFrame();
     state.shutdown();
     return state.readToken() != state.token;
 }

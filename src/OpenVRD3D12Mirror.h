@@ -26,6 +26,15 @@ inline bool CompatibleMirrorView(DXGI_FORMAT texture, DXGI_FORMAT view) noexcept
     }
 }
 
+inline bool ObserverMirrorView(DXGI_FORMAT texture, DXGI_FORMAT view) noexcept {
+    return (texture == view && (view == DXGI_FORMAT_R8G8B8A8_UNORM || view == DXGI_FORMAT_B8G8R8A8_UNORM)) ||
+        (texture == DXGI_FORMAT_R8G8B8A8_TYPELESS && view == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+}
+
+inline bool PresentAdvanced(uint32_t original, bool valid, uint32_t observed) noexcept {
+    return valid && original != 0 && observed > original;
+}
+
 // Bound the optional in-call polling window without changing the GPU query's
 // own deadline. Pending keeps its original custody and is never a retry.
 template<class Poll, class Now, class Yield>
@@ -49,7 +58,7 @@ class OpenVRIndependentPresenter;
 
 class OpenVRD3D12Mirror final {
 public:
-    enum class Result { Refused, Pending, Complete, Held };
+    enum class Result { Refused, Pending, Complete, Held, Retry };
     enum class PrepareStage : int32_t {
         Ready, Preconditions, Factory, Adapter, Device, Clock, Query, CompositorView,
         MissingResource, TextureInterface, TextureDevice, Layout, Format, EyeExtent,
@@ -106,6 +115,7 @@ public:
     bool ReleaseUnqueued(vr::IVRCompositor* confirmed) noexcept;
     void InvalidateEvidence() noexcept {
         uncertain = true;
+        crossedPresent = false;
         Remember(CaptureStage::PeerLost);
     }
 
@@ -136,6 +146,7 @@ private:
     PrepareDiagnostic prepare{};
     CaptureDiagnostic diagnostic{};
     bool sceneDiagnostic = false;
+    bool independentCapture = false, crossedPresent = false;
     vr::IVRCompositor* runtime = nullptr;
     ID3D11ShaderResourceView* views[2]{};
     Microsoft::WRL::ComPtr<ID3D11Device> device;
