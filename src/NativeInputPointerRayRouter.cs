@@ -115,15 +115,42 @@ namespace Ugevr
             return diagnostics;
         }
 
-        public void UpdateConfig(NativeInputPointerRayConfig nextConfig)
+        public NativeInputPointerRayState UpdateConfig(NativeInputPointerRayConfig nextConfig)
         {
-            if (!enabled) return;
+            var output = default(NativeInputPointerRayState);
+            if (!enabled)
+            {
+                output.Hand = config.Hand;
+                return output;
+            }
+
             var sanitized = SanitizeConfig(nextConfig);
             if (sanitized.Hand != config.Hand)
             {
+                NativeInputMountHand previousHand = config.Hand;
+                config = sanitized;
                 hasSmoothedRay = false;
+                smoothedOrigin = NativeInputVec3.Zero;
+                smoothedDirection = NativeInputVec3.Zero;
+
+                if (isPressed)
+                {
+                    isPressed = false;
+                    diagnostics.ReleaseTransitions++;
+                    output.Hand = previousHand;
+                    output.JustReleased = true;
+                    lastState = output;
+                    return output;
+                }
+
+                output.Hand = config.Hand;
+                lastState = output;
+                return output;
             }
+
             config = sanitized;
+            output.Hand = config.Hand;
+            return output;
         }
 
         public NativeInputPointerRayState Reset()

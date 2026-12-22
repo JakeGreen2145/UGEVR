@@ -13,6 +13,7 @@ static class NativeInputPointerRayRouterChecks
         CheckTrackingLossAutoRelease(assert);
         CheckNaNInfAndOutOfRangeFailClosedRejection(assert);
         CheckResetAutoReleaseAndStateClear(assert);
+        CheckHandChangeReleasesOldHandAndRequiresFreshPress(assert);
         CheckSnapshotHandSelection(assert);
         CheckSteadyStateZeroAlloc(assert);
     }
@@ -329,6 +330,49 @@ static class NativeInputPointerRayRouterChecks
         var diag = router.ReadDiagnostics();
         assert(diag.Resets == 2 && diag.ReleaseTransitions == 1,
             "Reset diagnostics must record both resets and single release transition");
+    }
+
+    private static void CheckHandChangeReleasesOldHandAndRequiresFreshPress(Action<bool, string> assert)
+    {
+        var rightCfg = NativeInputPointerRayConfig.DefaultRightHand();
+        rightCfg.SmoothingEnabled = false;
+        rightCfg.PressThreshold = 0.75f;
+        rightCfg.ReleaseThreshold = 0.45f;
+
+        var router = new NativeInputPointerRayRouter(true, rightCfg);
+        var rightHand = MakeHand(0.3f, 1.1f, 0.2f, NativeInputQuat.Identity);
+
+        var pressedRight = router.Step(ref rightHand, 0.90f, 0.011f, true);
+        assert(pressedRight.Valid && pressedRight.Hand == NativeInputMountHand.Right &&
+            pressedRight.Pressed && pressedRight.JustPressed,
+            "Precondition: right hand pressed");
+
+        // Switch active hand from Right -> Left while right hand was pressed.
+        var leftCfg = rightCfg;
+        leftCfg.Hand = NativeInputMountHand.Left;
+        var handoffRelease = router.UpdateConfig(leftCfg);
+        assert(!handoffRelease.Valid && handoffRelease.Hand == NativeInputMountHand.Right &&
+            !handoffRelease.Pressed && handoffRelease.JustReleased,
+            "Hand change while pressed must emit a release for the old hand");
+        assert(!router.IsPressed, "IsPressed must be cleared immediately on hand change");
+
+        // Step new Left hand with trigger strictly between release (0.45) and press (0.75):
+        // must NOT carry over the old hand's press latch.
+        var leftHand = MakeHand(-0.3f, 1.1f, 0.2f, NativeInputQuat.Identity);
+        var midTrigger = router.Step(ref leftHand, 0.60f, 0.011f, true);
+        assert(midTrigger.Valid && midTrigger.Hand == NativeInputMountHand.Left &&
+            !midTrigger.Pressed && !midTrigger.JustPressed && !midTrigger.JustReleased,
+            "New hand below PressThreshold must not inherit old hand's press latch");
+
+        // Fresh press on the new Left hand (>= 0.75) presses cleanly.
+        var freshPress = router.Step(ref leftHand, 0.80f, 0.011f, true);
+        assert(freshPress.Valid && freshPress.Hand == NativeInputMountHand.Left &&
+            freshPress.Pressed && freshPress.JustPressed && !freshPress.JustReleased,
+            "New hand crossing PressThreshold must emit a fresh press");
+
+        var diag = router.ReadDiagnostics();
+        assert(diag.PressTransitions == 2 && diag.ReleaseTransitions == 1,
+            "Diagnostics must count old hand release and new hand fresh press");
     }
 
     private static void CheckSnapshotHandSelection(Action<bool, string> assert)
