@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from diagnostics.Unity6OpenVRFixture.verify_geometry import MARKERS, verify
-from diagnostics.Unity6OpenVRFixture.verify_association import OBSERVER_REPLY, replay as replay_association
+from diagnostics.Unity6OpenVRFixture.verify_association import IL2CPP_PAYLOAD, OBSERVER_REPLY, replay as replay_association
 
 
 class GeometryReplay(unittest.TestCase):
@@ -118,7 +118,7 @@ class GeometryReplay(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "signed depth-dependent"):
                 replay(flat, flat)
 
-            def association(*, hud=("left", "right"), fault=None, live=False):
+            def association(*, hud=("left", "right"), fault=None, live=False, il2cpp=False):
                 replay(original, original, hud=hud)
                 mirrors = root / "mirrors"
                 mirrors.mkdir(exist_ok=True)
@@ -190,20 +190,31 @@ class GeometryReplay(unittest.TestCase):
                     job = dict(exit_code=0, clean_pass=True, drained_cleanly=True, root_in_private_job=True,
                                timed_out=False, terminated_on_timeout=False, terminated_stragglers=False,
                                job_final=dict(active=0, terminated=0, pids=[], total=2))
-                    record("player-job.json", dict(job, root_pid=123, root_created_filetime=456))
+                    record("player-job.json", dict(job, root_pid=123, root_created_filetime=456,
+                           root_image="X:/stage/Player/D3D12OpenVRFixture.exe"))
                     record("runtime-job.json", job)
                     record("runtime-after.json", dict(samples=[dict(owned=[], runtimeOrServices=[])] * 2))
                     loaded = {name: dict(path=name, sha256="f" * 64) for name in ("openvr_api.dll", "vrclient_x64.dll")}
                     record("observer-module-observations.json", loaded)
                     if fault == "foreign loader":
                         loaded["openvr_api.dll"] = dict(path="foreign", sha256="f" * 64)
+                    if il2cpp and fault != "missing AOT package":
+                        manifest = dict.fromkeys(IL2CPP_PAYLOAD, "d" * 64)
+                        if fault == "missing metadata":
+                            del manifest[IL2CPP_PAYLOAD[1]]
+                        record("package.json", dict(sourceDirty=False, player=manifest))
+                        if fault != "missing assembly":
+                            loaded["gameassembly.dll"] = dict(
+                                path="X:/stage/Player/GameAssembly.dll" if fault != "foreign assembly" else
+                                "X:/foreign/GameAssembly.dll",
+                                sha256="d" * 64 if fault != "wrong assembly digest" else "e" * 64)
                     record("player-module-observations.json", loaded)
                     record("association-live.json", dict(
                         brokerNonceSha256=scored["brokerNonceSha256"], observer=scored["observer"],
                         broker=scored["broker"], observerExeSha256="e" * 64,
                         playerJob=pins["player-job.json"], runtimeJob=pins["runtime-job.json"],
                         runtimeAfter=pins["runtime-after.json"], observerModules=pins["observer-module-observations.json"]))
-                return replay_association(root, pins, live=live)
+                return replay_association(root, pins, live=live, require_il2cpp=il2cpp)
 
             evidence = association()
             self.assertTrue(evidence["associationReplayPassed"] and evidence["sentinelReplayPassed"]
@@ -222,6 +233,15 @@ class GeometryReplay(unittest.TestCase):
                 with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, message):
                     association(fault=fault)
             self.assertTrue(association(live=True)["matrixQualified"])
+            aot = association(live=True, il2cpp=True)
+            self.assertTrue(aot["matrixQualified"])
+            self.assertFalse(aot["consumerRetired"])
+            self.assertEqual(aot["scriptingBackend"], "IL2CPP")
+            for fault in ("missing metadata", "missing assembly", "foreign assembly", "wrong assembly digest"):
+                with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "original AOT package"):
+                    association(live=True, il2cpp=True, fault=fault)
+            with self.assertRaisesRegex(ValueError, "pinned live AOT package"):
+                association(live=True, il2cpp=True, fault="missing AOT package")
             for fault, message in (("offline only", "missing external"), ("native tampered", "observer tag"),
                                    ("native eye digest", "original observer eye layout"),
                                    ("foreign loader", "different runtime images")):

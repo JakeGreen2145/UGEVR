@@ -73,6 +73,16 @@ bool UNITY_INTERFACE_API UgevrD3D12Drain(bool) {
     return true;
 }
 
+#ifdef UGEVR_FIXTURE_SCENE
+bool UNITY_INTERFACE_API UgevrD3D12ParkWarmup(const OpenVRFrame* expected, void* finalToken) {
+    if (!owner.current || !expected || !(*expected == frame) || !delivered || !submitted ||
+        finalToken != (polling ? pollToken : token)) return false;
+    owner = {};
+    requirePoll = polling = false;
+    return true;
+}
+#endif
+
 extern "C" __declspec(dllexport) void* TestCurrent(uint64_t number, uintptr_t direct) {
     if (!owner.current) return nullptr;
     return owner.current(owner.context, {frame.generation, number, frame.revision},

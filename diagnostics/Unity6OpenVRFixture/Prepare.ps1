@@ -4,11 +4,13 @@ param(
     [switch]$Geometry,
     [switch]$Scene,
     [switch]$OfflineHandoff,
+    [switch]$Il2Cpp,
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\6000.0.64f1\Editor\Unity.exe'
 )
 $ErrorActionPreference = 'Stop'
 if ($Scene -and !$Geometry) { throw 'Scene requires the geometry producer' }
 if ($OfflineHandoff -and !$Scene) { throw 'Offline handoff requires the Scene fixture' }
+if ($Il2Cpp -and !$OfflineHandoff) { throw 'IL2CPP requires the independent observer build' }
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $rootPath = [IO.Path]::GetFullPath($Root)
 if ($rootPath -notmatch '^X:\\' -or (Test-Path -LiteralPath $rootPath)) { throw 'Choose a fresh X: project root' }
@@ -21,6 +23,15 @@ if ($editorFile.VersionInfo.ProductVersion -cne '6000.0.64f1_5360b7cd7953' -or
     throw 'Unexpected Unity editor'
 }
 $api = Join-Path $editorFile.DirectoryName 'Data\PluginAPI'
+if ($Il2Cpp) {
+    $data = Split-Path $api -Parent
+    foreach ($required in 'il2cpp\build\deploy\il2cpp.exe',
+        'PlaybackEngines\WindowsStandaloneSupport\Variations\win64_player_nondevelopment_il2cpp\WindowsPlayer.exe') {
+        if (!(Test-Path -LiteralPath (Join-Path $data $required) -PathType Leaf)) {
+            throw "Missing Win64 IL2CPP toolchain file: $required"
+        }
+    }
+}
 $headers = [ordered]@{
     'IUnityGraphics.h' = '691412A70DC31CDB7D866CB76BAAABBEEABF2DE7D6815A9D6925F20ECFBF5ED5'
     'IUnityGraphicsD3D12.h' = '57063498F92A453AC030721C11411CE72874BE1581D694659A4A01B52F3046AA'
@@ -37,6 +48,7 @@ $null = New-Item -ItemType Directory -Path "$rootPath\Assets\Plugins\x86_64","$r
 '{"dependencies":{}}' | Set-Content -Encoding ASCII "$rootPath\Packages\manifest.json"
 'm_EditorVersion: 6000.0.64f1' | Set-Content -Encoding ASCII "$rootPath\ProjectSettings\ProjectVersion.txt"
 Copy-Item -LiteralPath "$PSScriptRoot\FixtureEntry.cs" -Destination "$rootPath\Assets"
+Copy-Item -LiteralPath "$PSScriptRoot\FixtureBackend.cs" -Destination "$rootPath\Assets"
 Copy-Item -LiteralPath "$PSScriptRoot\BuildFixture.cs" -Destination "$rootPath\Assets\Editor"
 foreach ($name in 'UnityD3D12Scheduler','UnityD3D12OpenXR','UnityD3D12OpenVROwner','UnityD3D12OpenVRFixtureHost','UnityD3D12FixtureTextures') {
     Copy-Item -LiteralPath "$repo\src\$name.cs" -Destination "$rootPath\Assets"
@@ -87,7 +99,9 @@ $manifest = [ordered]@{
     editor = $editorFile.FullName; editorSha256 = $editorHash; headers = $headers
     project = $project.FullName; inputs = $inputs; compiler = $tools.Compiler
     compilerSha256 = (Get-FileHash -LiteralPath $tools.Compiler).Hash
-    executeMethod = 'BuildFixture.Build'; runtimeAuthorized = $false; modes = $modes
+    executeMethod = $(if ($Il2Cpp) { 'BuildFixture.BuildIl2Cpp' } else { 'BuildFixture.Build' })
+    scriptingBackend = $(if ($Il2Cpp) { 'IL2CPP' } else { 'Mono' })
+    runtimeAuthorized = $false; modes = $modes
 }
 if ($OfflineHandoff) {
     $manifest.offlineObserver = [ordered]@{

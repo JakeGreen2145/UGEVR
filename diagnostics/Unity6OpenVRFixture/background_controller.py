@@ -18,6 +18,17 @@ from .verify_geometry import _fields, verify
 
 COMMAND = struct.Struct("<4Q32s32s")
 EMPTY = bytes(32)
+# Terminal worker codes from ObserverHandoff.cpp. No failure code is a mirror reply.
+CAPTURE_EXIT_REASONS = {
+    10: "score-refused",
+    11: "poll-refused",
+    12: "gpu-custody-unresolved",
+    13: "poll-timed-out",
+    14: "mirror-close-failed",
+    15: "eye-write-failed",
+    16: "unexpected-sentinel-eyes",
+    17: "reply-write-failed",
+}
 
 
 def broker_settings(settings, nonce):
@@ -67,6 +78,7 @@ class BackgroundController:
         self.processes = {}
         self.phase = "arm"
         self.frame = 65
+        self.pipe_failure = None
         self.key = self.request = self.present = None
 
     def _stage_eye_handles(self):
@@ -149,6 +161,8 @@ class BackgroundController:
         available = w.DWORD()
         if not self.kernel.PeekNamedPipe(self.get_osfhandle(self.receive.fileno()), None, 0, None,
                                          c.byref(available), None):
+            # The pipe can close before Windows signals the original process.
+            self.pipe_failure = (self.phase, self.frame)
             raise ValueError("Background reply pipe closed")
         if available.value < REPLY.size:
             return None
@@ -156,6 +170,41 @@ class BackgroundController:
         if not data or len(data) != REPLY.size or REPLY.unpack_from(data)[0] != 1:
             raise ValueError("Background refused or held custody")
         return data
+
+    def _exit_record(self, phase, frame):
+        code = w.DWORD()
+        if not self.win.GetExitCodeProcess(self.child, c.byref(code)):
+            raise ValueError("original Background worker exit code unavailable")
+        return dict(**self.processes["observer"], phase=phase, frame=frame, exitCode=code.value,
+                    reason=CAPTURE_EXIT_REASONS.get(code.value, "unclassified-worker-exit"))
+
+    def collect_pipe_failure(self, wait_ms):
+        if self.pipe_failure is None:
+            return
+        try:
+            if self.win.WaitForSingleObject(self.child, wait_ms) != 0:
+                return
+            record = self._exit_record(*self.pipe_failure)
+            write_json(self.output / "background-refusal.json", dict(record, failure="Background reply pipe closed"))
+            self.pipe_failure = None
+        except (OSError, ValueError):
+            # Preserve the pipe refusal and keep the handle for terminal reconciliation.
+            pass
+
+    def _require_worker_running(self):
+        state = self.win.WaitForSingleObject(self.child, 0)
+        if state == 258:
+            return
+        if state != 0:
+            raise ValueError("original Background worker liveness unavailable")
+        record = self._exit_record(self.phase, self.frame)
+        message = ("original Background worker exited early: phase={phase} frame={frame} "
+                   "exit={exitCode} {reason}").format(**record)
+        try:
+            write_json(self.output / "background-refusal.json", record)
+        except OSError as error:
+            raise ValueError(message + "; could not persist Background refusal") from error
+        raise ValueError(message)
 
     def step(self):
         if self.phase == "closed":
@@ -170,8 +219,7 @@ class BackgroundController:
             self._ack("observer-closed")
             self.phase = "closed"
             return
-        if self.win.WaitForSingleObject(self.child, 0) != 258:
-            raise ValueError("original Background worker exited early")
+        self._require_worker_running()
         if self.phase == "arm":
             path = self.output / f"observer-arm-{self.frame}.txt"
             if not path.is_file():
@@ -266,6 +314,7 @@ class BackgroundController:
         self.cancel()
         exited = self.child is None or self.win.WaitForSingleObject(self.child, 0) == 0
         if exited and self.child is not None:
+            self.collect_pipe_failure(0)
             self.win.CloseHandle(self.child)
         self.resources.close()
         if exited:

@@ -83,6 +83,11 @@ struct Reply {
 };
 static_assert(sizeof(Command) == 96 && sizeof(Reply) == 256);
 
+enum CaptureExit : int {
+    ScoreRefused = 10, PollRefused, GpuCustodyUnresolved, PollTimedOut,
+    MirrorCloseFailed, EyeWriteFailed, UnexpectedSentinelEyes, ReplyWriteFailed
+};
+
 template<class T>
 bool Receive(HANDLE pipe, T& message) {
     auto* data = reinterpret_cast<char*>(&message);
@@ -202,6 +207,10 @@ int Background(wchar_t** argv) {
         proof->digest = score.digest;
         proof->submitted = true;
         auto result = host->Score(score.digest);
+        if (result == ObserverResult::Refused) {
+            proof->submitted = false;
+            return stop(ScoreRefused);
+        }
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         Reply reply{1, {}};
         std::array<std::vector<uint8_t>, 2> eyes;
@@ -212,9 +221,13 @@ int Background(wchar_t** argv) {
             if (result == ObserverResult::Pending) Sleep(1);
         }
         proof->submitted = false;
-        if (result != ObserverResult::Complete || !host->CloseObserver() ||
-            (!stage && !WriteEyes(eyeFiles, reply.observation, eyes)) ||
-            (stage && (!eyes[0].empty() || !eyes[1].empty())) || !Send(output, reply)) return stop(6);
+        if (result == ObserverResult::Held) return stop(GpuCustodyUnresolved);
+        if (result == ObserverResult::Pending) return stop(PollTimedOut);
+        if (result != ObserverResult::Complete) return stop(PollRefused);
+        if (!host->CloseObserver()) return stop(MirrorCloseFailed);
+        if (!stage && !WriteEyes(eyeFiles, reply.observation, eyes)) return stop(EyeWriteFailed);
+        if (stage && (!eyes[0].empty() || !eyes[1].empty())) return stop(UnexpectedSentinelEyes);
+        if (!Send(output, reply)) return stop(ReplyWriteFailed);
     }
     Command close{};
     if (!Receive(input, close) || close.action != 3 || !AtEnd(input)) return stop(5);

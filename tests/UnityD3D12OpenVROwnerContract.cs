@@ -2,6 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Collections.Generic;
+using System.Reflection;
 using FixtureTextures = Ugevr.UnityD3D12FixtureTextures;
 using Host = Ugevr.UnityD3D12OpenVRFixtureHost;
 using UnityEngine;
@@ -22,6 +23,25 @@ static partial class Contract
     [DllImport(OwnerFixture)]
     [return: MarshalAs(UnmanagedType.I1)]
     static extern bool TestSubmitted();
+
+    static Owner.Callbacks CheckCallbackTable(Owner owner)
+    {
+        var create = typeof(Owner).GetMethod("CreateCallbacks", BindingFlags.Instance | BindingFlags.NonPublic);
+        var table = (Owner.Callbacks)create.Invoke(owner, null);
+        var count = 0;
+        foreach (var field in typeof(Owner.Callbacks).GetFields(BindingFlags.Instance | BindingFlags.NonPublic))
+        {
+            if (!typeof(Delegate).IsAssignableFrom(field.FieldType)) continue;
+            var del = (Delegate)field.GetValue(table);
+            Check(del != null && del.Method.IsStatic && del.Target == null);
+            var annotation = (AOT.MonoPInvokeCallbackAttribute)Attribute.GetCustomAttribute(
+                del.Method, typeof(AOT.MonoPInvokeCallbackAttribute));
+            Check(annotation != null && annotation.DelegateType == field.FieldType);
+            ++count;
+        }
+        Check(count == 3 && table.Context != IntPtr.Zero);
+        return table;
+    }
 
     static void OpenVROwner()
     {
@@ -86,6 +106,8 @@ static partial class Contract
         var pair = new Lease();
         var accepted = create(pair, binding);
         Check(accepted.Queue(texture, texture, texture, texture));
+        var original = CheckCallbackTable(accepted);
+        Check(original.Current(original.Context, frame, binding.Queue) == compositor);
         Check(!accepted.Queue(texture, texture, texture, texture));
         var mismatched = new Owner.Binding { Device = binding.Device, Queue = binding.Device };
         Throws<InvalidOperationException>(() => create(pair, mismatched).Queue(texture, texture, texture, texture));
@@ -109,6 +131,8 @@ static partial class Contract
         Check(!TestRetired(2) && retireCalls == 1);
         retired = true;
         Check(Scheduler.TryDrain(false) && pair.Released && retireCalls == 2);
+        Check(original.Current(original.Context, frame, binding.Queue) == IntPtr.Zero &&
+              !original.Joined(original.Context, joined) && !original.Retired(original.Context, frame));
         Throws<InvalidOperationException>(() => create(pair, binding).Dispose());
         Check(!Scheduler.Copy(17, pair, texture, texture, texture) &&
               !Scheduler.StartXR(17, compositor, pair));
@@ -121,6 +145,10 @@ static partial class Contract
                 token => token == joined, retirement))
             {
                 Check(owner.Queue(texture, texture, texture, texture));
+                var replacement = CheckCallbackTable(owner);
+                Check(replacement.Context != original.Context &&
+                      replacement.Current(original.Context, frame, binding.Queue) == IntPtr.Zero &&
+                      !replacement.Joined(original.Context, joined) && !replacement.Retired(original.Context, frame));
                 if (drift == "queue") Check(TestCurrent(1, new UIntPtr(0x201)) == IntPtr.Zero);
                 if (drift == "frame") Check(TestCurrent(2, new UIntPtr(0x200)) == IntPtr.Zero);
                 if (drift == "compositor")
@@ -137,8 +165,36 @@ static partial class Contract
         FixtureHost(frame, compositor);
         AllocationLifetime(frame, compositor);
         PatternReadback(frame);
-        Console.WriteLine("Managed D3D12 OpenVR owner: exact binding, stale frame/queue/compositor, exclusive resource custody, shared issuer, full callback lineage and split retirement pass.");
+#if UGEVR_FIXTURE_SCENE
+        ParkedOwners(binding, compositor, texture);
+#endif
+        Console.WriteLine("Managed D3D12 OpenVR owner: static AOT callbacks, stale contexts, exact binding, resource custody, callback lineage and split retirement pass.");
     }
+#if UGEVR_FIXTURE_SCENE
+    static void ParkedOwners(Owner.Binding binding, IntPtr compositor, Scheduler.Texture texture)
+    {
+        var firstFrame = new Scheduler.Frame { Generation = 17, Number = 1, Revision = 1 };
+        var secondFrame = new Scheduler.Frame { Generation = 17, Number = 2, Revision = 1 };
+        var firstLease = new Lease();
+        var secondLease = new Lease();
+        using (var first = new Owner(firstFrame, binding, compositor, firstLease, () => compositor, _ => false, _ => false))
+        using (var second = new Owner(secondFrame, binding, compositor, secondLease, () => compositor, _ => false, _ => false))
+        {
+            Check(first.Queue(texture, texture, texture, texture));
+            var original = CheckCallbackTable(first);
+            Check(!Scheduler.ParkWarmup(firstFrame) && !firstLease.Released &&
+                  original.Current(original.Context, firstFrame, binding.Queue) == compositor);
+            Deliver();
+            Check(TestSubmitted() && Scheduler.ParkWarmup(firstFrame) && !firstLease.Released);
+            Check(second.Queue(texture, texture, texture, texture));
+            var replacement = CheckCallbackTable(second);
+            Check(replacement.Current(original.Context, secondFrame, binding.Queue) == IntPtr.Zero &&
+                  replacement.Current(replacement.Context, secondFrame, binding.Queue) == compositor);
+            Deliver();
+            Check(TestSubmitted() && Scheduler.ParkWarmup(secondFrame) && !secondLease.Released && !firstLease.Released);
+        }
+    }
+#endif
     static void FixtureHost(Scheduler.Frame frame, IntPtr compositor)
     {
         var joinedTokens = new HashSet<IntPtr>();
