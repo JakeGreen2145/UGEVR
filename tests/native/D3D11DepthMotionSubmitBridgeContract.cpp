@@ -278,6 +278,27 @@ int main() {
           "Post-Reset frame 5 runs");
     Check(frameSkip, "Reset cleared prior depth history so frame 5 sets frameSkip=true");
 
+    // 5. Second-eye conversion failure must NOT publish eye 0's descriptor (transactional).
+    {
+        // Eye 0 uses dedicated 2-channel RG16F (converter succeeds on eye 0);
+        // Eye 1 uses 4-channel RGBA16F (captured by D3D11DepthMotionCapture, then rejected inside converter_.Convert() on eye 1).
+        auto non2ChRightMv = CreateTex(device.Get(), W, H, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+        ComPtr<ID3D11RenderTargetView> non2ChRightMvRtv;
+        Check(SUCCEEDED(device->CreateRenderTargetView(non2ChRightMv.Get(), nullptr, &non2ChRightMvRtv)), "Create non2ChRightMv RTV");
+
+        captureEye(0, 6, leftColorRtv.Get(), leftMvRtv.Get(), leftDsv.Get());
+        captureEye(1, 6, rightColorRtv.Get(), non2ChRightMvRtv.Get(), rightDsv.Get());
+
+        MotionVectorCaptureDescriptor failDescs[2]{};
+        failDescs[0].valid = 1u;
+        failDescs[1].valid = 1u;
+        bool failSkip = false;
+        Check(!bridge.ConvertSpaceWarpMotion(6, ctx.Get(), swDest.Get(), swOpts, failDescs, failSkip),
+              "Second-eye conversion failure returns false");
+        Check(failDescs[0].valid == 0u && failDescs[1].valid == 0u && failSkip,
+              "Second-eye conversion failure leaves both output descriptors zeroed and frameSkip=true");
+    }
+
     std::printf("D3D11DepthMotionSubmitBridgeContract: ALL PASSED\n");
     return 0;
 }

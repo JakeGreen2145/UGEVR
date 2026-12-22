@@ -230,6 +230,7 @@ bool D3D11DepthMotionSubmitBridge::ConvertSpaceWarpMotion(
         }
     }
 
+    ugevr::depth::MotionVectorCaptureDescriptor tempDesc[2]{};
     bool anySkip = false;
     for (uint32_t eye = 0; eye < 2; ++eye) {
         auto& slot = slots_[eye];
@@ -251,13 +252,16 @@ bool D3D11DepthMotionSubmitBridge::ConvertSpaceWarpMotion(
                 destRgba16fArray,
                 eye,
                 options,
-                outDescriptors[eye],
+                tempDesc[eye],
                 eyeSkip)) {
             failClosedCount_++;
             return false;
         }
         if (eyeSkip) anySkip = true;
     }
+
+    outDescriptors[0] = tempDesc[0];
+    outDescriptors[1] = tempDesc[1];
 
     for (uint32_t eye = 0; eye < 2; ++eye) {
         auto& slot = slots_[eye];
