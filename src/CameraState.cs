@@ -294,8 +294,7 @@ namespace Ugevr
         }
         static bool Equal(Matrix4x4 a,Matrix4x4 b)
         {
-            for (int i=0;i<16;++i) if (a[i]!=b[i]) return false;
-            return true;
+            return UnityValue.ExactFiniteMatrixEqual(a, b);
         }
     }
 }

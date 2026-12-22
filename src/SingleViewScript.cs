@@ -150,9 +150,7 @@ namespace Ugevr
         {
             if (drawCamera == null || drawTarget == null || drawTarget.enabled || !ViewmodelPass.BuiltIn) return false;
             if (second != null && (drawOther == null || drawOther.enabled)) return false;
-            var actual = drawCamera.projectionMatrix;
-            for (int i = 0; i < 16; ++i) if (actual[i] != drawProjection[i]) return false;
-            return true;
+            return UnityValue.ExactFiniteMatrixEqual(drawCamera.projectionMatrix, drawProjection);
         }
 
         void VerifyDraw(ulong id)

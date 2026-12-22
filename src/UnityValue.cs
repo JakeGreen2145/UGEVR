@@ -62,6 +62,13 @@ namespace Ugevr
                    left.m30 == right.m30 && left.m31 == right.m31 &&
                    left.m32 == right.m32 && left.m33 == right.m33;
         }
+#else
+        internal static bool ExactFiniteMatrixEqual(Matrix4x4 left, Matrix4x4 right)
+        {
+            for (int i = 0; i < 16; ++i)
+                if (left[i] != right[i]) return false;
+            return true;
+        }
 #endif
 
         internal static bool Same<T>(T left, T right) where T : struct

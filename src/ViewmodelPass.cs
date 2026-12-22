@@ -77,8 +77,7 @@ namespace Ugevr
 
         static bool Same(Matrix4x4 a,Matrix4x4 b)
         {
-            for(int i=0;i<16;i++) if(a[i]!=b[i]) return false;
-            return true;
+            return UnityValue.ExactFiniteMatrixEqual(a, b);
         }
 
         public static void Render(Camera scene,Camera child,RenderTexture target,Matrix4x4 view,
