@@ -69,6 +69,7 @@ namespace Ugevr
         private bool started;
         private bool active;
         private bool faulted;
+        private bool hapticsQuiesced;
         private bool shutdownLogged;
         private bool sentNeutralAfterPause;
         private ulong tickCount;
@@ -116,7 +117,8 @@ namespace Ugevr
         public bool Faulted { get { return faulted; } }
         public ulong TickCount { get { return tickCount; } }
         public NativeInputHapticsRouter HapticsRouter { get { return hapticsRouter; } }
-        public bool HapticsEnabled { get { return hapticsRouter != null && hapticsRouter.Enabled; } }
+        public bool HapticsEnabled { get { return hapticsRouter != null && hapticsRouter.Enabled && !hapticsQuiesced; } }
+        public bool HapticsQuiesced { get { return hapticsQuiesced; } }
 
         public bool Start()
         {
@@ -223,11 +225,41 @@ namespace Ugevr
 
             if (hapticsRouter != null && hapticsRouter.Enabled)
             {
-                hapticsRouter.PollAndDispatch(bridge, vrActiveAndFocused && !sentNeutralAfterPause);
+                if (hapticsQuiesced)
+                {
+                    TryStopHapticsSafely();
+                }
+                else
+                {
+                    try
+                    {
+                        hapticsRouter.PollAndDispatch(bridge, vrActiveAndFocused && !sentNeutralAfterPause);
+                    }
+                    catch (Exception ex)
+                    {
+                        hapticsQuiesced = true;
+                        EmitWarning("NATIVE_INPUT_HAPTICS_QUIESCED reason=sink_exception error=" + ex.GetType().Name);
+                        TryStopHapticsSafely();
+                    }
+                }
             }
 
             tickCount++;
             return true;
+        }
+
+        private void TryStopHapticsSafely()
+        {
+            if (hapticsRouter == null) return;
+            try
+            {
+                hapticsRouter.Stop();
+            }
+            catch (Exception)
+            {
+                // NativeInputHapticsRouter keeps sinkStopped == false until StopAll()
+                // succeeds, so subsequent Tick() / Shutdown() / Dispose() calls retry.
+            }
         }
 
         public void Shutdown(string reason)

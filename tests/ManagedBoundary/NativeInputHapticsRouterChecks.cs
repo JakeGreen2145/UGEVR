@@ -23,6 +23,7 @@ static class NativeInputHapticsRouterChecks
         public float LastRightAmp;
         public int StopCalls;
         public bool ThrowOnNextStop;
+        public bool ThrowOnNextRightPulse;
 
         public void EmitPulse(bool rightHand, float amplitude, float durationSeconds, float frequencyHz)
         {
@@ -30,6 +31,11 @@ static class NativeInputHapticsRouterChecks
             {
                 RightPulses++;
                 LastRightAmp = amplitude;
+                if (ThrowOnNextRightPulse)
+                {
+                    ThrowOnNextRightPulse = false;
+                    throw new InvalidOperationException("right_pulse_failed");
+                }
             }
             else
             {
@@ -285,31 +291,64 @@ static class NativeInputHapticsRouterChecks
         assert(steadyAlloc == 0L,
             "NativeInputRuntimeHost.Tick with enabled haptics allocates 0 B in steady state (got " + steadyAlloc + ")");
 
-        // Focus loss with throwing StopAll -> retry on next focus-loss Tick succeeds.
+        // Focus loss with throwing StopAll -> Tick catches safely, quiesces haptics, and retries on next Tick.
         sink.ThrowOnNextStop = true;
         int stopsBefore = sink.StopCalls;
-        bool threwOnFocusLoss = false;
-        try { host.Tick(0.011f, false, NativeInputSixDofFlags.None); }
-        catch (InvalidOperationException) { threwOnFocusLoss = true; }
-        assert(threwOnFocusLoss && sink.StopCalls == stopsBefore + 1, "First focus-loss StopAll threw");
+        assert(host.Tick(0.011f, false, NativeInputSixDofFlags.None) &&
+            host.HapticsQuiesced && sink.StopCalls == stopsBefore + 2,
+            "Focus-loss StopAll throw is caught inside Tick, quiesces haptics, and attempts immediate stop");
         assert(host.Tick(0.011f, false, NativeInputSixDofFlags.None) && sink.StopCalls == stopsBefore + 2,
-            "Next focus-loss Tick retried StopAll and succeeded");
+            "Once stop retry succeeded, subsequent Ticks do not spam StopAll");
 
-        // Trigger active pulse again, then Dispose() with throwing StopAll -> native bridge Reset() runs FIRST,
+        // Regression: left pulse succeeds, right pulse throws during Tick() AND first StopAll() also throws!
+        // Tick() MUST NOT throw, must keep native input active, quiesce haptics, attempt StopAll,
+        // and retry StopAll on the next Tick() until it succeeds without emitting any further pulses.
+        var sink2 = new FakeHapticsSink();
+        var router2 = new NativeInputHapticsRouter(true, sink2);
+        var host2 = new NativeInputRuntimeHost(cfg, bridge, source, router2, null, null);
+        assert(host2.Start() && host2.HapticsEnabled && !host2.HapticsQuiesced,
+            "Second host starts cleanly for partial-pulse throw regression");
+
+        transport.HapticsActive = 1u;
+        transport.LeftAmp = 0.7f;
+        transport.RightAmp = 0.7f;
+        transport.Sequence = 500UL;
+        sink2.ThrowOnNextRightPulse = true;
+        sink2.ThrowOnNextStop = true;
+        assert(host2.Tick(0.011f, true, NativeInputSixDofFlags.None),
+            "Tick catches right-hand pulse exception without crashing the input frame loop");
+        assert(host2.Active && host2.HapticsQuiesced && !host2.HapticsEnabled &&
+            sink2.LeftPulses == 1 && sink2.RightPulses == 1 && sink2.StopCalls == 1,
+            "Left pulse started, right pulse threw -> haptics quiesced and StopAll attempted immediately");
+
+        // Next Tick retries StopAll (which now succeeds) and emits zero new pulses even with a new sequence.
+        transport.Sequence = 501UL;
+        assert(host2.Tick(0.011f, true, NativeInputSixDofFlags.None) &&
+            sink2.StopCalls == 2 && sink2.LeftPulses == 1 && sink2.RightPulses == 1,
+            "Next Tick retries StopAll after prior StopAll throw and emits zero new pulses");
+        host2.Dispose();
+
+        // Trigger active pulse on a fresh host, then Dispose() with throwing StopAll -> native bridge Reset() runs FIRST,
         // and a second Dispose() retries StopAll() cleanly!
+        var sink3 = new FakeHapticsSink();
+        var router3 = new NativeInputHapticsRouter(true, sink3);
+        var host3 = new NativeInputRuntimeHost(cfg, bridge, source, router3, null, null);
+        assert(host3.Start(), "Third host starts for Dispose throw-retry test");
+        transport.HapticsActive = 1u;
         transport.Sequence = 999UL;
-        assert(host.Tick(0.011f, true, NativeInputSixDofFlags.None), "Pulse active before Dispose");
-        sink.ThrowOnNextStop = true;
-        int stopsBeforeDispose = sink.StopCalls;
+        assert(host3.Tick(0.011f, true, NativeInputSixDofFlags.None), "Pulse active before Dispose");
+        sink3.ThrowOnNextStop = true;
+        int stopsBeforeDispose = sink3.StopCalls;
         bool threwOnDispose = false;
-        try { host.Dispose(); }
+        try { host3.Dispose(); }
         catch (InvalidOperationException) { threwOnDispose = true; }
         assert(threwOnDispose && transport.Profile == 0u && transport.SixDofFlags == 0u &&
-            sink.StopCalls == stopsBeforeDispose + 1,
+            sink3.StopCalls == stopsBeforeDispose + 1,
             "Dispose resets native routing before StopAll even when StopAll throws");
 
-        host.Dispose();
-        assert(sink.StopCalls == stopsBeforeDispose + 2,
+        host3.Dispose();
+        assert(sink3.StopCalls == stopsBeforeDispose + 2,
             "Second Dispose retries StopAll after prior throw and succeeds");
+        host.Dispose();
     }
 }
