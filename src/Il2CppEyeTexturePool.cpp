@@ -122,6 +122,7 @@ Il2CppEyeTexturePool::~Il2CppEyeTexturePool() noexcept {
 
 bool Il2CppEyeTexturePool::HasOutstandingLeases() const noexcept {
     if (activeLeaseCount_ > 0u) return true;
+    if (diagnostics_.quarantinedPairCount == 0u) return false;
     for (size_t i = 0u; i < kMaxQuarantinedPairs; ++i) {
         if (quarantine_[i].occupied && quarantine_[i].leaseCount > 0u) return true;
     }
@@ -195,6 +196,10 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::ReleaseLease(uint64_t leaseToke
                 return Il2CppEyeTexturePoolStatus::Ok;
             }
         }
+    }
+
+    if (diagnostics_.quarantinedPairCount == 0u) {
+        return Il2CppEyeTexturePoolStatus::InvalidArgument;
     }
 
     for (size_t q = 0u; q < kMaxQuarantinedPairs; ++q) {
@@ -611,7 +616,6 @@ void Il2CppEyeTexturePool::PopulateTarget(
     const EyeSlot& slot,
     Il2CppObject* managedObj,
     Il2CppEyeTextureTarget& outTarget) noexcept {
-    outTarget = {};
     outTarget.managedObject = managedObj;
     outTarget.nativeObjectPtr = slot.nativeObjectPtr;
     outTarget.nativeTexturePtr = slot.nativeTexturePtr;

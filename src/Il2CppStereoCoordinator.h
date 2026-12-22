@@ -153,6 +153,11 @@ private:
         void** outNativePtr,
         Il2CppRuntimeStatus* outRuntimeStatus) const noexcept;
 
+    Il2CppStereoCoordinatorStatus ValidateLiveNativePtr(
+        Il2CppObject* obj,
+        void* expectedNativePtr,
+        Il2CppRuntimeStatus* outRuntimeStatus) const noexcept;
+
     Il2CppStereoCoordinatorStatus ResolveCameraForFrame(
         const Il2CppStereoFrameRequest& request,
         Il2CppObject** outCameraObj,
@@ -171,6 +176,7 @@ private:
         Il2CppObject* cameraObj,
         void* expectedCameraNativePtr,
         const Il2CppStereoEyeTarget& eye,
+        void* expectedRtNativePtr,
         const Il2CppBridgeDiagnostics& bridgeDiag,
         bool& targetDirty,
         bool& viewDirty,
