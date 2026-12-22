@@ -96,11 +96,13 @@ namespace Ugevr
         private static readonly uint InitConfigSize = (uint)Marshal.SizeOf(typeof(D3D12VrsInitConfig));
         private static readonly uint PrepareEyeSize = (uint)Marshal.SizeOf(typeof(D3D12VrsPrepareEyeInput));
         private static readonly uint DiagnosticsSize = (uint)Marshal.SizeOf(typeof(D3D12VrsDiagnostics));
+        private static D3D12FoveatedVrsBridge activeOwner;
 
         private readonly ID3D12FoveatedVrsAbiTransport transport;
         private readonly bool enabled;
         private bool unavailable;
         private bool draining;
+        private bool ownsNativeState;
         private int lastStatus;
 
         public D3D12FoveatedVrsBridge()
@@ -126,6 +128,7 @@ namespace Ugevr
         public bool Enabled { get { return enabled; } }
         public bool Available { get { return enabled && !unavailable; } }
         public bool Draining { get { return draining; } }
+        public bool OwnsNativeState { get { return ownsNativeState; } }
         public int LastStatus { get { return lastStatus; } }
 
         public bool TryGetAbiVersion(out uint version)
@@ -146,26 +149,54 @@ namespace Ugevr
         public bool Initialize(IntPtr d3d12Device, ref D3D12VrsInitConfig config)
         {
             if (!Available || draining) return false;
+
+            bool previouslyOwned = ownsNativeState;
+            if (!previouslyOwned)
+            {
+                D3D12FoveatedVrsBridge prior = System.Threading.Interlocked.CompareExchange(ref activeOwner, this, null);
+                if (prior != null && !ReferenceEquals(prior, this))
+                {
+                    lastStatus = StatusInFlightWork;
+                    return false;
+                }
+                ownsNativeState = true;
+            }
+
             uint nativeVersion;
-            if (!TryGetAbiVersion(out nativeVersion)) return false;
+            if (!TryGetAbiVersion(out nativeVersion))
+            {
+                if (!previouslyOwned) ReleaseOwnership();
+                return false;
+            }
 
             config.StructSize = InitConfigSize;
             config.AbiVersion = AbiVersion;
             try
             {
                 lastStatus = transport.Initialize(d3d12Device, ref config);
-                if (lastStatus == StatusInFlightWork) draining = true;
-                return lastStatus == StatusOk;
+                if (lastStatus == StatusOk)
+                {
+                    if (config.Preset == 0u) ReleaseOwnership();
+                    return true;
+                }
+                if (lastStatus == StatusInFlightWork)
+                {
+                    draining = true;
+                    return false;
+                }
+                if (!previouslyOwned) ReleaseOwnership();
+                return false;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (DllNotFoundException) { MarkUnavailable(); if (!previouslyOwned) ReleaseOwnership(); return false; }
+            catch (EntryPointNotFoundException) { MarkUnavailable(); if (!previouslyOwned) ReleaseOwnership(); return false; }
+            catch (BadImageFormatException) { MarkUnavailable(); if (!previouslyOwned) ReleaseOwnership(); return false; }
         }
 
         // Zero-allocation steady-state eye SRI preparation.
         public bool PrepareEye(IntPtr d3d12CmdList, ref D3D12VrsPrepareEyeInput input)
         {
             if (!Available || draining) return false;
+            if (!ownsNativeState) { lastStatus = StatusNotActive; return false; }
             if (d3d12CmdList == IntPtr.Zero ||
                 input.EyeIndex >= 2u ||
                 input.UploadCompletionFenceValue == 0UL ||
@@ -191,6 +222,7 @@ namespace Ugevr
         public bool BindEye(IntPtr d3d12CmdList5, uint eyeIndex, uint passKind, ulong drawCompletionFenceValue)
         {
             if (!Available || draining) return false;
+            if (!ownsNativeState) { lastStatus = StatusNotActive; return false; }
             if (d3d12CmdList5 == IntPtr.Zero ||
                 eyeIndex >= 2u ||
                 drawCompletionFenceValue == DeviceRemovedFenceValue)
@@ -210,11 +242,12 @@ namespace Ugevr
         }
 
         // Zero-allocation steady-state fence retirement notification.
-        // Explicitly refuses DeviceRemovedFenceValue (ulong.MaxValue).
+        // Gated on native state ownership and explicitly refuses DeviceRemovedFenceValue (ulong.MaxValue).
         public bool TryNotifyCompletedFence(ulong completedFenceValue, out ulong remainingInFlight)
         {
             remainingInFlight = 0UL;
             if (!Available) return false;
+            if (!ownsNativeState) { lastStatus = StatusNotActive; return false; }
             if (completedFenceValue == DeviceRemovedFenceValue)
             {
                 lastStatus = StatusInvalidArgument;
@@ -234,6 +267,7 @@ namespace Ugevr
         public bool DiscardPendingEyeUpload(uint eyeIndex)
         {
             if (!Available) return false;
+            if (!ownsNativeState) { lastStatus = StatusNotActive; return false; }
             if (eyeIndex >= 2u) { lastStatus = StatusInvalidArgument; return false; }
             try
             {
@@ -248,6 +282,7 @@ namespace Ugevr
         public bool InvalidateEye(uint eyeIndex)
         {
             if (!Available) return false;
+            if (!ownsNativeState) { lastStatus = StatusNotActive; return false; }
             if (eyeIndex >= 2u) { lastStatus = StatusInvalidArgument; return false; }
             try
             {
@@ -278,12 +313,19 @@ namespace Ugevr
             catch (BadImageFormatException) { MarkUnavailable(); return false; }
         }
 
-        // Retryable shutdown: explicitly rejects DeviceRemovedFenceValue (ulong.MaxValue),
-        // always attempts native Shutdown when opted in (even if ReadDiagnostics failed),
-        // and preserves Draining == true on InFlightWork or any unproven failure.
+        // Retryable shutdown: gated on native state ownership so an uninitialized or
+        // non-owning wrapper can never retire another owner's GPU work or clear the
+        // active bridge. Explicitly rejects DeviceRemovedFenceValue (ulong.MaxValue),
+        // always attempts native Shutdown for the owner (even if ReadDiagnostics failed),
+        // and preserves ownership + Draining == true on InFlightWork or any unproven failure.
         public bool TryShutdown(ulong completedFenceValue)
         {
             if (!enabled) return true;
+            if (!ownsNativeState)
+            {
+                lastStatus = StatusNotActive;
+                return false;
+            }
             if (completedFenceValue == DeviceRemovedFenceValue)
             {
                 lastStatus = StatusInvalidArgument;
@@ -298,6 +340,7 @@ namespace Ugevr
                 if (status == StatusOk)
                 {
                     draining = false;
+                    ReleaseOwnership();
                     return true;
                 }
 
@@ -307,6 +350,7 @@ namespace Ugevr
                     confirm.InFlightResources == 0UL)
                 {
                     draining = false;
+                    ReleaseOwnership();
                     return true;
                 }
 
@@ -316,6 +360,12 @@ namespace Ugevr
             catch (DllNotFoundException) { MarkUnavailable(); draining = true; return false; }
             catch (EntryPointNotFoundException) { MarkUnavailable(); draining = true; return false; }
             catch (BadImageFormatException) { MarkUnavailable(); draining = true; return false; }
+        }
+
+        private void ReleaseOwnership()
+        {
+            ownsNativeState = false;
+            System.Threading.Interlocked.CompareExchange(ref activeOwner, null, this);
         }
 
         private void MarkUnavailable()

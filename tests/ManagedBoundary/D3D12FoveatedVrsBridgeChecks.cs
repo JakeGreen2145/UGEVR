@@ -174,6 +174,28 @@ static class D3D12FoveatedVrsBridgeChecks
         assert(steadyAlloc == 0L,
             "D3D12FoveatedVrsBridge steady-state Prepare/Bind/Notify/Diag allocates 0 B (got " + steadyAlloc + ")");
 
+        // 5b. Two-wrapper single-owner custody regression: an uninitialized / non-owning
+        //     second wrapper MUST NOT retire resources, mutate eyes, or shut down the active owner's bridge!
+        fake.InFlight = 1UL;
+        var intruder = new D3D12FoveatedVrsBridge(true, fake);
+        int notifyBeforeIntruder = fake.NotifyCalls;
+        int shutdownBeforeIntruder = fake.ShutdownCalls;
+        int initBeforeIntruder = fake.InitCalls;
+        assert(!intruder.OwnsNativeState && bridge.OwnsNativeState,
+            "Only the initialized wrapper owns native VRS state");
+        assert(!intruder.Initialize(new IntPtr(0x9999), ref cfg) &&
+            intruder.LastStatus == D3D12FoveatedVrsBridge.StatusInFlightWork &&
+            fake.InitCalls == initBeforeIntruder,
+            "Non-owner Initialize refused while another wrapper owns native state");
+        assert(!intruder.TryNotifyCompletedFence(100UL, out remaining) &&
+            intruder.LastStatus == D3D12FoveatedVrsBridge.StatusNotActive &&
+            fake.NotifyCalls == notifyBeforeIntruder && fake.InFlight == 1UL,
+            "Non-owner TryNotifyCompletedFence cannot retire owner's in-flight GPU work");
+        assert(!intruder.TryShutdown(100UL) &&
+            intruder.LastStatus == D3D12FoveatedVrsBridge.StatusNotActive &&
+            fake.ShutdownCalls == shutdownBeforeIntruder && fake.Active && fake.InFlight == 1UL,
+            "Non-owner TryShutdown cannot clear owner's active bridge or retire resources");
+
         // Explicit ulong.MaxValue (UINT64_MAX device-removed sentinel) refusal with zero native calls!
         int prevNotify = fake.NotifyCalls;
         int prevShutdown = fake.ShutdownCalls;
@@ -188,14 +210,23 @@ static class D3D12FoveatedVrsBridgeChecks
         // Retryable shutdown across InFlightWork (-5) and non-InFlightWork (-6), then clean retry.
         fake.InFlight = 1UL;
         fake.ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusInFlightWork;
-        assert(!bridge.TryShutdown(5UL) && bridge.Draining, "InFlightWork latches Draining");
+        assert(!bridge.TryShutdown(5UL) && bridge.Draining && bridge.OwnsNativeState,
+            "InFlightWork latches Draining and retains ownership");
         assert(!bridge.Initialize(new IntPtr(0x1111), ref cfg), "Re-init blocked while Draining");
 
         fake.ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusInternalError;
-        assert(!bridge.TryShutdown(5UL) && bridge.Draining, "Non-InFlightWork error preserves Draining custody");
+        assert(!bridge.TryShutdown(5UL) && bridge.Draining && bridge.OwnsNativeState,
+            "Non-InFlightWork error preserves Draining custody and ownership");
 
         fake.ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusOk;
-        assert(bridge.TryShutdown(15UL) && !bridge.Draining && !fake.Active, "Retry TryShutdown succeeds and clears Draining");
+        assert(bridge.TryShutdown(15UL) && !bridge.Draining && !bridge.OwnsNativeState && !fake.Active,
+            "Retry TryShutdown succeeds, clears Draining, and releases ownership");
+
+        // Once the prior owner cleanly shut down, the second wrapper can acquire ownership cleanly!
+        assert(intruder.Initialize(new IntPtr(0x9999), ref cfg) && intruder.OwnsNativeState && fake.Active,
+            "Second wrapper can acquire ownership after prior owner cleanly shuts down");
+        assert(intruder.TryShutdown(20UL) && !intruder.OwnsNativeState && !fake.Active,
+            "Second wrapper cleanly shuts down and releases ownership");
 
         // 6. Missing ReadDiagnostics export does not block TryShutdown; missing DLL fails closed.
         assert(bridge.Initialize(new IntPtr(0x1111), ref cfg), "Re-init succeeds after clean shutdown");
