@@ -25,7 +25,7 @@ internal static partial class Program
         readonly Label status = new() { AutoSize = true, MaximumSize = new Size(740, 0), Padding = new Padding(16, 8, 16, 8) };
         readonly string DataRoot;
         readonly DesktopLibraryStore library;
-        readonly Func<string[], bool, Func<string, string, IReadOnlyList<string>, string?>?, Task<int>> launchPrepared;
+        readonly Func<string[], bool, Func<string, string, IReadOnlyList<string>, DesktopLaunchApproval?>?, Task<int>> launchPrepared;
         readonly Button edit = new() { Text = "Edit profile", AutoSize = true, Enabled = false };
         readonly Button launch = new() { Text = "Launch in VR", AutoSize = true, Enabled = false };
         readonly Button retryPreflight = new() { Text = "Retry preflight", AutoSize = true, Visible = false };
@@ -42,7 +42,7 @@ internal static partial class Program
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR"), Launch) { }
 
         internal DesktopLibrary(string dataRoot,
-            Func<string[], bool, Func<string, string, IReadOnlyList<string>, string?>?, Task<int>> launchPrepared)
+            Func<string[], bool, Func<string, string, IReadOnlyList<string>, DesktopLaunchApproval?>?, Task<int>> launchPrepared)
         {
             DataRoot = dataRoot;
             library = new(Path.Combine(dataRoot, "Frontend", "library.json"));
@@ -416,14 +416,15 @@ internal static partial class Program
                     var resolved = DesktopLaunchReview.Resolve(profilesRoot, game, build);
                     if (firstPreflightRefusals.TryGetValue(game, out var first))
                         diagnostics = ["First preflight refusal: " + first, .. diagnostics];
-                    using var review = new DesktopLaunchDialog(executable, resolved, diagnostics);
+                    using var review = new DesktopLaunchDialog(executable, resolved, diagnostics,
+                        DesktopLaunchReview.OffersFirewatchQuickSettings(game, build, resolved));
                     if (review.ShowDialog(this) != DialogResult.OK || selected != game) return null;
                     if (!DesktopLaunchReview.Matches(resolved, DesktopLaunchReview.Resolve(profilesRoot, game, build)))
                         throw new IOException("The profile changed during review. Reopen Launch in VR.");
                     ProfileStore.CheckPath(profilesRoot);
                     Directory.CreateDirectory(profilesRoot);
                     sessionDirectory = directory;
-                    return resolved.LaunchDigest(game.GameId, build);
+                    return new DesktopLaunchApproval(resolved.LaunchDigest(game.GameId, build), review.FirewatchQuickSettings);
                 });
                 if (IsDisposed) return;
                 var outcome = result == 0 ? "VR session is rendering." : result == 2 && sessionDirectory == null

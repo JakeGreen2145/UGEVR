@@ -39,6 +39,7 @@ static class DesktopFormsSmoke
                 Check(GetGuiResources(process.Handle, 0) <= gdi, "GDI handle count grew after form disposal");
                 Check(GetGuiResources(process.Handle, 1) <= user, "USER handle count grew after form disposal");
                 ExerciseSelectedProfile(Path.Combine(root.FullName, "selected-profile"));
+                ExerciseFirewatchConsent(Path.Combine(root.FullName, "firewatch-consent"));
             }
             catch (Exception error) { failure = error; }
             finally { anchor.Close(); }
@@ -223,6 +224,89 @@ static class DesktopFormsSmoke
         }
         Check(attempts.Count == 3 && library.Read().Selected == first.Executable, "switching back restores the first binding");
         Check(!Directory.Exists(Path.Combine(root, "sessions")), "profile switching created no session");
+    }
+
+    static void ExerciseFirewatchConsent(string root)
+    {
+        const string verifiedBuild = "170aa58530cefbd07f24b1a10c95bb8cc1dde8cb36642627d1e4d976fa92d7c0";
+        var library = new DesktopLibraryStore(Path.Combine(root, "Frontend", "library.json"));
+        var firewatch = library.Select(Path.Combine(root, "Firewatch.exe"), true, "steam:383870");
+        var other = library.Select(Path.Combine(root, "Other.exe"), true, "steam:1000");
+        var profiles = Path.Combine(root, "profiles");
+        var store = new ProfileStore(profiles, firewatch.GameId);
+        var empty = DesktopLaunchReview.Resolve(profiles, firewatch, verifiedBuild);
+        Check(!DesktopLaunchReview.OffersFirewatchQuickSettings(firewatch, verifiedBuild, empty), "no saved game profile means no offer");
+        store.Edit("personal", 0, "Tracking.CameraPreset1", "11,0,0", false);
+        var saved = DesktopLaunchReview.Resolve(profiles, firewatch, verifiedBuild);
+        Check(DesktopLaunchReview.OffersFirewatchQuickSettings(firewatch, verifiedBuild, saved) &&
+              !DesktopLaunchReview.OffersFirewatchQuickSettings(firewatch, new string('b', 64), saved) &&
+              !DesktopLaunchReview.OffersFirewatchQuickSettings(firewatch with { GameId = "steam:1000" }, verifiedBuild, saved),
+            "the offer requires the exact build and stored Firewatch game ID");
+
+        Check(DesktopLaunchReview.FirewatchQuickSettingsArguments(firewatch.Executable, verifiedBuild, firewatch.GameId)
+            .SequenceEqual(["--steam-app-id", "383870", "--game-preset", "firewatch-observed-v1", "--firewatch-quick-settings", "true"]),
+            "approved launch adds only the verified preset and explicit menu opt-in");
+
+        int reviews = 0;
+        Exception? failure = null;
+        Frontend.DesktopLibrary? owner = null;
+        using var form = new Frontend.DesktopLibrary(root, (args, retry, approve) =>
+        {
+            int attempt = ++reviews;
+            string exe = args[1];
+            Check(!retry && !args.Contains("--firewatch-quick-settings"), "initial review carries no menu consent");
+            Check(exe == (attempt == 2 ? other.Executable : firewatch.Executable), "review bound to current selection");
+            owner!.BeginInvoke(() =>
+            {
+                var dialog = Application.OpenForms.OfType<DesktopLaunchDialog>().SingleOrDefault();
+                try
+                {
+                    Check(dialog?.Owner == owner, "consent lives in the owned launch review");
+                    var controls = Descendants(dialog!).ToArray();
+                    var option = controls.OfType<CheckBox>().SingleOrDefault();
+                    if (attempt == 2)
+                    {
+                        Check(option == null, "ineligible selection has no menu opt-in");
+                        dialog!.CancelButton!.PerformClick();
+                        return;
+                    }
+                    Check(option is { Checked: false } &&
+                          controls.OfType<Label>().Any(label => label.Text.Contains("Save Profile writes acknowledged changes")),
+                        "eligible review starts unchecked with explicit input and persistence consent");
+                    if (attempt == 1) option!.Checked = true;
+                    controls.OfType<Button>().Single(button => button.DialogResult == DialogResult.OK).PerformClick();
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                    dialog?.CancelButton?.PerformClick();
+                }
+            });
+            var approval = approve!(exe, verifiedBuild, ["Synthetic inspection"]);
+            if (failure != null) throw failure;
+            if (attempt == 2)
+            {
+                Check(approval == null, "ineligible selection cancellation grants no consent");
+                return Task.FromResult(2);
+            }
+
+            Check(approval?.FirewatchQuickSettings == (attempt == 1), "approved menu consent belongs to this launch only");
+            Check(approval?.ProfileDigest == saved.LaunchDigest(firewatch.GameId, verifiedBuild), "consent binds the reviewed profile");
+            // Model a controller refusal before a session directory or player is created.
+            throw new Frontend.ControllerLaunchRefusal("Synthetic pre-session refusal");
+        });
+        owner = form;
+        form.Show();
+        var buttons = Descendants(form).OfType<Button>().ToArray();
+        var firewatchTile = buttons.Single(button => button.Text == "Firewatch");
+        firewatchTile.PerformClick();
+        buttons.Single(button => button.Text == "Other").PerformClick();
+        firewatchTile.PerformClick();
+        Check(reviews == 2, "switching back does not silently retry a refused launch");
+        buttons.Single(button => button.Text == "Retry preflight").PerformClick();
+        if (failure != null) throw failure;
+        Check(reviews == 3 && !Directory.Exists(Path.Combine(root, "sessions")), "explicit fresh retry leaves no fixture session");
+        Console.WriteLine("PASS desktop Firewatch consent eligibility, switching, and fresh retry");
     }
 
     static void CheckLayout(Form form)

@@ -469,7 +469,7 @@ internal static partial class Program
     internal sealed class LaunchPreflightRefusal(string message) : IOException(message);
     internal sealed class ControllerLaunchRefusal(string message) : IOException(message);
 
-    static async Task<int> Launch(string[] arguments, bool retry, Func<string, string, IReadOnlyList<string>, string?>? approvePrepared = null)
+    static async Task<int> Launch(string[] arguments, bool retry, Func<string, string, IReadOnlyList<string>, DesktopLaunchApproval?>? approvePrepared = null)
     {
         var options = new Options(arguments);
         if (options.Has("retry-run-id"))
@@ -552,13 +552,13 @@ internal static partial class Program
         if (approvePrepared != null && (!prepared || retry || provider != null))
             throw new InvalidOperationException("Desktop launch requires a prepared player.");
         bool approved;
-        string? profileDigest = null;
+        DesktopLaunchApproval? desktopApproval = null;
         if (approvePrepared == null)
         {
             Console.WriteLine($"Type {confirmation} to launch once. Enter cancels.");
             approved = Console.ReadLine() == confirmation;
         }
-        else approved = (profileDigest = approvePrepared(exe, build, details!)) != null;
+        else approved = (desktopApproval = approvePrepared(exe, build, details!)) != null;
         if (!approved)
         {
             Console.WriteLine("Cancelled. No launch requested.");
@@ -572,7 +572,17 @@ internal static partial class Program
         }
         else if (!options.Has("expected-adapter-sha256"))
             arguments = [.. arguments, "--expected-adapter-sha256", fingerprint!];
-        if (profileDigest != null) arguments = [.. arguments, "--expected-profile-sha256", profileDigest];
+        if (desktopApproval is { } review)
+        {
+            arguments = [.. arguments, "--expected-profile-sha256", review.ProfileDigest];
+            if (review.FirewatchQuickSettings)
+            {
+                if (options.Has("session-config") || options.Has("provider-exe") || options.Has("game-preset") ||
+                    options.Has("steam-app-id") || options.Has("firewatch-quick-settings"))
+                    throw new InvalidOperationException("The selected launch is ineligible for Firewatch Quick Settings.");
+                arguments = [.. arguments, .. DesktopLaunchReview.FirewatchQuickSettingsArguments(exe, build, options.Required("game-id"))];
+            }
+        }
         var (exit, text) = provider == null
             ? await Query(timeout + 20, ["launch", .. arguments])
             : await QueryProviderLaunch(provider, timeout, arguments);
@@ -592,7 +602,8 @@ internal static partial class Program
             result.GetValueOrDefault("retry_of_run_id") != target?.Run ||
             (target != null && result["run_id"] == target.Run) ||
             (target == null && result.GetValueOrDefault("adapter_inputs_sha256") != fingerprint) ||
-            (profileDigest != null && result.GetValueOrDefault("launch_profile_sha256") != profileDigest) ||
+            (desktopApproval != null && result.GetValueOrDefault("launch_profile_sha256") != desktopApproval.ProfileDigest) ||
+            (desktopApproval?.FirewatchQuickSettings == true && result.GetValueOrDefault("requested_firewatch_quick_settings") != "true") ||
             (provider != null && (!provider.Matches(result) || (exit == 0 && !HasProviderOwnership(result)))))
             throw new IOException("Unconfirmed launch identity. Inspect the new session before another attempt.");
         Console.WriteLine("New launch result");
