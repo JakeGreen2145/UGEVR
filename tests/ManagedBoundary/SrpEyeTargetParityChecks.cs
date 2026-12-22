@@ -4,6 +4,17 @@ using UnityEngine;
 
 static class SrpEyeTargetParityChecks
 {
+    sealed class SpyNativePtrRenderTexture : RenderTexture
+    {
+        public int NativePtrCalls;
+
+        public IntPtr GetNativeTexturePtr()
+        {
+            ++NativePtrCalls;
+            throw new InvalidOperationException("SrpEyeTargetParityValidator must never call GetNativeTexturePtr() per-frame");
+        }
+    }
+
     public static void Run(Action<bool, string> check)
     {
         var validator = new SrpEyeTargetParityValidator();
@@ -121,19 +132,40 @@ static class SrpEyeTargetParityChecks
             "FormatDiagnostic emits structured diagnostic summary");
         rtRight.created = true;
 
-        // 8. Zero-alloc steady-state verification across 1,000 validations (both POD and RenderTexture overloads)
+        // 8. Regression: per-frame validation NEVER invokes GetNativeTexturePtr() (no render-thread stall),
+        //    while still rejecting aliased creation-time native texture pointers passed by the caller.
+        var spyLeft = new SpyNativePtrRenderTexture { width = 1800, height = 1800, format = RenderTextureFormat.ARGBHalf, sRGB = false, created = true };
+        var spyRight = new SpyNativePtrRenderTexture { width = 1800, height = 1800, format = RenderTextureFormat.ARGBHalf, sRGB = false, created = true };
+
+        var spyPass = validator.Validate(
+            spyLeft, spyRight, cam, RenderPipelineKind.Universal, true,
+            new IntPtr(0x1001), new IntPtr(0x2002));
+        check(spyPass.IsValid && spyLeft.NativePtrCalls == 0 && spyRight.NativePtrCalls == 0,
+            "Distinct creation-time native IDs pass without ever invoking GetNativeTexturePtr()");
+
+        var spyAliased = validator.Validate(
+            spyLeft, spyRight, cam, RenderPipelineKind.Universal, true,
+            new IntPtr(0xBEEF), new IntPtr(0xBEEF));
+        check(!spyAliased.IsValid &&
+              (spyAliased.Issues & SrpEyeTargetParityIssue.AliasedTargets) != 0 &&
+              spyLeft.NativePtrCalls == 0 && spyRight.NativePtrCalls == 0,
+            "Aliased creation-time native IDs are rejected without invoking GetNativeTexturePtr()");
+
+        // 9. Zero-alloc steady-state verification across 2,000 validations (both POD and RenderTexture overloads)
         validator.ResetStats();
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 1000; ++i)
         {
             var r1 = validator.Validate(leftHdr, rightHdr, hdrUrpCam);
-            var r2 = validator.Validate(rtLeft, rtRight, cam, RenderPipelineKind.Universal, true);
+            var r2 = validator.Validate(spyLeft, spyRight, cam, RenderPipelineKind.Universal, true, new IntPtr(0x1001), new IntPtr(0x2002));
             if (!r1.IsValid || !r2.IsValid)
                 throw new InvalidOperationException("Expected valid parity in 0-alloc steady-state loop");
         }
         long after = GC.GetAllocatedBytesForCurrentThread();
         check(after == before,
             "Expected 0 B allocated across 2,000 SrpEyeTargetParityValidator checks, got " + (after - before));
+        check(spyLeft.NativePtrCalls == 0 && spyRight.NativePtrCalls == 0,
+            "Steady-state validation never invoked GetNativeTexturePtr() across 1,000 RenderTexture checks");
         check(validator.TotalChecks == 2000 && validator.PassedChecks == 2000 && validator.FailedChecks == 0,
             "Exact validator telemetry counts across 2,000 checks");
     }

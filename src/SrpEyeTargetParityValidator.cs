@@ -135,7 +135,6 @@ namespace Ugevr
     {
         static readonly Func<RenderTexture, int> GetAntiAliasing = BindOptionalIntGetter("antiAliasing", 1);
         static readonly Func<RenderTexture, int> GetDepthBits = BindOptionalIntGetter("depth", 24);
-        static readonly Func<RenderTexture, long> GetNativePtr = BindOptionalNativePtrGetter();
         static readonly int[] HdrFormatCodes = BuildHdrFormatCodes();
 
         long totalChecks;
@@ -156,7 +155,10 @@ namespace Ugevr
             lastIssues = SrpEyeTargetParityIssue.None;
         }
 
-        public static SrpEyeTargetDescriptor Describe(RenderTexture rt)
+        // Never calls RenderTexture.GetNativeTexturePtr() per-frame (which can stall Unity's
+        // multithreaded render thread). Callers may pass native texture identities captured once
+        // at target creation/replacement; defaults to IntPtr.Zero when unknown.
+        public static SrpEyeTargetDescriptor Describe(RenderTexture rt, IntPtr nativeTexturePtr = default(IntPtr))
         {
             // UnityEngine.Object operator == detects both C# null and destroyed native objects.
             if (rt == null)
@@ -164,7 +166,7 @@ namespace Ugevr
 
             int fmtCode = (int)rt.format;
             bool created = rt.IsCreated();
-            long nativePtr = created ? GetNativePtr(rt) : 0L;
+            long nativePtr = created ? nativeTexturePtr.ToInt64() : 0L;
             return new SrpEyeTargetDescriptor(
                 isPresent: true,
                 isCreated: created,
@@ -184,10 +186,12 @@ namespace Ugevr
             RenderTexture right,
             Camera sourceCamera,
             RenderPipelineKind pipelineKind = RenderPipelineKind.BuiltIn,
-            bool requireDepthBuffer = false)
+            bool requireDepthBuffer = false,
+            IntPtr leftNativeTexturePtr = default(IntPtr),
+            IntPtr rightNativeTexturePtr = default(IntPtr))
         {
-            var leftDesc = Describe(left);
-            var rightDesc = Describe(right);
+            var leftDesc = Describe(left, leftNativeTexturePtr);
+            var rightDesc = Describe(right, rightNativeTexturePtr);
             var expectation = sourceCamera != null
                 ? new SrpEyeTargetCameraExpectation(sourceCamera.allowHDR, sourceCamera.allowMSAA, pipelineKind, requireDepthBuffer)
                 : new SrpEyeTargetCameraExpectation(false, true, pipelineKind, requireDepthBuffer);
@@ -344,21 +348,6 @@ namespace Ugevr
             }
             catch { }
             return _ => fallbackValue;
-        }
-
-        static Func<RenderTexture, long> BindOptionalNativePtrGetter()
-        {
-            try
-            {
-                var method = typeof(RenderTexture).GetMethod("GetNativeTexturePtr", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
-                if (method != null && method.ReturnType == typeof(IntPtr))
-                {
-                    var typed = (Func<RenderTexture, IntPtr>)Delegate.CreateDelegate(typeof(Func<RenderTexture, IntPtr>), method);
-                    return rt => typed(rt).ToInt64();
-                }
-            }
-            catch { }
-            return _ => 0L;
         }
     }
 }
