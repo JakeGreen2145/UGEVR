@@ -14,6 +14,7 @@ static class OpenXrDepthMotionBridgeChecks
         public int Init12Calls;
         public int DiagCalls;
         public int ShutdownCalls;
+        public IntPtr LastShutdownQueue;
         public uint ActiveBackend;
 
         public int IsEnvEnabled() { return 0; }
@@ -57,6 +58,7 @@ static class OpenXrDepthMotionBridgeChecks
         public int Shutdown(IntPtr d3d12SubmitQueue, uint timeoutMs)
         {
             ShutdownCalls++;
+            LastShutdownQueue = d3d12SubmitQueue;
             if (ThrowMissingDll) throw new DllNotFoundException("missing");
             if (ShutdownReturnStatus != OpenXrDepthMotionBridge.StatusOk) return ShutdownReturnStatus;
             ActiveBackend = 0u;
@@ -219,13 +221,26 @@ static class OpenXrDepthMotionBridgeChecks
             "Missing DLL emits bridge_unavailable diagnostic");
         fake.ThrowMissingDll = false;
 
-        // 11. Active host ticks with 0 B steady-state allocations and supports retryable teardown.
-        var validD3D12 = validD3D11;
-        validD3D12.BackendApi = OpenXrDepthBackendApi.D3D12;
-        validD3D12.NativeDevice = new IntPtr(0x2222);
+        // 11. D3D12 requires a non-null submit queue at startup, retains it across
+        //     failed-drain retries (never passing IntPtr.Zero), and clears it only on proven drain.
+        var missingQueueD3D12 = validD3D11;
+        missingQueueD3D12.BackendApi = OpenXrDepthBackendApi.D3D12;
+        missingQueueD3D12.NativeDevice = new IntPtr(0x2222);
+        missingQueueD3D12.D3D12SubmitQueue = IntPtr.Zero;
+        int init12Before = fake.Init12Calls;
+        assert(OpenXrDepthMotionRuntimeHost.TryStart(true, missingQueueD3D12, fake, logInfo, logWarning) == null,
+            "D3D12 without submit queue refuses startup");
+        assert(fake.Init12Calls == init12Before &&
+            warnings[warnings.Count - 1].Contains("reason=missing_d3d12_submit_queue"),
+            "Missing D3D12 submit queue emits clear diagnostic with zero native calls");
+
+        var boundQueue = new IntPtr(0x2220);
+        var validD3D12 = missingQueueD3D12;
+        validD3D12.D3D12SubmitQueue = boundQueue;
         var host = OpenXrDepthMotionRuntimeHost.TryStart(true, validD3D12, fake, logInfo, logWarning);
-        assert(host != null && host.Active && !host.Draining && !host.Stopped,
-            "Valid D3D12 opt-in starts runtime host");
+        assert(host != null && host.Active && !host.Draining && !host.Stopped &&
+            host.RetainedD3D12SubmitQueue == boundQueue,
+            "Valid D3D12 opt-in starts runtime host and retains submit queue");
         assert(infos.Count == 1 && infos[0].Contains("OPENXR_DEPTH_SUBMIT_ENABLED"),
             "Startup logs OPENXR_DEPTH_SUBMIT_ENABLED");
 
@@ -242,20 +257,31 @@ static class OpenXrDepthMotionBridgeChecks
         assert(host.LastDiagnostics.BackendApi == 2u && host.LastDiagnostics.FramesPrepared >= 501UL,
             "Tick updates cached diagnostics without allocating");
 
-        // Failed drain (-5) keeps Draining == true, quiesces Tick(), and succeeds on retry.
+        // Failed drain (-5) passes retained submit queue, keeps Draining == true and queue retained,
+        // even when caller passes IntPtr.Zero on retry.
         fake.ShutdownReturnStatus = OpenXrDepthMotionBridge.StatusDrainIncomplete;
-        assert(!host.TryShutdown(new IntPtr(0x9999), 500u, "openxr_stop"),
+        assert(!host.TryShutdown(500u, "openxr_stop"),
             "Incomplete drain returns false");
-        assert(!host.Active && host.Draining && !host.Stopped,
-            "Incomplete drain quiesces Active and latches Draining");
+        assert(fake.LastShutdownQueue == boundQueue,
+            "D3D12 TryShutdown passes retained submit queue (never IntPtr.Zero)");
+        assert(!host.Active && host.Draining && !host.Stopped && host.RetainedD3D12SubmitQueue == boundQueue,
+            "Incomplete drain quiesces Active, latches Draining, and keeps submit queue retained");
         assert(!host.Tick(), "Tick is a no-op while Draining");
 
+        fake.LastShutdownQueue = IntPtr.Zero;
+        assert(!host.TryShutdown(IntPtr.Zero, 500u, "openxr_stop_zero_arg"),
+            "Incomplete drain retry with IntPtr.Zero still returns false");
+        assert(fake.LastShutdownQueue == boundQueue && host.RetainedD3D12SubmitQueue == boundQueue,
+            "D3D12 TryShutdown substitutes retained submit queue instead of passing IntPtr.Zero");
+
         fake.ShutdownReturnStatus = OpenXrDepthMotionBridge.StatusOk;
-        assert(host.TryShutdown(new IntPtr(0x2222), 5000u, "openxr_stop_retry"),
-            "Retry TryShutdown succeeds with submitting queue");
-        assert(!host.Active && !host.Draining && host.Stopped,
-            "Successful retry clears Draining and marks Stopped");
-        assert(host.TryShutdown(IntPtr.Zero, 1000u, "idempotent"),
+        fake.LastShutdownQueue = IntPtr.Zero;
+        assert(host.TryShutdown(5000u, "openxr_stop_retry"),
+            "Retry TryShutdown succeeds with retained submit queue");
+        assert(fake.LastShutdownQueue == boundQueue && !host.Active && !host.Draining && host.Stopped &&
+            host.RetainedD3D12SubmitQueue == IntPtr.Zero,
+            "Successful retry proves drain with retained queue and clears retained queue only after completion");
+        assert(host.TryShutdown(1000u, "idempotent"),
             "Subsequent TryShutdown after Stopped is an idempotent no-op");
 
         // 12. Fault during Tick (missing diagnostics export) quiesces host but still allows TryShutdown().

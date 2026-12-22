@@ -13,6 +13,7 @@ namespace Ugevr
     {
         public OpenXrDepthBackendApi BackendApi;
         public IntPtr NativeDevice;
+        public IntPtr D3D12SubmitQueue;
         public bool DepthExtensionEnabled;
         public bool SpaceWarpExtensionEnabled;
         public uint ExpectedWidth;
@@ -32,6 +33,7 @@ namespace Ugevr
         private readonly OpenXrDepthBackendApi backendApi;
         private readonly Action<string> logInfo;
         private readonly Action<string> logWarning;
+        private IntPtr retainedD3D12SubmitQueue;
         private OpenXrDepthSubmitDiagnostics lastDiagnostics;
         private bool active;
         private bool draining;
@@ -41,11 +43,13 @@ namespace Ugevr
         private OpenXrDepthMotionRuntimeHost(
             OpenXrDepthMotionBridge activeBridge,
             OpenXrDepthBackendApi api,
+            IntPtr d3d12SubmitQueue,
             Action<string> infoLogger,
             Action<string> warningLogger)
         {
             bridge = activeBridge;
             backendApi = api;
+            retainedD3D12SubmitQueue = api == OpenXrDepthBackendApi.D3D12 ? d3d12SubmitQueue : IntPtr.Zero;
             logInfo = infoLogger;
             logWarning = warningLogger;
             active = true;
@@ -94,6 +98,17 @@ namespace Ugevr
                 return null;
             }
 
+            if (prerequisites.BackendApi == OpenXrDepthBackendApi.D3D12 &&
+                prerequisites.D3D12SubmitQueue == IntPtr.Zero)
+            {
+                if (logWarning != null)
+                {
+                    logWarning("OPENXR_DEPTH_SUBMIT_DISABLED reason=missing_d3d12_submit_queue backend=" +
+                        prerequisites.BackendApi);
+                }
+                return null;
+            }
+
             var bridge = new OpenXrDepthMotionBridge(true, customTransport);
             var cfg = new OpenXrDepthSubmitConfig
             {
@@ -126,7 +141,12 @@ namespace Ugevr
                     " depth=1 spaceWarp=" + (prerequisites.SpaceWarpExtensionEnabled ? "1" : "0"));
             }
 
-            return new OpenXrDepthMotionRuntimeHost(bridge, prerequisites.BackendApi, logInfo, logWarning);
+            return new OpenXrDepthMotionRuntimeHost(
+                bridge,
+                prerequisites.BackendApi,
+                prerequisites.D3D12SubmitQueue,
+                logInfo,
+                logWarning);
         }
 
         public bool Active { get { return active; } }
@@ -134,6 +154,7 @@ namespace Ugevr
         public bool Stopped { get { return stopped; } }
         public int LastStatus { get { return bridge.LastStatus; } }
         public OpenXrDepthBackendApi BackendApi { get { return backendApi; } }
+        public IntPtr RetainedD3D12SubmitQueue { get { return retainedD3D12SubmitQueue; } }
         public OpenXrDepthSubmitDiagnostics LastDiagnostics { get { return lastDiagnostics; } }
 
         // Zero-allocation steady-state tick when active or inactive.
@@ -161,18 +182,42 @@ namespace Ugevr
             return false;
         }
 
-        // Retryable shutdown. Quiesces active polling immediately; if the native
-        // bridge reports StatusDrainIncomplete (-5), Draining remains true and
-        // Stopped remains false so the caller can retry on subsequent teardown hooks.
+        // Retryable shutdown using the retained D3D12 submit queue (or IntPtr.Zero for D3D11).
+        public bool TryShutdown(uint timeoutMs, string reason)
+        {
+            return TryShutdown(retainedD3D12SubmitQueue, timeoutMs, reason);
+        }
+
+        // Retryable shutdown. Quiesces active polling immediately; for D3D12,
+        // always resolves to the retained submit queue (never passing IntPtr.Zero)
+        // and clears the retained queue only after proven drain completion.
         public bool TryShutdown(IntPtr d3d12SubmitQueue, uint timeoutMs, string reason)
         {
             if (stopped) return true;
             active = false;
 
-            if (bridge.TryShutdown(d3d12SubmitQueue, timeoutMs))
+            IntPtr effectiveQueue = IntPtr.Zero;
+            if (backendApi == OpenXrDepthBackendApi.D3D12)
+            {
+                effectiveQueue = d3d12SubmitQueue != IntPtr.Zero ? d3d12SubmitQueue : retainedD3D12SubmitQueue;
+                if (effectiveQueue == IntPtr.Zero)
+                {
+                    draining = true;
+                    if (logWarning != null)
+                    {
+                        logWarning("OPENXR_DEPTH_SUBMIT_DRAIN_INCOMPLETE reason=" + (reason ?? "shutdown") +
+                            " backend=" + backendApi +
+                            " status=" + OpenXrDepthMotionBridge.StatusDrainIncomplete);
+                    }
+                    return false;
+                }
+            }
+
+            if (bridge.TryShutdown(effectiveQueue, timeoutMs))
             {
                 draining = false;
                 stopped = true;
+                retainedD3D12SubmitQueue = IntPtr.Zero;
                 if (logInfo != null)
                 {
                     logInfo("OPENXR_DEPTH_SUBMIT_STOPPED reason=" + (reason ?? "shutdown") +
@@ -198,6 +243,7 @@ namespace Ugevr
 
             draining = false;
             stopped = true;
+            retainedD3D12SubmitQueue = IntPtr.Zero;
             if (logWarning != null)
             {
                 logWarning("OPENXR_DEPTH_SUBMIT_STOP_FAILED reason=" + (reason ?? "shutdown") +
