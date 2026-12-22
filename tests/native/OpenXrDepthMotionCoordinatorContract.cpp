@@ -364,9 +364,9 @@ int main() {
               "Successful retry drain clears draining state and releases GPU custody");
     }
 
-    // 5. Dynamic C-ABI DLL contract check.
-    HMODULE mod = LoadLibraryW(L"OpenXrDepthMotionAbiTest.dll");
-    Check(mod != nullptr, "Load OpenXrDepthMotionAbiTest.dll");
+    // 5. Dynamic C-ABI DLL contract check against the real artifact name UgevrOpenXrDepthMotion.dll.
+    HMODULE mod = LoadLibraryW(L"UgevrOpenXrDepthMotion.dll");
+    Check(mod != nullptr, "Load UgevrOpenXrDepthMotion.dll");
     auto fnEnv = reinterpret_cast<FnIsEnvEnabled>(GetProcAddress(mod, "UgevrDepth_IsEnvEnabled"));
     auto fnInit11 = reinterpret_cast<FnInit11>(GetProcAddress(mod, "UgevrDepth_InitializeD3D11"));
     auto fnInit12 = reinterpret_cast<FnInit12>(GetProcAddress(mod, "UgevrDepth_InitializeD3D12"));
