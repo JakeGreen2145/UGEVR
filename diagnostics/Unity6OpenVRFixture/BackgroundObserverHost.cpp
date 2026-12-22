@@ -36,7 +36,8 @@ bool ExactLocalLoader(HANDLE file, const wchar_t* path) noexcept {
 }
 }
 
-bool BackgroundScenePin::Bind(HANDLE original, OpenVRSceneIdentity expected, const wchar_t* image) noexcept {
+bool BackgroundProcessPin::Bind(const BackgroundProcess& input) noexcept {
+    const auto [original, expected, image] = input;
     if (process || !original || original == INVALID_HANDLE_VALUE || !expected.pid || !expected.created || !image)
         return false;
     HANDLE duplicate{};
@@ -55,9 +56,14 @@ bool BackgroundScenePin::Bind(HANDLE original, OpenVRSceneIdentity expected, con
     return true;
 }
 
-bool BackgroundScenePin::Current() const noexcept {
+bool BackgroundProcessPin::Current() const noexcept {
     return process && WaitForSingleObject(process, 0) == WAIT_TIMEOUT &&
         GetProcessId(process) == scene.pid && Creation(process) == scene.created;
+}
+
+bool BackgroundProcessPin::InJob(HANDLE job) const noexcept {
+    BOOL assigned = FALSE;
+    return job && Current() && IsProcessInJob(process, job, &assigned) && assigned;
 }
 
 OpenVRBackgroundHost::Owner OpenVRBackgroundHost::Create() noexcept {
@@ -72,7 +78,11 @@ void OpenVRBackgroundHost::Deleter::operator()(OpenVRBackgroundHost* host) const
     ReclaimBackgroundContext(host->initEntered, host->observerToken, [host] { delete host; });
 }
 
-OpenVRBackgroundHost::~OpenVRBackgroundHost() { ReleaseBeforeInit(); }
+OpenVRBackgroundHost::~OpenVRBackgroundHost() {
+    ReleaseBeforeInit();
+    if (ownedClientJob) CloseHandle(ownedClientJob);
+    if (ownedRuntimeJob) CloseHandle(ownedRuntimeJob);
+}
 
 void OpenVRBackgroundHost::ReleaseBeforeInit() noexcept {
     if (module) FreeLibrary(module);
@@ -81,27 +91,33 @@ void OpenVRBackgroundHost::ReleaseBeforeInit() noexcept {
     loaderFile = INVALID_HANDLE_VALUE;
 }
 
-OpenVRBackgroundHost::ConnectResult OpenVRBackgroundHost::Connect(const wchar_t* loader, HANDLE sceneHandle, const wchar_t* sceneImage,
-    OpenVRSceneIdentity observerIdentity, OpenVRSceneIdentity sceneIdentity, LUID luid,
-    BackgroundPeerAuthority authority, std::shared_ptr<void> authorityLifetime) noexcept {
+OpenVRBackgroundHost::ConnectResult OpenVRBackgroundHost::Connect(const wchar_t* loader, HANDLE clientJob, HANDLE runtimeJob,
+    const BackgroundProcess& sceneInput, const BackgroundProcess& brokerInput, OpenVRSceneIdentity observerIdentity, LUID luid,
+    const BrokerSession& session, BackgroundPeerAuthority authority, std::shared_ptr<void> authorityLifetime) noexcept {
     if (attempted) return initEntered ? ConnectResult::Held : ConnectResult::Refused;
     attempted = true;
-    if (!MatchesLocalOpenVRScene(observerIdentity) || observerIdentity.pid == sceneIdentity.pid ||
-        !authorityLifetime || authorityLifetime.get() != authority.context || !authority.authorizeLoad || !authority.authorizeInit || !authority.connected ||
+    if (!MatchesLocalOpenVRScene(observerIdentity) || observerIdentity.pid == sceneInput.identity.pid ||
+        observerIdentity.pid == brokerInput.identity.pid || sceneInput.identity.pid == brokerInput.identity.pid ||
+        !session.Valid() || !authorityLifetime || authorityLifetime.get() != authority.context || !authority.approvedLoader ||
         !authority.submitted || !authority.allowShutdown || !loader ||
         _wcsnicmp(loader, L"X:\\", 3) != 0 || !Same(std::wcsrchr(loader, L'\\'), L"\\openvr_api.dll") ||
-        GetModuleHandleW(L"openvr_api.dll") || !sceneProcess.Bind(sceneHandle, sceneIdentity, sceneImage))
+        GetModuleHandleW(L"openvr_api.dll") || !sceneProcess.Bind(sceneInput) || !brokerProcess.Bind(brokerInput) ||
+        !clientJob || !runtimeJob ||
+        !DuplicateHandle(GetCurrentProcess(), clientJob, GetCurrentProcess(), &ownedClientJob, JOB_OBJECT_QUERY, FALSE, 0) ||
+        !DuplicateHandle(GetCurrentProcess(), runtimeJob, GetCurrentProcess(), &ownedRuntimeJob, JOB_OBJECT_QUERY, FALSE, 0))
         return ConnectResult::Refused;
 
     observer = observerIdentity;
-    scene = sceneIdentity;
+    scene = sceneInput.identity;
+    broker = brokerInput.identity;
+    brokerSession = session;
     adapter = luid;
     proof = authority;
     proofLifetime = std::move(authorityLifetime);
     loaderFile = CreateFileW(loader, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                              FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (loaderFile == INVALID_HANDLE_VALUE || !ExactLocalLoader(loaderFile, loader) ||
-        !proof.authorizeLoad(proof.context, observer, scene, loader, loaderFile, adapter) || !sceneProcess.Current()) {
+        !proof.approvedLoader(proof.context, loader, loaderFile, adapter) || !OwnedProcessesCurrent()) {
         ReleaseBeforeInit();
         return ConnectResult::Refused;
     }
@@ -113,7 +129,7 @@ OpenVRBackgroundHost::ConnectResult OpenVRBackgroundHost::Connect(const wchar_t*
     shutdown = module ? Symbol<decltype(shutdown)>(module, "VR_ShutdownInternal") : nullptr;
     readToken = module ? Symbol<decltype(readToken)>(module, "VR_GetInitToken") : nullptr;
     if (!length || length >= std::size(loaded) || !Same(loaded, loader) || !init || !generic ||
-        !shutdown || !readToken || !sceneProcess.Current() || !proof.authorizeInit(proof.context)) {
+        !shutdown || !readToken || !OwnedProcessesCurrent()) {
         ReleaseBeforeInit();
         return ConnectResult::Refused;
     }
@@ -124,18 +140,32 @@ OpenVRBackgroundHost::ConnectResult OpenVRBackgroundHost::Connect(const wchar_t*
     if (error != vr::VRInitError_None || !initToken || readToken() != initToken)
         return ConnectResult::Held;
     initConfirmed = true;
-    if (!sceneProcess.Current()) return ConnectResult::Held;
+    error = vr::VRInitError_Unknown;
+    system = static_cast<vr::IVRSystem*>(generic(vr::IVRSystem_Version, &error));
+    if (error != vr::VRInitError_None || !system || !OwnedProcessesCurrent() ||
+        readToken() != initToken || !brokerSession.Matches(*system, broker.pid)) {
+        return ShutdownKnownClient() ? ConnectResult::Refused : ConnectResult::Held;
+    }
+    error = vr::VRInitError_Unknown;
     auto* candidate = static_cast<vr::IVRCompositor*>(generic(vr::IVRCompositor_Version, &error));
-    if (error != vr::VRInitError_None || !candidate || !sceneProcess.Current() ||
-        readToken() != initToken || !proof.connected(proof.context, initToken, candidate)) return ConnectResult::Held;
+    if (error != vr::VRInitError_None || !candidate)
+        return ShutdownKnownClient() ? ConnectResult::Refused : ConnectResult::Held;
     compositor = candidate;
-    return ConnectResult::Connected;
+    if (Current()) return ConnectResult::Connected;
+    return ShutdownKnownClient() ? ConnectResult::Refused : ConnectResult::Held;
+}
+
+bool OpenVRBackgroundHost::OwnedProcessesCurrent() const noexcept {
+    BOOL observerAssigned = FALSE;
+    return ownedClientJob && MatchesLocalOpenVRScene(observer) &&
+        IsProcessInJob(GetCurrentProcess(), ownedClientJob, &observerAssigned) && observerAssigned &&
+        sceneProcess.InJob(ownedClientJob) && brokerProcess.InJob(ownedRuntimeJob);
 }
 
 bool OpenVRBackgroundHost::Current() const noexcept {
-    return compositor && initToken && !stopAttempted && MatchesLocalOpenVRScene(observer) &&
-        sceneProcess.Current() && readToken() == initToken &&
-        proof.connected(proof.context, initToken, compositor);
+    return compositor && system && initToken && !stopAttempted && OwnedProcessesCurrent() &&
+        readToken() == initToken && brokerSession.Matches(*system, broker.pid) &&
+        readToken() == initToken && OwnedProcessesCurrent();
 }
 
 OpenVRObserverAuthority OpenVRBackgroundHost::ObserverAuthority() noexcept {
@@ -169,7 +199,13 @@ ObserverResult OpenVRBackgroundHost::Score(const OpenVRSubmitDigest& digest) noe
 }
 
 ObserverResult OpenVRBackgroundHost::Poll(ObserverReceipt& receipt) noexcept {
-    return observerToken ? UgevrObserverPoll(observerToken, &receipt) : ObserverResult::Refused;
+    if (!observerToken) return ObserverResult::Refused;
+    ObserverReceipt candidate{};
+    const auto result = UgevrObserverPoll(observerToken, &candidate);
+    if (result != ObserverResult::Complete) return result;
+    if (!Current()) return ObserverResult::Refused;
+    receipt = candidate;
+    return ObserverResult::Complete;
 }
 
 bool OpenVRBackgroundHost::ReconcileObserver() noexcept {
@@ -181,19 +217,21 @@ bool OpenVRBackgroundHost::CloseObserver() noexcept {
 }
 
 bool OpenVRBackgroundHost::Shutdown() noexcept {
-    // Known initialized clients can retire even if compositor acquisition or
-    // post-init peer approval refused. The authority must explicitly attest
-    // the original live client token for teardown, never recover an unknown Init.
-    if (!initEntered || !initConfirmed || !readToken || observerToken || stopAttempted ||
-        !MatchesLocalOpenVRScene(observer) || !sceneProcess.Current() ||
+    return initConfirmed && OwnedProcessesCurrent() && proof.allowShutdown(proof.context, initToken) &&
+        OwnedProcessesCurrent() && ShutdownKnownClient();
+}
+
+bool OpenVRBackgroundHost::ShutdownKnownClient() noexcept {
+    // A refused broker check may close only this process's original Init. No
+    // observer views exist on this path and it never signals the broker to exit.
+    if (!initConfirmed || !readToken ||
         !CanShutdownKnownBackground(initEntered, initConfirmed, observerToken, stopAttempted,
-                                   true, initToken, readToken()) ||
-        !proof.allowShutdown(proof.context, initToken) || !sceneProcess.Current() || readToken() != initToken)
-        return false;
+                                   MatchesLocalOpenVRScene(observer), initToken, readToken())) return false;
     stopAttempted = true;
     shutdown();
     if (readToken() == initToken) return false;
     compositor = nullptr;
+    system = nullptr;
     initConfirmed = false;
     initEntered = false;
     ReleaseBeforeInit();

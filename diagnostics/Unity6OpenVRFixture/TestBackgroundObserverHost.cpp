@@ -3,12 +3,61 @@
 #include <cwchar>
 #include <string>
 
+static bool BrokerPropertiesRefuseMismatches() {
+    using namespace ugevr::d3d12;
+    struct Hmd {
+        BrokerSession values{};
+        uint32_t length = 65;
+        int32_t pid = 123;
+        vr::ETrackedPropertyError nonceError = vr::TrackedProp_Success, pidError = vr::TrackedProp_Success;
+
+        uint32_t GetStringTrackedDeviceProperty(vr::TrackedDeviceIndex_t device, vr::ETrackedDeviceProperty property,
+                                               char* output, uint32_t size, vr::ETrackedPropertyError* error) const {
+            if (device != vr::k_unTrackedDeviceIndex_Hmd || property != values.nonceProperty ||
+                size != values.nonce.size()) return 0;
+            std::copy(values.nonce.begin(), values.nonce.end(), output);
+            *error = nonceError;
+            return length;
+        }
+
+        int32_t GetInt32TrackedDeviceProperty(vr::TrackedDeviceIndex_t device, vr::ETrackedDeviceProperty property,
+                                             vr::ETrackedPropertyError* error) const {
+            if (device != vr::k_unTrackedDeviceIndex_Hmd || property != values.pidProperty) return 0;
+            *error = pidError;
+            return pid;
+        }
+    };
+    BrokerSession expected{};
+    std::fill_n(expected.nonce.begin(), expected.nonce.size() - 1, 'a');
+    const Hmd original{expected};
+    if (!expected.Matches(original, 123) || expected.Matches(original, 124) || expected.Matches(original, 0))
+        return false;
+    auto observed = original;
+    observed.values.nonce[63] = 'b';
+    if (expected.Matches(observed, 123)) return false;
+    observed = original;
+    observed.length = 64;
+    if (expected.Matches(observed, 123)) return false;
+    observed = original;
+    observed.nonceError = vr::TrackedProp_UnknownProperty;
+    if (expected.Matches(observed, 123)) return false;
+    observed = original;
+    observed.pidError = vr::TrackedProp_WrongDataType;
+    if (expected.Matches(observed, 123)) return false;
+    expected.nonce[0] = 'A';
+    if (expected.Valid()) return false;
+    expected = original.values;
+    expected.nonce.back() = 'b';
+    return !expected.Valid();
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wcscmp(argv[1], L"--inert-scene") == 0) {
         Sleep(1300);
         return 0;
     }
     using namespace ugevr::d3d12;
+    if (!BrokerPropertiesRefuseMismatches()) return 9;
     FILETIME created{}, ended{}, kernel{}, user{};
     wchar_t image[32768]{};
     if (!GetProcessTimes(GetCurrentProcess(), &created, &ended, &kernel, &user) ||
@@ -17,10 +66,10 @@ int wmain(int argc, wchar_t** argv) {
     const OpenVRSceneIdentity self{GetCurrentProcessId(), ticks};
     const HANDLE original = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, self.pid);
     if (!original) return 2;
-    BackgroundScenePin scene;
-    const bool pinned = !scene.Bind(original, {self.pid, ticks + 1}, image) &&
-        !scene.Bind(original, self, L"X:\\other.exe") && scene.Bind(original, self, image) &&
-        !scene.Bind(original, self, image);
+    BackgroundProcessPin scene;
+    const bool pinned = !scene.Bind({original, {self.pid, ticks + 1}, image}) &&
+        !scene.Bind({original, self, L"X:\\other.exe"}) && scene.Bind({original, self, image}) &&
+        !scene.Bind({original, self, image});
     CloseHandle(original);
     if (!pinned || !scene.Current()) return 2;
     auto host = OpenVRBackgroundHost::Create();
@@ -29,7 +78,8 @@ int wmain(int argc, wchar_t** argv) {
     ArmStatus status = ArmStatus::Held;
     ObserverReceipt receipt{};
     OpenVRSubmitDigest digest{};
-    if (host->Connect(L"X:\\openvr_api.dll", GetCurrentProcess(), image, self, self, {}, {}, {}) != Result::Refused ||
+    const BackgroundProcess selfProcess{GetCurrentProcess(), self, image};
+    if (host->Connect(L"X:\\openvr_api.dll", nullptr, nullptr, selfProcess, selfProcess, self, {}, {}, {}, {}) != Result::Refused ||
         host->ArmObserver({2, 17, 1}, status) || status != ArmStatus::Refused ||
         host->Score(digest) != ObserverResult::Refused || host->Poll(receipt) != ObserverResult::Refused ||
         !host->CloseObserver() || host->Shutdown() || GetModuleHandleW(L"openvr_api.dll")) return 4;
@@ -53,28 +103,35 @@ int wmain(int argc, wchar_t** argv) {
     if (!CreateProcessW(image, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
                         nullptr, nullptr, &startup, &child)) return 6;
     CloseHandle(child.hThread);
-    bool before = false, missingAuthority = false;
-    BackgroundScenePin childPin;
+    bool before = false, missingAuthority = false, member = false;
+    BackgroundProcessPin childPin;
+    const HANDLE job = CreateJobObjectW(nullptr, nullptr);
     if (GetProcessTimes(child.hProcess, &created, &ended, &kernel, &user)) {
         const OpenVRSceneIdentity childId{child.dwProcessId,
             (uint64_t{created.dwHighDateTime} << 32) | created.dwLowDateTime};
-        before = childPin.Bind(child.hProcess, childId, image) && childPin.Current();
+        const BackgroundProcess childProcess{child.hProcess, childId, image};
+        before = childPin.Bind(childProcess) && childPin.Current();
+        member = job && !childPin.InJob(job) && AssignProcessToJobObject(job, child.hProcess) &&
+            childPin.InJob(job) && !scene.InJob(job);
         auto absent = OpenVRBackgroundHost::Create();
         auto proofRoot = std::make_shared<int>(0);
         BackgroundPeerAuthority missing{};
         missing.context = proofRoot.get();
-        missingAuthority = absent && absent->Connect(L"X:\\openvr_api.dll", child.hProcess, image,
-            self, childId, {}, missing, proofRoot) == Result::Refused;
+        missingAuthority = absent && absent->Connect(L"X:\\openvr_api.dll", job, job, childProcess,
+            selfProcess, self, {}, {}, missing, proofRoot) == Result::Refused;
     }
     const auto waited = WaitForSingleObject(child.hProcess, 6000);
     DWORD childResult{};
     const bool exited = waited == WAIT_OBJECT_0 && GetExitCodeProcess(child.hProcess, &childResult) && childResult == 0;
     CloseHandle(child.hProcess);
-    if (!before || !missingAuthority || !exited || childPin.Current() || GetModuleHandleW(L"openvr_api.dll")) return 7;
+    const bool stale = childPin.InJob(job);
+    if (job) CloseHandle(job);
+    if (!before || !member || !missingAuthority || !exited || stale || childPin.Current() ||
+        GetModuleHandleW(L"openvr_api.dll")) return 7;
     if (!CanShutdownKnownBackground(true, true, 0, false, before, 4, 4) ||
         CanShutdownKnownBackground(true, true, 0, false, childPin.Current(), 4, 4) ||
         CanShutdownKnownBackground(true, false, 0, false, before, 4, 4) ||
         CanShutdownKnownBackground(true, true, 9, false, before, 4, 4) ||
         CanShutdownKnownBackground(true, true, 0, false, before, 4, 5)) return 8;
-    std::puts("Background host held context, distinct-scene absent authority and exact shutdown window passed.");
+    std::puts("Background broker properties, original process/Job custody and exact shutdown window passed.");
 }

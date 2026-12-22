@@ -1,4 +1,5 @@
 #include <Windows.h>
+#include <array>
 #include <cstdio>
 
 // Exercise the actual exports without loading the SteamVR client or a device.
@@ -7,11 +8,19 @@ int wmain(int argc, wchar_t** argv) {
     const auto fixture = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!fixture) return 2;
     const auto open = reinterpret_cast<void* (*)(const wchar_t*)>(GetProcAddress(fixture, "UgevrSceneOpen"));
+    const auto authenticated = reinterpret_cast<void* (*)(const wchar_t*, const char*, uint32_t,
+        uint32_t)>(GetProcAddress(fixture, "UgevrSceneOpenAuthenticated"));
     const auto current = reinterpret_cast<void* (*)()>(GetProcAddress(fixture, "UgevrSceneCurrent"));
     const auto pace = reinterpret_cast<int (*)()>(GetProcAddress(fixture, "UgevrScenePace"));
     const auto close = reinterpret_cast<int (*)()>(GetProcAddress(fixture, "UgevrSceneClose"));
     const auto park = reinterpret_cast<bool (*)(const void*, void*)>(GetProcAddress(fixture, "UgevrD3D12ParkWarmup"));
-    if (!open || !current || !pace || !close || !park) return 3;
+    if (!open || !authenticated || !current || !pace || !close || !park) return 3;
+    std::array<char, 65> nonce{};
+    nonce.fill('a');
+    nonce.back() = 0;
+    constexpr wchar_t wrong[] = L"X:\\wrong\\openvr_api.dll";
+    if (authenticated(wrong, nonce.data(), 64, 123) || authenticated(wrong, nullptr, 65, 123) ||
+        authenticated(wrong, nonce.data(), 65, 0) || authenticated(wrong, nonce.data(), 65, 123)) return 6;
     const unsigned long long warmup[] = {1, 16, 1};
     if (park(nullptr, nullptr) || park(warmup, reinterpret_cast<void*>(1))) return 5;
     if (open(nullptr) || open(L"X:\\wrong\\openvr_api.dll") || current() || pace() || close() ||

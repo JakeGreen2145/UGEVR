@@ -1,28 +1,34 @@
 #pragma once
 #include "IndependentObserverAbi.h"
+#include "BrokerSession.h"
 #include <memory>
 
 namespace ugevr::d3d12 {
 
-// Authenticated prerequisites from the isolated runtime controller. The
-// pre-load decision must enforce that only the exact owned broker is reachable.
+// The controller pins the loader and private launch inputs before Init. Only a
+// post-Init HMD property read can associate the client with the expected driver.
 struct BackgroundPeerAuthority {
     void* context;
-    bool (*authorizeLoad)(void*, OpenVRSceneIdentity, OpenVRSceneIdentity, const wchar_t*, HANDLE, LUID);
-    bool (*authorizeInit)(void*);
-    bool (*connected)(void*, uint32_t, vr::IVRCompositor*);
+    bool (*approvedLoader)(void*, const wchar_t*, HANDLE, LUID);
     bool (*submitted)(void*, OpenVRSceneIdentity, OpenVRFrame, const OpenVRSubmitDigest&);
     bool (*allowShutdown)(void*, uint32_t);
 };
 
-class BackgroundScenePin final {
+struct BackgroundProcess {
+    HANDLE original;
+    OpenVRSceneIdentity identity;
+    const wchar_t* image;
+};
+
+class BackgroundProcessPin final {
 public:
-    BackgroundScenePin() = default;
-    ~BackgroundScenePin() { if (process) CloseHandle(process); }
-    BackgroundScenePin(const BackgroundScenePin&) = delete;
-    BackgroundScenePin& operator=(const BackgroundScenePin&) = delete;
-    bool Bind(HANDLE original, OpenVRSceneIdentity expected, const wchar_t* image) noexcept;
+    BackgroundProcessPin() = default;
+    ~BackgroundProcessPin() { if (process) CloseHandle(process); }
+    BackgroundProcessPin(const BackgroundProcessPin&) = delete;
+    BackgroundProcessPin& operator=(const BackgroundProcessPin&) = delete;
+    bool Bind(const BackgroundProcess& original) noexcept;
     bool Current() const noexcept;
+    bool InJob(HANDLE job) const noexcept;
 private:
     HANDLE process = nullptr;
     OpenVRSceneIdentity scene{};
@@ -52,9 +58,10 @@ public:
     static Owner Create() noexcept;
     OpenVRBackgroundHost(const OpenVRBackgroundHost&) = delete;
     OpenVRBackgroundHost& operator=(const OpenVRBackgroundHost&) = delete;
-    ConnectResult Connect(const wchar_t* loader, HANDLE sceneProcess, const wchar_t* sceneImage,
-                 OpenVRSceneIdentity observer, OpenVRSceneIdentity scene, LUID adapter,
-                 BackgroundPeerAuthority authority, std::shared_ptr<void> authorityLifetime) noexcept;
+    ConnectResult Connect(const wchar_t* loader, HANDLE clientJob, HANDLE runtimeJob, const BackgroundProcess& scene,
+                 const BackgroundProcess& broker, OpenVRSceneIdentity observer, LUID adapter,
+                 const BrokerSession& session, BackgroundPeerAuthority authority,
+                 std::shared_ptr<void> authorityLifetime) noexcept;
     bool ArmObserver(OpenVRFrame frame, ArmStatus& status) noexcept;
     ObserverResult Score(const OpenVRSubmitDigest& digest) noexcept;
     ObserverResult Poll(ObserverReceipt& receipt) noexcept;
@@ -67,14 +74,19 @@ private:
     ~OpenVRBackgroundHost();
     OpenVRObserverAuthority ObserverAuthority() noexcept;
     bool Current() const noexcept;
+    bool OwnedProcessesCurrent() const noexcept;
+    bool ShutdownKnownClient() noexcept;
     void ReleaseBeforeInit() noexcept;
     HANDLE loaderFile = INVALID_HANDLE_VALUE;
+    HANDLE ownedClientJob = nullptr, ownedRuntimeJob = nullptr;
     HMODULE module = nullptr;
     vr::IVRCompositor* compositor = nullptr;
+    vr::IVRSystem* system = nullptr;
     decltype(&vr::VR_ShutdownInternal) shutdown = nullptr;
     decltype(&vr::VR_GetInitToken) readToken = nullptr;
-    BackgroundScenePin sceneProcess;
-    OpenVRSceneIdentity observer{}, scene{};
+    BackgroundProcessPin sceneProcess, brokerProcess;
+    OpenVRSceneIdentity observer{}, scene{}, broker{};
+    BrokerSession brokerSession{};
     LUID adapter{};
     BackgroundPeerAuthority proof{};
     std::shared_ptr<void> proofLifetime;

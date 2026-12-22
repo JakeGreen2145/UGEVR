@@ -1,5 +1,6 @@
 #include "../../src/OpenVRD3D12Mirror.h"
 #include "../../src/OpenVRD3D12SceneInteraction.h"
+#include "BrokerSession.h"
 #include <cstring>
 #include <cwchar>
 
@@ -24,6 +25,8 @@ struct Scene {
     decltype(&vr::VR_ShutdownInternal) shutdown{};
     vr::IVRCompositor* compositor{};
     vr::IVRSystem* system{};
+    BrokerSession brokerSession{};
+    uint32_t brokerPid{};
     SceneInteraction interaction;
     float lastHeadX{};
     OpenVRD3D12Mirror mirror;
@@ -41,8 +44,13 @@ Function Symbol(HMODULE module, const char* name) noexcept {
     return reinterpret_cast<Function>(GetProcAddress(module, name));
 }
 
-bool Current(const Scene& state) noexcept {
+bool ClientCurrent(const Scene& state) noexcept {
     return state.entered && !state.closing && state.token && state.readToken() == state.token;
+}
+
+bool Current(const Scene& state) noexcept {
+    return ClientCurrent(state) && (!state.brokerPid ||
+        (state.system && state.brokerSession.Matches(*state.system, state.brokerPid) && ClientCurrent(state)));
 }
 
 bool OnIssuer(const Scene& state) noexcept {
@@ -91,11 +99,23 @@ SCENE int UgevrSceneTimingReceipt(uint64_t frame, int* code) {
     return 1;
 }
 
-SCENE void* UgevrSceneOpen(const wchar_t* path) {
+namespace {
+void RefuseBroker(Scene& state) noexcept {
+    if (!ClientCurrent(state)) return;
+    state.closing = true;
+    state.shutdown();
+    if (state.readToken() != state.token) state.initCalled = state.entered = false;
+}
+
+void* OpenScene(const wchar_t* path, const BrokerSession* session, uint32_t brokerPid) {
     auto& state = State();
     if (state.attempted || !path || _wcsicmp(path, loaderPath)) return nullptr;
     state.attempted = true;
     state.issuer = GetCurrentThreadId();
+    if (session) {
+        state.brokerSession = *session;
+        state.brokerPid = brokerPid;
+    }
     state.file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                              FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     BY_HANDLE_FILE_INFORMATION info{};
@@ -126,6 +146,10 @@ SCENE void* UgevrSceneOpen(const wchar_t* path) {
         return error == vr::VRInitError_None ? result : nullptr;
     };
     auto* system = static_cast<vr::IVRSystem*>(getInterface(vr::IVRSystem_Version));
+    if (session && (!system || !ClientCurrent(state) || !session->Matches(*system, brokerPid))) {
+        RefuseBroker(state);
+        return nullptr;
+    }
     auto* apps = static_cast<vr::IVRApplications*>(getInterface(vr::IVRApplications_Version));
     auto* compositor = static_cast<vr::IVRCompositor*>(getInterface(vr::IVRCompositor_Version));
     char actualSerial[128]{}, actualKey[128]{};
@@ -135,10 +159,28 @@ SCENE void* UgevrSceneOpen(const wchar_t* path) {
         std::memcmp(actualKey, appKey, sizeof(appKey)) ||
         system->GetStringTrackedDeviceProperty(vr::k_unTrackedDeviceIndex_Hmd, vr::Prop_SerialNumber_String,
             actualSerial, sizeof(actualSerial), &property) != sizeof(serial) || property != vr::TrackedProp_Success ||
-        std::memcmp(actualSerial, serial, sizeof(serial)) || !Current(state)) return nullptr;
+        std::memcmp(actualSerial, serial, sizeof(serial)) || !ClientCurrent(state)) return nullptr;
+    if (session && !session->Matches(*system, brokerPid)) {
+        RefuseBroker(state);
+        return nullptr;
+    }
     state.system = system;
     state.compositor = compositor;
     return compositor;
+}
+}
+
+SCENE void* UgevrSceneOpen(const wchar_t* path) {
+    return OpenScene(path, nullptr, 0);
+}
+
+// The owned controller must supply its sealed broker expectations. This entry
+// authenticates the runtime before handing the compositor to the Scene.
+SCENE void* UgevrSceneOpenAuthenticated(const wchar_t* path, const char* nonce, uint32_t nonceSize, uint32_t brokerPid) {
+    BrokerSession session{};
+    if (!nonce || nonceSize != session.nonce.size() || !brokerPid) return nullptr;
+    std::memcpy(session.nonce.data(), nonce, session.nonce.size());
+    return session.Valid() ? OpenScene(path, &session, brokerPid) : nullptr;
 }
 
 SCENE void* UgevrSceneCurrent() {
@@ -306,11 +348,12 @@ SCENE int UgevrSceneClose() {
     auto& state = State();
     if (!OnIssuer(state)) return 0;
     if (!state.initCalled) return 1;
-    if (!Current(state) || state.copyQueued ||
+    if (!ClientCurrent(state) || state.copyQueued ||
         !state.mirror.ReleaseUnqueued(state.compositor)) return 0;
+    const bool clearFrame = state.compositor && Current(state);
     state.closing = true;
     explicitTimingRuntime.store(nullptr, std::memory_order_release);
-    if (state.compositor) state.compositor->ClearLastSubmittedFrame();
+    if (clearFrame) state.compositor->ClearLastSubmittedFrame();
     state.shutdown();
     return state.readToken() != state.token;
 }
