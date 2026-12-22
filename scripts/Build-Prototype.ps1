@@ -114,4 +114,18 @@ try {
             throw "Expected exactly 10 exports in build\UgevrIl2CppAudioListener.dll"
         }
     }
+    & $buildTools.Compiler /nologo /LD /EHsc /std:c++17 /W4 /WX /MD /O2 /DUGEVR_IL2CPP_TIME_PHYSICS_ABI_EXPORTS 'src\Il2CppRuntimeApi.cpp' 'src\Il2CppTimeAndPhysicsBridge.cpp' 'src\Il2CppTimeAndPhysicsAbi.cpp' /Febuild\UgevrIl2CppTimePhysics.dll /Fobuild/ /link @linkFlags
+    if ($LASTEXITCODE -ne 0) { throw 'IL2CPP time/physics native build failed' }
+    if (Test-Path -LiteralPath $dumpbin) {
+        $timeExports = (& $dumpbin /NOLOGO /EXPORTS 'build\UgevrIl2CppTimePhysics.dll' | Out-String)
+        if ($LASTEXITCODE -ne 0) { throw 'dumpbin /EXPORTS failed for UgevrIl2CppTimePhysics.dll' }
+        foreach ($sym in @('UgevrIl2CppTime_GetAbiVersion','UgevrIl2CppTime_Initialize','UgevrIl2CppTime_Shutdown','UgevrIl2CppTime_ReadDiagnostics','UgevrIl2CppTime_ReadTelemetry','UgevrIl2CppTime_ApplyFixedDeltaTime','UgevrIl2CppTime_ApplyRefreshRateHz','UgevrIl2CppTime_RestoreFixedDeltaTime')) {
+            if ($timeExports -notmatch "(?m)\b$([regex]::Escape($sym))\b") {
+                throw "Missing expected export '$sym' in build\UgevrIl2CppTimePhysics.dll"
+            }
+        }
+        if ($timeExports -notmatch '8 number of functions') {
+            throw "Expected exactly 8 exports in build\UgevrIl2CppTimePhysics.dll"
+        }
+    }
 } finally { $env:INCLUDE=$oldInclude; $env:LIB=$oldLib; Pop-Location }
