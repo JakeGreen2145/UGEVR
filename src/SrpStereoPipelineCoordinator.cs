@@ -342,6 +342,8 @@ namespace Ugevr
 
             try
             {
+                bool invokedCallbacks = false;
+
                 // 1. Shared stereo culling decision
                 if (!options.EnableSharedStereoCulling)
                 {
@@ -355,7 +357,10 @@ namespace Ugevr
                 {
                     activeCullDecision = cullSession.AcquireForEye(eyeIndex, frameCount, cullingMask, useOcclusionCulling);
                     if (activeCullDecision.Action == StereoCullAction.ExecuteUnionCull && cullingSink != null)
+                    {
+                        invokedCallbacks = true;
                         ApplyUnionFrustumToSink(cullSession.ActiveUnion, cullingSink);
+                    }
                 }
 
                 // 2. Stereo shadow-pass reuse decision
@@ -375,6 +380,7 @@ namespace Ugevr
                     if (activeShadowDecision.Action == ShadowEyeAction.RenderAndCapture &&
                         shadowSink != null && plannedCascadeCount > 0)
                     {
+                        invokedCallbacks = true;
                         ApplyUnionCascadesToSink(shadowSink);
                     }
                 }
@@ -382,14 +388,19 @@ namespace Ugevr
                 // 3. Reversible VR-breaking Post-FX neutralization
                 if (options.EnablePostFxNeutralization && postFx != null)
                 {
+                    invokedCallbacks = true;
                     activePostFxScope = postFx.BeginScope();
                     hasPostFxScope = true;
                 }
 
+                var currentKind = invokedCallbacks
+                    ? chokepoint.Descriptor.Kind
+                    : chokepoint.CachedDescriptor.Kind;
+
                 return new EyeScope(
                     this,
                     gen,
-                    chokepoint.CachedDescriptor.Kind,
+                    currentKind,
                     activeCullDecision,
                     activeShadowDecision,
                     pipelineSwapped);

@@ -8,6 +8,7 @@ static class SrpCoordinatorRuntimeHostChecks
     sealed class VignetteFixture : MonoBehaviour
     {
         public bool ThrowOnDisable;
+        public Action OnDisableCallback;
         bool state = true;
         public new bool enabled
         {
@@ -15,8 +16,12 @@ static class SrpCoordinatorRuntimeHostChecks
             set
             {
                 state = value;
-                if (!value && ThrowOnDisable)
-                    throw new InvalidOperationException("Simulated Post-FX disable failure");
+                if (!value)
+                {
+                    if (OnDisableCallback != null) OnDisableCallback();
+                    if (ThrowOnDisable)
+                        throw new InvalidOperationException("Simulated Post-FX disable failure");
+                }
             }
         }
     }
@@ -68,7 +73,18 @@ static class SrpCoordinatorRuntimeHostChecks
         }
     }
 
+    static class MockPollingOnlySrpManager
+    {
+        public struct Context { }
+        public static event Action<Context, Camera> beginCameraRendering;
+        public static event Action<Context, Camera> endCameraRendering;
+        public static void FireCameraBegin(Camera cam) => beginCameraRendering?.Invoke(default(Context), cam);
+        public static void FireCameraEnd(Camera cam) => endCameraRendering?.Invoke(default(Context), cam);
+    }
+
     sealed class MockUrpAsset { }
+    sealed class MockUniversalRenderPipelineAsset { }
+    sealed class MockHDRenderPipelineAsset { }
 
     static SrpBindingTargets CreateTargets()
     {
@@ -105,7 +121,7 @@ static class SrpCoordinatorRuntimeHostChecks
         var prevPipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
         try
         {
-            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUrpAsset();
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
             var cam = new Camera { enabled = true, useOcclusionCulling = false, cullingMask = -1, nearClipPlane = 0.05f, farClipPlane = 250f };
             var vignette = new VignetteFixture();
             var safe = new SafePostFxFixture();
@@ -264,6 +280,54 @@ static class SrpCoordinatorRuntimeHostChecks
                 }
                 check(host.Faulted && host.Coordinator.CullSession.SharedCullHits == 0 && vignette.enabled,
                     "Consumer throwing exception leaves SharedCullHits == 0 and restores Post-FX");
+            }
+
+            // 8. Polling-only Unity (no activeRenderPipelineTypeChanged event): a Post-FX callback
+            //    that swaps the active pipeline during BeginEye() must still be observed by the
+            //    returned EyeScope.PipelineKind instead of reporting the stale pre-callback kind.
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
+            var pollingTargets = new SrpBindingTargets
+            {
+                GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
+                RenderPipelineManagerType = typeof(MockPollingOnlySrpManager),
+                CameraType = typeof(Camera)
+            };
+            var pollingChokepoint = new SrpDispatchChokepoint(pollingTargets);
+            var swapPostFx = new PostFxNeutralizer(SrpRendererFeatureScanner.DefaultRendererFeatureHazards);
+            swapPostFx.RegisterTarget(vignette);
+            var swapOpts = new SrpStereoCoordinatorOptions
+            {
+                EnablePostFxNeutralization = true,
+                EnableSharedStereoCulling = false,
+                EnableStereoShadowReuse = false
+            };
+            vignette.OnDisableCallback = () =>
+            {
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockHDRenderPipelineAsset();
+            };
+            try
+            {
+                using (var coord = new SrpStereoPipelineCoordinator(pollingChokepoint, swapPostFx, null, null, swapOpts))
+                {
+                    coord.Attach();
+                    check(!coord.Chokepoint.HasPipelineTypeChangedEvent,
+                        "Polling-only SRP manager has no activeRenderPipelineTypeChanged event");
+                    var frame = new StereoFrameDescriptor(70, -1, false, leftPose, leftF, rightPose, rightF, 80f, 4);
+                    var plan = coord.BeginStereoFrame(frame);
+                    check(plan.PipelineKind == RenderPipelineKind.Universal,
+                        "BeginStereoFrame observes initial Universal pipeline");
+                    var shadowState = new ShadowStateFingerprint(70, -1, 4, 80f, 0UL, false);
+                    using (var scope = coord.BeginEye(0, cam, 70, -1, false, shadowState))
+                    {
+                        check(scope.PipelineKind == RenderPipelineKind.HighDefinition,
+                            "BeginEye observes callback-driven pipeline swap on polling-only Unity instead of stale pre-callback kind");
+                    }
+                    coord.EndStereoFrame();
+                }
+            }
+            finally
+            {
+                vignette.OnDisableCallback = null;
             }
         }
         finally
