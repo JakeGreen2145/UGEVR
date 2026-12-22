@@ -15,6 +15,9 @@ enum class Il2CppEyeTexturePoolStatus : int32_t {
     CreationFailed = 4,
     NativePointerUnavailable = 5,
     ValidationFailed = 6,
+    DeferredInFlight = 7,
+    InFlightLeaseActive = 8,
+    QuarantineFull = 9,
 };
 
 struct Il2CppEyeTextureDesc {
@@ -90,6 +93,8 @@ struct Il2CppEyeTexturePoolDiagnostics {
     bool hasDestroyImmediate = false;
     bool hasActivePair = false;
     uint32_t generation = 0u;
+    uint32_t activeLeaseCount = 0u;
+    uint32_t quarantinedPairCount = 0u;
     uint64_t allocations = 0ull;
     uint64_t reallocations = 0ull;
     uint64_t destructionRecoveries = 0ull;
@@ -97,34 +102,71 @@ struct Il2CppEyeTexturePoolDiagnostics {
     uint64_t failedAllocations = 0ull;
     uint64_t rollbacks = 0ull;
     uint64_t releasedTargets = 0ull;
+    uint64_t quarantinedTransitions = 0ull;
+    uint64_t quarantineRetirements = 0ull;
 };
 
 // Native Left/Right stereo RenderTexture pool for stripped IL2CPP Unity builds.
 // Composes Il2CppRuntimeApi + Il2CppRenderTextureBridge across Unity 2018-2023 direct
 // and Unity 6000 _Injected marshalled ABIs with GC-handle retention, atomic pair
 // allocation/rollback, resize/destruction recovery, and zero steady-state allocations.
+//
+// GPU-Work Retirement & Lease Ownership Contract:
+//   - Callers handing raw `nativeTexturePtr` / `nativeDepthBufferPtr` handles to GPU
+//     command lists or VR runtimes MUST bracket GPU ownership with
+//     `AcquireLease(pair.generation)` before submission and `ReleaseLease(pair.generation)`
+//     only after the GPU fence / consumer retirement proof completes.
+//   - While `AcquireLease(gen)` is outstanding for the active pair, resize (`AcquirePair`)
+//     and `ReleasePair()` NEVER prematurely call `RenderTexture::Release()` or
+//     `DestroyImmediate()` on that pair; instead they move the leased pair into a
+//     fixed-capacity quarantine queue (`kMaxQuarantinedPairs`) until its final
+//     `ReleaseLease(gen)` arrives (at which point it is deterministically released and
+//     its GC handles are freed).
+//   - If quarantine is full while the active pair is still leased, resize fails closed
+//     with `QuarantineFull` without mutating or releasing the in-flight active pair.
+//   - `Reset()` fails closed with `InFlightLeaseActive` (refusing to tear down or
+//     release any leased active or quarantined pair) until all leases are retired via
+//     `ReleaseLease()`.
 class Il2CppEyeTexturePool final {
 public:
+    static constexpr size_t kMaxQuarantinedPairs = 4u;
+
     Il2CppEyeTexturePool() = default;
-    ~Il2CppEyeTexturePool() noexcept { Reset(); }
+    ~Il2CppEyeTexturePool() noexcept;
     Il2CppEyeTexturePool(const Il2CppEyeTexturePool&) = delete;
     Il2CppEyeTexturePool& operator=(const Il2CppEyeTexturePool&) = delete;
 
     // Initializes against an already-initialized Il2CppRuntimeApi and Il2CppRenderTextureBridge.
-    // Fails closed with MissingExport if required allocation/configuration/lifecycle exports
-    // are stripped, while retaining Diagnostics() for callers.
+    // Fails closed with InFlightLeaseActive if called while existing leases are still outstanding,
+    // or MissingExport if required allocation/configuration/lifecycle exports are stripped.
     Il2CppEyeTexturePoolStatus Initialize(
         Il2CppRuntimeApi& runtimeApi,
         Il2CppRenderTextureBridge& renderTextureBridge) noexcept;
 
-    // Deterministic release of active eye targets and GC handles without tearing down resolved exports.
-    void ReleasePair() noexcept;
+    // Records an active GPU consumer lease on `generation` (must match the active pair's
+    // generation). Must be paired 1:1 with ReleaseLease(generation) once GPU work retires.
+    Il2CppEyeTexturePoolStatus AcquireLease(uint32_t generation) noexcept;
 
-    // Releases active eye targets and clears all resolved runtime/bridge state.
-    void Reset() noexcept;
+    // Retires one GPU consumer lease on `generation` (active or quarantined).
+    // When the final lease on a quarantined pair reaches 0, its RenderTextures are
+    // deterministically released, destroyed, and GC-unpinned immediately.
+    Il2CppEyeTexturePoolStatus ReleaseLease(uint32_t generation) noexcept;
+
+    // Deterministic release of the active eye pair without tearing down resolved exports.
+    // If the active pair still has in-flight leases, moves it into quarantine and returns
+    // DeferredInFlight (or QuarantineFull if quarantine is saturated) with zero premature releases.
+    Il2CppEyeTexturePoolStatus ReleasePair() noexcept;
+
+    // Releases unleased targets and clears all resolved runtime/bridge state.
+    // Fails closed with InFlightLeaseActive if any active or quarantined pair still holds
+    // an outstanding GPU lease (never prematurely releases in-flight GPU textures).
+    Il2CppEyeTexturePoolStatus Reset() noexcept;
 
     bool IsInitialized() const noexcept { return initialized_; }
     bool HasActivePair() const noexcept { return hasActivePair_; }
+    bool HasOutstandingLeases() const noexcept;
+    uint32_t ActiveLeaseCount() const noexcept { return activeLeaseCount_; }
+    uint32_t QuarantinedPairCount() const noexcept { return diagnostics_.quarantinedPairCount; }
     const Il2CppEyeTextureDesc& ActiveDesc() const noexcept { return activeDesc_; }
     const Il2CppEyeTexturePoolDiagnostics& Diagnostics() const noexcept { return diagnostics_; }
 
@@ -149,6 +191,14 @@ private:
         bool active = false;
     };
 
+    struct QuarantinedPair {
+        EyeSlot left{};
+        EyeSlot right{};
+        uint32_t generation = 0u;
+        uint32_t leaseCount = 0u;
+        bool occupied = false;
+    };
+
     using ObjectNewFn = Il2CppObject* (*)(Il2CppClass*);
     using ResolveIcallFn = void* (*)(const char*);
     using InternalCreateFn = void (*)(Il2CppObject*);
@@ -159,6 +209,7 @@ private:
     Il2CppEyeTexturePoolStatus ValidateCapabilitiesForDesc(const Il2CppEyeTextureDesc& desc) const noexcept;
     Il2CppEyeTexturePoolStatus CreateSlot(const Il2CppEyeTextureDesc& desc, EyeSlot& outSlot) noexcept;
     void DestroySlot(EyeSlot& slot) noexcept;
+    bool MoveActivePairToQuarantine() noexcept;
     bool RevalidateSteadyStateSlot(
         const Il2CppEyeTextureDesc& desc,
         EyeSlot& slot,
@@ -170,9 +221,12 @@ private:
     Il2CppClass* renderTextureClass_ = nullptr;
     bool initialized_ = false;
     bool hasActivePair_ = false;
+    uint32_t activeGeneration_ = 0u;
+    uint32_t activeLeaseCount_ = 0u;
     Il2CppEyeTextureDesc activeDesc_{};
     EyeSlot left_{};
     EyeSlot right_{};
+    QuarantinedPair quarantine_[kMaxQuarantinedPairs]{};
     Il2CppEyeTexturePoolDiagnostics diagnostics_{};
 
     ObjectNewFn objectNew_ = nullptr;

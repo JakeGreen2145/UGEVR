@@ -162,6 +162,12 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
                 g_trackAllocations.store(false, std::memory_order_release);
                 suiteRc = 16; goto cleanup;
             }
+            // Exercise GPU consumer lease acquire + retirement every steady-state frame (0-alloc!).
+            if (pool.AcquireLease(reusePair.generation) != Il2CppEyeTexturePoolStatus::Ok ||
+                pool.ReleaseLease(reusePair.generation) != Il2CppEyeTexturePoolStatus::Ok) {
+                g_trackAllocations.store(false, std::memory_order_release);
+                suiteRc = 16; goto cleanup;
+            }
         }
         g_trackAllocations.store(false, std::memory_order_release);
         if (g_allocationCount.load(std::memory_order_acquire) != 0u) {
@@ -212,12 +218,92 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
         }
 
         // Teardown releases everything cleanly.
-        pool.ReleasePair();
+        if (pool.ReleasePair() != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 37; goto cleanup; }
         if (pool.HasActivePair() || mock.activeGcHandles() != 0u ||
             mock.liveGpuResources() != 0u || mock.liveNativeObjects() != 0u) {
             suiteRc = 37; goto cleanup;
         }
-        pool.Reset();
+        if (pool.Reset() != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 37; goto cleanup; }
+
+        // --- 4b. GPU-work retirement & lease quarantine across resize and teardown ---
+        {
+            mock.resetPool(0u);
+            if (pool.Initialize(api, rtBridge) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 61; goto cleanup; }
+
+            // Consumer acquires gen 1 and holds an in-flight GPU lease.
+            Il2CppEyeTexturePair leasedPair1{};
+            if (pool.AcquirePair(desc1, &leasedPair1) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 62; goto cleanup; }
+            if (pool.AcquireLease(leasedPair1.generation) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 63; goto cleanup; }
+            // Wrong generation lease must fail closed.
+            if (pool.AcquireLease(leasedPair1.generation + 99u) != Il2CppEyeTexturePoolStatus::InvalidArgument) {
+                suiteRc = 64; goto cleanup;
+            }
+
+            // Resize while gen 1 is STILL in-flight -> gen 1 MUST move to quarantine with ZERO Release/DestroyImmediate!
+            Il2CppEyeTexturePair leasedPair2{};
+            if (pool.AcquirePair(desc2, &leasedPair2) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 65; goto cleanup; }
+            if (pool.QuarantinedPairCount() != 1u || !pool.HasOutstandingLeases()) { suiteRc = 66; goto cleanup; }
+            if (mock.releaseCalls() != 0u || mock.destroyImmediateCalls() != 0u) { suiteRc = 67; goto cleanup; }
+            if (mock.activeGcHandles() != 4u || mock.liveGpuResources() != 4u || mock.liveNativeObjects() != 4u) {
+                suiteRc = 68; goto cleanup;
+            }
+
+            // Consumer also leases gen 2, then calls ReleasePair() and Reset() BEFORE retiring leases.
+            if (pool.AcquireLease(leasedPair2.generation) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 69; goto cleanup; }
+            if (pool.ReleasePair() != Il2CppEyeTexturePoolStatus::DeferredInFlight) { suiteRc = 70; goto cleanup; }
+            if (pool.QuarantinedPairCount() != 2u || mock.releaseCalls() != 0u || mock.destroyImmediateCalls() != 0u) {
+                suiteRc = 71; goto cleanup;
+            }
+            if (pool.Reset() != Il2CppEyeTexturePoolStatus::InFlightLeaseActive) { suiteRc = 72; goto cleanup; }
+            if (mock.releaseCalls() != 0u || mock.destroyImmediateCalls() != 0u || mock.liveGpuResources() != 4u) {
+                suiteRc = 73; goto cleanup;
+            }
+
+            // Retiring gen 1 deterministically releases ONLY gen 1 while gen 2 stays alive.
+            if (pool.ReleaseLease(leasedPair1.generation) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 74; goto cleanup; }
+            if (pool.QuarantinedPairCount() != 1u || mock.releaseCalls() != 2u || mock.destroyImmediateCalls() != 2u ||
+                mock.activeGcHandles() != 2u || mock.liveGpuResources() != 2u || mock.liveNativeObjects() != 2u) {
+                suiteRc = 75; goto cleanup;
+            }
+            // Double-retiring gen 1 must fail closed.
+            if (pool.ReleaseLease(leasedPair1.generation) != Il2CppEyeTexturePoolStatus::InvalidArgument) {
+                suiteRc = 76; goto cleanup;
+            }
+
+            // Retiring gen 2 releases gen 2 completely, allowing Reset() to succeed cleanly.
+            if (pool.ReleaseLease(leasedPair2.generation) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 77; goto cleanup; }
+            if (pool.QuarantinedPairCount() != 0u || pool.HasOutstandingLeases() ||
+                mock.releaseCalls() != 4u || mock.destroyImmediateCalls() != 4u ||
+                mock.activeGcHandles() != 0u || mock.liveGpuResources() != 0u || mock.liveNativeObjects() != 0u) {
+                suiteRc = 78; goto cleanup;
+            }
+            if (pool.Reset() != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 79; goto cleanup; }
+
+            // Quarantine saturation: kMaxQuarantinedPairs leased in quarantine + 1 active leased pair ->
+            // next resize fails closed with QuarantineFull without releasing the active pair!
+            mock.resetPool(0u);
+            if (pool.Initialize(api, rtBridge) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 80; goto cleanup; }
+            uint32_t leasedGens[Il2CppEyeTexturePool::kMaxQuarantinedPairs + 1u]{};
+            for (size_t i = 0u; i <= Il2CppEyeTexturePool::kMaxQuarantinedPairs; ++i) {
+                Il2CppEyeTexturePair p{};
+                const auto d = MakeDesc(1024 + static_cast<int32_t>(i) * 64, 1024);
+                if (pool.AcquirePair(d, &p) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 81; goto cleanup; }
+                if (pool.AcquireLease(p.generation) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 82; goto cleanup; }
+                leasedGens[i] = p.generation;
+            }
+            Il2CppEyeTexturePair overflowPair{};
+            if (pool.AcquirePair(MakeDesc(4096, 4096), &overflowPair) != Il2CppEyeTexturePoolStatus::QuarantineFull) {
+                suiteRc = 83; goto cleanup;
+            }
+            if (mock.releaseCalls() != 0u || mock.destroyImmediateCalls() != 0u) { suiteRc = 84; goto cleanup; }
+            for (size_t i = 0u; i <= Il2CppEyeTexturePool::kMaxQuarantinedPairs; ++i) {
+                if (pool.ReleaseLease(leasedGens[i]) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 85; goto cleanup; }
+            }
+            if (pool.Reset() != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 86; goto cleanup; }
+            if (mock.activeGcHandles() != 0u || mock.liveGpuResources() != 0u || mock.liveNativeObjects() != 0u) {
+                suiteRc = 87; goto cleanup;
+            }
+        }
 
         // --- 5. Right-eye Create() failure rolls back Left eye with ZERO leaks ---
         mock.resetPool(kFailSecondCreate);

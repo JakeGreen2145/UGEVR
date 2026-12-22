@@ -26,6 +26,9 @@ const char* Il2CppEyeTexturePool::StatusName(Il2CppEyeTexturePoolStatus status) 
     case Il2CppEyeTexturePoolStatus::CreationFailed: return "CreationFailed";
     case Il2CppEyeTexturePoolStatus::NativePointerUnavailable: return "NativePointerUnavailable";
     case Il2CppEyeTexturePoolStatus::ValidationFailed: return "ValidationFailed";
+    case Il2CppEyeTexturePoolStatus::DeferredInFlight: return "DeferredInFlight";
+    case Il2CppEyeTexturePoolStatus::InFlightLeaseActive: return "InFlightLeaseActive";
+    case Il2CppEyeTexturePoolStatus::QuarantineFull: return "QuarantineFull";
     default: return "Unknown";
     }
 }
@@ -72,20 +75,147 @@ void Il2CppEyeTexturePool::DestroySlot(EyeSlot& slot) noexcept {
     slot.active = false;
 }
 
-void Il2CppEyeTexturePool::ReleasePair() noexcept {
+Il2CppEyeTexturePool::~Il2CppEyeTexturePool() noexcept {
+    // Release any unleased active/quarantined pairs cleanly; never prematurely call
+    // RenderTexture::Release() or DestroyImmediate() on pairs with outstanding GPU leases.
+    (void)Reset();
+    for (size_t i = 0u; i < kMaxQuarantinedPairs; ++i) {
+        if (quarantine_[i].occupied) {
+            quarantine_[i].left.gcHandle.Release();
+            quarantine_[i].right.gcHandle.Release();
+            quarantine_[i].occupied = false;
+        }
+    }
+    if (hasActivePair_) {
+        left_.gcHandle.Release();
+        right_.gcHandle.Release();
+        hasActivePair_ = false;
+    }
+}
+
+bool Il2CppEyeTexturePool::HasOutstandingLeases() const noexcept {
+    if (activeLeaseCount_ > 0u) return true;
+    for (size_t i = 0u; i < kMaxQuarantinedPairs; ++i) {
+        if (quarantine_[i].occupied && quarantine_[i].leaseCount > 0u) return true;
+    }
+    return false;
+}
+
+bool Il2CppEyeTexturePool::MoveActivePairToQuarantine() noexcept {
+    for (size_t i = 0u; i < kMaxQuarantinedPairs; ++i) {
+        if (!quarantine_[i].occupied) {
+            quarantine_[i].left = std::move(left_);
+            quarantine_[i].right = std::move(right_);
+            quarantine_[i].generation = activeGeneration_;
+            quarantine_[i].leaseCount = activeLeaseCount_;
+            quarantine_[i].occupied = true;
+
+            left_ = {};
+            right_ = {};
+            hasActivePair_ = false;
+            activeGeneration_ = 0u;
+            activeLeaseCount_ = 0u;
+            activeDesc_ = {};
+            diagnostics_.hasActivePair = false;
+            diagnostics_.activeLeaseCount = 0u;
+            ++diagnostics_.quarantinedPairCount;
+            ++diagnostics_.quarantinedTransitions;
+            return true;
+        }
+    }
+    return false;
+}
+
+Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquireLease(uint32_t generation) noexcept {
+    if (!initialized_) return Il2CppEyeTexturePoolStatus::NotInitialized;
+    if (generation == 0u || !hasActivePair_ || generation != activeGeneration_) {
+        return Il2CppEyeTexturePoolStatus::InvalidArgument;
+    }
+    ++activeLeaseCount_;
+    diagnostics_.activeLeaseCount = activeLeaseCount_;
+    return Il2CppEyeTexturePoolStatus::Ok;
+}
+
+Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::ReleaseLease(uint32_t generation) noexcept {
+    if (!initialized_) return Il2CppEyeTexturePoolStatus::NotInitialized;
+    if (generation == 0u) return Il2CppEyeTexturePoolStatus::InvalidArgument;
+
+    if (hasActivePair_ && generation == activeGeneration_) {
+        if (activeLeaseCount_ == 0u) return Il2CppEyeTexturePoolStatus::InvalidArgument;
+        --activeLeaseCount_;
+        diagnostics_.activeLeaseCount = activeLeaseCount_;
+        return Il2CppEyeTexturePoolStatus::Ok;
+    }
+
+    for (size_t i = 0u; i < kMaxQuarantinedPairs; ++i) {
+        if (quarantine_[i].occupied && quarantine_[i].generation == generation) {
+            if (quarantine_[i].leaseCount == 0u) return Il2CppEyeTexturePoolStatus::InvalidArgument;
+            --quarantine_[i].leaseCount;
+            if (quarantine_[i].leaseCount == 0u) {
+                DestroySlot(quarantine_[i].left);
+                DestroySlot(quarantine_[i].right);
+                quarantine_[i].generation = 0u;
+                quarantine_[i].occupied = false;
+                if (diagnostics_.quarantinedPairCount > 0u) {
+                    --diagnostics_.quarantinedPairCount;
+                }
+                ++diagnostics_.quarantineRetirements;
+            }
+            return Il2CppEyeTexturePoolStatus::Ok;
+        }
+    }
+
+    return Il2CppEyeTexturePoolStatus::InvalidArgument;
+}
+
+Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::ReleasePair() noexcept {
+    if (!hasActivePair_) {
+        return Il2CppEyeTexturePoolStatus::Ok;
+    }
+    if (activeLeaseCount_ > 0u) {
+        if (!MoveActivePairToQuarantine()) {
+            return Il2CppEyeTexturePoolStatus::QuarantineFull;
+        }
+        return Il2CppEyeTexturePoolStatus::DeferredInFlight;
+    }
     DestroySlot(left_);
     DestroySlot(right_);
     hasActivePair_ = false;
+    activeGeneration_ = 0u;
+    activeLeaseCount_ = 0u;
     activeDesc_ = {};
     diagnostics_.hasActivePair = false;
+    diagnostics_.activeLeaseCount = 0u;
+    return Il2CppEyeTexturePoolStatus::Ok;
 }
 
-void Il2CppEyeTexturePool::Reset() noexcept {
-    ReleasePair();
+Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::Reset() noexcept {
+    // Refuse to tear down resolved bridge/runtime state or prematurely release targets while
+    // any active or quarantined pair still has an in-flight GPU consumer lease.
+    if (HasOutstandingLeases()) {
+        // Still release the active pair immediately if IT has 0 leases while only quarantine holds leases.
+        if (hasActivePair_ && activeLeaseCount_ == 0u) {
+            (void)ReleasePair();
+        }
+        return Il2CppEyeTexturePoolStatus::InFlightLeaseActive;
+    }
+
+    (void)ReleasePair();
+    for (size_t i = 0u; i < kMaxQuarantinedPairs; ++i) {
+        if (quarantine_[i].occupied) {
+            DestroySlot(quarantine_[i].left);
+            DestroySlot(quarantine_[i].right);
+            quarantine_[i].generation = 0u;
+            quarantine_[i].leaseCount = 0u;
+            quarantine_[i].occupied = false;
+        }
+    }
     api_ = nullptr;
     rtBridge_ = nullptr;
     renderTextureClass_ = nullptr;
     initialized_ = false;
+    activeGeneration_ = 0u;
+    activeLeaseCount_ = 0u;
     diagnostics_ = {};
     objectNew_ = nullptr;
     internalCreate_ = nullptr;
@@ -99,12 +229,16 @@ void Il2CppEyeTexturePool::Reset() noexcept {
     setAntiAliasing_ = nullptr;
     setSrgbReadWrite_ = nullptr;
     destroyImmediate_ = nullptr;
+    return Il2CppEyeTexturePoolStatus::Ok;
 }
 
 Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::Initialize(
     Il2CppRuntimeApi& runtimeApi,
     Il2CppRenderTextureBridge& renderTextureBridge) noexcept {
-    Reset();
+    const Il2CppEyeTexturePoolStatus resetStatus = Reset();
+    if (resetStatus != Il2CppEyeTexturePoolStatus::Ok) {
+        return resetStatus;
+    }
 
     if (!runtimeApi.IsInitialized() || !runtimeApi.Module() || !renderTextureBridge.IsInitialized()) {
         return Il2CppEyeTexturePoolStatus::NotInitialized;
@@ -488,7 +622,16 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
     }
 
     const bool wasActive = hasActivePair_;
-    ReleasePair();
+    if (wasActive && activeLeaseCount_ > 0u && diagnostics_.quarantinedPairCount >= kMaxQuarantinedPairs) {
+        // Fail closed without mutating or releasing the in-flight active pair when quarantine is saturated.
+        return Il2CppEyeTexturePoolStatus::QuarantineFull;
+    }
+
+    const Il2CppEyeTexturePoolStatus releaseStatus = ReleasePair();
+    if (releaseStatus != Il2CppEyeTexturePoolStatus::Ok &&
+        releaseStatus != Il2CppEyeTexturePoolStatus::DeferredInFlight) {
+        return releaseStatus;
+    }
 
     EyeSlot newLeft{};
     const Il2CppEyeTexturePoolStatus leftStatus = CreateSlot(desc, newLeft);
@@ -535,6 +678,9 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
     hasActivePair_ = true;
     diagnostics_.hasActivePair = true;
     ++diagnostics_.generation;
+    activeGeneration_ = diagnostics_.generation;
+    activeLeaseCount_ = 0u;
+    diagnostics_.activeLeaseCount = 0u;
     ++diagnostics_.allocations;
     if (wasActive) {
         ++diagnostics_.reallocations;
