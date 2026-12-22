@@ -227,5 +227,25 @@ static class NativeInputRuntimeHostPointerRayChecks
             !disposeHost.LastPointerRayState.Pressed && disposeHost.LastPointerRayState.JustReleased &&
             !disposeRouter.IsPressed && disposeRouter.ReadDiagnostics().Resets == 1,
             "Dispose() resets pointer ray state and preserves JustReleased=true for UI consumer");
+
+        // 5. Press -> ApplyProfileSwitch(Disabled) -> Dispose() / TryShutdown() retry must preserve
+        // the terminal JustReleased without counting a second release transition.
+        var retryHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource, null, sixDof, null, null);
+        assert(retryHost.Start() && retryHost.Active, "Retry teardown host starts cleanly");
+        var retryRouter = new NativeInputPointerRayRouter(true, ptrCfg);
+        assert(retryHost.AttachPointerRayRouter(retryRouter), "Attach pointer ray on retry teardown host");
+        ctrlSource.RightTrigger = 0.90f;
+        retryHost.Tick(0.011f, true, NativeInputSixDofFlags.None);
+        assert(retryRouter.IsPressed && retryHost.LastPointerRayState.JustPressed,
+            "Precondition: pressed before disable+dispose sequence");
+        assert(retryHost.ApplyProfileSwitch(NativeInputRoutingProfile.Disabled),
+            "ApplyProfileSwitch(Disabled) succeeds before Dispose()");
+        retryHost.Dispose();
+        retryHost.TryShutdown("retry_after_dispose");
+        var retryFinal = retryHost.LastPointerRayState;
+        var retryDiag = retryRouter.ReadDiagnostics();
+        assert(!retryHost.Active && !retryFinal.Valid && !retryFinal.Pressed && retryFinal.JustReleased &&
+            !retryRouter.IsPressed && retryDiag.ReleaseTransitions == 1,
+            "Press -> Disable -> Dispose -> TryShutdown retry must preserve terminal JustReleased with single release transition");
     }
 }

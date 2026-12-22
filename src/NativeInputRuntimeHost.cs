@@ -464,9 +464,7 @@ namespace Ugevr
                 }
                 lastComfortOutput = default(NativeInputComfortOutput);
                 if (comfortController != null) comfortController.Reset();
-                lastPointerRayState = pointerRayRouter != null
-                    ? pointerRayRouter.Reset()
-                    : default(NativeInputPointerRayState);
+                ResetPointerRayPreservingTerminalRelease();
                 TryRestoreWeaponMountSafely(true);
             }
 
@@ -794,6 +792,24 @@ namespace Ugevr
             hasLastCalibratedSixDofSnapshot = true;
         }
 
+        private void ResetPointerRayPreservingTerminalRelease()
+        {
+            if (pointerRayRouter == null)
+            {
+                if (!lastPointerRayState.JustReleased)
+                {
+                    lastPointerRayState = default(NativeInputPointerRayState);
+                }
+                return;
+            }
+
+            NativeInputPointerRayState resetState = pointerRayRouter.Reset();
+            if (resetState.JustReleased || !lastPointerRayState.JustReleased)
+            {
+                lastPointerRayState = resetState;
+            }
+        }
+
         public void Shutdown(string reason)
         {
             if (hasLastSixDofSnapshot)
@@ -812,9 +828,7 @@ namespace Ugevr
                 active = false;
                 if (heightCalibrator != null) heightCalibrator.Reset();
                 if (comfortController != null) comfortController.Reset();
-                lastPointerRayState = pointerRayRouter != null
-                    ? pointerRayRouter.Reset()
-                    : default(NativeInputPointerRayState);
+                ResetPointerRayPreservingTerminalRelease();
                 TryRestoreWeaponMountSafely(true);
                 if (hapticsRouter != null) hapticsRouter.Stop();
                 return;
@@ -832,9 +846,7 @@ namespace Ugevr
             active = false;
             if (heightCalibrator != null) heightCalibrator.Reset();
             if (comfortController != null) comfortController.Reset();
-            lastPointerRayState = pointerRayRouter != null
-                ? pointerRayRouter.Reset()
-                : default(NativeInputPointerRayState);
+            ResetPointerRayPreservingTerminalRelease();
 
             ulong pendingRaw = 0UL;
             int lastStatus = bridge != null ? bridge.LastStatus : -5;
