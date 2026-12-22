@@ -424,7 +424,6 @@ void D3D12DepthMotionCapture::OnOMSetRenderTargets(
     boundMotionRtvCount_ = 0;
     boundRtvCount_ = 0;
     const UINT count = std::min<UINT>(numRtvDescriptors, static_cast<UINT>(kMaxBoundRtvs));
-    const bool trackMotion = config_.captureMotionVectors;
     if (rtvDescriptors) {
         for (UINT i = 0; i < count; ++i) {
             const SIZE_T ptr = rtsSingleHandleToDescriptorRange
@@ -433,19 +432,17 @@ void D3D12DepthMotionCapture::OnOMSetRenderTargets(
             auto it = rtvTable_.find(ptr);
             if (it != rtvTable_.end()) {
                 boundRtvCount_++;
-                if (trackMotion) {
-                    const DXGI_FORMAT fmt = it->second.viewFormat != DXGI_FORMAT_UNKNOWN
-                        ? it->second.viewFormat
-                        : it->second.desc.Format;
-                    if (IsMotionFormat(fmt)) {
-                        auto& dst = boundMotionRtvs_[boundMotionRtvCount_];
-                        dst.resource = it->second.resource;
-                        dst.desc = it->second.desc;
-                        dst.slice = it->second.slice;
-                        dst.viewFormat = fmt;
-                        boundMotionEntryIndices_[boundMotionRtvCount_] = kUnresolvedCandidate;
-                        boundMotionRtvCount_++;
-                    }
+                const DXGI_FORMAT fmt = it->second.viewFormat != DXGI_FORMAT_UNKNOWN
+                    ? it->second.viewFormat
+                    : it->second.desc.Format;
+                if (IsMotionFormat(fmt)) {
+                    auto& dst = boundMotionRtvs_[boundMotionRtvCount_];
+                    dst.resource = it->second.resource;
+                    dst.desc = it->second.desc;
+                    dst.slice = it->second.slice;
+                    dst.viewFormat = fmt;
+                    boundMotionEntryIndices_[boundMotionRtvCount_] = kUnresolvedCandidate;
+                    boundMotionRtvCount_++;
                 }
             }
         }

@@ -588,12 +588,54 @@ void TestD3D12PerSubresourceBarriersAndSplitRefusal() {
     Check(capture.InFlightResourceCount() == 0, "All in-flight resources retired at fence 104");
 }
 
+void TestD3D12MidEyeMotionCaptureEnable() {
+    WarpD3D12 warp;
+    constexpr UINT kW = 64, kH = 48;
+
+    auto mvTex = CreateTex2D(warp.device.Get(), kW, kH, DXGI_FORMAT_R16G16_FLOAT,
+                             D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    ComPtr<ID3D12DescriptorHeap> rtvHeap;
+    Check(SUCCEEDED(warp.device->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&rtvHeap))), "mid-eye rtvHeap");
+    D3D12_CPU_DESCRIPTOR_HANDLE mvRtv = rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    warp.device->CreateRenderTargetView(mvTex.Get(), nullptr, mvRtv);
+
+    DepthMotionCaptureConfig cfg{};
+    cfg.expectedWidth = kW;
+    cfg.expectedHeight = kH;
+    cfg.captureDepth = false;
+    cfg.captureMotionVectors = false;
+    D3D12DepthMotionCapture capture(warp.device.Get(), cfg);
+    capture.OnCreateResourceState(mvTex.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+    capture.OnCreateRenderTargetView(mvTex.Get(), nullptr, mvRtv);
+
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> cmd;
+    Check(SUCCEEDED(warp.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc))), "mid-eye alloc");
+    Check(SUCCEEDED(warp.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&cmd))), "mid-eye cmd");
+
+    capture.BeginEye(20, 0);
+    // Bind motion RTV while motion capture is still disabled.
+    capture.OnOMSetRenderTargets(1, &mvRtv, FALSE, nullptr);
+    // Enable motion capture mid-eye without rebinding render targets.
+    cfg.captureMotionVectors = true;
+    capture.Configure(cfg);
+    capture.OnDraw(3, 1);
+
+    auto snap = capture.EndEye(cmd.Get(), 200);
+    Check(snap.HasMotionVectors(), "Mid-eye Configure(captureMotionVectors=true) captures already-bound motion RTV");
+    Check(snap.motionViewFormat == DXGI_FORMAT_R16G16_FLOAT, "Mid-eye motion format matches RG16F");
+    warp.ExecuteAndWait(cmd.Get());
+    Check(capture.RetireCompleted(200) == 0, "Mid-eye motion resources retired cleanly");
+}
+
 } // namespace
 
 int main() {
     TestD3D12PreClearDepthAndMotionCapture();
     TestD3D12SubresourceSliceAndReleasedOwnerBeforeEndEye();
     TestD3D12PerSubresourceBarriersAndSplitRefusal();
+    TestD3D12MidEyeMotionCaptureEnable();
     std::printf("D3D12DepthMotionCaptureContract: ALL PASSED\n");
     return 0;
 }
