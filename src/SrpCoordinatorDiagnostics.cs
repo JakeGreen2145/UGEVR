@@ -47,6 +47,10 @@ namespace Ugevr
         public readonly SrpStereoCapabilityFlags LastStereoCapabilityFlags;
         public readonly long PostFxScopesApplied;
         public readonly long PostFxRollbackFailures;
+        public readonly long RenderScaleChecks;
+        public readonly long RenderScaleFailures;
+        public readonly SrpRenderScaleStatus LastRenderScaleStatus;
+        public readonly SrpRenderScaleFlags LastRenderScaleFlags;
         public readonly long RollbackCount;
         public readonly long FaultCount;
         public readonly long DispatchEventCount;
@@ -95,7 +99,11 @@ namespace Ugevr
             SrpStereoRenderCapability lastStereoCapability = SrpStereoRenderCapability.Disabled,
             SrpStereoCapabilityFlags lastStereoCapabilityFlags = SrpStereoCapabilityFlags.None,
             long postFxScopesApplied = 0,
-            long postFxRollbackFailures = 0)
+            long postFxRollbackFailures = 0,
+            long renderScaleChecks = 0,
+            long renderScaleFailures = 0,
+            SrpRenderScaleStatus lastRenderScaleStatus = SrpRenderScaleStatus.Disabled,
+            SrpRenderScaleFlags lastRenderScaleFlags = SrpRenderScaleFlags.None)
         {
             PipelineKind = pipelineKind;
             Active = active;
@@ -136,6 +144,10 @@ namespace Ugevr
             LastStereoCapabilityFlags = lastStereoCapabilityFlags;
             PostFxScopesApplied = postFxScopesApplied;
             PostFxRollbackFailures = postFxRollbackFailures;
+            RenderScaleChecks = renderScaleChecks;
+            RenderScaleFailures = renderScaleFailures;
+            LastRenderScaleStatus = lastRenderScaleStatus;
+            LastRenderScaleFlags = lastRenderScaleFlags;
             RollbackCount = rollbackCount;
             FaultCount = faultCount;
             DispatchEventCount = dispatchEventCount;
@@ -191,6 +203,10 @@ namespace Ugevr
             sb.Append(" lastStereoCapabilityFlags=").Append(d.LastStereoCapabilityFlags);
             sb.Append(" postFxSafetyScopesApplied=").Append(d.PostFxScopesApplied.ToString(CultureInfo.InvariantCulture));
             sb.Append(" postFxSafetyRollbackFailures=").Append(d.PostFxRollbackFailures.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" renderScaleChecks=").Append(d.RenderScaleChecks.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" renderScaleFailures=").Append(d.RenderScaleFailures.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" lastRenderScaleStatus=").Append(d.LastRenderScaleStatus);
+            sb.Append(" lastRenderScaleFlags=").Append(d.LastRenderScaleFlags);
             sb.Append(" rollbacks=").Append(d.RollbackCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" faults=").Append(d.FaultCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" events=").Append(d.DispatchEventCount.ToString(CultureInfo.InvariantCulture));

@@ -396,5 +396,200 @@ static class SrpRenderScaleAndViewportGuardChecks
               hdrpFixedFloor.Status == SrpRenderScaleStatus.RenderScaleOutOfRange &&
               (hdrpFixedFloor.Flags & SrpRenderScaleFlags.RenderScaleOutOfBounds) != 0,
             "Built-in RP and HDRP fixed-scale 1.0 are both rejected when MinRenderScale=1.1 excludes 1.0");
+
+        // 13. SrpCoordinatorRuntimeHost opt-in wiring, diagnostics, 0 B steady-state,
+        //     post-pair retention, reentrant Dispose() guard, and fault/dispose clearing.
+        var hostDefaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
+        check(!hostDefaultCfg.EnableRenderScaleGuard,
+            "SrpCoordinatorConfig defaults EnableRenderScaleGuard to false");
+
+        var hostEnvOnCfg = SrpCoordinatorConfig.Resolve(
+            true,
+            false,
+            false,
+            false,
+            k => k == SrpCoordinatorConfig.EnvEnableRenderScaleGuard ? "1" : null);
+        check(hostEnvOnCfg.EnableRenderScaleGuard,
+            "UGEVR_SRP_RENDER_SCALE_GUARD=1 enables SrpCoordinatorConfig.EnableRenderScaleGuard");
+
+        using (var unityOff = SrpCoordinatorRuntimeHost.CreateForUnity(hostDefaultCfg))
+        using (var unityOn = SrpCoordinatorRuntimeHost.CreateForUnity(hostEnvOnCfg))
+        {
+            check(unityOff != null && unityOff.RenderScaleGuard == null &&
+                  unityOn != null && unityOn.RenderScaleGuard != null && unityOn.RenderScaleGuard.Enabled,
+                "CreateForUnity leaves RenderScaleGuard null when disabled and wires it when enabled");
+        }
+
+        var targets = new SrpBindingTargets
+        {
+            GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
+            CameraType = typeof(Camera)
+        };
+        var leftPose = new RigidPose(new Position(-0.032, 1.6, 0.0), new Orientation(0, 0, 0, 1));
+        var rightPose = new RigidPose(new Position(0.032, 1.6, 0.0), new Orientation(0, 0, 0, 1));
+        var leftF = new EyeFrustum(-0.1, 0.1, -0.1, 0.1, 0.1, 100.0);
+        var rightF = new EyeFrustum(-0.1, 0.1, -0.1, 0.1, 0.1, 100.0);
+
+        // 13a. Disabled-by-default host: 0 B across 200 pairs, RenderScaleGuard == null
+        using (var hostOff = SrpCoordinatorRuntimeHost.CreateForTargets(hostDefaultCfg, targets))
+        {
+            SrpRenderScaleCheckResult offRes;
+            using (var p0 = hostOff.BeginPair(1, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            {
+                check(!hostOff.TryCheckPairRenderScaleAndViewport(leftCam, rightCam, out offRes) &&
+                      offRes.Status == SrpRenderScaleStatus.Disabled &&
+                      hostOff.LastRenderScaleStatus == SrpRenderScaleStatus.Disabled &&
+                      hostOff.RenderScaleChecks == 0,
+                    "Disabled host refuses TryCheckPairRenderScaleAndViewport with zero checks");
+            }
+            long beforeHostOff = GC.GetAllocatedBytesForCurrentThread();
+            for (int f = 2; f < 202; ++f)
+            {
+                using (var p = hostOff.BeginPair(f, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    if (hostOff.TryCheckPairRenderScaleAndViewport(leftCam, rightCam, out offRes))
+                        throw new InvalidOperationException("Disabled render-scale host must return false");
+                }
+            }
+            long afterHostOff = GC.GetAllocatedBytesForCurrentThread();
+            check(afterHostOff == beforeHostOff,
+                "Disabled render-scale host allocates 0 B across 200 pairs, got " + (afterHostOff - beforeHostOff));
+        }
+
+        // 13b. Enabled host: refuses outside active pair, retains snapshot across EndPair(),
+        //      surfaces diagnostics + FormatLine, and allocates 0 B across 1,000 stereo pairs
+        var hostUrpAsset = new FakeUniversalRenderPipelineAsset { renderScale = 1.0f };
+        var hostGuard = new SrpRenderScaleAndViewportGuard(envOnCfg, () => hostUrpAsset);
+        using (var hostOn = SrpCoordinatorRuntimeHost.CreateForTargets(
+            hostEnvOnCfg, targets, renderScaleGuard: hostGuard))
+        {
+            SrpRenderScaleCheckResult noPairRes;
+            check(!hostOn.TryCheckPairRenderScaleAndViewport(leftCam, rightCam, out noPairRes) &&
+                  hostOn.RenderScaleChecks == 0,
+                "TryCheckPairRenderScaleAndViewport refuses check outside active pair");
+
+            SrpRenderScaleCheckResult okRes;
+            using (var pair = hostOn.BeginPair(1, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            {
+                check(pair.Active &&
+                      hostOn.TryCheckPairRenderScaleAndViewport(leftCam, rightCam, out okRes) &&
+                      okRes.IsOk &&
+                      hostOn.LastRenderScaleStatus == SrpRenderScaleStatus.Ok,
+                    "Enabled host validates URP renderScale=1.0 inside active pair");
+            }
+
+            // Snapshot retained across normal EndPair() teardown
+            SrpCoordinatorDiagnostics postPairDiag;
+            check(hostOn.TryReadDiagnostics(out postPairDiag) &&
+                  postPairDiag.LastRenderScaleStatus == SrpRenderScaleStatus.Ok &&
+                  postPairDiag.LastRenderScaleFlags == SrpRenderScaleFlags.None &&
+                  postPairDiag.RenderScaleChecks == 1 &&
+                  postPairDiag.RenderScaleFailures == 0,
+                "LastRenderScaleStatus is retained across normal EndPair() teardown");
+
+            string diagLine = SrpCoordinatorDiagnostics.FormatLine(postPairDiag);
+            check(diagLine.IndexOf("renderScaleChecks=1", StringComparison.Ordinal) >= 0 &&
+                  diagLine.IndexOf("renderScaleFailures=0", StringComparison.Ordinal) >= 0 &&
+                  diagLine.IndexOf("lastRenderScaleStatus=Ok", StringComparison.Ordinal) >= 0,
+                "FormatLine includes renderScaleChecks, renderScaleFailures, and lastRenderScaleStatus");
+
+            // 1,000 steady-state stereo pairs: 0 B allocated
+            long beforeHostSteady = GC.GetAllocatedBytesForCurrentThread();
+            for (int f = 2; f < 1002; ++f)
+            {
+                using (var pair = hostOn.BeginPair(f, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    if (!pair.Active || !hostOn.TryCheckPairRenderScaleAndViewport(leftCam, rightCam, out okRes) || !okRes.IsOk)
+                        throw new InvalidOperationException("Expected steady-state host render-scale check to pass");
+                }
+            }
+            long afterHostSteady = GC.GetAllocatedBytesForCurrentThread();
+            check(afterHostSteady == beforeHostSteady && hostOn.RenderScaleChecks == 1001,
+                "Expected 0 B allocated across 1,000 host stereo pairs with render-scale guard, got " + (afterHostSteady - beforeHostSteady));
+
+            // Mismatch records failure counter and flags
+            hostUrpAsset.renderScale = 0.1f;
+            SrpRenderScaleCheckResult failRes;
+            using (var pair = hostOn.BeginPair(1002, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            {
+                check(!hostOn.TryCheckPairRenderScaleAndViewport(leftCam, rightCam, out failRes) &&
+                      failRes.Status == SrpRenderScaleStatus.RenderScaleOutOfRange &&
+                      (failRes.Flags & SrpRenderScaleFlags.RenderScaleOutOfBounds) != 0 &&
+                      hostOn.RenderScaleFailures == 1,
+                    "Out-of-bounds render scale increments host RenderScaleFailures and updates LastRenderScaleStatus");
+            }
+            check(hostOn.LastRenderScaleStatus == SrpRenderScaleStatus.RenderScaleOutOfRange &&
+                  (hostOn.LastRenderScaleFlags & SrpRenderScaleFlags.RenderScaleOutOfBounds) != 0,
+                "Mismatch LastRenderScaleStatus/Flags retained after normal EndPair()");
+        }
+
+        // 13c. Reentrant Dispose() from pipeline-asset getter must not publish stale result
+        hostUrpAsset.renderScale = 1.0f;
+        SrpCoordinatorRuntimeHost reentrantHost = null;
+        bool disposedInGetter = false;
+        var reentrantGuard = new SrpRenderScaleAndViewportGuard(envOnCfg, () =>
+        {
+            if (!disposedInGetter && reentrantHost != null)
+            {
+                disposedInGetter = true;
+                reentrantHost.Dispose();
+            }
+            return hostUrpAsset;
+        });
+        reentrantHost = SrpCoordinatorRuntimeHost.CreateForTargets(hostEnvOnCfg, targets, renderScaleGuard: reentrantGuard);
+        var rePair = reentrantHost.BeginPair(1, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+        SrpRenderScaleCheckResult reRes;
+        bool reOk = reentrantHost.TryCheckPairRenderScaleAndViewport(leftCam, rightCam, out reRes);
+        check(!reOk &&
+              disposedInGetter &&
+              !reentrantHost.Active &&
+              reRes.Status == SrpRenderScaleStatus.Disabled &&
+              reentrantHost.LastRenderScaleStatus == SrpRenderScaleStatus.Disabled &&
+              reentrantHost.LastRenderScaleFlags == SrpRenderScaleFlags.None,
+            "Reentrant Dispose() during pipeline-asset getter returns false and never publishes stale render-scale result");
+
+        // 13d. Dispose() clears previously published LastRenderScaleStatus/Flags
+        var dispGuard = new SrpRenderScaleAndViewportGuard(envOnCfg, () => hostUrpAsset);
+        var dispHost = SrpCoordinatorRuntimeHost.CreateForTargets(hostEnvOnCfg, targets, renderScaleGuard: dispGuard);
+        using (var dp = dispHost.BeginPair(1, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+        {
+            SrpRenderScaleCheckResult dr;
+            check(dispHost.TryCheckPairRenderScaleAndViewport(leftCam, rightCam, out dr) &&
+                  dispHost.LastRenderScaleStatus == SrpRenderScaleStatus.Ok,
+                "Dispose clearing fixture populated LastRenderScaleStatus=Ok");
+        }
+        dispHost.Dispose();
+        check(dispHost.LastRenderScaleStatus == SrpRenderScaleStatus.Disabled &&
+              dispHost.LastRenderScaleFlags == SrpRenderScaleFlags.None,
+            "Dispose() clears LastRenderScaleStatus and LastRenderScaleFlags");
+
+        // 13e. TripFault() clears previously published LastRenderScaleStatus/Flags
+        var faultGuard = new SrpRenderScaleAndViewportGuard(envOnCfg, () => hostUrpAsset);
+        var faultHostCfg = new SrpCoordinatorConfig(true, false, false, true, enableRenderScaleGuard: true);
+        using (var faultHost = SrpCoordinatorRuntimeHost.CreateForTargets(faultHostCfg, targets, renderScaleGuard: faultGuard))
+        {
+            using (var fp = faultHost.BeginPair(1, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            {
+                SrpRenderScaleCheckResult fr;
+                check(faultHost.TryCheckPairRenderScaleAndViewport(leftCam, rightCam, out fr) &&
+                      faultHost.LastRenderScaleStatus == SrpRenderScaleStatus.Ok,
+                    "TripFault clearing fixture populated LastRenderScaleStatus=Ok");
+                var fe = faultHost.BeginEye(0, leftCam, 1, 80f, 4, 0xCAFEUL, true, false, new ThrowingShadowSinkForRenderScale());
+                fe.Dispose();
+            }
+            check(faultHost.Faulted &&
+                  faultHost.LastRenderScaleStatus == SrpRenderScaleStatus.Disabled &&
+                  faultHost.LastRenderScaleFlags == SrpRenderScaleFlags.None,
+                "TripFault() clears LastRenderScaleStatus and LastRenderScaleFlags");
+        }
+    }
+
+    sealed class ThrowingShadowSinkForRenderScale : ISrpShadowCascadeSink
+    {
+        public void BeginUpdate() { }
+        public void SetShadowDistance(float shadowDistance) { }
+        public void SetCascadeCount(int cascadeCount) { }
+        public void SetCascade(int index, StereoShadowCascade cascade) { }
+        public void Restore() => throw new InvalidOperationException("Simulated shadow sink fault for render-scale clear test");
     }
 }
