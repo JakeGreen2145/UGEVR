@@ -726,6 +726,7 @@ internal static partial class Program
         var last = LastCommand(Path.Combine(directory, "command.txt"));
         view["last_command_revision"] = Number(last.Revision);
         view["rendering_requested"] = last.Disabled ? "false" : "true";
+        AddTrackingCommandEvidence(directory, view, last.Revision);
         CheckRun(ReadSession(directory), view["run_id"]);
         FlatYaml.Print(view);
         return 0;

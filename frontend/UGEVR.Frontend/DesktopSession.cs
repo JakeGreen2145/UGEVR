@@ -12,6 +12,14 @@ internal static partial class Program
         readonly Button toggleVr = new() { AutoSize = true, Visible = false };
         readonly System.Windows.Forms.Timer sessionTimer = new() { Interval = 2000 };
         bool readingSession, changingVr;
+        Dictionary<string, string>? trackingView;
+        Action? refreshTrackingEvidence;
+
+        void SetTrackingView(Dictionary<string, string>? view)
+        {
+            trackingView = view;
+            refreshTrackingEvidence?.Invoke();
+        }
         (string Directory, Identity Target, long Revision, bool Resume)? action;
         (Identity Target, long Ticks, ulong Pairs)? previousCadence;
 
@@ -22,7 +30,11 @@ internal static partial class Program
             line.Controls.Add(toggleVr);
             footer.Controls.Add(line);
             toggleVr.Click += async (_, _) => await ChangeVr();
-            sessionTimer.Tick += async (_, _) => await RefreshSession();
+            sessionTimer.Tick += async (_, _) =>
+            {
+                refreshTrackingEvidence?.Invoke();
+                await RefreshSession();
+            };
             Shown += async (_, _) =>
             {
                 sessionTimer.Start();
@@ -99,6 +111,7 @@ internal static partial class Program
                     previousCadence = (target, ticks, pairs);
                 }
                 else previousCadence = null;
+                SetTrackingView(connected ? current : null);
                 connection.Text = state + cadence;
                 toggleVr.Visible = toggleVr.Enabled = action.HasValue;
                 toggleVr.Text = action?.Resume == true ? "Resume VR" : "Turn off VR";
@@ -113,6 +126,7 @@ internal static partial class Program
         void ShowConnection(string message)
         {
             previousCadence = null;
+            SetTrackingView(null);
             connection.Text = message;
             toggleVr.Visible = false;
         }
