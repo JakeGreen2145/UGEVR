@@ -163,6 +163,34 @@ static class SrpShadowMapHandoffChecks
         public bool renderShadows = true;
     }
 
+    // Generation-only shadow-pass skip hook: skips Right-eye shadow map generation while
+    // keeping Right-eye shadow sampling enabled (unlike URP renderShadows = false).
+    sealed class MockGenerationOnlyShadowPassSuppressor : ISrpShadowPassSuppressor
+    {
+        public bool IsReady { get; set; } = true;
+        public bool IsSuppressed { get; private set; }
+        public bool ShadowSamplingEnabled { get; private set; } = true;
+        public int SuppressCount { get; private set; }
+        public int RestoreCount { get; private set; }
+
+        public bool SuppressRightEyeShadows(Camera rightEyeCamera)
+        {
+            if (!IsReady || rightEyeCamera == null) return false;
+            IsSuppressed = true;
+            ++SuppressCount;
+            return true;
+        }
+
+        public void RestoreRightEyeShadows()
+        {
+            if (IsSuppressed)
+            {
+                IsSuppressed = false;
+                ++RestoreCount;
+            }
+        }
+    }
+
     sealed class MockUniversalRenderPipelineAsset { }
     sealed class MockHDRenderPipelineAsset { }
 
@@ -570,10 +598,9 @@ static class SrpShadowMapHandoffChecks
             directBridge.SetGlobalMatrixArray(dMatId, leftMats, 4);
             directBridge.SetGlobalVector(dParamsId, new ShadowVector4(3f, 2f, 1f, 0f));
 
-            var directCamData = new MockUrpCameraData { renderShadows = true };
-            var directSuppressor = new UnityUrpShadowPassSuppressor(
-                typeof(MockUrpCameraData), "renderShadows", _ => directCamData);
-            check(directSuppressor.IsReady, "UnityUrpShadowPassSuppressor bound MockUrpCameraData.renderShadows cleanly");
+            var directSuppressor = new MockGenerationOnlyShadowPassSuppressor();
+            check(directSuppressor.IsReady && directSuppressor.ShadowSamplingEnabled,
+                "MockGenerationOnlyShadowPassSuppressor starts ready with shadow sampling enabled");
 
             using (var directHandoff = new UnitySrpShadowMapHandoff(directBridge, SrpShadowPropertyProfile.Urp))
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
@@ -602,8 +629,8 @@ static class SrpShadowMapHandoffChecks
                     using (var r = host.BeginEye(1, cam, 1, 80f, 4, directLightHash, true, false))
                     {
                         check(r.Active && host.HasActiveShadowHandoff && directHandoff.HasBoundRightEye &&
-                              !directCamData.renderShadows && directSuppressor.IsSuppressed,
-                            "Right eye suppresses shadow pass and activates direct host-wired shadow handoff");
+                              directSuppressor.IsSuppressed && directSuppressor.ShadowSamplingEnabled,
+                            "Right eye skips shadow generation while preserving shadow sampling and activates direct handoff");
                         check(directBridge.GetGlobalVector(dParamsId).Equals(new ShadowVector4(3f, 2f, 1f, 0f)),
                             "Right eye sees captured Left-eye shader globals");
 
@@ -622,8 +649,8 @@ static class SrpShadowMapHandoffChecks
                     }
 
                     check(!host.HasActiveShadowHandoff && !directHandoff.HasBoundRightEye &&
-                          !directHandoff.HasCapturedShadowMaps && directCamData.renderShadows && !directSuppressor.IsSuppressed,
-                        "Right eye EndEye restores renderShadows=true and releases direct host-wired shadow handoff");
+                          !directHandoff.HasCapturedShadowMaps && !directSuppressor.IsSuppressed,
+                        "Right eye EndEye restores generation-only suppressor and releases direct host-wired shadow handoff");
                     check(ReferenceEquals(directBridge.GetGlobalTexture(dTexId), priorShadowTex) &&
                           directBridge.GetGlobalVector(dParamsId).Equals(new ShadowVector4(0f, 0f, 0f, 0f)),
                         "Right eye EndEye restored prior shader globals cleanly");
@@ -643,8 +670,8 @@ static class SrpShadowMapHandoffChecks
                             l.CommitLeftEyeIfAuthorized();
                         using (var r = host.BeginEye(1, cam, i, 80f, 4, directLightHash, true, false))
                         {
-                            if (!host.HasActiveShadowHandoff || directCamData.renderShadows)
-                                throw new InvalidOperationException("Expected HasActiveShadowHandoff == true and renderShadows == false on Right eye");
+                            if (!host.HasActiveShadowHandoff || !directSuppressor.IsSuppressed)
+                                throw new InvalidOperationException("Expected HasActiveShadowHandoff == true and suppressor active on Right eye");
                         }
                     }
                 }
@@ -678,8 +705,8 @@ static class SrpShadowMapHandoffChecks
                     using (var r = host.BeginEye(1, cam, 1, 80f, 4, hash, true, false))
                     {
                         check(!r.Active && host.Faulted && !host.HasActiveShadowHandoff &&
-                              !failHandoff.HasCapturedShadowMaps && directCamData.renderShadows && !directSuppressor.IsSuppressed,
-                            "Right-eye direct handoff refusal fails closed, restores renderShadows=true, and releases captured shadows");
+                              !failHandoff.HasCapturedShadowMaps && !directSuppressor.IsSuppressed,
+                            "Right-eye direct handoff refusal fails closed, restores generation-only suppressor, and releases captured shadows");
                     }
                     failDirectBridge.FailReadMatrixArray = false;
                 }
@@ -804,12 +831,13 @@ static class SrpShadowMapHandoffChecks
                     using (var r = prodHost.BeginEye(1, cam, 1, 80f, 4, prodHash, true, false))
                     {
                         check(prodHost.HasActiveShadowHandoff &&
-                              !directCamData.renderShadows &&
+                              directSuppressor.IsSuppressed &&
+                              directSuppressor.ShadowSamplingEnabled &&
                               MockUnityShader.GetGlobalTexture(uTexId).Stamp == 77,
-                            "Production CreateForUnity() handoff suppressed Right-eye shadow pass and bound captured shadow map");
+                            "Production CreateForUnity() handoff suppressed Right-eye shadow generation while keeping sampling enabled");
                     }
-                    check(directCamData.renderShadows && !directSuppressor.IsSuppressed,
-                        "Production CreateForUnity() restored Right-eye renderShadows=true after Right eye");
+                    check(!directSuppressor.IsSuppressed,
+                        "Production CreateForUnity() restored generation-only suppressor after Right eye");
                 }
 
                 long beforeProd = GC.GetAllocatedBytesForCurrentThread();
@@ -821,8 +849,8 @@ static class SrpShadowMapHandoffChecks
                             l.CommitLeftEyeIfAuthorized();
                         using (var r = prodHost.BeginEye(1, cam, i, 80f, 4, prodHash, true, false))
                         {
-                            if (!prodHost.HasActiveShadowHandoff || directCamData.renderShadows)
-                                throw new InvalidOperationException("Expected HasActiveShadowHandoff == true and renderShadows == false on production Right eye");
+                            if (!prodHost.HasActiveShadowHandoff || !directSuppressor.IsSuppressed)
+                                throw new InvalidOperationException("Expected HasActiveShadowHandoff == true and suppressor active on production Right eye");
                         }
                     }
                 }
@@ -849,11 +877,11 @@ static class SrpShadowMapHandoffChecks
                     using (var r = hdrpHost.BeginEye(1, cam, 1, 80f, 4, 0x55556666UL, true, false))
                     {
                         check(hdrpHost.HasActiveShadowHandoff &&
-                              !directCamData.renderShadows &&
+                              directSuppressor.IsSuppressed &&
                               MockUnityShader.GetGlobalTexture(hAtlasId).Stamp == 99,
-                            "CreateForUnity() selected HDRP _ShadowmapAtlas profile and suppressed Right-eye shadows on HDRP");
+                            "CreateForUnity() selected HDRP _ShadowmapAtlas profile and suppressed Right-eye shadow generation on HDRP");
                     }
-                    check(directCamData.renderShadows, "HDRP Right-eye renderShadows restored cleanly");
+                    check(!directSuppressor.IsSuppressed, "HDRP Right-eye generation-only suppressor restored cleanly");
                 }
             }
         }

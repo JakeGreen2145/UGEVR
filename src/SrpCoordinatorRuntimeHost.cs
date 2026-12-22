@@ -398,12 +398,11 @@ namespace Ugevr
             bool ownsHandoff = false;
             if (config.StereoShadowReuse)
             {
-                resolvedSuppressor = shadowPassSuppressor ??
-                    (chokepoint.Descriptor.Kind == RenderPipelineKind.Universal
-                        ? UnityUrpShadowPassSuppressor.CreateForUrp()
-                        : null);
-                // Fail-closed: only activate direct shadow-map handoff when a pipeline-owned
-                // shadow-pass suppressor proves Right-eye shadow rendering will be suppressed.
+                // Fail-closed: only activate direct shadow-map handoff when an explicit
+                // generation-only ISrpShadowPassSuppressor is injected. URP's
+                // UniversalAdditionalCameraData.renderShadows = false disables shadow sampling
+                // as well as generation and therefore cannot be used as a default suppressor.
+                resolvedSuppressor = shadowPassSuppressor;
                 if (resolvedSuppressor != null && resolvedSuppressor.IsReady)
                 {
                     var bridge = shadowGlobalBridge ?? UnityShaderShadowGlobalBridge.CreateForUnity();
