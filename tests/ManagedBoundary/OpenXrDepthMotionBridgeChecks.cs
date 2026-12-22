@@ -149,5 +149,122 @@ static class OpenXrDepthMotionBridgeChecks
         assert(!missing.InitializeD3D12(new IntPtr(0x1234), ref cfg), "DllNotFoundException fails closed");
         assert(!missing.Available && missing.LastStatus == OpenXrDepthMotionBridge.StatusBridgeUnavailable,
             "Missing DLL latches unavailable status");
+        fake.ThrowMissingDll = false;
+
+        RunRuntimeHostChecks(assert);
+    }
+
+    private static void RunRuntimeHostChecks(Action<bool, string> assert)
+    {
+        var fake = new FakeDepthAbiTransport();
+        var infos = new System.Collections.Generic.List<string>();
+        var warnings = new System.Collections.Generic.List<string>();
+        Action<string> logInfo = msg => infos.Add(msg);
+        Action<string> logWarning = msg => warnings.Add(msg);
+
+        var validD3D11 = new OpenXrDepthMotionPrerequisites
+        {
+            BackendApi = OpenXrDepthBackendApi.D3D11,
+            NativeDevice = new IntPtr(0x1111),
+            DepthExtensionEnabled = true,
+            SpaceWarpExtensionEnabled = true,
+            ExpectedWidth = 1920u,
+            ExpectedHeight = 1080u,
+            MinSceneDrawCalls = 2u,
+        };
+
+        // 8. Disabled runtime host performs zero P/Invokes and allocates 0 B.
+        long disabledAllocBefore = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 200; i++)
+        {
+            var none = OpenXrDepthMotionRuntimeHost.TryStart(false, validD3D11, fake, logInfo, logWarning);
+            if (none != null) throw new Exception("Disabled runtime host must return null");
+        }
+        long disabledAlloc = GC.GetTotalAllocatedBytes(true) - disabledAllocBefore;
+        assert(disabledAlloc == 0L,
+            "Disabled OpenXrDepthMotionRuntimeHost.TryStart allocates 0 B (got " + disabledAlloc + ")");
+        assert(fake.Init11Calls == 0 && fake.Init12Calls == 0 && fake.DiagCalls == 0 && fake.ShutdownCalls == 0,
+            "Disabled OpenXrDepthMotionRuntimeHost performs zero P/Invokes");
+        assert(infos.Count == 0 && warnings.Count == 0, "Disabled runtime host emits no logs");
+
+        // 9. Missing prerequisites fail closed with explicit diagnostics and zero P/Invokes.
+        var noDepthExt = validD3D11;
+        noDepthExt.DepthExtensionEnabled = false;
+        assert(OpenXrDepthMotionRuntimeHost.TryStart(true, noDepthExt, fake, logInfo, logWarning) == null,
+            "Missing depth extension refuses startup");
+        assert(warnings.Count == 1 && warnings[0].Contains("reason=missing_depth_extension"),
+            "Missing depth extension emits clear diagnostic");
+
+        var noDevice = validD3D11;
+        noDevice.NativeDevice = IntPtr.Zero;
+        assert(OpenXrDepthMotionRuntimeHost.TryStart(true, noDevice, fake, logInfo, logWarning) == null,
+            "Missing native device refuses startup");
+        assert(warnings.Count == 2 && warnings[1].Contains("reason=missing_native_device"),
+            "Missing native device emits clear diagnostic");
+
+        var badBackend = validD3D11;
+        badBackend.BackendApi = OpenXrDepthBackendApi.Unknown;
+        assert(OpenXrDepthMotionRuntimeHost.TryStart(true, badBackend, fake, logInfo, logWarning) == null,
+            "Unknown backend refuses startup");
+        assert(warnings.Count == 3 && warnings[2].Contains("reason=unsupported_backend"),
+            "Unknown backend emits clear diagnostic");
+        assert(fake.Init11Calls == 0 && fake.Init12Calls == 0,
+            "Prerequisite refusals make zero native calls");
+
+        // 10. Missing DLL fails closed cleanly with bridge_unavailable diagnostic.
+        fake.ThrowMissingDll = true;
+        assert(OpenXrDepthMotionRuntimeHost.TryStart(true, validD3D11, fake, logInfo, logWarning) == null,
+            "Missing DLL refuses runtime host startup");
+        assert(warnings.Count == 4 && warnings[3].Contains("reason=bridge_unavailable"),
+            "Missing DLL emits bridge_unavailable diagnostic");
+        fake.ThrowMissingDll = false;
+
+        // 11. Active host ticks with 0 B steady-state allocations and supports retryable teardown.
+        var validD3D12 = validD3D11;
+        validD3D12.BackendApi = OpenXrDepthBackendApi.D3D12;
+        validD3D12.NativeDevice = new IntPtr(0x2222);
+        var host = OpenXrDepthMotionRuntimeHost.TryStart(true, validD3D12, fake, logInfo, logWarning);
+        assert(host != null && host.Active && !host.Draining && !host.Stopped,
+            "Valid D3D12 opt-in starts runtime host");
+        assert(infos.Count == 1 && infos[0].Contains("OPENXR_DEPTH_SUBMIT_ENABLED"),
+            "Startup logs OPENXR_DEPTH_SUBMIT_ENABLED");
+
+        // Warm one tick, then assert 0 B across 500 steady-state ticks.
+        assert(host.Tick(), "Initial Tick succeeds");
+        long tickAllocBefore = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 500; i++)
+        {
+            if (!host.Tick()) throw new Exception("Steady-state Tick failed");
+        }
+        long tickAlloc = GC.GetTotalAllocatedBytes(true) - tickAllocBefore;
+        assert(tickAlloc == 0L,
+            "OpenXrDepthMotionRuntimeHost.Tick allocates 0 B in steady state (got " + tickAlloc + ")");
+        assert(host.LastDiagnostics.BackendApi == 2u && host.LastDiagnostics.FramesPrepared >= 501UL,
+            "Tick updates cached diagnostics without allocating");
+
+        // Failed drain (-5) keeps Draining == true, quiesces Tick(), and succeeds on retry.
+        fake.ShutdownReturnStatus = OpenXrDepthMotionBridge.StatusDrainIncomplete;
+        assert(!host.TryShutdown(new IntPtr(0x9999), 500u, "openxr_stop"),
+            "Incomplete drain returns false");
+        assert(!host.Active && host.Draining && !host.Stopped,
+            "Incomplete drain quiesces Active and latches Draining");
+        assert(!host.Tick(), "Tick is a no-op while Draining");
+
+        fake.ShutdownReturnStatus = OpenXrDepthMotionBridge.StatusOk;
+        assert(host.TryShutdown(new IntPtr(0x2222), 5000u, "openxr_stop_retry"),
+            "Retry TryShutdown succeeds with submitting queue");
+        assert(!host.Active && !host.Draining && host.Stopped,
+            "Successful retry clears Draining and marks Stopped");
+        assert(host.TryShutdown(IntPtr.Zero, 1000u, "idempotent"),
+            "Subsequent TryShutdown after Stopped is an idempotent no-op");
+
+        // 12. Fault during Tick (missing diagnostics export) quiesces host but still allows TryShutdown().
+        var faultHost = OpenXrDepthMotionRuntimeHost.TryStart(true, validD3D11, fake, logInfo, logWarning);
+        assert(faultHost != null && faultHost.Active, "Second host starts for fault test");
+        fake.ThrowMissingDiagnosticsExport = true;
+        assert(!faultHost.Tick() && !faultHost.Active, "Missing diagnostics export faults and quiesces host");
+        assert(faultHost.TryShutdown(IntPtr.Zero, 1000u, "fault_cleanup") && faultHost.Stopped && fake.ActiveBackend == 0u,
+            "TryShutdown still runs and cleans up native backend after diagnostics fault");
+        fake.ThrowMissingDiagnosticsExport = false;
     }
 }
