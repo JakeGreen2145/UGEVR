@@ -77,25 +77,37 @@ AppQueueCopyReceipt OpenVRSubmission::RecordAppQueueSubmit(
     out.frameIndex = frameIndex;
     if (!texture || !submittedQueue || !appQueueFence) return out;
 
-    Microsoft::WRL::ComPtr<IUnknown> texId;
+    // Fast path: directQueue is retained for the lifetime of OpenVRSubmission and its
+    // canonical IUnknown identity is cached at construction.
     Microsoft::WRL::ComPtr<IUnknown> queueId;
-    uint64_t texToken = 0;
-    if (FAILED(texture->QueryInterface(IID_PPV_ARGS(&texId))) || !texId ||
-        FAILED(submittedQueue->QueryInterface(IID_PPV_ARGS(&queueId))) || !queueId ||
-        !EnsureTextureToken(texture, texToken)) {
-        return out;
+    IUnknown* queueIdentityPtr = nullptr;
+    if (submittedQueue == directQueue && submitQueueIdentity) {
+        queueIdentityPtr = submitQueueIdentity.Get();
+    } else {
+        if (FAILED(submittedQueue->QueryInterface(IID_PPV_ARGS(&queueId))) || !queueId) {
+            return out;
+        }
+        queueIdentityPtr = queueId.Get();
     }
 
     // Bind strictly to the canonical IUnknown identity of the submitting queue.
-    if (submitQueueIdentity && queueId.Get() != submitQueueIdentity.Get()) {
+    if (submitQueueIdentity && queueIdentityPtr != submitQueueIdentity.Get()) {
         return out;
     }
+
+    Microsoft::WRL::ComPtr<IUnknown> texId;
+    uint64_t texToken = 0;
+    if (!EnsureTextureToken(texture, texToken) ||
+        FAILED(texture->QueryInterface(IID_PPV_ARGS(&texId))) || !texId) {
+        return out;
+    }
+
     if (!submitQueueIdentity) {
         submitQueueIdentity = queueId;
     }
 
     out.textureToken = texToken;
-    out.queueIdentity = queueId.Get();
+    out.queueIdentity = queueIdentityPtr;
     const uint64_t nextVal = appQueueFenceValue + 1;
     if (SUCCEEDED(submittedQueue->Signal(appQueueFence.Get(), nextVal))) {
         appQueueFenceValue = nextVal;
@@ -108,7 +120,7 @@ AppQueueCopyReceipt OpenVRSubmission::RecordAppQueueSubmit(
     // Always append to the fixed-capacity ring (even on Signal failure) so a
     // failed Signal for a reused texture supersedes any older completed receipt.
     receipts[receiptWriteCursor] = StoredReceipt{
-        texture, texId.Get(), texToken, queueId.Get(), frameIndex, out.fenceValue, out.signalSucceeded
+        texture, texId.Get(), texToken, queueIdentityPtr, frameIndex, out.fenceValue, out.signalSucceeded
     };
     receiptWriteCursor = (receiptWriteCursor + 1u) % kMaxStoredReceipts;
     if (receiptCount < kMaxStoredReceipts) receiptCount++;
@@ -121,13 +133,25 @@ AppQueueCopyReceipt OpenVRSubmission::QueryAppQueueCopyRetirement(
     AppQueueCopyReceipt out{};
     if (!texture || !queue || !appQueueFence || receiptCount == 0) return out;
 
-    Microsoft::WRL::ComPtr<IUnknown> texId;
-    Microsoft::WRL::ComPtr<IUnknown> queueId;
     uint64_t texToken = 0;
-    if (FAILED(texture->QueryInterface(IID_PPV_ARGS(&texId))) || !texId ||
-        FAILED(queue->QueryInterface(IID_PPV_ARGS(&queueId))) || !queueId ||
-        !ReadTextureToken(texture, texToken)) {
+    if (!ReadTextureToken(texture, texToken)) {
         return out;
+    }
+
+    Microsoft::WRL::ComPtr<IUnknown> texId;
+    if (FAILED(texture->QueryInterface(IID_PPV_ARGS(&texId))) || !texId) {
+        return out;
+    }
+
+    Microsoft::WRL::ComPtr<IUnknown> queueId;
+    IUnknown* queueIdentityPtr = nullptr;
+    if (queue == directQueue && submitQueueIdentity) {
+        queueIdentityPtr = submitQueueIdentity.Get();
+    } else {
+        if (FAILED(queue->QueryInterface(IID_PPV_ARGS(&queueId))) || !queueId) {
+            return out;
+        }
+        queueIdentityPtr = queueId.Get();
     }
 
     // Search newest-to-oldest so reused destination textures always evaluate
@@ -146,7 +170,7 @@ AppQueueCopyReceipt OpenVRSubmission::QueryAppQueueCopyRetirement(
         out.signalSucceeded = entry.signalSucceeded;
 
         // Wrong queue refused: canonical IUnknown identity must match.
-        if (entry.queueIdentity != queueId.Get()) {
+        if (entry.queueIdentity != queueIdentityPtr) {
             out.appQueueCopyRetired = false;
             return out;
         }
