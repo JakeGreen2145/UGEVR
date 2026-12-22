@@ -9,7 +9,11 @@ internal sealed class DesktopLaunchDialog : Form
 {
     readonly ToolTip help = new();
 
-    internal DesktopLaunchDialog(string executable, ProfileResolution profile, IReadOnlyList<string> diagnostics)
+    readonly CheckBox? firewatchQuickSettings;
+    internal bool FirewatchQuickSettings => firewatchQuickSettings?.Checked == true;
+
+    internal DesktopLaunchDialog(string executable, ProfileResolution profile, IReadOnlyList<string> diagnostics,
+        bool offerFirewatchQuickSettings)
     {
         Text = "Launch in VR";
         ClientSize = new(700, 520);
@@ -23,6 +27,15 @@ internal sealed class DesktopLaunchDialog : Form
                     ? shared + " + personal settings" : "Personal settings and defaults") };
         var list = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, FlowDirection = FlowDirection.TopDown,
             WrapContents = false, Padding = new(12, 0, 12, 0) };
+        if (offerFirewatchQuickSettings)
+        {
+            firewatchQuickSettings = new CheckBox { AutoSize = true, Text = "Enable Firewatch Quick Settings for this launch" };
+            list.Controls.Add(firewatchQuickSettings);
+            list.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(530, 0),
+                Text = "Uses the tested Firewatch rendering preset and paired Rewired controllers. The preset fills unset tracking and render scale values. " +
+                    "The panel reserves the right stick click and pauses gameplay input while open. " +
+                    "In-headset Save Profile writes acknowledged changes to this game's stored profile." });
+        }
         foreach (var requirement in new[] { ApplyRequirement.Live, ApplyRequirement.Restart })
         {
             list.Controls.Add(new Label { AutoSize = true, Text = requirement == ApplyRequirement.Live

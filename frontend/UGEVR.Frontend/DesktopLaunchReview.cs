@@ -2,6 +2,8 @@
 
 namespace UGEVR.Frontend;
 
+internal sealed record DesktopLaunchApproval(string ProfileDigest, bool FirewatchQuickSettings);
+
 internal static class DesktopLaunchReview
 {
     internal static IReadOnlyList<(string Name, string Help)> UnavailableComfort { get; } =
@@ -13,6 +15,17 @@ internal static class DesktopLaunchReview
     internal static string[] Arguments(LibraryGame game, string directory, string root) =>
         ["--exe", game.Executable, "--session-dir", directory, "--prepared", "true",
          "--game-id", game.GameId, "--storage-root", root, "--wait-for-render", "true"];
+
+    internal static bool OffersFirewatchQuickSettings(LibraryGame game, string build, ProfileResolution profile) =>
+        (profile.PersonalRevision > 0 || profile.Metadata.GetValueOrDefault("shared_profile") is { } shared && shared != "absent") &&
+        FirewatchQuickSettingsTarget.Match(game.Executable, build, game.GameId) != null;
+
+    internal static string[] FirewatchQuickSettingsArguments(string executable, string build, string gameId)
+    {
+        if (FirewatchQuickSettingsTarget.Match(executable, build, gameId) is not { } firewatch)
+            throw new InvalidOperationException("The selected launch is ineligible for Firewatch Quick Settings.");
+        return ["--steam-app-id", firewatch.SteamAppId, "--game-preset", firewatch.Preset, "--firewatch-quick-settings", "true"];
+    }
 
     internal static ProfileResolution Resolve(string root, LibraryGame game, string build)
     {
