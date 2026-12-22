@@ -57,6 +57,10 @@ namespace Ugevr
         public readonly SrpStereoProjectionParityFlags LastProjectionParityFlags;
         public readonly long ShaderStateScopesApplied;
         public readonly long ShaderStateRollbackFailures;
+        public readonly SrpStereoQualityPreset LastQualityPreset;
+        public readonly SrpStereoHeadroomState LastHeadroomState;
+        public readonly float LastRecommendedRenderScale;
+        public readonly int LastRecommendedMaxMsaaSamples;
         public readonly long RollbackCount;
         public readonly long FaultCount;
         public readonly long DispatchEventCount;
@@ -115,7 +119,11 @@ namespace Ugevr
             SrpStereoProjectionParityStatus lastProjectionParityStatus = SrpStereoProjectionParityStatus.Disabled,
             SrpStereoProjectionParityFlags lastProjectionParityFlags = SrpStereoProjectionParityFlags.None,
             long shaderStateScopesApplied = 0,
-            long shaderStateRollbackFailures = 0)
+            long shaderStateRollbackFailures = 0,
+            SrpStereoQualityPreset lastQualityPreset = SrpStereoQualityPreset.Balanced,
+            SrpStereoHeadroomState lastHeadroomState = SrpStereoHeadroomState.Disabled,
+            float lastRecommendedRenderScale = 1.0f,
+            int lastRecommendedMaxMsaaSamples = 1)
         {
             PipelineKind = pipelineKind;
             Active = active;
@@ -166,6 +174,10 @@ namespace Ugevr
             LastProjectionParityFlags = lastProjectionParityFlags;
             ShaderStateScopesApplied = shaderStateScopesApplied;
             ShaderStateRollbackFailures = shaderStateRollbackFailures;
+            LastQualityPreset = lastQualityPreset;
+            LastHeadroomState = lastHeadroomState;
+            LastRecommendedRenderScale = lastRecommendedRenderScale;
+            LastRecommendedMaxMsaaSamples = lastRecommendedMaxMsaaSamples;
             RollbackCount = rollbackCount;
             FaultCount = faultCount;
             DispatchEventCount = dispatchEventCount;
@@ -231,6 +243,10 @@ namespace Ugevr
             sb.Append(" lastProjectionParityFlags=").Append(d.LastProjectionParityFlags);
             sb.Append(" shaderStateScopesApplied=").Append(d.ShaderStateScopesApplied.ToString(CultureInfo.InvariantCulture));
             sb.Append(" shaderStateRollbackFailures=").Append(d.ShaderStateRollbackFailures.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" lastQualityPreset=").Append(d.LastQualityPreset);
+            sb.Append(" lastHeadroomState=").Append(d.LastHeadroomState);
+            sb.Append(" lastRecRenderScale=").Append(d.LastRecommendedRenderScale.ToString("0.###", CultureInfo.InvariantCulture));
+            sb.Append(" lastRecMaxMsaa=").Append(d.LastRecommendedMaxMsaaSamples.ToString(CultureInfo.InvariantCulture));
             sb.Append(" rollbacks=").Append(d.RollbackCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" faults=").Append(d.FaultCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" events=").Append(d.DispatchEventCount.ToString(CultureInfo.InvariantCulture));

@@ -1,4 +1,5 @@
 using System;
+using UnityEngine;
 using Ugevr;
 
 static class SrpStereoQualityPresetControllerChecks
@@ -212,5 +213,156 @@ static class SrpStereoQualityPresetControllerChecks
         check(floorCtrl.GetRecommendation().Headroom == SrpStereoHeadroomState.Optimal &&
               floorCtrl.GetRecommendation().MaxMsaaSamples == 4,
             "Sustained Optimal headroom recovers MaxMsaaSamples back from 2 to 4");
+
+        // 11. SrpCoordinatorRuntimeHost opt-in wiring, 0 B disabled & steady-state,
+        //     preset switch, post-Dispose()/TripFault() fail-closed reset & refusal,
+        //     and SrpCoordinatorDiagnostics + FormatLine formatting.
+        var hostDefaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
+        check(!hostDefaultCfg.EnableQualityPresetController,
+            "SrpCoordinatorConfig defaults EnableQualityPresetController to false");
+
+        var hostEnvOnCfg = SrpCoordinatorConfig.Resolve(
+            true,
+            false,
+            false,
+            false,
+            k => k == SrpCoordinatorConfig.EnvEnableQualityPreset ? "1" : null);
+        check(hostEnvOnCfg.EnableQualityPresetController,
+            "UGEVR_SRP_QUALITY_PRESET=1 enables SrpCoordinatorConfig.EnableQualityPresetController");
+
+        using (var unityOff = SrpCoordinatorRuntimeHost.CreateForUnity(hostDefaultCfg))
+        using (var unityOn = SrpCoordinatorRuntimeHost.CreateForUnity(hostEnvOnCfg))
+        {
+            check(unityOff != null && unityOff.QualityPresetController == null &&
+                  unityOn != null && unityOn.QualityPresetController != null && unityOn.QualityPresetController.Enabled,
+                "CreateForUnity leaves QualityPresetController null when disabled and wires it when enabled");
+        }
+
+        var targets = new SrpBindingTargets
+        {
+            GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
+            CameraType = typeof(Camera)
+        };
+        var cam = new Camera { enabled = true };
+        var leftPose = new RigidPose(new Position(-0.032, 1.6, 0.0), Orientation.Identity);
+        var rightPose = new RigidPose(new Position(0.032, 1.6, 0.0), Orientation.Identity);
+        var leftF = EyeProjection.FromOpenVrRaw(-1.05, 0.88, -0.95, 0.98, 0.05, 250.0);
+        var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
+
+        // 11a. Disabled host: QualityPresetController == null, 0 B across 1,200 calls
+        using (var hostOff = SrpCoordinatorRuntimeHost.CreateForTargets(hostDefaultCfg, targets))
+        {
+            SrpStereoQualityRecommendation offRec;
+            check(hostOff.QualityPresetController == null &&
+                  !hostOff.TrySetQualityPreset(SrpStereoQualityPreset.Performance) &&
+                  !hostOff.TryRecordStereoFrameTimeMs(9.0f, out offRec) &&
+                  hostOff.LastHeadroomState == SrpStereoHeadroomState.Disabled,
+                "Disabled host refuses TrySetQualityPreset and TryRecordStereoFrameTimeMs");
+
+            long beforeHostOff = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1200; ++i)
+            {
+                if (hostOff.TryRecordStereoFrameTimeMs(9.0f, out offRec))
+                    throw new InvalidOperationException("Disabled quality-preset host must return false");
+            }
+            long afterHostOff = GC.GetAllocatedBytesForCurrentThread();
+            check(afterHostOff == beforeHostOff,
+                "Disabled quality-preset host allocates 0 B across 1,200 calls, got " + (afterHostOff - beforeHostOff));
+        }
+
+        // 11b. Enabled host: 1,200 steady-state 0 B frame-time records, preset switch, diagnostics + FormatLine
+        var hostCtrl = new SrpStereoQualityPresetController(envOnCfg);
+        using (var hostOn = SrpCoordinatorRuntimeHost.CreateForTargets(
+            hostEnvOnCfg, targets, qualityPresetController: hostCtrl))
+        {
+            SrpStereoQualityRecommendation rec;
+            check(hostOn.TryRecordStereoFrameTimeMs(7.0f, out rec) &&
+                  rec.Enabled &&
+                  rec.Headroom == SrpStereoHeadroomState.Optimal,
+                "Enabled host records stereo frame time cleanly");
+
+            long beforeHostSteady = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1200; ++i)
+            {
+                if (!hostOn.TryRecordStereoFrameTimeMs(7.0f, out rec) || !rec.Enabled)
+                    throw new InvalidOperationException("Expected steady-state frame-time record to succeed");
+            }
+            long afterHostSteady = GC.GetAllocatedBytesForCurrentThread();
+            check(afterHostSteady == beforeHostSteady && hostCtrl.ReadDiagnostics().ValidSamples == 1201,
+                "Expected 0 B allocated across 1,200 host TryRecordStereoFrameTimeMs calls, got " + (afterHostSteady - beforeHostSteady));
+
+            check(!hostOn.TrySetQualityPreset((SrpStereoQualityPreset)99) &&
+                  hostOn.TrySetQualityPreset(SrpStereoQualityPreset.Performance) &&
+                  hostOn.LastQualityPreset == SrpStereoQualityPreset.Performance &&
+                  Math.Abs(hostOn.LastRecommendedRenderScale - 0.85f) < 1e-5f &&
+                  hostOn.LastRecommendedMaxMsaaSamples == 2,
+                "Host TrySetQualityPreset switches to Performance and rejects undefined enum");
+
+            SrpCoordinatorDiagnostics hDiag;
+            check(hostOn.TryReadDiagnostics(out hDiag) &&
+                  hDiag.LastQualityPreset == SrpStereoQualityPreset.Performance &&
+                  hDiag.LastHeadroomState == SrpStereoHeadroomState.Optimal &&
+                  Math.Abs(hDiag.LastRecommendedRenderScale - 0.85f) < 1e-5f &&
+                  hDiag.LastRecommendedMaxMsaaSamples == 2,
+                "SrpCoordinatorDiagnostics reports exact quality preset & recommendation fields");
+
+            string hLine = SrpCoordinatorDiagnostics.FormatLine(hDiag);
+            check(hLine.IndexOf("lastQualityPreset=Performance", StringComparison.Ordinal) >= 0 &&
+                  hLine.IndexOf("lastHeadroomState=Optimal", StringComparison.Ordinal) >= 0 &&
+                  hLine.IndexOf("lastRecRenderScale=0.85", StringComparison.Ordinal) >= 0 &&
+                  hLine.IndexOf("lastRecMaxMsaa=2", StringComparison.Ordinal) >= 0,
+                "FormatLine includes lastQualityPreset, lastHeadroomState, lastRecRenderScale, and lastRecMaxMsaa");
+        }
+
+        // 11c. Post-Dispose() resets controller and refuses subsequent mutations fail-closed
+        var dispCtrl = new SrpStereoQualityPresetController(envOnCfg);
+        var dispHost = SrpCoordinatorRuntimeHost.CreateForTargets(hostEnvOnCfg, targets, qualityPresetController: dispCtrl);
+        SrpStereoQualityRecommendation dispRec;
+        check(dispHost.TrySetQualityPreset(SrpStereoQualityPreset.Performance) &&
+              dispHost.TryRecordStereoFrameTimeMs(12.0f, out dispRec) &&
+              dispCtrl.ReadDiagnostics().ValidSamples == 1,
+            "Dispose fixture populated quality preset controller");
+        dispHost.Dispose();
+        check(dispCtrl.ReadDiagnostics().ValidSamples == 0 &&
+              dispCtrl.ActivePreset == SrpStereoQualityPreset.Balanced &&
+              dispHost.LastHeadroomState == SrpStereoHeadroomState.Disabled &&
+              !dispHost.TryRecordStereoFrameTimeMs(12.0f, out dispRec) &&
+              !dispHost.TrySetQualityPreset(SrpStereoQualityPreset.Conservative) &&
+              dispCtrl.ReadDiagnostics().ValidSamples == 0 &&
+              dispCtrl.ActivePreset == SrpStereoQualityPreset.Balanced,
+            "Dispose() resets quality preset controller and refuses subsequent mutations fail-closed");
+
+        // 11d. Post-TripFault() resets controller and refuses subsequent mutations fail-closed
+        var faultCtrl = new SrpStereoQualityPresetController(envOnCfg);
+        var faultCfg = new SrpCoordinatorConfig(true, false, false, true, enableQualityPresetController: true);
+        using (var faultHost = SrpCoordinatorRuntimeHost.CreateForTargets(faultCfg, targets, qualityPresetController: faultCtrl))
+        {
+            SrpStereoQualityRecommendation faultRec;
+            check(faultHost.TrySetQualityPreset(SrpStereoQualityPreset.Performance) &&
+                  faultHost.TryRecordStereoFrameTimeMs(12.0f, out faultRec),
+                "TripFault fixture populated quality preset controller");
+            using (var fp = faultHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            {
+                var fe = faultHost.BeginEye(0, cam, 1, 80f, 4, 0xCAFEUL, true, false, new ThrowingShadowSinkForQualityPreset());
+                fe.Dispose();
+            }
+            check(faultHost.Faulted &&
+                  faultCtrl.ReadDiagnostics().ValidSamples == 0 &&
+                  faultCtrl.ActivePreset == SrpStereoQualityPreset.Balanced &&
+                  faultHost.LastHeadroomState == SrpStereoHeadroomState.Disabled &&
+                  !faultHost.TryRecordStereoFrameTimeMs(12.0f, out faultRec) &&
+                  !faultHost.TrySetQualityPreset(SrpStereoQualityPreset.Conservative) &&
+                  faultCtrl.ReadDiagnostics().ValidSamples == 0,
+                "TripFault() resets quality preset controller and refuses subsequent mutations fail-closed");
+        }
+    }
+
+    sealed class ThrowingShadowSinkForQualityPreset : ISrpShadowCascadeSink
+    {
+        public void BeginUpdate() { }
+        public void SetShadowDistance(float shadowDistance) { }
+        public void SetCascadeCount(int cascadeCount) { }
+        public void SetCascade(int index, StereoShadowCascade cascade) { }
+        public void Restore() => throw new InvalidOperationException("Simulated shadow sink fault for quality-preset reset test");
     }
 }
