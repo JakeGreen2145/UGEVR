@@ -26,6 +26,7 @@ namespace Ugevr.Il2Cpp
         public IntPtr CanvasInputGameAssemblyModule;
         public IntPtr CameraRigGameAssemblyModule;
         public IntPtr SceneDiscoveryGameAssemblyModule;
+        public IntPtr DepthTextureGameAssemblyModule;
         public string UnityVersionOverride;
         public IntPtr StereoFallbacks;
         public IntPtr StereoUnmarshallObject;
@@ -35,6 +36,9 @@ namespace Ugevr.Il2Cpp
         public IntPtr CanvasInputMarshalObject;
         public IntPtr CanvasInputMarshalUser;
         public UgevrIl2CppRigAbiMode CameraRigAbiOverride;
+        public UgevrIl2CppDepthAbiMode DepthTextureAbiOverride;
+        public IntPtr DepthTextureMarshalObject;
+        public IntPtr DepthTextureMarshalUser;
     }
 
     public struct Il2CppVrSessionInitResult
@@ -44,9 +48,11 @@ namespace Ugevr.Il2Cpp
         public UgevrIl2CppCIStatus CanvasInputStatus;
         public UgevrIl2CppRigStatus CameraRigStatus;
         public UgevrIl2CppSceneStatus SceneDiscoveryStatus;
+        public UgevrIl2CppDepthStatus DepthTextureStatus;
         public bool HasCanvasInput;
         public bool HasCameraRig;
         public bool HasSceneDiscovery;
+        public bool HasDepthTexture;
     }
 
     public struct Il2CppVrSceneTransitionResult
@@ -58,6 +64,9 @@ namespace Ugevr.Il2Cpp
         public bool CameraRigAttempted;
         public UgevrIl2CppRigStatus CameraRigStatus;
         public UgevrIl2CppRigRestoreSummaryNative RigRestoreSummary;
+        public bool DepthTextureAttempted;
+        public UgevrIl2CppDepthStatus DepthTextureStatus;
+        public UgevrIl2CppDepthRestoreSummaryNative DepthRestoreSummary;
     }
 
     public struct Il2CppVrScenePollResult
@@ -81,6 +90,8 @@ namespace Ugevr.Il2Cpp
         public UgevrIl2CppRigStatus CameraRigStatus;
         public bool HasSceneDiscovery;
         public UgevrIl2CppSceneStatus SceneDiscoveryStatus;
+        public bool HasDepthTexture;
+        public UgevrIl2CppDepthStatus DepthTextureStatus;
         public bool AllSubsystemsShutdown;
     }
 
@@ -95,10 +106,12 @@ namespace Ugevr.Il2Cpp
         public bool HasCanvasInput;
         public bool HasCameraRig;
         public bool HasSceneDiscovery;
+        public bool HasDepthTexture;
         public bool StereoActive;
         public bool CanvasInputActive;
         public bool CameraRigActive;
         public bool SceneDiscoveryActive;
+        public bool DepthTextureActive;
         public ulong ActiveLeaseToken;
         public uint CurrentSceneGeneration;
         public ulong ScenePolls;
@@ -115,13 +128,16 @@ namespace Ugevr.Il2Cpp
         public bool HasCameraRigDiagnostics;
         public UgevrIl2CppSceneDiagnosticsNative SceneDiscoveryDiagnostics;
         public bool HasSceneDiscoveryDiagnostics;
+        public UgevrIl2CppDepthDiagnosticsNative DepthTextureDiagnostics;
+        public bool HasDepthTextureDiagnostics;
     }
 
-    // Unified zero-allocation managed IL2CPP VR runtime orchestrator composing:
+    // Unified zero-allocation managed IL2CPP VR runtime orchestrator composing all 5 Pillar #1 -> Pillar #3 subsystems:
     //   - Il2CppStereoSessionAdapter (required: eye textures, camera discovery, SRP, stereo leases)
     //   - Il2CppCanvasInputSessionAdapter (optional: reversible UI Canvas adaptation + legacy Input)
     //   - Il2CppCameraRigSessionAdapter (optional: reversible 6DOF Transform rig mounts)
     //   - Il2CppSceneDiscoveryClient (optional: automatic Unity SceneManager transition detection)
+    //   - Il2CppDepthTextureClient (optional: reversible Camera.depthTextureMode + global depth/motion textures)
     //
     // Provides transactional startup rollback, coordinated scene-transition restoration (manual or
     // automatic via PollSceneAndTransition), owner-thread discipline, same-thread callback Busy
@@ -137,6 +153,7 @@ namespace Ugevr.Il2Cpp
         readonly Il2CppCanvasInputSessionAdapter canvasInput;
         readonly Il2CppCameraRigSessionAdapter cameraRig;
         readonly Il2CppSceneDiscoveryClient sceneDiscovery;
+        readonly Il2CppDepthTextureClient depthTexture;
         readonly bool ownsAdapters;
 
         bool initialized;
@@ -150,6 +167,7 @@ namespace Ugevr.Il2Cpp
         bool canvasInputActive;
         bool cameraRigActive;
         bool sceneDiscoveryActive;
+        bool depthTextureActive;
 
         bool hasObservedSceneBaseline;
         uint currentSceneGeneration;
@@ -163,10 +181,12 @@ namespace Ugevr.Il2Cpp
         public bool HasCanvasInput => canvasInput != null;
         public bool HasCameraRig => cameraRig != null;
         public bool HasSceneDiscovery => sceneDiscovery != null;
+        public bool HasDepthTexture => depthTexture != null;
         public uint StereoAbiVersion => stereo.LoadedAbiVersion;
         public uint CanvasInputAbiVersion => canvasInput != null ? canvasInput.LoadedAbiVersion : 0u;
         public uint CameraRigAbiVersion => cameraRig != null ? cameraRig.LoadedAbiVersion : 0u;
         public uint SceneDiscoveryAbiVersion => sceneDiscovery != null ? sceneDiscovery.LoadedAbiVersion : 0u;
+        public uint DepthTextureAbiVersion => depthTexture != null ? depthTexture.LoadedAbiVersion : 0u;
         public bool IsDisposed { get { lock (orchestratorLock) return disposed; } }
         public bool IsDisposePending { get { lock (orchestratorLock) return disposePending; } }
         public bool IsDraining { get { lock (orchestratorLock) return draining; } }
@@ -182,7 +202,8 @@ namespace Ugevr.Il2Cpp
                     || stereo.RetainedNativeLibraryOnDispose
                     || (canvasInput != null && canvasInput.RetainedNativeLibraryOnDispose)
                     || (cameraRig != null && cameraRig.RetainedNativeLibraryOnDispose)
-                    || (sceneDiscovery != null && sceneDiscovery.RetainedNativeLibraryOnDispose);
+                    || (sceneDiscovery != null && sceneDiscovery.RetainedNativeLibraryOnDispose)
+                    || (depthTexture != null && depthTexture.RetainedNativeLibraryOnDispose);
             }
         }
 
@@ -190,7 +211,8 @@ namespace Ugevr.Il2Cpp
             string stereoRuntimeDllPath,
             string canvasInputDllPath = null,
             string cameraRigDllPath = null,
-            string sceneDiscoveryDllPath = null)
+            string sceneDiscoveryDllPath = null,
+            string depthTextureDllPath = null)
         {
             if (string.IsNullOrWhiteSpace(stereoRuntimeDllPath))
                 throw new ArgumentException("Stereo runtime DLL path is required.", nameof(stereoRuntimeDllPath));
@@ -199,6 +221,7 @@ namespace Ugevr.Il2Cpp
             Il2CppCanvasInputSessionAdapter createdCanvasInput = null;
             Il2CppCameraRigSessionAdapter createdCameraRig = null;
             Il2CppSceneDiscoveryClient createdSceneDiscovery = null;
+            Il2CppDepthTextureClient createdDepthTexture = null;
             try
             {
                 createdStereo = new Il2CppStereoSessionAdapter(stereoRuntimeDllPath);
@@ -214,9 +237,14 @@ namespace Ugevr.Il2Cpp
                 {
                     createdSceneDiscovery = new Il2CppSceneDiscoveryClient(sceneDiscoveryDllPath);
                 }
+                if (!string.IsNullOrWhiteSpace(depthTextureDllPath))
+                {
+                    createdDepthTexture = new Il2CppDepthTextureClient(depthTextureDllPath);
+                }
             }
             catch
             {
+                createdDepthTexture?.Dispose();
                 createdSceneDiscovery?.Dispose();
                 createdCameraRig?.Dispose();
                 createdCanvasInput?.Dispose();
@@ -228,6 +256,7 @@ namespace Ugevr.Il2Cpp
             canvasInput = createdCanvasInput;
             cameraRig = createdCameraRig;
             sceneDiscovery = createdSceneDiscovery;
+            depthTexture = createdDepthTexture;
             ownsAdapters = true;
         }
 
@@ -236,12 +265,14 @@ namespace Ugevr.Il2Cpp
             Il2CppCanvasInputSessionAdapter canvasInputAdapter = null,
             Il2CppCameraRigSessionAdapter cameraRigAdapter = null,
             bool ownsAdapters = true,
-            Il2CppSceneDiscoveryClient sceneDiscoveryClient = null)
+            Il2CppSceneDiscoveryClient sceneDiscoveryClient = null,
+            Il2CppDepthTextureClient depthTextureClient = null)
         {
             stereo = stereoAdapter ?? throw new ArgumentNullException(nameof(stereoAdapter));
             canvasInput = canvasInputAdapter;
             cameraRig = cameraRigAdapter;
             sceneDiscovery = sceneDiscoveryClient;
+            depthTexture = depthTextureClient;
             this.ownsAdapters = ownsAdapters;
         }
 
@@ -310,9 +341,26 @@ namespace Ugevr.Il2Cpp
             }
         }
 
+        static Il2CppVrSessionStatus MapDepthStatus(UgevrIl2CppDepthStatus status)
+        {
+            switch (status)
+            {
+                case UgevrIl2CppDepthStatus.Ok: return Il2CppVrSessionStatus.Ok;
+                case UgevrIl2CppDepthStatus.NotInitialized: return Il2CppVrSessionStatus.NotInitialized;
+                case UgevrIl2CppDepthStatus.AlreadyInitialized: return Il2CppVrSessionStatus.AlreadyInitialized;
+                case UgevrIl2CppDepthStatus.WrongThread: return Il2CppVrSessionStatus.WrongThread;
+                case UgevrIl2CppDepthStatus.InvalidArgument: return Il2CppVrSessionStatus.InvalidArgument;
+                case UgevrIl2CppDepthStatus.InvalidValue: return Il2CppVrSessionStatus.InvalidValue;
+                case UgevrIl2CppDepthStatus.ShuttingDown: return Il2CppVrSessionStatus.ShuttingDown;
+                case UgevrIl2CppDepthStatus.Busy: return Il2CppVrSessionStatus.Busy;
+                default: return Il2CppVrSessionStatus.SubsystemFailed;
+            }
+        }
+
         void DisposeOwnedAdapters()
         {
             if (!ownsAdapters) return;
+            depthTexture?.Dispose();
             sceneDiscovery?.Dispose();
             cameraRig?.Dispose();
             canvasInput?.Dispose();
@@ -325,7 +373,7 @@ namespace Ugevr.Il2Cpp
             out Il2CppVrSessionOrchestrator previousOrchestrator,
             out Il2CppVrSessionStatus rejectStatus)
         {
-            // requiredSubsystem: 0 = coordinator, 1 = stereo, 2 = canvasInput, 3 = cameraRig, 4 = sceneDiscovery
+            // requiredSubsystem: 0 = coordinator, 1 = stereo, 2 = canvasInput, 3 = cameraRig, 4 = sceneDiscovery, 5 = depthTexture
             previousOrchestrator = currentCallOrchestrator;
             if (ReferenceEquals(currentCallOrchestrator, this))
             {
@@ -344,6 +392,11 @@ namespace Ugevr.Il2Cpp
                 return false;
             }
             if (requiredSubsystem == 4 && sceneDiscovery == null)
+            {
+                rejectStatus = Il2CppVrSessionStatus.SubsystemUnavailable;
+                return false;
+            }
+            if (requiredSubsystem == 5 && depthTexture == null)
             {
                 rejectStatus = Il2CppVrSessionStatus.SubsystemUnavailable;
                 return false;
@@ -392,6 +445,11 @@ namespace Ugevr.Il2Cpp
                     rejectStatus = Il2CppVrSessionStatus.NotInitialized;
                     return false;
                 }
+                if (requiredSubsystem == 5 && !depthTextureActive)
+                {
+                    rejectStatus = Il2CppVrSessionStatus.NotInitialized;
+                    return false;
+                }
                 inCall = true;
             }
 
@@ -418,6 +476,7 @@ namespace Ugevr.Il2Cpp
             result.HasCanvasInput = canvasInput != null;
             result.HasCameraRig = cameraRig != null;
             result.HasSceneDiscovery = sceneDiscovery != null;
+            result.HasDepthTexture = depthTexture != null;
 
             if (request.StereoGameAssemblyModule == IntPtr.Zero)
             {
@@ -464,6 +523,7 @@ namespace Ugevr.Il2Cpp
             bool canvasInputStartedHere = false;
             bool cameraRigStartedHere = false;
             bool sceneDiscoveryStartedHere = false;
+            bool depthTextureStartedHere = false;
             bool allOk = false;
 
             try
@@ -539,6 +599,32 @@ namespace Ugevr.Il2Cpp
                     sceneDiscoveryStartedHere = true;
                 }
 
+                if (depthTexture != null)
+                {
+                    IntPtr depthModule = request.DepthTextureGameAssemblyModule != IntPtr.Zero
+                        ? request.DepthTextureGameAssemblyModule
+                        : request.StereoGameAssemblyModule;
+                    result.DepthTextureStatus = depthTexture.Initialize(
+                        depthModule,
+                        request.DepthTextureAbiOverride,
+                        request.DepthTextureMarshalObject,
+                        request.DepthTextureMarshalUser);
+                    if (result.DepthTextureStatus != UgevrIl2CppDepthStatus.Ok)
+                    {
+                        if (sceneDiscoveryStartedHere && sceneDiscovery.Shutdown() == UgevrIl2CppSceneStatus.Ok)
+                            sceneDiscoveryStartedHere = false;
+                        if (cameraRigStartedHere && cameraRig.Shutdown() == UgevrIl2CppRigStatus.Ok)
+                            cameraRigStartedHere = false;
+                        if (canvasInputStartedHere && canvasInput.Shutdown() == UgevrIl2CppCIStatus.Ok)
+                            canvasInputStartedHere = false;
+                        if (stereoStartedHere && stereo.Shutdown() == UgevrIl2CppAbiStatus.Ok)
+                            stereoStartedHere = false;
+                        result.Status = MapDepthStatus(result.DepthTextureStatus);
+                        return result.Status;
+                    }
+                    depthTextureStartedHere = true;
+                }
+
                 allOk = true;
                 result.Status = Il2CppVrSessionStatus.Ok;
                 return Il2CppVrSessionStatus.Ok;
@@ -557,10 +643,12 @@ namespace Ugevr.Il2Cpp
                         canvasInputActive = (canvasInput != null);
                         cameraRigActive = (cameraRig != null);
                         sceneDiscoveryActive = (sceneDiscovery != null);
+                        depthTextureActive = (depthTexture != null);
                         hasObservedSceneBaseline = false;
                         currentSceneGeneration = 0u;
                     }
-                    else if (stereoStartedHere || canvasInputStartedHere || cameraRigStartedHere || sceneDiscoveryStartedHere)
+                    else if (stereoStartedHere || canvasInputStartedHere || cameraRigStartedHere ||
+                             sceneDiscoveryStartedHere || depthTextureStartedHere)
                     {
                         // Defensive custody preservation if a rollback shutdown did not complete.
                         initialized = true;
@@ -570,6 +658,7 @@ namespace Ugevr.Il2Cpp
                         canvasInputActive = canvasInputStartedHere;
                         cameraRigActive = cameraRigStartedHere;
                         sceneDiscoveryActive = sceneDiscoveryStartedHere;
+                        depthTextureActive = depthTextureStartedHere;
                     }
                     inCall = false;
                     if (disposePending) Monitor.PulseAll(orchestratorLock);
@@ -973,9 +1062,122 @@ namespace Ugevr.Il2Cpp
             }
         }
 
+        // --- Depth & Motion-Vector Texture subsystem (optional, Pillar #1 -> Pillar #3) ---
+
+        public Il2CppVrSessionStatus ReadDepthTextureMode(
+            IntPtr cameraObject,
+            out uint modeFlags,
+            out UgevrIl2CppDepthStatus depthStatus)
+        {
+            if (!TryBeginOwnerCall(true, 5, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                modeFlags = 0u;
+                depthStatus = UgevrIl2CppDepthStatus.Ok;
+                return reject;
+            }
+
+            try
+            {
+                depthStatus = depthTexture.ReadDepthTextureMode(cameraObject, out modeFlags);
+                return MapDepthStatus(depthStatus);
+            }
+            finally
+            {
+                EndOwnerCall(prev);
+            }
+        }
+
+        public Il2CppVrSessionStatus ConfigureDepthTextureMode(
+            IntPtr cameraObject,
+            UgevrIl2CppDepthModeFlags modeFlags,
+            bool replaceExisting,
+            out UgevrIl2CppDepthStatus depthStatus)
+        {
+            depthStatus = UgevrIl2CppDepthStatus.Ok;
+            if (!TryBeginOwnerCall(false, 5, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+                return reject;
+
+            try
+            {
+                depthStatus = depthTexture.ConfigureDepthTextureMode(cameraObject, modeFlags, replaceExisting);
+                return MapDepthStatus(depthStatus);
+            }
+            finally
+            {
+                EndOwnerCall(prev);
+            }
+        }
+
+        public Il2CppVrSessionStatus QueryGlobalDepthTextures(
+            out UgevrIl2CppDepthGlobalSnapshotNative snapshot,
+            out UgevrIl2CppDepthStatus depthStatus)
+        {
+            if (!TryBeginOwnerCall(false, 5, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                snapshot = default;
+                depthStatus = UgevrIl2CppDepthStatus.Ok;
+                return reject;
+            }
+
+            try
+            {
+                depthStatus = depthTexture.QueryGlobalTextures(out snapshot);
+                return MapDepthStatus(depthStatus);
+            }
+            finally
+            {
+                EndOwnerCall(prev);
+            }
+        }
+
+        public Il2CppVrSessionStatus RestoreDepthCamera(
+            IntPtr cameraObject,
+            out UgevrIl2CppDepthStatus depthStatus)
+        {
+            depthStatus = UgevrIl2CppDepthStatus.Ok;
+            if (!TryBeginOwnerCall(true, 5, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+                return reject;
+
+            try
+            {
+                depthStatus = depthTexture.RestoreCamera(cameraObject);
+                return MapDepthStatus(depthStatus);
+            }
+            finally
+            {
+                EndOwnerCall(prev);
+            }
+        }
+
+        public Il2CppVrSessionStatus RestoreAllDepthCameras(
+            out UgevrIl2CppDepthRestoreSummaryNative summary,
+            out UgevrIl2CppDepthStatus depthStatus)
+        {
+            if (!TryBeginOwnerCall(true, 5, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                summary = default;
+                depthStatus = UgevrIl2CppDepthStatus.Ok;
+                return reject;
+            }
+
+            try
+            {
+                depthStatus = depthTexture.RestoreAllCameras(out summary);
+                return MapDepthStatus(depthStatus);
+            }
+            finally
+            {
+                EndOwnerCall(prev);
+            }
+        }
+
         // --- Coordinated Scene Discovery, Transition & Shutdown ---
 
-        bool ExecuteSceneTransitionCore(bool runCanvas, bool runRig, out Il2CppVrSceneTransitionResult result)
+        bool ExecuteSceneTransitionCore(
+            bool runCanvas,
+            bool runRig,
+            bool runDepth,
+            out Il2CppVrSceneTransitionResult result)
         {
             result = default;
             bool anyFailed = false;
@@ -999,25 +1201,37 @@ namespace Ugevr.Il2Cpp
                 }
             }
 
+            if (runDepth)
+            {
+                result.DepthTextureAttempted = true;
+                result.DepthTextureStatus = depthTexture.RestoreAllCameras(out result.DepthRestoreSummary);
+                if (result.DepthTextureStatus != UgevrIl2CppDepthStatus.Ok)
+                {
+                    anyFailed = true;
+                }
+            }
+
             result.Status = anyFailed ? Il2CppVrSessionStatus.PartialFailure : Il2CppVrSessionStatus.Ok;
             return anyFailed;
         }
 
         // Polls optional Il2CppSceneDiscoveryClient and, whenever a scene transition is detected
         // (Changed != 0 or SceneGeneration advanced after baseline observation), automatically
-        // drives non-short-circuiting canvas/input and camera-rig restoration without dropping
-        // custody on partial failure. Returns SubsystemUnavailable with 0 allocs when absent.
+        // drives non-short-circuiting canvas/input, camera-rig, and depth-camera restoration
+        // without dropping custody on partial failure. Returns SubsystemUnavailable with 0 allocs when absent.
         bool TryBeginScenePollCall(
             out Il2CppVrSessionOrchestrator previousOrchestrator,
             out Il2CppVrSessionStatus rejectStatus,
             out bool runCanvas,
             out bool runRig,
+            out bool runDepth,
             out bool hadBaseline,
             out uint prevGeneration)
         {
             previousOrchestrator = currentCallOrchestrator;
             runCanvas = false;
             runRig = false;
+            runDepth = false;
             hadBaseline = false;
             prevGeneration = 0u;
             if (ReferenceEquals(currentCallOrchestrator, this))
@@ -1062,6 +1276,7 @@ namespace Ugevr.Il2Cpp
                 inCall = true;
                 runCanvas = (canvasInput != null) && canvasInputActive;
                 runRig = (cameraRig != null) && cameraRigActive;
+                runDepth = (depthTexture != null) && depthTextureActive;
                 hadBaseline = hasObservedSceneBaseline;
                 prevGeneration = currentSceneGeneration;
             }
@@ -1080,6 +1295,7 @@ namespace Ugevr.Il2Cpp
                     out Il2CppVrSessionStatus reject,
                     out bool runCanvas,
                     out bool runRig,
+                    out bool runDepth,
                     out bool hadBaseline,
                     out uint prevGeneration))
             {
@@ -1123,7 +1339,7 @@ namespace Ugevr.Il2Cpp
                 {
                     triggered = true;
                     result.TransitionTriggered = true;
-                    transitionFailed = ExecuteSceneTransitionCore(runCanvas, runRig, out result.TransitionResult);
+                    transitionFailed = ExecuteSceneTransitionCore(runCanvas, runRig, runDepth, out result.TransitionResult);
                     result.Status = transitionFailed ? Il2CppVrSessionStatus.PartialFailure : Il2CppVrSessionStatus.Ok;
                     return result.Status;
                 }
@@ -1154,9 +1370,9 @@ namespace Ugevr.Il2Cpp
             }
         }
 
-        // Transactionally restores adapted canvases and tracked rig mounts across a Unity scene
-        // transition. Always attempts every configured active subsystem so a failure in one does
-        // not prevent restoring the other, while preserving custody for retry on any failure.
+        // Transactionally restores adapted canvases, tracked rig mounts, and tracked depth cameras
+        // across a Unity scene transition. Always attempts every configured active subsystem so a
+        // failure in one does not prevent restoring the others, while preserving custody for retry.
         public Il2CppVrSessionStatus OnSceneTransition(out Il2CppVrSceneTransitionResult result)
         {
             result = default;
@@ -1168,16 +1384,18 @@ namespace Ugevr.Il2Cpp
 
             bool runCanvas;
             bool runRig;
+            bool runDepth;
             lock (orchestratorLock)
             {
                 runCanvas = (canvasInput != null) && canvasInputActive;
                 runRig = (cameraRig != null) && cameraRigActive;
+                runDepth = (depthTexture != null) && depthTextureActive;
             }
 
             bool anyFailed = false;
             try
             {
-                anyFailed = ExecuteSceneTransitionCore(runCanvas, runRig, out result);
+                anyFailed = ExecuteSceneTransitionCore(runCanvas, runRig, runDepth, out result);
                 return result.Status;
             }
             finally
@@ -1199,6 +1417,7 @@ namespace Ugevr.Il2Cpp
             result.HasCanvasInput = canvasInput != null;
             result.HasCameraRig = cameraRig != null;
             result.HasSceneDiscovery = sceneDiscovery != null;
+            result.HasDepthTexture = depthTexture != null;
 
             if (ReferenceEquals(currentCallOrchestrator, this))
             {
@@ -1212,6 +1431,7 @@ namespace Ugevr.Il2Cpp
             bool shutCanvas;
             bool shutRig;
             bool shutScene;
+            bool shutDepth;
             bool finalizeUninitDispose = false;
 
             lock (orchestratorLock)
@@ -1235,6 +1455,7 @@ namespace Ugevr.Il2Cpp
                     shutCanvas = false;
                     shutRig = false;
                     shutScene = false;
+                    shutDepth = false;
                 }
                 else
                 {
@@ -1254,6 +1475,7 @@ namespace Ugevr.Il2Cpp
                     shutCanvas = (canvasInput != null) && canvasInputActive;
                     shutRig = (cameraRig != null) && cameraRigActive;
                     shutScene = (sceneDiscovery != null) && sceneDiscoveryActive;
+                    shutDepth = (depthTexture != null) && depthTextureActive;
                 }
             }
 
@@ -1262,7 +1484,7 @@ namespace Ugevr.Il2Cpp
                 DisposeOwnedAdapters();
                 return Il2CppVrSessionStatus.Ok;
             }
-            if (!shutStereo && !shutCanvas && !shutRig && !shutScene)
+            if (!shutStereo && !shutCanvas && !shutRig && !shutScene && !shutDepth)
             {
                 return Il2CppVrSessionStatus.Ok;
             }
@@ -1272,6 +1494,7 @@ namespace Ugevr.Il2Cpp
             bool canvasOk = !shutCanvas;
             bool rigOk = !shutRig;
             bool sceneOk = !shutScene;
+            bool depthOk = !shutDepth;
             bool finalizeOwnedDispose = false;
 
             try
@@ -1282,6 +1505,12 @@ namespace Ugevr.Il2Cpp
                 {
                     result.SceneDiscoveryStatus = sceneDiscovery.Shutdown();
                     sceneOk = (result.SceneDiscoveryStatus == UgevrIl2CppSceneStatus.Ok);
+                }
+
+                if (shutDepth)
+                {
+                    result.DepthTextureStatus = depthTexture.Shutdown();
+                    depthOk = (result.DepthTextureStatus == UgevrIl2CppDepthStatus.Ok);
                 }
 
                 if (shutCanvas)
@@ -1302,7 +1531,7 @@ namespace Ugevr.Il2Cpp
                     stereoOk = (result.StereoStatus == UgevrIl2CppAbiStatus.Ok);
                 }
 
-                bool allDone = stereoOk && canvasOk && rigOk && sceneOk;
+                bool allDone = stereoOk && canvasOk && rigOk && sceneOk && depthOk;
                 result.AllSubsystemsShutdown = allDone;
                 result.Status = allDone ? Il2CppVrSessionStatus.Ok : Il2CppVrSessionStatus.PartialFailure;
                 return result.Status;
@@ -1317,8 +1546,10 @@ namespace Ugevr.Il2Cpp
                     if (shutCanvas && canvasOk) canvasInputActive = false;
                     if (shutRig && rigOk) cameraRigActive = false;
                     if (shutScene && sceneOk) sceneDiscoveryActive = false;
+                    if (shutDepth && depthOk) depthTextureActive = false;
 
-                    bool allDone = !stereoActive && !canvasInputActive && !cameraRigActive && !sceneDiscoveryActive;
+                    bool allDone = !stereoActive && !canvasInputActive && !cameraRigActive &&
+                                   !sceneDiscoveryActive && !depthTextureActive;
                     if (allDone)
                     {
                         initialized = false;
@@ -1364,10 +1595,12 @@ namespace Ugevr.Il2Cpp
                 diagnostics.HasCanvasInput = (canvasInput != null);
                 diagnostics.HasCameraRig = (cameraRig != null);
                 diagnostics.HasSceneDiscovery = (sceneDiscovery != null);
+                diagnostics.HasDepthTexture = (depthTexture != null);
                 diagnostics.StereoActive = stereoActive;
                 diagnostics.CanvasInputActive = canvasInputActive;
                 diagnostics.CameraRigActive = cameraRigActive;
                 diagnostics.SceneDiscoveryActive = sceneDiscoveryActive;
+                diagnostics.DepthTextureActive = depthTextureActive;
                 diagnostics.CurrentSceneGeneration = currentSceneGeneration;
                 diagnostics.ScenePolls = scenePolls;
                 diagnostics.AutoSceneTransitions = autoSceneTransitions;
@@ -1385,7 +1618,8 @@ namespace Ugevr.Il2Cpp
                 || stereo.RetainedNativeLibraryOnDispose
                 || (canvasInput != null && canvasInput.RetainedNativeLibraryOnDispose)
                 || (cameraRig != null && cameraRig.RetainedNativeLibraryOnDispose)
-                || (sceneDiscovery != null && sceneDiscovery.RetainedNativeLibraryOnDispose);
+                || (sceneDiscovery != null && sceneDiscovery.RetainedNativeLibraryOnDispose)
+                || (depthTexture != null && depthTexture.RetainedNativeLibraryOnDispose);
 
             if (!isDisposedSnapshot)
             {
@@ -1422,14 +1656,28 @@ namespace Ugevr.Il2Cpp
                     }
                 }
 
-                if (sceneDiscovery != null &&
-                    sceneDiscovery.ReadDiagnostics(out diagnostics.SceneDiscoveryDiagnostics) == UgevrIl2CppSceneStatus.Ok)
+                if (sceneDiscovery != null)
                 {
-                    diagnostics.HasSceneDiscoveryDiagnostics = true;
+                    if (sceneDiscovery.ReadDiagnostics(out diagnostics.SceneDiscoveryDiagnostics) == UgevrIl2CppSceneStatus.Ok)
+                    {
+                        diagnostics.HasSceneDiscoveryDiagnostics = true;
+                    }
+                    else
+                    {
+                        diagnostics.SceneDiscoveryDiagnostics = default;
+                    }
                 }
-                else
+
+                if (depthTexture != null)
                 {
-                    diagnostics.SceneDiscoveryDiagnostics = default;
+                    if (depthTexture.ReadDiagnostics(out diagnostics.DepthTextureDiagnostics) == UgevrIl2CppDepthStatus.Ok)
+                    {
+                        diagnostics.HasDepthTextureDiagnostics = true;
+                    }
+                    else
+                    {
+                        diagnostics.DepthTextureDiagnostics = default;
+                    }
                 }
             }
 
