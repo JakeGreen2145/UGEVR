@@ -319,6 +319,36 @@ int RunAbiSuite(const char* dllName, Il2CppCanvasAbiMode expectedAbi) {
             suiteRc = 68; goto cleanup;
         }
 
+        // --- 6d. Rejected restore during Reset() / re-Initialize() fails closed and preserves retry state ---
+        mock.resetState(0u);
+        if (canvasDisc.ConvertOverlayToCamera(menuCanvas, uiCam1, 4.0f) != Il2CppCanvasStatus::Ok) {
+            suiteRc = 69; goto cleanup;
+        }
+        mock.setFlags(kRejectRestoreRenderMode);
+        if (canvasDisc.Reset() != Il2CppCanvasStatus::MutationVerificationFailed ||
+            !canvasDisc.IsInitialized() || canvasDisc.AdaptedCanvasCount() != 1u) {
+            suiteRc = 70; goto cleanup;
+        }
+        if (canvasDisc.Initialize(api, is6000 ? mock.marshalNative : nullptr, nullptr) !=
+            Il2CppCanvasStatus::MutationVerificationFailed ||
+            !canvasDisc.IsInitialized() || canvasDisc.AdaptedCanvasCount() != 1u) {
+            suiteRc = 71; goto cleanup;
+        }
+        // Clearing rejection lets a retry Reset() restore the canvas and tear down cleanly!
+        mock.setFlags(0u);
+        if (canvasDisc.Reset() != Il2CppCanvasStatus::Ok ||
+            canvasDisc.IsInitialized() || canvasDisc.AdaptedCanvasCount() != 0u || mock.activeGcHandles() != 0u) {
+            suiteRc = 72; goto cleanup;
+        }
+        if (canvasDisc.Initialize(api, is6000 ? mock.marshalNative : nullptr, nullptr) != Il2CppCanvasStatus::Ok) {
+            suiteRc = 73; goto cleanup;
+        }
+        if (canvasDisc.Inspect(menuCanvas, &info) != Il2CppCanvasStatus::Ok ||
+            info.renderMode != Il2CppCanvasRenderMode::ScreenSpaceOverlay ||
+            info.worldCameraManaged != origCam || std::fabs(info.planeDistance - 50.0f) > 1e-4f) {
+            suiteRc = 74; goto cleanup;
+        }
+
         // --- 7. Unity 6000 without marshal callback rejects pre-existing non-null worldCamera fail-closed ---
         if (is6000) {
             mock.resetState(0u);

@@ -117,14 +117,29 @@ void Il2CppCanvasDiscovery::FreeEntryGcHandles(AdaptedCanvasEntry& entry) noexce
     entry.originalWorldCameraGcHandle = 0u;
 }
 
-void Il2CppCanvasDiscovery::Reset() noexcept {
-    if (initialized_) {
-        (void)RestoreAll(nullptr);
-    }
+Il2CppCanvasDiscovery::~Il2CppCanvasDiscovery() noexcept {
+    (void)Reset();
     for (size_t i = 0u; i < kMaxAdaptedCanvases; ++i) {
         if (adapted_[i].occupied) {
             FreeEntryGcHandles(adapted_[i]);
             adapted_[i] = {};
+        }
+    }
+}
+
+Il2CppCanvasStatus Il2CppCanvasDiscovery::Reset() noexcept {
+    if (initialized_) {
+        const Il2CppCanvasStatus restoreSt = RestoreAll(nullptr);
+        if (restoreSt != Il2CppCanvasStatus::Ok) {
+            // Preserve initialized state, icalls, and un-restored entries so caller can retry safely.
+            return restoreSt;
+        }
+    } else {
+        for (size_t i = 0u; i < kMaxAdaptedCanvases; ++i) {
+            if (adapted_[i].occupied) {
+                FreeEntryGcHandles(adapted_[i]);
+                adapted_[i] = {};
+            }
         }
     }
 
@@ -144,13 +159,17 @@ void Il2CppCanvasDiscovery::Reset() noexcept {
     getIsRootCanvas_ = nullptr;
     getIsActiveAndEnabled_ = nullptr;
     getObjectName_ = nullptr;
+    return Il2CppCanvasStatus::Ok;
 }
 
 Il2CppCanvasStatus Il2CppCanvasDiscovery::Initialize(
     Il2CppRuntimeApi& runtimeApi,
     Il2CppCanvasMarshalObjectFn marshalNativeObject,
     void* marshalUser) noexcept {
-    Reset();
+    const Il2CppCanvasStatus resetSt = Reset();
+    if (resetSt != Il2CppCanvasStatus::Ok) {
+        return resetSt;
+    }
 
     if (!runtimeApi.IsInitialized() || !runtimeApi.Module()) {
         return Il2CppCanvasStatus::NotInitialized;

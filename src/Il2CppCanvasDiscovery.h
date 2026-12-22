@@ -104,21 +104,24 @@ public:
     static constexpr size_t kMaxAdaptedCanvases = 64u;
 
     Il2CppCanvasDiscovery() = default;
-    ~Il2CppCanvasDiscovery() noexcept { Reset(); }
+    ~Il2CppCanvasDiscovery() noexcept;
     Il2CppCanvasDiscovery(const Il2CppCanvasDiscovery&) = delete;
     Il2CppCanvasDiscovery& operator=(const Il2CppCanvasDiscovery&) = delete;
 
     // Initializes against an already-initialized Il2CppRuntimeApi.
     // On Unity 6000 _Injected builds, pass `marshalNativeObject` when canvases may have
     // a pre-existing non-null worldCamera that needs SEH liveness revalidation on restore.
-    // Fails closed with MissingExport if all Canvas icalls are stripped, retaining Diagnostics().
+    // Fails closed if existing adapted canvases cannot be restored during Reset(), or with
+    // MissingExport if all Canvas icalls are stripped (retaining Diagnostics()).
     Il2CppCanvasStatus Initialize(
         Il2CppRuntimeApi& runtimeApi,
         Il2CppCanvasMarshalObjectFn marshalNativeObject = nullptr,
         void* marshalUser = nullptr) noexcept;
 
     // Restores all currently adapted canvases and clears resolved runtime state.
-    void Reset() noexcept;
+    // Fails closed without clearing initialized state, icalls, or un-restored entries if
+    // RestoreAll() fails, so callers can retry restoration safely.
+    Il2CppCanvasStatus Reset() noexcept;
 
     bool IsInitialized() const noexcept { return initialized_; }
     Il2CppCanvasAbiMode AbiMode() const noexcept { return diagnostics_.abiMode; }
