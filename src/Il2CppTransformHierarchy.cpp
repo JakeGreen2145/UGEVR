@@ -1,10 +1,8 @@
 #include "Il2CppTransformHierarchy.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstring>
-#include <deque>
 #include <unordered_set>
 #include <vector>
 
@@ -19,18 +17,12 @@ FnPtr ResolveIcall(void* (*resolver)(const char*), const char* primary, const ch
     return reinterpret_cast<FnPtr>(fn);
 }
 
-bool NamesEqual(const std::string& a, const char* b, size_t bLen, bool caseInsensitive) noexcept {
-    if (a.size() != bLen) return false;
-    if (!caseInsensitive) {
-        return std::memcmp(a.data(), b, bLen) == 0;
-    }
-    for (size_t i = 0u; i < bLen; ++i) {
-        if (std::tolower(static_cast<unsigned char>(a[i])) !=
-            std::tolower(static_cast<unsigned char>(b[i]))) {
-            return false;
-        }
-    }
-    return true;
+inline char ToLowerAscii(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c | 0x20) : c;
+}
+
+inline char WideCharToAscii(wchar_t ch) noexcept {
+    return (ch >= 32 && ch <= 126) ? static_cast<char>(ch) : '?';
 }
 
 bool SafeCheckSubclass(
@@ -61,15 +53,6 @@ bool SafeCheckSubclass(
                     : EXCEPTION_CONTINUE_SEARCH) {
         return false;
     }
-}
-
-std::string WideToAscii(const std::wstring& wide) {
-    std::string out;
-    out.reserve(wide.size());
-    for (wchar_t ch : wide) {
-        out.push_back((ch >= 32 && ch <= 126) ? static_cast<char>(ch) : '?');
-    }
-    return out;
 }
 
 } // namespace
@@ -289,6 +272,108 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::GetChild(
     return WrapReturnedTransform(rawChild, outChild);
 }
 
+void* Il2CppTransformHierarchy::CallTargetForValidated(const Il2CppTransformHandle& handle) const noexcept {
+    return (abiMode_ == Il2CppHierarchyAbiMode::Marshalled6000)
+        ? handle.nativePtr
+        : static_cast<void*>(handle.managedObject);
+}
+
+Il2CppRuntimeStatus Il2CppTransformHierarchy::ReadNameDirect(
+    void* callTarget,
+    std::string* outName) const noexcept {
+    outName->clear();
+    if (!getObjectName_ || !HasCapability(api_->Capabilities(), Il2CppRuntimeCapabilities::Strings)) {
+        return Il2CppRuntimeStatus::MissingExport;
+    }
+
+    Il2CppString* nameStr = getObjectName_(callTarget);
+    if (!nameStr) return Il2CppRuntimeStatus::Ok;
+
+    const auto& exports = api_->Exports();
+    const int32_t len = exports.string_length(nameStr);
+    if (len < 0) return Il2CppRuntimeStatus::InvalidArgument;
+    if (len == 0) return Il2CppRuntimeStatus::Ok;
+
+    const wchar_t* chars = exports.string_chars(nameStr);
+    if (!chars) return Il2CppRuntimeStatus::InvalidArgument;
+
+    try {
+        const size_t n = static_cast<size_t>(len);
+        outName->resize(n);
+        char* dst = outName->data();
+        for (size_t i = 0u; i < n; ++i) {
+            dst[i] = WideCharToAscii(chars[i]);
+        }
+        return Il2CppRuntimeStatus::Ok;
+    } catch (...) {
+        outName->clear();
+        return Il2CppRuntimeStatus::BufferTooSmall;
+    }
+}
+
+void Il2CppTransformHierarchy::ReadAsciiNameFixed(
+    void* callTarget,
+    char* outBuf,
+    size_t outCap) const noexcept {
+    if (!outBuf || outCap == 0u) return;
+    outBuf[0] = '\0';
+    if (!getObjectName_ || !HasCapability(api_->Capabilities(), Il2CppRuntimeCapabilities::Strings)) {
+        return;
+    }
+
+    Il2CppString* nameStr = getObjectName_(callTarget);
+    if (!nameStr) return;
+
+    const auto& exports = api_->Exports();
+    const int32_t len = exports.string_length(nameStr);
+    if (len <= 0) return;
+
+    const wchar_t* chars = exports.string_chars(nameStr);
+    if (!chars) return;
+
+    const size_t n = std::min<size_t>(static_cast<size_t>(len), outCap - 1u);
+    for (size_t i = 0u; i < n; ++i) {
+        outBuf[i] = WideCharToAscii(chars[i]);
+    }
+    outBuf[n] = '\0';
+}
+
+bool Il2CppTransformHierarchy::MatchesAsciiNameDirect(
+    void* callTarget,
+    const char* target,
+    size_t targetLen,
+    bool caseInsensitive) const noexcept {
+    if (!getObjectName_ || !HasCapability(api_->Capabilities(), Il2CppRuntimeCapabilities::Strings)) {
+        return false;
+    }
+
+    Il2CppString* nameStr = getObjectName_(callTarget);
+    if (!nameStr) return targetLen == 0u;
+
+    const auto& exports = api_->Exports();
+    const int32_t len = exports.string_length(nameStr);
+    if (len < 0 || static_cast<size_t>(len) != targetLen) {
+        return false;
+    }
+    if (targetLen == 0u) return true;
+
+    const wchar_t* chars = exports.string_chars(nameStr);
+    if (!chars) return false;
+
+    if (!caseInsensitive) {
+        for (size_t i = 0u; i < targetLen; ++i) {
+            if (WideCharToAscii(chars[i]) != target[i]) return false;
+        }
+        return true;
+    }
+    for (size_t i = 0u; i < targetLen; ++i) {
+        if (ToLowerAscii(WideCharToAscii(chars[i])) != ToLowerAscii(target[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 Il2CppRuntimeStatus Il2CppTransformHierarchy::ReadName(
     const Il2CppTransformHandle& transform,
     std::string* outName) const noexcept {
@@ -303,18 +388,7 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::ReadName(
     const Il2CppRuntimeStatus targetStatus = ValidateAndResolveTarget(transform, &callTarget);
     if (targetStatus != Il2CppRuntimeStatus::Ok) return targetStatus;
 
-    Il2CppString* nameStr = getObjectName_(callTarget);
-    if (!nameStr) return Il2CppRuntimeStatus::Ok;
-
-    try {
-        std::wstring wide;
-        const Il2CppRuntimeStatus strStatus = api_->ReadStringUtf16(nameStr, &wide);
-        if (strStatus != Il2CppRuntimeStatus::Ok) return strStatus;
-        *outName = WideToAscii(wide);
-        return Il2CppRuntimeStatus::Ok;
-    } catch (...) {
-        return Il2CppRuntimeStatus::BufferTooSmall;
-    }
+    return ReadNameDirect(callTarget, outName);
 }
 
 Il2CppRuntimeStatus Il2CppTransformHierarchy::BuildCanonicalPath(
@@ -327,8 +401,11 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::BuildCanonicalPath(
 
     try {
         std::vector<std::string> segments;
+        segments.reserve(8u);
         std::vector<void*> visitedKeys;
+        visitedKeys.reserve(8u);
         Il2CppTransformHandle current = transform;
+        size_t totalLen = 0u;
 
         for (uint32_t depth = 0u; depth < kMaxHierarchyDepth; ++depth) {
             void* callTarget = nullptr;
@@ -342,12 +419,13 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::BuildCanonicalPath(
             visitedKeys.push_back(identityKey);
 
             std::string segName;
-            const Il2CppRuntimeStatus nameStatus = ReadName(current, &segName);
+            const Il2CppRuntimeStatus nameStatus = ReadNameDirect(callTarget, &segName);
             if (nameStatus != Il2CppRuntimeStatus::Ok) return nameStatus;
+            totalLen += segName.size();
             segments.push_back(std::move(segName));
 
             Il2CppTransformHandle parent{};
-            const Il2CppRuntimeStatus parentStatus = GetParent(current, &parent);
+            const Il2CppRuntimeStatus parentStatus = WrapReturnedTransform(getParent_(callTarget), &parent);
             if (parentStatus != Il2CppRuntimeStatus::Ok) return parentStatus;
             if (parent.IsEmpty()) break;
             current = parent;
@@ -357,9 +435,12 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::BuildCanonicalPath(
             }
         }
 
-        for (auto it = segments.rbegin(); it != segments.rend(); ++it) {
-            if (!outPath->empty()) outPath->push_back('/');
-            outPath->append(*it);
+        if (!segments.empty()) {
+            outPath->reserve(totalLen + segments.size() - 1u);
+            for (auto it = segments.rbegin(); it != segments.rend(); ++it) {
+                if (!outPath->empty()) outPath->push_back('/');
+                outPath->append(*it);
+            }
         }
         return Il2CppRuntimeStatus::Ok;
     } catch (...) {
@@ -379,61 +460,60 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::FindChildByRelativePath(
     if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
     if (!getChildCount_ || !getChild_ || !getObjectName_) return Il2CppRuntimeStatus::MissingExport;
 
-    void* rootTarget = nullptr;
-    const Il2CppRuntimeStatus rootStatus = ValidateAndResolveTarget(root, &rootTarget);
+    void* currentTarget = nullptr;
+    const Il2CppRuntimeStatus rootStatus = ValidateAndResolveTarget(root, &currentTarget);
     if (rootStatus != Il2CppRuntimeStatus::Ok) return rootStatus;
 
-    try {
-        Il2CppTransformHandle current = root;
-        const char* p = relativePath;
-        bool matchedAnySegment = false;
+    Il2CppTransformHandle current = root;
+    const char* p = relativePath;
+    bool matchedAnySegment = false;
 
-        while (*p != '\0') {
-            while (*p == '/') ++p;
-            if (*p == '\0') break;
-            const char* segStart = p;
-            while (*p != '\0' && *p != '/') ++p;
-            const size_t segLen = static_cast<size_t>(p - segStart);
-            if (segLen == 2u && segStart[0] == '.' && segStart[1] == '.') {
-                return Il2CppRuntimeStatus::InvalidArgument;
-            }
-            if (segLen == 1u && segStart[0] == '.') {
-                continue;
-            }
-
-            int32_t count = 0;
-            const Il2CppRuntimeStatus countStatus = GetChildCount(current, &count);
-            if (countStatus != Il2CppRuntimeStatus::Ok) return countStatus;
-            const int32_t boundedCount = std::min<int32_t>(count, kMaxChildrenPerNode);
-
-            bool found = false;
-            Il2CppTransformHandle next{};
-            for (int32_t i = 0; i < boundedCount; ++i) {
-                Il2CppTransformHandle child{};
-                if (GetChild(current, i, &child) != Il2CppRuntimeStatus::Ok) continue;
-                std::string childName;
-                if (ReadName(child, &childName) != Il2CppRuntimeStatus::Ok) continue;
-                if (NamesEqual(childName, segStart, segLen, caseInsensitive)) {
-                    next = child;
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
-                return Il2CppRuntimeStatus::NotFound;
-            }
-            current = next;
-            matchedAnySegment = true;
-        }
-
-        if (!matchedAnySegment) {
+    while (*p != '\0') {
+        while (*p == '/') ++p;
+        if (*p == '\0') break;
+        const char* segStart = p;
+        while (*p != '\0' && *p != '/') ++p;
+        const size_t segLen = static_cast<size_t>(p - segStart);
+        if (segLen == 2u && segStart[0] == '.' && segStart[1] == '.') {
             return Il2CppRuntimeStatus::InvalidArgument;
         }
-        *outMatch = current;
-        return Il2CppRuntimeStatus::Ok;
-    } catch (...) {
-        return Il2CppRuntimeStatus::BufferTooSmall;
+        if (segLen == 1u && segStart[0] == '.') {
+            continue;
+        }
+
+        const int32_t count = getChildCount_(currentTarget);
+        if (count < 0) return Il2CppRuntimeStatus::InvalidArgument;
+        const int32_t boundedCount = std::min<int32_t>(count, kMaxChildrenPerNode);
+
+        bool found = false;
+        Il2CppTransformHandle next{};
+        void* nextTarget = nullptr;
+        for (int32_t i = 0; i < boundedCount; ++i) {
+            void* rawChild = getChild_(currentTarget, i);
+            if (!rawChild) continue;
+            Il2CppTransformHandle child{};
+            if (WrapReturnedTransform(rawChild, &child) != Il2CppRuntimeStatus::Ok) continue;
+            void* childTarget = CallTargetForValidated(child);
+            if (MatchesAsciiNameDirect(childTarget, segStart, segLen, caseInsensitive)) {
+                next = child;
+                nextTarget = childTarget;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return Il2CppRuntimeStatus::NotFound;
+        }
+        current = next;
+        currentTarget = nextTarget;
+        matchedAnySegment = true;
     }
+
+    if (!matchedAnySegment) {
+        return Il2CppRuntimeStatus::InvalidArgument;
+    }
+    *outMatch = current;
+    return Il2CppRuntimeStatus::Ok;
 }
 
 Il2CppRuntimeStatus Il2CppTransformHierarchy::FindDescendantByName(
@@ -459,8 +539,12 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::FindDescendantByName(
     const size_t targetLen = std::strlen(targetName);
 
     try {
-        std::deque<Il2CppTransformHandle> queue;
+        const size_t initialReserve = std::min<uint32_t>(limit, 64u);
+        std::vector<Il2CppTransformHandle> queue;
+        queue.reserve(initialReserve);
         std::unordered_set<void*> visited;
+        visited.reserve(initialReserve);
+
         queue.push_back(root);
         visited.insert(rootKey);
 
@@ -469,31 +553,35 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::FindDescendantByName(
         uint32_t visitedCount = 0u;
         uint32_t admittedCount = 1u;
         uint32_t childReads = 0u;
-        while (!queue.empty() && visitedCount < limit) {
-            Il2CppTransformHandle node = queue.front();
-            queue.pop_front();
+        size_t head = 0u;
+        while (head < queue.size() && visitedCount < limit) {
+            const Il2CppTransformHandle node = queue[head++];
             ++visitedCount;
 
-            std::string nodeName;
-            if (ReadName(node, &nodeName) == Il2CppRuntimeStatus::Ok &&
-                NamesEqual(nodeName, targetName, targetLen, caseInsensitive)) {
+            void* nodeTarget = nullptr;
+            if (ValidateAndResolveTarget(node, &nodeTarget) != Il2CppRuntimeStatus::Ok) {
+                continue;
+            }
+
+            if (MatchesAsciiNameDirect(nodeTarget, targetName, targetLen, caseInsensitive)) {
                 if (outVisitedCount) *outVisitedCount = visitedCount;
                 *outMatch = node;
                 return Il2CppRuntimeStatus::Ok;
             }
 
             if (admittedCount >= limit || childReads >= limit) continue;
-            int32_t count = 0;
-            if (GetChildCount(node, &count) != Il2CppRuntimeStatus::Ok) continue;
+            const int32_t count = getChildCount_(nodeTarget);
+            if (count <= 0) continue;
             const int32_t boundedCount = std::min<int32_t>(count, kMaxChildrenPerNode);
             for (int32_t i = 0; i < boundedCount; ++i) {
                 if (admittedCount >= limit || childReads >= limit) break;
                 ++childReads;
+                void* rawChild = getChild_(nodeTarget, i);
+                if (!rawChild) continue;
                 Il2CppTransformHandle child{};
-                if (GetChild(node, i, &child) != Il2CppRuntimeStatus::Ok) continue;
-                void* childTarget = nullptr;
-                void* childKey = nullptr;
-                if (ValidateAndResolveTarget(child, &childTarget, &childKey) != Il2CppRuntimeStatus::Ok) continue;
+                if (WrapReturnedTransform(rawChild, &child) != Il2CppRuntimeStatus::Ok) continue;
+                void* childKey = child.nativePtr;
+                if (!childKey) continue;
                 if (visited.insert(childKey).second) {
                     queue.push_back(child);
                     ++admittedCount;
@@ -557,12 +645,7 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::ReadPose(
         }
     }
 
-    std::string name;
-    if (ReadName(transform, &name) == Il2CppRuntimeStatus::Ok) {
-        const size_t n = std::min<size_t>(name.size(), sizeof(outPose->name) - 1u);
-        if (n > 0u) std::memcpy(outPose->name, name.data(), n);
-        outPose->name[n] = '\0';
-    }
+    ReadAsciiNameFixed(callTarget, outPose->name, sizeof(outPose->name));
 
     return Il2CppRuntimeStatus::Ok;
 }
