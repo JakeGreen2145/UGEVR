@@ -143,11 +143,15 @@ void WaitQueueIdle12(ID3D12CommandQueue* queue, ID3D12Fence* fence, uint64_t& va
     Check(evt != nullptr, "CreateEventW");
     const uint64_t target = ++val;
     Check(SUCCEEDED(queue->Signal(fence, target)), "Queue->Signal");
+    DWORD waitResult = WAIT_OBJECT_0;
     if (fence->GetCompletedValue() < target) {
         Check(SUCCEEDED(fence->SetEventOnCompletion(target, evt)), "SetEventOnCompletion");
-        WaitForSingleObject(evt, 5000);
+        waitResult = WaitForSingleObject(evt, 5000);
     }
     CloseHandle(evt);
+    Check(waitResult == WAIT_OBJECT_0, "WaitForSingleObject returned WAIT_OBJECT_0");
+    const uint64_t completed = fence->GetCompletedValue();
+    Check(completed != UINT64_MAX && completed >= target, "Fence completed value reached target");
 }
 
 struct D3D11EyeTargets {
