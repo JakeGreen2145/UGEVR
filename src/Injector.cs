@@ -315,16 +315,28 @@ public partial class Injector : BaseUnityPlugin
 
     void InitializeNativeInputHost()
     {
+        if (nativeInputHost != null && !nativeInputHost.Active)
+            ShutdownNativeInputHost("resume_retry");
         if (nativeInputHost != null || !NativeInputRouteGuard.AllowsOpenVrInput(openXRRequested)) return;
         string configured = Config.Bind("Input", "NativeInputRouting", "disabled",
             "Opt-in universal native VR input fallback routing (disabled|gamepad|kbm|hybrid). Overridden by UGEVR_NATIVE_INPUT_ROUTING. Off by default.").Value;
         var routing = NativeInputRoutingConfig.Resolve(configured);
         if (!routing.Enabled) return;
         var bridge = new NativeInputCoordinatorBridge(true, null);
+        NativeInputHapticsRouter hapticsRouter = null;
+        if (NativeInputHapticsRouter.IsEnvOptInEnabled())
+        {
+            hapticsRouter = NativeInputHapticsWiring.TryCreateOpenVrRouter(
+                true,
+                OpenVR.System,
+                msg => Logger.LogInfo(msg),
+                msg => Logger.LogWarning(msg));
+        }
         nativeInputHost = new NativeInputRuntimeHost(
             routing,
             bridge,
             new OpenVrNativeInputControllerSource(),
+            hapticsRouter,
             msg => Logger.LogInfo(msg),
             msg => Logger.LogWarning(msg));
         nativeInputHost.Start();
@@ -344,8 +356,10 @@ public partial class Injector : BaseUnityPlugin
     {
         if (nativeInputHost != null)
         {
-            nativeInputHost.Shutdown(reason);
-            nativeInputHost = null;
+            NativeInputHapticsWiring.TryShutdownHost(
+                ref nativeInputHost,
+                reason,
+                msg => Logger.LogWarning(msg));
         }
     }
 

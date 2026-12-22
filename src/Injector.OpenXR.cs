@@ -8,6 +8,7 @@ public partial class Injector
 {
     OpenXRBuiltInOwner openXR;
     OpenXrNativeInputControllerSource openXrInputSource;
+    internal IOpenXrHapticsOutput OpenXrHapticsOutput { get; set; }
     OpenXrDepthMotionRuntimeHost openXrDepthHost;
     D3D12FoveatedVrsRuntimeHost openXrVrsHost;
     bool openXRRequested, pumpingXR, stopXR, drainingXR, restartedXR;
@@ -194,6 +195,8 @@ public partial class Injector
 
     void InitializeOpenXrNativeInputHost()
     {
+        if (nativeInputHost != null && !nativeInputHost.Active)
+            ShutdownNativeInputHost("openxr_resume_retry");
         if (nativeInputHost != null) return;
         string configured = Config.Bind("Input", "NativeInputRouting", "disabled",
             "Opt-in universal native VR input fallback routing (disabled|gamepad|kbm|hybrid). Overridden by UGEVR_NATIVE_INPUT_ROUTING. Off by default.").Value;
@@ -201,11 +204,22 @@ public partial class Injector
         if (!routing.Enabled) return;
         bool hasActionRoute = openXR != null && openXR.ActionRoute != null;
         var candidateSource = new OpenXrNativeInputControllerSource();
+        NativeInputHapticsRouter hapticsRouter = null;
+        if (NativeInputHapticsRouter.IsEnvOptInEnabled())
+        {
+            hapticsRouter = NativeInputHapticsWiring.TryCreateOpenXrRouter(
+                true,
+                hasActionRoute,
+                OpenXrHapticsOutput,
+                msg => Logger.LogInfo(msg),
+                msg => Logger.LogWarning(msg));
+        }
         nativeInputHost = OpenXrNativeInputControllerSource.TryStartHost(
             routing,
             hasActionRoute,
             candidateSource,
             null,
+            hapticsRouter,
             msg => Logger.LogInfo(msg),
             msg => Logger.LogWarning(msg));
         openXrInputSource = nativeInputHost != null ? candidateSource : null;

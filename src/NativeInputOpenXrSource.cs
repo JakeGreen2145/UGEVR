@@ -37,6 +37,25 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
+            return TryStartHost(
+                routing,
+                hasOpenXrActionRoute,
+                source,
+                customTransport,
+                null,
+                logInfo,
+                logWarning);
+        }
+
+        public static NativeInputRuntimeHost TryStartHost(
+            NativeInputRoutingConfig routing,
+            bool hasOpenXrActionRoute,
+            OpenXrNativeInputControllerSource source,
+            INativeInputAbiTransport customTransport,
+            NativeInputHapticsRouter optionalHapticsRouter,
+            Action<string> logInfo,
+            Action<string> logWarning)
+        {
             if (!routing.Enabled) return null;
             if (!hasOpenXrActionRoute || source == null)
             {
@@ -48,7 +67,13 @@ namespace Ugevr
                 return null;
             }
             var bridge = new NativeInputCoordinatorBridge(true, customTransport);
-            var host = new NativeInputRuntimeHost(routing, bridge, source, logInfo, logWarning);
+            var host = new NativeInputRuntimeHost(
+                routing,
+                bridge,
+                source,
+                optionalHapticsRouter,
+                logInfo,
+                logWarning);
             if (!host.Start())
             {
                 return null;
