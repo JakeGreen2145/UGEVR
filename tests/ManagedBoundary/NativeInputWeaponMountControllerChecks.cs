@@ -247,6 +247,33 @@ static class NativeInputWeaponMountControllerChecks
             assert(diag.TrackingLossRestores == 1UL,
                 "Dominant-hand loss increments TrackingLossRestores");
 
+            // Setter throw during two-handed Apply() returns false without falling through to a second write.
+            twoHandSnap.RightHand.IsTracked = true;
+            twoHandMount.ReadDiagnostics(out diag);
+            ulong twoHandBeforeThrow = diag.TwoHandedFramesApplied;
+            ulong fallbackBeforeThrow = diag.SingleHandFallbackFramesApplied;
+            int rotWriteCalls = 0;
+            bool throwOnce = true;
+            mountTarget.LocalRotationSetter = q =>
+            {
+                rotWriteCalls++;
+                if (throwOnce)
+                {
+                    throwOnce = false;
+                    throw new InvalidOperationException("two_hand_write_failed");
+                }
+                return q;
+            };
+            assert(!twoHandMount.Apply(mountTarget, ref twoHandSnap) && !twoHandMount.IsMutated &&
+                mountTarget.position.x == 5f && mountTarget.position.y == 6f && mountTarget.position.z == 7f &&
+                rotWriteCalls == 2, // 1 failed write + 1 rollback restore write, zero fallback re-write
+                "Two-handed setter throw returns false, rolls back baseline, and does not attempt fallback write");
+            mountTarget.LocalRotationSetter = null;
+            twoHandMount.ReadDiagnostics(out diag);
+            assert(diag.TwoHandedFramesApplied == twoHandBeforeThrow &&
+                diag.SingleHandFallbackFramesApplied == fallbackBeforeThrow,
+                "Failed two-handed Apply does not increment applied frame counters");
+
             // Re-apply before Dispose() to verify clean teardown.
             twoHandSnap.RightHand.IsTracked = true;
             assert(twoHandMount.Apply(mountTarget, ref twoHandSnap) && twoHandMount.IsMutated,
