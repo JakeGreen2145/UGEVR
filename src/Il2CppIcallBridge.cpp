@@ -1275,6 +1275,7 @@ Il2CppStatus Il2CppIcallBridge::TextureGetHeight(void* texture, int32_t* outHeig
 
 } // namespace ugevr
 
+#ifndef UGEVR_IL2CPP_ICALL_NO_GLOBAL_EXPORTS
 namespace {
 
 constexpr uint32_t kExclusiveBit = 0x80000000u;
@@ -1616,3 +1617,4 @@ UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppTextureGetHeight(void* texture,
         return b.TextureGetHeight(texture, outHeight);
     });
 }
+#endif // UGEVR_IL2CPP_ICALL_NO_GLOBAL_EXPORTS
