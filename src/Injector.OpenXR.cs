@@ -41,9 +41,9 @@ public partial class Injector
             ExistingXr.RequireInactive();
             BindPoseHost();
             InitializeSrpCoordinator();
-            InitializeOpenXrNativeInputHost();
             openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true) { CoordinatorHost = srpCoordinator };
             StartPairedActions();
+            InitializeOpenXrNativeInputHost();
             StartOpenXRPoseHost();
             Logger.LogInfo("OpenXR Built-in D3D11 selected. Automatic desktop camera, one unit per metre.");
         }
@@ -187,15 +187,16 @@ public partial class Injector
             "Opt-in universal native VR input fallback routing (disabled|gamepad|kbm|hybrid). Overridden by UGEVR_NATIVE_INPUT_ROUTING. Off by default.").Value;
         var routing = NativeInputRoutingConfig.Resolve(configured);
         if (!routing.Enabled) return;
-        openXrInputSource = new OpenXrNativeInputControllerSource();
-        var bridge = new NativeInputCoordinatorBridge(true, null);
-        nativeInputHost = new NativeInputRuntimeHost(
+        bool hasActionRoute = openXR != null && openXR.ActionRoute != null;
+        var candidateSource = new OpenXrNativeInputControllerSource();
+        nativeInputHost = OpenXrNativeInputControllerSource.TryStartHost(
             routing,
-            bridge,
-            openXrInputSource,
+            hasActionRoute,
+            candidateSource,
+            null,
             msg => Logger.LogInfo(msg),
             msg => Logger.LogWarning(msg));
-        nativeInputHost.Start();
+        openXrInputSource = nativeInputHost != null ? candidateSource : null;
     }
 
     void TickOpenXrNativeInputHost()

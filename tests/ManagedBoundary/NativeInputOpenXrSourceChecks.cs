@@ -132,5 +132,38 @@ static class NativeInputOpenXrSourceChecks
         activeHost.Shutdown("openxr_stop");
         assert(!activeHost.Active && transport.ResetCalls == 1 && transport.ActiveProfile == 0u,
             "Shutdown cleanly resets native coordinator");
+
+        // 5. Injector OpenXR startup gate: routing opted in WITHOUT paired OpenXR action route
+        //    must refuse startup with a clear diagnostic and zero native calls.
+        var gatedTransport = new MockAbiTransport();
+        var gatedInfos = new List<string>();
+        var gatedWarns = new List<string>();
+        var gatedSource = new OpenXrNativeInputControllerSource();
+        var refused = OpenXrNativeInputControllerSource.TryStartHost(
+            NativeInputRoutingConfig.Resolve("kbm", null),
+            false,
+            gatedSource,
+            gatedTransport,
+            gatedInfos.Add,
+            gatedWarns.Add);
+        assert(refused == null, "TryStartHost refuses when OpenXR action route is missing");
+        assert(gatedInfos.Count == 0 && gatedWarns.Count == 1 &&
+               gatedWarns[0].Contains("NATIVE_INPUT_DISABLED reason=missing_openxr_action_route"),
+            "Missing OpenXR action route emits clear refusal diagnostic without NATIVE_INPUT_ENABLED");
+        assert(gatedTransport.SetProfileCalls == 0 && gatedTransport.UpdateCalls == 0 && gatedTransport.ResetCalls == 0,
+            "Refused startup performs zero native calls");
+
+        // With paired OpenXR action route present, TryStartHost activates cleanly.
+        var started = OpenXrNativeInputControllerSource.TryStartHost(
+            NativeInputRoutingConfig.Resolve("kbm", null),
+            true,
+            gatedSource,
+            gatedTransport,
+            gatedInfos.Add,
+            gatedWarns.Add);
+        assert(started != null && started.Active && gatedTransport.SetProfileCalls == 1,
+            "TryStartHost activates when OpenXR action route is present");
+        started.Shutdown("openxr_stop");
+        assert(gatedTransport.ResetCalls == 1, "Started host resets on shutdown");
     }
 }
