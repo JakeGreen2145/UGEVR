@@ -101,10 +101,8 @@ namespace Ugevr
 
         bool Matches()
         {
-            var a=camera.projectionMatrix;
-            var b=camera.nonJitteredProjectionMatrix;
-            for(int i=0;i<16;i++) if(a[i]!=jittered[i] || b[i]!=stable[i]) return false;
-            return true;
+            return UnityValue.ExactFiniteMatrixEqual(camera.projectionMatrix, jittered) &&
+                   UnityValue.ExactFiniteMatrixEqual(camera.nonJitteredProjectionMatrix, stable);
         }
 
         void Observe(Camera rendering)
