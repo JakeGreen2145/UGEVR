@@ -95,9 +95,19 @@ namespace Ugevr
             }
         }
 
+        struct CameraLayerCacheEntry
+        {
+            public int CameraInstanceId;
+            public bool Occupied;
+            public UnityEngine.Object Layer;
+        }
+
+        const int CameraLayerCacheCapacity = 4;
+
         readonly Type postProcessLayerType;
         readonly Type postProcessVolumeType;
         readonly Func<Camera, object> getCameraLayer;
+        readonly bool usingUnityGetComponent;
         readonly Func<object, bool> getLayerEnabled;
         readonly Func<object, int> getLayerVolumeMask;
         readonly Func<Type, object[]> findVolumes;
@@ -109,6 +119,63 @@ namespace Ugevr
         readonly Dictionary<Type, Func<object, IList>> profileSettingsCache = new Dictionary<Type, Func<object, IList>>();
         readonly Dictionary<Type, EffectToggleBinding> effectBindingCache = new Dictionary<Type, EffectToggleBinding>();
         readonly HashSet<object> seenProfiles = new HashSet<object>();
+        readonly CameraLayerCacheEntry[] cameraLayerCache;
+        int nextCameraLayerCacheSlot;
+
+        public void ClearCameraLayerCache()
+        {
+            if (cameraLayerCache == null) return;
+            for (int i = 0; i < cameraLayerCache.Length; ++i)
+                cameraLayerCache[i] = default(CameraLayerCacheEntry);
+            nextCameraLayerCacheSlot = 0;
+        }
+
+        object ResolveCameraLayer(Camera camera)
+        {
+            if (camera == null || getCameraLayer == null) return null;
+            if (!usingUnityGetComponent)
+                return getCameraLayer(camera);
+
+            int id = camera.GetInstanceID();
+            for (int i = 0; i < cameraLayerCache.Length; ++i)
+            {
+                if (cameraLayerCache[i].Occupied && cameraLayerCache[i].CameraInstanceId == id)
+                {
+                    var cached = cameraLayerCache[i].Layer;
+                    if (cached != null)
+                        return cached;
+                    cameraLayerCache[i] = default(CameraLayerCacheEntry);
+                    break;
+                }
+            }
+
+            object resolved = getCameraLayer(camera);
+            var unityObj = resolved as UnityEngine.Object;
+            if (unityObj != null)
+            {
+                int slot = -1;
+                for (int i = 0; i < cameraLayerCache.Length; ++i)
+                {
+                    if (!cameraLayerCache[i].Occupied || cameraLayerCache[i].CameraInstanceId == id)
+                    {
+                        slot = i;
+                        break;
+                    }
+                }
+                if (slot < 0)
+                {
+                    slot = nextCameraLayerCacheSlot;
+                    nextCameraLayerCacheSlot = (nextCameraLayerCacheSlot + 1) % cameraLayerCache.Length;
+                }
+                cameraLayerCache[slot] = new CameraLayerCacheEntry
+                {
+                    CameraInstanceId = id,
+                    Occupied = true,
+                    Layer = unityObj
+                };
+            }
+            return resolved;
+        }
 
         public bool IsBindingValid =>
             postProcessLayerType != null &&
@@ -134,6 +201,9 @@ namespace Ugevr
             this.postProcessLayerType = postProcessLayerType;
             this.postProcessVolumeType = postProcessVolumeType;
             this.findVolumes = findVolumes ?? FindUnityObjects;
+            usingUnityGetComponent = cameraLayerLookup == null;
+            if (usingUnityGetComponent)
+                cameraLayerCache = new CameraLayerCacheEntry[CameraLayerCacheCapacity];
 
             if (postProcessLayerType == null || postProcessVolumeType == null)
                 return;
@@ -162,7 +232,7 @@ namespace Ugevr
             if (camera == null || !IsBindingValid) return false;
             try
             {
-                object layer = getCameraLayer(camera);
+                object layer = ResolveCameraLayer(camera);
                 return layer != null && getLayerEnabled(layer);
             }
             catch
@@ -185,7 +255,7 @@ namespace Ugevr
 
             try
             {
-                object layer = getCameraLayer(camera);
+                object layer = ResolveCameraLayer(camera);
                 if (layer == null || !getLayerEnabled(layer))
                     return new SrpLegacyPostProcessScanSummary(1, 0, 0, 0, 0, true);
 
