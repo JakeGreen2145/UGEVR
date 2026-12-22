@@ -222,11 +222,20 @@ int main() {
     queue->ExecuteCommandLists(1, lists);
     WaitQueueIdle12(queue.Get(), fence.Get(), 15u);
 
+    // Device-removed sentinel (UINT64_MAX) MUST be rejected and NEVER retire pending work!
+    uint64_t remaining = 0u;
+    Check(pNotify(UINT64_MAX, &remaining) == UGEVR_VRS_INVALID_ARGUMENT && remaining > 0u,
+          "NotifyCompletedFence(UINT64_MAX) rejects device-removed sentinel without retiring work");
+    Check(pShutdown(UINT64_MAX) == UGEVR_VRS_INVALID_ARGUMENT,
+          "Shutdown(UINT64_MAX) rejects device-removed sentinel without destroying bridge");
+    Check(pReadDiag(&diag) == UGEVR_VRS_OK && diag.active == 1u && diag.inFlightResources > 0u,
+          "Bridge remains active with in-flight work intact after UINT64_MAX refusal");
+
     // Shutdown with incomplete fence (5 < 10) MUST refuse while resources remain in-flight!
     Check(pShutdown(5u) == UGEVR_VRS_IN_FLIGHT_WORK, "Shutdown refuses while fence 10/15 is unretired");
 
     // Notify fence 15 completed -> all in-flight resources retire!
-    uint64_t remaining = 999u;
+    remaining = 999u;
     Check(pNotify(15u, &remaining) == UGEVR_VRS_OK && remaining == 0u,
           "NotifyCompletedFence(15) retires all in-flight resources");
 
@@ -267,6 +276,25 @@ int main() {
     Check(pReadDiag(&diag) == UGEVR_VRS_OK && diag.active == 0u && diag.inFlightResources == 0u,
           "Post-shutdown diagnostics report inactive and zero in-flight");
 
+    // 6. FreeLibrary() unload-while-in-flight regression:
+    //    Record a fresh PrepareEye upload (fence 30), confirm Shutdown(0) refuses with
+    //    UGEVR_VRS_IN_FLIGHT_WORK, unload the DLL BEFORE submitting the command list,
+    //    then execute the command list on WARP and wait for fence 30 with ZERO D3D12 errors!
+    Check(pInit(dev.Get(), &cfg) == UGEVR_VRS_OK, "Re-init for unload-while-in-flight test");
+    Check(SUCCEEDED(alloc->Reset()), "Reset alloc for unload test");
+    Check(SUCCEEDED(cmd->Reset(alloc.Get(), nullptr)), "Reset cmd for unload test");
+    prep0.uploadCompletionFenceValue = 30u;
+    Check(pPrepare(cmd.Get(), &prep0) == UGEVR_VRS_OK, "PrepareEye 0 for unload-while-in-flight test");
+    Check(SUCCEEDED(cmd->Close()), "Close cmd for unload test");
+    Check(pShutdown(0u) == UGEVR_VRS_IN_FLIGHT_WORK, "Shutdown(0) refuses while fence 30 is unsubmitted");
+
+    // Unload DLL while GPU copy is still pending! Zero static destructors must preserve GPU custody.
+    Check(FreeLibrary(dll) != 0, "FreeLibrary while SRI is in flight");
+    dll = nullptr;
+
+    queue->ExecuteCommandLists(1, lists);
+    WaitQueueIdle12(queue.Get(), fence.Get(), 30u);
+
     if (infoQueue) {
         const UINT64 count = infoQueue->GetNumStoredMessagesAllowedByRetrievalFilter();
         for (UINT64 i = 0; i < count; ++i) {
@@ -284,7 +312,6 @@ int main() {
     }
     std::printf("D3D12 debug layer: zero errors (warpSupportsTier2=%d)\n", warpSupportsTier2 ? 1 : 0);
 
-    FreeLibrary(dll);
     std::printf("D3D12FoveatedVrsAbiContract: ALL PASSED\n");
     return 0;
 }

@@ -1,20 +1,33 @@
 #define UGEVR_BUILD_VRS_ABI
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #include "D3D12FoveatedVrsAbi.h"
 #include "D3D12FoveatedVrsBridge.h"
-#include <memory>
-#include <mutex>
+#include <limits>
+#include <new>
 
 namespace {
 
-std::mutex& VrsAbiMutex() noexcept {
-    static std::mutex m;
-    return m;
-}
+// Zero static constructors and zero static destructors: if the DLL is unloaded
+// while SRIs are still in flight (e.g. after UgevrVrs_Shutdown refused), no
+// destructor runs to release GPU-referenced resources prematurely.
+SRWLOCK gVrsAbiLock = SRWLOCK_INIT;
+ugevr::vrs::D3D12FoveatedVrsBridge* gVrsBridge = nullptr;
 
-std::unique_ptr<ugevr::vrs::D3D12FoveatedVrsBridge>& VrsBridgeSlot() noexcept {
-    static std::unique_ptr<ugevr::vrs::D3D12FoveatedVrsBridge> slot;
-    return slot;
-}
+class SrwLockGuard final {
+public:
+    explicit SrwLockGuard(SRWLOCK& lock) noexcept : lock_(lock) {
+        AcquireSRWLockExclusive(&lock_);
+    }
+    ~SrwLockGuard() noexcept {
+        ReleaseSRWLockExclusive(&lock_);
+    }
+    SrwLockGuard(const SrwLockGuard&) = delete;
+    SrwLockGuard& operator=(const SrwLockGuard&) = delete;
+
+private:
+    SRWLOCK& lock_;
+};
 
 bool TryDecodePreset(uint32_t raw, ugevr::vrs::FoveationPreset& out) noexcept {
     switch (raw) {
@@ -57,16 +70,16 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_Initialize(
     }
 
     try {
-        std::lock_guard<std::mutex> lock(VrsAbiMutex());
-        auto& slot = VrsBridgeSlot();
-        if (slot && slot->Status().inFlightResources > 0) {
+        SrwLockGuard lock(gVrsAbiLock);
+        if (gVrsBridge && gVrsBridge->Status().inFlightResources > 0) {
             return UGEVR_VRS_IN_FLIGHT_WORK;
         }
 
         if (preset == ugevr::vrs::FoveationPreset::Off) {
-            if (slot) {
-                slot->Reset();
-                slot.reset();
+            if (gVrsBridge) {
+                gVrsBridge->Reset();
+                delete gVrsBridge;
+                gVrsBridge = nullptr;
             }
             return UGEVR_VRS_OK;
         }
@@ -87,10 +100,13 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_Initialize(
             overridePtr = &overrideCaps;
         }
 
-        auto bridge = std::make_unique<ugevr::vrs::D3D12FoveatedVrsBridge>(
+        auto* bridge = new (std::nothrow) ugevr::vrs::D3D12FoveatedVrsBridge(
             static_cast<ID3D12Device*>(d3d12Device),
             preset,
             overridePtr);
+        if (!bridge) {
+            return UGEVR_VRS_INTERNAL_ERROR;
+        }
 
         ugevr::vrs::EyeGazeNegotiationResult gazeNeg{};
         gazeNeg.extensionAdvertised = config->eyeGazeExtensionAdvertised != 0u;
@@ -98,7 +114,11 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_Initialize(
         gazeNeg.active = (config->eyeGazeActive != 0u) && gazeNeg.extensionAdvertised && gazeNeg.systemSupported;
         bridge->SetEyeGazeNegotiation(gazeNeg);
 
-        slot = std::move(bridge);
+        if (gVrsBridge) {
+            gVrsBridge->Reset();
+            delete gVrsBridge;
+        }
+        gVrsBridge = bridge;
         return UGEVR_VRS_OK;
     } catch (...) {
         return UGEVR_VRS_INTERNAL_ERROR;
@@ -111,14 +131,15 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_PrepareEye(
     if (!d3d12CmdList || !input) return UGEVR_VRS_INVALID_ARGUMENT;
     if (input->structSize != sizeof(UgevrVrsPrepareEyeAbi)) return UGEVR_VRS_STRUCT_SIZE_MISMATCH;
     if (input->abiVersion != UGEVR_VRS_ABI_VERSION) return UGEVR_VRS_UNSUPPORTED_VERSION;
-    if (input->eyeIndex >= 2u || input->uploadCompletionFenceValue == 0u) {
+    if (input->eyeIndex >= 2u ||
+        input->uploadCompletionFenceValue == 0u ||
+        input->uploadCompletionFenceValue == UINT64_MAX) {
         return UGEVR_VRS_INVALID_ARGUMENT;
     }
 
     try {
-        std::lock_guard<std::mutex> lock(VrsAbiMutex());
-        auto& slot = VrsBridgeSlot();
-        if (!slot || !slot->IsActive()) {
+        SrwLockGuard lock(gVrsAbiLock);
+        if (!gVrsBridge || !gVrsBridge->IsActive()) {
             return UGEVR_VRS_NOT_ACTIVE;
         }
 
@@ -135,7 +156,7 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_PrepareEye(
         gaze.pose.orientation.z = input->gazeOriZ;
         gaze.pose.orientation.w = input->gazeOriW;
 
-        return slot->PrepareEye(
+        return gVrsBridge->PrepareEye(
                    static_cast<ID3D12GraphicsCommandList*>(d3d12CmdList),
                    input->eyeIndex,
                    input->renderWidth,
@@ -155,18 +176,19 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_BindEye(
     uint32_t eyeIndex,
     uint32_t passKind,
     uint64_t drawCompletionFenceValue) noexcept {
-    if (!d3d12CmdList5 || eyeIndex >= 2u) return UGEVR_VRS_INVALID_ARGUMENT;
+    if (!d3d12CmdList5 || eyeIndex >= 2u || drawCompletionFenceValue == UINT64_MAX) {
+        return UGEVR_VRS_INVALID_ARGUMENT;
+    }
     ugevr::depth::CapturePassKind kind = ugevr::depth::CapturePassKind::Unknown;
     if (!TryDecodePassKind(passKind, kind)) return UGEVR_VRS_INVALID_ARGUMENT;
 
     try {
-        std::lock_guard<std::mutex> lock(VrsAbiMutex());
-        auto& slot = VrsBridgeSlot();
-        if (!slot || !slot->IsActive()) {
+        SrwLockGuard lock(gVrsAbiLock);
+        if (!gVrsBridge || !gVrsBridge->IsActive()) {
             return UGEVR_VRS_NOT_ACTIVE;
         }
 
-        return slot->ApplyForPass(
+        return gVrsBridge->ApplyForPass(
                    static_cast<ID3D12GraphicsCommandList5*>(d3d12CmdList5),
                    eyeIndex,
                    kind,
@@ -182,15 +204,24 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_NotifyCompletedFence(
     uint64_t completedFenceValue,
     uint64_t* outRemainingInFlight) noexcept {
     try {
-        std::lock_guard<std::mutex> lock(VrsAbiMutex());
-        auto& slot = VrsBridgeSlot();
-        if (!slot) {
+        SrwLockGuard lock(gVrsAbiLock);
+        // D3D12 returns UINT64_MAX from ID3D12Fence::GetCompletedValue() on device removal;
+        // NEVER treat UINT64_MAX as proof of fence completion.
+        if (completedFenceValue == UINT64_MAX) {
+            if (outRemainingInFlight) {
+                *outRemainingInFlight = gVrsBridge
+                    ? static_cast<uint64_t>(gVrsBridge->Status().inFlightResources)
+                    : 0u;
+            }
+            return UGEVR_VRS_INVALID_ARGUMENT;
+        }
+        if (!gVrsBridge) {
             if (outRemainingInFlight) *outRemainingInFlight = 0u;
             return UGEVR_VRS_OK;
         }
-        (void)slot->RetireCompleted(completedFenceValue);
+        (void)gVrsBridge->RetireCompleted(completedFenceValue);
         if (outRemainingInFlight) {
-            *outRemainingInFlight = static_cast<uint64_t>(slot->Status().inFlightResources);
+            *outRemainingInFlight = static_cast<uint64_t>(gVrsBridge->Status().inFlightResources);
         }
         return UGEVR_VRS_OK;
     } catch (...) {
@@ -202,10 +233,9 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_DiscardPendingEyeUploa
     uint32_t eyeIndex) noexcept {
     if (eyeIndex >= 2u) return UGEVR_VRS_INVALID_ARGUMENT;
     try {
-        std::lock_guard<std::mutex> lock(VrsAbiMutex());
-        auto& slot = VrsBridgeSlot();
-        if (slot) {
-            slot->DiscardPendingEyeUpload(eyeIndex);
+        SrwLockGuard lock(gVrsAbiLock);
+        if (gVrsBridge) {
+            gVrsBridge->DiscardPendingEyeUpload(eyeIndex);
         }
         return UGEVR_VRS_OK;
     } catch (...) {
@@ -217,10 +247,9 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_InvalidateEye(
     uint32_t eyeIndex) noexcept {
     if (eyeIndex >= 2u) return UGEVR_VRS_INVALID_ARGUMENT;
     try {
-        std::lock_guard<std::mutex> lock(VrsAbiMutex());
-        auto& slot = VrsBridgeSlot();
-        if (slot) {
-            slot->DiscardPendingEyeUpload(eyeIndex);
+        SrwLockGuard lock(gVrsAbiLock);
+        if (gVrsBridge) {
+            gVrsBridge->DiscardPendingEyeUpload(eyeIndex);
         }
         return UGEVR_VRS_OK;
     } catch (...) {
@@ -230,18 +259,21 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_InvalidateEye(
 
 extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_Shutdown(
     uint64_t completedFenceValue) noexcept {
+    if (completedFenceValue == UINT64_MAX) {
+        return UGEVR_VRS_INVALID_ARGUMENT;
+    }
     try {
-        std::lock_guard<std::mutex> lock(VrsAbiMutex());
-        auto& slot = VrsBridgeSlot();
-        if (!slot) {
+        SrwLockGuard lock(gVrsAbiLock);
+        if (!gVrsBridge) {
             return UGEVR_VRS_OK;
         }
-        (void)slot->RetireCompleted(completedFenceValue);
-        if (slot->Status().inFlightResources > 0) {
+        (void)gVrsBridge->RetireCompleted(completedFenceValue);
+        if (gVrsBridge->Status().inFlightResources > 0) {
             return UGEVR_VRS_IN_FLIGHT_WORK;
         }
-        slot->Reset();
-        slot.reset();
+        gVrsBridge->Reset();
+        delete gVrsBridge;
+        gVrsBridge = nullptr;
         return UGEVR_VRS_OK;
     } catch (...) {
         return UGEVR_VRS_INTERNAL_ERROR;
@@ -259,9 +291,8 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_ReadDiagnostics(
     }
 
     try {
-        std::lock_guard<std::mutex> lock(VrsAbiMutex());
-        auto& slot = VrsBridgeSlot();
-        if (!slot) {
+        SrwLockGuard lock(gVrsAbiLock);
+        if (!gVrsBridge) {
             outDiagnostics->preset = 0u;
             outDiagnostics->active = 0u;
             outDiagnostics->tier2Supported = 0u;
@@ -278,7 +309,7 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_ReadDiagnostics(
             return UGEVR_VRS_OK;
         }
 
-        const auto st = slot->Status();
+        const auto st = gVrsBridge->Status();
         outDiagnostics->preset = static_cast<uint32_t>(st.preset);
         outDiagnostics->active = st.active ? 1u : 0u;
         outDiagnostics->tier2Supported = st.capabilities.tier2Supported ? 1u : 0u;
