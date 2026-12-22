@@ -522,11 +522,8 @@ namespace Ugevr
                         }
                         else
                         {
-                            if (sampledOk || hasLastSixDofSnapshot)
-                            {
-                                lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
-                                hasLastSixDofSnapshot = false;
-                            }
+                            lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+                            hasLastSixDofSnapshot = false;
                             if (hasLastCalibratedSixDofSnapshot)
                             {
                                 lastCalibratedSixDofSnapshot = default(NativeInputSixDofSnapshot);
