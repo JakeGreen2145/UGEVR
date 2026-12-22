@@ -299,6 +299,57 @@ int main() {
               "Second-eye conversion failure leaves both output descriptors zeroed and frameSkip=true");
     }
 
+    // 6. Typed depth formats (including switch-fallthrough D16_UNORM and D32_FLOAT) must NOT
+    //    bypass the private submit copy, whereas R32_TYPELESS with required bind flags reuses
+    //    the owned capture snapshot directly.
+    {
+        auto refCount = [](IUnknown* obj) -> ULONG {
+            obj->AddRef();
+            return obj->Release();
+        };
+
+        // R32_TYPELESS reuse check (held by submitDepthCopy + slot.snapshot + capture snapshot).
+        DepthPair typelessDp{};
+        Check(bridge.BuildDepthPair(6, typelessDp) && typelessDp.left != nullptr,
+              "BuildDepthPair succeeds for R32_TYPELESS");
+        Check(refCount(typelessDp.left) >= 3u,
+              "R32_TYPELESS reuses capture snapshot without an extra private copy");
+
+        // Typed D16_UNORM (falls through format switch) must allocate a private copy (refCount == 1).
+        D3D11DepthSubmitConfig typedCfg{};
+        typedCfg.enabled = true;
+        typedCfg.enableSpaceWarp = false;
+        typedCfg.capture.expectedWidth = W;
+        typedCfg.capture.expectedHeight = H;
+        typedCfg.capture.minSceneDrawCalls = 2;
+        D3D11DepthMotionSubmitBridge typedBridge(device.Get(), typedCfg);
+
+        auto leftD16 = CreateTex(device.Get(), W, H, 1, DXGI_FORMAT_D16_UNORM, D3D11_BIND_DEPTH_STENCIL);
+        auto rightD16 = CreateTex(device.Get(), W, H, 1, DXGI_FORMAT_D16_UNORM, D3D11_BIND_DEPTH_STENCIL);
+        ComPtr<ID3D11DepthStencilView> leftD16Dsv, rightD16Dsv;
+        Check(SUCCEEDED(device->CreateDepthStencilView(leftD16.Get(), nullptr, &leftD16Dsv)), "Create left D16 DSV");
+        Check(SUCCEEDED(device->CreateDepthStencilView(rightD16.Get(), nullptr, &rightD16Dsv)), "Create right D16 DSV");
+
+        auto captureTypedEye = [&](uint32_t eye, uint64_t frameNum, ID3D11RenderTargetView* colorRtv, ID3D11DepthStencilView* dsv) {
+            auto* cap = typedBridge.EyeCapture(eye);
+            cap->BeginEye(frameNum, eye);
+            ID3D11RenderTargetView* rtvs[1] = {colorRtv};
+            cap->OnOMSetRenderTargets(ctx.Get(), 1, rtvs, dsv);
+            cap->OnClearDepthStencilView(ctx.Get(), dsv, D3D11_CLEAR_DEPTH, 0.0f);
+            cap->OnDraw(ctx.Get(), 300, 1);
+            cap->OnDraw(ctx.Get(), 600, 1);
+            Check(typedBridge.FinishEyeCapture(eye, frameNum, ctx.Get(), 0.1f, 500.0f), "FinishEyeCapture typed D16");
+        };
+
+        captureTypedEye(0, 1, leftColorRtv.Get(), leftD16Dsv.Get());
+        captureTypedEye(1, 1, rightColorRtv.Get(), rightD16Dsv.Get());
+        DepthPair d16Dp{};
+        Check(typedBridge.BuildDepthPair(1, d16Dp) && d16Dp.left != nullptr && d16Dp.right != nullptr,
+              "BuildDepthPair succeeds for typed D16_UNORM");
+        Check(refCount(d16Dp.left) == 1u && refCount(d16Dp.right) == 1u,
+              "Typed D16_UNORM allocates a private submit copy instead of reusing capture snapshot");
+    }
+
     std::printf("D3D11DepthMotionSubmitBridgeContract: ALL PASSED\n");
     return 0;
 }

@@ -94,10 +94,14 @@ bool D3D11DepthMotionSubmitBridge::EnsureSubmitDepthCopy(
 
     auto& slot = slots_[eyeIndex];
     // Fast path: captures_[eyeIndex].EndEye() already copied the game's depth into an
-    // owned single-slice non-MSAA D3D11 snapshot texture. When it already has the target
-    // typeless format and required bind flags (true for standard Unity R32_TYPELESS /
-    // R24G8_TYPELESS depth buffers), reuse it directly without a second full-res GPU copy.
-    if (desc.Format == targetFmt &&
+    // owned single-slice non-MSAA D3D11 snapshot texture. Strictly restrict reuse to
+    // the intended typeless formats (R32_TYPELESS / R24G8_TYPELESS) with the required
+    // bind flags so typed depth formats that fall through the switch still get a private copy.
+    const bool reusableTypeless =
+        desc.Format == DXGI_FORMAT_R32_TYPELESS ||
+        desc.Format == DXGI_FORMAT_R24G8_TYPELESS;
+    if (reusableTypeless &&
+        desc.Format == targetFmt &&
         (desc.BindFlags & bindFlags) == bindFlags &&
         desc.MipLevels == 1 &&
         desc.ArraySize == 1 &&
