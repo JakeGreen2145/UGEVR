@@ -44,6 +44,7 @@ namespace Ugevr.Il2Cpp
     {
         public bool Initialized;
         public bool Draining;
+        public bool DisposePending;
         public bool Disposed;
         public bool RetainedNativeLibraryOnDispose;
         public int OwnerManagedThreadId;
@@ -77,6 +78,7 @@ namespace Ugevr.Il2Cpp
 
         bool initialized;
         bool draining;
+        bool disposePending;
         bool disposed;
         bool inNativeCall;
         int ownerManagedThreadId;
@@ -97,6 +99,7 @@ namespace Ugevr.Il2Cpp
 
         public uint LoadedAbiVersion => client.LoadedAbiVersion;
         public bool IsDisposed { get { lock (sessionLock) return disposed; } }
+        public bool IsDisposePending { get { lock (sessionLock) return disposePending; } }
         public bool IsDraining { get { lock (sessionLock) return draining; } }
         public bool RetainedNativeLibraryOnDispose => client.RetainedNativeLibraryOnDispose;
         public ulong ActiveLeaseToken { get { lock (sessionLock) return activeLeaseToken; } }
@@ -169,7 +172,7 @@ namespace Ugevr.Il2Cpp
             {
                 if (disposed) return UgevrIl2CppAbiStatus.NotInitialized;
                 if (inNativeCall) return UgevrIl2CppAbiStatus.Busy;
-                if (draining) return UgevrIl2CppAbiStatus.ShuttingDown;
+                if (draining || disposePending) return UgevrIl2CppAbiStatus.ShuttingDown;
                 if (activeLeaseToken != 0ul) return UgevrIl2CppAbiStatus.InFlightLeaseActive;
                 if (initialized) return UgevrIl2CppAbiStatus.AlreadyInitialized;
                 inNativeCall = true;
@@ -459,6 +462,7 @@ namespace Ugevr.Il2Cpp
 
             currentCallSession = this;
             UgevrIl2CppAbiStatus status = UgevrIl2CppAbiStatus.InternalError;
+            bool finalizeOwnedClientDispose = false;
             try
             {
                 status = client.Shutdown();
@@ -476,9 +480,19 @@ namespace Ugevr.Il2Cpp
                         ownerManagedThreadId = 0;
                         activeLeaseToken = 0ul;
                         hasObservedSrp = false;
+                        if (disposePending && !disposed)
+                        {
+                            disposed = true;
+                            finalizeOwnedClientDispose = ownsClient;
+                        }
                     }
                     inNativeCall = false;
                     Monitor.PulseAll(sessionLock);
+                }
+
+                if (finalizeOwnedClientDispose)
+                {
+                    client.Dispose();
                 }
             }
         }
@@ -492,6 +506,7 @@ namespace Ugevr.Il2Cpp
             {
                 diagnostics.Initialized = initialized;
                 diagnostics.Draining = draining;
+                diagnostics.DisposePending = disposePending;
                 diagnostics.Disposed = disposed;
                 diagnostics.OwnerManagedThreadId = ownerManagedThreadId;
                 diagnostics.ActiveLeaseToken = activeLeaseToken;
@@ -523,28 +538,93 @@ namespace Ugevr.Il2Cpp
         public void Dispose()
         {
             bool isReentrant = ReferenceEquals(currentCallSession, this);
+            int callerTid = Environment.CurrentManagedThreadId;
+            bool needNativeShutdown = false;
+            bool deferDisposal = false;
+
             lock (sessionLock)
             {
                 if (disposed) return;
-                disposed = true;
+                disposePending = true;
                 draining = true;
-                if (!isReentrant)
+
+                if (isReentrant)
                 {
-                    while (inNativeCall)
+                    // Reentrant Dispose() from inside a native callback (e.g. before a frame
+                    // publishes its lease token): quiesce future frames and defer final disposal
+                    // so RetireFrameLease() and Shutdown() remain available once the call returns.
+                    return;
+                }
+
+                while (inNativeCall)
+                {
+                    Monitor.Wait(sessionLock);
+                }
+
+                if (disposed) return;
+
+                if (!initialized)
+                {
+                    disposed = true;
+                }
+                else if (activeLeaseToken != 0ul || callerTid != ownerManagedThreadId)
+                {
+                    // Keep adapter & owned client alive so the owner thread can retire the active
+                    // GPU lease and complete Shutdown() cleanly without losing custody.
+                    deferDisposal = true;
+                    needNativeShutdown = (callerTid == ownerManagedThreadId);
+                    if (needNativeShutdown)
                     {
-                        Monitor.Wait(sessionLock);
+                        inNativeCall = true;
                     }
+                }
+                else
+                {
+                    needNativeShutdown = true;
+                    inNativeCall = true;
                 }
             }
 
-            if (ownsClient)
+            if (needNativeShutdown)
+            {
+                Il2CppStereoSessionAdapter prev = currentCallSession;
+                currentCallSession = this;
+                UgevrIl2CppAbiStatus shutSt = UgevrIl2CppAbiStatus.InternalError;
+                bool finalizeOwnedClientDispose = false;
+                try
+                {
+                    shutSt = client.Shutdown();
+                }
+                finally
+                {
+                    currentCallSession = prev;
+                    lock (sessionLock)
+                    {
+                        if (!deferDisposal && shutSt == UgevrIl2CppAbiStatus.Ok)
+                        {
+                            initialized = false;
+                            draining = false;
+                            ownerManagedThreadId = 0;
+                            activeLeaseToken = 0ul;
+                            hasObservedSrp = false;
+                            disposed = true;
+                            finalizeOwnedClientDispose = ownsClient;
+                        }
+                        inNativeCall = false;
+                        Monitor.PulseAll(sessionLock);
+                    }
+
+                    if (finalizeOwnedClientDispose)
+                    {
+                        client.Dispose();
+                    }
+                }
+                return;
+            }
+
+            if (!deferDisposal && ownsClient)
             {
                 client.Dispose();
-            }
-            else if (!isReentrant)
-            {
-                // Attempt orderly shutdown of the native session without freeing caller-owned client.
-                _ = client.Shutdown();
             }
         }
     }
