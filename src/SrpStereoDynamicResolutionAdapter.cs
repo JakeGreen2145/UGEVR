@@ -566,23 +566,8 @@ namespace Ugevr
 
             // If the active pipeline asset swapped while holding a baseline for a previous asset,
             // restore the previous asset first before reading or mutating the new asset.
-            if (hasBaseline && trackedSink != null && trackedSink.HasTargetChanged)
-            {
-                if (dirty)
-                {
-                    if (!Restore())
-                        return false;
-                }
-                else
-                {
-                    trackedSink.ReleaseTrackedTarget();
-                }
-
-                hasBaseline = false;
-                hasAppliedScale = false;
-                hasCommittedApply = false;
-                framesSinceLastApply = 0;
-            }
+            if (hasBaseline && trackedSink != null && trackedSink.HasTargetChanged && !Restore())
+                return false;
 
             if (!sink.IsAvailable)
             {
@@ -678,7 +663,10 @@ namespace Ugevr
             if (!dirty)
             {
                 if (trackedSink != null)
+                {
                     trackedSink.ReleaseTrackedTarget();
+                    ForgetTrackedBaseline();
+                }
                 restored = true;
                 return true;
             }
@@ -726,13 +714,26 @@ namespace Ugevr
                 return false;
             }
 
-            appliedScale = baselineScale;
-            hasAppliedScale = true;
+            if (trackedSink != null)
+                ForgetTrackedBaseline();
+            else
+            {
+                appliedScale = baselineScale;
+                hasAppliedScale = true;
+            }
             dirty = false;
             restored = true;
             hasCommittedApply = false;
             framesSinceLastApply = 0;
             return true;
+        }
+
+        void ForgetTrackedBaseline()
+        {
+            hasBaseline = false;
+            hasAppliedScale = false;
+            hasCommittedApply = false;
+            framesSinceLastApply = 0;
         }
 
         public SrpStereoDynamicResolutionDiagnostics ReadDiagnostics()

@@ -63,6 +63,28 @@ static class SrpStereoDynamicResolutionAdapterChecks
         public float renderScale { get; set; } = 1.0f;
     }
 
+    sealed class RetryUrpPipelineAsset
+    {
+        float scale = 1.25f;
+        public bool ThrowNextWrite = false;
+        public int SuccessfulWrites;
+
+        public float renderScale
+        {
+            get => scale;
+            set
+            {
+                if (ThrowNextWrite)
+                {
+                    ThrowNextWrite = false;
+                    throw new InvalidOperationException("Simulated tracked asset restore failure");
+                }
+                scale = value;
+                ++SuccessfulWrites;
+            }
+        }
+    }
+
     sealed class FakeUnsupportedPipelineAsset
     {
         public int msaaSampleCount = 4;
@@ -348,6 +370,39 @@ static class SrpStereoDynamicResolutionAdapterChecks
                   Math.Abs(assetA.renderScale - 1.25f) < 1e-5f &&
                   Math.Abs(assetB.renderScale - 1.00f) < 1e-5f,
                 "Restore() after A->B pipeline swap restores asset A to 1.25 and leaves asset B completely untouched at 1.00");
+        }
+
+        var retryAsset = new RetryUrpPipelineAsset();
+        var nextAsset = new FakeUrpPipelineAsset { renderScale = 1.10f };
+        object retryActiveAsset = retryAsset;
+        using (var adapter = SrpStereoDynamicResolutionAdapter.CreateForUnity(swapCfg, () => retryActiveAsset))
+        {
+            var rec080 = MakeRec(0.80f);
+            check(adapter.ApplyRecommendation(ref rec080), "Apply to original tracked asset before restore retry");
+            retryActiveAsset = nextAsset;
+            retryAsset.ThrowNextWrite = true;
+            check(!adapter.Restore() && adapter.HasBaseline && adapter.Dirty && !adapter.Restored &&
+                  retryAsset.renderScale == 0.80f && nextAsset.renderScale == 1.10f,
+                "Failed tracked restore retains original custody and leaves replacement untouched");
+            check(adapter.Restore() && !adapter.HasBaseline && !adapter.Dirty && !adapter.HasAppliedScale &&
+                  retryAsset.renderScale == 1.25f && nextAsset.renderScale == 1.10f,
+                "Successful retry restores original and clears tracked baseline");
+            check(adapter.Restore() && retryAsset.SuccessfulWrites == 2 && nextAsset.renderScale == 1.10f,
+                "Repeated restore writes neither asset");
+            check(adapter.ApplyRecommendation(ref rec080) && adapter.BaselineScale == 1.10f &&
+                  nextAsset.renderScale == 0.80f,
+                "Reapply after restore captures and modifies the replacement asset");
+            check(adapter.Restore() && retryAsset.renderScale == 1.25f && nextAsset.renderScale == 1.10f &&
+                  !adapter.HasBaseline && !adapter.Dirty,
+                "Replacement restores to its own baseline");
+        }
+
+        using (var adapter = SrpStereoDynamicResolutionAdapter.CreateForUnity(swapCfg, () => retryActiveAsset))
+        {
+            var unchanged = MakeRec(1.10f);
+            check(adapter.ApplyRecommendation(ref unchanged) && adapter.HasBaseline && !adapter.Dirty &&
+                  adapter.Restore() && !adapter.HasBaseline && !adapter.HasAppliedScale,
+                "Restoring a clean tracked baseline releases custody without a write");
         }
 
         //    (b) Swap asset A -> asset B mid-stream before next ApplyRecommendation():
