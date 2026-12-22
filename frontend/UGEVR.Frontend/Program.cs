@@ -43,6 +43,8 @@ internal static partial class Program
             if (arguments is ["profile", "convert-uevr", ..]) throw new IOException("Conversion timed out. Check the ZIP destination before retrying.");
             if (arguments is ["profile", "select-component" or "revoke-component", ..])
                 throw new IOException("Component change timed out. Review the archive path before retrying.");
+            if (arguments is ["profile", "issue-lua-request", ..])
+                throw new IOException("Lua request issuance timed out. Review the host and component before retrying.");
             throw new IOException(arguments[0] is "configure" or "disable" or "stop" or "launch" || arguments is ["profile", "apply", ..] ? "Controller timed out. Inspect session status before another attempt."
                 : "Controller read timed out. Check file access before refreshing.");
         }
@@ -615,7 +617,7 @@ internal static partial class Program
             Console.Error.WriteLine("Using built-in display defaults.");
         }
         bool profile = args.FirstOrDefault() is "review-profile" or "edit-profile" or "import-profile" or "convert-uevr-profile"
-            or "review-components" or "revoke-component" or "select-object";
+            or "review-components" or "revoke-component" or "request-lua-component" or "select-object";
         bool launch = args.FirstOrDefault() is "launch" or "retry-launch";
         bool wait = args.FirstOrDefault() == "wait-session";
         if (args.FirstOrDefault() == "command-console") return await RunCommandConsole(args[1..]);
@@ -628,6 +630,7 @@ internal static partial class Program
             Console.WriteLine("UGEVR.Frontend import-profile --storage-root PATH --game-id ID --build-sha256 HASH --archive PATH.zip [--keep-shared KEY[,KEY]]");
             Console.WriteLine("UGEVR.Frontend review-components --storage-root PATH --game-id ID --build-sha256 HASH --archive PATH.zip [--select native|managed|lua]");
             Console.WriteLine("UGEVR.Frontend revoke-component --storage-root PATH --game-id ID --archive PATH.zip --component native|managed|lua");
+            Console.WriteLine("UGEVR.Frontend request-lua-component --storage-root PATH --game-id ID --build-sha256 HASH --profile-id GUID --archive PATH.zip --host-id HASH");
             Console.WriteLine("UGEVR.Frontend convert-uevr-profile --uevr-config PATH.txt --game-id ID --build-sha256 HASH --profile-id GUID --archive PATH.zip");
             Console.WriteLine("UGEVR.Frontend edit-profile --storage-root PATH --game-id ID --scope personal|global [--setting KEY --value VALUE | [--setting KEY] --reset true]");
             Console.WriteLine("UGEVR.Frontend review-profile --session-dir PATH --game-id ID --storage-root PATH [--session-config PATH]");
@@ -649,6 +652,7 @@ internal static partial class Program
                 if (args[0] == "import-profile") return await ImportProfile(args[1..]);
                 if (args[0] == "review-components") return await ReviewComponents(args[1..]);
                 if (args[0] == "revoke-component") return await RevokeComponent(args[1..]);
+                if (args[0] == "request-lua-component") return await RequestLuaComponent(args[1..]);
                 if (args[0] == "convert-uevr-profile") return await ConvertUevrProfile(args[1..]);
                 if (profile) return args[0] == "edit-profile" ? EditProfile(args[1..]) : await ReviewProfile(args[1..]);
                 if (launch) return await Launch(args[1..], args[0] == "retry-launch");

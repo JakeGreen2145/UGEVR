@@ -26,6 +26,8 @@ Use `convert-uevr-profile` to review a full UEVR config and create a ZIP contain
 
 For a v2 ZIP, `import-profile` lists executable component paths, byte counts and digests along with the settings changes. Type the displayed `IMPORT SETTINGS <game-id>` phrase to confirm a settings-only import. V1 ZIPs still use `IMPORT <game-id>`.
 
+After explicitly selecting the Lua component, use `request-lua-component --storage-root PATH --game-id ID --build-sha256 HASH --profile-id GUID --archive PATH.zip --host-id HASH` for an approved controlled host. Review the exact host, package, and Lua digests and type `ISSUE LUA REQUEST` to receive one request ID. Give it to that host through its manual approval prompt. The console only issues the request. See [controlled Lua host requests](profile-packages.md#issue-one-request-to-a-controlled-lua-host).
+
 In a source checkout set `$ui` to `frontend/UGEVR.Frontend/bin/Release/net10.0/UGEVR.Frontend.exe`.
 
 ```powershell
