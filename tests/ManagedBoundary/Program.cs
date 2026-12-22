@@ -202,6 +202,7 @@ class Program
         NativeInputV5SourceChecks.Run(Assert);
         NativeInputHapticsRouterChecks.Run(Assert);
         NativeInputHapticsSinkChecks.Run(Assert);
+        NativeInputSixDofPoseProviderChecks.Run(Assert);
         OpenXrDepthMotionBridgeChecks.Run(Assert);
         D3D12FoveatedVrsBridgeChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
