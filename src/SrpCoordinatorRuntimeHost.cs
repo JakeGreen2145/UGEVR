@@ -304,6 +304,8 @@ namespace Ugevr
         long eyeLeaseGeneration;
         long pairsStarted;
         long lastLoggedCheckpointPair;
+        int lastLoggedPipelineChangeCount;
+        bool loggedFaultDiagnostics;
         long rollbackCount;
         long faultCount;
         long shadowHandoffsCaptured;
@@ -595,6 +597,7 @@ namespace Ugevr
             };
             coordinator = new SrpStereoPipelineCoordinator(chokepoint, postFx, null, null, options);
             coordinator.Attach();
+            lastLoggedPipelineChangeCount = chokepoint.PipelineChangeCount;
         }
 
         // Optional BeginPair overload with zero-alloc L/R RenderTexture parity validation.
@@ -701,6 +704,7 @@ namespace Ugevr
                     shadowDistance,
                     clampedCascades);
                 coordinator.BeginStereoFrame(frame);
+                MaybeLogPipelineSwapDiagnostics();
                 if (activeRightEyeCullConsumer == null)
                     coordinator.CullSession.Invalidate();
                 pairActive = true;
@@ -1081,6 +1085,20 @@ namespace Ugevr
         {
             if (disposed || pairNumber <= 0 || intervalPairs <= 0) return false;
             return pairNumber == 1 || (pairNumber % intervalPairs) == 0;
+        }
+
+        void MaybeLogPipelineSwapDiagnostics()
+        {
+            int changes = coordinator.Chokepoint.PipelineChangeCount;
+            if (changes == lastLoggedPipelineChangeCount) return;
+            lastLoggedPipelineChangeCount = changes;
+            if (logInfo == null || disposed) return;
+            SrpCoordinatorDiagnostics diag;
+            if (TryReadDiagnostics(out diag))
+            {
+                try { logInfo(SrpCoordinatorDiagnostics.FormatLine(diag)); }
+                catch { }
+            }
         }
 
         void MaybeLogPairCheckpoint()
@@ -1588,6 +1606,16 @@ namespace Ugevr
             lastLegacyPostProcessScan = default(SrpLegacyPostProcessScanSummary);
             LastFaultException = effectiveEx;
             LastFaultMessage = stage + ": " + effectiveEx.Message;
+            if (!loggedFaultDiagnostics && logInfo != null && !disposed)
+            {
+                loggedFaultDiagnostics = true;
+                SrpCoordinatorDiagnostics diag;
+                if (TryReadDiagnostics(out diag))
+                {
+                    try { logInfo(SrpCoordinatorDiagnostics.FormatLine(diag)); }
+                    catch { }
+                }
+            }
             try { coordinator.Dispose(); }
             catch { }
             var log = logWarning;

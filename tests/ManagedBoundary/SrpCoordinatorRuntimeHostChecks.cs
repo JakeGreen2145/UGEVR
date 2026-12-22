@@ -329,6 +329,73 @@ static class SrpCoordinatorRuntimeHostChecks
             {
                 vignette.OnDisableCallback = null;
             }
+
+            // 9. Lifecycle hardening: 0 B disabled CreateForUnity, one-shot diagnostics on pipeline swap,
+            //    one-shot diagnostics on fault teardown, idempotent Dispose(), and 0 B steady-state pairs.
+            long beforeDisabled = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1000; ++i)
+            {
+                if (SrpCoordinatorRuntimeHost.CreateForUnity(SrpCoordinatorConfig.Disabled) != null)
+                    throw new InvalidOperationException("Disabled CreateForUnity must return null");
+            }
+            long afterDisabled = GC.GetAllocatedBytesForCurrentThread();
+            check(afterDisabled == beforeDisabled,
+                "Expected 0 B across 1,000 disabled CreateForUnity calls, got " + (afterDisabled - beforeDisabled));
+
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
+            var swapInfos = new List<string>();
+            var swapWarnings = new List<string>();
+            var swapOnlyCfg = new SrpCoordinatorConfig(true, true, false, false);
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
+                swapOnlyCfg, CreateTargets(), msg => swapWarnings.Add(msg), logInfo: msg => swapInfos.Add(msg), checkpointIntervalPairs: 100000))
+            {
+                // Pair 1 logs initial checkpoint (pair 1)
+                using (var p1 = host.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var e0 = host.BeginEye(0, cam, 1, 80f, 4, 0UL, true, false)) { }
+                int countAfterPair1 = swapInfos.Count;
+
+                // Swap active pipeline URP -> HDRP -> must emit exactly ONE one-shot SRP_COORDINATOR_STATS line!
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockHDRenderPipelineAsset();
+                using (var p2 = host.BeginPair(2, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var e0 = host.BeginEye(0, cam, 2, 80f, 4, 0UL, true, false)) { }
+                check(swapInfos.Count == countAfterPair1 + 1 &&
+                      swapInfos[swapInfos.Count - 1].IndexOf("SRP_COORDINATOR_STATS", StringComparison.Ordinal) == 0 &&
+                      swapInfos[swapInfos.Count - 1].IndexOf("pipeline=HighDefinition", StringComparison.Ordinal) >= 0 &&
+                      swapInfos[swapInfos.Count - 1].IndexOf("pipelineChanges=1", StringComparison.Ordinal) >= 0,
+                    "Pipeline swap emits one-shot SRP_COORDINATOR_STATS line with updated pipeline=HighDefinition and pipelineChanges=1");
+
+                // Steady-state pairs after swap allocate 0 B and emit 0 extra lines
+                int countBeforeSteady = swapInfos.Count;
+                long beforeSteady = GC.GetAllocatedBytesForCurrentThread();
+                for (int f = 3; f < 1003; ++f)
+                {
+                    using (var p = host.BeginPair(f, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                    using (var e0 = host.BeginEye(0, cam, f, 80f, 4, 0UL, true, false)) { }
+                }
+                long afterSteady = GC.GetAllocatedBytesForCurrentThread();
+                check(afterSteady == beforeSteady && swapInfos.Count == countBeforeSteady,
+                    "Steady-state pairs after pipeline swap allocate 0 B (got " + (afterSteady - beforeSteady) + ") and emit 0 extra log lines");
+
+                // Fault teardown emits one-shot SRP_COORDINATOR_STATS line with faulted=true alongside SRP_COORDINATOR_FAIL_CLOSED warning
+                vignette.ThrowOnDisable = true;
+                using (var pf = host.BeginPair(1003, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var ef = host.BeginEye(0, cam, 1003, 80f, 4, 0UL, true, false)) { }
+                vignette.ThrowOnDisable = false;
+                check(host.Faulted &&
+                      swapWarnings.Count == 1 && swapWarnings[0].IndexOf("SRP_COORDINATOR_FAIL_CLOSED", StringComparison.Ordinal) >= 0 &&
+                      swapInfos.Count == countBeforeSteady + 1 &&
+                      swapInfos[swapInfos.Count - 1].IndexOf("faulted=true", StringComparison.Ordinal) >= 0 &&
+                      swapInfos[swapInfos.Count - 1].IndexOf("faults=1", StringComparison.Ordinal) >= 0,
+                    "Fault teardown emits one-shot SRP_COORDINATOR_STATS line with faulted=true alongside fail-closed warning");
+
+                // Idempotent Dispose() does not throw or emit extra diagnostics
+                int countBeforeDispose = swapInfos.Count;
+                host.Dispose();
+                host.Dispose();
+                SrpCoordinatorDiagnostics afterDisposeDiag;
+                check(!host.Active && !host.TryReadDiagnostics(out afterDisposeDiag) && swapInfos.Count == countBeforeDispose,
+                    "Idempotent Dispose() leaves host inactive, TryReadDiagnostics=false, and emits no extra logs");
+            }
         }
         finally
         {

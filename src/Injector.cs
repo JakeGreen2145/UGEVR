@@ -293,7 +293,10 @@ public partial class Injector : BaseUnityPlugin
                 msg => Logger.LogWarning(msg),
                 msg => Logger.LogInfo(msg));
             Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
-                " sharedCulling=" + srpConfig.SharedStereoCulling + " shadowReuse=" + srpConfig.StereoShadowReuse);
+                " sharedCulling=" + srpConfig.SharedStereoCulling +
+                " shadowReuse=" + srpConfig.StereoShadowReuse +
+                " lockDynamicRes=" + srpConfig.EnableDynamicResolutionGuard +
+                " overlayStereo=" + srpConfig.EnableOverlayStackStereo);
         }
     }
 
@@ -2342,6 +2345,7 @@ public partial class Injector : BaseUnityPlugin
         CancelRewiredDiagnostic("vr_failure");
         ShutdownNativeInputHost("vr_failure");
         ShutdownOpenVrVrsHost("vr_failure");
+        DisposeSrpCoordinator();
         try { BeginDrain(); } catch (Exception drainError) { Logger.LogError("Drain failed: "+drainError.Message); }
         Publish(true);
     }
@@ -2381,6 +2385,8 @@ public partial class Injector : BaseUnityPlugin
         if(!callbacks.Resume()) return;
         InitializeNativeInputHost();
         InitializeOpenVrVrsHost();
+        InitializeSrpCoordinator();
+        if(highDefinition!=null) highDefinition.CoordinatorHost=srpCoordinator;
         if(runtimeReady) StartCoroutine(EndFrames(callbacks.Epoch));
         Publish(true);
     }
@@ -2388,6 +2394,7 @@ public partial class Injector : BaseUnityPlugin
     void OnDisable()
     {
         if(openXRRequested) { StopOpenXR(); return; }
+        DisposeSrpCoordinator();
         ShutdownOpenVrVrsHost("component_disabled");
         if(!callbacks.Suspend()) return;
         ReleasePacing();
@@ -2417,6 +2424,7 @@ public partial class Injector : BaseUnityPlugin
     void StopOwnedWork()
     {
         if(openXRRequested) { StopOpenXR(); return; }
+        DisposeSrpCoordinator();
         ShutdownOpenVrVrsHost("game_lifecycle_end");
         FlushFrameTimeBaseline(Stopwatch.GetTimestamp(), true);
         if(!callbacks.Stop()) return;
