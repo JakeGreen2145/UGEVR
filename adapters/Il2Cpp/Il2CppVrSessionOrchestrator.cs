@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace Ugevr.Il2Cpp
@@ -1006,28 +1007,96 @@ namespace Ugevr.Il2Cpp
         // (Changed != 0 or SceneGeneration advanced after baseline observation), automatically
         // drives non-short-circuiting canvas/input and camera-rig restoration without dropping
         // custody on partial failure. Returns SubsystemUnavailable with 0 allocs when absent.
-        public Il2CppVrSessionStatus PollSceneAndTransition(
-            out Il2CppVrScenePollResult result,
-            bool triggerTransitionOnBaseline = false)
+        bool TryBeginScenePollCall(
+            out Il2CppVrSessionOrchestrator previousOrchestrator,
+            out Il2CppVrSessionStatus rejectStatus,
+            out bool runCanvas,
+            out bool runRig,
+            out bool hadBaseline,
+            out uint prevGeneration)
         {
-            result = default;
-            if (!TryBeginOwnerCall(false, 4, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            previousOrchestrator = currentCallOrchestrator;
+            runCanvas = false;
+            runRig = false;
+            hadBaseline = false;
+            prevGeneration = 0u;
+            if (ReferenceEquals(currentCallOrchestrator, this))
             {
-                result.Status = reject;
-                return reject;
+                rejectStatus = Il2CppVrSessionStatus.Busy;
+                return false;
+            }
+            if (sceneDiscovery == null)
+            {
+                rejectStatus = Il2CppVrSessionStatus.SubsystemUnavailable;
+                return false;
             }
 
-            bool runCanvas;
-            bool runRig;
-            bool hadBaseline;
-            uint prevGeneration;
+            int callerTid = Environment.CurrentManagedThreadId;
             lock (orchestratorLock)
             {
+                if (disposed || !initialized)
+                {
+                    rejectStatus = Il2CppVrSessionStatus.NotInitialized;
+                    return false;
+                }
+                if (callerTid != ownerManagedThreadId)
+                {
+                    rejectStatus = Il2CppVrSessionStatus.WrongThread;
+                    return false;
+                }
+                if (inCall)
+                {
+                    rejectStatus = Il2CppVrSessionStatus.Busy;
+                    return false;
+                }
+                if (draining || disposePending)
+                {
+                    rejectStatus = Il2CppVrSessionStatus.ShuttingDown;
+                    return false;
+                }
+                if (!sceneDiscoveryActive)
+                {
+                    rejectStatus = Il2CppVrSessionStatus.NotInitialized;
+                    return false;
+                }
+                inCall = true;
                 runCanvas = (canvasInput != null) && canvasInputActive;
                 runRig = (cameraRig != null) && cameraRigActive;
                 hadBaseline = hasObservedSceneBaseline;
                 prevGeneration = currentSceneGeneration;
             }
+
+            currentCallOrchestrator = this;
+            rejectStatus = Il2CppVrSessionStatus.Ok;
+            return true;
+        }
+
+        public Il2CppVrSessionStatus PollSceneAndTransition(
+            out Il2CppVrScenePollResult result,
+            bool triggerTransitionOnBaseline = false)
+        {
+            if (!TryBeginScenePollCall(
+                    out Il2CppVrSessionOrchestrator prev,
+                    out Il2CppVrSessionStatus reject,
+                    out bool runCanvas,
+                    out bool runRig,
+                    out bool hadBaseline,
+                    out uint prevGeneration))
+            {
+                result = default;
+                result.Status = reject;
+                return reject;
+            }
+
+            // Skip redundant 2,664-byte managed zero-fill of result.Snapshot;
+            // sceneDiscovery.PollScene(out result.Snapshot) initializes it unconditionally.
+            Unsafe.SkipInit(out result);
+            result.Status = Il2CppVrSessionStatus.Ok;
+            result.SceneStatus = UgevrIl2CppSceneStatus.Ok;
+            result.SceneChanged = false;
+            result.IsBaselinePoll = false;
+            result.TransitionTriggered = false;
+            result.TransitionResult = default;
 
             bool polledOk = false;
             bool triggered = false;
