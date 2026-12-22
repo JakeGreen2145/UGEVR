@@ -591,10 +591,17 @@ void D3D12DepthMotionCapture::OnClearDepthStencilView(
     D3D12_CLEAR_FLAGS clearFlags,
     FLOAT depth) noexcept {
     if (!inEye_ || !dsv.ptr || !(clearFlags & D3D12_CLEAR_FLAG_DEPTH)) return;
-    auto it = dsvTable_.find(dsv.ptr);
-    if (it == dsvTable_.end()) return;
 
-    const int32_t entryIndex = FindOrAddDepthIndex(it->second);
+    int32_t entryIndex = kNoCandidate;
+    if (dsv.ptr == lastBoundDsvPtr_ &&
+        boundDepthIndex_ >= 0 &&
+        static_cast<size_t>(boundDepthIndex_) < depthCount_) {
+        entryIndex = boundDepthIndex_;
+    } else {
+        auto it = dsvTable_.find(dsv.ptr);
+        if (it == dsvTable_.end()) return;
+        entryIndex = FindOrAddDepthIndex(it->second);
+    }
     if (entryIndex < 0) return;
     auto* entry = &depthEntries_[static_cast<size_t>(entryIndex)];
 

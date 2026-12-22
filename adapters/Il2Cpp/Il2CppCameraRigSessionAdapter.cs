@@ -167,7 +167,7 @@ namespace Ugevr.Il2Cpp
                         ownerManagedThreadId = callerTid;
                     }
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -192,7 +192,7 @@ namespace Ugevr.Il2Cpp
                 {
                     if (status == UgevrIl2CppRigStatus.Ok) poseReads++;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -217,7 +217,7 @@ namespace Ugevr.Il2Cpp
                 {
                     if (status == UgevrIl2CppRigStatus.Ok) poseReads++;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -242,7 +242,7 @@ namespace Ugevr.Il2Cpp
                 {
                     if (status == UgevrIl2CppRigStatus.Ok) poseWrites++;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -267,7 +267,7 @@ namespace Ugevr.Il2Cpp
                 {
                     if (status == UgevrIl2CppRigStatus.Ok) poseWrites++;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -293,7 +293,7 @@ namespace Ugevr.Il2Cpp
                     else if (status != UgevrIl2CppRigStatus.NotTracked && status != UgevrIl2CppRigStatus.InvalidArgument)
                         restoreFailures++;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -318,7 +318,7 @@ namespace Ugevr.Il2Cpp
                     mountRestorations += summary.RestoredCount;
                     if (status != UgevrIl2CppRigStatus.Ok) restoreFailures++;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -345,7 +345,7 @@ namespace Ugevr.Il2Cpp
                     mountRestorations += summary.RestoredCount;
                     if (status != UgevrIl2CppRigStatus.Ok) restoreFailures++;
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -396,7 +396,7 @@ namespace Ugevr.Il2Cpp
                         restoreFailures++;
                     }
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
 
                 if (finalizeOwnedClientDispose)
@@ -432,11 +432,14 @@ namespace Ugevr.Il2Cpp
             diagnostics.RetainedNativeLibraryOnDispose = pendingSnapshot || client.RetainedNativeLibraryOnDispose;
             if (!isDisposedSnapshot)
             {
-                if (client.ReadDiagnostics(out UgevrIl2CppRigDiagnosticsNative nativeDiag) == UgevrIl2CppRigStatus.Ok)
+                if (client.ReadDiagnostics(out diagnostics.NativeDiagnostics) == UgevrIl2CppRigStatus.Ok)
                 {
-                    diagnostics.NativeDiagnostics = nativeDiag;
-                    diagnostics.TrackedMountCount = nativeDiag.TrackedMountCount;
+                    diagnostics.TrackedMountCount = diagnostics.NativeDiagnostics.TrackedMountCount;
                     diagnostics.HasNativeDiagnostics = true;
+                }
+                else
+                {
+                    diagnostics.NativeDiagnostics = default;
                 }
             }
             return UgevrIl2CppRigStatus.Ok;
