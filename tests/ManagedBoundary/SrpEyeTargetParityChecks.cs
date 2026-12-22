@@ -168,5 +168,99 @@ static class SrpEyeTargetParityChecks
             "Steady-state validation never invoked GetNativeTexturePtr() across 1,000 RenderTexture checks");
         check(validator.TotalChecks == 2000 && validator.PassedChecks == 2000 && validator.FailedChecks == 0,
             "Exact validator telemetry counts across 2,000 checks");
+
+        // 10. SrpCoordinatorRuntimeHost BeginPair eye-target parity wiring, diagnostics & 0 B steady state
+        var prevPipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+        try
+        {
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUrpPipelineAsset();
+            var targets = new SrpBindingTargets
+            {
+                GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
+                CameraType = typeof(Camera)
+            };
+            var cfg = new SrpCoordinatorConfig(true, false, false, false);
+            var leftPose = new RigidPose(new Position(-0.032, 1.6, 0), Orientation.Identity);
+            var rightPose = new RigidPose(new Position(+0.032, 1.6, 0), Orientation.Identity);
+            var leftF = EyeProjection.FromOpenVrRaw(-1.05, 0.88, -0.95, 0.98, 0.05, 250.0);
+            var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
+            var hostCam = new Camera { enabled = true, allowHDR = true, allowMSAA = true, cullingMask = -1, nearClipPlane = 0.05f, farClipPlane = 250f };
+
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(cfg, targets))
+            {
+                // Valid L/R eye targets -> pair starts, 0 failures, never calls GetNativeTexturePtr()
+                SrpEyeTargetParityResult pRes;
+                using (var pair = host.BeginPair(
+                    1, hostCam, leftPose, leftF, rightPose, rightF, 80f, 4, false,
+                    spyLeft, spyRight, out pRes, true, new IntPtr(0x1001), new IntPtr(0x2002)))
+                {
+                    check(pair.Active && pRes.IsValid && host.EyeTargetParityFailures == 0 &&
+                          host.LastEyeTargetParityStatus == SrpEyeTargetParityIssue.None,
+                        "Host BeginPair with valid L/R eye targets starts pair cleanly with 0 parity failures");
+                }
+                check(spyLeft.NativePtrCalls == 0 && spyRight.NativePtrCalls == 0,
+                    "Host BeginPair parity check never invokes GetNativeTexturePtr()");
+
+                // Aliased creation-time native IDs -> fail-closed (pair does NOT start), failure counter incremented
+                using (var pair = host.BeginPair(
+                    2, hostCam, leftPose, leftF, rightPose, rightF, 80f, 4, false,
+                    spyLeft, spyRight, out pRes, true, new IntPtr(0xDEAD), new IntPtr(0xDEAD)))
+                {
+                    check(!pair.Active && !pRes.IsValid &&
+                          (pRes.Issues & SrpEyeTargetParityIssue.AliasedTargets) != 0 &&
+                          host.EyeTargetParityFailures == 1 &&
+                          (host.LastEyeTargetParityStatus & SrpEyeTargetParityIssue.AliasedTargets) != 0,
+                        "Host BeginPair refuses aliased eye targets fail-closed and records parity failure");
+                }
+
+                // Dimension mismatch -> fail-closed, counter == 2, diagnostics & FormatLine reflect exact status
+                spyRight.width = 900;
+                using (var pair = host.BeginPair(
+                    3, hostCam, leftPose, leftF, rightPose, rightF, 80f, 4, false,
+                    spyLeft, spyRight, out pRes, true, new IntPtr(0x1001), new IntPtr(0x2002)))
+                {
+                    check(!pair.Active && !pRes.IsValid &&
+                          (pRes.Issues & SrpEyeTargetParityIssue.DimensionMismatch) != 0,
+                        "Host BeginPair refuses mismatched dimensions fail-closed");
+                }
+                spyRight.width = 1800;
+
+                SrpCoordinatorDiagnostics diag;
+                check(host.TryReadDiagnostics(out diag) &&
+                      diag.PairsStarted == 1 &&
+                      diag.EyeTargetParityFailures == 2 &&
+                      (diag.LastEyeTargetParityStatus & SrpEyeTargetParityIssue.DimensionMismatch) != 0,
+                    "Host diagnostics reports exact PairsStarted=1, EyeTargetParityFailures=2, LastEyeTargetParityStatus=DimensionMismatch");
+                string line = SrpCoordinatorDiagnostics.FormatLine(diag);
+                check(line.IndexOf("eyeTargetParityFailures=2", StringComparison.Ordinal) >= 0 &&
+                      line.IndexOf("lastEyeTargetParity=DimensionMismatch", StringComparison.Ordinal) >= 0,
+                    "FormatLine includes eyeTargetParityFailures=2 and lastEyeTargetParity=DimensionMismatch");
+
+                // 0 B steady-state allocation across 1,000 host BeginPair parity-validated pairs
+                long beforeHost = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 4; i < 1004; ++i)
+                {
+                    SrpEyeTargetParityResult loopRes;
+                    using (var pair = host.BeginPair(
+                        i, hostCam, leftPose, leftF, rightPose, rightF, 80f, 4, false,
+                        spyLeft, spyRight, out loopRes, true, new IntPtr(0x1001), new IntPtr(0x2002)))
+                    {
+                        if (!pair.Active || !loopRes.IsValid)
+                            throw new InvalidOperationException("Expected valid host BeginPair parity in 0-alloc loop");
+                    }
+                }
+                long afterHost = GC.GetAllocatedBytesForCurrentThread();
+                check(afterHost == beforeHost,
+                    "Expected 0 B allocated across 1,000 host BeginPair parity checks, got " + (afterHost - beforeHost));
+                check(spyLeft.NativePtrCalls == 0 && spyRight.NativePtrCalls == 0,
+                    "1,000 host BeginPair parity checks never invoked GetNativeTexturePtr()");
+            }
+        }
+        finally
+        {
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = prevPipeline;
+        }
     }
+
+    sealed class MockUrpPipelineAsset { }
 }

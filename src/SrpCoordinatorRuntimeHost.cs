@@ -275,6 +275,7 @@ namespace Ugevr
         readonly UnitySrpRightEyeCullConsumer hostRightEyeCullConsumer;
         readonly bool ownsRightEyeCullConsumer;
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
+        readonly SrpEyeTargetParityValidator eyeTargetParityValidator = new SrpEyeTargetParityValidator();
         readonly List<MonoBehaviour> scratchBehaviours = new List<MonoBehaviour>(16);
         readonly Action<string> logWarning;
         readonly Action<string> logInfo;
@@ -322,6 +323,9 @@ namespace Ugevr
         public SrpStereoPipelineCoordinator Coordinator => coordinator;
         public PostFxNeutralizer PostFx => postFx;
         public UnityCameraCullingSink CullingSink => cullingSink;
+        public SrpEyeTargetParityValidator EyeTargetParityValidator => eyeTargetParityValidator;
+        public long EyeTargetParityFailures => eyeTargetParityValidator.FailedChecks;
+        public SrpEyeTargetParityIssue LastEyeTargetParityStatus => eyeTargetParityValidator.LastIssues;
         public SrpLightFingerprintProvider LightFingerprintProvider => lightFingerprintProvider;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => hostShadowMapHandoff;
         public ISrpShadowPassSuppressor ShadowPassSuppressor => hostShadowPassSuppressor;
@@ -520,6 +524,58 @@ namespace Ugevr
             };
             coordinator = new SrpStereoPipelineCoordinator(chokepoint, postFx, null, null, options);
             coordinator.Attach();
+        }
+
+        // Optional BeginPair overload with zero-alloc L/R RenderTexture parity validation.
+        // Never invokes GetNativeTexturePtr() per-frame; callers may supply creation-time
+        // native texture IDs. Fails closed (returns inactive PairLease) on parity failure.
+        public PairLease BeginPair(
+            int frameCount,
+            Camera camera,
+            RigidPose leftPose,
+            EyeFrustum leftFrustum,
+            RigidPose rightPose,
+            EyeFrustum rightFrustum,
+            float shadowDistance,
+            int cascadeCount,
+            bool disableOcclusionCulling,
+            RenderTexture leftEyeTarget,
+            RenderTexture rightEyeTarget,
+            out SrpEyeTargetParityResult parityResult,
+            bool requireDepthBuffer = false,
+            IntPtr leftNativeTexturePtr = default(IntPtr),
+            IntPtr rightNativeTexturePtr = default(IntPtr),
+            ISrpRightEyeCullConsumer rightEyeCullConsumer = null)
+        {
+            if (!Active || camera == null)
+            {
+                parityResult = default(SrpEyeTargetParityResult);
+                return default(PairLease);
+            }
+
+            parityResult = eyeTargetParityValidator.Validate(
+                leftEyeTarget,
+                rightEyeTarget,
+                camera,
+                coordinator.Chokepoint.Descriptor.Kind,
+                requireDepthBuffer,
+                leftNativeTexturePtr,
+                rightNativeTexturePtr);
+
+            if (!parityResult.IsValid)
+                return default(PairLease);
+
+            return BeginPair(
+                frameCount,
+                camera,
+                leftPose,
+                leftFrustum,
+                rightPose,
+                rightFrustum,
+                shadowDistance,
+                cascadeCount,
+                disableOcclusionCulling,
+                rightEyeCullConsumer);
         }
 
         public PairLease BeginPair(
@@ -817,7 +873,9 @@ namespace Ugevr
                 HasActiveShadowHandoff,
                 cullHandoffsCaptured,
                 cullHandoffsApplied,
-                HasActiveCullReuse);
+                HasActiveCullReuse,
+                eyeTargetParityValidator.FailedChecks,
+                eyeTargetParityValidator.LastIssues);
             return true;
         }
 
