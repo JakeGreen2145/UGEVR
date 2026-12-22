@@ -48,6 +48,8 @@ MockSceneData g_scenes[kMaxMockScenes]{};
 int32_t g_sceneCount = 0;
 int32_t g_activeHandle = 0;
 uint32_t g_flags = 0u;
+using ReentrancyHookFn = void(__cdecl*)();
+ReentrancyHookFn g_reentrancyHook = nullptr;
 std::atomic<uint32_t> g_nameQueryCalls{0u};
 std::atomic<uint32_t> g_totalIcallCalls{0u};
 
@@ -69,6 +71,7 @@ MockSceneData* FindScene(int32_t handle) noexcept {
 
 void Icall_GetActiveScene(MockSceneHandle* outHandle) {
     g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
+    if (g_reentrancyHook) g_reentrancyHook();
     if (g_flags & kFaultOnActiveScene) {
         volatile int* bad = nullptr;
         (void)*bad;
@@ -193,6 +196,7 @@ MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
 // --- Test controls ---
 MOCK_EXPORT void MockResetState(uint32_t flags) {
     g_flags = flags;
+    g_reentrancyHook = nullptr;
     g_nameQueryCalls.store(0u, std::memory_order_relaxed);
     g_totalIcallCalls.store(0u, std::memory_order_relaxed);
     std::memset(g_scenes, 0, sizeof(g_scenes));
@@ -207,6 +211,7 @@ MOCK_EXPORT void MockResetState(uint32_t flags) {
 }
 
 MOCK_EXPORT void MockSetFlags(uint32_t flags) { g_flags = flags; }
+MOCK_EXPORT void MockSetReentrancyHook(ReentrancyHookFn hook) { g_reentrancyHook = hook; }
 
 MOCK_EXPORT void MockLoadSingleScene(int32_t handle, const wchar_t* name, const wchar_t* path, int32_t roots) {
     std::memset(g_scenes, 0, sizeof(g_scenes));
