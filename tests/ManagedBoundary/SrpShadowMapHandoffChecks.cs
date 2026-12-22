@@ -212,8 +212,12 @@ static class SrpShadowMapHandoffChecks
 
     class MockUnityTexture
     {
-        public int width { get; set; }
-        public int height { get; set; }
+        int w;
+        int h;
+        public int WidthReads;
+        public int HeightReads;
+        public int width { get { ++WidthReads; return w; } set { w = value; } }
+        public int height { get { ++HeightReads; return h; } set { h = value; } }
         public int Stamp;
     }
 
@@ -857,9 +861,31 @@ static class SrpShadowMapHandoffChecks
                 long afterProd = GC.GetAllocatedBytesForCurrentThread();
                 check(afterProd == beforeProd,
                     "Expected 0 B allocated across 1,000 production UnityShaderShadowGlobalBridge stereo pairs, got " + (afterProd - beforeProd));
+
+                // Verify UnityShaderShadowGlobalBridge caches captured target dimensions on steady-state reuse
+                // (0 width/height getter calls on capturedTarget) and still recreates on source resize.
+                object cachedRt = null;
+                var cacheSrc = new MockUnityTexture { width = 1024, height = 1024, Stamp = 11 };
+                check(prodBridge.CopyShadowTexture(cacheSrc, ref cachedRt) && cachedRt != null,
+                    "UnityShaderShadowGlobalBridge CopyShadowTexture creates initial target");
+                var mockCachedRt = (MockUnityRenderTexture)cachedRt;
+                int wReadsAfterCreate = mockCachedRt.WidthReads;
+                int hReadsAfterCreate = mockCachedRt.HeightReads;
+                cacheSrc.Stamp = 12;
+                check(prodBridge.CopyShadowTexture(cacheSrc, ref cachedRt) && ReferenceEquals(cachedRt, mockCachedRt),
+                    "UnityShaderShadowGlobalBridge CopyShadowTexture reuses cached target on matching dimensions");
+                check(mockCachedRt.WidthReads == wReadsAfterCreate && mockCachedRt.HeightReads == hReadsAfterCreate && mockCachedRt.Stamp == 12,
+                    "UnityShaderShadowGlobalBridge CopyShadowTexture skips capturedTarget width/height getters on steady-state reuse");
+                cacheSrc.width = 2048;
+                cacheSrc.height = 2048;
+                cacheSrc.Stamp = 13;
+                check(prodBridge.CopyShadowTexture(cacheSrc, ref cachedRt) && !ReferenceEquals(cachedRt, mockCachedRt) && mockCachedRt.Released,
+                    "UnityShaderShadowGlobalBridge CopyShadowTexture releases and recreates target when source resizes");
+                prodBridge.ReleaseShadowTexture(ref cachedRt);
+                check(cachedRt == null, "UnityShaderShadowGlobalBridge ReleaseShadowTexture clears target reference");
             }
-            check(MockUnityRenderTexture.TotalReleased == 1,
-                "CreateForUnity() host Dispose() released the owned production RenderTexture");
+            check(MockUnityRenderTexture.TotalReleased == 3,
+                "CreateForUnity() host Dispose() + resize test released all owned production RenderTextures");
 
             // CreateForUnity() on HDRP with suppressor selects HDRP profile (_ShadowmapAtlas)
             UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockHDRenderPipelineAsset();

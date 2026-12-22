@@ -302,7 +302,7 @@ namespace Ugevr
             }
 
             frameActive = true;
-            return new SrpStereoFramePlan(chokepoint.Descriptor.Kind, union, plannedCascadeCount);
+            return new SrpStereoFramePlan(chokepoint.CachedDescriptor.Kind, union, plannedCascadeCount);
         }
 
         public EyeScope BeginEye(
@@ -389,7 +389,7 @@ namespace Ugevr
                 return new EyeScope(
                     this,
                     gen,
-                    chokepoint.Descriptor.Kind,
+                    chokepoint.CachedDescriptor.Kind,
                     activeCullDecision,
                     activeShadowDecision,
                     pipelineSwapped);

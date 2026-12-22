@@ -473,6 +473,10 @@ namespace Ugevr
         readonly Action<object> releaseRt;
         readonly bool valid;
 
+        object cachedTarget;
+        int cachedTargetWidth;
+        int cachedTargetHeight;
+
         public bool IsValid => valid;
 
         public static UnityShaderShadowGlobalBridge CreateForUnity()
@@ -549,7 +553,7 @@ namespace Ugevr
                 releaseRt = CompileVoidInstanceCall(releaseMethod, renderTextureType);
                 createMatchingRt = BindCreateMatchingRt(renderTextureType, widthProp, heightProp);
 
-                var scratchList = Activator.CreateInstance(listMatType);
+                var scratchList = Activator.CreateInstance(listMatType, new object[] { UnitySrpShadowMapHandoff.MaxShadowMatrices });
                 readMatrixArray = CompileReadMatrixList(getMatListMethod, listMatType, matrixType, scratchList);
                 writeMatrixArray = CompileWriteMatrixList(setMatListMethod, listMatType, matrixType, scratchList);
 
@@ -583,11 +587,19 @@ namespace Ugevr
             int srcH = getTexHeight(sourceTexture);
             if (srcW <= 0 || srcH <= 0) return false;
 
-            if (capturedTarget == null || getTexWidth(capturedTarget) != srcW || getTexHeight(capturedTarget) != srcH)
+            bool sameCachedTarget = capturedTarget != null &&
+                                    ReferenceEquals(capturedTarget, cachedTarget) &&
+                                    cachedTargetWidth == srcW &&
+                                    cachedTargetHeight == srcH;
+            if (!sameCachedTarget &&
+                (capturedTarget == null || getTexWidth(capturedTarget) != srcW || getTexHeight(capturedTarget) != srcH))
             {
                 ReleaseShadowTexture(ref capturedTarget);
                 capturedTarget = createMatchingRt(sourceTexture);
                 if (capturedTarget == null) return false;
+                cachedTarget = capturedTarget;
+                cachedTargetWidth = getTexWidth(capturedTarget);
+                cachedTargetHeight = getTexHeight(capturedTarget);
             }
 
             copyTexture(sourceTexture, capturedTarget);
@@ -598,6 +610,12 @@ namespace Ugevr
         {
             var rt = capturedTarget;
             capturedTarget = null;
+            if (ReferenceEquals(rt, cachedTarget))
+            {
+                cachedTarget = null;
+                cachedTargetWidth = 0;
+                cachedTargetHeight = 0;
+            }
             if (rt != null && releaseRt != null)
                 releaseRt(rt);
         }
