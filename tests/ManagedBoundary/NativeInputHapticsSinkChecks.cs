@@ -3,10 +3,34 @@ using Ugevr;
 
 static class NativeInputHapticsSinkChecks
 {
+    private sealed class FakeHapticsBridgeTransport : INativeInputAbiTransport
+    {
+        public float LeftAmp = 0.6f;
+        public float RightAmp = 0.6f;
+        public ulong Sequence = 1UL;
+        public uint Active = 1u;
+
+        public int SetRoutingProfile(uint abiVersion, uint profile) { return 0; }
+        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { return 0; }
+        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds) { return 0; }
+        public int BeginUnityFrame(uint abiVersion, float deltaSeconds) { return 0; }
+        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics)
+        {
+            diagnostics.HapticsActive = Active;
+            diagnostics.HapticsLeftAmplitude = LeftAmp;
+            diagnostics.HapticsRightAmplitude = RightAmp;
+            diagnostics.HapticsSequence = Sequence;
+            return 0;
+        }
+        public void Reset() { Active = 0u; }
+    }
+
     private sealed class FakeOpenXrOutput : IOpenXrHapticsOutput
     {
         public bool Available = true;
         public bool ThrowOnLeftStop;
+        public bool ReturnFalseOnLeftStop;
+        public bool ReturnFalseOnRightStop;
         public int ApplyCalls;
         public int LeftStopCalls;
         public int RightStopCalls;
@@ -29,7 +53,15 @@ static class NativeInputHapticsSinkChecks
 
         public bool StopHapticFeedback(bool rightHand)
         {
-            if (rightHand) RightStopCalls++;
+            if (rightHand)
+            {
+                RightStopCalls++;
+                if (ReturnFalseOnRightStop)
+                {
+                    ReturnFalseOnRightStop = false;
+                    return false;
+                }
+            }
             else
             {
                 LeftStopCalls++;
@@ -37,6 +69,11 @@ static class NativeInputHapticsSinkChecks
                 {
                     ThrowOnLeftStop = false;
                     throw new InvalidOperationException("left_stop_failed");
+                }
+                if (ReturnFalseOnLeftStop)
+                {
+                    ReturnFalseOnLeftStop = false;
+                    return false;
                 }
             }
             return true;
@@ -47,6 +84,8 @@ static class NativeInputHapticsSinkChecks
     {
         public bool Available = true;
         public bool ThrowOnLeftStop;
+        public bool ReturnFalseOnLeftStop;
+        public bool ReturnFalseOnRightStop;
         public int TriggerCalls;
         public int LeftStopCalls;
         public int RightStopCalls;
@@ -69,7 +108,15 @@ static class NativeInputHapticsSinkChecks
 
         public bool StopPulse(bool rightHand)
         {
-            if (rightHand) RightStopCalls++;
+            if (rightHand)
+            {
+                RightStopCalls++;
+                if (ReturnFalseOnRightStop)
+                {
+                    ReturnFalseOnRightStop = false;
+                    return false;
+                }
+            }
             else
             {
                 LeftStopCalls++;
@@ -77,6 +124,11 @@ static class NativeInputHapticsSinkChecks
                 {
                     ThrowOnLeftStop = false;
                     throw new InvalidOperationException("openvr_left_stop_failed");
+                }
+                if (ReturnFalseOnLeftStop)
+                {
+                    ReturnFalseOnLeftStop = false;
+                    return false;
                 }
             }
             return true;
@@ -145,11 +197,35 @@ static class NativeInputHapticsSinkChecks
             "OpenXR sink steady-state EmitPulse + StopAll allocates 0 B (got " + steadyAlloc + ")");
 
         // Throwing left StopHapticFeedback still stops right hand!
+        ulong stopsBeforeThrow = sink.StopCalls;
         fake.ThrowOnLeftStop = true;
         bool threw = false;
         try { sink.StopAll(); } catch (InvalidOperationException) { threw = true; }
-        assert(threw && fake.LeftStopCalls == 2 && fake.RightStopCalls == 2,
-            "OpenXR sink StopAll still stops right hand when left stop throws");
+        assert(threw && fake.LeftStopCalls == 2 && fake.RightStopCalls == 2 && sink.StopCalls == stopsBeforeThrow,
+            "OpenXR sink StopAll still stops right hand and throws when left stop throws");
+
+        // False return from StopHapticFeedback attempts both hands and throws so router retries.
+        fake.ReturnFalseOnLeftStop = true;
+        bool falseThrew = false;
+        try { sink.StopAll(); } catch (InvalidOperationException) { falseThrew = true; }
+        assert(falseThrew && fake.LeftStopCalls == 3 && fake.RightStopCalls == 3 && sink.StopCalls == stopsBeforeThrow,
+            "OpenXR sink StopAll attempts both hands and throws when left stop returns false");
+
+        // Router retry regression: unconfirmed false stop leaves sinkStopped=false so next poll retries.
+        var bridge = new NativeInputCoordinatorBridge(true, new FakeHapticsBridgeTransport());
+        var router = new NativeInputHapticsRouter(true, sink);
+        assert(router.PollAndDispatch(bridge, true), "OpenXR router dispatches active haptics pulse");
+        fake.ReturnFalseOnRightStop = true;
+        bool routerStopThrew = false;
+        try { router.PollAndDispatch(bridge, false); } catch (InvalidOperationException) { routerStopThrew = true; }
+        assert(routerStopThrew && fake.LeftStopCalls == 4 && fake.RightStopCalls == 4 && sink.StopCalls == stopsBeforeThrow,
+            "OpenXR router surfaces unconfirmed StopAll failure on focus loss");
+        router.PollAndDispatch(bridge, false);
+        assert(fake.LeftStopCalls == 5 && fake.RightStopCalls == 5 && sink.StopCalls == stopsBeforeThrow + 1UL,
+            "OpenXR router retries StopAll on next focus-loss poll and succeeds once confirmed");
+        router.PollAndDispatch(bridge, false);
+        assert(fake.LeftStopCalls == 5 && fake.RightStopCalls == 5,
+            "OpenXR router does not repeat StopAll after confirmed stop");
     }
 
     private static void RunOpenVrSinkChecks(Action<bool, string> assert)
@@ -205,10 +281,34 @@ static class NativeInputHapticsSinkChecks
             "OpenVR sink steady-state EmitPulse + StopAll allocates 0 B (got " + steadyAlloc + ")");
 
         // Throwing left StopPulse still stops right hand!
+        ulong stopsBeforeThrow = sink.StopCalls;
         fake.ThrowOnLeftStop = true;
         bool threw = false;
         try { sink.StopAll(); } catch (InvalidOperationException) { threw = true; }
-        assert(threw && fake.LeftStopCalls == 2 && fake.RightStopCalls == 2,
-            "OpenVR sink StopAll still stops right hand when left stop throws");
+        assert(threw && fake.LeftStopCalls == 2 && fake.RightStopCalls == 2 && sink.StopCalls == stopsBeforeThrow,
+            "OpenVR sink StopAll still stops right hand and throws when left stop throws");
+
+        // False return from StopPulse attempts both hands and throws so router retries.
+        fake.ReturnFalseOnLeftStop = true;
+        bool falseThrew = false;
+        try { sink.StopAll(); } catch (InvalidOperationException) { falseThrew = true; }
+        assert(falseThrew && fake.LeftStopCalls == 3 && fake.RightStopCalls == 3 && sink.StopCalls == stopsBeforeThrow,
+            "OpenVR sink StopAll attempts both hands and throws when left stop returns false");
+
+        // Router retry regression: unconfirmed false stop leaves sinkStopped=false so next poll retries.
+        var bridge = new NativeInputCoordinatorBridge(true, new FakeHapticsBridgeTransport());
+        var router = new NativeInputHapticsRouter(true, sink);
+        assert(router.PollAndDispatch(bridge, true), "OpenVR router dispatches active haptics pulse");
+        fake.ReturnFalseOnRightStop = true;
+        bool routerStopThrew = false;
+        try { router.PollAndDispatch(bridge, false); } catch (InvalidOperationException) { routerStopThrew = true; }
+        assert(routerStopThrew && fake.LeftStopCalls == 4 && fake.RightStopCalls == 4 && sink.StopCalls == stopsBeforeThrow,
+            "OpenVR router surfaces unconfirmed StopAll failure on focus loss");
+        router.PollAndDispatch(bridge, false);
+        assert(fake.LeftStopCalls == 5 && fake.RightStopCalls == 5 && sink.StopCalls == stopsBeforeThrow + 1UL,
+            "OpenVR router retries StopAll on next focus-loss poll and succeeds once confirmed");
+        router.PollAndDispatch(bridge, false);
+        assert(fake.LeftStopCalls == 5 && fake.RightStopCalls == 5,
+            "OpenVR router does not repeat StopAll after confirmed stop");
     }
 }

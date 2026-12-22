@@ -126,14 +126,18 @@ namespace Ugevr
             }
         }
 
-        // Stops both hands even if the first StopPulse call throws.
+        // Stops both hands even if the first StopPulse call fails or throws.
+        // Surfaces unconfirmed (false) stop results as an exception so
+        // NativeInputHapticsRouter keeps sinkStopped == false and retries.
         public void StopAll()
         {
             if (output == null || !output.IsAvailable) return;
             Exception firstError = null;
+            bool leftStopped = false;
+            bool rightStopped = false;
             try
             {
-                output.StopPulse(false);
+                leftStopped = output.StopPulse(false);
             }
             catch (Exception ex)
             {
@@ -141,7 +145,7 @@ namespace Ugevr
             }
             try
             {
-                output.StopPulse(true);
+                rightStopped = output.StopPulse(true);
             }
             catch (Exception ex)
             {
@@ -149,7 +153,13 @@ namespace Ugevr
             }
             if (firstError != null)
             {
+                droppedCalls++;
                 throw firstError;
+            }
+            if (!leftStopped || !rightStopped)
+            {
+                droppedCalls++;
+                throw new InvalidOperationException("OpenVR haptic stop was not confirmed for one or both hands.");
             }
             stopCalls++;
         }

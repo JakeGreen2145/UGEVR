@@ -77,14 +77,18 @@ namespace Ugevr
             }
         }
 
-        // Stops both hands even if the first StopHapticFeedback call throws.
+        // Stops both hands even if the first StopHapticFeedback call fails or throws.
+        // Surfaces unconfirmed (false) stop results as an exception so
+        // NativeInputHapticsRouter keeps sinkStopped == false and retries.
         public void StopAll()
         {
             if (output == null || !output.IsAvailable) return;
             Exception firstError = null;
+            bool leftStopped = false;
+            bool rightStopped = false;
             try
             {
-                output.StopHapticFeedback(false);
+                leftStopped = output.StopHapticFeedback(false);
             }
             catch (Exception ex)
             {
@@ -92,7 +96,7 @@ namespace Ugevr
             }
             try
             {
-                output.StopHapticFeedback(true);
+                rightStopped = output.StopHapticFeedback(true);
             }
             catch (Exception ex)
             {
@@ -100,7 +104,13 @@ namespace Ugevr
             }
             if (firstError != null)
             {
+                droppedCalls++;
                 throw firstError;
+            }
+            if (!leftStopped || !rightStopped)
+            {
+                droppedCalls++;
+                throw new InvalidOperationException("OpenXR haptic stop was not confirmed for one or both hands.");
             }
             stopCalls++;
         }
