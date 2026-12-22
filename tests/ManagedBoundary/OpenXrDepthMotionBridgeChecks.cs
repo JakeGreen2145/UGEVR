@@ -20,8 +20,18 @@ static class OpenXrDepthMotionBridgeChecks
         public int Init12Calls;
         public int DiagCalls;
         public int ShutdownCalls;
+        public int DiscoverCalls;
+        public int SessionBind11Calls;
+        public int SessionBind12Calls;
+        public int Assemble11Calls;
+        public int Assemble12Calls;
+        public int SessionDiagCalls;
+        public int SessionShutdownCalls;
         public IntPtr LastShutdownQueue;
+        public IntPtr LastSessionShutdownQueue;
+        public int SessionShutdownReturnStatus = OpenXrDepthMotionBridge.StatusOk;
         public uint ActiveBackend;
+        public uint SessionActiveBackend;
 
         public int IsEnvEnabled() { return 0; }
 
@@ -70,6 +80,84 @@ static class OpenXrDepthMotionBridgeChecks
             ActiveBackend = 0u;
             return OpenXrDepthMotionBridge.StatusOk;
         }
+
+        public int DiscoverExtensions(IntPtr xrExtensionProperties, uint propertyCount, ref OpenXrDepthExtensionSupport outSupport)
+        {
+            DiscoverCalls++;
+            if (ThrowMissingDll) throw new DllNotFoundException("missing");
+            if (outSupport.StructSize != 16u) return OpenXrDepthMotionBridge.StatusStructSizeMismatch;
+            if (outSupport.AbiVersion != OpenXrDepthMotionBridge.AbiVersion) return OpenXrDepthMotionBridge.StatusUnsupportedVersion;
+            outSupport.DepthSupported = propertyCount > 0u ? 1u : 0u;
+            outSupport.SpaceWarpSupported = propertyCount > 1u ? 1u : 0u;
+            return OpenXrDepthMotionBridge.StatusOk;
+        }
+
+        public int SessionBindD3D11(IntPtr d3d11Device, ref OpenXrDepthSessionBinding binding)
+        {
+            SessionBind11Calls++;
+            if (ThrowMissingDll) throw new DllNotFoundException("missing");
+            if (binding.StructSize != 56u) return OpenXrDepthMotionBridge.StatusStructSizeMismatch;
+            if (binding.AbiVersion != OpenXrDepthMotionBridge.AbiVersion) return OpenXrDepthMotionBridge.StatusUnsupportedVersion;
+            SessionActiveBackend = binding.OptInEnabled != 0u && binding.DepthExtensionEnabled != 0u ? 1u : 0u;
+            return OpenXrDepthMotionBridge.StatusOk;
+        }
+
+        public int SessionBindD3D12(IntPtr d3d12Device, IntPtr d3d12SubmitQueue, ref OpenXrDepthSessionBinding binding)
+        {
+            SessionBind12Calls++;
+            if (ThrowMissingDll) throw new DllNotFoundException("missing");
+            if (binding.StructSize != 56u) return OpenXrDepthMotionBridge.StatusStructSizeMismatch;
+            if (binding.AbiVersion != OpenXrDepthMotionBridge.AbiVersion) return OpenXrDepthMotionBridge.StatusUnsupportedVersion;
+            SessionActiveBackend = binding.OptInEnabled != 0u && binding.DepthExtensionEnabled != 0u ? 2u : 0u;
+            return OpenXrDepthMotionBridge.StatusOk;
+        }
+
+        public int SessionAssembleD3D11Layers(ref OpenXrDepthD3D11AssembleInput input, IntPtr projectionViews2, ref OpenXrDepthAttachResult outResult)
+        {
+            Assemble11Calls++;
+            if (ThrowMissingDll) throw new DllNotFoundException("missing");
+            if (input.StructSize != 184u || outResult.StructSize != 16u) return OpenXrDepthMotionBridge.StatusStructSizeMismatch;
+            if (input.AbiVersion != OpenXrDepthMotionBridge.AbiVersion || outResult.AbiVersion != OpenXrDepthMotionBridge.AbiVersion)
+                return OpenXrDepthMotionBridge.StatusUnsupportedVersion;
+            outResult.DepthAttached = SessionActiveBackend == 1u ? 1u : 0u;
+            outResult.SpaceWarpAttached = SessionActiveBackend == 1u ? 1u : 0u;
+            return SessionActiveBackend == 1u ? OpenXrDepthMotionBridge.StatusOk : OpenXrDepthMotionBridge.StatusNotReady;
+        }
+
+        public int SessionAssembleD3D12Layers(ulong activeSession, ulong frameGeneration, ulong frameNumber, long displayTime, IntPtr projectionViews2, ref OpenXrDepthAttachResult outResult)
+        {
+            Assemble12Calls++;
+            if (ThrowMissingDll) throw new DllNotFoundException("missing");
+            if (outResult.StructSize != 16u) return OpenXrDepthMotionBridge.StatusStructSizeMismatch;
+            if (outResult.AbiVersion != OpenXrDepthMotionBridge.AbiVersion) return OpenXrDepthMotionBridge.StatusUnsupportedVersion;
+            outResult.DepthAttached = SessionActiveBackend == 2u ? 1u : 0u;
+            outResult.SpaceWarpAttached = SessionActiveBackend == 2u ? 1u : 0u;
+            return SessionActiveBackend == 2u ? OpenXrDepthMotionBridge.StatusOk : OpenXrDepthMotionBridge.StatusNotReady;
+        }
+
+        public int SessionReadDiagnostics(ref OpenXrDepthSubmitDiagnostics diagnostics)
+        {
+            SessionDiagCalls++;
+            if (ThrowMissingDll) throw new DllNotFoundException("missing");
+            if (ThrowMissingDiagnosticsExport) throw new EntryPointNotFoundException("UgevrDepth_SessionReadDiagnostics");
+            if (diagnostics.StructSize != 72u) return OpenXrDepthMotionBridge.StatusStructSizeMismatch;
+            if (diagnostics.AbiVersion != OpenXrDepthMotionBridge.AbiVersion) return OpenXrDepthMotionBridge.StatusUnsupportedVersion;
+            diagnostics.BackendApi = SessionActiveBackend;
+            diagnostics.Active = SessionActiveBackend != 0u ? 1u : 0u;
+            diagnostics.DepthActive = diagnostics.Active;
+            diagnostics.FramesPrepared = (ulong)(Assemble11Calls + Assemble12Calls);
+            return OpenXrDepthMotionBridge.StatusOk;
+        }
+
+        public int SessionShutdown(IntPtr d3d12SubmitQueueOverride, uint timeoutMs)
+        {
+            SessionShutdownCalls++;
+            LastSessionShutdownQueue = d3d12SubmitQueueOverride;
+            if (ThrowMissingDll) throw new DllNotFoundException("missing");
+            if (SessionShutdownReturnStatus != OpenXrDepthMotionBridge.StatusOk) return SessionShutdownReturnStatus;
+            SessionActiveBackend = 0u;
+            return OpenXrDepthMotionBridge.StatusOk;
+        }
     }
 
     public static void Run(Action<bool, string> assert)
@@ -77,6 +165,10 @@ static class OpenXrDepthMotionBridgeChecks
         // 1. Exact C-ABI struct-size parity with src/OpenXrDepthMotionAbi.h.
         assert(Marshal.SizeOf(typeof(OpenXrDepthSubmitConfig)) == 32, "OpenXrDepthSubmitConfig ABI size == 32");
         assert(Marshal.SizeOf(typeof(OpenXrDepthSubmitDiagnostics)) == 72, "OpenXrDepthSubmitDiagnostics ABI size == 72");
+        assert(Marshal.SizeOf(typeof(OpenXrDepthExtensionSupport)) == 16, "OpenXrDepthExtensionSupport ABI size == 16");
+        assert(Marshal.SizeOf(typeof(OpenXrDepthSessionBinding)) == 56, "OpenXrDepthSessionBinding ABI size == 56");
+        assert(Marshal.SizeOf(typeof(OpenXrDepthAttachResult)) == 16, "OpenXrDepthAttachResult ABI size == 16");
+        assert(Marshal.SizeOf(typeof(OpenXrDepthD3D11AssembleInput)) == 184, "OpenXrDepthD3D11AssembleInput ABI size == 184");
 
         // 2. Env opt-in defaults to OFF (fail-closed).
         string prior = Environment.GetEnvironmentVariable(OpenXrDepthMotionBridge.OptInEnvironmentKey);
@@ -160,6 +252,172 @@ static class OpenXrDepthMotionBridgeChecks
         fake.ThrowMissingDll = false;
 
         RunRuntimeHostChecks(assert);
+        RunSessionAbiBridgeChecks(assert);
+        RunRealDllExportResolutionChecks(assert);
+    }
+
+    private static void RunSessionAbiBridgeChecks(Action<bool, string> assert)
+    {
+        var fake = new FakeDepthAbiTransport();
+
+        // Disabled bridge performs zero P/Invokes and allocates 0 B across session methods.
+        var disabled = new OpenXrDepthMotionBridge(false, fake);
+        var bind = new OpenXrDepthSessionBinding
+        {
+            OptInEnabled = 1u,
+            DepthExtensionEnabled = 1u,
+            SpaceWarpExtensionEnabled = 1u,
+            XrSession = 0xA110UL,
+            DepthSwapchain = 0xD110UL,
+            MotionSwapchain = 0xE110UL,
+        };
+        var in11 = new OpenXrDepthD3D11AssembleInput { ActiveSession = 0xA110UL, PredictedDisplayTime = 123456L };
+        OpenXrDepthExtensionSupport sup;
+        OpenXrDepthAttachResult attach;
+        OpenXrDepthSubmitDiagnostics sDiag;
+
+        long disabledAllocBefore = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 200; i++)
+        {
+            if (disabled.TryDiscoverExtensions(IntPtr.Zero, 0u, out sup)) throw new Exception("Disabled discover must fail closed");
+            if (disabled.SessionBindD3D11(IntPtr.Zero, ref bind)) throw new Exception("Disabled bind11 must fail closed");
+            if (disabled.TrySessionAssembleD3D11Layers(ref in11, IntPtr.Zero, out attach)) throw new Exception("Disabled assemble11 must fail closed");
+            if (disabled.TrySessionAssembleD3D12Layers(1UL, 1UL, 1UL, 1L, IntPtr.Zero, out attach)) throw new Exception("Disabled assemble12 must fail closed");
+            if (disabled.TrySessionReadDiagnostics(out sDiag)) throw new Exception("Disabled session diag must fail closed");
+            if (!disabled.TrySessionShutdown(1000u)) throw new Exception("Disabled session shutdown must be clean no-op");
+        }
+        long disabledAlloc = GC.GetTotalAllocatedBytes(true) - disabledAllocBefore;
+        assert(disabledAlloc == 0L,
+            "Disabled session ABI calls allocate 0 B (got " + disabledAlloc + ")");
+        assert(fake.DiscoverCalls == 0 && fake.SessionBind11Calls == 0 && fake.SessionBind12Calls == 0 &&
+            fake.Assemble11Calls == 0 && fake.Assemble12Calls == 0 && fake.SessionDiagCalls == 0 &&
+            fake.SessionShutdownCalls == 0,
+            "Disabled session ABI calls make zero native invocations");
+
+        // Enabled bridge: extension discovery + D3D11 bind + 0 B steady-state assemble/diagnostics.
+        var bridge = new OpenXrDepthMotionBridge(true, fake);
+        assert(bridge.TryDiscoverExtensions(new IntPtr(0x100), 2u, out sup) &&
+            sup.DepthSupported == 1u && sup.SpaceWarpSupported == 1u,
+            "TryDiscoverExtensions round-trips depth + SpaceWarp");
+        assert(bridge.SessionBindD3D11(new IntPtr(0x1111), ref bind), "SessionBindD3D11 succeeds");
+        assert(bridge.TrySessionAssembleD3D11Layers(ref in11, new IntPtr(0x200), out attach) &&
+            attach.DepthAttached == 1u && attach.SpaceWarpAttached == 1u,
+            "TrySessionAssembleD3D11Layers attaches depth + SpaceWarp");
+
+        long steadyBefore = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 500; i++)
+        {
+            if (!bridge.TrySessionAssembleD3D11Layers(ref in11, new IntPtr(0x200), out attach))
+                throw new Exception("Steady-state D3D11 assemble failed");
+            if (!bridge.TrySessionReadDiagnostics(out sDiag))
+                throw new Exception("Steady-state session diagnostics failed");
+        }
+        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
+        assert(steadyAlloc == 0L,
+            "SessionAssembleD3D11Layers + SessionReadDiagnostics allocate 0 B in steady state (got " + steadyAlloc + ")");
+        assert(bridge.TrySessionShutdown(1000u), "D3D11 SessionShutdown succeeds");
+
+        // D3D12 session bind requires non-zero queue + custody lease and retains both across failed shutdown retries!
+        var queue = new IntPtr(0xD120);
+        assert(!bridge.SessionBindD3D12(new IntPtr(0x2222), IntPtr.Zero, new FakeQueueLease(), ref bind) &&
+            bridge.LastStatus == OpenXrDepthMotionBridge.StatusInvalidArgument,
+            "SessionBindD3D12 refuses null queue");
+        assert(!bridge.SessionBindD3D12(new IntPtr(0x2222), queue, null, ref bind) &&
+            bridge.LastStatus == OpenXrDepthMotionBridge.StatusInvalidArgument,
+            "SessionBindD3D12 refuses missing queue custody lease");
+
+        var lease = new FakeQueueLease();
+        assert(bridge.SessionBindD3D12(new IntPtr(0x2222), queue, lease, ref bind) &&
+            bridge.RetainedSessionD3D12Queue == queue && bridge.HasRetainedSessionD3D12QueueLease &&
+            lease.DisposeCount == 0,
+            "SessionBindD3D12 retains submit queue + custody lease");
+
+        // 0 B steady-state D3D12 layer assembly.
+        assert(bridge.TrySessionAssembleD3D12Layers(0xA110UL, 1UL, 1UL, 654321L, new IntPtr(0x300), out attach) &&
+            attach.DepthAttached == 1u && attach.SpaceWarpAttached == 1u,
+            "TrySessionAssembleD3D12Layers attaches depth + SpaceWarp");
+        long d3d12SteadyBefore = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 500; i++)
+        {
+            if (!bridge.TrySessionAssembleD3D12Layers(0xA110UL, 1UL, (ulong)(i + 2), 654321L, new IntPtr(0x300), out attach))
+                throw new Exception("Steady-state D3D12 assemble failed");
+        }
+        long d3d12SteadyAlloc = GC.GetTotalAllocatedBytes(true) - d3d12SteadyBefore;
+        assert(d3d12SteadyAlloc == 0L,
+            "TrySessionAssembleD3D12Layers allocates 0 B in steady state (got " + d3d12SteadyAlloc + ")");
+
+        // Failed session shutdown (both DrainIncomplete and non-DrainIncomplete errors) preserves queue + lease.
+        fake.SessionShutdownReturnStatus = OpenXrDepthMotionBridge.StatusDrainIncomplete;
+        assert(!bridge.TrySessionShutdown(500u) && bridge.SessionDraining &&
+            fake.LastSessionShutdownQueue == queue && lease.DisposeCount == 0,
+            "Incomplete session drain retains D3D12 queue + lease and passes retained queue");
+
+        fake.SessionShutdownReturnStatus = OpenXrDepthMotionBridge.StatusInternalError;
+        fake.LastSessionShutdownQueue = IntPtr.Zero;
+        assert(!bridge.TrySessionShutdown(IntPtr.Zero, 500u) && bridge.SessionDraining &&
+            fake.LastSessionShutdownQueue == queue && lease.DisposeCount == 0,
+            "Non-DrainIncomplete session shutdown failure preserves D3D12 queue + lease and substitutes retained queue");
+
+        fake.SessionShutdownReturnStatus = OpenXrDepthMotionBridge.StatusOk;
+        fake.LastSessionShutdownQueue = IntPtr.Zero;
+        assert(bridge.TrySessionShutdown(5000u) && !bridge.SessionDraining &&
+            fake.LastSessionShutdownQueue == queue &&
+            bridge.RetainedSessionD3D12Queue == IntPtr.Zero &&
+            !bridge.HasRetainedSessionD3D12QueueLease &&
+            lease.DisposeCount == 1,
+            "Successful session shutdown retry disposes queue lease exactly once");
+    }
+
+    private static void RunRealDllExportResolutionChecks(Action<bool, string> assert)
+    {
+        // Locate build\UgevrOpenXrDepthMotion.dll relative to the repository root when built by Build-Prototype.ps1.
+        string dir = AppContext.BaseDirectory;
+        string dllPath = null;
+        for (int i = 0; i < 8 && !string.IsNullOrEmpty(dir); i++)
+        {
+            string candidate = System.IO.Path.Combine(dir, "build", "UgevrOpenXrDepthMotion.dll");
+            if (System.IO.File.Exists(candidate))
+            {
+                dllPath = candidate;
+                break;
+            }
+            var parent = System.IO.Directory.GetParent(dir);
+            dir = parent != null ? parent.FullName : null;
+        }
+        if (dllPath == null) return;
+
+        IntPtr handle;
+        assert(NativeLibrary.TryLoad(dllPath, out handle) && handle != IntPtr.Zero,
+            "NativeLibrary.TryLoad succeeded on built UgevrOpenXrDepthMotion.dll");
+        try
+        {
+            string[] expectedExports =
+            {
+                "UgevrDepth_IsEnvEnabled",
+                "UgevrDepth_InitializeD3D11",
+                "UgevrDepth_InitializeD3D12",
+                "UgevrDepth_ReadDiagnostics",
+                "UgevrDepth_Shutdown",
+                "UgevrDepth_DiscoverExtensions",
+                "UgevrDepth_SessionBindD3D11",
+                "UgevrDepth_SessionBindD3D12",
+                "UgevrDepth_SessionAssembleD3D11Layers",
+                "UgevrDepth_SessionAssembleD3D12Layers",
+                "UgevrDepth_SessionReadDiagnostics",
+                "UgevrDepth_SessionShutdown",
+            };
+            foreach (string sym in expectedExports)
+            {
+                IntPtr addr;
+                assert(NativeLibrary.TryGetExport(handle, sym, out addr) && addr != IntPtr.Zero,
+                    "Real UgevrOpenXrDepthMotion.dll exports " + sym);
+            }
+            Console.WriteLine("Real UgevrOpenXrDepthMotion.dll export resolution: 12/12 verified");
+        }
+        finally
+        {
+            NativeLibrary.Free(handle);
+        }
     }
 
     private static void RunRuntimeHostChecks(Action<bool, string> assert)
