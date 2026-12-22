@@ -93,7 +93,9 @@ internal static partial class Program
             if (report.TryGetProperty("reason_code", out var code)) reason = code.ToString();
             else if (report.GetProperty("selected_executable") is { ValueKind: JsonValueKind.Object } selected)
                 reason = selected.GetProperty("reason_code").GetString() ?? selected.GetProperty("state").ToString();
-            throw new IOException($"Inspection refused ({reason}). Check the selected player path and read access.");
+            var message = $"Inspection refused ({reason}). Check the selected player path and read access.";
+            if (details != null) throw new LaunchPreflightRefusal(message);
+            throw new IOException(message);
         }
         if (recordBuild != null && report.GetProperty("selected_executable").TryGetProperty("sha256", out var build))
             recordBuild(build.GetString() ?? "");
@@ -464,7 +466,8 @@ internal static partial class Program
         { return "exited or inaccessible"; }
     }
 
-    sealed class ControllerLaunchRefusal(string message) : IOException(message);
+    internal sealed class LaunchPreflightRefusal(string message) : IOException(message);
+    internal sealed class ControllerLaunchRefusal(string message) : IOException(message);
 
     static async Task<int> Launch(string[] arguments, bool retry, Func<string, string, IReadOnlyList<string>, string?>? approvePrepared = null)
     {
@@ -507,8 +510,15 @@ internal static partial class Program
             if (options.Has("retry-session-dir"))
                 throw new ArgumentException("Use retry-launch to select a previous session.");
             preferences.Field("Executable", exe);
-            fingerprint = await Inspect(exe, details, hash => build = hash) ??
-                throw new InvalidOperationException("Launch requires a complete Mono candidate inspection.");
+            fingerprint = await Inspect(exe, details, hash => build = hash);
+            if (fingerprint == null)
+            {
+                const string message = "Launch requires a complete Mono candidate inspection.";
+                if (details == null) throw new InvalidOperationException(message);
+                var reason = details.Find(line => line.StartsWith("Adapter route: ", StringComparison.Ordinal));
+                var remedy = details.Find(line => line.StartsWith("Next step: ", StringComparison.Ordinal));
+                throw new LaunchPreflightRefusal($"{reason ?? message} {remedy ?? "Check the selected x64 Unity player and its files."}");
+            }
             if (options.Has("expected-adapter-sha256") &&
                 !fingerprint.Equals(options.Required("expected-adapter-sha256"), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Adapter inputs changed. Review the selected player.");

@@ -28,6 +28,8 @@ internal static partial class Program
         readonly Func<string[], bool, Func<string, string, IReadOnlyList<string>, string?>?, Task<int>> launchPrepared;
         readonly Button edit = new() { Text = "Edit profile", AutoSize = true, Enabled = false };
         readonly Button launch = new() { Text = "Launch in VR", AutoSize = true, Enabled = false };
+        readonly Button retryPreflight = new() { Text = "Retry preflight", AutoSize = true, Visible = false };
+        readonly Dictionary<LibraryGame, string> firstPreflightRefusals = new();
         LibraryGame? selected;
         string? sessionDirectory;
         bool busy;
@@ -56,6 +58,7 @@ internal static partial class Program
             header.Controls.Add(edit);
             header.Controls.Add(profiles);
             header.Controls.Add(launch);
+            header.Controls.Add(retryPreflight);
             status.Text = "Choose a game executable to inspect.";
             var footer = new Panel { Dock = DockStyle.Bottom, AutoSize = true };
             footer.Controls.Add(status);
@@ -67,13 +70,16 @@ internal static partial class Program
             edit.Click += (_, _) => EditSelectedProfile();
             profiles.Click += async (_, _) => await OpenProfiles();
             launch.Click += async (_, _) => await LaunchSelected();
+            retryPreflight.Click += async (_, _) => await LaunchSelected();
             Shown += async (_, _) => await LoadSteamGames();
-            Disposed += (_, _) =>
+            Disposed += ReleaseLibrary;
+            void ReleaseLibrary(object? sender, EventArgs args)
             {
+                Disposed -= ReleaseLibrary;
                 libraryLifetime.Cancel();
                 libraryLifetime.Dispose();
                 foreach (var tile in tiles.Values) tile.Image?.Dispose();
-            };
+            }
             try
             {
                 var saved = library.Read();
@@ -277,7 +283,8 @@ internal static partial class Program
                     bool steam = discovered.TryGetValue(game.Executable, out var match);
                     selected = library.Select(game.Executable, add: steam, discoveredGameId: match?.GameId);
                     ShowSelection();
-                    await LaunchSelected();
+                    if (!firstPreflightRefusals.ContainsKey(selected))
+                        await LaunchSelected();
                 }
                 catch (Exception error) when (IsLibraryError(error))
                 {
@@ -297,10 +304,33 @@ internal static partial class Program
         {
             action = null;
             toggleVr.Enabled = false;
-            profiles.Enabled = edit.Enabled = launch.Enabled = selected != null && !busy;
+            RefreshLaunchActions();
             if (selected != null)
                 status.Text = Display(Path.GetFileName(selected.Executable)) + Environment.NewLine +
-                    (summary ?? "Launch in VR requires a prepared player.");
+                    (summary ?? "Launch in VR requires a prepared player.") +
+                    (firstPreflightRefusals.TryGetValue(selected, out var first)
+                        ? Environment.NewLine + "First preflight refusal: " + first : "");
+        }
+
+        void ShowPreflightRefusal(LibraryGame game, IOException error)
+        {
+            if (IsDisposed) return;
+            var message = Display(error.Message);
+            firstPreflightRefusals.TryAdd(game, message);
+            var summary = "Correct the reported condition, then choose Retry preflight.";
+            if (message != firstPreflightRefusals[game])
+                summary += Environment.NewLine + "Latest result: " + message;
+            ShowSelection(summary);
+        }
+
+        void RefreshLaunchActions()
+        {
+            bool canAct = selected != null && !busy;
+            bool canRetry = selected != null && sessionDirectory == null && firstPreflightRefusals.ContainsKey(selected);
+            profiles.Enabled = edit.Enabled = canAct;
+            retryPreflight.Visible = canRetry;
+            retryPreflight.Enabled = canAct && canRetry;
+            launch.Enabled = canAct && !canRetry;
         }
 
         internal static bool IsLibraryError(Exception error) =>
@@ -379,6 +409,8 @@ internal static partial class Program
                 {
                     if (IsDisposed) return null;
                     var resolved = DesktopLaunchReview.Resolve(profilesRoot, game, build);
+                    if (firstPreflightRefusals.TryGetValue(game, out var first))
+                        diagnostics = ["First preflight refusal: " + first, .. diagnostics];
                     using var review = new DesktopLaunchDialog(executable, resolved, diagnostics);
                     if (review.ShowDialog(this) != DialogResult.OK) return null;
                     if (!DesktopLaunchReview.Matches(resolved, DesktopLaunchReview.Resolve(profilesRoot, game, build)))
@@ -389,26 +421,36 @@ internal static partial class Program
                     return resolved.LaunchDigest(game.GameId, build);
                 });
                 if (IsDisposed) return;
-                ShowSelection(result == 0 ? "VR session is rendering." : result == 2 && sessionDirectory == null
-                    ? "Launch cancelled." : $"Launch did not confirm rendering. Check session {directory}.");
+                var outcome = result == 0 ? "VR session is rendering." : result == 2 && sessionDirectory == null
+                    ? "Launch cancelled." : $"Launch did not confirm rendering. Check session {directory}.";
+                if (sessionDirectory != null && firstPreflightRefusals.Remove(game, out var first))
+                    outcome += Environment.NewLine + "First preflight refusal: " + first;
+                ShowSelection(outcome);
+            }
+            catch (LaunchPreflightRefusal error) when (sessionDirectory == null)
+            {
+                ShowPreflightRefusal(game, error);
             }
             catch (ControllerLaunchRefusal error)
             {
                 // The completed controller refused. If its durable session directory
                 // exists (or cannot be inspected), ownership still needs reconciliation.
                 if (sessionDirectory is { } pending && DesktopLibraryStore.IsMissingSessionDirectory(pending))
+                {
                     sessionDirectory = null;
-                if (!IsDisposed) ShowError(error);
+                    ShowPreflightRefusal(game, error);
+                }
+                else if (!IsDisposed) ShowSelection(Display(error.Message));
             }
             catch (Exception error) when (IsLibraryError(error))
             {
-                if (!IsDisposed) ShowError(error);
+                if (!IsDisposed) ShowSelection(Display(error.Message));
             }
             finally
             {
                 busy = false;
                 if (!IsDisposed) add.Enabled = true;
-                if (!IsDisposed) profiles.Enabled = edit.Enabled = launch.Enabled = selected != null;
+                if (!IsDisposed) RefreshLaunchActions();
             }
         }
     }
