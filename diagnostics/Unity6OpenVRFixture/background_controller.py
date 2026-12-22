@@ -12,8 +12,8 @@ import tempfile
 
 from .compact_compound import file_bytes
 from .observer_handoff import PACKET, _locked_image
-from .verify_association import OBSERVER_REPLY as REPLY, PROCESSES, _submit, observation, valid_hex
-from .verify_geometry import _fields
+from .verify_association import OBSERVER_REPLY as REPLY, PROCESSES, _submit, observation, observer_eye_layout, valid_hex
+from .verify_geometry import _fields, verify
 
 
 COMMAND = struct.Struct("<4Q32s32s")
@@ -33,10 +33,6 @@ def without_broker_nonce(settings):
     driver = dict(settings["driver_unityvrtest"])
     driver.pop("brokerSessionNonce", None)
     return dict(settings, driver_unityvrtest=driver)
-
-
-def read_json(path):
-    return json.loads(file_bytes(path, 8192), object_pairs_hook=_fields)
 
 
 def write_new(path, data):
@@ -66,6 +62,7 @@ class BackgroundController:
         self.resources = ExitStack()
         self.child = None
         self.send = self.receive = None
+        self.pending_eyes = []
         self.processes = {}
         self.phase = "arm"
         self.frame = 65
@@ -89,6 +86,11 @@ class BackgroundController:
         exe = self.config["exe"]
         self.resources.enter_context(_locked_image(exe, self.config["sha256"], self.kernel))
         pinned_loader = self.resources.enter_context(_locked_image(loader, loader_sha, self.kernel))
+        eye_handles = []
+        for eye in ("left", "right"):
+            fd, path = tempfile.mkstemp(dir=self.output / "mirrors", prefix=eye + ".observer-")
+            self.pending_eyes.append(Path(path))
+            eye_handles.append(self.resources.enter_context(os.fdopen(fd, "wb", buffering=0)))
         pipe_in, self.send = (self.resources.enter_context(os.fdopen(fd, mode, buffering=0))
                               for fd, mode in zip(os.pipe(), ("rb", "wb")))
         self.receive, pipe_out = (self.resources.enter_context(os.fdopen(fd, mode, buffering=0))
@@ -106,10 +108,13 @@ class BackgroundController:
             inherited = (inherit(client_job, 4), inherit(runtime_job, 4), inherit(get_osfhandle(pipe_in.fileno())),
                          inherit(get_osfhandle(pipe_out.fileno())), inherit(scene, 0x101000), inherit(broker, 0x101000),
                          inherit(get_osfhandle(pinned_loader.fileno())))
+            eye_pipes = tuple(inherit(get_osfhandle(stream.fileno())) for stream in eye_handles)
             self.child, observer_pid = self.win.launch(client_job, [
                 str(exe), "--background-handoff", *map(str, inherited), str(loader),
-                self.win.query_image(scene), self.win.query_image(broker),
-            ], exe.parent, inherited=inherited)
+                self.win.query_image(scene), self.win.query_image(broker), *map(str, eye_pipes),
+            ], exe.parent, inherited=inherited + eye_pipes)
+        for stream in eye_handles:
+            stream.close()
         pipe_in.close()
         pipe_out.close()
         if not self.win.is_in_job(self.child, client_job) or Path(self.win.query_image(self.child)) != exe:
@@ -201,20 +206,44 @@ class BackgroundController:
             write_json(self.output / (prefix + "association-handoff.json"), self.request)
             write_json(self.output / (prefix + "binding.json"),
                        dict(handoff=self.request, presentSha256=hashlib.sha256(original.read_bytes()).hexdigest()))
-            self.phase = "join" if self.frame == 65 else "shutdown"
-            if self.frame != 65:
+            if self.frame == 65:
+                self._publish_scored(data)
+                self._ack("observer-complete-65")
+                self.frame, self.phase = 69, "arm"
+            else:
+                self.phase = "shutdown"
                 self._command(3)
                 self.send.close()
-        elif self.phase == "join":
-            path = self.output / "capture.json"
-            if not path.is_file():
-                return
-            original = read_json(path)
-            if original["key"] != self.present["key"]:
-                raise ValueError("Scene HUD and independent observer captured different presents")
-            write_json(self.output / "reference.json", dict(self.config["projection"], key=self.present["key"]))
-            self._ack("observer-complete-65")
-            self.frame, self.phase = 69, "arm"
+
+    def _publish_scored(self, data):
+        layout = observer_eye_layout(data)
+        pixels = layout["width"] * layout["height"] * 4
+        if len(self.pending_eyes) != 2:
+            raise ValueError("missing original independent eye files")
+        mirror_root = self.output / "mirrors"
+        for eye, original in zip(("left", "right"), self.pending_eyes):
+            raw = file_bytes(original, pixels)
+            if len(raw) != pixels or hashlib.sha256(raw).hexdigest() != layout["eyes"][eye]:
+                raise ValueError("independent eye bytes differ from native receipt")
+        for eye, original in zip(("left", "right"), self.pending_eyes):
+            os.rename(original, mirror_root / (eye + ".rgba"))
+        key, witness = self.present["key"], self.present["observer"]
+        capture = dict(layout, key=key, **self.processes["scene"], storage="RGBA8",
+                       afterCopies=witness["afterCopies"], afterRead=witness["afterRead"])
+        reference = dict(self.config["projection"], key=key)
+        write_json(self.output / "capture.json", capture)
+        write_json(self.output / "reference.json", reference)
+        def digest(name):
+            return hashlib.sha256(file_bytes(self.output / name, 4096)).hexdigest()
+
+        verify(self.output, digest("capture.json"), digest("reference.json"), self.request["submitSha256"],
+               digest("present.json"), require_hud=True, eye_root=mirror_root)
+        write_json(mirror_root / "scene.json", dict(
+            key, width=layout["width"], height=layout["height"],
+            leftFormat=layout["formats"]["left"], rightFormat=layout["formats"]["right"], **self.processes["scene"],
+            priorPresent=witness["priorPresent"], afterCopies=witness["afterCopies"], afterRead=witness["afterRead"],
+            openingQpc=witness["openingQpc"], closingQpc=witness["closingQpc"], qpcFrequency=witness["qpcFrequency"],
+            independentAssociation=False, consumerRetired=False))
 
     def cancel(self):
         if self.phase == "closed":
@@ -225,6 +254,11 @@ class BackgroundController:
 
     def close(self):
         self.cancel()
-        if self.child is not None and self.win.WaitForSingleObject(self.child, 0) == 0:
+        exited = self.child is None or self.win.WaitForSingleObject(self.child, 0) == 0
+        if exited and self.child is not None:
             self.win.CloseHandle(self.child)
         self.resources.close()
+        if exited:
+            for path in self.pending_eyes:
+                if path.is_file() and path.stat().st_size == 0:
+                    path.unlink()

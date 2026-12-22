@@ -85,11 +85,12 @@ int wmain(int argc, wchar_t** argv) {
     using Result = OpenVRBackgroundHost::ConnectResult;
     ArmStatus status = ArmStatus::Held;
     ObserverReceipt receipt{};
+    std::array<std::vector<uint8_t>, 2> eyes;
     OpenVRSubmitDigest digest{};
     const BackgroundProcess selfProcess{GetCurrentProcess(), self, image};
     if (host->Connect(L"X:\\openvr_api.dll", nullptr, nullptr, selfProcess, selfProcess, self, {}, {}, {}, {}) != Result::Refused ||
         host->ArmObserver({2, 17, 1}, status) || status != ArmStatus::Refused ||
-        host->Score(digest) != ObserverResult::Refused || host->Poll(receipt) != ObserverResult::Refused ||
+        host->Score(digest) != ObserverResult::Refused || host->Poll(receipt, eyes) != ObserverResult::Refused ||
         !host->CloseObserver() || host->Shutdown() || GetModuleHandleW(L"openvr_api.dll")) return 4;
 
     // Both retained Init and retained observer tickets keep the callback address

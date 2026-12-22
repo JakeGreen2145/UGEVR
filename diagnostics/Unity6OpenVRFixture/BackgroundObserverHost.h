@@ -72,9 +72,9 @@ public:
                  const BackgroundProcess& broker, OpenVRSceneIdentity observer, LUID adapter,
                  const BrokerSession& session, BackgroundPeerAuthority authority,
                  std::shared_ptr<void> authorityLifetime) noexcept;
-    bool ArmObserver(OpenVRFrame frame, ArmStatus& status) noexcept;
+    bool ArmObserver(OpenVRFrame frame, ArmStatus& status, bool fullEyes = false) noexcept;
     ObserverResult Score(const OpenVRSubmitDigest& digest) noexcept;
-    ObserverResult Poll(ObserverReceipt& receipt) noexcept;
+    ObserverResult Poll(ObserverReceipt& receipt, std::array<std::vector<uint8_t>, 2>& eyes) noexcept;
     bool ReconcileObserver() noexcept;
     bool CloseObserver() noexcept;
     bool Shutdown() noexcept;

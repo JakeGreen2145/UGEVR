@@ -170,6 +170,8 @@ class GeometryReplay(unittest.TestCase):
                 if fault == "missing fence":
                     del pins["queue-copy.json"]
                 if live and fault != "offline only":
+                    capture_pins = json.loads((root / "capture.json").read_bytes())["eyes"]
+                    eye_hashes = b"".join(bytes.fromhex(capture_pins[eye]) for eye in ("left", "right"))
                     for prefix in ("", "sentinel-"):
                         typed = json.loads((root / (prefix + "present.json")).read_bytes())
                         witness = typed["observer"]
@@ -183,7 +185,8 @@ class GeometryReplay(unittest.TestCase):
                             witness["afterRead"], witness["priorPresent"], witness["processCreated"], typed["processCreated"],
                             source["generation"], source["frame"], source["revision"], 1, 2, 3,
                             witness["openingQpc"], witness["closingQpc"], witness["qpcFrequency"],
-                            28, 87, bytes.fromhex(typed["submitSha256"]), tags))
+                            28, 87, bytes.fromhex(typed["submitSha256"]), tags, width, height,
+                            bytes([1]) * 64 if fault == "native eye digest" else eye_hashes))
                     job = dict(exit_code=0, clean_pass=True, drained_cleanly=True, root_in_private_job=True,
                                timed_out=False, terminated_on_timeout=False, terminated_stragglers=False,
                                job_final=dict(active=0, terminated=0, pids=[], total=2))
@@ -220,6 +223,7 @@ class GeometryReplay(unittest.TestCase):
                     association(fault=fault)
             self.assertTrue(association(live=True)["matrixQualified"])
             for fault, message in (("offline only", "missing external"), ("native tampered", "observer tag"),
+                                   ("native eye digest", "original observer eye layout"),
                                    ("foreign loader", "different runtime images")):
                 with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, message):
                     association(fault=fault, live=True)

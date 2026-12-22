@@ -500,13 +500,17 @@ internal sealed class SceneEntry
             if (readyToScore)
             {
                 if (independent && !ObserverArmed(next)) return null;
-                int preparation = UgevrSceneArm(binding.Device, ref next, readyHighWater, out priorPresent);
-                if (preparation != 0) ReportPrepare();
-                if (preparation != 1)
+                if (independent) priorPresent = readyHighWater;
+                else
                 {
-                    Require(UgevrSceneClose() == 1, "Scene shutdown held");
-                    return preparation == 0 ? "SCENE_SUBMIT_ONLY ready warmup baseline changed before arm" :
-                        "SCENE_SUBMIT_ONLY matched mirror setup refused";
+                    int preparation = UgevrSceneArm(binding.Device, ref next, readyHighWater, out priorPresent);
+                    if (preparation != 0) ReportPrepare();
+                    if (preparation != 1)
+                    {
+                        Require(UgevrSceneClose() == 1, "Scene shutdown held");
+                        return preparation == 0 ? "SCENE_SUBMIT_ONLY ready warmup baseline changed before arm" :
+                            "SCENE_SUBMIT_ONLY matched mirror setup refused";
+                    }
                 }
             }
 
@@ -542,9 +546,14 @@ internal sealed class SceneEntry
                 nonce, frame.Generation, priorPresent));
             handoff = true;
         }
-        if (independent && !SignalObserverWhenPresented())
+        if (independent)
         {
-            Require(elapsed < 250, "scored present did not advance");
+            Require(elapsed < 12000, "independent scored eye evidence deadline");
+            if (!SignalObserverWhenPresented() || !SupervisorAck("observer-complete-65.txt")) return null;
+            Require(UgevrSceneIdentity(out uint pid, out ulong created) == 1 &&
+                    WriteQueueCopy(pid, created), "independent scored app-queue copy evidence refused");
+            mirrorDone = true;
+            WriteMetrics();
             return null;
         }
 
@@ -554,13 +563,11 @@ internal sealed class SceneEntry
         {
             if (scoredClock.ElapsedMilliseconds < 250) return null;
             ReportCapture();
-            Require(!independent, "scored same-present HUD deadline");
             Require(UgevrSceneClose() == 1, "Scene shutdown held");
             return "SCENE_SUBMIT_ONLY scored presentation deadline";
         }
         ReportCapture();
         Require(result != -2, "mirror copy custody held");
-        Require(!independent || result == 1, "scored same-present capture refused");
         if (result == 1)
         {
             Require(receipt.Width >= 6 && receipt.Width <= 2048 && receipt.Height >= 4 && receipt.Height <= 2048 &&
@@ -599,26 +606,24 @@ internal sealed class SceneEntry
                 frame.Generation, frame.Number, frame.Revision, receipt.Present, receipt.Width, receipt.Height,
                 receipt.LeftFormat, receipt.RightFormat, receipt.Pid, receipt.ProcessCreated, receipt.PriorPresent,
                 receipt.AfterCopies, receipt.AfterRead, receipt.OpeningQpc, receipt.ClosingQpc, receipt.QpcFrequency)));
-            if (compound && UgevrD3D12SceneQueueCopy(ref frame, out QueueCopy copy))
-            {
-                WriteAudit("queue-copy.json", System.Text.Encoding.ASCII.GetBytes(String.Format(CultureInfo.InvariantCulture,
-                    "{{\"generation\":{0},\"frame\":{1},\"revision\":{2},\"pid\":{3},\"processCreated\":{4}," +
-                    "\"adapterLuid\":\"{5:x16}\",\"leftTextureToken\":{6},\"rightTextureToken\":{7}," +
-                    "\"leftFence\":{8},\"rightFence\":{9},\"submitSha256\":\"{10}\"}}\n",
-                    frame.Generation, frame.Number, frame.Revision, receipt.Pid, receipt.ProcessCreated, copy.AdapterLuid,
-                    copy.LeftTextureToken, copy.RightTextureToken, copy.LeftFence, copy.RightFence, scoredSubmitSha256)));
-            }
-        }
-        if (independent && result == 1)
-        {
-            mirrorDone = true;
-            WriteMetrics();
-            return null;
+            if (compound) WriteQueueCopy(receipt.Pid, receipt.ProcessCreated);
         }
         Require(UgevrSceneClose() == 1, "Scene shutdown held");
         if (compound && result == 1) WriteMetrics();
         return result == 1 ? "SCENE_MIRROR_CAPTURED same-client only; consumer retirement unverified" :
             "SCENE_SUBMIT_ONLY mirror bracket or tags refused";
+    }
+
+    bool WriteQueueCopy(uint pid, ulong created)
+    {
+        if (!UgevrD3D12SceneQueueCopy(ref frame, out QueueCopy copy)) return false;
+        WriteAudit("queue-copy.json", System.Text.Encoding.ASCII.GetBytes(String.Format(CultureInfo.InvariantCulture,
+            "{{\"generation\":{0},\"frame\":{1},\"revision\":{2},\"pid\":{3},\"processCreated\":{4}," +
+            "\"adapterLuid\":\"{5:x16}\",\"leftTextureToken\":{6},\"rightTextureToken\":{7}," +
+            "\"leftFence\":{8},\"rightFence\":{9},\"submitSha256\":\"{10}\"}}\n",
+            frame.Generation, frame.Number, frame.Revision, pid, created, copy.AdapterLuid,
+            copy.LeftTextureToken, copy.RightTextureToken, copy.LeftFence, copy.RightFence, scoredSubmitSha256)));
+        return true;
     }
 
     bool ObserverArmed(Scheduler.Frame next)
@@ -690,7 +695,7 @@ internal sealed class SceneEntry
     internal bool CloseAfterFailure()
     {
         if (!openAttempted) return true;
-        if (submitted && frame.Number == ScoredFrame) ReportCapture();
+        if (!independent && submitted && frame.Number == ScoredFrame) ReportCapture();
         var status = Scheduler.Read();
         return !status.Outstanding && !status.InFlight && UgevrSceneClose() == 1;
     }

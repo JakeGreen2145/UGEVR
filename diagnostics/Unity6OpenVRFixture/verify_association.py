@@ -22,7 +22,19 @@ def process(value):
 
 PROCESSES = ("scene", "observer", "broker", "compositor")
 HANDOFF_FIELDS = {"nonce", "brokerNonceSha256", "adapterLuid", "submitSha256", *PROCESSES}
-OBSERVER_REPLY = struct.Struct("<Q6I11Q2I32s24s")
+OBSERVER_REPLY = struct.Struct("<Q6I11Q2I32s24s2I64s")
+
+
+def observer_eye_layout(data):
+    fields = OBSERVER_REPLY.unpack(data)
+    width, height, hashes = fields[-3:]
+    left, right = fields[-7:-5]
+    if not 6 <= width <= 2048 or not 4 <= height <= 2048 or any(fmt not in (28, 29, 87) for fmt in (left, right)):
+        raise ValueError("invalid native observer eye layout")
+    eyes = dict(left=hashes[:32].hex(), right=hashes[32:].hex())
+    if not all(valid_hex(digest, 64) for digest in eyes.values()):
+        raise ValueError("missing native independent eye digest")
+    return dict(width=width, height=height, formats=dict(left=left, right=right), eyes=eyes)
 
 
 def observation(data, processes, key, digest):
@@ -30,7 +42,8 @@ def observation(data, processes, key, digest):
         raise ValueError("unexpected native observer reply extent")
     (status, observer_pid, scene_pid, present, after_copies, after_read, prior,
      observer_created, scene_created, generation, frame, revision, queue_us, full_us,
-     arm_us, opening, closing, frequency, left, right, observed_digest, tags) = OBSERVER_REPLY.unpack(data)
+     arm_us, opening, closing, frequency, left, right, observed_digest, tags, _width, _height,
+     _eye_hashes) = OBSERVER_REPLY.unpack(data)
     if (status != 1 or (generation, frame, revision) != key or observed_digest.hex() != digest
             or (observer_pid, observer_created) != (processes["observer"]["pid"], processes["observer"]["processCreated"])
             or (scene_pid, scene_created) != (processes["scene"]["pid"], processes["scene"]["processCreated"])
@@ -151,8 +164,13 @@ def replay(root, pins, *, live=False):
     if live:
         for prefix, request, typed in (("", scored, present), ("sentinel-", later, sentinel)):
             frame = tuple(typed["key"][name] for name in ("generation", "frame", "revision"))
-            if observation(artifact(prefix + "native-observer.bin"), request, frame, request["submitSha256"]) != typed:
+            native = artifact(prefix + "native-observer.bin")
+            if observation(native, request, frame, request["submitSha256"]) != typed:
                 raise ValueError("typed observation differs from the original native reply")
+            if not prefix:
+                capture = record("capture.json")
+                if any(capture[k] != v for k, v in observer_eye_layout(native).items()):
+                    raise ValueError("scored pixels do not match the original observer eye layout")
         proof = record("association-live.json")
         resources = {"playerJob": "player-job.json", "runtimeJob": "runtime-job.json",
                      "runtimeAfter": "runtime-after.json", "observerModules": "observer-module-observations.json"}

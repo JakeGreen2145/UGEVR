@@ -198,11 +198,11 @@ OpenVRObserverAuthority OpenVRBackgroundHost::ObserverAuthority() noexcept {
         }};
 }
 
-bool OpenVRBackgroundHost::ArmObserver(OpenVRFrame frame, ArmStatus& status) noexcept {
+bool OpenVRBackgroundHost::ArmObserver(OpenVRFrame frame, ArmStatus& status, bool fullEyes) noexcept {
     status = ArmStatus::Refused;
     if (observerToken || !Current()) return false;
     const auto authority = ObserverAuthority();
-    observerToken = UgevrObserverArm(&observer, &scene, &frame, &adapter, compositor, &authority, &status);
+    observerToken = UgevrObserverArm(&observer, &scene, &frame, &adapter, compositor, &authority, &status, fullEyes);
     return observerToken && status == ArmStatus::Armed;
 }
 
@@ -211,13 +211,15 @@ ObserverResult OpenVRBackgroundHost::Score(const OpenVRSubmitDigest& digest) noe
         ObserverResult::Refused;
 }
 
-ObserverResult OpenVRBackgroundHost::Poll(ObserverReceipt& receipt) noexcept {
+ObserverResult OpenVRBackgroundHost::Poll(ObserverReceipt& receipt, std::array<std::vector<uint8_t>, 2>& eyes) noexcept {
     if (!observerToken) return ObserverResult::Refused;
     ObserverReceipt candidate{};
-    const auto result = UgevrObserverPoll(observerToken, &candidate);
+    std::array<std::vector<uint8_t>, 2> captured;
+    const auto result = UgevrObserverPoll(observerToken, &candidate, &captured);
     if (result != ObserverResult::Complete) return result;
     if (!Current()) return ObserverResult::Refused;
     receipt = candidate;
+    eyes = std::move(captured);
     return ObserverResult::Complete;
 }
 

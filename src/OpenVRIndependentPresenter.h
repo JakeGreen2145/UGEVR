@@ -38,6 +38,18 @@ private:
     OpenVRFrame last{};
 };
 
+// A single authenticated Submit. Crossed attempts consume a slot and may
+// only be followed by an entirely new bracket on a later present.
+struct ObserverPresentWindow {
+    uint32_t minimum{};
+    unsigned queued{};
+    std::chrono::steady_clock::time_point deadline{};
+
+    bool CanQueue(std::chrono::steady_clock::time_point now) const noexcept {
+        return queued < 12 && now < deadline;
+    }
+};
+
 // Background capability probe. It makes no WaitGetPoses/Submit/startup call.
 // Authority and the runtime must remain alive through reconciliation.
 class OpenVRIndependentPresenter final {
@@ -53,13 +65,14 @@ public:
 
     OpenVRIndependentPresenter(OpenVRSceneIdentity observer, OpenVRSceneIdentity scene,
         OpenVRFrame source, LUID adapter, vr::IVRCompositor* compositor,
-        OpenVRObserverAuthority authority) noexcept
+        OpenVRObserverAuthority authority, bool fullEyes = false) noexcept
         : observer(observer), scene(scene), source(source), adapter(adapter),
-          compositor(compositor), authority(authority) {}
+          compositor(compositor), authority(authority), fullEyes(fullEyes) {}
 
     bool Arm(OpenVRObserverTags& tags) noexcept {
         if (armed || scored || !Current() || !authority.submitted || !tags.Claim(scene, source)) return false;
-        if (!mirror.Prepare(*compositor, adapter, scene.pid, scene.created, source, true) ||
+        mirror.independentCapture = true;
+        if (!mirror.Prepare(*compositor, adapter, scene.pid, scene.created, source, !fullEyes) ||
             !mirror.Snapshot(beforeSubmit) || !beforeSubmit) return false;
         armed = true;
         armedAt = std::chrono::steady_clock::now();
@@ -76,9 +89,10 @@ public:
         original = digest;
         armToScoreUs = std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - armedAt).count();
-        const auto result = mirror.Queue(beforeSubmit, nullptr, nullptr);
-        custody.Started(result);
-        return result;
+        window = {beforeSubmit, 0, std::chrono::steady_clock::now() + std::chrono::milliseconds(250)};
+        const auto result = QueueCandidate();
+        custody.Started(result == Result::Retry ? Result::Pending : result);
+        return result == Result::Retry ? Result::Pending : result;
     }
 
     Result Read(Association& association) noexcept {
@@ -88,8 +102,23 @@ public:
             custody.Read(Result::Held);
             return Result::Held;
         }
+        if (waitingCandidate) {
+            const auto result = QueueCandidate();
+            if (result == Result::Retry) return Result::Pending;
+            if (result != Result::Pending) {
+                custody.Read(result);
+                return result;
+            }
+        }
         OpenVRD3D12Mirror::Evidence sample{};
         const auto result = mirror.Finish(sample);
+        if (result == Result::Retry) {
+            // The completed attempt released GPU execution custody and
+            // produced no evidence. Any next copy must open on a newer index.
+            window.minimum = mirror.frame;
+            waitingCandidate = true;
+            return Result::Pending;
+        }
         custody.Read(result);
         if (result == Result::Complete)
             association = {observer, scene, original, std::move(sample), armToScoreUs, beforeSubmit};
@@ -112,6 +141,14 @@ public:
     }
 
 private:
+    Result QueueCandidate() noexcept {
+        if (!window.CanQueue(std::chrono::steady_clock::now())) return Result::Refused;
+        const auto result = mirror.Queue(window.minimum, nullptr, nullptr);
+        waitingCandidate = result == Result::Retry;
+        if (result == Result::Pending) ++window.queued;
+        return result;
+    }
+
     bool MayRelease() const noexcept {
         return authority.release ? authority.release(authority.context, compositor) : Current();
     }
@@ -127,10 +164,13 @@ private:
     const LUID adapter;
     vr::IVRCompositor* const compositor;
     const OpenVRObserverAuthority authority;
+    const bool fullEyes;
     OpenVRD3D12Mirror mirror;
     OpenVRMirrorCustody custody;
     OpenVRSubmitDigest original{};
     uint32_t beforeSubmit{};
+    ObserverPresentWindow window{};
+    bool waitingCandidate{};
     std::chrono::steady_clock::time_point armedAt;
     uint64_t armToScoreUs{};
     bool armed = false, scored = false;

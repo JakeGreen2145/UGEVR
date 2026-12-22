@@ -8,6 +8,7 @@ from io import BytesIO
 
 from diagnostics.Unity6OpenVRFixture.background_controller import BackgroundController, broker_settings, without_broker_nonce
 from diagnostics.Unity6OpenVRFixture.verify_association import OBSERVER_REPLY
+from diagnostics.Unity6OpenVRFixture.verify_geometry import MARKERS
 from diagnostics.UnityIl2CppOpenVr.single_scene import drain_player_job
 
 
@@ -53,7 +54,10 @@ class BackgroundProtocol(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as scratch:
             output = Path(scratch)
-            controller = BackgroundController(Win(), output, {"adapterLuid": "0" * 15 + "1", "projection": {}}, "a" * 64)
+            projection = dict(width=32, height=32, formats=dict(left=29, right=29),
+                              projected=dict(left=dict(near=[19.5, 8.5], far=[13.5, 19.5]),
+                                             right=dict(near=[12.5, 8.5], far=[10.5, 19.5])))
+            controller = BackgroundController(Win(), output, {"adapterLuid": "0" * 15 + "1", "projection": projection}, "a" * 64)
             controller.processes = {name: dict(pid=pid, processCreated=created) for name, pid, created in
                                     (("scene", 123, 456), ("observer", 124, 457),
                                      ("broker", 125, 455), ("compositor", 126, 455))}
@@ -77,21 +81,41 @@ class BackgroundProtocol(unittest.TestCase):
             self.assertEqual(sent[-1], (2, digest))
             tags = bytes(v for band in range(3) for v in (255, 2, 65 + band, 255))
             tags += bytes(v for band in range(3) for v in (2, 255, 67 - band, 255))
+            mirror = output / "mirrors"
+            mirror.mkdir()
+            eye_hashes = b""
+            for i, eye in enumerate(("left", "right")):
+                pixels = bytearray(32 * 32 * 4)
+                def pixel(x, y, rgba):
+                    offset = (y * 32 + x) * 4
+                    pixels[offset:offset + 4] = rgba
+                for band in range(3):
+                    offset = (i * 3 + band) * 4
+                    pixel((2 * band + 1) * 32 // 6, 16, tags[offset:offset + 4])
+                pixel(16, 27, bytes((0, 255, 0, 255)))
+                for name, (x, y) in projection["projected"][eye].items():
+                    for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1)):
+                        pixel(int(x) + dx, int(y) + dy, MARKERS[name])
+                eye_hashes += hashlib.sha256(pixels).digest()
+                path = mirror / (eye + ".observer-staged")
+                path.write_bytes(pixels)
+                controller.pending_eyes.append(path)
             native = OBSERVER_REPLY.pack(1, 124, 123, 1175, 1175, 1175, 1100, 457, 456,
-                                         2, 65, 1, 1, 2, 3, 100, 101, 1000, 29, 29, digest, tags)
+                                         2, 65, 1, 1, 2, 3, 100, 101, 1000, 29, 29, digest, tags, 32, 32,
+                                         eye_hashes)
+            controller._reply = lambda: OBSERVER_REPLY.pack(
+                1, 124, 123, 1198, 1198, 1199, 1100, 457, 456, 2, 65, 1, 1, 2, 3, 100, 101, 1000,
+                29, 29, digest, tags, 32, 32, eye_hashes)
+            with self.assertRaisesRegex(ValueError, "observer custody or timing"):
+                controller.step()
+            self.assertFalse((output / "observer-complete-65.txt").exists())
             controller._reply = lambda: native
             controller.step()
             self.assertEqual((output / "native-observer.bin").read_bytes(), native)
             handoff = (output / "association-handoff.json").read_text()
             self.assertNotIn("a" * 64, handoff)
             self.assertIn(hashlib.sha256(bytes.fromhex("a" * 64)).hexdigest(), handoff)
-            capture = output / "capture.json"
-            capture.write_text('{"key":{"generation":2,"frame":65,"revision":1,"present":1174}}')
-            with self.assertRaisesRegex(ValueError, "different presents"):
-                controller.step()
-            self.assertFalse((output / "observer-complete-65.txt").exists())
-            capture.write_text('{"key":{"generation":2,"frame":65,"revision":1,"present":1175}}')
-            controller.step()
+            self.assertEqual(json.loads((output / "capture.json").read_bytes())["key"]["present"], 1175)
             self.assertEqual(controller.frame, 69)
             self.assertEqual((output / "observer-complete-65.txt").read_bytes(), b"ok\n")
             controller.close()

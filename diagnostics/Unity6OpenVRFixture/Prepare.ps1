@@ -67,7 +67,7 @@ try {
     if ($OfflineHandoff) {
         $observerSources = @("$PSScriptRoot\ObserverHandoff.cpp", "$PSScriptRoot\BackgroundObserverHost.cpp",
             "$PSScriptRoot\IndependentObserver.cpp", "$repo\src\OpenVRD3D12Mirror.cpp")
-        & $tools.Compiler /DUGEVR_BACKGROUND_HANDOFF /nologo /EHsc /std:c++17 /W4 /WX /O2 /MT "/I$api" /FeObserverHandoff.exe @observerSources /link /Brepro d3d11.lib dxgi.lib
+        & $tools.Compiler /DUGEVR_BACKGROUND_HANDOFF /nologo /EHsc /std:c++17 /W4 /WX /O2 /MT "/I$api" /FeObserverHandoff.exe @observerSources /link /Brepro d3d11.lib dxgi.lib bcrypt.lib
         if ($LASTEXITCODE) { throw 'Offline observer build failed' }
     }
 } finally {

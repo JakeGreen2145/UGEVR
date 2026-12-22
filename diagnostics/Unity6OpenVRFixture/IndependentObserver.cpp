@@ -19,14 +19,14 @@ OpenVRIndependentPresenter* Find(uintptr_t token) noexcept {
 // External custody holds the compositor and callbacks until Close succeeds.
 uintptr_t UgevrObserverArm(const OpenVRSceneIdentity* observer,
     const OpenVRSceneIdentity* scene, const OpenVRFrame* frame, const LUID* luid,
-    vr::IVRCompositor* compositor, const OpenVRObserverAuthority* authority, ArmStatus* status) noexcept {
+    vr::IVRCompositor* compositor, const OpenVRObserverAuthority* authority, ArmStatus* status, bool fullEyes) noexcept {
     if (!status) return 0;
     *status = ArmStatus::Refused;
     if (!observer || !scene || !frame || !luid || !authority) return 0;
     std::lock_guard lock(gate);
     if (active || lastToken == UINTPTR_MAX) return 0;
     std::unique_ptr<OpenVRIndependentPresenter> probe(new (std::nothrow)
-        OpenVRIndependentPresenter(*observer, *scene, *frame, *luid, compositor, *authority));
+        OpenVRIndependentPresenter(*observer, *scene, *frame, *luid, compositor, *authority, fullEyes));
     if (!probe) return 0;
     const bool armed = probe->Arm(tags);
     if (!armed && probe->CloseMirror()) return 0;
@@ -43,7 +43,8 @@ ObserverResult UgevrObserverScore(uintptr_t token, const uint8_t* digest, unsign
     return probe ? probe->Score(submit) : ObserverResult::Refused;
 }
 
-ObserverResult UgevrObserverPoll(uintptr_t token, ObserverReceipt* output) noexcept {
+ObserverResult UgevrObserverPoll(uintptr_t token, ObserverReceipt* output,
+    std::array<std::vector<uint8_t>, 2>* eyes) noexcept {
     if (!output) return ObserverResult::Refused;
     OpenVRIndependentPresenter::Association record{};
     std::lock_guard lock(gate);
@@ -72,10 +73,13 @@ ObserverResult UgevrObserverPoll(uintptr_t token, ObserverReceipt* output) noexc
     output->qpcFrequency = capture.qpcFrequency;
     output->leftFormat = capture.formats[0];
     output->rightFormat = capture.formats[1];
+    output->width = capture.width;
+    output->height = capture.height;
     std::copy(record.submit.begin(), record.submit.end(), output->submitSha256);
     for (unsigned eye = 0; eye < 2; ++eye)
         for (unsigned band = 0; band < 3; ++band)
             std::copy(capture.rgba[eye][band].begin(), capture.rgba[eye][band].end(), output->tagsRgba[eye][band]);
+    if (eyes) *eyes = std::move(record.taggedPresent.pixels);
     return status;
 }
 

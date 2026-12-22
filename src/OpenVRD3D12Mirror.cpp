@@ -159,7 +159,7 @@ bool OpenVRD3D12Mirror::Prepare(vr::IVRCompositor& compositor, LUID adapter,
             return refuse(Stage::Layout);
         const auto legacyFormat = desc.Format == view.Format &&
             (view.Format == DXGI_FORMAT_R8G8B8A8_UNORM || view.Format == DXGI_FORMAT_B8G8R8A8_UNORM);
-        const auto supportedFormat = sample ? ObserverMirrorView(desc.Format, view.Format) :
+        const auto supportedFormat = (sample || independentCapture) ? ObserverMirrorView(desc.Format, view.Format) :
             (allowCompatibleStorage ? CompatibleMirrorView(desc.Format, view.Format) : legacyFormat);
         if (!supportedFormat)
             return refuse(Stage::Format);
@@ -229,7 +229,8 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Queue(uint32_t priorPresent,
     if (sceneDiagnostic) diagnostic.openingIndex = frame;
     if (!openingValid || frame <= priorPresent || (lookup && frame != expectedPresent)) {
         Remember(openingValid ? CaptureStage::OpeningIndex : CaptureStage::OpeningSnapshot);
-        return Result::Refused;
+        return independentCapture && !lookup && openingValid && frame == priorPresent
+            ? Result::Retry : Result::Refused;
     }
     for (unsigned eye = 0; eye < 2; ++eye) {
         if (!tagsOnly) {
@@ -245,6 +246,7 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Queue(uint32_t priorPresent,
     afterCopies = 0;
     const bool copiesValid = Snapshot(afterCopies);
     uncertain = !copiesValid || afterCopies != frame;
+    crossedPresent = PresentAdvanced(frame, copiesValid, afterCopies);
     if (sceneDiagnostic) {
         diagnostic.afterCopiesIndex = afterCopies;
         diagnostic.afterCopiesQpc = ReadQpc();
@@ -323,20 +325,22 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
     if (FAILED(completed)) Remember(CaptureStage::Query);
     const bool overdue = std::chrono::steady_clock::now() >= deadline;
     if (overdue) Remember(CaptureStage::QueryDeadline);
-    if (FAILED(completed) || FAILED(deviceStatus) || overdue) uncertain = true;
+    if (FAILED(completed) || FAILED(deviceStatus) || overdue) InvalidateEvidence();
     if (completed != S_OK || !done || FAILED(deviceStatus)) return uncertain ? Result::Held : Result::Pending;
     copied = false;
     uint32_t index{};
     Evidence captured{pid, frame, afterCopies, 0, processCreated, queueBracketUs, 0, openingQpc, 0, qpcFrequency, sourceFrame, width, height, {format[0], format[1]}, {}, {}};
     const bool sampled = !uncertain && Snapshot(index);
     bool accepted = sampled && frame == index;
+    bool retry = independentCapture && (crossedPresent || PresentAdvanced(frame, sampled, index));
     if (sceneDiagnostic) {
         diagnostic.gpuReadyQpc = ReadQpc();
         diagnostic.gpuReadyIndex = index;
         if (!uncertain && !accepted) Remember(sampled ? CaptureStage::GpuReadyIndex : CaptureStage::GpuReadySnapshot);
     }
-    if (sceneDiagnostic && accepted) accepted = ReadSceneEyes(captured);
-    for (unsigned eye = 0; !sceneDiagnostic && accepted && eye < 2; ++eye) {
+    const bool wholeEyes = sceneDiagnostic || (independentCapture && !tagsOnly);
+    if (wholeEyes && accepted) accepted = ReadSceneEyes(captured);
+    for (unsigned eye = 0; !wholeEyes && accepted && eye < 2; ++eye) {
         auto& pixels = cpuPixels[eye];
         D3D11_MAPPED_SUBRESOURCE bytes{};
         const auto map = context->Map(staging[eye].Get(), 0, D3D11_MAP_READ, 0, &bytes);
@@ -376,6 +380,7 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
         if (!readValid || frame != captured.afterRead) {
             Remember(readValid ? CaptureStage::AfterReadIndex : CaptureStage::AfterReadSnapshot);
             accepted = false;
+            retry = independentCapture && PresentAdvanced(frame, readValid, captured.afterRead);
         }
         if (sceneDiagnostic) diagnostic.afterReadIndex = captured.afterRead;
     }
@@ -392,6 +397,7 @@ OpenVRD3D12Mirror::Result OpenVRD3D12Mirror::Finish(Evidence& evidence) noexcept
     if (accepted) captured.closingQpc = closing;
     captured.fullBracketUs = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - opening).count();
+    if (!accepted && retry) return Result::Retry;
     if (accepted) captured.pixels = std::move(cpuPixels);
     Release();
     if (!accepted) return Result::Refused;

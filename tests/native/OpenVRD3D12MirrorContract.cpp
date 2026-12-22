@@ -42,6 +42,14 @@ static bool CopySrgbMirrorTagsOnWarp() {
 
 int main() {
     using namespace ugevr::d3d12;
+    if (!PresentAdvanced(1198, true, 1199) || PresentAdvanced(1198, true, 1198) ||
+        PresentAdvanced(1198, false, 1199) || PresentAdvanced(1199, true, 1198)) return 36;
+    const auto start = std::chrono::steady_clock::time_point{};
+    const auto limit = start + std::chrono::milliseconds(250);
+    ObserverPresentWindow attempts{1198, 11, limit};
+    if (!attempts.CanQueue(start) || attempts.CanQueue(limit)) return 37;
+    ++attempts.queued;
+    if (attempts.CanQueue(start)) return 38;
     if (!(CompatibleMirrorView(DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB))) return 30;
     if (!(CompatibleMirrorView(DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM))) return 30;
     if (!(CompatibleMirrorView(DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB))) return 30;

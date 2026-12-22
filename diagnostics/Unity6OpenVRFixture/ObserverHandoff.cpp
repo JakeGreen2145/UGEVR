@@ -4,6 +4,7 @@
 #include <cwchar>
 #ifdef UGEVR_BACKGROUND_HANDOFF
 #include "BackgroundObserverHost.h"
+#include <bcrypt.h>
 #endif
 
 namespace {
@@ -80,7 +81,7 @@ struct Reply {
     uint64_t status;
     ObserverReceipt observation;
 };
-static_assert(sizeof(Command) == 96 && sizeof(Reply) == 184);
+static_assert(sizeof(Command) == 96 && sizeof(Reply) == 256);
 
 template<class T>
 bool Receive(HANDLE pipe, T& message) {
@@ -95,6 +96,29 @@ bool Receive(HANDLE pipe, T& message) {
 bool Send(HANDLE pipe, const Reply& reply) {
     DWORD written{};
     return WriteFile(pipe, &reply, sizeof(reply), &written, nullptr) && written == sizeof(reply);
+}
+
+bool WriteEyes(const HANDLE (&files)[2], ObserverReceipt& receipt,
+               const std::array<std::vector<uint8_t>, 2>& eyes) {
+    if (!MirrorExtentSupported(receipt.width, receipt.height)) return false;
+    const auto size = receipt.width * receipt.height * 4;
+    BCRYPT_ALG_HANDLE sha{};
+    if (BCryptOpenAlgorithmProvider(&sha, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return false;
+    bool success = true;
+    for (unsigned eye = 0; eye < 2; ++eye) {
+        DWORD written{};
+        if (eyes[eye].size() != size ||
+            BCryptHash(sha, nullptr, 0, const_cast<PUCHAR>(eyes[eye].data()), size, receipt.eyeSha256[eye], 32) < 0 ||
+            !WriteFile(files[eye], eyes[eye].data(), size, &written, nullptr) ||
+            written != size || !FlushFileBuffers(files[eye])) {
+            success = false;
+            break;
+        }
+    }
+    BCryptCloseAlgorithmProvider(sha, 0);
+    const auto leftClosed = CloseHandle(files[0]);
+    const auto rightClosed = CloseHandle(files[1]);
+    return success && leftClosed && rightClosed;
 }
 
 struct Authority {
@@ -117,8 +141,11 @@ int Background(wchar_t** argv) {
     const auto clientJob = ParseHandle(argv[2]), runtimeJob = ParseHandle(argv[3]);
     const auto input = ParseHandle(argv[4]), output = ParseHandle(argv[5]);
     const auto sceneHandle = ParseHandle(argv[6]), brokerHandle = ParseHandle(argv[7]), loaderHandle = ParseHandle(argv[8]);
+    const HANDLE eyeFiles[]{ParseHandle(argv[12]), ParseHandle(argv[13])};
     if (!clientJob || !runtimeJob || !sceneHandle || !brokerHandle || !loaderHandle || input == output ||
-        GetFileType(input) != FILE_TYPE_PIPE || GetFileType(output) != FILE_TYPE_PIPE) return 2;
+        GetFileType(input) != FILE_TYPE_PIPE || GetFileType(output) != FILE_TYPE_PIPE ||
+        eyeFiles[0] == eyeFiles[1] || GetFileType(eyeFiles[0]) != FILE_TYPE_DISK ||
+        GetFileType(eyeFiles[1]) != FILE_TYPE_DISK) return 2;
     Request request{};
     if (!Receive(input, request) || !Valid(request)) return 3;
     BrokerSession session{};
@@ -166,7 +193,7 @@ int Background(wchar_t** argv) {
         if (!Receive(input, arm) || arm.action != 1 || !Nonzero(arm.nonce) || arm.nonce == request.nonce ||
             arm.frame.number != SceneScoredFrame + stage * 4 ||
             (stage && (arm.frame.generation != scored.generation || arm.frame.revision != scored.revision)) ||
-            !host->ArmObserver(arm.frame, armStatus)) return stop(5);
+            !host->ArmObserver(arm.frame, armStatus, stage == 0)) return stop(5);
         if (!stage) scored = arm.frame;
         request.nonce = arm.nonce;
         if (!Send(output, {1, {}}) || !Receive(input, score) || score.action != 2 ||
@@ -177,12 +204,17 @@ int Background(wchar_t** argv) {
         auto result = host->Score(score.digest);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         Reply reply{1, {}};
+        std::array<std::vector<uint8_t>, 2> eyes;
+        const auto poll = [&] { return host->Poll(reply.observation, eyes); };
         while (result == ObserverResult::Pending && std::chrono::steady_clock::now() < deadline) {
-            result = host->Poll(reply.observation);
+            result = PollSameIssuer(poll, std::chrono::steady_clock::now, [] { SwitchToThread(); },
+                                    std::chrono::microseconds(4000), ObserverResult::Pending);
             if (result == ObserverResult::Pending) Sleep(1);
         }
         proof->submitted = false;
-        if (result != ObserverResult::Complete || !host->CloseObserver() || !Send(output, reply)) return stop(6);
+        if (result != ObserverResult::Complete || !host->CloseObserver() ||
+            (!stage && !WriteEyes(eyeFiles, reply.observation, eyes)) ||
+            (stage && (!eyes[0].empty() || !eyes[1].empty())) || !Send(output, reply)) return stop(6);
     }
     Command close{};
     if (!Receive(input, close) || close.action != 3 || !AtEnd(input)) return stop(5);
@@ -193,7 +225,7 @@ int Background(wchar_t** argv) {
 
 int wmain(int argc, wchar_t** argv) {
 #ifdef UGEVR_BACKGROUND_HANDOFF
-    if (argc == 12 && std::wcscmp(argv[1], L"--background-handoff") == 0) return Background(argv);
+    if (argc == 14 && std::wcscmp(argv[1], L"--background-handoff") == 0) return Background(argv);
 #endif
     // This entry exercises only custody/transport. It has no OpenVR or D3D
     // imports and cannot initialize a client or publish a mirror observation.
