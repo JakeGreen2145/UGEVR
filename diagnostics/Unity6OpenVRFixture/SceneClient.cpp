@@ -221,17 +221,25 @@ SCENE int UgevrSceneReadPrepare(OpenVRD3D12Mirror::PrepareDiagnostic* output) {
     return 1;
 }
 
-SCENE int UgevrScenePace() {
+SCENE int UgevrScenePaceTimed(double* waitMs) {
+    if (waitMs) *waitMs = -1;
     auto& state = State();
     if (!OnIssuer(state) || !Current(state) || !state.compositor) return 0;
     vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount]{};
+    LARGE_INTEGER frequency{}, before{}, after{};
+    const bool clock = waitMs && QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0 &&
+        QueryPerformanceCounter(&before);
     const auto result = state.compositor->WaitGetPoses(poses, vr::k_unMaxTrackedDeviceCount, nullptr, 0);
+    if (clock && QueryPerformanceCounter(&after) && after.QuadPart >= before.QuadPart)
+        *waitMs = double(after.QuadPart - before.QuadPart) * 1000 / double(frequency.QuadPart);
     const auto& pose = poses[vr::k_unTrackedDeviceIndex_Hmd];
     if (result == vr::VRCompositorError_None && pose.bPoseIsValid)
         state.lastHeadX = pose.mDeviceToAbsoluteTracking.m[0][3];
     return result == vr::VRCompositorError_None && pose.bPoseIsValid && pose.bDeviceIsConnected &&
            Current(state) && state.compositor->GetCurrentSceneFocusProcess() == GetCurrentProcessId();
 }
+
+SCENE int UgevrScenePace() { return UgevrScenePaceTimed(nullptr); }
 
 struct SceneInputStatus {
     float raw, relative;
@@ -265,7 +273,9 @@ struct ScenePresentation {
     uint32_t timing, pid, focus, renderer, canRender, index, presents;
     float grid, fade;
     double systemTime;
+    float preSubmitGpuMs, compositorGpuMs, totalRenderGpuMs, submitCpuMs;
 };
+static_assert(sizeof(ScenePresentation) == 64);
 
 SCENE int UgevrScenePresentation(ScenePresentation* output) {
     auto& state = State();
@@ -278,7 +288,11 @@ SCENE int UgevrScenePresentation(ScenePresentation* output) {
                compositor.GetLastFrameRenderer(), compositor.CanRenderScene() ? 1u : 0u,
                valid ? timing.m_nFrameIndex : 0u, valid ? timing.m_nNumFramePresents : 0u,
                compositor.GetCurrentGridAlpha(), compositor.GetCurrentFadeColor().a,
-               valid ? timing.m_flSystemTimeInSeconds : 0.0};
+               valid ? timing.m_flSystemTimeInSeconds : 0.0,
+               valid ? timing.m_flPreSubmitGpuMs : -1.f,
+               valid ? timing.m_flCompositorRenderGpuMs : -1.f,
+               valid ? timing.m_flTotalRenderGpuMs : -1.f,
+               valid ? timing.m_flSubmitFrameMs : -1.f};
     return Current(state);
 }
 

@@ -45,6 +45,8 @@ internal sealed class SceneEntry
     [DllImport(Plugin, ExactSpelling = true)]
     static extern int UgevrScenePace();
     [DllImport(Plugin, ExactSpelling = true)]
+    static extern int UgevrScenePaceTimed(out double waitMs);
+    [DllImport(Plugin, ExactSpelling = true)]
     static extern int UgevrSceneEnableExplicitTiming();
     [DllImport(Plugin, ExactSpelling = true)]
     static extern int UgevrSceneTimingReceipt(ulong frame, out int code);
@@ -74,6 +76,7 @@ internal sealed class SceneEntry
         internal uint Timing, Pid, Focus, Renderer, CanRender, Index, Presents;
         internal float Grid, Fade;
         internal double SystemTime;
+        internal float PreSubmitGpuMs, CompositorGpuMs, TotalRenderGpuMs, SubmitCpuMs;
         internal bool Ready(uint prior) => Timing == 1 && Pid != 0 && Focus == Pid && Renderer == Pid &&
             CanRender == 1 && Index > prior && Presents != 0 &&
             Grid >= 0 && Grid <= .01f && Fade >= 0 && Fade <= .01f;
@@ -169,11 +172,24 @@ internal sealed class SceneEntry
     double timingTime;
     InputStatus input;
 
-    void PacePair()
+    long priorOutcomeTicks, poseReturnTicks;
+    int spacingFloorMs;
+    double priorOutcomeToPoseMs, waitGetPosesMs;
+
+    static double ElapsedMs(long start, long end) => (end - start) * 1000.0 / Stopwatch.Frequency;
+
+    void PacePair(int warmupSpacing = 0)
     {
         if (explicitTiming)
+        {
             Require(UgevrScenePresentation(out beforeWait) == 1, "pre-wait timing unavailable");
-        Require(UgevrScenePace() == 1, "simulator pose refused");
+            spacingFloorMs = warmupSpacing;
+            priorOutcomeToPoseMs = priorOutcomeTicks == 0 ? -1 :
+                ElapsedMs(priorOutcomeTicks, Stopwatch.GetTimestamp());
+            Require(UgevrScenePaceTimed(out waitGetPosesMs) == 1, "simulator pose refused");
+            poseReturnTicks = Stopwatch.GetTimestamp();
+        }
+        else Require(UgevrScenePace() == 1, "simulator pose refused");
         if (!compound) return;
         int sampled = UgevrSceneInteraction(out input);
         if (sampled != 1)
@@ -208,17 +224,38 @@ internal sealed class SceneEntry
             frame.Number, input.Raw, input.Relative, input.Pressed, input.Moved, input.Recentered, input.Released));
     }
 
-    void SampleTiming(Presentation row)
+    bool SampleTiming(Presentation row)
     {
         if (!compound || row.Timing != 1 || row.Renderer != row.Pid || row.Focus != row.Pid ||
             row.CanRender != 1 || row.Index <= timingIndex || row.Presents == 0 ||
             row.Grid < 0 || row.Grid > .01f || row.Fade < 0 || row.Fade > .01f ||
             Double.IsNaN(row.SystemTime) || Double.IsInfinity(row.SystemTime) || row.SystemTime <= 0)
-            return;
-        if (timingIndex != 0 && row.SystemTime > timingTime)
+            return false;
+        // Keep the historical metrics filter unchanged. Only a strictly advancing
+        // timestamp supplies a usable GPU sample in the supplemental record.
+        bool fresh = timingIndex != 0 && row.SystemTime > timingTime;
+        if (fresh)
             frameTimes.Add((row.SystemTime - timingTime) * 1000);
         timingIndex = row.Index;
         timingTime = row.SystemTime;
+        return fresh;
+    }
+
+    static float TimingMs(float value) => value > 0 && !Single.IsInfinity(value) ? value : -1;
+
+    void ReportBudget(Presentation row, bool fresh)
+    {
+        // The newest accepted compositor row can predate this pose call.
+        // It is a historical sample, never an exact Unity eye-pair duration.
+        bool gpuSample = fresh && row.Pid != 0;
+        UnityEngine.Debug.Log(String.Format(CultureInfo.InvariantCulture,
+            "UGEVR_D3D12_BUDGET generation={0} frame={1} warmupSpacingFloorMs={2} priorOutcomeToPoseCallMs={3:F3} " +
+            "waitGetPosesMs={4:F3} poseReturnToOutcomeMs={5:F3} compositorIndex={6} compositorSample={7} " +
+            "preSubmitGpuMs={8:F3} compositorGpuMs={9:F3} totalRenderGpuMs={10:F3} compositorSubmitCpuMs={11:F3}",
+            frame.Generation, frame.Number, spacingFloorMs, priorOutcomeToPoseMs, waitGetPosesMs,
+            ElapsedMs(poseReturnTicks, priorOutcomeTicks), row.Index, gpuSample ? 1 : 0,
+            gpuSample ? TimingMs(row.PreSubmitGpuMs) : -1, gpuSample ? TimingMs(row.CompositorGpuMs) : -1,
+            gpuSample ? TimingMs(row.TotalRenderGpuMs) : -1, gpuSample ? TimingMs(row.SubmitCpuMs) : -1));
     }
 
     static double Percentile(List<double> ordered, double probability)
@@ -439,6 +476,7 @@ internal sealed class SceneEntry
         }
         if (!submitted)
         {
+            if (explicitTiming) priorOutcomeTicks = Stopwatch.GetTimestamp();
             var outcome = Scheduler.UgevrD3D12Outcome();
             Require(outcome.Frame.Generation == frame.Generation && outcome.Frame.Number == frame.Number &&
                 outcome.Frame.Revision == frame.Revision, "wrong submit frame");
@@ -462,7 +500,8 @@ internal sealed class SceneEntry
                         frame.Number, timingCode, beforeWait.Timing, beforeWait.Index, beforeWait.Presents, beforeWait.SystemTime,
                         presentation.Timing, presentation.Index, presentation.Presents, presentation.SystemTime));
                 }
-                SampleTiming(presentation);
+                bool fresh = SampleTiming(presentation);
+                if (explicitTiming) ReportBudget(presentation, fresh);
                 bool ready = presentation.Ready(readyHighWater);
                 if (ready) readyHighWater = presentation.Index;
                 consecutive = ready ? consecutive + 1 : 0;
@@ -540,7 +579,7 @@ internal sealed class SceneEntry
             textures = UnityD3D12FixtureTextures.Allocate(next.Generation);
             Require(textures != null, "typed Scene textures");
             frame = next;
-            PacePair();
+            PacePair(readyToScore ? 0 : WarmupSpacingMs);
             submitted = false;
             Require(textures.Queue(frame, compositor, UgevrSceneCurrent, _ => false, _ => false), "paced geometry ticket refused");
             return null;
