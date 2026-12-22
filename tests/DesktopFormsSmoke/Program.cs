@@ -38,6 +38,7 @@ static class DesktopFormsSmoke
                 for (int repeat = 0; repeat < 3; repeat++) await Exercise(root.FullName, exe);
                 Check(GetGuiResources(process.Handle, 0) <= gdi, "GDI handle count grew after form disposal");
                 Check(GetGuiResources(process.Handle, 1) <= user, "USER handle count grew after form disposal");
+                ExerciseSelectedProfile(Path.Combine(root.FullName, "selected-profile"));
             }
             catch (Exception error) { failure = error; }
             finally { anchor.Close(); }
@@ -169,6 +170,59 @@ static class DesktopFormsSmoke
         Check(attempts[0] != attempts[1], "retry must use a fresh session path");
         Check(Descendants(form).Any(control => control.Text.Contains(refusal)), "cancellation retains the first refusal");
         Check(!Directory.Exists(Path.Combine(root, "sessions")), "preflight and cancelled review created no session");
+    }
+
+    static void ExerciseSelectedProfile(string root)
+    {
+        var library = new DesktopLibraryStore(Path.Combine(root, "Frontend", "library.json"));
+        var first = library.Select(Path.Combine(root, "First", "SameName.exe"), add: true);
+        var second = library.Select(Path.Combine(root, "Second", "SameName.exe"), add: true);
+        var profiles = Path.Combine(root, "profiles");
+        foreach (var (game, value) in new[] { (first, "11,0,0"), (second, "22,0,0") })
+            new ProfileStore(profiles, game.GameId).Edit("personal", 0, "Tracking.CameraPreset1", value, false);
+
+        var attempts = new List<(string Executable, string GameId)>();
+        using var form = new Frontend.DesktopLibrary(root, (args, _, _) =>
+        {
+            attempts.Add((args[1], args[7]));
+            return Task.FromResult(2);
+        });
+        form.Show();
+        var buttons = Descendants(form).OfType<Button>().ToArray();
+        var tiles = buttons.Where(button => button.Text == "SameName").ToArray();
+        var edit = buttons.Single(button => button.Text == "Edit profile");
+
+        foreach (var (tile, game, value) in new[]
+            { (tiles[0], first, "11,0,0"), (tiles[1], second, "22,0,0"), (tiles[0], first, "11,0,0") })
+        {
+            tile.PerformClick();
+            Check(attempts.Last() == (game.Executable, game.GameId), "switch passes the current executable and game ID");
+            Check(Descendants(form).OfType<Label>().Any(label => label.Text.StartsWith(game.Executable)),
+                "selection identifies which copy of the executable is current");
+            Exception? failure = null;
+            form.BeginInvoke(() =>
+            {
+                var dialog = Application.OpenForms.Cast<Form>().SingleOrDefault(window => window.Owner == form);
+                try
+                {
+                    Check(dialog != null, "profile editor is owned by the library");
+                    var controls = Descendants(dialog!).ToArray();
+                    Check(controls.OfType<TextBox>().Single(box => box.AccessibleName == "Profile executable")
+                        .Text == game.Executable, "editor shows the selected executable's full path");
+                    var setting = controls.OfType<ComboBox>().Single();
+                    setting.SelectedIndex = setting.Items.Cast<string>().ToList()
+                        .FindIndex(item => item.EndsWith("Tracking.CameraPreset1", StringComparison.Ordinal));
+                    Check(controls.OfType<TextBox>().Single(box => box.AccessibleName == "Saved value").Text == value,
+                        "editor loads the current game's saved setting after switching");
+                }
+                catch (Exception error) { failure = error; }
+                finally { dialog?.Close(); }
+            });
+            edit.PerformClick();
+            if (failure != null) throw failure;
+        }
+        Check(attempts.Count == 3 && library.Read().Selected == first.Executable, "switching back restores the first binding");
+        Check(!Directory.Exists(Path.Combine(root, "sessions")), "profile switching created no session");
     }
 
     static void CheckLayout(Form form)
