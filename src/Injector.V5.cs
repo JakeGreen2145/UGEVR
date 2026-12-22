@@ -10,6 +10,7 @@ public partial class Injector
     // This standalone build never falls through to another runtime.
     bool v5Selected;
     V5Lease v5;
+    NativeInputV5ControllerSource v5InputSource;
     int v5CleanupTicks;
     static V5Lease retainedV5;
 
@@ -135,6 +136,7 @@ public partial class Injector
             if (!File.Exists(path) || !File.Exists(plugin)) throw new FileNotFoundException("Missing V5 plugin or explicit loader.");
             RequireV5Ownership();
             InitializeSrpCoordinator();
+            InitializeV5NativeInputHost();
             v5 = retainedV5 = new V5Lease(path, resolve4x, scaleMilli, srpCoordinator);
             v5.Start();
             Logger.LogInfo(resolve4x ? "UGEVR_V5_MONO starting 4x MSAA" : "UGEVR_V5_MONO starting");
@@ -169,6 +171,7 @@ public partial class Injector
             // Keep closure creation in a separate method so C# does not hoist a
             // display class into PumpV5Mono on steady-state frames.
             bool retired = v5.Tick(selected, previous != 0 ? null : CreateV5OwnershipCheck(selected));
+            TickV5NativeInputHost();
             if (previous != 0 && v5.Revision != previous)
                 Logger.LogInfo("UGEVR_V5_MONO rebound revision=" + v5.Revision + " pairs=" + v5.Pairs);
             if (v5.Revision != previous)
@@ -197,6 +200,8 @@ public partial class Injector
     void StopV5Mono()
     {
         stopXR = true;
+        ShutdownNativeInputHost("v5_mono_stop");
+        v5InputSource = null;
         if (v5 == null || pumpingXR || drainingXR) return;
         drainingXR = true;
         ++v5CleanupTicks;
@@ -221,6 +226,32 @@ public partial class Injector
         }
         catch (Exception error) { Logger.LogError("UGEVR_V5_MONO retained " + error); }
         finally { drainingXR = false; }
+    }
+
+    void InitializeV5NativeInputHost()
+    {
+        if (nativeInputHost != null) return;
+        string configured = Config.Bind("Input", "NativeInputRouting", "disabled",
+            "Opt-in universal native VR input fallback routing (disabled|gamepad|kbm|hybrid). Overridden by UGEVR_NATIVE_INPUT_ROUTING. Off by default.").Value;
+        var routing = NativeInputRoutingConfig.Resolve(configured);
+        if (!routing.Enabled) return;
+        // Standalone V5 Mono transport does not yet expose a controller snapshot reader;
+        // TryStartHost refuses startup cleanly with a diagnostic until one is wired.
+        var candidateSource = new NativeInputV5ControllerSource(null);
+        nativeInputHost = NativeInputV5ControllerSource.TryStartHost(
+            routing,
+            candidateSource,
+            null,
+            msg => Logger.LogInfo(msg),
+            msg => Logger.LogWarning(msg));
+        v5InputSource = nativeInputHost != null ? candidateSource : null;
+    }
+
+    void TickV5NativeInputHost()
+    {
+        if (nativeInputHost == null || !nativeInputHost.Active) return;
+        bool activeFocused = !stopXR && isActiveAndEnabled && Application.isFocused;
+        nativeInputHost.Tick(Time.unscaledDeltaTime, activeFocused, NativeInputSixDofFlags.None);
     }
 }
 #endif
