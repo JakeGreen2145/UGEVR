@@ -51,7 +51,14 @@ UGEVR_FRONTEND_HOME to an absolute temporary path first.
     dotnet "$work\extracted\controller\UGEVR.Frontend.dll" preferences show
 
 The verifier checks archive membership, component hashes and the exact private
-symbol association before writing extracted files. An interrupted operation
+symbol association before writing extracted files. The JSON result lists
+verified archive-relative component SHA-256s, the checked omissions, and
+symbol coverage for DLL, EXE and OBJ files. A `verified-private` entry shows
+the matching PDB name and SHA-256 from the paired private manifest. An
+`unavailable` entry has no verified matching symbol in that manifest.
+Pairing is based on the original build provenance and does not check PDB
+debugger IDs. The report contains no private directory paths.
+An interrupted operation
 can leave private partial output. Retry in a fresh destination. For the
 existing archive and controlled-evidence report, use
 [release readiness](release-readiness.md) with the same ZIP pin.
