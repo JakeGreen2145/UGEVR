@@ -8,8 +8,8 @@ namespace Ugevr
     public sealed class CameraCurrentScope : IDisposable
     {
         public static readonly CameraCurrentScope Disabled = new CameraCurrentScope(null, false);
-        readonly bool enabled;
-        readonly Camera selected,prior;
+        bool enabled;
+        Camera selected,prior;
         Camera ui;
         bool armed,selectedRendered,uiRendered,disposed;
         public string Outcome {get;private set;}
@@ -20,7 +20,16 @@ namespace Ugevr
 
         public CameraCurrentScope(Camera selected,bool enabled)
         {
-            this.selected=selected;this.enabled=enabled;Outcome="disabled";
+            Reset(selected, enabled);
+        }
+
+        internal void Reset(Camera selected,bool enabled)
+        {
+            this.selected=selected;this.enabled=enabled;
+            prior=null;ui=null;
+            armed=false;selectedRendered=false;uiRendered=false;disposed=false;
+            Conflict=false;SetterAttempted=false;Verified=false;GetterAttempts=0;
+            Outcome="disabled";
             if(!enabled) return;
             Outcome="selected_unavailable";
             if(selected==null) return;
@@ -29,6 +38,13 @@ namespace Ugevr
             if(prior==null) {Outcome="prior_null";return;}
             if(prior!=selected) {Outcome="prior_foreign";return;}
             armed=true;Outcome="prior_selected";
+        }
+
+        internal void ReleaseReferences()
+        {
+            selected=null;
+            prior=null;
+            ui=null;
         }
         public void AllowUiCamera(Camera ownedUi)
         {
