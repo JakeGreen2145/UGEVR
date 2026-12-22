@@ -18,6 +18,9 @@ struct AbiSceneState {
     Il2CppRuntimeApi runtimeApi{};
     Il2CppSceneObjectDiscovery discovery{};
     uint32_t ownerThreadId = 0u;
+    UgevrIl2CppSceneSnapshotC cachedSnapshotC{};
+    uint32_t cachedGeneration = 0u;
+    bool hasCachedSnapshotC = false;
 };
 
 // Pure aggregate zero-static-constructor synchronization and raw heap state pointer.
@@ -176,36 +179,53 @@ UGEVR_IL2CPP_SCENE_API int32_t __cdecl UgevrIl2CppScene_PollScene(
     try {
         const UgevrIl2CppSceneStatus hdrSt = ValidateHeader(outSnapshot);
         if (hdrSt != UgevrIl2CppScene_Ok) return hdrSt;
-        ClearOutputKeepingHeader(outSnapshot);
+
+        auto fail = [outSnapshot](UgevrIl2CppSceneStatus status) noexcept -> int32_t {
+            ClearOutputKeepingHeader(outSnapshot);
+            return status;
+        };
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppScene_Busy;
-        if (!g_state) return UgevrIl2CppScene_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppScene_WrongThread;
+        if (guard.IsReentrant()) return fail(UgevrIl2CppScene_Busy);
+        if (!g_state) return fail(UgevrIl2CppScene_NotInitialized);
+        if (guard.CallerThreadId() != g_state->ownerThreadId) return fail(UgevrIl2CppScene_WrongThread);
 
         Il2CppSceneSnapshot snap;
         const Il2CppSceneStatus st = g_state->discovery.Poll(&snap);
         if (st != Il2CppSceneStatus::Ok) {
-            return MapSceneStatus(st);
+            return fail(MapSceneStatus(st));
         }
 
-        outSnapshot->sceneGeneration = snap.sceneGeneration;
-        outSnapshot->activeSceneHandle = snap.activeSceneHandle;
-        outSnapshot->activeSceneRootCount = snap.activeSceneRootCount;
-        outSnapshot->sceneCount = snap.sceneCount;
+        if (!snap.changed &&
+            g_state->hasCachedSnapshotC &&
+            g_state->cachedGeneration == snap.sceneGeneration) {
+            // Steady-state fast path: single memcpy from pre-marshalled C snapshot
+            // (skips ~2.66 KB pre-zero memset and all field/string marshalling).
+            std::memcpy(outSnapshot, &g_state->cachedSnapshotC, sizeof(UgevrIl2CppSceneSnapshotC));
+            return UgevrIl2CppScene_Ok;
+        }
+
+        UgevrIl2CppSceneSnapshotC& cached = g_state->cachedSnapshotC;
+        std::memset(&cached, 0, sizeof(cached));
+        cached.structSize = sizeof(UgevrIl2CppSceneSnapshotC);
+        cached.abiVersion = UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION;
+        cached.sceneGeneration = snap.sceneGeneration;
+        cached.activeSceneHandle = snap.activeSceneHandle;
+        cached.activeSceneRootCount = snap.activeSceneRootCount;
+        cached.sceneCount = snap.sceneCount;
         const uint32_t copyCount = (snap.enumeratedCount <= UGEVR_IL2CPP_SCENE_MAX_ENUMERATED)
             ? snap.enumeratedCount
             : UGEVR_IL2CPP_SCENE_MAX_ENUMERATED;
-        outSnapshot->enumeratedCount = copyCount;
-        outSnapshot->changed = snap.changed ? 1u : 0u;
-        outSnapshot->activeSceneLoaded = snap.activeSceneLoaded ? 1u : 0u;
-        outSnapshot->truncated = snap.truncated ? 1u : 0u;
-        outSnapshot->loadedScenesHash = snap.loadedScenesHash;
-        if (snap.activeSceneName[0] != '\0') CopyFixed(outSnapshot->activeSceneName, snap.activeSceneName);
-        if (snap.activeScenePath[0] != '\0') CopyFixed(outSnapshot->activeScenePath, snap.activeScenePath);
+        cached.enumeratedCount = copyCount;
+        cached.changed = 0u;
+        cached.activeSceneLoaded = snap.activeSceneLoaded ? 1u : 0u;
+        cached.truncated = snap.truncated ? 1u : 0u;
+        cached.loadedScenesHash = snap.loadedScenesHash;
+        if (snap.activeSceneName[0] != '\0') CopyFixed(cached.activeSceneName, snap.activeSceneName);
+        if (snap.activeScenePath[0] != '\0') CopyFixed(cached.activeScenePath, snap.activeScenePath);
 
         for (uint32_t i = 0u; i < copyCount; ++i) {
-            UgevrIl2CppSceneEntryC& dst = outSnapshot->scenes[i];
+            UgevrIl2CppSceneEntryC& dst = cached.scenes[i];
             const Il2CppSceneEntry& src = snap.scenes[i];
             dst.handle = src.handle;
             dst.rootCount = src.rootCount;
@@ -213,6 +233,11 @@ UGEVR_IL2CPP_SCENE_API int32_t __cdecl UgevrIl2CppScene_PollScene(
             if (src.name[0] != '\0') CopyFixed(dst.name, src.name);
         }
 
+        g_state->cachedGeneration = snap.sceneGeneration;
+        g_state->hasCachedSnapshotC = true;
+
+        std::memcpy(outSnapshot, &cached, sizeof(UgevrIl2CppSceneSnapshotC));
+        outSnapshot->changed = snap.changed ? 1u : 0u;
         return UgevrIl2CppScene_Ok;
     } catch (...) {
         return UgevrIl2CppScene_InternalError;

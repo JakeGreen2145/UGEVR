@@ -209,8 +209,12 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, uint32_t expe
         std::atomic<int> wtRc{0};
         std::thread worker([&]() {
             UgevrIl2CppSceneSnapshotC snap{sizeof(snap), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION};
+            snap.activeSceneHandle = 999; // Verify WrongThread zeroes payload while preserving header.
             UgevrIl2CppSceneDiagnosticsC diag{sizeof(diag), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION};
-            if (abi.pollScene(&snap) != UgevrIl2CppScene_WrongThread) { wtRc = 1; return; }
+            if (abi.pollScene(&snap) != UgevrIl2CppScene_WrongThread ||
+                snap.activeSceneHandle != 0 ||
+                snap.structSize != sizeof(snap) ||
+                snap.abiVersion != UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION) { wtRc = 1; return; }
             if (abi.shutdown() != UgevrIl2CppScene_WrongThread) { wtRc = 2; return; }
             if (abi.readDiagnostics(&diag) != UgevrIl2CppScene_Ok || diag.initialized != 1u) { wtRc = 3; return; }
         });
@@ -233,9 +237,14 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, uint32_t expe
 #endif
         for (int f = 0; f < 1000; ++f) {
             UgevrIl2CppSceneSnapshotC snap{sizeof(snap), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION};
+            snap.changed = 1u;
+            snap.scenes[1].handle = 777; // Verify cached memcpy cleanly overwrites dirty caller buffers.
             UgevrIl2CppSceneDiagnosticsC diag{sizeof(diag), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION};
             if (abi.pollScene(&snap) != UgevrIl2CppScene_Ok ||
                 snap.changed != 0u || snap.sceneGeneration != 5u ||
+                snap.activeSceneHandle != 200 ||
+                std::strcmp(snap.activeSceneName, "Level01") != 0 ||
+                snap.scenes[1].handle != 0 ||
                 abi.readDiagnostics(&diag) != UgevrIl2CppScene_Ok) {
 #ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
                 g_trackAllocations.store(false, std::memory_order_release);
