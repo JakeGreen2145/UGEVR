@@ -45,7 +45,11 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--graphics-api", choices=("d3d11", "d3d12"), default="d3d11")
     parser.add_argument("--pipeline", choices=PIPELINES, help="Replay an IL2CPP compound player")
+    parser.add_argument("--allow-pipelined-transfers", action="store_true",
+                        help="Replay a reviewed #983-compatible IL2CPP URP D3D12 Player")
     args = parser.parse_args()
+    if args.allow_pipelined_transfers and (args.graphics_api != "d3d12" or args.pipeline != "URP"):
+        parser.error("--allow-pipelined-transfers requires --graphics-api d3d12 --pipeline URP")
     for name in ("scope", "driver"):
         ordinary(getattr(args, name), directory=True)
     for name in ("player", "loader", "inventory"):
@@ -105,7 +109,8 @@ def main():
         require(len(raw) <= LOG_LIMIT, "player log exceeds compound bound")
         passed = component_passed(receipt, raw.decode("utf-8-sig", errors="replace"))
         if passed and args.pipeline:
-            receipt = (replay_d3d12 if args.graphics_api == "d3d12" else replay)(raw, args.pipeline)
+            receipt = (replay_d3d12(raw, args.pipeline, allow_pipelined=args.allow_pipelined_transfers)
+                       if args.graphics_api == "d3d12" else replay(raw, args.pipeline))
             with (args.audit / "compound-metrics.json").open("x", encoding="utf-8") as stream:
                 json.dump(receipt, stream, sort_keys=True)
                 stream.flush()

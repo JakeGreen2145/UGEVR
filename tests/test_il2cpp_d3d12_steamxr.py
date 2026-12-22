@@ -18,6 +18,13 @@ def original(pipeline):
     return "\n".join(lines).encode()
 
 
+def replace_submit(log, sequence, old, new):
+    prefix = f"UGEVR_STEAMXR submit frame={sequence} ".encode()
+    row = next(row for row in log.splitlines() if row.startswith(prefix))
+    assert old in row
+    return log.replace(row, row.replace(old, new, 1), 1)
+
+
 class D3D12SteamXRReplay(unittest.TestCase):
     def test_typed_routes(self):
         for pipeline in ("Built-in", "URP", "HDRP"):
@@ -49,3 +56,32 @@ class D3D12SteamXRReplay(unittest.TestCase):
             b"UGEVR_STEAMXR_D3D12 SRP_RENDER_FAILED second eye failed\n" + DRAIN.encode())
         with self.assertRaisesRegex(ValueError, "player failed"):
             replay(log, "HDRP")
+
+    def test_pipelined_urp_preserves_observed_statuses_and_requires_opt_in(self):
+        log = replace_submit(original("URP"), 1, b"transfer=Complete", b"transfer=Queued")
+        log = replace_submit(log, 89, b"transfer=Complete", b"transfer=Pending")
+        with self.assertRaisesRegex(ValueError, "required boundary"):
+            replay(log, "URP")
+        proof = replay(log, "URP", allow_pipelined=True)
+        self.assertEqual(proof["transferStatuses"], {"Queued": 1, "Pending": 1, "Complete": 88})
+        self.assertFalse(proof["matrixQualified"])
+        with self.assertRaisesRegex(ValueError, "requires the IL2CPP URP route"):
+            replay(original("HDRP"), "HDRP", allow_pipelined=True)
+
+    def test_pipelined_urp_requires_final_fence_and_graph_drain(self):
+        log = replace_submit(original("URP"), 1, b"transfer=Complete", b"transfer=Queued")
+        for status in (b"Queued", b"Pending"):
+            with self.subTest(status=status), self.assertRaisesRegex(ValueError, "required boundary"):
+                replay(replace_submit(log, 90, b"transfer=Complete", b"transfer=" + status),
+                       "URP", allow_pipelined=True)
+        for bad in (log.replace(DRAIN.encode(), b""), log + b"\n" + DRAIN.encode()):
+            with self.subTest(drain=bad.count(DRAIN.encode())), self.assertRaises(ValueError):
+                replay(bad, "URP", allow_pipelined=True)
+
+    def test_pipelining_keeps_original_submit_identity_and_outcomes(self):
+        log = replace_submit(original("URP"), 2, b"transfer=Complete", b"transfer=Pending")
+        for old, new in ((b"nativeFrame=4", b"nativeFrame=3"), (b"display=40000000", b"display=20000000"),
+                         (b"generation=3", b"generation=4"), (b"nativeFrame=4", b"nativeFrame=5"),
+                         (b"release=0", b"release=-1"), (b"end=0", b"end=-1")):
+            with self.subTest(field=old, replacement=new), self.assertRaises(ValueError):
+                replay(replace_submit(log, 2, old, new), "URP", allow_pipelined=True)

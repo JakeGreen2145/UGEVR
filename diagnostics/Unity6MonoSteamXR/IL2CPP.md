@@ -18,10 +18,22 @@ process uses the existing per-process Valve manifest and isolated
 simulator inventory. Use `diagnostics.run_steamxr_player --graphics-api
 d3d12 --pipeline Built-in` under the GPU owner's existing SteamVR scope.
 
-The IL2CPP replay requires 90 ordered completed D3D12 transfers, the
+The historical IL2CPP replay requires 90 ordered completed D3D12 transfers, the
 original prediction identity, release and end success, tracked pose
 movement, trigger recenter and release, and the normal graph-drain line.
 The SRP replay also requires original per-eye typed callback records
 that match the submitted prediction. Cadence is predicted display time.
 Neither the live application trace nor synthetic tests establish
 compositor mirror output or matrix qualification.
+
+For a reviewed #983-compatible IL2CPP URP build, pass
+`--graphics-api d3d12 --pipeline URP --allow-pipelined-transfers` to
+`diagnostics.run_steamxr_player`. Keep the exact Player, native bridge and
+original log pinned. This mode counts the original Queued, Pending and
+Complete statuses. It permits Queued or Pending before frame 90 and
+requires Complete on frame 90, followed by the final graph-drain record.
+The producer protects reuse by checking the destination slot's fence before
+recording into it. The final fence covers earlier submissions because
+both slots signal increasing values on the same queue and the fixture
+checks that fence before requesting session exit. The log records
+application submissions and terminal drain, with no per-slot GPU timing.
