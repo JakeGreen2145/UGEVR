@@ -22,6 +22,7 @@ namespace Ugevr
         public const string EnvEnableProjectionParityGuard = "UGEVR_SRP_PROJECTION_PARITY_GUARD";
         public const string EnvEnableShaderStateGuard = "UGEVR_SRP_SHADER_STATE_GUARD";
         public const string EnvEnableQualityPreset = "UGEVR_SRP_QUALITY_PRESET";
+        public const string EnvEnableFoveationPolicy = "UGEVR_SRP_FOVEATION_POLICY";
 
         public readonly bool Enabled;
         public readonly bool NeutralizePostFx;
@@ -39,6 +40,7 @@ namespace Ugevr
         public readonly bool EnableProjectionParityGuard;
         public readonly bool EnableShaderGlobalStateGuard;
         public readonly bool EnableQualityPresetController;
+        public readonly bool EnableFoveationPolicyAdapter;
 
         public SrpCoordinatorConfig(
             bool enabled,
@@ -54,7 +56,8 @@ namespace Ugevr
             bool enableRenderScaleGuard = false,
             bool enableProjectionParityGuard = false,
             bool enableShaderGlobalStateGuard = false,
-            bool enableQualityPresetController = false)
+            bool enableQualityPresetController = false,
+            bool enableFoveationPolicyAdapter = false)
         {
             Enabled = enabled;
             NeutralizePostFx = enabled && neutralizePostFx;
@@ -70,6 +73,7 @@ namespace Ugevr
             EnableProjectionParityGuard = enabled && enableProjectionParityGuard;
             EnableShaderGlobalStateGuard = enabled && enableShaderGlobalStateGuard;
             EnableQualityPresetController = enabled && enableQualityPresetController;
+            EnableFoveationPolicyAdapter = enabled && enableFoveationPolicyAdapter;
         }
 
         public static SrpCoordinatorConfig Disabled => new SrpCoordinatorConfig(false, false, false, false, false, false, false, false, false);
@@ -89,7 +93,8 @@ namespace Ugevr
             bool configEnableRenderScaleGuard = false,
             bool configEnableProjectionParityGuard = false,
             bool configEnableShaderGlobalStateGuard = false,
-            bool configEnableQualityPresetController = false)
+            bool configEnableQualityPresetController = false,
+            bool configEnableFoveationPolicyAdapter = false)
         {
             Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
             bool enabled = ParseEnvOverride(env(EnvEnableCoordinator), configEnabled);
@@ -113,7 +118,8 @@ namespace Ugevr
             bool projectionParityGuard = ParseEnvOverride(env(EnvEnableProjectionParityGuard), configEnableProjectionParityGuard);
             bool shaderStateGuard = ParseEnvOverride(env(EnvEnableShaderStateGuard), configEnableShaderGlobalStateGuard);
             bool qualityPreset = ParseEnvOverride(env(EnvEnableQualityPreset), configEnableQualityPresetController);
-            return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse, lockDynamicRes, overlayStereo, msaaGuard, spiProbe, telemetry, postFxSafety, renderScaleGuard, projectionParityGuard, shaderStateGuard, qualityPreset);
+            bool foveationPolicy = ParseEnvOverride(env(EnvEnableFoveationPolicy), configEnableFoveationPolicyAdapter);
+            return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse, lockDynamicRes, overlayStereo, msaaGuard, spiProbe, telemetry, postFxSafety, renderScaleGuard, projectionParityGuard, shaderStateGuard, qualityPreset, foveationPolicy);
         }
 
         static bool ParseEnvOverride(string raw, bool fallback)
@@ -345,6 +351,7 @@ namespace Ugevr
         readonly SrpStereoProjectionParityGuard projectionParityGuard;
         readonly SrpShaderKeywordAndGlobalStateGuard shaderGlobalStateGuard;
         readonly SrpStereoQualityPresetController qualityPresetController;
+        readonly SrpStereoFoveationPolicyAdapter foveationPolicyAdapter;
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
         readonly SrpEyeTargetParityValidator eyeTargetParityValidator = new SrpEyeTargetParityValidator();
         readonly SrpCameraStackClassifier cameraStackClassifier;
@@ -523,6 +530,11 @@ namespace Ugevr
             qualityPresetController != null && Active ? qualityPresetController.GetRecommendation().RenderScale : 1.0f;
         public int LastRecommendedMaxMsaaSamples =>
             qualityPresetController != null && Active ? qualityPresetController.GetRecommendation().MaxMsaaSamples : 1;
+        public SrpStereoFoveationPolicyAdapter FoveationPolicyAdapter => foveationPolicyAdapter;
+        public SrpFoveationTier LastFoveationTier =>
+            foveationPolicyAdapter != null && Active ? foveationPolicyAdapter.ActiveTier : SrpFoveationTier.Disabled;
+        public SrpFoveationAggressiveness LastFoveationAggressiveness =>
+            foveationPolicyAdapter != null && Active ? foveationPolicyAdapter.Aggressiveness : SrpFoveationAggressiveness.Off;
         public SrpLightFingerprintProvider LightFingerprintProvider => lightFingerprintProvider;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => hostShadowMapHandoff;
         public ISrpShadowPassSuppressor ShadowPassSuppressor => hostShadowPassSuppressor;
@@ -680,7 +692,10 @@ namespace Ugevr
             var qualityPreset = config.EnableQualityPresetController
                 ? SrpStereoQualityPresetController.CreateForUnity(new SrpStereoQualityPresetConfig(true))
                 : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, stackClassifier, dynResGuard, overlayStereo, msaaHdrGuard, spiDetector, telemetry, telemetry != null, postFxSafety, renderScaleGuard, projectionParityGuard, shaderStateGuard, qualityPreset, logWarning, logInfo, checkpointIntervalPairs);
+            var foveationPolicy = config.EnableFoveationPolicyAdapter
+                ? SrpStereoFoveationPolicyAdapter.CreateForUnity(new SrpStereoFoveationPolicyConfig(true))
+                : null;
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, stackClassifier, dynResGuard, overlayStereo, msaaHdrGuard, spiDetector, telemetry, telemetry != null, postFxSafety, renderScaleGuard, projectionParityGuard, shaderStateGuard, qualityPreset, foveationPolicy, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -707,7 +722,8 @@ namespace Ugevr
             SrpRenderScaleAndViewportGuard renderScaleGuard = null,
             SrpStereoProjectionParityGuard projectionParityGuard = null,
             SrpShaderKeywordAndGlobalStateGuard shaderGlobalStateGuard = null,
-            SrpStereoQualityPresetController qualityPresetController = null)
+            SrpStereoQualityPresetController qualityPresetController = null,
+            SrpStereoFoveationPolicyAdapter foveationPolicyAdapter = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = new SrpDispatchChokepoint(targets);
@@ -743,7 +759,10 @@ namespace Ugevr
             var resolvedQualityPreset = config.EnableQualityPresetController
                 ? (qualityPresetController ?? SrpStereoQualityPresetController.CreateForUnity(new SrpStereoQualityPresetConfig(true)))
                 : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, resolvedClassifier, resolvedDynResGuard, resolvedOverlayStereo, resolvedMsaaHdrGuard, resolvedSpiDetector, resolvedTelemetry, ownsTelemetry, resolvedPostFxSafety, resolvedRenderScaleGuard, resolvedProjectionParityGuard, resolvedShaderStateGuard, resolvedQualityPreset, logWarning, logInfo, checkpointIntervalPairs);
+            var resolvedFoveationPolicy = config.EnableFoveationPolicyAdapter
+                ? (foveationPolicyAdapter ?? SrpStereoFoveationPolicyAdapter.CreateForUnity(new SrpStereoFoveationPolicyConfig(true)))
+                : null;
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, resolvedClassifier, resolvedDynResGuard, resolvedOverlayStereo, resolvedMsaaHdrGuard, resolvedSpiDetector, resolvedTelemetry, ownsTelemetry, resolvedPostFxSafety, resolvedRenderScaleGuard, resolvedProjectionParityGuard, resolvedShaderStateGuard, resolvedQualityPreset, resolvedFoveationPolicy, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         SrpCoordinatorRuntimeHost(
@@ -771,6 +790,7 @@ namespace Ugevr
             SrpStereoProjectionParityGuard projectionParityGuard,
             SrpShaderKeywordAndGlobalStateGuard shaderGlobalStateGuard,
             SrpStereoQualityPresetController qualityPresetController,
+            SrpStereoFoveationPolicyAdapter foveationPolicyAdapter,
             Action<string> logWarning,
             Action<string> logInfo,
             int checkpointIntervalPairs)
@@ -814,6 +834,8 @@ namespace Ugevr
             this.shaderGlobalStateGuard = config.EnableShaderGlobalStateGuard ? shaderGlobalStateGuard : null;
             // Strictly opt-in: ignore quality preset controller unless EnableQualityPresetController is enabled.
             this.qualityPresetController = config.EnableQualityPresetController ? qualityPresetController : null;
+            // Strictly opt-in: ignore foveation policy adapter unless EnableFoveationPolicyAdapter is enabled.
+            this.foveationPolicyAdapter = config.EnableFoveationPolicyAdapter ? foveationPolicyAdapter : null;
             this.logWarning = logWarning;
             this.logInfo = logInfo;
             this.checkpointIntervalPairs = checkpointIntervalPairs > 0 ? checkpointIntervalPairs : 120;
@@ -1281,6 +1303,9 @@ namespace Ugevr
             var qualityRec = qualityActive
                 ? qualityPresetController.GetRecommendation()
                 : new SrpStereoQualityRecommendation(false, SrpStereoQualityPreset.Balanced, SrpStereoHeadroomState.Disabled, 1.0f, SrpPostFxSafetyMask.None, 1, 0f, 0f);
+            bool foveationActive = foveationPolicyAdapter != null && Active;
+            var foveationTier = foveationActive ? foveationPolicyAdapter.ActiveTier : SrpFoveationTier.Disabled;
+            var foveationMode = foveationActive ? foveationPolicyAdapter.Aggressiveness : SrpFoveationAggressiveness.Off;
             var choke = coordinator.Chokepoint;
             var cull = coordinator.CullSession;
             var shadow = coordinator.ShadowController;
@@ -1342,12 +1367,16 @@ namespace Ugevr
                 qualityRec.Preset,
                 qualityRec.Headroom,
                 qualityRec.RenderScale,
-                qualityRec.MaxMsaaSamples);
+                qualityRec.MaxMsaaSamples,
+                foveationTier,
+                foveationMode);
         }
 
         // Records a live stereo frame time (ms) into the opt-in quality preset controller and
-        // returns its bounded POD recommendation. Fails closed (returns false, zero mutations)
-        // when disabled, disposed, faulted, or given non-finite / <=0 input.
+        // returns its bounded POD recommendation. When FoveationPolicyAdapter is also enabled
+        // and the sample is accepted, automatically evaluates the recommendation through the
+        // foveation policy adapter. Fails closed (returns false, zero mutations) when disabled,
+        // disposed, faulted, or given non-finite / <=0 input.
         public bool TryRecordStereoFrameTimeMs(
             float frameTimeMs,
             out SrpStereoQualityRecommendation recommendation)
@@ -1360,7 +1389,37 @@ namespace Ugevr
 
             bool accepted = qualityPresetController.RecordFrameTimeMs(frameTimeMs);
             recommendation = qualityPresetController.GetRecommendation();
+            if (accepted && foveationPolicyAdapter != null)
+            {
+                SrpStereoFoveationDecision ignored;
+                foveationPolicyAdapter.Evaluate(recommendation, out ignored);
+            }
             return accepted;
+        }
+
+        // Evaluates a quality recommendation through the opt-in foveation policy adapter.
+        // Fails closed (returns false, zero mutations) when disabled, disposed, or faulted.
+        public bool TryEvaluateFoveationPolicy(
+            ref SrpStereoQualityRecommendation recommendation,
+            out SrpStereoFoveationDecision decision)
+        {
+            if (!Active || foveationPolicyAdapter == null)
+            {
+                decision = default(SrpStereoFoveationDecision);
+                return false;
+            }
+
+            return foveationPolicyAdapter.Evaluate(recommendation, out decision);
+        }
+
+        // Switches the foveation aggressiveness mode when the host is active and the adapter
+        // is enabled. Fails closed (returns false, zero mutations) after Dispose() / TripFault()
+        // or on undefined enum values.
+        public bool TrySetFoveationAggressiveness(SrpFoveationAggressiveness mode)
+        {
+            if (!Active || foveationPolicyAdapter == null)
+                return false;
+            return foveationPolicyAdapter.SetAggressiveness(mode);
         }
 
         // Switches the active stereo quality preset when the host is active and the controller
@@ -1746,6 +1805,8 @@ namespace Ugevr
             lastProjectionParityResult = default(SrpStereoProjectionParityResult);
             if (qualityPresetController != null)
                 qualityPresetController.Reset();
+            if (foveationPolicyAdapter != null)
+                foveationPolicyAdapter.Reset();
             var shaderStateEx = TryReleaseActiveShaderStateScope();
             if (shaderStateEx != null)
             {
@@ -2276,6 +2337,8 @@ namespace Ugevr
             lastProjectionParityResult = default(SrpStereoProjectionParityResult);
             if (qualityPresetController != null)
                 qualityPresetController.Reset();
+            if (foveationPolicyAdapter != null)
+                foveationPolicyAdapter.Reset();
             var shaderStateRollbackEx = TryReleaseActiveShaderStateScope();
             var postFxSafetyRollbackEx = TryReleaseActivePostFxSafetyScope();
             var overlayRollbackEx = TryReleaseActiveOverlayStereoScope();
