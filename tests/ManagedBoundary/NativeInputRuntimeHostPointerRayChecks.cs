@@ -179,14 +179,15 @@ static class NativeInputRuntimeHostPointerRayChecks
         assert(ssAlloc == 0L && host.LastPointerRayState.Valid,
             "1,000 steady-state pointer ray host ticks allocate 0 B (got " + ssAlloc + ")");
 
-        // ApplyProfileSwitch(Disabled) resets pointer ray and clears press latch
+        // ApplyProfileSwitch(Disabled) resets pointer ray, clears press latch, and preserves JustReleased
         ctrlSource.RightTrigger = 0.90f;
         host.Tick(0.011f, true, NativeInputSixDofFlags.None);
-        assert(router.IsPressed, "Precondition: pressed before ApplyProfileSwitch(Disabled)");
+        assert(router.IsPressed && host.LastPointerRayState.Pressed, "Precondition: pressed before ApplyProfileSwitch(Disabled)");
         assert(host.ApplyProfileSwitch(NativeInputRoutingProfile.Disabled), "ApplyProfileSwitch(Disabled) succeeds");
-        assert(!host.Active && !host.LastPointerRayState.Valid && !router.IsPressed &&
+        assert(!host.Active && !host.LastPointerRayState.Valid && !host.LastPointerRayState.Pressed &&
+            host.LastPointerRayState.JustReleased && !router.IsPressed &&
             host.PointerRayDiagnostics.Resets >= 1,
-            "ApplyProfileSwitch(Disabled) resets pointer ray and clears press latch");
+            "ApplyProfileSwitch(Disabled) resets pointer ray and preserves JustReleased=true for UI consumer");
 
         // 3. Reentrant Shutdown() during 6DOF sampling must NOT republish a valid pointer ray.
         var reentrantHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource, null, sixDof, null, null);
@@ -208,21 +209,23 @@ static class NativeInputRuntimeHostPointerRayChecks
             poseSource.OnSample = null;
         }
         assert(!reentrantHost.Active && !reentrantHost.LastPointerRayState.Valid &&
-            !reentrantHost.LastPointerRayState.Pressed && !reentrantRouter.IsPressed,
-            "Reentrant Shutdown() during 6DOF sampling must leave LastPointerRayState.Valid == false and unpressed");
+            !reentrantHost.LastPointerRayState.Pressed && reentrantHost.LastPointerRayState.JustReleased &&
+            !reentrantRouter.IsPressed,
+            "Reentrant Shutdown() during 6DOF sampling must leave LastPointerRayState.Valid == false and preserve JustReleased=true");
 
-        // 4. Clean Dispose() resets pressed pointer ray.
+        // 4. Clean Dispose() resets pressed pointer ray and preserves JustReleased=true.
         var disposeHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource, null, sixDof, null, null);
         assert(disposeHost.Start() && disposeHost.Active, "Dispose host starts cleanly");
         var disposeRouter = new NativeInputPointerRayRouter(true, ptrCfg);
         assert(disposeHost.AttachPointerRayRouter(disposeRouter), "Attach pointer ray on dispose host");
         ctrlSource.RightTrigger = 0.90f;
         disposeHost.Tick(0.011f, true, NativeInputSixDofFlags.None);
-        assert(disposeRouter.IsPressed && disposeHost.LastPointerRayState.Valid,
-            "Precondition: pressed before Dispose()");
+        assert(disposeRouter.IsPressed && disposeHost.LastPointerRayState.Valid && disposeHost.LastPointerRayState.JustPressed,
+            "Precondition: pressed with JustPressed before Dispose()");
         disposeHost.Dispose();
-        assert(!disposeHost.Active && !disposeHost.LastPointerRayState.Valid && !disposeRouter.IsPressed &&
-            disposeRouter.ReadDiagnostics().Resets == 1,
-            "Dispose() resets pointer ray state and clears press latch");
+        assert(!disposeHost.Active && !disposeHost.LastPointerRayState.Valid &&
+            !disposeHost.LastPointerRayState.Pressed && disposeHost.LastPointerRayState.JustReleased &&
+            !disposeRouter.IsPressed && disposeRouter.ReadDiagnostics().Resets == 1,
+            "Dispose() resets pointer ray state and preserves JustReleased=true for UI consumer");
     }
 }
