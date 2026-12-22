@@ -60,7 +60,7 @@ static Result Validate(ID3D12Device* device, const Texture* textures, unsigned c
 
 static void TransitionBatch(ID3D12GraphicsCommandList* list, const Texture* textures,
                             unsigned count, bool restore, bool shaderRead = false) noexcept {
-    D3D12_RESOURCE_BARRIER batch[4]{};
+    D3D12_RESOURCE_BARRIER batch[4];
     unsigned n = 0;
     for (unsigned i = 0; i < count; ++i) {
         const auto copyState = i < 2 ? D3D12_RESOURCE_STATE_COPY_SOURCE : D3D12_RESOURCE_STATE_COPY_DEST;
@@ -69,6 +69,7 @@ static void TransitionBatch(ID3D12GraphicsCommandList* list, const Texture* text
         if (resourceState == copyState) continue;
         auto& barrier = batch[n++];
         barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
         barrier.Transition = {textures[i].resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
             restore ? copyState : resourceState, restore ? resourceState : copyState};
     }
@@ -91,16 +92,19 @@ struct Transfer::Flight {
     Slot slots[MaxSlots];
     unsigned slotCount = 1;
     unsigned nextSlot = 0;
+    unsigned retainedSlotCount = 0;
     uint64_t lastValue = 0;
     bool signalFailed = false;
     Flight* next = nullptr;
 
     void ReapCompleted(uint64_t done) noexcept {
+        if (!retainedSlotCount) return;
         for (unsigned i = 0; i < slotCount; ++i) {
             auto& slot = slots[i];
             if (slot.hasRetainedResources && done >= slot.value) {
                 for (auto& resource : slot.resources) resource.Reset();
                 slot.hasRetainedResources = false;
+                --retainedSlotCount;
             }
         }
     }
@@ -225,7 +229,10 @@ Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const
         return Result::RecordingFailed;
     }
     for (unsigned i = 0; i < count; ++i) slot.resources[i] = textures[i].resource;
-    slot.hasRetainedResources = true;
+    if (!slot.hasRetainedResources) {
+        slot.hasRetainedResources = true;
+        ++f.retainedSlotCount;
+    }
     ID3D12CommandList* commands[] = {list};
     f.queue->ExecuteCommandLists(1, commands);
     const uint64_t nextVal = ++f.lastValue;

@@ -143,9 +143,9 @@ int32_t D3D12Frame::EndFrame(const Frame& frame, bool project) noexcept {
     XrFrameEndInfo info{XR_TYPE_FRAME_END_INFO, nullptr, frame.displayTime, owner.blend};
     if (!project) return xr.end(owner.session, &info);
 
-    XrCompositionLayerProjectionView pair[2]{};
-    XrCompositionLayerDepthInfoKHR depthInfos[2]{};
-    XrCompositionLayerSpaceWarpInfoFB spaceWarpInfos[2]{};
+    XrCompositionLayerProjectionView pair[2];
+    XrCompositionLayerDepthInfoKHR depthInfos[2];
+    XrCompositionLayerSpaceWarpInfoFB spaceWarpInfos[2];
     for (uint32_t i = 0; i < 2; ++i) {
         pair[i] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, nullptr, views[i].pose,
             views[i].fov, {owner.color, {{0, 0}, extent}, i}};
@@ -160,6 +160,8 @@ int32_t D3D12Frame::EndFrame(const Frame& frame, bool project) noexcept {
                               ext.enableDepthLayer &&
                               ext.depthImageReleasedForFrame;
             if (depthReady) {
+                depthInfos[0] = {};
+                depthInfos[1] = {};
                 for (uint32_t i = 0; i < 2; ++i) {
                     if (!ugevr::depth::BuildDepthLayerInfo(
                             ext.depth[i], ext.depthSwapchain, i, ext.depthRect, depthInfos[i])) {
@@ -173,6 +175,8 @@ int32_t D3D12Frame::EndFrame(const Frame& frame, bool project) noexcept {
                                   ext.depthImageReleasedForFrame &&
                                   ext.motionImageReleasedForFrame;
             if (spaceWarpReady) {
+                spaceWarpInfos[0] = {};
+                spaceWarpInfos[1] = {};
                 for (uint32_t i = 0; i < 2; ++i) {
                     if (!ugevr::depth::BuildSpaceWarpLayerInfo(
                             ext.depth[i], ext.motion[i], ext.appSpaceDelta,
