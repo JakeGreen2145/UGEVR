@@ -172,7 +172,7 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
         for (auto* texture : {z.left, z.right}) {
             Microsoft::WRL::ComPtr<ID3D11Device> device;
             texture->GetDevice(&device);
-            D3D11_TEXTURE2D_DESC desc{};
+            D3D11_TEXTURE2D_DESC desc;
             texture->GetDesc(&desc);
             if (device.Get() != owner.device || desc.Width != owner.width || desc.Height != owner.height ||
                 desc.ArraySize != 1 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 ||
@@ -244,8 +244,8 @@ int32_t D3D11Frame::EndFrame(const Frame& frame, bool project) noexcept {
     XrFrameEndInfo info{XR_TYPE_FRAME_END_INFO, nullptr, frame.displayTime, owner.blend};
     if (!project) return xr.end(owner.session, &info);
 
-    XrCompositionLayerProjectionView pair[2]{};
-    XrCompositionLayerDepthInfoKHR depths[2]{};
+    XrCompositionLayerProjectionView pair[2];
+    XrCompositionLayerDepthInfoKHR depths[2];
     for (uint32_t i = 0; i < 2; ++i) {
         pair[i] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, nullptr, views[i].pose,
             views[i].fov, {owner.color, {{0, 0}, extent}, i}};

@@ -1396,7 +1396,7 @@ namespace Ugevr
             if (accepted && foveationPolicyAdapter != null)
             {
                 SrpStereoFoveationDecision ignored;
-                foveationPolicyAdapter.Evaluate(recommendation, out ignored);
+                foveationPolicyAdapter.Evaluate(ref recommendation, out ignored);
             }
             return accepted;
         }
@@ -1413,7 +1413,7 @@ namespace Ugevr
                 return false;
             }
 
-            return foveationPolicyAdapter.Evaluate(recommendation, out decision);
+            return foveationPolicyAdapter.Evaluate(ref recommendation, out decision);
         }
 
         // Switches the foveation aggressiveness mode when the host is active and the adapter
