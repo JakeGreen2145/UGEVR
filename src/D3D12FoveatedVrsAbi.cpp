@@ -1,0 +1,298 @@
+#define UGEVR_BUILD_VRS_ABI
+#include "D3D12FoveatedVrsAbi.h"
+#include "D3D12FoveatedVrsBridge.h"
+#include <memory>
+#include <mutex>
+
+namespace {
+
+std::mutex& VrsAbiMutex() noexcept {
+    static std::mutex m;
+    return m;
+}
+
+std::unique_ptr<ugevr::vrs::D3D12FoveatedVrsBridge>& VrsBridgeSlot() noexcept {
+    static std::unique_ptr<ugevr::vrs::D3D12FoveatedVrsBridge> slot;
+    return slot;
+}
+
+bool TryDecodePreset(uint32_t raw, ugevr::vrs::FoveationPreset& out) noexcept {
+    switch (raw) {
+        case 0u: out = ugevr::vrs::FoveationPreset::Off; return true;
+        case 1u: out = ugevr::vrs::FoveationPreset::Conservative; return true;
+        case 2u: out = ugevr::vrs::FoveationPreset::Balanced; return true;
+        case 3u: out = ugevr::vrs::FoveationPreset::Performance; return true;
+        default: return false;
+    }
+}
+
+bool TryDecodePassKind(uint32_t raw, ugevr::depth::CapturePassKind& out) noexcept {
+    switch (raw) {
+        case 0u: out = ugevr::depth::CapturePassKind::Unknown; return true;
+        case 1u: out = ugevr::depth::CapturePassKind::ShadowMap; return true;
+        case 2u: out = ugevr::depth::CapturePassKind::SceneOpaque; return true;
+        case 3u: out = ugevr::depth::CapturePassKind::MotionVector; return true;
+        case 4u: out = ugevr::depth::CapturePassKind::PostProcess; return true;
+        case 5u: out = ugevr::depth::CapturePassKind::UiOverlay; return true;
+        default: return false;
+    }
+}
+
+} // namespace
+
+extern "C" __declspec(dllexport) uint32_t __cdecl UgevrVrs_GetAbiVersion() noexcept {
+    return UGEVR_VRS_ABI_VERSION;
+}
+
+extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_Initialize(
+    void* d3d12Device,
+    const UgevrVrsInitConfigAbi* config) noexcept {
+    if (!config) return UGEVR_VRS_INVALID_ARGUMENT;
+    if (config->structSize != sizeof(UgevrVrsInitConfigAbi)) return UGEVR_VRS_STRUCT_SIZE_MISMATCH;
+    if (config->abiVersion != UGEVR_VRS_ABI_VERSION) return UGEVR_VRS_UNSUPPORTED_VERSION;
+
+    ugevr::vrs::FoveationPreset preset = ugevr::vrs::FoveationPreset::Off;
+    if (!TryDecodePreset(config->preset, preset)) {
+        return UGEVR_VRS_INVALID_ARGUMENT;
+    }
+
+    try {
+        std::lock_guard<std::mutex> lock(VrsAbiMutex());
+        auto& slot = VrsBridgeSlot();
+        if (slot && slot->Status().inFlightResources > 0) {
+            return UGEVR_VRS_IN_FLIGHT_WORK;
+        }
+
+        if (preset == ugevr::vrs::FoveationPreset::Off) {
+            if (slot) {
+                slot->Reset();
+                slot.reset();
+            }
+            return UGEVR_VRS_OK;
+        }
+
+        if (!d3d12Device) {
+            return UGEVR_VRS_INVALID_ARGUMENT;
+        }
+
+        ugevr::vrs::D3D12VrsCapabilities overrideCaps{};
+        const ugevr::vrs::D3D12VrsCapabilities* overridePtr = nullptr;
+        if (config->useCapabilitiesOverride != 0u) {
+            overrideCaps.tier = config->overrideTier2Supported != 0u
+                ? D3D12_VARIABLE_SHADING_RATE_TIER_2
+                : D3D12_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
+            overrideCaps.tier2Supported = config->overrideTier2Supported != 0u;
+            overrideCaps.additionalShadingRatesSupported = config->overrideAdditionalRatesSupported != 0u;
+            overrideCaps.tileSize = config->overrideTileSize;
+            overridePtr = &overrideCaps;
+        }
+
+        auto bridge = std::make_unique<ugevr::vrs::D3D12FoveatedVrsBridge>(
+            static_cast<ID3D12Device*>(d3d12Device),
+            preset,
+            overridePtr);
+
+        ugevr::vrs::EyeGazeNegotiationResult gazeNeg{};
+        gazeNeg.extensionAdvertised = config->eyeGazeExtensionAdvertised != 0u;
+        gazeNeg.systemSupported = config->eyeGazeSystemSupported != 0u;
+        gazeNeg.active = (config->eyeGazeActive != 0u) && gazeNeg.extensionAdvertised && gazeNeg.systemSupported;
+        bridge->SetEyeGazeNegotiation(gazeNeg);
+
+        slot = std::move(bridge);
+        return UGEVR_VRS_OK;
+    } catch (...) {
+        return UGEVR_VRS_INTERNAL_ERROR;
+    }
+}
+
+extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_PrepareEye(
+    void* d3d12CmdList,
+    const UgevrVrsPrepareEyeAbi* input) noexcept {
+    if (!d3d12CmdList || !input) return UGEVR_VRS_INVALID_ARGUMENT;
+    if (input->structSize != sizeof(UgevrVrsPrepareEyeAbi)) return UGEVR_VRS_STRUCT_SIZE_MISMATCH;
+    if (input->abiVersion != UGEVR_VRS_ABI_VERSION) return UGEVR_VRS_UNSUPPORTED_VERSION;
+    if (input->eyeIndex >= 2u || input->uploadCompletionFenceValue == 0u) {
+        return UGEVR_VRS_INVALID_ARGUMENT;
+    }
+
+    try {
+        std::lock_guard<std::mutex> lock(VrsAbiMutex());
+        auto& slot = VrsBridgeSlot();
+        if (!slot || !slot->IsActive()) {
+            return UGEVR_VRS_NOT_ACTIVE;
+        }
+
+        XrFovf fov{};
+        fov.angleLeft = input->fovAngleLeft;
+        fov.angleRight = input->fovAngleRight;
+        fov.angleUp = input->fovAngleUp;
+        fov.angleDown = input->fovAngleDown;
+
+        ugevr::vrs::GazeSample gaze{};
+        gaze.valid = input->gazeValid != 0u;
+        gaze.pose.orientation.x = input->gazeOriX;
+        gaze.pose.orientation.y = input->gazeOriY;
+        gaze.pose.orientation.z = input->gazeOriZ;
+        gaze.pose.orientation.w = input->gazeOriW;
+
+        return slot->PrepareEye(
+                   static_cast<ID3D12GraphicsCommandList*>(d3d12CmdList),
+                   input->eyeIndex,
+                   input->renderWidth,
+                   input->renderHeight,
+                   fov,
+                   gaze,
+                   input->uploadCompletionFenceValue)
+                   ? UGEVR_VRS_OK
+                   : UGEVR_VRS_FAILED;
+    } catch (...) {
+        return UGEVR_VRS_INTERNAL_ERROR;
+    }
+}
+
+extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_BindEye(
+    void* d3d12CmdList5,
+    uint32_t eyeIndex,
+    uint32_t passKind,
+    uint64_t drawCompletionFenceValue) noexcept {
+    if (!d3d12CmdList5 || eyeIndex >= 2u) return UGEVR_VRS_INVALID_ARGUMENT;
+    ugevr::depth::CapturePassKind kind = ugevr::depth::CapturePassKind::Unknown;
+    if (!TryDecodePassKind(passKind, kind)) return UGEVR_VRS_INVALID_ARGUMENT;
+
+    try {
+        std::lock_guard<std::mutex> lock(VrsAbiMutex());
+        auto& slot = VrsBridgeSlot();
+        if (!slot || !slot->IsActive()) {
+            return UGEVR_VRS_NOT_ACTIVE;
+        }
+
+        return slot->ApplyForPass(
+                   static_cast<ID3D12GraphicsCommandList5*>(d3d12CmdList5),
+                   eyeIndex,
+                   kind,
+                   drawCompletionFenceValue)
+                   ? UGEVR_VRS_OK
+                   : UGEVR_VRS_FAILED;
+    } catch (...) {
+        return UGEVR_VRS_INTERNAL_ERROR;
+    }
+}
+
+extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_NotifyCompletedFence(
+    uint64_t completedFenceValue,
+    uint64_t* outRemainingInFlight) noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(VrsAbiMutex());
+        auto& slot = VrsBridgeSlot();
+        if (!slot) {
+            if (outRemainingInFlight) *outRemainingInFlight = 0u;
+            return UGEVR_VRS_OK;
+        }
+        (void)slot->RetireCompleted(completedFenceValue);
+        if (outRemainingInFlight) {
+            *outRemainingInFlight = static_cast<uint64_t>(slot->Status().inFlightResources);
+        }
+        return UGEVR_VRS_OK;
+    } catch (...) {
+        return UGEVR_VRS_INTERNAL_ERROR;
+    }
+}
+
+extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_DiscardPendingEyeUpload(
+    uint32_t eyeIndex) noexcept {
+    if (eyeIndex >= 2u) return UGEVR_VRS_INVALID_ARGUMENT;
+    try {
+        std::lock_guard<std::mutex> lock(VrsAbiMutex());
+        auto& slot = VrsBridgeSlot();
+        if (slot) {
+            slot->DiscardPendingEyeUpload(eyeIndex);
+        }
+        return UGEVR_VRS_OK;
+    } catch (...) {
+        return UGEVR_VRS_INTERNAL_ERROR;
+    }
+}
+
+extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_InvalidateEye(
+    uint32_t eyeIndex) noexcept {
+    if (eyeIndex >= 2u) return UGEVR_VRS_INVALID_ARGUMENT;
+    try {
+        std::lock_guard<std::mutex> lock(VrsAbiMutex());
+        auto& slot = VrsBridgeSlot();
+        if (slot) {
+            slot->DiscardPendingEyeUpload(eyeIndex);
+        }
+        return UGEVR_VRS_OK;
+    } catch (...) {
+        return UGEVR_VRS_INTERNAL_ERROR;
+    }
+}
+
+extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_Shutdown(
+    uint64_t completedFenceValue) noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(VrsAbiMutex());
+        auto& slot = VrsBridgeSlot();
+        if (!slot) {
+            return UGEVR_VRS_OK;
+        }
+        (void)slot->RetireCompleted(completedFenceValue);
+        if (slot->Status().inFlightResources > 0) {
+            return UGEVR_VRS_IN_FLIGHT_WORK;
+        }
+        slot->Reset();
+        slot.reset();
+        return UGEVR_VRS_OK;
+    } catch (...) {
+        return UGEVR_VRS_INTERNAL_ERROR;
+    }
+}
+
+extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_ReadDiagnostics(
+    UgevrVrsDiagnosticsAbi* outDiagnostics) noexcept {
+    if (!outDiagnostics) return UGEVR_VRS_INVALID_ARGUMENT;
+    if (outDiagnostics->structSize != sizeof(UgevrVrsDiagnosticsAbi)) {
+        return UGEVR_VRS_STRUCT_SIZE_MISMATCH;
+    }
+    if (outDiagnostics->abiVersion != UGEVR_VRS_ABI_VERSION) {
+        return UGEVR_VRS_UNSUPPORTED_VERSION;
+    }
+
+    try {
+        std::lock_guard<std::mutex> lock(VrsAbiMutex());
+        auto& slot = VrsBridgeSlot();
+        if (!slot) {
+            outDiagnostics->preset = 0u;
+            outDiagnostics->active = 0u;
+            outDiagnostics->tier2Supported = 0u;
+            outDiagnostics->additionalShadingRatesSupported = 0u;
+            outDiagnostics->tileSize = 0u;
+            outDiagnostics->eyeGazeActive = 0u;
+            outDiagnostics->eyePrepared[0] = 0u;
+            outDiagnostics->eyePrepared[1] = 0u;
+            outDiagnostics->eyeUsedEtfr[0] = 0u;
+            outDiagnostics->eyeUsedEtfr[1] = 0u;
+            outDiagnostics->estimatedShadingCostRatio[0] = 1.0f;
+            outDiagnostics->estimatedShadingCostRatio[1] = 1.0f;
+            outDiagnostics->inFlightResources = 0u;
+            return UGEVR_VRS_OK;
+        }
+
+        const auto st = slot->Status();
+        outDiagnostics->preset = static_cast<uint32_t>(st.preset);
+        outDiagnostics->active = st.active ? 1u : 0u;
+        outDiagnostics->tier2Supported = st.capabilities.tier2Supported ? 1u : 0u;
+        outDiagnostics->additionalShadingRatesSupported = st.capabilities.additionalShadingRatesSupported ? 1u : 0u;
+        outDiagnostics->tileSize = st.capabilities.tileSize;
+        outDiagnostics->eyeGazeActive = st.eyeGaze.active ? 1u : 0u;
+        for (int i = 0; i < 2; ++i) {
+            outDiagnostics->eyePrepared[i] = st.eyePrepared[i] ? 1u : 0u;
+            outDiagnostics->eyeUsedEtfr[i] = st.eyeUsedEtfr[i] ? 1u : 0u;
+            outDiagnostics->estimatedShadingCostRatio[i] = st.estimatedShadingCostRatio[i];
+        }
+        outDiagnostics->inFlightResources = static_cast<uint64_t>(st.inFlightResources);
+        return UGEVR_VRS_OK;
+    } catch (...) {
+        return UGEVR_VRS_INTERNAL_ERROR;
+    }
+}
