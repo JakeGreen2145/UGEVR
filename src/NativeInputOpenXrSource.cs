@@ -43,6 +43,7 @@ namespace Ugevr
                 source,
                 customTransport,
                 null,
+                null,
                 logInfo,
                 logWarning);
         }
@@ -53,6 +54,27 @@ namespace Ugevr
             OpenXrNativeInputControllerSource source,
             INativeInputAbiTransport customTransport,
             NativeInputHapticsRouter optionalHapticsRouter,
+            Action<string> logInfo,
+            Action<string> logWarning)
+        {
+            return TryStartHost(
+                routing,
+                hasOpenXrActionRoute,
+                source,
+                customTransport,
+                optionalHapticsRouter,
+                null,
+                logInfo,
+                logWarning);
+        }
+
+        public static NativeInputRuntimeHost TryStartHost(
+            NativeInputRoutingConfig routing,
+            bool hasOpenXrActionRoute,
+            OpenXrNativeInputControllerSource source,
+            INativeInputAbiTransport customTransport,
+            NativeInputHapticsRouter optionalHapticsRouter,
+            NativeInputSixDofPoseProvider optionalSixDofProvider,
             Action<string> logInfo,
             Action<string> logWarning)
         {
@@ -72,6 +94,7 @@ namespace Ugevr
                 bridge,
                 source,
                 optionalHapticsRouter,
+                optionalSixDofProvider,
                 logInfo,
                 logWarning);
             if (!host.Start())

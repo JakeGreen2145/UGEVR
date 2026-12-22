@@ -58,7 +58,7 @@ namespace Ugevr
         private readonly NativeInputCoordinatorBridge bridge;
         private readonly INativeInputControllerSource source;
         private NativeInputHapticsRouter hapticsRouter;
-        private readonly NativeInputSixDofPoseProvider sixDofProvider;
+        private NativeInputSixDofPoseProvider sixDofProvider;
         private readonly Action<string> logInfo;
         private readonly Action<string> logWarning;
 
@@ -140,6 +140,20 @@ namespace Ugevr
         public NativeInputSixDofPoseProvider SixDofProvider { get { return sixDofProvider; } }
         public bool SixDofEnabled { get { return sixDofProvider != null && sixDofProvider.Enabled && !sixDofQuiesced; } }
         public bool SixDofQuiesced { get { return sixDofQuiesced; } }
+
+        // Late-binds an opt-in 6DOF pose provider after runtime init (e.g. after OpenVR.Init()
+        // succeeds following Awake()). Never replaces an already-attached provider.
+        public bool AttachSixDofProvider(NativeInputSixDofPoseProvider provider)
+        {
+            if (provider == null || !provider.Enabled || !active || faulted || sixDofProvider != null)
+            {
+                return false;
+            }
+            sixDofProvider = provider;
+            sixDofQuiesced = false;
+            lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
+            return true;
+        }
         public NativeInputSixDofSnapshot LastSixDofSnapshot { get { return lastSixDofSnapshot; } }
         public NativeInputSixDofDiagnostics SixDofDiagnostics
         {

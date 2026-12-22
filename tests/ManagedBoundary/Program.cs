@@ -207,6 +207,7 @@ class Program
         NativeInputSixDofPoseProviderChecks.Run(Assert);
         NativeInputRuntimeHostSixDofChecks.Run(Assert);
         NativeInputHapticsWiringChecks.Run(Assert);
+        NativeInputSixDofWiringChecks.Run(Assert);
         OpenXrDepthMotionBridgeChecks.Run(Assert);
         D3D12FoveatedVrsBridgeChecks.Run(Assert);
         EyeJitterChecks.Run(Assert);
