@@ -236,7 +236,10 @@ public partial class Injector
             msg => Logger.LogWarning(msg));
         openXrInputSource = nativeInputHost != null ? candidateSource : null;
         if (nativeInputHost != null)
+        {
             AttachWeaponMountController("openxr");
+            AttachHeightCalibrator("openxr");
+        }
     }
 
     void TickOpenXrNativeInputHost()
