@@ -17,11 +17,14 @@ try {
     }
     & dotnet @buildArgs
     if ($LASTEXITCODE -ne 0) { throw 'Managed build failed' }
-    $env:INCLUDE = $buildTools.Include
+    $um = $buildTools.Include.Split(';') | Where-Object { (Split-Path $_ -Leaf) -eq 'um' }
+    $env:INCLUDE = $buildTools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
     $env:LIB = $buildTools.Lib
     New-Item -ItemType Directory -Force 'build' | Out-Null
     $linkFlags = @('/MACHINE:X64')
     if ($DistributionBuild) { $linkFlags += '/Brepro' }
     & $buildTools.Compiler /nologo /LD /EHs /std:c++17 /MD /O2 /Isdk\include /Isdk\host 'src\RenderBridge.cpp' 'src\OpenVrPoseHost.cpp' 'src\NativeXInputFallback.cpp' 'src\NativeRawInputFallback.cpp' 'src\NativeUnityInputFallback.cpp' 'src\UniversalNativeInputCoordinator.cpp' 'src\UniversalNativeInputAbi.cpp' 'sdk\host\PosePublisher.cpp' 'vendor\openvr_api.lib' /Febuild\UnityVRRenderBridge.dll /Fobuild/ /link @linkFlags
     if ($LASTEXITCODE -ne 0) { throw 'Native build failed' }
+    & $buildTools.Compiler /nologo /LD /EHsc /std:c++17 /W4 /WX /MD /O2 'src\D3D11DepthMotionCapture.cpp' 'src\D3D11DepthMotionSubmitBridge.cpp' 'src\D3D12DepthMotionCapture.cpp' 'src\D3D12DepthMotionSubmitBridge.cpp' 'src\OpenXrDepthSpaceWarpHandoff.cpp' 'src\OpenXrDepthMotionCoordinator.cpp' 'src\OpenXrDepthMotionAbi.cpp' d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib /Febuild\UgevrOpenXrDepthMotion.dll /Fobuild/ /link @linkFlags
+    if ($LASTEXITCODE -ne 0) { throw 'OpenXR depth/motion native build failed' }
 } finally { $env:INCLUDE=$oldInclude; $env:LIB=$oldLib; Pop-Location }

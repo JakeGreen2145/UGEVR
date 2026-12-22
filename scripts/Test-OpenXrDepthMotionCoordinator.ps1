@@ -18,11 +18,21 @@ try {
         (Join-Path $repo 'src\OpenXrDepthSpaceWarpHandoff.cpp'),
         (Join-Path $repo 'src\OpenXrDepthMotionCoordinator.cpp')
     )
-    & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /LD /FeOpenXrDepthMotionAbiTest.dll `
+    & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /LD /FeUgevrOpenXrDepthMotion.dll `
         d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib `
         @commonSources `
         (Join-Path $repo 'src\OpenXrDepthMotionAbi.cpp')
-    if ($LASTEXITCODE -ne 0) { throw 'OpenXrDepthMotionAbiTest.dll compilation failed.' }
+    if ($LASTEXITCODE -ne 0) { throw 'UgevrOpenXrDepthMotion.dll compilation failed.' }
+
+    $dumpbin = Join-Path (Split-Path $tools.Compiler -Parent) 'dumpbin.exe'
+    if (Test-Path -LiteralPath $dumpbin) {
+        $exports = & $dumpbin /EXPORTS UgevrOpenXrDepthMotion.dll | Out-String
+        foreach ($sym in @('UgevrDepth_IsEnvEnabled','UgevrDepth_InitializeD3D11','UgevrDepth_InitializeD3D12','UgevrDepth_ReadDiagnostics','UgevrDepth_Shutdown')) {
+            if ($exports -notmatch [regex]::Escape($sym)) {
+                throw "Missing expected export $sym in UgevrOpenXrDepthMotion.dll"
+            }
+        }
+    }
 
     & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /FeOpenXrDepthMotionCoordinatorContract.exe `
         d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib `

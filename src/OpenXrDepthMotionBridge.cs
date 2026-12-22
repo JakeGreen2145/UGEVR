@@ -49,6 +49,7 @@ namespace Ugevr
     public sealed class OpenXrDepthMotionBridge
     {
         public const string OptInEnvironmentKey = "UGEVR_OPENXR_DEPTH_SUBMIT";
+        public const string NativeLibraryName = "UgevrOpenXrDepthMotion";
         public const uint AbiVersion = 1u;
 
         public const int StatusOk = 0;
@@ -179,7 +180,7 @@ namespace Ugevr
         private sealed class PInvokeTransport : IOpenXrDepthMotionAbiTransport
         {
             public static readonly PInvokeTransport Instance = new PInvokeTransport();
-            private const string DllName = "UgevrUnityD3D12";
+            private const string DllName = NativeLibraryName;
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
             private static extern int UgevrDepth_IsEnvEnabled();
