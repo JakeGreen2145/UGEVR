@@ -86,6 +86,7 @@ if ($UrpPackageRoot) {
 'm_EditorVersion: 6000.0.64f1' | Set-Content -Encoding ASCII "$rootPath\ProjectSettings\ProjectVersion.txt"
 Copy-Item -LiteralPath "$PSScriptRoot\FixtureEntry.cs" -Destination "$rootPath\Assets"
 Copy-Item -LiteralPath "$PSScriptRoot\FixtureBackend.cs" -Destination "$rootPath\Assets"
+Copy-Item -LiteralPath "$PSScriptRoot\UrpCameraObservation.cs" -Destination "$rootPath\Assets"
 Copy-Item -LiteralPath "$PSScriptRoot\BuildFixture.cs" -Destination "$rootPath\Assets\Editor"
 foreach ($name in 'UnityD3D12Scheduler','UnityD3D12OpenXR','UnityD3D12OpenVROwner','UnityD3D12OpenVRFixtureHost','UnityD3D12FixtureTextures') {
     Copy-Item -LiteralPath "$repo\src\$name.cs" -Destination "$rootPath\Assets"

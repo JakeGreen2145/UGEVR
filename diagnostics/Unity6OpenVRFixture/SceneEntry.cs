@@ -479,18 +479,18 @@ internal sealed class SceneEntry
                         frame.Generation, frame.Number, frame.Revision, pid, created, outcome.Left, outcome.Right));
                     if (frame.Number == ScoredFrame)
                     {
+                        scoredUrpFrame = urpFrame?.Invoke() ?? 0;
                         WriteAudit("submit.json", original);
                         scoredSubmitSha256 = Digest(original);
-                        scoredUrpFrame = renderedFrame;
                     }
                     else
                     {
-                        WriteAudit(String.Format(CultureInfo.InvariantCulture, "sentinel-{0}.json", frame.Number - ScoredFrame), original);
                         if (frame.Number == FinalSentinel && urpFrame != null)
                         {
-                            sentinelUrpFrame = renderedFrame;
+                            sentinelUrpFrame = urpFrame();
                             sentinelSubmitSha256 = Digest(original);
                         }
+                        WriteAudit(String.Format(CultureInfo.InvariantCulture, "sentinel-{0}.json", frame.Number - ScoredFrame), original);
                     }
                 }
                 scoredClock = Stopwatch.StartNew();

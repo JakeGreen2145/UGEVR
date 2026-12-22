@@ -17,6 +17,7 @@ public sealed class FixtureEntry : MonoBehaviour
     const string UrpAssembly = "Unity.RenderPipelines.Universal.Runtime";
     [SerializeField] RenderPipelineAsset authoredUrp;
     [SerializeField] Camera urpCamera;
+    RenderPipeline lastUrpInstance;
     int lastUrpFrame;
 
     public void ConfigureUrp(RenderPipelineAsset asset, Camera camera)
@@ -34,15 +35,18 @@ public sealed class FixtureEntry : MonoBehaviour
     {
         if (camera != urpCamera) return;
         var pipeline = RenderPipelineManager.currentPipeline;
-        lastUrpFrame = UrpCurrent() && pipeline != null &&
+        bool matches = UrpCurrent() && pipeline != null &&
             pipeline.GetType().FullName == "UnityEngine.Rendering.Universal.UniversalRenderPipeline" &&
-            pipeline.GetType().Assembly == authoredUrp.GetType().Assembly ? Time.frameCount : 0;
+            pipeline.GetType().Assembly == authoredUrp.GetType().Assembly;
+        lastUrpInstance = matches ? pipeline : null;
+        lastUrpFrame = matches ? Time.frameCount : 0;
     }
 
     int UrpFrame()
     {
         if (!UrpCurrent()) throw new InvalidOperationException("Authored URP asset or camera changed");
-        return lastUrpFrame >= Time.frameCount - 1 ? lastUrpFrame : 0;
+        return UrpCameraObservation.Sample(lastUrpInstance, lastUrpFrame,
+            RenderPipelineManager.currentPipeline, Time.frameCount);
     }
 
     void OnDestroy() { RenderPipelineManager.endCameraRendering -= UrpRendered; }

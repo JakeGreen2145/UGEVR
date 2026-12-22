@@ -93,8 +93,10 @@ URP 17.0.4, Core, Shader Graph, and Universal Config. Keep the stage
 Use `BuildFixture.BuildUrp` for Mono or add `-Il2Cpp` at stage time and use
 `BuildFixture.BuildIl2CppUrp` for IL2CPP. Both require the Null Win64 batch
 editor. The editor authors a URP asset and Scene camera. The Scene verifies
-the serialized asset is active and observes the authored camera's URP
-end-render callback at the scored and final sentinel submissions. The
+the serialized asset is active and requires the authored camera's end-render
+callback from the current URP instance at the scored and final sentinel
+submissions. A replacement instance must render its own callback even when
+it uses the same asset. The
 OpenVR stereo test textures still come from the native fixture producer.
 The camera receipt establishes the active URP context for the run.
 
@@ -102,6 +104,14 @@ Use the matching URP Scene profile. Replay with `--live-replay --require-urp`
 and add `--require-il2cpp` for the AOT player. The original camera receipt
 joins the Scene PID and creation time and both submit digests. A missing
 or stale camera receipt cannot qualify a URP route.
+
+To check camera observation handling offline in Windows PowerShell:
+
+```powershell
+$fixture = 'diagnostics/Unity6OpenVRFixture'
+Add-Type -Path @("$fixture/UrpCameraObservation.cs", "$fixture/TestUrpCameraObservation.cs")
+[TestUrpCameraObservation]::Run()
+```
 
 ## Capture custody
 
