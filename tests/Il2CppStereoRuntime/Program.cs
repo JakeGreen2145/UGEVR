@@ -59,6 +59,8 @@ namespace Ugevr.Il2CppStereoRuntimeTests
         const uint kStripCameraRenderOnly = 1u << 0;
 
         static Il2CppStereoRuntimeClient s_activeCallbackClient;
+        static Il2CppStereoSessionAdapter s_activeCallbackSession;
+        static bool s_sessionCallbackSawBusy;
         static bool s_callbackSawBusyDiagnostics;
         static bool s_callbackSawBusyShutdown;
         static bool s_callbackSawBusyPollSrp;
@@ -120,6 +122,50 @@ namespace Ugevr.Il2CppStereoRuntimeTests
             }
             // Fail the render after attempting GPU submission to verify partial-render lease retention.
             return (int)Il2CppStatus.AbiMismatch;
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        static int FallbackSessionCameraRenderCallback(IntPtr user, IntPtr camera)
+        {
+            s_callbackInvoked = true;
+            Il2CppStereoSessionAdapter session = s_activeCallbackSession;
+            if (session != null)
+            {
+                Il2CppStereoSessionFrameRequest dummyReq = MakeSessionRequest(1280, 720);
+                bool b1 = session.ReadDiagnostics(out _) == UgevrIl2CppAbiStatus.Busy;
+                bool b2 = session.Shutdown() == UgevrIl2CppAbiStatus.Busy;
+                bool b3 = session.PollSrp(out _, out _) == UgevrIl2CppAbiStatus.Busy;
+                bool b4 = session.RenderStereoFrame(in dummyReq, out _) == UgevrIl2CppAbiStatus.Busy;
+                bool b5 = session.RetireFrameLease(1ul) == UgevrIl2CppAbiStatus.Busy;
+                s_sessionCallbackSawBusy = b1 && b2 && b3 && b4 && b5;
+            }
+            return (int)Il2CppStatus.AbiMismatch;
+        }
+
+        static Il2CppStereoSessionFrameRequest MakeSessionRequest(int width, int height)
+        {
+            Il2CppStereoSessionFrameRequest req = default;
+            req.Width = width;
+            req.Height = height;
+            req.GraphicsFormat = 8;
+            req.LegacyFormat = 0;
+            req.DepthStencilFormat = 92;
+            req.DepthBits = 24;
+            req.AntiAliasing = 1;
+            req.ConfigureSrgb = true;
+            req.Srgb = true;
+            req.ViewMatrixRestoreMode = UgevrIl2CppMatrixRestoreMode.ResetToAutomatic;
+            req.ProjectionMatrixRestoreMode = UgevrIl2CppMatrixRestoreMode.ResetToAutomatic;
+            req.LookupRigRoot = true;
+            req.RigRootCaseInsensitive = true;
+            req.MaxRigRootAscent = 8;
+            req.RigRootName = "VRRig";
+            req.LeftWorldToCameraMatrix = MakeMat4(1.0f, -0.032f);
+            req.LeftProjectionMatrix = MakeMat4(1.5f, 0.0f);
+            req.RightWorldToCameraMatrix = MakeMat4(1.0f, 0.032f);
+            req.RightProjectionMatrix = MakeMat4(1.5f, 0.0f);
+            req.PollSrpThisFrame = true;
+            return req;
         }
 
         static Il2CppMat4 MakeMat4(float diag, float tx)
@@ -457,6 +503,190 @@ namespace Ugevr.Il2CppStereoRuntimeTests
             }
         }
 
+        static void RunSessionAdapterSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
+        {
+            string label = isUnity6000 ? "Session_Unity6000" : "Session_Direct2018To2023";
+            using var mock = new MockDll(mockDllPath);
+            IntPtr marshalFn = isUnity6000 ? mock.MarshalNativeToManaged : IntPtr.Zero;
+
+            // 1. Fail-closed restore-mode validation, SRP swap tracking, overlapping-frame refusal,
+            //    wrong-thread guard, 1,000-frame 0 B allocs, and retryable quiescing Shutdown().
+            mock.ResetAll(0u);
+            using (var session = new Il2CppStereoSessionAdapter(runtimeDllPath))
+            {
+                Require(session.Initialize(mock.Handle, marshalObject: marshalFn) == UgevrIl2CppAbiStatus.Ok,
+                    $"{label}: Initialize failed");
+
+                // Unspecified & out-of-range restore modes + NaN matrix must fail closed before native call
+                Il2CppStereoSessionFrameRequest badReq = MakeSessionRequest(1280, 720);
+                badReq.ViewMatrixRestoreMode = UgevrIl2CppMatrixRestoreMode.Unspecified;
+                Require(session.RenderStereoFrame(in badReq, out Il2CppStereoSessionFrameResult badRes) == UgevrIl2CppAbiStatus.InvalidValue &&
+                        !badRes.RequiresLeaseRetirement && badRes.LeaseToken == 0,
+                    $"{label}: Unspecified ViewMatrixRestoreMode must fail closed");
+
+                badReq.ViewMatrixRestoreMode = (UgevrIl2CppMatrixRestoreMode)99;
+                Require(session.RenderStereoFrame(in badReq, out _) == UgevrIl2CppAbiStatus.InvalidValue,
+                    $"{label}: Out-of-range ViewMatrixRestoreMode must fail closed");
+
+                badReq = MakeSessionRequest(1280, 720);
+                badReq.ProjectionMatrixRestoreMode = (UgevrIl2CppMatrixRestoreMode)7;
+                Require(session.RenderStereoFrame(in badReq, out _) == UgevrIl2CppAbiStatus.InvalidValue,
+                    $"{label}: Out-of-range ProjectionMatrixRestoreMode must fail closed");
+
+                badReq = MakeSessionRequest(1280, 720);
+                badReq.LeftProjectionMatrix.M[0] = float.NaN;
+                Require(session.RenderStereoFrame(in badReq, out _) == UgevrIl2CppAbiStatus.InvalidValue,
+                    $"{label}: NaN matrix must fail closed");
+
+                Require(session.ReadDiagnostics(out Il2CppStereoSessionDiagnostics diag) == UgevrIl2CppAbiStatus.Ok &&
+                        diag.FramesAttempted == 0 && diag.ActiveLeaseToken == 0,
+                    $"{label}: invalid requests must not mutate session counters");
+
+                // Frame 1 with Built-In SRP (baseline, SrpSwapped=false)
+                mock.SetSrpMode(0);
+                Il2CppStereoSessionFrameRequest req = MakeSessionRequest(1280, 720);
+                Require(session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult res1) == UgevrIl2CppAbiStatus.Ok,
+                    $"{label}: Frame 1 failed");
+                Require(res1.RequiresLeaseRetirement && res1.LeaseToken != 0 &&
+                        res1.HasSrpInfo && res1.SrpInfo.SrpKind == UgevrIl2CppSrpKind.BuiltIn && !res1.SrpSwapped,
+                    $"{label}: Frame 1 SRP/lease state mismatch");
+
+                // Overlapping frame while Frame 1 lease is active -> InFlightLeaseActive
+                Require(session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult overlapRes) == UgevrIl2CppAbiStatus.InFlightLeaseActive &&
+                        !overlapRes.RequiresLeaseRetirement,
+                    $"{label}: overlapping frame must be rejected with InFlightLeaseActive");
+
+                // Wrong lease token rejected; exact token retires cleanly
+                Require(session.RetireFrameLease(res1.LeaseToken + 99ul) == UgevrIl2CppAbiStatus.InvalidArgument,
+                    $"{label}: unknown lease token must be rejected");
+                Require(session.RetireFrameLease(res1.LeaseToken) == UgevrIl2CppAbiStatus.Ok,
+                    $"{label}: exact lease retire failed");
+
+                // SRP swap: BuiltIn -> URP (swap #1), steady URP (no swap), URP -> HDRP (swap #2)
+                mock.SetSrpMode(1);
+                Require(session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult resUrp) == UgevrIl2CppAbiStatus.Ok &&
+                        resUrp.HasSrpInfo && resUrp.SrpInfo.SrpKind == UgevrIl2CppSrpKind.URP && resUrp.SrpSwapped,
+                    $"{label}: expected URP swap");
+                Require(session.RetireFrameLease(resUrp.LeaseToken) == UgevrIl2CppAbiStatus.Ok, $"{label}: retire URP failed");
+
+                Require(session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult resUrp2) == UgevrIl2CppAbiStatus.Ok &&
+                        resUrp2.HasSrpInfo && resUrp2.SrpInfo.SrpKind == UgevrIl2CppSrpKind.URP && !resUrp2.SrpSwapped,
+                    $"{label}: steady URP must not flag SrpSwapped");
+                Require(session.RetireFrameLease(resUrp2.LeaseToken) == UgevrIl2CppAbiStatus.Ok, $"{label}: retire URP2 failed");
+
+                mock.SetSrpMode(2);
+                Require(session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult resHdrp) == UgevrIl2CppAbiStatus.Ok &&
+                        resHdrp.HasSrpInfo && resHdrp.SrpInfo.SrpKind == UgevrIl2CppSrpKind.HDRP && resHdrp.SrpSwapped,
+                    $"{label}: expected HDRP swap");
+                Require(session.RetireFrameLease(resHdrp.LeaseToken) == UgevrIl2CppAbiStatus.Ok, $"{label}: retire HDRP failed");
+
+                // Wrong-thread refusal on mutating/Unity methods, concurrent ReadDiagnostics allowed
+                int wrongThreadRc = 0;
+                var worker = new Thread(() =>
+                {
+                    Il2CppStereoSessionFrameRequest wReq = MakeSessionRequest(1280, 720);
+                    if (session.RenderStereoFrame(in wReq, out _) != UgevrIl2CppAbiStatus.WrongThread) { wrongThreadRc = 1; return; }
+                    if (session.PollSrp(out _, out _) != UgevrIl2CppAbiStatus.WrongThread) { wrongThreadRc = 2; return; }
+                    if (session.RetireFrameLease(1ul) != UgevrIl2CppAbiStatus.WrongThread) { wrongThreadRc = 3; return; }
+                    if (session.Shutdown() != UgevrIl2CppAbiStatus.WrongThread) { wrongThreadRc = 4; return; }
+                    if (session.ReadDiagnostics(out Il2CppStereoSessionDiagnostics wDiag) != UgevrIl2CppAbiStatus.Ok ||
+                        !wDiag.Initialized || !wDiag.HasNativeDiagnostics) { wrongThreadRc = 5; return; }
+                });
+                worker.Start();
+                Require(worker.Join(TimeSpan.FromSeconds(5)) && wrongThreadRc == 0,
+                    $"{label}: wrong-thread guard failed (rc={wrongThreadRc})");
+
+                // 1,000-frame steady-state 0 B managed allocation check
+                for (int w = 0; w < 2; w++)
+                {
+                    Require(session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult wRes) == UgevrIl2CppAbiStatus.Ok, $"{label}: warmup failed");
+                    Require(session.RetireFrameLease(wRes.LeaseToken) == UgevrIl2CppAbiStatus.Ok, $"{label}: warmup retire failed");
+                    Require(session.ReadDiagnostics(out _) == UgevrIl2CppAbiStatus.Ok, $"{label}: warmup diag failed");
+                }
+
+                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+                for (int f = 0; f < 1000; f++)
+                {
+                    UgevrIl2CppAbiStatus rSt = session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult fRes);
+                    if (rSt != UgevrIl2CppAbiStatus.Ok) throw new InvalidOperationException($"{label}: 1000-frame render failed at {f}: {rSt}");
+                    UgevrIl2CppAbiStatus retSt = session.RetireFrameLease(fRes.LeaseToken);
+                    if (retSt != UgevrIl2CppAbiStatus.Ok) throw new InvalidOperationException($"{label}: 1000-frame retire failed at {f}: {retSt}");
+                    UgevrIl2CppAbiStatus dSt = session.ReadDiagnostics(out _);
+                    if (dSt != UgevrIl2CppAbiStatus.Ok) throw new InvalidOperationException($"{label}: 1000-frame diag failed at {f}: {dSt}");
+                }
+                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+                Require(allocDelta == 0L, $"{label}: 1000-frame steady-state allocated {allocDelta} bytes (expected 0)");
+
+                Require(session.ReadDiagnostics(out diag) == UgevrIl2CppAbiStatus.Ok &&
+                        diag.FramesRendered == 1006 && diag.LeasesRetired == 1006 &&
+                        diag.OverlappingFramesRejected == 1 && diag.SrpPipelineSwaps == 2 &&
+                        diag.ActiveLeaseToken == 0 && !diag.Draining,
+                    $"{label}: unexpected steady-state session diagnostics");
+
+                // Retryable quiescing Shutdown()
+                Require(session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult holdRes) == UgevrIl2CppAbiStatus.Ok,
+                    $"{label}: hold frame failed");
+                Require(session.Shutdown() == UgevrIl2CppAbiStatus.InFlightLeaseActive && session.IsDraining,
+                    $"{label}: Shutdown while leased must return InFlightLeaseActive and set Draining");
+                Require(session.RenderStereoFrame(in req, out _) == UgevrIl2CppAbiStatus.ShuttingDown,
+                    $"{label}: RenderStereoFrame while draining must return ShuttingDown");
+                Require(session.RetireFrameLease(holdRes.LeaseToken) == UgevrIl2CppAbiStatus.Ok,
+                    $"{label}: RetireFrameLease while draining failed");
+                Require(session.Shutdown() == UgevrIl2CppAbiStatus.Ok && !session.IsDraining,
+                    $"{label}: retry Shutdown failed");
+                Require(mock.LiveGpuResources() == 0 && mock.RtGcHandles() == 0,
+                    $"{label}: expected 0 live GPU resources/GC handles after session Shutdown");
+
+                session.Dispose();
+                Require(session.IsDisposed && !session.RetainedNativeLibraryOnDispose,
+                    $"{label}: clean session Dispose should free native library");
+            }
+
+            // 2. Partial-render lease custody + callback Busy reentrancy + Dispose() retaining native DLL while leased.
+            mock.ResetAll(kStripCameraRenderOnly);
+            ulong partialToken = 0ul;
+            {
+                var session = new Il2CppStereoSessionAdapter(runtimeDllPath);
+                FallbackTableNative fb = default;
+                fb.Size = (uint)sizeof(FallbackTableNative);
+                fb.CameraRender = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&FallbackSessionCameraRenderCallback;
+
+                s_activeCallbackSession = session;
+                s_callbackInvoked = false;
+                s_sessionCallbackSawBusy = false;
+
+                Require(session.Initialize(mock.Handle, fallbacks: (IntPtr)(&fb), marshalObject: marshalFn) == UgevrIl2CppAbiStatus.Ok,
+                    $"{label}: partial-render init failed");
+
+                Il2CppStereoSessionFrameRequest req = MakeSessionRequest(1280, 720);
+                UgevrIl2CppAbiStatus st = session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult res);
+                s_activeCallbackSession = null;
+
+                Require(st == UgevrIl2CppAbiStatus.RenderFailed && s_callbackInvoked && s_sessionCallbackSawBusy,
+                    $"{label}: expected RenderFailed + Busy reentrancy checks in session callback");
+                Require(res.RequiresLeaseRetirement && res.LeaseToken != 0 && session.ActiveLeaseToken == res.LeaseToken,
+                    $"{label}: partial-render failure must retain lease token in session");
+                Require(session.RenderStereoFrame(in req, out _) == UgevrIl2CppAbiStatus.InFlightLeaseActive,
+                    $"{label}: session must block new frames until partial-render lease is retired");
+                Require(session.ReadDiagnostics(out Il2CppStereoSessionDiagnostics pDiag) == UgevrIl2CppAbiStatus.Ok &&
+                        pDiag.PartialRenderLeasesRetained == 1 && pDiag.ActiveLeaseToken == res.LeaseToken,
+                    $"{label}: expected PartialRenderLeasesRetained == 1");
+                partialToken = res.LeaseToken;
+
+                session.Dispose();
+                Require(session.IsDisposed && session.RetainedNativeLibraryOnDispose,
+                    $"{label}: session Dispose while partial lease active must retain native DLL");
+                Require(mock.LiveGpuResources() == 2u && mock.RtGcHandles() == 2u,
+                    $"{label}: GPU resources freed prematurely before RetireFrameLease");
+            }
+            using (var cleanup = new Il2CppStereoRuntimeClient(runtimeDllPath))
+            {
+                Require(cleanup.RetireFrameLease(partialToken) == UgevrIl2CppAbiStatus.Ok, $"{label}: cleanup retire failed");
+                Require(cleanup.Shutdown() == UgevrIl2CppAbiStatus.Ok, $"{label}: cleanup shutdown failed");
+                Require(mock.LiveGpuResources() == 0 && mock.RtGcHandles() == 0, $"{label}: cleanup leaked resources");
+            }
+        }
+
         static int Main(string[] args)
         {
             if (args.Length != 3)
@@ -470,8 +700,10 @@ namespace Ugevr.Il2CppStereoRuntimeTests
 
             RunAbiSuite(args[0], args[1], isUnity6000: false);
             RunAbiSuite(args[0], args[2], isUnity6000: true);
+            RunSessionAdapterSuite(args[0], args[1], isUnity6000: false);
+            RunSessionAdapterSuite(args[0], args[2], isUnity6000: true);
 
-            Console.WriteLine("Il2CppStereoRuntimeClient live C#->C++ P/Invoke tests passed (Direct 2018-2023 + Unity 6000 _Injected, 1000-frame 0 B alloc)");
+            Console.WriteLine("Il2CppStereoRuntimeClient + Il2CppStereoSessionAdapter live C#->C++ P/Invoke tests passed (Direct 2018-2023 + Unity 6000 _Injected, 1000-frame 0 B alloc)");
             return 0;
         }
     }
