@@ -223,6 +223,7 @@ namespace Ugevr
         int nextEvictSlot;
 
         bool inScope;
+        bool scanning;
         long scopeGeneration;
         int activeCount;
 
@@ -238,6 +239,20 @@ namespace Ugevr
         public bool Enabled => config.Enabled;
         public bool IsInScope => inScope;
         public int ActiveSuppressedCount => activeCount;
+        public int RetainedComponentRefCount
+        {
+            get
+            {
+                if (savedEntries == null) return 0;
+                int retained = 0;
+                for (int i = 0; i < savedEntries.Length; ++i)
+                {
+                    if (savedEntries[i].Component != null)
+                        ++retained;
+                }
+                return retained;
+            }
+        }
 
         public static SrpPostFxStereoSafetyGuard CreateForUnity(SrpPostFxSafetyGuardConfig config)
         {
@@ -280,7 +295,7 @@ namespace Ugevr
 
         public StereoPostFxScope BeginScope(object[] components, int count)
         {
-            if (!config.Enabled || inScope || savedEntries == null ||
+            if (!config.Enabled || inScope || scanning || savedEntries == null ||
                 config.Mask == SrpPostFxSafetyMask.None || components == null || count <= 0)
                 return default(StereoPostFxScope);
 
@@ -290,7 +305,7 @@ namespace Ugevr
 
         public StereoPostFxScope BeginScope(IList components)
         {
-            if (!config.Enabled || inScope || savedEntries == null ||
+            if (!config.Enabled || inScope || scanning || savedEntries == null ||
                 config.Mask == SrpPostFxSafetyMask.None || components == null || components.Count <= 0)
                 return default(StereoPostFxScope);
 
@@ -300,46 +315,61 @@ namespace Ugevr
         StereoPostFxScope BeginScopeCore(object[] arraySource, IList listSource, int count)
         {
             // Pass 1: record eligible active matching components before mutating anything.
+            // Guarded against reentry; clears all staged entries if preflight throws so zero
+            // Unity component references are ever retained on failure.
             // Fails closed with ZERO mutations if more eligible components exist than MaxComponents.
             int eligibleCount = 0;
             int recorded = 0;
-            for (int i = 0; i < count; ++i)
+            scanning = true;
+            try
             {
-                object comp = arraySource != null ? arraySource[i] : listSource[i];
-                if (IsNullOrDestroyed(comp))
+                for (int i = 0; i < count; ++i)
                 {
-                    ++destroyedSkipped;
-                    continue;
-                }
-
-                int slot = ResolveTypeBindingSlot(comp.GetType());
-                ref ComponentTypeBinding binding = ref typeCache[slot];
-                if (binding.GetActive == null || binding.SetActive == null)
-                    continue;
-                if ((binding.Category & config.Mask) == SrpPostFxSafetyMask.None)
-                    continue;
-                if (IsAlreadyRecorded(comp, recorded))
-                    continue;
-
-                bool priorActive;
-                try { priorActive = binding.GetActive(comp); }
-                catch { continue; }
-
-                if (!priorActive)
-                    continue;
-
-                ++eligibleCount;
-                if (recorded < savedEntries.Length)
-                {
-                    savedEntries[recorded++] = new SavedComponentEntry
+                    object comp = arraySource != null ? arraySource[i] : listSource[i];
+                    if (IsNullOrDestroyed(comp))
                     {
-                        Component = comp,
-                        GetActive = binding.GetActive,
-                        SetActive = binding.SetActive,
-                        PriorActive = true,
-                        Mutated = false
-                    };
+                        ++destroyedSkipped;
+                        continue;
+                    }
+
+                    int slot = ResolveTypeBindingSlot(comp.GetType());
+                    ref ComponentTypeBinding binding = ref typeCache[slot];
+                    if (binding.GetActive == null || binding.SetActive == null)
+                        continue;
+                    if ((binding.Category & config.Mask) == SrpPostFxSafetyMask.None)
+                        continue;
+                    if (IsAlreadyRecorded(comp, recorded))
+                        continue;
+
+                    bool priorActive;
+                    try { priorActive = binding.GetActive(comp); }
+                    catch { continue; }
+
+                    if (!priorActive)
+                        continue;
+
+                    ++eligibleCount;
+                    if (recorded < savedEntries.Length)
+                    {
+                        savedEntries[recorded++] = new SavedComponentEntry
+                        {
+                            Component = comp,
+                            GetActive = binding.GetActive,
+                            SetActive = binding.SetActive,
+                            PriorActive = true,
+                            Mutated = false
+                        };
+                    }
                 }
+            }
+            catch
+            {
+                ClearSavedEntries(recorded);
+                throw;
+            }
+            finally
+            {
+                scanning = false;
             }
 
             if (eligibleCount > savedEntries.Length)

@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using Ugevr;
@@ -184,7 +185,68 @@ static class SrpPostFxStereoSafetyGuardChecks
         check(after == before,
             "Expected 0 B allocated across 1,000 stereo pairs (2,000 eyes) in SrpPostFxStereoSafetyGuard, got " + (after - before));
         var steadyDiag = guard.ReadDiagnostics();
-        check(steadyDiag.ScopesApplied == 2000 && steadyDiag.ComponentsSuppressed == 4000 && steadyDiag.TypeCacheMisses == 0,
-            "Exact 2,000 scopes and 4,000 suppressions tracked with 0 type cache misses");
+        check(steadyDiag.ScopesApplied == 2000 && steadyDiag.ComponentsSuppressed == 4000 && steadyDiag.TypeCacheMisses == 0 &&
+              guard.RetainedComponentRefCount == 0,
+            "Exact 2,000 scopes and 4,000 suppressions tracked with 0 type cache misses and 0 retained refs");
+
+        // 10. Regression: throwing IList indexer during preflight scan clears all staged entries
+        //     (zero retained Unity component references, zero mutations, and reentrancy guarded).
+        var throwingList = new ThrowingSecondReadList(blur, guard);
+        bool preflightThrew = false;
+        try
+        {
+            guard.BeginScope(throwingList);
+        }
+        catch (InvalidOperationException ex)
+        {
+            preflightThrew = ex.Message.IndexOf("Simulated IList indexer fault", StringComparison.Ordinal) >= 0;
+        }
+        check(preflightThrew && !guard.IsInScope && blur.active &&
+              guard.RetainedComponentRefCount == 0 && !throwingList.ReentrantScopeActive,
+            "Throwing IList preflight clears all staged entries (0 retained refs), mutates nothing, and blocks reentry");
+    }
+
+    sealed class ThrowingSecondReadList : IList
+    {
+        readonly object first;
+        readonly SrpPostFxStereoSafetyGuard guard;
+        public bool ReentrantScopeActive = true;
+
+        public ThrowingSecondReadList(object first, SrpPostFxStereoSafetyGuard guard)
+        {
+            this.first = first;
+            this.guard = guard;
+        }
+
+        public int Count => 2;
+        public object this[int index]
+        {
+            get
+            {
+                if (index == 0)
+                {
+                    // Attempt reentrant BeginScope during scan: must return inactive scope!
+                    var nested = guard.BeginScope(new[] { first }, 1);
+                    ReentrantScopeActive = nested.Active;
+                    return first;
+                }
+                throw new InvalidOperationException("Simulated IList indexer fault on index " + index);
+            }
+            set => throw new NotSupportedException();
+        }
+
+        public bool IsFixedSize => true;
+        public bool IsReadOnly => true;
+        public bool IsSynchronized => false;
+        public object SyncRoot => this;
+        public int Add(object value) => throw new NotSupportedException();
+        public void Clear() => throw new NotSupportedException();
+        public bool Contains(object value) => ReferenceEquals(value, first);
+        public void CopyTo(Array array, int index) => throw new NotSupportedException();
+        public IEnumerator GetEnumerator() => throw new NotSupportedException();
+        public int IndexOf(object value) => ReferenceEquals(value, first) ? 0 : -1;
+        public void Insert(int index, object value) => throw new NotSupportedException();
+        public void Remove(object value) => throw new NotSupportedException();
+        public void RemoveAt(int index) => throw new NotSupportedException();
     }
 }
