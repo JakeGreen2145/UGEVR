@@ -133,6 +133,7 @@
     <Compile Include="../../src/SrpPostFxStereoSafetyGuard.cs" Link="SrpPostFxStereoSafetyGuard.cs" />
     <Compile Include="../../src/SrpRenderScaleAndViewportGuard.cs" Link="SrpRenderScaleAndViewportGuard.cs" />
     <Compile Include="../../src/SrpStereoProjectionParityGuard.cs" Link="SrpStereoProjectionParityGuard.cs" />
+    <Compile Include="../../src/SrpShaderKeywordAndGlobalStateGuard.cs" Link="SrpShaderKeywordAndGlobalStateGuard.cs" />
     <Compile Include="../../src/SrpCoordinatorDiagnostics.cs" Link="SrpCoordinatorDiagnostics.cs" />
     <Compile Include="../../src/SrpStereoDiagnosticTelemetryExporter.cs" Link="SrpStereoDiagnosticTelemetryExporter.cs" />
     <Compile Include="../../src/SrpCoordinatorRuntimeHost.cs" Link="SrpCoordinatorRuntimeHost.cs" />
