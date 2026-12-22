@@ -146,8 +146,40 @@ namespace Ugevr
             output = default(NativeInputComfortOutput);
             if (!enabled) return false;
 
-            if (!IsFinite(deltaSeconds) || deltaSeconds < 0.0f ||
-                !IsFinite(moveX) || !IsFinite(moveY) || !IsFinite(turnX))
+            bool validDt = IsFinite(deltaSeconds) && deltaSeconds >= 0.0f;
+            bool validAxes = IsFinite(moveX) && IsFinite(moveY) && IsFinite(turnX);
+
+            if (!vrActiveAndFocused)
+            {
+                // Always clear snap latch, cooldown, and focus state on focus loss even
+                // when the tracking source reports NaN/Inf on disconnect.
+                if (wasFocused)
+                {
+                    diagnostics.FocusLossResets++;
+                    wasFocused = false;
+                }
+                snapLatched = false;
+                snapCooldownRemaining = 0.0f;
+                if (validDt && currentVignette > 0.0f)
+                {
+                    float decayDt = deltaSeconds > MaxDeltaSeconds ? MaxDeltaSeconds : deltaSeconds;
+                    currentVignette -= config.VignetteReleaseRatePerSecond * decayDt;
+                    if (currentVignette < 0.0f) currentVignette = 0.0f;
+                }
+                if (!validDt || !validAxes)
+                {
+                    diagnostics.InvalidInputsRejected++;
+                    output.VignetteIntensity = currentVignette;
+                    output.Valid = false;
+                    return false;
+                }
+                diagnostics.FramesStepped++;
+                output.VignetteIntensity = currentVignette;
+                output.Valid = true;
+                return true;
+            }
+
+            if (!validDt || !validAxes)
             {
                 diagnostics.InvalidInputsRejected++;
                 output.VignetteIntensity = currentVignette;
@@ -157,25 +189,6 @@ namespace Ugevr
 
             float dt = deltaSeconds > MaxDeltaSeconds ? MaxDeltaSeconds : deltaSeconds;
             diagnostics.FramesStepped++;
-
-            if (!vrActiveAndFocused)
-            {
-                if (wasFocused)
-                {
-                    diagnostics.FocusLossResets++;
-                    wasFocused = false;
-                }
-                snapLatched = false;
-                snapCooldownRemaining = 0.0f;
-                if (currentVignette > 0.0f)
-                {
-                    currentVignette -= config.VignetteReleaseRatePerSecond * dt;
-                    if (currentVignette < 0.0f) currentVignette = 0.0f;
-                }
-                output.VignetteIntensity = currentVignette;
-                output.Valid = true;
-                return true;
-            }
 
             wasFocused = true;
             float clampedMoveX = Clamp(moveX, -1.0f, 1.0f);

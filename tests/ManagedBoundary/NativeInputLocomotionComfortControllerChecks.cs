@@ -117,7 +117,32 @@ static class NativeInputLocomotionComfortControllerChecks
         vig.ReadDiagnostics(out diag);
         assert(diag.InvalidInputsRejected == 4UL, "All 4 invalid inputs increment InvalidInputsRejected");
 
-        // 6. Reset() clears state and diagnostics with zero carryover.
+        // 6. Focus loss with invalid input (NaN axes or invalid dt) still clears snap latch & cooldown,
+        // only decays vignette when dt is valid, and recovers cleanly on refocus.
+        var flCfg = NativeInputLocomotionComfortConfig.DefaultSnapTurn();
+        flCfg.SnapCooldownSeconds = 1.0f;
+        flCfg.VignetteAttackRatePerSecond = 10.0f;
+        flCfg.VignetteReleaseRatePerSecond = 2.0f;
+        var fl = new NativeInputLocomotionComfortController(true, flCfg);
+        assert(fl.Step(0.10f, true, 0f, 1.0f, 0.90f, out output) && output.SnapTurnTriggered && fl.SnapLatched,
+            "Focus-loss invalid-input test latches snap turn and raises vignette");
+        float vigBeforeLoss = fl.CurrentVignetteIntensity;
+        // Focus loss with NaN dt: clears snap latch + cooldown, increments FocusLossResets & InvalidInputsRejected, does NOT decay vignette.
+        assert(!fl.Step(float.NaN, false, float.NaN, float.NaN, float.NaN, out output) &&
+            !output.Valid && !fl.SnapLatched && Math.Abs(fl.CurrentVignetteIntensity - vigBeforeLoss) < 1e-5f,
+            "Focus loss with NaN dt clears snap latch without advancing vignette decay");
+        // Focus loss with valid dt + NaN axes: advances vignette decay cleanly.
+        assert(!fl.Step(0.10f, false, float.NaN, 0f, 0f, out output) && !output.Valid &&
+            fl.CurrentVignetteIntensity < vigBeforeLoss,
+            "Focus loss with valid dt and NaN axes still decays vignette");
+        fl.ReadDiagnostics(out diag);
+        assert(diag.FocusLossResets == 1UL && diag.InvalidInputsRejected == 2UL,
+            "Focus loss with invalid input increments FocusLossResets once and InvalidInputsRejected twice");
+        // Recovery: since latch and 1.0s cooldown were cleared on disconnect, fresh snap turn engages immediately.
+        assert(fl.Step(0.011f, true, 0f, 0f, 0.90f, out output) && output.Valid && output.SnapTurnTriggered,
+            "Refocus after disconnect with invalid input recovers cleanly and accepts fresh snap turn");
+
+        // 7. Reset() clears state and diagnostics with zero carryover.
         vig.Step(0.10f, true, 0f, 1.0f, 0f, out output);
         assert(vig.CurrentVignetteIntensity > 0.0f, "Vignette active before Reset");
         vig.Reset();
