@@ -43,6 +43,8 @@ namespace Ugevr
         public readonly long MsaaHdrMismatches;
         public readonly SrpMsaaHdrStatus LastMsaaHdrStatus;
         public readonly SrpMsaaHdrMismatchFlags LastMsaaHdrFlags;
+        public readonly SrpStereoRenderCapability LastStereoCapability;
+        public readonly SrpStereoCapabilityFlags LastStereoCapabilityFlags;
         public readonly long RollbackCount;
         public readonly long FaultCount;
         public readonly long DispatchEventCount;
@@ -87,7 +89,9 @@ namespace Ugevr
             long overlayStereoRollbackFailures = 0,
             long msaaHdrMismatches = 0,
             SrpMsaaHdrStatus lastMsaaHdrStatus = SrpMsaaHdrStatus.Disabled,
-            SrpMsaaHdrMismatchFlags lastMsaaHdrFlags = SrpMsaaHdrMismatchFlags.None)
+            SrpMsaaHdrMismatchFlags lastMsaaHdrFlags = SrpMsaaHdrMismatchFlags.None,
+            SrpStereoRenderCapability lastStereoCapability = SrpStereoRenderCapability.Disabled,
+            SrpStereoCapabilityFlags lastStereoCapabilityFlags = SrpStereoCapabilityFlags.None)
         {
             PipelineKind = pipelineKind;
             Active = active;
@@ -124,6 +128,8 @@ namespace Ugevr
             MsaaHdrMismatches = msaaHdrMismatches;
             LastMsaaHdrStatus = lastMsaaHdrStatus;
             LastMsaaHdrFlags = lastMsaaHdrFlags;
+            LastStereoCapability = lastStereoCapability;
+            LastStereoCapabilityFlags = lastStereoCapabilityFlags;
             RollbackCount = rollbackCount;
             FaultCount = faultCount;
             DispatchEventCount = dispatchEventCount;
@@ -170,6 +176,8 @@ namespace Ugevr
             sb.Append(" msaaHdrMismatches=").Append(d.MsaaHdrMismatches.ToString(CultureInfo.InvariantCulture));
             sb.Append(" lastMsaaHdrStatus=").Append(d.LastMsaaHdrStatus);
             sb.Append(" lastMsaaHdrFlags=").Append(d.LastMsaaHdrFlags);
+            sb.Append(" lastStereoCapability=").Append(d.LastStereoCapability);
+            sb.Append(" lastStereoCapabilityFlags=").Append(d.LastStereoCapabilityFlags);
             sb.Append(" rollbacks=").Append(d.RollbackCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" faults=").Append(d.FaultCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" events=").Append(d.DispatchEventCount.ToString(CultureInfo.InvariantCulture));
