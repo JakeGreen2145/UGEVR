@@ -47,6 +47,7 @@ constexpr uint32_t kFlagRejectTargetFpsRestore = 1u << 7;
 constexpr uint32_t kFlagClampMsaaRestoreTo4 = 1u << 8;
 constexpr uint32_t kFlagRejectFirstMsaaWriteNoChange = 1u << 9;
 constexpr uint32_t kFlagMutateWrongOnFirstMsaaWrite = 1u << 10;
+constexpr uint32_t kFlagStripGetQualityLevel = 1u << 11;
 
 bool g_failed = false;
 
@@ -61,11 +62,16 @@ struct MockApi {
     HMODULE mod = nullptr;
     void (*ResetState)(uint32_t) = nullptr;
     void (*SetFlags)(uint32_t) = nullptr;
+    void (*SetQualityLevel)(int32_t) = nullptr;
     void (*SetValues)(int32_t, int32_t, int32_t, float) = nullptr;
     int32_t (*GetVSyncDirect)() = nullptr;
+    int32_t (*GetVSyncForLevel)(int32_t) = nullptr;
     int32_t (*GetAntiAliasingDirect)() = nullptr;
+    int32_t (*GetAntiAliasingForLevel)(int32_t) = nullptr;
     int32_t (*GetTargetFrameRateDirect)() = nullptr;
     float (*GetShadowDistanceDirect)() = nullptr;
+    uint32_t (*GetVSyncSetterCalls)() = nullptr;
+    uint32_t (*GetMsaaSetterCalls)() = nullptr;
     uint32_t (*GetTotalSetterCalls)() = nullptr;
     uint32_t (*GetGetterCalls)() = nullptr;
 
@@ -74,16 +80,22 @@ struct MockApi {
         if (!mod) return false;
         ResetState = reinterpret_cast<void (*)(uint32_t)>(GetProcAddress(mod, "MockResetState"));
         SetFlags = reinterpret_cast<void (*)(uint32_t)>(GetProcAddress(mod, "MockSetFlags"));
+        SetQualityLevel = reinterpret_cast<void (*)(int32_t)>(GetProcAddress(mod, "MockSetQualityLevel"));
         SetValues = reinterpret_cast<void (*)(int32_t, int32_t, int32_t, float)>(GetProcAddress(mod, "MockSetValues"));
         GetVSyncDirect = reinterpret_cast<int32_t (*)()>(GetProcAddress(mod, "MockGetVSyncDirect"));
+        GetVSyncForLevel = reinterpret_cast<int32_t (*)(int32_t)>(GetProcAddress(mod, "MockGetVSyncForLevel"));
         GetAntiAliasingDirect = reinterpret_cast<int32_t (*)()>(GetProcAddress(mod, "MockGetAntiAliasingDirect"));
+        GetAntiAliasingForLevel = reinterpret_cast<int32_t (*)(int32_t)>(GetProcAddress(mod, "MockGetAntiAliasingForLevel"));
         GetTargetFrameRateDirect = reinterpret_cast<int32_t (*)()>(GetProcAddress(mod, "MockGetTargetFrameRateDirect"));
         GetShadowDistanceDirect = reinterpret_cast<float (*)()>(GetProcAddress(mod, "MockGetShadowDistanceDirect"));
+        GetVSyncSetterCalls = reinterpret_cast<uint32_t (*)()>(GetProcAddress(mod, "MockGetVSyncSetterCalls"));
+        GetMsaaSetterCalls = reinterpret_cast<uint32_t (*)()>(GetProcAddress(mod, "MockGetMsaaSetterCalls"));
         GetTotalSetterCalls = reinterpret_cast<uint32_t (*)()>(GetProcAddress(mod, "MockGetTotalSetterCalls"));
         GetGetterCalls = reinterpret_cast<uint32_t (*)()>(GetProcAddress(mod, "MockGetGetterCalls"));
-        return ResetState && SetFlags && SetValues && GetVSyncDirect &&
-               GetAntiAliasingDirect && GetTargetFrameRateDirect &&
-               GetShadowDistanceDirect && GetTotalSetterCalls && GetGetterCalls;
+        return ResetState && SetFlags && SetQualityLevel && SetValues && GetVSyncDirect &&
+               GetVSyncForLevel && GetAntiAliasingDirect && GetAntiAliasingForLevel &&
+               GetTargetFrameRateDirect && GetShadowDistanceDirect &&
+               GetVSyncSetterCalls && GetMsaaSetterCalls && GetTotalSetterCalls && GetGetterCalls;
     }
 
     ~MockApi() {
@@ -107,7 +119,8 @@ void RunSuite(const char* mockPath, bool isUnity6000) {
         Check(bridge.Initialize(api) == Il2CppQualityStatus::Ok, "Bridge Initialize failed");
         Check(bridge.AbiMode() == (isUnity6000 ? Il2CppQualityAbiMode::Marshalled6000 : Il2CppQualityAbiMode::Direct2018To2023),
             "ABI mode mismatch");
-        Check(bridge.Diagnostics().resolvedIcallCount == 7u &&
+        Check(bridge.Diagnostics().resolvedIcallCount == 8u &&
+              bridge.Diagnostics().hasGetQualityLevel &&
               bridge.Diagnostics().supportsTelemetry &&
               bridge.Diagnostics().supportsVSyncOverride &&
               bridge.Diagnostics().supportsTargetFrameRateOverride &&
@@ -116,7 +129,8 @@ void RunSuite(const char* mockPath, bool isUnity6000) {
 
         Il2CppQualityTelemetry tel{};
         Check(bridge.ReadTelemetry(&tel) == Il2CppQualityStatus::Ok, "ReadTelemetry failed");
-        Check(tel.hasVSyncCount && tel.vSyncCount == 1 &&
+        Check(tel.hasQualityLevel && tel.qualityLevel == 0 &&
+              tel.hasVSyncCount && tel.vSyncCount == 1 &&
               tel.hasAntiAliasing && tel.antiAliasing == 8 &&
               tel.hasTargetFrameRate && tel.targetFrameRate == 60 &&
               tel.hasShadowDistance && std::fabs(tel.shadowDistance - 150.0f) < 1e-4f,
@@ -265,6 +279,107 @@ void RunSuite(const char* mockPath, bool isUnity6000) {
               bridge.ApplyMsaaCap(4) == Il2CppQualityStatus::MissingExport,
             "Stripped setters must fail closed with MissingExport");
         Check(bridge.Reset() == Il2CppQualityStatus::Ok, "Reset getters-only failed");
+    }
+
+    // 4b. Stripped GetQualityLevel fails closed for quality-level mutations (vSyncCount & antiAliasing)
+    //     while still permitting telemetry and process-global Application.targetFrameRate!
+    mock.ResetState(kFlagStripGetQualityLevel);
+    {
+        Il2CppQualitySettingsBridge bridge;
+        Check(bridge.Initialize(api) == Il2CppQualityStatus::Ok, "Stripped GetQualityLevel init failed");
+        Check(!bridge.Diagnostics().hasGetQualityLevel &&
+              !bridge.Diagnostics().supportsVSyncOverride &&
+              !bridge.Diagnostics().supportsMsaaOverride &&
+              bridge.Diagnostics().supportsTargetFrameRateOverride &&
+              bridge.Diagnostics().supportsTelemetry,
+            "Stripped GetQualityLevel capability flags mismatch");
+        const uint32_t vsyncSettersBefore = mock.GetVSyncSetterCalls();
+        const uint32_t msaaSettersBefore = mock.GetMsaaSetterCalls();
+        Check(bridge.DisableFlatVSync() == Il2CppQualityStatus::MissingExport &&
+              bridge.ApplyMsaaCap(2) == Il2CppQualityStatus::MissingExport &&
+              mock.GetVSyncSetterCalls() == vsyncSettersBefore &&
+              mock.GetMsaaSetterCalls() == msaaSettersBefore,
+            "Stripped GetQualityLevel must fail closed with 0 vSync/MSAA setter calls");
+        Check(bridge.UncapTargetFrameRate() == Il2CppQualityStatus::Ok &&
+              mock.GetTargetFrameRateDirect() == -1,
+            "Global Application.targetFrameRate must still work when GetQualityLevel is stripped");
+        Check(bridge.Reset() == Il2CppQualityStatus::Ok && mock.GetTargetFrameRateDirect() == 60,
+            "Reset after global targetFrameRate override failed");
+    }
+
+    // 4c. Two-quality-level regression: capture overrides on level 0, switch to level 1 before RestoreAll() ->
+    //     level 1 stays completely untouched (0 vSync/MSAA writes), global targetFrameRate still restores,
+    //     level 0 baselines retain custody, and switching back to level 0 restores level 0 cleanly!
+    mock.ResetState(0u);
+    {
+        Il2CppQualitySettingsBridge bridge;
+        Check(bridge.Initialize(api) == Il2CppQualityStatus::Ok, "Two-level test init failed");
+        Check(mock.GetVSyncForLevel(0) == 1 && mock.GetAntiAliasingForLevel(0) == 8 &&
+              mock.GetVSyncForLevel(1) == 2 && mock.GetAntiAliasingForLevel(1) == 4,
+            "Two-level initial defaults mismatch");
+
+        Check(bridge.DisableFlatVSync() == Il2CppQualityStatus::Ok &&
+              bridge.UncapTargetFrameRate() == Il2CppQualityStatus::Ok &&
+              bridge.ApplyMsaaCap(2) == Il2CppQualityStatus::Ok,
+            "Two-level level-0 overrides failed");
+        Check(mock.GetVSyncForLevel(0) == 0 && mock.GetAntiAliasingForLevel(0) == 2 &&
+              mock.GetVSyncForLevel(1) == 2 && mock.GetAntiAliasingForLevel(1) == 4 &&
+              bridge.Diagnostics().originalVSyncQualityLevel == 0 &&
+              bridge.Diagnostics().originalMsaaQualityLevel == 0,
+            "Two-level level-0 state or saved quality level mismatch");
+
+        // Switch active quality level from 0 -> 1 BEFORE RestoreAll()!
+        mock.SetQualityLevel(1);
+        const uint32_t vsyncSettersOnLvl1Before = mock.GetVSyncSetterCalls();
+        const uint32_t msaaSettersOnLvl1Before = mock.GetMsaaSetterCalls();
+
+        // Attempting new per-level mutations while level 0 baselines are pending must fail closed with 0 writes.
+        Check(bridge.DisableFlatVSync() == Il2CppQualityStatus::QualityLevelChanged &&
+              bridge.ApplyMsaaCap(0) == Il2CppQualityStatus::QualityLevelChanged &&
+              mock.GetVSyncSetterCalls() == vsyncSettersOnLvl1Before &&
+              mock.GetMsaaSetterCalls() == msaaSettersOnLvl1Before &&
+              mock.GetVSyncForLevel(1) == 2 && mock.GetAntiAliasingForLevel(1) == 4,
+            "Mutations on level 1 while level 0 override pending must fail closed without touching level 1");
+
+        // RestoreAll() on level 1 must restore global targetFrameRate (60), refuse to touch level 1's vSync/MSAA,
+        // and retain level 0's baselines for retry!
+        Il2CppQualityRestoreSummary lvl1Sum{};
+        Check(bridge.RestoreAll(&lvl1Sum) == Il2CppQualityStatus::QualityLevelChanged,
+            "RestoreAll on level 1 must fail closed with QualityLevelChanged");
+        Check(lvl1Sum.attemptedCount == 3u && lvl1Sum.restoredCount == 1u &&
+              lvl1Sum.failedCount == 2u && lvl1Sum.remainingOverrideCount == 2u &&
+              mock.GetTargetFrameRateDirect() == 60 &&
+              mock.GetVSyncSetterCalls() == vsyncSettersOnLvl1Before &&
+              mock.GetMsaaSetterCalls() == msaaSettersOnLvl1Before &&
+              mock.GetVSyncForLevel(1) == 2 && mock.GetAntiAliasingForLevel(1) == 4 &&
+              mock.GetVSyncForLevel(0) == 0 && mock.GetAntiAliasingForLevel(0) == 2 &&
+              bridge.Diagnostics().vSyncOverrideActive &&
+              bridge.Diagnostics().msaaOverrideActive &&
+              !bridge.Diagnostics().targetFrameRateOverrideActive &&
+              bridge.Diagnostics().originalVSyncQualityLevel == 0 &&
+              bridge.Diagnostics().originalMsaaQualityLevel == 0,
+            "RestoreAll on level 1 must leave level 1 untouched while retaining level 0 custody");
+
+        // Reset() on level 1 must also fail closed without touching level 1!
+        Check(bridge.Reset() == Il2CppQualityStatus::QualityLevelChanged &&
+              bridge.IsInitialized() &&
+              mock.GetVSyncSetterCalls() == vsyncSettersOnLvl1Before &&
+              mock.GetMsaaSetterCalls() == msaaSettersOnLvl1Before &&
+              mock.GetVSyncForLevel(1) == 2 && mock.GetAntiAliasingForLevel(1) == 4,
+            "Reset on level 1 must fail closed and leave level 1 untouched");
+
+        // Switch back to level 0 -> RestoreAll() & Reset() now restore level 0 cleanly while level 1 stays untouched!
+        mock.SetQualityLevel(0);
+        Il2CppQualityRestoreSummary lvl0Sum{};
+        Check(bridge.RestoreAll(&lvl0Sum) == Il2CppQualityStatus::Ok &&
+              lvl0Sum.attemptedCount == 2u && lvl0Sum.restoredCount == 2u &&
+              lvl0Sum.failedCount == 0u && lvl0Sum.remainingOverrideCount == 0u &&
+              mock.GetVSyncForLevel(0) == 1 && mock.GetAntiAliasingForLevel(0) == 8 &&
+              mock.GetVSyncForLevel(1) == 2 && mock.GetAntiAliasingForLevel(1) == 4 &&
+              !bridge.HasActiveOverrides(),
+            "RestoreAll after returning to level 0 must restore exact level-0 originals while keeping level 1 intact");
+        Check(bridge.Reset() == Il2CppQualityStatus::Ok && !bridge.IsInitialized(),
+            "Final Reset on level 0 failed");
     }
 
     // 5. SEH fault protection on read and write.

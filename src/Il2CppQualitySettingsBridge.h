@@ -21,13 +21,16 @@ enum class Il2CppQualityStatus : int32_t {
     MissingExport = 5,
     ReadFault = 6,
     WriteVerificationFailed = 7,
+    QualityLevelChanged = 8,
 };
 
 struct Il2CppQualityTelemetry {
+    int32_t qualityLevel = 0;
     int32_t vSyncCount = 0;
     int32_t antiAliasing = 0;
     int32_t targetFrameRate = 0;
     float shadowDistance = 0.0f;
+    bool hasQualityLevel = false;
     bool hasVSyncCount = false;
     bool hasAntiAliasing = false;
     bool hasTargetFrameRate = false;
@@ -46,6 +49,7 @@ struct Il2CppQualityDiagnostics {
     bool initialized = false;
     uint32_t ownerThreadId = 0u;
     bool hasResolveIcallExport = false;
+    bool hasGetQualityLevel = false;
     bool hasGetVSyncCount = false;
     bool hasSetVSyncCount = false;
     bool hasGetAntiAliasing = false;
@@ -61,10 +65,12 @@ struct Il2CppQualityDiagnostics {
     bool targetFrameRateOverrideActive = false;
     bool msaaOverrideActive = false;
     uint32_t resolvedIcallCount = 0u;
+    int32_t originalVSyncQualityLevel = -1;
     int32_t originalVSyncCount = 0;
     int32_t appliedVSyncCount = 0;
     int32_t originalTargetFrameRate = 0;
     int32_t appliedTargetFrameRate = 0;
+    int32_t originalMsaaQualityLevel = -1;
     int32_t originalAntiAliasing = 0;
     int32_t appliedAntiAliasing = 0;
     uint64_t totalTelemetryReads = 0ull;
@@ -151,13 +157,16 @@ private:
 
     bool hasSavedOriginalVSync_ = false;
     int32_t savedOriginalVSync_ = 0;
+    int32_t savedOriginalVSyncQualityLevel_ = -1;
 
     bool hasSavedOriginalTargetFrameRate_ = false;
     int32_t savedOriginalTargetFrameRate_ = 0;
 
     bool hasSavedOriginalMsaa_ = false;
     int32_t savedOriginalMsaa_ = 0;
+    int32_t savedOriginalMsaaQualityLevel_ = -1;
 
+    GetIntFn getQualityLevel_ = nullptr;
     GetIntFn getVSyncCount_ = nullptr;
     SetIntFn setVSyncCount_ = nullptr;
     GetIntFn getAntiAliasing_ = nullptr;

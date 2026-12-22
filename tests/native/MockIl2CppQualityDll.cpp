@@ -17,6 +17,9 @@ constexpr uint32_t kFlagRejectTargetFpsRestore = 1u << 7;
 constexpr uint32_t kFlagClampMsaaRestoreTo4 = 1u << 8;
 constexpr uint32_t kFlagRejectFirstMsaaWriteNoChange = 1u << 9;
 constexpr uint32_t kFlagMutateWrongOnFirstMsaaWrite = 1u << 10;
+constexpr uint32_t kFlagStripGetQualityLevel = 1u << 11;
+
+constexpr int32_t kMaxQualityLevels = 4;
 
 struct MockDomain {};
 struct MockAssembly {};
@@ -29,10 +32,11 @@ MockAssembly g_coreAssembly{};
 MockClass g_objectClass{ "UnityEngine", "Object" };
 
 uint32_t g_flags = 0u;
-int32_t g_vSyncCount = 1;
-int32_t g_antiAliasing = 8;
+int32_t g_activeQualityLevel = 0;
+int32_t g_vSyncByLevel[kMaxQualityLevels] = { 1, 2, 1, 0 };
+int32_t g_aaByLevel[kMaxQualityLevels] = { 8, 4, 2, 0 };
+float g_shadowByLevel[kMaxQualityLevels] = { 150.0f, 75.0f, 50.0f, 25.0f };
 int32_t g_targetFrameRate = 60;
-float g_shadowDistance = 150.0f;
 
 uint32_t g_vSyncSetterCalls = 0u;
 uint32_t g_targetFpsSetterCalls = 0u;
@@ -41,6 +45,12 @@ uint32_t g_getterCalls = 0u;
 
 using ReentrancyHookFn = void (*)();
 ReentrancyHookFn g_reentrancyHook = nullptr;
+
+int32_t ClampLevel(int32_t level) {
+    if (level < 0) return 0;
+    if (level >= kMaxQualityLevels) return kMaxQualityLevels - 1;
+    return level;
+}
 
 void InvokeReentrancyHook() {
     if (g_reentrancyHook) {
@@ -53,11 +63,17 @@ void TriggerAccessViolation() {
     *bad = 42;
 }
 
+int32_t IcallGetQualityLevel() {
+    g_getterCalls++;
+    if ((g_flags & kFlagFaultOnRead) != 0u) TriggerAccessViolation();
+    return g_activeQualityLevel;
+}
+
 int32_t IcallGetVSyncCount() {
     g_getterCalls++;
     InvokeReentrancyHook();
     if ((g_flags & kFlagFaultOnRead) != 0u) TriggerAccessViolation();
-    return g_vSyncCount;
+    return g_vSyncByLevel[ClampLevel(g_activeQualityLevel)];
 }
 
 void IcallSetVSyncCount(int32_t value) {
@@ -68,40 +84,41 @@ void IcallSetVSyncCount(int32_t value) {
         // Simulate driver/engine rejecting restore back to non-zero VSync.
         return;
     }
-    g_vSyncCount = value;
+    g_vSyncByLevel[ClampLevel(g_activeQualityLevel)] = value;
 }
 
 int32_t IcallGetAntiAliasing() {
     g_getterCalls++;
     InvokeReentrancyHook();
     if ((g_flags & kFlagFaultOnRead) != 0u) TriggerAccessViolation();
-    return g_antiAliasing;
+    return g_aaByLevel[ClampLevel(g_activeQualityLevel)];
 }
 
 void IcallSetAntiAliasing(int32_t value) {
     g_msaaSetterCalls++;
     InvokeReentrancyHook();
     if ((g_flags & kFlagFaultOnWrite) != 0u) TriggerAccessViolation();
+    const int32_t lvl = ClampLevel(g_activeQualityLevel);
     if ((g_flags & kFlagRejectFirstMsaaWriteNoChange) != 0u) {
         return;
     }
     if ((g_flags & kFlagMutateWrongOnFirstMsaaWrite) != 0u) {
         // Mutates to a different value than requested AND different from original!
-        g_antiAliasing = 2;
+        g_aaByLevel[lvl] = 2;
         return;
     }
     if ((g_flags & kFlagClampMsaaRestoreTo4) != 0u && value == 8) {
         // Engine clamps restore of 8x MSAA down to 4x (not exact original 8x!).
-        g_antiAliasing = 4;
+        g_aaByLevel[lvl] = 4;
         return;
     }
-    g_antiAliasing = value;
+    g_aaByLevel[lvl] = value;
 }
 
 float IcallGetShadowDistance() {
     g_getterCalls++;
     if ((g_flags & kFlagFaultOnRead) != 0u) TriggerAccessViolation();
-    return g_shadowDistance;
+    return g_shadowByLevel[ClampLevel(g_activeQualityLevel)];
 }
 
 int32_t IcallGetTargetFrameRate() {
@@ -128,10 +145,11 @@ extern "C" {
 
 __declspec(dllexport) void MockResetState(uint32_t flags) {
     g_flags = flags;
-    g_vSyncCount = 1;
-    g_antiAliasing = 8;
+    g_activeQualityLevel = 0;
+    g_vSyncByLevel[0] = 1; g_vSyncByLevel[1] = 2; g_vSyncByLevel[2] = 1; g_vSyncByLevel[3] = 0;
+    g_aaByLevel[0] = 8;    g_aaByLevel[1] = 4;    g_aaByLevel[2] = 2;    g_aaByLevel[3] = 0;
+    g_shadowByLevel[0] = 150.0f; g_shadowByLevel[1] = 75.0f; g_shadowByLevel[2] = 50.0f; g_shadowByLevel[3] = 25.0f;
     g_targetFrameRate = 60;
-    g_shadowDistance = 150.0f;
     g_vSyncSetterCalls = 0u;
     g_targetFpsSetterCalls = 0u;
     g_msaaSetterCalls = 0u;
@@ -140,17 +158,22 @@ __declspec(dllexport) void MockResetState(uint32_t flags) {
 }
 
 __declspec(dllexport) void MockSetFlags(uint32_t flags) { g_flags = flags; }
+__declspec(dllexport) void MockSetQualityLevel(int32_t level) { g_activeQualityLevel = ClampLevel(level); }
+__declspec(dllexport) int32_t MockGetQualityLevelDirect() { return g_activeQualityLevel; }
 __declspec(dllexport) void MockSetValues(int32_t vsync, int32_t aa, int32_t targetFps, float shadowDist) {
-    g_vSyncCount = vsync;
-    g_antiAliasing = aa;
+    const int32_t lvl = ClampLevel(g_activeQualityLevel);
+    g_vSyncByLevel[lvl] = vsync;
+    g_aaByLevel[lvl] = aa;
     g_targetFrameRate = targetFps;
-    g_shadowDistance = shadowDist;
+    g_shadowByLevel[lvl] = shadowDist;
 }
 __declspec(dllexport) void MockSetReentrancyHook(ReentrancyHookFn hook) { g_reentrancyHook = hook; }
-__declspec(dllexport) int32_t MockGetVSyncDirect() { return g_vSyncCount; }
-__declspec(dllexport) int32_t MockGetAntiAliasingDirect() { return g_antiAliasing; }
+__declspec(dllexport) int32_t MockGetVSyncDirect() { return g_vSyncByLevel[ClampLevel(g_activeQualityLevel)]; }
+__declspec(dllexport) int32_t MockGetVSyncForLevel(int32_t level) { return g_vSyncByLevel[ClampLevel(level)]; }
+__declspec(dllexport) int32_t MockGetAntiAliasingDirect() { return g_aaByLevel[ClampLevel(g_activeQualityLevel)]; }
+__declspec(dllexport) int32_t MockGetAntiAliasingForLevel(int32_t level) { return g_aaByLevel[ClampLevel(level)]; }
 __declspec(dllexport) int32_t MockGetTargetFrameRateDirect() { return g_targetFrameRate; }
-__declspec(dllexport) float MockGetShadowDistanceDirect() { return g_shadowDistance; }
+__declspec(dllexport) float MockGetShadowDistanceDirect() { return g_shadowByLevel[ClampLevel(g_activeQualityLevel)]; }
 __declspec(dllexport) uint32_t MockGetVSyncSetterCalls() { return g_vSyncSetterCalls; }
 __declspec(dllexport) uint32_t MockGetTargetFpsSetterCalls() { return g_targetFpsSetterCalls; }
 __declspec(dllexport) uint32_t MockGetMsaaSetterCalls() { return g_msaaSetterCalls; }
@@ -202,6 +225,9 @@ __declspec(dllexport) void* il2cpp_resolve_icall(const char* name) {
     if (!name || (g_flags & kFlagStripAll) != 0u) return nullptr;
 
 #ifdef MOCK_UNITY_6000
+    if (std::strcmp(name, "UnityEngine.QualitySettings::GetQualityLevel_Injected") == 0) {
+        return (g_flags & kFlagStripGetQualityLevel) != 0u ? nullptr : reinterpret_cast<void*>(&IcallGetQualityLevel);
+    }
     if (std::strcmp(name, "UnityEngine.QualitySettings::get_vSyncCount_Injected") == 0) return reinterpret_cast<void*>(&IcallGetVSyncCount);
     if (std::strcmp(name, "UnityEngine.QualitySettings::set_vSyncCount_Injected") == 0) {
         return (g_flags & kFlagStripVSyncSetter) != 0u ? nullptr : reinterpret_cast<void*>(&IcallSetVSyncCount);
@@ -217,6 +243,9 @@ __declspec(dllexport) void* il2cpp_resolve_icall(const char* name) {
     }
     return nullptr;
 #else
+    if (std::strcmp(name, "UnityEngine.QualitySettings::GetQualityLevel") == 0) {
+        return (g_flags & kFlagStripGetQualityLevel) != 0u ? nullptr : reinterpret_cast<void*>(&IcallGetQualityLevel);
+    }
     if (std::strcmp(name, "UnityEngine.QualitySettings::get_vSyncCount") == 0) return reinterpret_cast<void*>(&IcallGetVSyncCount);
     if (std::strcmp(name, "UnityEngine.QualitySettings::set_vSyncCount") == 0) {
         return (g_flags & kFlagStripVSyncSetter) != 0u ? nullptr : reinterpret_cast<void*>(&IcallSetVSyncCount);

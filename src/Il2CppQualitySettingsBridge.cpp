@@ -92,11 +92,14 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Initialize(
     api_ = &runtimeApi;
     hasSavedOriginalVSync_ = false;
     savedOriginalVSync_ = 0;
+    savedOriginalVSyncQualityLevel_ = -1;
     hasSavedOriginalTargetFrameRate_ = false;
     savedOriginalTargetFrameRate_ = 0;
     hasSavedOriginalMsaa_ = false;
     savedOriginalMsaa_ = 0;
+    savedOriginalMsaaQualityLevel_ = -1;
 
+    getQualityLevel_ = nullptr;
     getVSyncCount_ = nullptr;
     setVSyncCount_ = nullptr;
     getAntiAliasing_ = nullptr;
@@ -114,6 +117,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Initialize(
     }
 
     // Probe Unity 6000 _Injected variants and standard Unity 2018-2023 direct icalls.
+    auto getQualityLevel6000 = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::GetQualityLevel_Injected");
     auto getVSync6000 = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::get_vSyncCount_Injected");
     auto setVSync6000 = ResolveSingle<SetIntFn>(resolveIcall, "UnityEngine.QualitySettings::set_vSyncCount_Injected");
     auto getAa6000 = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::get_antiAliasing_Injected");
@@ -122,6 +126,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Initialize(
     auto getFps6000 = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.Application::get_targetFrameRate_Injected");
     auto setFps6000 = ResolveSingle<SetIntFn>(resolveIcall, "UnityEngine.Application::set_targetFrameRate_Injected");
 
+    auto getQualityLevelDirect = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::GetQualityLevel");
     auto getVSyncDirect = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::get_vSyncCount");
     auto setVSyncDirect = ResolveSingle<SetIntFn>(resolveIcall, "UnityEngine.QualitySettings::set_vSyncCount");
     auto getAaDirect = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::get_antiAliasing");
@@ -131,6 +136,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Initialize(
     auto setFpsDirect = ResolveSingle<SetIntFn>(resolveIcall, "UnityEngine.Application::set_targetFrameRate");
 
     const uint32_t injectedHits =
+        (getQualityLevel6000 ? 1u : 0u) +
         (getVSync6000 ? 1u : 0u) +
         (setVSync6000 ? 1u : 0u) +
         (getAa6000 ? 1u : 0u) +
@@ -140,6 +146,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Initialize(
         (setFps6000 ? 1u : 0u);
 
     const uint32_t directHits =
+        (getQualityLevelDirect ? 1u : 0u) +
         (getVSyncDirect ? 1u : 0u) +
         (setVSyncDirect ? 1u : 0u) +
         (getAaDirect ? 1u : 0u) +
@@ -161,6 +168,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Initialize(
     }
 
     if (selectedMode == Il2CppQualityAbiMode::Marshalled6000) {
+        getQualityLevel_ = getQualityLevel6000 ? getQualityLevel6000 : getQualityLevelDirect;
         getVSyncCount_ = getVSync6000 ? getVSync6000 : getVSyncDirect;
         setVSyncCount_ = setVSync6000 ? setVSync6000 : setVSyncDirect;
         getAntiAliasing_ = getAa6000 ? getAa6000 : getAaDirect;
@@ -169,6 +177,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Initialize(
         getTargetFrameRate_ = getFps6000 ? getFps6000 : getFpsDirect;
         setTargetFrameRate_ = setFps6000 ? setFps6000 : setFpsDirect;
     } else {
+        getQualityLevel_ = getQualityLevelDirect;
         getVSyncCount_ = getVSyncDirect;
         setVSyncCount_ = setVSyncDirect;
         getAntiAliasing_ = getAaDirect;
@@ -179,6 +188,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Initialize(
     }
 
     diagnostics_.abiMode = selectedMode;
+    diagnostics_.hasGetQualityLevel = (getQualityLevel_ != nullptr);
     diagnostics_.hasGetVSyncCount = (getVSyncCount_ != nullptr);
     diagnostics_.hasSetVSyncCount = (setVSyncCount_ != nullptr);
     diagnostics_.hasGetAntiAliasing = (getAntiAliasing_ != nullptr);
@@ -188,6 +198,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Initialize(
     diagnostics_.hasSetTargetFrameRate = (setTargetFrameRate_ != nullptr);
 
     diagnostics_.resolvedIcallCount =
+        (diagnostics_.hasGetQualityLevel ? 1u : 0u) +
         (diagnostics_.hasGetVSyncCount ? 1u : 0u) +
         (diagnostics_.hasSetVSyncCount ? 1u : 0u) +
         (diagnostics_.hasGetAntiAliasing ? 1u : 0u) +
@@ -197,16 +208,19 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Initialize(
         (diagnostics_.hasSetTargetFrameRate ? 1u : 0u);
 
     diagnostics_.supportsTelemetry =
+        diagnostics_.hasGetQualityLevel ||
         diagnostics_.hasGetVSyncCount ||
         diagnostics_.hasGetAntiAliasing ||
         diagnostics_.hasGetShadowDistance ||
         diagnostics_.hasGetTargetFrameRate;
+    // QualitySettings.vSyncCount and QualitySettings.antiAliasing are per-quality-level in Unity,
+    // so mutating them requires QualitySettings.GetQualityLevel to bind saved baselines safely.
     diagnostics_.supportsVSyncOverride =
-        diagnostics_.hasGetVSyncCount && diagnostics_.hasSetVSyncCount;
+        diagnostics_.hasGetQualityLevel && diagnostics_.hasGetVSyncCount && diagnostics_.hasSetVSyncCount;
     diagnostics_.supportsTargetFrameRateOverride =
         diagnostics_.hasGetTargetFrameRate && diagnostics_.hasSetTargetFrameRate;
     diagnostics_.supportsMsaaOverride =
-        diagnostics_.hasGetAntiAliasing && diagnostics_.hasSetAntiAliasing;
+        diagnostics_.hasGetQualityLevel && diagnostics_.hasGetAntiAliasing && diagnostics_.hasSetAntiAliasing;
 
     if (diagnostics_.resolvedIcallCount == 0u) {
         api_ = nullptr;
@@ -234,6 +248,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Reset() noexcept {
         return restoreSt;
     }
 
+    getQualityLevel_ = nullptr;
     getVSyncCount_ = nullptr;
     setVSyncCount_ = nullptr;
     getAntiAliasing_ = nullptr;
@@ -244,10 +259,12 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Reset() noexcept {
 
     hasSavedOriginalVSync_ = false;
     savedOriginalVSync_ = 0;
+    savedOriginalVSyncQualityLevel_ = -1;
     hasSavedOriginalTargetFrameRate_ = false;
     savedOriginalTargetFrameRate_ = 0;
     hasSavedOriginalMsaa_ = false;
     savedOriginalMsaa_ = 0;
+    savedOriginalMsaaQualityLevel_ = -1;
 
     api_ = nullptr;
     ownerThreadId_ = 0u;
@@ -265,6 +282,13 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::ReadTelemetry(
     if (!diagnostics_.supportsTelemetry) return Il2CppQualityStatus::MissingExport;
 
     Il2CppQualityTelemetry snap{};
+    if (getQualityLevel_) {
+        if (!SehGetInt(getQualityLevel_, &snap.qualityLevel)) {
+            diagnostics_.readFaults++;
+            return Il2CppQualityStatus::ReadFault;
+        }
+        snap.hasQualityLevel = true;
+    }
     if (getVSyncCount_) {
         if (!SehGetInt(getVSyncCount_, &snap.vSyncCount)) {
             diagnostics_.readFaults++;
@@ -304,6 +328,19 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::DisableFlatVSync() noexcept {
     if (!IsOwnerThread()) return Il2CppQualityStatus::WrongThread;
     if (!diagnostics_.supportsVSyncOverride) return Il2CppQualityStatus::MissingExport;
 
+    int32_t currentLevel = -1;
+    if (!SehGetInt(getQualityLevel_, &currentLevel)) {
+        diagnostics_.readFaults++;
+        return Il2CppQualityStatus::ReadFault;
+    }
+    if (currentLevel < 0) {
+        return Il2CppQualityStatus::InvalidValue;
+    }
+    if (hasSavedOriginalVSync_ && currentLevel != savedOriginalVSyncQualityLevel_) {
+        // Never overwrite a different quality level while an override on the original level is still pending restore.
+        return Il2CppQualityStatus::QualityLevelChanged;
+    }
+
     int32_t current = 0;
     if (!SehGetInt(getVSyncCount_, &current)) {
         diagnostics_.readFaults++;
@@ -316,16 +353,27 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::DisableFlatVSync() noexcept {
 
     const bool newlySaved = !hasSavedOriginalVSync_;
     if (newlySaved) {
-        // Record original baseline BEFORE mutating so partial failure/fault never drops custody.
+        // Record original baseline and owning quality level BEFORE mutating so partial failure/fault never drops custody.
         savedOriginalVSync_ = current;
+        savedOriginalVSyncQualityLevel_ = currentLevel;
         hasSavedOriginalVSync_ = true;
         diagnostics_.vSyncOverrideActive = true;
         diagnostics_.originalVSyncCount = current;
+        diagnostics_.originalVSyncQualityLevel = currentLevel;
     }
 
     if (!SehSetInt(setVSyncCount_, 0)) {
         diagnostics_.readFaults++;
         return Il2CppQualityStatus::ReadFault;
+    }
+
+    int32_t postLevel = -1;
+    if (!SehGetInt(getQualityLevel_, &postLevel)) {
+        diagnostics_.readFaults++;
+        return Il2CppQualityStatus::ReadFault;
+    }
+    if (postLevel != savedOriginalVSyncQualityLevel_) {
+        return Il2CppQualityStatus::QualityLevelChanged;
     }
 
     int32_t readBack = 0;
@@ -339,8 +387,10 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::DisableFlatVSync() noexcept {
         if (newlySaved && readBack == savedOriginalVSync_) {
             hasSavedOriginalVSync_ = false;
             savedOriginalVSync_ = 0;
+            savedOriginalVSyncQualityLevel_ = -1;
             diagnostics_.vSyncOverrideActive = false;
             diagnostics_.originalVSyncCount = 0;
+            diagnostics_.originalVSyncQualityLevel = -1;
             diagnostics_.appliedVSyncCount = 0;
         } else {
             diagnostics_.appliedVSyncCount = readBack;
@@ -415,6 +465,19 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::ApplyMsaaCap(int32_t maxSamples
     if (!IsOwnerThread()) return Il2CppQualityStatus::WrongThread;
     if (!diagnostics_.supportsMsaaOverride) return Il2CppQualityStatus::MissingExport;
 
+    int32_t currentLevel = -1;
+    if (!SehGetInt(getQualityLevel_, &currentLevel)) {
+        diagnostics_.readFaults++;
+        return Il2CppQualityStatus::ReadFault;
+    }
+    if (currentLevel < 0) {
+        return Il2CppQualityStatus::InvalidValue;
+    }
+    if (hasSavedOriginalMsaa_ && currentLevel != savedOriginalMsaaQualityLevel_) {
+        // Never overwrite a different quality level while an override on the original level is still pending restore.
+        return Il2CppQualityStatus::QualityLevelChanged;
+    }
+
     int32_t current = 0;
     if (!SehGetInt(getAntiAliasing_, &current)) {
         diagnostics_.readFaults++;
@@ -428,16 +491,27 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::ApplyMsaaCap(int32_t maxSamples
 
     const bool newlySaved = !hasSavedOriginalMsaa_;
     if (newlySaved) {
-        // Record original baseline BEFORE mutating so partial failure/fault never drops custody.
+        // Record original baseline and owning quality level BEFORE mutating so partial failure/fault never drops custody.
         savedOriginalMsaa_ = current;
+        savedOriginalMsaaQualityLevel_ = currentLevel;
         hasSavedOriginalMsaa_ = true;
         diagnostics_.msaaOverrideActive = true;
         diagnostics_.originalAntiAliasing = current;
+        diagnostics_.originalMsaaQualityLevel = currentLevel;
     }
 
     if (!SehSetInt(setAntiAliasing_, maxSamples)) {
         diagnostics_.readFaults++;
         return Il2CppQualityStatus::ReadFault;
+    }
+
+    int32_t postLevel = -1;
+    if (!SehGetInt(getQualityLevel_, &postLevel)) {
+        diagnostics_.readFaults++;
+        return Il2CppQualityStatus::ReadFault;
+    }
+    if (postLevel != savedOriginalMsaaQualityLevel_) {
+        return Il2CppQualityStatus::QualityLevelChanged;
     }
 
     int32_t readBack = 0;
@@ -451,8 +525,10 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::ApplyMsaaCap(int32_t maxSamples
         if (newlySaved && readBack == savedOriginalMsaa_) {
             hasSavedOriginalMsaa_ = false;
             savedOriginalMsaa_ = 0;
+            savedOriginalMsaaQualityLevel_ = -1;
             diagnostics_.msaaOverrideActive = false;
             diagnostics_.originalAntiAliasing = 0;
+            diagnostics_.originalMsaaQualityLevel = -1;
             diagnostics_.appliedAntiAliasing = 0;
         } else {
             diagnostics_.appliedAntiAliasing = readBack;
@@ -485,14 +561,27 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::RestoreAll(
 
     if (hasSavedOriginalVSync_) {
         summary.attemptedCount++;
+        int32_t currentLevel = -1;
         if (!diagnostics_.supportsVSyncOverride) {
             recordError(Il2CppQualityStatus::MissingExport);
+        } else if (!SehGetInt(getQualityLevel_, &currentLevel)) {
+            diagnostics_.readFaults++;
+            recordError(Il2CppQualityStatus::ReadFault);
+        } else if (currentLevel != savedOriginalVSyncQualityLevel_) {
+            // Refuse to write the old quality level's VSync into a different active quality level.
+            recordError(Il2CppQualityStatus::QualityLevelChanged);
         } else if (!SehSetInt(setVSyncCount_, savedOriginalVSync_)) {
             diagnostics_.readFaults++;
             recordError(Il2CppQualityStatus::ReadFault);
         } else {
+            int32_t postLevel = -1;
             int32_t readBack = 0;
-            if (!SehGetInt(getVSyncCount_, &readBack)) {
+            if (!SehGetInt(getQualityLevel_, &postLevel)) {
+                diagnostics_.readFaults++;
+                recordError(Il2CppQualityStatus::ReadFault);
+            } else if (postLevel != savedOriginalVSyncQualityLevel_) {
+                recordError(Il2CppQualityStatus::QualityLevelChanged);
+            } else if (!SehGetInt(getVSyncCount_, &readBack)) {
                 diagnostics_.readFaults++;
                 recordError(Il2CppQualityStatus::ReadFault);
             } else if (readBack != savedOriginalVSync_) {
@@ -501,8 +590,10 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::RestoreAll(
             } else {
                 hasSavedOriginalVSync_ = false;
                 savedOriginalVSync_ = 0;
+                savedOriginalVSyncQualityLevel_ = -1;
                 diagnostics_.vSyncOverrideActive = false;
                 diagnostics_.originalVSyncCount = 0;
+                diagnostics_.originalVSyncQualityLevel = -1;
                 diagnostics_.appliedVSyncCount = 0;
                 diagnostics_.totalRestorations++;
                 summary.restoredCount++;
@@ -539,14 +630,27 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::RestoreAll(
 
     if (hasSavedOriginalMsaa_) {
         summary.attemptedCount++;
+        int32_t currentLevel = -1;
         if (!diagnostics_.supportsMsaaOverride) {
             recordError(Il2CppQualityStatus::MissingExport);
+        } else if (!SehGetInt(getQualityLevel_, &currentLevel)) {
+            diagnostics_.readFaults++;
+            recordError(Il2CppQualityStatus::ReadFault);
+        } else if (currentLevel != savedOriginalMsaaQualityLevel_) {
+            // Refuse to write the old quality level's MSAA into a different active quality level.
+            recordError(Il2CppQualityStatus::QualityLevelChanged);
         } else if (!SehSetInt(setAntiAliasing_, savedOriginalMsaa_)) {
             diagnostics_.readFaults++;
             recordError(Il2CppQualityStatus::ReadFault);
         } else {
+            int32_t postLevel = -1;
             int32_t readBack = 0;
-            if (!SehGetInt(getAntiAliasing_, &readBack)) {
+            if (!SehGetInt(getQualityLevel_, &postLevel)) {
+                diagnostics_.readFaults++;
+                recordError(Il2CppQualityStatus::ReadFault);
+            } else if (postLevel != savedOriginalMsaaQualityLevel_) {
+                recordError(Il2CppQualityStatus::QualityLevelChanged);
+            } else if (!SehGetInt(getAntiAliasing_, &readBack)) {
                 diagnostics_.readFaults++;
                 recordError(Il2CppQualityStatus::ReadFault);
             } else if (readBack != savedOriginalMsaa_) {
@@ -555,8 +659,10 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::RestoreAll(
             } else {
                 hasSavedOriginalMsaa_ = false;
                 savedOriginalMsaa_ = 0;
+                savedOriginalMsaaQualityLevel_ = -1;
                 diagnostics_.msaaOverrideActive = false;
                 diagnostics_.originalAntiAliasing = 0;
+                diagnostics_.originalMsaaQualityLevel = -1;
                 diagnostics_.appliedAntiAliasing = 0;
                 diagnostics_.totalRestorations++;
                 summary.restoredCount++;
@@ -581,6 +687,7 @@ const char* Il2CppQualitySettingsBridge::StatusName(Il2CppQualityStatus status) 
     case Il2CppQualityStatus::MissingExport: return "MissingExport";
     case Il2CppQualityStatus::ReadFault: return "ReadFault";
     case Il2CppQualityStatus::WriteVerificationFailed: return "WriteVerificationFailed";
+    case Il2CppQualityStatus::QualityLevelChanged: return "QualityLevelChanged";
     default: return "Unknown";
     }
 }
