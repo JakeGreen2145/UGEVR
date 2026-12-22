@@ -1,5 +1,6 @@
 #include "../../src/UnityD3D12Producer.h"
 #include "../../src/UnityD3D12FixtureAllocation.h"
+#include "../../src/UnityD3D12SteamXRFixture.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -52,7 +53,25 @@ static void AllocationContract() {
     }
 }
 
+static void SteamXRClosedHandoffContract() {
+    unsigned reopened = 0, closed = 0;
+    const auto prepare = [&]() noexcept { ++reopened; return true; };
+    const auto close = [&]() noexcept { ++closed; return true; };
+    CHECK(PrepareSteamXRSrpList(true, true, true, prepare, close));
+    CHECK(reopened == 0 && closed == 0);
+    CHECK(PrepareSteamXRSrpList(false, true, true, prepare, close));
+    CHECK(PrepareSteamXRSrpList(true, false, false, prepare, close));
+    CHECK(reopened == 2 && closed == 2);
+    CHECK(!PrepareSteamXRSrpList(true, true, false, []() noexcept { return false; }, close));
+    CHECK(closed == 2);
+    SteamXRResourceCache cache;
+    ProducerFlight<SteamXRRecorder> unretired;
+    cache.StoreFrom(unretired);
+    CHECK(cache.cursor == 0);
+}
+
 int main() {
+    SteamXRClosedHandoffContract();
     AllocationContract();
     ProducerFlight<InertRecorder> explicitTiming;
     unsigned called = 0;

@@ -7,6 +7,14 @@
 
 namespace ugevr::d3d12 {
 
+// A retained SRP list is empty and closed. Production storage admits it only
+// after the original Unity producer fence has made the flight readable.
+template<class Prepare, class Close>
+bool PrepareSteamXRSrpList(bool reuseClosed, bool hasAllocator, bool hasList,
+                           Prepare prepare, Close close) noexcept {
+    return (reuseClosed && hasAllocator && hasList) || (prepare() && close());
+}
+
 struct SteamXRRecorder {
     IUnityGraphicsD3D12v7* api{};
     Microsoft::WRL::ComPtr<ID3D12Device> device;
@@ -20,7 +28,7 @@ struct SteamXRRecorder {
     XRStatus frame{};
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
     XrVector3f origin{};
-    bool green{}, external{};
+    bool green{}, external{}, reuseClosed{};
 
     bool Current() const noexcept {
         return api && fence && api->GetDevice() == device.Get() && api->GetCommandQueue() == queue.Get() &&
@@ -51,7 +59,6 @@ struct SteamXRRecorder {
             return true;
         };
         if (external) {
-            if (!prepareList()) return false;
             const bool rgba = format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
             const auto typeless = rgba ? DXGI_FORMAT_R8G8B8A8_TYPELESS : DXGI_FORMAT_B8G8R8A8_TYPELESS;
             if (!eyes[0] || !eyes[1] || eyes[0].Get() == eyes[1].Get()) return false;
@@ -68,8 +75,12 @@ struct SteamXRRecorder {
             }
             // Unity reconciles the SRP render requests' texture states before
             // it executes this list; the returned frame fence covers the handoff.
-            if (FAILED(list->Close())) { list.Reset(); return false; }
-            return true;
+            return PrepareSteamXRSrpList(reuseClosed, allocator != nullptr, list != nullptr,
+                prepareList, [&]() noexcept {
+                    if (SUCCEEDED(list->Close())) return true;
+                    list.Reset();
+                    return false;
+                });
         }
         const XrVector3f points[]{{origin.x, origin.y + .13f, origin.z - .6f},
                                  {origin.x, origin.y - .52f, origin.z - 2.4f}};
@@ -175,7 +186,9 @@ struct SteamXRResourceCache {
         s.Reset();
     }
 
-    void StoreFrom(SteamXRRecorder& recorder) noexcept {
+    void StoreFrom(ProducerFlight<SteamXRRecorder>& flight) noexcept {
+        if (!flight.Readable()) return;
+        auto& recorder = flight.driver;
         auto& s = slots[cursor];
         s.Reset();
         if (recorder.device && recorder.allocator && recorder.list) {
@@ -200,7 +213,7 @@ struct SteamXRFixture {
     openxr::ActionMailbox actions;
     SteamXRStatus status{};
     XrVector3f anchor{};
-    bool anchored{}, armed{}, held{}, focused{}, srp{};
+    bool anchored{}, armed{}, held{}, focused{}, srp{}, reopenSrpLists{};
     std::optional<ProducerFlight<SteamXRRecorder>> producer;
     SteamXRResourceCache cache;
 

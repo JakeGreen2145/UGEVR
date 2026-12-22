@@ -21,6 +21,12 @@ bool XRState::Prepare(XRStep next, const openxr::Frame* frame, const Texture* ey
         if (next == XRStep::StartSteam || next == XRStep::StartSteamSrp) {
             steam.emplace();
             steam->srp = next == XRStep::StartSteamSrp;
+            if (steam->srp) {
+                wchar_t control[2]{};
+                steam->reopenSrpLists =
+                    GetEnvironmentVariableW(L"UGEVR_STEAMXR_REOPEN_SRP_LISTS", control, 2) == 1 &&
+                    control[0] == L'1';
+            }
         }
         report.failure = report.release = report.end = report.destroyColor = report.destroySpace =
             report.destroySession = report.destroyInstance = absent;
@@ -146,7 +152,7 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
     }
     auto finishSteamFence = [&]() noexcept {
         if (steam) {
-            if (steam->producer) steam->cache.StoreFrom(steam->producer->driver);
+            if (steam->producer) steam->cache.StoreFrom(*steam->producer);
             steam->producer.reset();
             if (steam->focused) {
                 ++steam->status.submitted;
@@ -218,6 +224,7 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         recorder.origin = {steam->status.originX, steam->status.originY, steam->status.originZ};
         if (externalEyes) {
             recorder.external = true;
+            recorder.reuseClosed = !steam->reopenSrpLists;
             recorder.eyes[0] = pair.left.resource;
             recorder.eyes[1] = pair.right.resource;
         }

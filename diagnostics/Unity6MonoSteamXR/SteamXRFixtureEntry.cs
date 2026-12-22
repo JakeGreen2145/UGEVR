@@ -95,7 +95,13 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
             CheckPath(a[9]);
             Require(Path.GetFileName(a[9]) == "player.log", "private log name");
             metrics = Path.Combine(Path.GetDirectoryName(a[9]), "metrics.json");
-            if (authoredPipeline) srp = new SteamXRSrpEyes(authoredPipeline, marker);
+            if (authoredPipeline)
+            {
+                string control = Environment.GetEnvironmentVariable("UGEVR_STEAMXR_REOPEN_SRP_LISTS");
+                Require(String.IsNullOrEmpty(control) || control == "1", "invalid SRP list comparison control");
+                srp = new SteamXRSrpEyes(authoredPipeline, marker);
+                UnityEngine.Debug.Log("UGEVR_STEAMXR_D3D12 srpListMode=" + (control == "1" ? "reopen" : "reuse"));
+            }
             loader = new Loader(a[11], srp != null);
             clock = Stopwatch.StartNew();
             UnityEngine.Debug.Log("UGEVR_DIRECT_SIMULATOR host=Unity6000.0.64f1 backend=" + (Il2Cpp ? "IL2CPP" : "Mono") + " pipeline=" + pipelineLabel + " api=D3D12");
@@ -267,8 +273,8 @@ public sealed class SteamXRFixtureEntry : MonoBehaviour
             submitted, xr.Frame.Generation, s.DisplayTime, xr.Width, xr.Height, s.Head, s.Relative, s.Trigger,
             s.Active, s.Moved, s.Recentered, s.Released);
         if (Il2Cpp) trace += String.Format(Invariant,
-            " nativeFrame={0} format={1} positionTracked={2} transfer={3} release={4} end={5}",
-            xr.Frame.Number, s.Format, s.PositionTracked, xr.Transfer, xr.Release, xr.End);
+            " nativeFrame={0} format={1} positionTracked={2} transfer={3} release={4} end={5} elapsedMs={6:F6}",
+            xr.Frame.Number, s.Format, s.PositionTracked, xr.Transfer, xr.Release, xr.End, clock.Elapsed.TotalMilliseconds);
         UnityEngine.Debug.Log(trace);
     }
 
