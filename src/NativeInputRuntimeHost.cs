@@ -62,6 +62,7 @@ namespace Ugevr
         private NativeInputSixDofPoseProvider sixDofProvider;
         private NativeInputWeaponMountController weaponMountController;
         private NativeInputSeatedStandingHeightCalibrator heightCalibrator;
+        private NativeInputLocomotionComfortController comfortController;
         private Transform weaponMountTarget;
         private readonly Action<string> logInfo;
         private readonly Action<string> logWarning;
@@ -72,6 +73,7 @@ namespace Ugevr
         private NativeInputSixDofFlags lastSixDofFlags;
         private NativeInputSixDofSnapshot lastSixDofSnapshot;
         private NativeInputSixDofSnapshot lastCalibratedSixDofSnapshot;
+        private NativeInputComfortOutput lastComfortOutput;
         private bool hasLastSixDofSnapshot;
         private bool hasLastCalibratedSixDofSnapshot;
         private bool sixDofInitialized;
@@ -228,6 +230,21 @@ namespace Ugevr
                 return diag;
             }
         }
+        public NativeInputLocomotionComfortController ComfortController { get { return comfortController; } }
+        public bool ComfortEnabled { get { return comfortController != null && comfortController.Enabled; } }
+        public NativeInputComfortOutput LastComfortOutput { get { return lastComfortOutput; } }
+        public NativeInputComfortDiagnostics ComfortDiagnostics
+        {
+            get
+            {
+                NativeInputComfortDiagnostics diag = default(NativeInputComfortDiagnostics);
+                if (comfortController != null)
+                {
+                    comfortController.ReadDiagnostics(out diag);
+                }
+                return diag;
+            }
+        }
 
         public bool AttachHeightCalibrator(NativeInputSeatedStandingHeightCalibrator calibrator)
         {
@@ -286,6 +303,26 @@ namespace Ugevr
                 ApplyHeightCalibrationToSnapshot();
             }
             return true;
+        }
+
+        public bool AttachComfortController(NativeInputLocomotionComfortController controller)
+        {
+            if (controller == null || !controller.Enabled || !active || faulted || comfortController != null)
+            {
+                return false;
+            }
+            comfortController = controller;
+            lastComfortOutput = default(NativeInputComfortOutput);
+            return true;
+        }
+
+        public bool StepComfort(float moveX, float moveY, float turnX, float deltaSeconds)
+        {
+            if (!active || faulted || comfortController == null || !comfortController.Enabled)
+            {
+                return false;
+            }
+            return comfortController.Step(deltaSeconds, true, moveX, moveY, turnX, out lastComfortOutput);
         }
 
         public bool AttachWeaponMountController(NativeInputWeaponMountController controller)
@@ -400,6 +437,8 @@ namespace Ugevr
                     lastCalibratedSixDofSnapshot = default(NativeInputSixDofSnapshot);
                     hasLastCalibratedSixDofSnapshot = false;
                 }
+                lastComfortOutput = default(NativeInputComfortOutput);
+                if (comfortController != null) comfortController.Reset();
                 TryRestoreWeaponMountSafely(true);
             }
 
@@ -578,6 +617,21 @@ namespace Ugevr
                 }
             }
 
+            if (active && !faulted && comfortController != null && comfortController.Enabled)
+            {
+                if (!vrActiveAndFocused)
+                {
+                    comfortController.Step(dt, false, 0.0f, 0.0f, 0.0f, out lastComfortOutput);
+                }
+                else
+                {
+                    float moveX = !sentNeutralAfterPause ? pairBuffer.Left.ThumbstickX : 0.0f;
+                    float moveY = !sentNeutralAfterPause ? pairBuffer.Left.ThumbstickY : 0.0f;
+                    float turnX = !sentNeutralAfterPause ? pairBuffer.Right.ThumbstickX : 0.0f;
+                    comfortController.Step(dt, true, moveX, moveY, turnX, out lastComfortOutput);
+                }
+            }
+
             tickCount++;
             return true;
         }
@@ -672,10 +726,12 @@ namespace Ugevr
                 lastCalibratedSixDofSnapshot = default(NativeInputSixDofSnapshot);
                 hasLastCalibratedSixDofSnapshot = false;
             }
+            lastComfortOutput = default(NativeInputComfortOutput);
             if (!config.Enabled)
             {
                 active = false;
                 if (heightCalibrator != null) heightCalibrator.Reset();
+                if (comfortController != null) comfortController.Reset();
                 TryRestoreWeaponMountSafely(true);
                 if (hapticsRouter != null) hapticsRouter.Stop();
                 return;
@@ -692,6 +748,7 @@ namespace Ugevr
             bool hadActiveSession = active;
             active = false;
             if (heightCalibrator != null) heightCalibrator.Reset();
+            if (comfortController != null) comfortController.Reset();
 
             ulong pendingRaw = 0UL;
             int lastStatus = bridge != null ? bridge.LastStatus : -5;
