@@ -622,12 +622,19 @@ namespace Ugevr
                 {
                     comfortController.Step(dt, false, 0.0f, 0.0f, 0.0f, out lastComfortOutput);
                 }
+                else if (!sentNeutralAfterPause)
+                {
+                    comfortController.Step(
+                        dt,
+                        true,
+                        pairBuffer.Left.ThumbstickX,
+                        pairBuffer.Left.ThumbstickY,
+                        pairBuffer.Right.ThumbstickX,
+                        out lastComfortOutput);
+                }
                 else
                 {
-                    float moveX = !sentNeutralAfterPause ? pairBuffer.Left.ThumbstickX : 0.0f;
-                    float moveY = !sentNeutralAfterPause ? pairBuffer.Left.ThumbstickY : 0.0f;
-                    float turnX = !sentNeutralAfterPause ? pairBuffer.Right.ThumbstickX : 0.0f;
-                    comfortController.Step(dt, true, moveX, moveY, turnX, out lastComfortOutput);
+                    comfortController.Step(dt, true, 0.0f, 0.0f, 0.0f, out lastComfortOutput);
                 }
             }
 

@@ -242,10 +242,16 @@ namespace Ugevr
 
         readonly SrpStereoQualityPresetConfig config;
         readonly float targetFrameBudgetMs;
+        readonly float overBudgetThresholdMs;
+        readonly float optimalThresholdMs;
 
         SrpStereoQualityPreset activePreset;
         SrpStereoHeadroomState headroom;
         float currentRenderScale;
+        float effectiveMinScale;
+        float effectiveMaxScale;
+        int presetMaxMsaa;
+        SrpPostFxSafetyMask presetPostFxMask;
         float emaFrameTimeMs;
         bool msaaReduced;
         int overBudgetStreak;
@@ -271,9 +277,12 @@ namespace Ugevr
         {
             this.config = config;
             targetFrameBudgetMs = 1000f / config.TargetRefreshHz;
+            overBudgetThresholdMs = targetFrameBudgetMs * config.OverBudgetThresholdRatio;
+            optimalThresholdMs = targetFrameBudgetMs * config.OptimalThresholdRatio;
             activePreset = config.InitialPreset;
             headroom = config.Enabled ? SrpStereoHeadroomState.Optimal : SrpStereoHeadroomState.Disabled;
-            currentRenderScale = ClampToEffectiveBounds(GetPresetBaseScale(activePreset), activePreset);
+            CachePresetDerivedFields(activePreset);
+            currentRenderScale = ClampToCachedBounds(GetPresetBaseScale(activePreset));
         }
 
         public bool SetPreset(SrpStereoQualityPreset preset)
@@ -285,7 +294,8 @@ namespace Ugevr
                 return true;
 
             activePreset = preset;
-            currentRenderScale = ClampToEffectiveBounds(GetPresetBaseScale(preset), preset);
+            CachePresetDerivedFields(preset);
+            currentRenderScale = ClampToCachedBounds(GetPresetBaseScale(preset));
             msaaReduced = false;
             overBudgetStreak = 0;
             optimalStreak = 0;
@@ -297,7 +307,8 @@ namespace Ugevr
         {
             activePreset = config.InitialPreset;
             headroom = config.Enabled ? SrpStereoHeadroomState.Optimal : SrpStereoHeadroomState.Disabled;
-            currentRenderScale = ClampToEffectiveBounds(GetPresetBaseScale(activePreset), activePreset);
+            CachePresetDerivedFields(activePreset);
+            currentRenderScale = ClampToCachedBounds(GetPresetBaseScale(activePreset));
             emaFrameTimeMs = 0f;
             msaaReduced = false;
             overBudgetStreak = 0;
@@ -317,7 +328,7 @@ namespace Ugevr
             if (!config.Enabled)
                 return false;
 
-            if (float.IsNaN(frameTimeMs) || float.IsInfinity(frameTimeMs) || frameTimeMs <= 0f)
+            if (!(frameTimeMs > 0f) || float.IsInfinity(frameTimeMs))
             {
                 ++rejectedSamples;
                 return false;
@@ -329,8 +340,7 @@ namespace Ugevr
                 emaFrameTimeMs = emaFrameTimeMs + config.EmaAlpha * (frameTimeMs - emaFrameTimeMs);
             ++validSamples;
 
-            float ratio = emaFrameTimeMs / targetFrameBudgetMs;
-            if (ratio >= config.OverBudgetThresholdRatio)
+            if (emaFrameTimeMs >= overBudgetThresholdMs)
             {
                 headroom = SrpStereoHeadroomState.OverBudget;
                 ++overBudgetStreak;
@@ -339,22 +349,21 @@ namespace Ugevr
                 if (overBudgetStreak >= config.StepDownHysteresisFrames)
                 {
                     overBudgetStreak = 0;
-                    float minScale = GetEffectiveMinScale(activePreset);
                     float nextScale = currentRenderScale - config.ScaleStep;
-                    if (nextScale < minScale) nextScale = minScale;
+                    if (nextScale < effectiveMinScale) nextScale = effectiveMinScale;
                     if (nextScale < currentRenderScale - ScaleEpsilon)
                     {
                         currentRenderScale = nextScale;
                         ++stepDownCount;
                     }
-                    else if (!msaaReduced && GetPresetMaxMsaa(activePreset) > 2)
+                    else if (!msaaReduced && presetMaxMsaa > 2)
                     {
                         msaaReduced = true;
                         ++stepDownCount;
                     }
                 }
             }
-            else if (ratio <= config.OptimalThresholdRatio)
+            else if (emaFrameTimeMs <= optimalThresholdMs)
             {
                 headroom = SrpStereoHeadroomState.Optimal;
                 ++optimalStreak;
@@ -370,9 +379,8 @@ namespace Ugevr
                     }
                     else
                     {
-                        float maxScale = GetEffectiveMaxScale(activePreset);
                         float nextScale = currentRenderScale + config.ScaleStep;
-                        if (nextScale > maxScale) nextScale = maxScale;
+                        if (nextScale > effectiveMaxScale) nextScale = effectiveMaxScale;
                         if (nextScale > currentRenderScale + ScaleEpsilon)
                         {
                             currentRenderScale = nextScale;
@@ -406,7 +414,6 @@ namespace Ugevr
                     0f);
             }
 
-            int presetMaxMsaa = GetPresetMaxMsaa(activePreset);
             int maxMsaa = (msaaReduced && presetMaxMsaa > 2) ? 2 : presetMaxMsaa;
 
             return new SrpStereoQualityRecommendation(
@@ -414,7 +421,7 @@ namespace Ugevr
                 activePreset,
                 headroom,
                 currentRenderScale,
-                GetPresetPostFxMask(activePreset),
+                presetPostFxMask,
                 maxMsaa,
                 targetFrameBudgetMs,
                 emaFrameTimeMs);
@@ -452,10 +459,18 @@ namespace Ugevr
             return effective;
         }
 
-        float ClampToEffectiveBounds(float scale, SrpStereoQualityPreset preset)
+        void CachePresetDerivedFields(SrpStereoQualityPreset preset)
         {
-            float minScale = GetEffectiveMinScale(preset);
-            float maxScale = GetEffectiveMaxScale(preset);
+            effectiveMinScale = GetEffectiveMinScale(preset);
+            effectiveMaxScale = GetEffectiveMaxScale(preset);
+            presetMaxMsaa = GetPresetMaxMsaa(preset);
+            presetPostFxMask = GetPresetPostFxMask(preset);
+        }
+
+        float ClampToCachedBounds(float scale)
+        {
+            float minScale = effectiveMinScale;
+            float maxScale = effectiveMaxScale;
             if (minScale > maxScale) minScale = maxScale;
             if (scale < minScale) return minScale;
             if (scale > maxScale) return maxScale;
