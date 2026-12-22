@@ -108,6 +108,8 @@ std::atomic<uint32_t> g_propertyToIdCalls{0u};
 MockIl2CppString g_stringPool[8]{};
 uint32_t g_stringCursor = 0u;
 uint32_t g_flags = 0u;
+using ReentrancyHookFn = void(__cdecl*)();
+ReentrancyHookFn g_reentrancyHook = nullptr;
 
 constexpr int32_t kDepthPropId = 401;
 constexpr int32_t kMotionPropId = 402;
@@ -133,6 +135,7 @@ MockNativeTexture* ResolveTextureNative(void* arg) noexcept {
 }
 
 int32_t Icall_Camera_GetDepthTextureMode(void* camArg) {
+    if (g_reentrancyHook) g_reentrancyHook();
     if (g_flags & kFaultOnGetDepthMode) {
         volatile int* bad = nullptr;
         (void)*bad;
@@ -329,6 +332,7 @@ MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
 // --- Test controls ---
 MOCK_EXPORT void MockResetState(uint32_t flags) {
     g_flags = flags;
+    g_reentrancyHook = nullptr;
     std::memset(g_gcSlots, 0, sizeof(g_gcSlots));
     g_activeGcHandles.store(0u, std::memory_order_relaxed);
     g_freeGcHandleCalls.store(0u, std::memory_order_relaxed);
@@ -355,6 +359,7 @@ MOCK_EXPORT void MockResetState(uint32_t flags) {
 }
 
 MOCK_EXPORT void MockSetFlags(uint32_t flags) { g_flags = flags; }
+MOCK_EXPORT void MockSetReentrancyHook(ReentrancyHookFn hook) { g_reentrancyHook = hook; }
 MOCK_EXPORT void* MockGetMainCamera() { return &g_camMain; }
 MOCK_EXPORT void* MockGetOverlayCamera() { return &g_camOverlay; }
 MOCK_EXPORT void* MockGetWrongTypeObject() { return &g_wrongTypeObj; }
