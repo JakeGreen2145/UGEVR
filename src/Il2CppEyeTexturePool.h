@@ -226,7 +226,8 @@ private:
     bool RevalidateSteadyStateSlot(
         const Il2CppEyeTextureDesc& desc,
         EyeSlot& slot,
-        bool& outDestroyed) noexcept;
+        bool& outDestroyed,
+        Il2CppObject*& outManagedObj) noexcept;
     static void PopulateTarget(const EyeSlot& slot, Il2CppObject* managedObj, Il2CppEyeTextureTarget& outTarget) noexcept;
 
     Il2CppRuntimeApi* api_ = nullptr;

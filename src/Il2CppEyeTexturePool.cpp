@@ -546,9 +546,11 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::CreateSlot(
 bool Il2CppEyeTexturePool::RevalidateSteadyStateSlot(
     const Il2CppEyeTextureDesc& desc,
     EyeSlot& slot,
-    bool& outDestroyed) noexcept {
+    bool& outDestroyed,
+    Il2CppObject*& outManagedObj) noexcept {
     outDestroyed = false;
-    if (!slot.active || slot.gcHandle == 0u) {
+    outManagedObj = nullptr;
+    if (!slot.active || slot.gcHandle == 0u || !slot.nativeObjectPtr) {
         outDestroyed = true;
         return false;
     }
@@ -559,22 +561,14 @@ bool Il2CppEyeTexturePool::RevalidateSteadyStateSlot(
         return false;
     }
 
-    const Il2CppRenderTextureHandle handle{managedObj, nullptr};
-    void* currentNativeObj = nullptr;
-    const Il2CppRuntimeStatus valStatus = rtBridge_->ValidateRenderTexture(handle, &currentNativeObj);
-    if (valStatus != Il2CppRuntimeStatus::Ok || currentNativeObj != slot.nativeObjectPtr) {
-        outDestroyed = true;
-        return false;
-    }
-
-    bool isCreated = false;
-    if (rtBridge_->IsCreated(handle, &isCreated) != Il2CppRuntimeStatus::Ok || !isCreated) {
-        outDestroyed = true;
-        return false;
-    }
-
+    // Single-pass validation + inspection: passing slot.nativeObjectPtr verifies both
+    // m_CachedPtr liveness/equality and RenderTexture subclassing once, and Inspect()
+    // reads IsCreated alongside all dimensions/formats/native pointers.
+    const Il2CppRenderTextureHandle handle{managedObj, slot.nativeObjectPtr};
     Il2CppRenderTextureInfo info{};
-    if (rtBridge_->Inspect(handle, &info) != Il2CppRuntimeStatus::Ok) {
+    if (rtBridge_->Inspect(handle, &info) != Il2CppRuntimeStatus::Ok ||
+        info.nativeObjectPtr != slot.nativeObjectPtr ||
+        !info.hasIsCreated || !info.isCreated) {
         outDestroyed = true;
         return false;
     }
@@ -608,6 +602,7 @@ bool Il2CppEyeTexturePool::RevalidateSteadyStateSlot(
     slot.nativeTexturePtr = info.nativeTexturePtr;
     slot.nativeDepthBufferPtr = info.hasNativeDepthBufferPtr ? info.nativeDepthBufferPtr : nullptr;
     slot.lastInfo = info;
+    outManagedObj = managedObj;
     return true;
 }
 
@@ -657,12 +652,14 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
         if (desc == activeDesc_) {
             bool leftDestroyed = false;
             bool rightDestroyed = false;
-            const bool leftOk = RevalidateSteadyStateSlot(desc, left_, leftDestroyed);
-            const bool rightOk = RevalidateSteadyStateSlot(desc, right_, rightDestroyed);
+            Il2CppObject* leftManaged = nullptr;
+            Il2CppObject* rightManaged = nullptr;
+            const bool leftOk = RevalidateSteadyStateSlot(desc, left_, leftDestroyed, leftManaged);
+            const bool rightOk = RevalidateSteadyStateSlot(desc, right_, rightDestroyed, rightManaged);
             if (leftOk && rightOk) {
                 ++diagnostics_.steadyStateReuses;
-                PopulateTarget(left_, GetSlotManagedTarget(left_), outPair->left);
-                PopulateTarget(right_, GetSlotManagedTarget(right_), outPair->right);
+                PopulateTarget(left_, leftManaged, outPair->left);
+                PopulateTarget(right_, rightManaged, outPair->right);
                 outPair->reallocatedThisCall = false;
                 outPair->recoveredFromDestruction = false;
                 outPair->recoveredFromConfigChange = false;
@@ -748,8 +745,8 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
         ++diagnostics_.destructionRecoveries;
     }
 
-    PopulateTarget(left_, GetSlotManagedTarget(left_), outPair->left);
-    PopulateTarget(right_, GetSlotManagedTarget(right_), outPair->right);
+    PopulateTarget(left_, leftObj, outPair->left);
+    PopulateTarget(right_, rightObj, outPair->right);
     outPair->reallocatedThisCall = true;
     outPair->recoveredFromDestruction = recoveredFromDestruction;
     outPair->recoveredFromConfigChange = recoveredFromConfigChange;
