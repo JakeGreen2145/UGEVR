@@ -487,11 +487,13 @@ namespace Ugevr.Il2Cpp
             out bool swapped,
             out UgevrIl2CppAbiStatus stereoStatus)
         {
-            srpInfo = default;
-            swapped = false;
-            stereoStatus = UgevrIl2CppAbiStatus.Ok;
             if (!TryBeginOwnerCall(true, 1, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                srpInfo = default;
+                swapped = false;
+                stereoStatus = UgevrIl2CppAbiStatus.Ok;
                 return reject;
+            }
 
             try
             {
@@ -508,9 +510,11 @@ namespace Ugevr.Il2Cpp
             in Il2CppStereoSessionFrameRequest request,
             out Il2CppStereoSessionFrameResult result)
         {
-            result = default;
             if (!TryBeginOwnerCall(false, 1, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                result = default;
                 return reject;
+            }
 
             try
             {
@@ -552,10 +556,12 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppCICanvasInfoNative info,
             out UgevrIl2CppCIStatus canvasStatus)
         {
-            info = default;
-            canvasStatus = UgevrIl2CppCIStatus.Ok;
             if (!TryBeginOwnerCall(true, 2, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                info = default;
+                canvasStatus = UgevrIl2CppCIStatus.Ok;
                 return reject;
+            }
 
             try
             {
@@ -614,10 +620,12 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppCIRestoreSummaryNative summary,
             out UgevrIl2CppCIStatus canvasStatus)
         {
-            summary = default;
-            canvasStatus = UgevrIl2CppCIStatus.Ok;
             if (!TryBeginOwnerCall(true, 2, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                summary = default;
+                canvasStatus = UgevrIl2CppCIStatus.Ok;
                 return reject;
+            }
 
             try
             {
@@ -688,10 +696,12 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppCIVec3Native position,
             out UgevrIl2CppCIStatus inputStatus)
         {
-            position = default;
-            inputStatus = UgevrIl2CppCIStatus.Ok;
             if (!TryBeginOwnerCall(false, 2, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                position = default;
+                inputStatus = UgevrIl2CppCIStatus.Ok;
                 return reject;
+            }
 
             try
             {
@@ -746,10 +756,12 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppRigPoseNative pose,
             out UgevrIl2CppRigStatus rigStatus)
         {
-            pose = default;
-            rigStatus = UgevrIl2CppRigStatus.Ok;
             if (!TryBeginOwnerCall(true, 3, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                pose = default;
+                rigStatus = UgevrIl2CppRigStatus.Ok;
                 return reject;
+            }
 
             try
             {
@@ -767,10 +779,12 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppRigPoseNative pose,
             out UgevrIl2CppRigStatus rigStatus)
         {
-            pose = default;
-            rigStatus = UgevrIl2CppRigStatus.Ok;
             if (!TryBeginOwnerCall(true, 3, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                pose = default;
+                rigStatus = UgevrIl2CppRigStatus.Ok;
                 return reject;
+            }
 
             try
             {
@@ -844,10 +858,12 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppRigRestoreSummaryNative summary,
             out UgevrIl2CppRigStatus rigStatus)
         {
-            summary = default;
-            rigStatus = UgevrIl2CppRigStatus.Ok;
             if (!TryBeginOwnerCall(true, 3, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                summary = default;
+                rigStatus = UgevrIl2CppRigStatus.Ok;
                 return reject;
+            }
 
             try
             {
@@ -1106,24 +1122,28 @@ namespace Ugevr.Il2Cpp
                     diagnostics.StereoDiagnostics = default;
                 }
 
-                if (canvasInput != null &&
-                    canvasInput.ReadDiagnostics(out diagnostics.CanvasInputDiagnostics) == UgevrIl2CppCIStatus.Ok)
+                if (canvasInput != null)
                 {
-                    diagnostics.HasCanvasInputDiagnostics = true;
-                }
-                else
-                {
-                    diagnostics.CanvasInputDiagnostics = default;
+                    if (canvasInput.ReadDiagnostics(out diagnostics.CanvasInputDiagnostics) == UgevrIl2CppCIStatus.Ok)
+                    {
+                        diagnostics.HasCanvasInputDiagnostics = true;
+                    }
+                    else
+                    {
+                        diagnostics.CanvasInputDiagnostics = default;
+                    }
                 }
 
-                if (cameraRig != null &&
-                    cameraRig.ReadDiagnostics(out diagnostics.CameraRigDiagnostics) == UgevrIl2CppRigStatus.Ok)
+                if (cameraRig != null)
                 {
-                    diagnostics.HasCameraRigDiagnostics = true;
-                }
-                else
-                {
-                    diagnostics.CameraRigDiagnostics = default;
+                    if (cameraRig.ReadDiagnostics(out diagnostics.CameraRigDiagnostics) == UgevrIl2CppRigStatus.Ok)
+                    {
+                        diagnostics.HasCameraRigDiagnostics = true;
+                    }
+                    else
+                    {
+                        diagnostics.CameraRigDiagnostics = default;
+                    }
                 }
             }
 

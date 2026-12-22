@@ -106,10 +106,9 @@ namespace Ugevr
         public bool Apply(Transform target, ref NativeInputSixDofSnapshot snapshot)
         {
             if (!enabled || disposed) return false;
-            NativeInputHandPose handPose = config.Hand == NativeInputMountHand.Left
-                ? snapshot.LeftHand
-                : snapshot.RightHand;
-            return ApplyHandPose(target, ref handPose);
+            return config.Hand == NativeInputMountHand.Left
+                ? ApplyHandPose(target, ref snapshot.LeftHand)
+                : ApplyHandPose(target, ref snapshot.RightHand);
         }
 
         // Zero-allocation steady-state 6DOF weapon-mount apply from a single hand pose.
