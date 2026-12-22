@@ -208,7 +208,7 @@ namespace Ugevr.Il2Cpp
                         currentSrpKind = UgevrIl2CppSrpKind.Unknown;
                     }
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -256,7 +256,7 @@ namespace Ugevr.Il2Cpp
                         currentSrpKind = srpInfo.SrpKind;
                     }
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -314,16 +314,15 @@ namespace Ugevr.Il2Cpp
 
             currentCallSession = this;
             bool polledSrpOk = false;
-            UgevrIl2CppSrpInfoNative srpInfo = default;
-            UgevrIl2CppSubmissionNative sub = default;
             UgevrIl2CppAbiStatus renderStatus = UgevrIl2CppAbiStatus.InternalError;
 
             try
             {
                 if (request.PollSrpThisFrame)
                 {
-                    UgevrIl2CppAbiStatus srpSt = client.PollSrp(out srpInfo);
+                    UgevrIl2CppAbiStatus srpSt = client.PollSrp(out result.SrpInfo);
                     polledSrpOk = (srpSt == UgevrIl2CppAbiStatus.Ok);
+                    if (!polledSrpOk) result.SrpInfo = default;
                 }
 
                 UgevrIl2CppFrameDescNative nativeDesc = default;
@@ -348,7 +347,7 @@ namespace Ugevr.Il2Cpp
                 nativeDesc.RightWorldToCameraMatrix = request.RightWorldToCameraMatrix;
                 nativeDesc.RightProjectionMatrix = request.RightProjectionMatrix;
 
-                renderStatus = client.RenderStereoFrame(ref nativeDesc, out sub, request.RigRootName);
+                renderStatus = client.RenderStereoFrame(ref nativeDesc, out result.Submission, request.RigRootName);
                 return renderStatus;
             }
             finally
@@ -360,44 +359,42 @@ namespace Ugevr.Il2Cpp
                     {
                         srpPolls++;
                         result.HasSrpInfo = true;
-                        result.SrpInfo = srpInfo;
                         if (hasObservedSrp &&
-                            (srpInfo.PipelineGeneration != currentSrpGeneration || srpInfo.Changed != 0))
+                            (result.SrpInfo.PipelineGeneration != currentSrpGeneration || result.SrpInfo.Changed != 0))
                         {
                             srpPipelineSwaps++;
                             result.SrpSwapped = true;
                         }
                         hasObservedSrp = true;
-                        currentSrpGeneration = srpInfo.PipelineGeneration;
-                        currentSrpKind = srpInfo.SrpKind;
+                        currentSrpGeneration = result.SrpInfo.PipelineGeneration;
+                        currentSrpKind = result.SrpInfo.SrpKind;
                     }
 
                     framesAttempted++;
                     result.Status = renderStatus;
-                    result.Submission = sub;
 
-                    if (renderStatus == UgevrIl2CppAbiStatus.Ok && sub.HasValidLease != 0 && sub.LeaseToken != 0ul)
+                    if (renderStatus == UgevrIl2CppAbiStatus.Ok && result.Submission.HasValidLease != 0 && result.Submission.LeaseToken != 0ul)
                     {
                         framesRendered++;
-                        activeLeaseToken = sub.LeaseToken;
-                        result.LeaseToken = sub.LeaseToken;
+                        activeLeaseToken = result.Submission.LeaseToken;
+                        result.LeaseToken = result.Submission.LeaseToken;
                         result.RequiresLeaseRetirement = true;
                     }
                     else
                     {
                         framesFailed++;
-                        if (sub.LeaseRetained != 0 && sub.LeaseToken != 0ul)
+                        if (result.Submission.LeaseRetained != 0 && result.Submission.LeaseToken != 0ul)
                         {
                             // Partial-render failure still holds GPU custody; caller must retire this lease.
                             partialRenderLeasesRetained++;
-                            activeLeaseToken = sub.LeaseToken;
-                            result.LeaseToken = sub.LeaseToken;
+                            activeLeaseToken = result.Submission.LeaseToken;
+                            result.LeaseToken = result.Submission.LeaseToken;
                             result.RequiresLeaseRetirement = true;
                         }
                     }
 
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -438,7 +435,7 @@ namespace Ugevr.Il2Cpp
                         leasesRetired++;
                     }
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
             }
         }
@@ -487,7 +484,7 @@ namespace Ugevr.Il2Cpp
                         }
                     }
                     inNativeCall = false;
-                    Monitor.PulseAll(sessionLock);
+                    if (disposePending) Monitor.PulseAll(sessionLock);
                 }
 
                 if (finalizeOwnedClientDispose)
