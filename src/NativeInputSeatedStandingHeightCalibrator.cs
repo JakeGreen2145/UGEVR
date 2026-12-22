@@ -79,6 +79,9 @@ namespace Ugevr
         private float recenterOffsetZ;
         private float yawOffsetRadians;
         private NativeInputQuat yawRotation;
+        private bool hasYawRotation;
+        private float yawCos;
+        private float yawSin;
 
         public NativeInputSeatedStandingHeightCalibrator(NativeInputHeightCalibratorConfig calibratorConfig)
             : this(IsEnvOptInEnabled(), calibratorConfig)
@@ -231,33 +234,59 @@ namespace Ugevr
         // Zero-allocation application of the active rig calibration offset to a tracked pose.
         public bool ApplyToPose(ref NativeInputHandPose rawPose, out NativeInputHandPose calibratedPose)
         {
-            calibratedPose = default(NativeInputHandPose);
-            if (!enabled) return false;
+            if (!enabled)
+            {
+                calibratedPose = default(NativeInputHandPose);
+                return false;
+            }
             NativeInputQuat rawRot;
             if (!ValidateHmdPose(ref rawPose, out rawRot))
             {
                 diagnostics.InvalidPosesRejected++;
+                calibratedPose = default(NativeInputHandPose);
                 return false;
             }
 
-            NativeInputVec3 rawPos = rawPose.Position;
-            NativeInputVec3 rotatedPos = NativeInputQuat.RotateVector(ref yawRotation, ref rawPos);
-            NativeInputVec3 finalPos = new NativeInputVec3(
-                rotatedPos.X + currentOffset.PositionOffset.X,
-                rotatedPos.Y + currentOffset.PositionOffset.Y,
-                rotatedPos.Z + currentOffset.PositionOffset.Z);
-            if (!finalPos.IsFinite())
-            {
-                diagnostics.InvalidPosesRejected++;
-                return false;
-            }
-
-            NativeInputQuat combinedRot = NativeInputQuat.Multiply(ref yawRotation, ref rawRot);
+            NativeInputVec3 finalPos;
             NativeInputQuat finalRot;
-            if (!combinedRot.TryValidateAndNormalizeUnit(out finalRot))
+            if (!hasYawRotation)
             {
-                diagnostics.InvalidPosesRejected++;
-                return false;
+                finalPos.X = rawPose.Position.X + currentOffset.PositionOffset.X;
+                finalPos.Y = rawPose.Position.Y + currentOffset.PositionOffset.Y;
+                finalPos.Z = rawPose.Position.Z + currentOffset.PositionOffset.Z;
+                if (!finalPos.IsFinite())
+                {
+                    diagnostics.InvalidPosesRejected++;
+                    calibratedPose = default(NativeInputHandPose);
+                    return false;
+                }
+                finalRot = rawRot;
+            }
+            else
+            {
+                finalPos.X = rawPose.Position.X * yawCos + rawPose.Position.Z * yawSin + currentOffset.PositionOffset.X;
+                finalPos.Y = rawPose.Position.Y + currentOffset.PositionOffset.Y;
+                finalPos.Z = -rawPose.Position.X * yawSin + rawPose.Position.Z * yawCos + currentOffset.PositionOffset.Z;
+                if (!finalPos.IsFinite())
+                {
+                    diagnostics.InvalidPosesRejected++;
+                    calibratedPose = default(NativeInputHandPose);
+                    return false;
+                }
+
+                float qy = yawRotation.Y;
+                float qw = yawRotation.W;
+                NativeInputQuat combinedRot = new NativeInputQuat(
+                    qw * rawRot.X + qy * rawRot.Z,
+                    qw * rawRot.Y + qy * rawRot.W,
+                    qw * rawRot.Z - qy * rawRot.X,
+                    qw * rawRot.W - qy * rawRot.Y);
+                if (!combinedRot.TryValidateAndNormalizeUnit(out finalRot))
+                {
+                    diagnostics.InvalidPosesRejected++;
+                    calibratedPose = default(NativeInputHandPose);
+                    return false;
+                }
             }
 
             calibratedPose.IsTracked = true;
@@ -267,11 +296,34 @@ namespace Ugevr
             calibratedPose.TimestampNs = rawPose.TimestampNs;
             if (rawPose.VelocityValid && rawPose.LinearVelocity.IsFinite() && rawPose.AngularVelocity.IsFinite())
             {
-                NativeInputVec3 linVel = rawPose.LinearVelocity;
-                NativeInputVec3 angVel = rawPose.AngularVelocity;
-                calibratedPose.LinearVelocity = NativeInputQuat.RotateVector(ref yawRotation, ref linVel);
-                calibratedPose.AngularVelocity = NativeInputQuat.RotateVector(ref yawRotation, ref angVel);
-                calibratedPose.VelocityValid = calibratedPose.LinearVelocity.IsFinite() && calibratedPose.AngularVelocity.IsFinite();
+                if (!hasYawRotation)
+                {
+                    calibratedPose.LinearVelocity = rawPose.LinearVelocity;
+                    calibratedPose.AngularVelocity = rawPose.AngularVelocity;
+                    calibratedPose.VelocityValid = true;
+                }
+                else
+                {
+                    float lx = rawPose.LinearVelocity.X;
+                    float ly = rawPose.LinearVelocity.Y;
+                    float lz = rawPose.LinearVelocity.Z;
+                    float ax = rawPose.AngularVelocity.X;
+                    float ay = rawPose.AngularVelocity.Y;
+                    float az = rawPose.AngularVelocity.Z;
+                    calibratedPose.LinearVelocity.X = lx * yawCos + lz * yawSin;
+                    calibratedPose.LinearVelocity.Y = ly;
+                    calibratedPose.LinearVelocity.Z = -lx * yawSin + lz * yawCos;
+                    calibratedPose.AngularVelocity.X = ax * yawCos + az * yawSin;
+                    calibratedPose.AngularVelocity.Y = ay;
+                    calibratedPose.AngularVelocity.Z = -ax * yawSin + az * yawCos;
+                    calibratedPose.VelocityValid = calibratedPose.LinearVelocity.IsFinite() && calibratedPose.AngularVelocity.IsFinite();
+                }
+            }
+            else
+            {
+                calibratedPose.LinearVelocity = default(NativeInputVec3);
+                calibratedPose.AngularVelocity = default(NativeInputVec3);
+                calibratedPose.VelocityValid = false;
             }
             return true;
         }
@@ -296,6 +348,10 @@ namespace Ugevr
                 ? Clamp(baseY + config.SeatedHeightOffsetMeters, config.MinVerticalOffsetMeters, config.MaxVerticalOffsetMeters)
                 : Clamp(baseY, config.MinVerticalOffsetMeters, config.MaxVerticalOffsetMeters);
 
+            hasYawRotation = yawRotation.Y != 0.0f;
+            yawCos = 1.0f - 2.0f * yawRotation.Y * yawRotation.Y;
+            yawSin = 2.0f * yawRotation.W * yawRotation.Y;
+
             currentOffset.PositionOffset = new NativeInputVec3(recenterOffsetX, effectiveY, recenterOffsetZ);
             currentOffset.YawOffsetRadians = yawOffsetRadians;
             currentOffset.YawOffsetDegrees = (float)(yawOffsetRadians * RadToDeg);
@@ -306,8 +362,11 @@ namespace Ugevr
 
         private static bool ValidateHmdPose(ref NativeInputHandPose pose, out NativeInputQuat unitRot)
         {
-            unitRot = default(NativeInputQuat);
-            if (!pose.IsTracked || !pose.PoseValid || !pose.Position.IsFinite()) return false;
+            if (!pose.IsTracked || !pose.PoseValid || !pose.Position.IsFinite())
+            {
+                unitRot = default(NativeInputQuat);
+                return false;
+            }
             return pose.Rotation.TryValidateAndNormalizeUnit(out unitRot);
         }
 
@@ -335,7 +394,7 @@ namespace Ugevr
 
         private static bool IsFinite(float v)
         {
-            return !float.IsNaN(v) && !float.IsInfinity(v);
+            return (v - v) == 0.0f;
         }
 
         private static float Clamp(float v, float min, float max)

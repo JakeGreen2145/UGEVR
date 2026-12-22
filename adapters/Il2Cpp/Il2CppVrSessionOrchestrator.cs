@@ -1093,9 +1093,11 @@ namespace Ugevr.Il2Cpp
             bool replaceExisting,
             out UgevrIl2CppDepthStatus depthStatus)
         {
-            depthStatus = UgevrIl2CppDepthStatus.Ok;
             if (!TryBeginOwnerCall(false, 5, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                depthStatus = UgevrIl2CppDepthStatus.Ok;
                 return reject;
+            }
 
             try
             {
@@ -1134,9 +1136,11 @@ namespace Ugevr.Il2Cpp
             IntPtr cameraObject,
             out UgevrIl2CppDepthStatus depthStatus)
         {
-            depthStatus = UgevrIl2CppDepthStatus.Ok;
             if (!TryBeginOwnerCall(true, 5, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            {
+                depthStatus = UgevrIl2CppDepthStatus.Ok;
                 return reject;
+            }
 
             try
             {
@@ -1370,26 +1374,72 @@ namespace Ugevr.Il2Cpp
             }
         }
 
+        bool TryBeginSceneTransitionCall(
+            out Il2CppVrSessionOrchestrator previousOrchestrator,
+            out Il2CppVrSessionStatus rejectStatus,
+            out bool runCanvas,
+            out bool runRig,
+            out bool runDepth)
+        {
+            previousOrchestrator = currentCallOrchestrator;
+            runCanvas = false;
+            runRig = false;
+            runDepth = false;
+            if (ReferenceEquals(currentCallOrchestrator, this))
+            {
+                rejectStatus = Il2CppVrSessionStatus.Busy;
+                return false;
+            }
+
+            int callerTid = Environment.CurrentManagedThreadId;
+            lock (orchestratorLock)
+            {
+                if (disposed || !initialized)
+                {
+                    rejectStatus = Il2CppVrSessionStatus.NotInitialized;
+                    return false;
+                }
+                if (callerTid != ownerManagedThreadId)
+                {
+                    rejectStatus = Il2CppVrSessionStatus.WrongThread;
+                    return false;
+                }
+                if (inCall)
+                {
+                    rejectStatus = Il2CppVrSessionStatus.Busy;
+                    return false;
+                }
+                if (draining || disposePending)
+                {
+                    rejectStatus = Il2CppVrSessionStatus.ShuttingDown;
+                    return false;
+                }
+                inCall = true;
+                runCanvas = (canvasInput != null) && canvasInputActive;
+                runRig = (cameraRig != null) && cameraRigActive;
+                runDepth = (depthTexture != null) && depthTextureActive;
+            }
+
+            currentCallOrchestrator = this;
+            rejectStatus = Il2CppVrSessionStatus.Ok;
+            return true;
+        }
+
         // Transactionally restores adapted canvases, tracked rig mounts, and tracked depth cameras
         // across a Unity scene transition. Always attempts every configured active subsystem so a
         // failure in one does not prevent restoring the others, while preserving custody for retry.
         public Il2CppVrSessionStatus OnSceneTransition(out Il2CppVrSceneTransitionResult result)
         {
-            result = default;
-            if (!TryBeginOwnerCall(false, 0, out Il2CppVrSessionOrchestrator prev, out Il2CppVrSessionStatus reject))
+            if (!TryBeginSceneTransitionCall(
+                    out Il2CppVrSessionOrchestrator prev,
+                    out Il2CppVrSessionStatus reject,
+                    out bool runCanvas,
+                    out bool runRig,
+                    out bool runDepth))
             {
+                result = default;
                 result.Status = reject;
                 return reject;
-            }
-
-            bool runCanvas;
-            bool runRig;
-            bool runDepth;
-            lock (orchestratorLock)
-            {
-                runCanvas = (canvasInput != null) && canvasInputActive;
-                runRig = (cameraRig != null) && cameraRigActive;
-                runDepth = (depthTexture != null) && depthTextureActive;
             }
 
             bool anyFailed = false;
