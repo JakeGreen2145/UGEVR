@@ -38,6 +38,7 @@ constexpr uint32_t kStripLocal = 1u << 1;
 constexpr uint32_t kRejectRestoreWrite = 1u << 2;
 constexpr uint32_t kFaultOnSetRotation = 1u << 3;
 constexpr uint32_t kDestroyOnSetPosition = 1u << 4;
+constexpr uint32_t kRebindOnSetPosition = 1u << 5;
 
 struct MockApi {
     void (*resetState)(uint32_t) = nullptr;
@@ -336,6 +337,33 @@ int RunAbiSuite(const char* dllName, Il2CppRigAbiMode expectedAbi) {
                 mock.activeGcHandles() != 1u) {
                 suiteRc = 46; goto cleanup;
             }
+        }
+
+        // --- 11. Regression: wrapper rebound to replacement native Transform mid-write ---
+        // Must fail closed with DestroyedObject and send ZERO set_rotation / rollback writes to replacement.
+        mock.resetState(kRebindOnSetPosition);
+        {
+            Il2CppCameraRigBridge rebindRig;
+            if (rebindRig.Initialize(api) != Il2CppRigStatus::Ok) {
+                suiteRc = 47; goto cleanup;
+            }
+            const uint32_t setsBefore = mock.setPoseCalls();
+            const Il2CppRigStatus rebindSt = rebindRig.WriteWorldPose(mock.getRigRoot(), vrRoot);
+            if (rebindSt != Il2CppRigStatus::DestroyedObject ||
+                mock.setPoseCalls() != setsBefore + 1u ||
+                rebindRig.TrackedMountCount() != 0u) {
+                suiteRc = 48; goto cleanup;
+            }
+            // Verify replacement Transform pose was never mutated by set_rotation or rollback.
+            Il2CppRigPose replPose{};
+            if (rebindRig.ReadWorldPose(mock.getRigRoot(), &replPose) != Il2CppRigStatus::Ok ||
+                std::fabs(replPose.rotation.w - 1.0f) > 1e-4f ||
+                std::fabs(replPose.rotation.x) > 1e-4f ||
+                std::fabs(replPose.rotation.y) > 1e-4f ||
+                std::fabs(replPose.rotation.z) > 1e-4f) {
+                suiteRc = 49; goto cleanup;
+            }
+            (void)rebindRig.Reset();
         }
     }
 cleanup:

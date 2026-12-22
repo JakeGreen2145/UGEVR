@@ -44,6 +44,7 @@ constexpr uint32_t kStripLocal = 1u << 1;
 constexpr uint32_t kRejectRestoreWrite = 1u << 2;
 constexpr uint32_t kFaultOnSetRotation = 1u << 3;
 constexpr uint32_t kDestroyOnSetPosition = 1u << 4;
+constexpr uint32_t kRebindOnSetPosition = 1u << 5;
 
 MockDomain g_domain{1};
 MockImage g_coreImage{"UnityEngine.CoreModule.dll"};
@@ -117,6 +118,13 @@ void Icall_SetPosition(void* s, const MockVec3* v) {
         if (t->managedSelf) t->managedSelf->cachedPtr = nullptr;
         return;
     }
+    if (g_flags & kRebindOnSetPosition) {
+        if (t->managedSelf) {
+            g_replacementNative.managedSelf = t->managedSelf;
+            t->managedSelf->cachedPtr = &g_replacementNative;
+        }
+        return;
+    }
     if (g_flags & kRejectRestoreWrite) return;
     t->worldPos = *v;
 }
@@ -147,6 +155,13 @@ void Icall_SetLocalPosition(void* s, const MockVec3* v) {
     if (!t || !v) return;
     if (g_flags & kDestroyOnSetPosition) {
         if (t->managedSelf) t->managedSelf->cachedPtr = nullptr;
+        return;
+    }
+    if (g_flags & kRebindOnSetPosition) {
+        if (t->managedSelf) {
+            g_replacementNative.managedSelf = t->managedSelf;
+            t->managedSelf->cachedPtr = &g_replacementNative;
+        }
         return;
     }
     if (g_flags & kRejectRestoreWrite) return;
