@@ -13,6 +13,10 @@ if (args.FirstOrDefault() == "child")
     File.WriteAllText(Path.Combine(directory, "child-environment.txt"), (Environment.GetEnvironmentVariable("SteamAppId") ?? "") + "\n" + (Environment.GetEnvironmentVariable("SteamGameId") ?? ""));
     if (mode == "snapshot")
         File.WriteAllText(Path.Combine(directory, "snapshot-request.txt"), Environment.GetEnvironmentVariable("UGEVR_SNAPSHOT_CAMERA") ?? "");
+    if (mode == "profile")
+        File.WriteAllText(Path.Combine(directory, "child-quick-profile.txt"),
+            (Environment.GetEnvironmentVariable("UGEVR_QUICK_PROFILE") ?? "") + "|" +
+            (Environment.GetEnvironmentVariable("UGEVR_FIREWATCH_QUICK_SETTINGS") ?? ""));
     var handoff = mode == "provider-fixture";
     if (handoff) ProviderChecks.RecordPlayer(directory, run);
     var limit = DateTime.UtcNow.AddSeconds(handoff ? 15 : mode == "natural" ? 3 : 90);
@@ -160,14 +164,34 @@ async Task CheckDesktopSession()
 }
 async Task CheckQuickProfile()
 {
-    string[] profile = ["--storage-root", Path.Combine(root, "quick-profile"), "--game-id", "steam:304"];
+    string[] profile = ["--storage-root", Path.Combine(root, "quick-profile"), "--game-id", "steam:383870"];
     Task<(int Code, string Output)> Save(string key, string value, string revision) =>
         Cli(["profile", "save", ..profile, "--scope", "personal", "--setting", key, "--value", value,
             "--expected-revision", revision]);
     Require((await Save("Tracking.RetainGamePitchAndRoll", "false", "0")).Code == 0 &&
         (await Save("Tracking.CameraPreset1", "25,0,0", "1")).Code == 0, "prepare Quick Settings profile and loaded slot");
-    var launched = await Launch("profile", [..profile, "--wait-for-render", "true", "--render-scale", "auto"]);
+    foreach (var key in new[] { "Input.EnableFirewatchQuickSettings", "Input.RewiredDiagnosticProfile" })
+        Require((await Save(key, "true", "2")).Code != 0, "stored profile refuses non-profile input key " + key);
+    var withoutPreset = await Launch("profile", [..profile, "--firewatch-quick-settings", "true"]);
+    Require(withoutPreset.Code == 2 && !Directory.Exists(withoutPreset.Directory),
+        "Firewatch profile ID alone grants no input or menu consent");
+    var wrongBuild = await Launch("profile", [..profile, "--firewatch-quick-settings", "true",
+        "--game-preset", "firewatch-v1", "--steam-app-id", "383870"]);
+    Require(wrongBuild.Code == 2 && !Directory.Exists(wrongBuild.Directory),
+        "Firewatch opt-in keeps exact target validation before player start");
+
+    const string firewatchFlag = "UGEVR_FIREWATCH_QUICK_SETTINGS";
+    var inherited = Environment.GetEnvironmentVariable(firewatchFlag);
+    (string Directory, int Code, string Output) launched;
+    try
+    {
+        Environment.SetEnvironmentVariable(firewatchFlag, "1");
+        launched = await Launch("profile", [..profile, "--wait-for-render", "true", "--render-scale", "auto"]);
+    }
+    finally { Environment.SetEnvironmentVariable(firewatchFlag, inherited); }
     Require(launched.Code == 0, "launch Quick Settings synthetic child: " + launched.Code);
+    Require(File.ReadAllText(Path.Combine(launched.Directory, "child-quick-profile.txt")) == "1|",
+        "stored Firewatch profile admits Quick Profile without overlay but scrubs inherited Firewatch opt-in");
     var run = JsonSerializer.Deserialize<string>(launched.Output.Split('\n')
         .Single(line => line.StartsWith("run_id: ", StringComparison.Ordinal))["run_id: ".Length..]);
     async Task<string[]> Request(string action, string digest)

@@ -739,9 +739,10 @@ public partial class Injector : BaseUnityPlugin
             string gameName=session.Available?Environment.GetEnvironmentVariable(GamePreset.EnvironmentKey):null;
             GamePreset game=String.IsNullOrEmpty(gameName)?null:GamePreset.Parse(gameName);
             var compatibility=game==null?null:new GameCompatibility(game);
-            if(game!=null && game.Firewatch && session.QuickProfiles!=null &&
-                Config.Bind("Input","EnableFirewatchQuickSettings",false,
-                    "Allow the owned Firewatch VR input route to open Quick Settings with right stick click and select with right trigger.").Value)
+            if(GamePreset.AllowsFirewatchQuickSettings(game,session.QuickProfiles!=null) &&
+                (Environment.GetEnvironmentVariable(GamePreset.FirewatchQuickSettingsEnvironmentKey)=="1" ||
+                 Config.Bind("Input","EnableFirewatchQuickSettings",false,
+                    "Allow the owned Firewatch VR input route to open Quick Settings with right stick click and select with right trigger.").Value))
             {
                 firewatchPanelReservation=ReserveFirewatchPanelInput;
                 ReleaseProductionPanelInput=ReleaseFirewatchPanelInput;
