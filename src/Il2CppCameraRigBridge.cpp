@@ -348,8 +348,9 @@ Il2CppRigStatus Il2CppCameraRigBridge::Initialize(
     return Il2CppRigStatus::Ok;
 }
 
-Il2CppRigStatus Il2CppCameraRigBridge::ValidateTransform(
+Il2CppRigStatus Il2CppCameraRigBridge::ValidateLiveNativePtr(
     Il2CppObject* transformObject,
+    void* expectedNativePtr,
     void** outNativePtr) noexcept {
     *outNativePtr = nullptr;
     if (!transformObject) return Il2CppRigStatus::InvalidArgument;
@@ -370,13 +371,32 @@ Il2CppRigStatus Il2CppCameraRigBridge::ValidateTransform(
     if (cachedSt != Il2CppRuntimeStatus::Ok) {
         return Il2CppRigStatus::InvalidArgument;
     }
+    if (expectedNativePtr != nullptr && nativePtr != expectedNativePtr) {
+        return Il2CppRigStatus::DestroyedObject;
+    }
+
+    *outNativePtr = nativePtr;
+    return Il2CppRigStatus::Ok;
+}
+
+Il2CppRigStatus Il2CppCameraRigBridge::ValidateTransform(
+    Il2CppObject* transformObject,
+    void** outNativePtr) noexcept {
+    void* nativePtr = nullptr;
+    const Il2CppRigStatus liveSt = ValidateLiveNativePtr(transformObject, nullptr, &nativePtr);
+    if (liveSt != Il2CppRigStatus::Ok) {
+        *outNativePtr = nullptr;
+        return liveSt;
+    }
 
     bool isTransform = false;
     if (!SehCheckTransformSubclass(api_->Exports(), transformObject, transformClass_, &isTransform)) {
         ++diagnostics_.readFaults;
+        *outNativePtr = nullptr;
         return Il2CppRigStatus::ReadFault;
     }
     if (!isTransform) {
+        *outNativePtr = nullptr;
         return Il2CppRigStatus::InvalidObjectType;
     }
 
@@ -395,7 +415,8 @@ int32_t Il2CppCameraRigBridge::FindTrackedIndex(
     void* nativePtr,
     int32_t* outFreeIdx) const noexcept {
     int32_t freeIdx = -1;
-    for (size_t i = 0u; i < kMaxTrackedMounts; ++i) {
+    const size_t limit = trackedHighWater_ < kMaxTrackedMounts ? trackedHighWater_ : kMaxTrackedMounts;
+    for (size_t i = 0u; i < limit; ++i) {
         if (tracked_[i].occupied) {
             if ((nativePtr && tracked_[i].nativePtr == nativePtr) ||
                 (managedObj && tracked_[i].managedObject == managedObj)) {
@@ -404,6 +425,9 @@ int32_t Il2CppCameraRigBridge::FindTrackedIndex(
         } else if (freeIdx < 0) {
             freeIdx = static_cast<int32_t>(i);
         }
+    }
+    if (freeIdx < 0 && limit < kMaxTrackedMounts) {
+        freeIdx = static_cast<int32_t>(limit);
     }
     if (outFreeIdx) *outFreeIdx = freeIdx;
     return -1;
@@ -433,9 +457,10 @@ Il2CppRigStatus Il2CppCameraRigBridge::ReadPoseInSpace(
         return Il2CppRigStatus::ReadFault;
     }
 
-    // Revalidate transform liveness before reading rotation in case an icall hook mutated it.
+    // Revalidate transform liveness and native identity before reading rotation in case an icall hook mutated or rebound it.
+    // CLR class is immutable for an object's lifetime, so only m_CachedPtr liveness + identity needs rechecking.
     void* nativePtr2 = nullptr;
-    const Il2CppRigStatus valSt2 = ValidateTransform(transformObject, &nativePtr2);
+    const Il2CppRigStatus valSt2 = ValidateLiveNativePtr(transformObject, nativePtr, &nativePtr2);
     if (valSt2 != Il2CppRigStatus::Ok) return valSt2;
 
     Il2CppRigQuat rot{};
@@ -513,7 +538,7 @@ Il2CppRigStatus Il2CppCameraRigBridge::WritePoseInSpace(
             return Il2CppRigStatus::ReadFault;
         }
         void* checkPtr = nullptr;
-        const Il2CppRigStatus checkSt = ValidateTransform(transformObject, &checkPtr);
+        const Il2CppRigStatus checkSt = ValidateLiveNativePtr(transformObject, nativePtr, &checkPtr);
         if (checkSt != Il2CppRigStatus::Ok) return checkSt;
         if (!SehGetQuat(getRot, CallTarget(transformObject, checkPtr), &priorPose.rotation)) {
             ++diagnostics_.readFaults;
@@ -557,9 +582,9 @@ Il2CppRigStatus Il2CppCameraRigBridge::WritePoseInSpace(
         }
     };
 
-    // Revalidate before set_position.
+    // Revalidate liveness and identity before set_position.
     void* posNativePtr = nullptr;
-    const Il2CppRigStatus posValSt = ValidateTransform(transformObject, &posNativePtr);
+    const Il2CppRigStatus posValSt = ValidateLiveNativePtr(transformObject, nativePtr, &posNativePtr);
     if (posValSt != Il2CppRigStatus::Ok) {
         rollbackNewSlot();
         return posValSt;
@@ -570,9 +595,9 @@ Il2CppRigStatus Il2CppCameraRigBridge::WritePoseInSpace(
         return Il2CppRigStatus::ReadFault;
     }
 
-    // Revalidate before set_rotation; if destroyed or faulted, roll back position if still alive.
+    // Revalidate liveness and identity before set_rotation; if destroyed/rebound or faulted, roll back position only if original is still alive.
     void* rotNativePtr = nullptr;
-    const Il2CppRigStatus rotValSt = ValidateTransform(transformObject, &rotNativePtr);
+    const Il2CppRigStatus rotValSt = ValidateLiveNativePtr(transformObject, nativePtr, &rotNativePtr);
     if (rotValSt != Il2CppRigStatus::Ok) {
         if (rotValSt == Il2CppRigStatus::DestroyedObject) {
             FreeEntryGcHandle(tracked_[static_cast<size_t>(idx)]);
@@ -585,7 +610,7 @@ Il2CppRigStatus Il2CppCameraRigBridge::WritePoseInSpace(
     if (!SehSetQuat(setRot, CallTarget(transformObject, rotNativePtr), &pose.rotation)) {
         ++diagnostics_.readFaults;
         void* rbPtr = nullptr;
-        const Il2CppRigStatus rbValSt = ValidateTransform(transformObject, &rbPtr);
+        const Il2CppRigStatus rbValSt = ValidateLiveNativePtr(transformObject, nativePtr, &rbPtr);
         const bool rolledBackOrDestroyed =
             (rbValSt == Il2CppRigStatus::DestroyedObject) ||
             (rbValSt == Il2CppRigStatus::Ok &&

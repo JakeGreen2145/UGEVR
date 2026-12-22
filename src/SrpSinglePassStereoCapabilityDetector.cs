@@ -190,6 +190,9 @@ namespace Ugevr
             public bool UsesColorBufferFormat;
         }
 
+        static readonly Func<object> DefaultPipelineAssetProvider =
+            () => GraphicsSettings.currentRenderPipeline;
+
         readonly SrpSinglePassStereoProbeConfig config;
         readonly Func<object> getActivePipelineAsset;
         readonly Func<bool> getEnvironmentSinglePassSupport;
@@ -217,7 +220,7 @@ namespace Ugevr
             if (!config.Enabled) return null;
             return new SrpSinglePassStereoCapabilityDetector(
                 config,
-                () => GraphicsSettings.currentRenderPipeline,
+                DefaultPipelineAssetProvider,
                 getEnvironmentSinglePassSupport ?? DefaultEnvironmentSinglePassSupport);
         }
 
@@ -227,7 +230,7 @@ namespace Ugevr
             Func<bool> getEnvironmentSinglePassSupport = null)
         {
             this.config = config;
-            this.getActivePipelineAsset = getActivePipelineAsset ?? (() => GraphicsSettings.currentRenderPipeline);
+            this.getActivePipelineAsset = getActivePipelineAsset ?? DefaultPipelineAssetProvider;
             this.getEnvironmentSinglePassSupport = getEnvironmentSinglePassSupport ?? DefaultEnvironmentSinglePassSupport;
         }
 
