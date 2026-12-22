@@ -297,8 +297,140 @@ static class D3D12FoveatedVrsBridgeChecks
             "Missing DLL fails closed cleanly");
         fake.ThrowMissingDll = false;
 
-        // 7. Real build/UgevrD3D12FoveatedVrs.dll 9/9 export-resolution verification.
+        // 7. RuntimeHost lifecycle, prerequisite refusals, 0 B steady-state, UINT64_MAX refusal, and retryable shutdown.
+        RunRuntimeHostChecks(assert);
+
+        // 8. Real build/UgevrD3D12FoveatedVrs.dll 9/9 export-resolution verification.
         VerifyRealVrsDllExports(assert);
+    }
+
+    private static void RunRuntimeHostChecks(Action<bool, string> assert)
+    {
+        var fake = new FakeVrsTransport();
+        var infos = new System.Collections.Generic.List<string>();
+        var warnings = new System.Collections.Generic.List<string>();
+        Action<string> logInfo = msg => infos.Add(msg);
+        Action<string> logWarning = msg => warnings.Add(msg);
+
+        var validPrereqs = new D3D12FoveatedVrsPrerequisites
+        {
+            D3D12Device = new IntPtr(0x1111),
+            Preset = 2u, // Balanced
+            EyeGazeExtensionAdvertised = true,
+            EyeGazeSystemSupported = true,
+            EyeGazeActive = true,
+        };
+
+        // 1. Disabled TryStart allocates 0 B and makes zero native calls.
+        long disabledBefore = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 200; i++)
+        {
+            if (D3D12FoveatedVrsRuntimeHost.TryStart(false, validPrereqs, fake, logInfo, logWarning) != null)
+                throw new Exception("Disabled VRS RuntimeHost must return null");
+        }
+        long disabledAlloc = GC.GetTotalAllocatedBytes(true) - disabledBefore;
+        assert(disabledAlloc == 0L,
+            "Disabled D3D12FoveatedVrsRuntimeHost.TryStart allocates 0 B (got " + disabledAlloc + ")");
+        assert(fake.VersionCalls == 0 && fake.InitCalls == 0 && infos.Count == 0 && warnings.Count == 0,
+            "Disabled VRS RuntimeHost performs zero P/Invokes and emits no logs");
+
+        // 2. Explicit prerequisite refusals (invalid preset, missing device, missing DLL).
+        var badPreset = validPrereqs;
+        badPreset.Preset = 0u;
+        assert(D3D12FoveatedVrsRuntimeHost.TryStart(true, badPreset, fake, logInfo, logWarning) == null &&
+            warnings[warnings.Count - 1].Contains("reason=invalid_preset"),
+            "VRS RuntimeHost refuses Preset=0");
+
+        var noDevice = validPrereqs;
+        noDevice.D3D12Device = IntPtr.Zero;
+        assert(D3D12FoveatedVrsRuntimeHost.TryStart(true, noDevice, fake, logInfo, logWarning) == null &&
+            warnings[warnings.Count - 1].Contains("reason=missing_d3d12_device"),
+            "VRS RuntimeHost refuses null D3D12 device");
+        assert(fake.InitCalls == 0, "Prerequisite refusals make zero native Init calls");
+
+        fake.ThrowMissingDll = true;
+        assert(D3D12FoveatedVrsRuntimeHost.TryStart(true, validPrereqs, fake, logInfo, logWarning) == null &&
+            warnings[warnings.Count - 1].Contains("reason=bridge_unavailable"),
+            "Missing DLL fails closed with bridge_unavailable diagnostic");
+        fake.ThrowMissingDll = false;
+
+        // 3. Active host: 0 B steady-state PrepareEye/BindEye/TryNotifyCompletedFence/Tick.
+        var host = D3D12FoveatedVrsRuntimeHost.TryStart(true, validPrereqs, fake, logInfo, logWarning);
+        assert(host != null && host.Active && !host.Draining && !host.Stopped,
+            "Valid VRS RuntimeHost starts cleanly");
+        assert(infos[infos.Count - 1].Contains("D3D12_VRS_ENABLED"),
+            "Startup logs D3D12_VRS_ENABLED");
+
+        var prep = new D3D12VrsPrepareEyeInput
+        {
+            EyeIndex = 0u,
+            RenderWidth = 256u,
+            RenderHeight = 256u,
+            UploadCompletionFenceValue = 10UL,
+        };
+        ulong remaining;
+        assert(host.PrepareEye(new IntPtr(0x2222), ref prep), "Host PrepareEye succeeds");
+        assert(host.BindEye(new IntPtr(0x3333), 0u, 2u, 15UL), "Host BindEye succeeds");
+        assert(host.TryNotifyCompletedFence(15UL, out remaining) && host.LastCompletedFence == 15UL,
+            "Host TryNotifyCompletedFence tracks monotonic completed fence");
+        assert(host.Tick(), "Host Tick succeeds");
+
+        long steadyBefore = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < 500; i++)
+        {
+            if (!host.PrepareEye(new IntPtr(0x2222), ref prep)) throw new Exception("Steady host PrepareEye failed");
+            if (!host.BindEye(new IntPtr(0x3333), 0u, 2u, 15UL)) throw new Exception("Steady host BindEye failed");
+            if (!host.TryNotifyCompletedFence(15UL, out remaining)) throw new Exception("Steady host Notify failed");
+            if (!host.Tick()) throw new Exception("Steady host Tick failed");
+        }
+        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
+        assert(steadyAlloc == 0L,
+            "D3D12FoveatedVrsRuntimeHost steady-state Prepare/Bind/Notify/Tick allocates 0 B (got " + steadyAlloc + ")");
+
+        // 4. UINT64_MAX refusal + failed-drain retry + clean teardown.
+        int shutdownCallsBeforeMax = fake.ShutdownCalls;
+        assert(!host.TryNotifyCompletedFence(ulong.MaxValue, out remaining),
+            "Host TryNotifyCompletedFence rejects ulong.MaxValue");
+        assert(!host.TryShutdown(ulong.MaxValue, "device_removed") &&
+            host.Draining && !host.Stopped && fake.ShutdownCalls == shutdownCallsBeforeMax,
+            "Host TryShutdown rejects ulong.MaxValue without calling native and latches Draining");
+
+        fake.InFlight = 1UL;
+        fake.ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusInFlightWork;
+        assert(!host.TryShutdown("openxr_stop") && host.Draining && !host.Stopped,
+            "Incomplete VRS drain latches Draining");
+        assert(!host.PrepareEye(new IntPtr(0x2222), ref prep), "PrepareEye blocked while Draining");
+
+        fake.ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusOk;
+        assert(host.TryShutdown(20UL, "openxr_stop_retry") && !host.Draining && host.Stopped && !fake.Active,
+            "Retry VRS TryShutdown succeeds and clears Draining");
+        assert(host.TryShutdown("idempotent"), "Subsequent TryShutdown is an idempotent no-op");
+
+        // 5. Startup post-init cleanup failure regression:
+        //    Initialize succeeds -> diagnostics fail -> cleanup Shutdown fails ->
+        //    TryStart returns a quiesced Draining host so ownership is never stranded,
+        //    and a subsequent TryShutdown retry releases ownership cleanly!
+        fake.ThrowMissingDiagnosticsExport = true;
+        fake.ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusInFlightWork;
+        var stranded = D3D12FoveatedVrsRuntimeHost.TryStart(true, validPrereqs, fake, logInfo, logWarning);
+        assert(stranded != null && !stranded.Active && stranded.Draining && !stranded.Stopped,
+            "Failed post-init cleanup returns a quiesced Draining host instead of stranding ownership");
+        assert(!stranded.Tick() && !stranded.PrepareEye(new IntPtr(0x2222), ref prep),
+            "Quiesced Draining host refuses Tick and PrepareEye");
+
+        fake.ThrowMissingDiagnosticsExport = false;
+        assert(D3D12FoveatedVrsRuntimeHost.TryStart(true, validPrereqs, fake, logInfo, logWarning) == null,
+            "Second TryStart is refused while quiesced Draining host still owns native state");
+
+        fake.ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusOk;
+        assert(stranded.TryShutdown(0UL, "startup_cleanup_retry") && !stranded.Draining && stranded.Stopped,
+            "Retry TryShutdown on quiesced Draining host succeeds and releases native ownership");
+
+        var recovered = D3D12FoveatedVrsRuntimeHost.TryStart(true, validPrereqs, fake, logInfo, logWarning);
+        assert(recovered != null && recovered.Active && !recovered.Draining,
+            "New TryStart succeeds cleanly once quiesced Draining host releases ownership");
+        assert(recovered.TryShutdown(0UL, "recovered_cleanup") && recovered.Stopped,
+            "Recovered host shuts down cleanly");
     }
 
     private static void VerifyRealVrsDllExports(Action<bool, string> assert)
