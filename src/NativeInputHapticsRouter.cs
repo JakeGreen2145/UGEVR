@@ -133,15 +133,19 @@ namespace Ugevr
         }
 
         // Switches routing profile and synchronizes 6DOF ownership flags on the bridge.
-        // Switching to Disabled stops any active haptics and clears 6DOF ownership.
+        // Switching to Disabled updates native routing & 6DOF ownership even if Stop() throws.
         public bool ApplyProfileSwitch(NativeInputCoordinatorBridge bridge, NativeInputRoutingProfile profile)
         {
             if (profile == NativeInputRoutingProfile.Disabled)
             {
-                Stop();
                 currentPreset = NativeInputSixDofPreset.None;
                 uiPointerActive = false;
                 effectiveSixDofFlags = NativeInputSixDofFlags.None;
+                bool disabledOk = bridge != null && bridge.Available &&
+                    bridge.SetRoutingProfile(NativeInputRoutingProfile.Disabled) &&
+                    bridge.SetSixDofOwnership(NativeInputSixDofFlags.None);
+                Stop();
+                return disabledOk;
             }
 
             if (bridge == null || !bridge.Available) return false;
@@ -220,11 +224,11 @@ namespace Ugevr
             lastHapticsActive = false;
             if (!sinkStopped)
             {
-                sinkStopped = true;
                 if (sink != null)
                 {
                     sink.StopAll();
                 }
+                sinkStopped = true;
             }
         }
 

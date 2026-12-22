@@ -10,6 +10,7 @@ static class NativeInputHapticsRouterChecks
         public float LastLeftAmp;
         public float LastRightAmp;
         public int StopCalls;
+        public bool ThrowOnNextStop;
 
         public void EmitPulse(bool rightHand, float amplitude, float durationSeconds, float frequencyHz)
         {
@@ -28,6 +29,11 @@ static class NativeInputHapticsRouterChecks
         public void StopAll()
         {
             StopCalls++;
+            if (ThrowOnNextStop)
+            {
+                ThrowOnNextStop = false;
+                throw new InvalidOperationException("transient_haptics_stop_error");
+            }
         }
     }
 
@@ -179,5 +185,38 @@ static class NativeInputHapticsRouterChecks
             router.EffectiveSixDofFlags == NativeInputSixDofFlags.None &&
             sink.StopCalls == stopsBeforeDisable + 1,
             "Switching profile to Disabled stops haptics and clears 6DOF ownership");
+
+        // 6. Failed StopAll() regression: if StopAll() throws during ApplyProfileSwitch(Disabled),
+        //    native profile disable STILL runs AND sinkStopped stays false so the next focus-loss
+        //    poll retries StopAll() and succeeds!
+        router.SetSixDofPreset(NativeInputSixDofPreset.RightHandWeapon);
+        assert(router.ApplyProfileSwitch(bridge, NativeInputRoutingProfile.HybridAll),
+            "Re-enable HybridAll before throwing-stop regression");
+        transport.Sequence = 902UL;
+        transport.LeftAmp = 0.7f;
+        assert(router.PollAndDispatch(bridge, true), "Pulse active before throwing StopAll");
+
+        sink.ThrowOnNextStop = true;
+        int stopsBeforeThrow = sink.StopCalls;
+        bool threwOnDisable = false;
+        try
+        {
+            router.ApplyProfileSwitch(bridge, NativeInputRoutingProfile.Disabled);
+        }
+        catch (InvalidOperationException)
+        {
+            threwOnDisable = true;
+        }
+        assert(threwOnDisable &&
+            transport.Profile == (uint)NativeInputRoutingProfile.Disabled &&
+            transport.SixDofFlags == 0u &&
+            sink.StopCalls == stopsBeforeThrow + 1,
+            "ApplyProfileSwitch(Disabled) still disables native routing even when StopAll throws");
+
+        // Because sinkStopped remained false after the throw, the next focus-loss poll retries StopAll and succeeds!
+        assert(!router.PollAndDispatch(bridge, false) && sink.StopCalls == stopsBeforeThrow + 2,
+            "Subsequent focus-loss poll retries StopAll after prior throw and succeeds");
+        assert(!router.PollAndDispatch(bridge, false) && sink.StopCalls == stopsBeforeThrow + 2,
+            "Once retry StopAll succeeds, subsequent focus-loss polls do not spam StopAll");
     }
 }
