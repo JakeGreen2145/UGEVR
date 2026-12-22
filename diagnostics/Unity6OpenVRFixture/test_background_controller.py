@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from io import BytesIO
+from types import SimpleNamespace
 
 from diagnostics.Unity6OpenVRFixture.background_controller import BackgroundController, broker_settings, without_broker_nonce
 from diagnostics.Unity6OpenVRFixture.verify_association import OBSERVER_REPLY
@@ -13,6 +14,51 @@ from diagnostics.UnityIl2CppOpenVr.single_scene import drain_player_job
 
 
 class BackgroundProtocol(unittest.TestCase):
+    def test_closed_reply_pipe_preserves_exit_after_delayed_process_signal(self):
+        class Win:
+            signaled = False
+            closed = False
+
+            def WaitForSingleObject(self, handle, timeout):
+                if handle != 7 or timeout not in (0, 15000):
+                    raise AssertionError("expected bounded wait on the original worker")
+                return 0 if self.signaled else 258
+
+            def GetExitCodeProcess(self, handle, code):
+                if handle != 7 or not self.signaled:
+                    raise AssertionError("exit was queried before the original worker signaled")
+                code._obj.value = 11
+                return True
+
+            def CloseHandle(self, handle):
+                if handle != 7:
+                    raise AssertionError("unexpected handle")
+                self.closed = True
+
+        with tempfile.TemporaryDirectory() as scratch:
+            output = Path(scratch)
+            win = Win()
+            controller = BackgroundController(win, output, {}, "a" * 64)
+            controller.child = 7
+            controller.phase = "present"
+            controller.processes = {"observer": dict(pid=124, processCreated=457)}
+            controller.kernel = SimpleNamespace(PeekNamedPipe=lambda *_: False)
+            controller.receive = SimpleNamespace(fileno=lambda: 9)
+            controller.get_osfhandle = lambda fd: fd
+            with self.assertRaisesRegex(ValueError, "^Background reply pipe closed$"):
+                controller._reply()
+            controller.cancel()
+            controller.collect_pipe_failure(15000)
+            self.assertFalse((output / "background-refusal.json").exists())
+            self.assertFalse(win.closed)
+
+            win.signaled = True
+            controller.close()
+            record = json.loads((output / "background-refusal.json").read_bytes())
+            self.assertEqual(record, dict(pid=124, processCreated=457, phase="present", frame=65,
+                                          exitCode=11, reason="poll-refused", failure="Background reply pipe closed"))
+            self.assertTrue(win.closed)
+
     def test_scored_worker_exit_retains_original_status_and_phase(self):
         class Win:
             @staticmethod

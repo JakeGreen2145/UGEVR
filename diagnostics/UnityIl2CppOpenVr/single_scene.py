@@ -468,6 +468,7 @@ def run_player(original, runtime_handles, runtime_job, runtime, player, expected
     except BaseException as error:
         if observer is not None:
             observer.cancel()
+            observer.collect_pipe_failure(PLAYER_DRAIN * 1000)
         try:
             scope = win.accounting(job)
             if scope["active"] == 0 and scope["pids"] == []:
