@@ -146,10 +146,13 @@ namespace Ugevr
             getVolumeLayer = BindVolumeLayerGetter(postProcessVolumeType);
 
             // Strictly non-cloning profile reads only; never bind Unity's cloning `.profile` getter.
-            getSharedProfile = BindObjectMember(postProcessVolumeType, "sharedProfile", false);
+            // Prefer existing runtime profile (`m_InternalProfile` / `profileRef`) before falling
+            // back to `sharedProfile` so PPv2 volumes with an instantiated runtime profile are
+            // neutralized on the active runtime profile without mutating the shared asset.
             getProfileRef =
-                BindObjectMember(postProcessVolumeType, "profileRef", true) ??
-                BindObjectMember(postProcessVolumeType, "m_InternalProfile", true);
+                BindObjectMember(postProcessVolumeType, "m_InternalProfile", true) ??
+                BindObjectMember(postProcessVolumeType, "profileRef", true);
+            getSharedProfile = BindObjectMember(postProcessVolumeType, "sharedProfile", false);
         }
 
         // Zero-allocation check used per-frame by SrpCoordinatorRuntimeHost to detect
@@ -207,9 +210,11 @@ namespace Ugevr
 
                     ++volumesInspected;
                     // Strictly non-cloning profile read; never invoke `.profile`.
-                    object profile = getSharedProfile != null ? getSharedProfile(volume) : null;
-                    if (profile == null && getProfileRef != null)
-                        profile = getProfileRef(volume);
+                    // Prefer an existing runtime profile (`m_InternalProfile` / `profileRef`)
+                    // over `sharedProfile` so we neutralize the profile PPv2 actually renders.
+                    object profile = getProfileRef != null ? getProfileRef(volume) : null;
+                    if (profile == null && getSharedProfile != null)
+                        profile = getSharedProfile(volume);
                     if (profile == null || !seenProfiles.Add(profile))
                         continue;
 

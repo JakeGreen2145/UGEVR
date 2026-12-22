@@ -93,7 +93,11 @@ static class SrpLegacyPostProcessChecks
         public bool isActiveAndEnabled = true;
         public int layer;
         public MockPostProcessProfile sharedProfile;
+        internal MockPostProcessProfile m_InternalProfile;
         public int ProfileCloneCalls;
+
+        // Unity's non-cloning internal property mirrors PostProcessVolume.profileRef.
+        internal MockPostProcessProfile profileRef => m_InternalProfile != null ? m_InternalProfile : sharedProfile;
 
         // Unity's cloning `.profile` getter — scanner must NEVER invoke this.
         public MockPostProcessProfile profile
@@ -404,6 +408,53 @@ static class SrpLegacyPostProcessChecks
                         "Previously suppressed PPv2 MotionBlur rolled back to true on mid-scope fault");
                     check(!string.IsNullOrEmpty(faultMsg), "Fail-closed warning logged on PPv2 fault");
                 }
+            }
+
+            // 7. Regression: when BOTH sharedProfile and an existing runtime profile (m_InternalProfile)
+            //    are present on a PostProcessVolume, prefer the runtime profile without touching
+            //    sharedProfile or invoking the cloning `.profile` getter.
+            var sharedMb = new MotionBlur(true);
+            sharedMb.enabled.ThrowOnDisable = true; // Proves sharedProfile is NEVER mutated!
+            var sharedProfile = new MockPostProcessProfile();
+            sharedProfile.settings.Add(sharedMb);
+
+            var runtimeMb = new MotionBlur(true);
+            var runtimeProfile = new MockPostProcessProfile();
+            runtimeProfile.settings.Add(runtimeMb);
+
+            var dualProfileVol = new MockPostProcessVolume
+            {
+                isActiveAndEnabled = true,
+                layer = 8,
+                sharedProfile = sharedProfile,
+                m_InternalProfile = runtimeProfile
+            };
+
+            var dualScanner = new SrpLegacyPostProcessScanner(
+                typeof(MockPostProcessLayer),
+                typeof(MockPostProcessVolume),
+                c => ReferenceEquals(c, mainCam) ? (object)mainLayer : null,
+                _ => new object[] { dualProfileVol });
+
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
+                cfg, targets, null, null, null, null, null, 120, null, dualScanner))
+            {
+                using (var p = host.BeginPair(1, mainCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var l = host.BeginEye(0, mainCam, 1, 80f, 4, 0UL, true, false))
+                {
+                    check(l.Active && !host.Faulted,
+                        "Volume with both runtime profile and sharedProfile neutralized without mutating sharedProfile");
+                    check(dualProfileVol.ProfileCloneCalls == 0,
+                        "Dual-profile volume never invoked cloning `.profile` getter");
+                    check(!runtimeMb.enabled.value && host.HasActiveLegacyPostProcessNeutralization,
+                        "Active runtime profile MotionBlur was suppressed");
+                    check(sharedMb.enabled.value,
+                        "sharedProfile asset MotionBlur remained completely untouched");
+                }
+                check(runtimeMb.enabled.value,
+                    "Active runtime profile MotionBlur restored cleanly on dispose");
+                check(sharedMb.enabled.value,
+                    "sharedProfile asset remained untouched after dispose");
             }
         }
         finally
