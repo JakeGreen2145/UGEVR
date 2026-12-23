@@ -107,7 +107,7 @@ EXPORT int ReadFixtureMirrorObservation(uint64_t ticket,uint32_t* values,uint32_
     return 1;
 }
 #endif
-static std::condition_variable poseCompletion;
+static std::condition_variable frameCompletion;
 static DWORD renderThread{};
 static EyeGpuTiming eyeTiming;
 
@@ -235,22 +235,29 @@ EXPORT void SetFrameState(uint64_t generation, uint64_t frame) {
     std::lock_guard<std::mutex> lock(stateMutex);
     requestedValid=generation && frame && generation>diag.completedDrainGeneration && generation>=diag.generation &&
         (generation!=diag.generation || frame>=diag.frame);
-    if(!requestedValid) { poseReady=false; Reject(BridgeStaleFrame); return; }
+    if(!requestedValid) { poseReady=false; Reject(BridgeStaleFrame); frameCompletion.notify_all(); return; }
     if(generation!=diag.generation || frame!=diag.frame) poseReady=false;
     diag.generation=generation; diag.frame=frame;
-    poseCompletion.notify_all();
+    frameCompletion.notify_all();
 }
 
 // Only acknowledge the callback. The caller still checks status, tracking
 // validity and the current texture revision before rendering/submitting.
-EXPORT int WaitForPoseCompletion(uint64_t generation,uint64_t frame,int timeoutMs) {
+static int WaitForFrameCallback(uint64_t generation,uint64_t frame,int timeoutMs,bool submit) {
     if(!generation || !frame || timeoutMs<0 || timeoutMs>15) return 0;
     const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeoutMs);
     std::unique_lock<std::mutex> lock(stateMutex);
     auto current=[&]{return requestedValid && diag.generation==generation && diag.frame==frame;};
-    auto completed=[&]{return diag.completedPoseGeneration==generation && diag.completedPoseFrame==frame;};
-    if(timeoutMs) poseCompletion.wait_until(lock,deadline,[&]{return !current() || completed();});
+    auto completed=[&]{return submit ? diag.completedSubmitGeneration==generation && diag.completedSubmitFrame==frame
+                                    : diag.completedPoseGeneration==generation && diag.completedPoseFrame==frame;};
+    if(timeoutMs) frameCompletion.wait_until(lock,deadline,[&]{return !current() || completed();});
     return current() && completed();
+}
+EXPORT int WaitForPoseCompletion(uint64_t generation,uint64_t frame,int timeoutMs) {
+    return WaitForFrameCallback(generation,frame,timeoutMs,false);
+}
+EXPORT int WaitForSubmitCompletion(uint64_t generation,uint64_t frame,int timeoutMs) {
+    return WaitForFrameCallback(generation,frame,timeoutMs,true);
 }
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
 EXPORT int ReadFixtureHandoff(uint64_t generation,uint64_t frame) {
@@ -669,7 +676,7 @@ static void __stdcall RenderEvent(int eventId) {
         for(auto*& texture:textures) { if(texture) texture->Release(); texture=nullptr; }
         ++diag.textureRevision; poseReady=false; requestedValid=false;
         diag.completedDrainGeneration=diag.generation; diag.status=BridgeDrained;
-        poseCompletion.notify_all();
+        frameCompletion.notify_all();
         { std::lock_guard<std::mutex> mirrorLock(mirrorMutex); mirrorPath.clear(); rightMirrorPath.clear(); }
         renderStage=30; return;
     }
@@ -678,9 +685,12 @@ static void __stdcall RenderEvent(int eventId) {
         ~Completion() {
             if(event==0) {
                 diag.completedPoseGeneration=generation; diag.completedPoseFrame=frame;
-                poseCompletion.notify_all();
+                frameCompletion.notify_all();
             }
-            if(event==1) { diag.completedSubmitGeneration=generation; diag.completedSubmitFrame=frame; }
+            if(event==1) {
+                diag.completedSubmitGeneration=generation; diag.completedSubmitFrame=frame;
+                frameCompletion.notify_all();
+            }
         }
     } completion{eventId,diag.generation,diag.frame};
     if(eventId==1) {
