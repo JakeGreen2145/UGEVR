@@ -33,6 +33,11 @@ static class DesktopFormsSmoke
                 var preferences = Path.Combine(root.FullName, "preferences");
                 Directory.CreateDirectory(preferences);
                 Environment.SetEnvironmentVariable("UGEVR_FRONTEND_HOME", preferences);
+                if (args is ["--cancelled-vr-only"])
+                {
+                    ExerciseCancelledVrRecovery(root.FullName);
+                    return;
+                }
                 if (args is ["--desktop-text-only"])
                 {
                     await ExerciseDesktopText(root.FullName, preferences);
@@ -54,6 +59,7 @@ static class DesktopFormsSmoke
                 ExerciseSelectedProfile(Path.Combine(root.FullName, "selected-profile"));
                 ExerciseFirewatchConsent(Path.Combine(root.FullName, "firewatch-consent"));
                 await ExerciseDesktopText(Path.Combine(root.FullName, "text-size"), preferences);
+                ExerciseCancelledVrRecovery(Path.Combine(root.FullName, "cancelled-vr"));
             }
             catch (Exception error) { failure = error; }
             finally { anchor.Close(); }
@@ -65,6 +71,39 @@ static class DesktopFormsSmoke
             ? "PASS desktop profile edit identity, switching, and saved-state explanations"
             : "PASS WinForms STA layout, keyboard launch and focus restoration, help, artwork and disposal");
         return 0;
+    }
+
+    static void ExerciseCancelledVrRecovery(string root)
+    {
+        using var form = new Frontend.DesktopLibrary(root,
+            (_, _, _) => throw new InvalidOperationException("VR recovery fixture must never launch."));
+        form.Show();
+        string directory = Path.Combine(root, "synthetic-session");
+        var view = new Dictionary<string, string> {
+            ["run_id"] = Guid.NewGuid().ToString("D"), ["executable"] = Path.Combine(root, "Synthetic.exe"),
+            ["process_id"] = "42", ["process_start_utc_ticks"] = "1",
+            ["state"] = "active", ["owned_process"] = "true", ["process_identity"] = "matched",
+            ["injector_status"] = "fresh", ["runtime_ready"] = "true", ["rendering_requested"] = "true",
+            ["last_command_revision"] = "4", ["acknowledged_revision"] = "3", ["cancelled_revision"] = "4"
+        };
+        foreach (var (key, replacement) in new[] {
+            ("cancelled_revision", ""), ("last_command_revision", "5"), ("acknowledged_revision", "4"),
+            ("injector_status", "stale"), ("process_identity", "creation_time_mismatch"), ("rendering_requested", "false")
+        })
+        {
+            string original = view[key];
+            view[key] = replacement;
+            form.PresentCancelledVrRecovery(directory, view);
+            Check(!Descendants(form).OfType<Button>().Any(button => button.Text == "Turn VR off to recover"),
+                "there is no recovery action for " + key + "=" + replacement);
+            view[key] = original;
+        }
+        form.PresentCancelledVrRecovery(directory, view);
+        var action = Descendants(form).OfType<Button>().Single(button => button.Text == "Turn VR off to recover");
+        Check(action.Visible && action.Enabled && action.TabStop &&
+              DesktopVrRecovery.TryGetCancelledRevision(view, out var exact) && exact == 4,
+            "exact cancelled command offers a keyboard-accessible recovery action");
+        Console.WriteLine("PASS desktop cancelled VR recovery eligibility and presentation");
     }
 
     static async Task ExerciseDesktopText(string root, string preferences)
