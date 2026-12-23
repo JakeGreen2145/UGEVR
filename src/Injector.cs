@@ -43,6 +43,7 @@ public partial class Injector : BaseUnityPlugin
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong ReadEyeGpuTiming(ulong generation,[Out] double[] ms,uint length);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int GetNativeFrameDiagnostics(out NativeFrameDiagnostics output, uint size);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int WaitForPoseCompletion(ulong generation,ulong frame,int timeoutMs);
+    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int WaitForSubmitCompletion(ulong generation,ulong frame,int timeoutMs);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong GetCompletedDrainGeneration();
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong BeginDeferredMirrorCapture(string left,string right,ulong generation,ulong frame);
 
@@ -75,7 +76,8 @@ public partial class Injector : BaseUnityPlugin
     readonly CameraFieldOfViewScope pairEyeFov=new CameraFieldOfViewScope();
     readonly EyeCaptureWriter captureWriter = new EyeCaptureWriter();
     bool earlyPose,mirrorQueued;
-    int poseCompletionWaitMs;
+    int poseCompletionWaitMs, frameCompletionWindowMs;
+    bool spentPoseWindow, spentSubmitWindow;
     RuntimePacing runtimePacing;
     int poseWaitAttempts,poseWaitHits;
     double poseWaitTotalMs;
@@ -916,6 +918,8 @@ public partial class Injector : BaseUnityPlugin
                 }
                 poseCompletionWaitMs=Config.Bind("Rendering","PoseCompletionWaitMs",0,
                     "Experimental end-of-frame pose callback wait in milliseconds (0-15). Can delay the game thread. Zero keeps asynchronous polling.").Value;
+                frameCompletionWindowMs=Config.Bind("Rendering","FrameCompletionWindowMs",0,
+                    "Experimental (0-8 ms). Share one end-of-frame wait budget across pending OpenVR submit and pose callbacks. Requires PoseCompletionWaitMs=0.").Value;
                 earlyPose=Config.Bind("Rendering","EarlyPose",false,"Request the next render-thread pose during Update or LateUpdate after an acknowledged submission. Experimental.").Value;
                 if(!profileTracking)
                 {
@@ -1100,6 +1104,15 @@ public partial class Injector : BaseUnityPlugin
             if (session.SpectatorMode != null)
                 SpectatorSettings.Decode(session.SpectatorMode, out profileEye, out profileOrientation);
             poseCompletionWaitMs=session.ApplyStartupPoseWait(poseCompletionWaitMs);
+            if(frameCompletionWindowMs<0 || frameCompletionWindowMs>8 ||
+               (frameCompletionWindowMs!=0 && poseCompletionWaitMs!=0))
+                throw new InvalidOperationException("FrameCompletionWindowMs requires 0-8 ms and PoseCompletionWaitMs=0 when enabled.");
+            if(frameCompletionWindowMs!=0)
+            {
+                // Resolve the additive bridge export before taking any frame ownership.
+                WaitForSubmitCompletion(0,0,0);
+                Logger.LogInfo("OPENVR_FRAME_COMPLETION_WINDOW ms="+frameCompletionWindowMs);
+            }
             if(requestPacing)
             {
                 runtimePacing=new RuntimePacing(poseCompletionWaitMs,
@@ -1773,17 +1786,35 @@ public partial class Injector : BaseUnityPlugin
             poseRequestFrame=Time.frameCount;
             GL.IssuePluginEvent(renderEvent,0);
             if(pairTiming.Start!=0) GL.IssuePluginEvent(timingEvent,8);
+            spentPoseWindow=false;
             phase=1; phaseStarted=Time.realtimeSinceStartup;
         }
+    }
+
+    int RemainingFrameCompletionMs(long started)
+    {
+        double elapsed=(Stopwatch.GetTimestamp()-started)*1000.0/Stopwatch.Frequency;
+        return Math.Max(0,(int)(frameCompletionWindowMs-elapsed));
     }
 
     void Tick()
     {
         if (draining || !active || !runtimeReady) return;
+        long windowStarted=frameCompletionWindowMs==0 ? 0 : Stopwatch.GetTimestamp();
+        if(phase==2 && windowStarted!=0 && !spentSubmitWindow && !mirrorQueued &&
+           WaitForSubmitCompletion(generation,frameId,0)==0)
+        {
+            int remaining=Math.Min(2,RemainingFrameCompletionMs(windowStarted));
+            if(remaining>0)
+            {
+                spentSubmitWindow=true;
+                WaitForSubmitCompletion(generation,frameId,remaining);
+            }
+        }
         if(phase!=1)
         {
             AdvanceToPoseRequest();
-            if(phase!=1 || poseCompletionWaitMs==0) return;
+            if(phase!=1 || (poseCompletionWaitMs==0 && windowStarted==0)) return;
         }
         bool poseAcknowledged;
         NativeFrameDiagnostics poseDiag = default(NativeFrameDiagnostics);
@@ -1792,6 +1823,22 @@ public partial class Injector : BaseUnityPlugin
         {
             havePoseDiag = GetNativeFrameDiagnostics(out poseDiag, NativeFrameDiagnosticsSize)!=0;
             poseAcknowledged = havePoseDiag && poseDiag.CompletedPoseGeneration==generation && poseDiag.CompletedPoseFrame==frameId;
+            if(!poseAcknowledged && windowStarted!=0 && !spentPoseWindow)
+            {
+                if(RemainingFrameCompletionMs(windowStarted)>0)
+                {
+                    spentPoseWindow=true;
+                    // Dispatch newly queued pose work. Completion remains tied to this
+                    // generation/frame and is still checked by the existing render path.
+                    GL.Flush();
+                    int remaining=RemainingFrameCompletionMs(windowStarted);
+                    if(WaitForPoseCompletion(generation,frameId,remaining)!=0)
+                    {
+                        havePoseDiag=GetNativeFrameDiagnostics(out poseDiag,NativeFrameDiagnosticsSize)!=0;
+                        poseAcknowledged=havePoseDiag && poseDiag.CompletedPoseGeneration==generation && poseDiag.CompletedPoseFrame==frameId;
+                    }
+                }
+            }
         }
         else
         {
@@ -2259,6 +2306,7 @@ public partial class Injector : BaseUnityPlugin
         if(measurePair) pairTiming.Submitted=Stopwatch.GetTimestamp();
         if(measurePair) GL.IssuePluginEvent(timingEvent,15);
         GL.IssuePluginEvent(renderEvent,1);
+        spentSubmitWindow=false;
         phase=2; mirrorQueued=false; phaseStarted=Time.realtimeSinceStartup; ++rendered;
         if(openVrVrsPolicyWiring!=null) openVrVrsPolicyWiring.CompleteStereoFrameWork();
         PresentDesktop(pairGeneration, pairFrame);
