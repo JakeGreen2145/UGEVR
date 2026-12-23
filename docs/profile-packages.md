@@ -161,3 +161,23 @@ and component inspection, import and selection. Only the declared canonical
 component paths can reach disclosure. Their extensions identify the declared
 kind and confer no trust. Refused archives leave the prior shared settings,
 personal settings and component selection records byte-for-byte intact.
+
+
+## Alternate shared settings
+
+An existing build-bound default shared profile can have saved settings-only
+alternates for the same game and executable fingerprint. Use the same
+`--game-id`, `--build-sha256`, and `--storage-root` throughout.
+
+1. Run `profile inspect-alternate --archive PATH` and review the package identity
+   and settings. Run `profile store-alternate --archive PATH --expected-plan SHA`
+   with the returned `plan_sha256` to save it.
+2. Run `profile inspect-shared-selection --profile-id ID` to review a saved
+   alternate. Confirm with `profile select-shared --profile-id ID --expected-plan SHA`.
+   Use `default` as the ID in both commands to return to the original profile.
+
+The controller remembers the selection per game. Normal resolution layers
+personal and session overrides over it. To use the newly selected profile in a
+running game, launch again. Ordinary shared import, export, and rollback still
+operate on the default package. Saved alternates accept settings-only packages
+and never participate in component selection or consent.

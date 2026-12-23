@@ -145,6 +145,8 @@ internal static partial class Program
             !view.ContainsKey("camera_offset") || !view.ContainsKey("render_scale"))
             throw new InvalidOperationException("Expected a fresh active session with no pending commands.");
         var profile = store.Resolve(overlay, view["executable_sha256"]);
+        if (view.GetValueOrDefault("shared_alternate") != profile.Metadata.GetValueOrDefault("shared_alternate"))
+            throw new InvalidOperationException("The saved shared profile selection changed. Launch again to use it.");
         var plan = new Dictionary<string,string>
         {
             ["schema_version"] = "1", ["run_id"] = view["run_id"], ["profile_binding"] = binding,
