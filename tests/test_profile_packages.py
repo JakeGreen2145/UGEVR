@@ -34,6 +34,79 @@ class Packages(unittest.TestCase):
     def package(self, action="import", **kwargs):
         return self.cli(action, "--archive", self.archive, "--build-sha256", self.build, **kwargs)
 
+    def test_reviewed_same_game_alternate_selection_persists_and_is_build_bound(self):
+        other_game = "steam:999"
+        other = self.root / "games" / hashlib.sha256(other_game.encode()).hexdigest() / "shared"
+        other.mkdir(parents=True)
+        (other / "profile.yaml").write_text((self.shared / "profile.yaml").read_text().replace(self.game, other_game))
+        (other / "config.txt").write_text("[Tracking]\nCameraSlot=3\n")
+        def other_state():
+            return self.cli("resolve", "--build-sha256", self.build, game=other_game)
+
+        original_other = other_state()
+        alternate_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        default = self.shared.rename(self.root / "original-shared")
+        self.archive = self.root / "alternate.zip"
+        self.shared_fixture(profile_id=alternate_id)
+        self.config.write_text("[Tracking]\nCameraSlot=2\nUnitsPerMeter=6\n")
+        self.package("export")
+        self.shared.rename(self.root / "authored-alternate")
+        default.rename(self.shared)
+        original_config = self.config.read_bytes()
+        original_personal = self.personal.read_bytes()
+        original_global = (self.root / "global/config.txt").read_bytes()
+
+        def resolve():
+            return self.cli("resolve", "--build-sha256", self.build)
+
+        def selection(action, profile_id, *extra, **kwargs):
+            return self.cli(action, "--build-sha256", self.build, "--profile-id", profile_id, *extra, **kwargs)
+
+        before = resolve()
+        self.package("import", success=False)
+        reviewed = self.package("inspect-alternate")
+        self.assertEqual(reviewed["current_target"], "default")
+        self.cli("store-alternate", "--archive", self.archive, "--build-sha256", self.build,
+                 "--expected-plan", "0" * 64, success=False)
+        self.cli("store-alternate", "--archive", self.archive, "--build-sha256", self.build,
+                 "--expected-plan", reviewed["plan_sha256"])
+        self.assertEqual(resolve(), before)
+        self.package("inspect-alternate", success=False)
+        for bad in ("../shared", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"):
+            selection("inspect-shared-selection", bad, success=False)
+
+        old_default_review = selection("inspect-shared-selection", "default")
+        change = selection("inspect-shared-selection", alternate_id)
+        selection("select-shared", alternate_id, "--expected-plan", change["plan_sha256"])
+        selected = resolve()
+        self.assertEqual((selected["shared_profile"], selected["Tracking_CameraSlot"]), (alternate_id, "2"))
+        self.assertNotEqual(selected["launch_profile_sha256"], before["launch_profile_sha256"])
+        self.assertEqual(selected["Tracking_UnitsPerMeter_source"], "personal")
+        self.assertEqual(selected["Rendering_RenderScale_source"], "global")
+        self.assertEqual(other_state(), original_other)
+        self.cli("resolve", "--build-sha256", "b" * 64, success=False)
+        selection("select-shared", "default", "--expected-plan", old_default_review["plan_sha256"], success=False)
+        self.assertEqual(resolve(), selected)
+        back = selection("inspect-shared-selection", "default")
+        selection("select-shared", "default", "--expected-plan", back["plan_sha256"])
+        self.assertEqual(resolve(), before)
+        selection("select-shared", alternate_id, "--expected-plan", change["plan_sha256"], success=False)
+        self.assertEqual(other_state(), original_other)
+
+        reviewed_again = selection("inspect-shared-selection", alternate_id)
+        self.config.write_bytes(original_config + b"# changed since review\n")
+        selection("select-shared", alternate_id, "--expected-plan", reviewed_again["plan_sha256"], success=False)
+        self.config.write_bytes(original_config)
+        selection("select-shared", alternate_id, "--expected-plan", reviewed_again["plan_sha256"])
+        (self.game_dir / "shared-alternates" / (alternate_id + ".zip")).write_bytes(b"invalid ZIP")
+        self.cli("resolve", "--build-sha256", self.build, success=False)
+        recovery = selection("inspect-shared-selection", "default")
+        selection("select-shared", "default", "--expected-plan", recovery["plan_sha256"])
+        self.assertEqual(resolve(), before)
+        self.assertEqual(self.config.read_bytes(), original_config)
+        self.assertEqual(self.personal.read_bytes(), original_personal)
+        self.assertEqual((self.root / "global/config.txt").read_bytes(), original_global)
+
     def repack(self, root="", *, folder=False, extra=(), config_name="config.txt"):
         result = io.BytesIO()
         with zipfile.ZipFile(io.BytesIO(self.original)) as source, zipfile.ZipFile(
