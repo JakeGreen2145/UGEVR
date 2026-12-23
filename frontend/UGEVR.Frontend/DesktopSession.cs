@@ -22,7 +22,7 @@ internal static partial class Program
             trackingDirectory = view != null ? directory : null;
             refreshTrackingEvidence?.Invoke();
         }
-        (string Directory, Identity Target, long Revision, bool Resume)? action;
+        (string Directory, Identity Target, long Revision, bool Resume, bool RecoverCancelled)? action;
         (Identity Target, long Ticks, ulong Pairs)? previousCadence;
 
         void AddSessionBar(Panel footer)
@@ -93,10 +93,10 @@ internal static partial class Program
                     Get("acknowledged_revision") == Get("last_command_revision"))
                 {
                     if (rendering && Get("rendering_requested") == "true")
-                        action = (session, target, revision, false);
+                        action = (session, target, revision, false, false);
                     else if (!rendering && Get("rendering_requested") == "false")
                     {
-                        action = (session, target, revision, true);
+                        action = (session, target, revision, true, false);
                         state = "VR off · Game running";
                     }
                 }
@@ -117,12 +117,23 @@ internal static partial class Program
                 connection.Text = state + cadence;
                 toggleVr.Visible = toggleVr.Enabled = action.HasValue;
                 toggleVr.Text = action?.Resume == true ? "Resume VR" : "Turn off VR";
+                PresentCancelledVrRecovery(session, current);
             }
             catch (Exception error) when (IsLibraryError(error))
             {
                 if (!IsDisposed) ShowConnection("Session status unavailable · " + Display(error.Message));
             }
             finally { readingSession = false; }
+        }
+
+        internal void PresentCancelledVrRecovery(string directory, Dictionary<string, string> view)
+        {
+            if (!HasProviderOwnership(view) || !DesktopVrRecovery.TryGetCancelledRevision(view, out long cancelled))
+                return;
+            action = (directory, Identify(view), cancelled, false, true);
+            connection.Text = "VR command cancelled. Turn VR off to recover before resuming.";
+            toggleVr.Text = "Turn VR off to recover";
+            toggleVr.Visible = toggleVr.Enabled = true;
         }
 
         void ShowConnection(string message)
@@ -142,7 +153,11 @@ internal static partial class Program
             {
                 var view = await ReadStatus(command.Directory, command.Target);
                 if (IsDisposed) return;
-                if (RequireActive(view, "Change VR state") != command.Revision)
+                long acknowledged = RequireActive(view, "Change VR state");
+                bool currentRevision = command.RecoverCancelled
+                    ? DesktopVrRecovery.TryGetCancelledRevision(view, out long cancelled) && cancelled == command.Revision
+                    : acknowledged == command.Revision;
+                if (!currentRevision)
                     throw new IOException("The session changed. Wait for the next status update.");
                 var arguments = new List<string> {
                     command.Resume ? "configure" : "disable", "--session-dir", command.Directory,

@@ -90,7 +90,8 @@ if (args.FirstOrDefault() == "child")
         {
             File.WriteAllText(Path.Combine(directory, "waiting-pose.txt"), command.Revision.ToString());
         }
-        else if (mode == "cancel-enable" && command is { Enabled: true })
+        else if (command is { Enabled: true } &&
+                 (mode == "cancel-enable" || mode == "cancel-first-enable" && command.Revision == 1))
         {
             producer.CancelPendingEnable(ref command);
             enabled = false;
@@ -105,7 +106,7 @@ if (args.FirstOrDefault() == "child")
         }
         if (mode != "missing")
         {
-            if (enabled && producer.AcknowledgedRevision > 0 && mode is "advancing" or "render-paused") submitted++;
+            if (enabled && producer.AcknowledgedRevision > 0 && mode is "advancing" or "render-paused" or "cancel-first-enable") submitted++;
             bool headsetAvailable = mode != "headset-loss" || !File.Exists(Path.Combine(directory, "headset-disconnected"));
             producer.Publish(DateTime.UtcNow, "controlled-child", true,
                 headsetAvailable && !initializationFailed && mode != "legacy-error",
@@ -187,6 +188,29 @@ async Task CheckDesktopSession()
         "guarded resume waits for fresh submissions on the same session");
     await Cli("stop", "--session-dir", live.Directory, "--force", "true", "--timeout-seconds", "3");
 }
+async Task CheckDesktopCancelledRecovery()
+{
+    var live = await Launch("cancel-first-enable");
+    Require(live.Code == 0, "start cancelled VR recovery fixture");
+    string run = JsonSerializer.Deserialize<string>(live.Output.Split('\n')
+        .Single(line => line.StartsWith("run_id: ", StringComparison.Ordinal))["run_id: ".Length..]);
+    string[] identity = ["--session-dir", live.Directory, "--expected-run-id", run, "--timeout-seconds", "3"];
+    var cancelled = await Cli(["configure", ..identity, "--enabled", "true", "--recenter", "true"]);
+    Require(cancelled.Code == 3 && Field(cancelled.Output, "cancelled_revision", "1") &&
+        Field(cancelled.Output, "acknowledged_revision", "0"), "fixture cancels an enable without acknowledgment");
+    var stale = await Cli(["disable", ..identity, "--expected-command-revision", "0"]);
+    Require(stale.Code == 2, "recovery cannot replace a newer command using the earlier acknowledgment");
+    var off = await Cli(["disable", ..identity, "--expected-command-revision", "1"]);
+    Require(off.Code == 0 && Field(off.Output, "acknowledged_revision", "2") &&
+        Field(off.Output, "rendering_active", "false") && Field(off.Output, "process_alive", "true"),
+        "explicit recovery turns VR off and keeps the original owned process");
+    var resumed = await Cli(["configure", ..identity, "--enabled", "true", "--expected-command-revision", "2", "--wait-for-render", "true"]);
+    Require(resumed.Code == 0 && Field(resumed.Output, "acknowledged_revision", "3") &&
+        Field(resumed.Output, "rendering_active", "true") && Field(resumed.Output, "run_id", run),
+        "a separate explicit resume restores rendering in the same session");
+    await Cli(["stop", ..identity, "--force", "true"]);
+}
+
 async Task CheckQuickProfile()
 {
     string[] profile = ["--storage-root", Path.Combine(root, "quick-profile"), "--game-id", "steam:383870"];
@@ -921,9 +945,15 @@ try
         await CheckQuickProfile();
         return 0;
     }
+    if (args.ElementAtOrDefault(1) == "--desktop-cancelled-recovery-only")
+    {
+        await CheckDesktopCancelledRecovery();
+        return 0;
+    }
     if (args.ElementAtOrDefault(1) == "--desktop-session-only")
     {
         await CheckDesktopSession();
+        await CheckDesktopCancelledRecovery();
         await CheckDesktopHeadsetLoss();
         return 0;
     }
