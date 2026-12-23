@@ -7,7 +7,8 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
       [switch]$TestTrackingPause,
       [switch]$StartMonitorWithSlowShutdown,
       [switch]$RecordHandHaptics,
-      [hashtable]$RefusalBoot)
+      [hashtable]$RefusalBoot,
+      [switch]$Diagnostic120Hz)
 
 # Run in a dedicated PowerShell process. Its children inherit the overrides.
 & {
@@ -15,6 +16,7 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
     if ($null -ne $RefusalBoot -and (!$StartMonitorWithSlowShutdown -or $RefusalBoot.Count)) {
         throw 'Refusal recovery requires a fresh empty boot token and monitor launch.'
     }
+    if ($Diagnostic120Hz -and $HmdProfile) { throw 'Named profiles own their refresh rate.' }
     if ($ObservedLayout -and !$SimulateHands) { throw 'ObservedLayout requires SimulateHands.' }
     if ($RecordHandHaptics -and (!$SimulateHands -or $HmdProfile)) {
         throw 'RecordHandHaptics requires SimulateHands without a named profile.'
@@ -61,6 +63,7 @@ param([string]$Runtime = (Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Stea
         driver_unityvrtest=@{enable=$true; simulateHands=$SimulateHands.IsPresent; observedLayout=$ObservedLayout.IsPresent; cantedEyes=$CantedEyes.IsPresent; testTrackingLoss=($TestTrackingLoss -or $TestTrackingPause); testTrackingPause=$TestTrackingPause.IsPresent}; driver_null=@{enable=$false}
     }
     foreach ($name in $disabledDrivers) { $settings["driver_$name"] = @{enable=$false} }
+    if ($Diagnostic120Hz) { $settings.driver_unityvrtest.diagnostic120Hz = $true }
     if ($RecordHandHaptics) { $settings.driver_unityvrtest.recordHandHaptics = $true }
     if ($HmdProfile) {
         if ($CantedEyes -or !$SimulateHands) { throw 'Named profiles require diagnostic hands and own their optics.' }

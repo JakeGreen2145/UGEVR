@@ -11,6 +11,7 @@
 #include <string>
 #include "test_hands.h"
 #include "vsync_clock.h"
+#include "diagnostic_display.h"
 
 namespace {
 static_assert(ugevr::test_hmd::kPropBrokerSessionNonceString >= vr::Prop_VendorSpecific_Reserved_Start &&
@@ -38,10 +39,7 @@ vr::HmdQuaternion_t Rotation(double yaw, double pitch, double roll) {
     const vr::HmdQuaternion_t qz{std::cos(roll*factor),0,0,std::sin(roll*factor)};
     return Multiply(Multiply(qy,qx),qz);
 }
-struct DisplayProfile {
-    uint32_t width, height, hz, ipdMm, cant;
-    const char* model;
-};
+using ugevr::test_hmd::DisplayProfile;
 #include "profiles.h"
 class SimulatedHmd final : public vr::ITrackedDeviceServerDriver, public vr::IVRDisplayComponent {
     uint32_t index_=vr::k_unTrackedDeviceIndexInvalid;
@@ -50,7 +48,7 @@ class SimulatedHmd final : public vr::ITrackedDeviceServerDriver, public vr::IVR
     ULONGLONG start_=0;
     std::string last_line_;
     std::wstring privatePose_;
-    DisplayProfile display{1024,1024,90,64,0,"DIAGNOSTIC SIMULATED HMD"};
+    DisplayProfile display = ugevr::test_hmd::DiagnosticDisplay(false, false);
     ugevr::test_hmd::VsyncClock vsync_;
     static void PublishBrokerSessionIdentity(vr::CVRPropertyHelpers* props, vr::PropertyContainerHandle_t container) noexcept {
         if (!props) return;
@@ -96,8 +94,10 @@ public:
         }
         int slot=vr::VRSettings()->GetInt32("driver_unityvrtest","profileSlot");
         if((record && slot!=0) || slot<0 || slot>static_cast<int>(_countof(profiles))) return false;
-        if(slot) display=profiles[slot-1];
-        else if(vr::VRSettings()->GetBool("driver_unityvrtest","cantedEyes")) display.cant=5;
+        const bool highRefresh = vr::VRSettings()->GetBool("driver_unityvrtest","diagnostic120Hz");
+        if(slot && highRefresh) return false;
+        display = slot ? profiles[slot-1] : ugevr::test_hmd::DiagnosticDisplay(
+            highRefresh, vr::VRSettings()->GetBool("driver_unityvrtest","cantedEyes"));
         return true;
     }
     vr::EVRInitError Activate(uint32_t index) override {
@@ -115,7 +115,8 @@ public:
         props->SetBoolProperty(container,vr::Prop_IsOnDesktop_Bool,false);
         props->SetBoolProperty(container,vr::Prop_DisplayDebugMode_Bool,true);
         props->SetFloatProperty(container,vr::Prop_UserIpdMeters_Float,display.ipdMm/1000.0f);
-        props->SetFloatProperty(container,vr::Prop_DisplayFrequency_Float,static_cast<float>(display.hz));
+        if(props->SetFloatProperty(container,vr::Prop_DisplayFrequency_Float,static_cast<float>(display.hz))
+            != vr::TrackedProp_Success) return vr::VRInitError_Driver_Failed;
         props->SetFloatProperty(container,vr::Prop_UserHeadToEyeDepthMeters_Float,0.0f);
         props->SetFloatProperty(container,vr::Prop_SecondsFromVsyncToPhotons_Float,0.0f);
         props->SetUint64Property(container,vr::Prop_CurrentUniverseId_Uint64,42);
@@ -145,6 +146,9 @@ public:
             vr::VRDriverLog()->Log("DIAGNOSTIC SIMULATED HMD failed to start vsync clock.");
             return vr::VRInitError_Driver_Failed;
         }
+        const auto timing = "DIAGNOSTIC SIMULATED HMD vsync started hz=" + std::to_string(display.hz)
+            + " width=" + std::to_string(display.width) + " height=" + std::to_string(display.height);
+        vr::VRDriverLog()->Log(timing.c_str());
         PublishBrokerSessionIdentity(props, container);
         vr::VRDriverLog()->Log(privatePose_.empty()
             ? "DIAGNOSTIC SIMULATED HMD activated. Pose file: " TEST_HMD_POSE_PATH

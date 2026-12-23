@@ -1,4 +1,5 @@
 #include "vsync_clock.h"
+#include "diagnostic_display.h"
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -14,6 +15,13 @@ bool Near(double a, double b, double eps = 1e-9) {
 }
 
 int TestScheduleCadenceAndOffsets() {
+    for (bool canted : {false, true}) {
+        const auto base = ugevr::test_hmd::DiagnosticDisplay(false, canted);
+        const auto fast = ugevr::test_hmd::DiagnosticDisplay(true, canted);
+        if (base.hz != 90 || fast.hz != 120 || base.width != fast.width ||
+            base.height != fast.height || base.ipdMm != fast.ipdMm ||
+            base.cant != fast.cant || base.cant != (canted ? 5u : 0u)) return 12;
+    }
     ugevr::test_hmd::VsyncSchedule s90(90, 10.0);
     const double p90 = 1.0 / 90.0;
     if (!Near(s90.PeriodSeconds(), p90)) return 1;
