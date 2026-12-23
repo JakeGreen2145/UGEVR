@@ -317,6 +317,81 @@ static class DesktopFormsSmoke
                         .FindIndex(item => item.EndsWith("Tracking.CameraPreset1", StringComparison.Ordinal));
                     Check(controls.OfType<TextBox>().Single(box => box.AccessibleName == "Saved value").Text == value,
                         "editor loads the current game's saved setting after switching");
+                    var reviewPlan = controls.OfType<Button>().Single(button => button.Text == "&Review saved plan");
+                    var plan = controls.OfType<DesktopSavedPlan>().Single();
+                    var snapshot = new ProfileStore(profiles, game.GameId).Resolve(null, null);
+                    var now = DateTime.UtcNow;
+                    string run = Guid.NewGuid().ToString("D");
+                    var view = new Dictionary<string, string> {
+                        ["run_id"] = run, ["state"] = "active", ["injector_status"] = "fresh",
+                        ["acknowledged_revision"] = "2", ["last_command_revision"] = "2", ["rendering_active"] = "true",
+                        ["injector_sample_utc_ticks"] = now.Ticks.ToString()
+                    };
+                    var preview = new Dictionary<string, string> {
+                        ["schema_version"] = "1", ["run_id"] = run, ["acknowledged_revision"] = "2",
+                        ["global_revision"] = snapshot.GlobalRevision.ToString(), ["personal_revision"] = snapshot.PersonalRevision.ToString(),
+                        ["plan_sha256"] = new string('a', 64), ["operation_result"] = "restart_required"
+                    };
+                    plan.ShowResult(preview, view, snapshot, now);
+                    Check(reviewPlan.TabStop && plan.Visible && plan.Text.Contains("whole saved plan") &&
+                          plan.Text.Contains("including any live-capable changes") && plan.Text.Contains("sent no command"),
+                        "mixed planner receipt displays a whole-plan restart without partial success");
+                    preview["operation_result"] = "live_pending";
+                    plan.ShowResult(preview, view, snapshot, now);
+                    Check(plan.Text.Contains("separate approval") && plan.Text.Contains("sent no command"),
+                        "live-only planner receipt displays saved changes without claiming acknowledgment");
+                    plan.InvalidateIfChanged(view, now.AddSeconds(11), () => snapshot);
+                    Check(plan.Text.Contains("evidence expired") && !plan.Text.Contains("can be applied"),
+                        "stale heartbeat clears the live-only result");
+                    preview["personal_revision"] = "99";
+                    plan.ShowResult(preview, view, snapshot, now);
+                    Check(plan.Text.Contains("changed") && !plan.Text.Contains("can be applied"),
+                        "different saved revision cannot display a plan");
+                    var externalStore = new ProfileStore(profiles, game.GameId);
+                    ProfileResolution ReadSaved() => externalStore.Resolve(null, null);
+
+                    void ShowLive(ProfileResolution saved)
+                    {
+                        preview["global_revision"] = saved.GlobalRevision.ToString();
+                        preview["personal_revision"] = saved.PersonalRevision.ToString();
+                        preview["operation_result"] = "live_pending";
+                        plan.ShowResult(preview, view, saved, now);
+                    }
+
+                    ShowLive(snapshot);
+                    string previousPlan = plan.Text;
+                    plan.InvalidateIfChanged(view, now, ReadSaved);
+                    Check(plan.Text == previousPlan && plan.Text.Contains("can be applied"),
+                        "refresh retains the displayed result when both saved revisions still match");
+
+                    externalStore.Edit("personal", snapshot.PersonalRevision, "Tracking.CameraPreset2", "31,0,0", false);
+                    var personalEdit = ReadSaved();
+                    Check(personalEdit.GlobalRevision == snapshot.GlobalRevision &&
+                          personalEdit.PersonalRevision != snapshot.PersonalRevision && dialog.Visible,
+                        "external restart-only personal edit leaves the session and global revision alone");
+                    plan.InvalidateIfChanged(view, now, ReadSaved);
+                    Check(plan.Text.Contains("Saved settings changed") && !plan.Text.Contains("can be applied"),
+                        "personal edit clears the old live-only result while the dialog remains open");
+
+                    preview["personal_revision"] = personalEdit.PersonalRevision.ToString();
+                    preview["operation_result"] = "restart_required";
+                    plan.ShowResult(preview, view, personalEdit, now);
+                    Check(plan.Text.Contains("whole saved plan"), "fresh mixed preview replaces the invalidated live-only result");
+                    externalStore.Edit("global", personalEdit.GlobalRevision, "Tracking.UnitsPerMeter",
+                        personalEdit.GlobalRevision == 0 ? "2" : "3", false);
+                    var globalEdit = ReadSaved();
+                    Check(globalEdit.GlobalRevision != personalEdit.GlobalRevision &&
+                          globalEdit.PersonalRevision == personalEdit.PersonalRevision && dialog.Visible,
+                        "external global edit changes only its own revision with the same dialog open");
+                    plan.InvalidateIfChanged(view, now, ReadSaved);
+                    Check(plan.Text.Contains("Saved settings changed") && !plan.Text.Contains("whole saved plan"),
+                        "global edit independently clears the old mixed result");
+
+                    ShowLive(globalEdit);
+                    plan.InvalidateIfChanged(view, now, () => throw new IOException("Synthetic unreadable saved revisions"));
+                    Check(plan.Text.Contains("Could not verify") && !plan.Text.Contains("can be applied"),
+                        "unverifiable saved revisions clear a displayed plan");
+                    CheckLayout(dialog);
                     var effect = controls.OfType<Label>().Single(label => label.AccessibleName == "Effect of saving this setting");
                     Check(effect.Text.Contains("Requires game restart") && effect.Text.Contains("next launch"),
                         "stored camera position explains the restart before save");
