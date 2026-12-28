@@ -20,7 +20,6 @@ namespace Ugevr
         public bool IsD3D12;
         public bool IsUnity6;
         public bool? IsFrameArm64;
-        public bool FrameHdrpStereoRouteActive;
 
         // Baseline configured values (used directly when resolved profile is Custom).
         public FoveatedRenderingPreset ConfiguredFoveatedRendering;
@@ -60,8 +59,7 @@ namespace Ugevr
             bool isD3d11 = true,
             bool isD3d12 = false,
             bool isUnity6 = false,
-            bool? isFrameArm64 = null,
-            bool frameHdrpStereoRouteActive = false)
+            bool? isFrameArm64 = null)
         {
             bool frameHdrp = isFrameArm64 == true && isUnity6 && pipeline == RenderPipelineKind.HighDefinition;
             return new UnifiedPerformancePresetInput
@@ -72,7 +70,6 @@ namespace Ugevr
                 IsD3D12 = isD3d12,
                 IsUnity6 = isUnity6,
                 IsFrameArm64 = isFrameArm64,
-                FrameHdrpStereoRouteActive = frameHdrpStereoRouteActive,
                 ConfiguredFoveatedRendering = FoveatedRenderingPreset.Off,
                 ConfiguredFoveatedAlphaAndPostFx = false,
                 ConfiguredEnableSrpCoordinator = false,
@@ -117,19 +114,12 @@ namespace Ugevr
         public readonly FoveatedRenderingPreset FoveatedRendering;
         public readonly bool FoveatedAlphaAndPostFx;
         public readonly SrpCoordinatorConfig Srp;
-        public bool EnableSrpCoordinator => Srp.Enabled;
-        public bool EnableSrpStereoReuse => Srp.SharedStereoCulling || Srp.StereoShadowReuse;
-        public bool SrpSharedStereoCulling => Srp.SharedStereoCulling;
-        public bool SrpStereoShadowReuse => Srp.StereoShadowReuse;
-        public bool SrpSingleContextStereo => Srp.SingleContextStereo;
-        public bool SrpNeutralizePostFx => Srp.NeutralizePostFx;
         internal readonly VrPerformanceConfig Performance;
         public bool DynamicResolution => Performance.Dynamic.Enabled;
         public float DynamicResolutionMinScale => Performance.Dynamic.MinScale;
         public VrQualityPreset VrQualityPreset => Performance.Preset;
         public readonly HdrpVrPerformanceMode HdrpVrPerformanceMode;
         public readonly bool IsFrameArm64;
-        public readonly bool FrameHdrpStereoRouteActive;
 
         UnifiedPerformancePreset(
             VrPerformanceProfile profile,
@@ -139,8 +129,7 @@ namespace Ugevr
             SrpCoordinatorConfig srp,
             VrPerformanceConfig performance,
             HdrpVrPerformanceMode hdrpVrPerformanceMode,
-            bool isFrameArm64,
-            bool frameHdrpStereoRouteActive)
+            bool isFrameArm64)
         {
             Profile = profile;
             InvalidEnvironmentPreset = invalidEnvironmentPreset;
@@ -150,7 +139,6 @@ namespace Ugevr
             Performance = performance;
             HdrpVrPerformanceMode = hdrpVrPerformanceMode;
             IsFrameArm64 = isFrameArm64;
-            FrameHdrpStereoRouteActive = frameHdrpStereoRouteActive;
         }
 
         public static bool IsFrameArm64Session(Func<string, string> getEnv = null)
@@ -364,7 +352,6 @@ namespace Ugevr
             bool isD3d12,
             bool isUnity6,
             bool isFrameArm64,
-            bool frameHdrpStereoRouteActive,
             string rawFoveatedRendering,
             string rawFoveatedAlphaAndPostFx,
             string rawEnableSrpCoordinator,
@@ -410,7 +397,6 @@ namespace Ugevr
                 IsD3D12 = isD3d12,
                 IsUnity6 = isUnity6,
                 IsFrameArm64 = isFrameArm64,
-                FrameHdrpStereoRouteActive = frameHdrpStereoRouteActive,
                 ConfiguredFoveatedRendering = cfgFfr,
                 ConfiguredFoveatedAlphaAndPostFx = cfgFfrExt,
                 ConfiguredEnableSrpCoordinator = cfgSrpCoord,
@@ -481,7 +467,6 @@ namespace Ugevr
                                   input.Pipeline == RenderPipelineKind.HighDefinition;
             bool isUnity6Hdrp = input.IsUnity6 && input.Pipeline == RenderPipelineKind.HighDefinition;
             bool isFrameHdrp = isFrameArm64 && isUnity6Hdrp;
-            bool frameHdrpRouteActive = input.FrameHdrpStereoRouteActive;
 
             // 2. Compute coordinated tier defaults (or Custom baseline), then apply explicit user config overrides,
             //    then apply explicit environment variable overrides (highest precedence).
@@ -524,41 +509,15 @@ namespace Ugevr
             bool resolvedFfrExtended = FoveatedRenderingConfig.ResolveExtendedPasses(
                 baseFfrExtended, resolvedFfr, input.FoveatedAlphaAndPostFxOverride, getEnv);
 
-            // --- SRP Coordinator + Stereo Reuse + Single-Context Stereo ---
-            // Never double-patch Harmony hooks when Steam Frame's HdrpSinglePassStereo or HdrpSharedStereoCull is active.
-            var srp = SrpCoordinatorConfig.Disabled;
-            if (!frameHdrpRouteActive)
-            {
-                bool presetEnablesSrp = !input.SuppressAutoSrp && profile != VrPerformanceProfile.Custom && isSupportedSrp;
-                bool baseSrpCoordinator = presetEnablesSrp ? true : input.ConfiguredEnableSrpCoordinator;
-                bool baseSrpReuse = presetEnablesSrp ? true : input.ConfiguredEnableSrpStereoReuse;
-                bool baseSrpSharedCulling = presetEnablesSrp ? true : (baseSrpReuse || input.ConfiguredSrpSharedStereoCulling);
-                bool baseSrpShadowReuse = presetEnablesSrp ? true : (baseSrpReuse || input.ConfiguredSrpStereoShadowReuse);
-                bool baseSrpSingleContext = presetEnablesSrp ? true : input.ConfiguredSrpSingleContextStereo;
-
-                if (input.EnableSrpCoordinatorOverride.HasValue)
-                    baseSrpCoordinator = input.EnableSrpCoordinatorOverride.Value;
-                if (input.EnableSrpStereoReuseOverride.HasValue)
-                {
-                    baseSrpReuse = input.EnableSrpStereoReuseOverride.Value;
-                    baseSrpSharedCulling = baseSrpReuse || input.ConfiguredSrpSharedStereoCulling;
-                    baseSrpShadowReuse = baseSrpReuse || input.ConfiguredSrpStereoShadowReuse;
-                }
-                if (input.SrpSharedStereoCullingOverride.HasValue)
-                    baseSrpSharedCulling = input.SrpSharedStereoCullingOverride.Value;
-                if (input.SrpStereoShadowReuseOverride.HasValue)
-                    baseSrpShadowReuse = input.SrpStereoShadowReuseOverride.Value;
-                if (input.SrpSingleContextStereoOverride.HasValue)
-                    baseSrpSingleContext = input.SrpSingleContextStereoOverride.Value;
-
-                srp = new SrpCoordinatorConfig(
-                    baseSrpCoordinator,
-                    input.ConfiguredSrpNeutralizePostFx,
-                    baseSrpSharedCulling,
-                    baseSrpShadowReuse,
-                    singleContextStereo: baseSrpSingleContext,
-                    environment: input.EnvironmentOverrides ?? new SrpEnvironment(getEnv ?? Environment.GetEnvironmentVariable));
-            }
+            bool autoSrp = !input.SuppressAutoSrp && profile != VrPerformanceProfile.Custom && isSupportedSrp;
+            bool reuse = input.EnableSrpStereoReuseOverride ?? (autoSrp || input.ConfiguredEnableSrpStereoReuse);
+            var srp = new SrpCoordinatorConfig(
+                input.EnableSrpCoordinatorOverride ?? (autoSrp || input.ConfiguredEnableSrpCoordinator),
+                input.ConfiguredSrpNeutralizePostFx,
+                input.SrpSharedStereoCullingOverride ?? (reuse || input.ConfiguredSrpSharedStereoCulling),
+                input.SrpStereoShadowReuseOverride ?? (reuse || input.ConfiguredSrpStereoShadowReuse),
+                singleContextStereo: input.SrpSingleContextStereoOverride ?? (autoSrp || input.ConfiguredSrpSingleContextStereo),
+                environment: input.EnvironmentOverrides ?? new SrpEnvironment(getEnv ?? Environment.GetEnvironmentVariable));
 
             // --- Dynamic Resolution & VR Quality Preset ---
             bool baseDynamicRes;
@@ -676,17 +635,21 @@ namespace Ugevr
                 srp,
                 performance,
                 resolvedHdrpMode,
-                isFrameArm64,
-                frameHdrpRouteActive);
+                isFrameArm64);
         }
+
+        // XR layout ownership is only known after the renderer has actually started.
+        public SrpCoordinatorConfig EffectiveSrp(bool frameHdrpOwned) =>
+            frameHdrpOwned ? SrpCoordinatorConfig.Disabled : Srp;
 
         public string FormatStartupLog(bool frameHdrpOwned = false)
         {
+            var effective = EffectiveSrp(frameHdrpOwned);
             return "PERFORMANCE_PRESET profile=" + Profile +
                 " ffr=" + FoveatedRendering +
                 " ffrExtended=" + (FoveatedAlphaAndPostFx ? "true" : "false") +
-                " srpReuse=" + (!frameHdrpOwned && EnableSrpStereoReuse ? "true" : "false") +
-                " singleContext=" + (!frameHdrpOwned && SrpSingleContextStereo ? "true" : "false") +
+                " srpReuse=" + (effective.ReuseEnabled ? "true" : "false") +
+                " singleContext=" + (effective.SingleContextStereo ? "true" : "false") +
                 " dynRes=" + (DynamicResolution ? "true" : "false") +
                 " hdrpMode=" + HdrpVrPerformanceMode +
                 " frameArm64=" + (IsFrameArm64 ? "true" : "false");

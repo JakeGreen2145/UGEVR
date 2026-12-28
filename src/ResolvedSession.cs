@@ -39,7 +39,7 @@ namespace Ugevr
         }
 
         readonly string warpOverride, portalMode, portalLock, portalWidth, portalHeight, portalDistance;
-        internal readonly FoveatedRenderingPreset Preset;
+        internal FoveatedRenderingPreset Preset => PerformancePreset.FoveatedRendering;
         internal readonly bool EyeTracked, ExtendedPasses, Adaptive;
         internal readonly float GazeThreshold;
 
@@ -80,7 +80,6 @@ namespace Ugevr
             }
             bool v5 = route.Name == SessionRoute.V5;
             PerformancePreset = UnifiedPerformancePreset.Resolve(bind(Pipeline.Kind, FrameArm64), read);
-            Preset = PerformancePreset.FoveatedRendering;
             EyeTracked = route.Name == SessionRoute.OpenXr && eyeTracked && Preset != FoveatedRenderingPreset.Off;
             GazeThreshold = gazeThreshold;
             ExtendedPasses = !v5 && PerformancePreset.FoveatedAlphaAndPostFx;

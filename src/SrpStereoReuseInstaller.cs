@@ -120,11 +120,11 @@ namespace Ugevr
         }
 
         internal static SrpStereoReuseInstaller TryInstall(
+            PipelineCapabilities pipeline,
             SrpCoordinatorConfig config,
             bool stacked,
             Action<string> logInfo = null,
             Action<string> logWarning = null,
-            Func<object> getPipelineOverride = null,
             ISrpShadowGlobalBridge shadowGlobalBridgeOverride = null,
             ISrpHookBackend hookBackendOverride = null,
             Type urpMainLightPassTypeOverride = null,
@@ -138,31 +138,15 @@ namespace Ugevr
             Type cullingParametersTypeOverride = null,
             Type cameraTypeOverride = null,
             Type renderPipelineManagerTypeOverride = null,
-            Type hdrpShaderConfigTypeOverride = null,
-            bool hdrpFrameStereoActive = false)
+            Type hdrpShaderConfigTypeOverride = null)
         {
-            if (!config.Enabled || hdrpFrameStereoActive || stacked || (!config.SharedStereoCulling && !config.StereoShadowReuse)) return null;
+            if (stacked || !config.ReuseEnabled || !pipeline.Supported || pipeline.IsBuiltIn) return null;
 
-            object asset = null;
-            try
-            {
-                var getter = getPipelineOverride ?? UnityPipelineAccess.GetPipeline;
-                if (getter != null) asset = getter();
-            }
-            catch (Exception ex)
-            {
-                if (logWarning != null)
-                    logWarning("SRP_STEREO_REUSE pipeline lookup failed: " + ex.Message);
+            // Never attach hooks for a different asset than the one used to resolve the session.
+            var asset = pipeline.Asset;
+            if (asset == null || UnityPipelineAccess.GetPipeline == null || !UnityPipelineAccess.IsCurrent(asset))
                 return null;
-            }
-
-            if (asset == null)
-                return null;
-
-            var kind = SrpPipelineClassifier.ClassifyAsset(asset);
-            if (kind != RenderPipelineKind.Universal && kind != RenderPipelineKind.HighDefinition)
-                return null;
-
+            var kind = pipeline.Kind;
             SrpCullBridge cull = null;
             ISrpShadowPassSuppressor shadows = null;
             ISrpShadowGlobalBridge globals = null;

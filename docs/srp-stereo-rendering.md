@@ -37,7 +37,13 @@ The [profile override](profiles.md#saved-spectator-output) takes effect at launc
 `Rendering.PerformancePreset` (overridable via `UGEVR_PERFORMANCE_PRESET`,
 failing closed to `Custom` on invalid values) coordinates foveated rendering,
 SRP stereo reuse, dynamic resolution, VR quality caps, and Unity 6 HDRP VR
-mode in one setting without modifying saved per-feature config keys:
+mode without modifying saved per-feature settings.
+
+Each session resolves the preset once against the active pipeline. Replacing
+the performance owner refreshes the live dynamic resolution and upscaler
+controls while retaining the launch profile. The coordinator checks that the
+pipeline asset still matches before installing hooks. When a Steam Frame HDRP
+renderer owns stereo, the coordinator leaves those hooks to that renderer.
 
 | Profile | Foveated VRS | SRP Coordinator / Reuse / Single-Context (non-Frame SRP) | Dynamic Resolution | `VrQualityPreset` | Desktop Unity 6 `HdrpVrPerformanceMode` |
 | --- | --- | --- | --- | --- | --- |

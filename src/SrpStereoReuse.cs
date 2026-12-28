@@ -102,15 +102,15 @@ namespace Ugevr
         }
 
         internal bool CullReady => HooksCurrent && Ready(Consumer);
-        internal bool SingleContextReady
+        internal ISrpSingleContextStereoBridge SingleContextBridge
         {
             get
             {
-                try { return HooksCurrent && Hooks?.SingleContextInstalled == true; }
-                catch { return false; }
+                // The expansion hook cannot authorize a pair without its matching cull bridge.
+                try { return Hooks != null && CullReady && Hooks.SingleContextInstalled ? Hooks.SingleContextBridge : null; }
+                catch { return null; }
             }
         }
-        internal ISrpSingleContextStereoBridge SingleContextBridge => SingleContextReady ? Hooks.SingleContextBridge : null;
         internal SrpCullContext SingleContextCull => CullReady ? Consumer.Context : null;
         internal bool ShadowReady
         {

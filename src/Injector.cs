@@ -246,7 +246,7 @@ public partial class Injector : BaseUnityPlugin
         if (srpCoordinator != null) return;
         bool frameHdrpOwned = hdrpRenderer != null && hdrpRenderer.Ready;
         LogPerformancePreset(frameHdrpOwned);
-        var srpConfig = frameHdrpOwned ? SrpCoordinatorConfig.Disabled : resolved.Srp;
+        var srpConfig = resolved.PerformancePreset.EffectiveSrp(frameHdrpOwned);
         // A selected HDRP XRLayout already owns stereo rendering and culling.
         if (srpConfig.Enabled)
         {
@@ -254,7 +254,7 @@ public partial class Injector : BaseUnityPlugin
             try
             {
                 srpStereoReuse = SrpStereoReuseInstaller.TryInstall(
-                    srpConfig,
+                    resolved.Pipeline, srpConfig,
                     stacked: isStacked,
                     logInfo: Logger.LogInfo,
                     logWarning: Logger.LogWarning);

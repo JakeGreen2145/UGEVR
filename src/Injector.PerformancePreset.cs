@@ -68,7 +68,6 @@ public partial class Injector
             isD3d12: deviceType == GraphicsDeviceType.Direct3D12,
             isUnity6: isUnity6,
             isFrameArm64: isFrameArm64,
-            frameHdrpStereoRouteActive: false,
             rawFoveatedRendering: modeRaw,
             rawFoveatedAlphaAndPostFx: configuredFoveatedAlphaAndPostFxRaw,
             rawEnableSrpCoordinator: configuredEnableSrpCoordinatorRaw,
