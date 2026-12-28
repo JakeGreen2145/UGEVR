@@ -141,6 +141,9 @@ namespace Ugevr
             IsFrameArm64 = isFrameArm64;
         }
 
+        internal static bool DefaultDynamicResolution(VrPerformanceProfile profile, bool frameArm64) =>
+            profile == VrPerformanceProfile.Performance || (profile == VrPerformanceProfile.Auto && frameArm64);
+
         public static bool IsFrameArm64Session(Func<string, string> getEnv = null)
         {
             return RuntimeSettings.Read(FrameStandaloneEnvironmentKey, getEnv) == "1" &&
@@ -520,28 +523,24 @@ namespace Ugevr
                 environment: input.EnvironmentOverrides ?? new SrpEnvironment(getEnv ?? Environment.GetEnvironmentVariable));
 
             // --- Dynamic Resolution & VR Quality Preset ---
-            bool baseDynamicRes;
+            bool baseDynamicRes = DefaultDynamicResolution(profile, isFrameArm64);
             float baseMinScale;
             VrQualityPreset baseVrQuality;
             switch (profile)
             {
                 case VrPerformanceProfile.Auto:
-                    baseDynamicRes = false;
                     baseMinScale = DefaultDynamicResolutionMinScale;
                     baseVrQuality = VrQualityPreset.Off;
                     break;
                 case VrPerformanceProfile.Quality:
-                    baseDynamicRes = false;
                     baseMinScale = DefaultDynamicResolutionMinScale;
                     baseVrQuality = VrQualityPreset.Off;
                     break;
                 case VrPerformanceProfile.Balanced:
-                    baseDynamicRes = false;
                     baseMinScale = BalancedDynamicResolutionMinScale;
                     baseVrQuality = VrQualityPreset.Balanced;
                     break;
                 case VrPerformanceProfile.Performance:
-                    baseDynamicRes = true;
                     baseMinScale = DefaultDynamicResolutionMinScale;
                     baseVrQuality = VrQualityPreset.Performance;
                     break;

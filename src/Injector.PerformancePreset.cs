@@ -51,7 +51,7 @@ public partial class Injector
             "Reversible Built-in quality caps or SRP scale preset (Auto, Off, Quality, Balanced, Performance). Auto inherits from PerformancePreset. UGEVR_SRP_QUALITY_PRESET overrides this.").Value;
         string configuredHdrpModeRaw = Config.Bind("Rendering", "HdrpVrPerformanceMode",
             UnifiedPerformancePreset.AutoSettingToken,
-            "Reversible Unity 6 HDRP VR FrameSettings profile applied only during stereo eye rendering. Auto (inherit from PerformancePreset), Off, Balanced, Performance, PerformanceLite, UltraFast, Forward, or ForwardFast. Restart required.").Value;
+            "Reversible Unity 2022.3+ / Unity 6 HDRP VR FrameSettings profile applied only during stereo eye rendering. Auto (inherit from PerformancePreset), Off, Balanced, Performance, PerformanceLite, UltraFast, Forward, or ForwardFast. Restart required.").Value;
         string Setting(string key, string help) => Preference("Rendering", key, "auto, true or false. " + help);
         var environment = new SrpEnvironment(Environment.GetEnvironmentVariable);
         srpSelection = new RuntimeAutoDetect.Srp(pipelineKind, gamePreset || !stereoApi,
@@ -59,7 +59,7 @@ public partial class Injector
             Setting("UseHighDefinitionCameraPass", "Select the HDRP stereo route."), environment);
 
         bool isUnity6 = Application.unityVersion != null &&
-            Application.unityVersion.StartsWith("6000.", StringComparison.Ordinal);
+            HdrpStereoCapability.IsSupportedHdrpUnityVersion(Application.unityVersion);
         bool frameHdrpDefault = isFrameArm64 && isUnity6 && pipelineKind == RenderPipelineKind.HighDefinition;
         var input = UnifiedPerformancePreset.BuildFromConfigStrings(
             configuredProfile: configuredPerformancePreset,

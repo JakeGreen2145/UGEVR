@@ -141,6 +141,11 @@ static class ResolvedSessionChecks
         values["UGEVR_LINUX_HOST_ARCH"] = "ARM64";
         values["UGEVR_FRAME_RUNTIME"] = "openvr";
         var steam = Resolve(vr.Route);
+        var autoFrame = new ResolvedSession(vr.Route,
+            (kind, arm) => UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, kind, isFrameArm64: arm),
+            false, 0, key => values.GetValueOrDefault(key));
+        assert(autoFrame.Performance("Auto").Dynamic.Enabled && !autoFrame.Performance("false").Dynamic.Enabled &&
+            autoFrame.Performance("Auto").Dynamic.Enabled, "Steam Frame returns to automatic scaling after a live override");
         string reportingId = values["UGEVR_FRAME_OPENXR_ID"];
         values.Clear();
         assert(steam.FrameArm64 && !Resolve(vr.Route).FrameArm64 && !frame.FrameArm64 &&

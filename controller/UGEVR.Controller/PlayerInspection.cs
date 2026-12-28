@@ -256,7 +256,7 @@ internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget,
         if (pe.PEHeaders.CorHeader == null || pe.PEHeaders.CorHeader.MetadataDirectory.Size > 16777216) throw new InspectionRefusal("managed_metadata_size_bound");
         budget.Check(pe.PEHeaders.CorHeader.MetadataDirectory.Size);
         var reader = pe.GetMetadataReader();
-        if (!reader.IsAssembly || reader.GetHeapSize(HeapIndex.String) > 1048576 || reader.AssemblyReferences.Count > 512) throw new InspectionRefusal("managed_metadata_shape_or_count_bound");
+        if (!reader.IsAssembly || reader.GetHeapSize(HeapIndex.String) > 8388608 || reader.AssemblyReferences.Count > 512) throw new InspectionRefusal("managed_metadata_shape_or_count_bound");
         string Text(StringHandle handle)
         {
             string s = reader.GetString(handle);

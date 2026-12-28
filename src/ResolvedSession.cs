@@ -10,7 +10,7 @@ namespace Ugevr
         internal readonly UnifiedPerformancePreset PerformancePreset;
         internal SrpCoordinatorConfig Srp => PerformancePreset.Srp;
         internal readonly string MetricsPath, LocalAppData;
-        internal readonly bool QuickSettings, FrameStandalone, FrameArm64;
+        internal readonly bool QuickSettings, FrameStandalone;
         readonly string frameRuntime, frameOpenXrId;
         internal FrameSettings Frame { get; private set; }
 
@@ -98,7 +98,7 @@ namespace Ugevr
                 return AdmitPerformance(PerformancePreset.Performance);
             }
             bool configured = UnifiedPerformancePreset.ParseTriStateBool(dynamicSetting, false, out _) ??
-                PerformancePreset.Profile == VrPerformanceProfile.Performance;
+                UnifiedPerformancePreset.DefaultDynamicResolution(PerformancePreset.Profile, PerformancePreset.IsFrameArm64);
             return AdmitPerformance(PerformancePreset.Performance.WithDynamic(configured, read));
         }
 

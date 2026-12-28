@@ -1069,7 +1069,9 @@ public partial class Injector : BaseUnityPlugin
     void ReleasePresentation()
     {
         frameHud?.Hide();
+        builtInFrameHud?.Hide();
         hdrpVrProfile?.RestoreSessionQuality();
+        builtInVrProfile?.RestoreSessionQuality();
         ReleaseCameraPasses();
         if(outerTaa!=null)
         {
@@ -1338,7 +1340,9 @@ public partial class Injector : BaseUnityPlugin
         if (!TryReadPose(out head)) return;
         Camera camera;
         DesktopLayoutFlush desktopFlush=null;
-        bool captureHud=displayTransitions.CapturesHud(frameHud == null && overlaySettings.CaptureOverlayCanvases);
+        bool hudAllowed = displayTransitions.CapturesHud(overlaySettings.CaptureOverlayCanvases);
+        bool displayHud = frameHud == null && hudAllowed;
+        bool captureHud = displayHud && !BuiltInFrameHudEligible();
         if(captureHud && overlaySettings.FlushDesktopLayoutBeforeBorrow)
             desktopFlush=DesktopLayoutFlush.BeforeCameraSelection(true,captureLayoutInputs,layoutInputRootRectIds,SelectCamera,out camera);
         else camera=SelectCamera();
@@ -1367,7 +1371,7 @@ public partial class Injector : BaseUnityPlugin
         renderingPair=true;
         try
         {
-            if (TryRenderDisplay(camera, selection, head, captureHud)) { SuspendMotion(); return; }
+            if (TryRenderDisplay(camera, selection, head, displayHud)) { builtInFrameHud?.Hide(); SuspendMotion(); return; }
             PrepareOpenVrMotion(camera, selection, head);
             if (!active || draining || quitting || !cameras.Valid(selection)) return;
             RenderStereoPair(camera, selection, head, captureHud, desktopFlush);
@@ -1643,6 +1647,30 @@ public partial class Injector : BaseUnityPlugin
         }
         if (overlays!=null && overlays.UnexpectedGeometryChanges>0 && ReportDue()) Report("UI_RENDER_STATE_CHANGED count="+overlays.UnexpectedGeometryChanges+"; inspect appliedEyes/afterRenderEyes before claiming UI stereo correctness.");
         if(measurePair) pairTiming.Restored=Stopwatch.GetTimestamp();
+        if (builtInFrameHud != null)
+        {
+            if (!BuiltInFrameHudEligible() || capture.Enabled || !displayTransitions.CapturesHud(overlaySettings.CaptureOverlayCanvases))
+                builtInFrameHud.Hide();
+            else
+            {
+                builtInFrameHud.CaptureAndPresent(camera);
+                if (!pair.CheckCamera(true))
+                {
+                    builtInFrameHud.Hide();
+                    if (!pair.Running) return;
+                    SuspendMotion();
+                    skippedSkewedPairs = 0;
+                    Report("CAMERA_CHANGED_DURING_PAIR");
+                    Publish(true);
+                    return;
+                }
+                if (!pair.Running || !CheckTargets(false))
+                {
+                    builtInFrameHud.Hide();
+                    return;
+                }
+            }
+        }
         if (!TryQueueStereoPair(pair, optics, head, capture.Enabled, measurePair, ref work, topDown)) return;
         desktopReady=PresentDesktop(pair.Generation, pair.Number);
         CaptureSubmittedPair(ref capture, camera, basePosition, baseRotation, head, rawAnchor, anchor, eyeView, overlays);
@@ -1666,7 +1694,9 @@ public partial class Injector : BaseUnityPlugin
     {
         RestoreStereoCamera();
         frameHud?.Hide();
+        builtInFrameHud?.Hide();
         hdrpVrProfile?.RestoreSessionQuality();
+        builtInVrProfile?.RestoreSessionQuality();
         if (editorBrowser != null) CancelInWorldGrab();
         SuspendMotion();
         RestoreDesktopSuppressionSafely();
@@ -1985,6 +2015,12 @@ public partial class Injector : BaseUnityPlugin
             try { frameHud.Dispose(); }
             catch (Exception error) { Logger.LogError("Frame HUD cleanup failed: " + error); }
             frameHud = null;
+        }
+        if (builtInFrameHud != null)
+        {
+            try { builtInFrameHud.Dispose(); }
+            catch (Exception error) { Logger.LogError("Built-in Frame HUD cleanup failed: " + error); }
+            builtInFrameHud = null;
         }
         FlushFrameTimeBaseline(Stopwatch.GetTimestamp(), true);
         if(cameras!=null) cameras.Dispose();
