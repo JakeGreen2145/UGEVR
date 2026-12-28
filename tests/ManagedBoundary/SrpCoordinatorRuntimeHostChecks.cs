@@ -120,27 +120,27 @@ static class SrpCoordinatorRuntimeHostChecks
         check(!disabled.Enabled && !enabled(disabled), key + " requires the coordinator");
     }
 
-    sealed class ProbeList { public List<int> Items = new List<int>(); }
+    sealed class ProbeList { public List<int> m_VisibleProbes = new List<int>(); }
     sealed class PooledLists
     {
         public int cullingResults = 0;
-        public List<int> Direct;
-        public ProbeList Wrapped;
+        public List<int> visibleLights;
+        public ProbeList hdProbeCullingResults;
     }
 
     static void CheckPooledLists(Action<bool, string> check)
     {
-        var copy = (Action<PooledLists, PooledLists>)HdrpCullResultsBridge.CompileReferenceCullResultsCopier(typeof(PooledLists));
-        var src = new PooledLists { Direct = new List<int> { 1 }, Wrapped = new ProbeList() };
-        src.Wrapped.Items.Add(2);
-        var dst = new PooledLists { Direct = src.Direct, Wrapped = src.Wrapped };
-        copy(src, dst);
-        src.Direct.Clear();
-        src.Wrapped.Items.Clear();
-        check(dst.Direct[0] == 1 && dst.Wrapped.Items[0] == 2, "Releasing one eye preserves the other eye's pooled lists");
-        var retained = dst.Wrapped;
-        copy(new PooledLists(), dst);
-        check(dst.Direct.Count == 0 && dst.Wrapped == retained && retained.Items.Count == 0,
+        var copy = (HdrpCopyResults<PooledLists>)HdrpCullResultsBridge.CompileCullResultsCopier(typeof(PooledLists));
+        var src = new PooledLists { visibleLights = new List<int> { 1 }, hdProbeCullingResults = new ProbeList() };
+        src.hdProbeCullingResults.m_VisibleProbes.Add(2);
+        var dst = new PooledLists { visibleLights = src.visibleLights, hdProbeCullingResults = src.hdProbeCullingResults };
+        copy(src, ref dst);
+        src.visibleLights.Clear();
+        src.hdProbeCullingResults.m_VisibleProbes.Clear();
+        check(dst.visibleLights[0] == 1 && dst.hdProbeCullingResults.m_VisibleProbes[0] == 2, "Releasing one eye preserves the other eye's pooled lists");
+        var retained = dst.hdProbeCullingResults;
+        copy(new PooledLists(), ref dst);
+        check(dst.visibleLights.Count == 0 && dst.hdProbeCullingResults == retained && retained.m_VisibleProbes.Count == 0,
             "Absent cull lists clear stale results and retain independent pooled storage");
     }
 

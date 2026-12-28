@@ -77,14 +77,16 @@ public partial class Injector
     SrpCameraPass BindCameraPass()
     {
         bool urp = Config.Bind("Rendering", "UseUniversalCameraPass", false,
-            "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no post-processing.").Value;
+            "Experimental URP 7 or 14 base camera. Requires CameraViewport, no post-processing. Stacks require URP 7.").Value;
         bool hdrp = Config.Bind("Rendering", "UseHighDefinitionCameraPass", false,
-            "Experimental Unity 2019.4.31f1 HDRP 7. Requires one CameraViewport and separate history cameras.").Value;
+            "Experimental HDRP 7 or 14. Requires one CameraViewport and separate history cameras.").Value;
         if (!urp && !hdrp && launch.Name == SessionRoute.OpenVr) return null;
         string refusal = SessionRoute.CameraPassRefusal(launch.Name, urp, hdrp, viewport != null,
             viewport != null && viewport.Stacked, overlaySettings.CaptureOverlayCanvases || useEyeCullingMatrix ||
             restoreBorrowedCameraCurrent || useDesktopJitter || outerTaa != null);
         if (refusal.Length != 0) throw new InvalidOperationException(refusal);
+        if (viewport.Stacked && Application.unityVersion != SessionRoute.CameraUnityVersion)
+            throw new InvalidOperationException("Stacked camera rendering requires Unity " + SessionRoute.CameraUnityVersion + ".");
         viewport.UniversalStack = urp;
         if (urp) return new UniversalCameraPass();
         return new HighDefinitionCameraPass

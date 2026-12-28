@@ -303,7 +303,8 @@ namespace Ugevr
             Camera source,EyeView sample,object pipeline,
             RenderTexture leftTarget,Vector3 leftPos,Quaternion leftRot,Matrix4x4 leftView,Matrix4x4 leftProj,Matrix4x4 leftVrsProj,
             RenderTexture rightTarget,Vector3 rightPos,Quaternion rightRot,Matrix4x4 rightView,Matrix4x4 rightProj,Matrix4x4 rightVrsProj,
-            StereoFrameExecutor frame,HiddenAreaMeshPass leftHiddenArea,HiddenAreaMeshPass rightHiddenArea,D3D11VrsCamera vrs)
+            StereoFrameExecutor frame,HiddenAreaMeshPass leftHiddenArea,HiddenAreaMeshPass rightHiddenArea,D3D11VrsCamera vrs,
+            Camera predictedLeft=null,Camera predictedRight=null)
         {
             if(!frame.SingleContextReady) return SrpSingleContextOutcome.NotAttempted;
             var bridge=frame.Host.SingleContextBridge;
@@ -331,7 +332,7 @@ namespace Ugevr
 
                 if(singleContextSession==null)
                 {
-                    singleContextSession=SrpSingleContextEyeSession.TryCreate();
+                    singleContextSession=SrpSingleContextEyeSession.TryCreate(eventManager);
                     if(singleContextSession==null) return SrpSingleContextOutcome.NotAttempted;
                 }
 
@@ -370,7 +371,7 @@ namespace Ugevr
                     scOnEye0End,
                     scOnEye1Begin,
                     scOnEye1End,
-                    scBeforeArmEye0);
+                    scBeforeArmEye0, predictedLeft, predictedRight);
 
                 if(outcome==SrpSingleContextOutcome.CompletedBothEyes)
                 {

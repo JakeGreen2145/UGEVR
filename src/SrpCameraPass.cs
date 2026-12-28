@@ -11,7 +11,7 @@ namespace Ugevr
         readonly string name, assetType;
         readonly SrpEventPair events;
         readonly Func<object> getCurrentPipeline;
-        protected readonly Type additional;
+        protected readonly Type additional, eventManager;
         Type cachedPipelineAssetType;
         protected Camera rendering, overlay;
         protected RenderTexture target;
@@ -28,14 +28,16 @@ namespace Ugevr
 
         protected SrpCameraPass(string name, string cameraData, string assetType, Type manager = null)
         {
-            if (Application.unityVersion != SessionRoute.CameraUnityVersion)
-                throw new InvalidOperationException("The " + name + " " + SessionRoute.CameraPipelineMajor +
-                    " camera route requires Unity " + SessionRoute.CameraUnityVersion + ".");
+            if (Application.unityVersion != SessionRoute.CameraUnityVersion &&
+                !Application.unityVersion.StartsWith("2022.3.", StringComparison.Ordinal))
+                throw new InvalidOperationException("The " + name + " camera route requires Unity " +
+                    SessionRoute.CameraUnityVersion + " or 2022.3.");
             this.name = name;
             this.assetType = assetType;
             getCurrentPipeline = SrpReflection.BindPipelineGetter(typeof(UnityEngine.Rendering.GraphicsSettings), allowLegacy: false)
                 ?? throw new InvalidOperationException("Missing current render pipeline.");
             additional = Type.GetType(cameraData, true);
+            eventManager = manager;
             events = BindCameraEvents(manager, camera => Observe(camera, 0), camera => Observe(camera, 1), true)
                 ?? throw new InvalidOperationException("Missing or incompatible " + name + " camera event.");
         }

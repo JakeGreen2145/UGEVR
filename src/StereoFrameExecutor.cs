@@ -101,17 +101,47 @@ namespace Ugevr
         bool Draw(int index, RenderTexture target, StereoFrameExecutor frame);
     }
 
+    public enum SrpSingleContextOutcome
+    {
+        NotAttempted = 0,
+        NotArmed = 1,
+        CompletedBothEyes = 2,
+        LeftEyeOnlyFallback = 3,
+        FailedMidPair = 4
+    }
+
+    // Optional adapter. Standalone hosts only need the Built-in camera surface.
+    internal interface IOpenXRSrpEyes : IDisposable
+    {
+        bool Current { get; }
+        RenderPipelineKind Kind { get; }
+        void BeginPair(RenderTexture left, RenderTexture right);
+        Camera Draw(Camera source, Camera view, int index, StereoDrawFeatures features, StereoFrameExecutor frame,
+            bool requestMotion);
+    }
+
+    internal interface IOpenXRSingleContextEyes : IOpenXRSrpEyes
+    {
+        SrpSingleContextOutcome TryRenderSingleContextPair(Camera source, Camera left, Camera right,
+            StereoDrawFeatures features, StereoFrameExecutor frame);
+    }
+
+    internal interface ISingleContextEyePass : IStereoEyePass
+    {
+        SrpSingleContextOutcome TryRenderSingleContextPair(RenderTexture left, RenderTexture right, StereoFrameExecutor frame);
+    }
+
     // Bind draw-only commands to the actual rendering camera, which may be a
     // private history camera. Retire them before checking or committing the eye.
     internal struct StereoDrawFeatures
     {
-        readonly HiddenAreaMeshPass mask;
-        readonly D3D11VrsCamera vrs;
+        internal readonly HiddenAreaMeshPass Mask;
+        internal readonly D3D11VrsCamera Vrs;
 
         internal StereoDrawFeatures(HiddenAreaMeshPass mask, D3D11VrsCamera vrs)
         {
-            this.mask = mask;
-            this.vrs = vrs;
+            Mask = mask;
+            Vrs = vrs;
         }
 
         internal struct Scope : IDisposable
@@ -129,10 +159,10 @@ namespace Ugevr
         internal Scope Begin(Camera camera, RenderTexture target, int index, Matrix4x4 projection)
         {
             var scope = new Scope();
-            if (mask != null) scope.Mask = mask.Begin(camera, target, index);
+            if (Mask != null) scope.Mask = Mask.Begin(camera, target, index);
             try
             {
-                if (vrs != null) scope.Shading = vrs.Begin(camera, index, projection);
+                if (Vrs != null) scope.Shading = Vrs.Begin(camera, index, projection);
                 return scope;
             }
             catch { scope.Mask.Dispose(); throw; }
@@ -209,6 +239,27 @@ namespace Ugevr
             if (!AcceptTargets(left, right)) return false;
             var targets = new UnityPair<T> { frame = this, left = left, right = right };
             return StereoPair.Execute(ref targets, ref pass);
+        }
+
+        internal bool ExecuteSingleContext<T>(ref T pass, RenderTexture left, RenderTexture right)
+            where T : struct, ISingleContextEyePass
+        {
+            if (!AcceptTargets(left, right)) return false;
+            var targets = new UnityPair<T> { frame = this, left = left, right = right };
+            if (!targets.Ready(ref pass)) return false;
+            var outcome = pass.TryRenderSingleContextPair(left, right, this);
+            switch (outcome)
+            {
+                case SrpSingleContextOutcome.NotAttempted:
+                case SrpSingleContextOutcome.NotArmed:
+                    return StereoPair.Execute(ref targets, ref pass);
+                case SrpSingleContextOutcome.LeftEyeOnlyFallback:
+                    return targets.Ready(ref pass) && targets.Draw(ref pass, 1) && targets.Ready(ref pass);
+                case SrpSingleContextOutcome.CompletedBothEyes:
+                    return targets.Ready(ref pass);
+                default:
+                    return false;
+            }
         }
 
         struct UnityPair<T> : IStereoPair<T> where T : struct, IStereoEyePass

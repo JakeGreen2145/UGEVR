@@ -303,10 +303,11 @@ public partial class Injector : BaseUnityPlugin
             bool isStacked = viewport!=null && viewport.Stacked;
             try
             {
-                srpStereoReuse = SrpStereoReuseInstaller.TryInstall(
+                srpStereoReuse = SrpStereoReuseInstaller.TryInstallInternal(
                     srpConfig,
                     configEnableStereoReuse: false,
                     stacked: isStacked,
+                    hdrpFrameStereoActive: hdrpSinglePass != null || hdrpSharedCull != null,
                     logInfo: Logger.LogInfo,
                     logWarning: Logger.LogWarning);
                 srpCoordinator = SrpCoordinatorRuntimeHost.CreateForInjector(

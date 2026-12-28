@@ -131,7 +131,7 @@ namespace Ugevr
             static bool Finite(float value) { return !Single.IsNaN(value) && !Single.IsInfinity(value); }
         }
 
-        struct PredictedEyes : IStereoEyePass
+        struct PredictedEyes : ISingleContextEyePass
         {
             internal OpenXRPredictedCamera renderer;
             internal OpenXRStereo pair;
@@ -144,12 +144,11 @@ namespace Ugevr
             internal int mask;
             internal CameraClearFlags clear;
             internal Matrix4x4 projection, worldToCamera;
+            internal RenderTexture scaledLeft, scaledRight;
+            StereoHandles scaledHandles;
 
-            public bool Draw(int index, RenderTexture target, StereoFrameExecutor frame)
+            void Prepare(int index, RenderTexture target, ref View view)
             {
-                var view = index == 0 ? left : right;
-                if (index == 1 && renderer.SeparateEyes)
-                    renderer.SelectEye(renderer.rightCamera, source);
                 renderer.PrepareEye(index, target, pair);
                 var camera = renderer.eye;
                 camera.targetTexture = target;
@@ -158,14 +157,53 @@ namespace Ugevr
                 camera.ResetWorldToCameraMatrix();
                 camera.projectionMatrix = view.Projection;
                 camera.ResetCullingMatrix();
+            }
+
+            public bool Draw(int index, RenderTexture target, StereoFrameExecutor frame)
+            {
+                var view = index == 0 ? left : right;
+                if (index == 1 && renderer.SeparateEyes)
+                    renderer.SelectEye(renderer.rightCamera, source);
+                Prepare(index, target, ref view);
                 return renderer.Draw(index, target, ref view, frame);
+            }
+
+            public SrpSingleContextOutcome TryRenderSingleContextPair(RenderTexture l, RenderTexture r,
+                StereoFrameExecutor frame)
+            {
+                if (!ReferenceEquals(scaledLeft, null))
+                {
+                    scaledHandles = new StereoHandles(l, r);
+                    if (!scaledHandles.Valid) return SrpSingleContextOutcome.FailedMidPair;
+                }
+                renderer.SelectEye(renderer.rightCamera, source);
+                Prepare(1, r, ref right);
+                renderer.SelectEye(renderer.leftCamera, source);
+                Prepare(0, l, ref left);
+                if (!Current || !Matches(renderer.leftCamera, l, ref left) || !Matches(renderer.rightCamera, r, ref right))
+                    return SrpSingleContextOutcome.FailedMidPair;
+                var outcome = renderer.TryRenderSingleContextPair(source, renderer.leftCamera, renderer.rightCamera, frame);
+                if (!Matches(renderer.leftCamera, l, ref left) || !Matches(renderer.rightCamera, r, ref right))
+                    return SrpSingleContextOutcome.FailedMidPair;
+                return outcome;
+            }
+
+            bool Matches(Camera camera, RenderTexture target, ref View view)
+            {
+                return camera && !camera.enabled && camera.targetTexture == target &&
+                    camera.nearClipPlane == renderer.drawNear && camera.farClipPlane == renderer.drawFar &&
+                    camera.stereoTargetEye == StereoTargetEyeMask.None && !camera.orthographic &&
+                    camera.cullingMask == mask && camera.clearFlags == clear &&
+                    UnityValue.Same(camera.rect, new Rect(0, 0, 1, 1)) &&
+                    UnityValue.ExactFiniteMatrixEqual(camera.projectionMatrix, view.Projection);
             }
 
             public bool Current
             {
                 get
                 {
-                    return renderer.PairCurrent(source) && source &&
+                    return (!scaledHandles.Valid || scaledHandles.Current(scaledLeft, scaledRight)) &&
+                        renderer.PairCurrent(source) && source &&
                         UnityValue.Same(transform.position, position) && UnityValue.Same(transform.rotation, rotation) &&
                         source.nearClipPlane == near && source.farClipPlane == far && source.cullingMask == mask &&
                         source.clearFlags == clear && UnityValue.Same(source.projectionMatrix, projection) &&
@@ -208,20 +246,23 @@ namespace Ugevr
             }
             catch (ArgumentException) { return false; }
 
-            if (!leftCamera || (SeparateEyes && !rightCamera))
+            bool singleContext = CanRenderSingleContext && CoordinatorHost != null && CoordinatorHost.SingleContextStereoReady;
+            bool separate = SeparateEyes || singleContext;
+            if (!leftCamera)
             {
                 DestroyEye();
                 owner = new GameObject("UGEVR predicted eye");
                 owner.hideFlags = HideFlags.HideAndDontSave;
                 leftCamera = owner.AddComponent<Camera>();
                 leftCamera.enabled = false;
-                if (SeparateEyes)
-                {
-                    rightOwner = new GameObject("UGEVR predicted right eye");
-                    rightOwner.hideFlags = HideFlags.HideAndDontSave;
-                    rightCamera = rightOwner.AddComponent<Camera>();
-                    rightCamera.enabled = false;
-                }
+            }
+            if (separate && !rightCamera)
+            {
+                if (rightOwner) UnityEngine.Object.Destroy(rightOwner);
+                rightOwner = new GameObject("UGEVR predicted right eye");
+                rightOwner.hideFlags = HideFlags.HideAndDontSave;
+                rightCamera = rightOwner.AddComponent<Camera>();
+                rightCamera.enabled = false;
             }
 
             // Freeze both render targets before any camera callbacks. Only the
@@ -252,8 +293,15 @@ namespace Ugevr
                 SelectEye(leftCamera, source);
                 PreparePair(pair, drawNear, drawFar, drawLeft, drawRight);
                 using (var frame = new StereoFrameExecutor(CoordinatorHost, source,
-                    leftPose, leftFrustum, rightPose, rightFrustum))
-                    if (!frame.Execute(ref pass, drawLeft, drawRight)) return false;
+                    leftPose, leftFrustum, rightPose, rightFrustum, singleContext))
+                {
+                    if (singleContext && frame.SingleContextReady)
+                    {
+                        if (scaled != null) { pass.scaledLeft = drawLeft; pass.scaledRight = drawRight; }
+                        if (!frame.ExecuteSingleContext(ref pass, drawLeft, drawRight)) return false;
+                    }
+                    else if (!frame.Execute(ref pass, drawLeft, drawRight)) return false;
+                }
             }
             finally
             {
@@ -270,6 +318,13 @@ namespace Ugevr
                 scaled.ResolveTo(left, right);
             }
             return true;
+        }
+
+        protected virtual bool CanRenderSingleContext { get { return false; } }
+        protected virtual SrpSingleContextOutcome TryRenderSingleContextPair(Camera source,
+            Camera leftView, Camera rightView, StereoFrameExecutor frame)
+        {
+            return SrpSingleContextOutcome.NotAttempted;
         }
 
         protected virtual bool CanScale { get { return true; } }

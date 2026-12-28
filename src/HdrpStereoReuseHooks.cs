@@ -1873,6 +1873,9 @@ namespace Ugevr
         }
     }
 
+    // Both HDRP 7 structs and HDRP 14 classes can contain pooled references.
+    internal delegate void HdrpCopyResults<T>(T source, ref T destination);
+
     // Zero-allocation generic call-site interceptor for HDRenderPipeline.TryCull
     // (inside HDRenderPipeline.Render on HDRP 7, or inside HDRenderPipeline.PrepareAndCullCamera on HDRP 14).
     // Supports BOTH value-type HDCullingResults (HDRP 7 struct) AND reference-type pooled HDCullingResults (HDRP 14 class)
@@ -1893,7 +1896,7 @@ namespace Ugevr
 #pragma warning disable 0649
         public static TryCullDelegate Original;
         public static SrpCullContext<THdCullResults> ActiveContext;
-        public static Action<THdCullResults, THdCullResults> CopyReused;
+        public static HdrpCopyResults<THdCullResults> CopyReused;
         public static Action<TSkyManager, THdCamera> UpdateSkySettings;
 #pragma warning restore 0649
 
@@ -1912,20 +1915,15 @@ namespace Ugevr
             var capture = ActiveContext;
             if (capture != null && capture.RightEyeBound)
             {
-                if (capture.Generation == capturedGeneration &&
+                var copy = CopyReused;
+                if (copy != null && (typeof(THdCullResults).IsValueType || !ReferenceEquals(cullingResults, null)) &&
+                    capture.Generation == capturedGeneration &&
                     SrpContextEquality<TContext>.AreEqual(ref renderContext, ref capturedContext) &&
                     capture.TryReuse(out var reused, camera))
                 {
-                    if (CopyReused != null &&
-                        !ReferenceEquals(cullingResults, null) &&
-                        !ReferenceEquals(reused, null))
-                    {
-                        CopyReused(reused, cullingResults);
-                    }
-                    else
-                    {
-                        cullingResults = reused;
-                    }
+                    if (!typeof(THdCullResults).IsValueType && ReferenceEquals(reused, cullingResults))
+                        throw new InvalidOperationException("HDRP supplied the same pooled results for both eyes.");
+                    copy(reused, ref cullingResults);
                     if (UpdateSkySettings != null && !ReferenceEquals(skyManager, null))
                         UpdateSkySettings(skyManager, hdCamera);
                     return true;
@@ -1934,7 +1932,7 @@ namespace Ugevr
             }
 
             bool ok = Original(camera, hdCamera, renderContext, skyManager, cullingParams, hdrp, ref cullingResults);
-            if (ok && capture != null)
+            if (ok && capture != null && (typeof(THdCullResults).IsValueType || !ReferenceEquals(cullingResults, null)))
             {
                 if (capture.CanRecord(camera))
                 {
@@ -2089,12 +2087,11 @@ namespace Ugevr
             tryCullCallerMethod = FindTryCullCallerMethod(hdrpType, renderMethod, tryCullMethod, instAny);
             if (tryCullCallerMethod == null) return;
 
-            Delegate copyReusedDelegate = null;
-            if (!hdCullResultsType.IsValueType)
-            {
-                copyReusedDelegate = CompileReferenceCullResultsCopier(hdCullResultsType);
-                if (copyReusedDelegate == null) return;
-            }
+            var sceneCull = contextType.GetMethod("Cull", instAny, null, new[] { cullParamsType.MakeByRefType() }, null);
+            if (sceneCull == null || sceneCull.ReturnType != hdCullResultsType.GetField("cullingResults", instAny)?.FieldType)
+                return;
+            var copyReusedDelegate = CompileCullResultsCopier(hdCullResultsType);
+            if (copyReusedDelegate == null) return;
             Delegate updateSkyDelegate = CompileOptionalUpdateSkySettings(skyMgrType, hdCamType);
 
             // Bind closed generic interceptor for HDRenderPipeline.TryCull (0 B steady-state).
@@ -2265,34 +2262,91 @@ namespace Ugevr
                 dst.Add(src[i]);
         }
 
-        static bool IsUnmanagedValueType(Type type, int depth = 0)
+        static bool KnownListElement(Type item, Type results, bool probes)
         {
-            if (type == null || depth > 8) return false;
-            if (type.IsPrimitive || type.IsEnum || type == typeof(IntPtr) || type == typeof(UIntPtr))
-                return true;
-            if (!type.IsValueType) return false;
-            const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-            var fields = type.GetFields(instAny);
-            for (int i = 0; i < fields.Length; ++i)
-            {
-                var ft = fields[i].FieldType;
-                if (ft == type) continue;
-                if (!IsUnmanagedValueType(ft, depth + 1))
-                    return false;
-            }
-            return true;
+            // Numeric indices are copied by value. Other structures, including
+            // blittable structures containing native handles, need an explicit contract.
+            if (item == typeof(int) || item == typeof(uint)) return true;
+            return probes
+                ? item.FullName == "UnityEngine.Rendering.HighDefinition.HDProbe" && item.Assembly == results.Assembly
+                : item.FullName == "UnityEngine.Rendering.VisibleLight" && item.Assembly == typeof(Camera).Assembly;
         }
 
-        internal static Delegate CompileReferenceCullResultsCopier(Type type)
+        // HDRP 14 Reset() checks out or clears a per-camera CullResult. Its indexer
+        // rents each Set from GenericPool. Only HDRP's Clear() may return those sets.
+        // Copy the live indices, never the dictionary, sets or backing arrays.
+        static Delegate BindDecals<THd, TResult, TSet>(FieldInfo field)
+            where TResult : class where TSet : class
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var result = typeof(TResult);
+            var set = typeof(TSet);
+            // HDRP 7 has only the dictionary. HDRP 14 also stores the total count.
+            bool legacy = typeof(THd).IsValueType;
+            if (result.BaseType != typeof(object) || set.BaseType != typeof(object) ||
+                result.GetFields(flags).Length != (legacy ? 1 : 2) || set.GetFields(flags).Length != 2 ||
+                result.GetMethod("Clear", flags, null, Type.EmptyTypes, null)?.ReturnType != typeof(void))
+                return null;
+
+            var read = SrpReflection.TryCompile<Func<THd, TResult>>("ReadDecalResults", il =>
+            {
+                LoadSource(il, typeof(THd));
+                il.Emit(OpCodes.Ldfld, field);
+            });
+            var requests = SrpReflection.BindFieldGetter<Dictionary<int, TSet>>(result.GetField("m_Requests", flags), false);
+            var total = SrpReflection.TryBindFieldGetter<int>(result.GetField("m_NumResults", flags));
+            var writeTotal = SrpReflection.TryBindFieldSetter<int>(result.GetField("m_NumResults", flags));
+            var indices = SrpReflection.BindFieldGetter<int[]>(set.GetField("m_ResultIndices", flags), false);
+            var writeIndices = SrpReflection.TryBindFieldSetter<int[]>(set.GetField("m_ResultIndices", flags));
+            var count = SrpReflection.BindFieldGetter<int>(set.GetField("m_NumResults", flags), false);
+            var writeCount = SrpReflection.TryBindFieldSetter<int>(set.GetField("m_NumResults", flags));
+            var get = result.GetMethod("get_Item", flags, null, new[] { typeof(int) }, null);
+            if (read == null || get?.ReturnType != set || writeIndices == null || writeCount == null ||
+                (!legacy && (total == null || writeTotal == null)))
+                return null;
+            var rent = (Func<TResult, int, TSet>)Delegate.CreateDelegate(typeof(Func<TResult, int, TSet>), get);
+
+            return new HdrpCopyResults<THd>((THd left, ref THd right) =>
+            {
+                var src = read(left);
+                var dst = read(right);
+                var sourceSets = src == null ? null : requests(src);
+                var targetSets = dst == null ? null : requests(dst);
+                if (sourceSets == null || targetSets == null || ReferenceEquals(sourceSets, targetSets) || targetSets.Count != 0)
+                    throw new InvalidOperationException("HDRP decal pool did not provide independent reset results.");
+
+                foreach (var entry in sourceSets)
+                {
+                    var from = entry.Value;
+                    var to = rent(dst, entry.Key);
+                    var n = count(from);
+                    var input = indices(from);
+                    var output = indices(to);
+                    if (ReferenceEquals(from, to) || n < 0 || n > (input?.Length ?? 0))
+                        throw new InvalidOperationException("Invalid pooled HDRP decal set.");
+                    if (input != null && (output == null || output.Length < n || ReferenceEquals(input, output)))
+                    {
+                        output = new int[input.Length];
+                        writeIndices(to, output);
+                    }
+                    if (n > 0) Array.Copy(input, output, n);
+                    writeCount(to, n);
+                }
+                if (!legacy) writeTotal(dst, sourceSets.Count == 0 ? 0 : total(src));
+            });
+        }
+
+        internal static Delegate CompileCullResultsCopier(Type type)
         {
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
             try
             {
                 var results = type.GetField("cullingResults", flags)?.FieldType;
-                if (results == null || !results.IsValueType) return null;
+                if ((!type.IsValueType && type.BaseType != typeof(object)) || results == null || !results.IsValueType) return null;
+                Delegate decals = null;
                 var nullableResults = typeof(Nullable<>).MakeGenericType(results);
-                var action = typeof(Action<,>).MakeGenericType(type, type);
-                var method = SrpReflection.NewMethod(action, "Ugevr_CopyHdrpClassCullResults");
+                var action = typeof(HdrpCopyResults<>).MakeGenericType(type);
+                var method = SrpReflection.NewMethod(action, "Ugevr_CopyHdrpCullResults");
                 var il = method.GetILGenerator();
                 var copy = typeof(HdrpCullResultsBridge).GetMethod(nameof(CopyListContents),
                     BindingFlags.Static | BindingFlags.NonPublic);
@@ -2300,51 +2354,81 @@ namespace Ugevr
                 foreach (var field in type.GetFields(flags))
                 {
                     var t = field.FieldType;
-                    if (t == results || t == nullableResults || IsUnmanagedValueType(t))
+                    if (field.Name == "decalCullResults")
                     {
-                        il.Emit(OpCodes.Ldarg_1);
-                        il.Emit(OpCodes.Ldarg_0);
+                        if (t.Name != "CullResult" || t.DeclaringType?.Name != "DecalSystem" ||
+                            t.Assembly != type.Assembly) return null;
+                        var set = t.GetNestedType("Set", BindingFlags.Public);
+                        if (set == null) return null;
+                        decals = (Delegate)typeof(HdrpCullResultsBridge).GetMethod(nameof(BindDecals),
+                            BindingFlags.Static | BindingFlags.NonPublic).MakeGenericMethod(type, t, set)
+                            .Invoke(null, new object[] { field });
+                        if (decals == null) return null;
+                        continue;
+                    }
+                    if (((field.Name == "cullingResults" || field.Name == "uiCullingResults") && t == results) ||
+                        (field.Name == "customPassCullingResults" && t == nullableResults))
+                    {
+                        LoadDestination(il, type);
+                        LoadSource(il, type);
                         il.Emit(OpCodes.Ldfld, field);
                         il.Emit(OpCodes.Stfld, field);
                         continue;
                     }
 
-                    // Only lists and single-list wrappers can be copied independently.
-                    // Reject the entire layout for other mutable state (e.g. decal results).
+                    // Even a blittable unknown field may own a native handle.
+                    bool probes = field.Name == "hdProbeCullingResults";
+                    if (!probes && field.Name != "visibleLights" && field.Name != "cullingSplitVisibleLights" &&
+                        field.Name != "hdShadowCullingSplitVisibleLights") return null;
                     FieldInfo wrapper = null, list = field;
                     if (!IsList(t))
                     {
                         var members = t.GetFields(flags);
-                        if (members.Length != 1 || !IsList(members[0].FieldType)) return null;
+                        if ((!t.IsValueType && t.BaseType != typeof(object)) || members.Length != 1 ||
+                            !IsList(members[0].FieldType) || (probes && members[0].Name != "m_VisibleProbes")) return null;
                         wrapper = field;
                         list = members[0];
                     }
-                    var copyList = copy.MakeGenericMethod(list.FieldType.GetGenericArguments());
+                    var item = list.FieldType.GetGenericArguments()[0];
+                    if (!KnownListElement(item, type, probes)) return null;
+                    var copyList = copy.MakeGenericMethod(item);
                     if (wrapper != null && !t.IsValueType)
                     {
                         var ctor = t.GetConstructor(flags, null, Type.EmptyTypes, null);
                         if (ctor == null) return null;
-                        EmitReferenceListCopy(il, wrapper, list, ctor, copyList);
+                        EmitReferenceListCopy(il, type, wrapper, list, ctor, copyList);
                         continue;
                     }
 
-                    il.Emit(OpCodes.Ldarg_0);
+                    LoadSource(il, type);
                     if (wrapper != null) il.Emit(OpCodes.Ldflda, wrapper);
                     il.Emit(OpCodes.Ldfld, list);
-                    il.Emit(OpCodes.Ldarg_1);
+                    LoadDestination(il, type);
                     if (wrapper != null) il.Emit(OpCodes.Ldflda, wrapper);
                     il.Emit(OpCodes.Ldflda, list);
                     il.Emit(OpCodes.Call, copyList);
                 }
                 il.Emit(OpCodes.Ret);
-                return method.CreateDelegate(action);
+                return Delegate.Combine(decals, method.CreateDelegate(action));
             }
             catch { return null; }
         }
 
         static bool IsList(Type type) => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>);
 
-        static void EmitReferenceListCopy(ILGenerator il, FieldInfo wrapper, FieldInfo list,
+        static void LoadSource(ILGenerator il, Type type)
+        {
+            if (type.IsValueType) il.Emit(OpCodes.Ldarga_S, (byte)0);
+            else il.Emit(OpCodes.Ldarg_0);
+        }
+
+        static void LoadDestination(ILGenerator il, Type type)
+        {
+            il.Emit(OpCodes.Ldarg_1);
+            if (!type.IsValueType) il.Emit(OpCodes.Ldind_Ref);
+        }
+
+        static void EmitReferenceListCopy(ILGenerator il, Type type, FieldInfo wrapper, FieldInfo list,
             ConstructorInfo ctor, MethodInfo copyList)
         {
             var src = il.DeclareLocal(wrapper.FieldType);
@@ -2355,10 +2439,10 @@ namespace Ugevr
             var copy = il.DefineLabel();
             var done = il.DefineLabel();
 
-            il.Emit(OpCodes.Ldarg_0);
+            LoadSource(il, type);
             il.Emit(OpCodes.Ldfld, wrapper);
             il.Emit(OpCodes.Stloc, src);
-            il.Emit(OpCodes.Ldarg_1);
+            LoadDestination(il, type);
             il.Emit(OpCodes.Ldfld, wrapper);
             il.Emit(OpCodes.Stloc, dst);
 
@@ -2373,7 +2457,7 @@ namespace Ugevr
             il.MarkLabel(create);
             il.Emit(OpCodes.Newobj, ctor);
             il.Emit(OpCodes.Stloc, dst);
-            il.Emit(OpCodes.Ldarg_1);
+            LoadDestination(il, type);
             il.Emit(OpCodes.Ldloc, dst);
             il.Emit(OpCodes.Stfld, wrapper);
 

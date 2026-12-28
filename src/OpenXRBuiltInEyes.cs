@@ -9,16 +9,6 @@ using Prediction = Ugevr.OpenXRD3D11Handoff.Prediction;
 
 namespace Ugevr
 {
-    // Optional adapter. Standalone hosts only need the Built-in camera surface.
-    internal interface IOpenXRSrpEyes : IDisposable
-    {
-        bool Current { get; }
-        RenderPipelineKind Kind { get; }
-        void BeginPair(RenderTexture left, RenderTexture right);
-        Camera Draw(Camera source, Camera view, int index, StereoDrawFeatures features, StereoFrameExecutor frame,
-            bool requestMotion);
-    }
-
     // The controlled player owns the route reservation and drives this on the Unity thread.
     internal sealed partial class OpenXRBuiltInOwner
     {
@@ -505,6 +495,24 @@ namespace Ugevr
 #endif
 
         StereoDrawFeatures DrawFeatures { get { return new StereoDrawFeatures(HiddenArea, VrsCamera); } }
+
+        protected override bool CanRenderSingleContext
+        {
+            get { return !SeparateEyes && Pipeline is IOpenXRSingleContextEyes; }
+        }
+
+        protected override SrpSingleContextOutcome TryRenderSingleContextPair(Camera source,
+            Camera leftView, Camera rightView, StereoFrameExecutor frame)
+        {
+#if UGEVR_OPENXR_DEPTH
+            if (scheduler.WarpActive || !scheduler.DepthClipsMatch(leftView) || !scheduler.DepthClipsMatch(rightView))
+                return SrpSingleContextOutcome.FailedMidPair;
+            scheduler.PrepareSrpDepth(leftView.targetTexture);
+            scheduler.PrepareSrpDepth(rightView.targetTexture);
+#endif
+            return ((IOpenXRSingleContextEyes)Pipeline).TryRenderSingleContextPair(
+                source, leftView, rightView, DrawFeatures, frame);
+        }
 
         protected override bool TryRenderCustomEye(int index, RenderTexture target, StereoFrameExecutor frame)
         {

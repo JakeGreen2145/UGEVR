@@ -338,7 +338,7 @@ namespace Ugevr
     {
         public object PerformancePresets { get; set; }
         public bool ShadowBridgeReady { get { return false; } }
-        public bool SingleContextStereoReady { get { return false; } }
+        public bool SingleContextStereoReady { get; set; }
         public bool Active { get { return true; } }
         public string Trace = "";
         public bool DisableOcclusion;

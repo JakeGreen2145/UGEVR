@@ -55,11 +55,12 @@ static class Contract
         Check(host.Trace == "[(0)][(0)(1)]", "interrupted pair leaked");
     }
 
-    sealed class SrpEyes : IOpenXRSrpEyes
+    sealed class SrpEyes : IOpenXRSingleContextEyes
     {
         public bool Current { get; set; }
         public RenderPipelineKind Kind { get; set; }
-        public int Draws;
+        public int Draws, Attempts;
+        public SrpSingleContextOutcome Outcome { get; set; }
         public bool Swap;
         public bool Released;
         internal RenderTexture left, right;
@@ -90,6 +91,17 @@ static class Contract
             }
 #endif
             return view;
+        }
+        public SrpSingleContextOutcome TryRenderSingleContextPair(Camera source, Camera first, Camera second,
+            StereoDrawFeatures features, StereoFrameExecutor frame)
+        {
+            ++Attempts;
+            Check(frame.SingleContextReady && source != first && source != second && first != second &&
+                first.targetTexture == left && second.targetTexture == right &&
+                first.transform.position.x != second.transform.position.x,
+                "single-context receives both predicted cameras and admitted targets");
+            Draws = Outcome == SrpSingleContextOutcome.LeftEyeOnlyFallback ? 1 : 0;
+            return Outcome;
         }
         public void Dispose() { Released = true; }
     }
@@ -214,6 +226,17 @@ static class Contract
             producer.Pipeline = pipeline;
             Check(producer.Pump(token) == Pass.Submitted && pipeline.Draws == 2 && Graphics.Blits == 4 &&
                 pipeline.left == pool.Current.Eyes[0] && pipeline.right == pool.Current.Eyes[1], "scaled SRP pair");
+            producer.CoordinatorHost = new SrpCoordinatorRuntimeHost { SingleContextStereoReady = true };
+            pipeline.Outcome = SrpSingleContextOutcome.CompletedBothEyes;
+            Check(producer.Pump(token) == Pass.Submitted && pipeline.Attempts == 1 && pipeline.Draws == 0 &&
+                Graphics.Blits == 6, "one scaled SRP render resolves both eyes");
+            pipeline.Outcome = SrpSingleContextOutcome.LeftEyeOnlyFallback;
+            Check(producer.Pump(token) == Pass.Submitted && pipeline.Attempts == 2 && pipeline.Draws == 2 &&
+                Graphics.Blits == 8, "scaled SRP fallback draws only the missing right eye");
+            pipeline.Outcome = SrpSingleContextOutcome.FailedMidPair;
+            Check(producer.Pump(token) == Pass.Skipped && pipeline.Attempts == 3 && pipeline.Draws == 0 &&
+                Graphics.Blits == 8, "failed SRP pair cannot resolve or submit stale eyes");
+            producer.CoordinatorHost = null;
             producer.Pipeline = null;
 
 #if UGEVR_V5_MONO
