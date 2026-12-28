@@ -12,8 +12,10 @@ namespace UnityEngine
     static class Graphics
     {
         public static RenderTexture Source,Destination;
+        public static Action<RenderTexture,RenderTexture,Vector2,Vector2> OnBlit;
         public static void Blit(RenderTexture source,RenderTexture destination,Vector2 scale,Vector2 offset)
         {
+            OnBlit?.Invoke(source,destination,scale,offset);
             Source=source;
             Destination=destination;
         }

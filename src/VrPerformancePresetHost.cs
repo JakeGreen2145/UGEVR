@@ -50,27 +50,30 @@ namespace Ugevr
         readonly Func<object> pipeline;
         readonly Action<string> log;
         readonly bool explicitEyeTargets;
+        readonly ISrpRenderScaleSink eyeScale;
         WeakReference asset;
         BuiltInQualityPresetAdapter builtIn;
-        SrpRenderScaleSink sink;
+        ISrpRenderScaleSink sink;
         SrpStereoDynamicResolutionAdapter scale;
         SrpStereoQualityPresetController controller;
         long previousDisplayTime;
         bool started, stopped;
 
         internal long PairSamples { get; private set; }
+        internal bool Stopped => stopped;
         internal bool Dirty => (builtIn != null && builtIn.Dirty) || (scale != null && scale.Dirty);
         internal SrpStereoQualityPresetDiagnostics Quality => controller != null ? controller.ReadDiagnostics() : default;
         internal SrpStereoDynamicResolutionDiagnostics Scale => scale != null ? scale.ReadDiagnostics() : default;
         internal SrpStereoQualityRecommendation Recommendation => controller != null ? controller.GetRecommendation() : default;
 
         internal VrPerformancePresetHost(VrPerformanceConfig config, Func<object> pipeline, Action<string> log = null,
-            bool explicitEyeTargets = false)
+            bool explicitEyeTargets = false, ISrpRenderScaleSink eyeScale = null)
         {
             this.config = config;
             this.pipeline = pipeline;
             this.log = log;
-            this.explicitEyeTargets = explicitEyeTargets;
+            this.explicitEyeTargets = explicitEyeTargets || eyeScale != null;
+            this.eyeScale = eyeScale;
         }
 
         // OpenXR exposes predicted display timestamps in ns through both managed
@@ -90,21 +93,17 @@ namespace Ugevr
                     if (!Start(config.ResolveHz(runtimeHz))) return;
                 }
 
-                if (builtIn != null)
+                object original = asset?.Target;
+                if ((asset != null && original == null) || !ReferenceEquals(original, pipeline()))
                 {
-                    if (pipeline() != null) Stop("pipeline_changed");
-                    else
-                    {
-                        builtIn.Observe();
-                        if (elapsedMs > 0 && !float.IsInfinity(elapsedMs)) ++PairSamples;
-                    }
+                    Stop("pipeline_changed");
                     return;
                 }
 
-                object original = asset.Target;
-                if (original == null || !ReferenceEquals(original, pipeline()))
+                builtIn?.Observe();
+                if (controller == null)
                 {
-                    Stop("pipeline_changed");
+                    if (elapsedMs > 0 && !float.IsInfinity(elapsedMs)) ++PairSamples;
                     return;
                 }
 
@@ -134,36 +133,45 @@ namespace Ugevr
             started = true;
             if (pipeline == null) { Stop("pipeline_unavailable"); return false; }
             object current = pipeline();
-            if (current == null)
-            {
-                if (config.Preset == VrQualityPreset.Off) { Stop("builtin_no_scale"); return false; }
-                builtIn = new BuiltInQualityPresetAdapter();
-                builtIn.Apply(config.Preset);
-                Log("start pipeline=BuiltIn");
-                return true;
-            }
-
             var kind = SrpPipelineClassifier.ClassifyAsset(current);
-            if (kind != RenderPipelineKind.Universal && kind != RenderPipelineKind.HighDefinition)
+            if (kind == RenderPipelineKind.BuiltIn)
+            {
+                if (config.Preset != VrQualityPreset.Off)
+                {
+                    builtIn = new BuiltInQualityPresetAdapter();
+                    builtIn.Apply(config.Preset);
+                }
+                if (eyeScale == null || !config.Dynamic.Enabled)
+                {
+                    if (builtIn == null) { Stop("builtin_no_scale"); return false; }
+                    Log("start pipeline=BuiltIn");
+                    return true;
+                }
+            }
+            else if (kind == RenderPipelineKind.Universal || kind == RenderPipelineKind.HighDefinition)
+                asset = new WeakReference(current);
+            else
             {
                 Stop("unsupported_pipeline");
                 return false;
             }
-            // When explicit eye RenderTextures are assigned (URP/HDRP Mono injector routes),
-            // mutating pipeline asset renderScale can degrade desktop rendering without resizing
-            // the explicit VR eye targets. Refuse asset scaling on explicit-target routes.
+            // Explicit targets never fall through to the desktop pipeline asset.
             if (explicitEyeTargets)
             {
-                Stop("explicit_eye_targets_ignore_asset_scale");
-                return false;
+                if (eyeScale == null || !config.Dynamic.Enabled) { Stop("explicit_eye_scale_unavailable"); return false; }
+                sink = eyeScale;
             }
-            asset = new WeakReference(current);
-            sink = new SrpRenderScaleSink(() => asset.Target);
+            else sink = new SrpRenderScaleSink(() => asset.Target);
             if (!sink.TryReadScale(out float initial)) { Stop("scale_unavailable"); return false; }
 
             var preset = config.Preset == VrQualityPreset.Performance ? SrpStereoQualityPreset.Performance :
                 config.Preset == VrQualityPreset.Quality ? SrpStereoQualityPreset.Conservative : SrpStereoQualityPreset.Balanced;
             var bounds = config.Dynamic;
+            // Require a full sustained interval after each eye-size change. Even a
+            // short last step to a custom endpoint must reach the configured bound.
+            if (explicitEyeTargets)
+                bounds = new SrpStereoDynamicResolutionConfig(true, bounds.MinScale, bounds.MaxScale,
+                    changeDeadband: 0, cooldownFrames: 60);
             if (!bounds.Enabled)
             {
                 // Fixed presets only cap the game's scale. Do not raise an
@@ -178,6 +186,7 @@ namespace Ugevr
             // exactly on the refresh boundary must not trigger a downstep.
             controller = new SrpStereoQualityPresetController(new SrpStereoQualityPresetConfig(
                 true, preset, hz, bounds.MinScale, bounds.MaxScale,
+                stepDownHysteresisFrames: explicitEyeTargets ? 60 : SrpStereoQualityPresetConfig.DefaultStepDownHysteresisFrames,
                 overBudgetThresholdRatio: 1.08f, optimalThresholdRatio: .95f));
             scale = SrpStereoDynamicResolutionAdapter.CreateForSink(bounds, sink);
             Log("start pipeline=" + kind + " hz=" + hz.ToString("0.##", CultureInfo.InvariantCulture) +

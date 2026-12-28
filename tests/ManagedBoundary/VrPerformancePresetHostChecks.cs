@@ -61,6 +61,196 @@ static class VrPerformancePresetHostChecks
         CheckTiming(check);
         CheckOwnership(check);
         CheckBuiltIn(check);
+        CheckExplicitEyes(check, null);
+        CheckExplicitEyes(check, new UniversalRenderPipelineAsset());
+        CheckExplicitEyes(check, new HDRenderPipelineAsset());
+        CheckEyeLifetime(check);
+        CheckResolve(check);
+    }
+
+    sealed class EyeAllocator
+    {
+        internal int Created, Released;
+        internal bool Fail;
+
+        internal EyeTargetSet Create(EyeTargetSize size)
+        {
+            if (Fail) throw new InvalidOperationException("Simulated allocation failure");
+            ++Created;
+            RenderTexture Texture() => new RenderTexture { width = size.Width, height = size.Height, sRGB = true };
+            var set = new EyeTargetSet { Opaque = Texture() };
+            for (int i = 0; i < 2; ++i) set.Eyes[i] = Texture();
+            return set;
+        }
+
+        internal void Release(EyeTargetSet set)
+        {
+            if (!set.Eyes[0].created || !set.Eyes[1].created) throw new Exception("Double release");
+            set.Eyes[0].created = set.Eyes[1].created = false;
+            ++Released;
+        }
+    }
+
+    static void CheckExplicitEyes(Action<bool, string> check, object pipeline)
+    {
+        var options = VrPerformanceConfig.Resolve(true, getEnv: NoEnv);
+        var basis = new EyeTargetSize(3002, 2202, "0.5", 4096);
+        var allocator = new EyeAllocator();
+        using var pool = new DynamicEyeTargets(options.Dynamic, 16, allocator.Create, allocator.Release);
+        using var host = new VrPerformancePresetHost(options, () => pipeline, eyeScale: pool);
+        pool.BeginPair(basis, 4096);
+        for (int i = 0; i < 59; ++i) host.CompletedPair(25);
+        check(pool.Current == null && !host.Dirty && host.Scale.ApplyCount == 0,
+            "Short pressure streak leaves the configured pair alone");
+        host.CompletedPair(25);
+        check(pool.Current == null && host.Dirty && host.Scale.ApplyCount == 1,
+            "A recommendation alone cannot switch either eye");
+        pool.BeginPair(basis, 4096);
+        var first = pool.Current;
+        check(first != null && first.Eyes[0].width == 1426 && first.Eyes[1].width == 1426 &&
+            first.Eyes[0].height == 1046 && first.Eyes[1].height == 1046 && pool.Size.Scale == "0.5",
+            "Both eyes switch together to even dimensions derived from the launch scale");
+        for (int i = 0; i < 59; ++i)
+        {
+            host.CompletedPair(25);
+            pool.BeginPair(basis, 4096);
+        }
+        check(pool.Current == first && host.Scale.ApplyCount == 1, "No second resize inside the cooldown");
+        int lowWidth = 0, lowHeight = 0;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; ++i)
+        {
+            host.CompletedPair(i < 300 ? 25 : 4);
+            pool.BeginPair(basis, 4096);
+            if (i == 299) { lowWidth = pool.Size.Width; lowHeight = pool.Size.Height; }
+        }
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        check(bytes == 0 && allocator.Created == 6 && allocator.Released == 0,
+            "1,000 feedback and pooled selection ticks including scale changes allocated " + bytes + " B");
+        check(lowWidth == 1052 && lowHeight == 772 && pool.Current == null && pool.Size == basis &&
+            host.Quality.StepDownCount >= 6 && host.Quality.StepUpCount >= 6,
+            "Sustained pressure reaches floor, headroom recovers original odd-sized pair exactly");
+        for (int i = 0; i < 200; ++i) host.CompletedPair(11);
+        long changes = host.Scale.ApplyCount;
+        for (int i = 0; i < 200; ++i) host.CompletedPair(i % 2 == 0 ? 13 : 9);
+        check(host.Scale.ApplyCount == changes, "Noise around the target budget does not oscillate");
+        for (int i = 0; i < 120; ++i) host.CompletedPair(25);
+        pool.BeginPair(basis, 4096);
+        var prior = pool.Current;
+        if (pipeline is UniversalRenderPipelineAsset urp)
+            check(urp.Scale == 1.19f && urp.Writes == 0, "URP desktop asset untouched");
+        if (pipeline is HDRenderPipelineAsset hd)
+            check(hd.renderScale == 1.23f, "HDRP desktop asset untouched");
+        pipeline = new UniversalRenderPipelineAsset();
+        host.CompletedPair(25);
+        check(prior != null && prior == pool.Current && !host.Dirty, "Pipeline change stages a safe restore");
+        pool.BeginPair(basis, 4096);
+        check(pool.Current == null && pool.Size == basis, "Pipeline change restores configured resolution");
+        pool.Dispose();
+        check(allocator.Created == allocator.Released && !prior.Eyes[0].created && !prior.Eyes[1].created,
+            "Shutdown releases every private pair once");
+    }
+
+    static void CheckEyeLifetime(Action<bool, string> check)
+    {
+        var options = VrPerformanceConfig.Resolve(true, .73f, .91f, getEnv: NoEnv);
+        var basis = new EyeTargetSize(4095, 3001, "1", 4096);
+        var allocator = new EyeAllocator();
+        using var pool = new DynamicEyeTargets(options.Dynamic, 16, allocator.Create, allocator.Release);
+        using var host = new VrPerformancePresetHost(options, () => null, eyeScale: pool);
+        host.CompletedPair(11);
+        pool.BeginPair(basis, 4096);
+        var old = pool.Current;
+        check(allocator.Created == 1 && pool.Size.Width == 3726, "Large configuration allocates only its current step");
+        for (int i = 0; i < 300; ++i) host.CompletedPair(30);
+        allocator.Fail = true;
+        bool failed = false;
+        try { pool.BeginPair(basis, 4096); }
+        catch (InvalidOperationException) { failed = true; }
+        check(failed && pool.Current == old && old.Eyes[1].created, "Failed step never commits half a pair");
+        allocator.Fail = false;
+        pool.BeginPair(basis, 4096);
+        check(pool.Size.Width == 2990 && !old.Eyes[0].created && allocator.Released == 1,
+            "Custom minimum and transactional retirement of the old step");
+        var replacement = new EyeTargetSize(4001, 3201, "1", 4096);
+        pool.BeginPair(replacement, 4096);
+        check(pool.Size.Width == 2922 && pool.Size.RecommendedHeight == 3201 && allocator.Released == 2,
+            "A new recommendation rebases dimensions without compounding scale");
+        host.Dispose();
+        pool.BeginPair(replacement, 4096);
+        check(pool.Current == null && pool.Size == replacement && allocator.Created == allocator.Released,
+            "Disable restores the new exact base outside the dynamic ceiling");
+        var off = VrPerformanceConfig.Resolve(getEnv: NoEnv);
+        using var disabled = new VrPerformancePresetHost(off, () => null, eyeScale: pool);
+        for (int i = 0; i < 500; ++i) disabled.CompletedPair(25);
+        check(pool.TryReadScale(out float requested) && requested == 1 && !disabled.Dirty,
+            "Disabled dynamic resolution never requests a smaller pair");
+
+        var small = new EyeTargetSize(3000, 2000, "auto", 4096);
+        var adaptive = VrPerformanceConfig.Resolve(true, maxScale: 1.1f, getEnv: NoEnv);
+        var partial = new EyeAllocator();
+        using var warmup = new DynamicEyeTargets(adaptive.Dynamic, 16, size =>
+        {
+            partial.Fail = partial.Created == 2;
+            return partial.Create(size);
+        }, partial.Release);
+        failed = false;
+        try { warmup.BeginPair(small, 4096); }
+        catch (InvalidOperationException) { failed = true; }
+        check(failed && warmup.Current == null && partial.Created == 2 && partial.Released == 2,
+            "Failed pool warmup releases every successfully allocated set");
+
+        using var supersample = new DynamicEyeTargets(adaptive.Dynamic, 16, allocator.Create, allocator.Release);
+        using var up = new VrPerformancePresetHost(adaptive, () => null, eyeScale: supersample);
+        for (int i = 0; i < 180; ++i) up.CompletedPair(5);
+        supersample.BeginPair(small, 4096);
+        check(supersample.Size.Width == 1540 && supersample.Size.Height == 1026 &&
+            supersample.Size.Scale == "auto", "Supersampling multiplies the capped base and respects the upper bound");
+        up.Dispose();
+        supersample.BeginPair(small, 4096);
+        check(supersample.Size == small && small.Height == 933, "Restoring auto preserves the original truncation");
+    }
+
+    static void CheckResolve(Action<bool, string> check)
+    {
+        var allocator = new EyeAllocator();
+        var basis = allocator.Create(new EyeTargetSize(1400, 1200, "1", 4096));
+        var render = allocator.Create(new EyeTargetSize(1400, 1200, "0.7", 4096));
+        var previous = RenderTexture.active;
+        bool write = GL.sRGBWrite;
+        int calls = 0;
+        try
+        {
+            GL.sRGBWrite = false;
+            Graphics.OnBlit = (source, dest, scale, offset) =>
+            {
+                check(source == render.Eyes[calls] && dest == basis.Eyes[calls] && GL.sRGBWrite &&
+                    scale.x == 1 && scale.y == 1 && offset.x == 0 && offset.y == 0,
+                    "Full-frame resolve preserves eye index, color space and OpenVR UV convention");
+                RenderTexture.active = dest;
+                ++calls;
+            };
+            basis.ResolveTo(basis);
+            check(calls == 0, "No blit at native size");
+            render.ResolveTo(basis);
+            check(calls == 2 && RenderTexture.active == previous && !GL.sRGBWrite, "Resolve restores render state");
+            Graphics.OnBlit = (source, dest, scale, offset) =>
+            {
+                RenderTexture.active = dest;
+                if (dest == basis.Eyes[1]) throw new InvalidOperationException();
+            };
+            bool failed = false;
+            try { render.ResolveTo(basis); }
+            catch (InvalidOperationException) { failed = true; }
+            check(failed && RenderTexture.active == previous && !GL.sRGBWrite, "Right blit failure aborts submission and restores state");
+        }
+        finally
+        {
+            Graphics.OnBlit = null;
+            Graphics.Source = Graphics.Destination = null;
+            RenderTexture.active = previous;
+            GL.sRGBWrite = write;
+        }
     }
 
     static void CheckTiming(Action<bool, string> check)
@@ -189,6 +379,21 @@ static class VrPerformancePresetHostChecks
         {
             SetHigh();
             var dynamic = VrPerformanceConfig.Resolve(true, getEnv: NoEnv);
+            var combined = VrPerformanceConfig.Resolve(true, preset: VrQualityPreset.Performance, getEnv: NoEnv);
+            var allocator = new EyeAllocator();
+            using (var pool = new DynamicEyeTargets(combined.Dynamic, 16, allocator.Create, allocator.Release))
+            using (var host = new VrPerformancePresetHost(combined, () => null, eyeScale: pool))
+            {
+                var size = new EyeTargetSize(1000, 1000, "1", 4096);
+                for (int i = 0; i < 60; ++i) host.CompletedPair(25);
+                pool.BeginPair(size, 4096);
+                check(pool.Size.Width == 850 && QualitySettings.antiAliasing == 0 && host.Scale.SkippedCooldownCount == 1,
+                    "Quality caps coexist with explicit eyes and cooldown blocks an early downstep");
+                host.CompletedPair(25);
+                pool.BeginPair(size, 4096);
+                check(pool.Size.Width == 800, "Deferred step applies when cooldown expires");
+            }
+            check(High() && allocator.Created == allocator.Released, "Combined shutdown restores caps and releases eyes");
             using (var host = new VrPerformancePresetHost(dynamic, () => null))
             {
                 host.CompletedPair(22);

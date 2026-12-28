@@ -7,17 +7,22 @@ public partial class Injector
     VrPerformancePresetHost performancePresets;
     float performanceRefreshHz;
     bool readPerformanceRefresh;
+    DynamicEyeTargets dynamicEyes;
+    BepInEx.Configuration.ConfigEntry<bool> dynamicSetting;
+    bool configuredDynamic, performancePaused, resumePerformance, renderingPair, releaseEyesPending;
 
     void InitializePerformancePresets()
     {
         if (performancePresets != null) return;
+        dynamicSetting = Config.Bind("Rendering", "DynamicResolution", false,
+            "Adapt OpenVR eye render dimensions to completed stereo pairs. UGEVR_SRP_DYNAMIC_RESOLUTION overrides this.");
+        configuredDynamic = dynamicSetting.Value;
         var options = VrPerformanceConfig.Resolve(
-            Config.Bind("Rendering", "DynamicResolution", false,
-                "Adapt supported SRP renderScale to completed stereo pairs. UGEVR_SRP_DYNAMIC_RESOLUTION overrides this.").Value,
+            configuredDynamic,
             Config.Bind("Rendering", "DynamicResolutionMinScale", .7f,
-                "Lower SRP scale limit (0.5 to 1, capped at the maximum).").Value,
+                "Lower eye scale limit (0.5 to 1, capped at the maximum).").Value,
             Config.Bind("Rendering", "DynamicResolutionMaxScale", 1f,
-                "Upper SRP scale limit (0.5 to 1.5). Values above 1 allow supersampling.").Value,
+                "Upper eye scale limit (0.5 to 1.5). Values above 1 allow supersampling.").Value,
             Config.Bind("Rendering", "VrQualityPreset", VrQualityPreset.Off,
                 "Reversible Built-in quality caps or SRP scale preset. UGEVR_SRP_QUALITY_PRESET=1 defaults to Balanced, 0 disables presets.").Value,
             Config.Bind("Rendering", "TargetFrameRateHz", 0f,
@@ -25,9 +30,55 @@ public partial class Injector
         if (!options.Enabled) return;
         readPerformanceRefresh = options.TargetHz == 0 && !openXRRequested;
         performanceRefreshHz = 0;
+        if (!openXRRequested && options.Dynamic.Enabled)
+        {
+            // Two ARGB32 eyes with depth, plus any color-only diagnostic copies.
+            int bytes = 16 + (overlaySettings.CaptureBeforeUi ? 8 : 0) +
+                (overlaySettings.CaptureUncroppedUi ? 8 : 0) + (captureOpaqueLeft ? 4 : 0);
+            dynamicEyes = new DynamicEyeTargets(options.Dynamic, bytes, AllocateTargets, DestroyPrivateTargets);
+        }
         performancePresets = new VrPerformancePresetHost(options, UnityPipelineAccess.GetPipeline,
-            message => Logger.LogInfo(message), explicitEyeTargets: true);
+            message => Logger.LogInfo(message), explicitEyeTargets: true, eyeScale: dynamicEyes);
         if (srpCoordinator != null) srpCoordinator.PerformancePresets = performancePresets;
+    }
+
+    void SelectPerformanceTargets()
+    {
+        if (performancePaused) return;
+        if (resumePerformance || (dynamicSetting != null && dynamicSetting.Value != configuredDynamic))
+        {
+            resumePerformance = false;
+            DisposePerformancePresets();
+            InitializePerformancePresets();
+        }
+        if (dynamicEyes == null) return;
+        if (performancePresets.Stopped)
+        {
+            ReleaseDynamicEyes();
+            return;
+        }
+        try
+        {
+            // Session readiness validates the submission dimensions against the
+            // launch RenderScale. Keep EyeTarget bound to that native pair.
+            dynamicEyes.BeginPair(targets.Size, UnityEngine.SystemInfo.maxTextureSize);
+        }
+        catch (Exception error) { DisableDynamicEyes(error.Message); }
+    }
+
+    void DisableDynamicEyes(string reason)
+    {
+        Logger.LogWarning("VR_PERFORMANCE falling back to base eye targets: " + reason);
+        DisposePerformancePresets();
+    }
+
+    void ReleaseDynamicEyes()
+    {
+        // A camera callback can synchronously disable the injector mid-pair.
+        if (renderingPair) { releaseEyesPending = true; return; }
+        releaseEyesPending = false;
+        dynamicEyes?.Dispose();
+        dynamicEyes = null;
     }
 
     // OpenVR initializes after config binding. Query the HMD once on first submission.
@@ -52,11 +103,13 @@ public partial class Injector
     {
         if (performancePresets == null) return;
         performancePresets.Dispose();
+        if (dynamicEyes != null) ReleaseDynamicEyes();
         if (performancePresets.Dirty)
         {
             Logger.LogWarning("VR_PERFORMANCE restore pending. Retaining original settings for retry.");
             return;
         }
+        if (srpCoordinator != null) srpCoordinator.PerformancePresets = null;
         performancePresets = null;
     }
 }
