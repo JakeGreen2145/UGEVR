@@ -335,6 +335,7 @@ static class SrpSinglePassStereoCapabilityChecks
         internal SrpCoordinatorRuntimeHost Host;
         internal int Draws, Patches, Disposals;
         internal bool Throw, Incomplete, Exclusive;
+        public bool SinglePass { get; set; }
         public Mode Mode { get; set; } = Mode.MultiPassSharedCull;
         public bool Draw(Camera camera, ref SrpEyeView left, ref SrpEyeView right)
         {
@@ -434,10 +435,16 @@ static class SrpSinglePassStereoCapabilityChecks
                 left.rect = new Rect(0, 0, 1, 1);
                 var depthFrame = frame;
                 depthFrame.RequireEyeDepthTargets = true;
+                fake.SinglePass = true;
+                fake.Mode = Mode.MultiPassSharedCull;
+                check(SrpXrLayoutStereoAdapter.BeforeCameras(depthFrame, bridge, left, right, ref a, ref b,
+                    false, null, null, ref outcome) && fake.Draws == 1 && !host.LayoutOwned,
+                    "OpenXR explicit depth submission excludes unverified pending SPI candidates even when Mode reports multipass");
                 fake.Mode = Mode.SinglePassInstanced;
                 check(SrpXrLayoutStereoAdapter.BeforeCameras(depthFrame, bridge, left, right, ref a, ref b,
                     false, null, null, ref outcome) && fake.Draws == 1 && !host.LayoutOwned,
-                    "OpenXR explicit depth submission excludes depthless coordinated SPI");
+                    "OpenXR explicit depth submission excludes verified depthless coordinated SPI");
+                fake.SinglePass = false;
                 fake.Mode = Mode.MultiPassSharedCull;
                 check(!SrpXrLayoutStereoAdapter.BeforeCameras(depthFrame, bridge, left, right, ref a, ref b,
                     false, null, null, ref outcome) && fake.Draws == 2 && !host.LayoutOwned,

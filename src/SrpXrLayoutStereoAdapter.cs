@@ -7,6 +7,7 @@ namespace Ugevr
 {
     internal interface IXrLayoutRenderer : IDisposable
     {
+        bool SinglePass { get; }
         SrpXrLayoutStereoMode Mode { get; }
         bool Draw(Camera camera, ref SrpEyeView left, ref SrpEyeView right);
     }
@@ -26,6 +27,8 @@ namespace Ugevr
         IXrLayoutRenderer renderer;
         bool disposed, drawing;
         internal SrpXrLayoutStereoMode Mode => renderer?.Mode ?? SrpXrLayoutStereoMode.FallbackSingleContext;
+        internal bool UsesDepthlessStereoArray => renderer != null &&
+            (renderer.SinglePass || renderer.Mode == SrpXrLayoutStereoMode.SinglePassInstanced);
 
         // Some package versions have XRLayout but no compatible TryCull hook.
         // Advertise paired camera support there without patching Render a second
@@ -80,7 +83,7 @@ namespace Ugevr
             var adapter = frame.Host?.XrLayout;
             if (adapter == null || !frame.LayoutPairCurrent || !frame.SingleContextReady || bridge == null ||
                 !ReferenceEquals(frame.Host.SingleContextBridge, bridge) || bridge.IsArmed || bridge.IsExpanding ||
-                (frame.RequireEyeDepthTargets && adapter.Mode == SrpXrLayoutStereoMode.SinglePassInstanced))
+                (frame.RequireEyeDepthTargets && adapter.UsesDepthlessStereoArray))
                 return true;
             if (!adapter.TryDraw(left, right, ref leftView, ref rightView, predictedLeft, predictedRight, privateLeft))
             {

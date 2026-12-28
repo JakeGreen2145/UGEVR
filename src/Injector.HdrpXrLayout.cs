@@ -24,7 +24,7 @@ namespace Ugevr
         readonly XrLayoutBindings bindings;
         readonly Func<bool> displayActive;
         Exception registrationError;
-        internal bool SinglePass { get; private set; }
+        public bool SinglePass { get; private set; }
         public SrpXrLayoutStereoMode Mode => !Ready ? SrpXrLayoutStereoMode.FallbackSingleContext :
             SrpSinglePassStereoCapabilityDetector.SliceDecision(SinglePass && slicesVerified).Mode;
 
