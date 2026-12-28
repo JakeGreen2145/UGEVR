@@ -145,7 +145,8 @@ namespace Ugevr
             Type cameraTypeOverride = null,
             Type modernXrSystemTypeOverride = null,
             Type modernXrPassTypeOverride = null,
-            Type renderPipelineManagerTypeOverride = null)
+            Type renderPipelineManagerTypeOverride = null,
+            Type hdrpShaderConfigTypeOverride = null)
         {
             return TryInstallInternal(
                 config,
@@ -170,7 +171,8 @@ namespace Ugevr
                 cameraTypeOverride,
                 modernXrSystemTypeOverride,
                 modernXrPassTypeOverride,
-                renderPipelineManagerTypeOverride);
+                renderPipelineManagerTypeOverride,
+                hdrpShaderConfigTypeOverride);
         }
 
         internal static SrpStereoReuseInstaller TryInstallInternal(
@@ -196,7 +198,8 @@ namespace Ugevr
             Type cameraTypeOverride = null,
             Type modernXrSystemTypeOverride = null,
             Type modernXrPassTypeOverride = null,
-            Type renderPipelineManagerTypeOverride = null)
+            Type renderPipelineManagerTypeOverride = null,
+            Type hdrpShaderConfigTypeOverride = null)
         {
             if (!config.Enabled || stacked)
                 return null;
@@ -304,7 +307,8 @@ namespace Ugevr
                                 hookBackendOverride,
                                 hdrpPipelineTypeOverride,
                                 hdrpShadowManagerTypeOverride,
-                                hdrpCameraTypeOverride);
+                                hdrpCameraTypeOverride,
+                                hdrpShaderConfigTypeOverride);
                             if (suppressor != null && suppressor.IsReady)
                             {
                                 shadowGlobals = globals;

@@ -143,13 +143,12 @@ static class VrPerformancePresetHostChecks
             host.CompletedPair(30);
             check(a.Scale == 1.0f && !host.Dirty, "Explicit eye target URP route refuses asset renderScale mutation");
         }
-        b.Scale = 1.23f;
-        using (var host = new VrPerformancePresetHost(options, () => b, explicitEyeTargets: true))
+        var hdrp = new HDRenderPipelineAsset { renderScale = 1.23f };
+        using (var host = new VrPerformancePresetHost(options, () => hdrp, explicitEyeTargets: true))
         {
             host.CompletedPair(30);
-            check(b.Scale == 1.23f && !host.Dirty, "Explicit eye target HDRP route refuses asset renderScale mutation");
+            check(hdrp.renderScale == 1.23f && !host.Dirty, "Explicit eye target HDRP route refuses asset renderScale mutation");
         }
-        b.Scale = 1.19f;
         a.Scale = .77f;
         using (var host = new VrPerformancePresetHost(options, () => a))
         {

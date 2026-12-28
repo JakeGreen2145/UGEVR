@@ -44,6 +44,7 @@ namespace Ugevr
         readonly Func<object, object> getPunctualAtlas;
         readonly Action<object, Vector4[]> readDirectionalSphereCascades;
         readonly Func<object, int, int[], int> readShadowRequestIdentities;
+        readonly Func<int> getCameraRelativeRendering;
         readonly Vector4[] scratchDirectionalSpheres = new Vector4[StereoShadowCascadePlanner.MaxCascades];
         int[] capturedRequestIdentities;
         int[] scratchRequestIdentities;
@@ -84,7 +85,8 @@ namespace Ugevr
             Action<string> logWarning = null,
             Type hdRenderPipelineTypeOverride = null,
             Type hdShadowManagerTypeOverride = null,
-            Type hdCameraTypeOverride = null)
+            Type hdCameraTypeOverride = null,
+            Type hdShaderConfigTypeOverride = null)
         {
             return TryInstallInternal(
                 pipelineAsset,
@@ -92,7 +94,8 @@ namespace Ugevr
                 null,
                 hdRenderPipelineTypeOverride,
                 hdShadowManagerTypeOverride,
-                hdCameraTypeOverride);
+                hdCameraTypeOverride,
+                hdShaderConfigTypeOverride);
         }
 
         internal static HdrpShadowPassSuppressor TryInstallInternal(
@@ -101,7 +104,8 @@ namespace Ugevr
             ISrpHookBackend hookBackendOverride = null,
             Type hdRenderPipelineTypeOverride = null,
             Type hdShadowManagerTypeOverride = null,
-            Type hdCameraTypeOverride = null)
+            Type hdCameraTypeOverride = null,
+            Type hdShaderConfigTypeOverride = null)
         {
             if (pipelineAsset == null) return null;
             if (activeInstance != null)
@@ -120,11 +124,13 @@ namespace Ugevr
                                asm.GetType("UnityEngine.Rendering.HighDefinition.HDShadowManager", false);
                 Type hdCamType = hdCameraTypeOverride ??
                                  asm.GetType("UnityEngine.Rendering.HighDefinition.HDCamera", false);
+                Type shaderConfigType = hdShaderConfigTypeOverride ?? ResolveHdrpShaderConfigType(asm);
 
-                if (hdrpType == null || mgrType == null || hdCamType == null)
+                if (hdrpType == null || mgrType == null || hdCamType == null || shaderConfigType == null)
                     return null;
 
-                var suppressor = new HdrpShadowPassSuppressor(pipelineAsset, hookBackendOverride, hdrpType, mgrType, hdCamType);
+                var suppressor = new HdrpShadowPassSuppressor(
+                    pipelineAsset, hookBackendOverride, hdrpType, mgrType, hdCamType, shaderConfigType);
                 if (!suppressor.IsReady)
                 {
                     suppressor.Dispose();
@@ -140,10 +146,18 @@ namespace Ugevr
             }
         }
 
-        HdrpShadowPassSuppressor(object pipelineAsset, ISrpHookBackend hookBackendOverride, Type hdrpType, Type mgrType, Type hdCamType)
+        HdrpShadowPassSuppressor(object pipelineAsset, ISrpHookBackend hookBackendOverride, Type hdrpType, Type mgrType, Type hdCamType, Type shaderConfigType)
         {
             this.pipelineAsset = pipelineAsset;
             const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+            // HDRP 7 defaults to camera-relative rendering (ShaderConfig.s_CameraRelativeRendering == 1),
+            // which subtracts camera.transform.position from both sphereCascades and GPU shadow transforms.
+            // Reusing Left-eye GPU shadow buffers on Right eye would shift Right-eye shadows by IPD.
+            // Require world-space HDRP (s_CameraRelativeRendering == 0); fail closed otherwise.
+            getCameraRelativeRendering = CompileStaticIntFieldGetter(shaderConfigType, "s_CameraRelativeRendering");
+            if (getCameraRelativeRendering == null || getCameraRelativeRendering() != 0)
+                return;
 
             // Verify non-RenderGraph HDRenderPipeline.RenderShadowMaps(ScriptableRenderContext, CommandBuffer, CullingResults, HDCamera)
             renderShadowMapsMethod = FindFourArgShadowMethod(hdrpType, "RenderShadowMaps", hdCamType, instAny);
@@ -387,9 +401,18 @@ namespace Ugevr
 
             try
             {
+                if (inst.getCameraRelativeRendering() != 0)
+                {
+                    ++inst.fallbackCount;
+                    return true;
+                }
                 int curRequests = inst.getShadowRequestCount(__instance);
                 int curCascades = inst.getCascadeCount(__instance);
+                int activeCascades = (curCascades >= 0 && curCascades < StereoShadowCascadePlanner.MaxCascades)
+                    ? (curCascades + 1)
+                    : 0;
                 if (curRequests <= 0 ||
+                    curRequests != activeCascades ||
                     curRequests != inst.capturedShadowRequestCount ||
                     curCascades != inst.capturedCascadeCount ||
                     inst.capturedRequestIdentities == null ||
@@ -403,13 +426,14 @@ namespace Ugevr
                     return true;
                 }
 
-                // Verify exact ordered (lightIndex, shadowIndex, shadowMapType) identity of every
-                // shadow request in m_ShadowRequests before skipping caster draws.
+                // Verify directional-only cascade requests (shadowMapType == 0, sequential shadowIndex)
+                // matching Eye 0 exactly. Any punctual/area shadow request (whose per-eye lightIndex and
+                // sequential shadowIndex cannot establish stable identity across eyes) fails closed.
                 int needed = curRequests * 3;
                 if (inst.scratchRequestIdentities == null || inst.scratchRequestIdentities.Length < needed)
                     inst.scratchRequestIdentities = new int[needed];
                 int readCount = inst.readShadowRequestIdentities(__instance, curRequests, inst.scratchRequestIdentities);
-                if (readCount != curRequests)
+                if (readCount != curRequests || !IsDirectionalCascadeOnlyRequests(inst.scratchRequestIdentities, curRequests))
                 {
                     ++inst.fallbackCount;
                     return true;
@@ -441,12 +465,6 @@ namespace Ugevr
         {
             var inst = activeInstance;
             if (inst == null || !inst.IsReady || __instance == null) return;
-            if (inst.suppressed)
-            {
-                if (skipNextSyncDataForManager == null)
-                    inst.InvalidateSuppressionOnForeignShadowPass();
-                return;
-            }
 
             int frame = SafeFrameCount();
             Camera renderingCam = null;
@@ -454,6 +472,13 @@ namespace Ugevr
             {
                 try { renderingCam = inst.getHdCamera(__3); }
                 catch { renderingCam = null; }
+            }
+
+            if (inst.suppressed)
+            {
+                if (skipNextSyncDataForManager == null && !ReferenceEquals(renderingCam, inst.suppressedCamera))
+                    inst.InvalidateSuppressionOnForeignShadowPass();
+                return;
             }
 
             bool authorized = inst.leftEyeCaptureActive &&
@@ -475,14 +500,26 @@ namespace Ugevr
 
             try
             {
+                if (inst.getCameraRelativeRendering() != 0)
+                {
+                    inst.hasEye0ShadowCapture = false;
+                    inst.capturedShadowManager = null;
+                    inst.capturedPairGen = 0;
+                    inst.capturedFrame = -1;
+                    ++inst.fallbackCount;
+                    return;
+                }
                 int requests = inst.getShadowRequestCount(__instance);
                 int cascades = inst.getCascadeCount(__instance);
                 // HDRP 7 HDShadowManager stores 0-indexed max cascade index in m_CascadeCount and
                 // publishes (m_CascadeCount + 1) to _CascadeShadowCount in BindResources().
+                // Only directional-only shadow sets (requests == activeCascades, all CascadedDirectional)
+                // can be safely reused across independently culled eyes without punctual light aliasing.
                 int activeCascades = (cascades >= 0 && cascades < StereoShadowCascadePlanner.MaxCascades)
                     ? (cascades + 1)
                     : 0;
                 bool buffersPresent = requests > 0 &&
+                                      requests == activeCascades &&
                                       activeCascades >= inst.expectedPlannedCascadeCount &&
                                       inst.getShadowDataBuffer(__instance) != null &&
                                       inst.getDirectionalShadowDataBuffer(__instance) != null &&
@@ -497,7 +534,7 @@ namespace Ugevr
                     if (inst.capturedRequestIdentities == null || inst.capturedRequestIdentities.Length < needed)
                         inst.capturedRequestIdentities = new int[needed];
                     int readCount = inst.readShadowRequestIdentities(__instance, requests, inst.capturedRequestIdentities);
-                    if (readCount == requests)
+                    if (readCount == requests && IsDirectionalCascadeOnlyRequests(inst.capturedRequestIdentities, requests))
                     {
                         inst.readDirectionalSphereCascades(__instance, inst.scratchDirectionalSpheres);
                         coverageVerified = StereoShadowCoverageVerifier.VerifyCascadeSpheresEnclosePlanned(
@@ -606,6 +643,71 @@ namespace Ugevr
                     return m;
             }
             return null;
+        }
+
+        static bool IsDirectionalCascadeOnlyRequests(int[] packedIds, int count)
+        {
+            if (packedIds == null || count <= 0 || packedIds.Length < count * 3)
+                return false;
+            int expectedLight = packedIds[0];
+            for (int i = 0; i < count; ++i)
+            {
+                int o = i * 3;
+                int lightIndex = packedIds[o + 0];
+                int shadowIndex = packedIds[o + 1];
+                int mapType = packedIds[o + 2];
+                // ShadowMapType.CascadedDirectional == 0; require single directional light and sequential cascade slots.
+                if (mapType != 0 || shadowIndex != i || lightIndex != expectedLight)
+                    return false;
+            }
+            return true;
+        }
+
+        static Type ResolveHdrpShaderConfigType(Assembly hdrpAsm)
+        {
+            const string fullName = "UnityEngine.Rendering.HighDefinition.ShaderConfig";
+            var direct = Type.GetType(fullName + ", Unity.RenderPipelines.HighDefinition.Config.Runtime", false);
+            if (direct != null) return direct;
+            if (hdrpAsm != null)
+            {
+                var inSame = hdrpAsm.GetType(fullName, false);
+                if (inSame != null) return inSame;
+            }
+            var loaded = AppDomain.CurrentDomain.GetAssemblies();
+            for (int i = 0; i < loaded.Length; ++i)
+            {
+                try
+                {
+                    var found = loaded[i].GetType(fullName, false);
+                    if (found != null) return found;
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        static Func<int> CompileStaticIntFieldGetter(Type type, string fieldName)
+        {
+            if (type == null || string.IsNullOrEmpty(fieldName)) return null;
+            var field = type.GetField(fieldName, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            if (field == null || field.FieldType != typeof(int)) return null;
+            try
+            {
+                var dm = new DynamicMethod(
+                    "Ugevr_GetStaticInt_" + fieldName,
+                    typeof(int),
+                    Type.EmptyTypes,
+                    typeof(HdrpShadowPassSuppressor).Module,
+                    true);
+                var il = dm.GetILGenerator();
+                il.Emit(OpCodes.Ldsfld, field);
+                il.Emit(OpCodes.Ret);
+                return (Func<int>)dm.CreateDelegate(typeof(Func<int>));
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         static Func<object, int, int[], int> CompileShadowRequestIdentityReader(Type mgrType)

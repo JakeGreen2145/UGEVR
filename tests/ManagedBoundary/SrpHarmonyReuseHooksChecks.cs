@@ -611,6 +611,16 @@ static class SrpHarmonyReuseHooksChecks
     sealed class FakeComputeBuffer { public int UploadCount; public int LastTag; }
     sealed class FakeHDShadowAtlas { public int DrawCount; public int BindCount; }
 
+    static class FakeHdrpShaderConfig
+    {
+        public static int s_CameraRelativeRendering = 0;
+    }
+
+    static class FakeHdrpCameraRelativeShaderConfig
+    {
+        public static int s_CameraRelativeRendering = 1;
+    }
+
     enum FakeHDShadowMapType { CascadedDirectional = 0, PunctualAtlas = 1, AreaLightAtlas = 2 }
 
     sealed class FakeHDShadowRequest
@@ -922,8 +932,8 @@ static class SrpHarmonyReuseHooksChecks
 
             var urpSuppressor = installer.ShadowSuppressor as UrpShadowPassSuppressor;
             var urpCullBridge = installer.CullBridge as UrpCullResultsBridge;
-            check(urpSuppressor != null && urpSuppressor.HasAdditionalLightsHook,
-                "URP shadow suppressor binds both MainLight and AdditionalLights passes");
+            check(urpSuppressor != null && !urpSuppressor.HasAdditionalLightsHook,
+                "URP shadow suppressor binds directional MainLight pass only (leaving AdditionalLights independent per eye)");
             check(urpCullBridge != null && urpCullBridge.HasModernXrLayoutOverride,
                 "URP cull bridge detects SRP Core 14+/17+ XRSystem.SetLayoutOverride");
 
@@ -1017,8 +1027,8 @@ static class SrpHarmonyReuseHooksChecks
 
                         check(FakeShadowUtils.MainSliceDraws == 4,
                             "URP Eye 1 skipped all 4 main-light shadow caster slice draws");
-                        check(FakeShadowUtils.AdditionalSliceDraws == 2,
-                            "URP Eye 1 skipped all additional-light shadow caster slice draws");
+                        check(FakeShadowUtils.AdditionalSliceDraws == 4,
+                            "URP Eye 1 renders AdditionalLights independently (no visible-light index aliasing)");
                         check(mainPass.ReceiverConstantsCalls == 2 &&
                               mainPass.LastBoundTexture != null &&
                               mainPass.LastBoundTexture.Stamp == 100 &&
@@ -1029,11 +1039,9 @@ static class SrpHarmonyReuseHooksChecks
                               mainPass.m_CascadeSlices[0].TransformTag == 999f,
                             "URP Eye 1 Finalizer restored URP's temp shadow texture & slices so FrameCleanup never frees Eye 0's retained RT");
                         check(addPass.ReceiverConstantsCalls == 2 &&
-                              addPass.LastBoundTexture != null &&
-                              addPass.LastBoundTexture.Stamp == 300 &&
-                              addPass.LastBoundSlice0Tag == 99.5f &&
-                              ReferenceEquals(addPass.m_AdditionalLightsShadowmapTexture, rightAddTex),
-                            "URP Eye 1 AdditionalLights skipped casters, ran receiver constants with Eye 0 atlas, and restored temp RT");
+                              ReferenceEquals(addPass.LastBoundTexture, rightAddTex) &&
+                              addPass.LastBoundSlice0Tag == 888f,
+                            "URP Eye 1 AdditionalLights bound its own Eye 1 shadow atlas and slices independently");
 
                         // Mid-eye exception inside SetupMainLightShadowReceiverConstants still restores texture/state cleanly!
                         mainPass.ThrowInReceiverConstants = true;
@@ -1422,6 +1430,27 @@ static class SrpHarmonyReuseHooksChecks
         globalBridge.SetGlobalTexture(atlasPropId, new FakeShadowTexture("hdrp_atlas", 4096, 4096, 55));
 
         var cfg = new SrpCoordinatorConfig(true, false, true, true);
+        // Camera-relative HDRP (default ShaderConfig.s_CameraRelativeRendering == 1) MUST fail closed for shadow reuse!
+        using (var camRelInstaller = SrpStereoReuseInstaller.TryInstallInternal(
+            new SrpCoordinatorConfig(true, false, false, true),
+            true,
+            false,
+            null,
+            null,
+            null,
+            globalBridge,
+            activeBackend,
+            hdrpPipelineTypeOverride: typeof(FakeHDRenderPipeline),
+            hdrpShadowManagerTypeOverride: typeof(FakeHDShadowManager),
+            hdrpCameraTypeOverride: typeof(FakeHDCamera),
+            hdrpXrSystemTypeOverride: typeof(FakeHdrpXRSystem),
+            hdrpXrPassTypeOverride: typeof(FakeHdrpXRPass),
+            hdrpShaderConfigTypeOverride: typeof(FakeHdrpCameraRelativeShaderConfig)))
+        {
+            check(camRelInstaller == null && activeBackend.ActivePatchCount == 0,
+                "Camera-relative HDRP (ShaderConfig.s_CameraRelativeRendering == 1) fails closed for shadow reuse");
+        }
+
         using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
             cfg,
             true,
@@ -1435,7 +1464,8 @@ static class SrpHarmonyReuseHooksChecks
             hdrpShadowManagerTypeOverride: typeof(FakeHDShadowManager),
             hdrpCameraTypeOverride: typeof(FakeHDCamera),
             hdrpXrSystemTypeOverride: typeof(FakeHdrpXRSystem),
-            hdrpXrPassTypeOverride: typeof(FakeHdrpXRPass)))
+            hdrpXrPassTypeOverride: typeof(FakeHdrpXRPass),
+            hdrpShaderConfigTypeOverride: typeof(FakeHdrpShaderConfig)))
         {
             check(installer != null && installer.IsActive && installer.CullInstalled && installer.ShadowInstalled,
                 "HDRP installer activates both shadow and cull hooks");
@@ -1526,17 +1556,6 @@ static class SrpHarmonyReuseHooksChecks
                             "HDRP changed m_ShadowRequestCount fails closed and renders shadows normally");
                         hdrp.m_ShadowManager.m_ShadowRequestCount = 4;
 
-                        // Reordered/swapped HDShadowRequest identities with unchanged request count MUST fail closed!
-                        int callsBeforeSwap = hdrp.m_ShadowManager.RenderShadowsCalls;
-                        var savedReq0 = hdrp.m_ShadowManager.m_ShadowRequests[0];
-                        hdrp.m_ShadowManager.m_ShadowRequests[0] = hdrp.m_ShadowManager.m_ShadowRequests[1];
-                        hdrp.m_ShadowManager.m_ShadowRequests[1] = savedReq0;
-                        hdrp.RenderShadowMaps(ctx, cmd, dummyCull, rightHdCam);
-                        check(hdrp.m_ShadowManager.RenderShadowsCalls == callsBeforeSwap + 1,
-                            "HDRP reordered m_ShadowRequests with unchanged count fails closed and renders independently");
-                        hdrp.m_ShadowManager.m_ShadowRequests[1] = hdrp.m_ShadowManager.m_ShadowRequests[0];
-                        hdrp.m_ShadowManager.m_ShadowRequests[0] = savedReq0;
-
                         // Exception inside PushShadowGlobalParams clears SyncData suppression via Finalizer
                         hdrp.ThrowInPushShadowParams = true;
                         bool threw = false;
@@ -1550,6 +1569,49 @@ static class SrpHarmonyReuseHooksChecks
                     hdrp.m_ShadowManager.SyncData();
                     check(hdrp.m_ShadowManager.SyncDataCalls == syncBefore + 1,
                         "HDRP RenderShadowMaps Finalizer cleared SyncData suppression after exception");
+                }
+
+                // 1a-requests. Freshly armed HDRP pairs: reordered directional requests AND punctual/area
+                //              shadow requests MUST fail closed and render independently!
+                using (var pair = host.BeginPair(90, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var eye0 = host.BeginEye(0, leftCam, 90, 80f, 4, lightHash, true, true))
+                    {
+                        PopulateHdrpUnionSpheres(host, hdrp.m_ShadowManager);
+                        hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam);
+                        eye0.CommitLeftEyeIfAuthorized();
+                    }
+                    using (var eye1 = host.BeginEye(1, rightCam, 90, 80f, 4, lightHash, true, true))
+                    {
+                        check(hdrpSuppressor.IsSuppressed, "HDRP Eye 1 is freshly armed prior to request reorder check");
+                        int callsBeforeSwap = hdrp.m_ShadowManager.RenderShadowsCalls;
+                        var savedReq0 = hdrp.m_ShadowManager.m_ShadowRequests[0];
+                        hdrp.m_ShadowManager.m_ShadowRequests[0] = hdrp.m_ShadowManager.m_ShadowRequests[1];
+                        hdrp.m_ShadowManager.m_ShadowRequests[1] = savedReq0;
+                        hdrp.RenderShadowMaps(ctx, cmd, dummyCull, rightHdCam);
+                        check(hdrp.m_ShadowManager.RenderShadowsCalls == callsBeforeSwap + 1,
+                            "HDRP reordered m_ShadowRequests on freshly armed Eye 1 fails closed and renders independently");
+                        hdrp.m_ShadowManager.m_ShadowRequests[1] = hdrp.m_ShadowManager.m_ShadowRequests[0];
+                        hdrp.m_ShadowManager.m_ShadowRequests[0] = savedReq0;
+                    }
+                }
+
+                // Punctual shadow request present on Eye 0 MUST fail closed (refuse capture so Eye 1 renders independently)
+                using (var pair = host.BeginPair(91, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    hdrp.m_ShadowManager.m_ShadowRequestCount = 5; // 4 directional cascades + 1 punctual light
+                    using (var eye0 = host.BeginEye(0, leftCam, 91, 80f, 4, lightHash, true, true))
+                    {
+                        PopulateHdrpUnionSpheres(host, hdrp.m_ShadowManager);
+                        hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam);
+                        eye0.CommitLeftEyeIfAuthorized();
+                    }
+                    using (var eye1 = host.BeginEye(1, rightCam, 91, 80f, 4, lightHash, true, true))
+                    {
+                        check(!hdrpSuppressor.IsSuppressed && !host.HasActiveShadowHandoff,
+                            "HDRP scene with punctual shadow request fails closed instead of reusing per-eye culled punctual indices");
+                    }
+                    hdrp.m_ShadowManager.m_ShadowRequestCount = 4;
                 }
 
                 // 1b. HDRP left-eye ownership, nested probe invalidation during Eye 1, and renderer-level stereo coverage checks

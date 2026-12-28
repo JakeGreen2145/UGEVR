@@ -12,34 +12,29 @@ namespace Ugevr
     // Verified against Unity.RenderPipelines.Universal.Runtime.dll (URP 7, Unity 2019.4):
     //   - MainLightShadowCasterPass.RenderMainLightCascadeShadowmap -> ShadowUtils.RenderShadowSlice
     //     + SetupMainLightShadowReceiverConstants
-    //   - Optional AdditionalLightsShadowCasterPass.RenderAdditionalShadowmapAtlas -> ShadowUtils.RenderShadowSlice
-    //     + SetupAdditionalLightsShadowReceiverConstants
     //
     // On Right-eye suppression, skips ONLY ShadowUtils.RenderShadowSlice caster draws while
     // keeping CoreUtils.SetKeyword + SetupMainLightShadowReceiverConstants active with Eye 0's
     // retained shadowmap texture, cascade slices, and split spheres. Never touches
     // UniversalAdditionalCameraData.renderShadows (which would disable sampling).
+    // AdditionalLightsShadowCasterPass is intentionally left unpatched so punctual/spot lights
+    // render independently per eye without visible-light index aliasing.
     // Fails closed and unpatches cleanly on any signature mismatch, pipeline swap, exception, or Dispose().
     public sealed class UrpShadowPassSuppressor : ISrpShadowPassSuppressor, ISrpLeftEyeShadowCaptureGate, IDisposable
     {
         const string MainLightShadowmapProperty = "_MainLightShadowmapTexture";
-        const string AdditionalLightsShadowmapProperty = "_AdditionalLightsShadowmapTexture";
 
         static UrpShadowPassSuppressor activeInstance;
         static bool mainLightSkipActive;
-        static bool additionalLightSkipActive;
 
         // Transpiler counters used synchronously during Harmony.Patch to fail closed on 0 matches.
         static int transpiledMainSliceCalls;
         static int transpiledMainReceiverCalls;
-        static int transpiledAdditionalSliceCalls;
-        static int transpiledAdditionalReceiverCalls;
 
         readonly ISrpHookBackend hookBackend;
         readonly object pipelineAsset;
         readonly ISrpShadowGlobalBridge shadowBridge;
         readonly int mainShadowMapPropId;
-        readonly int additionalShadowMapPropId;
 
         readonly MethodInfo mainRenderMethod;
         readonly bool mainPassPatched;
@@ -51,18 +46,6 @@ namespace Ugevr
         readonly Func<object, int> getMainCascadeCount;
         readonly Func<object, int> getMainWidth;
         readonly Func<object, int> getMainHeight;
-
-        readonly MethodInfo additionalRenderMethod;
-        readonly Func<object, object> getAdditionalTex;
-        readonly Action<object, object> setAdditionalTex;
-        readonly Type additionalTexFieldType;
-        readonly Func<object, Array> getAdditionalSlices;
-        readonly Func<object, Vector4[]> getAdditionalParams;
-        readonly Func<object, List<int>> getAdditionalLightIndicesList;
-        readonly Func<object, int[]> getAdditionalLightIndicesArray;
-        readonly Func<object, int> getAdditionalWidth;
-        readonly Func<object, int> getAdditionalHeight;
-        readonly bool additionalPassPatched;
 
         // Preallocated buffers for 0 B steady-state snapshot & restore.
         object capturedMainPass;
@@ -76,20 +59,6 @@ namespace Ugevr
         bool hasEye0MainSnapshot;
         bool mainSwapActive;
         object savedRightMainTex;
-
-        object capturedAdditionalPass;
-        object retainedAdditionalShadowTex;
-        Array capturedAdditionalSlices;
-        Array savedRightAdditionalSlices;
-        Vector4[] capturedAdditionalParams;
-        Vector4[] savedRightAdditionalParams;
-        int[] capturedAdditionalLightIndices;
-        int capturedAdditionalLightCount;
-        int capturedAdditionalWidth;
-        int capturedAdditionalHeight;
-        bool hasEye0AdditionalSnapshot;
-        bool additionalSwapActive;
-        object savedRightAdditionalTex;
 
         // Active camera guard (prevents suppressing nested reflection/probe cameras during Eye 1).
         readonly Camera[] cameraStack = new Camera[8];
@@ -116,17 +85,15 @@ namespace Ugevr
 
         long mainLightPassesSkipped;
         long mainLightSlicesSkipped;
-        long additionalLightPassesSkipped;
-        long additionalLightSlicesSkipped;
         long fallbackCount;
 
         public bool IsReady => !disposed && ready && ReferenceEquals(activeInstance, this);
         public bool IsSuppressed => !disposed && suppressed && suppressedCamera != null;
-        public bool HasAdditionalLightsHook => additionalPassPatched;
+        public bool HasAdditionalLightsHook => false;
         public long MainLightPassesSkipped => mainLightPassesSkipped;
         public long MainLightSlicesSkipped => mainLightSlicesSkipped;
-        public long AdditionalLightPassesSkipped => additionalLightPassesSkipped;
-        public long AdditionalLightSlicesSkipped => additionalLightSlicesSkipped;
+        public long AdditionalLightPassesSkipped => 0;
+        public long AdditionalLightSlicesSkipped => 0;
         public long FallbackCount => fallbackCount;
 
         public static UrpShadowPassSuppressor TryInstall(
@@ -173,15 +140,11 @@ namespace Ugevr
                 if (mainType == null)
                     return null;
 
-                Type additionalType = additionalLightsPassTypeOverride ??
-                                      asm.GetType("UnityEngine.Rendering.Universal.Internal.AdditionalLightsShadowCasterPass", false);
-
                 var instance = new UrpShadowPassSuppressor(
                     pipelineAsset,
                     shadowGlobalBridge,
                     hookBackendOverride,
                     mainType,
-                    additionalType,
                     renderPipelineManagerTypeOverride);
 
                 if (!instance.IsReady)
@@ -204,13 +167,11 @@ namespace Ugevr
             ISrpShadowGlobalBridge shadowGlobalBridge,
             ISrpHookBackend hookBackendOverride,
             Type mainLightPassType,
-            Type additionalLightsPassType,
             Type renderPipelineManagerTypeOverride)
         {
             this.pipelineAsset = pipelineAsset;
             shadowBridge = shadowGlobalBridge;
             mainShadowMapPropId = shadowGlobalBridge.PropertyToId(MainLightShadowmapProperty);
-            additionalShadowMapPropId = shadowGlobalBridge.PropertyToId(AdditionalLightsShadowmapProperty);
             if (mainShadowMapPropId < 0) return;
 
             const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -273,86 +234,10 @@ namespace Ugevr
                     return;
                 }
 
-                // Optionally bind AdditionalLightsShadowCasterPass if present and compatible.
-                if (additionalLightsPassType != null)
-                {
-                    var addRender = FindSingleMethodByName(additionalLightsPassType, "RenderAdditionalShadowmapAtlas", instAny);
-                    var addReceiver = FindSingleMethodByName(additionalLightsPassType, "SetupAdditionalLightsShadowReceiverConstants", instAny);
-                    var addTexField = additionalLightsPassType.GetField("m_AdditionalLightsShadowmapTexture", instAny);
-                    var addSlicesField = additionalLightsPassType.GetField("m_AdditionalLightsShadowSlices", instAny);
-                    var addParamsField = additionalLightsPassType.GetField("m_AdditionalLightsShadowParams", instAny);
-                    var addIndicesField = additionalLightsPassType.GetField("m_AdditionalShadowCastingLightIndices", instAny);
-                    var addWidthField = additionalLightsPassType.GetField("m_ShadowmapWidth", instAny);
-                    var addHeightField = additionalLightsPassType.GetField("m_ShadowmapHeight", instAny);
-
-                    if (addRender != null && addReceiver != null && addRender.ReturnType == typeof(void) &&
-                        addTexField != null && !addTexField.FieldType.IsValueType &&
-                        addSlicesField != null && addSlicesField.FieldType.IsArray &&
-                        addParamsField != null && addParamsField.FieldType == typeof(Vector4[]) &&
-                        addIndicesField != null &&
-                        (addIndicesField.FieldType == typeof(List<int>) || addIndicesField.FieldType == typeof(int[])) &&
-                        addWidthField != null && addWidthField.FieldType == typeof(int) &&
-                        addHeightField != null && addHeightField.FieldType == typeof(int))
-                    {
-                        var gTex = CompileFieldGetter<object>(additionalLightsPassType, addTexField);
-                        var sTex = CompileFieldSetter(additionalLightsPassType, addTexField);
-                        var gSlices = CompileFieldGetter<Array>(additionalLightsPassType, addSlicesField);
-                        var gParams = CompileFieldGetter<Vector4[]>(additionalLightsPassType, addParamsField);
-                        var gIndicesList = addIndicesField.FieldType == typeof(List<int>)
-                            ? CompileFieldGetter<List<int>>(additionalLightsPassType, addIndicesField)
-                            : null;
-                        var gIndicesArray = addIndicesField.FieldType == typeof(int[])
-                            ? CompileFieldGetter<int[]>(additionalLightsPassType, addIndicesField)
-                            : null;
-                        var gW = CompileFieldGetter<int>(additionalLightsPassType, addWidthField);
-                        var gH = CompileFieldGetter<int>(additionalLightsPassType, addHeightField);
-
-                        if (gTex != null && sTex != null && gSlices != null && gParams != null &&
-                            (gIndicesList != null || gIndicesArray != null) && gW != null && gH != null)
-                        {
-                            additionalRenderMethod = addRender;
-                            additionalTexFieldType = addTexField.FieldType;
-                            getAdditionalTex = gTex;
-                            setAdditionalTex = sTex;
-                            getAdditionalSlices = gSlices;
-                            getAdditionalParams = gParams;
-                            getAdditionalLightIndicesList = gIndicesList;
-                            getAdditionalLightIndicesArray = gIndicesArray;
-                            getAdditionalWidth = gW;
-                            getAdditionalHeight = gH;
-
-                            transpiledAdditionalSliceCalls = 0;
-                            transpiledAdditionalReceiverCalls = 0;
-                            var addPrefix = typeof(UrpShadowPassSuppressor).GetMethod("BeforeRenderAdditionalLights", BindingFlags.Static | BindingFlags.NonPublic);
-                            var addTranspiler = typeof(UrpShadowPassSuppressor).GetMethod("TranspileRenderAdditionalLights", BindingFlags.Static | BindingFlags.NonPublic);
-                            var addFinalizer = typeof(UrpShadowPassSuppressor).GetMethod("AfterRenderAdditionalLights", BindingFlags.Static | BindingFlags.NonPublic);
-
-                            bool addPatchedNow = false;
-                            try
-                            {
-                                hookBackend.Patch(additionalRenderMethod, addPrefix, null, addTranspiler, addFinalizer);
-                                addPatchedNow = true;
-
-                                if (transpiledAdditionalSliceCalls > 0 && transpiledAdditionalReceiverCalls > 0)
-                                {
-                                    additionalPassPatched = true;
-                                }
-                                else
-                                {
-                                    hookBackend.Unpatch(additionalRenderMethod);
-                                    additionalRenderMethod = null;
-                                }
-                            }
-                            catch
-                            {
-                                if (addPatchedNow)
-                                    try { hookBackend.Unpatch(additionalRenderMethod); } catch { }
-                                additionalRenderMethod = null;
-                                additionalPassPatched = false;
-                            }
-                        }
-                    }
-                }
+                // AdditionalLightsShadowCasterPass is intentionally NOT suppressed: URP's
+                // m_AdditionalShadowCastingLightIndices are indices into each eye's independently
+                // culled visibleLights list and do not establish stable light identity across eyes.
+                // Fail closed by leaving additional-light shadow passes to render independently.
 
                 // Subscribe to RenderPipelineManager camera begin/end for positive camera identity.
                 // Fail closed in production when camera event subscription is unavailable (unit tests
@@ -428,9 +313,7 @@ namespace Ugevr
             capturedPairGen = 0;
             capturedFrame = -1;
             hasEye0MainSnapshot = false;
-            hasEye0AdditionalSnapshot = false;
             capturedMainPass = null;
-            capturedAdditionalPass = null;
         }
 
         void InvalidateSuppressionOnForeignShadowPass()
@@ -439,11 +322,8 @@ namespace Ugevr
             suppressedCamera = null;
             suppressedFrame = -1;
             mainLightSkipActive = false;
-            additionalLightSkipActive = false;
             hasEye0MainSnapshot = false;
-            hasEye0AdditionalSnapshot = false;
             capturedMainPass = null;
-            capturedAdditionalPass = null;
             capturedPairGen = 0;
             capturedFrame = -1;
             ++fallbackCount;
@@ -468,7 +348,6 @@ namespace Ugevr
             suppressedFrame = frame;
             suppressed = true;
             mainLightSkipActive = false;
-            additionalLightSkipActive = false;
             return true;
         }
 
@@ -478,7 +357,6 @@ namespace Ugevr
             suppressedCamera = null;
             suppressedFrame = -1;
             mainLightSkipActive = false;
-            additionalLightSkipActive = false;
             InvalidateShadowCapture();
         }
 
@@ -507,19 +385,8 @@ namespace Ugevr
             try { if (removeBeginCameraEvent != null) removeBeginCameraEvent(); } catch { }
             try { if (removeEndCameraEvent != null) removeEndCameraEvent(); } catch { }
             UnpatchAllSafe();
-            try
-            {
-                if (retainedAdditionalShadowTex != null && shadowBridge != null)
-                    shadowBridge.ReleaseShadowTexture(ref retainedAdditionalShadowTex);
-            }
-            catch
-            {
-                retainedAdditionalShadowTex = null;
-            }
             capturedMainPass = null;
-            capturedAdditionalPass = null;
             hasEye0MainSnapshot = false;
-            hasEye0AdditionalSnapshot = false;
             if (ReferenceEquals(activeInstance, this))
                 activeInstance = null;
         }
@@ -570,14 +437,6 @@ namespace Ugevr
             if (!mainLightSkipActive) return false;
             var inst = activeInstance;
             if (inst != null) ++inst.mainLightSlicesSkipped;
-            return true;
-        }
-
-        static bool ShouldSkipAdditionalLightShadowSlice()
-        {
-            if (!additionalLightSkipActive) return false;
-            var inst = activeInstance;
-            if (inst != null) ++inst.additionalLightSlicesSkipped;
             return true;
         }
 
@@ -700,9 +559,7 @@ namespace Ugevr
                 !inst.hasExpectedUnionCullingMatrix || inst.expectedPlannedCascadeCount <= 0)
             {
                 inst.hasEye0MainSnapshot = false;
-                inst.hasEye0AdditionalSnapshot = false;
                 inst.capturedMainPass = null;
-                inst.capturedAdditionalPass = null;
                 inst.capturedPairGen = 0;
                 inst.capturedFrame = -1;
                 return __exception;
@@ -757,198 +614,6 @@ namespace Ugevr
             return __exception;
         }
 
-        static void BeforeRenderAdditionalLights(object __instance)
-        {
-            additionalLightSkipActive = false;
-            var inst = activeInstance;
-            if (inst == null || !inst.IsReady || !inst.additionalPassPatched || __instance == null) return;
-            inst.additionalSwapActive = false;
-
-            if (!inst.IsTargetRightEyeActive())
-            {
-                if (inst.suppressed)
-                    inst.InvalidateSuppressionOnForeignShadowPass();
-                return;
-            }
-
-            if (!inst.hasEye0AdditionalSnapshot || !ReferenceEquals(__instance, inst.capturedAdditionalPass) ||
-                inst.retainedAdditionalShadowTex == null ||
-                !inst.additionalTexFieldType.IsInstanceOfType(inst.retainedAdditionalShadowTex))
-                return;
-
-            try
-            {
-                int curCount;
-                List<int> listIndices = null;
-                int[] arrIndices = null;
-                if (inst.getAdditionalLightIndicesList != null)
-                {
-                    listIndices = inst.getAdditionalLightIndicesList(__instance);
-                    curCount = listIndices != null ? listIndices.Count : 0;
-                }
-                else
-                {
-                    arrIndices = inst.getAdditionalLightIndicesArray(__instance);
-                    curCount = arrIndices != null ? arrIndices.Length : 0;
-                }
-                int curW = inst.getAdditionalWidth(__instance);
-                int curH = inst.getAdditionalHeight(__instance);
-                if (curCount <= 0 || curCount != inst.capturedAdditionalLightCount ||
-                    curW != inst.capturedAdditionalWidth || curH != inst.capturedAdditionalHeight ||
-                    inst.capturedAdditionalLightIndices == null || inst.capturedAdditionalLightIndices.Length < curCount)
-                {
-                    ++inst.fallbackCount;
-                    return;
-                }
-
-                // Verify exact ordered light identity across Eye 0 -> Eye 1 (no reordered or swapped lights).
-                for (int i = 0; i < curCount; ++i)
-                {
-                    int curLight = listIndices != null ? listIndices[i] : arrIndices[i];
-                    if (curLight != inst.capturedAdditionalLightIndices[i])
-                    {
-                        ++inst.fallbackCount;
-                        return;
-                    }
-                }
-
-                Array curSlices = inst.getAdditionalSlices(__instance);
-                Vector4[] curParams = inst.getAdditionalParams(__instance);
-                if (curSlices == null || curParams == null ||
-                    inst.capturedAdditionalSlices == null || inst.capturedAdditionalParams == null ||
-                    curSlices.Length != inst.capturedAdditionalSlices.Length ||
-                    curParams.Length != inst.capturedAdditionalParams.Length)
-                {
-                    ++inst.fallbackCount;
-                    return;
-                }
-
-                if (inst.savedRightAdditionalSlices == null || inst.savedRightAdditionalSlices.Length < curSlices.Length)
-                    inst.savedRightAdditionalSlices = Array.CreateInstance(curSlices.GetType().GetElementType(), curSlices.Length);
-                if (inst.savedRightAdditionalParams == null || inst.savedRightAdditionalParams.Length < curParams.Length)
-                    inst.savedRightAdditionalParams = new Vector4[curParams.Length];
-
-                inst.savedRightAdditionalTex = inst.getAdditionalTex(__instance);
-                Array.Copy(curSlices, 0, inst.savedRightAdditionalSlices, 0, curSlices.Length);
-                Array.Copy(curParams, 0, inst.savedRightAdditionalParams, 0, curParams.Length);
-
-                inst.setAdditionalTex(__instance, inst.retainedAdditionalShadowTex);
-                Array.Copy(inst.capturedAdditionalSlices, 0, curSlices, 0, curSlices.Length);
-                Array.Copy(inst.capturedAdditionalParams, 0, curParams, 0, curParams.Length);
-
-                inst.additionalSwapActive = true;
-                additionalLightSkipActive = true;
-                ++inst.additionalLightPassesSkipped;
-            }
-            catch
-            {
-                additionalLightSkipActive = false;
-                inst.additionalSwapActive = false;
-            }
-        }
-
-        static Exception AfterRenderAdditionalLights(object __instance, Exception __exception)
-        {
-            additionalLightSkipActive = false;
-            var inst = activeInstance;
-            if (inst == null || !inst.additionalPassPatched || __instance == null) return __exception;
-
-            if (inst.additionalSwapActive)
-            {
-                inst.additionalSwapActive = false;
-                try
-                {
-                    inst.setAdditionalTex(__instance, inst.savedRightAdditionalTex);
-                    Array curSlices = inst.getAdditionalSlices(__instance);
-                    if (curSlices != null && inst.savedRightAdditionalSlices != null && inst.savedRightAdditionalSlices.Length >= curSlices.Length)
-                        Array.Copy(inst.savedRightAdditionalSlices, 0, curSlices, 0, curSlices.Length);
-                    Vector4[] curParams = inst.getAdditionalParams(__instance);
-                    if (curParams != null && inst.savedRightAdditionalParams != null && inst.savedRightAdditionalParams.Length >= curParams.Length)
-                        Array.Copy(inst.savedRightAdditionalParams, 0, curParams, 0, curParams.Length);
-                }
-                catch { }
-                finally
-                {
-                    inst.savedRightAdditionalTex = null;
-                }
-                return __exception;
-            }
-
-            if (!inst.IsReady)
-                return __exception;
-            if (inst.suppressed)
-            {
-                if (!inst.IsTargetRightEyeActive())
-                    inst.InvalidateSuppressionOnForeignShadowPass();
-                return __exception;
-            }
-            if (__exception != null || !inst.IsAuthorizedLeftEyeCaptureActive() ||
-                !inst.hasExpectedUnionCullingMatrix ||
-                !StereoShadowCoverageVerifier.VerifyUnionCullingMatrix(
-                    inst.leftEyeCaptureCamera, inst.expectedUnionCullingMatrix))
-            {
-                inst.hasEye0AdditionalSnapshot = false;
-                inst.capturedAdditionalPass = null;
-                return __exception;
-            }
-
-            try
-            {
-                int count;
-                List<int> listIndices = null;
-                int[] arrIndices = null;
-                if (inst.getAdditionalLightIndicesList != null)
-                {
-                    listIndices = inst.getAdditionalLightIndicesList(__instance);
-                    count = listIndices != null ? listIndices.Count : 0;
-                }
-                else
-                {
-                    arrIndices = inst.getAdditionalLightIndicesArray(__instance);
-                    count = arrIndices != null ? arrIndices.Length : 0;
-                }
-                int w = inst.getAdditionalWidth(__instance);
-                int h = inst.getAdditionalHeight(__instance);
-                object srcTex = inst.getAdditionalTex(__instance);
-                if (srcTex == null && inst.additionalShadowMapPropId >= 0)
-                    srcTex = inst.shadowBridge.GetGlobalTexture(inst.additionalShadowMapPropId);
-                Array slices = inst.getAdditionalSlices(__instance);
-                Vector4[] shadowParams = inst.getAdditionalParams(__instance);
-
-                if (count > 0 && w > 0 && h > 0 && srcTex != null && slices != null && shadowParams != null &&
-                    inst.shadowBridge.CopyShadowTexture(srcTex, ref inst.retainedAdditionalShadowTex) &&
-                    inst.retainedAdditionalShadowTex != null)
-                {
-                    if (inst.capturedAdditionalLightIndices == null || inst.capturedAdditionalLightIndices.Length < count)
-                        inst.capturedAdditionalLightIndices = new int[count];
-                    for (int i = 0; i < count; ++i)
-                        inst.capturedAdditionalLightIndices[i] = listIndices != null ? listIndices[i] : arrIndices[i];
-                    if (inst.capturedAdditionalSlices == null || inst.capturedAdditionalSlices.Length < slices.Length)
-                        inst.capturedAdditionalSlices = Array.CreateInstance(slices.GetType().GetElementType(), slices.Length);
-                    if (inst.capturedAdditionalParams == null || inst.capturedAdditionalParams.Length < shadowParams.Length)
-                        inst.capturedAdditionalParams = new Vector4[shadowParams.Length];
-
-                    Array.Copy(slices, 0, inst.capturedAdditionalSlices, 0, slices.Length);
-                    Array.Copy(shadowParams, 0, inst.capturedAdditionalParams, 0, shadowParams.Length);
-                    inst.capturedAdditionalPass = __instance;
-                    inst.capturedAdditionalLightCount = count;
-                    inst.capturedAdditionalWidth = w;
-                    inst.capturedAdditionalHeight = h;
-                    inst.hasEye0AdditionalSnapshot = true;
-                }
-                else
-                {
-                    inst.hasEye0AdditionalSnapshot = false;
-                }
-            }
-            catch
-            {
-                inst.hasEye0AdditionalSnapshot = false;
-            }
-
-            return __exception;
-        }
-
         static IEnumerable<CodeInstruction> TranspileRenderMainLight(IEnumerable<CodeInstruction> instructions, ILGenerator il)
         {
             var skipCheck = typeof(UrpShadowPassSuppressor).GetMethod(
@@ -960,19 +625,6 @@ namespace Ugevr
                 "SetupMainLightShadowReceiverConstants",
                 ref transpiledMainSliceCalls,
                 ref transpiledMainReceiverCalls);
-        }
-
-        static IEnumerable<CodeInstruction> TranspileRenderAdditionalLights(IEnumerable<CodeInstruction> instructions, ILGenerator il)
-        {
-            var skipCheck = typeof(UrpShadowPassSuppressor).GetMethod(
-                "ShouldSkipAdditionalLightShadowSlice", BindingFlags.Static | BindingFlags.NonPublic);
-            return TranspileShadowSliceCalls(
-                instructions,
-                il,
-                skipCheck,
-                "SetupAdditionalLightsShadowReceiverConstants",
-                ref transpiledAdditionalSliceCalls,
-                ref transpiledAdditionalReceiverCalls);
         }
 
         static IEnumerable<CodeInstruction> TranspileShadowSliceCalls(
@@ -1100,12 +752,6 @@ namespace Ugevr
             {
                 if (mainPassPatched && mainRenderMethod != null)
                     hookBackend.Unpatch(mainRenderMethod);
-            }
-            catch { }
-            try
-            {
-                if (additionalPassPatched && additionalRenderMethod != null)
-                    hookBackend.Unpatch(additionalRenderMethod);
             }
             catch { }
         }

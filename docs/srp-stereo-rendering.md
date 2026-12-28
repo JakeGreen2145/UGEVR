@@ -91,22 +91,27 @@ against real Unity SRP assemblies on disk:
 
 ### URP (`src/UrpStereoReuseHooks.cs`)
 * **Shadow suppression (`UrpShadowPassSuppressor`):**
-  * Patches `MainLightShadowCasterPass.RenderMainLightCascadeShadowmap` with a
-    Prefix, IL Transpiler, and Finalizer (and optionally patches
-    `AdditionalLightsShadowCasterPass.RenderAdditionalShadowmapAtlas` when
-    compatible).
+  * Patches directional `MainLightShadowCasterPass.RenderMainLightCascadeShadowmap`
+    with a Prefix, IL Transpiler, and Finalizer. `AdditionalLightsShadowCasterPass`
+    is intentionally left unpatched because `m_AdditionalShadowCastingLightIndices`
+    are per-eye visible-light indices without stable light identity across
+    independently culled eyes.
   * Verifies at install time that the method body contains both
     `RenderShadowSlice` (`void`) and `SetupMainLightShadowReceiverConstants`
-    call sites and all required fields (`m_MainLightShadowmapTexture`,
+    call sites, all required fields (`m_MainLightShadowmapTexture`,
     `m_CascadeSlices`, `m_CascadeSplitDistances`,
-    `m_ShadowCasterCascadesCount`, `m_ShadowmapWidth`, `m_ShadowmapHeight`);
-    otherwise unpatches and fails closed (`IsReady == false`).
-  * On Eye 0, snapshots Eye 0's cascade slices, split spheres, cascade count,
-    and shadowmap dimensions into preallocated buffers (0 B steady-state).
-  * On Right-eye suppression (scoped to the exact eye `Camera`, frame, and
-    pipeline asset; nested reflection/probe cameras are excluded via
-    `RenderPipelineManager.beginCameraRendering`/`endCameraRendering`), skips
-    only `ShadowUtils.RenderShadowSlice` caster draws while keeping
+    `m_ShadowCasterCascadesCount`, `m_ShadowmapWidth`, `m_ShadowmapHeight`),
+    and `RenderPipelineManager` camera begin/end subscription; otherwise
+    unpatches and fails closed (`IsReady == false`).
+  * On Eye 0, verifies that `camera.cullingMatrix` still matches the applied
+    stereo union matrix and that all rendered cascade spheres in
+    `m_CascadeSplitDistances` geometrically enclose the planned two-eye union
+    cascade spheres before snapshotting into preallocated buffers (0 B
+    steady-state).
+  * On Right-eye suppression (requiring positive camera stack identification on
+    the exact eye `Camera`, frame, and pipeline asset; any nested or untracked
+    foreign camera shadow pass immediately disarms suppression), skips only
+    `ShadowUtils.RenderShadowSlice` caster draws while keeping
     `CoreUtils.SetKeyword`, `SetupMainLightShadowReceiverConstants`, and
     `context.ExecuteCommandBuffer` active using Eye 0's retained
     `_MainLightShadowmapTexture` and Eye 0's exact cascade slices/spheres.
@@ -130,21 +135,32 @@ against real Unity SRP assemblies on disk:
 
 ### HDRP (`src/HdrpStereoReuseHooks.cs`)
 * **Shadow suppression (`HdrpShadowPassSuppressor`):**
+  * Requires world-space HDRP (`ShaderConfig.s_CameraRelativeRendering == 0`);
+    fails closed on default camera-relative HDRP (`s_CameraRelativeRendering != 0`)
+    where GPU shadow transforms and `sphereCascades` are eye-origin-relative.
   * Verifies non-RenderGraph `HDRenderPipeline.RenderShadowMaps`,
     `PrepareShadowGlobalParameters`, `PushShadowGlobalParams`,
     `HDShadowManager.RenderShadows(ScriptableRenderContext, CommandBuffer, CullingResults, HDCamera)`,
     `SyncData()`, `BindResources(CommandBuffer)`, `HDCamera.camera`, and
     `HDShadowManager` fields (`m_ShadowRequestCount`, `m_CascadeCount`,
+    `m_ShadowRequests`, `m_DirectionalShadowData.sphereCascades`,
     `m_ShadowDataBuffer`, `m_DirectionalShadowDataBuffer`, `m_CascadeAtlas`,
     `m_Atlas`). Fails closed on RenderGraph-only HDRP builds or missing members.
+  * On Eye 0, derives active cascade count as `m_CascadeCount + 1` (matching
+    `HDShadowManager.BindResources`), requires directional-only cascade requests
+    (`m_ShadowRequestCount == activeCascades`, all `CascadedDirectional`),
+    verifies intact stereo union `camera.cullingMatrix`, and verifies all
+    world-space `sphereCascades` enclose the planned two-eye union spheres. Any
+    punctual or area shadow request fails closed to independent rendering.
   * On Right-eye suppression (matching active `HDCamera.camera`, frame,
-    `HDShadowManager` instance, `m_ShadowRequestCount`, and `m_CascadeCount`),
-    skips `HDShadowManager.RenderShadows` (preserving `m_CascadeAtlas` and
-    `m_Atlas` GPU textures) and skips the immediately following
-    `HDShadowManager.SyncData()` (preserving Eye 0's `m_ShadowDataBuffer` and
-    `m_DirectionalShadowDataBuffer`), while `PrepareShadowGlobalParameters` and
-    `PushShadowGlobalParams` -> `BindResources(cmd)` + `_DirectionalShadowIndex`
-    still execute natively.
+    `HDShadowManager` instance, directional-only request set, and cascade
+    count; any nested foreign camera shadow pass immediately disarms
+    suppression), skips `HDShadowManager.RenderShadows` (preserving
+    `m_CascadeAtlas` and `m_Atlas` GPU textures) and skips the immediately
+    following `HDShadowManager.SyncData()` (preserving Eye 0's
+    `m_ShadowDataBuffer` and `m_DirectionalShadowDataBuffer`), while
+    `PrepareShadowGlobalParameters` and `PushShadowGlobalParams` ->
+    `BindResources(cmd)` + `_DirectionalShadowIndex` still execute natively.
   * A Finalizer on `HDRenderPipeline.RenderShadowMaps` guarantees `SyncData`
     suppression never leaks across cameras or after exceptions.
 * **Shared culling (`HdrpCullResultsBridge`):**
