@@ -296,7 +296,9 @@ public partial class Injector : BaseUnityPlugin
         }
         var shadowConfig = new BuiltInShadowReuseConfig(resolved != null && resolved.BuiltInShadowReuse, false);
         if (!shadowConfig.Enabled) return;
-        var shadowInstance = new BuiltInShadowReuse(shadowConfig, logInfo: Logger.LogInfo);
+        var bridge = SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11
+            ? D3D11BuiltInShadowBridge.TryCreate() : null;
+        var shadowInstance = new BuiltInShadowReuse(shadowConfig, bridge, Logger.LogInfo);
         if (!shadowInstance.IsBackendReady)
         {
             shadowInstance.Dispose();
