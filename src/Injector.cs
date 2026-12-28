@@ -355,43 +355,33 @@ public partial class Injector : BaseUnityPlugin
         return NativeInputRoutingConfig.Resolve(configured);
     }
 
+    NativeInputSessionOptions inputOptions;
+
+    bool TryBeginNativeInput(string retryReason, out NativeInputRoutingConfig routing)
+    {
+        routing = default;
+        if (nativeInputHost != null && !nativeInputHost.Active) ShutdownNativeInputHost(retryReason);
+        if (nativeInputHost != null) return false;
+        routing = ReadNativeInputRouting();
+        if (!routing.Enabled) return false;
+        inputOptions = new NativeInputSessionOptions(Environment.GetEnvironmentVariable);
+        return true;
+    }
+
     void InitializeNativeInputHost()
     {
-        if (nativeInputHost != null && !nativeInputHost.Active)
-            ShutdownNativeInputHost("resume_retry");
-        if (nativeInputHost != null || !NativeInputRouteGuard.AllowsOpenVrInput(openXRRequested)) return;
+        if (!NativeInputRouteGuard.AllowsOpenVrInput(openXRRequested)) return;
         // A routing change on resume must not claim grips already in use.
         if (gamepadBinding?.Dual?.Motion != null || rewiredFiveDiagnostic?.Motion != null) return;
-        var routing = ReadNativeInputRouting();
-        if (!routing.Enabled) return;
-        var bridge = new NativeInputCoordinatorBridge(true, null);
-        NativeInputHapticsRouter hapticsRouter = null;
-        if (system != null && NativeInputHapticsRouter.IsEnvOptInEnabled())
-        {
-            hapticsRouter = NativeInputHapticsWiring.TryCreateOpenVrRouter(
-                true,
-                system,
-                Logger.LogInfo, Logger.LogWarning);
-        }
-        NativeInputSixDofPoseProvider sixDofProvider = null;
-        openVrSixDofAdapter = null;
-        if (system != null && NativeInputSixDofPoseProvider.IsEnvOptInEnabled())
-        {
-            sixDofProvider = NativeInputSixDofWiring.TryCreateOpenVrProvider(
-                true,
-                system,
-                Logger.LogInfo, Logger.LogWarning,
-                out openVrSixDofAdapter);
-        }
-        nativeInputHost = new NativeInputRuntimeHost(
-            routing,
-            bridge,
-            new OpenVrNativeInputControllerSource(),
-            hapticsRouter,
-            sixDofProvider,
-            Logger.LogInfo, Logger.LogWarning);
-        nativeInputHost.Start();
-        AttachInputControllers("openvr", system, system != null);
+        if (!TryBeginNativeInput("resume_retry", out var routing)) return;
+        var haptics = NativeInputHapticsWiring.TryCreateOpenVrRouter(
+            system != null && inputOptions.Haptics, system, Logger.LogInfo, Logger.LogWarning);
+        var poses = NativeInputSixDofWiring.TryCreateOpenVrProvider(
+            system != null && inputOptions.Poses, system, Logger.LogInfo, Logger.LogWarning, out openVrSixDofAdapter);
+        nativeInputHost = NativeInputRuntimeHost.TryStart(routing, new OpenVrNativeInputControllerSource(),
+            null, Logger.LogInfo, Logger.LogWarning, haptics, poses);
+        if (nativeInputHost != null) AttachInputControllers("openvr", system, system != null);
+        else openVrSixDofAdapter = null;
     }
 
     void AttachInputControllers(string route, CVRSystem vrSystem, bool posesReady)
@@ -425,7 +415,7 @@ public partial class Injector : BaseUnityPlugin
     void ResolveControllerProfile(string route, CVRSystem vrSystem)
     {
         if (nativeInputHost == null || !nativeInputHost.Active) return;
-        if (!NativeInputControllerBindingsProfile.IsEnvOptInEnabled()) return;
+        if (!inputOptions.Profiles) return;
         string effectivePath = !string.IsNullOrEmpty(ControllerProfilePath)
             ? ControllerProfilePath
             : (vrSystem != null ? NativeInputControllerProfileWiring.TryReadOpenVrRightHandControllerType(vrSystem) : null);
@@ -484,7 +474,7 @@ public partial class Injector : BaseUnityPlugin
     void AttachPointerRayRouter(string route)
     {
         if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.PointerRayRouter != null) return;
-        if (!NativeInputPointerRayRouter.IsEnvOptInEnabled()) return;
+        if (!inputOptions.Pointer) return;
         var ptrCfg = NativeInputControllerProfileWiring.ResolvePointerRayConfig(
             ref controllerProfileState,
             controllerProfileCatalog,
@@ -503,7 +493,7 @@ public partial class Injector : BaseUnityPlugin
     void AttachComfortController(string route)
     {
         if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.ComfortController != null) return;
-        if (!NativeInputLocomotionComfortController.IsEnvOptInEnabled()) return;
+        if (!inputOptions.Comfort) return;
         var comfortCfg = NativeInputControllerProfileWiring.ResolveComfortConfig(
             ref controllerProfileState,
             controllerProfileCatalog,
@@ -519,7 +509,7 @@ public partial class Injector : BaseUnityPlugin
     void AttachWeaponMountController(string route)
     {
         if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.WeaponMountController != null) return;
-        if (!NativeInputWeaponMountController.IsEnvOptInEnabled()) return;
+        if (!inputOptions.WeaponMount) return;
         var mountCfg = NativeInputControllerProfileWiring.ResolveWeaponMountConfig(
             ref controllerProfileState,
             controllerProfileCatalog,
@@ -536,7 +526,7 @@ public partial class Injector : BaseUnityPlugin
     void AttachHeightCalibrator(string route)
     {
         if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.HeightCalibrator != null) return;
-        if (!NativeInputSeatedStandingHeightCalibrator.IsEnvOptInEnabled()) return;
+        if (!inputOptions.Height) return;
         NativeInputHeightCalibrationWiring.TryAttachHeightCalibrator(
             nativeInputHost,
             true,
@@ -547,7 +537,7 @@ public partial class Injector : BaseUnityPlugin
     void AttachOpenVrHapticsRouter(CVRSystem vrSystem)
     {
         if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.HapticsRouter != null) return;
-        if (!NativeInputHapticsRouter.IsEnvOptInEnabled()) return;
+        if (!inputOptions.Haptics) return;
         NativeInputHapticsWiring.TryAttachOpenVrRouter(
             nativeInputHost,
             true,
@@ -558,7 +548,7 @@ public partial class Injector : BaseUnityPlugin
     void AttachOpenVrSixDofProvider(CVRSystem vrSystem)
     {
         if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.SixDofProvider != null) return;
-        if (!NativeInputSixDofPoseProvider.IsEnvOptInEnabled()) return;
+        if (!inputOptions.Poses) return;
         OpenVrSixDofPoseAdapter adapter;
         if (NativeInputSixDofWiring.TryAttachOpenVrProvider(
                 nativeInputHost,

@@ -13,31 +13,13 @@ public partial class Injector
 
     void InitializeOpenXrNativeInputHost()
     {
-        if (nativeInputHost != null && !nativeInputHost.Active)
-            ShutdownNativeInputHost("openxr_resume_retry");
-        if (nativeInputHost != null) return;
-        var routing = ReadNativeInputRouting();
-        if (!routing.Enabled) return;
+        if (!TryBeginNativeInput("openxr_resume_retry", out var routing)) return;
         bool hasActionRoute = openXR != null && openXR.ActionRoute != null;
         var candidateSource = new OpenXrNativeInputControllerSource();
-        NativeInputHapticsRouter hapticsRouter = null;
-        if (NativeInputHapticsRouter.IsEnvOptInEnabled())
-        {
-            hapticsRouter = NativeInputHapticsWiring.TryCreateOpenXrRouter(
-                true,
-                hasActionRoute,
-                OpenXrHapticsOutput,
-                Logger.LogInfo, Logger.LogWarning);
-        }
-        NativeInputSixDofPoseProvider sixDofProvider = null;
-        if (NativeInputSixDofPoseProvider.IsEnvOptInEnabled())
-        {
-            sixDofProvider = NativeInputSixDofWiring.TryCreateOpenXrProvider(
-                true,
-                hasActionRoute,
-                OpenXrSixDofPoseFeed,
-                Logger.LogInfo, Logger.LogWarning);
-        }
+        var hapticsRouter = NativeInputHapticsWiring.TryCreateOpenXrRouter(
+            inputOptions.Haptics, hasActionRoute, OpenXrHapticsOutput, Logger.LogInfo, Logger.LogWarning);
+        var sixDofProvider = NativeInputSixDofWiring.TryCreateOpenXrProvider(
+            inputOptions.Poses, hasActionRoute, OpenXrSixDofPoseFeed, Logger.LogInfo, Logger.LogWarning);
         nativeInputHost = OpenXrNativeInputControllerSource.TryStartHost(
             routing,
             hasActionRoute,

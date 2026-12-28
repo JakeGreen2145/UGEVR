@@ -98,6 +98,14 @@ static class NativeInputRuntimeHostChecks
         assert(NativeInputRoutingConfig.ParseProfile("Hybrid") == NativeInputRoutingProfile.HybridAll, "Hybrid parses to HybridAll");
         assert(NativeInputRoutingConfig.ParseProfile("unknown-mode") == NativeInputRoutingProfile.Disabled, "Unknown routing fails closed");
 
+        string enabledKey = NativeInputHapticsRouter.OptInEnvironmentKey;
+        Func<string, string> readOption = key => key == enabledKey ? "1" : "true";
+        var initial = new NativeInputSessionOptions(readOption);
+        enabledKey = NativeInputSixDofPoseProvider.OptInEnvironmentKey;
+        var resumed = new NativeInputSessionOptions(readOption);
+        assert(initial.Haptics && !initial.Poses && !resumed.Haptics && resumed.Poses,
+            "Late devices use startup opt-ins while a resumed session reads them again");
+
         var resolvedEnvOverride = NativeInputRoutingConfig.Resolve("disabled", "kbm");
         assert(resolvedEnvOverride.Profile == NativeInputRoutingProfile.KeyboardMouseOnly && resolvedEnvOverride.Enabled,
             "Env var overrides config when set");
