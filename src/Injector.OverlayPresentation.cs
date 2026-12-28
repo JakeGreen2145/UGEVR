@@ -26,7 +26,7 @@ public partial class Injector
     void SetOverlayPresentation(OverlayCanvasScope overlays,RigidPose gameAnchor,RigidPose head,long selection)
     {
         var placement = quickHudPlacement ?? overlayPlacement;
-        if (overlays==null || overlays.SelectedCount==0)
+        if (overlays==null || !overlays.HasUi)
         {
             if (placement!=null) placement.Clear();
             return;

@@ -1560,7 +1560,7 @@ public partial class Injector : BaseUnityPlugin
         if(measurePair && overlays!=null) pairTiming.Overlay=overlays.WallTiming;
         if(overlays!=null) overlays.SetDesktopLayoutFlush(desktopFlush);
         SetOverlayPresentation(overlays,anchor,head,selection);
-        if (overlays!=null && overlays.SelectedCount>0 && overlaySettings.OverlayAfterImageEffects)
+        if (overlays!=null && overlays.HasUi && overlaySettings.OverlayAfterImageEffects)
         {
             if(overlayCamera==null)
             {
@@ -1584,10 +1584,11 @@ public partial class Injector : BaseUnityPlugin
         EyeView eyeView=null;
         bool renderedBoth = false, topDown = false;
         PanelSkewException skew=null;
+        bool screenUiChanged=false;
         StereoOptics optics=default(StereoOptics);
         try
         {
-        if(overlays!=null && overlays.UiMask!=0) currentContext.AllowUiCamera(overlayCamera);
+        if(overlays!=null && overlays.HasSeparateUi) currentContext.AllowUiCamera(overlayCamera);
         if(currentContext.Conflict) throw new InvalidOperationException("Camera current experiment failed before borrow: "+currentContext.Outcome);
         using (var jitter=useDesktopJitter?(eyeJitter ?? (eyeJitter=new EyeJitterScope())).Begin(camera,eyes[0].width,eyes[0].height):null)
         using (var restore=pairCameraState.Begin(camera,cameraPoseDetails,cameraTransformRestoration,guardedFailure,useEyeCullingMatrix))
@@ -1629,6 +1630,7 @@ public partial class Injector : BaseUnityPlugin
         }
         }
         catch(PanelSkewException error) {skew=error;}
+        catch(ScreenUiChangedException) {screenUiChanged=true;}
         finally
         {
             try
@@ -1682,6 +1684,11 @@ public partial class Injector : BaseUnityPlugin
             return;
         }
         if (!pair.Running || !CheckTargets(false)) return;
+        if (screenUiChanged)
+        {
+            renderActivity.SkipPanelPair(); phase=0;
+            return;
+        }
         if (!renderedBoth)
         {
             if (pair.Running) phase = 0;
@@ -1793,7 +1800,7 @@ public partial class Injector : BaseUnityPlugin
         try
         {
             var region=copiedPanels[eye];
-            bool screenHud = overlaySettings.CaptureScreenCameraCanvases;
+            bool screenHud = overlays.UsesScreenPanel;
             if (!screenHud) ProjectPanel(overlays,target,region,canted,false);
             scratch=RenderTexture.GetTemporary(target.width,target.height,24,target.format,
                 target.sRGB?RenderTextureReadWrite.sRGB:RenderTextureReadWrite.Linear,1);
@@ -1802,6 +1809,11 @@ public partial class Injector : BaseUnityPlugin
             if(scratch==null || (!scratch.IsCreated() && !scratch.Create()) ||
                 scratch.width!=target.width || scratch.height!=target.height || scratch.sRGB!=target.sRGB)
                 throw new InvalidOperationException("UI scratch target does not match the scene eye.");
+            if (screenHud)
+            {
+                overlays.RenderScreenCameras(scratch,target);
+                if (overlays.SelectedCount==0) return;
+            }
             // Preserve blending against the scene, including UI shaders that read destination color.
             Graphics.CopyTexture(target,scratch);
             overlayCamera.targetTexture=scratch;
@@ -1809,6 +1821,7 @@ public partial class Injector : BaseUnityPlugin
             overlayCamera.targetTexture=scratch;
             if (screenHud)
             {
+                overlays.VerifyScreenRoots();
                 // Copy the union of the visible root rectangles. The scratch target
                 // retains scene color, and camera clears and out-of-panel graphics
                 // cannot replace pixels beyond the projected HUD.
@@ -1821,14 +1834,14 @@ public partial class Injector : BaseUnityPlugin
                         panelPixels[i] = new Position(point.x*target.width, point.y*target.height, point.z);
                     }
                     if (region.SetVisible(panelPixels,target.width,target.height,overlayCamera.nearClipPlane))
-                        CopyPanelRuns(scratch,target,region);
+                        ScreenUiCameraStack.CopyRuns(scratch,target,region);
                 }
             }
             else
             {
                 ProjectPanel(overlays,target,region,canted,true);
                 if(captureFull) Graphics.CopyTexture(scratch,uncroppedUiEyes[eye]);
-                CopyPanelRuns(scratch,target,region);
+                ScreenUiCameraStack.CopyRuns(scratch,target,region);
             }
         }
         finally
@@ -1836,12 +1849,6 @@ public partial class Injector : BaseUnityPlugin
             if(overlayCamera!=null)overlayCamera.targetTexture=null;
             if(scratch!=null)RenderTexture.ReleaseTemporary(scratch);
         }
-    }
-    static void CopyPanelRuns(RenderTexture source, RenderTexture target, PanelCoverage region)
-    {
-        foreach (var run in region.Runs)
-            Graphics.CopyTexture(source,0,0,run.Left,run.Bottom,run.Width,run.Height,
-                target,0,0,run.Left,run.Bottom);
     }
     void WriteUiFailureDiagnostic(OverlayCanvasScope overlays)
     {
