@@ -4,8 +4,8 @@ This [#39](https://github.com/JakeGreen2145/UGEVR/issues/39) slice uses the publ
 
 ## Windows desktop library
 
-Build the frontend with `-p:UgevrDesktop=true` to open the desktop library. It
-reads Steam's local library and install manifests and looks for a unique
+Open `controller/UGEVR.Frontend.exe` in a trusted, extracted [development distribution](development-distribution.md).
+The desktop library reads Steam's local library and install manifests and looks for a unique
 executable with `UnityPlayer.dll` and a matching `*_Data` directory. Discovery
 does not establish runtime support. Use **Add game** for ambiguous installs
 or when Steam is absent. A tile can use bounded local cached JPEG artwork.
@@ -15,11 +15,30 @@ For a different Steam install or a disposable test fixture, set
 Discovery never starts Steam or writes its files. Selecting a detected
 executable already in the library preserves its existing game profile.
 
+For a clean Mono candidate, review the selected game and profile. **Set up and launch in VR**
+uses the package's [temporary deployment](session-deployment.md) for this launch.
+Show Details lists the game folder, payload and script. Cancel leaves the game untouched.
+The launcher checks both scripts and all payload files against the package manifest.
+These checks catch installation errors and do not authenticate the publisher.
+The controller refuses conflicting files and restores unchanged files it added after exit.
+If restoration fails, check the session's deployment receipt and resolve the conflict
+before launching that copy again. External edits are preserved.
+
+After a supervisor crash, close the game and [restore the temporary deployment](session-deployment.md)
+using the original session directory. The library checks that both recorded processes
+have exited and that the receipt shows restoration for the same game folder. Prepared
+games need only the process checks. A fresh launch review leaves the old session intact.
+
+An existing pinned Mono installation uses **Launch in VR** with no deployment.
+A standalone build with `-p:UgevrDesktop=true` can use prepared games. It needs the
+extracted package layout to set up a clean game. IL2CPP remains unsupported here.
+
 If preflight refuses before a session is created, the library displays the reason
 and enables **Retry preflight**. Correct the reported condition, then choose
 that action to inspect the selected executable again and review a fresh launch.
 The first refusal stays visible during recovery and in the new review's details.
 If a session already exists, use its status and recovery controls.
+
 ## Review a shared package
 
 Run `UGEVR.Frontend import-profile --storage-root PATH --game-id ID --build-sha256 HASH --archive PATH.zip` with absolute paths. Review the destination, profile, build and shared setting changes. Enter the displayed confirmation to publish. Any other input cancels. Keep the rollback ID when replacing a file. See [package review](profile-packages.md#review-before-import).

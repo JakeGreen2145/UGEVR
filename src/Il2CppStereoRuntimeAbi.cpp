@@ -5,9 +5,8 @@
 
 #include "Il2CppSrpDiscovery.h"
 #include "Il2CppStereoRuntimeHost.h"
+#include "Il2CppAbiSupport.h"
 
-#include <atomic>
-#include <cstring>
 #include <new>
 
 namespace {
@@ -29,68 +28,13 @@ struct AbiRuntimeState {
 
 // Pure aggregate zero-static-constructor synchronization and state pointer.
 // No DllMain, no global C++ constructors/destructors, no global hooks.
-SRWLOCK g_stateLock = SRWLOCK_INIT;
-std::atomic<uint32_t> g_lockHolderTid{0u};
-static_assert(std::atomic<uint32_t>::is_always_lock_free, "g_lockHolderTid must be lock-free");
+AbiStateLock g_stateLock{};
 AbiRuntimeState* g_state = nullptr;
 
-class SrwExclusiveGuard final {
-public:
-    explicit SrwExclusiveGuard(SRWLOCK& lock) noexcept
-        : lock_(lock), tid_(GetCurrentThreadId()) {
-        // Same-thread reentrancy check needs only relaxed load: if this thread holds the lock,
-        // its own store happened earlier in program order; no other thread can store tid_.
-        if (g_lockHolderTid.load(std::memory_order_relaxed) == tid_) {
-            reentrant_ = true;
-            return;
-        }
-        AcquireSRWLockExclusive(&lock_);
-        g_lockHolderTid.store(tid_, std::memory_order_relaxed);
-        acquired_ = true;
-    }
-    ~SrwExclusiveGuard() noexcept {
-        if (acquired_) {
-            g_lockHolderTid.store(0u, std::memory_order_relaxed);
-            ReleaseSRWLockExclusive(&lock_);
-        }
-    }
-    bool IsReentrant() const noexcept { return reentrant_; }
-    uint32_t CallerThreadId() const noexcept { return tid_; }
-    SrwExclusiveGuard(const SrwExclusiveGuard&) = delete;
-    SrwExclusiveGuard& operator=(const SrwExclusiveGuard&) = delete;
-
-private:
-    SRWLOCK& lock_;
-    uint32_t tid_ = 0u;
-    bool acquired_ = false;
-    bool reentrant_ = false;
-};
-
-class SrwSharedGuard final {
-public:
-    explicit SrwSharedGuard(SRWLOCK& lock) noexcept
-        : lock_(lock), tid_(GetCurrentThreadId()) {
-        if (g_lockHolderTid.load(std::memory_order_relaxed) == tid_) {
-            reentrant_ = true;
-            return;
-        }
-        AcquireSRWLockShared(&lock_);
-        acquired_ = true;
-    }
-    ~SrwSharedGuard() noexcept {
-        if (acquired_) {
-            ReleaseSRWLockShared(&lock_);
-        }
-    }
-    bool IsReentrant() const noexcept { return reentrant_; }
-    SrwSharedGuard(const SrwSharedGuard&) = delete;
-    SrwSharedGuard& operator=(const SrwSharedGuard&) = delete;
-
-private:
-    SRWLOCK& lock_;
-    uint32_t tid_ = 0u;
-    bool acquired_ = false;
-    bool reentrant_ = false;
+constexpr AbiChecks<UgevrIl2CppAbiStatus> abi{
+    UGEVR_IL2CPP_STEREO_ABI_VERSION, UgevrIl2CppAbi_Ok,
+    UgevrIl2CppAbi_InvalidArgument, UgevrIl2CppAbi_AbiVersionMismatch, UgevrIl2CppAbi_StructSizeMismatch,
+    UgevrIl2CppAbi_Busy, UgevrIl2CppAbi_NotInitialized, UgevrIl2CppAbi_WrongThread
 };
 
 void* __cdecl TrampolineUnmarshall(void* managedObj, void* user) {
@@ -117,23 +61,6 @@ Il2CppObject* TrampolineMarshalSrp(void* nativeObj, void* user) {
     auto* state = static_cast<AbiRuntimeState*>(user);
     if (!state || !state->userMarshalFn || !nativeObj) return nullptr;
     return static_cast<Il2CppObject*>(state->userMarshalFn(nativeObj, state->userMarshalCtx));
-}
-
-template <typename T>
-UgevrIl2CppAbiStatus ValidateHeader(const T* ptr) noexcept {
-    if (!ptr) return UgevrIl2CppAbi_InvalidArgument;
-    if (ptr->abiVersion != UGEVR_IL2CPP_STEREO_ABI_VERSION) return UgevrIl2CppAbi_AbiVersionMismatch;
-    if (ptr->structSize != sizeof(T)) return UgevrIl2CppAbi_StructSizeMismatch;
-    return UgevrIl2CppAbi_Ok;
-}
-
-template <typename T>
-void ClearOutputKeepingHeader(T* ptr) noexcept {
-    const uint32_t sz = ptr->structSize;
-    const uint32_t ver = ptr->abiVersion;
-    std::memset(ptr, 0, sizeof(T));
-    ptr->structSize = sz;
-    ptr->abiVersion = ver;
 }
 
 UgevrIl2CppAbiStatus MapHostStatus(Il2CppStereoHostStatus st) noexcept {
@@ -183,28 +110,6 @@ UgevrIl2CppAbiStatus MapSrpStatus(Il2CppSrpDiscoveryStatus st) noexcept {
     }
 }
 
-void CopyFixed64(char (&dst)[64], const char* src) noexcept {
-    dst[0] = '\0';
-    if (!src) return;
-    size_t i = 0u;
-    while (i < 63u && src[i] != '\0') {
-        dst[i] = src[i];
-        ++i;
-    }
-    dst[i] = '\0';
-}
-
-void CopyFixed128(char (&dst)[128], const char* src) noexcept {
-    dst[0] = '\0';
-    if (!src) return;
-    size_t i = 0u;
-    while (i < 127u && src[i] != '\0') {
-        dst[i] = src[i];
-        ++i;
-    }
-    dst[i] = '\0';
-}
-
 } // namespace
 
 UGEVR_IL2CPP_STEREO_API uint32_t __cdecl UgevrIl2Cpp_GetAbiVersion() noexcept {
@@ -214,7 +119,7 @@ UGEVR_IL2CPP_STEREO_API uint32_t __cdecl UgevrIl2Cpp_GetAbiVersion() noexcept {
 UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_Initialize(
     const UgevrIl2CppInitParams* params) noexcept {
     try {
-        const UgevrIl2CppAbiStatus hdrSt = ValidateHeader(params);
+        const UgevrIl2CppAbiStatus hdrSt = abi.ValidateHeader(params);
         if (hdrSt != UgevrIl2CppAbi_Ok) return hdrSt;
         if (!params->gameAssemblyModule) return UgevrIl2CppAbi_InvalidArgument;
 
@@ -287,14 +192,12 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_Initialize(
 UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_PollSrp(
     UgevrIl2CppSrpInfoC* outInfo) noexcept {
     try {
-        const UgevrIl2CppAbiStatus hdrSt = ValidateHeader(outInfo);
+        const UgevrIl2CppAbiStatus hdrSt = abi.ValidateHeader(outInfo);
         if (hdrSt != UgevrIl2CppAbi_Ok) return hdrSt;
         ClearOutputKeepingHeader(outInfo);
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppAbi_Busy;
-        if (!g_state) return UgevrIl2CppAbi_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppAbi_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppAbi_Ok) return status;
         if (!g_state->hasSrpDiscovery) return UgevrIl2CppAbi_MissingCapabilities;
 
         Il2CppSrpInfo info;
@@ -309,8 +212,8 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_PollSrp(
         outInfo->pipelineAssetObject = info.pipelineAssetObject;
         outInfo->pipelineAssetNativePtr = info.pipelineAssetNativePtr;
         outInfo->pipelineInstanceObject = info.pipelineInstanceObject;
-        if (info.classNamespace[0] != '\0') CopyFixed128(outInfo->classNamespace, info.classNamespace);
-        if (info.className[0] != '\0') CopyFixed128(outInfo->className, info.className);
+        if (info.classNamespace[0] != '\0') CopyFixed(outInfo->classNamespace, info.classNamespace);
+        if (info.className[0] != '\0') CopyFixed(outInfo->className, info.className);
         return MapSrpStatus(st);
     } catch (...) {
         return UgevrIl2CppAbi_InternalError;
@@ -321,16 +224,14 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RenderStereoFrame(
     const UgevrIl2CppFrameDescC* frameDesc,
     UgevrIl2CppSubmissionC* outSubmission) noexcept {
     try {
-        const UgevrIl2CppAbiStatus descHdr = ValidateHeader(frameDesc);
+        const UgevrIl2CppAbiStatus descHdr = abi.ValidateHeader(frameDesc);
         if (descHdr != UgevrIl2CppAbi_Ok) return descHdr;
-        const UgevrIl2CppAbiStatus outHdr = ValidateHeader(outSubmission);
+        const UgevrIl2CppAbiStatus outHdr = abi.ValidateHeader(outSubmission);
         if (outHdr != UgevrIl2CppAbi_Ok) return outHdr;
         ClearOutputKeepingHeader(outSubmission);
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppAbi_Busy;
-        if (!g_state) return UgevrIl2CppAbi_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppAbi_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppAbi_Ok) return status;
 
         Il2CppStereoHostFrameDesc desc{};
         desc.eyeTextureDesc.width = frameDesc->width;
@@ -398,10 +299,10 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RenderStereoFrame(
             sub.coordinatorReport.rigRootPose.rotation.w
         };
         if (sub.coordinatorReport.cameraName[0] != '\0') {
-            CopyFixed64(outSubmission->cameraName, sub.coordinatorReport.cameraName);
+            CopyFixed(outSubmission->cameraName, sub.coordinatorReport.cameraName);
         }
         if (sub.coordinatorReport.rigRootPose.name[0] != '\0') {
-            CopyFixed64(outSubmission->rigRootName, sub.coordinatorReport.rigRootPose.name);
+            CopyFixed(outSubmission->rigRootName, sub.coordinatorReport.rigRootPose.name);
         }
 
         return MapHostStatus(hostSt);
@@ -414,9 +315,7 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RetireFrameLease(
     uint64_t leaseToken) noexcept {
     try {
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppAbi_Busy;
-        if (!g_state) return UgevrIl2CppAbi_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppAbi_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppAbi_Ok) return status;
         return MapHostStatus(g_state->host.RetireFrameLease(leaseToken));
     } catch (...) {
         return UgevrIl2CppAbi_InternalError;
@@ -450,7 +349,7 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_Shutdown() noexcept {
 UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_ReadDiagnostics(
     UgevrIl2CppDiagnosticsC* outDiagnostics) noexcept {
     try {
-        const UgevrIl2CppAbiStatus hdrSt = ValidateHeader(outDiagnostics);
+        const UgevrIl2CppAbiStatus hdrSt = abi.ValidateHeader(outDiagnostics);
         if (hdrSt != UgevrIl2CppAbi_Ok) return hdrSt;
         ClearOutputKeepingHeader(outDiagnostics);
 

@@ -1,13 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <ImplicitUsings>disable</ImplicitUsings>
-    <Nullable>disable</Nullable>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-  </PropertyGroup>
+  <Import Project="../Il2CppContract.props" />
   <ItemGroup>
-    <Compile Include="../../adapters/Il2Cpp/Il2CppAudioListenerClient.cs" Link="Il2CppAudioListenerClient.cs" />
+    <Compile Include="../../adapters/Il2Cpp/Il2CppAudioListenerClient.cs" />
   </ItemGroup>
 </Project>

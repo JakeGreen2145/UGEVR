@@ -1,4 +1,5 @@
 #include "Il2CppCameraRigBridge.h"
+#include "Il2CppBridgeSupport.h"
 
 #include <cmath>
 #include <cstring>
@@ -10,21 +11,6 @@ constexpr float kUnitQuatNormSqTolerance = 0.004f;
 constexpr float kPosVerifyTolerance = 1e-3f;
 constexpr float kQuatVerifyDotMin = 0.999f;
 
-template <typename FnPtr>
-FnPtr ResolveSingle(void* (*resolver)(const char*), const char* name) noexcept {
-    if (!resolver || !name) return nullptr;
-    void* fn = resolver(name);
-    return fn ? reinterpret_cast<FnPtr>(fn) : nullptr;
-}
-
-int SehFilter(unsigned long code) noexcept {
-    return (code == EXCEPTION_ACCESS_VIOLATION ||
-            code == EXCEPTION_IN_PAGE_ERROR ||
-            code == EXCEPTION_DATATYPE_MISALIGNMENT)
-        ? EXCEPTION_EXECUTE_HANDLER
-        : EXCEPTION_CONTINUE_SEARCH;
-}
-
 bool SehCheckTransformSubclass(
     const Il2CppRuntimeExports& exports,
     Il2CppObject* obj,
@@ -32,33 +18,9 @@ bool SehCheckTransformSubclass(
     bool* outIsSubclass) noexcept {
     *outIsSubclass = false;
     if (!obj || !transformClass || !exports.object_get_class) return false;
-    __try {
-        Il2CppClass* cls = exports.object_get_class(obj);
-        if (!cls) return true;
-        if (cls == transformClass) {
-            *outIsSubclass = true;
-            return true;
-        }
-        if (exports.class_is_subclass_of) {
-            *outIsSubclass = exports.class_is_subclass_of(cls, transformClass, false);
-            return true;
-        }
-        if (!exports.class_get_parent) return true;
-        Il2CppClass* cur = exports.class_get_parent(cls);
-        for (int depth = 0; cur && depth < Il2CppRuntimeApi::kMaxInheritanceDepth; ++depth) {
-            if (cur == transformClass) {
-                *outIsSubclass = true;
-                return true;
-            }
-            Il2CppClass* next = exports.class_get_parent(cur);
-            if (next == cur) break;
-            cur = next;
-        }
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outIsSubclass = false;
-        return false;
-    }
+    const auto result = SafeCheckSubclass(exports, obj, transformClass);
+    *outIsSubclass = result == SubclassCheckResult::Match;
+    return result != SubclassCheckResult::ReadFault;
 }
 
 bool SehGetVec3(void (*fn)(void*, Il2CppRigVec3*), void* target, Il2CppRigVec3* outVec) noexcept {

@@ -28,7 +28,7 @@ internal static partial class Program
         Font? largerFont;
         readonly string DataRoot;
         readonly DesktopLibraryStore library;
-        readonly Func<string[], bool, Func<string, string, IReadOnlyList<string>, DesktopLaunchApproval?>?, Task<int>> launchPrepared;
+        readonly Func<string[], bool, ApproveDesktopLaunch?, Task<int>> launchGame;
         readonly Button edit = new() { Text = "Edit profile", AutoSize = true, Enabled = false };
         readonly Button launch = new() { Text = "Launch in VR", AutoSize = true, Enabled = false };
         readonly Button retryPreflight = new() { Text = "Retry preflight", AutoSize = true, Visible = false };
@@ -45,11 +45,11 @@ internal static partial class Program
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR"), Launch) { }
 
         internal DesktopLibrary(string dataRoot,
-            Func<string[], bool, Func<string, string, IReadOnlyList<string>, DesktopLaunchApproval?>?, Task<int>> launchPrepared)
+            Func<string[], bool, ApproveDesktopLaunch?, Task<int>> launchGame)
         {
             DataRoot = dataRoot;
             library = new(Path.Combine(dataRoot, "Frontend", "library.json"));
-            this.launchPrepared = launchPrepared;
+            this.launchGame = launchGame;
             Text = "UGEVR";
             ClientSize = new Size(800, 520);
             MinimumSize = new Size(640, 400);
@@ -353,7 +353,7 @@ internal static partial class Program
             RefreshLaunchActions();
             if (selected != null)
                 status.Text = Display(selected.Executable) + Environment.NewLine +
-                    (summary ?? "Launch in VR requires a prepared player.") +
+                    (summary ?? "Launch in VR checks whether the game needs temporary setup.") +
                     (firstPreflightRefusals.TryGetValue(selected, out var first)
                         ? Environment.NewLine + "First preflight refusal: " + first : "");
         }
@@ -514,20 +514,32 @@ internal static partial class Program
             if (selected is not { } game || busy) return;
             busy = true;
             add.Enabled = false;
-            ShowSelection("Checking the prepared player…");
+            ShowSelection("Checking the game and its VR setup…");
             try
             {
                 if (sessionDirectory != null)
                 {
                     var prior = await ReadStatus(sessionDirectory, null);
-                    if (prior.GetValueOrDefault("cleanup_complete") != "true")
+                    if (prior.GetValueOrDefault("cleanup_complete") != "true" &&
+                        !DesktopSessionDiscovery.RecoveredAfterCrash(sessionDirectory, prior))
                         throw new IOException("The previous launch is still running or awaiting cleanup. Check its session before trying again.");
                     sessionDirectory = null;
                 }
-                var directory = Path.Combine(DataRoot, "sessions", Guid.NewGuid().ToString("D"));
+                var sessions = Path.Combine(DataRoot, "sessions");
+                if (Directory.Exists(sessions))
+                {
+                    await foreach (var (existing, saved) in DesktopSessionDiscovery.Find(sessions, game, () => IsDisposed))
+                    {
+                        if (saved.GetValueOrDefault("cleanup_complete") == "true")
+                            throw new IOException(DesktopSessionDiscovery.RecoveryMessage(existing));
+                        throw new IOException($"This game has an unfinished session. Check {existing} before relaunching.");
+                    }
+                    if (IsDisposed) return;
+                }
+                var directory = Path.Combine(sessions, Guid.NewGuid().ToString("D"));
                 var profilesRoot = Path.Combine(DataRoot, "profiles");
                 var arguments = DesktopLaunchReview.Arguments(game, directory, profilesRoot);
-                int result = await launchPrepared(arguments, false, (executable, build, diagnostics) =>
+                int result = await launchGame(arguments, false, (executable, build, diagnostics, deployment) =>
                 {
                     if (IsDisposed || selected != game) return null;
                     if (!string.Equals(executable, game.Executable, StringComparison.OrdinalIgnoreCase))
@@ -536,18 +548,31 @@ internal static partial class Program
                     if (firstPreflightRefusals.TryGetValue(game, out var first))
                         diagnostics = ["First preflight refusal: " + first, .. diagnostics];
                     using var review = new DesktopLaunchDialog(executable, resolved, diagnostics,
-                        DesktopLaunchReview.OffersFirewatchQuickSettings(game, build, resolved), ReferenceEquals(Font, largerFont) ? Font : null);
+                        DesktopLaunchReview.OffersFirewatchQuickSettings(game, build, resolved),
+                        ReferenceEquals(Font, largerFont) ? Font : null, deploy: deployment != null);
                     if (review.ShowDialog(this) != DialogResult.OK || selected != game) return null;
                     if (!DesktopLaunchReview.Matches(resolved, DesktopLaunchReview.Resolve(profilesRoot, game, build)))
                         throw new IOException("The profile changed during review. Reopen Launch in VR.");
+                    try { deployment?.Verify(); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+                    {
+                        throw new LaunchPreflightRefusal("Check the extracted UGEVR package. " + error.Message);
+                    }
                     ProfileStore.CheckPath(profilesRoot);
                     Directory.CreateDirectory(profilesRoot);
                     sessionDirectory = directory;
                     return new DesktopLaunchApproval(resolved.LaunchDigest(game.GameId, build), review.FirewatchQuickSettings);
                 });
                 if (IsDisposed) return;
-                var outcome = result == 0 ? "VR session is rendering." : result == 2 && sessionDirectory == null
+                var outcome = result == 0 ? "Launch confirmed. See the session bar for live status." : result == 2 && sessionDirectory == null
                     ? "Launch cancelled." : $"Launch did not confirm rendering. Check session {directory}.";
+                if (result == 3 && sessionDirectory != null)
+                {
+                    var failure = await ReadStatus(directory, null);
+                    if (IsDisposed) return;
+                    if (failure.GetValueOrDefault("last_error") is { Length: > 0 } reason)
+                        outcome = Display(reason) + Environment.NewLine + outcome;
+                }
                 if (sessionDirectory != null && firstPreflightRefusals.Remove(game, out var first))
                     outcome += Environment.NewLine + "First preflight refusal: " + first;
                 ShowSelection(outcome);

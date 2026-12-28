@@ -1,36 +1,11 @@
 #include "Il2CppStereoCoordinator.h"
+#include "Il2CppBridgeSupport.h"
 
 #include <cmath>
 #include <cstring>
 
 namespace ugevr::il2cpp {
 namespace {
-
-enum class SubclassCheckResult : uint8_t {
-    Match = 0,
-    Mismatch = 1,
-    ReadFault = 2,
-};
-
-bool IsSubclass(
-    const ugevr::il2cpp::Il2CppRuntimeExports& exports,
-    Il2CppClass* cls,
-    Il2CppClass* targetClass) noexcept {
-    if (!cls || !targetClass) return false;
-    if (cls == targetClass) return true;
-    if (exports.class_is_subclass_of) {
-        return exports.class_is_subclass_of(cls, targetClass, false);
-    }
-    if (!exports.class_get_parent) return false;
-    Il2CppClass* current = exports.class_get_parent(cls);
-    for (int depth = 0; current && depth < Il2CppRuntimeApi::kMaxInheritanceDepth; ++depth) {
-        if (current == targetClass) return true;
-        Il2CppClass* next = exports.class_get_parent(current);
-        if (next == current) break;
-        current = next;
-    }
-    return false;
-}
 
 Il2CppRuntimeStatus SafeValidateAndReadCachedPtr(
     const ugevr::il2cpp::Il2CppRuntimeExports& exports,
@@ -55,34 +30,9 @@ Il2CppRuntimeStatus SafeValidateAndReadCachedPtr(
         }
         *outNativePtr = nativePtr;
         return Il2CppRuntimeStatus::Ok;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
+    } __except (SehFilter(GetExceptionCode())) {
         *outNativePtr = nullptr;
         return Il2CppRuntimeStatus::ReadFault;
-    }
-}
-
-SubclassCheckResult SafeCheckSubclass(
-    const ugevr::il2cpp::Il2CppRuntimeExports& exports,
-    Il2CppObject* obj,
-    Il2CppClass* targetClass) noexcept {
-    if (!obj || !targetClass || !exports.object_get_class) {
-        return SubclassCheckResult::Mismatch;
-    }
-    __try {
-        Il2CppClass* cls = exports.object_get_class(obj);
-        return IsSubclass(exports, cls, targetClass)
-            ? SubclassCheckResult::Match
-            : SubclassCheckResult::Mismatch;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
-        return SubclassCheckResult::ReadFault;
     }
 }
 

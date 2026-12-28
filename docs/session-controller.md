@@ -120,7 +120,7 @@ Ctrl+C cancels the current CLI operation. Cancelling launch records a graceful s
 
 ## Test game presets
 
-Use one of these optional session presets to reproduce the simulated headset configuration with paired controller input. They require the tested Windows executable name, SHA-256 and matching Steam ID. The executable hash does not cover the game's data or managed assemblies. Use the normal launch path for other builds.
+Use one of these optional session presets to enable paired controller input. They require the tested Windows executable name, SHA-256 and matching Steam ID. The executable hash does not cover the game's data or managed assemblies. Use the normal launch path for other builds.
 
 | Launch options | Eye scale | World units per meter | Game changes during VR |
 | --- | --- | --- | --- |
@@ -133,7 +133,7 @@ Use one of these optional session presets to reproduce the simulated headset con
 
 Outer Wilds has an optional workaround for a scene teardown exception. To enable it in a disposable copy, set `OuterWildsDestroyedCloudGuard = true` under `[Compatibility]` in `BepInEx/config/dev.codex.unityvrinjector.cfg` before launching with an Outer Wilds game preset. This setting persists in the copy. Set it to `false` to restore the default. Enabling it without the matching preset and tested game assembly fails initialization.
 
-The guard uses BepInEx's Harmony library to patch `QuantumMoon.OnDisable` in memory. While VR is active, it skips that method only if the detached cloud transform is a destroyed Unity wrapper. A live transform or an unassigned field still runs the original method. The prefix passes through while VR is disabled and is removed at injector shutdown. It does not edit game assemblies. See the [simulated test and assembly identity](simulated-openvr-regression.md#outer-wilds-cloud-teardown-guard-2026-12-17). Report this as game-specific assistance.
+The guard uses BepInEx's Harmony library to patch `QuantumMoon.OnDisable` in memory. While VR is active, it skips that method only if the detached cloud transform is a destroyed Unity wrapper. A live transform or an unassigned field still runs the original method. The prefix passes through while VR is disabled and is removed at injector shutdown. It does not edit game assemblies. Report this as game-specific assistance.
 
 Named Outer Wilds smoke runs also opt into `OuterWildsOrderedCloudShutdown = true`
 in the same section. It defaults off and depends on the verified guard above.
@@ -243,10 +243,6 @@ False never requests a reset. The preview reports the request only. The
 desktop camera is untouched. Repeated resets can reduce temporal smoothing
 and affect exposure and motion blur. They do not change pose prediction.
 `EarlyPose` changes request scheduling and cannot guarantee consecutive frames.
-The [controlled HDRP test](simulator-feedback.md#hdrp-temporal-anti-aliasing)
-recorded 732 resets in 764 transitions while meeting the marker position
-limit. It did not qualify exposure, motion blur or general image quality.
-
 The preview requires OpenVR, Unity 2019.4.31f1, HDRP 7 and TAA. The player
 also needs `UseHighDefinitionCameraPass`, a single `CameraViewport`, standard
 HD camera data, the retained reset API and a working TAA pass. The injector
@@ -427,9 +423,7 @@ draw takes precedence and ends further overrides.
 Pass `--game-preset NAME` when checking a game preset. Presets force the cap
 off. An undeclared pipeline on an explicit route, URP, HDRP, OpenXR and hosted
 IL2CPP are outside this preview. Unsupported descriptions give a reason and
-preview requests exit with code 2. The earlier
-[simulator comparison](simulated-openvr-regression.md#outer-wilds-shadow-distance-2026-12-17) failed placement and
-timing with a 12-meter cap. Keep the default unless diagnosing a specific issue.
+preview requests exit with code 2. Keep the default unless diagnosing a specific issue.
 
 ## Disable HDR for scene eyes
 
@@ -485,7 +479,7 @@ When a translation-only chain above the camera parent cancels a large offset, `R
 
 For private diagnostic captures, `CaptureEyeHierarchy = true` under `[Diagnostics]` requires a controller session and `CaptureImages`. Each eye records up to 32 camera-to-root local transforms as position XYZ, quaternion XYZW and scale XYZ. The receipt flags a truncated chain and records whether the refinement stopped at the translation limit. Names and siblings are omitted. This is off by default.
 
-The optional `[Rendering]` setting `RefineEyeView = true` preserves the engine's view basis and recomputes its translation from the requested eye position in double precision. It writes only when rounding the result to floats improves the original translation by reducing a residual of at most two millimeters in camera space. It defaults to false. It can be used alongside `RefineEyePosition`. Game code that reads the transform directly can still see rounding errors. Captures record `eyeViews` and `eyeViewReads` at Unity's pre-render callback. Use `verify_captures.py --check-render-view` to check both measurements and retain the transform failure count. See [the Firewatch experiment](simulated-openvr-regression.md#firewatch-render-time-eye-placement-on-view48).
+The optional `[Rendering]` setting `RefineEyeView = true` preserves the engine's view basis and recomputes its translation from the requested eye position in double precision. It writes only when rounding the result to floats improves the original translation by reducing a residual of at most two millimeters in camera space. It defaults to false. It can be used alongside `RefineEyePosition`. Game code that reads the transform directly can still see rounding errors. Captures record `eyeViews` and `eyeViewReads` at Unity's pre-render callback.
 
 ### Eye projection and near clipping
 
@@ -523,14 +517,13 @@ not a measurement of the camera plane. Each pair converts the limit with
 the current units per metre before building the eye projection. An already
 closer plane stays unchanged. The scope restores its own change on success
 or failure and preserves conflicting game writes. A smaller plane can reduce
-depth precision or expose unfinished geometry. See the
-[Firewatch comparison](simulated-openvr-regression.md#firewatch-near-clipping).
+depth precision or expose unfinished geometry.
 These controls have offline session and camera tests. No new game or
 headset validation is claimed.
 
 For diagnosis, `CaptureNearbyRenderers = true` under `[Diagnostics]` with `CaptureImages = true` scans active scene renderers on capture. The camera diagnostics record up to 64 enabled candidates with bounds within one metre of the restored camera and layers in its mask. This scan can stall a frame. It does not establish which objects drew pixels.
 
-Append one of these combinations to a launch for the corresponding simulator settings. Resolution is independently selectable. These presets apply only to this game process and override the rendering, tracking and UI fields below. Omit the preset for normal plugin configuration. No executable or game name selects a preset automatically.
+Append one of these combinations to a launch. Resolution is independently selectable. These presets apply only to this game process and override the rendering, tracking and UI fields below. Omit the preset for normal plugin configuration. No executable or game name selects a preset automatically.
 
 | Test case | Launch arguments |
 | --- | --- |
@@ -544,7 +537,7 @@ Use the exact name of one active root screen-space overlay canvas. The setting e
 
 All three enable early pose requests, guarded local camera restoration, one unit per meter, game pitch and roll, and a 3.6 m wide overlay at 2 m rendered after image effects with a depth slice. All three leave panel clipping, extra overlay layers, Camera.current restoration and the occlusion remedy off. Copy restricts the composite to whole pixels inside the shared projected panel and requires basic texture copy support. Flush runs pending desktop layout callbacks before selecting the camera. Only one of those two options runs.
 
-The headset FOV preset temporarily sets the scalar camera field of view to twice the larger absolute vertical half-angle of each eye. The full asymmetric projection matrix still controls the view. This removed a circular lighting boundary in [Firewatch tests](simulated-openvr-regression.md#firewatch-lighting-and-truck-transition). Physical lens cameras are refused. An unexpected FOV write during rendering stops the pair and preserves the foreign value.
+The headset FOV preset temporarily sets the scalar camera field of view to twice the larger absolute vertical half-angle of each eye. The full asymmetric projection matrix still controls the view. Physical lens cameras are refused. An unexpected FOV write during rendering stops the pair and preserves the foreign value.
 
 The [offline grid check](../tests/ManagedBoundary/BinocularGridChecks.cs)
 models a separate remedy for an effect that ignores off-center projection

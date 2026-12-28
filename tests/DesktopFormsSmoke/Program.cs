@@ -48,6 +48,7 @@ static class DesktopFormsSmoke
                     ExerciseSelectedProfile(Path.Combine(root.FullName, "selected-profile"));
                     return;
                 }
+                await ExerciseDeploymentRecovery(root.FullName, exe);
                 await Exercise(root.FullName, exe);
                 await ExercisePreflightRetry(Path.Combine(root.FullName, "retry"), exe);
                 uint gdi = GetGuiResources(process.Handle, 0);
@@ -118,7 +119,7 @@ static class DesktopFormsSmoke
         const string build = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         var profilesRoot = Path.Combine(root, "profiles");
         var saved = DesktopLaunchReview.Resolve(profilesRoot, game, build);
-        static Task<int> NeverLaunch(string[] args, bool retry, Func<string, string, IReadOnlyList<string>, DesktopLaunchApproval?>? approve) =>
+        static Task<int> NeverLaunch(string[] args, bool retry, ApproveDesktopLaunch? approve) =>
             throw new InvalidOperationException("Text preference exercise must never launch");
 
         using (var form = new Frontend.DesktopLibrary(root, NeverLaunch))
@@ -140,11 +141,14 @@ static class DesktopFormsSmoke
             foreach (var button in reopened.Controls.OfType<FlowLayoutPanel>().SelectMany(panel => panel.Controls.OfType<Button>()))
                 if (button.Visible) Check(button.Parent!.ClientRectangle.Contains(button.Bounds), "header action remains fully visible");
 
-            using (var review = new DesktopLaunchDialog(game.Executable, saved, ["Synthetic adapter review"], true, reopened.Font))
+            using (var review = new DesktopLaunchDialog(game.Executable, saved, ["Synthetic adapter review"], true, reopened.Font, deploy: true))
             {
                 review.Size = review.MinimumSize;
                 review.Show(reopened);
                 CheckLayout(review);
+                Check(Descendants(review).OfType<Label>().Any(label => label.Text.Contains("Temporary setup")) &&
+                    Descendants(review).OfType<Button>().Any(button => button.Text == "Set up and launch in VR"),
+                    "temporary setup is visible before confirming launch");
                 var rows = Descendants(review).OfType<TextBox>().Where(row => row.AccessibleName != null);
                 foreach (var row in rows)
                 {
@@ -190,6 +194,112 @@ static class DesktopFormsSmoke
         Console.WriteLine("PASS desktop text scaling, persistence, dialog layout, and keyboard recovery");
     }
 
+    static async Task ExerciseDeploymentRecovery(string root, string executable)
+    {
+        var data = Path.Combine(root, "recovery");
+        var sessions = Path.Combine(data, "sessions");
+        var directory = Directory.CreateDirectory(Path.Combine(sessions, Guid.NewGuid().ToString())).FullName;
+        var game = new LibraryGame(executable, "steam:100");
+        var session = Path.Combine(directory, "session.yaml");
+        var saved = new Dictionary<string, string>
+        {
+            ["schema_version"] = "1", ["run_id"] = Guid.NewGuid().ToString(), ["state"] = "active",
+            ["owned_process"] = "true", ["last_error"] = "",
+            ["executable"] = executable, ["profile_game_id"] = game.GameId, ["cleanup_complete"] = "true",
+            ["prepared_mode"] = "false", ["deployment_restored"] = "false"
+        };
+        FlatYaml.Write(session, saved);
+        async Task<bool> NeedsRecovery(LibraryGame selected)
+        {
+            await foreach (var item in DesktopSessionDiscovery.Find(sessions, selected, () => false))
+                if (item.Directory == directory) return true;
+            return false;
+        }
+        var receipt = Path.Combine(directory, "deployment-receipt.yaml");
+        void Receipt(string state, string? gameRoot = null) => File.WriteAllText(receipt,
+            $"game_root: {System.Text.Json.JsonSerializer.Serialize(gameRoot ?? Path.GetDirectoryName(executable))}\nstate: \"{state}\"\nfiles:\n");
+        Receipt("conflict");
+        Check(!await NeedsRecovery(game with { Executable = executable + ".other" }), "conflict stays scoped to its game");
+        Check(await NeedsRecovery(game), "completed supervisor cannot hide failed restoration");
+        Receipt("restored");
+        Check(!await NeedsRecovery(game), "manual restoration clears recovery on the next scan");
+
+        // Use real process identities that were alive when the supervisor wrote its last status.
+        foreach (var (pidKey, ticksKey) in new[]
+            { ("supervisor_process_id", "supervisor_start_utc_ticks"), ("process_id", "process_start_utc_ticks") })
+        {
+            using var child = Process.Start(new ProcessStartInfo("dotnet", "--version")
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
+            saved[pidKey] = child.Id.ToString();
+            saved[ticksKey] = child.StartTime.ToUniversalTime().Ticks.ToString();
+            await child.WaitForExitAsync();
+        }
+        saved["cleanup_complete"] = "false";
+        FlatYaml.Write(session, saved);
+        Check(!await NeedsRecovery(game), "manual restoration after supervisor loss must allow a new launch");
+        foreach (var key in new[] { "process_id", "supervisor_process_id" })
+        {
+            var original = saved[key];
+            foreach (var pid in new[] { Environment.ProcessId.ToString(), "0", "unknown" })
+            {
+                saved[key] = pid;
+                FlatYaml.Write(session, saved);
+                Check(await NeedsRecovery(game), $"live or uncertain {key} keeps launch blocked");
+            }
+            saved[key] = original;
+        }
+        foreach (var key in new[] { "owned_process", "process_start_utc_ticks", "supervisor_start_utc_ticks" })
+        {
+            var original = saved[key];
+            saved.Remove(key);
+            FlatYaml.Write(session, saved);
+            Check(await NeedsRecovery(game), $"missing {key} keeps launch blocked");
+            saved[key] = original;
+        }
+        FlatYaml.Write(session, saved);
+        Receipt("restored", data);
+        Check(await NeedsRecovery(game), "another game's restoration cannot clear this session");
+        Receipt("conflict");
+        Check(await NeedsRecovery(game), "crash with unresolved deployment remains blocked");
+        File.Delete(receipt);
+        Check(await NeedsRecovery(game), "missing deployment receipt is not proof of recovery");
+        saved["prepared_mode"] = "true";
+        saved["deployment_restored"] = "not_applicable";
+        FlatYaml.Write(session, saved);
+        Check(!await NeedsRecovery(game), "abandoned prepared launch needs no deployment receipt");
+        saved["prepared_mode"] = "false";
+        saved["deployment_restored"] = "false";
+        FlatYaml.Write(session, saved);
+        Receipt("restored");
+
+        foreach (bool remembered in new[] { false, true })
+        {
+            bool reviewed = false;
+            Frontend.DesktopLibrary? owner = null;
+            using var form = new Frontend.DesktopLibrary(data, (_, _, approve) =>
+            {
+                owner!.BeginInvoke(() =>
+                {
+                    var dialog = Application.OpenForms.OfType<DesktopLaunchDialog>().Single();
+                    reviewed = dialog.Owner == owner;
+                    dialog.CancelButton!.PerformClick();
+                });
+                Check(approve!(executable, new string('a', 64), [], null) == null, "recovered review can be cancelled");
+                return Task.FromResult(2);
+            });
+            owner = form;
+            if (remembered)
+                typeof(Frontend.DesktopLibrary).GetField("sessionDirectory", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(form, directory);
+            form.Show();
+            await Until(() => Descendants(form).OfType<Button>().Any(b => b.Text == "Artwork"), "recovery tile");
+            Descendants(form).OfType<Button>().Single(b => b.Text == "Artwork").PerformClick();
+            await Until(() => reviewed, $"fresh review after manual restoration, remembered={remembered}");
+            Check(FlatYaml.Read(session)["cleanup_complete"] == "false", "relaunch preserves the original crash record");
+        }
+        Console.WriteLine("PASS crash recovery, live owner refusal, and fresh review before and after reopening");
+    }
+
     static async Task Exercise(string root, string executable)
     {
         string build = new('a', 64);
@@ -198,7 +308,7 @@ static class DesktopFormsSmoke
         Frontend.DesktopLibrary? library = null;
         using var form = new Frontend.DesktopLibrary(root, (args, retry, approve) =>
         {
-            Check(!retry && args[1] == executable && approve != null, "tile must use the prepared launch path");
+            Check(!retry && args[1] == executable && approve != null, "tile must inspect the selected game");
             reviews++;
             library!.BeginInvoke(() =>
             {
@@ -208,6 +318,8 @@ static class DesktopFormsSmoke
                     Check(dialog != null && dialog.Owner == library, "Space must open an owned launch review");
                     CheckLayout(dialog!);
                     var controls = Descendants(dialog!).ToArray();
+                    Check(controls.OfType<Label>().Any(label => label.Text.Contains("existing VR installation")),
+                        "prepared launch does not promise deployment");
                     var help = (ToolTip)typeof(DesktopLaunchDialog)
                         .GetField("help", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dialog)!;
                     var header = controls.OfType<Label>().Single(label => label.Text.Contains("Launch profile"));
@@ -226,7 +338,7 @@ static class DesktopFormsSmoke
                 catch (Exception error) { modalFailure = error; }
                 finally { dialog?.CancelButton?.PerformClick(); }
             });
-            Check(approve!(executable, build, ["Synthetic launch inspection"]) == null, "cancel must never approve launch");
+            Check(approve!(executable, build, ["Synthetic launch inspection"], null) == null, "cancel must never approve launch");
             return Task.FromResult(2);
         });
         library = form;
@@ -289,7 +401,7 @@ static class DesktopFormsSmoke
                 catch (Exception error) { reviewFailure = error; }
                 finally { dialog?.CancelButton?.PerformClick(); }
             });
-            Check(approve!(executable, new string('a', 64), ["Fresh inspection"]) == null,
+            Check(approve!(executable, new string('a', 64), ["Fresh inspection"], null) == null,
                 "retry must honor cancellation");
             return Task.FromResult(2);
         });
@@ -324,7 +436,7 @@ static class DesktopFormsSmoke
         var attempts = new List<(string Executable, string GameId)>();
         using var form = new Frontend.DesktopLibrary(root, (args, _, _) =>
         {
-            attempts.Add((args[1], args[7]));
+            attempts.Add((args[1], args[Array.IndexOf(args, "--game-id") + 1]));
             return Task.FromResult(2);
         });
         form.Show();
@@ -512,7 +624,7 @@ static class DesktopFormsSmoke
                     dialog?.CancelButton?.PerformClick();
                 }
             });
-            var approval = approve!(exe, verifiedBuild, ["Synthetic inspection"]);
+            var approval = approve!(exe, verifiedBuild, ["Synthetic inspection"], null);
             if (failure != null) throw failure;
             if (attempt == 2)
             {

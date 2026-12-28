@@ -45,7 +45,7 @@ For one uninterrupted seven-pose series, pass `--check-early-pose` to the captur
 
 D3D11 immediate-context calls, bridge-owned COM Releases, runtime waits and runtime submits occur on the render thread. The bridge rejects null or identical eye textures, different devices, mismatched dimensions/formats, non-render-target resources, multisampling, arrays/multiple mips and unsupported formats. The initial supported formats are the RGBA8/BGRA8 UNORM, SRGB and TYPELESS variants. A removed device is reported; the bridge does not recreate it.
 
-Both Unity eye command streams precede the submit callback. Flush dispatches commands and is not a GPU completion fence. The bridge retains the POC's implicit OpenVR handoff through the next `WaitGetPoses`. It does not call `PostPresentHandoff` before Unity's desktop Present. These constraints come from the [pinned OpenVR interface](../vendor/openvr.h) and still need an actual Unity/OpenVR run to verify their runtime behavior.
+Both Unity eye command streams precede the submit callback. Flush dispatches commands and is not a GPU completion fence. The bridge retains the POC's implicit OpenVR handoff through the next `WaitGetPoses`. It does not call `PostPresentHandoff` before Unity's desktop Present. These constraints come from the [pinned OpenVR interface](https://raw.githubusercontent.com/ValveSoftware/openvr/0924064316de3effbcd1acf1e309182a2deb1c05/headers/openvr.h) and still need an actual Unity/OpenVR run to verify their runtime behavior.
 
 Drain acknowledges release of the bridge's CPU references and rejection of later work in that generation. It does not establish that Unity, the compositor or the GPU has stopped using the images. The managed producer retains Unity RenderTextures after disable until a proven graphics lifetime mechanism is implemented. It must not destroy/reuse those targets or unload the DLL merely because drain returned.
 
@@ -78,7 +78,7 @@ Submit-after-consumption is rejected as stale. Completion identifiers are record
 
 ## Controlled checks and missing evidence
 
-Run `scripts/Test-NativeFrameBridge.ps1`. It uses `Resolve-BuildTools.ps1`, the committed OpenVR pin, and the available x64 MSVC/Windows SDK. It compiles the shipping DLL, a separate runtime-fault DLL, and a client that loads the fault DLL and exercises its exported ABI with real D3D11 WARP textures. No SteamVR process, game or machine-wide runtime setting is touched.
+Run `scripts/Test-NativeFrameBridge.ps1`. It uses `Resolve-BuildTools.ps1`, the [pinned OpenVR SDK](../vendor/vr-sdk.json), and the available x64 MSVC/Windows SDK. It compiles the shipping DLL, a separate runtime-fault DLL, and a client that loads the fault DLL and exercises its exported ABI with real D3D11 WARP textures. No SteamVR process, game or machine-wide runtime setting is touched.
 
 Checks cover missing runtime, wait failure, invalid pose, null/mismatched/replaced textures, zero/old/drained generations, changed frames, repeated wait/submit, partial-eye failure, an update during a blocked wait, render-thread rejection, COM reference retention/release, empty/repeated drain and versioned diagnostic size negotiation. COM destruction is observed through an `IUnknown` marker attached to the real textures. Runtime faults are compiled only into the fault DLL; those control exports are absent from the shipping DLL.
 

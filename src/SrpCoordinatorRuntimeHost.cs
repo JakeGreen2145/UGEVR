@@ -77,7 +77,7 @@ namespace Ugevr
             EnableFoveationPolicyAdapter = enabled && enableFoveationPolicyAdapter;
         }
 
-        public static SrpCoordinatorConfig Disabled => new SrpCoordinatorConfig(false, false, false, false, false, false, false, false, false);
+        public static SrpCoordinatorConfig Disabled => default(SrpCoordinatorConfig);
 
         public static SrpCoordinatorConfig Resolve(
             bool configEnabled,
@@ -108,23 +108,23 @@ namespace Ugevr
             if (string.IsNullOrEmpty(cullRaw))
                 cullRaw = env(EnvCullReuseAlias);
             bool reuse = ParseEnvOverride(env(EnvStereoReuse), false);
-            bool sharedCull = ParseEnvOverride(cullRaw, reuse || configSharedCulling);
-            bool shadowReuse = ParseEnvOverride(env(EnvStereoShadowReuse), reuse || configShadowReuse);
-            bool lockDynamicRes = ParseEnvOverride(env(EnvLockDynamicRes), configLockDynamicRes);
-            bool overlayStereo = ParseEnvOverride(env(EnvEnableOverlayStereo), configEnableOverlayStackStereo);
-            bool msaaGuard = ParseEnvOverride(env(EnvEnableMsaaGuard), configEnableMsaaAndHdrGuard);
-            bool spiProbe = ParseEnvOverride(env(EnvEnableSpiProbe), configEnableSinglePassStereoProbe);
-            bool telemetry = ParseEnvOverride(env(EnvEnableTelemetry), configEnableDiagnosticTelemetry);
-            bool postFxSafety = ParseEnvOverride(env(EnvEnablePostFxGuard), configEnablePostFxSafetyGuard);
-            bool renderScaleGuard = ParseEnvOverride(env(EnvEnableRenderScaleGuard), configEnableRenderScaleGuard);
-            bool projectionParityGuard = ParseEnvOverride(env(EnvEnableProjectionParityGuard), configEnableProjectionParityGuard);
-            bool shaderStateGuard = ParseEnvOverride(env(EnvEnableShaderStateGuard), configEnableShaderGlobalStateGuard);
-            bool qualityPreset = ParseEnvOverride(env(EnvEnableQualityPreset), configEnableQualityPresetController);
-            bool foveationPolicy = ParseEnvOverride(env(EnvEnableFoveationPolicy), configEnableFoveationPolicyAdapter);
-            return new SrpCoordinatorConfig(true, postFx, sharedCull, shadowReuse, lockDynamicRes, overlayStereo, msaaGuard, spiProbe, telemetry, postFxSafety, renderScaleGuard, projectionParityGuard, shaderStateGuard, qualityPreset, foveationPolicy);
+            return new SrpCoordinatorConfig(true, postFx,
+                sharedStereoCulling: ParseEnvOverride(cullRaw, reuse || configSharedCulling),
+                stereoShadowReuse: ParseEnvOverride(env(EnvStereoShadowReuse), reuse || configShadowReuse),
+                enableDynamicResolutionGuard: ParseEnvOverride(env(EnvLockDynamicRes), configLockDynamicRes),
+                enableOverlayStackStereo: ParseEnvOverride(env(EnvEnableOverlayStereo), configEnableOverlayStackStereo),
+                enableMsaaAndHdrGuard: ParseEnvOverride(env(EnvEnableMsaaGuard), configEnableMsaaAndHdrGuard),
+                enableSinglePassStereoProbe: ParseEnvOverride(env(EnvEnableSpiProbe), configEnableSinglePassStereoProbe),
+                enableDiagnosticTelemetry: ParseEnvOverride(env(EnvEnableTelemetry), configEnableDiagnosticTelemetry),
+                enablePostFxSafetyGuard: ParseEnvOverride(env(EnvEnablePostFxGuard), configEnablePostFxSafetyGuard),
+                enableRenderScaleGuard: ParseEnvOverride(env(EnvEnableRenderScaleGuard), configEnableRenderScaleGuard),
+                enableProjectionParityGuard: ParseEnvOverride(env(EnvEnableProjectionParityGuard), configEnableProjectionParityGuard),
+                enableShaderGlobalStateGuard: ParseEnvOverride(env(EnvEnableShaderStateGuard), configEnableShaderGlobalStateGuard),
+                enableQualityPresetController: ParseEnvOverride(env(EnvEnableQualityPreset), configEnableQualityPresetController),
+                enableFoveationPolicyAdapter: ParseEnvOverride(env(EnvEnableFoveationPolicy), configEnableFoveationPolicyAdapter));
         }
 
-        static bool ParseEnvOverride(string raw, bool fallback)
+        internal static bool ParseEnvOverride(string raw, bool fallback)
         {
             if (string.IsNullOrEmpty(raw)) return fallback;
             string trimmed = raw.Trim();
@@ -1259,14 +1259,13 @@ namespace Ugevr
                     }
                     else if (directHandoff != null)
                     {
-                        bool suppressed = false;
                         try
                         {
-                            if (hostShadowPassSuppressor != null)
-                            {
-                                rightEyeShadowsSuppressed = true;
-                                suppressed = hostShadowPassSuppressor.SuppressRightEyeShadows(camera);
-                            }
+                            rightEyeShadowsSuppressed = hostShadowPassSuppressor != null;
+                            if (!rightEyeShadowsSuppressed || !hostShadowPassSuppressor.SuppressRightEyeShadows(camera))
+                                throw new InvalidOperationException("Shadow-pass suppressor failed to suppress Right-eye shadow rendering.");
+                            if (!directHandoff.BindCapturedShadowsForRightEye())
+                                throw new InvalidOperationException("Host shadow handoff rejected Right-eye shadow map rebind.");
                         }
                         catch
                         {
@@ -1281,54 +1280,6 @@ namespace Ugevr
                             activeShadowHandoff = null;
                             scope.Dispose();
                             throw;
-                        }
-                        if (!suppressed)
-                        {
-                            rightEyeShadowsSuppressed = false;
-                            if (hostShadowPassSuppressor != null)
-                            {
-                                try { hostShadowPassSuppressor.RestoreRightEyeShadows(); }
-                                catch { }
-                            }
-                            coordinator.ShadowController.RevertRightEyeReuse();
-                            directHandoff.ReleaseCapturedShadows();
-                            activeShadowHandoff = null;
-                            scope.Dispose();
-                            throw new InvalidOperationException("Shadow-pass suppressor failed to suppress Right-eye shadow rendering.");
-                        }
-
-                        bool bound = false;
-                        try
-                        {
-                            bound = directHandoff.BindCapturedShadowsForRightEye();
-                        }
-                        catch
-                        {
-                            rightEyeShadowsSuppressed = false;
-                            if (hostShadowPassSuppressor != null)
-                            {
-                                try { hostShadowPassSuppressor.RestoreRightEyeShadows(); }
-                                catch { }
-                            }
-                            coordinator.ShadowController.RevertRightEyeReuse();
-                            directHandoff.ReleaseCapturedShadows();
-                            activeShadowHandoff = null;
-                            scope.Dispose();
-                            throw;
-                        }
-                        if (!bound)
-                        {
-                            rightEyeShadowsSuppressed = false;
-                            if (hostShadowPassSuppressor != null)
-                            {
-                                try { hostShadowPassSuppressor.RestoreRightEyeShadows(); }
-                                catch { }
-                            }
-                            coordinator.ShadowController.RevertRightEyeReuse();
-                            directHandoff.ReleaseCapturedShadows();
-                            activeShadowHandoff = null;
-                            scope.Dispose();
-                            throw new InvalidOperationException("Host shadow handoff rejected Right-eye shadow map rebind.");
                         }
                         activeShadowHandoff = directHandoff;
                         ++shadowHandoffsApplied;
@@ -1951,52 +1902,15 @@ namespace Ugevr
         {
             if (disposed) return;
             disposed = true;
-            pairActive = false;
-            eyeLeaseActive = false;
-            activeEyeCamera = null;
-            lastCommittedCullToken = 0UL;
-            lastMsaaHdrResult = default(SrpMsaaAndHdrCheckResult);
-            lastStereoCapabilitySnapshot = default(SrpSinglePassCapabilitySnapshot);
-            lastRenderScaleResult = default(SrpRenderScaleCheckResult);
-            lastProjectionParityResult = default(SrpStereoProjectionParityResult);
+            ResetSessionState();
             try { if (qualityPresetController != null) qualityPresetController.Reset(); } catch { }
             try { if (foveationPolicyAdapter != null) foveationPolicyAdapter.Reset(); } catch { }
-            var shaderStateEx = TryReleaseActiveShaderStateScope();
-            if (shaderStateEx != null)
-            {
-                LastFaultException = LastFaultException != null
-                    ? new SrpShaderStateRollbackException(LastFaultException, shaderStateEx)
-                    : shaderStateEx;
-                LastFaultMessage = "DisposeShaderStateRestore: " + LastFaultException.Message;
-            }
-            var postFxSafetyEx = TryReleaseActivePostFxSafetyScope();
-            if (postFxSafetyEx != null)
-            {
-                LastFaultException = LastFaultException != null
-                    ? new SrpPostFxSafetyRollbackException(LastFaultException, postFxSafetyEx)
-                    : postFxSafetyEx;
-                LastFaultMessage = "DisposePostFxSafetyRestore: " + LastFaultException.Message;
-            }
-            var overlayEx = TryReleaseActiveOverlayStereoScope();
-            if (overlayEx != null)
-            {
-                LastFaultException = LastFaultException != null
-                    ? new SrpOverlayStereoRollbackException(LastFaultException, overlayEx)
-                    : overlayEx;
-                LastFaultMessage = "DisposeOverlayStereoRestore: " + LastFaultException.Message;
-            }
-            var dynResEx = TryReleaseActiveDynamicResolutionScope();
-            if (dynResEx != null)
-            {
-                LastFaultException = LastFaultException != null
-                    ? new SrpDynamicResolutionRollbackException(LastFaultException, dynResEx)
-                    : dynResEx;
-                LastFaultMessage = "DisposeDynamicResolutionRestore: " + LastFaultException.Message;
-            }
-            try { ReleaseActiveCullCapture(); } catch { }
-            try { ReleaseActiveShadowCapture(); } catch { }
-            try { if (ownsShadowMapHandoff && hostShadowMapHandoff != null) hostShadowMapHandoff.Dispose(); } catch { }
-            try { if (ownsRightEyeCullConsumer && hostRightEyeCullConsumer != null) hostRightEyeCullConsumer.Dispose(); } catch { }
+            // Dispose callbacks can re-enter and inspect failures of earlier scopes.
+            RecordDisposedRestores("Dispose", new RestoreFailures { Shader = TryReleaseActiveShaderStateScope() });
+            RecordDisposedRestores("Dispose", new RestoreFailures { PostFx = TryReleaseActivePostFxSafetyScope() });
+            RecordDisposedRestores("Dispose", new RestoreFailures { Overlay = TryReleaseActiveOverlayStereoScope() });
+            RecordDisposedRestores("Dispose", new RestoreFailures { Resolution = TryReleaseActiveDynamicResolutionScope() });
+            ReleaseOwnedBridges();
             try { if (hdrpFrameSettingsScanner != null) hdrpFrameSettingsScanner.ClearCameraDataCache(); } catch { }
             try { if (legacyPostProcessScanner != null) legacyPostProcessScanner.ClearCameraLayerCache(); } catch { }
             try { if (cameraStackClassifier != null) cameraStackClassifier.ClearCache(); } catch { }
@@ -2064,10 +1978,7 @@ namespace Ugevr
             eyeLeaseActive = false;
             activeEyeCamera = null;
             lastCommittedCullToken = 0UL;
-            var shaderStateEx = TryReleaseActiveShaderStateScope();
-            var postFxSafetyEx = TryReleaseActivePostFxSafetyScope();
-            var overlayEx = TryReleaseActiveOverlayStereoScope();
-            var dynResEx = TryReleaseActiveDynamicResolutionScope();
+            var failures = RestoreScopes();
             ReleaseActiveCullCapture();
             ReleaseActiveShadowCapture();
             try
@@ -2083,146 +1994,103 @@ namespace Ugevr
             }
             catch (Exception ex)
             {
-                Exception wrapped = ex;
-                if (shaderStateEx != null)
-                    wrapped = new SrpShaderStateRollbackException(wrapped, shaderStateEx);
-                if (postFxSafetyEx != null)
-                    wrapped = new SrpPostFxSafetyRollbackException(wrapped, postFxSafetyEx);
-                if (overlayEx != null)
-                    wrapped = new SrpOverlayStereoRollbackException(wrapped, overlayEx);
-                if (dynResEx != null)
-                    wrapped = new SrpDynamicResolutionRollbackException(wrapped, dynResEx);
-                TripFault("EndPair", wrapped);
+                TripFault("EndPair", failures.Combine(ex));
                 return;
             }
             if (disposed)
-            {
-                if (shaderStateEx != null)
-                {
-                    LastFaultException = LastFaultException != null
-                        ? new SrpShaderStateRollbackException(LastFaultException, shaderStateEx)
-                        : shaderStateEx;
-                    LastFaultMessage = "EndPairShaderStateRestore: " + LastFaultException.Message;
-                }
-                if (postFxSafetyEx != null)
-                {
-                    LastFaultException = LastFaultException != null
-                        ? new SrpPostFxSafetyRollbackException(LastFaultException, postFxSafetyEx)
-                        : postFxSafetyEx;
-                    LastFaultMessage = "EndPairPostFxSafetyRestore: " + LastFaultException.Message;
-                }
-                if (overlayEx != null)
-                {
-                    LastFaultException = LastFaultException != null
-                        ? new SrpOverlayStereoRollbackException(LastFaultException, overlayEx)
-                        : overlayEx;
-                    LastFaultMessage = "EndPairOverlayStereoRestore: " + LastFaultException.Message;
-                }
-                if (dynResEx != null)
-                {
-                    LastFaultException = LastFaultException != null
-                        ? new SrpDynamicResolutionRollbackException(LastFaultException, dynResEx)
-                        : dynResEx;
-                    LastFaultMessage = "EndPairDynamicResolutionRestore: " + LastFaultException.Message;
-                }
-                return;
-            }
-            if (shaderStateEx != null)
-            {
-                Exception wrapped = shaderStateEx;
-                if (postFxSafetyEx != null)
-                    wrapped = new SrpPostFxSafetyRollbackException(wrapped, postFxSafetyEx);
-                if (overlayEx != null)
-                    wrapped = new SrpOverlayStereoRollbackException(wrapped, overlayEx);
-                if (dynResEx != null)
-                    wrapped = new SrpDynamicResolutionRollbackException(wrapped, dynResEx);
-                TripFault("EndPairShaderStateRestore", wrapped);
-                return;
-            }
-            if (postFxSafetyEx != null)
-            {
-                Exception wrapped = postFxSafetyEx;
-                if (overlayEx != null)
-                    wrapped = new SrpOverlayStereoRollbackException(wrapped, overlayEx);
-                if (dynResEx != null)
-                    wrapped = new SrpDynamicResolutionRollbackException(wrapped, dynResEx);
-                TripFault("EndPairPostFxSafetyRestore", wrapped);
-                return;
-            }
-            if (overlayEx != null)
-            {
-                TripFault(
-                    "EndPairOverlayStereoRestore",
-                    dynResEx != null ? new SrpDynamicResolutionRollbackException(overlayEx, dynResEx) : overlayEx);
-                return;
-            }
-            if (dynResEx != null)
-                TripFault("EndPairDynamicResolutionRestore", dynResEx);
+                RecordDisposedRestores("EndPair", failures);
+            else if (failures.FirstStage != null)
+                TripFault("EndPair" + failures.FirstStage, failures.Combine(null));
         }
 
-        Exception TryReleaseActiveShaderStateScope()
+        void ResetSessionState()
         {
-            if (!activeShaderStateScope.Active) return null;
-            var scope = activeShaderStateScope;
-            activeShaderStateScope = default(SrpShaderKeywordAndGlobalStateGuard.StereoShaderStateScope);
-            try
+            pairActive = false;
+            eyeLeaseActive = false;
+            activeEyeCamera = null;
+            lastCommittedCullToken = 0UL;
+            lastMsaaHdrResult = default(SrpMsaaAndHdrCheckResult);
+            lastStereoCapabilitySnapshot = default(SrpSinglePassCapabilitySnapshot);
+            lastRenderScaleResult = default(SrpRenderScaleCheckResult);
+            lastProjectionParityResult = default(SrpStereoProjectionParityResult);
+        }
+
+        // Keep the primary exception and all restoration failures in unwind order.
+        // The success path runs per frame, so it must not allocate an exception list.
+        struct RestoreFailures
+        {
+            public Exception Shader, PostFx, Overlay, Resolution;
+
+            public string FirstStage => Shader != null ? "ShaderStateRestore" :
+                PostFx != null ? "PostFxSafetyRestore" : Overlay != null ? "OverlayStereoRestore" :
+                Resolution != null ? "DynamicResolutionRestore" : null;
+
+            public Exception Combine(Exception primary)
             {
-                scope.Dispose();
-                return null;
-            }
-            catch (Exception ex)
-            {
-                return ex;
+                if (Shader != null)
+                    primary = primary == null ? Shader : new SrpShaderStateRollbackException(primary, Shader);
+                if (PostFx != null)
+                    primary = primary == null ? PostFx : new SrpPostFxSafetyRollbackException(primary, PostFx);
+                if (Overlay != null)
+                    primary = primary == null ? Overlay : new SrpOverlayStereoRollbackException(primary, Overlay);
+                if (Resolution != null)
+                    primary = primary == null ? Resolution : new SrpDynamicResolutionRollbackException(primary, Resolution);
+                return primary;
             }
         }
 
-        Exception TryReleaseActivePostFxSafetyScope()
+        RestoreFailures RestoreScopes()
         {
-            if (!activePostFxSafetyScope.Active) return null;
-            var scope = activePostFxSafetyScope;
-            activePostFxSafetyScope = default(SrpPostFxStereoSafetyGuard.StereoPostFxScope);
-            try
-            {
-                scope.Dispose();
-                return null;
-            }
-            catch (Exception ex)
-            {
-                return ex;
-            }
+            return new RestoreFailures {
+                Shader = TryReleaseActiveShaderStateScope(),
+                PostFx = TryReleaseActivePostFxSafetyScope(),
+                Overlay = TryReleaseActiveOverlayStereoScope(),
+                Resolution = TryReleaseActiveDynamicResolutionScope()
+            };
         }
 
-        Exception TryReleaseActiveOverlayStereoScope()
+        void RecordDisposedRestores(string stage, RestoreFailures failures)
         {
-            if (!activeOverlayStereoScope.Active) return null;
-            var scope = activeOverlayStereoScope;
-            activeOverlayStereoScope = default(SrpOverlayStackStereoCoordinator.EyeScope);
-            try
-            {
-                scope.Dispose();
-                return null;
-            }
-            catch (Exception ex)
-            {
-                return ex;
-            }
+            string last = failures.Resolution != null ? "DynamicResolutionRestore" :
+                failures.Overlay != null ? "OverlayStereoRestore" : failures.PostFx != null ? "PostFxSafetyRestore" :
+                failures.Shader != null ? "ShaderStateRestore" : null;
+            if (last == null) return;
+            LastFaultException = failures.Combine(LastFaultException);
+            LastFaultMessage = stage + last + ": " + LastFaultException.Message;
         }
+
+        // Clear ownership before Dispose, which can synchronously re-enter the host.
+        static Exception TryRelease<T>(ref T active) where T : struct, IDisposable
+        {
+            var scope = active;
+            active = default(T);
+            try { scope.Dispose(); return null; }
+            catch (Exception ex) { return ex; }
+        }
+
+        Exception TryReleaseActiveShaderStateScope() =>
+            activeShaderStateScope.Active ? TryRelease(ref activeShaderStateScope) : null;
+
+        Exception TryReleaseActivePostFxSafetyScope() =>
+            activePostFxSafetyScope.Active ? TryRelease(ref activePostFxSafetyScope) : null;
+
+        Exception TryReleaseActiveOverlayStereoScope() =>
+            activeOverlayStereoScope.Active ? TryRelease(ref activeOverlayStereoScope) : null;
 
         Exception TryReleaseActiveDynamicResolutionScope()
         {
             if (!activeDynamicResolutionScope.Active) return null;
-            var scope = activeDynamicResolutionScope;
-            activeDynamicResolutionScope = default(SrpDynamicResolutionGuard.Scope);
-            try
-            {
-                scope.Dispose();
-                return null;
-            }
-            catch (Exception ex)
-            {
-                ++hostDynamicResolutionRollbackFailures;
-                return ex;
-            }
+            var error = TryRelease(ref activeDynamicResolutionScope);
+            if (error != null) ++hostDynamicResolutionRollbackFailures;
+            return error;
+        }
+
+        void ReleaseOwnedBridges()
+        {
+            try { ReleaseActiveCullCapture(); } catch { }
+            try { ReleaseActiveShadowCapture(); } catch { }
+            try { if (ownsShadowMapHandoff && hostShadowMapHandoff != null) hostShadowMapHandoff.Dispose(); } catch { }
+            try { if (ownsRightEyeCullConsumer && hostRightEyeCullConsumer != null) hostRightEyeCullConsumer.Dispose(); } catch { }
         }
 
         void ReleaseActiveCullCapture()
@@ -2501,35 +2369,13 @@ namespace Ugevr
             ++faultCount;
             if (faulted) return;
             faulted = true;
-            pairActive = false;
-            eyeLeaseActive = false;
-            activeEyeCamera = null;
-            lastCommittedCullToken = 0UL;
-            lastMsaaHdrResult = default(SrpMsaaAndHdrCheckResult);
-            lastStereoCapabilitySnapshot = default(SrpSinglePassCapabilitySnapshot);
-            lastRenderScaleResult = default(SrpRenderScaleCheckResult);
-            lastProjectionParityResult = default(SrpStereoProjectionParityResult);
+            ResetSessionState();
             if (qualityPresetController != null)
                 qualityPresetController.Reset();
             if (foveationPolicyAdapter != null)
                 foveationPolicyAdapter.Reset();
-            var shaderStateRollbackEx = TryReleaseActiveShaderStateScope();
-            var postFxSafetyRollbackEx = TryReleaseActivePostFxSafetyScope();
-            var overlayRollbackEx = TryReleaseActiveOverlayStereoScope();
-            var dynResRollbackEx = TryReleaseActiveDynamicResolutionScope();
-            Exception effectiveEx = ex;
-            if (shaderStateRollbackEx != null)
-                effectiveEx = effectiveEx != null ? new SrpShaderStateRollbackException(effectiveEx, shaderStateRollbackEx) : shaderStateRollbackEx;
-            if (postFxSafetyRollbackEx != null)
-                effectiveEx = effectiveEx != null ? new SrpPostFxSafetyRollbackException(effectiveEx, postFxSafetyRollbackEx) : postFxSafetyRollbackEx;
-            if (overlayRollbackEx != null)
-                effectiveEx = effectiveEx != null ? new SrpOverlayStereoRollbackException(effectiveEx, overlayRollbackEx) : overlayRollbackEx;
-            if (dynResRollbackEx != null)
-                effectiveEx = effectiveEx != null ? new SrpDynamicResolutionRollbackException(effectiveEx, dynResRollbackEx) : dynResRollbackEx;
-            try { ReleaseActiveCullCapture(); } catch { }
-            try { ReleaseActiveShadowCapture(); } catch { }
-            try { if (ownsShadowMapHandoff && hostShadowMapHandoff != null) hostShadowMapHandoff.Dispose(); } catch { }
-            try { if (ownsRightEyeCullConsumer && hostRightEyeCullConsumer != null) hostRightEyeCullConsumer.Dispose(); } catch { }
+            Exception effectiveEx = RestoreScopes().Combine(ex);
+            ReleaseOwnedBridges();
             lastVolumeScan = default(SrpVolumeScanSummary);
             lastRendererFeatureScan = default(SrpRendererFeatureScanSummary);
             lastHdrpFrameSettingsScan = default(SrpHdrpFrameSettingsScanSummary);

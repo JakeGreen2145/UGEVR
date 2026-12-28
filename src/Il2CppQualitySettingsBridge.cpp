@@ -1,55 +1,7 @@
 #include "Il2CppQualitySettingsBridge.h"
+#include "Il2CppBridgeSupport.h"
 
 namespace ugevr::il2cpp {
-namespace {
-
-template <typename FnPtr>
-FnPtr ResolveSingle(void* (*resolver)(const char*), const char* name) noexcept {
-    if (!resolver || !name) return nullptr;
-    void* fn = resolver(name);
-    return fn ? reinterpret_cast<FnPtr>(fn) : nullptr;
-}
-
-int SehFilter(unsigned long code) noexcept {
-    return (code == EXCEPTION_ACCESS_VIOLATION ||
-            code == EXCEPTION_IN_PAGE_ERROR ||
-            code == EXCEPTION_DATATYPE_MISALIGNMENT)
-        ? EXCEPTION_EXECUTE_HANDLER
-        : EXCEPTION_CONTINUE_SEARCH;
-}
-
-bool SehGetInt(int32_t (*fn)(), int32_t* outVal) noexcept {
-    *outVal = 0;
-    __try {
-        *outVal = fn();
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outVal = 0;
-        return false;
-    }
-}
-
-bool SehSetInt(void (*fn)(int32_t), int32_t val) noexcept {
-    __try {
-        fn(val);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        return false;
-    }
-}
-
-bool SehGetFloat(float (*fn)(), float* outVal) noexcept {
-    *outVal = 0.0f;
-    __try {
-        *outVal = fn();
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outVal = 0.0f;
-        return false;
-    }
-}
-
-} // namespace
 
 bool Il2CppQualitySettingsBridge::IsValidMsaaSamples(int32_t samples) noexcept {
     return samples == 0 || samples == 2 || samples == 4 || samples == 8;
@@ -283,35 +235,35 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::ReadTelemetry(
 
     Il2CppQualityTelemetry snap{};
     if (getQualityLevel_) {
-        if (!SehGetInt(getQualityLevel_, &snap.qualityLevel)) {
+        if (!SehGetScalar(getQualityLevel_, &snap.qualityLevel)) {
             diagnostics_.readFaults++;
             return Il2CppQualityStatus::ReadFault;
         }
         snap.hasQualityLevel = true;
     }
     if (getVSyncCount_) {
-        if (!SehGetInt(getVSyncCount_, &snap.vSyncCount)) {
+        if (!SehGetScalar(getVSyncCount_, &snap.vSyncCount)) {
             diagnostics_.readFaults++;
             return Il2CppQualityStatus::ReadFault;
         }
         snap.hasVSyncCount = true;
     }
     if (getAntiAliasing_) {
-        if (!SehGetInt(getAntiAliasing_, &snap.antiAliasing)) {
+        if (!SehGetScalar(getAntiAliasing_, &snap.antiAliasing)) {
             diagnostics_.readFaults++;
             return Il2CppQualityStatus::ReadFault;
         }
         snap.hasAntiAliasing = true;
     }
     if (getTargetFrameRate_) {
-        if (!SehGetInt(getTargetFrameRate_, &snap.targetFrameRate)) {
+        if (!SehGetScalar(getTargetFrameRate_, &snap.targetFrameRate)) {
             diagnostics_.readFaults++;
             return Il2CppQualityStatus::ReadFault;
         }
         snap.hasTargetFrameRate = true;
     }
     if (getShadowDistance_) {
-        if (!SehGetFloat(getShadowDistance_, &snap.shadowDistance)) {
+        if (!SehGetScalar(getShadowDistance_, &snap.shadowDistance)) {
             diagnostics_.readFaults++;
             return Il2CppQualityStatus::ReadFault;
         }
@@ -329,7 +281,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::DisableFlatVSync() noexcept {
     if (!diagnostics_.supportsVSyncOverride) return Il2CppQualityStatus::MissingExport;
 
     int32_t currentLevel = -1;
-    if (!SehGetInt(getQualityLevel_, &currentLevel)) {
+    if (!SehGetScalar(getQualityLevel_, &currentLevel)) {
         diagnostics_.readFaults++;
         return Il2CppQualityStatus::ReadFault;
     }
@@ -342,7 +294,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::DisableFlatVSync() noexcept {
     }
 
     int32_t current = 0;
-    if (!SehGetInt(getVSyncCount_, &current)) {
+    if (!SehGetScalar(getVSyncCount_, &current)) {
         diagnostics_.readFaults++;
         return Il2CppQualityStatus::ReadFault;
     }
@@ -362,13 +314,13 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::DisableFlatVSync() noexcept {
         diagnostics_.originalVSyncQualityLevel = currentLevel;
     }
 
-    if (!SehSetInt(setVSyncCount_, 0)) {
+    if (!SehSetScalar(setVSyncCount_, 0)) {
         diagnostics_.readFaults++;
         return Il2CppQualityStatus::ReadFault;
     }
 
     int32_t postLevel = -1;
-    if (!SehGetInt(getQualityLevel_, &postLevel)) {
+    if (!SehGetScalar(getQualityLevel_, &postLevel)) {
         diagnostics_.readFaults++;
         return Il2CppQualityStatus::ReadFault;
     }
@@ -377,7 +329,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::DisableFlatVSync() noexcept {
     }
 
     int32_t readBack = 0;
-    if (!SehGetInt(getVSyncCount_, &readBack)) {
+    if (!SehGetScalar(getVSyncCount_, &readBack)) {
         diagnostics_.readFaults++;
         return Il2CppQualityStatus::ReadFault;
     }
@@ -409,7 +361,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::UncapTargetFrameRate() noexcept
     if (!diagnostics_.supportsTargetFrameRateOverride) return Il2CppQualityStatus::MissingExport;
 
     int32_t current = 0;
-    if (!SehGetInt(getTargetFrameRate_, &current)) {
+    if (!SehGetScalar(getTargetFrameRate_, &current)) {
         diagnostics_.readFaults++;
         return Il2CppQualityStatus::ReadFault;
     }
@@ -427,13 +379,13 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::UncapTargetFrameRate() noexcept
         diagnostics_.originalTargetFrameRate = current;
     }
 
-    if (!SehSetInt(setTargetFrameRate_, -1)) {
+    if (!SehSetScalar(setTargetFrameRate_, -1)) {
         diagnostics_.readFaults++;
         return Il2CppQualityStatus::ReadFault;
     }
 
     int32_t readBack = 0;
-    if (!SehGetInt(getTargetFrameRate_, &readBack)) {
+    if (!SehGetScalar(getTargetFrameRate_, &readBack)) {
         diagnostics_.readFaults++;
         return Il2CppQualityStatus::ReadFault;
     }
@@ -466,7 +418,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::ApplyMsaaCap(int32_t maxSamples
     if (!diagnostics_.supportsMsaaOverride) return Il2CppQualityStatus::MissingExport;
 
     int32_t currentLevel = -1;
-    if (!SehGetInt(getQualityLevel_, &currentLevel)) {
+    if (!SehGetScalar(getQualityLevel_, &currentLevel)) {
         diagnostics_.readFaults++;
         return Il2CppQualityStatus::ReadFault;
     }
@@ -479,7 +431,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::ApplyMsaaCap(int32_t maxSamples
     }
 
     int32_t current = 0;
-    if (!SehGetInt(getAntiAliasing_, &current)) {
+    if (!SehGetScalar(getAntiAliasing_, &current)) {
         diagnostics_.readFaults++;
         return Il2CppQualityStatus::ReadFault;
     }
@@ -500,13 +452,13 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::ApplyMsaaCap(int32_t maxSamples
         diagnostics_.originalMsaaQualityLevel = currentLevel;
     }
 
-    if (!SehSetInt(setAntiAliasing_, maxSamples)) {
+    if (!SehSetScalar(setAntiAliasing_, maxSamples)) {
         diagnostics_.readFaults++;
         return Il2CppQualityStatus::ReadFault;
     }
 
     int32_t postLevel = -1;
-    if (!SehGetInt(getQualityLevel_, &postLevel)) {
+    if (!SehGetScalar(getQualityLevel_, &postLevel)) {
         diagnostics_.readFaults++;
         return Il2CppQualityStatus::ReadFault;
     }
@@ -515,7 +467,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::ApplyMsaaCap(int32_t maxSamples
     }
 
     int32_t readBack = 0;
-    if (!SehGetInt(getAntiAliasing_, &readBack)) {
+    if (!SehGetScalar(getAntiAliasing_, &readBack)) {
         diagnostics_.readFaults++;
         return Il2CppQualityStatus::ReadFault;
     }
@@ -564,24 +516,24 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::RestoreAll(
         int32_t currentLevel = -1;
         if (!diagnostics_.supportsVSyncOverride) {
             recordError(Il2CppQualityStatus::MissingExport);
-        } else if (!SehGetInt(getQualityLevel_, &currentLevel)) {
+        } else if (!SehGetScalar(getQualityLevel_, &currentLevel)) {
             diagnostics_.readFaults++;
             recordError(Il2CppQualityStatus::ReadFault);
         } else if (currentLevel != savedOriginalVSyncQualityLevel_) {
             // Refuse to write the old quality level's VSync into a different active quality level.
             recordError(Il2CppQualityStatus::QualityLevelChanged);
-        } else if (!SehSetInt(setVSyncCount_, savedOriginalVSync_)) {
+        } else if (!SehSetScalar(setVSyncCount_, savedOriginalVSync_)) {
             diagnostics_.readFaults++;
             recordError(Il2CppQualityStatus::ReadFault);
         } else {
             int32_t postLevel = -1;
             int32_t readBack = 0;
-            if (!SehGetInt(getQualityLevel_, &postLevel)) {
+            if (!SehGetScalar(getQualityLevel_, &postLevel)) {
                 diagnostics_.readFaults++;
                 recordError(Il2CppQualityStatus::ReadFault);
             } else if (postLevel != savedOriginalVSyncQualityLevel_) {
                 recordError(Il2CppQualityStatus::QualityLevelChanged);
-            } else if (!SehGetInt(getVSyncCount_, &readBack)) {
+            } else if (!SehGetScalar(getVSyncCount_, &readBack)) {
                 diagnostics_.readFaults++;
                 recordError(Il2CppQualityStatus::ReadFault);
             } else if (readBack != savedOriginalVSync_) {
@@ -605,12 +557,12 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::RestoreAll(
         summary.attemptedCount++;
         if (!diagnostics_.supportsTargetFrameRateOverride) {
             recordError(Il2CppQualityStatus::MissingExport);
-        } else if (!SehSetInt(setTargetFrameRate_, savedOriginalTargetFrameRate_)) {
+        } else if (!SehSetScalar(setTargetFrameRate_, savedOriginalTargetFrameRate_)) {
             diagnostics_.readFaults++;
             recordError(Il2CppQualityStatus::ReadFault);
         } else {
             int32_t readBack = 0;
-            if (!SehGetInt(getTargetFrameRate_, &readBack)) {
+            if (!SehGetScalar(getTargetFrameRate_, &readBack)) {
                 diagnostics_.readFaults++;
                 recordError(Il2CppQualityStatus::ReadFault);
             } else if (readBack != savedOriginalTargetFrameRate_) {
@@ -633,24 +585,24 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::RestoreAll(
         int32_t currentLevel = -1;
         if (!diagnostics_.supportsMsaaOverride) {
             recordError(Il2CppQualityStatus::MissingExport);
-        } else if (!SehGetInt(getQualityLevel_, &currentLevel)) {
+        } else if (!SehGetScalar(getQualityLevel_, &currentLevel)) {
             diagnostics_.readFaults++;
             recordError(Il2CppQualityStatus::ReadFault);
         } else if (currentLevel != savedOriginalMsaaQualityLevel_) {
             // Refuse to write the old quality level's MSAA into a different active quality level.
             recordError(Il2CppQualityStatus::QualityLevelChanged);
-        } else if (!SehSetInt(setAntiAliasing_, savedOriginalMsaa_)) {
+        } else if (!SehSetScalar(setAntiAliasing_, savedOriginalMsaa_)) {
             diagnostics_.readFaults++;
             recordError(Il2CppQualityStatus::ReadFault);
         } else {
             int32_t postLevel = -1;
             int32_t readBack = 0;
-            if (!SehGetInt(getQualityLevel_, &postLevel)) {
+            if (!SehGetScalar(getQualityLevel_, &postLevel)) {
                 diagnostics_.readFaults++;
                 recordError(Il2CppQualityStatus::ReadFault);
             } else if (postLevel != savedOriginalMsaaQualityLevel_) {
                 recordError(Il2CppQualityStatus::QualityLevelChanged);
-            } else if (!SehGetInt(getAntiAliasing_, &readBack)) {
+            } else if (!SehGetScalar(getAntiAliasing_, &readBack)) {
                 diagnostics_.readFaults++;
                 recordError(Il2CppQualityStatus::ReadFault);
             } else if (readBack != savedOriginalMsaa_) {

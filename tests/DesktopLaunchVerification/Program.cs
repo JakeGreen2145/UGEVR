@@ -1,4 +1,6 @@
-﻿using UGEVR.Controller;
+﻿using System.Security.Cryptography;
+using System.Text.Json;
+using UGEVR.Controller;
 using UGEVR.Frontend;
 
 static void Check(bool value, string reason)
@@ -21,8 +23,48 @@ try
         "reopen library, restore selection, and switch game profile");
     var session = Path.Combine(root.FullName, "session");
     Check(DesktopLaunchReview.Arguments(first, session, profiles).SequenceEqual(
-        ["--exe", path, "--session-dir", session, "--prepared", "true", "--game-id", first.GameId,
-         "--storage-root", profiles, "--wait-for-render", "true"]), "tile uses the prepared launch route and selected profile");
+        ["--exe", path, "--session-dir", session, "--game-id", first.GameId,
+         "--storage-root", profiles, "--wait-for-render", "true"]), "tile defers setup until inspection and retains the profile");
+    void Refuses(Action action, string reason)
+    {
+        try { action(); }
+        catch (IOException) { Check(true, reason); return; }
+        throw new InvalidOperationException(reason);
+    }
+    var package = Path.Combine(root.FullName, "Extracted package");
+    var controller = Directory.CreateDirectory(Path.Combine(package, "controller")).FullName;
+    Check(DesktopDeployment.Resolve("mono_pinned", controller) == null, "prepared player needs no package");
+    Refuses(() => DesktopDeployment.Resolve("partial_or_unknown", controller), "unknown loader cannot trigger setup");
+    Refuses(() => DesktopDeployment.Resolve("absent", controller), "missing distribution cannot trigger setup");
+    var manifest = new List<string> { "source_files:", "files:" };
+    foreach (var item in new[] { "scripts/Deploy-Session.ps1", "scripts/Deployment-Receipt.ps1",
+        "payload/BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll", "payload/UnityVRRenderBridge.dll", "payload/openvr_api.dll" })
+    {
+        var filePath = Path.Combine(package, item);
+        Directory.CreateDirectory(Path.GetDirectoryName(filePath)!);
+        File.WriteAllText(filePath, item);
+        manifest.Add("  - path: " + JsonSerializer.Serialize(item));
+        manifest.Add("    sha256: " + JsonSerializer.Serialize(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(filePath)))));
+    }
+    File.WriteAllLines(Path.Combine(package, "distribution.yaml"), manifest);
+    var setup = DesktopDeployment.Resolve("absent", controller + Path.DirectorySeparatorChar)!;
+    setup.Verify();
+    Check(setup.Arguments(path).SequenceEqual(["--game-root", root.FullName, "--distribution-root",
+        Path.Combine(package, "payload"), "--deployment-script", Path.Combine(package, "scripts", "Deploy-Session.ps1")]),
+        "temporary setup uses only the bundled package beside the controller, with no replacements");
+    string extra = Path.Combine(setup.Payload, "extra.txt");
+    File.WriteAllText(extra, "not shipped");
+    Refuses(setup.Verify, "undeclared payload file rejected");
+    File.Delete(extra);
+    File.AppendAllText(setup.Script, "changed");
+    Refuses(setup.Verify, "changed script rejected after review");
+    Check(!Directory.Exists(session), "setup review creates no session");
+
+    if (args is [var extractedController])
+    {
+        DesktopDeployment.Resolve("absent", extractedController)!.Verify();
+        Check(true, "the extracted package contains a complete desktop deployment");
+    }
 
     var comfort = DesktopLaunchReview.UnavailableComfort;
     Check(comfort.Select(setting => setting.Name).SequenceEqual(["Turning mode", "Movement reference"]) &&

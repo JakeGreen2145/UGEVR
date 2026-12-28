@@ -4,6 +4,9 @@ namespace UGEVR.Frontend;
 
 internal sealed record DesktopLaunchApproval(string ProfileDigest, bool FirewatchQuickSettings);
 
+internal delegate DesktopLaunchApproval? ApproveDesktopLaunch(
+    string executable, string build, IReadOnlyList<string> diagnostics, DesktopDeployment? deployment);
+
 internal static class DesktopLaunchReview
 {
     internal static IReadOnlyList<(string Name, string Help)> UnavailableComfort { get; } =
@@ -13,7 +16,7 @@ internal static class DesktopLaunchReview
     ];
 
     internal static string[] Arguments(LibraryGame game, string directory, string root) =>
-        ["--exe", game.Executable, "--session-dir", directory, "--prepared", "true",
+        ["--exe", game.Executable, "--session-dir", directory,
          "--game-id", game.GameId, "--storage-root", root, "--wait-for-render", "true"];
 
     internal static bool OffersFirewatchQuickSettings(LibraryGame game, string build, ProfileResolution profile) =>

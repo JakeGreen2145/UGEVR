@@ -38,10 +38,11 @@ public partial class Injector : UnityEngine.Object
     sealed class Service
     {
         public void Clear() {}
-        public void Tick() {}
-        public void BeginStereoFrameWork() {}
-        public void CompleteStereoFrameWork() {}
-        public void CancelStereoFrameWork() {}
+        public int Ticks, Begins, Completes, Cancels;
+        public void Tick() { ++Ticks; }
+        public void BeginStereoFrameWork() { ++Begins; }
+        public void CompleteStereoFrameWork() { ++Completes; }
+        public void CancelStereoFrameWork() { ++Cancels; }
         public void ResetVrPairClock() {}
     }
     Service openXrInputSource = null, openXrVrsPolicyWiring = null, openXrVrsHost = null, openXrDepthHost = null;
@@ -253,15 +254,18 @@ public partial class Injector : UnityEngine.Object
             Host.sample.Right.X += 5;
             Camera.during = c => Check(c != scratch && Math.Abs(c.transform.position.x - 10) < .04 &&
                 (c.targetTexture == textures[4] || c.targetTexture == textures[5]), "stale stereo state");
+            var policy = openXrVrsPolicyWiring = new Service();
             PumpOpenXR();
             Check(openXR.Submitted == 1 && openXR.Calibrated && textures.Count == 6, "fresh pair");
-        // Regression: when WaitTick times out (status.Tick < issuedTick -> ReadForPump returns false),
-        // PumpOpenXR must still tick the native input host so focus-loss neutralization runs.
-        int beforeLagInputTicks = inputTicks;
-        Host.lagTick = true;
-        PumpOpenXR();
-        Host.lagTick = false;
-        Check(inputTicks == beforeLagInputTicks + 1 && openXR.Submitted == 1, "wait timeout still ticks OpenXR native input host");
+            Check(policy.Begins == 1 && policy.Completes == 1 && policy.Cancels == 0 && policy.Ticks == 1,
+                "replacement pair completes VRS work");
+            int beforeLagInputTicks = inputTicks;
+            Host.lagTick = true;
+            PumpOpenXR();
+            Host.lagTick = false;
+            Check(inputTicks == beforeLagInputTicks + 1 && openXR.Submitted == 1, "wait timeout still ticks OpenXR native input host");
+            Check(policy.Begins == 1 && policy.Completes == 1 && policy.Cancels == 0 && policy.Ticks == 2,
+                "wait timeout ticks services without starting or ending a frame");
             Texture2D.flush = () => Host.drained = true;
             Host.failed = true;
             PumpOpenXR();

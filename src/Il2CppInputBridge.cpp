@@ -1,4 +1,5 @@
 #include "Il2CppInputBridge.h"
+#include "Il2CppBridgeSupport.h"
 
 #include <cmath>
 #include <cstring>
@@ -6,23 +7,12 @@
 namespace ugevr::il2cpp {
 namespace {
 
-template <typename FnPtr>
-FnPtr ResolveSingle(void* (*resolver)(const char*), const char* name) noexcept {
-    if (!resolver || !name) return nullptr;
-    void* fn = resolver(name);
-    return fn ? reinterpret_cast<FnPtr>(fn) : nullptr;
-}
-
 bool SehStringNew(Il2CppString* (*fn)(const char*), const char* text, Il2CppString** outStr) noexcept {
     *outStr = nullptr;
     __try {
         *outStr = fn(text);
         return true;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
+    } __except (SehFilter(GetExceptionCode())) {
         *outStr = nullptr;
         return false;
     }
@@ -32,11 +22,7 @@ bool SehCallAxisDirect(float (*fn)(Il2CppString*), Il2CppString* str, float* out
     __try {
         *outVal = fn(str);
         return true;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
+    } __except (SehFilter(GetExceptionCode())) {
         *outVal = 0.0f;
         return false;
     }
@@ -49,11 +35,7 @@ bool SehCallAxisInjected(
     __try {
         *outVal = fn(span);
         return true;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
+    } __except (SehFilter(GetExceptionCode())) {
         *outVal = 0.0f;
         return false;
     }
@@ -63,11 +45,7 @@ bool SehCallBoolByInt(uint8_t (*fn)(int32_t), int32_t arg, uint8_t* outVal) noex
     __try {
         *outVal = fn(arg);
         return true;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
+    } __except (SehFilter(GetExceptionCode())) {
         *outVal = 0u;
         return false;
     }
@@ -77,11 +55,7 @@ bool SehCallMousePos(void (*fn)(Il2CppInputVec3*), Il2CppInputVec3* outPos) noex
     __try {
         fn(outPos);
         return true;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
+    } __except (SehFilter(GetExceptionCode())) {
         *outPos = {};
         return false;
     }
@@ -91,11 +65,7 @@ bool SehCallVoid(void (*fn)()) noexcept {
     __try {
         fn();
         return true;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
+    } __except (SehFilter(GetExceptionCode())) {
         return false;
     }
 }
@@ -109,11 +79,7 @@ bool SehCallJoystickCount(void* (*getNames)(), uint32_t (*arrayLen)(void*), uint
         }
         *outCount = arrayLen(arr);
         return true;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
+    } __except (SehFilter(GetExceptionCode())) {
         *outCount = 0u;
         return false;
     }

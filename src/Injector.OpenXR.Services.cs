@@ -16,9 +16,7 @@ public partial class Injector
         if (nativeInputHost != null && !nativeInputHost.Active)
             ShutdownNativeInputHost("openxr_resume_retry");
         if (nativeInputHost != null) return;
-        string configured = Config.Bind("Input", "NativeInputRouting", "disabled",
-            "Opt-in universal native VR input fallback routing (disabled|gamepad|kbm|hybrid). Overridden by UGEVR_NATIVE_INPUT_ROUTING. Off by default.").Value;
-        var routing = NativeInputRoutingConfig.Resolve(configured);
+        var routing = ReadNativeInputRouting();
         if (!routing.Enabled) return;
         bool hasActionRoute = openXR != null && openXR.ActionRoute != null;
         var candidateSource = new OpenXrNativeInputControllerSource();
@@ -29,8 +27,7 @@ public partial class Injector
                 true,
                 hasActionRoute,
                 OpenXrHapticsOutput,
-                msg => Logger.LogInfo(msg),
-                msg => Logger.LogWarning(msg));
+                Logger.LogInfo, Logger.LogWarning);
         }
         NativeInputSixDofPoseProvider sixDofProvider = null;
         if (NativeInputSixDofPoseProvider.IsEnvOptInEnabled())
@@ -39,8 +36,7 @@ public partial class Injector
                 true,
                 hasActionRoute,
                 OpenXrSixDofPoseFeed,
-                msg => Logger.LogInfo(msg),
-                msg => Logger.LogWarning(msg));
+                Logger.LogInfo, Logger.LogWarning);
         }
         nativeInputHost = OpenXrNativeInputControllerSource.TryStartHost(
             routing,
@@ -49,18 +45,9 @@ public partial class Injector
             null,
             hapticsRouter,
             sixDofProvider,
-            msg => Logger.LogInfo(msg),
-            msg => Logger.LogWarning(msg));
+            Logger.LogInfo, Logger.LogWarning);
         openXrInputSource = nativeInputHost != null ? candidateSource : null;
-        if (nativeInputHost != null)
-        {
-            terminalPointerRayState = default(NativeInputPointerRayState);
-            ResolveControllerProfile("openxr", null);
-            AttachComfortController("openxr");
-            AttachWeaponMountController("openxr");
-            AttachHeightCalibrator("openxr");
-            AttachPointerRayRouter("openxr");
-        }
+        if (nativeInputHost != null) AttachInputControllers("openxr", null, true);
     }
 
     void TickOpenXrNativeInputHost()
@@ -104,8 +91,7 @@ public partial class Injector
             true,
             prerequisites,
             null,
-            msg => Logger.LogInfo(msg),
-            msg => Logger.LogWarning(msg));
+            Logger.LogInfo, Logger.LogWarning);
     }
 
     void ShutdownOpenXrDepthMotionHost(string reason)
@@ -133,37 +119,16 @@ public partial class Injector
             true,
             prerequisites,
             null,
-            msg => Logger.LogInfo(msg),
-            msg => Logger.LogWarning(msg));
+            Logger.LogInfo, Logger.LogWarning);
     }
 
     void InitializeOpenXrVrsPolicyWiring()
     {
-        if (openXrVrsPolicyWiring != null) return;
-        if (!SrpVrsPolicyWiring.IsEnvOptInEnabled()) return;
-        openXrVrsPolicyWiring = SrpVrsPolicyWiring.TryCreate(
-            true,
-            srpCoordinator,
-            openXrVrsHost,
-            "openxr",
-            msg => Logger.LogInfo(msg),
-            msg => Logger.LogWarning(msg));
-    }
-
-    void ShutdownOpenXrVrsPolicyWiring()
-    {
-        if (openXrVrsPolicyWiring == null) return;
-        openXrVrsPolicyWiring.Dispose();
-        openXrVrsPolicyWiring = null;
+        InitializeVrsPolicy(ref openXrVrsPolicyWiring, openXrVrsHost, "openxr");
     }
 
     void ShutdownOpenXrVrsHost(string reason)
     {
-        ShutdownOpenXrVrsPolicyWiring();
-        if (openXrVrsHost == null) return;
-        if (openXrVrsHost.TryShutdown(reason) || !openXrVrsHost.Draining)
-        {
-            openXrVrsHost = null;
-        }
+        ShutdownVrs(ref openXrVrsPolicyWiring, ref openXrVrsHost, reason);
     }
 }

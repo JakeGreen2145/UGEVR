@@ -51,7 +51,7 @@ internal static partial class Program
         return (child.ExitCode, await output);
     }
 
-    static async Task<string?> Inspect(string path, List<string>? details = null, Action<string>? recordBuild = null)
+    static async Task<string?> Inspect(string path, List<string>? details = null, Action<string, string>? recordBuild = null)
     {
         void Line(string text)
         {
@@ -98,7 +98,10 @@ internal static partial class Program
             throw new IOException(message);
         }
         if (recordBuild != null && report.GetProperty("selected_executable").TryGetProperty("sha256", out var build))
-            recordBuild(build.GetString() ?? "");
+        {
+            var product = report.GetProperty("loader").GetProperty("product");
+            recordBuild(build.GetString() ?? "", product.GetProperty("state").GetString() ?? "");
+        }
         var pe = report.GetProperty("selected_executable").GetProperty("pe");
         var machine = pe.GetProperty("machine").GetString();
         var unity = report.GetProperty("unity").GetProperty("interpretation").GetString();
@@ -469,7 +472,7 @@ internal static partial class Program
     internal sealed class LaunchPreflightRefusal(string message) : IOException(message);
     internal sealed class ControllerLaunchRefusal(string message) : IOException(message);
 
-    static async Task<int> Launch(string[] arguments, bool retry, Func<string, string, IReadOnlyList<string>, DesktopLaunchApproval?>? approvePrepared = null)
+    static async Task<int> Launch(string[] arguments, bool retry, ApproveDesktopLaunch? approveDesktop = null)
     {
         var options = new Options(arguments);
         if (options.Has("retry-run-id"))
@@ -487,8 +490,14 @@ internal static partial class Program
             ? ReviewProvider(options, Absolute("provider-exe"), exe, prepared) : null;
         int timeout = options.Integer("timeout-seconds", 30, 1, 300);
         string? fingerprint = null;
-        string build = "";
-        List<string>? details = approvePrepared == null ? null : new();
+        string build = "", loaderState = "";
+        DesktopDeployment? deployment = null;
+        if (approveDesktop != null)
+        {
+            if (retry) throw new InvalidOperationException("Desktop launch requires a fresh review.");
+            options.Allow("exe", "session-dir", "game-id", "storage-root", "wait-for-render");
+        }
+        List<string>? details = approveDesktop == null ? null : new();
         Identity? target = null;
         if (retry)
         {
@@ -510,7 +519,8 @@ internal static partial class Program
             if (options.Has("retry-session-dir"))
                 throw new ArgumentException("Use retry-launch to select a previous session.");
             preferences.Field("Executable", exe);
-            fingerprint = await Inspect(exe, details, hash => build = hash);
+            fingerprint = await Inspect(exe, details, approveDesktop == null ? null :
+                (hash, loader) => (build, loaderState) = (hash, loader));
             if (fingerprint == null)
             {
                 const string message = "Launch requires a complete Mono candidate inspection.";
@@ -524,7 +534,20 @@ internal static partial class Program
                 throw new InvalidOperationException("Adapter inputs changed. Review the selected player.");
         }
         preferences.Field("New session", next);
-        if (prepared) Console.WriteLine("Prepared player. No deployment requested.");
+        if (approveDesktop != null)
+        {
+            try { deployment = DesktopDeployment.Resolve(loaderState, AppContext.BaseDirectory); }
+            catch (IOException e) { throw new LaunchPreflightRefusal(e.Message); }
+            prepared = deployment == null;
+            arguments = [.. arguments, .. (deployment?.Arguments(exe) ?? ["--prepared", "true"])];
+            if (deployment != null)
+            {
+                details!.Add("Game folder: " + Path.GetDirectoryName(exe));
+                details.Add("Temporary payload: " + deployment.Payload);
+                details.Add("Deployment script: " + deployment.Script);
+            }
+        }
+        else if (prepared) Console.WriteLine("Prepared player. No deployment requested.");
         else
         {
             preferences.Field("Game root", Absolute("game-root"));
@@ -549,16 +572,14 @@ internal static partial class Program
                 ? $"LAUNCH VIA {Path.GetFileName(provider.Path)} {Path.GetFileName(exe)}"
                 : $"RETRY VIA {Path.GetFileName(provider.Path)} {target.Run}";
         }
-        if (approvePrepared != null && (!prepared || retry || provider != null))
-            throw new InvalidOperationException("Desktop launch requires a prepared player.");
         bool approved;
         DesktopLaunchApproval? desktopApproval = null;
-        if (approvePrepared == null)
+        if (approveDesktop == null)
         {
             Console.WriteLine($"Type {confirmation} to launch once. Enter cancels.");
             approved = Console.ReadLine() == confirmation;
         }
-        else approved = (desktopApproval = approvePrepared(exe, build, details!)) != null;
+        else approved = (desktopApproval = approveDesktop(exe, build, details!, deployment)) != null;
         if (!approved)
         {
             Console.WriteLine("Cancelled. No launch requested.");
@@ -602,12 +623,13 @@ internal static partial class Program
             result.GetValueOrDefault("retry_of_run_id") != target?.Run ||
             (target != null && result["run_id"] == target.Run) ||
             (target == null && result.GetValueOrDefault("adapter_inputs_sha256") != fingerprint) ||
-            (desktopApproval != null && result.GetValueOrDefault("launch_profile_sha256") != desktopApproval.ProfileDigest) ||
+            (desktopApproval != null && (result.GetValueOrDefault("launch_profile_sha256") != desktopApproval.ProfileDigest ||
+                result.GetValueOrDefault("prepared_mode") != (prepared ? "true" : "false"))) ||
             (desktopApproval?.FirewatchQuickSettings == true && result.GetValueOrDefault("requested_firewatch_quick_settings") != "true") ||
             (provider != null && (!provider.Matches(result) || (exit == 0 && !HasProviderOwnership(result)))))
             throw new IOException("Unconfirmed launch identity. Inspect the new session before another attempt.");
         Console.WriteLine("New launch result");
-        if (approvePrepared == null) ShowStatus(result);
+        if (approveDesktop == null) ShowStatus(result);
         if (exit == 4) Console.WriteLine("Readiness timed out. The new process may still be running. Check its session before retrying.");
         if (provider != null && exit == 4 &&
             HasProviderOwnership(result) && result.GetValueOrDefault("engine_ready") == "true")

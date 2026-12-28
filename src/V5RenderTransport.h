@@ -1,5 +1,5 @@
 #pragma once
-#include "../diagnostics/UnityV5OpenXR/StagedD3D12OpenXR.h"
+#include "StagedD3D12OpenXR.h"
 
 namespace ugevr::v5 {
 struct Prediction {

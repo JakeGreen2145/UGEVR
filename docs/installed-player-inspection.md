@@ -23,7 +23,7 @@ The inspector checks public types, calling convention, parameter types and retur
 
 For generated IL2CPP wrappers, see [offline capability inspection](il2cpp-admission.md). The same report can include matching generated C++ body and callback evidence from an original build.
 
-When GameAssembly, global metadata or a BepInEx IL2CPP host is present, `engine_adapter.il2_cpp` separates the native export pair, metadata file state and header version from diagnostic loader evidence. `launch_supported` stays false. The [controlled hosted probe](../diagnostics/Il2CppHosted/validation.md) targets only Unity 2019.4.31f1 Windows x64 HostedCamera.exe with BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7. Inspection compares eight binary SHA-256 values from that package. `missing_loader_files` lists absent files. `unverified_loader_files` includes changed, unreadable or uninspected files. Empty lists cannot confirm the full package, configuration, interop generation, opt-in or callback delivery.
+When GameAssembly, global metadata or a BepInEx IL2CPP host is present, `engine_adapter.il2_cpp` separates the native export pair, metadata file state and header version from diagnostic loader evidence. `launch_supported` stays false. Inspection compares eight binary SHA-256 values from BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7. `missing_loader_files` lists absent files. `unverified_loader_files` includes changed, unreadable or uninspected files. Empty lists cannot confirm the full package, configuration, interop generation, opt-in or callback delivery.
 
 | Refusal | Next action |
 | --- | --- |
@@ -67,9 +67,7 @@ evidence. The loader inventory is independent of this backend decision.
   assembly. This identity check does not authenticate arbitrary plugin code.
 * For IL2CPP, the intended product is the pinned BepInEx 6 Unity.IL2CPP
   diagnostic package. `diagnostic_pins_only` covers the eight selected
-  binaries. Only the [controlled hosted chart](../diagnostics/Il2CppHostedStereo/session.md)
-  has a separate whole-tree and payload validation route. A generic launch
-  still refuses before deployment, even with matching diagnostic pins.
+  binaries. Even matching pins leave generic launch disabled.
 * For `partial_or_unknown`, `mixed_or_foreign` or `incomplete`, preserve
   the existing files and inspect a clean copy. Review `missing` and
   `mismatched`. Explicit replacement options cannot bypass the product check.

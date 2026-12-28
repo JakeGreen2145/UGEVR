@@ -70,12 +70,13 @@ if ($LASTEXITCODE) { throw 'Cannot identify source commit.' }
 # Only committed inputs, with fresh intermediates even when the checkout has stale bin/obj.
 New-Item -ItemType Directory -Path $root,"$root\feed","$root\out" | Out-Null
 foreach ($id in $packages.Keys) { Copy-Item -LiteralPath "$PackageCache\$id\1.0.3\$id.1.0.3.nupkg" -Destination "$root\feed" }
-$sourcePaths = @("src","sdk","controller/UGEVR.Controller","vendor","tests/PoseSdk","tests/ContributorBuild")
+$sourcePaths = @("src","sdk","controller/UGEVR.Controller","vendor","scripts/Restore-VrSdk.ps1","tests/PoseSdk","tests/ContributorBuild")
 if ($IncludeFrontend) { $sourcePaths += "frontend/UGEVR.Frontend" }
 git -C $repo archive --format=zip "--output=$root\source.zip" $revision @sourcePaths
 if ($LASTEXITCODE) { throw 'Source export failed.' }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::ExtractToDirectory("$root\source.zip", "$root\work")
+& "$root\work\scripts\Restore-VrSdk.ps1" -FromVendor "$repo\vendor"
 [IO.Compression.ZipFile]::ExtractToDirectory($loader, "$root\work\vendor\BepInEx")
 '{"sdk":{"version":"10.0.300","rollForward":"disable"}}' | Set-Content "$root\global.json" -Encoding ASCII
 
