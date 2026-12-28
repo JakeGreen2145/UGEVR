@@ -56,7 +56,15 @@ foreach ($sourceFile in @(Get-ChildItem -LiteralPath $distribution -Recurse -Fil
 if (-not $receipt.files.Count) { throw 'Distribution contains no files.' }
 # An existing loader is reusable only when its configuration and core match the selected distribution.
 $loader = CheckedPath $root 'winhttp.dll'
-if (Test-Path -LiteralPath $loader) {
+# The native payload owns only the version proxy and private UGEVR binaries.
+# A mixed tree must never bypass the existing Mono loader checks.
+$nativePaths = @('version.dll','UGEVR/UgevrIl2CppPlayer.dll','UGEVR/UgevrIl2CppStereoRuntime.dll','UGEVR/openvr_api.dll')
+$native = $receipt.files.Count -eq $nativePaths.Count -and
+    !($receipt.files | Where-Object { $_.relative_path.Replace('\','/') -notin $nativePaths })
+if ($native -and ($receipt.files | Where-Object { $_.owned -and $null -ne $_.original_sha256 })) {
+    throw 'Native IL2CPP deployment will not replace existing files.'
+}
+if (!$native -and (Test-Path -LiteralPath $loader)) {
     foreach ($relative in @('winhttp.dll','doorstop_config.ini','BepInEx/core/BepInEx.dll')) {
         $source = CheckedPath $distribution $relative; $target = CheckedPath $root $relative
         if ((FileHash $source) -eq $null) { throw "Distribution cannot supply the existing loader component: $relative" }
