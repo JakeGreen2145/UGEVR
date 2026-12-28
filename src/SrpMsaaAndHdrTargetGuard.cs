@@ -2,7 +2,7 @@ using System;
 using System.Globalization;
 using System.Text;
 using UnityEngine;
-using UnityEngine.Rendering;
+using Status = Ugevr.SrpMsaaHdrStatus;
 
 namespace Ugevr
 {
@@ -174,35 +174,25 @@ namespace Ugevr
     {
         const int TypeCacheCapacity = 8;
 
-        static readonly Func<object> DefaultPipelineAssetProvider =
-            UnityPipelineAccess.GetPipeline ?? (() => null);
-
         readonly SrpMsaaAndHdrTargetGuardConfig config;
         readonly Func<object> getActivePipelineAsset;
         readonly SrpBindingCache<SrpTargetBinding> typeCache =
             new SrpBindingCache<SrpTargetBinding>(TypeCacheCapacity, SrpTargetBinding.Targets);
 
-        SrpMsaaHdrStatus lastStatus;
-        SrpMsaaHdrMismatchFlags lastFlags;
+        readonly SrpGuardStats<Status, SrpMsaaHdrMismatchFlags> stats =
+            new SrpGuardStats<Status, SrpMsaaHdrMismatchFlags>(Status.UnsupportedOrUnavailable, s => (int)s);
         RenderPipelineKind lastPipelineKind;
         int lastPipelineMsaaSamples;
         bool lastPipelineHdrEnabled;
 
-        long totalChecks;
-        long okCount;
-        long msaaMismatchCount;
-        long hdrMismatchCount;
-        long eyePairAsymmetryCount;
-        long unavailableCount;
-
         public SrpMsaaAndHdrTargetGuardConfig Config => config;
         public bool Enabled => config.Enabled;
-        internal long FailedChecks => totalChecks - okCount;
+        internal long FailedChecks => stats.Total - stats[Status.Ok];
 
         public static SrpMsaaAndHdrTargetGuard CreateForUnity(SrpMsaaAndHdrTargetGuardConfig config)
         {
             if (!config.Enabled) return null;
-            return new SrpMsaaAndHdrTargetGuard(config, DefaultPipelineAssetProvider);
+            return new SrpMsaaAndHdrTargetGuard(config);
         }
 
         public SrpMsaaAndHdrTargetGuard(
@@ -210,73 +200,50 @@ namespace Ugevr
             Func<object> getActivePipelineAsset = null)
         {
             this.config = config;
-            this.getActivePipelineAsset = getActivePipelineAsset ?? DefaultPipelineAssetProvider;
+            this.getActivePipelineAsset = getActivePipelineAsset ?? UnityPipelineAccess.GetPipeline;
         }
 
         public void ResetStats()
         {
-            lastStatus = config.Enabled ? SrpMsaaHdrStatus.Ok : SrpMsaaHdrStatus.Disabled;
-            lastFlags = SrpMsaaHdrMismatchFlags.None;
-            lastPipelineKind = RenderPipelineKind.BuiltIn;
+            stats.Reset(Enabled ? Status.Ok : Status.Disabled);
+            lastPipelineKind = default;
             lastPipelineMsaaSamples = 0;
             lastPipelineHdrEnabled = false;
-            totalChecks = 0;
-            okCount = 0;
-            msaaMismatchCount = 0;
-            hdrMismatchCount = 0;
-            eyePairAsymmetryCount = 0;
-            unavailableCount = 0;
             typeCache.Misses = 0;
         }
 
         public SrpMsaaAndHdrDiagnostics ReadDiagnostics()
         {
-            return new SrpMsaaAndHdrDiagnostics(
-                config.Enabled,
-                config.Enabled ? lastStatus : SrpMsaaHdrStatus.Disabled,
-                lastFlags,
-                lastPipelineKind,
-                lastPipelineMsaaSamples,
-                lastPipelineHdrEnabled,
-                totalChecks,
-                okCount,
-                msaaMismatchCount,
-                hdrMismatchCount,
-                eyePairAsymmetryCount,
-                unavailableCount,
-                typeCache.Misses);
+            return new SrpMsaaAndHdrDiagnostics(Enabled, stats.LastStatus, stats.LastFlags,
+                lastPipelineKind, lastPipelineMsaaSamples, lastPipelineHdrEnabled, stats.Total,
+                stats[Status.Ok], stats[Status.MsaaSampleCountMismatch],
+                stats[Status.HdrFormatMismatch], stats[Status.EyePairAsymmetry],
+                stats[Status.UnsupportedOrUnavailable], typeCache.Misses);
         }
 
         // Validates Left/Right stereo RenderTextures against the active SRP RenderPipelineAsset.
         // Never calls GetNativeTexturePtr(), never retains Unity object references, and allocates 0 B
         // in steady state once the pipeline asset's Type is cached.
         public SrpMsaaAndHdrCheckResult CheckTargets(RenderTexture leftEye, RenderTexture rightEye) =>
-            Enabled ? CheckTargets(leftEye, rightEye, ReadPipeline()) : default;
-
-        object ReadPipeline()
-        {
-            try { return getActivePipelineAsset(); }
-            catch { return null; }
-        }
+            Enabled ? CheckTargets(leftEye, rightEye, UnityPipelineAccess.Read(getActivePipelineAsset)) : default;
 
         public SrpMsaaAndHdrCheckResult CheckTargets(RenderTexture leftEye, RenderTexture rightEye, object pipelineAsset) =>
             Enabled ? CheckTargets(SrpEyeTargetParityValidator.Describe(leftEye),
                 SrpEyeTargetParityValidator.Describe(rightEye), pipelineAsset) : default;
 
         internal SrpMsaaAndHdrCheckResult CheckTargets(in SrpEyeTargetParityResult pair) =>
-            Enabled ? CheckTargets(pair.Left, pair.Right, ReadPipeline()) : default;
+            Enabled ? CheckTargets(pair.Left, pair.Right, UnityPipelineAccess.Read(getActivePipelineAsset)) : default;
 
         SrpMsaaAndHdrCheckResult CheckTargets(
             in SrpEyeTargetDescriptor left, in SrpEyeTargetDescriptor right, object pipelineAsset)
         {
-            ++totalChecks;
             if (!left.IsCreated || !right.IsCreated)
-                return RecordResult(SrpMsaaHdrStatus.UnsupportedOrUnavailable,
+                return RecordResult(Status.UnsupportedOrUnavailable,
                     SrpMsaaHdrMismatchFlags.NullOrUncreatedTarget, RenderPipelineKind.BuiltIn,
                     0, false, default, default);
 
             if (pipelineAsset == null)
-                return RecordResult(SrpMsaaHdrStatus.UnsupportedOrUnavailable,
+                return RecordResult(Status.UnsupportedOrUnavailable,
                     SrpMsaaHdrMismatchFlags.PipelineAssetUnavailable, RenderPipelineKind.BuiltIn,
                     0, false, left, right);
 
@@ -284,7 +251,7 @@ namespace Ugevr
 
             if (!binding.TryRead(pipelineAsset, out var settings) || !binding.TryGetHdr(settings.Hdr, out bool pipeHdr))
                 return RecordResult(
-                    SrpMsaaHdrStatus.UnsupportedOrUnavailable,
+                    Status.UnsupportedOrUnavailable,
                     SrpMsaaHdrMismatchFlags.PipelineAssetUnavailable,
                     binding.Kind,
                     0, false, left, right);
@@ -310,10 +277,10 @@ namespace Ugevr
 
             const SrpMsaaHdrMismatchFlags asymmetric = SrpMsaaHdrMismatchFlags.DimensionAsymmetry |
                 SrpMsaaHdrMismatchFlags.MsaaAsymmetry | SrpMsaaHdrMismatchFlags.FormatAsymmetry;
-            var status = (flags & asymmetric) != 0 ? SrpMsaaHdrStatus.EyePairAsymmetry :
-                (flags & SrpMsaaHdrMismatchFlags.MsaaSampleCountMismatch) != 0 ? SrpMsaaHdrStatus.MsaaSampleCountMismatch :
-                (flags & SrpMsaaHdrMismatchFlags.HdrFormatMismatch) != 0 ? SrpMsaaHdrStatus.HdrFormatMismatch :
-                SrpMsaaHdrStatus.Ok;
+            var status = (flags & asymmetric) != 0 ? Status.EyePairAsymmetry :
+                (flags & SrpMsaaHdrMismatchFlags.MsaaSampleCountMismatch) != 0 ? Status.MsaaSampleCountMismatch :
+                (flags & SrpMsaaHdrMismatchFlags.HdrFormatMismatch) != 0 ? Status.HdrFormatMismatch :
+                Status.Ok;
             return RecordResult(status, flags, binding.Kind, pipeMsaa, pipeHdr, left, right);
         }
 
@@ -326,30 +293,10 @@ namespace Ugevr
             in SrpEyeTargetDescriptor left,
             in SrpEyeTargetDescriptor right)
         {
-            lastStatus = status;
-            lastFlags = flags;
+            stats.Record(status, flags);
             lastPipelineKind = kind;
             lastPipelineMsaaSamples = pipeMsaa;
             lastPipelineHdrEnabled = pipeHdr;
-
-            switch (status)
-            {
-                case SrpMsaaHdrStatus.Ok:
-                    ++okCount;
-                    break;
-                case SrpMsaaHdrStatus.MsaaSampleCountMismatch:
-                    ++msaaMismatchCount;
-                    break;
-                case SrpMsaaHdrStatus.HdrFormatMismatch:
-                    ++hdrMismatchCount;
-                    break;
-                case SrpMsaaHdrStatus.EyePairAsymmetry:
-                    ++eyePairAsymmetryCount;
-                    break;
-                case SrpMsaaHdrStatus.UnsupportedOrUnavailable:
-                    ++unavailableCount;
-                    break;
-            }
 
             return new SrpMsaaAndHdrCheckResult(
                 status, flags, kind, pipeMsaa, pipeHdr,

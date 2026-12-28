@@ -64,7 +64,6 @@ namespace Ugevr
     {
         const string UrpAssetTypeName =
             "UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset, Unity.RenderPipelines.Universal.Runtime";
-        const float RenderScaleEpsilon = 0.001f;
         static readonly Func<object> DefaultPipelineAssetProvider = UnityPipelineAccess.GetPipeline ?? (() => null);
 
         public struct Scope : IDisposable
@@ -197,56 +196,34 @@ namespace Ugevr
                 lifetime.Failures);
         }
 
+        // Observe the URP scale without mutating the shared asset. Cache the
+        // subtype test for custom assets that derive from the URP asset type.
+        float ReadScale()
+        {
+            if (!IsRenderScaleBindingValid) return 1f;
+            var asset = UnityPipelineAccess.Read(getActivePipelineAsset);
+            if (asset == null) return 1f;
+            try
+            {
+                var type = asset.GetType();
+                if (!ReferenceEquals(type, lastCheckedAssetType))
+                {
+                    lastCheckedAssetIsUrp = ReferenceEquals(type, urpAssetType) || urpAssetType.IsInstanceOfType(asset);
+                    lastCheckedAssetType = type;
+                }
+                return lastCheckedAssetIsUrp ? getUrpRenderScale(asset) : 1f;
+            }
+            catch { return 1f; }
+        }
+
         public Scope BeginScope(object camera)
         {
             if (lifetime.Busy || !IsCameraBindingValid || SrpGuardBindings.IsNullOrDestroyed(camera))
                 return default(Scope);
 
-            // Read-only URP renderScale inspection (never mutates shared RenderPipelineAsset).
-            float observedScale = 1.0f;
-            bool scaleMismatch = false;
-            if (IsRenderScaleBindingValid)
-            {
-                try
-                {
-                    object asset = getActivePipelineAsset();
-                    if (asset != null)
-                    {
-                        Type assetType = asset.GetType();
-                        bool isUrpAsset;
-                        if (ReferenceEquals(assetType, urpAssetType))
-                        {
-                            isUrpAsset = true;
-                        }
-                        else if (ReferenceEquals(assetType, lastCheckedAssetType))
-                        {
-                            isUrpAsset = lastCheckedAssetIsUrp;
-                        }
-                        else
-                        {
-                            isUrpAsset = urpAssetType.IsInstanceOfType(asset);
-                            lastCheckedAssetType = assetType;
-                            lastCheckedAssetIsUrp = isUrpAsset;
-                        }
-
-                        if (isUrpAsset)
-                        {
-                            observedScale = getUrpRenderScale(asset);
-                            if (float.IsNaN(observedScale) || float.IsInfinity(observedScale) ||
-                                Math.Abs(observedScale - 1.0f) > RenderScaleEpsilon)
-                            {
-                                scaleMismatch = true;
-                                ++renderScaleMismatchCount;
-                            }
-                        }
-                    }
-                }
-                catch
-                {
-                    observedScale = 1.0f;
-                    scaleMismatch = false;
-                }
-            }
+            float observedScale = ReadScale();
+            bool scaleMismatch = !SrpRenderScale.IsUnit(observedScale);
+            if (scaleMismatch) ++renderScaleMismatchCount;
             lastObservedRenderScale = observedScale;
             lastRenderScaleMismatch = scaleMismatch;
 

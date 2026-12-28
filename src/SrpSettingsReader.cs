@@ -76,6 +76,12 @@ namespace Ugevr
         }
     }
 
+    internal static class SrpRenderScale
+    {
+        internal static bool Valid(float value) => value > 0f && value <= float.MaxValue;
+        internal static bool IsUnit(float value) => Math.Abs(value - 1f) <= 0.001f;
+    }
+
     internal struct SrpTargetSettings
     {
         public int Msaa, Hdr, Cascades, Xr;
@@ -97,7 +103,7 @@ namespace Ugevr
         static SrpTargetBinding Bind(Type type, bool capabilities)
         {
             var binding = new SrpTargetBinding {
-                Kind = SrpPipelineClassifier.ClassifyTypeName(type.FullName, type.Assembly.GetName().Name)
+                Kind = SrpPipelineClassifier.ClassifyType(type)
             };
             if (type.IsValueType) return binding;
 

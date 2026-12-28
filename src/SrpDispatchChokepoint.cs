@@ -96,10 +96,11 @@ namespace Ugevr
         public static RenderPipelineKind ClassifyAsset(object pipelineAsset)
         {
             if (pipelineAsset == null) return RenderPipelineKind.BuiltIn;
-            var type = pipelineAsset.GetType();
-            var asmName = type.Assembly != null ? type.Assembly.GetName().Name : null;
-            return ClassifyTypeName(type.FullName, asmName);
+            return ClassifyType(pipelineAsset.GetType());
         }
+
+        internal static RenderPipelineKind ClassifyType(Type type) =>
+            ClassifyTypeName(type.FullName, type.Assembly.GetName().Name);
 
         public static RenderPipelineKind ClassifyTypeName(string fullTypeName, string assemblyName)
         {

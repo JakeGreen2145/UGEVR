@@ -2,8 +2,8 @@ using System;
 using System.Globalization;
 using System.Text;
 using UnityEngine;
-using UnityEngine.Rendering;
 using static Ugevr.SrpGuardBindings;
+using Status = Ugevr.SrpRenderScaleStatus;
 
 namespace Ugevr
 {
@@ -52,10 +52,8 @@ namespace Ugevr
             bool requireFullFrameViewport = true)
         {
             Enabled = enabled;
-            bool validBounds =
-                !float.IsNaN(minRenderScale) && !float.IsInfinity(minRenderScale) &&
-                !float.IsNaN(maxRenderScale) && !float.IsInfinity(maxRenderScale) &&
-                minRenderScale > 0f && maxRenderScale >= minRenderScale;
+            bool validBounds = SrpRenderScale.Valid(minRenderScale) && SrpRenderScale.Valid(maxRenderScale) &&
+                maxRenderScale >= minRenderScale;
             MinRenderScale = validBounds ? minRenderScale : DefaultMinRenderScale;
             MaxRenderScale = validBounds ? maxRenderScale : DefaultMaxRenderScale;
             RequireFullFrameViewport = requireFullFrameViewport;
@@ -197,13 +195,6 @@ namespace Ugevr
         const int TypeCacheCapacity = 8;
         const float ViewportEpsilon = 1e-4f;
 
-        enum PipelineScaleMode
-        {
-            Unsupported = 0,
-            DirectRenderScale = 1,
-            HdrpDynamicResolution = 2
-        }
-
         struct ScaleSettings
         {
             public float Primary, Secondary;
@@ -213,39 +204,29 @@ namespace Ugevr
         struct PipelineTypeBinding
         {
             public RenderPipelineKind Kind;
-            public PipelineScaleMode Mode;
+            public bool DynamicRange;
             public SrpSettingsReader<ScaleSettings>.Read ReadScale;
         }
-
-        static readonly Func<object> DefaultPipelineAssetProvider =
-            UnityPipelineAccess.GetPipeline ?? (() => null);
 
         readonly SrpRenderScaleGuardConfig config;
         readonly Func<object> getActivePipelineAsset;
         readonly SrpBindingCache<PipelineTypeBinding> typeCache =
             new SrpBindingCache<PipelineTypeBinding>(TypeCacheCapacity, BuildBinding);
 
-        SrpRenderScaleStatus lastStatus;
-        SrpRenderScaleFlags lastFlags;
+        readonly SrpGuardStats<Status, SrpRenderScaleFlags> stats =
+            new SrpGuardStats<Status, SrpRenderScaleFlags>(Status.UnsupportedOrUnavailable, s => (int)s);
         RenderPipelineKind lastPipelineKind;
         float lastRenderScale;
-        long totalChecks;
-        long okCount;
-        long renderScaleOutOfRangeCount;
-        long eyeDimensionMismatchCount;
-        long viewportMismatchCount;
-        long invalidCameraCount;
-        long unavailableCount;
 
         public SrpRenderScaleGuardConfig Config => config;
         public bool Enabled => config.Enabled;
-        internal long FailedChecks => totalChecks - okCount;
-        internal long TotalChecks => totalChecks;
+        internal long FailedChecks => stats.Total - stats[Status.Ok];
+        internal long TotalChecks => stats.Total;
 
         public static SrpRenderScaleAndViewportGuard CreateForUnity(SrpRenderScaleGuardConfig config)
         {
             if (!config.Enabled) return null;
-            return new SrpRenderScaleAndViewportGuard(config, DefaultPipelineAssetProvider);
+            return new SrpRenderScaleAndViewportGuard(config);
         }
 
         public SrpRenderScaleAndViewportGuard(
@@ -253,42 +234,25 @@ namespace Ugevr
             Func<object> getActivePipelineAsset = null)
         {
             this.config = config;
-            this.getActivePipelineAsset = getActivePipelineAsset ?? DefaultPipelineAssetProvider;
-            lastStatus = config.Enabled ? SrpRenderScaleStatus.Ok : SrpRenderScaleStatus.Disabled;
-            lastRenderScale = 1.0f;
+            this.getActivePipelineAsset = getActivePipelineAsset ?? UnityPipelineAccess.GetPipeline;
+            ResetStats();
         }
 
         public void ResetStats()
         {
-            lastStatus = config.Enabled ? SrpRenderScaleStatus.Ok : SrpRenderScaleStatus.Disabled;
-            lastFlags = SrpRenderScaleFlags.None;
-            lastPipelineKind = RenderPipelineKind.BuiltIn;
-            lastRenderScale = 1.0f;
-            totalChecks = 0;
-            okCount = 0;
-            renderScaleOutOfRangeCount = 0;
-            eyeDimensionMismatchCount = 0;
-            viewportMismatchCount = 0;
-            invalidCameraCount = 0;
-            unavailableCount = 0;
+            stats.Reset(Enabled ? Status.Ok : Status.Disabled);
+            lastPipelineKind = default;
+            lastRenderScale = 1f;
             typeCache.Misses = 0;
         }
 
         public SrpRenderScaleDiagnostics ReadDiagnostics()
         {
-            return new SrpRenderScaleDiagnostics(
-                config.Enabled,
-                lastStatus,
-                lastFlags,
-                lastPipelineKind,
-                lastRenderScale,
-                totalChecks,
-                okCount,
-                renderScaleOutOfRangeCount,
-                eyeDimensionMismatchCount,
-                viewportMismatchCount,
-                invalidCameraCount,
-                unavailableCount,
+            return new SrpRenderScaleDiagnostics(Enabled, stats.LastStatus, stats.LastFlags,
+                lastPipelineKind, lastRenderScale, stats.Total,
+                stats[Status.Ok], stats[Status.RenderScaleOutOfRange],
+                stats[Status.EyeDimensionMismatch], stats[Status.ViewportMismatch],
+                stats[Status.InvalidCameraOrDimensions], stats[Status.UnsupportedOrUnavailable],
                 typeCache.Misses);
         }
 
@@ -318,196 +282,93 @@ namespace Ugevr
 
         internal SrpRenderScaleCheckResult Validate(Viewport left, Viewport right)
         {
-            if (!config.Enabled)
-            {
-                return new SrpRenderScaleCheckResult(
-                    SrpRenderScaleStatus.Disabled,
-                    SrpRenderScaleFlags.None,
-                    RenderPipelineKind.BuiltIn,
-                    1.0f,
-                    false,
-                    0,
-                    0,
-                    0,
-                    0,
-                    default(Rect),
-                    default(Rect));
-            }
+            if (!Enabled)
+                return new SrpRenderScaleCheckResult(Status.Disabled, default, default, 1f, false,
+                    0, 0, 0, 0, default, default);
 
-            ++totalChecks;
-
-            SrpRenderScaleFlags flags = SrpRenderScaleFlags.None;
-            int leftWidth = left.Width, leftHeight = left.Height;
-            int rightWidth = right.Width, rightHeight = right.Height;
-            Rect leftRect = left.Rect, rightRect = right.Rect;
-            if (!left.Present || !right.Present)
-            {
-                flags |= SrpRenderScaleFlags.NullOrDestroyedCamera;
-            }
-            else
-            {
-                if (leftWidth <= 0 || leftHeight <= 0 || rightWidth <= 0 || rightHeight <= 0)
-                    flags |= SrpRenderScaleFlags.InvalidEyeDimensions;
-                else if (leftWidth != rightWidth || leftHeight != rightHeight)
-                    flags |= SrpRenderScaleFlags.EyeDimensionMismatch;
-
-                bool leftRectValid = IsValidNormalizedRect(ref leftRect);
-                bool rightRectValid = IsValidNormalizedRect(ref rightRect);
-                if (!leftRectValid || !rightRectValid)
-                {
-                    flags |= SrpRenderScaleFlags.InvalidViewportRect;
-                }
-                else
-                {
-                    if (!RectsMatch(ref leftRect, ref rightRect))
-                        flags |= SrpRenderScaleFlags.AsymmetricViewportRect;
-                    if (config.RequireFullFrameViewport && (!IsFullFrameRect(ref leftRect) || !IsFullFrameRect(ref rightRect)))
-                        flags |= SrpRenderScaleFlags.NonFullFrameViewport;
-                }
-            }
-
-            object asset = null;
-            try
-            {
-                asset = getActivePipelineAsset();
-            }
-            catch
-            {
-                flags |= SrpRenderScaleFlags.PipelinePropertiesMissing;
-            }
-
-            RenderPipelineKind kind = RenderPipelineKind.BuiltIn;
-            float effectiveRenderScale = 1.0f;
-            bool hdrpDynResEnabled = false;
-
-            if ((flags & SrpRenderScaleFlags.PipelinePropertiesMissing) == 0 && asset != null)
-            {
-                ref PipelineTypeBinding binding = ref typeCache.Get(asset.GetType());
-                kind = binding.Kind;
-
-                if (binding.Mode == PipelineScaleMode.Unsupported || binding.ReadScale == null)
-                {
-                    flags |= SrpRenderScaleFlags.PipelinePropertiesMissing;
-                }
-                else
-                {
-                    var settings = new ScaleSettings { Primary = 1f, Secondary = 1f, Enabled = false };
-                    bool readOk;
-                    try { readOk = binding.ReadScale(asset, ref settings); }
-                    catch { readOk = false; }
-                    float primaryScale = settings.Primary;
-
-                    if (!readOk)
-                    {
-                        flags |= SrpRenderScaleFlags.PipelinePropertiesMissing;
-                    }
-                    else if (binding.Mode == PipelineScaleMode.DirectRenderScale)
-                    {
-                        effectiveRenderScale = primaryScale;
-                        if (float.IsNaN(primaryScale) || float.IsInfinity(primaryScale) || primaryScale <= 0f)
-                            flags |= SrpRenderScaleFlags.InvalidRenderScale;
-                        else if (primaryScale < config.MinRenderScale || primaryScale > config.MaxRenderScale)
-                            flags |= SrpRenderScaleFlags.RenderScaleOutOfBounds;
-                    }
-                    else if (binding.Mode == PipelineScaleMode.HdrpDynamicResolution)
-                    {
-                        hdrpDynResEnabled = settings.Enabled;
-                        if (hdrpDynResEnabled)
-                        {
-                            flags |= SrpRenderScaleFlags.HdrpDynamicResolutionEnabled;
-                            float minPct = primaryScale;
-                            float maxPct = settings.Secondary;
-                            if (float.IsNaN(minPct) || float.IsInfinity(minPct) ||
-                                float.IsNaN(maxPct) || float.IsInfinity(maxPct) ||
-                                minPct <= 0f || maxPct <= 0f || minPct > maxPct)
-                            {
-                                effectiveRenderScale = float.IsNaN(minPct) || float.IsInfinity(minPct)
-                                    ? minPct
-                                    : (minPct * 0.01f);
-                                flags |= SrpRenderScaleFlags.InvalidRenderScale;
-                            }
-                            else
-                            {
-                                float minScale = minPct * 0.01f;
-                                float maxScale = maxPct * 0.01f;
-                                effectiveRenderScale = minScale;
-                                if (minScale < config.MinRenderScale || minScale > config.MaxRenderScale ||
-                                    maxScale < config.MinRenderScale || maxScale > config.MaxRenderScale)
-                                {
-                                    flags |= SrpRenderScaleFlags.RenderScaleOutOfBounds;
-                                }
-                            }
-                        }
-                        else
-                        {
-                            effectiveRenderScale = 1.0f;
-                            if (effectiveRenderScale < config.MinRenderScale || effectiveRenderScale > config.MaxRenderScale)
-                                flags |= SrpRenderScaleFlags.RenderScaleOutOfBounds;
-                        }
-                    }
-                }
-            }
-            else if ((flags & SrpRenderScaleFlags.PipelinePropertiesMissing) == 0 && asset == null)
-            {
-                effectiveRenderScale = 1.0f;
-                if (effectiveRenderScale < config.MinRenderScale || effectiveRenderScale > config.MaxRenderScale)
-                    flags |= SrpRenderScaleFlags.RenderScaleOutOfBounds;
-            }
-
-            SrpRenderScaleStatus status;
-            if ((flags & SrpRenderScaleFlags.PipelinePropertiesMissing) != 0)
-            {
-                status = SrpRenderScaleStatus.UnsupportedOrUnavailable;
-                ++unavailableCount;
-            }
-            else if ((flags & (SrpRenderScaleFlags.NullOrDestroyedCamera | SrpRenderScaleFlags.InvalidEyeDimensions)) != 0)
-            {
-                status = SrpRenderScaleStatus.InvalidCameraOrDimensions;
-                ++invalidCameraCount;
-            }
-            else if ((flags & SrpRenderScaleFlags.EyeDimensionMismatch) != 0)
-            {
-                status = SrpRenderScaleStatus.EyeDimensionMismatch;
-                ++eyeDimensionMismatchCount;
-            }
-            else if ((flags & (SrpRenderScaleFlags.InvalidViewportRect |
-                               SrpRenderScaleFlags.AsymmetricViewportRect |
-                               SrpRenderScaleFlags.NonFullFrameViewport)) != 0)
-            {
-                status = SrpRenderScaleStatus.ViewportMismatch;
-                ++viewportMismatchCount;
-            }
-            else if ((flags & (SrpRenderScaleFlags.InvalidRenderScale | SrpRenderScaleFlags.RenderScaleOutOfBounds)) != 0)
-            {
-                status = SrpRenderScaleStatus.RenderScaleOutOfRange;
-                ++renderScaleOutOfRangeCount;
-            }
-            else
-            {
-                status = SrpRenderScaleStatus.Ok;
-                ++okCount;
-            }
-
-            lastStatus = status;
-            lastFlags = flags;
+            var flags = CheckViewports(left, right);
+            flags |= CheckScale(out var kind, out var scale, out var dynamicResolution);
+            var status = Classify(flags);
+            stats.Record(status, flags);
             lastPipelineKind = kind;
-            lastRenderScale = effectiveRenderScale;
-
-            return new SrpRenderScaleCheckResult(
-                status,
-                flags,
-                kind,
-                effectiveRenderScale,
-                hdrpDynResEnabled,
-                leftWidth,
-                leftHeight,
-                rightWidth,
-                rightHeight,
-                leftRect,
-                rightRect);
+            lastRenderScale = scale;
+            return new SrpRenderScaleCheckResult(status, flags, kind, scale, dynamicResolution,
+                left.Width, left.Height, right.Width, right.Height, left.Rect, right.Rect);
         }
 
-        static bool IsValidNormalizedRect(ref Rect r)
+        SrpRenderScaleFlags CheckViewports(in Viewport left, in Viewport right)
+        {
+            if (!left.Present || !right.Present) return SrpRenderScaleFlags.NullOrDestroyedCamera;
+
+            var flags = SrpRenderScaleFlags.None;
+            if (left.Width <= 0 || left.Height <= 0 || right.Width <= 0 || right.Height <= 0)
+                flags |= SrpRenderScaleFlags.InvalidEyeDimensions;
+            else if (left.Width != right.Width || left.Height != right.Height)
+                flags |= SrpRenderScaleFlags.EyeDimensionMismatch;
+
+            if (!IsValidNormalizedRect(left.Rect) || !IsValidNormalizedRect(right.Rect))
+                return flags | SrpRenderScaleFlags.InvalidViewportRect;
+            if (!RectsMatch(left.Rect, right.Rect))
+                flags |= SrpRenderScaleFlags.AsymmetricViewportRect;
+            if (config.RequireFullFrameViewport && (!IsFullFrameRect(left.Rect) || !IsFullFrameRect(right.Rect)))
+                flags |= SrpRenderScaleFlags.NonFullFrameViewport;
+            return flags;
+        }
+
+        SrpRenderScaleFlags CheckScale(out RenderPipelineKind kind, out float scale, out bool dynamicResolution)
+        {
+            kind = RenderPipelineKind.BuiltIn;
+            scale = 1f;
+            dynamicResolution = false;
+            if (!UnityPipelineAccess.TryRead(getActivePipelineAsset, out var asset))
+                return SrpRenderScaleFlags.PipelinePropertiesMissing;
+            if (asset == null) return CheckBounds(1f, 1f);
+
+            ref var binding = ref typeCache.Get(asset.GetType());
+            kind = binding.Kind;
+            var settings = new ScaleSettings { Primary = 1f, Secondary = 1f, Enabled = false };
+            try
+            {
+                if (binding.ReadScale == null || !binding.ReadScale(asset, ref settings))
+                    return SrpRenderScaleFlags.PipelinePropertiesMissing;
+            }
+            catch { return SrpRenderScaleFlags.PipelinePropertiesMissing; }
+
+            if (!binding.DynamicRange)
+            {
+                scale = settings.Primary;
+                return SrpRenderScale.Valid(scale) ? CheckBounds(scale, scale) : SrpRenderScaleFlags.InvalidRenderScale;
+            }
+
+            if (!settings.Enabled) return CheckBounds(1f, 1f);
+            dynamicResolution = true;
+            scale = settings.Primary * 0.01f;
+            bool valid = SrpRenderScale.Valid(settings.Primary) && SrpRenderScale.Valid(settings.Secondary) &&
+                settings.Primary <= settings.Secondary;
+            return SrpRenderScaleFlags.HdrpDynamicResolutionEnabled |
+                (valid ? CheckBounds(scale, settings.Secondary * 0.01f) : SrpRenderScaleFlags.InvalidRenderScale);
+        }
+
+        SrpRenderScaleFlags CheckBounds(float min, float max) =>
+            min < config.MinRenderScale || max > config.MaxRenderScale
+                ? SrpRenderScaleFlags.RenderScaleOutOfBounds : SrpRenderScaleFlags.None;
+
+        static Status Classify(SrpRenderScaleFlags flags)
+        {
+            const SrpRenderScaleFlags camera = SrpRenderScaleFlags.NullOrDestroyedCamera | SrpRenderScaleFlags.InvalidEyeDimensions;
+            const SrpRenderScaleFlags viewport = SrpRenderScaleFlags.InvalidViewportRect |
+                SrpRenderScaleFlags.AsymmetricViewportRect | SrpRenderScaleFlags.NonFullFrameViewport;
+            const SrpRenderScaleFlags scale = SrpRenderScaleFlags.InvalidRenderScale | SrpRenderScaleFlags.RenderScaleOutOfBounds;
+
+            if ((flags & SrpRenderScaleFlags.PipelinePropertiesMissing) != 0) return Status.UnsupportedOrUnavailable;
+            if ((flags & camera) != 0) return Status.InvalidCameraOrDimensions;
+            if ((flags & SrpRenderScaleFlags.EyeDimensionMismatch) != 0) return Status.EyeDimensionMismatch;
+            if ((flags & viewport) != 0) return Status.ViewportMismatch;
+            if ((flags & scale) != 0) return Status.RenderScaleOutOfRange;
+            return Status.Ok;
+        }
+
+        static bool IsValidNormalizedRect(in Rect r)
         {
             if (float.IsNaN(r.x) || float.IsInfinity(r.x) ||
                 float.IsNaN(r.y) || float.IsInfinity(r.y) ||
@@ -526,7 +387,7 @@ namespace Ugevr
             return true;
         }
 
-        static bool IsFullFrameRect(ref Rect r)
+        static bool IsFullFrameRect(in Rect r)
         {
             return Math.Abs(r.x) <= ViewportEpsilon &&
                    Math.Abs(r.y) <= ViewportEpsilon &&
@@ -534,7 +395,7 @@ namespace Ugevr
                    Math.Abs(r.height - 1f) <= ViewportEpsilon;
         }
 
-        static bool RectsMatch(ref Rect a, ref Rect b)
+        static bool RectsMatch(in Rect a, in Rect b)
         {
             return Math.Abs(a.x - b.x) <= ViewportEpsilon &&
                    Math.Abs(a.y - b.y) <= ViewportEpsilon &&
@@ -544,7 +405,7 @@ namespace Ugevr
 
         static PipelineTypeBinding BuildBinding(Type assetType)
         {
-            var binding = new PipelineTypeBinding { Kind = ClassifyPipelineKind(assetType) };
+            var binding = new PipelineTypeBinding { Kind = SrpPipelineClassifier.ClassifyType(assetType) };
             // Prefer an explicit scale (asset before platform settings). For HDRP
             // fall back to the platform's dynamic range before the asset's range.
             var platform = ResolveMember(assetType, "currentPlatformRenderPipelineSettings");
@@ -565,7 +426,6 @@ namespace Ugevr
                 var reader = new SrpSettingsReader<ScaleSettings>(type, platform);
                 reader.Copy(scale, nameof(ScaleSettings.Primary));
                 binding.ReadScale = reader.Finish();
-                binding.Mode = PipelineScaleMode.DirectRenderScale;
                 return true;
             }
             catch { return false; }
@@ -586,24 +446,10 @@ namespace Ugevr
                 reader.Copy(max, nameof(ScaleSettings.Secondary));
                 reader.Copy(enabled, nameof(ScaleSettings.Enabled));
                 binding.ReadScale = reader.Finish();
-                binding.Mode = PipelineScaleMode.HdrpDynamicResolution;
+                binding.DynamicRange = true;
                 return true;
             }
             catch { return false; }
-        }
-
-        static RenderPipelineKind ClassifyPipelineKind(Type assetType)
-        {
-            string fullName = assetType.FullName ?? assetType.Name ?? string.Empty;
-            if (fullName.IndexOf("Universal", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                fullName.IndexOf("URP", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                fullName.IndexOf("Lightweight", StringComparison.OrdinalIgnoreCase) >= 0)
-                return RenderPipelineKind.Universal;
-            if (fullName.IndexOf("HighDefinition", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                fullName.IndexOf("HDRP", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                fullName.IndexOf("HDRenderPipeline", StringComparison.OrdinalIgnoreCase) >= 0)
-                return RenderPipelineKind.HighDefinition;
-            return RenderPipelineKind.CustomSrp;
         }
     }
 }
