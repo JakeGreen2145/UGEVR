@@ -74,10 +74,18 @@ namespace Ugevr
         internal bool Execute<T>(ref T pass, RenderTexture left, RenderTexture right)
             where T : struct, IStereoEyePass
         {
-            return left && right && left != right && left.IsCreated() && right.IsCreated() &&
-                pass.Draw(0, left, this) && pass.Current && right && right.IsCreated() &&
-                pass.Draw(1, right, this) && pass.Current &&
-                left && right && left.IsCreated() && right.IsCreated();
+            if (left == right || !Ready(left, right)) return false;
+            for (int index = 0; index < 2; ++index)
+            {
+                if (!pass.Draw(index, index == 0 ? left : right, this)) return false;
+                if (!pass.Current || !Ready(left, right)) return false;
+            }
+            return true;
+        }
+
+        static bool Ready(RenderTexture left, RenderTexture right)
+        {
+            return left && right && left.IsCreated() && right.IsCreated();
         }
 
         internal SrpCoordinatorRuntimeHost.EyeLease BeginEye(int index, Camera camera, bool preparedCamera = false)

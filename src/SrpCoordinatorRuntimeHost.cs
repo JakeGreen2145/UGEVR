@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using UnityEngine;
 
 namespace Ugevr
@@ -355,11 +354,7 @@ namespace Ugevr
 
         readonly SrpCoordinatorConfig config;
         readonly SrpStereoPipelineCoordinator coordinator;
-        readonly PostFxNeutralizer postFx;
-        readonly SrpVolumePostFxScanner volumeScanner;
-        readonly SrpRendererFeatureScanner rendererFeatureScanner;
-        readonly SrpHdrpFrameSettingsScanner hdrpFrameSettingsScanner;
-        readonly SrpLegacyPostProcessScanner legacyPostProcessScanner;
+        readonly SrpPostFxTargets targets;
         readonly SrpLightFingerprintProvider lightFingerprintProvider;
         readonly UnitySrpShadowMapHandoff hostShadowMapHandoff;
         readonly ISrpShadowPassSuppressor hostShadowPassSuppressor;
@@ -381,7 +376,6 @@ namespace Ugevr
         readonly UnityCameraCullingSink cullingSink = new UnityCameraCullingSink();
         readonly SrpEyeTargetParityValidator eyeTargetParityValidator = new SrpEyeTargetParityValidator();
         readonly SrpCameraStackClassifier cameraStackClassifier;
-        readonly List<MonoBehaviour> scratchBehaviours = new List<MonoBehaviour>(16);
         readonly Action<string> logWarning;
         readonly Action<string> logInfo;
         readonly int checkpointIntervalPairs;
@@ -420,17 +414,6 @@ namespace Ugevr
         SrpRenderScaleAndViewportGuard.Viewport leftViewport;
         SrpStereoProjectionParityResult lastProjectionParityResult;
         SrpShaderKeywordAndGlobalStateGuard.StereoShaderStateScope activeShaderStateScope;
-        int scannedCameraId;
-        int scannedPipelineChangeCount;
-        bool hasScannedCamera;
-        bool scannedSourceHdrpCustomEnabled;
-        bool scannedSourceLegacyLayerEnabled;
-        Camera scannedSourceCamera;
-        EyeScanCache hdrpEyes, legacyEyes;
-        SrpVolumeScanSummary lastVolumeScan;
-        SrpRendererFeatureScanSummary lastRendererFeatureScan;
-        SrpHdrpFrameSettingsScanSummary lastHdrpFrameSettingsScan;
-        SrpLegacyPostProcessScanSummary lastLegacyPostProcessScan;
         ISrpRightEyeCullConsumer activeRightEyeCullConsumer;
         UnitySrpRightEyeCullConsumer ActiveUnityCullConsumer => activeRightEyeCullConsumer as UnitySrpRightEyeCullConsumer;
         UnityShadowCascadeSink activeUnityShadowSink;
@@ -446,7 +429,7 @@ namespace Ugevr
 
         public SrpCoordinatorConfig Config => config;
         public SrpStereoPipelineCoordinator Coordinator => coordinator;
-        public PostFxNeutralizer PostFx => postFx;
+        public PostFxNeutralizer PostFx => targets?.Effects;
         public UnityCameraCullingSink CullingSink => cullingSink;
         public SrpEyeTargetParityValidator EyeTargetParityValidator => eyeTargetParityValidator;
         public long EyeTargetParityFailures => eyeTargetParityValidator.FailedChecks;
@@ -630,10 +613,10 @@ namespace Ugevr
             coordinator.IsEyeActive &&
             ActiveUnityCullConsumer != null &&
             ActiveUnityCullConsumer.HasBoundRightEye;
-        public SrpVolumeScanSummary LastVolumeScan => lastVolumeScan;
-        public SrpRendererFeatureScanSummary LastRendererFeatureScan => lastRendererFeatureScan;
-        public SrpHdrpFrameSettingsScanSummary LastHdrpFrameSettingsScan => lastHdrpFrameSettingsScan;
-        public SrpLegacyPostProcessScanSummary LastLegacyPostProcessScan => lastLegacyPostProcessScan;
+        public SrpVolumeScanSummary LastVolumeScan => targets?.Volume ?? default;
+        public SrpRendererFeatureScanSummary LastRendererFeatureScan => targets?.RendererFeature ?? default;
+        public SrpHdrpFrameSettingsScanSummary LastHdrpFrameSettingsScan => targets?.HdrpFrameSettings ?? default;
+        public SrpLegacyPostProcessScanSummary LastLegacyPostProcessScan => targets?.LegacyPostProcess ?? default;
         public ulong LastCommittedCullToken => lastCommittedCullToken;
         public bool Faulted => faulted;
         public bool Active => !disposed && !faulted && config.Enabled;
@@ -643,17 +626,17 @@ namespace Ugevr
         public bool HasVerifiedUrpPostFxNeutralization => false;
 
         bool IsSuppressed(PostFxTargetKind kind) =>
-            Active && coordinator.IsEyeActive && postFx != null && postFx.IsInScope &&
-            postFx.CountActiveSuppressedByKind(kind) > 0 && postFx.GetReport().GameMutatedCount == 0;
+            Active && coordinator.IsEyeActive && PostFx != null && PostFx.IsInScope &&
+            PostFx.CountActiveSuppressedByKind(kind) > 0 && PostFx.GetReport().GameMutatedCount == 0;
 
         public bool HasActiveVolumeNeutralization =>
-            lastVolumeScan.Succeeded && lastVolumeScan.ProfilesScanned > 0 && IsSuppressed(PostFxTargetKind.VolumeComponent);
+            LastVolumeScan.Succeeded && LastVolumeScan.ProfilesScanned > 0 && IsSuppressed(PostFxTargetKind.VolumeComponent);
         public bool HasActiveRendererFeatureNeutralization =>
-            lastRendererFeatureScan.Succeeded && IsSuppressed(PostFxTargetKind.RendererFeature);
+            LastRendererFeatureScan.Succeeded && IsSuppressed(PostFxTargetKind.RendererFeature);
         public bool HasActiveHdrpFrameSettingsNeutralization =>
-            lastHdrpFrameSettingsScan.Succeeded && IsSuppressed(PostFxTargetKind.HdrpFrameSettings);
+            LastHdrpFrameSettingsScan.Succeeded && IsSuppressed(PostFxTargetKind.HdrpFrameSettings);
         public bool HasActiveLegacyPostProcessNeutralization =>
-            lastLegacyPostProcessScan.Succeeded && IsSuppressed(PostFxTargetKind.LegacyPostProcess);
+            LastLegacyPostProcessScan.Succeeded && IsSuppressed(PostFxTargetKind.LegacyPostProcess);
 
         public string LastFaultMessage { get; private set; }
         public Exception LastFaultException { get; private set; }
@@ -831,10 +814,6 @@ namespace Ugevr
             SrpStereoFoveationPolicyAdapter foveationPolicyAdapter = null)
         {
             this.config = config;
-            this.volumeScanner = volumeScanner;
-            this.rendererFeatureScanner = rendererFeatureScanner;
-            this.hdrpFrameSettingsScanner = hdrpFrameSettingsScanner;
-            this.legacyPostProcessScanner = legacyPostProcessScanner;
             this.lightFingerprintProvider = lightFingerprintProvider;
             // Resolve each opt-in once for both factories. Injected components remain caller-owned.
             this.cameraStackClassifier = cameraStackClassifier ?? SrpCameraStackClassifier.CreateForUnity();
@@ -887,16 +866,16 @@ namespace Ugevr
             this.logWarning = logWarning;
             this.logInfo = logInfo;
             this.checkpointIntervalPairs = checkpointIntervalPairs > 0 ? checkpointIntervalPairs : 120;
-            postFx = config.NeutralizePostFx
-                ? new PostFxNeutralizer(SrpRendererFeatureScanner.DefaultRendererFeatureHazards)
-                : null;
+            if (config.NeutralizePostFx)
+                targets = new SrpPostFxTargets(chokepoint, volumeScanner, rendererFeatureScanner,
+                    hdrpFrameSettingsScanner, legacyPostProcessScanner);
             var options = new SrpStereoCoordinatorOptions
             {
                 EnablePostFxNeutralization = config.NeutralizePostFx,
                 EnableSharedStereoCulling = config.SharedStereoCulling,
                 EnableStereoShadowReuse = config.StereoShadowReuse
             };
-            coordinator = new SrpStereoPipelineCoordinator(chokepoint, postFx, null, null, options);
+            coordinator = new SrpStereoPipelineCoordinator(chokepoint, PostFx, null, null, options);
             coordinator.Attach();
             lastLoggedPipelineChangeCount = chokepoint.PipelineChangeCount;
         }
@@ -979,10 +958,10 @@ namespace Ugevr
 
             try
             {
-                EnsureCameraPostFxScanned(camera);
+                targets?.ScanSource(camera);
                 if (cameraStackClassifier != null)
                 {
-                    var pipelineKind = postFx != null
+                    var pipelineKind = PostFx != null
                         ? coordinator.Chokepoint.CachedDescriptor.Kind
                         : coordinator.Chokepoint.Descriptor.Kind;
                     lastCameraClassification = cameraStackClassifier.Classify(
@@ -1064,7 +1043,7 @@ namespace Ugevr
                     coordinator.CullSession.Invalidate();
                     ReleaseActiveCullCapture();
                 }
-                EnsureEyePostFxScanned(eyeIndex, camera);
+                targets?.ScanEye(eyeIndex, camera);
                 if (!IsCurrentPair(pair)) return default;
                 if (renderScaleGuard != null && renderScaleGuard.Enabled)
                 {
@@ -1289,7 +1268,7 @@ namespace Ugevr
 
         SrpCoordinatorDiagnostics BuildDiagnosticsSnapshot()
         {
-            var postReport = postFx != null ? postFx.GetReport() : default(PostFxNeutralizationReport);
+            var postReport = PostFx != null ? PostFx.GetReport() : default(PostFxNeutralizationReport);
             var overlayDiag = overlayStackStereoCoordinator != null
                 ? overlayStackStereoCoordinator.ReadDiagnostics()
                 : default(SrpOverlayStackStereoDiagnostics);
@@ -1323,11 +1302,11 @@ namespace Ugevr
                 choke.Descriptor.Kind,
                 Active,
                 faulted,
-                lastVolumeScan.VolumesInspected,
-                lastVolumeScan.ProfilesScanned,
-                lastVolumeScan.HazardsRegistered,
-                lastRendererFeatureScan.FeaturesInspected,
-                lastRendererFeatureScan.HazardsRegistered,
+                LastVolumeScan.VolumesInspected,
+                LastVolumeScan.ProfilesScanned,
+                LastVolumeScan.HazardsRegistered,
+                LastRendererFeatureScan.FeaturesInspected,
+                LastRendererFeatureScan.HazardsRegistered,
                 postReport.RegisteredTargets,
                 postReport.ActiveSuppressed,
                 postReport.GameMutatedCount,
@@ -1340,8 +1319,8 @@ namespace Ugevr
                 faultCount,
                 choke.EventCount,
                 choke.PipelineChangeCount,
-                lastHdrpFrameSettingsScan.TargetsRegistered,
-                lastLegacyPostProcessScan.TargetsRegistered,
+                LastHdrpFrameSettingsScan.TargetsRegistered,
+                LastLegacyPostProcessScan.TargetsRegistered,
                 shadowHandoffsCaptured,
                 shadowHandoffsApplied,
                 HasActiveShadowHandoff,
@@ -1664,13 +1643,7 @@ namespace Ugevr
             int changes = coordinator.Chokepoint.PipelineChangeCount;
             if (changes == lastLoggedPipelineChangeCount) return;
             lastLoggedPipelineChangeCount = changes;
-            if (logInfo == null || disposed) return;
-            SrpCoordinatorDiagnostics diag;
-            if (TryReadDiagnostics(out diag))
-            {
-                try { logInfo(SrpCoordinatorDiagnostics.FormatLine(ref diag)); }
-                catch { }
-            }
+            LogDiagnostics();
         }
 
         void MaybeLogPairCheckpoint()
@@ -1680,12 +1653,14 @@ namespace Ugevr
             if (pair == lastLoggedCheckpointPair || !ShouldLogCheckpoint(pair, checkpointIntervalPairs))
                 return;
             lastLoggedCheckpointPair = pair;
-            SrpCoordinatorDiagnostics diag;
-            if (TryReadDiagnostics(out diag))
-            {
-                try { logInfo(SrpCoordinatorDiagnostics.FormatLine(ref diag)); }
-                catch { }
-            }
+            LogDiagnostics();
+        }
+
+        void LogDiagnostics()
+        {
+            if (logInfo == null || disposed) return;
+            try { logInfo(SrpCoordinatorDiagnostics.FormatLine(BuildDiagnosticsSnapshot())); }
+            catch { }
         }
 
         bool IsCurrentPair(long generation) => Active && pairActive && generation == pairGeneration;
@@ -2007,153 +1982,9 @@ namespace Ugevr
             try { hostShadowMapHandoff?.ReleaseCapturedShadows(); } catch { }
         }
 
-        void EnsureCameraPostFxScanned(Camera camera)
-        {
-            if (postFx == null) return;
-            coordinator.Chokepoint.PollPipelineChange();
-            int id = camera.GetInstanceID();
-            int pipelineChanges = coordinator.Chokepoint.PipelineChangeCount;
-            bool isBuiltIn = coordinator.Chokepoint.CachedDescriptor.Kind == RenderPipelineKind.BuiltIn;
-            bool sourceHdrpCustomNow = hdrpFrameSettingsScanner != null &&
-                                       hdrpFrameSettingsScanner.IsCustomRenderingSettingsEnabled(camera);
-            bool hdrpCustomChanged = scannedSourceHdrpCustomEnabled != sourceHdrpCustomNow;
-            bool sourceLegacyLayerNow = isBuiltIn && legacyPostProcessScanner != null &&
-                                        legacyPostProcessScanner.IsLayerEnabled(camera);
-            bool legacyLayerChanged = scannedSourceLegacyLayerEnabled != sourceLegacyLayerNow;
-            if (hasScannedCamera && scannedCameraId == id &&
-                scannedPipelineChangeCount == pipelineChanges &&
-                !hdrpCustomChanged && !legacyLayerChanged)
-                return;
-            hasScannedCamera = true;
-            scannedCameraId = id;
-            scannedSourceCamera = camera;
-            scannedPipelineChangeCount = pipelineChanges;
-            scannedSourceHdrpCustomEnabled = sourceHdrpCustomNow;
-            scannedSourceLegacyLayerEnabled = sourceLegacyLayerNow;
-            hdrpEyes = legacyEyes = default;
-            postFx.Clear();
-
-            scratchBehaviours.Clear();
-            camera.GetComponents(scratchBehaviours);
-            for (int i = 0; i < scratchBehaviours.Count; ++i)
-            {
-                var comp = scratchBehaviours[i];
-                if (comp != null)
-                    postFx.RegisterTarget(comp);
-            }
-            scratchBehaviours.Clear();
-
-            bool useLegacyBuiltIn = isBuiltIn && legacyPostProcessScanner != null && legacyPostProcessScanner.IsBindingValid;
-            if (useLegacyBuiltIn)
-            {
-                lastLegacyPostProcessScan = legacyPostProcessScanner.ScanAndRegister(camera, postFx);
-                lastVolumeScan = default(SrpVolumeScanSummary);
-            }
-            else
-            {
-                lastLegacyPostProcessScan = default(SrpLegacyPostProcessScanSummary);
-                lastVolumeScan = volumeScanner != null
-                    ? volumeScanner.ScanAndRegister(postFx)
-                    : default(SrpVolumeScanSummary);
-            }
-
-            lastRendererFeatureScan = rendererFeatureScanner != null
-                ? rendererFeatureScanner.ScanAndRegister(camera, postFx)
-                : default(SrpRendererFeatureScanSummary);
-
-            lastHdrpFrameSettingsScan = hdrpFrameSettingsScanner != null
-                ? hdrpFrameSettingsScanner.ScanAndRegister(camera, postFx)
-                : default(SrpHdrpFrameSettingsScanSummary);
-        }
-
-        // A camera replacement or disabling a previously active layer invalidates
-        // registrations for both eyes of that kind. The other eye registers again on use.
-        struct EyeScanCache
-        {
-            struct Entry
-            {
-                public int CameraId, Pipeline;
-                public bool Enabled, Valid;
-            }
-            Entry left, right;
-
-            public bool NeedsScan(int eye, int id, int pipeline, bool enabled, out bool evict)
-            {
-                var cached = eye == 0 ? left : right;
-                evict = cached.Valid && (cached.CameraId != id || (cached.Enabled && !enabled));
-                if (!evict && cached.Valid && cached.Pipeline == pipeline && cached.Enabled == enabled)
-                    return false;
-                if (evict) left = right = default;
-                var current = new Entry { CameraId = id, Pipeline = pipeline, Enabled = enabled, Valid = true };
-                if (eye == 0) left = current;
-                else right = current;
-                return true;
-            }
-        }
-
-        void EnsureEyePostFxScanned(int eye, Camera camera)
-        {
-            if (postFx == null || (hdrpFrameSettingsScanner == null && legacyPostProcessScanner == null) ||
-                (eye != 0 && eye != 1)) return;
-            int id = camera.GetInstanceID();
-            if (hasScannedCamera && id == scannedCameraId) return;
-            var pipeline = coordinator.Chokepoint;
-            if (hdrpFrameSettingsScanner != null && hdrpEyes.NeedsScan(eye, id, pipeline.PipelineChangeCount,
-                hdrpFrameSettingsScanner.IsCustomRenderingSettingsEnabled(camera), out bool evictHdrp))
-            {
-                if (evictHdrp)
-                {
-                    postFx.RemoveTargetsByKind(PostFxTargetKind.HdrpFrameSettings);
-                    hdrpFrameSettingsScanner.ClearCameraDataCache();
-                    lastHdrpFrameSettingsScan = scannedSourceCamera != null
-                        ? hdrpFrameSettingsScanner.ScanAndRegister(scannedSourceCamera, postFx) : default;
-                }
-                var scan = hdrpFrameSettingsScanner.ScanAndRegister(camera, postFx);
-                if (scan.Succeeded && scan.TargetsRegistered > 0)
-                    lastHdrpFrameSettingsScan = new SrpHdrpFrameSettingsScanSummary(
-                        lastHdrpFrameSettingsScan.CamerasInspected + scan.CamerasInspected,
-                        lastHdrpFrameSettingsScan.FieldsInspected + scan.FieldsInspected,
-                        lastHdrpFrameSettingsScan.TargetsRegistered + scan.TargetsRegistered, true);
-            }
-
-            if (legacyPostProcessScanner != null && pipeline.Descriptor.Kind == RenderPipelineKind.BuiltIn &&
-                legacyEyes.NeedsScan(eye, id, pipeline.PipelineChangeCount,
-                    legacyPostProcessScanner.IsLayerEnabled(camera), out bool evictLegacy))
-            {
-                if (evictLegacy)
-                {
-                    postFx.RemoveTargetsByKind(PostFxTargetKind.LegacyPostProcess);
-                    legacyPostProcessScanner.ClearCameraLayerCache();
-                    lastLegacyPostProcessScan = scannedSourceCamera != null
-                        ? legacyPostProcessScanner.ScanAndRegister(scannedSourceCamera, postFx) : default;
-                }
-                var scan = legacyPostProcessScanner.ScanAndRegister(camera, postFx);
-                if (scan.Succeeded && scan.TargetsRegistered > 0)
-                    lastLegacyPostProcessScan = new SrpLegacyPostProcessScanSummary(
-                        lastLegacyPostProcessScan.CamerasInspected + scan.CamerasInspected,
-                        lastLegacyPostProcessScan.LayersActive + scan.LayersActive,
-                        lastLegacyPostProcessScan.VolumesInspected + scan.VolumesInspected,
-                        lastLegacyPostProcessScan.ProfilesScanned + scan.ProfilesScanned,
-                        lastLegacyPostProcessScan.TargetsRegistered + scan.TargetsRegistered, true);
-            }
-        }
-
         public void InvalidatePostFxScan()
         {
-            hasScannedCamera = false;
-            scannedSourceCamera = null;
-            hdrpEyes = legacyEyes = default;
-            lastVolumeScan = default;
-            lastRendererFeatureScan = default;
-            lastHdrpFrameSettingsScan = default;
-            lastLegacyPostProcessScan = default;
-            ClearCameraCaches();
-        }
-
-        void ClearCameraCaches()
-        {
-            hdrpFrameSettingsScanner?.ClearCameraDataCache();
-            legacyPostProcessScanner?.ClearCameraLayerCache();
+            targets?.Invalidate();
             cameraStackClassifier?.ClearCache();
         }
 
@@ -2190,7 +2021,11 @@ namespace Ugevr
                     catch { }
                 }
             }
-            else ClearCameraCaches();
+            else
+            {
+                targets?.ClearCameraCaches();
+                cameraStackClassifier?.ClearCache();
+            }
 
             try
             {
