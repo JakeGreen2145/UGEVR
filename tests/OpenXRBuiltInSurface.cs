@@ -295,6 +295,7 @@ namespace Ugevr
     {
         public object PerformancePresets { get; set; }
         public bool ShadowBridgeReady { get { return false; } }
+        public bool SingleContextStereoReady { get { return false; } }
         public bool Active { get { return true; } }
         public string Trace = "";
         public bool DisableOcclusion;
@@ -365,7 +366,8 @@ namespace Ugevr
         internal static int takes;
         internal static bool available, drained, failed, refuseRelease, lagTick = false;
         internal static string loaderPath;
-        internal OpenXRD3D11Host(string loader, IntPtr device, int format, bool linearScene, bool gammaScene)
+        internal OpenXRD3D11Host(string loader, IntPtr device, int format, bool linearScene, bool gammaScene,
+            bool spaceWarp = false)
         {
             loaderPath = loader;
             if (loader != "test")

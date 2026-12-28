@@ -218,8 +218,8 @@ private:
         auto result = xr.locate(owner.session, &info, &viewState, 2, &count, views.data());
         constexpr auto required = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
         viewsValid = result == XR_SUCCESS && count == 2 && (viewState.viewStateFlags & required) == required;
-        constexpr auto tracked = XR_VIEW_STATE_POSITION_TRACKED_BIT | XR_VIEW_STATE_ORIENTATION_TRACKED_BIT;
-        trackingContinuous = viewsValid && (viewState.viewStateFlags & tracked) == tracked;
+        constexpr auto bothTracked = XR_VIEW_STATE_POSITION_TRACKED_BIT | XR_VIEW_STATE_ORIENTATION_TRACKED_BIT;
+        trackingContinuous = viewsValid && (viewState.viewStateFlags & bothTracked) == bothTracked;
         trackedPosition = viewsValid && (viewState.viewStateFlags & XR_VIEW_STATE_POSITION_TRACKED_BIT) != 0;
         return result;
     }

@@ -72,6 +72,7 @@ static class Contract
         public void Dispose() { Released = true; }
     }
 
+#if UGEVR_V5_MONO
     sealed class V5Transport : IV5StereoTransport
     {
         internal bool Staged;
@@ -85,6 +86,7 @@ static class Contract
         public bool Retired(ulong revision, Xr.Prediction frame) { return Staged; }
         public bool Stop() { return true; }
     }
+#endif
 
     static void Scaling(Camera source, OpenXRBuiltInEyes producer, long token, RenderTexture left, RenderTexture right)
     {
@@ -129,6 +131,7 @@ static class Contract
                 pipeline.left == pool.Current.Eyes[0] && pipeline.right == pool.Current.Eyes[1], "scaled SRP pair");
             producer.Pipeline = null;
 
+#if UGEVR_V5_MONO
             var transport = new V5Transport();
             var v5 = new V5StereoCamera(source, left, right, 9, new TrackingOrigin(), 1, transport);
             v5.SelectTargets = producer.SelectTargets;
@@ -144,6 +147,7 @@ static class Contract
             Check(!v5.Tick() && v5.Tick() && v5.Stop() && Graphics.Blits == 2, "V5 4x changed base pair");
             left.antiAliasing = right.antiAliasing = 1;
             left.bindTextureMS = right.bindTextureMS = false;
+#endif
             producer.SelectTargets = null;
             Graphics.OnBlit = delegate {};
             GL.sRGBWrite = false;
@@ -153,6 +157,7 @@ static class Contract
     static void OwnerChecks(Camera source)
     {
         const string loader = @"C:\trusted\openxr_loader.dll";
+#if !UGEVR_V5_MONO
         const string option = "-ugevrOpenXR";
         Check(OpenXRStartup.Loader(new[] { "player", "-force-d3d11" }) == null, "default changed");
         Check(OpenXRStartup.Loader(new[] { "player", option, loader }) == loader, "explicit route refused");
@@ -174,6 +179,7 @@ static class Contract
             new[] { "player", option, @"C:\other.dll" },
             new[] { "player", option, @"C:\a\..\openxr_loader.dll" } })
             Reject<ArgumentException>(() => OpenXRStartup.Loader(invalid));
+#endif
         var textures = RenderTexture.allocated;
         bool exclusive = false;
         Func<OpenXRBuiltInOwner> start = () => new OpenXRBuiltInOwner(loader, () => exclusive, 2, true);
