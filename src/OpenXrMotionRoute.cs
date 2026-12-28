@@ -5,7 +5,7 @@ namespace Ugevr
 {
     // Full-pair production action route. The script-only route retains its
     // probe loader check and software recipient. Never load OpenVR for OpenXR.
-    internal sealed class OpenXrMotionRoute : IOpenXrHapticsOutput, INativeInputAbiTransport
+    internal sealed class OpenXrMotionRoute : IOpenXrHapticsOutput
     {
         const string DllName = "UGEVR.OpenXR.dll";
         [DllImport(DllName)] static extern int UgevrXr11EnableMotion(IntPtr token, int haptics);
@@ -74,30 +74,5 @@ namespace Ugevr
         {
             return output && UgevrXr11Haptic(token, right ? 1u : 0u, 0, 0, 0, time) == 1;
         }
-
-        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern int UgevrInput_SetRoutingProfile(uint abiVersion, uint profile);
-
-        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern int UgevrInput_SetSixDofOwnership(ref NativeInputSixDofOwnership ownership);
-
-        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern int UgevrInput_UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds);
-
-        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern int UgevrInput_BeginUnityFrame(uint abiVersion, float deltaSeconds);
-
-        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern int UgevrInput_ReadDiagnostics(ref NativeInputDiagnostics diagnostics);
-
-        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-        internal static extern void UgevrInput_Reset();
-
-        public int SetRoutingProfile(uint abiVersion, uint profile) { return UgevrInput_SetRoutingProfile(abiVersion, profile); }
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { return UgevrInput_SetSixDofOwnership(ref ownership); }
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds) { return UgevrInput_UpdateVrControllers(ref state, deltaSeconds); }
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds) { return UgevrInput_BeginUnityFrame(abiVersion, deltaSeconds); }
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics) { return UgevrInput_ReadDiagnostics(ref diagnostics); }
-        public void Reset() { UgevrInput_Reset(); }
     }
 }

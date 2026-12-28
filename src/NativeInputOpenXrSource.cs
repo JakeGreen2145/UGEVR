@@ -43,9 +43,7 @@ namespace Ugevr
     {
         private OpenXrControllerSnapshot latest;
 
-        // Shared startup gate used by Injector.OpenXR.cs: refuses activation with
-        // an explicit diagnostic if routing is opted-in without an active OpenXR
-        // action route (-ugevrPairedActions), preventing silent no-input "enabled" state.
+        // Live motion and scripted actions both require an active OpenXR route.
         public static NativeInputRuntimeHost TryStartHost(
             NativeInputRoutingConfig routing,
             bool hasOpenXrActionRoute,
@@ -89,8 +87,8 @@ namespace Ugevr
                 }
                 return null;
             }
-            return NativeInputRuntimeHost.TryStart(routing, source, customTransport, logInfo, logWarning,
-                                                   optionalHapticsRouter, optionalSixDofProvider);
+            return NativeInputRuntimeHost.TryStart(routing, source, customTransport ?? NativeInputCoordinatorBridge.OpenXr,
+                logInfo, logWarning, optionalHapticsRouter, optionalSixDofProvider);
         }
 
         public void Clear()

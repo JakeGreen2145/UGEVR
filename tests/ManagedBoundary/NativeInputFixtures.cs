@@ -7,7 +7,7 @@ static class NativeInputFixtures
     // Exercise the native ABI contract in every host, wiring and feedback test.
     internal sealed class RecordingTransport : INativeInputAbiTransport
     {
-        public bool ThrowOnCall, ThrowMissingDiagnosticsExport;
+        public bool ThrowOnCall, ThrowMissingDiagnosticsExport, RejectOwnership;
         public int ReturnStatus, SetProfileCalls, SetSixDofCalls, UpdateCalls, BeginFrameCalls, ReadCalls, ResetCalls;
         public uint Profile, SixDofFlags, HapticsActive;
         public float LeftAmp, RightAmp;
@@ -36,7 +36,7 @@ static class NativeInputFixtures
         public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership)
         {
             SetSixDofCalls++;
-            if (ownership.StructSize != 16) return -3;
+            if (RejectOwnership || ownership.StructSize != 16) return -3;
             int result = Status(ownership.AbiVersion);
             if (result == 0) SixDofFlags = ownership.Flags;
             return result;
