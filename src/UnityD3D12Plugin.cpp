@@ -496,7 +496,10 @@ static RenderRequest RequestXR(uint64_t generation, XRStep step,
             !host || !host->get || !host->destroy || !host->access || !host->joined) return {};
         xr.emplace(generation, *host);
         xr->requestEyeGaze = gaze;
-        if (mono && host == &mono->xrHost) xr->monoWarp = mono->warp;
+        if (mono && host == &mono->xrHost) {
+            xr->monoWarp = mono->warp;
+            xr->monoColorFormat = &mono->colorFormat;
+        }
         xr->motion.enabled = motion;
         status.ownerPending = true;
     }

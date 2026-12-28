@@ -98,6 +98,25 @@ internal static partial class Program
             };
             if (File.Exists(Path.Join(payload, "UGEVR.OpenXR.dll")))
                 receipt["openxr_sha256"] = HashFileSha256Lower(Path.Join(game, "UGEVR.OpenXR.dll"));
+            string d3d12CopiedRoot = Path.Join(game, "UgevrUnityD3D12.dll");
+            string dataDir = Path.Join(game, Path.GetFileNameWithoutExtension(name) + "_Data");
+            if (File.Exists(d3d12CopiedRoot))
+            {
+                if (Directory.Exists(dataDir))
+                {
+                    string pluginsDir = Path.Join(dataDir, "Plugins", "x86_64");
+                    string d3d12Target = Path.Join(pluginsDir, "UgevrUnityD3D12.dll");
+                    if (Path.Exists(d3d12Target))
+                        throw new IOException($"Conflicting D3D12 plugin filename: {d3d12Target}");
+                    Directory.CreateDirectory(pluginsDir);
+                    File.Move(d3d12CopiedRoot, d3d12Target);
+                    receipt["d3d12_plugin_sha256"] = HashFileSha256Lower(d3d12Target);
+                }
+                else
+                {
+                    File.Delete(d3d12CopiedRoot);
+                }
+            }
             FlatYaml.Write(Path.Join(staging, "frame.yaml"), receipt);
             Directory.Move(staging, workspace);
         }
@@ -163,6 +182,14 @@ internal static partial class Program
             if (!receipt.TryGetValue("openxr_sha256", out var expected) || !File.Exists(host) ||
                 HashFileSha256Lower(host) != expected)
                 throw new IOException("Missing or changed OpenXR host. Prepare a fresh copy built with -IncludeOpenXRHost.");
+        }
+        if (launch.GraphicsApi == LinuxGraphicsApi.D3D12)
+        {
+            string d3d12Plugin = Path.Join(game, Path.GetFileNameWithoutExtension(name) + "_Data", "Plugins", "x86_64", "UgevrUnityD3D12.dll");
+            RejectReparsePoints(d3d12Plugin);
+            if (!receipt.TryGetValue("d3d12_plugin_sha256", out var expectedD3D12) || !File.Exists(d3d12Plugin) ||
+                HashFileSha256Lower(d3d12Plugin) != expectedD3D12)
+                throw new IOException("Missing or changed D3D12 Unity plugin. Prepare a fresh copy with UgevrUnityD3D12.dll in the payload.");
         }
         string scale = o.Has("render-scale") ? Ugevr.EyeTargetSize.ValidateScale(o.Required("render-scale")) : "0.5";
         var session = new Dictionary<string, string>

@@ -56,7 +56,8 @@ namespace Ugevr
                 frameRuntime = RuntimeSettings.Read("UGEVR_FRAME_RUNTIME", read) ?? "openvr";
                 if (frameRuntime == "openxr") frameOpenXrId = RuntimeSettings.Read("UGEVR_FRAME_OPENXR_ID", read);
             }
-            FrameArm64 = route.Name == SessionRoute.OpenVr && FrameStandalone &&
+            FrameArm64 = (route.Name == SessionRoute.OpenVr || route.Name == SessionRoute.OpenXr) &&
+                FrameStandalone &&
                 string.Equals(RuntimeSettings.Read("UGEVR_LINUX_HOST_ARCH", read), "arm64", StringComparison.OrdinalIgnoreCase);
             MetricsPath = RuntimeSettings.Read(FrameTimeTracker.MetricsPathEnvironmentKey, read);
             LocalAppData = RuntimeSettings.Read("LOCALAPPDATA", read);

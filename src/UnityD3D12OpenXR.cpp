@@ -233,8 +233,10 @@ void XRState::RenderStep(UnityAdapter* adapter, int id, const Stereo& pair, uint
                              requestEyeGaze, monoWarp.value_or(false));
             if (!instance->Open(host.get, host.destroy) ||
                 !instance->CreateSession(adapter->Device(), queue, steam ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R8G8B8A8_UNORM,
-                                         steam ? 2u : 1u))
+                                         steam ? 2u : 1u, monoColorFormat != nullptr))
                 return Stop();
+            if (monoColorFormat && instance->Session() && instance->Session()->format != DXGI_FORMAT_UNKNOWN)
+                *monoColorFormat = instance->Session()->format;
             if (!steam && instance->Status().depthEnabled && instance->Status().spaceWarpEnabled &&
                 monoWarp.value_or(ResolveDepthMotionSubmitEnabledFromEnv())) {
                 warp = std::make_shared<LiveSpaceWarp>(adapter->Device(), queue,

@@ -32,6 +32,7 @@ struct MonoSession {
     MonoInput input{};
     MonoOutput output{};
     MonoWarp compute;
+    DXGI_FORMAT colorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
     bool warp{}, staged{}, failed{}, waiting{}, submitted{};
     OpenVRFrame consumed{};
     vr::IVRCompositor* compositor{};
@@ -144,9 +145,9 @@ struct MonoSession {
                 !(d.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) return false;
             constexpr auto rt = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
             constexpr auto copy = D3D12_RESOURCE_STATE_COPY_SOURCE;
-            if (!MonoTexture(device, colors[i], input.width, input.height, DXGI_FORMAT_R8G8B8A8_UNORM, rt, copy) ||
+            if (!MonoTexture(device, colors[i], input.width, input.height, colorFormat, rt, copy) ||
                 (compositor && !MonoTexture(device, targets[i], input.width, input.height,
-                    DXGI_FORMAT_R8G8B8A8_UNORM, rt, copy))) return false;
+                    colorFormat, rt, copy))) return false;
             MonoBarrier(list.Get(), colors[i].Get(), copy, D3D12_RESOURCE_STATE_COPY_DEST);
             list->CopyResource(colors[i].Get(), src);
             MonoBarrier(list.Get(), colors[i].Get(), D3D12_RESOURCE_STATE_COPY_DEST, copy);

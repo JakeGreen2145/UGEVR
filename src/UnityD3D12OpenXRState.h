@@ -13,6 +13,7 @@ struct XRState {
     XRStatus report{};
     bool requestEyeGaze = false;
     std::optional<bool> monoWarp;
+    DXGI_FORMAT* monoColorFormat = nullptr;
     bool WarpAvailable() const noexcept { return warp != nullptr; }
     openxr::ActionMailbox motion;
     std::optional<SteamXRFixture> steam;

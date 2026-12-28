@@ -17,9 +17,18 @@ namespace Ugevr
             if (UiOwner == null) return;
             hudLease = UiOwner.BeginScreenUiSnapshot();
             if (hudLease == null) return;
-            hud = UiOwner.CreateOpenXrHud(eye, selection.Current, hudLease);
-            if (hud != null) UiOwner.PlaceOpenXrHud(hud, pair,
-                MotionAnchor ?? Injector.CameraAnchor(selection.Current), origin, UiSelection);
+            try
+            {
+                hud = UiOwner.CreateOpenXrHud(eye, selection.Current, hudLease);
+                if (hud != null) UiOwner.PlaceOpenXrHud(hud, pair,
+                    MotionAnchor ?? Injector.CameraAnchor(selection.Current), origin, UiSelection);
+            }
+            catch (InvalidOperationException error) when (UiOwner.TryRefuseAutomaticOpenXrHud(error))
+            {
+                if (hud != null) { try { hud.Dispose(); } catch { } hud = null; }
+                hudLease?.Dispose();
+                hudLease = null;
+            }
         }
 
         partial void BeforeHudEye(int index)
@@ -47,7 +56,11 @@ namespace Ugevr
                 finally { scope.RebuildRestoredGeometry(); }
                 scope.ValidateInactiveCanvases("after OpenXR desktop restoration");
                 if (scope.RestorationConflicts != 0)
-                    throw new InvalidOperationException("OpenXR HUD restoration failed. " + scope.RestorationError);
+                {
+                    var error = new InvalidOperationException("OpenXR HUD restoration failed. " + scope.RestorationError);
+                    if (UiOwner == null || !UiOwner.TryRefuseAutomaticOpenXrHud(error))
+                        throw error;
+                }
             }
             finally
             {
@@ -214,6 +227,13 @@ public partial class Injector
     internal OverlayCanvasScope.RectBuffer BeginScreenUiSnapshot()
     {
         return overlaySettings.CaptureScreenCameraCanvases ? overlayRects.Begin() : null;
+    }
+
+    internal bool TryRefuseAutomaticOpenXrHud(Exception error)
+    {
+        if (!automaticHud) return false;
+        RefuseAutomaticHud(error);
+        return true;
     }
 
     internal OverlayCanvasScope CreateOpenXrHud(Camera view, Camera desktop, OverlayCanvasScope.RectBuffer buffer)

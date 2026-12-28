@@ -73,9 +73,10 @@ namespace Ugevr
         protected SrpCameraPass(string name, string cameraData, string assetType, Type manager = null)
         {
             if (Application.unityVersion != SessionRoute.CameraUnityVersion &&
-                !Application.unityVersion.StartsWith("2022.3.", StringComparison.Ordinal))
+                !Application.unityVersion.StartsWith("2022.3.", StringComparison.Ordinal) &&
+                !Application.unityVersion.StartsWith("6000.", StringComparison.Ordinal))
                 throw new InvalidOperationException("The " + name + " camera route requires Unity " +
-                    SessionRoute.CameraUnityVersion + " or 2022.3.");
+                    SessionRoute.CameraUnityVersion + ", 2022.3, or 6000.x.");
             this.name = name;
             this.assetType = assetType;
             getCurrentPipeline = SrpReflection.BindPipelineGetter(typeof(UnityEngine.Rendering.GraphicsSettings), allowLegacy: false)

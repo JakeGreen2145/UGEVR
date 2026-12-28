@@ -582,6 +582,9 @@ try
             ["WINEDLLOVERRIDES"] = "custom=b",
             ["UGEVR_SRP_DYNAMIC_RESOLUTION"] = "0",
             ["UGEVR_PERFORMANCE_PRESET"] = "Custom",
+            ["UGEVR_OPENXR_SPACE_WARP"] = "1",
+            ["UGEVR_FOVEATED_MODE"] = "Balanced",
+            ["UGEVR_D3D12_VRS"] = "1",
             ["UGEVR_GAME_PRESET"] = "spoofed"
         }
     };
@@ -591,8 +594,11 @@ try
         hostArchitecture: Architecture.Arm64, environment: perfOverrideEnv);
     Require(perfOverrideStart.Environment["UGEVR_SRP_DYNAMIC_RESOLUTION"] == "0" &&
         perfOverrideStart.Environment["UGEVR_PERFORMANCE_PRESET"] == "Custom" &&
+        perfOverrideStart.Environment["UGEVR_OPENXR_SPACE_WARP"] == "1" &&
+        perfOverrideStart.Environment["UGEVR_FOVEATED_MODE"] == "Balanced" &&
+        perfOverrideStart.Environment["UGEVR_D3D12_VRS"] == "1" &&
         !perfOverrideStart.Environment.ContainsKey("UGEVR_GAME_PRESET"),
-        "ProtonStart preserves explicit UGEVR_SRP_DYNAMIC_RESOLUTION=0 and UGEVR_PERFORMANCE_PRESET while stripping spoofed UGEVR_GAME_PRESET");
+        "ProtonStart preserves explicit performance, SpaceWarp, and VRS env vars while stripping spoofed UGEVR_GAME_PRESET");
 
     // 5b. Refuse 32-bit prefix on launch
     Refuses(() => Host.ProtonStart(

@@ -107,7 +107,7 @@ bool D3D12Session::Collect(XrInstance owner, D3D12SessionStatus& result) noexcep
 bool D3D12Session::Create(XrInstance owner, XrSystemId system, ID3D12Device* graphics,
                           ID3D12CommandQueue* queue, uint32_t width, uint32_t height, DXGI_FORMAT format,
                           bool depthExtensionEnabled, bool spaceWarpExtensionEnabled, unsigned flightSlots,
-                          XrExtent2Di warpExtent) {
+                          XrExtent2Di warpExtent, bool allowSrgbFallback) {
     if (instance || status.stopped || status.reason != Stage::None) return false;
     if (!owner || !system || !graphics || !queue || !width || !height ||
         !flightSlots || flightSlots > 2 ||
@@ -139,8 +139,12 @@ bool D3D12Session::Create(XrInstance owner, XrSystemId system, ID3D12Device* gra
     status.spaceWarpExtensionEnabled = spaceWarpExtensionEnabled;
     binding.graphics = {XR_TYPE_GRAPHICS_BINDING_D3D12_KHR, nullptr, graphics, queue};
     detail::Targets targets{width, height, format, XR_SWAPCHAIN_USAGE_SAMPLED_BIT};
+    if (allowSrgbFallback && format == DXGI_FORMAT_R8G8B8A8_UNORM) {
+        targets.allowConversion = true;
+        targets.gammaRgbaBytes = true;
+    }
     if (!detail::SessionCore::Create(*this, binding, system, &binding.graphics, targets, status.format)) return false;
-    if (format == DXGI_FORMAT_UNKNOWN) binding.runtimeFormat = status.format;
+    if (format == DXGI_FORMAT_UNKNOWN || status.format != format) binding.runtimeFormat = status.format;
     return true;
 }
 
