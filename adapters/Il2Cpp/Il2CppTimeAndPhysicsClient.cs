@@ -104,7 +104,7 @@ namespace Ugevr.Il2Cpp
         // and before invoking the native export. Always null in production.
         internal Action OnDiagnosticsAdmittedForTest;
 
-        public uint LoadedAbiVersion { get; }
+        public uint LoadedAbiVersion => ExpectedAbiVersion;
         public bool OwnsNativeSession => lifetime.OwnsSession;
         public bool IsDisposePending => lifetime.IsDisposePending;
         public bool IsDisposed => lifetime.IsDisposed;
@@ -112,9 +112,6 @@ namespace Ugevr.Il2Cpp
 
         public Il2CppTimeAndPhysicsClient(string dllPath)
         {
-            if (string.IsNullOrEmpty(dllPath))
-                throw new ArgumentException("DLL path must be non-empty.", nameof(dllPath));
-
             if (sizeof(UgevrIl2CppTimeInitParamsNative) != 24 ||
                 sizeof(UgevrIl2CppTimeTelemetryNative) != 36 ||
                 sizeof(UgevrIl2CppTimeDiagnosticsNative) != 80)
@@ -122,26 +119,10 @@ namespace Ugevr.Il2Cpp
                 throw new InvalidOperationException("Native time/physics struct layout mismatch.");
             }
 
-            IntPtr handle = NativeLibrary.Load(dllPath);
-            try
-            {
-                api = new Il2CppTimeAndPhysicsApi(handle);
-                uint ver = api.GetAbiVersion();
-                if (ver != ExpectedAbiVersion)
-                {
-                    throw new InvalidOperationException(
-                        $"UgevrIl2CppTimePhysics.dll ABI version mismatch: expected {ExpectedAbiVersion}, got {ver}.");
-                }
-
-                LoadedAbiVersion = ver;
-                lifetime = new NativeClientLifetime<UgevrIl2CppTimeStatus>(handle,
-                    UgevrIl2CppTimeStatus.NotInitialized, UgevrIl2CppTimeStatus.ShuttingDown, UgevrIl2CppTimeStatus.Busy, sharedCallbackLock: true);
-            }
-            catch
-            {
-                NativeLibrary.Free(handle);
-                throw;
-            }
+            lifetime = NativeClientLifetime<UgevrIl2CppTimeStatus>.Load(
+                dllPath, "UgevrIl2CppTimePhysics.dll", ExpectedAbiVersion,
+                static handle => new Il2CppTimeAndPhysicsApi(handle), out api,
+                UgevrIl2CppTimeStatus.NotInitialized, UgevrIl2CppTimeStatus.ShuttingDown, UgevrIl2CppTimeStatus.Busy, sharedCallbackLock: true);
         }
 
         public UgevrIl2CppTimeStatus Initialize(
@@ -169,58 +150,12 @@ namespace Ugevr.Il2Cpp
             }
         }
 
-        public UgevrIl2CppTimeStatus Shutdown()
-        {
-            using (var call = lifetime.Enter(allowDuringShutdown: true))
-            {
-                if (!call.Admitted) return call.Rejection;
-                if (OwnsNativeSession)
-                {
-                    var status = (UgevrIl2CppTimeStatus)api.Shutdown();
-                    if (status != UgevrIl2CppTimeStatus.Ok) return status;
-                    lifetime.SetOwnership(false);
-                    if (!IsDisposePending) return status;
+        public UgevrIl2CppTimeStatus Shutdown() =>
+            lifetime.Shutdown(api, static (UgevrIl2CppTimeDiagnosticsNative diag) =>
+                diag.Initialized == 0 && diag.OverrideActive == 0, requireOwner: true);
 
-                    UgevrIl2CppTimeDiagnosticsNative diag = default;
-                    diag.StructSize = (uint)sizeof(UgevrIl2CppTimeDiagnosticsNative);
-                    diag.AbiVersion = ExpectedAbiVersion;
-                    var diagnosticsStatus = (UgevrIl2CppTimeStatus)api.ReadDiagnostics(&diag);
-                    if (diagnosticsStatus != UgevrIl2CppTimeStatus.Ok ||
-                        diag.Initialized != 0 || diag.OverrideActive != 0) return status;
-                }
-            }
-            if (IsDisposePending) lifetime.Unload();
-            return UgevrIl2CppTimeStatus.Ok;
-        }
-
-        public UgevrIl2CppTimeStatus ReadDiagnostics(out UgevrIl2CppTimeDiagnosticsNative diagnostics)
-        {
-            using var call = lifetime.Enter(allowDuringShutdown: true);
-            if (!call.Admitted)
-            {
-                diagnostics = default;
-                diagnostics.StructSize = (uint)sizeof(UgevrIl2CppTimeDiagnosticsNative);
-                diagnostics.AbiVersion = ExpectedAbiVersion;
-                return call.Rejection;
-            }
-            Unsafe.SkipInit(out diagnostics);
-            diagnostics.StructSize = (uint)sizeof(UgevrIl2CppTimeDiagnosticsNative);
-            diagnostics.AbiVersion = ExpectedAbiVersion;
-            Action admittedHook = OnDiagnosticsAdmittedForTest;
-            if (admittedHook != null) admittedHook();
-            UgevrIl2CppTimeStatus st;
-            fixed (UgevrIl2CppTimeDiagnosticsNative* p = &diagnostics)
-            {
-                st = (UgevrIl2CppTimeStatus)api.ReadDiagnostics(p);
-            }
-            if (st != UgevrIl2CppTimeStatus.Ok)
-            {
-                diagnostics = default;
-                diagnostics.StructSize = (uint)sizeof(UgevrIl2CppTimeDiagnosticsNative);
-                diagnostics.AbiVersion = ExpectedAbiVersion;
-            }
-            return st;
-        }
+        public UgevrIl2CppTimeStatus ReadDiagnostics(out UgevrIl2CppTimeDiagnosticsNative diagnostics) =>
+            lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
 
         public UgevrIl2CppTimeStatus ReadTelemetry(out UgevrIl2CppTimeTelemetryNative telemetry)
         {

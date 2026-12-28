@@ -1,7 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
 
 namespace Ugevr.Il2Cpp
 {
@@ -230,81 +229,23 @@ namespace Ugevr.Il2Cpp
     {
         public const uint ExpectedAbiVersion = 1u;
 
-        const int DisposedBit = unchecked((int)0x80000000);
-
-        [ThreadStatic]
-        static Il2CppStereoRuntimeClient currentCallClient;
-
-        readonly object lifecycleLock = new object();
-        IntPtr libraryHandle;
-        bool disposed;
-        bool retainedLibraryForUnprovenLeases;
-        // High bit = DisposedBit; low 31 bits = active in-flight call count.
-        // Lock-free on steady-state TryEnterCall/ExitCall; lifecycleLock is only taken
-        // during Dispose() and on the final ExitCall() edge after DisposedBit is set.
-        int callState;
-
+        readonly NativeClientLifetime<UgevrIl2CppAbiStatus> lifetime;
         readonly Il2CppStereoRuntimeApi api;
 
         // Deterministic concurrency test seam invoked after ReadDiagnostics() admission
         // and before invoking the native export. Always null in production.
         internal Action OnDiagnosticsAdmittedForTest;
 
-        public uint LoadedAbiVersion { get; }
-        public bool IsDisposed { get { lock (lifecycleLock) return disposed; } }
-        public bool RetainedNativeLibraryOnDispose { get { lock (lifecycleLock) return retainedLibraryForUnprovenLeases; } }
+        public uint LoadedAbiVersion => ExpectedAbiVersion;
+        public bool IsDisposed => lifetime.IsDisposePending;
+        public bool RetainedNativeLibraryOnDispose => lifetime.RetainedOnDispose;
 
         public Il2CppStereoRuntimeClient(string dllPath)
         {
-            if (string.IsNullOrEmpty(dllPath))
-                throw new ArgumentException("DLL path must be non-empty.", nameof(dllPath));
-
-            IntPtr handle = NativeLibrary.Load(dllPath);
-            try
-            {
-                api = new Il2CppStereoRuntimeApi(handle);
-                uint ver = api.GetAbiVersion();
-                if (ver != ExpectedAbiVersion)
-                {
-                    throw new InvalidOperationException(
-                        $"UgevrIl2CppStereoRuntime.dll ABI version mismatch: expected {ExpectedAbiVersion}, got {ver}.");
-                }
-
-                LoadedAbiVersion = ver;
-                libraryHandle = handle;
-            }
-            catch
-            {
-                NativeLibrary.Free(handle);
-                throw;
-            }
-        }
-
-        bool TryEnterCall(out Il2CppStereoRuntimeClient previousClient)
-        {
-            previousClient = currentCallClient;
-            while (true)
-            {
-                int state = Volatile.Read(ref callState);
-                if ((uint)state >= (uint)int.MaxValue) return false;
-                if (Interlocked.CompareExchange(ref callState, state + 1, state) == state)
-                {
-                    currentCallClient = this;
-                    return true;
-                }
-            }
-        }
-
-        void ExitCall(Il2CppStereoRuntimeClient previousClient)
-        {
-            currentCallClient = previousClient;
-            if (Interlocked.Decrement(ref callState) == DisposedBit)
-            {
-                lock (lifecycleLock)
-                {
-                    Monitor.PulseAll(lifecycleLock);
-                }
-            }
+            lifetime = NativeClientLifetime<UgevrIl2CppAbiStatus>.Load(
+                dllPath, "UgevrIl2CppStereoRuntime.dll", ExpectedAbiVersion,
+                static handle => new Il2CppStereoRuntimeApi(handle), out api,
+                UgevrIl2CppAbiStatus.NotInitialized, UgevrIl2CppAbiStatus.ShuttingDown, UgevrIl2CppAbiStatus.Busy);
         }
 
         public UgevrIl2CppAbiStatus Initialize(
@@ -317,56 +258,44 @@ namespace Ugevr.Il2Cpp
             ulong cameraArrayDataOffset = 0ul)
         {
             if (gameAssemblyModule == IntPtr.Zero) return UgevrIl2CppAbiStatus.InvalidArgument;
-            if (!TryEnterCall(out Il2CppStereoRuntimeClient prev)) return UgevrIl2CppAbiStatus.NotInitialized;
-            try
+            using var call = lifetime.Enter();
+            if (!call.Admitted) return call.Rejection;
+            byte* versionPtr = null;
+            byte* stackBuf = stackalloc byte[64];
+            if (!string.IsNullOrEmpty(unityVersionOverride))
             {
-                byte* versionPtr = null;
-                byte* stackBuf = stackalloc byte[64];
-                if (!string.IsNullOrEmpty(unityVersionOverride))
+                if (unityVersionOverride.Length >= 63) return UgevrIl2CppAbiStatus.InvalidArgument;
+                for (int i = 0; i < unityVersionOverride.Length; i++)
                 {
-                    if (unityVersionOverride.Length >= 63) return UgevrIl2CppAbiStatus.InvalidArgument;
-                    for (int i = 0; i < unityVersionOverride.Length; i++)
-                    {
-                        char ch = unityVersionOverride[i];
-                        if (ch > 0x7F) return UgevrIl2CppAbiStatus.InvalidArgument;
-                        stackBuf[i] = (byte)ch;
-                    }
-                    stackBuf[unityVersionOverride.Length] = 0;
-                    versionPtr = stackBuf;
+                    char ch = unityVersionOverride[i];
+                    if (ch > 0x7F) return UgevrIl2CppAbiStatus.InvalidArgument;
+                    stackBuf[i] = (byte)ch;
                 }
+                stackBuf[unityVersionOverride.Length] = 0;
+                versionPtr = stackBuf;
+            }
 
-                UgevrIl2CppInitParamsNative p = default;
-                p.StructSize = (uint)sizeof(UgevrIl2CppInitParamsNative);
-                p.AbiVersion = ExpectedAbiVersion;
-                p.GameAssemblyModule = gameAssemblyModule;
-                p.UnityVersionOverride = (IntPtr)versionPtr;
-                p.Fallbacks = fallbacks;
-                p.UnmarshallObject = unmarshallObject;
-                p.MarshalObject = marshalObject;
-                p.MarshalUser = marshalUser;
-                p.CameraArrayDataOffset = cameraArrayDataOffset;
-                return (UgevrIl2CppAbiStatus)api.Initialize(&p);
-            }
-            finally
-            {
-                ExitCall(prev);
-            }
+            UgevrIl2CppInitParamsNative p = default;
+            p.StructSize = (uint)sizeof(UgevrIl2CppInitParamsNative);
+            p.AbiVersion = ExpectedAbiVersion;
+            p.GameAssemblyModule = gameAssemblyModule;
+            p.UnityVersionOverride = (IntPtr)versionPtr;
+            p.Fallbacks = fallbacks;
+            p.UnmarshallObject = unmarshallObject;
+            p.MarshalObject = marshalObject;
+            p.MarshalUser = marshalUser;
+            p.CameraArrayDataOffset = cameraArrayDataOffset;
+            return (UgevrIl2CppAbiStatus)api.Initialize(&p);
         }
 
         // Raw InitParams overload for explicit ABI/struct-size contract testing.
         public UgevrIl2CppAbiStatus InitializeRaw(ref UgevrIl2CppInitParamsNative rawParams)
         {
-            if (!TryEnterCall(out Il2CppStereoRuntimeClient prev)) return UgevrIl2CppAbiStatus.NotInitialized;
-            try
+            using var call = lifetime.Enter();
+            if (!call.Admitted) return call.Rejection;
+            fixed (UgevrIl2CppInitParamsNative* p = &rawParams)
             {
-                fixed (UgevrIl2CppInitParamsNative* p = &rawParams)
-                {
-                    return (UgevrIl2CppAbiStatus)api.Initialize(p);
-                }
-            }
-            finally
-            {
-                ExitCall(prev);
+                return (UgevrIl2CppAbiStatus)api.Initialize(p);
             }
         }
 
@@ -375,17 +304,11 @@ namespace Ugevr.Il2Cpp
             info = default;
             info.StructSize = (uint)sizeof(UgevrIl2CppSrpInfoNative);
             info.AbiVersion = ExpectedAbiVersion;
-            if (!TryEnterCall(out Il2CppStereoRuntimeClient prev)) return UgevrIl2CppAbiStatus.NotInitialized;
-            try
+            using var call = lifetime.Enter();
+            if (!call.Admitted) return call.Rejection;
+            fixed (UgevrIl2CppSrpInfoNative* p = &info)
             {
-                fixed (UgevrIl2CppSrpInfoNative* p = &info)
-                {
-                    return (UgevrIl2CppAbiStatus)api.PollSrp(p);
-                }
-            }
-            finally
-            {
-                ExitCall(prev);
+                return (UgevrIl2CppAbiStatus)api.PollSrp(p);
             }
         }
 
@@ -399,154 +322,68 @@ namespace Ugevr.Il2Cpp
             submission = default;
             submission.StructSize = (uint)sizeof(UgevrIl2CppSubmissionNative);
             submission.AbiVersion = ExpectedAbiVersion;
-            if (!TryEnterCall(out Il2CppStereoRuntimeClient prev)) return UgevrIl2CppAbiStatus.NotInitialized;
+            using var call = lifetime.Enter();
+            if (!call.Admitted) return call.Rejection;
+            IntPtr savedRigPtr = frameDesc.RigRootName;
+            if (rigRootName != null)
+            {
+                if (rigRootName.Length >= 63) return UgevrIl2CppAbiStatus.InvalidArgument;
+                byte* stackName = stackalloc byte[64];
+                for (int i = 0; i < rigRootName.Length; i++)
+                {
+                    char ch = rigRootName[i];
+                    if (ch > 0x7F) return UgevrIl2CppAbiStatus.InvalidArgument;
+                    stackName[i] = (byte)ch;
+                }
+                stackName[rigRootName.Length] = 0;
+                frameDesc.RigRootName = (IntPtr)stackName;
+            }
+
+            frameDesc.StructSize = (uint)sizeof(UgevrIl2CppFrameDescNative);
+            frameDesc.AbiVersion = ExpectedAbiVersion;
+
             try
             {
-                IntPtr savedRigPtr = frameDesc.RigRootName;
-                if (rigRootName != null)
+                fixed (UgevrIl2CppFrameDescNative* descPtr = &frameDesc)
+                fixed (UgevrIl2CppSubmissionNative* subPtr = &submission)
                 {
-                    if (rigRootName.Length >= 63) return UgevrIl2CppAbiStatus.InvalidArgument;
-                    byte* stackName = stackalloc byte[64];
-                    for (int i = 0; i < rigRootName.Length; i++)
-                    {
-                        char ch = rigRootName[i];
-                        if (ch > 0x7F) return UgevrIl2CppAbiStatus.InvalidArgument;
-                        stackName[i] = (byte)ch;
-                    }
-                    stackName[rigRootName.Length] = 0;
-                    frameDesc.RigRootName = (IntPtr)stackName;
-                }
-
-                frameDesc.StructSize = (uint)sizeof(UgevrIl2CppFrameDescNative);
-                frameDesc.AbiVersion = ExpectedAbiVersion;
-
-                try
-                {
-                    fixed (UgevrIl2CppFrameDescNative* descPtr = &frameDesc)
-                    fixed (UgevrIl2CppSubmissionNative* subPtr = &submission)
-                    {
-                        return (UgevrIl2CppAbiStatus)api.RenderStereoFrame(descPtr, subPtr);
-                    }
-                }
-                finally
-                {
-                    frameDesc.RigRootName = savedRigPtr;
+                    return (UgevrIl2CppAbiStatus)api.RenderStereoFrame(descPtr, subPtr);
                 }
             }
             finally
             {
-                ExitCall(prev);
+                frameDesc.RigRootName = savedRigPtr;
             }
         }
 
         public UgevrIl2CppAbiStatus RetireFrameLease(ulong leaseToken)
         {
-            if (!TryEnterCall(out Il2CppStereoRuntimeClient prev)) return UgevrIl2CppAbiStatus.NotInitialized;
-            try
-            {
-                return (UgevrIl2CppAbiStatus)api.RetireFrameLease(leaseToken);
-            }
-            finally
-            {
-                ExitCall(prev);
-            }
+            using var call = lifetime.Enter();
+            if (!call.Admitted) return call.Rejection;
+            return (UgevrIl2CppAbiStatus)api.RetireFrameLease(leaseToken);
         }
 
         public UgevrIl2CppAbiStatus Shutdown()
         {
-            if (!TryEnterCall(out Il2CppStereoRuntimeClient prev)) return UgevrIl2CppAbiStatus.NotInitialized;
-            try
-            {
-                return (UgevrIl2CppAbiStatus)api.Shutdown();
-            }
-            finally
-            {
-                ExitCall(prev);
-            }
+            using var call = lifetime.Enter();
+            if (!call.Admitted) return call.Rejection;
+            return api.Stop();
         }
 
-        public UgevrIl2CppAbiStatus ReadDiagnostics(out UgevrIl2CppDiagnosticsNative diagnostics)
+        public UgevrIl2CppAbiStatus ReadDiagnostics(out UgevrIl2CppDiagnosticsNative diagnostics) =>
+            lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
+
+        public void Dispose() => lifetime.ClosePermanently(CanRelease);
+
+        bool CanRelease()
         {
-            diagnostics = default;
-            diagnostics.StructSize = (uint)sizeof(UgevrIl2CppDiagnosticsNative);
-            diagnostics.AbiVersion = ExpectedAbiVersion;
-            if (!TryEnterCall(out Il2CppStereoRuntimeClient prev)) return UgevrIl2CppAbiStatus.NotInitialized;
-            try
-            {
-                Action admittedHook = OnDiagnosticsAdmittedForTest;
-                if (admittedHook != null) admittedHook();
-                fixed (UgevrIl2CppDiagnosticsNative* p = &diagnostics)
-                {
-                    return (UgevrIl2CppAbiStatus)api.ReadDiagnostics(p);
-                }
-            }
-            finally
-            {
-                ExitCall(prev);
-            }
-        }
-
-        public void Dispose()
-        {
-            IntPtr handleToFree = IntPtr.Zero;
-            lock (lifecycleLock)
-            {
-                if (disposed) return;
-                disposed = true;
-                while (true)
-                {
-                    int state = Volatile.Read(ref callState);
-                    if (Interlocked.CompareExchange(ref callState, state | DisposedBit, state) == state)
-                        break;
-                }
-                if (ReferenceEquals(currentCallClient, this))
-                {
-                    // Reentrant Dispose() from inside a native callback on this thread:
-                    // reject future calls (DisposedBit set) without deadlocking on activeCalls,
-                    // and keep the DLL handle and readonly export pointers intact so any
-                    // concurrent already-admitted calls and the active native frame complete safely.
-                    retainedLibraryForUnprovenLeases = true;
-                    return;
-                }
-                while ((Volatile.Read(ref callState) & ~DisposedBit) > 0)
-                {
-                    Monitor.Wait(lifecycleLock);
-                }
-                handleToFree = libraryHandle;
-            }
-
-            if (handleToFree == IntPtr.Zero) return;
-
-            // Attempt orderly shutdown; NEVER unload the native DLL if GPU leases remain active,
-            // Shutdown() cannot complete cleanly (e.g. WrongThread / Busy / InFlightLeaseActive),
-            // or the CLR/process is already shutting down (FreeLibrary during process exit risks
-            // loader-lock races / STATUS_HEAP_CORRUPTION 0xC0000374).
-            UgevrIl2CppAbiStatus shutStatus = (UgevrIl2CppAbiStatus)api.Shutdown();
-            UgevrIl2CppDiagnosticsNative diag = default;
-            diag.StructSize = (uint)sizeof(UgevrIl2CppDiagnosticsNative);
-            diag.AbiVersion = ExpectedAbiVersion;
-            UgevrIl2CppAbiStatus diagStatus = (UgevrIl2CppAbiStatus)api.ReadDiagnostics(&diag);
-
-            bool safeToUnload =
-                !Environment.HasShutdownStarted &&
-                shutStatus == UgevrIl2CppAbiStatus.Ok &&
+            var shutStatus = api.Stop();
+            var diag = api.EmptyDiagnostics;
+            var diagStatus = api.Query(ref diag);
+            return shutStatus == UgevrIl2CppAbiStatus.Ok &&
                 diagStatus == UgevrIl2CppAbiStatus.Ok &&
                 diag.HasOutstandingLeases == 0 &&
                 diag.Initialized == 0;
-
-            lock (lifecycleLock)
-            {
-                if (safeToUnload)
-                {
-                    libraryHandle = IntPtr.Zero;
-                }
-                retainedLibraryForUnprovenLeases = !safeToUnload;
-            }
-
-            if (safeToUnload)
-            {
-                NativeLibrary.Free(handleToFree);
-            }
         }
     }
 }

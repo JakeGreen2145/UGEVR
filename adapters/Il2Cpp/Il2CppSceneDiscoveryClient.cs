@@ -150,16 +150,13 @@ namespace Ugevr.Il2Cpp
         // and before invoking the native export. Always null in production.
         internal Action OnDiagnosticsAdmittedForTest;
 
-        public uint LoadedAbiVersion { get; }
+        public uint LoadedAbiVersion => ExpectedAbiVersion;
         public bool IsDisposePending => lifetime.IsDisposePending;
         public bool IsDisposed => lifetime.IsDisposed;
         public bool RetainedNativeLibraryOnDispose => lifetime.RetainedOnDispose;
 
         public Il2CppSceneDiscoveryClient(string dllPath)
         {
-            if (string.IsNullOrEmpty(dllPath))
-                throw new ArgumentException("DLL path must be non-empty.", nameof(dllPath));
-
             if (sizeof(UgevrIl2CppSceneInitParamsNative) != 16 ||
                 sizeof(UgevrIl2CppSceneEntryNative) != 76 ||
                 sizeof(UgevrIl2CppSceneSnapshotNative) != 2664 ||
@@ -168,26 +165,10 @@ namespace Ugevr.Il2Cpp
                 throw new InvalidOperationException("Native scene discovery struct layout mismatch.");
             }
 
-            IntPtr handle = NativeLibrary.Load(dllPath);
-            try
-            {
-                api = new Il2CppSceneDiscoveryApi(handle);
-                uint ver = api.GetAbiVersion();
-                if (ver != ExpectedAbiVersion)
-                {
-                    throw new InvalidOperationException(
-                        $"UgevrIl2CppSceneDiscovery.dll ABI version mismatch: expected {ExpectedAbiVersion}, got {ver}.");
-                }
-
-                LoadedAbiVersion = ver;
-                lifetime = new NativeClientLifetime<UgevrIl2CppSceneStatus>(handle,
-                    UgevrIl2CppSceneStatus.NotInitialized, UgevrIl2CppSceneStatus.ShuttingDown, UgevrIl2CppSceneStatus.Busy);
-            }
-            catch
-            {
-                NativeLibrary.Free(handle);
-                throw;
-            }
+            lifetime = NativeClientLifetime<UgevrIl2CppSceneStatus>.Load(
+                dllPath, "UgevrIl2CppSceneDiscovery.dll", ExpectedAbiVersion,
+                static handle => new Il2CppSceneDiscoveryApi(handle), out api,
+                UgevrIl2CppSceneStatus.NotInitialized, UgevrIl2CppSceneStatus.ShuttingDown, UgevrIl2CppSceneStatus.Busy);
         }
 
         public UgevrIl2CppSceneStatus Initialize(IntPtr gameAssemblyModule)
@@ -241,38 +222,12 @@ namespace Ugevr.Il2Cpp
             return st;
         }
 
-        public UgevrIl2CppSceneStatus ReadDiagnostics(out UgevrIl2CppSceneDiagnosticsNative diagnostics)
-        {
-            diagnostics = default;
-            diagnostics.StructSize = (uint)sizeof(UgevrIl2CppSceneDiagnosticsNative);
-            diagnostics.AbiVersion = ExpectedAbiVersion;
-            using var call = lifetime.Enter(allowDuringShutdown: true);
-            if (!call.Admitted) return call.Rejection;
-            Action admittedHook = OnDiagnosticsAdmittedForTest;
-            if (admittedHook != null) admittedHook();
-            fixed (UgevrIl2CppSceneDiagnosticsNative* p = &diagnostics)
-            {
-                return (UgevrIl2CppSceneStatus)api.ReadDiagnostics(p);
-            }
-        }
+        public UgevrIl2CppSceneStatus ReadDiagnostics(out UgevrIl2CppSceneDiagnosticsNative diagnostics) =>
+            lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
 
-        public UgevrIl2CppSceneStatus Shutdown()
-        {
-            using (var call = lifetime.Enter(allowDuringShutdown: true))
-            {
-                if (!call.Admitted) return call.Rejection;
-                var status = (UgevrIl2CppSceneStatus)api.Shutdown();
-                if (status != UgevrIl2CppSceneStatus.Ok || !IsDisposePending) return status;
-                UgevrIl2CppSceneDiagnosticsNative diag = default;
-                diag.StructSize = (uint)sizeof(UgevrIl2CppSceneDiagnosticsNative);
-                diag.AbiVersion = ExpectedAbiVersion;
-                var diagnosticsStatus = (UgevrIl2CppSceneStatus)api.ReadDiagnostics(&diag);
-                if (diagnosticsStatus != UgevrIl2CppSceneStatus.Ok ||
-                    diag.Initialized != 0) return status;
-            }
-            lifetime.Unload();
-            return UgevrIl2CppSceneStatus.Ok;
-        }
+        public UgevrIl2CppSceneStatus Shutdown() =>
+            lifetime.Shutdown(api, static (UgevrIl2CppSceneDiagnosticsNative diag) =>
+                diag.Initialized == 0);
 
         public void Dispose()
         {
