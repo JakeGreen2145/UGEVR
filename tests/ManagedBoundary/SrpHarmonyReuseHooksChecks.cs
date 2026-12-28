@@ -1698,12 +1698,12 @@ static class SrpHarmonyReuseHooksChecks
                         catch (InvalidOperationException) { threw = true; }
                         finally { hdrp.ThrowInPushShadowParams = false; }
                         check(threw, "Simulated PushShadowGlobalParams exception propagates cleanly");
-                    }
 
-                    int syncBefore = hdrp.m_ShadowManager.SyncDataCalls;
-                    hdrp.m_ShadowManager.SyncData();
-                    check(hdrp.m_ShadowManager.SyncDataCalls == syncBefore + 1,
-                        "HDRP RenderShadowMaps Finalizer cleared SyncData suppression after exception");
+                        int syncBefore = hdrp.m_ShadowManager.SyncDataCalls;
+                        hdrp.m_ShadowManager.SyncData();
+                        check(hdrp.m_ShadowManager.SyncDataCalls == syncBefore + 1,
+                            "HDRP RenderShadowMaps Finalizer cleared SyncData suppression immediately after exception (prior to Eye 1 disposal)");
+                    }
                 }
 
                 // 1a-requests. Freshly armed HDRP pairs: reordered directional requests AND punctual/area
