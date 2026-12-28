@@ -516,15 +516,26 @@ static class D3D11VrsRenderGraphChecks
             check(draws.PatchedMethodCount == 7 && backend.ActiveCount == 7,
                 "All HDRP 14 RenderGraph targets patched");
 
-            // Eye 0 via 3-arg Begin (before IssuePluginEvent was observed): safe no-op, never emits bad ticket.
-            draws.Begin(sceneCam, beginBuf, endBuf);
+            // Eye 0 via 5-arg Begin (direct callback + ticket from D3D11VrsCamera -> D3D11VrsSrpDraws):
+            // brackets immediately on Eye 0 without skipping the first eye.
+            draws.Begin(sceneCam, beginBuf, endBuf, cbPtr, 6);
             draws.SetMatching(true);
             var pGbuf = MakeParams(new RenderQueueRange { lowerBound = 1000, upperBound = 2500 }, "GBuffer");
             var rlGbuf0 = backend.InvokeCreate(targets2022.CreateFromParams, ref pGbuf, createBody2022);
             rgCmd.ResetTrace(32);
             backend.InvokeCmdDrawZeroAlloc(targets2022.HdrpOpaqueDraw, rgCmd, rlGbuf0, hdrpOpaqueBody);
+            check(SequenceEquals(rgCmd, 6, CommandBuffer.EventDraw, 7),
+                "Eye 0 with direct callback + ticket brackets immediately without skipping first eye");
+            draws.End();
+
+            // 3-arg Begin without an observed IssuePluginEvent still stays a safe no-op (never emits bad ticket).
+            draws.Begin(sceneCam, beginBuf, endBuf);
+            draws.SetMatching(true);
+            var rlGbufNoTicket = backend.InvokeCreate(targets2022.CreateFromParams, ref pGbuf, createBody2022);
+            rgCmd.ResetTrace(32);
+            backend.InvokeCmdDrawZeroAlloc(targets2022.HdrpOpaqueDraw, rgCmd, rlGbufNoTicket, hdrpOpaqueBody);
             check(SequenceEquals(rgCmd, CommandBuffer.EventDraw),
-                "Eye 0 without observed ticket safely skips bracketing");
+                "3-arg Begin without observed ticket safely skips bracketing");
             draws.End();
 
             // Eye 1: simulate D3D11VrsCamera emitting IssuePluginEvent(cb, 8) and (cb, 9) before Begin.

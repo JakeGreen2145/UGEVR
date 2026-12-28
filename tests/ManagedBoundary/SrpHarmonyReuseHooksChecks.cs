@@ -1148,11 +1148,14 @@ static class SrpHarmonyReuseHooksChecks
     }
 
     // --- Realistic Fake HDRP 14 (Lethal Company HDRP 14.0.12) RenderGraph + Class Culling Types ---
-    sealed class FakeHdrp14ProbeCullResults
+    struct FakeHdrp14ProbeCullResults
     {
-        public int ProbeCount;
-        public bool WasReset;
-        public void Reset() { ProbeCount = 0; WasReset = true; }
+        public List<int> m_VisibleProbes;
+        public void Reset()
+        {
+            if (m_VisibleProbes == null) m_VisibleProbes = new List<int>(4);
+            else m_VisibleProbes.Clear();
+        }
     }
 
     sealed class FakeHdrp14DecalCullResult
@@ -1162,15 +1165,58 @@ static class SrpHarmonyReuseHooksChecks
         public void Clear() { DecalCount = 0; ++ClearCalls; }
     }
 
+    // Supported pooled class HDCullingResults layout (unmanaged/CullingResults fields + deep-copied List probe wrapper).
     sealed class FakeHdrp14CullingResults
     {
         public FakeCullingResults cullingResults;
         public FakeCullingResults uiCullingResults;
         public FakeCullingResults? customPassCullingResults;
-        public FakeHdrp14ProbeCullResults hdProbeCullingResults = new FakeHdrp14ProbeCullResults();
-        public FakeHdrp14DecalCullResult decalCullResults = new FakeHdrp14DecalCullResult();
+        public FakeHdrp14ProbeCullResults hdProbeCullingResults = new FakeHdrp14ProbeCullResults { m_VisibleProbes = new List<int>(4) };
         public int PoolTag;
         public bool InPool;
+    }
+
+    // Real HDRP 14 pooled class HDCullingResults carrying uncopyable DecalSystem.CullResult (must fail closed).
+    sealed class FakeHdrp14CullingResultsWithDecals
+    {
+        public FakeCullingResults cullingResults;
+        public FakeCullingResults uiCullingResults;
+        public FakeCullingResults? customPassCullingResults;
+        public FakeHdrp14ProbeCullResults hdProbeCullingResults = new FakeHdrp14ProbeCullResults { m_VisibleProbes = new List<int>(4) };
+        public FakeHdrp14DecalCullResult decalCullResults = new FakeHdrp14DecalCullResult();
+    }
+
+    sealed class FakeHdrp14RenderPipelineWithDecals
+    {
+        public void Render(FakeScriptableRenderContext renderContext, List<Camera> cameras) { }
+        public void ExecuteWithRenderGraph(FakeHdrp14Camera hdCamera, FakeCullingResults cullResults, FakeCommandBuffer cmd) { }
+        bool PrepareAndCullCamera(Camera camera, FakeHdrp14Camera hdCamera, FakeScriptableRenderContext renderContext, ref FakeHdrp14CullingResultsWithDecals results)
+            => TryCull(camera, hdCamera, renderContext, null, default(FakeScriptableCullingParameters), null, ref results);
+        static bool TryCull(Camera camera, FakeHdrp14Camera hdCamera, FakeScriptableRenderContext renderContext, FakeHdrp14SkyManager skyManager,
+            FakeScriptableCullingParameters cullingParams, FakeHDRenderPipelineAsset hdrp, ref FakeHdrp14CullingResultsWithDecals cullingResults) => true;
+    }
+
+    unsafe struct ShortSphereCascadesDirShadowData
+    {
+        public fixed float sphereCascades[8];
+        public Vector3 cascadeDirection;
+        public Vector4 cascadeBorders;
+    }
+
+    sealed class ShortSphereCascadesShadowManager
+    {
+        public int m_ShadowRequestCount = 4;
+        public int m_CascadeCount = 3;
+        public FakeHDShadowRequest[] m_ShadowRequests = new FakeHDShadowRequest[4];
+        public List<FakeHDShadowData> m_ShadowDatas = new List<FakeHDShadowData>(4);
+        public ShortSphereCascadesDirShadowData m_DirectionalShadowData = default(ShortSphereCascadesDirShadowData);
+        public FakeTypedComputeBuffer m_ShadowDataBuffer = new FakeTypedComputeBuffer();
+        public FakeTypedComputeBuffer m_DirectionalShadowDataBuffer = new FakeTypedComputeBuffer();
+        public object m_CascadeAtlas = new object();
+        public object m_Atlas = new object();
+        public void RenderShadows(FakeScriptableRenderContext ctx, FakeCommandBuffer cmd, FakeCullingResults cullResults, FakeCamRelHDCamera cam) { }
+        public void SyncData() { }
+        public void BindResources(FakeCommandBuffer cmd) { }
     }
 
     sealed class FakeHdrp14SkyManager
@@ -1242,6 +1288,11 @@ static class SrpHarmonyReuseHooksChecks
             pendingFuncMethod = func != null ? func.Method : null;
         }
 
+        public bool SkipCallbackExecution;
+        public bool ThrowAndSwallowInCallback;
+        public bool OverridePassDataMismatchOnNextExecute;
+        readonly List<FakeHdrp14ShadowRequest> foreignRequests = new List<FakeHdrp14ShadowRequest>();
+
         public void ExecuteRecordedPass()
         {
             var data = pendingData;
@@ -1250,15 +1301,49 @@ static class SrpHarmonyReuseHooksChecks
             pendingData = null;
             pendingFunc = null;
             pendingFuncMethod = null;
-            if (func == null) return;
+            if (func == null || SkipCallbackExecution) return;
+
+            var passData = data as FakeHdrp14ShadowAtlas.RenderShadowMapsPassData;
+            List<FakeHdrp14ShadowRequest> savedRequests = null;
+            if (OverridePassDataMismatchOnNextExecute && passData != null)
+            {
+                OverridePassDataMismatchOnNextExecute = false;
+                savedRequests = passData.shadowRequests;
+                passData.shadowRequests = foreignRequests;
+            }
 
             var hook = activeBackend != null && method != null ? activeBackend.Get(method) : null;
-            if (hook != null && hook.PrefixBoolArg0 != null && !hook.PrefixBoolArg0(data))
-                return;
+            try
+            {
+                if (hook != null && hook.PrefixBoolArg0 != null && !hook.PrefixBoolArg0(data))
+                    return;
 
-            var typed = func as RenderFunc<FakeHdrp14ShadowAtlas.RenderShadowMapsPassData>;
-            if (typed != null)
-                typed((FakeHdrp14ShadowAtlas.RenderShadowMapsPassData)data, ctx);
+                Exception caught = null;
+                try
+                {
+                    if (ThrowAndSwallowInCallback)
+                        throw new InvalidOperationException("Simulated RenderGraph pass exception caught by RenderGraph");
+                    var typed = func as RenderFunc<FakeHdrp14ShadowAtlas.RenderShadowMapsPassData>;
+                    if (typed != null)
+                        typed(passData, ctx);
+                }
+                catch (Exception ex)
+                {
+                    caught = ex;
+                    if (!ThrowAndSwallowInCallback)
+                        throw;
+                }
+                finally
+                {
+                    if (hook != null && hook.FinalizerInstanceEx != null)
+                        hook.FinalizerInstanceEx(data, caught);
+                }
+            }
+            finally
+            {
+                if (savedRequests != null && passData != null)
+                    passData.shadowRequests = savedRequests;
+            }
         }
 
         public void ClearPending()
@@ -1447,6 +1532,8 @@ static class SrpHarmonyReuseHooksChecks
             new FakeHdrp14Camera { xr = new FakeModernXRPass() }
         };
         public readonly FakeHdrp14CullingResults[] LastCapturedContainers = new FakeHdrp14CullingResults[2];
+        public readonly List<int>[] LastProbeLists = new List<int>[2];
+        public readonly int[] LastProbeCountsBeforeRelease = new int[2];
         public readonly int[] LastSeenLightIds = new int[2];
         public int DoubleReleaseErrors;
         public bool ThrowInExecuteRenderGraph;
@@ -1477,22 +1564,27 @@ static class SrpHarmonyReuseHooksChecks
                         PerCameraCallback(i, this);
                     var container = cullPool[i];
                     container.InPool = false;
-                    container.decalCullResults.DecalCount = 0;
-                    container.hdProbeCullingResults.ProbeCount = 0;
+                    container.hdProbeCullingResults.Reset();
                     var hdCam = cachedHdCameras[i];
                     hdCam.camera = cameras[i];
-                    PrepareAndCullCamera(cameras[i], hdCam, renderContext, container);
+                    PrepareAndCullCamera(cameras[i], hdCam, renderContext, ref container);
                     int slot = cameras[i].name == "RightEye" ? 1 : 0;
                     LastCapturedContainers[slot] = container;
+                    LastProbeLists[slot] = container.hdProbeCullingResults.m_VisibleProbes;
                 }
 
                 // Execute then EndRenderRequest in Eye 0 -> Eye 1 order (exact HDRP 14 loop!).
+                // Release the container actually returned by PrepareAndCullCamera (never bypassing ref writes)
+                // and reset Eye 0's probes before reading Eye 1's probes so any aliasing is caught immediately!
                 for (int i = 0; i < n; ++i)
                 {
-                    var container = cullPool[i];
                     int slot = cameras[i].name == "RightEye" ? 1 : 0;
+                    var container = LastCapturedContainers[slot];
                     LastSeenLightIds[slot] = container.cullingResults.visibleLights.Length > 0
                         ? container.cullingResults.visibleLights[0].m_InstanceId
+                        : 0;
+                    LastProbeCountsBeforeRelease[slot] = container.hdProbeCullingResults.m_VisibleProbes != null
+                        ? container.hdProbeCullingResults.m_VisibleProbes.Count
                         : 0;
                     EndRenderRequest(container);
                 }
@@ -1510,7 +1602,7 @@ static class SrpHarmonyReuseHooksChecks
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        bool PrepareAndCullCamera(Camera camera, FakeHdrp14Camera hdCamera, FakeScriptableRenderContext renderContext, FakeHdrp14CullingResults results)
+        bool PrepareAndCullCamera(Camera camera, FakeHdrp14Camera hdCamera, FakeScriptableRenderContext renderContext, ref FakeHdrp14CullingResults results)
         {
             var hook = activeBackend != null ? activeBackend.Get(PrepareAndCullMethod) : null;
             var intercept = hook != null
@@ -1526,7 +1618,7 @@ static class SrpHarmonyReuseHooksChecks
         {
             if (container.InPool)
                 ++DoubleReleaseErrors;
-            container.decalCullResults.Clear();
+            container.hdProbeCullingResults.Reset();
             container.InPool = true;
         }
 
@@ -1582,8 +1674,10 @@ static class SrpHarmonyReuseHooksChecks
             {
                 visibleLights = (TotalTryCullCalls & 1) == 1 ? PoolLightA : PoolLightB
             };
-            cullingResults.hdProbeCullingResults.ProbeCount = 3;
-            cullingResults.decalCullResults.DecalCount = 5;
+            cullingResults.hdProbeCullingResults.Reset();
+            cullingResults.hdProbeCullingResults.m_VisibleProbes.Add(101);
+            cullingResults.hdProbeCullingResults.m_VisibleProbes.Add(102);
+            cullingResults.hdProbeCullingResults.m_VisibleProbes.Add(103);
             return true;
         }
     }
@@ -3259,6 +3353,56 @@ static class SrpHarmonyReuseHooksChecks
                 "HDRP 14 RenderGraph without matching RenderShadowMaps RenderFunc lambda fails closed with 0 leaked patches");
         }
 
+        // 1b. Short fixed float sphereCascades[8] (< 16 floats) fails closed cleanly on both world-space and cam-rel!
+        using (var shortBufWorld = HdrpShadowPassSuppressor.TryInstallInternal(
+            hdrpAsset,
+            null,
+            activeBackend,
+            typeof(FakeCamRelHDRenderPipeline),
+            typeof(ShortSphereCascadesShadowManager),
+            typeof(FakeCamRelHDCamera),
+            typeof(FakeHdrpShaderConfig)))
+        {
+            check(shortBufWorld == null && activeBackend.ActivePatchCount == 0,
+                "Short fixed float sphereCascades[8] fails closed on world-space HDRP without unsafe out-of-bounds read/write");
+        }
+        using (var shortBufCamRel = HdrpShadowPassSuppressor.TryInstallInternal(
+            hdrpAsset,
+            null,
+            activeBackend,
+            typeof(FakeCamRelHDRenderPipeline),
+            typeof(ShortSphereCascadesShadowManager),
+            typeof(FakeCamRelHDCamera),
+            typeof(FakeHdrpCameraRelativeShaderConfig)))
+        {
+            check(shortBufCamRel == null && activeBackend.ActivePatchCount == 0,
+                "Short fixed float sphereCascades[8] fails closed on camera-relative HDRP without unsafe out-of-bounds read/write");
+        }
+
+        // 1c. Pooled class HDCullingResults containing uncopyable DecalSystem.CullResult refuses cull reuse
+        //     (never dropping decals or aliasing) while RenderGraph shadow reuse still installs independently!
+        using (var withDecals = SrpStereoReuseInstaller.TryInstallInternal(
+            cfg,
+            true,
+            false,
+            null,
+            null,
+            null,
+            globalBridge,
+            activeBackend,
+            hdrpPipelineTypeOverride: typeof(FakeHdrp14RenderPipelineWithDecals),
+            hdrpShadowManagerTypeOverride: typeof(FakeHdrp14ShadowManager),
+            hdrpCameraTypeOverride: typeof(FakeHdrp14Camera),
+            hdrpXrSystemTypeOverride: typeof(FakeModernXRSystem),
+            hdrpXrPassTypeOverride: typeof(FakeModernXRPass),
+            hdrpShaderConfigTypeOverride: typeof(FakeHdrpCameraRelativeShaderConfig)))
+        {
+            check(withDecals != null && !withDecals.CullInstalled && withDecals.ShadowInstalled,
+                "Pooled HDRP 14 HDCullingResults with uncopyable decalCullResults fails closed for culling while keeping RenderGraph shadow reuse active");
+        }
+        check(activeBackend.ActivePatchCount == 0,
+            "Disposing HDRP 14 installer with failed-closed decal culling leaves 0 leaked patches");
+
         // 2. Full HDRP 14 (Lethal Company IL contract): RenderGraph camera-relative shadow reuse + PrepareAndCullCamera class culling!
         using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
             cfg,
@@ -3478,6 +3622,71 @@ static class SrpHarmonyReuseHooksChecks
                     }
                 }
 
+                // Eye 0 pass recorded but NOT executed (e.g. RenderGraph culled pass) MUST NOT authorize Eye 1 reuse!
+                using (var pair = host.BeginPair(601, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var eye0 = host.BeginEye(0, leftCam, 601, 80f, 4, lightHash, true, true))
+                    {
+                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, leftCamPos);
+                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, leftHdCam);
+                        hdrp14.m_RenderGraph.SkipCallbackExecution = true;
+                        try { hdrp14.ExecuteWithRenderGraph(leftHdCam, dummyCull, cmd); }
+                        finally { hdrp14.m_RenderGraph.SkipCallbackExecution = false; }
+                        eye0.CommitLeftEyeIfAuthorized();
+                    }
+                    using (var eye1 = host.BeginEye(1, rightCam, 601, 80f, 4, lightHash, true, true))
+                        check(!rgSuppressor.IsSuppressed, "HDRP 14 refuses reuse when Eye 0 RenderShadowMaps callback never executed");
+                }
+
+                // Eye 0 RenderShadowMaps callback throws and RenderGraph catches it internally -> MUST NOT authorize reuse!
+                using (var pair = host.BeginPair(602, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var eye0 = host.BeginEye(0, leftCam, 602, 80f, 4, lightHash, true, true))
+                    {
+                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, leftCamPos);
+                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, leftHdCam);
+                        hdrp14.m_RenderGraph.ThrowAndSwallowInCallback = true;
+                        try { hdrp14.ExecuteWithRenderGraph(leftHdCam, dummyCull, cmd); }
+                        finally { hdrp14.m_RenderGraph.ThrowAndSwallowInCallback = false; }
+                        eye0.CommitLeftEyeIfAuthorized();
+                    }
+                    using (var eye1 = host.BeginEye(1, rightCam, 602, 80f, 4, lightHash, true, true))
+                        check(!rgSuppressor.IsSuppressed, "HDRP 14 refuses reuse when Eye 0 RenderShadowMaps callback threw an internally caught RenderGraph exception");
+                }
+
+                // Eye 1 RenderShadowMaps callback mismatch (fallback to native draw) MUST leave Eye 1's OWN GPU shadow buffers untouched!
+                using (var pair = host.BeginPair(603, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var eye0 = host.BeginEye(0, leftCam, 603, 80f, 4, lightHash, true, true))
+                    {
+                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, leftCamPos);
+                        for (int c = 0; c < 4; ++c)
+                            hdrp14.m_ShadowManager.m_ShadowDatas[c] = BuildRealisticHdrpCameraRelativeShadowData(c, leftCamPos, 0f);
+                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, leftHdCam);
+                        hdrp14.ExecuteWithRenderGraph(leftHdCam, dummyCull, cmd);
+                        eye0.CommitLeftEyeIfAuthorized();
+                    }
+                    using (var eye1 = host.BeginEye(1, rightCam, 603, 80f, 4, lightHash, true, true))
+                    {
+                        check(rgSuppressor.IsSuppressed, "HDRP 14 armed before Eye 1 callback mismatch fallback check");
+                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, rightCamPos, radiusScale: 1.5f);
+                        var eye1Native0 = BuildRealisticHdrpCameraRelativeShadowData(0, rightCamPos, 88f);
+                        for (int c = 0; c < 4; ++c)
+                            hdrp14.m_ShadowManager.m_ShadowDatas[c] = BuildRealisticHdrpCameraRelativeShadowData(c, rightCamPos, 88f);
+                        int drawsBeforeMismatch = hdrp14.m_ShadowManager.m_CascadeAtlas.DrawCount;
+                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, rightHdCam);
+                        hdrp14.m_RenderGraph.OverridePassDataMismatchOnNextExecute = true;
+                        hdrp14.ExecuteWithRenderGraph(rightHdCam, dummyCull, cmd);
+                        var uploaded0 = hdrp14.m_ShadowManager.m_ShadowDataBuffer.UploadedShadowDatas[0];
+                        check(hdrp14.m_ShadowManager.m_CascadeAtlas.DrawCount == drawsBeforeMismatch + 1 &&
+                              !rgSuppressor.IsSuppressed &&
+                              Math.Abs(uploaded0.pos.x - eye1Native0.pos.x) < 1e-5f &&
+                              Math.Abs(uploaded0.pos.y - eye1Native0.pos.y) < 1e-5f &&
+                              Math.Abs(uploaded0.pos.z - eye1Native0.pos.z) < 1e-5f,
+                            "HDRP 14 right-eye RenderShadowMaps mismatch renders natively and preserves Eye 1 GPU shadow buffers untouched");
+                    }
+                }
+
                 // 2c. HDRP 14 Single-Context Culling (Render(ctx, List<Camera>) -> PrepareAndCullCamera -> TryCull with class HDCullingResults)!
                 FakeHdrp14RenderPipeline.TotalTryCullCalls = 0;
                 hdrp14.m_SkyManager.UpdateSkySettingsCalls = 0;
@@ -3508,10 +3717,13 @@ static class SrpHarmonyReuseHooksChecks
                       rgCullBridge.CullCallsSkipped == 1 &&
                       hdrp14.DoubleReleaseErrors == 0 &&
                       !ReferenceEquals(hdrp14.LastCapturedContainers[0], hdrp14.LastCapturedContainers[1]) &&
+                      !ReferenceEquals(hdrp14.LastProbeLists[0], hdrp14.LastProbeLists[1]) &&
+                      hdrp14.LastProbeCountsBeforeRelease[0] == 3 &&
+                      hdrp14.LastProbeCountsBeforeRelease[1] == 3 &&
                       hdrp14.LastSeenLightIds[0] == 5001 &&
                       hdrp14.LastSeenLightIds[1] == 5001 &&
                       hdrp14.m_SkyManager.UpdateSkySettingsCalls == 1,
-                    "HDRP 14 single-context Render(List<Camera>) skips Eye 1 TryCull, copies into distinct pooled HDCullingResults without double-release, and updates SkySettings");
+                    "HDRP 14 single-context Render(List<Camera>) skips Eye 1 TryCull, deep-copies probes into distinct pooled HDCullingResults without aliasing or double-release, and updates SkySettings");
 
                 // Cross-Render() call refuses stale class HDCullingResults reuse!
                 FakeHdrp14RenderPipeline.TotalTryCullCalls = 0;

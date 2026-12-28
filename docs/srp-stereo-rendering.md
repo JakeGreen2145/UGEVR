@@ -201,20 +201,26 @@ against real Unity SRP assemblies on disk:
       `m_BlurAlgorithm == BlurAlgorithm.None`, unchanged atlas dimensions across
       eyes, and directional-only non-cached requests.
     * On Eye 0, verifies `PrepareGPUShadowDatas` + union culling matrix +
-      `VisibleLight.m_InstanceId` + world-normalized `sphereCascades`, and only
-      promotes capture once `HDShadowAtlas.RenderShadowMaps` and
-      `HDShadowManager.RenderShadows` confirm `m_CascadeAtlas` was rendered.
-    * On Eye 1, `AfterPrepareGPUShadowDatas` validates invariants and uploads
-      Eye 0's (camera-relative shifted) shadow buffers directly to
-      `m_ShadowDataBuffer` / `m_DirectionalShadowDataBuffer` without mutating
-      CPU lists. `HDShadowManager.RenderShadows` and
-      `HDShadowAtlas.RenderShadowMaps` still execute natively so RenderGraph
-      registers the valid persistent shared `TextureHandle` (`m_Output`) and
-      `BindShadowGlobalResources`, while the Prefix on the discovered
-      `RenderShadowMaps` pass callback suppresses ONLY the caster draw execution
-      when `passData.shadowRequests` matches `m_CascadeAtlas.m_ShadowRequests`.
+      `VisibleLight.m_InstanceId` + world-normalized `sphereCascades` (validating
+      `FixedBufferAttribute.Length >= 16` before unsafe access), and only
+      promotes capture once Eye 0's matching `RenderShadowMaps` `RenderFunc`
+      callback executes cleanly without exception and `ExecuteWithRenderGraph`
+      completes without failure.
+    * On Eye 1, `AfterPrepareGPUShadowDatas` validates invariants and arms
+      deferred upload without mutating Eye 1's GPU buffers prematurely.
+      `HDShadowManager.RenderShadows` and `HDShadowAtlas.RenderShadowMaps` still
+      execute natively so RenderGraph registers the valid persistent shared
+      `TextureHandle` (`m_Output`) and `BindShadowGlobalResources`, while the
+      Prefix on the discovered `RenderShadowMaps` pass callback uploads Eye 0's
+      (camera-relative shifted) shadow buffers to `m_ShadowDataBuffer` /
+      `m_DirectionalShadowDataBuffer` atomically right before skipping the caster
+      draw execution when `passData.shadowRequests` matches
+      `m_CascadeAtlas.m_ShadowRequests`. If fallback occurs before or during
+      RenderGraph execution, Eye 1's native GPU shadow buffers remain untouched
+      and match the natively rendered atlas.
     * A Finalizer on `HDRenderPipeline.ExecuteWithRenderGraph` guarantees armed
-      RenderGraph suppression state never leaks past an exception or early exit.
+      RenderGraph suppression state and incomplete Eye 0 captures never leak past
+      an exception or early exit.
   * **Shared invariants (both HDRP 7 and HDRP 14):**
     * Active cascade count is `m_CascadeCount + 1`, directional-only cascade
       requests (`m_ShadowRequestCount == activeCascades`, all
@@ -234,13 +240,15 @@ against real Unity SRP assemblies on disk:
     `HDRenderPipeline.PrepareAndCullCamera` on HDRP 14.
   * Patches `HDRenderPipeline.Render` (Prefix + Finalizer) for strict
     single-`ScriptableRenderContext` lifetime, and transpiles the `TryCull` call
-    site into zero-allocation `HdrpTryCullInterceptor<,,,,,>`. On HDRP 14 where
-    `HDCullingResults` is a pooled reference type, copies value-type culling
-    fields (`cullingResults`, `uiCullingResults`, `customPassCullingResults`)
-    and `hdProbeCullingResults` into Eye 1's own pooled container (never aliasing
-    the pooled container or `decalCullResults`, preventing
-    `m_CullingResultsPool` double-release and `EndRenderRequest` decal clear
-    corruption) and invokes `SkyManager.UpdateCurrentSkySettings(hdCamera)`.
+    site into zero-allocation `HdrpTryCullInterceptor<,,,,,>`. On pooled
+    reference-type `HDCullingResults` layouts, strictly validates every field:
+    copies unmanaged/`CullingResults` value fields and deep-copies single-`List<T>`
+    probe wrappers (such as `HDProbeCullingResults.m_VisibleProbes`) into Eye 1's
+    own pooled container without aliasing, and fails closed (`TryInstall` returns
+    `null`) when uncopyable pooled reference fields (such as
+    `DecalSystem.CullResult decalCullResults`) are present rather than dropping
+    decals or aliasing pooled containers. Invokes
+    `SkyManager.UpdateCurrentSkySettings(hdCamera)` when present.
   * Patches `XRSystem.SetCustomLayout` / `XRSystem.SetLayoutOverride` so
     external `null` resets (such as HDRP 7 `SetupFrame` `IL_0049` or SRP Core 14
     `Initialize`) cannot wipe an actively installed UGEVR multi-pass layout
@@ -262,11 +270,15 @@ against real Unity SRP assemblies on disk:
   * **HDRP 14 (RenderGraph shadow passes, e.g. Lethal Company HDRP 14.0.12):**
     RenderGraph shadow caster callback suppression (world-space and
     camera-relative, requiring persistent shared `m_CascadeAtlas` with
-    `BlurAlgorithm.None` and non-cached directional cascades) and
-    `PrepareAndCullCamera` single-context `TryCull` + `XRSystem.SetLayoutOverride`
-    guard bind cleanly. RenderGraph HDRP versions with incompatible signatures,
-    EVSM/IM blurred atlases, non-shared atlases, or cached directional shadow
-    requests fail closed cleanly (`ShadowBridgeReady == false` or per-frame fallback).
+    `BlurAlgorithm.None`, non-cached directional cascades, and confirmed Eye 0
+    callback execution) binds cleanly. Single-context `PrepareAndCullCamera`
+    culling reuse binds cleanly on supported reference-type `HDCullingResults`
+    layouts and fails closed cleanly (`CullBridgeReady == false`, leaving
+    RenderGraph shadow reuse active) on layouts carrying uncopyable pooled
+    `DecalSystem.CullResult`. RenderGraph HDRP versions with incompatible
+    signatures, EVSM/IM blurred atlases, non-shared atlases, or cached
+    directional shadow requests fail closed cleanly (`ShadowBridgeReady == false`
+    or per-frame fallback).
 * **IL2CPP players:** HarmonyX cannot patch AOT-compiled IL2CPP C++ methods;
   managed Harmony hooks fail closed (`CullBridgeReady == false`,
   `ShadowBridgeReady == false`). IL2CPP SRP reuse requires native C++ detours

@@ -45,7 +45,7 @@ namespace Ugevr
             catch { Dispose(); throw; }
         }
 
-        public void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore)
+        public void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore, IntPtr callback, int ticket)
         {
             expectedCamera = scene;
             target = eye;
@@ -54,7 +54,7 @@ namespace Ugevr
             matchDepth = nestedOtherDepth = 0;
             matching = inside = false;
             active = this;
-            if (renderGraph != null) renderGraph.Begin(scene, enable, restore);
+            if (renderGraph != null) renderGraph.Begin(scene, enable, restore, callback, ticket);
         }
         public void End()
         {

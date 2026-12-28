@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using HarmonyLib;
 using UnityEngine;
 
@@ -554,13 +556,13 @@ namespace Ugevr
 
         static DirectionalDataShifter CompileDirectionalDataShifter()
         {
-            const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-            Type t = typeof(TDirectionalData);
-            var spheresField = t.GetField("sphereCascades", instAny);
-            if (spheresField == null || !spheresField.FieldType.IsValueType)
-                return null;
-            var fixedElemField = spheresField.FieldType.GetField("FixedElementField", instAny);
-            if (fixedElemField == null || fixedElemField.FieldType != typeof(float))
+            FieldInfo fixedElemField;
+            var spheresField = HdrpShadowPassSuppressor.ValidateFixedFloatBuffer(
+                typeof(TDirectionalData),
+                "sphereCascades",
+                StereoShadowCascadePlanner.MaxCascades * 4,
+                out fixedElemField);
+            if (spheresField == null || fixedElemField == null)
                 return null;
 
             var helper = typeof(HdrpShadowPassSuppressor).GetMethod(
@@ -696,6 +698,9 @@ namespace Ugevr
         static object rgSuppressAtlasRequestsList;
         static object rgArmedManager;
         static Camera rgArmedCamera;
+        static bool rgArmedCamRel;
+        static Vector3 rgArmedDelta;
+        static bool rgEye1CascadePassRecorded;
 
         readonly ISrpHookBackend hookBackend;
         readonly object pipelineAsset;
@@ -757,9 +762,10 @@ namespace Ugevr
         Vector3 capturedLeftCamPos;
         bool hasEye0ShadowCapture;
 
-        // Pending HDRP 14 Eye 0 state between PrepareGPUShadowDatas and confirmed CascadeAtlas.RenderShadowMaps
+        // Pending HDRP 14 Eye 0 state between PrepareGPUShadowDatas and confirmed CascadeAtlas.RenderShadowMaps execution
         object pendingRgEye0Manager;
         object pendingRgEye0Atlas;
+        object pendingRgEye0AtlasRequestsList;
         int pendingRgEye0AtlasWidth;
         int pendingRgEye0AtlasHeight;
         int pendingRgEye0Requests;
@@ -770,6 +776,7 @@ namespace Ugevr
         long pendingRgEye0PairGen;
         bool pendingRgEye0Prepared;
         bool pendingRgEye0CascadePassRecorded;
+        bool pendingRgEye0AwaitingExecution;
 
         Camera leftEyeCaptureCamera;
         int leftEyeCaptureFrame = -1;
@@ -1116,6 +1123,7 @@ namespace Ugevr
                 var afterRenderRg = typeof(HdrpShadowPassSuppressor).GetMethod("AfterRenderShadowsRg", BindingFlags.Static | BindingFlags.NonPublic);
                 var afterAtlasRenderMaps = typeof(HdrpShadowPassSuppressor).GetMethod("AfterAtlasRenderShadowMaps", BindingFlags.Static | BindingFlags.NonPublic);
                 var beforeAtlasRenderFunc = typeof(HdrpShadowPassSuppressor).GetMethod("BeforeAtlasRenderShadowMapsFunc", BindingFlags.Static | BindingFlags.NonPublic);
+                var afterAtlasRenderFunc = typeof(HdrpShadowPassSuppressor).GetMethod("AfterAtlasRenderShadowMapsFunc", BindingFlags.Static | BindingFlags.NonPublic);
                 var afterExecuteRg = typeof(HdrpShadowPassSuppressor).GetMethod("AfterExecuteWithRenderGraph", BindingFlags.Static | BindingFlags.NonPublic);
 
                 hookBackend.Patch(rgPrepareGpuShadowDatasMethod, null, afterPrepareGpu, null, null);
@@ -1124,7 +1132,7 @@ namespace Ugevr
                 rgRenderShadowsPatched = true;
                 hookBackend.Patch(rgAtlasRenderShadowMapsMethod, null, afterAtlasRenderMaps, null, null);
                 rgAtlasRenderShadowMapsPatched = true;
-                hookBackend.Patch(rgAtlasRenderShadowMapsFuncMethod, beforeAtlasRenderFunc, null, null, null);
+                hookBackend.Patch(rgAtlasRenderShadowMapsFuncMethod, beforeAtlasRenderFunc, null, null, afterAtlasRenderFunc);
                 rgAtlasRenderFuncPatched = true;
                 hookBackend.Patch(rgExecuteMethod, null, null, null, afterExecuteRg);
                 rgExecutePatched = true;
@@ -1145,9 +1153,17 @@ namespace Ugevr
             skipNextSyncDataForManager = null;
             pendingShiftSyncData = false;
             pendingShiftDelta = default(Vector3);
+            ClearRgArmedState();
+        }
+
+        static void ClearRgArmedState()
+        {
             rgSuppressAtlasRequestsList = null;
             rgArmedManager = null;
             rgArmedCamera = null;
+            rgArmedCamRel = false;
+            rgArmedDelta = default(Vector3);
+            rgEye1CascadePassRecorded = false;
         }
 
         public void BeginLeftEyeShadowCapture(
@@ -1219,8 +1235,10 @@ namespace Ugevr
         {
             pendingRgEye0Prepared = false;
             pendingRgEye0CascadePassRecorded = false;
+            pendingRgEye0AwaitingExecution = false;
             pendingRgEye0Manager = null;
             pendingRgEye0Atlas = null;
+            pendingRgEye0AtlasRequestsList = null;
             pendingRgEye0AtlasWidth = 0;
             pendingRgEye0AtlasHeight = 0;
             pendingRgEye0Requests = 0;
@@ -1700,9 +1718,7 @@ namespace Ugevr
             if (inst.suppressed)
             {
                 // Always reset armed RenderGraph suppression before evaluating this PrepareGPUShadowDatas call.
-                rgSuppressAtlasRequestsList = null;
-                rgArmedManager = null;
-                rgArmedCamera = null;
+                ClearRgArmedState();
 
                 if (!UnityPipelineAccess.IsCurrent(inst.pipelineAsset) ||
                     (inst.suppressedFrame >= 0 && frame >= 0 && frame != inst.suppressedFrame))
@@ -1801,20 +1817,16 @@ namespace Ugevr
                         delta = inst.capturedLeftCamPos - rightCamPos;
                     }
 
-                    // Re-upload Eye 0's GPU shadow data (shifted to Right-eye camera-relative coordinates when camRelNow)
-                    // directly to m_ShadowDataBuffer / m_DirectionalShadowDataBuffer without mutating CPU lists.
-                    if (!inst.bufferAdapter.UploadEye0ToGpuBuffers(__instance, camRelNow, delta))
-                    {
-                        inst.InvalidateSuppressionAfterNativeRender(true);
-                        return;
-                    }
-
-                    ++inst.syncDataPreservedCount;
-                    if (camRelNow) ++inst.cameraRelativeShiftsApplied;
-
+                    // Defer GPU shadow buffer upload until BeforeAtlasRenderShadowMapsFunc confirms
+                    // that the matching cascade RenderShadowMaps callback is actually suppressed.
+                    // If fallback occurs before or during RenderGraph execution, Eye 1's native GPU
+                    // shadow buffers remain untouched and match the natively rendered atlas.
                     rgArmedManager = __instance;
                     rgArmedCamera = renderingCam;
                     rgSuppressAtlasRequestsList = curAtlasReqs;
+                    rgArmedCamRel = camRelNow;
+                    rgArmedDelta = delta;
+                    rgEye1CascadePassRecorded = false;
                 }
                 catch
                 {
@@ -1916,6 +1928,7 @@ namespace Ugevr
                 {
                     inst.pendingRgEye0Manager = __instance;
                     inst.pendingRgEye0Atlas = cascadeAtlas;
+                    inst.pendingRgEye0AtlasRequestsList = inst.getAtlasShadowRequestsList(cascadeAtlas);
                     inst.pendingRgEye0AtlasWidth = atlasW;
                     inst.pendingRgEye0AtlasHeight = atlasH;
                     inst.pendingRgEye0Requests = requests;
@@ -1925,6 +1938,7 @@ namespace Ugevr
                     inst.pendingRgEye0Frame = frame;
                     inst.pendingRgEye0PairGen = inst.leftEyeCapturePairGen;
                     inst.pendingRgEye0CascadePassRecorded = false;
+                    inst.pendingRgEye0AwaitingExecution = false;
                     inst.pendingRgEye0Prepared = true;
                 }
                 else
@@ -1976,8 +1990,15 @@ namespace Ugevr
             var inst = activeInstance;
             if (inst == null || !inst.IsReady || !inst.isRenderGraphMode || __instance == null)
                 return;
-            if (inst.pendingRgEye0Prepared && ReferenceEquals(__instance, inst.pendingRgEye0Atlas))
+            if (inst.suppressed)
+            {
+                if (rgArmedManager != null && ReferenceEquals(__instance, inst.capturedCascadeAtlas))
+                    rgEye1CascadePassRecorded = true;
+            }
+            else if (inst.pendingRgEye0Prepared && ReferenceEquals(__instance, inst.pendingRgEye0Atlas))
+            {
                 inst.pendingRgEye0CascadePassRecorded = true;
+            }
         }
 
         static void AfterRenderShadowsRg(object __instance, object __2)
@@ -1994,7 +2015,7 @@ namespace Ugevr
 
             if (inst.suppressed)
             {
-                if (rgSuppressAtlasRequestsList == null)
+                if (rgSuppressAtlasRequestsList == null || !rgEye1CascadePassRecorded)
                     inst.InvalidateSuppressionAfterNativeRender(!ReferenceEquals(renderingCam, inst.suppressedCamera));
                 return;
             }
@@ -2004,18 +2025,9 @@ namespace Ugevr
                 ReferenceEquals(__instance, inst.pendingRgEye0Manager) &&
                 ReferenceEquals(renderingCam, inst.leftEyeCaptureCamera))
             {
-                inst.capturedShadowManager = inst.pendingRgEye0Manager;
-                inst.capturedCascadeAtlas = inst.pendingRgEye0Atlas;
-                inst.capturedAtlasWidth = inst.pendingRgEye0AtlasWidth;
-                inst.capturedAtlasHeight = inst.pendingRgEye0AtlasHeight;
-                inst.capturedShadowRequestCount = inst.pendingRgEye0Requests;
-                inst.capturedCascadeCount = inst.pendingRgEye0Cascades;
-                inst.capturedDirectionalLightId = inst.pendingRgEye0LightId;
-                inst.capturedLeftCamPos = inst.pendingRgEye0CamPos;
-                inst.capturedFrame = inst.pendingRgEye0Frame;
-                inst.capturedPairGen = inst.pendingRgEye0PairGen;
-                inst.hasEye0ShadowCapture = true;
-                inst.ClearPendingRgEye0();
+                // Do not promote capture on pass recording alone; require confirmed execution
+                // of Eye 0's matching RenderShadowMaps callback without exception.
+                inst.pendingRgEye0AwaitingExecution = true;
             }
             else
             {
@@ -2036,9 +2048,7 @@ namespace Ugevr
             var inst = activeInstance;
             if (inst == null || !inst.IsReady || !inst.isRenderGraphMode)
             {
-                rgSuppressAtlasRequestsList = null;
-                rgArmedManager = null;
-                rgArmedCamera = null;
+                ClearRgArmedState();
                 return true;
             }
 
@@ -2047,9 +2057,20 @@ namespace Ugevr
                 object passRequests = inst.getPassDataShadowRequestsList(__0);
                 if (ReferenceEquals(passRequests, armedList))
                 {
-                    rgSuppressAtlasRequestsList = null;
-                    rgArmedManager = null;
-                    rgArmedCamera = null;
+                    object mgr = rgArmedManager;
+                    bool camRel = rgArmedCamRel;
+                    Vector3 delta = rgArmedDelta;
+                    ClearRgArmedState();
+
+                    if (mgr == null || !inst.suppressed || !inst.hasEye0ShadowCapture ||
+                        !inst.bufferAdapter.UploadEye0ToGpuBuffers(mgr, camRel, delta))
+                    {
+                        inst.InvalidateSuppressionAfterNativeRender(true);
+                        return true;
+                    }
+
+                    ++inst.syncDataPreservedCount;
+                    if (camRel) ++inst.cameraRelativeShiftsApplied;
                     ++inst.shadowPassesSkipped;
                     // Skip SetRenderTarget + clearMaterial + DrawShadows while RenderGraph keeps Eye 0's
                     // persistent shared m_Output TextureHandle valid for all downstream lighting passes!
@@ -2063,18 +2084,84 @@ namespace Ugevr
             return true;
         }
 
+        static Exception AfterAtlasRenderShadowMapsFunc(object __0, Exception __exception)
+        {
+            var inst = activeInstance;
+            if (inst == null || !inst.IsReady || !inst.isRenderGraphMode || __0 == null)
+                return __exception;
+
+            if (!inst.suppressed && inst.pendingRgEye0AwaitingExecution && inst.pendingRgEye0AtlasRequestsList != null)
+            {
+                try
+                {
+                    object passRequests = inst.getPassDataShadowRequestsList(__0);
+                    if (ReferenceEquals(passRequests, inst.pendingRgEye0AtlasRequestsList))
+                    {
+                        if (__exception == null)
+                        {
+                            inst.capturedShadowManager = inst.pendingRgEye0Manager;
+                            inst.capturedCascadeAtlas = inst.pendingRgEye0Atlas;
+                            inst.capturedAtlasWidth = inst.pendingRgEye0AtlasWidth;
+                            inst.capturedAtlasHeight = inst.pendingRgEye0AtlasHeight;
+                            inst.capturedShadowRequestCount = inst.pendingRgEye0Requests;
+                            inst.capturedCascadeCount = inst.pendingRgEye0Cascades;
+                            inst.capturedDirectionalLightId = inst.pendingRgEye0LightId;
+                            inst.capturedLeftCamPos = inst.pendingRgEye0CamPos;
+                            inst.capturedFrame = inst.pendingRgEye0Frame;
+                            inst.capturedPairGen = inst.pendingRgEye0PairGen;
+                            inst.hasEye0ShadowCapture = true;
+                            inst.ClearPendingRgEye0();
+                        }
+                        else
+                        {
+                            // Eye 0's cascade caster callback threw (RenderGraph may catch internally):
+                            // never authorize reuse of a partially rendered or unrendered atlas.
+                            inst.ClearPendingRgEye0();
+                            inst.ClearCapturedStateOnly();
+                            ++inst.fallbackCount;
+                        }
+                    }
+                }
+                catch
+                {
+                    inst.ClearPendingRgEye0();
+                    inst.ClearCapturedStateOnly();
+                    ++inst.fallbackCount;
+                }
+            }
+
+            return __exception;
+        }
+
         static Exception AfterExecuteWithRenderGraph(Exception __exception)
         {
+            bool hadUnconsumedSuppression = rgSuppressAtlasRequestsList != null;
             // Never allow armed RenderGraph suppression state to leak past ExecuteWithRenderGraph on exception or early exit.
-            rgSuppressAtlasRequestsList = null;
-            rgArmedManager = null;
-            rgArmedCamera = null;
+            ClearRgArmedState();
             var inst = activeInstance;
             if (inst != null)
             {
+                bool hadUnfinishedEye0 = inst.pendingRgEye0Prepared || inst.pendingRgEye0AwaitingExecution;
                 inst.ClearPendingRgEye0();
-                if (__exception != null && inst.suppressed)
-                    inst.InvalidateSuppressionAfterNativeRender(false);
+                if (hadUnfinishedEye0)
+                {
+                    inst.ClearCapturedStateOnly();
+                    ++inst.fallbackCount;
+                }
+                if (hadUnconsumedSuppression && inst.suppressed)
+                {
+                    inst.InvalidateSuppressionAfterNativeRender(true);
+                }
+                else if (__exception != null)
+                {
+                    if (inst.suppressed)
+                        inst.InvalidateSuppressionAfterNativeRender(false);
+                    else if (inst.leftEyeCaptureActive)
+                    {
+                        inst.ClearCapturedStateOnly();
+                        ++inst.fallbackCount;
+                    }
+                }
             }
             return __exception;
         }
@@ -2646,6 +2733,48 @@ namespace Ugevr
             }
         }
 
+        internal static FieldInfo ValidateFixedFloatBuffer(
+            Type ownerType,
+            string fieldName,
+            int minFloatCount,
+            out FieldInfo fixedElemField)
+        {
+            fixedElemField = null;
+            if (ownerType == null || string.IsNullOrEmpty(fieldName) || minFloatCount <= 0)
+                return null;
+            const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var field = ownerType.GetField(fieldName, instAny);
+            if (field == null || !field.FieldType.IsValueType)
+                return null;
+
+            var attrs = Attribute.GetCustomAttributes(field, typeof(FixedBufferAttribute), false);
+            FixedBufferAttribute fb = null;
+            for (int i = 0; i < attrs.Length; ++i)
+            {
+                fb = attrs[i] as FixedBufferAttribute;
+                if (fb != null) break;
+            }
+            if (fb == null || fb.ElementType != typeof(float) || fb.Length < minFloatCount)
+                return null;
+
+            var elem = field.FieldType.GetField("FixedElementField", instAny);
+            if (elem == null || elem.FieldType != typeof(float))
+                return null;
+
+            try
+            {
+                if (Marshal.SizeOf(field.FieldType) < minFloatCount * sizeof(float))
+                    return null;
+            }
+            catch
+            {
+                return null;
+            }
+
+            fixedElemField = elem;
+            return field;
+        }
+
         static Action<object, Vector4[]> CompileDirectionalSphereCascadeReader(Type mgrType)
         {
             const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -2653,12 +2782,13 @@ namespace Ugevr
             if (dirDataField == null || !dirDataField.FieldType.IsValueType)
                 return null;
 
-            var spheresField = dirDataField.FieldType.GetField("sphereCascades", instAny);
-            if (spheresField == null || !spheresField.FieldType.IsValueType)
-                return null;
-
-            var fixedElemField = spheresField.FieldType.GetField("FixedElementField", instAny);
-            if (fixedElemField == null || fixedElemField.FieldType != typeof(float))
+            FieldInfo fixedElemField;
+            var spheresField = ValidateFixedFloatBuffer(
+                dirDataField.FieldType,
+                "sphereCascades",
+                StereoShadowCascadePlanner.MaxCascades * 4,
+                out fixedElemField);
+            if (spheresField == null || fixedElemField == null)
                 return null;
 
             var vecType = typeof(Vector4);
@@ -3185,25 +3315,121 @@ namespace Ugevr
             return found;
         }
 
+        internal static void CopyListContents<TItem>(List<TItem> src, ref List<TItem> dst)
+        {
+            if (src == null)
+            {
+                if (dst != null) dst.Clear();
+                return;
+            }
+            if (dst == null || ReferenceEquals(dst, src))
+                dst = new List<TItem>(src.Count);
+            else
+                dst.Clear();
+            for (int i = 0; i < src.Count; ++i)
+                dst.Add(src[i]);
+        }
+
+        static bool IsUnmanagedValueType(Type type, int depth = 0)
+        {
+            if (type == null || depth > 8) return false;
+            if (type.IsPrimitive || type.IsEnum || type == typeof(IntPtr) || type == typeof(UIntPtr))
+                return true;
+            if (!type.IsValueType) return false;
+            const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var fields = type.GetFields(instAny);
+            for (int i = 0; i < fields.Length; ++i)
+            {
+                var ft = fields[i].FieldType;
+                if (ft == type) continue;
+                if (!IsUnmanagedValueType(ft, depth + 1))
+                    return false;
+            }
+            return true;
+        }
+
+        static bool TryMatchGenericList(Type type, out Type elementType)
+        {
+            elementType = null;
+            if (type == null || !type.IsGenericType || type.GetGenericTypeDefinition() != typeof(List<>))
+                return false;
+            elementType = type.GetGenericArguments()[0];
+            return true;
+        }
+
+        static bool TryMatchSingleListWrapper(Type type, out FieldInfo innerListField, out Type elementType)
+        {
+            innerListField = null;
+            elementType = null;
+            if (type == null) return false;
+            const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var fields = type.GetFields(instAny);
+            if (fields.Length != 1) return false;
+            if (!TryMatchGenericList(fields[0].FieldType, out elementType))
+                return false;
+            if (!type.IsValueType && type.GetConstructor(instAny, null, Type.EmptyTypes, null) == null)
+                return false;
+            innerListField = fields[0];
+            return true;
+        }
+
         static Delegate CompileReferenceCullResultsCopier(Type hdCullResultsType)
         {
             const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
             var fields = hdCullResultsType.GetFields(instAny);
-            bool hasCullingResultsField = false;
-            var copyFields = new List<FieldInfo>(fields.Length);
+            Type cullingResultsFieldType = null;
+            for (int i = 0; i < fields.Length; ++i)
+            {
+                if (fields[i].Name == "cullingResults" && fields[i].FieldType.IsValueType)
+                {
+                    cullingResultsFieldType = fields[i].FieldType;
+                    break;
+                }
+            }
+            if (cullingResultsFieldType == null)
+                return null;
+
+            Type nullableCullingResultsType = typeof(Nullable<>).MakeGenericType(cullingResultsFieldType);
+            var valueCopyFields = new List<FieldInfo>(fields.Length);
+            var directListFields = new List<KeyValuePair<FieldInfo, Type>>();
+            var wrapperListFields = new List<KeyValuePair<FieldInfo, FieldInfo>>();
+            var wrapperElemTypes = new List<Type>();
+
             for (int i = 0; i < fields.Length; ++i)
             {
                 var f = fields[i];
-                if (f.Name == "cullingResults" && f.FieldType.IsValueType)
-                    hasCullingResultsField = true;
-                // Copy all value-type culling fields (cullingResults, uiCullingResults, customPassCullingResults)
-                // plus hdProbeCullingResults (not mutated during EndRenderRequest). Explicitly skip decalCullResults
-                // so Eye 0's EndRenderRequest decalCullResults.Clear() never mutates Eye 1's pooled DecalSystem.CullResult.
-                if (f.FieldType.IsValueType || f.Name == "hdProbeCullingResults")
-                    copyFields.Add(f);
-            }
-            if (!hasCullingResultsField || copyFields.Count == 0)
+                if (f.FieldType == cullingResultsFieldType ||
+                    f.FieldType == nullableCullingResultsType ||
+                    IsUnmanagedValueType(f.FieldType))
+                {
+                    valueCopyFields.Add(f);
+                    continue;
+                }
+
+                Type listElem;
+                if (TryMatchGenericList(f.FieldType, out listElem))
+                {
+                    directListFields.Add(new KeyValuePair<FieldInfo, Type>(f, listElem));
+                    continue;
+                }
+
+                FieldInfo innerListField;
+                if (TryMatchSingleListWrapper(f.FieldType, out innerListField, out listElem))
+                {
+                    wrapperListFields.Add(new KeyValuePair<FieldInfo, FieldInfo>(f, innerListField));
+                    wrapperElemTypes.Add(listElem);
+                    continue;
+                }
+
+                // Refuse any pooled reference-type HDCullingResults layout carrying uncopyable mutable
+                // reference state (such as DecalSystem.CullResult) rather than dropping decals or aliasing.
                 return null;
+            }
+            if (valueCopyFields.Count == 0)
+                return null;
+
+            var copyListOpen = typeof(HdrpCullResultsBridge).GetMethod("CopyListContents", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            if (copyListOpen == null) return null;
 
             try
             {
@@ -3215,14 +3441,97 @@ namespace Ugevr
                     typeof(HdrpCullResultsBridge).Module,
                     true);
                 var il = dm.GetILGenerator();
-                for (int i = 0; i < copyFields.Count; ++i)
+
+                for (int i = 0; i < valueCopyFields.Count; ++i)
                 {
-                    var f = copyFields[i];
+                    var f = valueCopyFields[i];
                     il.Emit(OpCodes.Ldarg_1);
                     il.Emit(OpCodes.Ldarg_0);
                     il.Emit(OpCodes.Ldfld, f);
                     il.Emit(OpCodes.Stfld, f);
                 }
+
+                for (int i = 0; i < directListFields.Count; ++i)
+                {
+                    var f = directListFields[i].Key;
+                    var copyClosed = copyListOpen.MakeGenericMethod(directListFields[i].Value);
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Ldfld, f);
+                    il.Emit(OpCodes.Ldarg_1);
+                    il.Emit(OpCodes.Ldflda, f);
+                    il.Emit(OpCodes.Call, copyClosed);
+                }
+
+                for (int i = 0; i < wrapperListFields.Count; ++i)
+                {
+                    var outerField = wrapperListFields[i].Key;
+                    var innerField = wrapperListFields[i].Value;
+                    var copyClosed = copyListOpen.MakeGenericMethod(wrapperElemTypes[i]);
+
+                    if (outerField.FieldType.IsValueType)
+                    {
+                        il.Emit(OpCodes.Ldarg_0);
+                        il.Emit(OpCodes.Ldflda, outerField);
+                        il.Emit(OpCodes.Ldfld, innerField);
+                        il.Emit(OpCodes.Ldarg_1);
+                        il.Emit(OpCodes.Ldflda, outerField);
+                        il.Emit(OpCodes.Ldflda, innerField);
+                        il.Emit(OpCodes.Call, copyClosed);
+                    }
+                    else
+                    {
+                        var srcWrapper = il.DeclareLocal(outerField.FieldType);
+                        var dstWrapper = il.DeclareLocal(outerField.FieldType);
+                        var srcNullLabel = il.DefineLabel();
+                        var haveDstLabel = il.DefineLabel();
+                        var doneLabel = il.DefineLabel();
+                        var ctor = outerField.FieldType.GetConstructor(instAny, null, Type.EmptyTypes, null);
+
+                        il.Emit(OpCodes.Ldarg_0);
+                        il.Emit(OpCodes.Ldfld, outerField);
+                        il.Emit(OpCodes.Stloc, srcWrapper);
+                        il.Emit(OpCodes.Ldarg_1);
+                        il.Emit(OpCodes.Ldfld, outerField);
+                        il.Emit(OpCodes.Stloc, dstWrapper);
+
+                        il.Emit(OpCodes.Ldloc, srcWrapper);
+                        il.Emit(OpCodes.Brfalse, srcNullLabel);
+
+                        // Ensure dst owns an independent wrapper instance (never aliased to src).
+                        il.Emit(OpCodes.Ldloc, dstWrapper);
+                        il.Emit(OpCodes.Brfalse, haveDstLabel);
+                        il.Emit(OpCodes.Ldloc, dstWrapper);
+                        il.Emit(OpCodes.Ldloc, srcWrapper);
+                        il.Emit(OpCodes.Bne_Un, doneLabel);
+
+                        il.MarkLabel(haveDstLabel);
+                        il.Emit(OpCodes.Newobj, ctor);
+                        il.Emit(OpCodes.Stloc, dstWrapper);
+                        il.Emit(OpCodes.Ldarg_1);
+                        il.Emit(OpCodes.Ldloc, dstWrapper);
+                        il.Emit(OpCodes.Stfld, outerField);
+
+                        il.MarkLabel(doneLabel);
+                        il.Emit(OpCodes.Ldloc, srcWrapper);
+                        il.Emit(OpCodes.Ldfld, innerField);
+                        il.Emit(OpCodes.Ldloc, dstWrapper);
+                        il.Emit(OpCodes.Ldflda, innerField);
+                        il.Emit(OpCodes.Call, copyClosed);
+                        var endFieldLabel = il.DefineLabel();
+                        il.Emit(OpCodes.Br, endFieldLabel);
+
+                        il.MarkLabel(srcNullLabel);
+                        il.Emit(OpCodes.Ldloc, dstWrapper);
+                        il.Emit(OpCodes.Brfalse, endFieldLabel);
+                        il.Emit(OpCodes.Ldnull);
+                        il.Emit(OpCodes.Ldloc, dstWrapper);
+                        il.Emit(OpCodes.Ldflda, innerField);
+                        il.Emit(OpCodes.Call, copyClosed);
+
+                        il.MarkLabel(endFieldLabel);
+                    }
+                }
+
                 il.Emit(OpCodes.Ret);
                 return dm.CreateDelegate(actionType);
             }

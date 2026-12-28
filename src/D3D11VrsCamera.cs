@@ -8,7 +8,7 @@ namespace Ugevr
     // Keep all signatures reachable from Built-in free of SRP-only Unity types.
     internal interface ID3D11VrsSrpDraws : IDisposable
     {
-        void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore);
+        void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore, IntPtr callback, int ticket);
         void End();
     }
 
@@ -80,7 +80,7 @@ namespace Ugevr
                 if (srp)
                 {
                     if (draws == null) draws = CreateSrpDraws();
-                    draws.Begin(scene, target, begin, end);
+                    draws.Begin(scene, target, begin, end, callback, ticket);
                 }
                 else
                 {
