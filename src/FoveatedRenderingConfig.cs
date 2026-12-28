@@ -29,7 +29,7 @@ namespace Ugevr
             "UGEVR_D3D11_VRS or UGEVR_D3D12_VRS overrides the selected API (0 disables, 1 enables). Restart required.";
 
         public const string ExtendedPassesDescription =
-            "Extend D3D11 VRS beyond opaque geometry. Auto and Balanced use SafeExtended (opaque + deferred lighting + opaque image effects, " +
+            "Extend VRS beyond opaque geometry on D3D11 and D3D12. Auto and Balanced use SafeExtended (opaque + deferred lighting + opaque image effects, " +
             "keeping transparents and final post-FX/UI at 1x1). Performance or FoveatedAlphaAndPostFx=true enables FullExtended (adds transparents and post-FX). " +
             "UGEVR_VRS_PASS_SCOPE (opaque, safe, full) or UGEVR_VRS_EXTENDED_PASSES (0/1) overrides this. Restart required.";
 
