@@ -66,6 +66,8 @@ namespace UnityEngine
         public void RemoveCommandBuffer(CameraEvent evt, CommandBuffer buffer) => throw null;
         public void Render() => throw null;
         public void ResetCullingMatrix() => throw null;
+        public void ResetStereoProjectionMatrices() => throw null;
+        public void ResetStereoViewMatrices() => throw null;
         public void ResetProjectionMatrix() => throw null;
         public void ResetWorldToCameraMatrix() => throw null;
         public Ray ScreenPointToRay(Vector3 pos) => throw null;
@@ -662,6 +664,7 @@ namespace UnityEngine
         public static int graphicsDeviceVendorID { get => throw null; }
         public static int maxTextureSize { get => throw null; }
         public static bool supports2DArrayTextures { get => throw null; }
+        public static bool supportsInstancing { get => throw null; }
         public static bool supportsMotionVectors { get => throw null; }
         public static int supportsMultisampledTextures { get => throw null; }
         public static bool supportsShadows { get => throw null; }
@@ -904,6 +907,7 @@ namespace UnityEngine.Rendering
     public enum CopyTextureSupport
     {
         Basic = 1,
+        DifferentTypes = 4,
     }
 
     public struct DrawingSettings
