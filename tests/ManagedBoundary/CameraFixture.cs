@@ -498,13 +498,17 @@ namespace UnityEngine.SceneManagement
         public int rootCount {get {return Roots==null?0:Roots.Length;}}
         public UnityEngine.GameObject[] GetRootGameObjects() {if(RootsQueryAction!=null) RootsQueryAction();return Roots??new UnityEngine.GameObject[0];}
     }
+    public enum LoadSceneMode { Single = 0, Additive = 1 }
     public static class SceneManager
     {
         public static event System.Action<Scene,Scene> activeSceneChanged;
+        public static event System.Action<Scene,LoadSceneMode> sceneLoaded;
         public static event System.Action<Scene> sceneUnloaded;
         public static int ActiveObservers => activeSceneChanged?.GetInvocationList().Length ?? 0;
+        public static int LoadObservers => sceneLoaded?.GetInvocationList().Length ?? 0;
         public static int UnloadObservers => sceneUnloaded?.GetInvocationList().Length ?? 0;
         public static void ChangeActive(Scene previous,Scene next) => activeSceneChanged?.Invoke(previous,next);
+        public static void Load(Scene scene,LoadSceneMode mode=LoadSceneMode.Additive) => sceneLoaded?.Invoke(scene,mode);
         public static void Unload(Scene scene) => sceneUnloaded?.Invoke(scene);
         public static System.Collections.Generic.List<Scene> Scenes=new System.Collections.Generic.List<Scene>();
         public static int sceneCount {get {return Scenes.Count;}}

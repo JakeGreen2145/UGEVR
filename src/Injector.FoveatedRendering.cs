@@ -6,6 +6,7 @@ public partial class Injector
 {
     FoveatedRenderingPreset foveatedRendering;
     bool foveatedAlphaAndPostFx;
+    bool? foveatedAlphaAndPostFxOverride;
     bool eyeTracked;
     float gazeDirtyThreshold;
 
@@ -14,11 +15,21 @@ public partial class Injector
     D3D11VrsCamera vrsCamera;
     SrpVrsPolicyWiring vrsPolicy;
 
+    internal static bool UseSrpVrsInstrumentation(SrpCameraPass cameraPass, object activePipelineAsset)
+    {
+        if (cameraPass != null) return true;
+        var kind = SrpPipelineClassifier.ClassifyAsset(activePipelineAsset);
+        return kind == RenderPipelineKind.Universal || kind == RenderPipelineKind.HighDefinition;
+    }
+
     void StartD3D11Vrs()
     {
         if (openXRRequested && openXR == null) return;
         if (vrsCamera == null)
-            vrsCamera = CreateD3D11VrsCamera(srpCamera != null);
+        {
+            object activePipeline = UnityPipelineAccess.GetPipeline != null ? UnityPipelineAccess.GetPipeline() : null;
+            vrsCamera = CreateD3D11VrsCamera(UseSrpVrsInstrumentation(srpCamera, activePipeline));
+        }
         if (openXR != null)
         {
             openXR.VrsCamera = vrsCamera;
@@ -46,7 +57,7 @@ public partial class Injector
         var host = D3D11NvapiVrsRuntimeHost.TryStart(preset,
             SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11, msg => Logger.LogWarning(msg));
         if (host == null) return null;
-        bool extended = FoveatedRenderingConfig.ResolveExtendedPasses(foveatedAlphaAndPostFx, preset);
+        bool extended = FoveatedRenderingConfig.ResolveExtendedPasses(foveatedAlphaAndPostFx, preset, foveatedAlphaAndPostFxOverride);
         if (extended)
             Logger.LogInfo("D3D11_VRS_" + (srp ? "SRP" : "BUILTIN") + "_EXTENDED_PASSES preset=" + preset + " extended=true");
         return new D3D11VrsCamera(host, srp, msg => Logger.LogWarning(msg), extended);

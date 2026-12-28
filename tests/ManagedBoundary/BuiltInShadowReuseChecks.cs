@@ -417,6 +417,33 @@ static class BuiltInShadowReuseChecks
         };
     }
 
+    static BuiltInShadowSourceAttachment MatchingAttachment(Camera cam, Light light, RenderTexture dst, long pairId)
+    {
+        int samples = dst != null && dst.antiAliasing > 0 ? dst.antiAliasing : 1;
+        return new BuiltInShadowSourceAttachment(
+            dst != null ? dst.width : 0,
+            dst != null ? dst.height : 0,
+            dst != null ? dst.format : RenderTextureFormat.Shadowmap,
+            samples,
+            pairId,
+            light != null ? light.GetInstanceID() : 0,
+            copySucceeded: true);
+    }
+
+    static UnityBuiltInShadowBackend CreateVerifiedBackend(
+        Func<Camera, Light, RenderTexture, long, BuiltInShadowSourceAttachment> verifier = null)
+    {
+        return new UnityBuiltInShadowBackend(null, null, verifier ?? MatchingAttachment, allowReflectionFallback: true);
+    }
+
+    static void ExecuteFullEye0ShadowPass(Camera camera, Light light)
+    {
+        Camera.onPreRender?.Invoke(camera);
+        light.ExecuteCommandBufferEvent(LightEvent.AfterShadowMap);
+        light.ExecuteCommandBufferEvent(LightEvent.BeforeScreenspaceMask);
+        light.ExecuteCommandBufferEvent(LightEvent.AfterScreenspaceMask);
+    }
+
     static void PublishValidEye0ShadowGlobals(Matrix4x4[] matrices, Vector4[] spheres)
     {
         Shader.SetGlobalMatrixArray(Shader.PropertyToID(UnityBuiltInShadowBackend.WorldToShadowProperty), matrices);
@@ -665,16 +692,17 @@ static class BuiltInShadowReuseChecks
             var lights = new[] { light };
             RenderSettings.sun = light;
 
+            using (var backend = CreateVerifiedBackend())
             using (var reuse = new BuiltInShadowReuse(
                 new BuiltInShadowReuseConfig(true),
+                backend: backend,
                 findLights: () => lights))
             using (reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum))
             {
                 using (var e0 = reuse.BeginEye(0, camera))
                 {
                     check(e0.Active && e0.Action == BuiltInShadowReuseAction.CaptureEye0, label + ": Eye 0 armed");
-                    Camera.onPreRender?.Invoke(camera);
-                    light.ExecuteCommandBufferEvent(LightEvent.AfterShadowMap);
+                    ExecuteFullEye0ShadowPass(camera, light);
                     PublishValidEye0ShadowGlobals(matrices, spheres);
                     e0.CompleteEye();
                 }
@@ -717,6 +745,59 @@ static class BuiltInShadowReuseChecks
         var spheres = CreateEnclosingCascadeSpheres();
 
         // 1. Unknown shadowmap resolution (shadowCustomResolution == 0) fails closed before arming Eye 0.
+        // 0. Default UnityBuiltInShadowBackend without a source attachment verifier MUST fail closed (P1 #7).
+        ConfigureValidBuiltInQuality();
+        Shader.ResetGlobalsForTest();
+        Time.frameCount = 299;
+        var unverifiedCam = CreatePerspectiveCamera();
+        var unverifiedLight = CreatePrimaryDirectionalLight();
+        RenderSettings.sun = unverifiedLight;
+        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), findLights: () => new[] { unverifiedLight }))
+        using (reuse.BeginPair(unverifiedCam, LeftPose, LeftFrustum, RightPose, RightFrustum))
+        {
+            using (var e0 = reuse.BeginEye(0, unverifiedCam))
+                check(!e0.Active && reuse.LastFallbackReason == "source_attachment_unverified",
+                    "Default backend refuses reuse when source shadowmap attachment cannot be verified");
+        }
+
+        // 0b. Incompatible source attachment dimensions/format/sampleCount or failed copy refuses reuse (P1 #7).
+        using (var mismatchBackend = CreateVerifiedBackend((c, l, dst, pid) =>
+            new BuiltInShadowSourceAttachment(dst.width / 2, dst.height, dst.format, 1, pid, l.GetInstanceID(), true)))
+        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), backend: mismatchBackend,
+            findLights: () => new[] { unverifiedLight }))
+        using (reuse.BeginPair(unverifiedCam, LeftPose, LeftFrustum, RightPose, RightFrustum))
+        {
+            using (var e0 = reuse.BeginEye(0, unverifiedCam))
+            {
+                check(e0.Active, "Eye 0 armed for attachment mismatch check");
+                ExecuteFullEye0ShadowPass(unverifiedCam, unverifiedLight);
+                PublishValidEye0ShadowGlobals(matrices, spheres);
+                check(!e0.CompleteEye(), "Incompatible source shadowmap dimensions fail Eye 0 commit");
+            }
+            check(reuse.Eye0CapturesVerified == 0 && reuse.LastFallbackReason == "source_attachment_incompatible",
+                "Incompatible source attachment fails closed with source_attachment_incompatible");
+        }
+
+        // 0c. Path that skips BeforeScreenspaceMask/AfterScreenspaceMask refuses reuse on Eye 0 probe (P1 #5).
+        Shader.ResetGlobalsForTest();
+        using (var verifiedBackend = CreateVerifiedBackend())
+        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), backend: verifiedBackend,
+            findLights: () => new[] { unverifiedLight }))
+        using (reuse.BeginPair(unverifiedCam, LeftPose, LeftFrustum, RightPose, RightFrustum))
+        {
+            using (var e0 = reuse.BeginEye(0, unverifiedCam))
+            {
+                Camera.onPreRender?.Invoke(unverifiedCam);
+                unverifiedLight.ExecuteCommandBufferEvent(LightEvent.AfterShadowMap);
+                // Intentionally skip BeforeScreenspaceMask / AfterScreenspaceMask
+                PublishValidEye0ShadowGlobals(matrices, spheres);
+                check(!e0.CompleteEye(), "Missing screenspace mask execution fails Eye 0 commit");
+            }
+            check(reuse.Eye0CapturesVerified == 0 && reuse.LastFallbackReason == "eye0_screenspace_mask_not_executed",
+                "Path skipping screenspace shadow mask refuses Eye 1 reuse cleanly");
+        }
+
+        // 1. Unknown shadowmap resolution (customRes=0) fails closed.
         ConfigureValidBuiltInQuality();
         Shader.ResetGlobalsForTest();
         Time.frameCount = 300;
@@ -724,7 +805,8 @@ static class BuiltInShadowReuseChecks
         var light = CreatePrimaryDirectionalLight();
         light.shadowCustomResolution = 0;
         RenderSettings.sun = light;
-        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), findLights: () => new[] { light }))
+        using (var backend = CreateVerifiedBackend())
+        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), backend: backend, findLights: () => new[] { light }))
         using (reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum))
         {
             using (var e0 = reuse.BeginEye(0, camera))
@@ -739,7 +821,7 @@ static class BuiltInShadowReuseChecks
 
         // 2. Unity 2017.4 (no layerShadowCullDistances) fails closed without setting light.shadows = None.
         light.shadowCustomResolution = 2048;
-        using (var noLayerBackend = new UnityBuiltInShadowBackend(null, null, allowReflectionFallback: false))
+        using (var noLayerBackend = new UnityBuiltInShadowBackend(null, null, MatchingAttachment, allowReflectionFallback: false))
         using (var reuse = new BuiltInShadowReuse(
             new BuiltInShadowReuseConfig(true),
             backend: noLayerBackend,
@@ -756,7 +838,8 @@ static class BuiltInShadowReuseChecks
         }
 
         // 3. Eye 0 Camera.onPreRender never fired -> fails closed.
-        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), findLights: () => new[] { light }))
+        using (var backend = CreateVerifiedBackend())
+        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), backend: backend, findLights: () => new[] { light }))
         using (reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum))
         {
             using (var e0 = reuse.BeginEye(0, camera))
@@ -764,6 +847,8 @@ static class BuiltInShadowReuseChecks
                 check(e0.Active, "Eye 0 armed");
                 // Intentionally skip Camera.onPreRender
                 light.ExecuteCommandBufferEvent(LightEvent.AfterShadowMap);
+                light.ExecuteCommandBufferEvent(LightEvent.BeforeScreenspaceMask);
+                light.ExecuteCommandBufferEvent(LightEvent.AfterScreenspaceMask);
                 PublishValidEye0ShadowGlobals(matrices, spheres);
                 e0.CompleteEye();
             }
@@ -775,13 +860,16 @@ static class BuiltInShadowReuseChecks
 
         // 4. Eye 0 AfterShadowMap never executed -> fails closed.
         Shader.ResetGlobalsForTest();
-        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), findLights: () => new[] { light }))
+        using (var backend = CreateVerifiedBackend())
+        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), backend: backend, findLights: () => new[] { light }))
         using (reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum))
         {
             using (var e0 = reuse.BeginEye(0, camera))
             {
                 Camera.onPreRender?.Invoke(camera);
                 // Intentionally skip AfterShadowMap command execution
+                light.ExecuteCommandBufferEvent(LightEvent.BeforeScreenspaceMask);
+                light.ExecuteCommandBufferEvent(LightEvent.AfterScreenspaceMask);
                 PublishValidEye0ShadowGlobals(matrices, spheres);
                 e0.CompleteEye();
             }
@@ -793,13 +881,13 @@ static class BuiltInShadowReuseChecks
 
         // 5. Missing unity_WorldToShadow matrices (stock Built-in C++ internal cbuffer behavior) -> fails closed.
         Shader.ResetGlobalsForTest();
-        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), findLights: () => new[] { light }))
+        using (var backend = CreateVerifiedBackend())
+        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), backend: backend, findLights: () => new[] { light }))
         using (reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum))
         {
             using (var e0 = reuse.BeginEye(0, camera))
             {
-                Camera.onPreRender?.Invoke(camera);
-                light.ExecuteCommandBufferEvent(LightEvent.AfterShadowMap);
+                ExecuteFullEye0ShadowPass(camera, light);
                 // Do not publish unity_WorldToShadow
                 e0.CompleteEye();
             }
@@ -816,13 +904,13 @@ static class BuiltInShadowReuseChecks
             new Vector4 { x = 0, y = 0, z = 0, w = 0.01f },
             new Vector4 { x = 0, y = 0, z = 0, w = 0.01f }
         };
-        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), findLights: () => new[] { light }))
+        using (var backend = CreateVerifiedBackend())
+        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), backend: backend, findLights: () => new[] { light }))
         using (reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum))
         {
             using (var e0 = reuse.BeginEye(0, camera))
             {
-                Camera.onPreRender?.Invoke(camera);
-                light.ExecuteCommandBufferEvent(LightEvent.AfterShadowMap);
+                ExecuteFullEye0ShadowPass(camera, light);
                 PublishValidEye0ShadowGlobals(matrices, tinySpheres);
                 e0.CompleteEye();
             }
@@ -847,18 +935,22 @@ static class BuiltInShadowReuseChecks
         var matrices = CreateValidShadowMatrices();
         var spheres = CreateEnclosingCascadeSpheres();
         var sentinelPropId = Shader.PropertyToID(UnityBuiltInShadowBackend.CapturedShadowMapProperty);
+        var shadowMapPropId = Shader.PropertyToID(UnityBuiltInShadowBackend.ShadowMapTextureProperty);
         var priorSentinel = new Texture();
+        var priorShadowMap = new Texture();
         Shader.SetGlobalTexture(sentinelPropId, priorSentinel);
+        Shader.SetGlobalTexture(shadowMapPropId, priorShadowMap);
 
-        using (var backend = new UnityBuiltInShadowBackend())
+        var activeLights = new List<Light> { light };
+        using (var backend = CreateVerifiedBackend())
         using (var reuse = new BuiltInShadowReuse(
             new BuiltInShadowReuseConfig(true),
             backend: backend,
-            findLights: () => new[] { light }))
+            findLights: () => activeLights.ToArray()))
         {
             using (reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum))
             {
-                // Eye 0: widens cullingMatrix, attaches AfterShadowMap CommandBuffer, verifies proof
+                // Eye 0: widens cullingMatrix, attaches AfterShadowMap + mask probe buffers, verifies proof
                 using (var e0 = reuse.BeginEye(0, camera))
                 {
                     check(e0.Active && e0.Action == BuiltInShadowReuseAction.CaptureEye0, "Eye 0 authorized for capture");
@@ -866,15 +958,14 @@ static class BuiltInShadowReuseChecks
                     check(light.GetAttached(LightEvent.AfterShadowMap) != null, "Eye 0 attached AfterShadowMap CommandBuffer");
                     check(light.shadows == LightShadows.Soft, "Eye 0 preserves light.shadows");
 
-                    Camera.onPreRender?.Invoke(camera);
-                    light.ExecuteCommandBufferEvent(LightEvent.AfterShadowMap);
+                    ExecuteFullEye0ShadowPass(camera, light);
                     PublishValidEye0ShadowGlobals(matrices, spheres);
-                    e0.CompleteEye();
+                    check(e0.CompleteEye(), "Eye 0 commit verified");
                 }
 
                 // Exact restoration after Eye 0
                 check(camera.AutomaticCulling, "Eye 0 restored automatic camera.cullingMatrix");
-                check(light.TotalAttachedBuffers == 0, "Eye 0 detached AfterShadowMap CommandBuffer");
+                check(light.TotalAttachedBuffers == 0, "Eye 0 detached all CommandBuffers");
                 check(ReferenceEquals(Shader.GetGlobalTexture(sentinelPropId), priorSentinel),
                     "Eye 0 restored prior sentinel global texture");
                 check(reuse.Eye0CapturesVerified == 1, "Eye 0 capture verified");
@@ -898,21 +989,86 @@ static class BuiltInShadowReuseChecks
                         "Eye 1 BeforeScreenspaceMask binds persistent captured Eye 0 shadowmap");
 
                     light.ExecuteCommandBufferEvent(LightEvent.BeforeScreenspaceMask);
-                    check(ReferenceEquals(Shader.GetGlobalTexture(Shader.PropertyToID("_ShadowMapTexture")), backend.CapturedShadowMap),
+                    check(ReferenceEquals(Shader.GetGlobalTexture(shadowMapPropId), backend.CapturedShadowMap),
                         "Executing BeforeScreenspaceMask binds captured shadowmap to _ShadowMapTexture");
                     light.ExecuteCommandBufferEvent(LightEvent.AfterScreenspaceMask);
-                    e1.CompleteEye();
+                    check(ReferenceEquals(Shader.GetGlobalTexture(shadowMapPropId), priorShadowMap),
+                        "Executing AfterScreenspaceMask restores prior _ShadowMapTexture global");
+                    check(e1.CompleteEye(), "Eye 1 verified both replacement events");
                 }
 
                 // Exact atomic restoration after Eye 1
                 check(light.TotalAttachedBuffers == 0, "Eye 1 detached all CommandBuffers");
                 check(light.shadows == LightShadows.Soft, "Eye 1 preserved light.shadows");
                 check(light.shadowCustomResolution == 2048, "Eye 1 restored original shadowCustomResolution");
-                check(ReferenceEquals(light.layerShadowCullDistances, originalLayerDistances) &&
-                      light.layerShadowCullDistances[3] == 42.5f,
-                    "Eye 1 restored original layerShadowCullDistances");
+                check(light.layerShadowCullDistances[3] == 42.5f && light.layerShadowCullDistances[0] == 0f,
+                    "Eye 1 restored original layerShadowCullDistances values");
+                check(ReferenceEquals(Shader.GetGlobalTexture(shadowMapPropId), priorShadowMap),
+                    "Eye 1 EndEye1Reuse preserves restored _ShadowMapTexture global");
                 check(reuse.Eye1ReusesCompleted == 1 && !backend.HasCapturedSnapshot,
                     "Eye 1 reuse completed and capture invalidated after pair");
+            }
+
+            // P1 #5 regression: Eye 1 skipping replacement events MUST return false from CompleteEye()
+            // and NEVER increment Eye1ReusesCompleted!
+            Time.frameCount = 401;
+            using (reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum))
+            {
+                using (var e0 = reuse.BeginEye(0, camera))
+                {
+                    ExecuteFullEye0ShadowPass(camera, light);
+                    PublishValidEye0ShadowGlobals(matrices, spheres);
+                    e0.CompleteEye();
+                }
+                using (var e1 = reuse.BeginEye(1, camera))
+                {
+                    check(e1.Active, "Eye 1 armed for missing-screenspace-mask test");
+                    // Intentionally do NOT execute BeforeScreenspaceMask / AfterScreenspaceMask
+                    check(!e1.CompleteEye(), "Missing Eye 1 screenspace mask events fail CompleteEye()");
+                }
+                check(reuse.Eye1ReusesCompleted == 1 && reuse.LastFallbackReason == "eye1_screenspace_mask_not_executed",
+                    "Unverified Eye 1 reuse is never counted as completed");
+            }
+
+            // P1 #6 regression: Runtime change to layerShadowCullDistances between frames is preserved (never reverted to stale cache).
+            Time.frameCount = 402;
+            var updatedLayerDistances = new float[32];
+            updatedLayerDistances[5] = 77.25f;
+            light.layerShadowCullDistances = updatedLayerDistances;
+            using (reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum))
+            {
+                using (var e0 = reuse.BeginEye(0, camera))
+                {
+                    ExecuteFullEye0ShadowPass(camera, light);
+                    PublishValidEye0ShadowGlobals(matrices, spheres);
+                    e0.CompleteEye();
+                }
+                using (var e1 = reuse.BeginEye(1, camera))
+                {
+                    light.ExecuteCommandBufferEvent(LightEvent.BeforeScreenspaceMask);
+                    light.ExecuteCommandBufferEvent(LightEvent.AfterScreenspaceMask);
+                    e1.CompleteEye();
+                }
+                check(light.layerShadowCullDistances[5] == 77.25f && light.layerShadowCullDistances[3] == 0f,
+                    "Updated layerShadowCullDistances are snapshotted fresh and never reverted to stale earlier settings");
+            }
+
+            // P1 #6 regression: Newly enabled second shadow-casting directional light while original sun stays active
+            // MUST be detected before Eye 1 reuse without requiring scene change or sun swap!
+            Time.frameCount = 403;
+            var secondLight = CreatePrimaryDirectionalLight();
+            using (reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum))
+            {
+                using (var e0 = reuse.BeginEye(0, camera))
+                {
+                    ExecuteFullEye0ShadowPass(camera, light);
+                    PublishValidEye0ShadowGlobals(matrices, spheres);
+                    e0.CompleteEye();
+                }
+                activeLights.Add(secondLight);
+                using (var e1 = reuse.BeginEye(1, camera))
+                    check(!e1.Active && reuse.LastFallbackReason == "multiple_directional_shadow_lights",
+                        "Newly enabled second directional light is detected before Eye 1 reuse");
             }
         }
     }
@@ -930,7 +1086,8 @@ static class BuiltInShadowReuseChecks
         var light = CreatePrimaryDirectionalLight();
         RenderSettings.sun = light;
 
-        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), findLights: () => new[] { light }))
+        using (var backend = CreateVerifiedBackend())
+        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), backend: backend, findLights: () => new[] { light }))
         using (reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum))
         {
             bool caught = false;
@@ -938,7 +1095,7 @@ static class BuiltInShadowReuseChecks
             {
                 using (var e0 = reuse.BeginEye(0, camera))
                 {
-                    check(e0.Active && !camera.AutomaticCulling && light.TotalAttachedBuffers == 1,
+                    check(e0.Active && !camera.AutomaticCulling && light.TotalAttachedBuffers == 3,
                         "Mid-Eye-0 exception setup active");
                     throw new InvalidOperationException("Simulated Eye 0 render failure");
                 }
@@ -947,7 +1104,7 @@ static class BuiltInShadowReuseChecks
 
             check(caught, "Eye 0 exception propagated");
             check(camera.AutomaticCulling, "Eye 0 exception restored automatic cullingMatrix");
-            check(light.TotalAttachedBuffers == 0, "Eye 0 exception detached AfterShadowMap CommandBuffer");
+            check(light.TotalAttachedBuffers == 0, "Eye 0 exception detached all Eye 0 CommandBuffers");
             check(reuse.LastFallbackReason == "eye0_aborted", "Eye 0 exception recorded eye0_aborted");
 
             using (var e1 = reuse.BeginEye(1, camera))
@@ -964,13 +1121,13 @@ static class BuiltInShadowReuseChecks
         light.layerShadowCullDistances = origDistances;
         light.shadowCustomResolution = 2048;
 
-        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), findLights: () => new[] { light }))
+        using (var backend = CreateVerifiedBackend())
+        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), backend: backend, findLights: () => new[] { light }))
         using (reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum))
         {
             using (var e0 = reuse.BeginEye(0, camera))
             {
-                Camera.onPreRender?.Invoke(camera);
-                light.ExecuteCommandBufferEvent(LightEvent.AfterShadowMap);
+                ExecuteFullEye0ShadowPass(camera, light);
                 PublishValidEye0ShadowGlobals(matrices, spheres);
                 e0.CompleteEye();
             }
@@ -990,7 +1147,7 @@ static class BuiltInShadowReuseChecks
             check(caught, "Eye 1 exception propagated");
             check(light.TotalAttachedBuffers == 0, "Eye 1 exception detached all CommandBuffers");
             check(light.shadowCustomResolution == 2048, "Eye 1 exception restored shadowCustomResolution");
-            check(ReferenceEquals(light.layerShadowCullDistances, origDistances) && light.layerShadowCullDistances[7] == 99f,
+            check(light.layerShadowCullDistances[7] == 99f && light.layerShadowCullDistances[0] == 0f,
                 "Eye 1 exception restored layerShadowCullDistances");
             check(light.shadows == LightShadows.Soft, "Eye 1 exception preserved light.shadows");
             check(reuse.Eye1ReusesCompleted == 0 && reuse.LastFallbackReason == "eye1_aborted",
@@ -1003,13 +1160,13 @@ static class BuiltInShadowReuseChecks
         Time.frameCount = 502;
         var doomedEye0Light = CreatePrimaryDirectionalLight();
         RenderSettings.sun = doomedEye0Light;
-        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), findLights: () => new[] { doomedEye0Light }))
+        using (var backend = CreateVerifiedBackend())
+        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), backend: backend, findLights: () => new[] { doomedEye0Light }))
         using (reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum))
         {
             using (var e0 = reuse.BeginEye(0, camera))
             {
-                Camera.onPreRender?.Invoke(camera);
-                doomedEye0Light.ExecuteCommandBufferEvent(LightEvent.AfterShadowMap);
+                ExecuteFullEye0ShadowPass(camera, doomedEye0Light);
                 PublishValidEye0ShadowGlobals(matrices, spheres);
                 UnityEngine.Object.Destroy(doomedEye0Light);
                 e0.CompleteEye();
@@ -1026,7 +1183,7 @@ static class BuiltInShadowReuseChecks
         Time.frameCount = 503;
         var doomedEye1Light = CreatePrimaryDirectionalLight();
         RenderSettings.sun = doomedEye1Light;
-        using (var backend = new UnityBuiltInShadowBackend())
+        using (var backend = CreateVerifiedBackend())
         using (var reuse = new BuiltInShadowReuse(
             new BuiltInShadowReuseConfig(true),
             backend: backend,
@@ -1035,8 +1192,7 @@ static class BuiltInShadowReuseChecks
         {
             using (var e0 = reuse.BeginEye(0, camera))
             {
-                Camera.onPreRender?.Invoke(camera);
-                doomedEye1Light.ExecuteCommandBufferEvent(LightEvent.AfterShadowMap);
+                ExecuteFullEye0ShadowPass(camera, doomedEye1Light);
                 PublishValidEye0ShadowGlobals(matrices, spheres);
                 e0.CompleteEye();
             }
@@ -1058,15 +1214,15 @@ static class BuiltInShadowReuseChecks
         var throwingLight = CreatePrimaryDirectionalLight();
         throwingLight.ThrowOnRemoveCommandBuffer = true;
         RenderSettings.sun = throwingLight;
-        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), findLights: () => new[] { throwingLight }))
+        using (var backend = CreateVerifiedBackend())
+        using (var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), backend: backend, findLights: () => new[] { throwingLight }))
         using (reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum))
         {
             CommandBuffer attachedCmd;
             using (var e0 = reuse.BeginEye(0, camera))
             {
                 attachedCmd = throwingLight.GetAttached(LightEvent.AfterShadowMap);
-                Camera.onPreRender?.Invoke(camera);
-                throwingLight.ExecuteCommandBufferEvent(LightEvent.AfterShadowMap);
+                ExecuteFullEye0ShadowPass(camera, throwingLight);
                 PublishValidEye0ShadowGlobals(matrices, spheres);
                 e0.CompleteEye();
             }
@@ -1128,8 +1284,10 @@ static class BuiltInShadowReuseChecks
         var spheres = CreateEnclosingCascadeSpheres();
         PublishValidEye0ShadowGlobals(matrices, spheres);
 
+        using (var backend = CreateVerifiedBackend())
         using (var reuse = new BuiltInShadowReuse(
             new BuiltInShadowReuseConfig(true),
+            backend: backend,
             findLights: () => lights))
         {
             Action<int> runPair = frame =>
@@ -1139,8 +1297,7 @@ static class BuiltInShadowReuseChecks
                 {
                     using (var e0 = reuse.BeginEye(0, camera))
                     {
-                        Camera.onPreRender?.Invoke(camera);
-                        light.ExecuteCommandBufferEvent(LightEvent.AfterShadowMap);
+                        ExecuteFullEye0ShadowPass(camera, light);
                         e0.CompleteEye();
                     }
                     using (var e1 = reuse.BeginEye(1, camera))
@@ -1157,15 +1314,12 @@ static class BuiltInShadowReuseChecks
                 runPair(w);
 
             long beforeReuses = reuse.Eye1ReusesCompleted;
-            int beforeLayerReads = light.LayerCullReads;
 
             // Measure 1,000 stereo pairs for strictly 0 B managed allocations.
             NoAllocations.OnCurrentThread(check, 1000, runPair, start: 1000);
 
             check(reuse.Eye1ReusesCompleted - beforeReuses == 1000,
                 "All 1,000 steady-state stereo pairs completed Eye 1 shadow reuse");
-            check(light.LayerCullReads == beforeLayerReads,
-                "Steady-state Eye 1 never calls allocating Light.layerShadowCullDistances getter");
         }
     }
 }

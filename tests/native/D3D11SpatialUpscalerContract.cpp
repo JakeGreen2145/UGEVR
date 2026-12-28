@@ -225,7 +225,25 @@ int main() {
               SUCCEEDED(device->CreateDepthStencilState(&depthState, &ds)) &&
               SUCCEEDED(device->CreateBlendState(&blend, &bs)), "create prior pipeline state");
 
+        // Bind destination texture as SRV outside PS slot 0 (PS slot 3, VS slot 1, CS slot 2)
+        // AND as a CS UAV slot 0, plus an OM UAV in slot 2, to verify CAS restores every
+        // binding that OMSetRenderTargets(1, &dstRtv, nullptr) implicitly unbinds.
+        auto dstBindable = CreateTexture(device.Get(), dstW, dstH, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                         D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE |
+                                         D3D11_BIND_UNORDERED_ACCESS);
+        auto omUavTex = CreateTexture(device.Get(), 16, 16, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                      D3D11_BIND_UNORDERED_ACCESS);
+        ComPtr<ID3D11ShaderResourceView> dstAsSrv;
+        ComPtr<ID3D11UnorderedAccessView> dstAsCsUav;
+        ComPtr<ID3D11UnorderedAccessView> omUav;
+        Check(SUCCEEDED(device->CreateShaderResourceView(dstBindable.Get(), nullptr, &dstAsSrv)) &&
+              SUCCEEDED(device->CreateUnorderedAccessView(dstBindable.Get(), nullptr, &dstAsCsUav)) &&
+              SUCCEEDED(device->CreateUnorderedAccessView(omUavTex.Get(), nullptr, &omUav)),
+              "create conflicting SRV and UAV views");
+
         ID3D11RenderTargetView* priorRtvs[2] = {rtv0.Get(), rtv1.Get()};
+        ID3D11UnorderedAccessView* priorOmUavs[1] = {omUav.Get()};
+        const UINT keepCount = static_cast<UINT>(-1);
         const D3D11_VIEWPORT priorVps[2] = {
             {1.0f, 2.0f, 30.0f, 20.0f, 0.1f, 0.9f},
             {5.0f, 6.0f, 12.0f, 14.0f, 0.0f, 1.0f}
@@ -234,7 +252,7 @@ int main() {
         constexpr UINT stencil = 42, mask = 0x55;
         constexpr auto topology = D3D11_PRIMITIVE_TOPOLOGY_LINELIST;
 
-        ctx->OMSetRenderTargets(2, priorRtvs, dsv.Get());
+        ctx->OMSetRenderTargetsAndUnorderedAccessViews(2, priorRtvs, dsv.Get(), 2, 1, priorOmUavs, &keepCount);
         ctx->RSSetViewports(2, priorVps);
         ctx->RSSetState(rs.Get());
         ctx->OMSetDepthStencilState(ds.Get(), stencil);
@@ -244,14 +262,18 @@ int main() {
         ctx->VSSetShader(vs.Get(), nullptr, 0);
         ctx->PSSetShader(ps.Get(), nullptr, 0);
         ctx->PSSetShaderResources(0, 1, priorSrv.GetAddressOf());
+        ctx->PSSetShaderResources(3, 1, dstAsSrv.GetAddressOf());
+        ctx->VSSetShaderResources(1, 1, dstAsSrv.GetAddressOf());
+        ctx->CSSetShaderResources(2, 1, dstAsSrv.GetAddressOf());
         ctx->PSSetConstantBuffers(0, 1, priorCb.GetAddressOf());
 
-        Check(ugevr::StageSpatialUpscale(0, srcEdge.Get(), dstCas.Get(), 0.6f), "stage with bound RTV0 hazard");
+        Check(ugevr::StageSpatialUpscale(0, srcEdge.Get(), dstBindable.Get(), 0.6f), "stage with bound SRV/OM-UAV hazards");
         ugevr::SpatialUpscaleEvent(0);
         Check(ugevr::GetSpatialUpscalerStatus() == ugevr::SpatialUpscalerOk, "draw with prior state ok");
 
         ID3D11RenderTargetView* actualRtvs[2]{};
         ComPtr<ID3D11DepthStencilView> actualDsv;
+        ID3D11UnorderedAccessView* actualOmUavs[1]{};
         ComPtr<ID3D11VertexShader> actualVs;
         ComPtr<ID3D11PixelShader> actualPs;
         ComPtr<ID3D11InputLayout> actualLayout;
@@ -259,13 +281,16 @@ int main() {
         ComPtr<ID3D11DepthStencilState> actualDs;
         ComPtr<ID3D11BlendState> actualBs;
         ComPtr<ID3D11ShaderResourceView> actualSrv;
+        ComPtr<ID3D11ShaderResourceView> actualPsSrv3;
+        ComPtr<ID3D11ShaderResourceView> actualVsSrv1;
+        ComPtr<ID3D11ShaderResourceView> actualCsSrv2;
         ComPtr<ID3D11Buffer> actualCb;
         UINT actualStencil{}, actualMask{}, actualVpCount = 2;
         float actualFactor[4]{};
         D3D11_VIEWPORT actualVps[2]{};
         D3D11_PRIMITIVE_TOPOLOGY actualTopology{};
 
-        ctx->OMGetRenderTargets(2, actualRtvs, &actualDsv);
+        ctx->OMGetRenderTargetsAndUnorderedAccessViews(2, actualRtvs, &actualDsv, 2, 1, actualOmUavs);
         ctx->RSGetViewports(&actualVpCount, actualVps);
         ctx->RSGetState(&actualRs);
         ctx->OMGetDepthStencilState(&actualDs, &actualStencil);
@@ -275,12 +300,20 @@ int main() {
         ctx->VSGetShader(&actualVs, nullptr, nullptr);
         ctx->PSGetShader(&actualPs, nullptr, nullptr);
         ctx->PSGetShaderResources(0, 1, &actualSrv);
+        ctx->PSGetShaderResources(3, 1, &actualPsSrv3);
+        ctx->VSGetShaderResources(1, 1, &actualVsSrv1);
+        ctx->CSGetShaderResources(2, 1, &actualCsSrv2);
         ctx->PSGetConstantBuffers(0, 1, &actualCb);
 
         Check(actualRtvs[0] == rtv0.Get() && actualRtvs[1] == rtv1.Get() && actualDsv.Get() == dsv.Get(),
               "restore RTV0, RTV1, and DSV");
         if (actualRtvs[0]) actualRtvs[0]->Release();
         if (actualRtvs[1]) actualRtvs[1]->Release();
+        Check(actualOmUavs[0] == omUav.Get(), "restore OM UAV slot 2");
+        if (actualOmUavs[0]) actualOmUavs[0]->Release();
+        Check(actualPsSrv3.Get() == dstAsSrv.Get(), "restore conflicting PS SRV slot 3");
+        Check(actualVsSrv1.Get() == dstAsSrv.Get(), "restore conflicting VS SRV slot 1");
+        Check(actualCsSrv2.Get() == dstAsSrv.Get(), "restore conflicting CS SRV slot 2");
         Check(actualVpCount == 2 && std::memcmp(actualVps, priorVps, sizeof(priorVps)) == 0,
               "restore all viewports");
         Check(actualRs.Get() == rs.Get(), "restore rasterizer");
@@ -290,6 +323,16 @@ int main() {
         Check(actualLayout.Get() == layout.Get() && actualTopology == topology, "restore IA");
         Check(actualVs.Get() == vs.Get() && actualPs.Get() == ps.Get(), "restore VS/PS");
         Check(actualSrv.Get() == priorSrv.Get() && actualCb.Get() == priorCb.Get(), "restore PS SRV0 and CB0");
+
+        // Separately test destination bound as a CS UAV (mutually exclusive with SRVs in D3D11).
+        ctx->ClearState();
+        ctx->CSSetUnorderedAccessViews(0, 1, dstAsCsUav.GetAddressOf(), &keepCount);
+        Check(ugevr::StageSpatialUpscale(0, srcEdge.Get(), dstBindable.Get(), 0.6f), "stage with bound CS UAV hazard");
+        ugevr::SpatialUpscaleEvent(0);
+        Check(ugevr::GetSpatialUpscalerStatus() == ugevr::SpatialUpscalerOk, "draw with prior CS UAV ok");
+        ComPtr<ID3D11UnorderedAccessView> actualCsUav0;
+        ctx->CSGetUnorderedAccessViews(0, 1, &actualCsUav0);
+        Check(actualCsUav0.Get() == dstAsCsUav.Get(), "restore conflicting CS UAV slot 0");
 
         // Unbind prior state before leak check.
         ctx->ClearState();
@@ -308,9 +351,36 @@ int main() {
               "zero steady-state COM refcount leaks");
     }
 
+    // 5b. Prewarm + pair-ticket failure latching (right-eye success must NEVER mask left-eye failure).
+    {
+        ugevr::ResetSpatialUpscaler();
+        Check(ugevr::GetSpatialUpscalerStatus() == ugevr::SpatialUpscalerIdle, "reset returns Idle");
+        Check(ugevr::StageSpatialUpscale(ugevr::SpatialUpscalePrewarmSlot, dstCas.Get(), dstCas.Get(), 0.6f),
+              "stage prewarm slot");
+        ugevr::SpatialUpscaleEvent(ugevr::SpatialUpscalePrewarmSlot);
+        Check(ugevr::GetSpatialUpscalerStatus() == ugevr::SpatialUpscalerReady,
+              "prewarm transitions status to Ready");
+        Check(!ugevr::ConsumeSpatialUpscalePairFailure(), "prewarm does not arm pair failure gate");
+
+        // Create a non-RTV destination texture so eye 0 fails on the render thread while eye 1 succeeds.
+        auto invalidDst = CreateTexture(device.Get(), dstW, dstH, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                        D3D11_BIND_SHADER_RESOURCE);
+        Check(ugevr::StageSpatialUpscale(0, srcEdge.Get(), invalidDst.Get(), 0.6f), "stage failing eye 0");
+        Check(ugevr::StageSpatialUpscale(1, srcEdge.Get(), dstCas.Get(), 0.6f), "stage succeeding eye 1");
+        ugevr::SpatialUpscaleEvent(0);
+        ugevr::SpatialUpscaleEvent(1);
+        Check(ugevr::GetSpatialUpscalerStatus() < 0,
+              "right-eye success never overwrites latched left-eye error");
+        Check(ugevr::ConsumeSpatialUpscalePairFailure(),
+              "submission gate detects partial pair failure and rejects stale submission");
+        Check(!ugevr::StageSpatialUpscale(0, srcEdge.Get(), dstCas.Get(), 0.6f),
+              "latched error blocks subsequent CAS staging until reset");
+        ugevr::ResetSpatialUpscaler();
+    }
+
     // Reject invalid inputs cleanly.
     Check(!ugevr::StageSpatialUpscale(-1, srcEdge.Get(), dstCas.Get(), 0.6f), "reject negative slot");
-    Check(!ugevr::StageSpatialUpscale(2, srcEdge.Get(), dstCas.Get(), 0.6f), "reject out-of-range slot");
+    Check(!ugevr::StageSpatialUpscale(3, srcEdge.Get(), dstCas.Get(), 0.6f), "reject out-of-range slot");
     Check(!ugevr::StageSpatialUpscale(0, srcEdge.Get(), srcEdge.Get(), 0.6f), "reject aliased src/dst");
     Check(!ugevr::StageSpatialUpscale(0, nullptr, dstCas.Get(), 0.6f), "reject null src");
     ugevr::ResetSpatialUpscaler();

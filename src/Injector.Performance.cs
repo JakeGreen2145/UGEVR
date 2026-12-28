@@ -8,39 +8,87 @@ public partial class Injector
     float performanceRefreshHz;
     bool readPerformanceRefresh;
     DynamicEyeTargets dynamicEyes;
-    BepInEx.Configuration.ConfigEntry<bool> dynamicSetting;
+    BepInEx.Configuration.ConfigEntry<string> dynamicSetting;
     BepInEx.Configuration.ConfigEntry<DynamicResolutionUpscaler> dynamicUpscalerSetting;
     BepInEx.Configuration.ConfigEntry<float> dynamicSharpnessSetting;
     DynamicResolutionUpscaler configuredUpscaler;
     float configuredSharpness;
-    bool configuredDynamic, performancePaused, resumePerformance, renderingPair, releaseEyesPending;
+    string configuredDynamicRaw;
+    bool performancePaused, resumePerformance, renderingPair, releaseEyesPending;
     partial void ResetOpenVrEyeTextureBounds();
 
-    partial void ApplyUnifiedPerformancePreset(ref bool dynamicRes, ref float minScale, ref VrQualityPreset qualityPreset);
+    partial void ApplyUnifiedPerformancePreset(string rawDynamicRes, string rawMinScale, string rawQualityPreset,
+        ref bool dynamicRes, ref float minScale, ref VrQualityPreset qualityPreset);
+
+    const string AutoPerformanceToken = "Auto";
+
+    static bool ParseDynamicBoolSetting(string raw)
+    {
+        if (String.IsNullOrEmpty(raw)) return false;
+        string trimmed = raw.Trim();
+        return String.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(trimmed, "on", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase) ||
+            trimmed == "1";
+    }
+
+    static float ParseDynamicMinScaleSetting(string raw)
+    {
+        if (!String.IsNullOrEmpty(raw))
+        {
+            float parsed;
+            if (Single.TryParse(raw.Trim(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out parsed) &&
+                !Single.IsNaN(parsed) && !Single.IsInfinity(parsed))
+                return parsed;
+        }
+        return .7f;
+    }
+
+    static VrQualityPreset ParseVrQualityPresetSetting(string raw)
+    {
+        if (!String.IsNullOrEmpty(raw))
+        {
+            string trimmed = raw.Trim();
+            if (!String.Equals(trimmed, AutoPerformanceToken, StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    object parsed = Enum.Parse(typeof(VrQualityPreset), trimmed, true);
+                    if (parsed is VrQualityPreset) return (VrQualityPreset)parsed;
+                }
+                catch (ArgumentException) { }
+            }
+        }
+        return VrQualityPreset.Off;
+    }
 
     void InitializePerformancePresets()
     {
         if (performancePresets != null) return;
         if (performancePaused) { resumePerformance = true; return; }
-        dynamicSetting = Config.Bind("Rendering", "DynamicResolution", false,
-            "Adapt eye render dimensions to completed stereo pairs. UGEVR_SRP_DYNAMIC_RESOLUTION overrides this.");
+        dynamicSetting = Config.Bind("Rendering", "DynamicResolution", AutoPerformanceToken,
+            "Adapt eye render dimensions to completed stereo pairs (Auto, true, false). Auto inherits from PerformancePreset; explicit false opts out. UGEVR_SRP_DYNAMIC_RESOLUTION overrides this.");
         dynamicUpscalerSetting = Config.Bind("Rendering", "DynamicResolutionUpscaler", DynamicResolutionUpscaler.Auto,
             "Dynamic resolution upscaler: Auto (D3D11 CAS with Bilinear fallback), Bilinear, Cas, or SubRect (zero-copy viewport scaling). UGEVR_DYNRES_UPSCALER overrides this.");
         dynamicSharpnessSetting = Config.Bind("Rendering", "DynamicResolutionSharpness", DynamicResolutionUpscalerConfig.DefaultSharpness,
             "Contrast-adaptive sharpening strength for dynamic resolution CAS upscaling (0.0 to 1.0, default 0.6).");
-        configuredDynamic = dynamicSetting.Value;
+        configuredDynamicRaw = dynamicSetting.Value;
         configuredUpscaler = dynamicUpscalerSetting.Value;
         configuredSharpness = DynamicResolutionUpscalerConfig.ClampSharpness(dynamicSharpnessSetting.Value);
-        bool effectiveDynamic = configuredDynamic;
-        float minScale = Config.Bind("Rendering", "DynamicResolutionMinScale", .7f,
-            "Lower eye scale limit (0.5 to 1, capped at the maximum).").Value;
+        string rawMinScale = Config.Bind("Rendering", "DynamicResolutionMinScale", AutoPerformanceToken,
+            "Lower eye scale limit (Auto, or 0.5 to 1.0). Auto inherits from PerformancePreset.").Value;
         float maxScale = Config.Bind("Rendering", "DynamicResolutionMaxScale", 1f,
             "Upper eye scale limit (0.5 to 1.5). Values above 1 allow supersampling.").Value;
-        VrQualityPreset quality = Config.Bind("Rendering", "VrQualityPreset", VrQualityPreset.Off,
-            "Reversible Built-in quality caps or SRP scale preset. UGEVR_SRP_QUALITY_PRESET=1 defaults to Balanced, 0 disables presets.").Value;
+        string rawQuality = Config.Bind("Rendering", "VrQualityPreset", AutoPerformanceToken,
+            "Reversible Built-in quality caps or SRP scale preset (Auto, Off, Quality, Balanced, Performance). Auto inherits from PerformancePreset. UGEVR_SRP_QUALITY_PRESET overrides this.").Value;
         float targetHz = Config.Bind("Rendering", "TargetFrameRateHz", 0f,
             "Stereo frame budget in Hz (45 to 240). Zero uses runtime refresh, falling back to 90 Hz.").Value;
-        ApplyUnifiedPerformancePreset(ref effectiveDynamic, ref minScale, ref quality);
+        bool effectiveDynamic = ParseDynamicBoolSetting(configuredDynamicRaw);
+        float minScale = ParseDynamicMinScaleSetting(rawMinScale);
+        VrQualityPreset quality = ParseVrQualityPresetSetting(rawQuality);
+        ApplyUnifiedPerformancePreset(configuredDynamicRaw, rawMinScale, rawQuality,
+            ref effectiveDynamic, ref minScale, ref quality);
         var options = VrPerformanceConfig.Resolve(effectiveDynamic, minScale, maxScale, quality, targetHz);
         if (!options.Enabled) return;
         readPerformanceRefresh = options.TargetHz == 0 && !openXRRequested;
@@ -51,11 +99,10 @@ public partial class Injector
             ISpatialUpscaler nativeUpscaler = requestedUpscaler == DynamicResolutionUpscaler.Bilinear
                 ? null
                 : D3D11NativeSpatialUpscaler.TryCreate(openXRRequested, message => Logger.LogWarning(message));
-#if UGEVR_V5_MONO
+            // Unity documents that Camera.targetTexture ignores Camera.rect/pixelRect and
+            // renders into the entire target texture; SubRect requires an explicitly verified
+            // GPU-viewport path so unverified targetTexture routes fall back to CAS or Bilinear.
             bool allowSubRect = false;
-#else
-            bool allowSubRect = true;
-#endif
             if (openXRRequested)
             {
                 dynamicEyes = new DynamicEyeTargets(options.Dynamic, 16, AllocateOpenXrTargets, DestroyPrivateTargets,
@@ -71,7 +118,10 @@ public partial class Injector
             }
             Logger.LogInfo("VR_DYNRES_UPSCALER requested=" + dynamicEyes.RequestedUpscaler +
                 " effective=" + dynamicEyes.EffectiveUpscaler +
-                " sharpness=" + dynamicEyes.Sharpness.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture));
+                " sharpness=" + dynamicEyes.Sharpness.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) +
+                (requestedUpscaler == DynamicResolutionUpscaler.SubRect && !allowSubRect
+                    ? " reason=target_texture_viewport_unverified"
+                    : ""));
         }
         performancePresets = new VrPerformancePresetHost(options, UnityPipelineAccess.GetPipeline,
             message => Logger.LogInfo(message), explicitEyeTargets: true, eyeScale: dynamicEyes);
@@ -98,7 +148,7 @@ public partial class Injector
     void RefreshPerformancePresets()
     {
         if (performancePaused) return;
-        bool settingsChanged = (dynamicSetting != null && dynamicSetting.Value != configuredDynamic) ||
+        bool settingsChanged = (dynamicSetting != null && !String.Equals(dynamicSetting.Value, configuredDynamicRaw, StringComparison.Ordinal)) ||
             (dynamicUpscalerSetting != null && dynamicUpscalerSetting.Value != configuredUpscaler) ||
             (dynamicSharpnessSetting != null &&
                 DynamicResolutionUpscalerConfig.ClampSharpness(dynamicSharpnessSetting.Value) != configuredSharpness);

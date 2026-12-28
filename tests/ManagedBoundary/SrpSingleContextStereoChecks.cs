@@ -258,7 +258,8 @@ static class SrpSingleContextStereoChecks
 
         public static void RaiseBeginFrame(FakeScriptableRenderContext ctx, Camera[] cams) => beginFrameRendering?.Invoke(ctx, cams);
         public static void RaiseEndFrame(FakeScriptableRenderContext ctx, Camera[] cams) => endFrameRendering?.Invoke(ctx, cams);
-        public static void RaiseBeginCamera(FakeScriptableRenderContext ctx, Camera cam) => beginCameraRendering?.Invoke(ctx, cam);
+        public static void BeginCameraRendering(FakeScriptableRenderContext ctx, Camera cam) => beginCameraRendering?.Invoke(ctx, cam);
+        public static void RaiseBeginCamera(FakeScriptableRenderContext ctx, Camera cam) => BeginCameraRendering(ctx, cam);
         public static void RaiseEndCamera(FakeScriptableRenderContext ctx, Camera cam) => endCameraRendering?.Invoke(ctx, cam);
 
         public static void Reset()
@@ -412,7 +413,7 @@ static class SrpSingleContextStereoChecks
             ref FakeHdrp7CullingResults results)
         {
             ++NativeTryCullCalls;
-            FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, camera);
+            FakeSrpRenderPipelineManager.BeginCameraRendering(ctx, camera);
             results = new FakeHdrp7CullingResults
             {
                 cullingResults = ctx.Cull(ref cullingParams)
@@ -499,7 +500,7 @@ static class SrpSingleContextStereoChecks
             ref FakeHdrp14CleanCullingResults results)
         {
             ++NativeTryCullCalls;
-            FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, camera);
+            FakeSrpRenderPipelineManager.BeginCameraRendering(ctx, camera);
             results.cullingResults = ctx.Cull(ref cullingParams);
             results.visibleLights.Clear();
             results.visibleLights.Add(73);
@@ -1446,28 +1447,41 @@ static class SrpSingleContextStereoChecks
                 var pool1 = new FakeHdrp14CleanCullingResults();
                 var scratchList = new List<Camera>(1);
 
-                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                int externalEye0Begins = 0, externalEye1Begins = 0;
+                Action<FakeScriptableRenderContext, Camera> externalBegin = (c, cam) =>
                 {
-                    var outcome = session.Execute(
-                        host, host.SingleContextBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
-                        renderEye0: () =>
-                        {
-                            scratchList.Clear();
-                            scratchList.Add(eye0);
-                            var arg = scratchList;
-                            backend.InvokeRenderList(renderListMethod, ref arg, batch =>
+                    if (ReferenceEquals(cam, eye0)) ++externalEye0Begins;
+                    else if (ReferenceEquals(cam, eye1)) ++externalEye1Begins;
+                };
+                FakeSrpRenderPipelineManager.beginCameraRendering += externalBegin;
+                try
+                {
+                    using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                    {
+                        var outcome = session.Execute(
+                            host, host.SingleContextBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                            renderEye0: () =>
                             {
-                                assert(batch.Count == 2, "HDRP 14 List<Camera> expanded to 2");
-                                var ctx = default(FakeScriptableRenderContext);
-                                var cp = new FakeScriptableCullingParameters();
-                                tryCullDel(batch[0], hd0, ctx, sky, cp, asset, ref pool0);
-                                tryCullDel(batch[1], hd1, ctx, sky, cp, asset, ref pool1);
-                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
-                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                                scratchList.Clear();
+                                scratchList.Add(eye0);
+                                var arg = scratchList;
+                                backend.InvokeRenderList(renderListMethod, ref arg, batch =>
+                                {
+                                    assert(batch.Count == 2, "HDRP 14 List<Camera> expanded to 2");
+                                    var ctx = default(FakeScriptableRenderContext);
+                                    var cp = new FakeScriptableCullingParameters();
+                                    tryCullDel(batch[0], hd0, ctx, sky, cp, asset, ref pool0);
+                                    tryCullDel(batch[1], hd1, ctx, sky, cp, asset, ref pool1);
+                                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                                });
                             });
-                        });
-                    assert(outcome == SrpSingleContextOutcome.CompletedBothEyes, "HDRP 14 clean single-context pair completed");
+                        assert(outcome == SrpSingleContextOutcome.CompletedBothEyes, "HDRP 14 clean single-context pair completed");
+                    }
+                    assert(externalEye0Begins == 1 && externalEye1Begins == 1,
+                        "HDRP 14 cull reuse preserves balanced BeginCameraRendering for external subscribers on both eyes");
                 }
+                finally { FakeSrpRenderPipelineManager.beginCameraRendering -= externalBegin; }
 
                 assert(FakeHdrp14CleanPipeline.NativeTryCullCalls == 1 && hdrpCull.CullCallsSkipped == 1,
                     "HDRP 14 skipped native TryCull on Eye 1");
@@ -1499,6 +1513,8 @@ static class SrpSingleContextStereoChecks
 
                 var version = Application.unityVersion;
                 var previousRender = Camera.PipelineRender;
+                Action<FakeScriptableRenderContext, Camera> forwardBegin = (c, cam) => OpenXrCameraEvents.Begin(cam);
+                FakeSrpRenderPipelineManager.beginCameraRendering += forwardBegin;
                 try
                 {
                     Application.unityVersion = "2022.3.40f1";
@@ -1524,7 +1540,6 @@ static class SrpSingleContextStereoChecks
                             var ctx = default(FakeScriptableRenderContext);
                             var cp = default(FakeScriptableCullingParameters);
                             var original = batch[1].targetTexture;
-                            OpenXrCameraEvents.Begin(batch[0]);
                             if (redirect) batch[1].targetTexture = batch[0].targetTexture;
                             tryCullDel(batch[0], hd0, ctx, sky, cp, asset, ref pool0);
                             batch[1].targetTexture = original;
@@ -1538,13 +1553,27 @@ static class SrpSingleContextStereoChecks
                     assert(pair.Run(host) && pair.Outcome == SrpSingleContextOutcome.CompletedBothEyes &&
                         pair.Current && renders == 1 && hdrpCull.CullCallsSkipped == 2,
                         "OpenXR HDRP shares a scene cull across private history cameras");
+
+                    // P1 #2 regression: reduced SubRect on OpenXR HDRP single-context passes when matching and rejects rect drift.
+                    var subRect = new Rect(0f, 0f, 0.75f, 0.75f);
+                    pair.Left.rect = subRect;
+                    pair.Right.rect = subRect;
+                    assert(pair.Run(host) && pair.Outcome == SrpSingleContextOutcome.CompletedBothEyes &&
+                        pair.Current && renders == 2 && hdrpCull.CullCallsSkipped == 3,
+                        "OpenXR HDRP single-context accepts matching reduced SubRect");
+                    pair.Right.rect = new Rect(0f, 0f, 1f, 1f);
+                    assert(!pair.Run(host) && pair.Outcome == SrpSingleContextOutcome.FailedMidPair,
+                        "OpenXR HDRP single-context rejects mismatched right-eye SubRect");
+                    pair.Left.rect = new Rect(0f, 0f, 1f, 1f);
+
                     redirect = true;
                     assert(!pair.Run(host) && pair.Outcome == SrpSingleContextOutcome.FailedMidPair &&
-                        hdrpCull.CullCallsSkipped == 2 && pair.SequentialDraws == 0,
+                        hdrpCull.CullCallsSkipped == 3 && pair.SequentialDraws == 0,
                         "HDRP rejects a temporary redirect before authorizing Eye 1 culling");
                 }
                 finally
                 {
+                    FakeSrpRenderPipelineManager.beginCameraRendering -= forwardBegin;
                     Camera.PipelineRender = previousRender;
                     Application.unityVersion = version;
                 }
@@ -1700,6 +1729,31 @@ static class SrpSingleContextStereoChecks
                         });
                     assert(missingBegin == SrpSingleContextOutcome.FailedMidPair,
                         "Expanded render missing Eye 0 BeginCameraRendering returns FailedMidPair");
+                }
+
+                // 2c-ii. Regression (Wave 3 R1 P1 #8): Expanded HDRP render missing Eye 1 BeginCameraRendering
+                // MUST return FailedMidPair even in two-phase mode (strictly balanced callbacks required).
+                ++Time.frameCount;
+                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    var missingEye1Begin = session.Execute(
+                        host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                        renderEye0: () =>
+                        {
+                            var cams = new[] { eye0 };
+                            backend.InvokeRenderArray(renderMethod, ref cams, batch =>
+                            {
+                                var ctx = default(FakeScriptableRenderContext);
+                                var cp = new FakeScriptableCullingParameters();
+                                var r0 = default(FakeHdrp7CullingResults);
+                                tryCullDel(batch[0], hd0, ctx, sky, cp, asset, ref r0);
+                                // Omit BeginCameraRendering(eye1) while raising EndCameraRendering for both eyes
+                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                            });
+                        });
+                    assert(missingEye1Begin == SrpSingleContextOutcome.FailedMidPair,
+                        "Expanded HDRP render missing Eye 1 BeginCameraRendering returns FailedMidPair");
                 }
 
                 // 2d. Regression (R1 P1 #5): Foreign probe camera calling TryCull while RightEyeBound is armed

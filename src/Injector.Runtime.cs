@@ -18,12 +18,21 @@ public partial class Injector
     {
         try
         {
-            configuredFoveatedRendering = Config.Bind("Rendering", "FoveatedRendering", FoveatedRenderingPreset.Off,
+            configuredFoveatedRenderingRaw = Config.Bind("Rendering", "FoveatedRendering",
+                UnifiedPerformancePreset.AutoSettingToken,
+                "Auto (inherit from PerformancePreset), Off, Conservative, Balanced, or Performance. " +
                 FoveatedRenderingConfig.Description).Value;
-            configuredFoveatedAlphaAndPostFx = Config.Bind("Rendering", "FoveatedAlphaAndPostFx", false,
+            configuredFoveatedAlphaAndPostFxRaw = Config.Bind("Rendering", "FoveatedAlphaAndPostFx",
+                UnifiedPerformancePreset.AutoSettingToken,
+                "Auto (inherit from PerformancePreset), true, or false. " +
                 FoveatedRenderingConfig.ExtendedPassesDescription).Value;
-            foveatedRendering = configuredFoveatedRendering;
-            foveatedAlphaAndPostFx = configuredFoveatedAlphaAndPostFx;
+            FoveatedRenderingPreset initialFfr;
+            UnifiedPerformancePreset.ParseFoveatedRenderingSetting(configuredFoveatedRenderingRaw, out initialFfr);
+            bool initialFfrExt;
+            foveatedAlphaAndPostFxOverride = UnifiedPerformancePreset.ParseTriStateBool(
+                configuredFoveatedAlphaAndPostFxRaw, false, out initialFfrExt);
+            foveatedRendering = initialFfr;
+            foveatedAlphaAndPostFx = initialFfrExt;
             BindPerformancePresetSettings();
             eyeTracked = Config.Bind("FoveatedRendering", "EyeTracked", true,
                 "Use OpenXR eye gaze when foveated rendering is enabled. Falls back to centered fixed shading. Restart required.").Value;

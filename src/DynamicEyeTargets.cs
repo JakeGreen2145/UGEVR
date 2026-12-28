@@ -118,11 +118,13 @@ namespace Ugevr
         static readonly StageFn OpenXrStageDelegate = OpenXrStage;
         static readonly StatusFn OpenXrStatusDelegate = OpenXrStatus;
 
+        const int PrewarmSlot = 2;
         readonly IntPtr callback;
         readonly StageFn stage;
         readonly StatusFn getStatus;
         readonly Action<IntPtr, int> issueEvent;
         readonly Action<string> log;
+        bool prewarmRequested;
         bool faulted;
 
         public bool IsAvailable { get { return !faulted && callback != IntPtr.Zero && stage != null && issueEvent != null; } }
@@ -188,7 +190,8 @@ namespace Ugevr
             if (!IsAvailable) return false;
             try
             {
-                if (getStatus() < 0)
+                int status = getStatus();
+                if (status < 0)
                 {
                     Fault("native_status");
                     return false;
@@ -205,6 +208,19 @@ namespace Ugevr
                 if (ls == IntPtr.Zero || rs == IntPtr.Zero || ld == IntPtr.Zero || rd == IntPtr.Zero ||
                     ls == ld || rs == rd || ls == rs || ld == rd)
                     return false;
+
+                // Prewarm shader compilation on the render thread before admitting CAS,
+                // keeping this pair on guaranteed managed Bilinear until native status >= 1.
+                if (status == 0)
+                {
+                    if (!prewarmRequested)
+                    {
+                        prewarmRequested = true;
+                        if (stage(PrewarmSlot, ld, ld, sharpness, 0) == 1)
+                            issueEvent(callback, PrewarmSlot);
+                    }
+                    return false;
+                }
 
                 int leftFlags = (leftSource.sRGB ? 1 : 0) | (leftDestination.sRGB ? 2 : 0);
                 int rightFlags = (rightSource.sRGB ? 1 : 0) | (rightDestination.sRGB ? 2 : 0);

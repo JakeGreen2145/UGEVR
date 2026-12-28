@@ -246,6 +246,12 @@ EXPORT int TestSubmittedEye(unsigned eye, void* texture, int topDown) {
     const auto& uv=testBounds[eye];
     return uv.uMin==0 && uv.uMax==1 && uv.vMin==(topDown ? 0 : 1) && uv.vMax==(topDown ? 1 : 0);
 }
+EXPORT int TestSubmittedEyeBounds(unsigned eye, void* texture, float uMin, float vMin, float uMax, float vMax) {
+    if(eye>=2 || testEyes[eye]!=texture) return 0;
+    const auto& uv=testBounds[eye];
+    return std::fabs(uv.uMin-uMin)<1e-5f && std::fabs(uv.vMin-vMin)<1e-5f &&
+           std::fabs(uv.uMax-uMax)<1e-5f && std::fabs(uv.vMax-vMax)<1e-5f;
+}
 EXPORT uint64_t TestReadbacks() { return testReadbacks.load(); }
 static std::atomic<void (__cdecl*)(void*)> testPostPresentHandoffCallback{nullptr};
 static std::atomic<void*> testPostPresentHandoffContext{nullptr};
@@ -1217,6 +1223,7 @@ static void __stdcall RenderEvent(int eventId) {
     // Consume even a partially failed pair. Retrying one eye under this pose
     // could produce an AlreadySubmitted result or a temporally mixed pair.
     poseReady=false;
+    if(ugevr::ConsumeSpatialUpscalePairFailure()) { Reject(BridgeInvalidTextures); return; }
     ID3D11Device* device=nullptr;
     if(!ValidTextures(&device)) { Reject(BridgeInvalidTextures); return; }
     if(FAILED(device->GetDeviceRemovedReason())) { device->Release(); Reject(BridgeDeviceRemoved); return; }

@@ -6,24 +6,24 @@ using UnityEngine.Rendering;
 public partial class Injector
 {
     VrPerformanceProfile configuredPerformancePreset = UnifiedPerformancePreset.DefaultProfile;
-    FoveatedRenderingPreset configuredFoveatedRendering;
-    bool configuredFoveatedAlphaAndPostFx;
+    string configuredFoveatedRenderingRaw = UnifiedPerformancePreset.AutoSettingToken;
+    string configuredFoveatedAlphaAndPostFxRaw = UnifiedPerformancePreset.AutoSettingToken;
 
     bool srpSettingsBound;
-    bool configuredEnableSrpCoordinator;
-    bool configuredEnableSrpStereoReuse;
-    bool configuredSrpSharedStereoCulling;
-    bool configuredSrpStereoShadowReuse;
-    bool configuredSrpSingleContextStereo = true;
+    string configuredEnableSrpCoordinatorRaw = UnifiedPerformancePreset.AutoSettingToken;
+    string configuredEnableSrpStereoReuseRaw = UnifiedPerformancePreset.AutoSettingToken;
+    string configuredSrpSharedStereoCullingRaw = UnifiedPerformancePreset.AutoSettingToken;
+    string configuredSrpStereoShadowReuseRaw = UnifiedPerformancePreset.AutoSettingToken;
+    string configuredSrpSingleContextStereoRaw = UnifiedPerformancePreset.AutoSettingToken;
     bool configuredSrpNeutralizePostFx = true;
 
     bool dynamicPerformanceSettingsBound;
-    bool configuredDynamicResolution;
-    float configuredDynamicMinScale = UnifiedPerformancePreset.DefaultDynamicResolutionMinScale;
-    VrQualityPreset configuredVrQualityPreset;
+    string configuredDynamicResolutionRaw = UnifiedPerformancePreset.AutoSettingToken;
+    string configuredDynamicMinScaleRaw = UnifiedPerformancePreset.AutoSettingToken;
+    string configuredVrQualityPresetRaw = UnifiedPerformancePreset.AutoSettingToken;
 
     bool frameHdrpModeBound;
-    HdrpVrPerformanceMode configuredHdrpVrMode;
+    string configuredHdrpVrModeRaw = UnifiedPerformancePreset.AutoSettingToken;
     HdrpVrPerformanceMode defaultHdrpVrMode;
 
     UnifiedPerformancePreset resolvedPerformancePreset;
@@ -41,41 +41,48 @@ public partial class Injector
     {
         if (srpSettingsBound) return;
         srpSettingsBound = true;
-        configuredEnableSrpStereoReuse = Config.Bind("Rendering", "EnableSrpStereoReuse", false,
-            "Opt into URP/HDRP culling and shadow reuse. UGEVR_SRP_STEREO_REUSE=0 disables both.").Value;
-        configuredSrpSingleContextStereo = Config.Bind("Rendering", "SrpSingleContextStereo", true,
-            "Render both URP/HDRP stereo eyes inside one ScriptableRenderContext when EnableSrpCoordinator and EnableSrpStereoReuse are enabled. Overridden by UGEVR_SRP_SINGLE_CONTEXT_STEREO=1/0.").Value;
-        configuredEnableSrpCoordinator = Config.Bind("Rendering", "EnableSrpCoordinator", false,
-            "Opt-in unified SRP stereo coordinator (dispatch chokepoint, Post-FX neutralization, shared culling, shadow reuse). Off by default.").Value;
+        configuredEnableSrpStereoReuseRaw = Config.Bind("Rendering", "EnableSrpStereoReuse",
+            UnifiedPerformancePreset.AutoSettingToken,
+            "URP/HDRP culling and shadow reuse (Auto, true, false). Auto inherits from PerformancePreset; explicit true/false overrides. UGEVR_SRP_STEREO_REUSE=0 disables both.").Value;
+        configuredSrpSingleContextStereoRaw = Config.Bind("Rendering", "SrpSingleContextStereo",
+            UnifiedPerformancePreset.AutoSettingToken,
+            "Render both URP/HDRP stereo eyes inside one ScriptableRenderContext (Auto, true, false). Auto inherits from PerformancePreset; explicit true/false overrides. Overridden by UGEVR_SRP_SINGLE_CONTEXT_STEREO=1/0.").Value;
+        configuredEnableSrpCoordinatorRaw = Config.Bind("Rendering", "EnableSrpCoordinator",
+            UnifiedPerformancePreset.AutoSettingToken,
+            "Unified SRP stereo coordinator (Auto, true, false). Auto inherits from PerformancePreset; explicit false opts out.").Value;
         configuredSrpNeutralizePostFx = Config.Bind("Rendering", "SrpNeutralizePostFx", true,
             "Neutralize VR-breaking full-screen post-FX while EnableSrpCoordinator is active.").Value;
-        configuredSrpSharedStereoCulling = Config.Bind("Rendering", "SrpSharedStereoCulling", false,
-            "Requires a cull bridge. UGEVR_SRP_STEREO_REUSE=1 requests both reuse paths with the coordinator enabled.").Value;
-        configuredSrpStereoShadowReuse = Config.Bind("Rendering", "SrpStereoShadowReuse", false,
-            "Requires a shadow handoff and generation-only suppressor.").Value;
+        configuredSrpSharedStereoCullingRaw = Config.Bind("Rendering", "SrpSharedStereoCulling",
+            UnifiedPerformancePreset.AutoSettingToken,
+            "Shared SRP stereo culling (Auto, true, false). Auto inherits from PerformancePreset; explicit true/false overrides.").Value;
+        configuredSrpStereoShadowReuseRaw = Config.Bind("Rendering", "SrpStereoShadowReuse",
+            UnifiedPerformancePreset.AutoSettingToken,
+            "SRP stereo shadow reuse (Auto, true, false). Auto inherits from PerformancePreset; explicit true/false overrides.").Value;
     }
 
     void BindDynamicPerformanceSettings()
     {
         if (dynamicPerformanceSettingsBound) return;
         dynamicPerformanceSettingsBound = true;
-        configuredDynamicResolution = Config.Bind("Rendering", "DynamicResolution", false,
-            "Adapt eye render dimensions to completed stereo pairs. UGEVR_SRP_DYNAMIC_RESOLUTION overrides this.").Value;
-        configuredDynamicMinScale = Config.Bind("Rendering", "DynamicResolutionMinScale",
-            UnifiedPerformancePreset.DefaultDynamicResolutionMinScale,
-            "Lower eye scale limit (0.5 to 1, capped at the maximum).").Value;
-        configuredVrQualityPreset = Config.Bind("Rendering", "VrQualityPreset", VrQualityPreset.Off,
-            "Reversible Built-in quality caps or SRP scale preset. UGEVR_SRP_QUALITY_PRESET=1 defaults to Balanced, 0 disables presets.").Value;
+        configuredDynamicResolutionRaw = Config.Bind("Rendering", "DynamicResolution",
+            UnifiedPerformancePreset.AutoSettingToken,
+            "Adapt eye render dimensions to completed stereo pairs (Auto, true, false). Auto inherits from PerformancePreset; explicit false opts out. UGEVR_SRP_DYNAMIC_RESOLUTION overrides this.").Value;
+        configuredDynamicMinScaleRaw = Config.Bind("Rendering", "DynamicResolutionMinScale",
+            UnifiedPerformancePreset.AutoSettingToken,
+            "Lower eye scale limit (Auto, or 0.5 to 1.0). Auto inherits from PerformancePreset.").Value;
+        configuredVrQualityPresetRaw = Config.Bind("Rendering", "VrQualityPreset",
+            UnifiedPerformancePreset.AutoSettingToken,
+            "Reversible Built-in quality caps or SRP scale preset (Auto, Off, Quality, Balanced, Performance). Auto inherits from PerformancePreset. UGEVR_SRP_QUALITY_PRESET overrides this.").Value;
     }
 
     HdrpVrPerformanceMode ResolveHdrpVrPerformanceMode(
         bool frameStandalone,
         bool frameHdrp,
-        HdrpVrPerformanceMode configuredMode,
+        string configuredModeRaw,
         HdrpVrPerformanceMode defaultMode)
     {
         frameHdrpModeBound = true;
-        configuredHdrpVrMode = configuredMode;
+        configuredHdrpVrModeRaw = configuredModeRaw;
         defaultHdrpVrMode = defaultMode;
         var input = BuildUnifiedPerformancePresetInput(
             isFrameArm64Override: frameStandalone,
@@ -112,65 +119,40 @@ public partial class Injector
         HdrpVrPerformanceMode hdrpDefault = frameHdrpModeBound
             ? defaultHdrpVrMode
             : (frameHdrpDefault ? HdrpVrPerformanceMode.PerformanceLite : HdrpVrPerformanceMode.Off);
-        HdrpVrPerformanceMode hdrpConfigured = frameHdrpModeBound ? configuredHdrpVrMode : hdrpDefault;
 
-        return new UnifiedPerformancePresetInput
-        {
-            ConfiguredProfile = configuredPerformancePreset,
-            Pipeline = pipelineKind,
-            IsD3D11 = isD3d11,
-            IsD3D12 = isD3d12,
-            IsUnity6 = isUnity6,
-            IsFrameArm64 = isFrameArm64,
-            FrameHdrpStereoRouteActive = frameRouteActive,
-
-            ConfiguredFoveatedRendering = configuredFoveatedRendering,
-            ConfiguredFoveatedAlphaAndPostFx = configuredFoveatedAlphaAndPostFx,
-            ConfiguredEnableSrpCoordinator = configuredEnableSrpCoordinator,
-            ConfiguredEnableSrpStereoReuse = configuredEnableSrpStereoReuse,
-            ConfiguredSrpSharedStereoCulling = configuredSrpSharedStereoCulling,
-            ConfiguredSrpStereoShadowReuse = configuredSrpStereoShadowReuse,
-            ConfiguredSrpSingleContextStereo = configuredSrpSingleContextStereo,
-            ConfiguredSrpNeutralizePostFx = configuredSrpNeutralizePostFx,
-            ConfiguredDynamicResolution = configuredDynamicResolution,
-            ConfiguredDynamicResolutionMinScale = configuredDynamicMinScale,
-            ConfiguredVrQualityPreset = configuredVrQualityPreset,
-            ConfiguredHdrpVrPerformanceMode = hdrpConfigured,
-
-            FoveatedRenderingOverride = UnifiedPerformancePreset.ExplicitOverride(
-                configuredFoveatedRendering, FoveatedRenderingPreset.Off),
-            FoveatedAlphaAndPostFxOverride = UnifiedPerformancePreset.ExplicitOverride(
-                configuredFoveatedAlphaAndPostFx, false),
-            EnableSrpCoordinatorOverride = UnifiedPerformancePreset.ExplicitOverride(
-                configuredEnableSrpCoordinator, false),
-            EnableSrpStereoReuseOverride = UnifiedPerformancePreset.ExplicitOverride(
-                configuredEnableSrpStereoReuse, false),
-            SrpSharedStereoCullingOverride = UnifiedPerformancePreset.ExplicitOverride(
-                configuredSrpSharedStereoCulling, false),
-            SrpStereoShadowReuseOverride = UnifiedPerformancePreset.ExplicitOverride(
-                configuredSrpStereoShadowReuse, false),
-            SrpSingleContextStereoOverride = UnifiedPerformancePreset.ExplicitOverride(
-                configuredSrpSingleContextStereo, true),
-            DynamicResolutionOverride = UnifiedPerformancePreset.ExplicitOverride(
-                configuredDynamicResolution, false),
-            DynamicResolutionMinScaleOverride = UnifiedPerformancePreset.ExplicitFloatOverride(
-                configuredDynamicMinScale, UnifiedPerformancePreset.DefaultDynamicResolutionMinScale),
-            VrQualityPresetOverride = UnifiedPerformancePreset.ExplicitOverride(
-                configuredVrQualityPreset, VrQualityPreset.Off),
-            HdrpVrPerformanceModeOverride = frameHdrpModeBound
-                ? UnifiedPerformancePreset.ExplicitOverride(configuredHdrpVrMode, defaultHdrpVrMode)
-                : null
-        };
+        return UnifiedPerformancePreset.BuildFromConfigStrings(
+            configuredProfile: configuredPerformancePreset,
+            pipeline: pipelineKind,
+            isD3d11: isD3d11,
+            isD3d12: isD3d12,
+            isUnity6: isUnity6,
+            isFrameArm64: isFrameArm64,
+            frameHdrpStereoRouteActive: frameRouteActive,
+            rawFoveatedRendering: configuredFoveatedRenderingRaw,
+            rawFoveatedAlphaAndPostFx: configuredFoveatedAlphaAndPostFxRaw,
+            rawEnableSrpCoordinator: configuredEnableSrpCoordinatorRaw,
+            rawEnableSrpStereoReuse: configuredEnableSrpStereoReuseRaw,
+            rawSrpSharedStereoCulling: configuredSrpSharedStereoCullingRaw,
+            rawSrpStereoShadowReuse: configuredSrpStereoShadowReuseRaw,
+            rawSrpSingleContextStereo: configuredSrpSingleContextStereoRaw,
+            configuredSrpNeutralizePostFx: configuredSrpNeutralizePostFx,
+            rawDynamicResolution: configuredDynamicResolutionRaw,
+            rawDynamicResolutionMinScale: configuredDynamicMinScaleRaw,
+            rawVrQualityPreset: configuredVrQualityPresetRaw,
+            rawHdrpVrPerformanceMode: frameHdrpModeBound ? configuredHdrpVrModeRaw : UnifiedPerformancePreset.AutoSettingToken,
+            defaultHdrpMode: hdrpDefault);
     }
 
     UnifiedPerformancePreset ResolveUnifiedPerformancePreset(bool emitLog)
     {
         BindSrpCoordinatorSettings();
         BindDynamicPerformanceSettings();
-        resolvedPerformancePreset = UnifiedPerformancePreset.Resolve(BuildUnifiedPerformancePresetInput());
+        var input = BuildUnifiedPerformancePresetInput();
+        resolvedPerformancePreset = UnifiedPerformancePreset.Resolve(input);
         performancePresetResolved = true;
         foveatedRendering = resolvedPerformancePreset.FoveatedRendering;
         foveatedAlphaAndPostFx = resolvedPerformancePreset.FoveatedAlphaAndPostFx;
+        foveatedAlphaAndPostFxOverride = input.FoveatedAlphaAndPostFxOverride;
         if (emitLog && !performancePresetLogged)
         {
             performancePresetLogged = true;
@@ -182,12 +164,13 @@ public partial class Injector
         return resolvedPerformancePreset;
     }
 
-    partial void ApplyUnifiedPerformancePreset(ref bool dynamicRes, ref float minScale, ref VrQualityPreset qualityPreset)
+    partial void ApplyUnifiedPerformancePreset(string rawDynamicRes, string rawMinScale, string rawQualityPreset,
+        ref bool dynamicRes, ref float minScale, ref VrQualityPreset qualityPreset)
     {
         dynamicPerformanceSettingsBound = true;
-        configuredDynamicResolution = dynamicRes;
-        configuredDynamicMinScale = minScale;
-        configuredVrQualityPreset = qualityPreset;
+        configuredDynamicResolutionRaw = rawDynamicRes;
+        configuredDynamicMinScaleRaw = rawMinScale;
+        configuredVrQualityPresetRaw = rawQualityPreset;
         var resolved = ResolveUnifiedPerformancePreset(emitLog: !performancePresetResolved);
         dynamicRes = resolved.DynamicResolution;
         minScale = resolved.DynamicResolutionMinScale;

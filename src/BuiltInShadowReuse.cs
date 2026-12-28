@@ -211,36 +211,65 @@ namespace Ugevr
         }
     }
 
+    public readonly struct BuiltInShadowSourceAttachment
+    {
+        public readonly int Width;
+        public readonly int Height;
+        public readonly RenderTextureFormat Format;
+        public readonly int SampleCount;
+        public readonly long PairId;
+        public readonly int LightInstanceId;
+        public readonly bool CopySucceeded;
+
+        public BuiltInShadowSourceAttachment(
+            int width,
+            int height,
+            RenderTextureFormat format,
+            int sampleCount,
+            long pairId,
+            int lightInstanceId,
+            bool copySucceeded)
+        {
+            Width = width;
+            Height = height;
+            Format = format;
+            SampleCount = sampleCount;
+            PairId = pairId;
+            LightInstanceId = lightInstanceId;
+            CopySucceeded = copySucceeded;
+        }
+    }
+
     // Engine/GPU shadow capture & generation-only Eye 1 suppression contract.
     // Implementations MUST NOT set light.shadows = LightShadows.None on Eye 1
     // (which strips SHADOWS_SCREEN/SHADOWS_DEPTH and renders Eye 1 unshadowed).
     public interface IBuiltInShadowBackend : IDisposable
     {
         bool IsReady { get; }
-        bool BeginEye0Capture(Camera camera, Light light, int cascadeCount, StereoShadowCascade[] plannedCascades, out string failReason);
-        bool VerifyAndCommitEye0Capture(Camera camera, Light light, int cascadeCount, StereoShadowCascade[] plannedCascades, out string failReason);
+        bool BeginEye0Capture(Camera camera, Light light, long pairId, int cascadeCount, StereoShadowCascade[] plannedCascades, out string failReason);
+        bool VerifyAndCommitEye0Capture(Camera camera, Light light, long pairId, int cascadeCount, StereoShadowCascade[] plannedCascades, out string failReason);
         void EndEye0Capture(Light light);
-        bool BeginEye1Reuse(Camera camera, Light light, out string failReason);
+        bool BeginEye1Reuse(Camera camera, Light light, long pairId, out string failReason);
+        bool VerifyEye1Reuse(Camera camera, Light light, long pairId, out string failReason);
         void EndEye1Reuse(Light light);
         void InvalidateCapture();
     }
 
     // Documented Built-in pipeline backend (Unity 2017.4 through Unity 6):
-    // - Eye 0 attaches a reusable LightEvent.AfterShadowMap CommandBuffer to copy the
-    //   active directional depth shadow map into a persistent Shadowmap RenderTexture
-    //   and prove AfterShadowMap execution via a sentinel global texture property.
-    // - After Eye 0 renders, it verifies the execution proof, persistent shadow map,
-    //   unity_WorldToShadow cascade matrices, and unity_ShadowSplitSpheres coverage
-    //   against the planned stereo union cascades. Any missing engine exposure fails
-    //   closed so Eye 1 renders unmodified Built-in shadows.
-    // - Eye 1 keeps light.shadows intact (preserving SHADOWS_SCREEN / CollectShadows),
-    //   suppresses redundant caster rasterization via generation-only layer shadow cull
-    //   distances + minimal custom resolution, and rebinds Eye 0's depth shadow map +
-    //   cascade transforms at LightEvent.BeforeScreenspaceMask so Eye 1 resolves its own
-    //   stereo-exact screen-space shadowmask from Eye 1's depth buffer.
+    // - Eye 0 requires a verified screen-space shadow path and verified source-attachment
+    //   compatibility (dimensions, format, sample count, and pair/light-bound copy completion).
+    //   When source attachment compatibility cannot be verified, it fails closed rather than
+    //   trusting a SetGlobalTexture sentinel as CopyTexture proof.
+    // - Eye 0 also probes LightEvent.BeforeScreenspaceMask and LightEvent.AfterScreenspaceMask
+    //   non-destructively so paths that skip screen-space shadow collection never suppress Eye 1.
+    // - Eye 1 snapshots layerShadowCullDistances immediately before mutation (conditionally
+    //   restoring only if unmodified by game callbacks), proves both replacement events ran,
+    //   and restores all mutated shadow globals (_ShadowMapTexture, cascade matrices/spheres/radii).
     public sealed class UnityBuiltInShadowBackend : IBuiltInShadowBackend
     {
         public const string CapturedShadowMapProperty = "_UgevrBuiltInCapturedShadowMap";
+        public const string BeforeMaskSentinelProperty = "_UgevrBuiltInBeforeMaskSentinel";
+        public const string AfterMaskSentinelProperty = "_UgevrBuiltInAfterMaskSentinel";
         public const string ShadowMapTextureProperty = "_ShadowMapTexture";
         public const string WorldToShadowProperty = "unity_WorldToShadow";
         public const string ShadowSplitSpheresProperty = "unity_ShadowSplitSpheres";
@@ -251,6 +280,8 @@ namespace Ugevr
         static readonly float[] SuppressedLayerCullDistances = CreateSuppressedDistances();
 
         readonly int capturedShadowMapPropId;
+        readonly int beforeMaskSentinelPropId;
+        readonly int afterMaskSentinelPropId;
         readonly int shadowMapTexturePropId;
         readonly int worldToShadowPropId;
         readonly int shadowSplitSpheresPropId;
@@ -258,6 +289,7 @@ namespace Ugevr
 
         readonly Func<Light, float[]> getLayerShadowCullDistances;
         readonly Action<Light, float[]> setLayerShadowCullDistances;
+        readonly Func<Camera, Light, RenderTexture, long, BuiltInShadowSourceAttachment> verifySourceAttachment;
 
         readonly List<Matrix4x4> matrixScratch = new List<Matrix4x4>(4);
         readonly List<Vector4> sphereScratch = new List<Vector4>(4);
@@ -265,53 +297,74 @@ namespace Ugevr
         readonly Vector4[] capturedSpheres = new Vector4[4];
         Vector4 capturedSplitSqRadii;
 
+        // Preallocated buffers for Eye 1 global restoration and per-eye layer cull snapshot (0 B steady-state).
+        readonly Matrix4x4[] priorEye1Matrices = new Matrix4x4[4];
+        readonly Vector4[] priorEye1Spheres = new Vector4[4];
+        Vector4 priorEye1SplitSqRadii;
+        Texture priorEye1ShadowMapTexture;
+        bool hasPriorEye1Matrices;
+        bool hasPriorEye1Spheres;
+        readonly float[] savedLayerCullDistances = new float[32];
+
         CommandBuffer eye0CaptureCmd;
+        CommandBuffer eye0BeforeMaskProbeCmd;
+        CommandBuffer eye0AfterMaskProbeCmd;
         CommandBuffer eye1RebindCmd;
         CommandBuffer eye1CleanupCmd;
         RenderTexture capturedShadowMap;
         int capturedResolution;
 
         bool eye0Attached;
-        bool eye0SentinelWritten;
+        bool eye0BeforeMaskAttached;
+        bool eye0AfterMaskAttached;
+        bool eye0SentinelsWritten;
         Texture priorSentinelTexture;
+        Vector4 priorBeforeMaskSentinel;
+        Vector4 priorAfterMaskSentinel;
 
         bool hasCaptured;
+        long capturedPairId;
         int capturedLightId;
         int capturedCascadeCount;
 
         bool eye1RebindAttached;
         bool eye1CleanupAttached;
+        bool eye1SentinelsWritten;
         bool eye1CustomResolutionMutated;
         int savedCustomResolution;
         bool eye1LayerCullMutated;
-        int cachedLayerCullLightId;
-        float[] cachedLayerCullDistances;
         bool disposed;
 
-        public bool IsReady => !disposed && capturedShadowMapPropId != 0 && shadowMapTexturePropId != 0 &&
+        public bool IsReady => !disposed && capturedShadowMapPropId != 0 && beforeMaskSentinelPropId != 0 &&
+            afterMaskSentinelPropId != 0 && shadowMapTexturePropId != 0 &&
             worldToShadowPropId != 0 && shadowSplitSpheresPropId != 0 && shadowSplitSqRadiiPropId != 0;
 
         public bool HasLayerCullSuppression => getLayerShadowCullDistances != null && setLayerShadowCullDistances != null;
+        public bool HasSourceAttachmentVerifier => verifySourceAttachment != null;
         public bool HasCapturedSnapshot => !disposed && hasCaptured && capturedShadowMap != null && capturedShadowMap.IsCreated();
         public RenderTexture CapturedShadowMap => capturedShadowMap;
-        public bool Eye0CommandAttached => eye0Attached;
+        public bool Eye0CommandAttached => eye0Attached || eye0BeforeMaskAttached || eye0AfterMaskAttached;
         public bool Eye1CommandsAttached => eye1RebindAttached || eye1CleanupAttached;
 
         public UnityBuiltInShadowBackend()
-            : this(null, null)
+            : this(null, null, null, true)
         {
         }
 
         internal UnityBuiltInShadowBackend(
             Func<Light, float[]> customGetLayerCullDistances,
             Action<Light, float[]> customSetLayerCullDistances,
+            Func<Camera, Light, RenderTexture, long, BuiltInShadowSourceAttachment> customVerifySourceAttachment = null,
             bool allowReflectionFallback = true)
         {
             capturedShadowMapPropId = Shader.PropertyToID(CapturedShadowMapProperty);
+            beforeMaskSentinelPropId = Shader.PropertyToID(BeforeMaskSentinelProperty);
+            afterMaskSentinelPropId = Shader.PropertyToID(AfterMaskSentinelProperty);
             shadowMapTexturePropId = Shader.PropertyToID(ShadowMapTextureProperty);
             worldToShadowPropId = Shader.PropertyToID(WorldToShadowProperty);
             shadowSplitSpheresPropId = Shader.PropertyToID(ShadowSplitSpheresProperty);
             shadowSplitSqRadiiPropId = Shader.PropertyToID(ShadowSplitSqRadiiProperty);
+            verifySourceAttachment = customVerifySourceAttachment;
 
             if (customGetLayerCullDistances != null && customSetLayerCullDistances != null)
             {
@@ -394,9 +447,43 @@ namespace Ugevr
             capturedResolution = 0;
         }
 
+        static bool IsScreenspaceMaskCompatiblePath(Camera camera, int cascadeCount)
+        {
+            if (camera == null) return false;
+            var path = camera.actualRenderingPath;
+            if (path == RenderingPath.DeferredShading) return true;
+            if (path == RenderingPath.Forward && cascadeCount >= 2) return true;
+            return false;
+        }
+
+        static Vector4 MakeSentinel(long pairId, int lightId, int phase)
+        {
+            // Encode pairId across x/y (exact 24-bit integer chunks in float) + lightId + phase.
+            float pairLo = (float)(pairId & 0xFFFFFL);
+            float pairHi = (float)((pairId >> 20) & 0xFFFFFL);
+            return new Vector4 { x = pairLo, y = pairHi, z = (float)lightId, w = (float)phase };
+        }
+
+        static bool SentinelMatches(Vector4 observed, Vector4 expected)
+        {
+            return observed.x == expected.x && observed.y == expected.y &&
+                   observed.z == expected.z && observed.w == expected.w;
+        }
+
+        static bool ArraysEqual32(float[] a, float[] b)
+        {
+            if (a == null || b == null || a.Length != 32 || b.Length != 32) return false;
+            for (int i = 0; i < 32; ++i)
+            {
+                if (a[i] != b[i]) return false;
+            }
+            return true;
+        }
+
         public bool BeginEye0Capture(
             Camera camera,
             Light light,
+            long pairId,
             int cascadeCount,
             StereoShadowCascade[] plannedCascades,
             out string failReason)
@@ -404,15 +491,28 @@ namespace Ugevr
             failReason = null;
             InvalidateCapture();
 
-            if (!IsReady || camera == null || light == null || light.shadows == LightShadows.None)
+            if (!IsReady || camera == null || light == null || light.shadows == LightShadows.None || pairId <= 0)
             {
                 failReason = "backend_not_ready";
+                return false;
+            }
+
+            if (!IsScreenspaceMaskCompatiblePath(camera, cascadeCount))
+            {
+                failReason = "screenspace_mask_path_incompatible";
                 return false;
             }
 
             if (!SystemInfo.supportsShadows || (SystemInfo.copyTextureSupport & CopyTextureSupport.Basic) == 0)
             {
                 failReason = "shadow_copy_unsupported";
+                return false;
+            }
+
+            // Refuse reuse when actual source shadowmap attachment compatibility cannot be verified.
+            if (verifySourceAttachment == null)
+            {
+                failReason = "source_attachment_unverified";
                 return false;
             }
 
@@ -439,24 +539,21 @@ namespace Ugevr
                 return false;
             }
 
-            // Cache baseline layerShadowCullDistances once per light so steady-state Eye 1
-            // avoids calling Unity's allocating float[32] getter on every stereo pair.
-            int lightId = light.GetInstanceID();
-            if (cachedLayerCullLightId != lightId || cachedLayerCullDistances == null)
+            var currentCullDistances = getLayerShadowCullDistances(light);
+            if (currentCullDistances == null || currentCullDistances.Length != 32)
             {
-                var current = getLayerShadowCullDistances(light);
-                if (current == null || current.Length != 32)
-                {
-                    failReason = "layer_shadow_cull_distances_unavailable";
-                    return false;
-                }
-                cachedLayerCullDistances = current;
-                cachedLayerCullLightId = lightId;
+                failReason = "layer_shadow_cull_distances_unavailable";
+                return false;
             }
 
             if (eye0CaptureCmd == null)
                 eye0CaptureCmd = new CommandBuffer { name = "UGEVR BuiltIn Shadow Capture" };
+            if (eye0BeforeMaskProbeCmd == null)
+                eye0BeforeMaskProbeCmd = new CommandBuffer { name = "UGEVR BuiltIn Shadow Mask Probe Before" };
+            if (eye0AfterMaskProbeCmd == null)
+                eye0AfterMaskProbeCmd = new CommandBuffer { name = "UGEVR BuiltIn Shadow Mask Probe After" };
 
+            int lightId = light.GetInstanceID();
             try
             {
                 eye0CaptureCmd.Clear();
@@ -467,12 +564,26 @@ namespace Ugevr
                     capturedShadowMapPropId,
                     new RenderTargetIdentifier(capturedShadowMap));
 
+                eye0BeforeMaskProbeCmd.Clear();
+                eye0BeforeMaskProbeCmd.SetGlobalVector(beforeMaskSentinelPropId, MakeSentinel(pairId, lightId, 1));
+
+                eye0AfterMaskProbeCmd.Clear();
+                eye0AfterMaskProbeCmd.SetGlobalVector(afterMaskSentinelPropId, MakeSentinel(pairId, lightId, 2));
+
                 priorSentinelTexture = Shader.GetGlobalTexture(capturedShadowMapPropId);
-                eye0SentinelWritten = true;
+                priorBeforeMaskSentinel = Shader.GetGlobalVector(beforeMaskSentinelPropId);
+                priorAfterMaskSentinel = Shader.GetGlobalVector(afterMaskSentinelPropId);
+                eye0SentinelsWritten = true;
                 Shader.SetGlobalTexture(capturedShadowMapPropId, null);
+                Shader.SetGlobalVector(beforeMaskSentinelPropId, Vector4.zero);
+                Shader.SetGlobalVector(afterMaskSentinelPropId, Vector4.zero);
 
                 eye0Attached = true;
                 light.AddCommandBuffer(LightEvent.AfterShadowMap, eye0CaptureCmd);
+                eye0BeforeMaskAttached = true;
+                light.AddCommandBuffer(LightEvent.BeforeScreenspaceMask, eye0BeforeMaskProbeCmd);
+                eye0AfterMaskAttached = true;
+                light.AddCommandBuffer(LightEvent.AfterScreenspaceMask, eye0AfterMaskProbeCmd);
                 return true;
             }
             catch
@@ -486,6 +597,7 @@ namespace Ugevr
         public bool VerifyAndCommitEye0Capture(
             Camera camera,
             Light light,
+            long pairId,
             int cascadeCount,
             StereoShadowCascade[] plannedCascades,
             out string failReason)
@@ -493,7 +605,7 @@ namespace Ugevr
             failReason = null;
             hasCaptured = false;
 
-            if (!IsReady || camera == null || light == null || light.shadows == LightShadows.None)
+            if (!IsReady || camera == null || light == null || light.shadows == LightShadows.None || pairId <= 0)
             {
                 failReason = "eye0_invalid_state";
                 return false;
@@ -505,11 +617,47 @@ namespace Ugevr
                 return false;
             }
 
-            // Verify LightEvent.AfterShadowMap actually executed during Eye 0 camera.Render().
+            if (verifySourceAttachment == null)
+            {
+                failReason = "source_attachment_unverified";
+                return false;
+            }
+
+            // Verify LightEvent.AfterShadowMap executed during Eye 0 camera.Render().
             Texture observed = Shader.GetGlobalTexture(capturedShadowMapPropId);
             if (!ReferenceEquals(observed, capturedShadowMap))
             {
                 failReason = "eye0_shadow_pass_not_executed";
+                return false;
+            }
+
+            // Verify the actual source shadowmap attachment matched destination layout and CopyTexture succeeded
+            // for this exact pair and light. Never treat SetGlobalTexture alone as CopyTexture proof.
+            int lightId = light.GetInstanceID();
+            var attachment = verifySourceAttachment(camera, light, capturedShadowMap, pairId);
+            if (!attachment.CopySucceeded || attachment.PairId != pairId || attachment.LightInstanceId != lightId)
+            {
+                failReason = "shadow_copy_unverified";
+                return false;
+            }
+            int dstSamples = capturedShadowMap.antiAliasing > 0 ? capturedShadowMap.antiAliasing : 1;
+            if (attachment.Width != capturedShadowMap.width ||
+                attachment.Height != capturedShadowMap.height ||
+                attachment.Format != capturedShadowMap.format ||
+                attachment.SampleCount != dstSamples)
+            {
+                failReason = "source_attachment_incompatible";
+                return false;
+            }
+
+            // Verify Eye 0 executed both BeforeScreenspaceMask and AfterScreenspaceMask on this path
+            // so we never suppress Eye 1 on a path that skips screen-space shadow collection.
+            Vector4 observedBefore = Shader.GetGlobalVector(beforeMaskSentinelPropId);
+            Vector4 observedAfter = Shader.GetGlobalVector(afterMaskSentinelPropId);
+            if (!SentinelMatches(observedBefore, MakeSentinel(pairId, lightId, 1)) ||
+                !SentinelMatches(observedAfter, MakeSentinel(pairId, lightId, 2)))
+            {
+                failReason = "eye0_screenspace_mask_not_executed";
                 return false;
             }
 
@@ -566,40 +714,43 @@ namespace Ugevr
             capturedSplitSqRadii = sqRadii;
 
             hasCaptured = true;
-            capturedLightId = light.GetInstanceID();
+            capturedPairId = pairId;
+            capturedLightId = lightId;
             capturedCascadeCount = cascadeCount;
             return true;
         }
 
         public void EndEye0Capture(Light light)
         {
+            if (eye0AfterMaskAttached)
+            {
+                eye0AfterMaskAttached = false;
+                RemoveCommandBufferSafe(light, LightEvent.AfterScreenspaceMask, eye0AfterMaskProbeCmd);
+            }
+            if (eye0BeforeMaskAttached)
+            {
+                eye0BeforeMaskAttached = false;
+                RemoveCommandBufferSafe(light, LightEvent.BeforeScreenspaceMask, eye0BeforeMaskProbeCmd);
+            }
             if (eye0Attached)
             {
                 eye0Attached = false;
-                if (eye0CaptureCmd != null)
-                {
-                    if (light != null)
-                    {
-                        try { light.RemoveCommandBuffer(LightEvent.AfterShadowMap, eye0CaptureCmd); }
-                        catch { eye0CaptureCmd.Clear(); }
-                    }
-                    else
-                    {
-                        eye0CaptureCmd.Clear();
-                    }
-                }
+                RemoveCommandBufferSafe(light, LightEvent.AfterShadowMap, eye0CaptureCmd);
             }
 
-            if (eye0SentinelWritten)
+            if (eye0SentinelsWritten)
             {
-                eye0SentinelWritten = false;
-                try { Shader.SetGlobalTexture(capturedShadowMapPropId, priorSentinelTexture); }
-                catch { }
+                eye0SentinelsWritten = false;
+                try { Shader.SetGlobalTexture(capturedShadowMapPropId, priorSentinelTexture); } catch { }
+                try { Shader.SetGlobalVector(beforeMaskSentinelPropId, priorBeforeMaskSentinel); } catch { }
+                try { Shader.SetGlobalVector(afterMaskSentinelPropId, priorAfterMaskSentinel); } catch { }
                 priorSentinelTexture = null;
+                priorBeforeMaskSentinel = Vector4.zero;
+                priorAfterMaskSentinel = Vector4.zero;
             }
         }
 
-        public bool BeginEye1Reuse(Camera camera, Light light, out string failReason)
+        public bool BeginEye1Reuse(Camera camera, Light light, long pairId, out string failReason)
         {
             failReason = null;
 
@@ -609,17 +760,51 @@ namespace Ugevr
                 return false;
             }
 
-            if (light.GetInstanceID() != capturedLightId || capturedCascadeCount <= 0)
+            int lightId = light.GetInstanceID();
+            if (pairId != capturedPairId || lightId != capturedLightId || capturedCascadeCount <= 0)
             {
                 failReason = "eye1_light_mismatch";
                 return false;
             }
 
-            if (!HasLayerCullSuppression || cachedLayerCullLightId != capturedLightId || cachedLayerCullDistances == null)
+            if (!IsScreenspaceMaskCompatiblePath(camera, capturedCascadeCount))
+            {
+                failReason = "screenspace_mask_path_incompatible";
+                return false;
+            }
+
+            if (!HasLayerCullSuppression)
             {
                 failReason = "generation_only_suppression_unavailable";
                 return false;
             }
+
+            // Snapshot current layerShadowCullDistances immediately before mutation so we never
+            // revert runtime changes made by the game since an earlier frame.
+            var currentDistances = getLayerShadowCullDistances(light);
+            if (currentDistances == null || currentDistances.Length != 32)
+            {
+                failReason = "layer_shadow_cull_distances_unavailable";
+                return false;
+            }
+            Array.Copy(currentDistances, savedLayerCullDistances, 32);
+
+            // Snapshot prior global shadow state so AfterScreenspaceMask and EndEye1Reuse restore
+            // every shadow global modified by the rebind buffer.
+            priorEye1ShadowMapTexture = Shader.GetGlobalTexture(shadowMapTexturePropId);
+            matrixScratch.Clear();
+            Shader.GetGlobalMatrixArray(worldToShadowPropId, matrixScratch);
+            hasPriorEye1Matrices = matrixScratch.Count > 0;
+            for (int c = 0; c < 4; ++c)
+                priorEye1Matrices[c] = c < matrixScratch.Count ? matrixScratch[c] : default(Matrix4x4);
+
+            sphereScratch.Clear();
+            Shader.GetGlobalVectorArray(shadowSplitSpheresPropId, sphereScratch);
+            hasPriorEye1Spheres = sphereScratch.Count > 0;
+            for (int c = 0; c < 4; ++c)
+                priorEye1Spheres[c] = c < sphereScratch.Count ? sphereScratch[c] : Vector4.zero;
+
+            priorEye1SplitSqRadii = Shader.GetGlobalVector(shadowSplitSqRadiiPropId);
 
             if (eye1RebindCmd == null)
                 eye1RebindCmd = new CommandBuffer { name = "UGEVR BuiltIn Shadow Reuse" };
@@ -628,6 +813,12 @@ namespace Ugevr
 
             try
             {
+                priorBeforeMaskSentinel = Shader.GetGlobalVector(beforeMaskSentinelPropId);
+                priorAfterMaskSentinel = Shader.GetGlobalVector(afterMaskSentinelPropId);
+                eye1SentinelsWritten = true;
+                Shader.SetGlobalVector(beforeMaskSentinelPropId, Vector4.zero);
+                Shader.SetGlobalVector(afterMaskSentinelPropId, Vector4.zero);
+
                 // Rebind Eye 0's persistent shadow map and cascade transforms immediately before
                 // Unity's screen-space shadowmask collect pass resolves Eye 1's shadowmask.
                 eye1RebindCmd.Clear();
@@ -635,9 +826,21 @@ namespace Ugevr
                 eye1RebindCmd.SetGlobalMatrixArray(worldToShadowPropId, capturedMatrices);
                 eye1RebindCmd.SetGlobalVectorArray(shadowSplitSpheresPropId, capturedSpheres);
                 eye1RebindCmd.SetGlobalVector(shadowSplitSqRadiiPropId, capturedSplitSqRadii);
+                eye1RebindCmd.SetGlobalVector(beforeMaskSentinelPropId, MakeSentinel(pairId, lightId, 3));
 
+                // Restore every shadow global written by eye1RebindCmd once CollectShadows finishes.
                 eye1CleanupCmd.Clear();
                 eye1CleanupCmd.SetGlobalTexture(capturedShadowMapPropId, new RenderTargetIdentifier(BuiltinRenderTextureType.None));
+                eye1CleanupCmd.SetGlobalTexture(shadowMapTexturePropId,
+                    priorEye1ShadowMapTexture != null
+                        ? new RenderTargetIdentifier(priorEye1ShadowMapTexture)
+                        : new RenderTargetIdentifier(BuiltinRenderTextureType.None));
+                if (hasPriorEye1Matrices)
+                    eye1CleanupCmd.SetGlobalMatrixArray(worldToShadowPropId, priorEye1Matrices);
+                if (hasPriorEye1Spheres)
+                    eye1CleanupCmd.SetGlobalVectorArray(shadowSplitSpheresPropId, priorEye1Spheres);
+                eye1CleanupCmd.SetGlobalVector(shadowSplitSqRadiiPropId, priorEye1SplitSqRadii);
+                eye1CleanupCmd.SetGlobalVector(afterMaskSentinelPropId, MakeSentinel(pairId, lightId, 4));
 
                 eye1RebindAttached = true;
                 light.AddCommandBuffer(LightEvent.BeforeScreenspaceMask, eye1RebindCmd);
@@ -667,6 +870,28 @@ namespace Ugevr
             }
         }
 
+        public bool VerifyEye1Reuse(Camera camera, Light light, long pairId, out string failReason)
+        {
+            failReason = null;
+            if (!IsReady || camera == null || light == null || pairId != capturedPairId ||
+                light.GetInstanceID() != capturedLightId)
+            {
+                failReason = "eye1_invalid_state";
+                return false;
+            }
+
+            int lightId = light.GetInstanceID();
+            Vector4 observedBefore = Shader.GetGlobalVector(beforeMaskSentinelPropId);
+            Vector4 observedAfter = Shader.GetGlobalVector(afterMaskSentinelPropId);
+            if (!SentinelMatches(observedBefore, MakeSentinel(pairId, lightId, 3)) ||
+                !SentinelMatches(observedAfter, MakeSentinel(pairId, lightId, 4)))
+            {
+                failReason = "eye1_screenspace_mask_not_executed";
+                return false;
+            }
+            return true;
+        }
+
         public void EndEye1Reuse(Light light)
         {
             if (eye1CustomResolutionMutated)
@@ -674,7 +899,11 @@ namespace Ugevr
                 eye1CustomResolutionMutated = false;
                 if (light != null)
                 {
-                    try { light.shadowCustomResolution = savedCustomResolution; }
+                    try
+                    {
+                        if (light.shadowCustomResolution == MinSuppressedShadowResolution)
+                            light.shadowCustomResolution = savedCustomResolution;
+                    }
                     catch { }
                 }
             }
@@ -682,9 +911,15 @@ namespace Ugevr
             if (eye1LayerCullMutated)
             {
                 eye1LayerCullMutated = false;
-                if (light != null && cachedLayerCullDistances != null && setLayerShadowCullDistances != null)
+                if (light != null && getLayerShadowCullDistances != null && setLayerShadowCullDistances != null)
                 {
-                    try { setLayerShadowCullDistances(light, cachedLayerCullDistances); }
+                    try
+                    {
+                        // Conditional restore: only revert if the game did not write new distances during Eye 1.
+                        var current = getLayerShadowCullDistances(light);
+                        if (ArraysEqual32(current, SuppressedLayerCullDistances))
+                            setLayerShadowCullDistances(light, savedLayerCullDistances);
+                    }
                     catch { }
                 }
             }
@@ -692,41 +927,56 @@ namespace Ugevr
             if (eye1CleanupAttached)
             {
                 eye1CleanupAttached = false;
-                if (eye1CleanupCmd != null)
-                {
-                    if (light != null)
-                    {
-                        try { light.RemoveCommandBuffer(LightEvent.AfterScreenspaceMask, eye1CleanupCmd); }
-                        catch { eye1CleanupCmd.Clear(); }
-                    }
-                    else
-                    {
-                        eye1CleanupCmd.Clear();
-                    }
-                }
+                RemoveCommandBufferSafe(light, LightEvent.AfterScreenspaceMask, eye1CleanupCmd);
             }
 
             if (eye1RebindAttached)
             {
                 eye1RebindAttached = false;
-                if (eye1RebindCmd != null)
+                RemoveCommandBufferSafe(light, LightEvent.BeforeScreenspaceMask, eye1RebindCmd);
+            }
+
+            if (eye1SentinelsWritten)
+            {
+                eye1SentinelsWritten = false;
+                try { Shader.SetGlobalTexture(shadowMapTexturePropId, priorEye1ShadowMapTexture); } catch { }
+                if (hasPriorEye1Matrices)
                 {
-                    if (light != null)
-                    {
-                        try { light.RemoveCommandBuffer(LightEvent.BeforeScreenspaceMask, eye1RebindCmd); }
-                        catch { eye1RebindCmd.Clear(); }
-                    }
-                    else
-                    {
-                        eye1RebindCmd.Clear();
-                    }
+                    try { Shader.SetGlobalMatrixArray(worldToShadowPropId, priorEye1Matrices); } catch { }
                 }
+                if (hasPriorEye1Spheres)
+                {
+                    try { Shader.SetGlobalVectorArray(shadowSplitSpheresPropId, priorEye1Spheres); } catch { }
+                }
+                try { Shader.SetGlobalVector(shadowSplitSqRadiiPropId, priorEye1SplitSqRadii); } catch { }
+                try { Shader.SetGlobalVector(beforeMaskSentinelPropId, priorBeforeMaskSentinel); } catch { }
+                try { Shader.SetGlobalVector(afterMaskSentinelPropId, priorAfterMaskSentinel); } catch { }
+                priorEye1ShadowMapTexture = null;
+                hasPriorEye1Matrices = false;
+                hasPriorEye1Spheres = false;
+                priorBeforeMaskSentinel = Vector4.zero;
+                priorAfterMaskSentinel = Vector4.zero;
+            }
+        }
+
+        static void RemoveCommandBufferSafe(Light light, LightEvent evt, CommandBuffer cmd)
+        {
+            if (cmd == null) return;
+            if (light != null)
+            {
+                try { light.RemoveCommandBuffer(evt, cmd); }
+                catch { cmd.Clear(); }
+            }
+            else
+            {
+                cmd.Clear();
             }
         }
 
         public void InvalidateCapture()
         {
             hasCaptured = false;
+            capturedPairId = 0;
             capturedLightId = 0;
             capturedCascadeCount = 0;
         }
@@ -739,11 +989,11 @@ namespace Ugevr
             EndEye1Reuse(null);
             EndEye0Capture(null);
             if (eye0CaptureCmd != null) { try { eye0CaptureCmd.Dispose(); } catch { } eye0CaptureCmd = null; }
+            if (eye0BeforeMaskProbeCmd != null) { try { eye0BeforeMaskProbeCmd.Dispose(); } catch { } eye0BeforeMaskProbeCmd = null; }
+            if (eye0AfterMaskProbeCmd != null) { try { eye0AfterMaskProbeCmd.Dispose(); } catch { } eye0AfterMaskProbeCmd = null; }
             if (eye1RebindCmd != null) { try { eye1RebindCmd.Dispose(); } catch { } eye1RebindCmd = null; }
             if (eye1CleanupCmd != null) { try { eye1CleanupCmd.Dispose(); } catch { } eye1CleanupCmd = null; }
             ReleaseCapturedShadowMap();
-            cachedLayerCullDistances = null;
-            cachedLayerCullLightId = 0;
         }
 
         static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
@@ -790,8 +1040,7 @@ namespace Ugevr
         readonly Camera.CameraCallback onPreRenderCallback;
         bool sceneSubscribed;
 
-        // Cached light discovery state (0 B steady-state validation per pair).
-        bool discoveryCompleted;
+        // Cached light discovery state (refreshed before every Eye 0 capture and Eye 1 reuse).
         Light cachedSun;
         Light cachedLight;
         int discoveredDirectionalCount;
@@ -802,6 +1051,7 @@ namespace Ugevr
         long pairGeneration;
         Camera pairCamera;
         Light pairLight;
+        Light pairSun;
         int pairCascadeCount;
         float pairShadowDistance;
         BuiltInShadowFingerprint pairFingerprint;
@@ -873,10 +1123,9 @@ namespace Ugevr
                 Action = action;
             }
 
-            public void CompleteEye()
+            public bool CompleteEye()
             {
-                if (owner != null)
-                    owner.CompleteActiveEye(generation);
+                return owner == null || owner.CompleteActiveEye(generation);
             }
 
             public void Dispose()
@@ -922,7 +1171,16 @@ namespace Ugevr
                 }
 
                 SceneManager.activeSceneChanged += OnActiveSceneChanged;
-                try { SceneManager.sceneUnloaded += OnSceneUnloaded; }
+                try
+                {
+                    SceneManager.sceneLoaded += OnSceneLoaded;
+                    try { SceneManager.sceneUnloaded += OnSceneUnloaded; }
+                    catch
+                    {
+                        SceneManager.sceneLoaded -= OnSceneLoaded;
+                        throw;
+                    }
+                }
                 catch { SceneManager.activeSceneChanged -= OnActiveSceneChanged; throw; }
                 sceneSubscribed = true;
 
@@ -952,6 +1210,12 @@ namespace Ugevr
             InvalidateActiveCapture();
         }
 
+        void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            InvalidateLightDiscovery();
+            InvalidateActiveCapture();
+        }
+
         void OnSceneUnloaded(Scene scene)
         {
             InvalidateLightDiscovery();
@@ -960,7 +1224,6 @@ namespace Ugevr
 
         public void InvalidateLightDiscovery()
         {
-            discoveryCompleted = false;
             cachedSun = null;
             cachedLight = null;
             discoveredDirectionalCount = 0;
@@ -1096,6 +1359,7 @@ namespace Ugevr
 
             pairEligible = true;
             pairLight = primaryLight;
+            pairSun = getSunLight();
             pairCascadeCount = cascadeCount;
             pairShadowDistance = shadowDistance;
             pairFingerprint = fp;
@@ -1161,7 +1425,7 @@ namespace Ugevr
                 ApplyUnionCullingMatrix(camera, unionMatrix16);
 
                 string backendReason;
-                if (!backend.BeginEye0Capture(camera, pairLight, pairCascadeCount, plannedCascades, out backendReason))
+                if (!backend.BeginEye0Capture(camera, pairLight, pairGeneration, pairCascadeCount, plannedCascades, out backendReason))
                 {
                     UnwindEye0();
                     RecordFallback(backendReason ?? "eye0_capture_arm_failed");
@@ -1211,7 +1475,7 @@ namespace Ugevr
             try
             {
                 string backendReason;
-                if (!backend.BeginEye1Reuse(camera, pairLight, out backendReason))
+                if (!backend.BeginEye1Reuse(camera, pairLight, pairGeneration, out backendReason))
                 {
                     UnwindEye1();
                     InvalidateActiveCapture();
@@ -1230,10 +1494,10 @@ namespace Ugevr
             }
         }
 
-        void CompleteActiveEye(long generation)
+        bool CompleteActiveEye(long generation)
         {
             if (!eyeScopeActive || generation != eyeScopeGeneration)
-                return;
+                return false;
 
             if (activeEyeIndex == 0)
             {
@@ -1243,7 +1507,7 @@ namespace Ugevr
                     eye0Verified = false;
                     InvalidateActiveCapture();
                     RecordFallback("eye0_render_unobserved");
-                    return;
+                    return false;
                 }
 
                 if (!ValidateEyeInvariants(pairCamera, out string reason, out BuiltInShadowFingerprint _))
@@ -1251,27 +1515,38 @@ namespace Ugevr
                     eye0Verified = false;
                     InvalidateActiveCapture();
                     RecordFallback("eye0_post_" + reason);
-                    return;
+                    return false;
                 }
 
                 string verifyReason;
-                if (backend.VerifyAndCommitEye0Capture(pairCamera, pairLight, pairCascadeCount, plannedCascades, out verifyReason))
+                if (backend.VerifyAndCommitEye0Capture(pairCamera, pairLight, pairGeneration, pairCascadeCount, plannedCascades, out verifyReason))
                 {
                     eye0Verified = true;
                     Eye0CapturesVerified++;
+                    return true;
                 }
                 else
                 {
                     eye0Verified = false;
                     InvalidateActiveCapture();
                     RecordFallback(verifyReason ?? "eye0_capture_unverified");
+                    return false;
                 }
             }
             else if (activeEyeIndex == 1)
             {
                 eye1Completed = true;
-                Eye1ReusesCompleted++;
+                string verifyReason;
+                if (backend.VerifyEye1Reuse(pairCamera, pairLight, pairGeneration, out verifyReason))
+                {
+                    Eye1ReusesCompleted++;
+                    return true;
+                }
+                InvalidateActiveCapture();
+                RecordFallback(verifyReason ?? "eye1_reuse_unverified");
+                return false;
             }
+            return false;
         }
 
         void EndEye(long generation)
@@ -1352,6 +1627,7 @@ namespace Ugevr
             pairEligible = false;
             pairCamera = null;
             pairLight = null;
+            pairSun = null;
             pairCascadeCount = 0;
             pairShadowDistance = 0f;
             pairFingerprint = default(BuiltInShadowFingerprint);
@@ -1391,12 +1667,26 @@ namespace Ugevr
                 return false;
             }
 
-            // Detect RenderSettings.sun swap between eyes (0 B static read).
             Light sun = getSunLight();
-            if (!ReferenceEquals(sun, cachedSun))
+            if (!ReferenceEquals(sun, pairSun))
             {
                 InvalidateLightDiscovery();
                 reason = "sun_changed";
+                return false;
+            }
+
+            // Always revalidate directional-light uniqueness before Eye 0 capture and Eye 1 reuse
+            // so newly enabled/spawned lights or additive scenes cannot combine mismatched shadow state.
+            string uniqueReason;
+            Light uniqueLight = ResolvePrimaryDirectionalLight(out uniqueReason);
+            if (uniqueLight == null)
+            {
+                reason = uniqueReason ?? "light_invalidated";
+                return false;
+            }
+            if (!ReferenceEquals(uniqueLight, pairLight))
+            {
+                reason = "light_changed";
                 return false;
             }
 
@@ -1442,16 +1732,7 @@ namespace Ugevr
         {
             failReason = null;
             Light currentSun = getSunLight();
-
-            if (!discoveryCompleted || !ReferenceEquals(currentSun, cachedSun))
-            {
-                RefreshDirectionalLights(currentSun);
-            }
-            else if (discoveredDirectionalCount == 1 && !IsValidShadowCastingDirectional(cachedLight))
-            {
-                // Cached light became disabled, inactive, destroyed, non-directional, or non-shadowed.
-                RefreshDirectionalLights(currentSun);
-            }
+            RefreshDirectionalLights(currentSun);
 
             if (discoveredDirectionalCount == 0)
             {
@@ -1476,7 +1757,6 @@ namespace Ugevr
 
         void RefreshDirectionalLights(Light currentSun)
         {
-            discoveryCompleted = true;
             cachedSun = currentSun;
             cachedLight = null;
             discoveredDirectionalCount = 0;
@@ -1741,6 +2021,7 @@ namespace Ugevr
             {
                 sceneSubscribed = false;
                 try { SceneManager.activeSceneChanged -= OnActiveSceneChanged; } catch { }
+                try { SceneManager.sceneLoaded -= OnSceneLoaded; } catch { }
                 try { SceneManager.sceneUnloaded -= OnSceneUnloaded; } catch { }
             }
 

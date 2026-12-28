@@ -194,7 +194,7 @@ namespace Ugevr
                     camera.nearClipPlane == renderer.drawNear && camera.farClipPlane == renderer.drawFar &&
                     camera.stereoTargetEye == StereoTargetEyeMask.None && !camera.orthographic &&
                     camera.cullingMask == mask && camera.clearFlags == clear &&
-                    UnityValue.Same(camera.rect, new Rect(0, 0, 1, 1)) &&
+                    UnityValue.Same(camera.rect, renderer.activeEyeRect) &&
                     UnityValue.ExactFiniteMatrixEqual(camera.projectionMatrix, view.Projection);
             }
 

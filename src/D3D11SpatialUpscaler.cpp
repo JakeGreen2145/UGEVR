@@ -12,6 +12,8 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 constexpr unsigned kSlotCount = 2;
+constexpr unsigned kTotalSlotCount = 3; // 0 = left, 1 = right, 2 = prewarm
+constexpr UINT kMaxUavSlots = 64;
 constexpr float kDefaultSharpness = 0.6f;
 
 struct StagedUpscale {
@@ -19,6 +21,7 @@ struct StagedUpscale {
     ID3D11Texture2D* destination = nullptr; // Non-owning identity; caller owns texture lifetime across event.
     float sharpness = kDefaultSharpness;
     int flags = SpatialUpscaleFlagNone;
+    uint64_t pairTicket = 0;
     bool armed = false;
 };
 
@@ -254,11 +257,64 @@ struct SavedShader {
     }
 };
 
+template<auto GetFn, auto SetFn>
+struct SavedStageSrvs {
+    ID3D11DeviceContext& context;
+    ID3D11ShaderResourceView* srvs[D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT]{};
+    bool dirty[D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT]{};
+    bool anyDirty = false;
+
+    SavedStageSrvs(ID3D11DeviceContext& ctx, ID3D11Resource* dstResource, bool alwaysSaveSlot0) noexcept
+        : context(ctx) {
+        (context.*GetFn)(0, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT, srvs);
+        for (UINT i = 0; i < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT; ++i) {
+            bool mark = alwaysSaveSlot0 && i == 0;
+            if (!mark && srvs[i] && dstResource) {
+                ComPtr<ID3D11Resource> bound;
+                srvs[i]->GetResource(&bound);
+                if (bound.Get() == dstResource) mark = true;
+            }
+            if (mark) {
+                dirty[i] = true;
+                anyDirty = true;
+            }
+        }
+    }
+
+    void Restore() noexcept {
+        if (!anyDirty) return;
+        for (UINT i = 0; i < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT; ++i) {
+            if (dirty[i]) {
+                (context.*SetFn)(i, 1, &srvs[i]);
+            }
+        }
+    }
+
+    ~SavedStageSrvs() {
+        for (auto* srv : srvs) {
+            if (srv) srv->Release();
+        }
+    }
+};
+
 std::mutex mutex;
-StagedUpscale staged[kSlotCount];
+StagedUpscale staged[kTotalSlotCount];
 Pipeline pipeline;
+uint64_t activePairTicket = 0;
+uint32_t pairCompletedMask = 0;
+bool pairPending = false;
+bool pairFailed = false;
+int latchedError = 0;
 std::atomic<int> lastStatus{SpatialUpscalerIdle};
 std::atomic<int> compilerAvailable{-1};
+
+void RecordErrorLocked(int code, uint64_t ticket, bool isEye) noexcept {
+    if (latchedError == 0) latchedError = code;
+    if (isEye && pairPending && ticket == activePairTicket) {
+        pairFailed = true;
+    }
+    lastStatus.store(latchedError, std::memory_order_release);
+}
 } // namespace
 
 bool IsSpatialUpscalerCompilerAvailable() noexcept {
@@ -272,21 +328,51 @@ bool IsSpatialUpscalerCompilerAvailable() noexcept {
 
 bool StageSpatialUpscale(int slot, ID3D11Texture2D* source, ID3D11Texture2D* destination,
                          float sharpness, int flags) noexcept {
-    if (static_cast<unsigned>(slot) >= kSlotCount || !source || !destination || source == destination) {
+    if (static_cast<unsigned>(slot) >= kTotalSlotCount || !source) {
+        if (slot == 1) ClearStagedSpatialUpscale();
+        return false;
+    }
+    const bool isPrewarm = (slot == SpatialUpscalePrewarmSlot);
+    if (!isPrewarm && (!destination || source == destination)) {
+        if (slot == 1) ClearStagedSpatialUpscale();
         return false;
     }
     std::lock_guard lock(mutex);
+    if (latchedError < 0) {
+        if (slot == 1) {
+            staged[0] = {};
+            staged[1] = {};
+            pairPending = false;
+        }
+        return false;
+    }
     auto& entry = staged[slot];
     entry.source = source;
     entry.destination = destination;
     entry.sharpness = ClampSharpness(sharpness);
     entry.flags = flags;
+    if (!isPrewarm) {
+        if (slot == 0) {
+            ++activePairTicket;
+            pairCompletedMask = 0;
+            pairFailed = false;
+            pairPending = false;
+            entry.pairTicket = activePairTicket;
+        } else {
+            entry.pairTicket = activePairTicket;
+            if (staged[0].armed && staged[0].pairTicket == activePairTicket) {
+                pairPending = true;
+            }
+        }
+    } else {
+        entry.pairTicket = 0;
+    }
     entry.armed = true;
     return true;
 }
 
 void __stdcall SpatialUpscaleEvent(int eventId) noexcept {
-    if (static_cast<unsigned>(eventId) >= kSlotCount) return;
+    if (static_cast<unsigned>(eventId) >= kTotalSlotCount) return;
 
     StagedUpscale job{};
     {
@@ -297,8 +383,49 @@ void __stdcall SpatialUpscaleEvent(int eventId) noexcept {
         entry = {};
     }
 
+    if (eventId == SpatialUpscalePrewarmSlot) {
+        if (!job.source) {
+            std::lock_guard lock(mutex);
+            RecordErrorLocked(SpatialUpscalerInvalidInput, 0, false);
+            return;
+        }
+        ComPtr<ID3D11Device> probeDevice;
+        job.source->GetDevice(&probeDevice);
+        if (!probeDevice) {
+            std::lock_guard lock(mutex);
+            RecordErrorLocked(SpatialUpscalerInvalidInput, 0, false);
+            return;
+        }
+        if (FAILED(probeDevice->GetDeviceRemovedReason())) {
+            std::lock_guard lock(mutex);
+            RecordErrorLocked(SpatialUpscalerDeviceLost, 0, false);
+            return;
+        }
+        std::lock_guard lock(mutex);
+        if (pipeline.device.Get() != probeDevice.Get()) {
+            pipeline = {};
+            if (!pipeline.Initialize(probeDevice.Get())) {
+                pipeline = {};
+                RecordErrorLocked(SpatialUpscalerCompileFailed, 0, false);
+                return;
+            }
+        }
+        if (latchedError == 0) {
+            const int current = lastStatus.load(std::memory_order_acquire);
+            if (current == SpatialUpscalerIdle) {
+                lastStatus.store(SpatialUpscalerReady, std::memory_order_release);
+            }
+        }
+        return;
+    }
+
+    auto failEye = [&](int code) noexcept {
+        std::lock_guard lock(mutex);
+        RecordErrorLocked(code, job.pairTicket, true);
+    };
+
     if (!job.source || !job.destination || job.source == job.destination) {
-        lastStatus.store(SpatialUpscalerInvalidInput, std::memory_order_release);
+        failEye(SpatialUpscalerInvalidInput);
         return;
     }
 
@@ -307,11 +434,11 @@ void __stdcall SpatialUpscaleEvent(int eventId) noexcept {
     job.source->GetDevice(&srcDevice);
     job.destination->GetDevice(&dstDevice);
     if (!srcDevice || !dstDevice || srcDevice.Get() != dstDevice.Get()) {
-        lastStatus.store(SpatialUpscalerInvalidInput, std::memory_order_release);
+        failEye(SpatialUpscalerInvalidInput);
         return;
     }
     if (FAILED(srcDevice->GetDeviceRemovedReason())) {
-        lastStatus.store(SpatialUpscalerDeviceLost, std::memory_order_release);
+        failEye(SpatialUpscalerDeviceLost);
         return;
     }
 
@@ -324,14 +451,14 @@ void __stdcall SpatialUpscaleEvent(int eventId) noexcept {
         srcDesc.SampleDesc.Count != 1 || dstDesc.SampleDesc.Count != 1 ||
         (srcDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0 ||
         (dstDesc.BindFlags & D3D11_BIND_RENDER_TARGET) == 0) {
-        lastStatus.store(SpatialUpscalerInvalidInput, std::memory_order_release);
+        failEye(SpatialUpscalerInvalidInput);
         return;
     }
 
     const DXGI_FORMAT srvFormat = ResolveViewFormat(srcDesc.Format, (job.flags & SpatialUpscaleFlagSrcSrgb) != 0);
     const DXGI_FORMAT rtvFormat = ResolveViewFormat(dstDesc.Format, (job.flags & SpatialUpscaleFlagDstSrgb) != 0);
     if (srvFormat == DXGI_FORMAT_UNKNOWN || rtvFormat == DXGI_FORMAT_UNKNOWN) {
-        lastStatus.store(SpatialUpscalerInvalidInput, std::memory_order_release);
+        failEye(SpatialUpscalerInvalidInput);
         return;
     }
 
@@ -340,7 +467,7 @@ void __stdcall SpatialUpscaleEvent(int eventId) noexcept {
         pipeline = {};
         if (!pipeline.Initialize(srcDevice.Get())) {
             pipeline = {};
-            lastStatus.store(SpatialUpscalerCompileFailed, std::memory_order_release);
+            RecordErrorLocked(SpatialUpscalerCompileFailed, job.pairTicket, true);
             return;
         }
     }
@@ -348,7 +475,7 @@ void __stdcall SpatialUpscaleEvent(int eventId) noexcept {
     ComPtr<ID3D11DeviceContext> context;
     pipeline.device->GetImmediateContext(&context);
     if (!context) {
-        lastStatus.store(SpatialUpscalerDrawFailed, std::memory_order_release);
+        RecordErrorLocked(SpatialUpscalerDrawFailed, job.pairTicket, true);
         return;
     }
 
@@ -367,14 +494,53 @@ void __stdcall SpatialUpscaleEvent(int eventId) noexcept {
     ComPtr<ID3D11RenderTargetView> rtv;
     if (FAILED(pipeline.device->CreateShaderResourceView(job.source, &srvDesc, &srv)) ||
         FAILED(pipeline.device->CreateRenderTargetView(job.destination, &rtvDesc, &rtv))) {
-        lastStatus.store(SpatialUpscalerDrawFailed, std::memory_order_release);
+        RecordErrorLocked(SpatialUpscalerDrawFailed, job.pairTicket, true);
         return;
     }
 
-    // Save every D3D11 immediate-context state we mutate.
+    ComPtr<ID3D11Resource> dstResource;
+    job.destination->QueryInterface(IID_PPV_ARGS(&dstResource));
+
+    // Save every D3D11 immediate-context state we mutate OR can implicitly unbind
+    // (OM RTVs/DSV/UAVs, CS UAVs conflicting with destination, and SRVs across all
+    // six shader stages conflicting with destination plus PS slot 0).
+    const UINT maxUavSlots = pipeline.device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1
+        ? kMaxUavSlots
+        : D3D11_PS_CS_UAV_REGISTER_COUNT;
+
     ID3D11RenderTargetView* savedRtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
     ComPtr<ID3D11DepthStencilView> savedDsv;
-    context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedRtvs, &savedDsv);
+    ID3D11UnorderedAccessView* savedOmUavs[kMaxUavSlots]{};
+    context->OMGetRenderTargetsAndUnorderedAccessViews(
+        D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedRtvs, &savedDsv, 0, maxUavSlots, savedOmUavs);
+
+    ID3D11UnorderedAccessView* savedCsUavs[kMaxUavSlots]{};
+    bool dirtyCsUavs[kMaxUavSlots]{};
+    bool anyDirtyCsUav = false;
+    context->CSGetUnorderedAccessViews(0, maxUavSlots, savedCsUavs);
+    for (UINT i = 0; i < maxUavSlots; ++i) {
+        if (savedCsUavs[i] && dstResource) {
+            ComPtr<ID3D11Resource> bound;
+            savedCsUavs[i]->GetResource(&bound);
+            if (bound.Get() == dstResource.Get()) {
+                dirtyCsUavs[i] = true;
+                anyDirtyCsUav = true;
+            }
+        }
+    }
+
+    SavedStageSrvs<&ID3D11DeviceContext::VSGetShaderResources, &ID3D11DeviceContext::VSSetShaderResources>
+        savedVsSrvs(*context.Get(), dstResource.Get(), false);
+    SavedStageSrvs<&ID3D11DeviceContext::PSGetShaderResources, &ID3D11DeviceContext::PSSetShaderResources>
+        savedPsSrvs(*context.Get(), dstResource.Get(), true);
+    SavedStageSrvs<&ID3D11DeviceContext::GSGetShaderResources, &ID3D11DeviceContext::GSSetShaderResources>
+        savedGsSrvs(*context.Get(), dstResource.Get(), false);
+    SavedStageSrvs<&ID3D11DeviceContext::HSGetShaderResources, &ID3D11DeviceContext::HSSetShaderResources>
+        savedHsSrvs(*context.Get(), dstResource.Get(), false);
+    SavedStageSrvs<&ID3D11DeviceContext::DSGetShaderResources, &ID3D11DeviceContext::DSSetShaderResources>
+        savedDsSrvs(*context.Get(), dstResource.Get(), false);
+    SavedStageSrvs<&ID3D11DeviceContext::CSGetShaderResources, &ID3D11DeviceContext::CSSetShaderResources>
+        savedCsSrvs(*context.Get(), dstResource.Get(), false);
 
     ComPtr<ID3D11BlendState> savedBlend;
     FLOAT savedBlendFactor[4]{};
@@ -397,9 +563,7 @@ void __stdcall SpatialUpscaleEvent(int eventId) noexcept {
     context->IAGetInputLayout(&savedInputLayout);
     context->IAGetPrimitiveTopology(&savedTopology);
 
-    ComPtr<ID3D11ShaderResourceView> savedPsSrv;
     ComPtr<ID3D11Buffer> savedPsCb;
-    context->PSGetShaderResources(0, 1, &savedPsSrv);
     context->PSGetConstantBuffers(0, 1, &savedPsCb);
 
     {
@@ -414,7 +578,7 @@ void __stdcall SpatialUpscaleEvent(int eventId) noexcept {
         SavedShader<ID3D11DomainShader, &ID3D11DeviceContext::DSGetShader, &ID3D11DeviceContext::DSSetShader>
             ds(*context.Get(), nullptr);
 
-        // Bind destination RTV across slot 0 and clear slots 1..7 + DSV first so
+        // Bind destination RTV across slot 0 and clear slots 1..7 + DSV + OM UAVs first so
         // binding job.source as an SRV cannot trigger a D3D11 RTV/SRV hazard.
         ID3D11RenderTargetView* drawRtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
         drawRtvs[0] = rtv.Get();
@@ -451,17 +615,61 @@ void __stdcall SpatialUpscaleEvent(int eventId) noexcept {
 
         context->Draw(3, 0);
 
-        // Unbind our SRV before restoring original RTVs to avoid any RTV/SRV hazard.
+        // Unbind our SRV before restoring original RTVs/UAVs to avoid any RTV/SRV hazard.
         ID3D11ShaderResourceView* nullSrv = nullptr;
         context->PSSetShaderResources(0, 1, &nullSrv);
     }
 
-    // Restore all saved states in reverse dependency order.
-    context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedRtvs, savedDsv.Get());
+    // Restore OM targets (including any OM UAVs) FIRST so dstRtv is unbound before
+    // restoring conflicting SRVs and CS UAVs.
+    UINT firstOmUav = maxUavSlots;
+    UINT lastOmUav = 0;
+    for (UINT i = 0; i < maxUavSlots; ++i) {
+        if (savedOmUavs[i]) {
+            if (firstOmUav == maxUavSlots) firstOmUav = i;
+            lastOmUav = i;
+        }
+    }
+    if (firstOmUav < maxUavSlots) {
+        UINT numRtvs = 0;
+        for (UINT i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) {
+            if (savedRtvs[i]) numRtvs = i + 1;
+        }
+        if (numRtvs > firstOmUav) numRtvs = firstOmUav;
+        UINT keepCounts[kMaxUavSlots];
+        for (UINT i = 0; i < kMaxUavSlots; ++i) keepCounts[i] = static_cast<UINT>(-1);
+        context->OMSetRenderTargetsAndUnorderedAccessViews(
+            numRtvs, savedRtvs, savedDsv.Get(),
+            firstOmUav, lastOmUav - firstOmUav + 1, savedOmUavs + firstOmUav, keepCounts);
+    } else {
+        context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, savedRtvs, savedDsv.Get());
+    }
     for (auto* savedRtv : savedRtvs) {
         if (savedRtv) savedRtv->Release();
     }
-    context->PSSetShaderResources(0, 1, savedPsSrv.GetAddressOf());
+    for (UINT i = 0; i < maxUavSlots; ++i) {
+        if (savedOmUavs[i]) savedOmUavs[i]->Release();
+    }
+
+    if (anyDirtyCsUav) {
+        UINT keepCount = static_cast<UINT>(-1);
+        for (UINT i = 0; i < maxUavSlots; ++i) {
+            if (dirtyCsUavs[i]) {
+                context->CSSetUnorderedAccessViews(i, 1, &savedCsUavs[i], &keepCount);
+            }
+        }
+    }
+    for (UINT i = 0; i < maxUavSlots; ++i) {
+        if (savedCsUavs[i]) savedCsUavs[i]->Release();
+    }
+
+    savedVsSrvs.Restore();
+    savedPsSrvs.Restore();
+    savedGsSrvs.Restore();
+    savedHsSrvs.Restore();
+    savedDsSrvs.Restore();
+    savedCsSrvs.Restore();
+
     context->PSSetConstantBuffers(0, 1, savedPsCb.GetAddressOf());
     context->OMSetBlendState(savedBlend.Get(), savedBlendFactor, savedSampleMask);
     context->OMSetDepthStencilState(savedDepth.Get(), savedStencilRef);
@@ -470,21 +678,47 @@ void __stdcall SpatialUpscaleEvent(int eventId) noexcept {
     context->IASetPrimitiveTopology(savedTopology);
     context->IASetInputLayout(savedInputLayout.Get());
 
-    lastStatus.store(SpatialUpscalerOk, std::memory_order_release);
+    if (pairPending && job.pairTicket == activePairTicket && !pairFailed) {
+        pairCompletedMask |= (1u << static_cast<unsigned>(eventId));
+    }
+    if (latchedError == 0) {
+        lastStatus.store(SpatialUpscalerOk, std::memory_order_release);
+    }
 }
 
 int GetSpatialUpscalerStatus() noexcept {
     return lastStatus.load(std::memory_order_acquire);
 }
 
+bool ConsumeSpatialUpscalePairFailure() noexcept {
+    std::lock_guard lock(mutex);
+    if (!pairPending) return false;
+    const bool failed = pairFailed || (pairCompletedMask != 0x3u);
+    pairPending = false;
+    pairCompletedMask = 0;
+    pairFailed = false;
+    if (failed && latchedError == 0) {
+        latchedError = SpatialUpscalerDrawFailed;
+        lastStatus.store(latchedError, std::memory_order_release);
+    }
+    return failed;
+}
+
 void ClearStagedSpatialUpscale() noexcept {
     std::lock_guard lock(mutex);
     for (auto& entry : staged) entry = {};
+    pairPending = false;
+    pairCompletedMask = 0;
+    pairFailed = false;
 }
 
 void ResetSpatialUpscaler() noexcept {
     std::lock_guard lock(mutex);
     for (auto& entry : staged) entry = {};
+    pairPending = false;
+    pairCompletedMask = 0;
+    pairFailed = false;
+    latchedError = 0;
     lastStatus.store(SpatialUpscalerIdle, std::memory_order_release);
     // Never release COM resources on the owner thread when the actual cached
     // device was created with D3D11_CREATE_DEVICE_SINGLETHREADED.

@@ -73,6 +73,7 @@ struct VrsSession {
 // Keep custody across reset until the original Unity fence proves completion.
 VrsSession* vrsSession{};
 bool retiringVrs{};
+bool vrsRestorePending{};
 
 bool CollectVrs() {
     if (!vrsSession) return true;
@@ -81,6 +82,7 @@ bool CollectVrs() {
         delete vrsSession;
         vrsSession = nullptr;
         retiringVrs = false;
+        vrsRestorePending = false;
     }
     return true;
 }
@@ -105,14 +107,19 @@ void UNITY_INTERFACE_API RenderVrs(int id, void* data) {
     if (op && scene.BoundTicket() != token) return;
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList5> list;
     uint64_t next{};
-    if (!recording.Current(list, next)) return;
-    if (op) {
-        scene.Restore(list.Get(), token);
+    if (!recording.Current(list, next)) {
+        if (op && scene.BoundTicket() == token) vrsRestorePending = true;
         return;
     }
-    if (scene.BoundTicket()) {
-        // A missing end event must never let a new eye inherit the old image.
-        scene.Restore(list.Get(), scene.BoundTicket());
+    if (op) {
+        scene.Restore(list.Get(), token);
+        vrsRestorePending = false;
+        return;
+    }
+    if (scene.BoundTicket() || vrsRestorePending) {
+        // A missing or failed restoration must never let a new eye inherit the old shading image.
+        if (scene.BoundTicket()) scene.Restore(list.Get(), scene.BoundTicket());
+        vrsRestorePending = false;
         return;
     }
     const auto& eye = slot.eye;

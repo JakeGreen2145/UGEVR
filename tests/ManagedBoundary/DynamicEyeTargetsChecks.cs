@@ -153,8 +153,8 @@ static class DynamicEyeTargetsChecks
             (cb, id) => { });
         check(missingDll == null, "Missing native DLL degrades cleanly to null");
 
-        int status = 1;
-        int stagedCalls = 0, issuedEvents = 0;
+        int status = 0;
+        int stagedCalls = 0, issuedEvents = 0, prewarmEvents = 0;
         int lastFlags0 = -1, lastFlags1 = -1;
         float lastSharp = -1f;
         var cbPtr = new IntPtr(0x1234);
@@ -163,6 +163,7 @@ static class DynamicEyeTargetsChecks
             () => cbPtr,
             (slot, src, dst, sh, flags) =>
             {
+                if (slot == 2) return 1;
                 ++stagedCalls;
                 lastSharp = sh;
                 if (slot == 0) lastFlags0 = flags;
@@ -172,7 +173,13 @@ static class DynamicEyeTargetsChecks
             () => status,
             (cb, id) =>
             {
-                check(cb == cbPtr && (id == 0 || id == 1), "Native plugin event callback and slot match");
+                check(cb == cbPtr && (id == 0 || id == 1 || id == 2), "Native plugin event callback and slot match");
+                if (id == 2)
+                {
+                    ++prewarmEvents;
+                    status = 2; // Prewarm transitions Idle (0) -> Ready (2) on render thread.
+                    return;
+                }
                 ++issuedEvents;
             });
         check(upscaler != null && upscaler.IsAvailable, "Healthy native CAS adapter reports available");
@@ -181,10 +188,17 @@ static class DynamicEyeTargetsChecks
         var srcR = new NativeRenderTexture(700, 700, new IntPtr(11), srgb: false);
         var dstL = new NativeRenderTexture(1000, 1000, new IntPtr(20), srgb: true);
         var dstR = new NativeRenderTexture(1000, 1000, new IntPtr(21), srgb: false);
+
+        // First call while Idle (0) must prewarm on render thread and return false so Bilinear populates this pair.
+        check(!upscaler.TryUpscalePair(srcL, srcR, dstL, dstR, 0.75f) &&
+              prewarmEvents == 1 && stagedCalls == 0 && issuedEvents == 0,
+            "First CAS call prewarms pipeline and falls back to Bilinear until native status is Ready");
+
+        // Second call sees Ready (2) and admits CAS.
         check(upscaler.TryUpscalePair(srcL, srcR, dstL, dstR, 0.75f) &&
               stagedCalls == 2 && issuedEvents == 2 &&
               lastFlags0 == 3 && lastFlags1 == 0 && lastSharp == 0.75f,
-            "Native adapter stages both eyes with exact sRGB flags and issues both events");
+            "Native adapter stages both eyes with exact sRGB flags and issues both events after prewarm");
 
         // Runtime native fault must latch unavailable and fall back cleanly.
         status = -4;

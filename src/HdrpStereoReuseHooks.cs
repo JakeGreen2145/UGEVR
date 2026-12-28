@@ -81,6 +81,93 @@ namespace Ugevr
             return false;
         }
 
+        public static MethodInfo FindUniqueCallTarget(MethodInfo caller, Func<MethodInfo, bool> predicate)
+        {
+            if (caller == null || predicate == null) return null;
+            var body = caller.GetMethodBody();
+            if (body == null) return null;
+            var il = body.GetILAsByteArray();
+            if (il == null || il.Length == 0) return null;
+
+            var module = caller.Module;
+            var typeArgs = caller.DeclaringType != null && caller.DeclaringType.IsGenericType
+                ? caller.DeclaringType.GetGenericArguments()
+                : Type.EmptyTypes;
+            var methodArgs = caller.IsGenericMethod ? caller.GetGenericArguments() : Type.EmptyTypes;
+
+            MethodInfo found = null;
+            int i = 0;
+            while (i < il.Length)
+            {
+                if (!TryReadOpCode(il, ref i, out OpCode op))
+                    return null;
+
+                if (op == OpCodes.Call || op == OpCodes.Callvirt)
+                {
+                    if (i + 4 > il.Length) return null;
+                    int token = BitConverter.ToInt32(il, i);
+                    i += 4;
+                    try
+                    {
+                        var resolved = module.ResolveMethod(token, typeArgs, methodArgs) as MethodInfo;
+                        if (resolved != null && predicate(resolved))
+                        {
+                            if (found != null && !IsSameMethod(found, resolved))
+                                return null;
+                            found = resolved;
+                        }
+                    }
+                    catch { }
+                    continue;
+                }
+
+                if (!TrySkipOperand(il, ref i, op.OperandType))
+                    return null;
+            }
+            return found;
+        }
+
+        public static bool ContainsCallMatching(MethodInfo caller, Func<MethodInfo, bool> predicate)
+        {
+            if (caller == null || predicate == null) return false;
+            var body = caller.GetMethodBody();
+            if (body == null) return false;
+            var il = body.GetILAsByteArray();
+            if (il == null || il.Length == 0) return false;
+
+            var module = caller.Module;
+            var typeArgs = caller.DeclaringType != null && caller.DeclaringType.IsGenericType
+                ? caller.DeclaringType.GetGenericArguments()
+                : Type.EmptyTypes;
+            var methodArgs = caller.IsGenericMethod ? caller.GetGenericArguments() : Type.EmptyTypes;
+
+            int i = 0;
+            while (i < il.Length)
+            {
+                if (!TryReadOpCode(il, ref i, out OpCode op))
+                    return false;
+
+                if (op == OpCodes.Call || op == OpCodes.Callvirt)
+                {
+                    if (i + 4 > il.Length) return false;
+                    int token = BitConverter.ToInt32(il, i);
+                    i += 4;
+                    try
+                    {
+                        var resolved = module.ResolveMethod(token, typeArgs, methodArgs) as MethodInfo;
+                        if (resolved != null && predicate(resolved))
+                            return true;
+                    }
+                    catch { }
+                    continue;
+                }
+
+                if (!TrySkipOperand(il, ref i, op.OperandType))
+                    return false;
+            }
+            return false;
+        }
+
         public static MethodInfo FindUniqueLdftnTarget(MethodInfo container, Func<MethodInfo, bool> predicate)
         {
             if (container == null || predicate == null) return null;
@@ -1897,6 +1984,7 @@ namespace Ugevr
         public static TryCullDelegate Original;
         public static SrpCullContext<THdCullResults> ActiveContext;
         public static HdrpCopyResults<THdCullResults> CopyReused;
+        public static Action<TContext, Camera> BeginCameraRendering;
         public static Action<TSkyManager, THdCamera> UpdateSkySettings;
 #pragma warning restore 0649
 
@@ -1924,6 +2012,7 @@ namespace Ugevr
                     if (!typeof(THdCullResults).IsValueType && ReferenceEquals(reused, cullingResults))
                         throw new InvalidOperationException("HDRP supplied the same pooled results for both eyes.");
                     copy(reused, ref cullingResults);
+                    BeginCameraRendering?.Invoke(renderContext, camera);
                     if (UpdateSkySettings != null && !ReferenceEquals(skyManager, null))
                         UpdateSkySettings(skyManager, hdCamera);
                     return true;
@@ -2092,6 +2181,9 @@ namespace Ugevr
                 return;
             var copyReusedDelegate = CompileCullResultsCopier(hdCullResultsType);
             if (copyReusedDelegate == null) return;
+            Delegate beginCameraDelegate;
+            if (!TryCompileTryCullBeginCameraRendering(tryCullMethod, contextType, out beginCameraDelegate))
+                return;
             Delegate updateSkyDelegate = CompileOptionalUpdateSkySettings(skyMgrType, hdCamType);
 
             // Bind closed generic interceptor for HDRenderPipeline.TryCull (0 B steady-state).
@@ -2108,6 +2200,7 @@ namespace Ugevr
             try
             {
                 interceptorType.GetField("CopyReused").SetValue(null, copyReusedDelegate);
+                interceptorType.GetField("BeginCameraRendering").SetValue(null, beginCameraDelegate);
                 interceptorType.GetField("UpdateSkySettings").SetValue(null, updateSkyDelegate);
                 var innerMethod = ReferenceEquals(tryCullCallerMethod, renderMethod) ? null : tryCullCallerMethod;
                 hook.Install(typeof(HdrpCullResultsBridge), renderMethod, innerMethod);
@@ -2173,6 +2266,7 @@ namespace Ugevr
                 if (interceptorType != null)
                 {
                     interceptorType.GetField("CopyReused")?.SetValue(null, null);
+                    interceptorType.GetField("BeginCameraRendering")?.SetValue(null, null);
                     interceptorType.GetField("UpdateSkySettings")?.SetValue(null, null);
                 }
             }
@@ -2477,6 +2571,41 @@ namespace Ugevr
             il.Emit(OpCodes.Ldflda, list);
             il.Emit(OpCodes.Call, copyList);
             il.MarkLabel(done);
+        }
+
+        // HDRP 14 invokes RenderPipeline.BeginCameraRendering(renderContext, camera) inside TryCull,
+        // whereas HDRP 7 invokes it in Render before calling TryCull. Inspect TryCull's IL: if it
+        // invokes BeginCameraRendering, bind that exact static callback so Eye 1 cull reuse preserves
+        // balanced Begin/EndCameraRendering for all subscribers, and fail closed if it cannot be bound.
+        static bool TryCompileTryCullBeginCameraRendering(MethodInfo tryCullMethod, Type contextType, out Delegate callback)
+        {
+            callback = null;
+            bool callsAnyBegin = HdrpMethodBodyScanner.ContainsCallMatching(tryCullMethod, m =>
+                m != null && m.Name.IndexOf("BeginCameraRendering", StringComparison.Ordinal) >= 0);
+            if (!callsAnyBegin)
+                return true;
+
+            var target = HdrpMethodBodyScanner.FindUniqueCallTarget(tryCullMethod, m =>
+            {
+                if (m == null || !m.IsStatic || m.ReturnType != typeof(void)) return false;
+                if (m.Name != "BeginCameraRendering") return false;
+                var ps = m.GetParameters();
+                return ps.Length == 2 && ps[0].ParameterType == contextType && ps[1].ParameterType == typeof(Camera);
+            });
+            if (target == null)
+                return false;
+
+            try
+            {
+                var actionType = typeof(Action<,>).MakeGenericType(contextType, typeof(Camera));
+                callback = Delegate.CreateDelegate(actionType, target, false);
+                return callback != null;
+            }
+            catch
+            {
+                callback = null;
+                return false;
+            }
         }
 
         static Delegate CompileOptionalUpdateSkySettings(Type skyMgrType, Type hdCamType)

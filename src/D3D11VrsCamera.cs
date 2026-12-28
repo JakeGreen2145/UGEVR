@@ -61,7 +61,8 @@ namespace Ugevr
             try
             {
                 var target = scene.targetTexture;
-                if (!target || !target.IsCreated() || projection.m00 <= 0 || projection.m11 <= 0)
+                if (!target || !target.IsCreated() || projection.m00 <= 0 || projection.m11 <= 0 ||
+                    !UnityValue.Same(scene.rect, new Rect(0, 0, 1, 1)))
                     return default(Lease);
                 var eye = new D3D11VrsEye {
                     Eye = (uint)index, Width = (uint)target.width, Height = (uint)target.height,

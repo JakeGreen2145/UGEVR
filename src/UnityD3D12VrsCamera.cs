@@ -99,10 +99,12 @@ namespace Ugevr
             var before = deferred ? CameraEvent.BeforeGBuffer : CameraEvent.BeforeForwardOpaque;
             var after = deferred ? CameraEvent.AfterGBuffer : CameraEvent.AfterForwardOpaque;
             long token = request.Token.ToInt64();
-            finish.Clear();
-            finish.IssuePluginEventAndData(request.Callback, request.EventId, new IntPtr(token + 2));
+            bool finishArmed = false;
             try
             {
+                finish.Clear();
+                finish.IssuePluginEventAndData(request.Callback, request.EventId, new IntPtr(token + 2));
+                finishArmed = true;
                 restore.Clear();
                 restore.IssuePluginEventAndData(request.Callback, request.EventId, new IntPtr(token + 1));
                 begin.Clear();
@@ -129,7 +131,10 @@ namespace Ugevr
                     finally { camera.RemoveCommandBuffer(after, restore); }
                 }
             }
-            finally { Graphics.ExecuteCommandBuffer(finish); }
+            finally
+            {
+                if (finishArmed) Graphics.ExecuteCommandBuffer(finish);
+            }
         }
 
         public void Dispose()

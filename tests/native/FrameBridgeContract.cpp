@@ -850,9 +850,14 @@ int main(int argc,char** argv) {
         auto event=static_cast<void (__stdcall*)(int)>(Load<void* (*)()>(dll,"GetRenderEventFunc")());
         auto set=Load<void (*)(void*,void*)>(dll,"SetEyeTextures");
         auto topDown=Load<void (*)(int)>(dll,"SetEyeTextureTopDown");
+        auto setBounds=Load<void (*)(float,float)>(dll,"SetEyeTextureBounds");
         auto hud=Load<void (*)(uint64_t,void*)>(dll,"SetHudOverlayTexture");
         auto hudError=Load<int (*)()>(dll,"GetLastHudOverlayError");
         auto submitted=Load<int (*)(unsigned,void*,int)>(dll,"TestSubmittedEye");
+        auto submittedBounds=Load<int (*)(unsigned,void*,float,float,float,float)>(dll,"TestSubmittedEyeBounds");
+        auto stageUpscale=Load<int (__cdecl*)(int,void*,void*,float,int)>(dll,"UgevrStageSpatialUpscaleD3D11");
+        auto upscaleEvent=static_cast<void (__stdcall*)(int)>(Load<void* (__cdecl*)()>(dll,"UgevrGetSpatialUpscalerEventFunc")());
+        auto upscaleStatus=Load<int (__cdecl*)()>(dll,"UgevrGetSpatialUpscalerStatus");
         auto readbacks=Load<uint64_t (*)()>(dll,"TestReadbacks");
         auto frame=Load<void (*)(uint64_t,uint64_t)>(dll,"SetFrameState");
         auto configure=Load<void (*)(int,int,int,int,int)>(dll,"TestConfigureRuntime");
@@ -897,9 +902,42 @@ int main(int argc,char** argv) {
         Check(submitted(0,left,1) && submitted(1,right,1) && readbacks()==captured,
               "unchanged top-down pair goes directly to Submit without staging");
         Check(calls(1)==4 && diag.submittedPairs==1 && diag.rightSubmitError==104,"partial submit not counted as pair"); event(1); Check(calls(1)==4,"partial pair cannot be retried");
-        configure(1,0,1,0,0); frame(3,3); event(0); auto* replacement=Texture(device); set(left,replacement);
+
+        // Verify fractional SetEyeTextureBounds, invalid clamping/fallback, orientation transitions, and reset.
+        setBounds(0.75f, 0.65f);
+        configure(1,0,1,0,0); frame(3,20); event(0); event(1);
+        Check(submittedBounds(0,left,0.f,0.f,0.75f,0.65f) && submittedBounds(1,right,0.f,0.f,0.75f,0.65f),
+              "top-down fractional bounds submitted accurately");
+        topDown(0);
+        frame(3,21); event(0); event(1);
+        Check(submittedBounds(0,left,0.f,0.65f,0.75f,0.f) && submittedBounds(1,right,0.f,0.65f,0.75f,0.f),
+              "bottom-up fractional bounds invert V accurately");
+        setBounds(0.f, -0.5f);
+        frame(3,22); event(0); event(1);
+        Check(submittedBounds(0,left,0.f,1.f,1.f,0.f) && submittedBounds(1,right,0.f,1.f,1.f,0.f),
+              "non-positive bounds fail closed to full 1.0");
+        setBounds(1.f, 1.f);
+        topDown(1);
+
+        // Verify failed CAS upscale pair rejects OpenVR submission rather than submitting stale base eyes.
+        D3D11_TEXTURE2D_DESC srvOnlyDesc{};
+        srvOnlyDesc.Width=8; srvOnlyDesc.Height=8; srvOnlyDesc.MipLevels=1; srvOnlyDesc.ArraySize=1;
+        srvOnlyDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM; srvOnlyDesc.SampleDesc.Count=1;
+        srvOnlyDesc.Usage=D3D11_USAGE_DEFAULT; srvOnlyDesc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        ID3D11Texture2D* nonRtvDst=nullptr;
+        Check(SUCCEEDED(device->CreateTexture2D(&srvOnlyDesc,nullptr,&nonRtvDst)),"create non-RTV texture");
+        frame(3,23); event(0);
+        Check(stageUpscale(0,left,nonRtvDst,0.6f,0)==1 && stageUpscale(1,right,left,0.6f,0)==1,"stage failing CAS pair");
+        upscaleEvent(0); upscaleEvent(1);
+        const uint64_t submitsBeforeFailedCas=calls(1);
+        event(1);
+        Check(calls(1)==submitsBeforeFailedCas && status()==BridgeInvalidTextures && upscaleStatus()<0,
+              "failed CAS pair blocks stale OpenVR submit and latches error");
+        nonRtvDst->Release();
+        const uint64_t submitsAfterCasGate=calls(1);
+        configure(1,0,1,0,0); frame(3,24); event(0); auto* replacement=Texture(device); set(left,replacement);
         right->Release(); left->Release(); replacement->Release(); Check(destroyed==0,"queued and active references survive caller release");
-        event(1); Check(calls(1)==4,"replaced textures invalidate pose association"); Check(destroyed==1,"retired texture released by render callback");
+        event(1); Check(calls(1)==submitsAfterCasGate,"replaced textures invalidate pose association"); Check(destroyed==1,"retired texture released by render callback");
         event(3); context->ClearState(); context->Flush(); Check(destroyed==3,"drain releases active and retired textures on render callback");
         auto* firstHud=Texture(device); auto* nextHud=Texture(device);
         hud(1,firstHud); hud(1,firstHud); hud(2,nextHud);

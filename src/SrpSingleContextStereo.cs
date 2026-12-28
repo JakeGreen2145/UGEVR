@@ -563,7 +563,7 @@ namespace Ugevr
                 if (!rightCullSkipped)
                     host.RevertUnconsumedRightEyeCullHit();
 
-                bool eye1BeginVerified = sawEye1Begin || (activeTwoPhase && rightCullSkipped);
+                bool eye1BeginVerified = sawEye1Begin;
                 bool leftCullDone = activeCullNotifier.LeftCullCount > leftCullBefore;
                 bool rightCullDone = activeCullNotifier.RightCullCount > rightCullBefore;
                 bool eyesIntact =
@@ -673,6 +673,7 @@ namespace Ugevr
             var predicted = ReferenceEquals(camera, activeEye0) ? predictedEye0 : predictedEye1;
             if (!ReferenceEquals(predicted, null) && (!predicted || predicted.targetTexture != expectedTarget ||
                 predicted.nearClipPlane != expectedNear || predicted.farClipPlane != expectedFar ||
+                !UnityValue.Same(predicted.rect, expectedRect) ||
                 !UnityValue.ExactFiniteMatrixEqual(predicted.worldToCameraMatrix, expectedView) ||
                 !UnityValue.ExactFiniteMatrixEqual(predicted.projectionMatrix, expectedProj))) return false;
             if (camera.targetTexture != expectedTarget) return false;
@@ -783,7 +784,7 @@ namespace Ugevr
                 }
                 else if (ReferenceEquals(camera, activeEye1))
                 {
-                    if (!sawEye0End || !transitionedToEye1 || (!sawEye1Begin && !activeTwoPhase) || sawEye1End)
+                    if (!sawEye0End || !transitionedToEye1 || !sawEye1Begin || sawEye1End)
                     {
                         transitionFaulted = true;
                         return;

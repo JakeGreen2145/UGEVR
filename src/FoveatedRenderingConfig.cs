@@ -37,11 +37,19 @@ namespace Ugevr
         public static bool ResolveExtendedPasses(bool configured, FoveatedRenderingPreset resolvedPreset,
             Func<string, string> getEnv = null)
         {
+            return ResolveExtendedPasses(configured, resolvedPreset, null, getEnv);
+        }
+
+        public static bool ResolveExtendedPasses(bool configured, FoveatedRenderingPreset resolvedPreset,
+            bool? explicitOverride, Func<string, string> getEnv = null)
+        {
             if (resolvedPreset == FoveatedRenderingPreset.Off || (uint)resolvedPreset > 3)
                 return false;
             string raw = RuntimeSettings.Read(ExtendedPassesEnvironmentKey, getEnv);
             if (!string.IsNullOrEmpty(raw))
                 return RuntimeSettings.ParseFlag(raw) == true;
+            if (explicitOverride.HasValue)
+                return explicitOverride.Value;
             return configured || resolvedPreset == FoveatedRenderingPreset.Performance;
         }
     }

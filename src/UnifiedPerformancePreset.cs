@@ -87,6 +87,7 @@ namespace Ugevr
 
     public readonly struct UnifiedPerformancePreset
     {
+        public const string AutoSettingToken = "Auto";
         public const string EnvironmentKey = "UGEVR_PERFORMANCE_PRESET";
         public const string DynResEnabledEnvironmentKey = "UGEVR_DYNRES_ENABLED";
         public const string DynResMinScaleEnvironmentKey = "UGEVR_DYNRES_MIN_SCALE";
@@ -216,6 +217,234 @@ namespace Ugevr
             return false;
         }
 
+        public static bool? ParseTriStateBool(string raw, bool legacyDefault, out bool configuredValue)
+        {
+            configuredValue = legacyDefault;
+            if (string.IsNullOrEmpty(raw)) return null;
+            string trimmed = TrimIfNeeded(raw);
+            if (trimmed.Length == 0 ||
+                string.Equals(trimmed, AutoSettingToken, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "Inherit", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            if (string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "on", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase) ||
+                trimmed == "1")
+            {
+                configuredValue = true;
+                return true;
+            }
+            if (string.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "off", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "no", StringComparison.OrdinalIgnoreCase) ||
+                trimmed == "0")
+            {
+                configuredValue = false;
+                return false;
+            }
+            // Fail closed on unrecognized explicit config values rather than silently enabling via preset.
+            configuredValue = false;
+            return false;
+        }
+
+        public static FoveatedRenderingPreset? ParseFoveatedRenderingSetting(string raw, out FoveatedRenderingPreset configuredValue)
+        {
+            configuredValue = FoveatedRenderingPreset.Off;
+            if (string.IsNullOrEmpty(raw)) return null;
+            string trimmed = TrimIfNeeded(raw);
+            if (trimmed.Length == 0 ||
+                string.Equals(trimmed, AutoSettingToken, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "Inherit", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            if (string.Equals(trimmed, "Off", StringComparison.OrdinalIgnoreCase) || trimmed == "0")
+            {
+                configuredValue = FoveatedRenderingPreset.Off;
+                return FoveatedRenderingPreset.Off;
+            }
+            if (string.Equals(trimmed, "Conservative", StringComparison.OrdinalIgnoreCase) || trimmed == "1")
+            {
+                configuredValue = FoveatedRenderingPreset.Conservative;
+                return FoveatedRenderingPreset.Conservative;
+            }
+            if (string.Equals(trimmed, "Balanced", StringComparison.OrdinalIgnoreCase) || trimmed == "2")
+            {
+                configuredValue = FoveatedRenderingPreset.Balanced;
+                return FoveatedRenderingPreset.Balanced;
+            }
+            if (string.Equals(trimmed, "Performance", StringComparison.OrdinalIgnoreCase) || trimmed == "3")
+            {
+                configuredValue = FoveatedRenderingPreset.Performance;
+                return FoveatedRenderingPreset.Performance;
+            }
+            configuredValue = FoveatedRenderingPreset.Off;
+            return FoveatedRenderingPreset.Off;
+        }
+
+        public static VrQualityPreset? ParseVrQualitySetting(string raw, out VrQualityPreset configuredValue)
+        {
+            configuredValue = VrQualityPreset.Off;
+            if (string.IsNullOrEmpty(raw)) return null;
+            string trimmed = TrimIfNeeded(raw);
+            if (trimmed.Length == 0 ||
+                string.Equals(trimmed, AutoSettingToken, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "Inherit", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            if (string.Equals(trimmed, "Off", StringComparison.OrdinalIgnoreCase) || trimmed == "0")
+            {
+                configuredValue = VrQualityPreset.Off;
+                return VrQualityPreset.Off;
+            }
+            if (string.Equals(trimmed, "Quality", StringComparison.OrdinalIgnoreCase) || trimmed == "1")
+            {
+                configuredValue = VrQualityPreset.Quality;
+                return VrQualityPreset.Quality;
+            }
+            if (string.Equals(trimmed, "Balanced", StringComparison.OrdinalIgnoreCase) || trimmed == "2")
+            {
+                configuredValue = VrQualityPreset.Balanced;
+                return VrQualityPreset.Balanced;
+            }
+            if (string.Equals(trimmed, "Performance", StringComparison.OrdinalIgnoreCase) || trimmed == "3")
+            {
+                configuredValue = VrQualityPreset.Performance;
+                return VrQualityPreset.Performance;
+            }
+            configuredValue = VrQualityPreset.Off;
+            return VrQualityPreset.Off;
+        }
+
+        public static HdrpVrPerformanceMode? ParseHdrpModeSetting(
+            string raw,
+            HdrpVrPerformanceMode defaultMode,
+            out HdrpVrPerformanceMode configuredValue)
+        {
+            configuredValue = defaultMode;
+            if (string.IsNullOrEmpty(raw)) return null;
+            string trimmed = TrimIfNeeded(raw);
+            if (trimmed.Length == 0 ||
+                string.Equals(trimmed, AutoSettingToken, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "Inherit", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            HdrpVrPerformanceMode parsed;
+            if (TryParseHdrpMode(trimmed, out parsed))
+            {
+                configuredValue = parsed;
+                return parsed;
+            }
+            configuredValue = HdrpVrPerformanceMode.Off;
+            return HdrpVrPerformanceMode.Off;
+        }
+
+        public static float? ParseDynamicMinScaleSetting(string raw, out float configuredValue)
+        {
+            configuredValue = DefaultDynamicResolutionMinScale;
+            if (string.IsNullOrEmpty(raw)) return null;
+            string trimmed = TrimIfNeeded(raw);
+            if (trimmed.Length == 0 ||
+                string.Equals(trimmed, AutoSettingToken, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "Inherit", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            float parsed;
+            if (float.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) &&
+                !float.IsNaN(parsed) && !float.IsInfinity(parsed))
+            {
+                float clamped = ClampMinScale(parsed);
+                configuredValue = clamped;
+                return clamped;
+            }
+            return null;
+        }
+
+        public static UnifiedPerformancePresetInput BuildFromConfigStrings(
+            VrPerformanceProfile configuredProfile,
+            RenderPipelineKind pipeline,
+            bool isD3d11,
+            bool isD3d12,
+            bool isUnity6,
+            bool isFrameArm64,
+            bool frameHdrpStereoRouteActive,
+            string rawFoveatedRendering,
+            string rawFoveatedAlphaAndPostFx,
+            string rawEnableSrpCoordinator,
+            string rawEnableSrpStereoReuse,
+            string rawSrpSharedStereoCulling,
+            string rawSrpStereoShadowReuse,
+            string rawSrpSingleContextStereo,
+            bool configuredSrpNeutralizePostFx,
+            string rawDynamicResolution,
+            string rawDynamicResolutionMinScale,
+            string rawVrQualityPreset,
+            string rawHdrpVrPerformanceMode,
+            HdrpVrPerformanceMode defaultHdrpMode)
+        {
+            FoveatedRenderingPreset cfgFfr;
+            var ovFfr = ParseFoveatedRenderingSetting(rawFoveatedRendering, out cfgFfr);
+            bool cfgFfrExt;
+            var ovFfrExt = ParseTriStateBool(rawFoveatedAlphaAndPostFx, false, out cfgFfrExt);
+            bool cfgSrpCoord;
+            var ovSrpCoord = ParseTriStateBool(rawEnableSrpCoordinator, false, out cfgSrpCoord);
+            bool cfgSrpReuse;
+            var ovSrpReuse = ParseTriStateBool(rawEnableSrpStereoReuse, false, out cfgSrpReuse);
+            bool cfgSrpCull;
+            var ovSrpCull = ParseTriStateBool(rawSrpSharedStereoCulling, false, out cfgSrpCull);
+            bool cfgSrpShadow;
+            var ovSrpShadow = ParseTriStateBool(rawSrpStereoShadowReuse, false, out cfgSrpShadow);
+            bool cfgSrpSc;
+            var ovSrpSc = ParseTriStateBool(rawSrpSingleContextStereo, true, out cfgSrpSc);
+            bool cfgDynRes;
+            var ovDynRes = ParseTriStateBool(rawDynamicResolution, false, out cfgDynRes);
+            float cfgMinScale;
+            var ovMinScale = ParseDynamicMinScaleSetting(rawDynamicResolutionMinScale, out cfgMinScale);
+            VrQualityPreset cfgVrQuality;
+            var ovVrQuality = ParseVrQualitySetting(rawVrQualityPreset, out cfgVrQuality);
+            HdrpVrPerformanceMode cfgHdrpMode;
+            var ovHdrpMode = ParseHdrpModeSetting(rawHdrpVrPerformanceMode, defaultHdrpMode, out cfgHdrpMode);
+
+            return new UnifiedPerformancePresetInput
+            {
+                ConfiguredProfile = configuredProfile,
+                Pipeline = pipeline,
+                IsD3D11 = isD3d11,
+                IsD3D12 = isD3d12,
+                IsUnity6 = isUnity6,
+                IsFrameArm64 = isFrameArm64,
+                FrameHdrpStereoRouteActive = frameHdrpStereoRouteActive,
+                ConfiguredFoveatedRendering = cfgFfr,
+                ConfiguredFoveatedAlphaAndPostFx = cfgFfrExt,
+                ConfiguredEnableSrpCoordinator = cfgSrpCoord,
+                ConfiguredEnableSrpStereoReuse = cfgSrpReuse,
+                ConfiguredSrpSharedStereoCulling = cfgSrpCull,
+                ConfiguredSrpStereoShadowReuse = cfgSrpShadow,
+                ConfiguredSrpSingleContextStereo = cfgSrpSc,
+                ConfiguredSrpNeutralizePostFx = configuredSrpNeutralizePostFx,
+                ConfiguredDynamicResolution = cfgDynRes,
+                ConfiguredDynamicResolutionMinScale = cfgMinScale,
+                ConfiguredVrQualityPreset = cfgVrQuality,
+                ConfiguredHdrpVrPerformanceMode = cfgHdrpMode,
+                FoveatedRenderingOverride = ovFfr,
+                FoveatedAlphaAndPostFxOverride = ovFfrExt,
+                EnableSrpCoordinatorOverride = ovSrpCoord,
+                EnableSrpStereoReuseOverride = ovSrpReuse,
+                SrpSharedStereoCullingOverride = ovSrpCull,
+                SrpStereoShadowReuseOverride = ovSrpShadow,
+                SrpSingleContextStereoOverride = ovSrpSc,
+                DynamicResolutionOverride = ovDynRes,
+                DynamicResolutionMinScaleOverride = ovMinScale,
+                VrQualityPresetOverride = ovVrQuality,
+                HdrpVrPerformanceModeOverride = ovHdrpMode
+            };
+        }
+
         public static T? ExplicitOverride<T>(T value, T schemaDefault) where T : struct
         {
             return System.Collections.Generic.EqualityComparer<T>.Default.Equals(value, schemaDefault)
@@ -300,7 +529,8 @@ namespace Ugevr
                 baseFfrExtended = input.FoveatedAlphaAndPostFxOverride.Value;
 
             FoveatedRenderingPreset resolvedFfr = FoveatedRenderingConfig.Resolve(baseFfr, input.IsD3D12, getEnv);
-            bool resolvedFfrExtended = FoveatedRenderingConfig.ResolveExtendedPasses(baseFfrExtended, resolvedFfr, getEnv);
+            bool resolvedFfrExtended = FoveatedRenderingConfig.ResolveExtendedPasses(
+                baseFfrExtended, resolvedFfr, input.FoveatedAlphaAndPostFxOverride, getEnv);
 
             // --- SRP Coordinator + Stereo Reuse + Single-Context Stereo ---
             // Never double-patch Harmony hooks when Steam Frame's HdrpSinglePassStereo or HdrpSharedStereoCull is active.

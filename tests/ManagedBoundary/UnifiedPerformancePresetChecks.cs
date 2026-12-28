@@ -19,6 +19,7 @@ static class UnifiedPerformancePresetChecks
         CheckDefaultAndAllTiers(check);
         CheckSteamFrameArm64Isolation(check);
         CheckExplicitConfigOverridePrecedence(check);
+        CheckProductionConfigStringOptOuts(check);
         CheckEnvironmentOverridePrecedence(check);
         CheckInvalidEnvironmentFailClosed(check);
         CheckStartupLogFormat(check);
@@ -508,6 +509,108 @@ static class UnifiedPerformancePresetChecks
             check(Math.Abs(s.DynamicResolutionMinScale - 0.85f) < 1e-5f,
                 "Invalid UGEVR_DYNRES_MIN_SCALE='" + badScale + "' is rejected cleanly");
         }
+    }
+
+    static void CheckProductionConfigStringOptOuts(Action<bool, string> check)
+    {
+        // Fresh Auto config strings inherit all tier defaults cleanly.
+        var freshAuto = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePreset.BuildFromConfigStrings(
+                VrPerformanceProfile.Auto, RenderPipelineKind.Universal,
+                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+                rawFoveatedRendering: "Auto", rawFoveatedAlphaAndPostFx: "Auto",
+                rawEnableSrpCoordinator: "Auto", rawEnableSrpStereoReuse: "Auto",
+                rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
+                rawSrpSingleContextStereo: "Auto", configuredSrpNeutralizePostFx: true,
+                rawDynamicResolution: "Auto", rawDynamicResolutionMinScale: "Auto",
+                rawVrQualityPreset: "Auto", rawHdrpVrPerformanceMode: "Auto",
+                defaultHdrpMode: HdrpVrPerformanceMode.Off),
+            NoEnv);
+        check(freshAuto.FoveatedRendering == FoveatedRenderingPreset.Balanced &&
+              !freshAuto.FoveatedAlphaAndPostFx &&
+              freshAuto.EnableSrpCoordinator && freshAuto.EnableSrpStereoReuse &&
+              freshAuto.SrpSingleContextStereo && !freshAuto.DynamicResolution,
+            "Fresh Auto config strings inherit Auto tier defaults");
+
+        // P1 #9: Auto + explicit FoveatedRendering="Off" keeps VRS Off on desktop D3D11!
+        var autoVrsOff = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePreset.BuildFromConfigStrings(
+                VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn,
+                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+                rawFoveatedRendering: "Off", rawFoveatedAlphaAndPostFx: "Auto",
+                rawEnableSrpCoordinator: "Auto", rawEnableSrpStereoReuse: "Auto",
+                rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
+                rawSrpSingleContextStereo: "Auto", configuredSrpNeutralizePostFx: true,
+                rawDynamicResolution: "Auto", rawDynamicResolutionMinScale: "Auto",
+                rawVrQualityPreset: "Auto", rawHdrpVrPerformanceMode: "Auto",
+                defaultHdrpMode: HdrpVrPerformanceMode.Off),
+            NoEnv);
+        check(autoVrsOff.FoveatedRendering == FoveatedRenderingPreset.Off && !autoVrsOff.FoveatedAlphaAndPostFx,
+            "Explicit FoveatedRendering=Off opts out under Auto preset");
+
+        // P1 #9: Auto + explicit EnableSrpCoordinator="false" prevents installing SRP coordinator and reuse hooks!
+        var autoSrpOff = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePreset.BuildFromConfigStrings(
+                VrPerformanceProfile.Auto, RenderPipelineKind.HighDefinition,
+                isD3d11: true, isD3d12: false, isUnity6: true, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+                rawFoveatedRendering: "Auto", rawFoveatedAlphaAndPostFx: "Auto",
+                rawEnableSrpCoordinator: "false", rawEnableSrpStereoReuse: "Auto",
+                rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
+                rawSrpSingleContextStereo: "Auto", configuredSrpNeutralizePostFx: true,
+                rawDynamicResolution: "Auto", rawDynamicResolutionMinScale: "Auto",
+                rawVrQualityPreset: "Auto", rawHdrpVrPerformanceMode: "Auto",
+                defaultHdrpMode: HdrpVrPerformanceMode.Off),
+            NoEnv);
+        check(!autoSrpOff.EnableSrpCoordinator && !autoSrpOff.EnableSrpStereoReuse &&
+              !autoSrpOff.SrpSharedStereoCulling && !autoSrpOff.SrpStereoShadowReuse && !autoSrpOff.SrpSingleContextStereo,
+            "Explicit EnableSrpCoordinator=false opts out under Auto preset");
+
+        // P1 #9: Performance + explicit DynamicResolution="false" + FoveatedAlphaAndPostFx="false" both stay false!
+        var perfOptOutsInput = UnifiedPerformancePreset.BuildFromConfigStrings(
+            VrPerformanceProfile.Performance, RenderPipelineKind.HighDefinition,
+            isD3d11: true, isD3d12: false, isUnity6: true, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+            rawFoveatedRendering: "Auto", rawFoveatedAlphaAndPostFx: "false",
+            rawEnableSrpCoordinator: "Auto", rawEnableSrpStereoReuse: "Auto",
+            rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
+            rawSrpSingleContextStereo: "Auto", configuredSrpNeutralizePostFx: true,
+            rawDynamicResolution: "false", rawDynamicResolutionMinScale: "Auto",
+            rawVrQualityPreset: "Off", rawHdrpVrPerformanceMode: "Off",
+            defaultHdrpMode: HdrpVrPerformanceMode.Off);
+        var perfOptOuts = UnifiedPerformancePreset.Resolve(perfOptOutsInput, NoEnv);
+        check(perfOptOuts.FoveatedRendering == FoveatedRenderingPreset.Performance &&
+              !perfOptOuts.FoveatedAlphaAndPostFx &&
+              !perfOptOuts.DynamicResolution &&
+              perfOptOuts.VrQualityPreset == VrQualityPreset.Off &&
+              perfOptOuts.HdrpVrPerformanceMode == HdrpVrPerformanceMode.Off,
+            "Explicit false/Off overrides opt out of DynRes, FoveatedAlphaAndPostFx, VrQuality, and HdrpMode under Performance");
+
+        // Final FoveatedRenderingConfig.ResolveExtendedPasses also respects explicit false under Performance VRS,
+        // while UGEVR_VRS_EXTENDED_PASSES=1 still takes highest precedence.
+        check(!FoveatedRenderingConfig.ResolveExtendedPasses(false, FoveatedRenderingPreset.Performance, false, NoEnv),
+            "ResolveExtendedPasses respects explicit false opt-out under Performance VRS");
+        check(FoveatedRenderingConfig.ResolveExtendedPasses(false, FoveatedRenderingPreset.Performance, false,
+            Env((FoveatedRenderingConfig.ExtendedPassesEnvironmentKey, "1"))),
+            "UGEVR_VRS_EXTENDED_PASSES=1 overrides explicit false config opt-out");
+
+        // Existing Wave 2 .cfg migration (explicit Off/false values saved in prior releases stay off).
+        var migratedWave2 = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePreset.BuildFromConfigStrings(
+                VrPerformanceProfile.Auto, RenderPipelineKind.Universal,
+                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+                rawFoveatedRendering: "Off", rawFoveatedAlphaAndPostFx: "false",
+                rawEnableSrpCoordinator: "false", rawEnableSrpStereoReuse: "false",
+                rawSrpSharedStereoCulling: "false", rawSrpStereoShadowReuse: "false",
+                rawSrpSingleContextStereo: "true", configuredSrpNeutralizePostFx: true,
+                rawDynamicResolution: "false", rawDynamicResolutionMinScale: "0.7",
+                rawVrQualityPreset: "Off", rawHdrpVrPerformanceMode: "Off",
+                defaultHdrpMode: HdrpVrPerformanceMode.Off),
+            NoEnv);
+        check(migratedWave2.FoveatedRendering == FoveatedRenderingPreset.Off &&
+              !migratedWave2.FoveatedAlphaAndPostFx &&
+              !migratedWave2.EnableSrpCoordinator &&
+              !migratedWave2.EnableSrpStereoReuse &&
+              !migratedWave2.DynamicResolution,
+            "Migrated pre-Wave-3 .cfg explicit Off/false entries are preserved without silent opt-in");
     }
 
     static void CheckStartupLogFormat(Action<bool, string> check)

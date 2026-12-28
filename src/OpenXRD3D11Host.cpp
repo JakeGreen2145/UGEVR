@@ -109,6 +109,11 @@ struct Host {
             return;
         }
         if (event > 0) {
+            if (ugevr::ConsumeSpatialUpscalePairFailure()) {
+                if (bridge && bridge->Abandon()) ++status.abandoned;
+                if (bridge) Observe();
+                return;
+            }
             if (bridge && bridge->Complete(event)) Observe();
             return;
         }

@@ -424,6 +424,7 @@ public partial class Injector
             using (var script = owner.singleViewScript == null ? default(SingleViewScript.Draw) : owner.singleViewScript.Begin(camera))
             using (var srpEye = frameExecutor.BeginEye(i, camera))
             {
+                bool rerenderUnverifiedEye1 = false;
                 using (var shadowReuse = owner.builtInShadowReuse == null
                     ? default(BuiltInShadowReuse.EyeLease)
                     : owner.builtInShadowReuse.BeginEye(i, camera))
@@ -434,7 +435,20 @@ public partial class Injector
                             owner.RenderWithOpaqueCapture(camera, overlays);
                         else if (overlays != null) overlays.RenderGameEye(i); else camera.Render();
                     }
-                    if (shadowReuse.Active) shadowReuse.CompleteEye();
+                    if (shadowReuse.Active && !shadowReuse.CompleteEye() &&
+                        shadowReuse.Action == BuiltInShadowReuseAction.ReuseEye1)
+                    {
+                        rerenderUnverifiedEye1 = true;
+                    }
+                }
+                // If Eye 1 shadow reuse failed replacement proof, all light/buffer/global mutations
+                // have now been unwound; re-render Eye 1 normally so shadows are never missing.
+                if (rerenderUnverifiedEye1)
+                {
+                    using (features.Begin(camera, target, i, stableProjection))
+                    {
+                        if (overlays != null) overlays.RenderGameEye(i); else camera.Render();
+                    }
                 }
                 if (owner.singleViewScript != null) script.Verify();
                 if (owner.eyeFarClip != null)

@@ -211,5 +211,15 @@ static class D3D11NvapiVrsChecks
             source.Contains("camera.RemoveCommandBuffer(CameraEvent.AfterImageEffects, end)") &&
             source.Contains("attachedExtended = false;"),
             "Built-in VRS removes all 10 attached CommandBuffers with exception safety and resets state");
+        check(source.Contains("!UnityValue.Same(scene.rect, new Rect(0, 0, 1, 1))"),
+            "D3D11VrsCamera declines full-target shading-rate image on reduced SubRect camera viewports");
+
+        string injectorFfr = File.ReadAllText(Path.Combine(Path.GetDirectoryName(fixture), "../../src/Injector.FoveatedRendering.cs"));
+        check(injectorFfr.Contains("UseSrpVrsInstrumentation(srpCamera, activePipeline)") &&
+            injectorFfr.Contains("SrpPipelineClassifier.ClassifyAsset(activePipelineAsset)") &&
+            !injectorFfr.Contains("CreateD3D11VrsCamera(srpCamera != null)"),
+            "General OpenVR SRP routes select SRP VRS instrumentation via active pipeline classification even when srpCamera is null");
+        check(injectorFfr.Contains("ResolveExtendedPasses(foveatedAlphaAndPostFx, preset, foveatedAlphaAndPostFxOverride)"),
+            "CreateD3D11VrsCamera passes explicit FoveatedAlphaAndPostFx override so Performance opt-outs are respected");
     }
 }
