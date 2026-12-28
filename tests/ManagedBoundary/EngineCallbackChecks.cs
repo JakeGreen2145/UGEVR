@@ -90,9 +90,32 @@ internal static class EngineCallbackChecks
         assert(gate.Stop() && gate.State == "stopped", "Stop while suspended");
         RejectInactive("stopped");
         Reject(() => gate.EndFrame(suspended), "queued callback after suspended teardown");
+        CheckRetirement(assert);
         CheckHeartbeat(assert);
         CheckStartup(assert);
         ExistingXrChecks.Run();
+    }
+
+    static void CheckRetirement(Action<bool,string> assert)
+    {
+        var gate = new EngineCallbacks();
+        int released = 0;
+        bool terminal = false;
+        assert(gate.BeginSession(true, final => {
+            assert(!gate.Running && !gate.Resume() && !gate.EnterWork(), "Retiring callbacks cannot reenter");
+            ++released;
+            terminal = final;
+        }), "Start session work");
+        assert(!gate.EnterWork(), "Reject nested work during startup");
+        gate.LeaveWork();
+        assert(gate.EnterWork() && gate.Suspend() && !gate.Running && !gate.Resume() && released == 0,
+            "A stop inside an eye immediately closes admission and defers resource release");
+        gate.LeaveWork();
+        assert(released == 1 && !terminal && gate.Resume(), "Resume after full unwind");
+        assert(gate.EnterWork() && gate.Suspend() && gate.Stop() && released == 1,
+            "Destroy supersedes pending suspension");
+        gate.LeaveWork();
+        assert(released == 2 && terminal && !gate.Stop() && !gate.EnterWork(), "Only one terminal retirement");
     }
 
     static void CheckStartup(Action<bool,string> assert)

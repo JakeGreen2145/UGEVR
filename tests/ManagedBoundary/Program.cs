@@ -268,21 +268,11 @@ class Program
     static void ProjectionChecks()
     {
         var clipCamera=new Camera {nearClipPlane=.3f,farClipPlane=3000};
-        var prior=Environment.GetEnvironmentVariable(EyeClipLimit.EnvironmentKey);
-        float cap;
-        try
-        {
-            Environment.SetEnvironmentVariable(EyeClipLimit.EnvironmentKey,"0.04");
-            string report;
-            cap=EyeClipLimit.Select(true,false,.2f,out report);
-            Assert(cap==.04f && report=="0.04","Selected profile limit overrides plugin");
-            Environment.SetEnvironmentVariable(EyeClipLimit.EnvironmentKey,"0");
-            Assert(EyeClipLimit.Select(true,false,.2f,out report)==0 && report=="0","Explicit zero overrides plugin");
-            Environment.SetEnvironmentVariable(EyeClipLimit.EnvironmentKey,null);
-            Assert(EyeClipLimit.Select(true,true,.2f,out report)==0 && report=="0","Game preset keeps original plane");
-            Assert(EyeClipLimit.Select(true,false,.01f,out report)==.01f && report=="0.01","Plugin fallback");
-        }
-        finally { Environment.SetEnvironmentVariable(EyeClipLimit.EnvironmentKey,prior); }
+        float cap = EyeClipLimit.Select("0.04", false, .2f, out var report);
+        Assert(cap==.04f && report=="0.04","Selected profile limit overrides plugin");
+        Assert(EyeClipLimit.Select("0",false,.2f,out report)==0 && report=="0","Explicit zero overrides plugin");
+        Assert(EyeClipLimit.Select(null,true,.2f,out report)==0 && report=="0","Game preset keeps original plane");
+        Assert(EyeClipLimit.Select(null,false,.01f,out report)==.01f && report=="0.01","Plugin fallback");
         using(var scope=new EyeNearClipScope(clipCamera,cap,3))
         {
             scope.Apply();

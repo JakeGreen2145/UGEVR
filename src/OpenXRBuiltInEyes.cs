@@ -233,6 +233,7 @@ namespace Ugevr
                 {
                     HiddenArea = HiddenArea,
                     Pipeline = srp,
+                    OwnsSession = exclusive,
                     CoordinatorHost = CoordinatorHost
                 };
             }
@@ -353,6 +354,7 @@ namespace Ugevr
         readonly Scheduler scheduler;
         readonly Scheduler.RecordEyes recordEyes;
         internal IOpenXRSrpEyes Pipeline { get; set; }
+        internal Func<bool> OwnsSession { get; set; }
         internal D3D11VrsCamera VrsCamera { get; set; }
 
         readonly CameraLifetime selection;
@@ -414,7 +416,8 @@ namespace Ugevr
 
         bool Valid(long token, Camera source, Prediction p)
         {
-            return selection.Valid(token) && ReferenceEquals(source, selection.Current) &&
+            return (OwnsSession == null || OwnsSession()) && selection.Valid(token) &&
+                ReferenceEquals(source, selection.Current) &&
                 CameraLifetime.DesktopCandidate(source) && (Pipeline == null ? ViewmodelPass.BuiltIn : Pipeline.Current) &&
                 (source.clearFlags == CameraClearFlags.Skybox || source.clearFlags == CameraClearFlags.SolidColor) &&
                 Ready(left, p) && Ready(right, p) && left != right &&
