@@ -43,6 +43,7 @@ static class Contract
         {
             Check(!frame.Execute(ref pass, left, left) && pass.draws == 0, "aliased pair drew");
             Check(!frame.Execute(ref pass, left, right) && pass.draws == 1, "stale pair advanced");
+            Check(!frame.Execute(ref pass, left, right) && pass.draws == 1, "stale pair drew before admission");
         }
         Check(host.Trace == "[(0)]", "stale pair leaked");
         Reject<InvalidOperationException>(delegate {

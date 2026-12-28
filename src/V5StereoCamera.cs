@@ -148,15 +148,9 @@ namespace Ugevr
 #if UGEVR_V5_MONO
             if (resolve4x) eye.allowMSAA = true;
 #endif
-            currentScope.AllowUiCamera(eye);
-        }
-
-        protected override void PrepareEye(int index, RenderTexture target, OpenXRStereo pair)
-        {
-            CheckLease();
-            if (target.width != pair.Width || target.height != pair.Height)
+            if (width != pair.Width || height != pair.Height)
                 throw new InvalidOperationException("Unexpected prediction extent");
-            currentScope.MarkRender(eye);
+            currentScope.AllowUiCamera(eye);
         }
 
         protected override bool PairCurrent(Camera desktop)
@@ -177,6 +171,7 @@ namespace Ugevr
 
         protected override void RenderEye(int index, RenderTexture target, Matrix4x4 projection)
         {
+            currentScope.MarkRender(eye);
 #if UGEVR_V5_MONO
             priorWinding = GL.invertCulling;
             rendering = true;

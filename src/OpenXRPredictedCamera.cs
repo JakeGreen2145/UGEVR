@@ -122,7 +122,6 @@ namespace Ugevr
         struct PredictedEyes : IStereoEyePass
         {
             internal OpenXRPredictedCamera renderer;
-            internal OpenXRStereo pair;
             internal View left, right;
             internal Camera source;
             internal Transform transform;
@@ -136,7 +135,6 @@ namespace Ugevr
             public bool Draw(int index, RenderTexture target, StereoFrameExecutor frame)
             {
                 var view = index == 0 ? left : right;
-                renderer.PrepareEye(index, target, pair);
                 var camera = renderer.eye;
                 camera.targetTexture = target;
                 renderer.eyeTransform.position = view.Position;
@@ -170,7 +168,7 @@ namespace Ugevr
             if (!ClipLimits.TryResolve(near, far, scale, out drawNear, out drawFar)) return false;
             var pass = new PredictedEyes
             {
-                renderer = this, source = source, pair = pair, transform = transform,
+                renderer = this, source = source, transform = transform,
                 position = position, rotation = rotation, near = near, far = far,
                 mask = source.cullingMask, clear = source.clearFlags,
                 projection = source.projectionMatrix, worldToCamera = source.worldToCameraMatrix
@@ -232,7 +230,6 @@ namespace Ugevr
         }
 
         protected virtual void PreparePair(OpenXRStereo pair, float near, float far) {}
-        protected virtual void PrepareEye(int index, RenderTexture target, OpenXRStereo pair) {}
         protected abstract bool PairCurrent(Camera source);
         protected abstract void RenderEye(int index, RenderTexture target, Matrix4x4 projection);
         protected virtual bool TryRenderCustomEye(int index, RenderTexture target, StereoFrameExecutor frame) { return false; }

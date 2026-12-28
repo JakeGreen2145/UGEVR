@@ -9,11 +9,15 @@ static class SrpCoordinatorRuntimeHostChecks
     {
         internal Camera camera;
         internal int draws;
+        internal Action<int> afterDraw;
         public bool Current => camera;
         public bool Draw(int index, RenderTexture target, StereoFrameExecutor frame)
         {
+            if (index != (draws++ & 1)) return false;
             using (var eye = frame.BeginEye(index, camera))
-                return eye.Active && index == (draws++ & 1);
+                if (!eye.Active) return false;
+            afterDraw?.Invoke(index);
+            return true;
         }
     }
 
@@ -308,8 +312,35 @@ static class SrpCoordinatorRuntimeHostChecks
                 var copy = stale;
                 stale.Dispose();
                 using (var current = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
-                    check(!copy.Execute(ref pass, left, right) && current.Execute(ref pass, left, right) &&
-                        pass.draws == 4, "A copied frame cannot draw against its replacement");
+                using (var nested = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                    check(!copy.Execute(ref pass, left, right) && !nested.Execute(ref pass, left, right) &&
+                        current.Execute(ref pass, left, right) && pass.draws == 4,
+                        "Neither a copied nor a nested frame can draw against the active pair");
+
+                // A Unity callback may end the current pair and open another on the same host.
+                for (int interrupt = 0; interrupt < 2; interrupt++)
+                {
+                    var original = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF);
+                    StereoFrameExecutor replacement = default;
+                    pass = new CameraEyes { camera = reused, afterDraw = index =>
+                    {
+                        if (index != interrupt) return;
+                        original.Dispose();
+                        replacement = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF);
+                    }};
+                    try
+                    {
+                        var borrowed = original;
+                        check(!borrowed.Execute(ref pass, left, right) && pass.draws == interrupt + 1,
+                            "Revoking a frame after either eye prevents further draws and submission");
+                        using (var revoked = borrowed.BeginEye(0, reused))
+                            check(!revoked.Active, "A stale executor cannot borrow its replacement's eye");
+                        pass = new CameraEyes { camera = reused };
+                        check(replacement.Execute(ref pass, left, right) && pass.draws == 2,
+                            "A replacement pair still owns both eyes");
+                    }
+                    finally { replacement.Dispose(); original.Dispose(); }
+                }
             }
 
             StereoFrameExecutor interrupted = default;
