@@ -34,6 +34,7 @@ namespace UnityEngine
 
 public partial class Injector : UnityEngine.Object
 {
+    readonly object universal = null, highDefinition = null;
     readonly EngineCallbacks callbacks = new EngineCallbacks();
     string launchId = null, launchDirectory = null;
 

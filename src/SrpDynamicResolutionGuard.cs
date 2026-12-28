@@ -56,31 +56,11 @@ namespace Ugevr
         }
     }
 
-    // Preserves both the primary suppression failure and the rollback restoration failure
-    // whenever allowDynamicResolution suppression faults and rollback also throws.
-    public sealed class SrpDynamicResolutionRollbackException : InvalidOperationException
-    {
-        public Exception PrimaryException { get; }
-        public Exception RollbackException { get; }
-
-        public SrpDynamicResolutionRollbackException(Exception primaryException, Exception rollbackException)
-            : base(
-                "allowDynamicResolution suppression failed (" +
-                (primaryException != null ? primaryException.Message : "unknown") +
-                ") and rollback restoration also failed (" +
-                (rollbackException != null ? rollbackException.Message : "unknown") + ").",
-                primaryException)
-        {
-            PrimaryException = primaryException;
-            RollbackException = rollbackException;
-        }
-    }
-
     // Zero-hard-reference, zero-alloc-steady-state guard that reversibly suppresses per-camera
     // `allowDynamicResolution` during stereo eye rendering (recording prior state BEFORE mutating
     // so mutate-then-throw setters roll back cleanly) and detects/reports URP
     // `UniversalRenderPipelineAsset.renderScale != 1.0` without mutating shared project assets.
-    public sealed class SrpDynamicResolutionGuard
+    public sealed class SrpDynamicResolutionGuard : ISrpEyeFeature
     {
         const string UrpAssetTypeName =
             "UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset, Unity.RenderPipelines.Universal.Runtime";
@@ -117,7 +97,7 @@ namespace Ugevr
                 {
                     var current = owner;
                     owner = null;
-                    current.EndScope(generation);
+                    current.lifetime.End(current, EyeFeature.DynamicResolution, generation);
                 }
             }
         }
@@ -132,27 +112,23 @@ namespace Ugevr
         Type lastCheckedAssetType;
         bool lastCheckedAssetIsUrp;
 
-        bool inScope;
-        long scopeGeneration;
+        SrpFeatureLifetime lifetime;
         object activeCamera;
-        bool savedAllowDynamicResolution;
         bool suppressedInScope;
         bool lastRenderScaleMismatch;
         float lastObservedRenderScale = 1.0f;
 
         long totalScopes;
         long suppressionsApplied;
-        long rollbacksPerformed;
-        long rollbackFailures;
         long gameMutatedCount;
         long renderScaleMismatchCount;
 
         public bool IsCameraBindingValid => hasCameraBinding;
         public bool IsRenderScaleBindingValid => hasRenderScaleBinding;
-        public bool IsInScope => inScope;
-        public bool IsSuppressedInScope => inScope && suppressedInScope;
+        public bool IsInScope => lifetime.Busy;
+        public bool IsSuppressedInScope => lifetime.Busy && suppressedInScope;
         public long SuppressionsApplied => suppressionsApplied;
-        public long RollbackFailures => rollbackFailures;
+        public long RollbackFailures => lifetime.Failures;
 
         public static SrpDynamicResolutionGuard CreateForUnity()
         {
@@ -201,8 +177,8 @@ namespace Ugevr
         {
             totalScopes = 0;
             suppressionsApplied = 0;
-            rollbacksPerformed = 0;
-            rollbackFailures = 0;
+            lifetime.Rollbacks = 0;
+            lifetime.Failures = 0;
             gameMutatedCount = 0;
             renderScaleMismatchCount = 0;
         }
@@ -210,20 +186,20 @@ namespace Ugevr
         public SrpDynamicResolutionDiagnostics ReadDiagnostics()
         {
             return new SrpDynamicResolutionDiagnostics(
-                inScope && suppressedInScope,
+                lifetime.Busy && suppressedInScope,
                 lastRenderScaleMismatch,
                 lastObservedRenderScale,
                 totalScopes,
                 suppressionsApplied,
-                rollbacksPerformed,
+                lifetime.Rollbacks,
                 gameMutatedCount,
                 renderScaleMismatchCount,
-                rollbackFailures);
+                lifetime.Failures);
         }
 
         public Scope BeginScope(object camera)
         {
-            if (inScope || !IsCameraBindingValid || SrpGuardBindings.IsNullOrDestroyed(camera))
+            if (lifetime.Busy || !IsCameraBindingValid || SrpGuardBindings.IsNullOrDestroyed(camera))
                 return default(Scope);
 
             // Read-only URP renderScale inspection (never mutates shared RenderPipelineAsset).
@@ -285,10 +261,8 @@ namespace Ugevr
             }
 
             // Record prior state BEFORE mutating so a mutate-then-throw setter still rolls back cleanly.
-            long gen = ++scopeGeneration;
-            inScope = true;
+            long gen = lifetime.Begin();
             activeCamera = camera;
-            savedAllowDynamicResolution = prior;
             suppressedInScope = false;
             ++totalScopes;
 
@@ -302,71 +276,35 @@ namespace Ugevr
                 }
                 catch (Exception primaryEx)
                 {
-                    ++rollbacksPerformed;
-                    Exception rollbackEx = null;
-                    try
-                    {
-                        if (!SrpGuardBindings.IsNullOrDestroyed(camera))
-                            setAllowDynamicResolution(camera, prior);
-                    }
-                    catch (Exception ex)
-                    {
-                        rollbackEx = ex;
-                        ++rollbackFailures;
-                    }
-                    finally
-                    {
-                        activeCamera = null;
-                        savedAllowDynamicResolution = false;
-                        suppressedInScope = false;
-                        inScope = false;
-                    }
-                    if (rollbackEx != null)
-                        throw new SrpDynamicResolutionRollbackException(primaryEx, rollbackEx);
+                    lifetime.End(this, EyeFeature.DynamicResolution, gen, primaryEx);
                     throw;
                 }
             }
-
             return new Scope(this, gen, suppressedInScope, scaleMismatch, observedScale);
         }
 
-        void EndScope(long generation)
+        Exception ISrpEyeFeature.Restore(bool rollback)
         {
-            // Ignore stale or copied Scope structs from earlier scopes.
-            if (!inScope || generation != scopeGeneration)
-                return;
-
-            try
+            var camera = activeCamera;
+            activeCamera = null;
+            bool suppressed = suppressedInScope;
+            suppressedInScope = false;
+            if (!suppressed || SrpGuardBindings.IsNullOrDestroyed(camera)) return null;
+            // Only an originally enabled camera can have been suppressed.
+            if (!rollback)
             {
-                if (suppressedInScope && !SrpGuardBindings.IsNullOrDestroyed(activeCamera))
+                try
                 {
-                    bool current = false;
-                    bool readOk = false;
-                    try
+                    if (getAllowDynamicResolution(camera))
                     {
-                        current = getAllowDynamicResolution(activeCamera);
-                        readOk = true;
-                    }
-                    catch { }
-
-                    if (readOk && current)
-                    {
-                        // Game explicitly re-enabled allowDynamicResolution mid-eye; relinquish ownership.
                         ++gameMutatedCount;
-                    }
-                    else
-                    {
-                        setAllowDynamicResolution(activeCamera, savedAllowDynamicResolution);
+                        return null;
                     }
                 }
+                catch { }
             }
-            finally
-            {
-                activeCamera = null;
-                savedAllowDynamicResolution = false;
-                suppressedInScope = false;
-                inScope = false;
-            }
+            setAllowDynamicResolution(camera, true);
+            return null;
         }
     }
 }

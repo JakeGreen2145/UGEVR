@@ -4,6 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/SrpFeatureLifetime.cs" Link="SrpFeatureLifetime.cs" />
     <Compile Include="../../src/PostFxNeutralizer.cs" Link="PostFxNeutralizer.cs" />
   </ItemGroup>
 </Project>

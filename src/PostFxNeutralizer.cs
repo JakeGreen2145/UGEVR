@@ -563,7 +563,7 @@ namespace Ugevr
     // Detects and suppresses VR-breaking full-screen post-FX across Built-in, URP,
     // HDRP, and Custom SRPs, restoring exact original state on scope exit while
     // relinquishing ownership if the game mutates a setting mid-frame.
-    public sealed class PostFxNeutralizer
+    public sealed class PostFxNeutralizer : ISrpEyeFeature
     {
         struct TrackedToggle
         {
@@ -601,7 +601,7 @@ namespace Ugevr
                 {
                     var current = owner;
                     owner = null;
-                    current.EndScopeFromDispose(generation);
+                    current.lifetime.End(current, EyeFeature.Neutralization, generation);
                 }
             }
         }
@@ -613,9 +613,7 @@ namespace Ugevr
         readonly List<string> scratchProps = new List<string>(8);
 
         PostFxHazardKind enabledMask;
-        bool inScope;
-        bool endingScope;
-        long scopeGeneration;
+        SrpFeatureLifetime lifetime;
 
         public PostFxSignatureCatalog Catalog => catalog;
         public PostFxHazardKind EnabledHazards
@@ -624,7 +622,7 @@ namespace Ugevr
             set => enabledMask = value;
         }
 
-        public bool IsInScope => inScope;
+        public bool IsInScope => lifetime.Busy;
         public int RegisteredTargetCount => toggles.Count + materialParams.Count;
 
         public PostFxNeutralizer(
@@ -730,7 +728,7 @@ namespace Ugevr
 
         public void Clear()
         {
-            if (inScope)
+            if (lifetime.Busy)
                 throw new InvalidOperationException("Cannot clear PostFxNeutralizer while a scope is active.");
             toggles.Clear();
             materialParams.Clear();
@@ -738,7 +736,7 @@ namespace Ugevr
 
         public int RemoveTargetsByKind(PostFxTargetKind kind)
         {
-            if (inScope)
+            if (lifetime.Busy)
                 throw new InvalidOperationException("Cannot remove targets from PostFxNeutralizer while a scope is active.");
             if (kind == PostFxTargetKind.ShaderMaterial)
             {
@@ -762,10 +760,9 @@ namespace Ugevr
 
         public Scope BeginScope()
         {
-            if (inScope)
+            if (lifetime.Busy)
                 throw new InvalidOperationException("Nested PostFxNeutralizer scope is not supported.");
-            inScope = true;
-            long generation = ++scopeGeneration;
+            long generation = lifetime.Begin();
 
             try
             {
@@ -806,98 +803,67 @@ namespace Ugevr
             }
             catch (Exception primary)
             {
-                Exception cleanup = EndScopeCore();
-                if (cleanup != null)
-                {
-                    throw new PostFxScopeException(
-                        "PostFxNeutralizer scope acquisition failed and cleanup also threw.",
-                        primary,
-                        cleanup);
-                }
+                lifetime.End(this, EyeFeature.Neutralization, generation, primary);
                 throw;
             }
         }
 
-        void EndScopeFromDispose(long generation)
+        Exception ISrpEyeFeature.Restore(bool rollback)
         {
-            // Reject stale or copied Scope structs from earlier acquisitions.
-            if (!inScope || generation != scopeGeneration)
-                return;
-            Exception cleanup = EndScopeCore();
-            if (cleanup != null)
-                throw cleanup;
-        }
-
-        Exception EndScopeCore()
-        {
-            if (!inScope || endingScope) return null;
-            endingScope = true;
-
             Exception firstCleanupException = null;
-
-            try
+            // Material parameters were applied last, so restore them first.
+            for (int i = materialParams.Count - 1; i >= 0; --i)
             {
-                // Restore in strict reverse acquisition order (material params, then toggles),
-                // keeping inScope = true throughout so re-entrant callbacks cannot call
-                // BeginScope() or Clear() while the loops are iterating.
-                for (int i = materialParams.Count - 1; i >= 0; --i)
-                {
-                    var entry = materialParams[i];
-                    if (!entry.SuppressedInScope) continue;
-                    entry.SuppressedInScope = false;
-                    materialParams[i] = entry;
+                var entry = materialParams[i];
+                if (!entry.SuppressedInScope) continue;
+                entry.SuppressedInScope = false;
+                materialParams[i] = entry;
 
-                    try
+                try
+                {
+                    if (entry.Material.GetFloat(entry.PropertyName) != 0f)
                     {
-                        if (entry.Material.GetFloat(entry.PropertyName) != 0f)
-                        {
-                            entry.GameMutated = true;
-                            materialParams[i] = entry;
-                        }
-                        else
-                        {
-                            entry.Material.SetFloat(entry.PropertyName, entry.SavedValue);
-                        }
+                        entry.GameMutated = true;
+                        materialParams[i] = entry;
                     }
-                    catch (Exception ex)
+                    else
                     {
-                        if (firstCleanupException == null)
-                            firstCleanupException = ex;
+                        entry.Material.SetFloat(entry.PropertyName, entry.SavedValue);
                     }
                 }
-
-                for (int i = toggles.Count - 1; i >= 0; --i)
+                catch (Exception ex)
                 {
-                    var entry = toggles[i];
-                    if (!entry.SuppressedInScope) continue;
-                    entry.SuppressedInScope = false;
-                    toggles[i] = entry;
-
-                    try
-                    {
-                        // If the game externally re-enabled the effect during the render pass,
-                        // relinquish ownership permanently instead of clobbering the game's state.
-                        if (entry.Accessor.GetActive(entry.Target))
-                        {
-                            entry.GameMutated = true;
-                            toggles[i] = entry;
-                        }
-                        else
-                        {
-                            entry.Accessor.SetActive(entry.Target, true);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        if (firstCleanupException == null)
-                            firstCleanupException = ex;
-                    }
+                    if (firstCleanupException == null)
+                        firstCleanupException = ex;
                 }
             }
-            finally
+
+            for (int i = toggles.Count - 1; i >= 0; --i)
             {
-                endingScope = false;
-                inScope = false;
+                var entry = toggles[i];
+                if (!entry.SuppressedInScope) continue;
+                entry.SuppressedInScope = false;
+                toggles[i] = entry;
+
+                try
+                {
+                    // If the game externally re-enabled the effect during the render pass,
+                    // relinquish ownership permanently instead of clobbering the game's state.
+                    if (entry.Accessor.GetActive(entry.Target))
+                    {
+                        entry.GameMutated = true;
+                        toggles[i] = entry;
+                    }
+                    else
+                    {
+                        entry.Accessor.SetActive(entry.Target, true);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (firstCleanupException == null)
+                        firstCleanupException = ex;
+                }
             }
 
             return firstCleanupException;

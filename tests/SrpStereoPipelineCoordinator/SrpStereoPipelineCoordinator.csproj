@@ -10,6 +10,7 @@
     <Compile Include="../../src/EyeProjection.cs" Link="EyeProjection.cs" />
     <Compile Include="../../src/SrpReflection.cs" Link="SrpReflection.cs" />
     <Compile Include="../../src/SrpDispatchChokepoint.cs" Link="SrpDispatchChokepoint.cs" />
+    <Compile Include="../../src/SrpFeatureLifetime.cs" Link="SrpFeatureLifetime.cs" />
     <Compile Include="../../src/PostFxNeutralizer.cs" Link="PostFxNeutralizer.cs" />
     <Compile Include="../../src/SharedStereoCulling.cs" Link="SharedStereoCulling.cs" />
     <Compile Include="../../src/StereoShadowPassReuse.cs" Link="StereoShadowPassReuse.cs" />

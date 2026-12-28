@@ -381,8 +381,8 @@ static class SrpCoordinatorRuntimeHostChecks
             var swapOpts = new SrpStereoCoordinatorOptions
             {
                 EnablePostFxNeutralization = true,
-                EnableSharedStereoCulling = false,
-                EnableStereoShadowReuse = false
+                EnableSharedStereoCulling = true,
+                EnableStereoShadowReuse = true
             };
             vignette.OnDisableCallback = () =>
             {
@@ -399,9 +399,12 @@ static class SrpCoordinatorRuntimeHostChecks
                     var plan = coord.BeginStereoFrame(frame);
                     check(plan.PipelineKind == RenderPipelineKind.Universal,
                         "BeginStereoFrame observes initial Universal pipeline");
-                    var shadowState = new ShadowStateFingerprint(70, -1, 4, 80f, 0UL, false);
+                    var shadowState = new ShadowStateFingerprint(70, -1, 4, 80f, 3UL, true);
                     using (var scope = coord.BeginEye(0, cam, 70, -1, false, shadowState))
                     {
+                        check(scope.PipelineSwappedMidFrame && scope.CullDecision.Action == StereoCullAction.FallbackPerEyeCull &&
+                            scope.ShadowDecision.Action == ShadowEyeAction.FallbackRenderPerEye,
+                            "Callback-driven pipeline changes revoke cull and shadow decisions before they are bound");
                         check(scope.PipelineKind == RenderPipelineKind.HighDefinition,
                             "BeginEye observes callback-driven pipeline swap on polling-only Unity instead of stale pre-callback kind");
                     }
@@ -482,6 +485,16 @@ static class SrpCoordinatorRuntimeHostChecks
                 SrpCoordinatorDiagnostics afterDisposeDiag;
                 check(!host.Active && !host.TryReadDiagnostics(out afterDisposeDiag) && swapInfos.Count == countBeforeDispose,
                     "Idempotent Dispose() leaves host inactive, TryReadDiagnostics=false, and emits no extra logs");
+            }
+
+            using (var closing = SrpCoordinatorRuntimeHost.CreateForTargets(envCfg, CreateTargets()))
+            using (var pair = closing.BeginPair(72, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            {
+                vignette.OnDisableCallback = closing.Dispose;
+                var eye = closing.BeginEye(0, cam, 72, 80f, 4, 0, false, false);
+                vignette.OnDisableCallback = null;
+                check(!eye.Active && !closing.Active && !closing.PostFx.IsInScope && vignette.enabled,
+                    "Disposal inside a post-processing setter must restore the unpublished scope");
             }
 
             // 9b. Regression: re-entrant logInfo callback that disposes the host during BeginPair()

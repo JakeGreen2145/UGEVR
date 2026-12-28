@@ -57,26 +57,6 @@ namespace Ugevr
         }
     }
 
-    // Preserves both the primary suppression failure and the rollback restoration failure
-    // whenever suppressing a Post-FX VolumeComponent faults and reverse rollback also throws.
-    public sealed class SrpPostFxSafetyRollbackException : InvalidOperationException
-    {
-        public Exception PrimaryException { get; }
-        public Exception RollbackException { get; }
-
-        public SrpPostFxSafetyRollbackException(Exception primaryException, Exception rollbackException)
-            : base(
-                "Stereo Post-FX suppression failed (" +
-                (primaryException != null ? primaryException.Message : "unknown") +
-                ") and rollback restoration also failed (" +
-                (rollbackException != null ? rollbackException.Message : "unknown") + ").",
-                primaryException)
-        {
-            PrimaryException = primaryException;
-            RollbackException = rollbackException;
-        }
-    }
-
     public readonly struct SrpPostFxSafetyDiagnostics
     {
         public readonly bool Enabled;
@@ -141,7 +121,7 @@ namespace Ugevr
     // Record-before-mutate transactional StereoPostFxScope restores in reverse order on Dispose(),
     // skips mid-scope destroyed components safely, guards stale Scope copies, retains zero Unity
     // object references after teardown, and preserves RollbackException on double-throw.
-    public sealed class SrpPostFxStereoSafetyGuard
+    public sealed class SrpPostFxStereoSafetyGuard : ISrpEyeFeature
     {
         const int TypeCacheCapacity = 16;
 
@@ -191,7 +171,7 @@ namespace Ugevr
                 {
                     var current = owner;
                     owner = null;
-                    current.EndScope(generation);
+                    current.lifetime.End(current, EyeFeature.PostFxSafety, generation);
                 }
             }
         }
@@ -202,23 +182,20 @@ namespace Ugevr
         readonly SavedComponentEntry[] savedEntries;
 
 
-        bool inScope;
+        SrpFeatureLifetime lifetime;
         bool scanning;
-        long scopeGeneration;
         int activeCount;
 
         long scopesApplied;
         long componentsSuppressed;
         long destroyedSkipped;
         long overflowRefusals;
-        long rollbacksPerformed;
-        long rollbackFailures;
 
         public SrpPostFxSafetyGuardConfig Config => config;
         public bool Enabled => config.Enabled;
-        public bool IsInScope => inScope;
+        public bool IsInScope => lifetime.Busy;
         internal long ScopesApplied => scopesApplied;
-        internal long RollbackFailures => rollbackFailures;
+        internal long RollbackFailures => lifetime.Failures;
         public int ActiveSuppressedCount => activeCount;
         public int RetainedComponentRefCount
         {
@@ -253,8 +230,8 @@ namespace Ugevr
             componentsSuppressed = 0;
             destroyedSkipped = 0;
             overflowRefusals = 0;
-            rollbacksPerformed = 0;
-            rollbackFailures = 0;
+            lifetime.Rollbacks = 0;
+            lifetime.Failures = 0;
             typeCache.Misses = 0;
         }
 
@@ -262,21 +239,21 @@ namespace Ugevr
         {
             return new SrpPostFxSafetyDiagnostics(
                 config.Enabled,
-                inScope,
+                lifetime.Busy,
                 activeCount,
                 config.Mask,
                 scopesApplied,
                 componentsSuppressed,
                 destroyedSkipped,
                 overflowRefusals,
-                rollbacksPerformed,
-                rollbackFailures,
+                lifetime.Rollbacks,
+                lifetime.Failures,
                 typeCache.Misses);
         }
 
         public StereoPostFxScope BeginScope(object[] components, int count)
         {
-            if (!config.Enabled || inScope || scanning || savedEntries == null ||
+            if (!config.Enabled || lifetime.Busy || scanning || savedEntries == null ||
                 config.Mask == SrpPostFxSafetyMask.None || components == null || count <= 0)
                 return default(StereoPostFxScope);
 
@@ -286,7 +263,7 @@ namespace Ugevr
 
         public StereoPostFxScope BeginScope(IList components)
         {
-            if (!config.Enabled || inScope || scanning || savedEntries == null ||
+            if (!config.Enabled || lifetime.Busy || scanning || savedEntries == null ||
                 config.Mask == SrpPostFxSafetyMask.None || components == null)
                 return default(StereoPostFxScope);
 
@@ -375,8 +352,7 @@ namespace Ugevr
             if (recorded == 0)
                 return default(StereoPostFxScope);
 
-            long gen = ++scopeGeneration;
-            inScope = true;
+            long gen = lifetime.Begin();
             activeCount = recorded;
             ++scopesApplied;
 
@@ -394,45 +370,15 @@ namespace Ugevr
             }
             catch (Exception primaryEx)
             {
-                ++rollbacksPerformed;
-                Exception firstRollbackEx = RestoreReverse(recorded);
-                activeCount = 0;
-                inScope = false;
-                if (firstRollbackEx != null)
-                {
-                    ++rollbackFailures;
-                    throw new SrpPostFxSafetyRollbackException(primaryEx, firstRollbackEx);
-                }
+                lifetime.End(this, EyeFeature.PostFxSafety, gen, primaryEx);
                 throw;
             }
         }
 
-        void EndScope(long generation)
+        Exception ISrpEyeFeature.Restore(bool rollback)
         {
-            // Ignore stale or copied StereoPostFxScope structs from earlier scopes.
-            if (!inScope || generation != scopeGeneration)
-                return;
-
-            Exception firstRollbackEx;
-            try
-            {
-                firstRollbackEx = RestoreReverse(activeCount);
-            }
-            finally
-            {
-                activeCount = 0;
-                inScope = false;
-            }
-
-            if (firstRollbackEx != null)
-            {
-                ++rollbackFailures;
-                throw firstRollbackEx;
-            }
-        }
-
-        Exception RestoreReverse(int count)
-        {
+            int count = activeCount;
+            activeCount = 0;
             Exception firstError = null;
             for (int i = count - 1; i >= 0; --i)
             {

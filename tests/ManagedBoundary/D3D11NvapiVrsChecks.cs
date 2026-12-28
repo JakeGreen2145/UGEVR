@@ -13,7 +13,12 @@ namespace Ugevr
         {
             public void Dispose() { }
         }
-        internal Lease Begin(UnityEngine.Camera scene, int index, UnityEngine.Matrix4x4 projection) { return default(Lease); }
+        internal bool FailBegin;
+        internal Lease Begin(UnityEngine.Camera scene, int index, UnityEngine.Matrix4x4 projection)
+        {
+            if (FailBegin) throw new ApplicationException("VRS setup failed");
+            return default;
+        }
         public void Dispose() { }
     }
 }

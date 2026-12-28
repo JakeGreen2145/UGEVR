@@ -274,20 +274,19 @@ namespace Ugevr
         public struct EyeLease : IDisposable
         {
             SrpCoordinatorRuntimeHost owner;
-            SrpStereoPipelineCoordinator.EyeScope scope;
             readonly long generation;
             public readonly bool Active;
             public readonly int EyeIndex;
-            public ulong CullToken => Active ? scope.CullDecision.CullToken : 0UL;
+            public ulong CullToken { get; }
 
             internal EyeLease(
                 SrpCoordinatorRuntimeHost owner,
-                SrpStereoPipelineCoordinator.EyeScope scope,
+                ulong cullToken,
                 long generation,
                 int eyeIndex)
             {
                 this.owner = owner;
-                this.scope = scope;
+                CullToken = cullToken;
                 this.generation = generation;
                 Active = true;
                 EyeIndex = eyeIndex;
@@ -296,7 +295,7 @@ namespace Ugevr
             public void CommitLeftEyeIfAuthorized()
             {
                 if (owner != null && EyeIndex == 0)
-                    owner.CommitLeftEye(generation, scope);
+                    owner.CommitLeftEye(generation);
             }
 
             public void Dispose()
@@ -305,7 +304,7 @@ namespace Ugevr
                 {
                     var current = owner;
                     owner = null;
-                    current.EndEye(generation, EyeIndex, ref scope);
+                    current.EndEye(generation);
                 }
             }
         }
@@ -346,12 +345,12 @@ namespace Ugevr
         long overlayCamerasObserved;
         long cameraStackOverflows;
         SrpCameraClassification lastCameraClassification;
-        long hostDynamicResolutionRollbackFailures;
-        enum EyeFeature { DynamicResolution, ShaderState, PostFxSafety, OverlayStereo, Count }
         // Keep the scopes unboxed. Only the acquisition order varies across eyes.
         readonly EyeFeature[] featureOrder = new EyeFeature[(int)EyeFeature.Count];
         int featureCount;
-        bool changingEye;
+        bool changingEye, changingPair;
+        SrpStereoPipelineCoordinator.EyeScope activePipeline;
+        int reuseEye;
         SrpDynamicResolutionGuard.Scope activeDynamicResolutionScope;
         SrpOverlayStackStereoCoordinator.EyeScope activeOverlayStereoScope;
         Camera activeEyeCamera;
@@ -379,9 +378,8 @@ namespace Ugevr
             Active && dynamicResolutionGuard?.IsSuppressedInScope == true;
         public long DynamicResolutionScopesApplied =>
             dynamicResolutionGuard?.SuppressionsApplied ?? 0L;
-        public long DynamicResolutionRollbackFailures =>
-            (dynamicResolutionGuard?.RollbackFailures ?? 0L) +
-            hostDynamicResolutionRollbackFailures;
+        public long DynamicResolutionRollbackFailures => dynamicResolutionGuard?.RollbackFailures ?? 0L;
+
         public SrpOverlayStackStereoCoordinator OverlayStackStereoCoordinator => overlayStackStereoCoordinator;
         public bool HasActiveOverlayStackStereo =>
             Active && overlayStackStereoCoordinator?.IsInScope == true;
@@ -658,7 +656,7 @@ namespace Ugevr
             IntPtr rightNativeTexturePtr = default(IntPtr),
             ISrpRightEyeCullConsumer rightEyeCullConsumer = null)
         {
-            if (!Active || camera == null)
+            if (!CanBeginPair(camera))
             {
                 parityResult = default(SrpEyeTargetParityResult);
                 return default(PairLease);
@@ -695,9 +693,8 @@ namespace Ugevr
             bool disableOcclusionCulling,
             ISrpRightEyeCullConsumer rightEyeCullConsumer = null)
         {
-            if (!Active || changingEye || camera == null)
-                return default(PairLease);
-
+            if (!CanBeginPair(camera)) return default;
+            changingPair = true;
             try
             {
                 targets?.ScanSource(camera);
@@ -737,9 +734,13 @@ namespace Ugevr
             catch (Exception ex)
             {
                 TripFault("BeginPair", ex);
-                return default(PairLease);
+                return default;
             }
+            finally { changingPair = false; }
         }
+
+        bool CanBeginPair(Camera camera) =>
+            Active && !changingPair && !changingEye && !pairActive && camera != null;
 
         public EyeLease BeginEye(
             int eyeIndex,
@@ -752,12 +753,11 @@ namespace Ugevr
             bool disableOcclusionCulling,
             ISrpShadowCascadeSink shadowSink = null)
         {
-            if (!Active || !pairActive || eyeLeaseActive || changingEye || camera == null)
+            if (!Active || !pairActive || eyeLeaseActive || changingEye || changingPair || camera == null)
                 return default(EyeLease);
 
             changingEye = true;
             long pair = pairGeneration;
-            var scope = default(SrpStereoPipelineCoordinator.EyeScope);
             try
             {
                 reuse.CheckRenderer(coordinator);
@@ -777,8 +777,13 @@ namespace Ugevr
                         KeepFeature(EyeFeature.DynamicResolution, ref activeDynamicResolutionScope, resolution, current);
                     if (!current) return default;
                 }
-                reuse.BeginEye(coordinator, pair, eyeIndex, camera, frameCount, shadowDistance, cascadeCount,
-                    lightStateHash, shadowsEnabled, disableOcclusionCulling, shadowSink, out scope);
+                var scope = reuse.BeginEye(coordinator, eyeIndex, camera, frameCount, shadowDistance, cascadeCount,
+                    lightStateHash, shadowsEnabled, disableOcclusionCulling, shadowSink, out var lightId);
+                if (!KeepFeature(EyeFeature.Pipeline, ref activePipeline, scope, IsCurrentPair(pair))) return default;
+                // Publish the cleanup before callbacks that can partially bind or revoke the pair.
+                reuseEye = eyeIndex;
+                featureOrder[featureCount++] = EyeFeature.Reuse;
+                reuse.BindEye(coordinator, scope, pair, eyeIndex, camera, frameCount, lightId);
                 if (!IsCurrentPair(pair)) return default;
                 activeEyeCamera = camera;
                 eyeLeaseActive = true;
@@ -794,13 +799,12 @@ namespace Ugevr
                 }
 
                 if (eyeIndex == 0) reuse.SnapshotCullMask(camera);
-                return new EyeLease(this, scope, leaseGen, eyeIndex);
+                return new EyeLease(this, scope.CullDecision.CullToken, leaseGen, eyeIndex);
             }
             catch (Exception ex)
             {
                 CloseEyeLease();
-                try { scope.Dispose(); } catch { }
-                RecordEyeFailure("BeginEye", ex, EyeFeature.ShaderState);
+                RecordEyeFailure("BeginEye", ex, EyeFeature.Pipeline);
                 return default;
             }
             finally { changingEye = false; }
@@ -1180,20 +1184,12 @@ namespace Ugevr
         bool IsCurrentEye(long generation, Camera camera) =>
             IsCurrentEyeLease(generation) && ReferenceEquals(camera, activeEyeCamera);
 
-        void EndEye(long generation, int eyeIndex, ref SrpStereoPipelineCoordinator.EyeScope scope)
+        void EndEye(long generation)
         {
-            // Ignore stale or copied EyeLease structs from earlier eyes/pairs.
             if (!IsCurrentEyeLease(generation)) return;
             changingEye = true;
             CloseEyeLease();
-            try
-            {
-                try { reuse.EndEye(eyeIndex); }
-                catch (Exception ex) { TripFault("EndEyeShadowRestore", ex); }
-                try { scope.Dispose(); }
-                catch (Exception ex) { TripFault("EndEye", ex); }
-                FinishRestores("EndEye", RestoreScopes());
-            }
+            try { FinishRestores("EndEye", RestoreScopes()); }
             finally { changingEye = false; }
         }
 
@@ -1204,9 +1200,10 @@ namespace Ugevr
             EndSession(null, null);
         }
 
-        void CommitLeftEye(long generation, SrpStereoPipelineCoordinator.EyeScope scope)
+        void CommitLeftEye(long generation)
         {
             if (!IsCurrentEyeLease(generation) || !reuse.HooksCurrent) return;
+            var scope = activePipeline;
             bool shadows;
             try
             {
@@ -1223,9 +1220,11 @@ namespace Ugevr
         void EndPair(long generation)
         {
             if (!pairActive || generation != pairGeneration) return;
-            var failures = ReleasePair();
+            changingPair = true;
+            RestoreFailure failures = null;
             try
             {
+                failures = ReleasePair();
                 coordinator.EndStereoFrame();
                 MaybeLogPairCheckpoint();
                 if (telemetryExporter != null && !disposed && !faulted)
@@ -1240,6 +1239,7 @@ namespace Ugevr
                 TripFault("EndPair", failures?.Combine(ex) ?? ex);
                 return;
             }
+            finally { changingPair = false; }
             FinishRestores("EndPair", failures);
         }
 
@@ -1275,7 +1275,6 @@ namespace Ugevr
             try { scope.Dispose(); }
             catch (Exception ex)
             {
-                if (feature == EyeFeature.DynamicResolution) ++hostDynamicResolutionRollbackFailures;
                 RecordEyeFailure("BeginEye" + feature + "ReentrantRestore", ex, feature);
             }
             return false;
@@ -1289,21 +1288,9 @@ namespace Ugevr
                 TripFault(stage, error);
                 return;
             }
-            LastFaultException = CombineFailure(feature, LastFaultException, error);
+            LastFaultException = SrpFeatureLifetime.Combine(feature, LastFaultException, error);
             if (string.IsNullOrEmpty(LastFaultMessage))
                 LastFaultMessage = stage + ": " + error.Message;
-        }
-
-        static Exception CombineFailure(EyeFeature feature, Exception primary, Exception error)
-        {
-            if (primary == null) return error;
-            switch (feature)
-            {
-                case EyeFeature.ShaderState: return new SrpShaderStateRollbackException(primary, error);
-                case EyeFeature.PostFxSafety: return new SrpPostFxSafetyRollbackException(primary, error);
-                case EyeFeature.OverlayStereo: return new SrpOverlayStereoRollbackException(primary, error);
-                default: return new SrpDynamicResolutionRollbackException(primary, error);
-            }
         }
 
         // Only failures allocate. EndPair can still supply a primary error after unwind.
@@ -1314,7 +1301,7 @@ namespace Ugevr
             public RestoreFailure Previous;
             public EyeFeature First => Previous == null ? Feature : Previous.First;
             public Exception Combine(Exception primary) =>
-                CombineFailure(Feature, Previous == null ? primary : Previous.Combine(primary), Error);
+                SrpFeatureLifetime.Combine(Feature, Previous == null ? primary : Previous.Combine(primary), Error);
         }
 
         void FinishRestores(string stage, RestoreFailure failure)
@@ -1342,13 +1329,19 @@ namespace Ugevr
                         case EyeFeature.ShaderState: Release(ref activeShaderStateScope); break;
                         case EyeFeature.PostFxSafety: Release(ref activePostFxSafetyScope); break;
                         case EyeFeature.OverlayStereo: Release(ref activeOverlayStereoScope); break;
+                        case EyeFeature.Reuse: reuse.EndEye(reuseEye); break;
+                        case EyeFeature.Pipeline: Release(ref activePipeline); break;
                         case EyeFeature.DynamicResolution: Release(ref activeDynamicResolutionScope); break;
                     }
                 }
                 catch (Exception ex)
                 {
-                    if (feature == EyeFeature.DynamicResolution) ++hostDynamicResolutionRollbackFailures;
-                    failures = new RestoreFailure { Feature = feature, Error = ex, Previous = failures };
+                    // Pipeline and renderer errors are primary even though the inner
+                    // feature scopes unwind first. Keep their typed rollback errors.
+                    if (feature == EyeFeature.Reuse || feature == EyeFeature.Pipeline)
+                        failures = new RestoreFailure { Feature = feature, Error = failures?.Combine(ex) ?? ex };
+                    else
+                        failures = new RestoreFailure { Feature = feature, Error = ex, Previous = failures };
                     // Dispose callbacks can inspect failures from earlier scopes.
                     if (disposed)
                     {
