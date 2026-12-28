@@ -22,18 +22,24 @@ namespace Ugevr
         internal readonly D3D11NvapiVrsRuntimeHost Host;
         readonly Action<string> warn;
         readonly bool srp;
+        readonly bool extendedBuiltIn;
         CommandBuffer begin, end;
         ID3D11VrsSrpDraws draws;
         Camera camera;
         CameraEvent before, after;
+        bool attachedExtended;
         IntPtr callback;
         int ticket;
         bool disposed;
 
-        internal D3D11VrsCamera(D3D11NvapiVrsRuntimeHost host, bool useSrp, Action<string> warning)
+        internal bool ExtendedBuiltInPasses { get { return extendedBuiltIn; } }
+
+        internal D3D11VrsCamera(D3D11NvapiVrsRuntimeHost host, bool useSrp, Action<string> warning,
+            bool extendedBuiltInPasses = false)
         {
             Host = host;
             srp = useSrp;
+            extendedBuiltIn = !useSrp && extendedBuiltInPasses;
             warn = warning;
         }
 
@@ -88,11 +94,24 @@ namespace Ugevr
                     before = deferred ? CameraEvent.BeforeGBuffer : CameraEvent.BeforeForwardOpaque;
                     after = deferred ? CameraEvent.AfterGBuffer : CameraEvent.AfterForwardOpaque;
                     camera = scene;
-                    // Install restoration first so setup failure cannot leave an unmatched begin.
+                    attachedExtended = extendedBuiltIn;
+                    // Install every restoration point first so setup failure cannot leave an unmatched begin.
                     camera.AddCommandBuffer(after, end);
                     if (deferred) camera.AddCommandBuffer(CameraEvent.AfterLighting, end);
+                    if (attachedExtended)
+                    {
+                        camera.AddCommandBuffer(CameraEvent.AfterImageEffectsOpaque, end);
+                        camera.AddCommandBuffer(CameraEvent.AfterForwardAlpha, end);
+                        camera.AddCommandBuffer(CameraEvent.AfterImageEffects, end);
+                    }
                     camera.AddCommandBuffer(before, begin);
                     if (deferred) camera.AddCommandBuffer(CameraEvent.BeforeLighting, begin);
+                    if (attachedExtended)
+                    {
+                        camera.AddCommandBuffer(CameraEvent.BeforeImageEffectsOpaque, begin);
+                        camera.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, begin);
+                        camera.AddCommandBuffer(CameraEvent.BeforeImageEffects, begin);
+                    }
                 }
                 return new Lease(this);
             }
@@ -113,21 +132,31 @@ namespace Ugevr
                 if (camera)
                 {
                     bool deferred = before == CameraEvent.BeforeGBuffer;
-                    try { camera.RemoveCommandBuffer(before, begin); }
-                    finally
+                    bool extended = attachedExtended;
+                    Exception firstError = null;
+                    try { camera.RemoveCommandBuffer(before, begin); } catch (Exception error) { firstError = error; }
+                    if (deferred) { try { camera.RemoveCommandBuffer(CameraEvent.BeforeLighting, begin); } catch (Exception error) { if (firstError == null) firstError = error; } }
+                    if (extended)
                     {
-                        try { if (deferred) camera.RemoveCommandBuffer(CameraEvent.BeforeLighting, begin); }
-                        finally
-                        {
-                            try { camera.RemoveCommandBuffer(after, end); }
-                            finally { if (deferred) camera.RemoveCommandBuffer(CameraEvent.AfterLighting, end); }
-                        }
+                        try { camera.RemoveCommandBuffer(CameraEvent.BeforeImageEffectsOpaque, begin); } catch (Exception error) { if (firstError == null) firstError = error; }
+                        try { camera.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, begin); } catch (Exception error) { if (firstError == null) firstError = error; }
+                        try { camera.RemoveCommandBuffer(CameraEvent.BeforeImageEffects, begin); } catch (Exception error) { if (firstError == null) firstError = error; }
                     }
+                    try { camera.RemoveCommandBuffer(after, end); } catch (Exception error) { if (firstError == null) firstError = error; }
+                    if (deferred) { try { camera.RemoveCommandBuffer(CameraEvent.AfterLighting, end); } catch (Exception error) { if (firstError == null) firstError = error; } }
+                    if (extended)
+                    {
+                        try { camera.RemoveCommandBuffer(CameraEvent.AfterImageEffectsOpaque, end); } catch (Exception error) { if (firstError == null) firstError = error; }
+                        try { camera.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, end); } catch (Exception error) { if (firstError == null) firstError = error; }
+                        try { camera.RemoveCommandBuffer(CameraEvent.AfterImageEffects, end); } catch (Exception error) { if (firstError == null) firstError = error; }
+                    }
+                    if (firstError != null) throw firstError;
                 }
             }
             finally
             {
                 camera = null;
+                attachedExtended = false;
                 // Backup restore for skipped camera stages or a throwing render.
                 GL.IssuePluginEvent(callback, ticket + 2);
                 ticket = 0;

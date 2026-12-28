@@ -19,6 +19,8 @@ public partial class Injector
         {
             foveatedRendering = Config.Bind("Rendering", "FoveatedRendering", FoveatedRenderingPreset.Off,
                 FoveatedRenderingConfig.Description).Value;
+            foveatedAlphaAndPostFx = Config.Bind("Rendering", "FoveatedAlphaAndPostFx", false,
+                FoveatedRenderingConfig.ExtendedPassesDescription).Value;
             eyeTracked = Config.Bind("FoveatedRendering", "EyeTracked", true,
                 "Use OpenXR eye gaze when foveated rendering is enabled. Falls back to centered fixed shading. Restart required.").Value;
             gazeDirtyThreshold = Config.Bind("FoveatedRendering", "DirtyThreshold", FoveatedRenderingConfig.DefaultDirtyThreshold,
