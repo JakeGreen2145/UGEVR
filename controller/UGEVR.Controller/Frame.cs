@@ -145,10 +145,9 @@ internal static partial class Program
         string directory = Path.Join(workspace, "sessions", session["run_id"]);
         string compat = Path.Join(workspace, "compatdata");
         ProfileStore.CheckPath(directory);
-        ProfileStore.CheckPath(compat);
-        var start = ProtonStart(o, exe, appId, compat, directory, session);
         using var lease = new FileStream(Path.Join(workspace, "frame.lock"), FileMode.OpenOrCreate,
             FileAccess.ReadWrite, FileShare.None);
+        var start = ProtonStart(o, exe, appId, compat, directory, session);
         Directory.CreateDirectory(directory);
         Directory.CreateDirectory(compat);
         Console.WriteLine($"Frame session {directory}");

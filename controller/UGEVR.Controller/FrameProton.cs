@@ -49,6 +49,13 @@ internal static partial class Program
     internal static ProcessStartInfo ProtonStart(Options o, string exe, string appId, string compat,
         string directory, Dictionary<string, string> session)
     {
+        // Proton owns pfx beneath STEAM_COMPAT_DATA_PATH. Check that root and
+        // its ancestors, leaving Wine's drive mappings inside the prefix alone.
+        string prefix = Path.Join(compat, "pfx");
+        ProfileStore.CheckPath(prefix);
+        if (File.Exists(prefix))
+            throw new IOException("Expected a directory for the Proton prefix.");
+
         string steam = o.Has("steam-root") ? Path.GetFullPath(o.Required("steam-root"))
             : Environment.GetEnvironmentVariable("STEAM_COMPAT_CLIENT_INSTALL_PATH")
                 ?? Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local/share/Steam");

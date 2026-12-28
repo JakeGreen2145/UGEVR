@@ -100,6 +100,34 @@ try
     Require(start.Environment["UGEVR_FRAME_STANDALONE"] == "1" &&
         start.Environment["UGEVR_RENDER_SCALE"] == "0.5" && !start.Environment.ContainsKey("UGEVR_GAME_PRESET"),
         "apply render scale without implicit input");
+    session["requested_suppress_redundant_desktop_render"] = "false";
+    Require(Build().Environment["UGEVR_SUPPRESS_REDUNDANT_DESKTOP_RENDER"] == "false",
+        "forward explicit desktop render settings");
+    session.Remove("requested_suppress_redundant_desktop_render");
+    if (OperatingSystem.IsLinux())
+    {
+        string compat = Directory.CreateDirectory(Path.Join(root, "compatdata")).FullName;
+        string prefix = Path.Join(compat, "pfx");
+        var external = Directory.CreateTempSubdirectory("Other game ");
+        try
+        {
+            Directory.CreateSymbolicLink(prefix, external.FullName);
+            Refuses(() => Build(), "reject a Proton prefix linked outside the workspace");
+            File.Delete(prefix);
+            Directory.CreateSymbolicLink(prefix, Path.Join(external.FullName, "missing"));
+            Refuses(() => Build(), "reject a dangling prefix link");
+            File.Delete(prefix);
+            File.WriteAllText(prefix, "");
+            Refuses(() => Build(), "reject a regular file at the prefix root");
+            File.Delete(prefix);
+
+            Directory.CreateDirectory(Path.Join(prefix, "dosdevices"));
+            Directory.CreateSymbolicLink(Path.Join(prefix, "dosdevices", "z:"), external.FullName);
+            Require(Build().Environment["STEAM_COMPAT_DATA_PATH"] == compat,
+                "allow Wine drive links inside a real prefix");
+        }
+        finally { external.Delete(); }
+    }
     Directory.CreateDirectory(Path.Join(common, "Proton Other"));
     File.Copy(Path.Join(proton, "proton"), Path.Join(common, "Proton Other/proton"));
     Refuses(() => Build(), "refuse ambiguous Proton versions");
