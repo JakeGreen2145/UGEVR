@@ -2,7 +2,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Reflection;
 using System.Reflection.Emit;
 using System.Text;
 
@@ -54,23 +53,8 @@ namespace Ugevr
             int maxComponents = DefaultMaxComponents)
         {
             Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = ParseEnvOverride(env(EnvEnablePostFxGuard), configEnabled);
+            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnablePostFxGuard), configEnabled);
             return new SrpPostFxSafetyGuardConfig(enabled, mask, maxComponents);
-        }
-
-        static bool ParseEnvOverride(string raw, bool fallback)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            string trimmed = raw.Trim();
-            if (trimmed == "1" ||
-                string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (trimmed == "0" ||
-                string.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(trimmed, "no", StringComparison.OrdinalIgnoreCase))
-                return false;
-            return fallback;
         }
     }
 
@@ -342,7 +326,7 @@ namespace Ugevr
                     object comp = arraySource != null
                         ? arraySource[i]
                         : (objListSource != null ? objListSource[i] : listSource[i]);
-                    if (IsNullOrDestroyed(comp))
+                    if (SrpGuardBindings.IsNullOrDestroyed(comp))
                     {
                         ++destroyedSkipped;
                         continue;
@@ -462,7 +446,7 @@ namespace Ugevr
                 if (!entry.Mutated)
                     continue;
 
-                if (IsNullOrDestroyed(entry.Component))
+                if (SrpGuardBindings.IsNullOrDestroyed(entry.Component))
                 {
                     ++destroyedSkipped;
                     continue;
@@ -536,7 +520,7 @@ namespace Ugevr
             Action<object, bool> setter = null;
 
             if (category != SrpPostFxSafetyMask.None && !componentType.IsValueType)
-                BindBoolMember(componentType, "active", out getter, out setter);
+                SrpGuardBindings.BindBoolMember(componentType, "active", out getter, out setter);
 
             return new ComponentTypeBinding
             {
@@ -571,94 +555,6 @@ namespace Ugevr
         static bool ContainsOrdinalIgnoreCase(string haystack, string needle)
         {
             return haystack.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0;
-        }
-
-        static bool IsNullOrDestroyed(object obj)
-        {
-            if (obj == null) return true;
-            var uo = obj as UnityEngine.Object;
-            return !ReferenceEquals(uo, null) && uo == null;
-        }
-
-        static void BindBoolMember(
-            Type type,
-            string memberName,
-            out Func<object, bool> getter,
-            out Action<object, bool> setter)
-        {
-            getter = null;
-            setter = null;
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-
-            var prop = type.GetProperty(memberName, flags);
-            if (prop != null && prop.PropertyType == typeof(bool) && prop.CanRead && prop.CanWrite)
-            {
-                var gm = prop.GetGetMethod(false);
-                var sm = prop.GetSetMethod(false);
-                if (gm != null && !gm.IsStatic && sm != null && !sm.IsStatic)
-                {
-                    getter = SrpReflection.BindGetter<bool>(prop.DeclaringType, prop);
-                    setter = CompileBoolPropertySetter(prop.DeclaringType, sm);
-                    return;
-                }
-            }
-
-            var field = type.GetField(memberName, flags);
-            if (field != null && field.FieldType == typeof(bool))
-            {
-                getter = CompileBoolFieldGetter(field);
-                setter = CompileBoolFieldSetter(field);
-            }
-        }
-
-        static Action<object, bool> CompileBoolPropertySetter(Type declaringType, MethodInfo setMethod)
-        {
-            var dm = new DynamicMethod(
-                "Ugevr_PostFxSafety_SetProp_" + declaringType.Name,
-                typeof(void),
-                new[] { typeof(object), typeof(bool) },
-                declaringType,
-                true);
-            var il = dm.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Castclass, declaringType);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(setMethod.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, setMethod);
-            il.Emit(OpCodes.Ret);
-            return (Action<object, bool>)dm.CreateDelegate(typeof(Action<object, bool>));
-        }
-
-        static Func<object, bool> CompileBoolFieldGetter(FieldInfo field)
-        {
-            var dm = new DynamicMethod(
-                "Ugevr_PostFxSafety_GetFld_" + field.DeclaringType.Name,
-                typeof(bool),
-                new[] { typeof(object) },
-                field.DeclaringType,
-                true);
-            var il = dm.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Castclass, field.DeclaringType);
-            il.Emit(OpCodes.Ldfld, field);
-            il.Emit(OpCodes.Ret);
-            return (Func<object, bool>)dm.CreateDelegate(typeof(Func<object, bool>));
-        }
-
-        static Action<object, bool> CompileBoolFieldSetter(FieldInfo field)
-        {
-            var dm = new DynamicMethod(
-                "Ugevr_PostFxSafety_SetFld_" + field.DeclaringType.Name,
-                typeof(void),
-                new[] { typeof(object), typeof(bool) },
-                field.DeclaringType,
-                true);
-            var il = dm.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Castclass, field.DeclaringType);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Stfld, field);
-            il.Emit(OpCodes.Ret);
-            return (Action<object, bool>)dm.CreateDelegate(typeof(Action<object, bool>));
         }
     }
 }

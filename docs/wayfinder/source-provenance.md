@@ -22,5 +22,5 @@ A public [RenderDoc SDK mirror](https://github.com/elliotttate/UESDK-RenderDoc) 
 - Source-confirmed means the public implementation contains the described control and behavior path. Conditional paths and SDK calls still need the stated caveats.
 - Documented means official documentation describes the behavior. It is weaker evidence when no corresponding implementation path was inspected.
 - Runtime-validated requires an observed run with recorded game, build, headset/runtime, scene, and acceptance check. No UEVR runtime validation was performed in this audit.
-- UGEVR's existing runs establish simulated HMD tracking and eye submission in two title scenes. They establish neither physical comfort nor full gameplay compatibility.
+- Verify tracking, eye submission, comfort and gameplay separately on the target device and game build.
 - Unity-equivalent targets and subsystem contracts are accepted in [UGEVR: full Unity VR injector capability target with staged delivery](https://github.com/JakeGreen2145/UGEVR/issues/24). Mechanism probes and runtime acceptance remain implementation work; accepted architecture does not establish compatibility.

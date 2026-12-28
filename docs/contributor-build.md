@@ -23,7 +23,7 @@ needed.
   packaging.
 - Save the [official BepInEx Windows x64 5.4.23.5 archive](https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.5/BepInEx_win_x64_5.4.23.5.zip)
   unchanged. The script checks the same SHA-256 as the development package.
-  OpenVR inputs come from the Git snapshot.
+  Run `.\scripts\Restore-VrSdk.ps1 -Fetch` once to download the pinned OpenVR and OpenXR files. The offline build verifies their hashes against the committed manifest.
 - From the repo root, prime the NuGet cache once with the pinned SDK while
   connected. This restores the pose SDK without compiling the injector.
 
@@ -145,4 +145,4 @@ that the controller DLL copied beside the frontend matches the contributor
 controller byte for byte. The exporter puts the frontend DLL and .NET runtime
 metadata in the public set and its managed PDB in the matching private set.
 Use dotnet UGEVR.Frontend.dll preferences show from an extracted
-[release candidate](release-candidate.md) with the installed .NET 10 runtime.
+[development distribution](development-distribution.md) with the installed .NET 10 runtime.

@@ -50,23 +50,8 @@ namespace Ugevr
             Func<string, string> getEnv = null)
         {
             Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = ParseEnvOverride(env(EnvEnableShaderStateGuard), configEnabled);
+            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableShaderStateGuard), configEnabled);
             return new SrpShaderStateGuardConfig(enabled, maxEntries);
-        }
-
-        static bool ParseEnvOverride(string raw, bool fallback)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            string trimmed = raw.Trim();
-            if (trimmed == "1" ||
-                string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (trimmed == "0" ||
-                string.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(trimmed, "no", StringComparison.OrdinalIgnoreCase))
-                return false;
-            return fallback;
         }
     }
 

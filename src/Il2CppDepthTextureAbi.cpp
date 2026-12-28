@@ -4,8 +4,8 @@
 #include "Il2CppDepthTextureAbi.h"
 
 #include "Il2CppDepthTextureDiscovery.h"
+#include "Il2CppAbiSupport.h"
 
-#include <atomic>
 #include <cstring>
 #include <new>
 
@@ -25,84 +25,14 @@ struct AbiDepthState {
 // No DllMain, no global C++ constructors/destructors, no global hooks.
 // If the DLL is unloaded off-thread without Shutdown(), g_state is intentionally not
 // deleted so il2cpp_gchandle_free is never called on a non-owner thread.
-SRWLOCK g_stateLock = SRWLOCK_INIT;
-std::atomic<uint32_t> g_lockHolderTid{0u};
-static_assert(std::atomic<uint32_t>::is_always_lock_free, "g_lockHolderTid must be lock-free");
+AbiStateLock g_stateLock{};
 AbiDepthState* g_state = nullptr;
 
-class SrwExclusiveGuard final {
-public:
-    explicit SrwExclusiveGuard(SRWLOCK& lock) noexcept
-        : lock_(lock), tid_(GetCurrentThreadId()) {
-        if (g_lockHolderTid.load(std::memory_order_relaxed) == tid_) {
-            reentrant_ = true;
-            return;
-        }
-        AcquireSRWLockExclusive(&lock_);
-        g_lockHolderTid.store(tid_, std::memory_order_relaxed);
-        acquired_ = true;
-    }
-    ~SrwExclusiveGuard() noexcept {
-        if (acquired_) {
-            g_lockHolderTid.store(0u, std::memory_order_relaxed);
-            ReleaseSRWLockExclusive(&lock_);
-        }
-    }
-    bool IsReentrant() const noexcept { return reentrant_; }
-    uint32_t CallerThreadId() const noexcept { return tid_; }
-    SrwExclusiveGuard(const SrwExclusiveGuard&) = delete;
-    SrwExclusiveGuard& operator=(const SrwExclusiveGuard&) = delete;
-
-private:
-    SRWLOCK& lock_;
-    uint32_t tid_ = 0u;
-    bool acquired_ = false;
-    bool reentrant_ = false;
+constexpr AbiChecks<UgevrIl2CppDepthStatus> abi{
+    UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION, UgevrIl2CppDepth_Ok,
+    UgevrIl2CppDepth_InvalidArgument, UgevrIl2CppDepth_AbiVersionMismatch, UgevrIl2CppDepth_StructSizeMismatch,
+    UgevrIl2CppDepth_Busy, UgevrIl2CppDepth_NotInitialized, UgevrIl2CppDepth_WrongThread
 };
-
-class SrwSharedGuard final {
-public:
-    explicit SrwSharedGuard(SRWLOCK& lock) noexcept
-        : lock_(lock), tid_(GetCurrentThreadId()) {
-        if (g_lockHolderTid.load(std::memory_order_relaxed) == tid_) {
-            reentrant_ = true;
-            return;
-        }
-        AcquireSRWLockShared(&lock_);
-        acquired_ = true;
-    }
-    ~SrwSharedGuard() noexcept {
-        if (acquired_) {
-            ReleaseSRWLockShared(&lock_);
-        }
-    }
-    bool IsReentrant() const noexcept { return reentrant_; }
-    SrwSharedGuard(const SrwSharedGuard&) = delete;
-    SrwSharedGuard& operator=(const SrwSharedGuard&) = delete;
-
-private:
-    SRWLOCK& lock_;
-    uint32_t tid_ = 0u;
-    bool acquired_ = false;
-    bool reentrant_ = false;
-};
-
-template <typename T>
-UgevrIl2CppDepthStatus ValidateHeader(const T* ptr) noexcept {
-    if (!ptr) return UgevrIl2CppDepth_InvalidArgument;
-    if (ptr->abiVersion != UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION) return UgevrIl2CppDepth_AbiVersionMismatch;
-    if (ptr->structSize != sizeof(T)) return UgevrIl2CppDepth_StructSizeMismatch;
-    return UgevrIl2CppDepth_Ok;
-}
-
-template <typename T>
-void ClearOutputKeepingHeader(T* ptr) noexcept {
-    const uint32_t sz = ptr->structSize;
-    const uint32_t ver = ptr->abiVersion;
-    std::memset(ptr, 0, sizeof(T));
-    ptr->structSize = sz;
-    ptr->abiVersion = ver;
-}
 
 UgevrIl2CppDepthStatus MapDepthStatus(Il2CppDepthStatus st) noexcept {
     switch (st) {
@@ -142,7 +72,7 @@ UGEVR_IL2CPP_DEPTH_API uint32_t __cdecl UgevrIl2CppDepth_GetAbiVersion() noexcep
 UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_Initialize(
     const UgevrIl2CppDepthInitParams* params) noexcept {
     try {
-        const UgevrIl2CppDepthStatus hdrSt = ValidateHeader(params);
+        const UgevrIl2CppDepthStatus hdrSt = abi.ValidateHeader(params);
         if (hdrSt != UgevrIl2CppDepth_Ok) return hdrSt;
         if (!params->gameAssemblyModule) return UgevrIl2CppDepth_InvalidArgument;
         if (params->abiOverride > static_cast<uint32_t>(Il2CppDepthAbiMode::Marshalled6000)) {
@@ -213,7 +143,7 @@ UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_Shutdown() noexcept {
 UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_ReadDiagnostics(
     UgevrIl2CppDepthDiagnosticsC* outDiagnostics) noexcept {
     try {
-        const UgevrIl2CppDepthStatus hdrSt = ValidateHeader(outDiagnostics);
+        const UgevrIl2CppDepthStatus hdrSt = abi.ValidateHeader(outDiagnostics);
         if (hdrSt != UgevrIl2CppDepth_Ok) return hdrSt;
         ClearOutputKeepingHeader(outDiagnostics);
 
@@ -262,9 +192,7 @@ UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_ReadDepthTextureMode(
         if (!cameraObject) return UgevrIl2CppDepth_InvalidArgument;
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppDepth_Busy;
-        if (!g_state) return UgevrIl2CppDepth_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppDepth_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppDepth_Ok) return status;
 
         const Il2CppDepthStatus st =
             g_state->depth.ReadDepthTextureMode(static_cast<Il2CppObject*>(cameraObject), outModeFlags);
@@ -285,9 +213,7 @@ UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_ConfigureDepthTextureMod
         }
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppDepth_Busy;
-        if (!g_state) return UgevrIl2CppDepth_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppDepth_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppDepth_Ok) return status;
         if (g_state->shuttingDown) return UgevrIl2CppDepth_ShuttingDown;
 
         const Il2CppDepthStatus st = g_state->depth.ConfigureDepthTextureMode(
@@ -306,9 +232,7 @@ UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_RestoreCamera(
         if (!cameraObject) return UgevrIl2CppDepth_InvalidArgument;
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppDepth_Busy;
-        if (!g_state) return UgevrIl2CppDepth_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppDepth_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppDepth_Ok) return status;
 
         const Il2CppDepthStatus st =
             g_state->depth.RestoreCamera(static_cast<Il2CppObject*>(cameraObject));
@@ -322,15 +246,13 @@ UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_RestoreAll(
     UgevrIl2CppDepthRestoreSummaryC* outSummary) noexcept {
     try {
         if (outSummary != nullptr) {
-            const UgevrIl2CppDepthStatus hdrSt = ValidateHeader(outSummary);
+            const UgevrIl2CppDepthStatus hdrSt = abi.ValidateHeader(outSummary);
             if (hdrSt != UgevrIl2CppDepth_Ok) return hdrSt;
             ClearOutputKeepingHeader(outSummary);
         }
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppDepth_Busy;
-        if (!g_state) return UgevrIl2CppDepth_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppDepth_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppDepth_Ok) return status;
 
         Il2CppDepthRestoreSummary summary{};
         const Il2CppDepthStatus st = g_state->depth.RestoreAll(&summary);
@@ -349,7 +271,7 @@ UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_RestoreAll(
 UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_QueryGlobalTextures(
     UgevrIl2CppDepthGlobalSnapshotC* outSnapshot) noexcept {
     try {
-        const UgevrIl2CppDepthStatus hdrSt = ValidateHeader(outSnapshot);
+        const UgevrIl2CppDepthStatus hdrSt = abi.ValidateHeader(outSnapshot);
         if (hdrSt != UgevrIl2CppDepth_Ok) return hdrSt;
 
         auto fail = [outSnapshot](UgevrIl2CppDepthStatus status) noexcept -> int32_t {
@@ -358,9 +280,7 @@ UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_QueryGlobalTextures(
         };
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return fail(UgevrIl2CppDepth_Busy);
-        if (!g_state) return fail(UgevrIl2CppDepth_NotInitialized);
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return fail(UgevrIl2CppDepth_WrongThread);
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppDepth_Ok) return fail(status);
         if (g_state->shuttingDown) return fail(UgevrIl2CppDepth_ShuttingDown);
 
         Il2CppGlobalDepthMotionSnapshot snap;

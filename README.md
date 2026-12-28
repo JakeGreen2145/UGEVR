@@ -19,9 +19,9 @@ UGEVR adds stereo rendering and head tracking to Windows Unity games that shippe
 ## What works today
 
 - **Gameplay.** Firewatch and Outer Wilds reached gameplay with simulated headsets on specific builds. The [game input adapters](docs/gameplay-input.md) exercised movement, turning and selected interactions. Camera selection, menus and controls vary by game.
-- **Rendering.** Controlled Unity players exercised 24 combinations of Mono and IL2CPP, Built-in, URP and HDRP, Direct3D 11 and 12, and OpenVR and OpenXR. Each result covers a particular test player and configuration. See [what the matrix measures](docs/compatibility-matrix.md).
-- **Experimental game integrations.** The [Ori](diagnostics/OriLoaderProbe/README.md) and [PowerWash Simulator](diagnostics/PowerWashLoaderProbe/README.md) probes each submitted 30 accepted stereo pairs. Both still have shutdown issues.
-- **Modding.** Camera snapshots are scoped to a selected hierarchy. The [Lua pose example](diagnostics/UnityLuaPose/Validation.md) and [tracked attachment test](diagnostics/UnityAttachment/README.md) used controlled players and synthetic poses. Integration with retail games is ongoing.
+- **Rendering.** Controlled Unity players exercised 24 combinations of Mono and IL2CPP, Built-in, URP and HDRP, Direct3D 11 and 12, and OpenVR and OpenXR. Each result covers a particular test player and configuration.
+- **Experimental game integrations.** The Ori and PowerWash Simulator probes each submitted 30 accepted stereo pairs. Both still have shutdown issues.
+- **Modding.** Camera snapshots are scoped to a selected hierarchy. The [Lua pose example](sdk/examples/lua-hand/README.md) and [tracked attachments](docs/visual-attachment.md) used controlled players and synthetic poses. Integration with retail games is ongoing.
 
 Physical headset gameplay, comfort and sustained 90 FPS remain unverified. A simulator accepting an eye pair does not establish that a headset displayed it. [Known limitations and test conditions](docs/software-status.md) include focus loss, body clipping and shutdown failures.
 
@@ -39,7 +39,7 @@ The [inspector](docs/installed-player-inspection.md) reads files without startin
 
 ## Run a development session
 
-Use a clean test copy of a game you own. **A copied game can still write to your personal saves.** Keep personal saves separate and use the [disposable save workflow](docs/simulator-feedback.md#named-headset-gameplay) for automated gameplay.
+Use a clean test copy of a game you own. **A copied game can still write to your personal saves.** Back up personal saves and use a separate save profile for testing.
 
 1. [Build a development package](docs/development-distribution.md#build-once-and-package) with PowerShell 7, the .NET 10 SDK, MSVC x64 tools, a Windows SDK and a compatible game's managed Unity assemblies. The repository does not distribute game files.
 2. Configure SteamVR and start the game from the [desktop library](docs/console-frontend.md#windows-desktop-library) in the extracted package, the [console launch prompt](docs/console-frontend.md#launch-a-selected-player) or the [packaged controller](docs/development-distribution.md#extracted-session-operation). Choose a fresh session directory outside the game. [Per-launch deployment](docs/session-deployment.md) records which files it owns and restores unchanged files after exit.
@@ -47,7 +47,7 @@ Use a clean test copy of a game you own. **A copied game can still write to your
 
 Where the game exposes Unity's legacy keyboard input, **F8** toggles VR rendering and **F9** requests recentering.
 
-For longer-lived setups, the [installation manager](docs/persistent-installation.md) supports updates, rollback and removal. [Profiles](docs/profiles.md) store game settings. [Profile packages](docs/profile-packages.md) let you review build-specific settings before import and preserve personal calibration. You can [select resolution scale from a complete flat UEVR config](docs/uevr-profile-conversion.md) into a settings package. [Support bundles](docs/support-bundle.md) let you preview diagnostic summaries before exporting a local ZIP.
+For longer-lived setups, the [installation manager](docs/persistent-installation.md) supports updates, rollback and removal. [Profiles](docs/profiles.md) store game settings. [Profile packages](docs/profile-packages.md) let you review build-specific settings before import and preserve personal calibration. You can [select resolution scale from a complete flat UEVR config](docs/uevr-profile-conversion.md) into a settings package. Follow the [reporting guide](CONTRIBUTING.md#report-a-compatibility-problem) when sharing results.
 
 ## Development and validation
 

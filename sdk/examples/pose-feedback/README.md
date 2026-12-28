@@ -1,6 +1,6 @@
 # Pose-triggered software feedback
 
-A cooperating [local player](../../../docs/openxr-local-player.md) may
+A cooperating [local player](../../local/README.md) may
 give one trusted extension permission to request software pulses for one
 hand. The [managed adapter](../../local/PoseFeedback.cs) occupies the
 existing v1 pose client slot and the recorder’s software host slot. This

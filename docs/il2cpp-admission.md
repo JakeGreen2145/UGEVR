@@ -223,7 +223,7 @@ restored the previous active texture.
 ## Check camera pose reads
 
 Use `camera_read` in `--capabilities` or on each side of `--compare-reports`
-to check four signatures used by the [hosted camera sample](../adapters/Il2CppHosted/Plugin.cs).
+to check the four camera pose signatures.
 The view separates wrapper invocation markers from generated evidence for
 `Camera.main`, Unity object equality, transform position and transform rotation.
 Equality expects a managed body. The other three expect engine dispatch.
@@ -519,9 +519,7 @@ cap, disjoint byte ranges, table row limits and 512-byte string limit
 bound the inspection. The reader checks the tables it uses and omits
 unrelated names. It does not validate the entire metadata file.
 
-The [21 inspection rows](il2cpp-disco-admission.md) have three different
-declaration questions. The same distinctions would apply to a separately
-verified 2020 layout if matching metadata became available.
+The inspector separates the 21 rows into three kinds of declarations.
 
 | Rows | What metadata can establish |
 | --- | --- |
@@ -534,14 +532,6 @@ candidates remain ambiguous. A missing owner or method is an observation
 about this inventory. It cannot establish stripping, wrapper availability,
 method bodies, native callability or execution. The generic launch refusal
 is unchanged.
-
-On the [retained cooperative camera build](../diagnostics/UnityIl2Cpp/README.md#controlled-aot-evidence),
-the metadata SHA-256 was
-`9e0702e69d34b68d9257b20445a222971704dbcebe5fde12c0c6e342fac7e2f2`.
-Rows 1–4 matched public declarations and rows 7, 16 and 17 matched private
-declarations. The reader observed the field name for rows 8–9. Seven
-method candidates and five owners were unobserved across the other twelve
-rows. These counts describe this fixture alone.
 
 ### Camera pre-render callback
 
@@ -626,9 +616,7 @@ The new rows share the existing bounded metadata pass. The five-argument excepti
 
 ## Retained examples
 
-See the [four installed player inventories](il2cpp-candidate-inventory.md) for the limits of evidence from builds shipped without generated interop wrappers.
-
-The [camera report](../diagnostics/Il2CppAdmission/camera.json) and [graphics report](../diagnostics/Il2CppAdmission/graphics.json) are the original `engine_adapter.il2_cpp` objects from the retained hosted camera and d967fdd graphics copies. They predate the grouped checks. The inspector never reads these snapshots. Both have metadata version 24 and matching loader pins.
+The [camera report](../tests/fixtures/Il2CppAdmission/camera.json) and [graphics report](../tests/fixtures/Il2CppAdmission/graphics.json) are example `engine_adapter.il2_cpp` objects from before the grouped checks. Both have metadata version 24 and matching loader pins.
 
 | Observation | Camera | Graphics |
 | --- | --- | --- |
@@ -638,6 +626,6 @@ The [camera report](../diagnostics/Il2CppAdmission/camera.json) and [graphics re
 | Buffer constructor and Dispose(bool) | Missing constructor and throwing disposal | Engine dispatch and disposal body |
 | IssuePluginEventAndData and ExecuteCommandBuffer | Declarations, no matching C++ bodies | Both linked engine dispatches |
 
-Run `python -B tests/test_il2cpp_admission.py` after the Release build for synthetic offline controls. The cooperative fixture's existing `check_aot_faults.py` exercises the same scheduler definition and dispatch reader.
+Run `python -B tests/test_il2cpp_admission.py` after the Release build for synthetic offline controls.
 
 Run `dotnet run --project tests/HostedCapabilities -c Release` on Windows for data-only CLI tests. Append `-- CAMERA_EXE GRAPHICS_EXE` with the two retained hosted paths to compare their wrapper reports. The camera copy has unavailable scheduler and scene groups. Both groups have the required markers on the graphics copy. The graphics copy's maximum texture size query and single-argument destroy wrapper have other IL, leaving texture and object lifetime evidence unverified even on this previously exercised build.

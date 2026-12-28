@@ -14,6 +14,7 @@ param(
 $ErrorActionPreference='Stop'
 if ($IncludeOpenXRActions -and !$IncludeOpenXRHost) { throw 'Actions require IncludeOpenXRHost.' }
 $repo=Split-Path $PSScriptRoot -Parent
+& "$PSScriptRoot/Restore-VrSdk.ps1"
 $package=[IO.Path]::GetFullPath($Destination).TrimEnd([IO.Path]::DirectorySeparatorChar)
 $archive=$package+'.zip'
 if(Test-Path -LiteralPath $package) { throw 'Destination exists. Choose a fresh directory; packaging never overwrites or deletes a distribution.' }
@@ -31,7 +32,7 @@ if($LASTEXITCODE -ne 0) { throw 'Cannot record source revision.' }
 if(-not $Version) { $Version='0.1.0-dev.'+$revision.Substring(0,12) }
 if($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$') { throw 'Version must be a simple package version.' }
 $dirty=[bool](& git -C $repo status --porcelain --untracked-files=normal)
-$sourceFiles=@('sdk/host/PosePublisher.cpp','sdk/host/PosePublisher.h','sdk/include/ugevr/pose.h','src/*.cs','src/*.cpp','src/*.h','src/*.csproj','controller/UGEVR.Controller/*.cs','controller/UGEVR.Controller/*.csproj','frontend/UGEVR.Frontend/*.cs','frontend/UGEVR.Frontend/*.csproj','scripts/templates/BepInEx-5.4.23.5.cfg','scripts/Build-Prototype.ps1','scripts/Resolve-BuildTools.ps1','scripts/Deploy-Session.ps1','scripts/Deployment-Receipt.ps1','scripts/Manage-Installation.ps1','scripts/UGEVR.ps1','scripts/Package-DevelopmentDistribution.ps1','vendor/openvr.h','vendor/openvr_api.cs','vendor/openvr_api.lib','vendor/openvr_api.dll')
+$sourceFiles=@('sdk/host/PosePublisher.cpp','sdk/host/PosePublisher.h','sdk/include/ugevr/pose.h','src/*.cs','src/*.cpp','src/*.h','src/*.csproj','controller/UGEVR.Controller/*.cs','controller/UGEVR.Controller/*.csproj','frontend/UGEVR.Frontend/*.cs','frontend/UGEVR.Frontend/*.csproj','scripts/templates/BepInEx-5.4.23.5.cfg','scripts/Build-Prototype.ps1','scripts/Restore-VrSdk.ps1','vendor/vr-sdk.json','scripts/Resolve-BuildTools.ps1','scripts/Deploy-Session.ps1','scripts/Deployment-Receipt.ps1','scripts/Manage-Installation.ps1','scripts/UGEVR.ps1','scripts/Package-DevelopmentDistribution.ps1','vendor/openvr.h','vendor/openvr_api.cs','vendor/openvr_api.lib','vendor/openvr_api.dll')
 if ($IncludeOpenXRHost) { $sourceFiles += @('scripts/Build-OpenXRD3D11Host.ps1','vendor/openxr/*.h','vendor/openxr/LICENSE') }
 $sourceEntries=@($sourceFiles | ForEach-Object { Get-ChildItem -Path (Join-Path $repo $_) -File } | Sort-Object FullName -Unique | ForEach-Object {
     [pscustomobject]@{ Path=[IO.Path]::GetRelativePath($repo,$_.FullName).Replace('\','/'); Hash=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -88,7 +89,7 @@ foreach($name in 'UGEVR.Frontend.exe','UGEVR.Frontend.dll','UGEVR.Frontend.deps.
 }
 Copy-Item -LiteralPath (Join-Path $repo 'scripts/Deploy-Session.ps1'),(Join-Path $repo 'scripts/Deployment-Receipt.ps1'),(Join-Path $repo 'scripts/Manage-Installation.ps1'),(Join-Path $repo 'scripts/UGEVR.ps1') -Destination (Join-Path $package 'scripts')
 Copy-Item -LiteralPath (Join-Path $repo 'docs/examples') -Destination (Join-Path $package 'docs') -Recurse
-foreach($name in @('simulated-openvr-regression.md','camera-local-restoration-experiment.md','development-distribution.md','injector-session-protocol.md','native-frame-contract.md','session-deployment.md','persistent-installation.md','console-frontend.md','session-controller.md','gameplay-input.md','profiles.md','profile-packages.md','installed-player-inspection.md','guarded-camera-failure-evidence.md')) {
+foreach($name in @('development-distribution.md','injector-session-protocol.md','native-frame-contract.md','session-deployment.md','persistent-installation.md','console-frontend.md','session-controller.md','gameplay-input.md','profiles.md','profile-packages.md','installed-player-inspection.md')) {
     $source=Join-Path $repo ('docs/'+$name)
     if(Test-Path -LiteralPath $source) { Copy-Item -LiteralPath $source -Destination (Join-Path $package 'docs') }
 }

@@ -15,8 +15,8 @@ public partial class Injector
         if (!(overlayOpacity>=0 && overlayOpacity<=1))
             throw new ArgumentOutOfRangeException("OverlayOpacity","Use a finite value from 0 to 1.");
         if (follow==OverlayPanelFollow.HeadFollow && overlayOpacity==1) return;
-        if (!captureOverlayCanvases || universal!=null || highDefinition!=null || !ViewmodelPass.BuiltIn ||
-            depthSlice || copyPanelOnly || panelClipping!=UiPanelClipping.None)
+        if (!overlaySettings.CaptureOverlayCanvases || universal!=null || highDefinition!=null || !ViewmodelPass.BuiltIn ||
+            overlaySettings.DepthSlice || overlaySettings.CopyPanelOnly || overlaySettings.PanelClipping!=UiPanelClipping.None)
             throw new InvalidOperationException("Overlay placement and opacity overrides need regular Built-in overlay capture without slicing, crop, or panel clipping.");
         overlayPlacement=new OverlayPanelPlacement(follow);
     }

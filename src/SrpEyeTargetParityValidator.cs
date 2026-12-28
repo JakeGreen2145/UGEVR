@@ -1,7 +1,5 @@
 using System;
 using System.Globalization;
-using System.Reflection;
-using System.Reflection.Emit;
 using System.Text;
 using UnityEngine;
 
@@ -133,11 +131,6 @@ namespace Ugevr
     // mismatches, and source-camera HDR/MSAA incompatibilities before stereo rendering.
     public sealed class SrpEyeTargetParityValidator
     {
-        static readonly Func<RenderTexture, int> GetAntiAliasing = BindOptionalIntGetter("antiAliasing", 1);
-        static readonly Func<RenderTexture, int> GetDepthBits = BindOptionalIntGetter("depth", 24);
-        static readonly int[] HdrFormatCodes = BuildHdrFormatCodes();
-        static readonly ulong HdrFormatMask = BuildHdrFormatMask(HdrFormatCodes);
-        static readonly bool HasHighHdrFormatCodes = CheckHighHdrFormatCodes(HdrFormatCodes);
 
         long totalChecks;
         long passedChecks;
@@ -176,9 +169,9 @@ namespace Ugevr
                 height: rt.height,
                 formatCode: fmtCode,
                 isSrgb: rt.sRGB,
-                isHdrFormat: IsHdrFormatCode(fmtCode),
-                antiAliasing: GetAntiAliasing(rt),
-                depthBits: GetDepthBits(rt),
+                isHdrFormat: SrpEyeTargetFormat.IsHdrFormatCode(fmtCode),
+                antiAliasing: SrpEyeTargetFormat.GetAntiAliasing(rt),
+                depthBits: SrpEyeTargetFormat.GetDepthBits(rt),
                 instanceId: rt.GetInstanceID(),
                 nativeTexturePtr: nativePtr);
         }
@@ -291,99 +284,6 @@ namespace Ugevr
             lastIssues = issues;
 
             return new SrpEyeTargetParityResult(issues, left, right);
-        }
-
-        static bool IsHdrFormatCode(int formatCode)
-        {
-            if ((uint)formatCode < 64u)
-                return (HdrFormatMask & (1UL << formatCode)) != 0UL;
-            if (!HasHighHdrFormatCodes)
-                return false;
-            for (int i = 0; i < HdrFormatCodes.Length; ++i)
-            {
-                if (HdrFormatCodes[i] == formatCode)
-                    return true;
-            }
-            return false;
-        }
-
-        static ulong BuildHdrFormatMask(int[] codes)
-        {
-            ulong mask = 0UL;
-            for (int i = 0; i < codes.Length; ++i)
-            {
-                int c = codes[i];
-                if ((uint)c < 64u)
-                    mask |= (1UL << c);
-            }
-            return mask;
-        }
-
-        static bool CheckHighHdrFormatCodes(int[] codes)
-        {
-            for (int i = 0; i < codes.Length; ++i)
-            {
-                if ((uint)codes[i] >= 64u)
-                    return true;
-            }
-            return false;
-        }
-
-        static int[] BuildHdrFormatCodes()
-        {
-            var names = new[]
-            {
-                "ARGBHalf",
-                "ARGBFloat",
-                "DefaultHDR",
-                "RGB111110Float",
-                "RGHalf",
-                "RGFloat",
-                "RGBAUShort"
-            };
-            var found = new int[names.Length];
-            int count = 0;
-            var enumType = typeof(RenderTextureFormat);
-            for (int i = 0; i < names.Length; ++i)
-            {
-                try
-                {
-                    if (Enum.IsDefined(enumType, names[i]))
-                        found[count++] = Convert.ToInt32(Enum.Parse(enumType, names[i]));
-                }
-                catch { }
-            }
-            var result = new int[count];
-            for (int i = 0; i < count; ++i)
-                result[i] = found[i];
-            return result;
-        }
-
-        static Func<RenderTexture, int> BindOptionalIntGetter(string memberName, int fallbackValue)
-        {
-            try
-            {
-                const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-                var prop = typeof(RenderTexture).GetProperty(memberName, flags);
-                if (prop != null && prop.PropertyType == typeof(int) && prop.CanRead)
-                {
-                    var getter = prop.GetGetMethod(false);
-                    if (getter != null && !getter.IsStatic)
-                        return (Func<RenderTexture, int>)Delegate.CreateDelegate(typeof(Func<RenderTexture, int>), getter);
-                }
-                var field = typeof(RenderTexture).GetField(memberName, flags);
-                if (field != null && field.FieldType == typeof(int))
-                {
-                    var dm = new DynamicMethod("Ugevr_Rt_" + memberName, typeof(int), new[] { typeof(RenderTexture) }, typeof(SrpEyeTargetParityValidator), true);
-                    var il = dm.GetILGenerator();
-                    il.Emit(OpCodes.Ldarg_0);
-                    il.Emit(OpCodes.Ldfld, field);
-                    il.Emit(OpCodes.Ret);
-                    return (Func<RenderTexture, int>)dm.CreateDelegate(typeof(Func<RenderTexture, int>));
-                }
-            }
-            catch { }
-            return _ => fallbackValue;
         }
     }
 }

@@ -1,4 +1,5 @@
 #include "Il2CppSrpDiscovery.h"
+#include "Il2CppBridgeSupport.h"
 
 #include <cstring>
 
@@ -101,11 +102,7 @@ SehReadResult SafeReadObjectClass(
         if (!cls) return SehReadResult::NullOrMissing;
         *outClass = cls;
         return SehReadResult::Ok;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
+    } __except (SehFilter(GetExceptionCode())) {
         *outClass = nullptr;
         return SehReadResult::ReadFault;
     }
@@ -176,11 +173,7 @@ SehReadResult SafeClassifyClass(
             current = parent;
         }
         return SehReadResult::Ok;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
+    } __except (SehFilter(GetExceptionCode())) {
         outResult = {};
         return SehReadResult::ReadFault;
     }

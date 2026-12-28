@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Threading;
@@ -23,6 +24,13 @@ class Program
         }
         if (args.Length == 1 && args[0] == "--eye-controls")
         {
+            RuntimePacingChecks.Run(Assert);
+            DelayedStereoChecks.Run(Assert);
+            BinocularGridChecks.Run(Assert);
+            EyeFarClipChecks.Run(Assert);
+            SingleViewChecks.Run(Assert);
+            EyeShadowChecks.Run(Assert);
+            EyeHdrChecks.Run(Assert);
             ProjectionChecks();
             Console.WriteLine("Eye projection and clip checks passed: "+checks);
             return;
@@ -30,6 +38,7 @@ class Program
         if (args.Length == 1 && args[0] == "--session-checks")
         {
             var timer = Stopwatch.StartNew();
+            RecenterPanelChecks.Run(Assert);
             SessionChecks();
             Console.WriteLine($"Session checks passed in {timer.ElapsedMilliseconds} ms ({checks} assertions)");
             return;
@@ -55,27 +64,7 @@ class Program
         }
         if (args.Length == 1 && args[0] == "--srp-coordinator")
         {
-            SrpCoordinatorRuntimeHostChecks.Run(Assert);
-            SrpVolumePostFxChecks.Run(Assert);
-            SrpLightFingerprintAndShadowSinkChecks.Run(Assert);
-            SrpBuiltInAndRendererFeatureChecks.Run(Assert);
-            SrpCoordinatorDiagnosticsChecks.Run(Assert);
-            SrpCombinedPostFxRescanChecks.Run(Assert);
-            SrpHdrpFrameSettingsChecks.Run(Assert);
-            SrpLegacyPostProcessChecks.Run(Assert);
-            SrpShadowMapHandoffChecks.Run(Assert);
-            SrpRightEyeCullConsumerChecks.Run(Assert);
-            SrpEyeTargetParityChecks.Run(Assert);
-            SrpCameraStackClassifierChecks.Run(Assert);
-            SrpDynamicResolutionGuardChecks.Run(Assert);
-            SrpRenderScaleAndViewportGuardChecks.Run(Assert);
-            SrpStereoProjectionParityGuardChecks.Run(Assert);
-            SrpShaderKeywordAndGlobalStateGuardChecks.Run(Assert);
-            SrpStereoQualityPresetControllerChecks.Run(Assert);
-            SrpStereoFoveationPolicyAdapterChecks.Run(Assert);
-            SrpVrsFoveationPolicyBridgeChecks.Run(Assert);
-            SrpVrsPolicyWiringChecks.Run(Assert);
-            SrpStereoDynamicResolutionAdapterChecks.Run(Assert);
+            RunSuites("Srp");
             Console.WriteLine("SRP coordinator, volume, light/shadow, Built-in, renderer-feature, HDRP FrameSettings, PPv2, shadow-handoff, right-eye cull, eye-target parity, camera-stack, dynres-guard & diagnostics checks passed: " + checks);
             return;
         }
@@ -184,81 +173,8 @@ class Program
             return;
         }
         var suite = Stopwatch.StartNew();
-        FlatDisplayChecks.Run(Assert);
-        EngineCallbackChecks.Run(Assert);
-        EyeTargetRecoveryChecks.Run(Assert);
-        FrameTimeChecks.Run(Assert);
-        CameraLifetimeChecks.Run(Assert);
-        DesktopRenderSuppressionChecks.Run(Assert);
+        RunSuites();
         BaseMotionChecks();
-        EyeCullingChecks.Run(Assert);
-        SrpCoordinatorRuntimeHostChecks.Run(Assert);
-        SrpVolumePostFxChecks.Run(Assert);
-        SrpLightFingerprintAndShadowSinkChecks.Run(Assert);
-        SrpBuiltInAndRendererFeatureChecks.Run(Assert);
-        SrpCoordinatorDiagnosticsChecks.Run(Assert);
-        SrpCombinedPostFxRescanChecks.Run(Assert);
-        SrpHdrpFrameSettingsChecks.Run(Assert);
-        SrpLegacyPostProcessChecks.Run(Assert);
-        SrpShadowMapHandoffChecks.Run(Assert);
-        SrpRightEyeCullConsumerChecks.Run(Assert);
-        SrpEyeTargetParityChecks.Run(Assert);
-        SrpCameraStackClassifierChecks.Run(Assert);
-        SrpOverlayStackStereoCoordinatorChecks.Run(Assert);
-        SrpDynamicResolutionGuardChecks.Run(Assert);
-        SrpMsaaAndHdrTargetGuardChecks.Run(Assert);
-        SrpSinglePassStereoCapabilityDetectorChecks.Run(Assert);
-        SrpStereoDiagnosticTelemetryExporterChecks.Run(Assert);
-        SrpPostFxStereoSafetyGuardChecks.Run(Assert);
-        SrpRenderScaleAndViewportGuardChecks.Run(Assert);
-        SrpStereoProjectionParityGuardChecks.Run(Assert);
-        SrpShaderKeywordAndGlobalStateGuardChecks.Run(Assert);
-        SrpStereoQualityPresetControllerChecks.Run(Assert);
-        SrpStereoFoveationPolicyAdapterChecks.Run(Assert);
-        SrpVrsFoveationPolicyBridgeChecks.Run(Assert);
-        SrpVrsPolicyWiringChecks.Run(Assert);
-        SrpStereoDynamicResolutionAdapterChecks.Run(Assert);
-        NativeInputCoordinatorBridgeChecks.Run(Assert);
-        NativeInputRuntimeHostChecks.Run(Assert);
-        NativeInputOpenXrSourceChecks.Run(Assert);
-        NativeInputV5SourceChecks.Run(Assert);
-        NativeInputHapticsRouterChecks.Run(Assert);
-        NativeInputHapticsSinkChecks.Run(Assert);
-        NativeInputSixDofPoseProviderChecks.Run(Assert);
-        NativeInputRuntimeHostSixDofChecks.Run(Assert);
-        NativeInputHapticsWiringChecks.Run(Assert);
-        NativeInputSixDofWiringChecks.Run(Assert);
-        NativeInputWeaponMountControllerChecks.Run(Assert);
-        NativeInputTwoHandedAimSolverChecks.Run(Assert);
-        NativeInputRuntimeHostWeaponMountChecks.Run(Assert);
-        NativeInputWeaponMountWiringChecks.Run(Assert);
-        NativeInputHeightCalibratorChecks.Run(Assert);
-        NativeInputLocomotionComfortControllerChecks.Run(Assert);
-        NativeInputRuntimeHostHeightCalibrationChecks.Run(Assert);
-        NativeInputHeightCalibrationWiringChecks.Run(Assert);
-        NativeInputRuntimeHostComfortChecks.Run(Assert);
-        NativeInputPointerRayRouterChecks.Run(Assert);
-        NativeInputComfortWiringChecks.Run(Assert);
-        NativeInputControllerProfileChecks.Run(Assert);
-        NativeInputRuntimeHostPointerRayChecks.Run(Assert);
-        NativeInputPointerRayWiringChecks.Run(Assert);
-        NativeInputControllerProfileWiringChecks.Run(Assert);
-        OpenXrDepthMotionBridgeChecks.Run(Assert);
-        D3D12FoveatedVrsBridgeChecks.Run(Assert);
-        EyeJitterChecks.Run(Assert);
-        StereoOpticsChecks.Run(Assert);
-        CooperativeHudConfirmChecks.Run(Assert);
-        CooperativeHudFrameChecks.Run(Assert);
-        CooperativeImguiChecks.Run(Assert);
-        WorldCanvasIsolationChecks.Run(Assert);
-        ScreenCameraHudChecks.Run(Assert);
-        OverlayPresentationChecks.Run(Assert);
-        TaaHistoryChecks.Run(Assert);
-        GameCompatibilityChecks.Run(Assert);
-        SessionFilesChecks.Run(Assert);
-        RawBitmapStorageChecks.Run(Assert);
-        EyeCaptureWriterChecks.Run(Assert);
-        EyePositionChecks.Run(Assert);
         // The Unity 2017 fixture exposes Equals(object) and an approximate operator.
         var origin = new Vector3(0, 0, 0);
         var shifted = new Vector3(0.000001f, 0, 0);
@@ -267,7 +183,6 @@ class Program
         var identity = new Quaternion(0, 0, 0, 1);
         var rotated = new Quaternion(0, 0.000001f, 0, 1);
         Assert(identity == rotated && !UnityValue.Same(identity, rotated), "Preserve small rotation edits");
-        RootEyeChecks.Run(Assert);
         var legacySize=new EyeTargetSize(2400,1800,"auto",4096);
         Assert(legacySize.Width==1400 && legacySize.Height==1050,"Automatic sizing preserves legacy cap and aspect");
         var recommended=new EyeTargetSize(2400,1800,"1",4096);
@@ -279,12 +194,19 @@ class Program
             catch(ArgumentException) { rejected=true; }
             Assert(rejected,"Refuse zero, rounded-zero or oversized target before allocation: "+width);
         }
-        MathChecks(); ProjectionChecks(); RestoreChecks(); TrackingReacquisitionChecks(); OverlayChecks(); PanelGeometryChecks(); RotationRoundoffChecks(); AfterEffectsChecks(); CameraRectOrderChecks(); InactiveCanvasChecks(); SessionChecks(); TimelineChecks(); KeyboardProbeChecks();
-        UiLayoutDiagnosticChecks.Run(Assert);
-        TrackingMatrixOracleChecks.Run(Assert);
-        GuardedCameraRestorationChecks.Run(Assert);
-        CameraOverlayOwnershipChecks.Run(Assert);
-        OverlayPairPreparationChecks.Run(Assert);
+        MathChecks();
+        ProjectionChecks();
+        RestoreChecks();
+        TrackingReacquisitionChecks();
+        OverlayChecks();
+        PanelGeometryChecks();
+        RotationRoundoffChecks();
+        AfterEffectsChecks();
+        CameraRectOrderChecks();
+        InactiveCanvasChecks();
+        SessionChecks();
+        TimelineChecks();
+        KeyboardProbeChecks();
         var cloud=new Transform();
         var moon=new MoonFixture();
         var field=typeof(MoonFixture).GetField("Cloud");
@@ -303,48 +225,39 @@ class Program
         UnityEngine.Object.Destroy(cloud);
         Assert(OuterCloudGuard.QuitTarget(one,typeof(MoonFixture),field)==null,"Never order disable on a destroyed cloud");
         Assert(OuterCloudGuard.AlreadyDestroyed(cloud),"A destroyed cloud wrapper is distinct from an unassigned reference");
-        GuardedCameraFailureChecks.Run(Assert);GuardedAlreadyRestoredChecks.Run(Assert); CameraEvidenceFailureStageChecks.Run(Assert);
-        CameraRestorationPoseChecks.Run(Assert);
-        CameraLocalRestorationChecks.Run(Assert);
-        CameraComparisonChecks.Run(Assert);
-        CameraPoseCaptureRequestChecks.Run(Assert);
-        DualCancelChecks.Run(Assert);
-        OverlayIsolationChecks.Run(Assert);
-        HierarchyInventoryChecks.Run(Assert);
-        NativeUiDiagnosticsChecks.Run(Assert);
-        NativeUiGraphicChecks.Run(Assert);
-        UiPanelClipChecks.Run(Assert);
-        CameraCurrentChecks.Run(Assert);
-        EngineInputExperimentChecks.Run(Assert);
-        OwnedGamepadChecks.Run(Assert);
-        DualGamepadChecks.Run(Assert);
-        GamepadBindingChecks.Run(Assert);
-        LegacyControllerChecks.Run(Assert);
-        RewiredInputChecks.Run(Assert);
         GamepadBindingChecks.CheckMovement(Assert);
         RewiredFiveChecks.CheckMovement(Assert);
-        RewiredFiveChecks.Run(Assert);
-        RewiredFailureChecks.Run(Assert);
-        RewiredMapFactoryChecks.Run(Assert);
-        RewiredRuntimeChecks.Run(Assert);
-        RewiredCallbackFailureChecks.Run(Assert);
-        RewiredJoystickInventoryChecks.Run(Assert);
-        RewiredMapActivationChecks.Run(Assert);
-        RewiredPairSourceChecks.Run(Assert);
-        PairReadinessChecks.Run(Assert);
-        ObservedRewiredChecks.Run(Assert);
-        RewiredSourceObservationChecks.Run(Assert);
         Console.WriteLine($"Managed boundary suite passed in {suite.ElapsedMilliseconds} ms ({checks} assertions)");
     }
+
+    // New top-level *Checks classes run automatically. Use a typed delegate
+    // so invalid signatures fail and exceptions retain their original stack.
+    static void RunSuites(string prefix = "")
+    {
+        var suites = typeof(Program).Assembly.GetTypes()
+            .Where(type => !type.IsNested && type.Name.StartsWith(prefix, StringComparison.Ordinal)
+                && type.Name.EndsWith("Checks", StringComparison.Ordinal))
+            .OrderBy(type => type.FullName, StringComparer.Ordinal);
+        int executed = 0;
+        foreach (var type in suites)
+        {
+            // These helpers run within a parent fixture's setup and cleanup.
+            if (type == typeof(CaptureRequestChecks) || type == typeof(PairReadinessPathChecks)
+                || type == typeof(ExistingXrChecks)) continue;
+            var run = type.GetMethod("Run", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+                ?? throw new MissingMethodException(type.FullName, "Run");
+            var parameters = run.GetParameters();
+            if (parameters.Length == 2 && parameters[1].IsOptional)
+                run.CreateDelegate<Action<Action<bool, string>, string>>()(Assert, null);
+            else
+                run.CreateDelegate<Action<Action<bool, string>>>()(Assert);
+            executed++;
+        }
+        if (executed == 0) throw new InvalidOperationException("No managed suites matched " + prefix);
+    }
+
     static void ProjectionChecks()
     {
-        RuntimePacingChecks.Run(Assert);
-        DelayedStereoChecks.Run(Assert);
-        BinocularGridChecks.Run(Assert);
-        EyeFarClipChecks.Run(Assert);
-        SingleViewChecks.Run(Assert);
-        EyeShadowChecks.Run(Assert);
-        EyeHdrChecks.Run(Assert);
         var clipCamera=new Camera {nearClipPlane=.3f,farClipPlane=3000};
         var prior=Environment.GetEnvironmentVariable(EyeClipLimit.EnvironmentKey);
         float cap;
@@ -776,7 +689,6 @@ class Program
 
     static void SessionChecks()
     {
-        RecenterPanelChecks.Run(Assert);
         string directory=Path.Combine(Path.GetTempPath(),"UGEVR managed boundary "+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try

@@ -4,8 +4,8 @@
 #include "Il2CppSceneDiscoveryAbi.h"
 
 #include "Il2CppSceneObjectDiscovery.h"
+#include "Il2CppAbiSupport.h"
 
-#include <atomic>
 #include <cstring>
 #include <new>
 
@@ -25,96 +25,14 @@ struct AbiSceneState {
 
 // Pure aggregate zero-static-constructor synchronization and raw heap state pointer.
 // No DllMain, no global C++ constructors/destructors, no global hooks.
-SRWLOCK g_stateLock = SRWLOCK_INIT;
-std::atomic<uint32_t> g_lockHolderTid{0u};
-static_assert(std::atomic<uint32_t>::is_always_lock_free, "g_lockHolderTid must be lock-free");
+AbiStateLock g_stateLock{};
 AbiSceneState* g_state = nullptr;
 
-class SrwExclusiveGuard final {
-public:
-    explicit SrwExclusiveGuard(SRWLOCK& lock) noexcept
-        : lock_(lock), tid_(GetCurrentThreadId()) {
-        if (g_lockHolderTid.load(std::memory_order_relaxed) == tid_) {
-            reentrant_ = true;
-            return;
-        }
-        AcquireSRWLockExclusive(&lock_);
-        g_lockHolderTid.store(tid_, std::memory_order_relaxed);
-        acquired_ = true;
-    }
-    ~SrwExclusiveGuard() noexcept {
-        if (acquired_) {
-            g_lockHolderTid.store(0u, std::memory_order_relaxed);
-            ReleaseSRWLockExclusive(&lock_);
-        }
-    }
-    bool IsReentrant() const noexcept { return reentrant_; }
-    uint32_t CallerThreadId() const noexcept { return tid_; }
-    SrwExclusiveGuard(const SrwExclusiveGuard&) = delete;
-    SrwExclusiveGuard& operator=(const SrwExclusiveGuard&) = delete;
-
-private:
-    SRWLOCK& lock_;
-    uint32_t tid_ = 0u;
-    bool acquired_ = false;
-    bool reentrant_ = false;
+constexpr AbiChecks<UgevrIl2CppSceneStatus> abi{
+    UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION, UgevrIl2CppScene_Ok,
+    UgevrIl2CppScene_InvalidArgument, UgevrIl2CppScene_AbiVersionMismatch, UgevrIl2CppScene_StructSizeMismatch,
+    UgevrIl2CppScene_Busy, UgevrIl2CppScene_NotInitialized, UgevrIl2CppScene_WrongThread
 };
-
-class SrwSharedGuard final {
-public:
-    explicit SrwSharedGuard(SRWLOCK& lock) noexcept
-        : lock_(lock), tid_(GetCurrentThreadId()) {
-        if (g_lockHolderTid.load(std::memory_order_relaxed) == tid_) {
-            reentrant_ = true;
-            return;
-        }
-        AcquireSRWLockShared(&lock_);
-        acquired_ = true;
-    }
-    ~SrwSharedGuard() noexcept {
-        if (acquired_) {
-            ReleaseSRWLockShared(&lock_);
-        }
-    }
-    bool IsReentrant() const noexcept { return reentrant_; }
-    SrwSharedGuard(const SrwSharedGuard&) = delete;
-    SrwSharedGuard& operator=(const SrwSharedGuard&) = delete;
-
-private:
-    SRWLOCK& lock_;
-    uint32_t tid_ = 0u;
-    bool acquired_ = false;
-    bool reentrant_ = false;
-};
-
-template <typename T>
-UgevrIl2CppSceneStatus ValidateHeader(const T* ptr) noexcept {
-    if (!ptr) return UgevrIl2CppScene_InvalidArgument;
-    if (ptr->abiVersion != UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION) return UgevrIl2CppScene_AbiVersionMismatch;
-    if (ptr->structSize != sizeof(T)) return UgevrIl2CppScene_StructSizeMismatch;
-    return UgevrIl2CppScene_Ok;
-}
-
-template <typename T>
-void ClearOutputKeepingHeader(T* ptr) noexcept {
-    const uint32_t sz = ptr->structSize;
-    const uint32_t ver = ptr->abiVersion;
-    std::memset(ptr, 0, sizeof(T));
-    ptr->structSize = sz;
-    ptr->abiVersion = ver;
-}
-
-template <size_t N>
-void CopyFixed(char (&dst)[N], const char* src) noexcept {
-    dst[0] = '\0';
-    if (!src) return;
-    size_t i = 0u;
-    while (i + 1u < N && src[i] != '\0') {
-        dst[i] = src[i];
-        ++i;
-    }
-    dst[i] = '\0';
-}
 
 UgevrIl2CppSceneStatus MapSceneStatus(Il2CppSceneStatus st) noexcept {
     switch (st) {
@@ -138,7 +56,7 @@ UGEVR_IL2CPP_SCENE_API uint32_t __cdecl UgevrIl2CppScene_GetAbiVersion() noexcep
 UGEVR_IL2CPP_SCENE_API int32_t __cdecl UgevrIl2CppScene_Initialize(
     const UgevrIl2CppSceneInitParams* params) noexcept {
     try {
-        const UgevrIl2CppSceneStatus hdrSt = ValidateHeader(params);
+        const UgevrIl2CppSceneStatus hdrSt = abi.ValidateHeader(params);
         if (hdrSt != UgevrIl2CppScene_Ok) return hdrSt;
         if (!params->gameAssemblyModule) return UgevrIl2CppScene_InvalidArgument;
 
@@ -177,7 +95,7 @@ UGEVR_IL2CPP_SCENE_API int32_t __cdecl UgevrIl2CppScene_Initialize(
 UGEVR_IL2CPP_SCENE_API int32_t __cdecl UgevrIl2CppScene_PollScene(
     UgevrIl2CppSceneSnapshotC* outSnapshot) noexcept {
     try {
-        const UgevrIl2CppSceneStatus hdrSt = ValidateHeader(outSnapshot);
+        const UgevrIl2CppSceneStatus hdrSt = abi.ValidateHeader(outSnapshot);
         if (hdrSt != UgevrIl2CppScene_Ok) return hdrSt;
 
         auto fail = [outSnapshot](UgevrIl2CppSceneStatus status) noexcept -> int32_t {
@@ -186,9 +104,7 @@ UGEVR_IL2CPP_SCENE_API int32_t __cdecl UgevrIl2CppScene_PollScene(
         };
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return fail(UgevrIl2CppScene_Busy);
-        if (!g_state) return fail(UgevrIl2CppScene_NotInitialized);
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return fail(UgevrIl2CppScene_WrongThread);
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppScene_Ok) return fail(status);
 
         Il2CppSceneSnapshot snap;
         const Il2CppSceneStatus st = g_state->discovery.Poll(&snap);
@@ -247,7 +163,7 @@ UGEVR_IL2CPP_SCENE_API int32_t __cdecl UgevrIl2CppScene_PollScene(
 UGEVR_IL2CPP_SCENE_API int32_t __cdecl UgevrIl2CppScene_ReadDiagnostics(
     UgevrIl2CppSceneDiagnosticsC* outDiagnostics) noexcept {
     try {
-        const UgevrIl2CppSceneStatus hdrSt = ValidateHeader(outDiagnostics);
+        const UgevrIl2CppSceneStatus hdrSt = abi.ValidateHeader(outDiagnostics);
         if (hdrSt != UgevrIl2CppScene_Ok) return hdrSt;
         ClearOutputKeepingHeader(outDiagnostics);
 

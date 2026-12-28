@@ -1,4 +1,5 @@
 #include "Il2CppAudioListenerBridge.h"
+#include "Il2CppBridgeSupport.h"
 
 #include <cmath>
 #include <cstring>
@@ -9,35 +10,6 @@ namespace {
 constexpr float kUnitQuatNormSqTolerance = 0.004f;
 constexpr float kPosVerifyTolerance = 1e-3f;
 constexpr float kQuatVerifyDotMin = 0.999f;
-
-template <typename FnPtr>
-FnPtr ResolveSingle(void* (*resolver)(const char*), const char* name) noexcept {
-    if (!resolver || !name) return nullptr;
-    void* fn = resolver(name);
-    return fn ? reinterpret_cast<FnPtr>(fn) : nullptr;
-}
-
-int SehFilter(unsigned long code) noexcept {
-    return (code == EXCEPTION_ACCESS_VIOLATION ||
-            code == EXCEPTION_IN_PAGE_ERROR ||
-            code == EXCEPTION_DATATYPE_MISALIGNMENT)
-        ? EXCEPTION_EXECUTE_HANDLER
-        : EXCEPTION_CONTINUE_SEARCH;
-}
-
-bool SehReadObjectClass(
-    Il2CppClass* (*getClassFn)(Il2CppObject*),
-    Il2CppObject* obj,
-    Il2CppClass** outClass) noexcept {
-    *outClass = nullptr;
-    __try {
-        *outClass = getClassFn(obj);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outClass = nullptr;
-        return false;
-    }
-}
 
 bool SehFindObjects2(
     Il2CppArray* (*fn)(Il2CppObject*, uint8_t),
@@ -101,32 +73,6 @@ bool SehGetBoolByte(uint8_t (*fn)(void*), void* target, uint8_t* outVal) noexcep
         return true;
     } __except (SehFilter(GetExceptionCode())) {
         *outVal = 0u;
-        return false;
-    }
-}
-
-bool SehGetPtr(void* (*fn)(void*), void* target, void** outPtr) noexcept {
-    *outPtr = nullptr;
-    __try {
-        *outPtr = fn(target);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outPtr = nullptr;
-        return false;
-    }
-}
-
-bool SehMarshalObject(
-    Il2CppAudioMarshalObjectFn fn,
-    void* nativePtr,
-    void* user,
-    Il2CppObject** outObj) noexcept {
-    *outObj = nullptr;
-    __try {
-        *outObj = fn(nativePtr, user);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outObj = nullptr;
         return false;
     }
 }

@@ -64,7 +64,7 @@ The first choice in each cell is the default. Use the lowercase component
 name followed by `/click`. Swapping trigger and squeeze exchanges both
 analog inputs on that hand, including their effect on the existing mapper.
 Stick, aim and grip retain their own paths. These choices do not edit
-[game-side controls](openxr-local-player.md).
+[game-side controls](gameplay-input.md).
 
 Each profile resolves separately. A personal file wins as a whole over the
 global file. Without either file the built-in profile wins. The first
@@ -96,8 +96,8 @@ resolution, save and reset. Repair it explicitly before retrying.
 
 ## Forward a selection to a cooperating player
 
-Only the private scripted Mono D3D11 paired-action route supports this
-handoff. Use matching controller, injector and host versions. For a fresh
+This handoff requires the scripted Mono D3D11 paired-action route.
+Use matching controller, injector and host versions. For a fresh
 launch, a trusted caller adds one argument to the existing explicit
 `-ugevrOpenXR` and `-ugevrPairedActions` launch. Use the game selected by
 the caller independently of the store.
@@ -135,14 +135,4 @@ not poll files or change bindings on an attached session.
 Run `scripts/Test-OpenXRActions.ps1` for disposable storage, fresh test
 processes and a scripted dispatcher that captures all 24 suggested paths.
 The tests also check second-game isolation, reset and malformed files.
-`scripts/Test-OpenXRActionHost.ps1` passes the controller's generated
-argument to a managed fixture with a scripted loader and CPU WARP. Its
-independent path table checks the example above, including replacement
-with a fresh host token and cancellation on revocation. The standard
-recording fixture still expects defaults.
-
-The separate [binding player run](https://github.com/JakeGreen2145/UGEVR/pull/440)
-used the packaged controller and a disposable profile for `steam:1001`.
-The private loader recorded all 24 expected suggestions. That run predates
-the command-line editor. It covers the paths offered to the scripted loader.
-Selection by an external runtime and in-session rebinding remain unverified.
+Check runtime selection separately after restarting the host.

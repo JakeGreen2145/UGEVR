@@ -1,4 +1,5 @@
 #include "Il2CppSceneObjectDiscovery.h"
+#include "Il2CppBridgeSupport.h"
 
 #include <cstring>
 
@@ -15,21 +16,6 @@ inline uint64_t HashMixInt32(uint64_t hash, int32_t value) noexcept {
         hash *= kFnvPrime;
     }
     return hash;
-}
-
-template <typename FnPtr>
-FnPtr ResolveSingle(void* (*resolver)(const char*), const char* name) noexcept {
-    if (!resolver || !name) return nullptr;
-    void* fn = resolver(name);
-    return fn ? reinterpret_cast<FnPtr>(fn) : nullptr;
-}
-
-int SehFilter(unsigned long code) noexcept {
-    return (code == EXCEPTION_ACCESS_VIOLATION ||
-            code == EXCEPTION_IN_PAGE_ERROR ||
-            code == EXCEPTION_DATATYPE_MISALIGNMENT)
-        ? EXCEPTION_EXECUTE_HANDLER
-        : EXCEPTION_CONTINUE_SEARCH;
 }
 
 bool SehGetActiveScene(void (*fn)(Il2CppSceneHandle*), Il2CppSceneHandle* outHandle) noexcept {
