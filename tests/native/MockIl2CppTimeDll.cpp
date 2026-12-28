@@ -12,13 +12,10 @@
 #endif
 #include <Windows.h>
 
-#define MOCK_EXPORT extern "C" __declspec(dllexport)
+#include "MockIl2CppAssemblies.h"
+#include "MockIl2CppIcalls.h"
 
 namespace {
-
-struct MockDomain { int id; };
-struct MockImage { const char* name; };
-struct MockAssembly { MockImage* image; };
 
 constexpr uint32_t kStripAll = 1u << 0;
 constexpr uint32_t kStripSetFixedDeltaOnly = 1u << 1;
@@ -29,11 +26,6 @@ constexpr uint32_t kFaultOnSetFixedDeltaTime = 1u << 5;
 constexpr uint32_t kFaultOnGetFixedDeltaTime = 1u << 6;
 constexpr uint32_t kRoundRestoreNearby = 1u << 7;
 constexpr uint32_t kNudgeFirstWriteNearby = 1u << 8;
-
-MockDomain g_domain{1};
-MockImage g_coreImage{"UnityEngine.CoreModule.dll"};
-MockAssembly g_coreAssembly{&g_coreImage};
-const MockAssembly* g_assemblies[] = { &g_coreAssembly };
 
 float g_deltaTime = 1.0f / 90.0f;
 float g_unscaledDeltaTime = 1.0f / 90.0f;
@@ -103,46 +95,23 @@ int32_t Icall_Time_GetFrameCount() {
 } // namespace
 
 // --- Minimal IL2CPP runtime exports ---
-MOCK_EXPORT MockDomain* il2cpp_domain_get() { return &g_domain; }
-MOCK_EXPORT const MockAssembly** il2cpp_domain_get_assemblies(const MockDomain*, size_t* size) {
-    if (size) *size = 1u;
-    return g_assemblies;
-}
-MOCK_EXPORT const MockImage* il2cpp_assembly_get_image(const MockAssembly* a) { return a ? a->image : nullptr; }
-MOCK_EXPORT const char* il2cpp_image_get_name(const MockImage* img) { return img ? img->name : nullptr; }
-
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (!name || (g_flags & kStripAll)) return nullptr;
 
-#ifdef MOCK_UNITY_6000
-    if (std::strcmp(name, "UnityEngine.Time::get_deltaTime_Injected") == 0)
+    const auto matches = MockIcallMatcher(name);
+    if (matches("UnityEngine.Time::get_deltaTime"))
         return reinterpret_cast<void*>(&Icall_Time_GetDeltaTime);
-    if (std::strcmp(name, "UnityEngine.Time::get_unscaledDeltaTime_Injected") == 0)
+    if (matches("UnityEngine.Time::get_unscaledDeltaTime"))
         return reinterpret_cast<void*>(&Icall_Time_GetUnscaledDeltaTime);
-    if (std::strcmp(name, "UnityEngine.Time::get_fixedDeltaTime_Injected") == 0)
+    if (matches("UnityEngine.Time::get_fixedDeltaTime"))
         return reinterpret_cast<void*>(&Icall_Time_GetFixedDeltaTime);
     if (!(g_flags & kStripSetFixedDeltaOnly) &&
-        std::strcmp(name, "UnityEngine.Time::set_fixedDeltaTime_Injected") == 0)
+        matches("UnityEngine.Time::set_fixedDeltaTime"))
         return reinterpret_cast<void*>(&Icall_Time_SetFixedDeltaTime);
-    if (std::strcmp(name, "UnityEngine.Time::get_timeScale_Injected") == 0)
+    if (matches("UnityEngine.Time::get_timeScale"))
         return reinterpret_cast<void*>(&Icall_Time_GetTimeScale);
-    if (std::strcmp(name, "UnityEngine.Time::get_frameCount_Injected") == 0)
+    if (matches("UnityEngine.Time::get_frameCount"))
         return reinterpret_cast<void*>(&Icall_Time_GetFrameCount);
-#else
-    if (std::strcmp(name, "UnityEngine.Time::get_deltaTime") == 0)
-        return reinterpret_cast<void*>(&Icall_Time_GetDeltaTime);
-    if (std::strcmp(name, "UnityEngine.Time::get_unscaledDeltaTime") == 0)
-        return reinterpret_cast<void*>(&Icall_Time_GetUnscaledDeltaTime);
-    if (std::strcmp(name, "UnityEngine.Time::get_fixedDeltaTime") == 0)
-        return reinterpret_cast<void*>(&Icall_Time_GetFixedDeltaTime);
-    if (!(g_flags & kStripSetFixedDeltaOnly) &&
-        std::strcmp(name, "UnityEngine.Time::set_fixedDeltaTime") == 0)
-        return reinterpret_cast<void*>(&Icall_Time_SetFixedDeltaTime);
-    if (std::strcmp(name, "UnityEngine.Time::get_timeScale") == 0)
-        return reinterpret_cast<void*>(&Icall_Time_GetTimeScale);
-    if (std::strcmp(name, "UnityEngine.Time::get_frameCount") == 0)
-        return reinterpret_cast<void*>(&Icall_Time_GetFrameCount);
-#endif
     return nullptr;
 }
 

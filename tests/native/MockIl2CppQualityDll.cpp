@@ -3,6 +3,8 @@
 
 #include <cstdint>
 #include <cstring>
+#include "MockIl2CppAssemblies.h"
+#include "MockIl2CppIcalls.h"
 
 namespace {
 
@@ -21,14 +23,8 @@ constexpr uint32_t kFlagStripGetQualityLevel = 1u << 11;
 
 constexpr int32_t kMaxQualityLevels = 4;
 
-struct MockDomain {};
-struct MockAssembly {};
-struct MockImage {};
 struct MockClass { const char* ns; const char* name; };
 
-MockDomain g_domain{};
-MockImage g_coreImage{};
-MockAssembly g_coreAssembly{};
 MockClass g_objectClass{ "UnityEngine", "Object" };
 
 uint32_t g_flags = 0u;
@@ -183,22 +179,6 @@ __declspec(dllexport) uint32_t MockGetTotalSetterCalls() {
 __declspec(dllexport) uint32_t MockGetGetterCalls() { return g_getterCalls; }
 
 // Minimal IL2CPP runtime exports required by Il2CppRuntimeApi.
-__declspec(dllexport) void* il2cpp_domain_get() { return &g_domain; }
-
-__declspec(dllexport) void** il2cpp_domain_get_assemblies(void*, size_t* size) {
-    static void* assemblies[1] = { &g_coreAssembly };
-    if (size) *size = 1;
-    return assemblies;
-}
-
-__declspec(dllexport) void* il2cpp_assembly_get_image(void* assembly) {
-    return (assembly == &g_coreAssembly) ? &g_coreImage : nullptr;
-}
-
-__declspec(dllexport) const char* il2cpp_image_get_name(void* image) {
-    return (image == &g_coreImage) ? "UnityEngine.CoreModule.dll" : nullptr;
-}
-
 __declspec(dllexport) void* il2cpp_class_from_name(void* image, const char* ns, const char* name) {
     if (image == &g_coreImage && ns && name &&
         std::strcmp(ns, "UnityEngine") == 0 && std::strcmp(name, "Object") == 0) {
@@ -224,43 +204,24 @@ __declspec(dllexport) void il2cpp_gchandle_free(uint32_t) {}
 __declspec(dllexport) void* il2cpp_resolve_icall(const char* name) {
     if (!name || (g_flags & kFlagStripAll) != 0u) return nullptr;
 
-#ifdef MOCK_UNITY_6000
-    if (std::strcmp(name, "UnityEngine.QualitySettings::GetQualityLevel_Injected") == 0) {
+    const auto matches = MockIcallMatcher(name);
+    if (matches("UnityEngine.QualitySettings::GetQualityLevel")) {
         return (g_flags & kFlagStripGetQualityLevel) != 0u ? nullptr : reinterpret_cast<void*>(&IcallGetQualityLevel);
     }
-    if (std::strcmp(name, "UnityEngine.QualitySettings::get_vSyncCount_Injected") == 0) return reinterpret_cast<void*>(&IcallGetVSyncCount);
-    if (std::strcmp(name, "UnityEngine.QualitySettings::set_vSyncCount_Injected") == 0) {
+    if (matches("UnityEngine.QualitySettings::get_vSyncCount")) return reinterpret_cast<void*>(&IcallGetVSyncCount);
+    if (matches("UnityEngine.QualitySettings::set_vSyncCount")) {
         return (g_flags & kFlagStripVSyncSetter) != 0u ? nullptr : reinterpret_cast<void*>(&IcallSetVSyncCount);
     }
-    if (std::strcmp(name, "UnityEngine.QualitySettings::get_antiAliasing_Injected") == 0) return reinterpret_cast<void*>(&IcallGetAntiAliasing);
-    if (std::strcmp(name, "UnityEngine.QualitySettings::set_antiAliasing_Injected") == 0) {
+    if (matches("UnityEngine.QualitySettings::get_antiAliasing")) return reinterpret_cast<void*>(&IcallGetAntiAliasing);
+    if (matches("UnityEngine.QualitySettings::set_antiAliasing")) {
         return (g_flags & kFlagStripMsaaSetter) != 0u ? nullptr : reinterpret_cast<void*>(&IcallSetAntiAliasing);
     }
-    if (std::strcmp(name, "UnityEngine.QualitySettings::get_shadowDistance_Injected") == 0) return reinterpret_cast<void*>(&IcallGetShadowDistance);
-    if (std::strcmp(name, "UnityEngine.Application::get_targetFrameRate_Injected") == 0) return reinterpret_cast<void*>(&IcallGetTargetFrameRate);
-    if (std::strcmp(name, "UnityEngine.Application::set_targetFrameRate_Injected") == 0) {
+    if (matches("UnityEngine.QualitySettings::get_shadowDistance")) return reinterpret_cast<void*>(&IcallGetShadowDistance);
+    if (matches("UnityEngine.Application::get_targetFrameRate")) return reinterpret_cast<void*>(&IcallGetTargetFrameRate);
+    if (matches("UnityEngine.Application::set_targetFrameRate")) {
         return (g_flags & kFlagStripTargetFpsSetter) != 0u ? nullptr : reinterpret_cast<void*>(&IcallSetTargetFrameRate);
     }
     return nullptr;
-#else
-    if (std::strcmp(name, "UnityEngine.QualitySettings::GetQualityLevel") == 0) {
-        return (g_flags & kFlagStripGetQualityLevel) != 0u ? nullptr : reinterpret_cast<void*>(&IcallGetQualityLevel);
-    }
-    if (std::strcmp(name, "UnityEngine.QualitySettings::get_vSyncCount") == 0) return reinterpret_cast<void*>(&IcallGetVSyncCount);
-    if (std::strcmp(name, "UnityEngine.QualitySettings::set_vSyncCount") == 0) {
-        return (g_flags & kFlagStripVSyncSetter) != 0u ? nullptr : reinterpret_cast<void*>(&IcallSetVSyncCount);
-    }
-    if (std::strcmp(name, "UnityEngine.QualitySettings::get_antiAliasing") == 0) return reinterpret_cast<void*>(&IcallGetAntiAliasing);
-    if (std::strcmp(name, "UnityEngine.QualitySettings::set_antiAliasing") == 0) {
-        return (g_flags & kFlagStripMsaaSetter) != 0u ? nullptr : reinterpret_cast<void*>(&IcallSetAntiAliasing);
-    }
-    if (std::strcmp(name, "UnityEngine.QualitySettings::get_shadowDistance") == 0) return reinterpret_cast<void*>(&IcallGetShadowDistance);
-    if (std::strcmp(name, "UnityEngine.Application::get_targetFrameRate") == 0) return reinterpret_cast<void*>(&IcallGetTargetFrameRate);
-    if (std::strcmp(name, "UnityEngine.Application::set_targetFrameRate") == 0) {
-        return (g_flags & kFlagStripTargetFpsSetter) != 0u ? nullptr : reinterpret_cast<void*>(&IcallSetTargetFrameRate);
-    }
-    return nullptr;
-#endif
 }
 
 } // extern "C"

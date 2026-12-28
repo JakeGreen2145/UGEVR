@@ -43,8 +43,6 @@ constexpr uint32_t kNullSecondGpuPtr = 1u << 5;      // Right eye Create() succe
 constexpr uint32_t kAliasSecondGpuPtr = 1u << 6;     // Right eye returns same GPU ptr as Left eye
 constexpr uint32_t kClampAaTo4 = 1u << 7;            // Simulates Unity clamping AA=8 down to 4
 
-MockClass g_textureClass{"UnityEngine", "Texture", &g_unityObjectClass};
-MockClass g_renderTextureClass{"UnityEngine", "RenderTexture", &g_textureClass};
 
 constexpr uint32_t kPoolCap = 64u;
 MockManagedObject g_managedPool[kPoolCap]{};
@@ -248,13 +246,8 @@ void Icall_DestroyImmediate(void* self, uint8_t) {
 
 // --- IL2CPP Runtime C-API exports ---
 MOCK_EXPORT void* il2cpp_class_from_name(const void* image, const char* ns, const char* name) {
-    if (!image || !ns || !name) return nullptr;
-    if (std::strcmp(ns, "UnityEngine") == 0) {
-        if (std::strcmp(name, "Object") == 0) return &g_unityObjectClass;
-        if (std::strcmp(name, "Texture") == 0) return &g_textureClass;
-        if (std::strcmp(name, "RenderTexture") == 0) return &g_renderTextureClass;
-    }
-    return nullptr;
+    if (image != &g_coreImage) return nullptr;
+    return FindMockClass(ns, name, {&g_unityObjectClass, &g_textureClass, &g_renderTextureClass});
 }
 
 MOCK_EXPORT void* il2cpp_object_new(void* klass) {

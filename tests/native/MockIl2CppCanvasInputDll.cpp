@@ -20,18 +20,13 @@
 #include "MockIl2CppIcalls.h"
 #include "MockIl2CppHandles.h"
 
+#include "MockIl2CppStrings.h"
+
 namespace {
 
 struct MockVec3 { float x, y, z; };
 struct MockSpan { const void* begin; int32_t length; int32_t padding; };
 struct MockArray { uint32_t length; };
-
-struct MockIl2CppString {
-    void* klass;
-    void* monitor;
-    int32_t length;
-    wchar_t chars[64];
-};
 
 struct MockNativeCamera {
     MockManagedObject* managedSelf;
@@ -48,9 +43,6 @@ struct MockNativeCanvas {
     MockIl2CppString nameStr;
 };
 
-MockClass g_componentClass{"UnityEngine", "Component", &g_unityObjectClass};
-MockClass g_behaviourClass{"UnityEngine", "Behaviour", &g_componentClass};
-MockClass g_cameraClass{"UnityEngine", "Camera", &g_behaviourClass};
 MockClass g_canvasClass{"UnityEngine", "Canvas", &g_behaviourClass};
 MockClass g_plainClass{"Game", "PlainObject", &g_systemObjectClass};
 
@@ -93,15 +85,6 @@ std::atomic<uint32_t> g_totalIcallCalls{0u};
 
 using ReentrancyHookFn = void(__cdecl*)();
 ReentrancyHookFn g_reentrancyHook = nullptr;
-
-void InitString(MockIl2CppString& dst, const wchar_t* text) {
-    dst.klass = nullptr;
-    dst.monitor = nullptr;
-    int32_t len = 0;
-    while (text[len] != L'\0' && len < 63) { dst.chars[len] = text[len]; ++len; }
-    dst.chars[len] = L'\0';
-    dst.length = len;
-}
 
 bool WideEqualsAscii(const wchar_t* wide, int32_t len, const char* ascii) noexcept {
     if (!wide || !ascii || len < 0) return false;
@@ -290,18 +273,10 @@ void* Icall_GetJoystickNames() {
 } // namespace
 
 // --- IL2CPP Runtime C-API exports ---
-MOCK_EXPORT void* il2cpp_class_from_name(const void* img, const char* ns, const char* name) {
-    if (!img || !ns || !name) return nullptr;
-    if (std::strcmp(ns, "UnityEngine") == 0) {
-        if (img == &g_coreImage) {
-            if (std::strcmp(name, "Object") == 0) return &g_unityObjectClass;
-            if (std::strcmp(name, "Component") == 0) return &g_componentClass;
-            if (std::strcmp(name, "Behaviour") == 0) return &g_behaviourClass;
-            if (std::strcmp(name, "Camera") == 0) return &g_cameraClass;
-        }
-        if (img == &g_uiImage && std::strcmp(name, "Canvas") == 0) return &g_canvasClass;
-    }
-    return nullptr;
+MOCK_EXPORT void* il2cpp_class_from_name(const void* image, const char* ns, const char* name) {
+    if (image == &g_uiImage) return FindMockClass(ns, name, {&g_canvasClass});
+    if (image != &g_coreImage) return nullptr;
+    return FindMockClass(ns, name, {&g_unityObjectClass, &g_componentClass, &g_behaviourClass, &g_cameraClass});
 }
 
 MOCK_EXPORT void* il2cpp_string_new(const char* utf8) {
@@ -318,8 +293,6 @@ MOCK_EXPORT void* il2cpp_string_new(const char* utf8) {
     s.length = len;
     return &s;
 }
-MOCK_EXPORT const wchar_t* il2cpp_string_chars(void* s) { return s ? static_cast<MockIl2CppString*>(s)->chars : nullptr; }
-MOCK_EXPORT int32_t il2cpp_string_length(void* s) { return s ? static_cast<MockIl2CppString*>(s)->length : 0; }
 MOCK_EXPORT uint32_t il2cpp_array_length(void* a) { return a ? static_cast<MockArray*>(a)->length : 0u; }
 
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {

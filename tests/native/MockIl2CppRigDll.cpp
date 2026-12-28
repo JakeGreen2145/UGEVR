@@ -36,9 +36,6 @@ constexpr uint32_t kFaultOnSetRotation = 1u << 3;
 constexpr uint32_t kDestroyOnSetPosition = 1u << 4;
 constexpr uint32_t kRebindOnSetPosition = 1u << 5;
 
-MockClass g_componentClass{"UnityEngine", "Component", &g_unityObjectClass};
-MockClass g_transformClass{"UnityEngine", "Transform", &g_componentClass};
-MockClass g_cameraClass{"UnityEngine", "Camera", &g_componentClass};
 
 constexpr size_t kMaxExtraMounts = 36u;
 MockNativeTransform g_rigRootNative{};
@@ -166,15 +163,9 @@ void Icall_SetLocalRotation(void* s, const MockQuat* q) {
 
 } // namespace
 
-MOCK_EXPORT void* il2cpp_class_from_name(const void* img, const char* ns, const char* name) {
-    if (!img || !ns || !name) return nullptr;
-    if (std::strcmp(ns, "UnityEngine") == 0) {
-        if (std::strcmp(name, "Object") == 0) return &g_unityObjectClass;
-        if (std::strcmp(name, "Component") == 0) return &g_componentClass;
-        if (std::strcmp(name, "Transform") == 0) return &g_transformClass;
-        if (std::strcmp(name, "Camera") == 0) return &g_cameraClass;
-    }
-    return nullptr;
+MOCK_EXPORT void* il2cpp_class_from_name(const void* image, const char* ns, const char* name) {
+    if (image != &g_coreImage) return nullptr;
+    return FindMockClass(ns, name, {&g_unityObjectClass, &g_componentClass, &g_cameraClass, &g_transformClass});
 }
 
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
