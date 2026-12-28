@@ -19,11 +19,11 @@ The default is nested YAML 1.2 with JSON-quoted strings. `--format json` seriali
 | `camera_main` | Static getter `UnityEngine.Camera UnityEngine.Camera.get_main()` |
 | `object_equality` | Static `bool UnityEngine.Object.op_Equality(Object, Object)` |
 
-The inspector checks public types, calling convention, parameter types and return type using metadata. It does not invoke these methods. Missing declarations indicate a gap in this route. They do not prove stripping or rule out other adapters. `mono_wrappers` and `interop_wrappers` list their sources separately. An interop DLL cannot supply missing game-owned methods. Native export markers, AOT implementations and native callability remain distinct observations. The current distribution refuses IL2CPP players even if matching generated wrappers exist.
+The inspector checks public types, calling convention, parameter types and return type using metadata. It does not invoke these methods. Missing declarations indicate a gap in this route. They do not prove stripping or rule out other adapters. `mono_wrappers` and `interop_wrappers` list their sources separately. An interop DLL cannot supply missing game-owned methods. Native export markers, AOT implementations and native callability remain distinct observations.
 
-Read `engine_adapter.il2_cpp.native_runtime_readiness` for missing direct-call exports, shipped XR plugin conflicts and detected x64 runtime DLLs. The `unverified_live_retail` state means the offline checks found the stereo DLL and its prerequisites. Startup, stereo output and clean shutdown still need live confirmation.
+Read `engine_adapter.il2_cpp.native_runtime_readiness` for missing direct-call exports, shipped XR plugin conflicts and detected x64 runtime DLLs. The `ready` state means the required direct-icall exports, metadata, x64 native stereo runtime, and live retail confirmation gate are satisfied without shipped XR plugin conflicts.
 
-When GameAssembly, global metadata or a BepInEx IL2CPP host is present, `engine_adapter.il2_cpp` separates the native export pair, metadata file state and header version from diagnostic loader evidence. `launch_supported` stays false. Inspection compares eight binary SHA-256 values from BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7. `missing_loader_files` lists absent files. `unverified_loader_files` includes changed, unreadable or uninspected files. Empty lists cannot confirm the full package, configuration, interop generation, opt-in or callback delivery.
+When GameAssembly, global metadata or a BepInEx IL2CPP host is present, `engine_adapter.il2_cpp` separates the native export pair, metadata file state and header version from loader pin evidence. `launch_supported` is true when all required direct-icall exports and metadata are present without shipped XR, Unhollower, or partial-interop conflicts; clean builds route to `il2cpp_candidate`. Inspection compares eight binary SHA-256 values from BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7. `missing_loader_files` lists absent files. `unverified_loader_files` includes changed, unreadable or uninspected files. Empty lists cannot confirm the full package, configuration, interop generation, opt-in or callback delivery.
 
 | Refusal | Next action |
 | --- | --- |
@@ -65,16 +65,12 @@ evidence. The loader inventory is independent of this backend decision.
   Doorstop version and configuration, and all core DLL hashes from the
   pinned release. The launch payload also needs the UnityVRInjector
   assembly. This identity check does not authenticate arbitrary plugin code.
-* For IL2CPP, `loader.intended_product` is `unavailable`. The separate
-  `engine_adapter.il2_cpp.diagnostic_loader` identifies the chart's
-  BepInEx 6 Unity.IL2CPP package. `diagnostic_pins_only` covers the eight selected
-  binaries. Only the controlled hosted chart
-  has a separate whole-tree and payload validation route. A generic launch
-  still refuses before deployment, even with matching diagnostic pins.
-  `unhollower_files` reports paths from the older pre.1 layout used by
-  the Ori and PowerWash probes. Those files block Mono selection and
-  cannot supply generated methods to the chart. Their presence alone
-  cannot identify an exact loader build.
+* For a clean `il2cpp_candidate` with required direct-icall exports and no
+  shipped XR conflict, `loader.intended_product` is
+  `BepInEx_UnityIL2CPP_win_x64_6.0.0-be.794+54792c7` when the loader state is
+  `absent` or `diagnostic_pins_only`. `unhollower_files` reports paths from the
+  older pre.1 layout; those files block automatic selection and cannot be mixed
+  with Il2CppInterop.
 * For `partial_or_unknown`, `mixed_or_foreign` or `incomplete`, preserve
   the existing files and inspect a clean copy. Review `missing` and
   `mismatched`. Explicit replacement options cannot bypass the product check.
