@@ -85,8 +85,7 @@ public partial class Injector
     partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref float near, ref float far)
     {
         string report;
-        near = EyeClipLimit.Select(null, false, Config.Bind("Rendering", "EyeNearClipLimitMeters", 0f,
-            "Optional upper limit for the eye near clip in meters. Zero keeps the game's plane.").Value, out report);
+        near = BindNearClip(null, false, out report);
         far = eyeFarClip == null ? 0 : eyeFarClip.Meters;
         if (ViewmodelPass.BuiltIn) return;
         viewport = BindViewport();

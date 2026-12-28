@@ -61,8 +61,7 @@ public partial class Injector
     {
         if (xrScale == null)
         {
-            genericQuickSettings = Environment.GetEnvironmentVariable(GamePreset.QuickSettingsEnvironmentKey) == "1" ||
-                Config.Bind("Input", "EnableQuickSettings", false, "Open Quick Settings with F10 or both OpenXR primary buttons.").Value;
+            genericQuickSettings = QuickSettingsEnabled();
             xrScale = Config.Bind("Tracking", "UnitsPerMeter", 1f, "Game world units per physical meter.");
             xrTilt = Config.Bind("Tracking", "RetainGamePitchAndRoll", true, "Keep game camera pitch and roll.");
             unitsPerMeter = xrScale.Value;
@@ -74,14 +73,10 @@ public partial class Injector
                 BindKeyboard();
                 saveQuickTracking = SaveOpenXrTracking;
             }
-            overlaySettings.OverlayPlaneMeters = Config.Bind("UI", "OverlayPlaneDistanceMeters", 2f, "HUD distance in meters.").Value;
-            overlaySettings.OverlayWidthMeters = Config.Bind("UI", "OverlayPanelWidthMeters", 1.8f, "HUD width in meters.").Value;
-            if (Config.Bind("UI", "CaptureScreenCameraCanvases", false, "Project screen camera and overlay roots in Built-in stereo.").Value)
+            BindStereoHud();
+            if (overlaySettings.CaptureScreenCameraCanvases)
             {
-                overlaySettings.CaptureScreenCameraCanvases = overlaySettings.CaptureOverlayCanvases = overlaySettings.OverlayAfterImageEffects = true;
-                overlaySettings.OverlayIsolationLayer = Config.Bind("UI", "OverlayIsolationLayer", -1, "Unused layer for the isolated HUD pass.").Value;
-                overlaySettings.OverlaySceneScanLimit = Config.Bind("UI", "OverlaySceneScanLimit", OverlayLayerInventory.DefaultScanLimit,
-                    "Object inspection bound for HUD isolation.").Value;
+                overlaySettings.CaptureOverlayCanvases = overlaySettings.OverlayAfterImageEffects = true;
                 overlaySettings.Validate((SystemInfo.copyTextureSupport & CopyTextureSupport.Basic) != 0);
                 BindOverlayPresentation();
             }

@@ -39,7 +39,7 @@ internal static class DepthControls
         result["depth_scale_range"] = "0.5..2";
         result["depth_scale_effect"] = "Multiply submitted depth distances only. Requires the source clip check.";
         result["verification_phase"] = "before_each_eye_pair";
-        result["requires"] = "Built-in Mono D3D11, -ugevrOpenXR loader, XR_KHR_composition_layer_depth and D24";
+        result["requires"] = "Mono D3D11, -ugevrOpenXR loader, XR_KHR_composition_layer_depth and D24. URP and HDRP also require verified depth resolves.";
         result["near_meters_type"] = result["far_meters_type"] = nameof(ProfileValueType.Meters);
         result["plane_order"] = "0 < near_meters < far_meters";
         result["direction_type"] = "Enum";

@@ -74,7 +74,7 @@ if (args.FirstOrDefault() == "child")
     {
         producer.StartupRenderScale = scale;
         producer.LiveSettings["Rendering_OverlayPanelWidthMeters"] = "1.8";
-        producer.LiveSettings["Motion_Turn"] = producer.StartupMotionValue("Turn") ?? "snap";
+        producer.LiveSettings["Motion_Turn"] = Motion("Turn") ?? "snap";
     }
     if (initializationFailed) producer.InitializationError = "OpenVR initialization failed: 216";
     if (mode == "legacy-error") producer.LastError = "OpenVR initialization failed: 216";

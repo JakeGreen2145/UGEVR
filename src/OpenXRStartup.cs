@@ -40,10 +40,9 @@ namespace Ugevr
 
         internal readonly string Name;
 #if NET
-        internal readonly string? PathToLoader;
-#else
-        internal readonly string PathToLoader;
+        [System.Diagnostics.CodeAnalysis.MaybeNull]
 #endif
+        internal readonly string PathToLoader;
         internal readonly bool DisableEyeHdr, RequestPacing, PairedActions;
         internal readonly DepthSettings Depth;
 #if UGEVR_V5_MONO
