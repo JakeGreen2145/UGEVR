@@ -249,6 +249,46 @@ namespace Ugevr
             return false;
         }
 
+        // Preserve explicit primary keys (EnableSrpCoordinator / EnableSrpStereoReuse) over
+        // secondary aliases (SrpUnifiedCoordinator / SrpStereoReuse), while allowing an explicit
+        // alias opt-out/opt-in to take precedence over an Auto preset.
+        public static string MergeConfigAlias(string primaryRaw, string aliasRaw)
+        {
+            bool unused;
+            return ParseTriStateBool(primaryRaw, false, out unused).HasValue ? primaryRaw : aliasRaw;
+        }
+
+        public static SrpCoordinatorConfig ResolveSrpCoordinatorConfig(
+            UnifiedPerformancePreset preset,
+            bool suppressAutoSrp,
+            string effectiveCoordRaw,
+            string effectiveReuseRaw,
+            string effectiveCullRaw,
+            string effectiveShadowRaw,
+            Func<string, string> getEnv = null)
+        {
+            if (preset.FrameHdrpStereoRouteActive)
+                return SrpCoordinatorConfig.Disabled;
+
+            bool unused;
+            bool coordExplicit = ParseTriStateBool(effectiveCoordRaw, false, out unused).HasValue;
+            bool reuseExplicit = ParseTriStateBool(effectiveReuseRaw, false, out unused).HasValue;
+            bool cullExplicit = ParseTriStateBool(effectiveCullRaw, false, out unused).HasValue;
+            bool shadowExplicit = ParseTriStateBool(effectiveShadowRaw, false, out unused).HasValue;
+
+            bool enableCoord = suppressAutoSrp && !coordExplicit ? false : preset.EnableSrpCoordinator;
+            bool enableCull = suppressAutoSrp && !reuseExplicit && !cullExplicit ? false : preset.SrpSharedStereoCulling;
+            bool enableShadow = suppressAutoSrp && !reuseExplicit && !shadowExplicit ? false : preset.SrpStereoShadowReuse;
+
+            return SrpCoordinatorConfig.Resolve(
+                enableCoord,
+                preset.SrpNeutralizePostFx,
+                enableCull,
+                enableShadow,
+                getEnv: getEnv,
+                configSingleContextStereo: preset.SrpSingleContextStereo);
+        }
+
         public static FoveatedRenderingPreset? ParseFoveatedRenderingSetting(string raw, out FoveatedRenderingPreset configuredValue)
         {
             configuredValue = FoveatedRenderingPreset.Off;

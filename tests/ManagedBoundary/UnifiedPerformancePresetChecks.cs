@@ -611,6 +611,82 @@ static class UnifiedPerformancePresetChecks
               !migratedWave2.EnableSrpStereoReuse &&
               !migratedWave2.DynamicResolution,
             "Migrated pre-Wave-3 .cfg explicit Off/false entries are preserved without silent opt-in");
+
+        // R6 merge regression checks: PerformancePreset=Custom and SrpUnifiedCoordinator/SrpStereoReuse alias opt-outs.
+        string customCoordRaw = UnifiedPerformancePreset.MergeConfigAlias("Auto", "auto");
+        string customReuseRaw = UnifiedPerformancePreset.MergeConfigAlias("Auto", "auto");
+        var customUrpPreset = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePreset.BuildFromConfigStrings(
+                VrPerformanceProfile.Custom, RenderPipelineKind.Universal,
+                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+                rawFoveatedRendering: "Auto", rawFoveatedAlphaAndPostFx: "Auto",
+                rawEnableSrpCoordinator: customCoordRaw, rawEnableSrpStereoReuse: customReuseRaw,
+                rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
+                rawSrpSingleContextStereo: "Auto", configuredSrpNeutralizePostFx: true,
+                rawDynamicResolution: "Auto", rawDynamicResolutionMinScale: "Auto",
+                rawVrQualityPreset: "Auto", rawHdrpVrPerformanceMode: "Auto",
+                defaultHdrpMode: HdrpVrPerformanceMode.Off),
+            NoEnv);
+        var customUrpSrp = UnifiedPerformancePreset.ResolveSrpCoordinatorConfig(
+            customUrpPreset, suppressAutoSrp: false,
+            effectiveCoordRaw: customCoordRaw, effectiveReuseRaw: customReuseRaw,
+            effectiveCullRaw: "Auto", effectiveShadowRaw: "Auto", getEnv: NoEnv);
+        check(!customUrpSrp.Enabled && !customUrpSrp.SharedStereoCulling && !customUrpSrp.StereoShadowReuse,
+            "PerformancePreset=Custom with Auto SRP keys keeps SRP coordinator and reuse disabled on D3D11 URP");
+
+        string aliasCoordOff = UnifiedPerformancePreset.MergeConfigAlias("Auto", "false");
+        var autoAliasCoordOffPreset = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePreset.BuildFromConfigStrings(
+                VrPerformanceProfile.Auto, RenderPipelineKind.HighDefinition,
+                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+                rawFoveatedRendering: "Auto", rawFoveatedAlphaAndPostFx: "Auto",
+                rawEnableSrpCoordinator: aliasCoordOff, rawEnableSrpStereoReuse: "Auto",
+                rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
+                rawSrpSingleContextStereo: "Auto", configuredSrpNeutralizePostFx: true,
+                rawDynamicResolution: "Auto", rawDynamicResolutionMinScale: "Auto",
+                rawVrQualityPreset: "Auto", rawHdrpVrPerformanceMode: "Auto",
+                defaultHdrpMode: HdrpVrPerformanceMode.Off),
+            NoEnv);
+        var autoAliasCoordOffSrp = UnifiedPerformancePreset.ResolveSrpCoordinatorConfig(
+            autoAliasCoordOffPreset, suppressAutoSrp: false,
+            effectiveCoordRaw: aliasCoordOff, effectiveReuseRaw: "Auto",
+            effectiveCullRaw: "Auto", effectiveShadowRaw: "Auto", getEnv: NoEnv);
+        check(!autoAliasCoordOffSrp.Enabled && !autoAliasCoordOffSrp.SharedStereoCulling && !autoAliasCoordOffSrp.StereoShadowReuse,
+            "Auto preset respects explicit SrpUnifiedCoordinator=false alias opt-out");
+
+        string aliasReuseOff = UnifiedPerformancePreset.MergeConfigAlias("Auto", "false");
+        var autoAliasReuseOffPreset = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePreset.BuildFromConfigStrings(
+                VrPerformanceProfile.Auto, RenderPipelineKind.HighDefinition,
+                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+                rawFoveatedRendering: "Auto", rawFoveatedAlphaAndPostFx: "Auto",
+                rawEnableSrpCoordinator: "Auto", rawEnableSrpStereoReuse: aliasReuseOff,
+                rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
+                rawSrpSingleContextStereo: "Auto", configuredSrpNeutralizePostFx: true,
+                rawDynamicResolution: "Auto", rawDynamicResolutionMinScale: "Auto",
+                rawVrQualityPreset: "Auto", rawHdrpVrPerformanceMode: "Auto",
+                defaultHdrpMode: HdrpVrPerformanceMode.Off),
+            NoEnv);
+        var autoAliasReuseOffSrp = UnifiedPerformancePreset.ResolveSrpCoordinatorConfig(
+            autoAliasReuseOffPreset, suppressAutoSrp: false,
+            effectiveCoordRaw: "Auto", effectiveReuseRaw: aliasReuseOff,
+            effectiveCullRaw: "Auto", effectiveShadowRaw: "Auto", getEnv: NoEnv);
+        check(autoAliasReuseOffSrp.Enabled && !autoAliasReuseOffSrp.SharedStereoCulling && !autoAliasReuseOffSrp.StereoShadowReuse,
+            "Auto preset respects explicit SrpStereoReuse=false alias opt-out while keeping coordinator active");
+
+        string primaryOffBeatsAliasOn = UnifiedPerformancePreset.MergeConfigAlias("false", "true");
+        check(primaryOffBeatsAliasOn == "false",
+            "Explicit primary EnableSrpCoordinator=false wins over SrpUnifiedCoordinator=true alias");
+
+        var gamePresetSuppressed = UnifiedPerformancePreset.ResolveSrpCoordinatorConfig(
+            UnifiedPerformancePreset.Resolve(
+                UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.HighDefinition, isD3d11: true),
+                NoEnv),
+            suppressAutoSrp: true,
+            effectiveCoordRaw: "Auto", effectiveReuseRaw: "Auto",
+            effectiveCullRaw: "Auto", effectiveShadowRaw: "Auto", getEnv: NoEnv);
+        check(!gamePresetSuppressed.Enabled && !gamePresetSuppressed.SharedStereoCulling && !gamePresetSuppressed.StereoShadowReuse,
+            "GamePreset suppression keeps Auto SRP disabled when not explicitly opted in");
     }
 
     static void CheckStartupLogFormat(Action<bool, string> check)

@@ -49,40 +49,31 @@ public partial class Injector
             "Auto (inherit from PerformancePreset), true, or false. " +
             FoveatedRenderingConfig.ExtendedPassesDescription).Value;
         BindPerformancePresetSettings();
+        BindSrpCoordinatorSettings();
+        string Setting(string key, string help) => Preference("Rendering", key, "auto, true or false. " + help);
+        configuredEnableSrpCoordinatorRaw = UnifiedPerformancePreset.MergeConfigAlias(
+            configuredEnableSrpCoordinatorRaw,
+            Setting("SrpUnifiedCoordinator", "Coordinate URP/HDRP stereo draws."));
+        configuredEnableSrpStereoReuseRaw = UnifiedPerformancePreset.MergeConfigAlias(
+            configuredEnableSrpStereoReuseRaw,
+            Setting("SrpStereoReuse", "UGEVR_SRP_STEREO_REUSE=0 disables both reuse paths."));
         bool eyeTracked = RuntimeAutoDetect.Enabled(Preference("FoveatedRendering", "EyeTracked",
             "auto, true or false. Use OpenXR gaze with active foveation, otherwise use centered fixed shading."), true);
         float gazeDirtyThreshold = Config.Bind("FoveatedRendering", "DirtyThreshold", FoveatedRenderingConfig.DefaultDirtyThreshold,
             "Minimum UV distance from the last shading-rate image center before updating it (0 to 0.1).").Value;
         bool? extendedOverride;
         var preset = ResolveUnifiedPerformancePreset(emitLog: false, out extendedOverride);
-        string Setting(string key, string help) => Preference("Rendering", key, "auto, true or false. " + help);
-        string coordSetting = !RuntimeAutoDetect.Auto(configuredEnableSrpCoordinatorRaw)
-            ? configuredEnableSrpCoordinatorRaw
-            : Setting("SrpUnifiedCoordinator", "Coordinate URP/HDRP stereo draws.");
-        string reuseSetting = !RuntimeAutoDetect.Auto(configuredEnableSrpStereoReuseRaw)
-            ? configuredEnableSrpStereoReuseRaw
-            : Setting("SrpStereoReuse", "UGEVR_SRP_STEREO_REUSE=0 disables both reuse paths.");
         srpSelection = new RuntimeAutoDetect.Srp(RuntimeAutoDetect.Detect(UnityPipelineAccess.GetPipeline), gamePreset || !d3d11,
             Setting("UseUniversalCameraPass", "Select the URP stereo route."),
             Setting("UseHighDefinitionCameraPass", "Select the HDRP stereo route."),
-            coordSetting, reuseSetting);
-        bool enableCoord = !RuntimeAutoDetect.Auto(configuredEnableSrpCoordinatorRaw)
-            ? preset.EnableSrpCoordinator
-            : (preset.EnableSrpCoordinator || srpSelection.Coordinator);
-        bool enableCull = !RuntimeAutoDetect.Auto(configuredSrpSharedStereoCullingRaw) || !RuntimeAutoDetect.Auto(configuredEnableSrpStereoReuseRaw)
-            ? preset.SrpSharedStereoCulling
-            : (preset.SrpSharedStereoCulling || srpSelection.Reuse);
-        bool enableShadow = !RuntimeAutoDetect.Auto(configuredSrpStereoShadowReuseRaw) || !RuntimeAutoDetect.Auto(configuredEnableSrpStereoReuseRaw)
-            ? preset.SrpStereoShadowReuse
-            : (preset.SrpStereoShadowReuse || srpSelection.Reuse);
-        var srpConfig = preset.FrameHdrpStereoRouteActive
-            ? SrpCoordinatorConfig.Disabled
-            : SrpCoordinatorConfig.Resolve(
-                enableCoord,
-                preset.SrpNeutralizePostFx,
-                enableCull,
-                enableShadow,
-                configSingleContextStereo: preset.SrpSingleContextStereo);
+            configuredEnableSrpCoordinatorRaw, configuredEnableSrpStereoReuseRaw);
+        var srpConfig = UnifiedPerformancePreset.ResolveSrpCoordinatorConfig(
+            preset,
+            suppressAutoSrp: gamePreset,
+            effectiveCoordRaw: configuredEnableSrpCoordinatorRaw,
+            effectiveReuseRaw: configuredEnableSrpStereoReuseRaw,
+            effectiveCullRaw: configuredSrpSharedStereoCullingRaw,
+            effectiveShadowRaw: configuredSrpStereoShadowReuseRaw);
         var foveatedRendering = gamePreset && RuntimeAutoDetect.Auto(configuredFoveatedRenderingRaw)
             ? FoveatedRenderingPreset.Off
             : preset.FoveatedRendering;
