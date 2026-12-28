@@ -93,6 +93,7 @@ bool OpenXrDepthMotionSessionProvider::Bind(
         return false;
     }
     session_ = config.session;
+    spaceWarpEnabled_ = config.spaceWarpExtensionEnabled;
     boundD3D12Queue_ = session_ ? queue : nullptr;
     return true;
 }
@@ -172,6 +173,7 @@ bool OpenXrDepthMotionSessionProvider::Shutdown(
 
     boundD3D12Queue_.Reset();
     session_ = XR_NULL_HANDLE;
+    spaceWarpEnabled_ = false;
     return true;
 }
 
@@ -180,7 +182,7 @@ OpenXrDepthSessionProviderDiagnostics OpenXrDepthMotionSessionProvider::Diagnost
     d.coordinator = coordinator_.Diagnostics();
     d.bound = session_ != XR_NULL_HANDLE;
     d.depthExtensionEnabled = d.bound;
-    d.spaceWarpExtensionEnabled = d.bound && coordinator_.SpaceWarpActive();
+    d.spaceWarpExtensionEnabled = spaceWarpEnabled_;
     d.layerAssemblies = layerAssemblies_;
     d.depthLayersEmitted = depthLayersEmitted_;
     d.spaceWarpLayersEmitted = spaceWarpLayersEmitted_;

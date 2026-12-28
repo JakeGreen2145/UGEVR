@@ -135,6 +135,7 @@ private:
 
     OpenXrDepthMotionCoordinator coordinator_{};
     XrSession session_ = XR_NULL_HANDLE;
+    bool spaceWarpEnabled_ = false; // Remains bound during a retryable drain.
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> boundD3D12Queue_;
     uint64_t layerAssemblies_ = 0;
     uint64_t depthLayersEmitted_ = 0;
