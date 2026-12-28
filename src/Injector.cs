@@ -1012,7 +1012,9 @@ public partial class Injector : BaseUnityPlugin
     {
         if(eyeTextureTopDownState) { SetEyeTextureTopDown(0); eyeTextureTopDownState=false; }
         frameHud?.Hide();
+        builtInFrameHud?.Hide();
         hdrpVrProfile?.RestoreSessionQuality();
+        builtInVrProfile?.RestoreSessionQuality();
         if(hiddenArea!=null) hiddenArea.Dispose();
         ResetPanel();
         ResetDisplayTransitions();
@@ -1280,7 +1282,7 @@ public partial class Injector : BaseUnityPlugin
         if (!TryReadPose(out head)) return;
         Camera camera;
         DesktopLayoutFlush desktopFlush=null;
-        bool captureHud=frameHud==null && (displayTransitions==null?overlaySettings.CaptureOverlayCanvases:displayTransitions.CapturesHud(overlaySettings.CaptureOverlayCanvases));
+        bool captureHud=frameHud==null && builtInFrameHud==null && (displayTransitions==null?overlaySettings.CaptureOverlayCanvases:displayTransitions.CapturesHud(overlaySettings.CaptureOverlayCanvases));
         if(captureHud && overlaySettings.FlushDesktopLayoutBeforeBorrow)
             desktopFlush=DesktopLayoutFlush.BeforeCameraSelection(true,captureLayoutInputs,layoutInputRootRectIds,SelectCamera,out camera);
         else camera=SelectCamera();
@@ -1289,7 +1291,9 @@ public partial class Injector : BaseUnityPlugin
         if (selection==0)
         {
             frameHud?.Hide();
+            builtInFrameHud?.Hide();
             hdrpVrProfile?.RestoreSessionQuality();
+            builtInVrProfile?.RestoreSessionQuality();
             SuspendMotion();
             ResetPanel();
             if(runtimePacing!=null) runtimePacing.Suspend();
@@ -1539,6 +1543,7 @@ public partial class Injector : BaseUnityPlugin
                             bool spiDone = false;
                             if (hdrpVrProfile != null) hdrpVrProfile.EnsureSessionQuality();
                             using (hdrpVrProfile == null ? default(HdrpVrFrameProfile.Scope) : hdrpVrProfile.Begin(camera))
+                            using (builtInVrProfile == null ? default(BuiltInVrFrameProfile.Scope) : builtInVrProfile.Begin(camera))
                             {
                                 bool frameRouteEligible = srpCamera == null && overlays == null && hierarchy == null &&
                                     !useEyeCullingMatrix &&
@@ -1648,6 +1653,8 @@ public partial class Injector : BaseUnityPlugin
         }
         if (overlays!=null && overlays.UnexpectedGeometryChanges>0 && ReportDue()) Report("UI_RENDER_STATE_CHANGED count="+overlays.UnexpectedGeometryChanges+"; inspect appliedEyes/afterRenderEyes before claiming UI stereo correctness.");
         if(measurePair) pairTiming.Restored=Stopwatch.GetTimestamp();
+        if (builtInFrameHud != null && !pairCaptureEnabled)
+            builtInFrameHud.CaptureAndPresent(camera);
         if (!TryQueueStereoPair(pair, optics, head, pairCaptureEnabled, measurePair)) return;
         work.Submitted();
         desktopReady=PresentDesktop(pair.Generation, pair.Number);
@@ -1757,7 +1764,9 @@ public partial class Injector : BaseUnityPlugin
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
         frameHud?.Hide();
+        builtInFrameHud?.Hide();
         hdrpVrProfile?.RestoreSessionQuality();
+        builtInVrProfile?.RestoreSessionQuality();
         if (editorBrowser != null) CancelInWorldGrab();
         SuspendMotion();
         RestoreDesktopSuppressionSafely();
@@ -2128,6 +2137,12 @@ public partial class Injector : BaseUnityPlugin
             try { frameHud.Dispose(); }
             catch (Exception error) { Logger.LogError("Frame HUD cleanup failed: " + error); }
             frameHud = null;
+        }
+        if (builtInFrameHud != null)
+        {
+            try { builtInFrameHud.Dispose(); }
+            catch (Exception error) { Logger.LogError("Built-in Frame HUD cleanup failed: " + error); }
+            builtInFrameHud = null;
         }
         DisposeFrameStereoRoutes();
         FlushFrameTimeBaseline(Stopwatch.GetTimestamp(), true);

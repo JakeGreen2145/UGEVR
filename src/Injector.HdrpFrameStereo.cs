@@ -69,7 +69,8 @@ namespace Ugevr
         // Session-scoped reversible QualitySettings tuning (restored on pause/drain/dispose).
         bool sessionQualityApplied;
         bool sessionQualityLogged;
-        SkinWeights savedSkinWeights;
+        bool hasSavedSkinWeights;
+        object savedSkinWeights;
         AnisotropicFiltering savedAniso;
         bool savedSoftParticles;
         bool savedRealtimeProbes;
@@ -78,6 +79,8 @@ namespace Ugevr
         int savedQualityMaxLod;
         bool hasSavedLodCrossFade;
         bool savedLodCrossFade;
+        readonly PropertyInfo skinWeightsProp;
+        readonly object twoBonesSkinWeight;
         readonly PropertyInfo lodCrossFadeProp;
 
         static readonly string[] BalancedDisableFields =
@@ -192,6 +195,10 @@ namespace Ugevr
             this.log = log;
             if (mode == HdrpVrPerformanceMode.Off) return;
             const BindingFlags pubStat = BindingFlags.Public | BindingFlags.Static;
+            skinWeightsProp = typeof(QualitySettings).GetProperty("skinWeights", pubStat);
+            if (skinWeightsProp != null && skinWeightsProp.PropertyType.IsEnum &&
+                Enum.IsDefined(skinWeightsProp.PropertyType, "TwoBones"))
+                twoBonesSkinWeight = Enum.Parse(skinWeightsProp.PropertyType, "TwoBones");
             lodCrossFadeProp = typeof(QualitySettings).GetProperty("enableLODCrossFade", pubStat);
             try
             {
@@ -339,7 +346,12 @@ namespace Ugevr
                 return;
             try
             {
-                savedSkinWeights = QualitySettings.skinWeights;
+                hasSavedSkinWeights = false;
+                if (skinWeightsProp != null && skinWeightsProp.CanRead && skinWeightsProp.CanWrite && twoBonesSkinWeight != null)
+                {
+                    savedSkinWeights = skinWeightsProp.GetValue(null, null);
+                    hasSavedSkinWeights = true;
+                }
                 savedAniso = QualitySettings.anisotropicFiltering;
                 savedSoftParticles = QualitySettings.softParticles;
                 savedRealtimeProbes = QualitySettings.realtimeReflectionProbes;
@@ -355,7 +367,7 @@ namespace Ugevr
 
                 // Arm rollback before the first mutation so any partial failure restores every field.
                 sessionQualityApplied = true;
-                QualitySettings.skinWeights = SkinWeights.TwoBones;
+                if (hasSavedSkinWeights) skinWeightsProp.SetValue(null, twoBonesSkinWeight, null);
                 QualitySettings.anisotropicFiltering = AnisotropicFiltering.Disable;
                 QualitySettings.softParticles = false;
                 QualitySettings.realtimeReflectionProbes = false;
@@ -369,8 +381,8 @@ namespace Ugevr
                 if (!sessionQualityLogged)
                 {
                     sessionQualityLogged = true;
-                    log?.Invoke("HDRP_VR_SESSION_QUALITY active skin=" + QualitySettings.skinWeights +
-                        " origSkin=" + savedSkinWeights + " lod=" + QualitySettings.lodBias.ToString("0.##") +
+                    log?.Invoke("HDRP_VR_SESSION_QUALITY active skin=" + (hasSavedSkinWeights ? skinWeightsProp.GetValue(null, null) : "n/a") +
+                        " origSkin=" + (hasSavedSkinWeights ? savedSkinWeights : "n/a") + " lod=" + QualitySettings.lodBias.ToString("0.##") +
                         " maxLod=" + QualitySettings.maximumLODLevel);
                 }
             }
@@ -385,7 +397,11 @@ namespace Ugevr
         {
             if (!sessionQualityApplied) return;
             sessionQualityApplied = false;
-            try { QualitySettings.skinWeights = savedSkinWeights; } catch { }
+            if (hasSavedSkinWeights && skinWeightsProp != null)
+            {
+                try { skinWeightsProp.SetValue(null, savedSkinWeights, null); } catch { }
+                hasSavedSkinWeights = false;
+            }
             try { QualitySettings.anisotropicFiltering = savedAniso; } catch { }
             try { QualitySettings.softParticles = savedSoftParticles; } catch { }
             try { QualitySettings.realtimeReflectionProbes = savedRealtimeProbes; } catch { }
@@ -620,7 +636,7 @@ namespace Ugevr
 
         internal static HdrpSharedStereoCull TryCreate(bool useOcclusionMesh, Action<string> log)
         {
-            if (!Application.unityVersion.StartsWith("6000.", StringComparison.Ordinal))
+            if (!HdrpStereoCapability.IsSupportedHdrpUnityVersion(Application.unityVersion))
                 return null;
             var pipeline = UnityPipelineAccess.GetPipeline?.Invoke();
             if (pipeline == null || pipeline.GetType().FullName != "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset")
@@ -675,7 +691,8 @@ namespace Ugevr
             xrPassEnabledGet = xrPassType.GetProperty("enabled", anyInst)?.GetGetMethod(true);
             xrPassViewCountGet = xrPassType.GetProperty("viewCount", anyInst)?.GetGetMethod(true);
             isHdrOutputPropGet = xrPassType.GetProperty("isHDRDisplayOutputActive", anyInst)?.GetGetMethod(true);
-            drawUiOverlayMethod = typeof(ScriptableRenderContext).GetMethod("DrawUIOverlay", anyInst, null, new[] { typeof(Camera) }, null);
+            drawUiOverlayMethod = typeof(Camera).Assembly.GetType("UnityEngine.Rendering.ScriptableRenderContext", false)?
+                .GetMethod("DrawUIOverlay", anyInst, null, new[] { typeof(Camera) }, null);
             var hpType = hdrpAsm?.GetType("UnityEngine.Rendering.HighDefinition.HDRenderPipeline", false);
             if (hpType != null)
             {
@@ -1109,6 +1126,8 @@ namespace Ugevr
         bool singlePassAllowedSaved;
         int spiRenderedFrames;
         int rightEyeBlankStreak;
+        int nextUniformProbeFrame;
+        int uniformProbeCameraId;
         bool rightEyeSliceVerified;
         RenderTexture sliceProbeRt;
         Texture2D sliceProbeTex;
@@ -1142,6 +1161,12 @@ namespace Ugevr
                 typeof(Rect), typeof(Mesh), typeof(int)
             }, null);
             if (ctor7 != null) { argCount = 7; return ctor7; }
+            // Unity 2022.3 (5 arguments: proj, view, viewport, occlusionMesh, textureArraySlice).
+            var ctor5 = xrViewType.GetConstructor(anyInst, null, new[]
+            {
+                typeof(Matrix4x4), typeof(Matrix4x4), typeof(Rect), typeof(Mesh), typeof(int)
+            }, null);
+            if (ctor5 != null) { argCount = 5; return ctor5; }
             argCount = 0;
             return null;
         }
@@ -1149,6 +1174,15 @@ namespace Ugevr
         internal static void FillXrViewArgs(object[] buf, int argCount, Matrix4x4 proj, Matrix4x4 view,
             Rect viewport, Mesh occlusionMesh, int textureArraySlice)
         {
+            if (argCount == 5)
+            {
+                buf[0] = proj;
+                buf[1] = view;
+                buf[2] = viewport;
+                buf[3] = occlusionMesh;
+                buf[4] = textureArraySlice;
+                return;
+            }
             buf[0] = proj;
             buf[1] = view;
             buf[2] = view;
@@ -1171,7 +1205,7 @@ namespace Ugevr
             var pipeline = UnityPipelineAccess.GetPipeline?.Invoke();
             var input = new HdrpStereoProbeInput
             {
-                IsUnity6 = Application.unityVersion.StartsWith("6000.", StringComparison.Ordinal),
+                IsUnity6 = HdrpStereoCapability.IsSupportedHdrpUnityVersion(Application.unityVersion),
                 IsHdrp = pipeline != null &&
                     pipeline.GetType().FullName == "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset",
                 IsD3D11 = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11,
@@ -1317,7 +1351,8 @@ namespace Ugevr
             addCameraMethod = xrLayoutType.GetMethod("AddCamera", anyInst, null, new[] { typeof(Camera), typeof(bool) }, null);
             addPassMethod = xrLayoutType.GetMethod("AddPass", anyInst, null, new[] { typeof(Camera), xrPassType }, null);
             isHdrDisplayOutputActiveGetter = xrPassType.GetProperty("isHDRDisplayOutputActive", anyInst)?.GetGetMethod(true);
-            drawUiOverlayMethod = typeof(ScriptableRenderContext).GetMethod("DrawUIOverlay", anyInst, null, new[] { typeof(Camera) }, null);
+            drawUiOverlayMethod = typeof(Camera).Assembly.GetType("UnityEngine.Rendering.ScriptableRenderContext", false)?
+                .GetMethod("DrawUIOverlay", anyInst, null, new[] { typeof(Camera) }, null);
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
             {
                 if (asm.GetName().Name == "Unity.RenderPipelines.HighDefinition.Runtime")
@@ -1744,7 +1779,7 @@ namespace Ugevr
                     return false;
                 }
 
-                if (!VerifyRightEyeSliceRendered(leftEye, rightEye))
+                if (!VerifyRightEyeSliceRendered(camera, leftEye, rightEye))
                     return false;
 
                 if (!loggedActive)
@@ -1767,11 +1802,19 @@ namespace Ugevr
         // rasterize slice 1. Checks every SPI frame starting on frame 1 until verified:
         // - If left rendered content while right is blank/uniform, immediately fails closed BEFORE
         //   submitting so the caller promotes Multi-Pass XRLayout on the same frame (0 blank submits).
-        // - If both eyes remain blank/uniform for 3 frames or the probe faults, fails closed to Multi-Pass.
+        // - If both eyes remain blank/uniform for 3 frames (e.g. black loading/fade-in screen OR
+        //   broken uniform-black SPI), renders a single unpatched non-SPI reference check to leftEye:
+        //   * if the reference render has visible content while SPI was blank, fails closed immediately;
+        //   * if the reference render is also uniform, the scene itself is genuinely black/loading,
+        //     so verification defers cleanly until the scene fades in or the camera changes.
         // - Once right-eye rendering is proven once, probe resources are disposed (0 steady-state cost).
-        bool VerifyRightEyeSliceRendered(RenderTexture leftEye, RenderTexture rightEye)
+        bool VerifyRightEyeSliceRendered(Camera camera, RenderTexture leftEye, RenderTexture rightEye)
         {
             if (rightEyeSliceVerified) return true;
+            int camId = camera != null ? camera.GetInstanceID() : 0;
+            if (nextUniformProbeFrame > 0 && camId == uniformProbeCameraId && Time.frameCount < nextUniformProbeFrame)
+                return true;
+            nextUniformProbeFrame = 0;
             ++spiRenderedFrames;
             try
             {
@@ -1803,10 +1846,33 @@ namespace Ugevr
                 ++rightEyeBlankStreak;
                 if (rightEyeBlankStreak >= 3)
                 {
-                    faulted = true;
-                    DisposeSliceProbe();
-                    log?.Invoke("HDRP_SPI_FALLBACK reason=spi_unverified_uniform_eyes");
-                    return false;
+                    // Distinguish a genuinely black splash/loading screen from broken SPI
+                    // by running one unpatched flat reference render to leftEye (activeCamera is null).
+                    bool referenceHasContent = false;
+                    if (camera != null)
+                    {
+                        var savedTarget = camera.targetTexture;
+                        try
+                        {
+                            camera.targetTexture = leftEye;
+                            camera.Render();
+                            referenceHasContent = SampleHasRenderedContent(leftEye);
+                        }
+                        finally
+                        {
+                            camera.targetTexture = savedTarget;
+                        }
+                    }
+                    if (referenceHasContent)
+                    {
+                        faulted = true;
+                        DisposeSliceProbe();
+                        log?.Invoke("HDRP_SPI_FALLBACK reason=spi_unverified_uniform_eyes");
+                        return false;
+                    }
+                    rightEyeBlankStreak = 0;
+                    uniformProbeCameraId = camId;
+                    nextUniformProbeFrame = Time.frameCount + 30;
                 }
                 return true;
             }

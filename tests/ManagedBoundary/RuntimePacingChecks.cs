@@ -133,5 +133,31 @@ static class RuntimePacingChecks
         try { nativePacing.OnValidPose(); } catch(InvalidOperationException) { nativeFaulted=true; }
         check(nativeFaulted && !nativePacing.Active && !ownershipEvents[ownershipEvents.Count-1],
               "Failed acquisition rolls back native pacing ownership");
+
+        // Standalone Frame re-acquisition absorbs boot graphics settings edits (e.g. 60 FPS cap / VSync=1)
+        // while retaining the game's new values for clean restoration on disable, bounded to avoid fighting.
+        cap=60; sync=0; fault=false; refuseRestore=false;
+        var framePacing=new RuntimePacing(0,
+            ()=>cap, value=>{cap=value;},
+            ()=>sync, value=>{sync=value;},
+            reacquireOnForeignEdit: true);
+        framePacing.OnValidPose();
+        check(cap==-1 && sync==0 && framePacing.Active,"Frame pacing starts unrestricted");
+        cap=60; sync=1; // Game applies startup settings after initial splash poses.
+        check(!framePacing.Observe() && cap==-1 && sync==0 && framePacing.Active && framePacing.ReacquireCount==1,
+              "Frame pacing re-acquires unrestricted pacing after a game boot settings edit");
+        framePacing.Disable();
+        check(cap==60 && sync==1 && !framePacing.Active && framePacing.ReacquireCount==0,
+              "Frame pacing restores the game's updated settings on disable");
+        framePacing.OnValidPose();
+        for(int i=0; i<16; ++i)
+        {
+            cap=60;
+            check(!framePacing.Observe() && cap==-1,"Bounded re-acquisition absorbs up to 16 startup/menu edits");
+        }
+        cap=60;
+        check(framePacing.Observe() && !framePacing.Active && cap==60,
+              "Frame pacing yields cleanly if a game continuously fights pacing beyond the retry bound");
+        framePacing.Disable();
     }
 }

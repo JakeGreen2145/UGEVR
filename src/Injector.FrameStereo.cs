@@ -21,28 +21,31 @@ public partial class Injector
 
     bool IsFrameStandaloneSession()
     {
-        return session != null && session.Available &&
-            Environment.GetEnvironmentVariable("UGEVR_FRAME_STANDALONE") == "1" &&
-            string.Equals(Environment.GetEnvironmentVariable("UGEVR_LINUX_HOST_ARCH"), "arm64", StringComparison.OrdinalIgnoreCase);
+        return session != null && session.Available && IsFrameStandaloneArm64Env();
     }
 
     void BindFrameRenderingSettings()
     {
         bool frameStandalone = IsFrameStandaloneSession();
         bool frameHdrp = frameStandalone && FrameHud.IsSupported();
+        bool frameBuiltIn = frameStandalone && ViewmodelPass.BuiltIn;
 
-        frameHudInterval = HdrpStereoCapability.ClampHudInterval(Config.Bind("UI", "FrameCompositorHudInterval", frameHdrp ? 6 : 1,
-            "Unity 6 HDRP Steam Frame HUD redraw interval in frames (1 to 12). Higher values reduce overlay CPU cost while keeping 72 Hz head-tracked reprojection. Restart required.").Value);
+        frameHudInterval = HdrpStereoCapability.ClampHudInterval(Config.Bind("UI", "FrameCompositorHudInterval", (frameHdrp || frameBuiltIn) ? 6 : 1,
+            "Steam Frame HUD redraw interval in frames (1 to 12). Higher values reduce overlay CPU/GPU cost while keeping 72 Hz head-tracked reprojection. Restart required.").Value);
 
         hdrpSinglePassRequested = Config.Bind("Rendering", "HdrpSinglePassStereo", frameHdrp,
-            "Unity 6 HDRP Single-Pass Instanced stereo via XRPass Texture2DArray. Enabled opportunistically on Steam Frame standalone only when STEREO_INSTANCING_ON shader variants are verified; otherwise falls back to Multi-Pass XRLayout. Restart required.").Value;
+            "Unity 2022.3+ / Unity 6 HDRP Single-Pass Instanced stereo via XRPass Texture2DArray. Enabled opportunistically on Steam Frame standalone only when STEREO_INSTANCING_ON shader variants are verified; otherwise falls back to Multi-Pass XRLayout. Restart required.").Value;
 
         hdrpSharedCullRequested = Config.Bind("Rendering", "HdrpSharedStereoCull", frameHdrp,
-            "Unity 6 HDRP Multi-Pass XRLayout with shared stereo culling (works with standard flat-screen shaders). Default fallback on Steam Frame standalone for Unity 6 HDRP. Restart required.").Value;
+            "Unity 2022.3+ / Unity 6 HDRP Multi-Pass XRLayout with shared stereo culling (works with standard flat-screen shaders). Default fallback on Steam Frame standalone for supported HDRP builds. Restart required.").Value;
 
         hdrpVrPerformanceMode = Config.Bind("Rendering", "HdrpVrPerformanceMode",
             frameHdrp ? HdrpVrPerformanceMode.PerformanceLite : HdrpVrPerformanceMode.Off,
-            "Reversible Unity 6 HDRP VR FrameSettings profile applied only during stereo eye rendering. Off, Balanced, Performance, PerformanceLite, UltraFast, Forward, or ForwardFast. Restart required.").Value;
+            "Reversible Unity 2022.3+ / Unity 6 HDRP VR FrameSettings profile applied only during stereo eye rendering. Off, Balanced, Performance, PerformanceLite, UltraFast, Forward, or ForwardFast. Restart required.").Value;
+
+        builtInVrPerformanceMode = Config.Bind("Rendering", "BuiltInVrPerformanceMode",
+            frameBuiltIn ? BuiltInVrPerformanceMode.PerformanceLite : BuiltInVrPerformanceMode.Off,
+            "Reversible Built-in RP VR performance profile for Steam Frame standalone (shadow caps, Post-Processing Stack v2 and heavy camera effect neutralization during eye rendering). Off, Balanced, Performance, PerformanceLite, or UltraFast. Restart required.").Value;
 
         hdrpVrLodBias = Config.Bind("Rendering", "HdrpVrLodBias", 0f,
             "Optional Unity 6 HDRP FrameSettings LOD bias override during VR eye rendering (0 uses mode default, 0.2 to 2.0 overrides). Restart required.").Value;
@@ -58,6 +61,11 @@ public partial class Injector
         {
             hdrpVrProfile = new HdrpVrFrameProfile(hdrpVrPerformanceMode, hdrpVrLodBias, m => Logger.LogInfo(m));
             if (!hdrpVrProfile.Valid) hdrpVrProfile = null;
+        }
+        if (builtInVrPerformanceMode != BuiltInVrPerformanceMode.Off && ViewmodelPass.BuiltIn)
+        {
+            builtInVrProfile = new BuiltInVrFrameProfile(builtInVrPerformanceMode, m => Logger.LogInfo(m));
+            if (!builtInVrProfile.Valid) builtInVrProfile = null;
         }
         if (!hdrpSinglePassRequested && !hdrpSharedCullRequested)
             return;
@@ -117,6 +125,11 @@ public partial class Injector
         {
             hdrpVrProfile.RestoreSessionQuality();
             hdrpVrProfile = null;
+        }
+        if (builtInVrProfile != null)
+        {
+            builtInVrProfile.Dispose();
+            builtInVrProfile = null;
         }
     }
 

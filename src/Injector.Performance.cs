@@ -15,8 +15,9 @@ public partial class Injector
     {
         if (performancePresets != null) return;
         if (performancePaused) { resumePerformance = true; return; }
-        dynamicSetting = Config.Bind("Rendering", "DynamicResolution", false,
-            "Adapt eye render dimensions to completed stereo pairs. UGEVR_SRP_DYNAMIC_RESOLUTION overrides this.");
+        bool frameStandalone = !openXRRequested && IsFrameStandaloneArm64Env();
+        dynamicSetting = Config.Bind("Rendering", "DynamicResolution", frameStandalone,
+            "Adapt eye render dimensions to completed stereo pairs. Enabled by default on Steam Frame standalone to hold 72 Hz across heavy scenes. UGEVR_SRP_DYNAMIC_RESOLUTION overrides this.");
         configuredDynamic = dynamicSetting.Value;
         var options = VrPerformanceConfig.Resolve(
             configuredDynamic,

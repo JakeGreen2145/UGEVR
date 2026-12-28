@@ -37,20 +37,34 @@ Use a distribution built with `-IncludeOpenXRHost` and prepare a fresh workspace
 
 OpenXR uses the runtime's eye dimensions at scale 1. Omit `--game-preset` and `--render-scale`. The controller checks the runtime, reporting identity and eye dimensions in the heartbeat. The injector counts confirmed submissions and keeps the OpenVR command channel disabled. Check the player log if the runtime cannot start. There is no automatic runtime switch. This route still needs validation on a physical Frame.
 
-## Unity 6 HDRP and 72 FPS tuning on Frame
+## Multi-pipeline 72 FPS tuning on Frame
 
 On standalone ARM64 Steam Frame sessions (`frame run`), the controller detects heterogeneous big.LITTLE CPU topologies (such as Snapdragon 8 Gen 3) and pins the launched session's Unity main thread (matched by its per-session environment ID) to the prime core while placing worker and DXVK threads on the performance cores. On ARM64, it also applies FEX JIT and DXVK low-latency defaults unless overridden by explicit CLI flags (`--fex-tso-enabled true` preserves strict TSO) or caller-supplied environment variables; x86_64 desktop Linux launches are unaffected.
 
-For Unity 6 (6000.0–6000.3) HDRP D3D11 games such as Escape Simulator 2, standalone Frame sessions automatically enable:
+Standalone ARM64 Steam Frame sessions also enable two pipeline-agnostic 72 Hz safeguards by default (desktop PC and x86_64 Linux defaults are unchanged):
+
+- **Bounded `RuntimePacing` re-acquisition**: absorbs startup graphics-preset writes (such as a desktop 60 FPS cap or `vSyncCount = 1` applied after initial splash poses) while recording the game's new desktop values for clean restoration on disable or exit, yielding cleanly if a game continuously overrides pacing.
+- **`DynamicResolution = true`** (under `[Rendering]`, `DynamicResolutionMinScale = 0.7`, `DynamicResolutionMaxScale = 1.0`, auto-targeting the headset's 72 Hz refresh rate): keeps lightweight scenes at 100% of the configured `--render-scale` and smoothly scales eye render targets down within 70%–100% on heavy GPU scenes instead of dropping to 36 Hz reprojection.
+
+### Unity 2022.3 and Unity 6 HDRP
+
+For Unity 2022.3 and Unity 6 (6000.0–6000.3) HDRP D3D11 games, standalone Frame sessions automatically enable:
 
 - `FrameCompositorHud = true` (under `[UI]`, default redraw interval `FrameCompositorHudInterval = 6`): draws the screen UI once at desktop resolution on a head-relative SteamVR compositor overlay while bypassing redundant desktop HDRP scene renders (`SuppressRedundantDesktopRender = true`). OpenVR compositor captures include the panel, while raw eye textures omit it.
-- `HdrpSharedStereoCull = true` (under `[Rendering]`): general Multi-Pass `XRLayout` default for Unity 6 HDRP with shared stereo culling and the lens occlusion mesh (`HiddenAreaMesh = true`), compatible with standard flat-screen shaders.
-- `HdrpSinglePassStereo = true` (under `[Rendering]`): opportunistic Single-Pass Instanced (`XRPass` `Texture2DArray`) fast path. Admission pre-filters on `STEREO_INSTANCING_ON` keyword-space membership on both HDRP's default shader and loaded scene shaders, verifies `XRPass.enabled` and layout registration, and checks live right-eye slice rendering at startup—failing closed automatically to Multi-Pass `XRLayout` if compiled stereo variants were stripped or a pass faults.
+- `HdrpSharedStereoCull = true` (under `[Rendering]`): general Multi-Pass `XRLayout` default for supported HDRP builds with shared stereo culling and the lens occlusion mesh (`HiddenAreaMesh = true`), compatible with standard flat-screen shaders.
+- `HdrpSinglePassStereo = true` (under `[Rendering]`): opportunistic Single-Pass Instanced (`XRPass` `Texture2DArray`) fast path. Admission pre-filters on `STEREO_INSTANCING_ON` keyword-space membership on both HDRP's default shader and loaded scene shaders, verifies `XRPass.enabled` and layout registration, and checks live right-eye slice rendering at startup (with an unpatched reference check so genuinely black splash/loading screens do not trigger false fallbacks)—failing closed automatically to Multi-Pass `XRLayout` if compiled stereo variants were stripped or a pass faults.
 - `HdrpVrPerformanceMode = PerformanceLite` (under `[Rendering]`): applies a reversible HDRP `FrameSettings` and session `QualitySettings` VR profile (disabling heavy deferred passes, shadows, and probes while keeping exposure and tonemapping active) that restores original settings on tracking pause, drain, or exit.
 
-All options can be overridden or turned off in `game/BepInEx/config/dev.codex.unityvrinjector.cfg` (non-HDRP and desktop PC builds retain their original defaults).
+### Built-in Render Pipeline (Unity 2017.4 through Unity 6)
 
-For Escape Simulator 2 at 72 Hz, start with 1280×720, fixed 100% internal resolution, automatic quality reduction off, and `--render-scale 0.35` (605×605 per eye, or `0.30` / 518×518 for extra GPU headroom). Check `FRAME_HUD`, `HDRP_SPI_ACTIVE`, and `FRAME_TIME_BASELINE` in the session log after the scene has settled. Compare `vr_pairs_fps` over at least 512 pairs in the same scene, excluding loading screens.
+For Built-in RP D3D11 games across Unity 2017.4–6000.x, standalone Frame sessions automatically enable:
+
+- `BuiltInVrPerformanceMode = PerformanceLite` (under `[Rendering]`): applies reversible Built-in `QualitySettings` caps (hard shadows, low shadow resolution, single shadow cascade, bounded shadow distance/LOD bias/pixel lights, disabled MSAA/soft particles/realtime probes) and reversibly neutralizes VR-hazardous and mobile-GPU-heavy post-processing strictly during stereo eye rendering across Post-Processing Stack v1 (`PostProcessingBehaviour`), Post-Processing Stack v2 (`PostProcessLayer`/`PostProcessVolume`, discovered across custom assembly definitions), and camera image-effect `MonoBehaviour`s (such as SSAO, SunShafts, DepthOfField, Bloom, Vignette, and ChromaticAberration).
+- `BuiltInFrameCompositorHud = true` (under `[UI]`, sharing `FrameCompositorHudInterval = 6`): renders active `ScreenSpaceOverlay` canvases once every N frames into a resolution-independent head-relative OpenVR compositor overlay (up to 1280×720), eliminating per-eye HUD render passes and per-frame `OverlayCanvasScope` CPU overhead on non-redraw frames while keeping 72 Hz head-tracked reprojection.
+
+All options can be overridden or turned off in `game/BepInEx/config/dev.codex.unityvrinjector.cfg` (desktop PC and x86_64 Linux builds retain their original defaults).
+
+Check `FRAME_HUD`, `BUILTIN_FRAME_HUD`, `BUILTIN_VR_PROFILE`, `HDRP_SPI_ACTIVE`, and `FRAME_TIME_BASELINE` in the session log after the scene has settled. Compare `vr_pairs_fps` over at least 512 pairs in the same scene, excluding loading screens.
 
 ## Package on the coding machine
 

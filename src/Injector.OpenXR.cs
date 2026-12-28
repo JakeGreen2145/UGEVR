@@ -154,6 +154,12 @@ public partial class Injector
             Config.Bind(section, key, fallback, description).Value, profile);
     }
 
+    internal static bool IsFrameStandaloneArm64Env()
+    {
+        return Environment.GetEnvironmentVariable("UGEVR_FRAME_STANDALONE") == "1" &&
+            string.Equals(Environment.GetEnvironmentVariable("UGEVR_LINUX_HOST_ARCH"), "arm64", StringComparison.OrdinalIgnoreCase);
+    }
+
     void BindRuntimePacing(bool requested, bool steadyState = true, int waitMs = 0, Action<bool> ownership = null)
     {
         bool automatic = Config.Bind("Rendering", "RuntimePacing", true,
@@ -161,7 +167,8 @@ public partial class Injector
         if (RuntimePacing.Enabled(requested, steadyState, automatic))
             runtimePacing = new RuntimePacing(waitMs,
                 () => Application.targetFrameRate, value => Application.targetFrameRate = value,
-                () => QualitySettings.vSyncCount, value => QualitySettings.vSyncCount = value, ownership);
+                () => QualitySettings.vSyncCount, value => QualitySettings.vSyncCount = value,
+                ownership, reacquireOnForeignEdit: !openXRRequested && IsFrameStandaloneArm64Env());
     }
 
     void ReleasePresentation()

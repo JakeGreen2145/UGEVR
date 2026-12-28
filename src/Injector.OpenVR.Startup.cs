@@ -67,10 +67,17 @@ public partial class Injector
         session.StartupRenderScale=renderScale;
         session.ReadLiveComponents=ReportLiveComponents;
         if(IsFrameStandaloneSession() &&
-            Config.Bind("UI","FrameCompositorHud",FrameHud.IsSupported(),"Unity 6 HDRP on Steam Frame. Draw the screen UI once at desktop resolution in a head-relative OpenVR overlay. Restart required.").Value)
+            Config.Bind("UI","FrameCompositorHud",FrameHud.IsSupported(),"Unity 2022.3+ / Unity 6 HDRP on Steam Frame. Draw the screen UI once at desktop resolution in a head-relative OpenVR overlay. Restart required.").Value)
         {
             frameHud=new FrameHud(this, frameHudInterval);
             if(desktopSuppression!=null) desktopSuppression.Override=frameHud;
+        }
+        if(frameHud==null && IsFrameStandaloneSession() && ViewmodelPass.BuiltIn &&
+            overlaySettings.CaptureOverlayCanvases && !overlaySettings.CaptureScreenCameraCanvases &&
+            !captureNativeUiState && !overlaySettings.CaptureBeforeUi && !overlaySettings.CaptureUncroppedUi &&
+            Config.Bind("UI","BuiltInFrameCompositorHud",true,"Built-in RP on Steam Frame. Render ScreenSpaceOverlay UI once every N frames into a head-relative OpenVR compositor overlay to eliminate per-eye HUD cost and sharpen text. Restart required.").Value)
+        {
+            builtInFrameHud=new BuiltInFrameHud(this, frameHudInterval);
         }
         runtimeReady=true;
         // Install services and stereo routes once with the live system. Resume uses the same path.

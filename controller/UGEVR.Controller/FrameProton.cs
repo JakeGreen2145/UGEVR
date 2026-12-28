@@ -285,9 +285,11 @@ internal static partial class Program
             foreach (var pair in environment.EnvironmentVariables)
                 env[pair.Key] = pair.Value;
         }
-        // Gamescope reserves :0 for the Steam client in multi-Xwayland mode.
-        if (env.TryGetValue("STEAM_MULTIPLE_XWAYLANDS", out var multiple) && multiple == "1" &&
-            (!env.TryGetValue("DISPLAY", out var display) || display == ":0") && File.Exists("/tmp/.X11-unix/X1"))
+        // Gamescope reserves :0 for the Steam client in multi-Xwayland mode,
+        // and non-interactive shells (e.g. SSH) may have DISPLAY unset.
+        bool missingDisplay = !env.TryGetValue("DISPLAY", out var display) || string.IsNullOrWhiteSpace(display);
+        bool multiXwayland = env.TryGetValue("STEAM_MULTIPLE_XWAYLANDS", out var multiple) && multiple == "1";
+        if ((missingDisplay || (multiXwayland && display == ":0")) && File.Exists("/tmp/.X11-unix/X1"))
             env["DISPLAY"] = ":1";
         foreach (var key in env.Keys.Where(k => k.StartsWith("UGEVR_", StringComparison.OrdinalIgnoreCase)).ToArray())
             env.Remove(key);
