@@ -41,6 +41,9 @@ jobs:
       - run: ./scripts/Test-Il2CppIcallBridge.ps1
       - run: ./scripts/Test-Il2CppVrSessionOrchestrator.ps1
       - run: ./scripts/Fetch-Dependencies.ps1
+      - run: ./scripts/Test-NativeDepthMotionClassifier.ps1
+      - run: ./scripts/Test-OpenXRBuiltInEyes.ps1
+      - run: ./scripts/Test-OpenXRInjectorRecovery.ps1
       - run: ./scripts/Test-OpenXRFrame.ps1
       - run: ./scripts/Test-NativeFrameBridge.ps1
       - run: dotnet run --project tests/ManagedBoundary -c Release
