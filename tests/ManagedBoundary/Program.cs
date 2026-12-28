@@ -140,6 +140,7 @@ class Program
         if (args.Length == 1 && args[0] == "--camera-lifetime")
         {
             CameraLifetimeChecks.Run(Assert);
+            DesktopRenderSuppressionChecks.Run(Assert);
             BaseMotionChecks();
             GamepadBindingChecks.Run(Assert);
             Console.WriteLine("Camera lifetime checks passed: " + checks);
@@ -187,6 +188,7 @@ class Program
         EngineCallbackChecks.Run(Assert);
         EyeTargetRecoveryChecks.Run(Assert);
         CameraLifetimeChecks.Run(Assert);
+        DesktopRenderSuppressionChecks.Run(Assert);
         BaseMotionChecks();
         EyeCullingChecks.Run(Assert);
         SrpCoordinatorRuntimeHostChecks.Run(Assert);

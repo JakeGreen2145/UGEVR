@@ -265,6 +265,7 @@ public partial class Injector : BaseUnityPlugin
     readonly PoseCommands poseCommands=new PoseCommands();
     float phaseStarted, nextReport, lastSubmittedAt;
     CameraLifetime cameras;
+    DesktopRenderSuppression desktopSuppression;
     CameraViewport viewport;
     UniversalCameraPass universal;
     HighDefinitionCameraPass highDefinition;
@@ -686,6 +687,12 @@ public partial class Injector : BaseUnityPlugin
             session.Callbacks=callbacks;
             session.EnableCalibrationReporting();
             cameras=new CameraLifetime(renderActivity);
+            if(Config.Bind("Rendering","SuppressRedundantDesktopRender",false,
+                "Skip primary Built-in scene draws after stereo pairs. Set Spectator.Eye to Left or Right for a live desktop image. Restart required.").Value)
+            {
+                desktopSuppression=new DesktopRenderSuppression();
+                cameras.Releasing+=desktopSuppression.Restore;
+            }
             viewport=CameraViewport.Parse(Config.Bind("Rendering","CameraViewport","",
                 "Optional exact display,x,y,width,height in normalized desktop coordinates. Empty uses automatic selection. Restart required.").Value,
                 Config.Bind("Rendering","CameraStack","",
@@ -1261,6 +1268,7 @@ public partial class Injector : BaseUnityPlugin
         if(!callbacks.Update()) return;
         try
         {
+            desktopSuppression?.BeforeUpdate();
             if(runtimePacing!=null && runtimePacing.Observe())
                 Logger.LogWarning("Runtime pacing yielded to a game edit until VR is re-enabled.");
         }
@@ -1579,6 +1587,7 @@ public partial class Injector : BaseUnityPlugin
         }
         else if (active)
         {
+            desktopSuppression?.Restore();
             ReleasePacing();
             CancelRewiredDiagnostic("session_disabled");
             active=false; renderActivity.Interrupt(); poseCommands.CancelShortcut();
@@ -1631,6 +1640,7 @@ public partial class Injector : BaseUnityPlugin
 
     void BeginDrain()
     {
+        desktopSuppression?.Restore();
         ResetPanel();
         ResetDisplayTransitions();
         if (!active || quitting) ClosePoseHost();
@@ -1729,6 +1739,15 @@ public partial class Injector : BaseUnityPlugin
         {
             ObserveFrameTime();
             TryEarlyPose();
+            if(desktopSuppression!=null && desktopSuppression.Pending)
+            {
+                try
+                {
+                    if(!ViewmodelPass.BuiltIn || !active || draining || quitting) desktopSuppression.Restore();
+                    else desktopSuppression.BeforeDesktop(SelectCamera(),displayTransitions!=null && displayTransitions.Flat);
+                }
+                catch(Exception error) { Fail(error); }
+            }
         }
     }
     void TryEarlyPose()
@@ -1817,6 +1836,7 @@ public partial class Injector : BaseUnityPlugin
 
     void Tick()
     {
+        desktopSuppression?.Restore();
         if (draining || !active || !runtimeReady) return;
         if(phase!=1)
         {
@@ -2398,10 +2418,14 @@ public partial class Injector : BaseUnityPlugin
             }
             finally {if(poseRequest!=null)poseRequest.Dispose();}
         }
+        if(desktopSuppression!=null && active && !quitting && !draining && !desktopFailed &&
+            cameras.Valid(selection))
+            desktopSuppression.AfterPair(camera,selection,generation);
     }
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
+        desktopSuppression?.Restore();
         if(runtimePacing!=null) runtimePacing.Suspend();
         if (disposition==PoseCallbackDisposition.RetryPose) SuspendPanelTracking();
         else ResetPanel();
@@ -2645,6 +2669,7 @@ public partial class Injector : BaseUnityPlugin
     }
     void Fail(Exception error,bool initialization)
     {
+        desktopSuppression?.Restore();
         ReleasePacing();
         Logger.LogError(error);
         if (session!=null)
@@ -2707,6 +2732,7 @@ public partial class Injector : BaseUnityPlugin
 
     void OnDisable()
     {
+        desktopSuppression?.Restore();
         if(openXRRequested) { StopOpenXR(); return; }
         DisposeSrpCoordinator();
         ShutdownOpenVrVrsHost("component_disabled");
@@ -2737,6 +2763,7 @@ public partial class Injector : BaseUnityPlugin
 
     void StopOwnedWork()
     {
+        desktopSuppression?.Restore();
         if(openXRRequested) { StopOpenXR(); return; }
         DisposeSrpCoordinator();
         ShutdownOpenVrVrsHost("game_lifecycle_end");

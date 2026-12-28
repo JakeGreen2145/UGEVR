@@ -14,6 +14,7 @@ namespace Ugevr
         int instanceId;
         long selection;
         bool disposed, lost;
+        public event Action Releasing;
 
         public CameraLifetime(RenderActivity activity)
         {
@@ -83,7 +84,11 @@ namespace Ugevr
             if(ReferenceEquals(candidate,camera) && next==scene && id==instanceId) return selection;
             // Keep an already admitted feed across a normal switch between
             // two live cameras. New input admission always starts over.
-            if(Current!=null) activity.CameraChanged();
+            if(Current!=null)
+            {
+                if(Releasing!=null) Releasing();
+                activity.CameraChanged();
+            }
             camera=candidate;
             scene=next;
             instanceId=id;
@@ -104,6 +109,7 @@ namespace Ugevr
 
         public void Clear()
         {
+            if(Releasing!=null) Releasing();
             lost |= !ReferenceEquals(camera,null);
             camera=null;
             scene=default(Scene);

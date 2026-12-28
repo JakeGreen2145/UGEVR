@@ -8,6 +8,7 @@ namespace UnityEngine
         static int nextId;
         readonly int id=++nextId;
         public bool Destroyed;
+        public static implicit operator bool(Object value) => value!=null;
         public int? InstanceIdOverride;
         public int InstanceIdQueries;
         public string name="fixture";
@@ -308,6 +309,7 @@ namespace UnityEngine
     }
     public class Camera : Component
     {
+        public static Camera main;
         public delegate void CameraCallback(Camera camera);
         public static CameraCallback onPreRender;
         public int pixelWidth,pixelHeight;
@@ -358,7 +360,9 @@ namespace UnityEngine
         public Rect rect;
         public bool useOcclusionCulling;
         public Color backgroundColor;
-        public CameraClearFlags clearFlags;
+        CameraClearFlags savedClear;
+        public System.Action ClearSetter;
+        public CameraClearFlags clearFlags {get {return savedClear;} set {ClearSetter?.Invoke();savedClear=value;}}
         public int cullingMask=-1,targetDisplay;
         public StereoTargetEyeMask stereoTargetEye=StereoTargetEyeMask.Both;
         public float nearClipPlane=1;
