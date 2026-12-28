@@ -159,6 +159,7 @@ namespace Ugevr
 
         internal sealed class Targets
         {
+            internal MethodInfo RegistryCreateLists;
             internal MethodInfo CreateFromParams;
             internal MethodInfo CreateFromDesc;
             internal MethodInfo CommandBufferDraw;
@@ -175,7 +176,13 @@ namespace Ugevr
         delegate RendererListKey KeyReader<TRendererList>(ref TRendererList value) where TRendererList : struct;
         delegate bool ParamsPassChecker<TParams>(ref TParams value, PassTags passes) where TParams : struct;
         delegate bool DescPassChecker<TDesc>(ref TDesc value, PassTags passes, Camera expectedCamera) where TDesc : struct;
+        delegate int HandleIndexReader<THandle>(ref THandle handle) where THandle : struct;
+        delegate bool ResourceInspector<TResource>(ref TResource resource, PassTags passes, Camera expectedCamera, out RendererListKey key) where TResource : struct;
+        delegate void RegistryScanner<TRegistry, THandle>(TRegistry registry, List<THandle> handles, D3D11VrsRenderGraphDraws owner)
+            where TRegistry : class where THandle : struct;
         delegate CommandBuffer RasterUnwrapper<TRaster>(TRaster value) where TRaster : class;
+
+        static readonly bool RunningOnMono = Type.GetType("Mono.Runtime") != null;
 
         static class RendererListAccessor<TRendererList> where TRendererList : struct
         {
@@ -192,6 +199,12 @@ namespace Ugevr
             internal static DescPassChecker<TDesc> IsEligible;
         }
 
+        static class RegistryAccessor<TRegistry, THandle>
+            where TRegistry : class where THandle : struct
+        {
+            internal static RegistryScanner<TRegistry, THandle> Scan;
+        }
+
         static class RasterAccessor<TRaster> where TRaster : class
         {
             internal static RasterUnwrapper<TRaster> Unwrap;
@@ -200,6 +213,7 @@ namespace Ugevr
         [ThreadStatic] static D3D11VrsRenderGraphDraws active;
 
         readonly ISrpHookBackend hookBackend;
+        readonly bool monoRuntime;
         readonly List<MethodInfo> patched = new List<MethodInfo>();
         readonly PassTags passes;
         readonly RendererListKey[] eligible = new RendererListKey[MaxTrackedRendererLists];
@@ -225,12 +239,13 @@ namespace Ugevr
             catch (Exception) { return null; }
         }
 
-        internal D3D11VrsRenderGraphDraws(Targets targets, ISrpHookBackend backend = null, PassTags tags = null)
+        internal D3D11VrsRenderGraphDraws(Targets targets, ISrpHookBackend backend = null, PassTags tags = null, bool? monoRuntimeOverride = null)
         {
             if (targets == null || (targets.RendererListType != null && !targets.RendererListType.IsValueType))
                 throw new NotSupportedException("No compatible RenderGraph RendererList type.");
 
             hookBackend = backend ?? new HarmonySrpHookBackend(Owner);
+            monoRuntime = monoRuntimeOverride ?? RunningOnMono;
             passes = tags ?? new PassTags(false);
 
             try
@@ -255,18 +270,20 @@ namespace Ugevr
         {
             var list = targets.RendererListType;
             EnsureKeyReader(list);
-            if (!PatchCreate(targets.CreateFromParams, list, true) &&
+            if (!PatchCreateRegistry(targets.RegistryCreateLists, list) &&
+                !PatchCreate(targets.CreateFromParams, list, true) &&
                 !PatchCreate(targets.CreateFromDesc, list, false))
                 throw new NotSupportedException("No compatible CreateRendererList overload.");
 
             int count = PatchDraw(targets.CommandBufferDraw, nameof(BeforeCmdDraw), list)
                       + PatchDraw(targets.CoreUtilsDraw3, nameof(BeforeCoreUtils3), list)
                       + PatchDraw(targets.CoreUtilsDraw2, nameof(BeforeCoreUtils2), list)
-                      + PatchDraw(targets.HdrpOpaqueDraw, nameof(BeforeHdrpOpaqueDraw), list)
-                      + PatchDraw(targets.ContextDraw, nameof(BeforeCtxDraw), list);
+                      + PatchDraw(targets.HdrpOpaqueDraw, nameof(BeforeHdrpOpaqueDraw), list);
             var raster = targets.RasterDraw?.DeclaringType;
             if (raster != null && !raster.IsValueType && EnsureRasterUnwrapper(raster))
                 count += PatchDraw(targets.RasterDraw, nameof(BeforeRasterDraw), raster, list);
+            if (count == 0 || !monoRuntime)
+                count += PatchDraw(targets.ContextDraw, nameof(BeforeCtxDraw), list);
             if (count == 0) throw new NotSupportedException("No compatible DrawRendererList overload.");
         }
 
@@ -303,9 +320,37 @@ namespace Ugevr
             }
         }
 
+        // On Mono x64, HarmonyX detouring an instance method on a struct that returns a large struct
+        // (such as ScriptableRenderContext.CreateRendererList(...) -> RendererList) corrupts the
+        // hidden return-buffer / byref-this register ABI and crashes inside UnityPlayer.dll.
+        static bool IsUnsafeMonoStructReturn(MethodInfo target, bool isMono)
+        {
+            return isMono && target != null && !target.IsStatic &&
+                target.DeclaringType != null && target.DeclaringType.IsValueType &&
+                target.ReturnType != null && target.ReturnType.IsValueType && target.ReturnType != typeof(void);
+        }
+
+        bool PatchCreateRegistry(MethodInfo target, Type list)
+        {
+            if (target == null || target.IsStatic || target.ReturnType != typeof(void)) return false;
+            var registryType = target.DeclaringType;
+            if (registryType == null || registryType.IsValueType) return false;
+            var args = target.GetParameters();
+            if (args.Length < 2) return false;
+            var listArg = args[0].ParameterType;
+            if (!listArg.IsGenericType || listArg.GetGenericTypeDefinition() != typeof(List<>)) return false;
+            var handleType = listArg.GetGenericArguments()[0];
+            if (!handleType.IsValueType) return false;
+            if (!EnsureRegistryScanner(registryType, handleType, list)) return false;
+            PatchMethod(target, postfix: typeof(D3D11VrsRenderGraphDraws)
+                .GetMethod(nameof(AfterCreateRegistryLists), AnyStatic)
+                .MakeGenericMethod(registryType, handleType));
+            return true;
+        }
+
         bool PatchCreate(MethodInfo target, Type list, bool fromParams)
         {
-            if (target == null) return false;
+            if (target == null || IsUnsafeMonoStructReturn(target, monoRuntime)) return false;
             var args = target.GetParameters();
             if (args.Length != 1) return false;
             var input = args[0].ParameterType;
@@ -442,6 +487,16 @@ namespace Ugevr
             return false;
         }
 
+        static void AfterCreateRegistryLists<TRegistry, THandle>(TRegistry __instance, List<THandle> __0)
+            where TRegistry : class
+            where THandle : struct
+        {
+            var self = active;
+            if (self == null || !self.matching || __instance == null || __0 == null || __0.Count == 0) return;
+            var scan = RegistryAccessor<TRegistry, THandle>.Scan;
+            if (scan != null) scan(__instance, __0, self);
+        }
+
         static void AfterCreateParams<TParams, TRendererList>(ref TParams __0, ref TRendererList __result)
             where TParams : struct
             where TRendererList : struct
@@ -571,6 +626,7 @@ namespace Ugevr
             else if (ctxDraw != null) rendererListType = ctxDraw.GetParameters()[0].ParameterType;
             if (rendererListType == null && !extended) return null;
 
+            MethodInfo registryCreate = FindRegistryCreateLists();
             MethodInfo createParams = null;
             MethodInfo createDesc = null;
             foreach (var method in typeof(ScriptableRenderContext).GetMethods(BindingFlags.Instance | BindingFlags.Public))
@@ -592,10 +648,11 @@ namespace Ugevr
                     createDesc = method;
                 }
             }
-            if (createParams == null && createDesc == null) rendererListType = null;
+            if (registryCreate == null && createParams == null && createDesc == null) rendererListType = null;
 
             var targets = new Targets
             {
+                RegistryCreateLists = registryCreate,
                 CreateFromParams = createParams,
                 CreateFromDesc = createDesc,
                 CommandBufferDraw = cmdDraw,
@@ -658,6 +715,240 @@ namespace Ugevr
             }
 
             return targets;
+        }
+
+        static MethodInfo FindRegistryCreateLists()
+        {
+            var reg = FindType("UnityEngine.Rendering.RenderGraphModule.RenderGraphResourceRegistry")
+                   ?? FindType("UnityEngine.Experimental.Rendering.RenderGraphModule.RenderGraphResourceRegistry");
+            if (reg == null || reg.IsValueType) return null;
+            if (reg.GetField("m_RendererListResources", AnyInstance) == null) return null;
+            foreach (var method in reg.GetMethods(AnyInstance))
+            {
+                if (method.Name != "CreateRendererLists" || method.ReturnType != typeof(void)) continue;
+                var p = method.GetParameters();
+                if (p.Length < 2 || p[1].ParameterType != typeof(ScriptableRenderContext)) continue;
+                var listArg = p[0].ParameterType;
+                if (listArg.IsGenericType && listArg.GetGenericTypeDefinition() == typeof(List<>) &&
+                    listArg.GetGenericArguments()[0].IsValueType)
+                    return method;
+            }
+            return null;
+        }
+
+        static bool EnsureRegistryScanner(Type registryType, Type handleType, Type listType)
+        {
+            var fResources = registryType.GetField("m_RendererListResources", AnyInstance);
+            if (fResources == null || fResources.FieldType.IsValueType) return false;
+            var arrayType = fResources.FieldType;
+            var fArray = arrayType.GetField("m_Array", AnyInstance);
+            if (fArray == null || !fArray.FieldType.IsArray) return false;
+            var resourceType = fArray.FieldType.GetElementType();
+            if (resourceType == null || !resourceType.IsValueType) return false;
+
+            var fDesc = resourceType.GetField("desc", AnyInstance);
+            var fRl = resourceType.GetField("rendererList", AnyInstance);
+            if (fDesc == null || !fDesc.FieldType.IsValueType || fRl == null || fRl.FieldType != listType) return false;
+
+            var descType = fDesc.FieldType;
+            bool descIsParams = descType.GetField("drawSettings", AnyInstance) != null &&
+                                descType.GetField("filteringSettings", AnyInstance) != null;
+            if (descIsParams)
+            {
+                if (!EnsureParamsChecker(descType)) return false;
+            }
+            else if (!EnsureDescChecker(descType))
+            {
+                return false;
+            }
+
+            var helper = typeof(D3D11VrsRenderGraphDraws)
+                .GetMethod(nameof(InitRegistryScanner), AnyStatic)
+                .MakeGenericMethod(registryType, handleType, arrayType, resourceType, descType, listType);
+            return (bool)helper.Invoke(null, new object[] { fResources, fArray, fDesc, fRl, descIsParams });
+        }
+
+        static bool InitRegistryScanner<TRegistry, THandle, TArray, TResource, TDesc, TRendererList>(
+            FieldInfo fResources,
+            FieldInfo fArray,
+            FieldInfo fDesc,
+            FieldInfo fRl,
+            bool descIsParams)
+            where TRegistry : class
+            where THandle : struct
+            where TArray : class
+            where TResource : struct
+            where TDesc : struct
+            where TRendererList : struct
+        {
+            if (RegistryAccessor<TRegistry, THandle>.Scan != null) return true;
+
+            var getResources = SrpReflection.TryBindFieldGetter<TArray>(fResources);
+            var getArray = SrpReflection.TryBindFieldGetter<TResource[]>(fArray);
+            var getSize = BindDynamicArraySize<TArray>();
+            var readHandle = CompileHandleIndexReader<THandle>();
+            var inspect = CompileResourceInspector<TResource, TDesc, TRendererList>(fDesc, fRl, descIsParams);
+            if (getResources == null || getArray == null || getSize == null || readHandle == null || inspect == null)
+                return false;
+
+            RegistryAccessor<TRegistry, THandle>.Scan = (registry, handles, owner) =>
+            {
+                var dyn = getResources(registry);
+                if (dyn == null) return;
+                var arr = getArray(dyn);
+                if (arr == null) return;
+                int limit = getSize(dyn);
+                if (limit <= 0) return;
+                if (limit > arr.Length) limit = arr.Length;
+                int count = handles.Count;
+                for (int i = 0; i < count; ++i)
+                {
+                    THandle handle = handles[i];
+                    int idx = readHandle(ref handle);
+                    if ((uint)idx >= (uint)limit) continue;
+                    RendererListKey key;
+                    if (inspect(ref arr[idx], owner.passes, owner.expectedCamera, out key))
+                        owner.TrackEligible(key);
+                }
+            };
+            return true;
+        }
+
+        static Func<object, int> BindDynamicArraySize<TArray>() where TArray : class
+        {
+            var t = typeof(TArray);
+            var mSize = t.GetMethod("get_size", AnyInstance, null, Type.EmptyTypes, null);
+            if (mSize != null && mSize.ReturnType == typeof(int))
+            {
+                try
+                {
+                    var typed = (Func<TArray, int>)Delegate.CreateDelegate(typeof(Func<TArray, int>), mSize);
+                    return obj => typed((TArray)obj);
+                }
+                catch (Exception) { }
+            }
+            var fSize = t.GetField("<size>k__BackingField", AnyInstance)
+                     ?? t.GetField("m_Size", AnyInstance)
+                     ?? t.GetField("size", AnyInstance);
+            return fSize != null && fSize.FieldType == typeof(int)
+                ? SrpReflection.TryBindFieldGetter<int>(fSize)
+                : null;
+        }
+
+        static HandleIndexReader<THandle> CompileHandleIndexReader<THandle>() where THandle : struct
+        {
+            var t = typeof(THandle);
+            var mHandle = t.GetMethod("get_handle", AnyInstance, null, Type.EmptyTypes, null);
+            if (mHandle != null && mHandle.ReturnType != typeof(int)) mHandle = null;
+            var fHandle = mHandle == null
+                ? t.GetField("<handle>k__BackingField", AnyInstance)
+                  ?? t.GetField("handle", AnyInstance)
+                  ?? t.GetField("m_Handle", AnyInstance)
+                : null;
+            if (mHandle == null && (fHandle == null || fHandle.FieldType != typeof(int)))
+                return null;
+
+            var fValid = t.GetField("m_IsValid", AnyInstance);
+            if (fValid != null && fValid.FieldType != typeof(bool)) fValid = null;
+            var fType = t.GetField("type", AnyInstance);
+            if (fType != null && !fType.FieldType.IsEnum && fType.FieldType != typeof(int)) fType = null;
+
+            var dm = SrpReflection.NewMethod(typeof(HandleIndexReader<THandle>), "UgevrReadRendererListHandle");
+            var il = dm.GetILGenerator();
+            var invalid = il.DefineLabel();
+
+            if (fValid != null)
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, fValid);
+                il.Emit(OpCodes.Brfalse, invalid);
+            }
+            if (fType != null)
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, fType);
+                il.Emit(OpCodes.Brtrue, invalid);
+            }
+            il.Emit(OpCodes.Ldarg_0);
+            if (mHandle != null) il.Emit(OpCodes.Call, mHandle);
+            else il.Emit(OpCodes.Ldfld, fHandle);
+            il.Emit(OpCodes.Ret);
+
+            il.MarkLabel(invalid);
+            il.Emit(OpCodes.Ldc_I4_M1);
+            il.Emit(OpCodes.Ret);
+            return (HandleIndexReader<THandle>)dm.CreateDelegate(typeof(HandleIndexReader<THandle>));
+        }
+
+        static ResourceInspector<TResource> CompileResourceInspector<TResource, TDesc, TRendererList>(
+            FieldInfo fDesc,
+            FieldInfo fRl,
+            bool descIsParams)
+            where TResource : struct
+            where TDesc : struct
+            where TRendererList : struct
+        {
+            var dm = SrpReflection.NewMethod(typeof(ResourceInspector<TResource>), "UgevrInspectRendererListResource");
+            var il = dm.GetILGenerator();
+            var notEligible = il.DefineLabel();
+
+            if (descIsParams)
+            {
+                var fChecker = typeof(ParamsAccessor<TDesc>).GetField("IsEligible", AnyStatic);
+                var invoke = typeof(ParamsPassChecker<TDesc>).GetMethod("Invoke");
+                var localChecker = il.DeclareLocal(typeof(ParamsPassChecker<TDesc>));
+                il.Emit(OpCodes.Ldsfld, fChecker);
+                il.Emit(OpCodes.Stloc, localChecker);
+                il.Emit(OpCodes.Ldloc, localChecker);
+                il.Emit(OpCodes.Brfalse, notEligible);
+                il.Emit(OpCodes.Ldloc, localChecker);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldflda, fDesc);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Callvirt, invoke);
+                il.Emit(OpCodes.Brfalse, notEligible);
+            }
+            else
+            {
+                var fChecker = typeof(DescAccessor<TDesc>).GetField("IsEligible", AnyStatic);
+                var invoke = typeof(DescPassChecker<TDesc>).GetMethod("Invoke");
+                var localChecker = il.DeclareLocal(typeof(DescPassChecker<TDesc>));
+                il.Emit(OpCodes.Ldsfld, fChecker);
+                il.Emit(OpCodes.Stloc, localChecker);
+                il.Emit(OpCodes.Ldloc, localChecker);
+                il.Emit(OpCodes.Brfalse, notEligible);
+                il.Emit(OpCodes.Ldloc, localChecker);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldflda, fDesc);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Ldarg_2);
+                il.Emit(OpCodes.Callvirt, invoke);
+                il.Emit(OpCodes.Brfalse, notEligible);
+            }
+
+            var fReadKey = typeof(RendererListAccessor<TRendererList>).GetField("ReadKey", AnyStatic);
+            var readInvoke = typeof(KeyReader<TRendererList>).GetMethod("Invoke");
+            var localReader = il.DeclareLocal(typeof(KeyReader<TRendererList>));
+            il.Emit(OpCodes.Ldsfld, fReadKey);
+            il.Emit(OpCodes.Stloc, localReader);
+            il.Emit(OpCodes.Ldloc, localReader);
+            il.Emit(OpCodes.Brfalse, notEligible);
+
+            il.Emit(OpCodes.Ldarg_3);
+            il.Emit(OpCodes.Ldloc, localReader);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldflda, fRl);
+            il.Emit(OpCodes.Callvirt, readInvoke);
+            il.Emit(OpCodes.Stobj, typeof(RendererListKey));
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Ret);
+
+            il.MarkLabel(notEligible);
+            il.Emit(OpCodes.Ldarg_3);
+            il.Emit(OpCodes.Initobj, typeof(RendererListKey));
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Ret);
+            return (ResourceInspector<TResource>)dm.CreateDelegate(typeof(ResourceInspector<TResource>));
         }
 
         static MethodInfo FindDrawMethod(Type declaringType, string methodName, int paramCount, int rlIndex)
