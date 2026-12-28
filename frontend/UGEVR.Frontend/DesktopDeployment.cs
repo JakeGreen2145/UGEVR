@@ -34,11 +34,8 @@ internal sealed class DesktopDeployment
         return new DesktopDeployment(folder.Parent.FullName, launch.IsIl2Cpp ? "payload-il2cpp" : "payload");
     }
 
-    internal string[] Arguments(string executable)
-    {
-        string[] deployment = ["--game-root", Path.GetDirectoryName(executable)!, "--distribution-root", Payload];
-        return payloadName == "payload-il2cpp" ? [.. deployment, "--game-arg", "-force-d3d11"] : deployment;
-    }
+    internal string[] Arguments(string executable) =>
+        ["--game-root", Path.GetDirectoryName(executable)!, "--distribution-root", Payload];
 
     // The trusted package's manifest records the exact shipped files. Check the
     // entire payload because the controller copies files from that directory.

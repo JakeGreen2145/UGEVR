@@ -68,8 +68,7 @@ try
         var launch = DesktopDeployment.Resolve(native, controller)!;
         launch.Verify();
         Check(launch.Arguments(path).SequenceEqual(["--game-root", root.FullName, "--distribution-root",
-            Path.Combine(package, "payload-il2cpp"),
-            "--game-arg", "-force-d3d11"]), state + " uses only the native payload and requests D3D11");
+            Path.Combine(package, "payload-il2cpp")]), state + " uses the native payload and preserves the player's graphics API");
     }
     var setup = DesktopDeployment.Resolve(clean, controller + Path.DirectorySeparatorChar)!;
     setup.Verify();
