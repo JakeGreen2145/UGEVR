@@ -477,10 +477,11 @@ namespace Ugevr
         {
             string result=null;
             Exception failure=null;
-            long start=Stopwatch.GetTimestamp();
+            long start=0;
             bool completed=false;
             try
             {
+                start=Stopwatch.GetTimestamp();
                 try { result=read(); }
                 catch(ThreadAbortException)
                 {
@@ -501,7 +502,7 @@ namespace Ugevr
             catch {}
             finally
             {
-                long elapsed=Stopwatch.GetTimestamp()-start;
+                long elapsed=start!=0 ? Stopwatch.GetTimestamp()-start : 0;
                 lock(gate)
                 {
                     if(completed)
@@ -532,6 +533,8 @@ namespace Ugevr
 
         void Write(object state)
         {
+            bool released=false;
+            string terminalError=null;
             try
             {
                 while(true)
@@ -542,8 +545,13 @@ namespace Ugevr
                         body=pending; pending=null;
                         if(body==null)
                         {
-                            writing=false;
-                            Monitor.PulseAll(gate);
+                            try {}
+                            finally
+                            {
+                                writing=false;
+                                released=true;
+                                Monitor.PulseAll(gate);
+                            }
                             return;
                         }
                     }
@@ -551,6 +559,7 @@ namespace Ugevr
                     try { write(body); }
                     catch(ThreadAbortException)
                     {
+                        terminalError="Status write aborted.";
 #if !NETCOREAPP
                         try { Thread.ResetAbort(); } catch {}
 #endif
@@ -567,17 +576,25 @@ namespace Ugevr
             }
             catch(ThreadAbortException)
             {
+                terminalError="Status write aborted.";
 #if !NETCOREAPP
                 try { Thread.ResetAbort(); } catch {}
 #endif
             }
-            catch {}
+            catch(Exception ex)
+            {
+                terminalError=ex.Message;
+            }
             finally
             {
-                lock(gate)
+                if(!released)
                 {
-                    writing=false;
-                    Monitor.PulseAll(gate);
+                    lock(gate)
+                    {
+                        if(terminalError!=null && writeError==null) writeError=terminalError;
+                        writing=false;
+                        Monitor.PulseAll(gate);
+                    }
                 }
             }
         }
