@@ -25,6 +25,10 @@ public partial class Injector
         V5CameraBinding eyes;
         float deadline;
         internal ulong Pairs;
+        internal bool Continuous = true;
+        internal V5RenderTransport.Identity LastRetired;
+        internal long SelectionToken { get { return token; } }
+        internal bool Submitting { get { return eyes != null && eyes.Submitting; } }
         internal ulong Revision { get { return eyes == null ? 0 : eyes.Revision; } }
         internal bool Started, Closed;
 
@@ -35,9 +39,10 @@ public partial class Injector
             Transport = new V5RenderTransport(GL.IssuePluginEvent, resolve4x, scaleMilli);
         }
 
-        internal void Start()
+        internal void Start(DesktopRenderSuppression desktop)
         {
             selection = new CameraLifetime(new RenderActivity());
+            if (desktop != null) selection.Releasing += desktop.Restore;
             deadline = Time.realtimeSinceStartup + 30;
             Started = true;
             Transport.Start();
@@ -91,7 +96,9 @@ public partial class Injector
                 eyes.Bind(width, height);
             }
             if (!ReferenceEquals(selection.Current, camera)) throw new InvalidOperationException("Desktop camera changed.");
-            if (!eyes.Tick()) return false;
+            var prior = Transport.Current;
+            if (!eyes.Tick(Continuous)) return false;
+            LastRetired = prior;
             ++Pairs;
             deadline = Time.realtimeSinceStartup + 30;
             return true;
@@ -135,10 +142,19 @@ public partial class Injector
                 throw new NotSupportedException("Requires Unity 2019.4.31f1 x64 Mono Built-in linear D3D12.");
             if (!File.Exists(path) || !File.Exists(plugin)) throw new FileNotFoundException("Missing V5 plugin or explicit loader.");
             RequireV5Ownership();
+            if (Config.Bind("Rendering", "RuntimePacing", true,
+                "Release desktop VSync and frame cap during V5 stereo submission.").Value)
+                runtimePacing = new RuntimePacing(0, () => Application.targetFrameRate,
+                    value => Application.targetFrameRate = value, () => QualitySettings.vSyncCount,
+                    value => QualitySettings.vSyncCount = value);
+            if (Config.Bind("Rendering", "SuppressRedundantDesktopRender", false,
+                "Skip the Built-in desktop scene after completed V5 pairs.").Value)
+                desktopSuppression = new DesktopRenderSuppression();
             InitializeSrpCoordinator();
             InitializeV5NativeInputHost();
             v5 = retainedV5 = new V5Lease(path, resolve4x, scaleMilli, srpCoordinator);
-            v5.Start();
+            v5.Start(desktopSuppression);
+            if (desktopSuppression != null) StartCoroutine(RestoreV5DesktopAtEndOfFrame());
             Logger.LogInfo(resolve4x ? "UGEVR_V5_MONO starting 4x MSAA" : "UGEVR_V5_MONO starting");
         }
         catch (Exception error)
@@ -147,6 +163,24 @@ public partial class Injector
             StopV5Mono();
         }
         return true;
+    }
+
+    // Restore before game Update scripts run. Update and PumpV5Mono also
+    // cover frames where Unity skips WaitForEndOfFrame.
+    System.Collections.IEnumerator RestoreV5DesktopAtEndOfFrame()
+    {
+        var end = new WaitForEndOfFrame();
+        while (!stopXR)
+        {
+            yield return end;
+            RestoreV5Desktop();
+        }
+    }
+
+    void RestoreV5Desktop()
+    {
+        try { desktopSuppression?.BeforeUpdate(); }
+        catch (Exception error) { Logger.LogError(error); StopV5Mono(); }
     }
 
     Func<bool> CreateV5OwnershipCheck(Camera boundCamera)
@@ -164,6 +198,9 @@ public partial class Injector
         pumpingXR = true;
         try
         {
+            desktopSuppression?.BeforeUpdate();
+            if (runtimePacing != null && runtimePacing.Observe())
+                Logger.LogWarning("V5 runtime pacing yielded to a game edit.");
             RequireV5Ownership();
             var selected = SelectCamera();
             var previous = v5.Revision;
@@ -172,6 +209,9 @@ public partial class Injector
             // display class into PumpV5Mono on steady-state frames.
             bool retired = v5.Tick(selected, previous != 0 ? null : CreateV5OwnershipCheck(selected));
             if (retired) ObserveVrPair();
+            V5Presentation.AfterTick(runtimePacing, desktopSuppression, retired, v5.Submitting && !stopXR,
+                selected, v5.SelectionToken, v5.LastRetired.Frame.Generation,
+                retired && desktopSuppression != null ? SelectCamera() : null);
             TickV5NativeInputHost();
             if (previous != 0 && v5.Revision != previous)
                 Logger.LogInfo("UGEVR_V5_MONO rebound revision=" + v5.Revision + " pairs=" + v5.Pairs);
@@ -185,7 +225,7 @@ public partial class Injector
             }
             if (retired && (v5.Pairs == 1 || v5.Pairs % 48 == 0))
             {
-                var id = v5.Transport.Current;
+                var id = v5.LastRetired;
                 Logger.LogInfo("UGEVR_V5_MONO pairs=" + v5.Pairs + " frame=" + id.Frame.Number +
                     " time=" + id.Frame.DisplayTime + " epoch=" + id.Epoch);
             }
@@ -201,6 +241,8 @@ public partial class Injector
     void StopV5Mono()
     {
         stopXR = true;
+        RestoreDesktopSuppressionSafely();
+        ReleasePacing();
         ShutdownNativeInputHost("v5_mono_stop");
         v5InputSource = null;
         if (v5 == null || pumpingXR || drainingXR) return;

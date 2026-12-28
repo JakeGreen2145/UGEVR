@@ -1269,6 +1269,13 @@ public partial class Injector : BaseUnityPlugin
 
     void Update()
     {
+#if UGEVR_V5_MONO
+        if(v5Selected)
+        {
+            RestoreV5Desktop();
+            return;
+        }
+#endif
         if(openXRRequested)
         {
             if(!stopXR && openXR!=null)

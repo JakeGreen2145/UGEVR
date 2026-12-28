@@ -54,9 +54,9 @@ namespace UnityEngine
     {
         internal static ColorSpace activeColorSpace = ColorSpace.Linear;
         internal static int vSyncCount = 2;
-        internal const float shadowDistance = 0;
-        internal const int shadowCascades = 0;
-        internal const ShadowQuality shadows = ShadowQuality.Disable;
+        internal static float shadowDistance = 0;
+        internal static int shadowCascades = 0;
+        internal static ShadowQuality shadows = ShadowQuality.Disable;
     }
     static class SystemInfo
     {

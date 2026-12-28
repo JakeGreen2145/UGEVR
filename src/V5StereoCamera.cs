@@ -119,25 +119,26 @@ namespace Ugevr
             busy = true;
         }
 
-        // True once per retired pair. A tick either starts a prediction or
-        // advances the current one. It never writes into a leased target.
-        internal bool Tick()
+        // Report the prior pair even if the next prediction has no views.
+        // Only the issuer can opt into immediate reuse after fence retirement.
+        internal bool Tick(bool continueAfterRetirement = false)
         {
             Enter();
             try
             {
                 if (stopping) throw new InvalidOperationException("Stereo owner is stopping");
+                bool retired = pending;
                 if (pending)
                 {
                     CheckLease();
                     if (!transport.Retired(revision, frame)) return false;
                     CheckLease();
                     pending = false;
-                    return true;
+                    if (!continueAfterRetirement) return true;
                 }
-                CheckLease();
+                else CheckLease();
                 var next = transport.Predict(pointers[0], pointers[1], revision);
-                if (pacing != null && pacing.AwaitingFrame) return false;
+                if (pacing != null && pacing.AwaitingFrame) return retired;
                 if (next.Id.Generation == 0 || next.Id.Number <= frame.Id.Number || next.Id.DisplayTime <= frame.Id.DisplayTime ||
                     (frame.Id.Generation != 0 && next.Id.Generation != frame.Id.Generation))
                     throw new InvalidOperationException("Stale stereo prediction");
@@ -147,7 +148,7 @@ namespace Ugevr
                 // Render callbacks and camera restoration can re-enter Unity.
                 CheckLease();
                 transport.Stage(pointers[0], pointers[1], revision, frame);
-                return false;
+                return retired;
             }
             catch { stopping = true; throw; }
             finally { busy = false; }

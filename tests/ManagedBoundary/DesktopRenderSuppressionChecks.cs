@@ -26,8 +26,43 @@ internal static class DesktopRenderSuppressionChecks
         return camera;
     }
 
+    static void V5Checks(Action<bool,string> check)
+    {
+        int sync=2, cap=45;
+        var pacing=new RuntimePacing(0,()=>cap,v=>cap=v,()=>sync,v=>sync=v);
+        var desktop=new DesktopRenderSuppression();
+        var source=Live();
+        void Tick(bool retired,bool submitting,Camera selected)
+        {
+            desktop.BeforeUpdate();
+            check(source.cullingMask==27 && source.clearFlags==CameraClearFlags.Skybox,
+                "V5 restores desktop before the hidden camera copies it");
+            pacing.Observe();
+            V5Presentation.AfterTick(pacing,desktop,retired,submitting,source,1,1,selected);
+        }
+        Tick(false,true,source);
+        check(cap==45 && sync==2 && source.cullingMask==27,"V5 waits for a completed pair");
+        Tick(true,true,source);
+        check(cap==-1 && sync==0 && source.cullingMask==0 && source.clearFlags==CameraClearFlags.Nothing,
+            "V5 releases desktop pacing and suppresses one scene pass");
+        Tick(false,true,source);
+        check(cap==-1 && sync==0 && source.cullingMask==27,"V5 pending fence cannot repeat a desktop skip");
+        Tick(true,false,source);
+        check(cap==45 && sync==2 && source.cullingMask==27,"V5 reset or no-view tick suspends overrides");
+        Tick(true,true,Live());
+        check(source.cullingMask==27 && !desktop.Pending,"V5 camera change cancels suppression");
+        cap=72;
+        Tick(true,true,source);
+        check(cap==72 && sync==2,"V5 yields to a foreign frame cap");
+        desktop.Restore();
+        pacing.Disable();
+        check(source.cullingMask==27 && source.clearFlags==CameraClearFlags.Skybox && cap==72 && sync==2,
+            "V5 stop restores the desktop and preserves a foreign cap");
+    }
+
     public static void Run(Action<bool,string> check)
     {
+        V5Checks(check);
         using var lifetime=new CameraLifetime(new RenderActivity());
         var suppression=new DesktopRenderSuppression();
         lifetime.Releasing+=suppression.Restore;

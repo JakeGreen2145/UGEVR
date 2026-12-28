@@ -92,6 +92,16 @@ camera are restored. Scene or camera replacement and runtime errors
 stop this binding. A 30-second startup or pair deadline is checked between
 updates. Blocking runtime calls cannot be interrupted by that deadline.
 
+Once both fences clear, the same LateUpdate can predict and stage the next
+pair. A pending fence still blocks reuse. In the BepInEx `[Rendering]` section,
+`RuntimePacing` defaults to `true`. Once a completed pair is followed by a
+new submission, V5 releases desktop VSync and the frame cap. It restores
+owned settings on suspension or shutdown and yields to game edits.
+`SuppressRedundantDesktopRender` defaults to `false`. Enabling it skips
+the primary desktop scene after a completed pair while stereo continues.
+This can leave a stale desktop image. The camera is restored before the
+next eye render.
+
 Inspect the BepInEx log for `UGEVR_V5_MONO` startup, refusal, submitted-pair
 and drain messages. Disable or quit cancels outstanding work, orders the GL
 cleanup marker and releases the instance and loader only after retirement.

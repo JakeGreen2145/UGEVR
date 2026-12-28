@@ -174,12 +174,13 @@ class ManagedChecks
             Check(!GL.invertCulling && desktop.enabled && !desktop.targetTexture && Camera.onPreRender == null &&
                 RenderTexture.active == active && desktop.transform.position.Equals(new Vector3()));
         };
+        bool continuous = false;
         Action finish = delegate {
             deliver();
-            Check(!binding.Tick());
+            Check(!binding.Tick(continuous));
             WarpComplete();
             int polls = 0;
-            while (!binding.Tick()) { Check(++polls < 2000); Thread.Sleep(1); }
+            while (!binding.Tick(continuous)) { Check(++polls < 2000); Thread.Sleep(1); }
             restored();
         };
         if (mode == "limit")
@@ -244,10 +245,12 @@ class ManagedChecks
         }
         if (resize || loss || session)
         {
+            continuous = mode == "resize" || session;
             finish();
             for (int n = 2; n <= boundary; ++n)
             {
-                Check(!binding.Tick() && serial() == n);
+                if (!continuous) Check(!binding.Tick());
+                Check(serial() == n && draws == 2 * n && binding.Submitting);
                 if (session && n == boundary)
                 {
                     var scheduled = transport.Current;
@@ -280,13 +283,19 @@ class ManagedChecks
                     Check(!binding.Tick() && !binding.Tick() && WarpLeased() == 1 &&
                           releases == 0 && allocations == 2 && binding.Revision == 1);
                     WarpBlock(0);
-                    Check(binding.Tick() && releases == 0 && !binding.RequestSessionReset(scheduled));
+                    Check(binding.Tick(true) && releases == 0 && !binding.RequestSessionReset(scheduled) &&
+                          serial() == boundary && !binding.Submitting);
                     Check(targets[0].IsCreated() && targets[1].IsCreated());
                     restored();
                 }
-                else finish();
+                else
+                {
+                    if (n == boundary) stale = transport.Current;
+                    finish();
+                }
             }
-            stale = transport.Current;
+            continuous = false;
+            if (mode != "resize") stale = transport.Current;
             oldCallback = transport.LastCopy;
             Check(transport.LastSerial == boundary && oldCallback != IntPtr.Zero);
             if (loss)
@@ -379,7 +388,9 @@ class ManagedChecks
                 Check(!binding.Tick() && binding.Revision == 1 && releases == 0);
                 deliver();
             }
-            Check(!binding.Tick() && binding.Revision == 2 && releases == 2 && allocations == 4);
+            // Continuous resize checks the idle extent immediately on retirement 60.
+            if (mode != "resize") Check(!binding.Tick());
+            Check(binding.Revision == 2 && releases == 2 && allocations == 4);
             int next = odd ? 101 : resize ? 2 * initial : initial;
             int nextHeight = odd ? 53 : next / 2;
             foreach (var target in targets) Check(target.width == next && target.height == nextHeight);
