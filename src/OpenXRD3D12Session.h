@@ -1,6 +1,6 @@
 #pragma once
 #include "OpenXRD3D12Frame.h"
-#include "OpenXRSessionInput.h"
+#include "OpenXRSession.h"
 #include <memory>
 
 namespace ugevr::openxr {
@@ -20,9 +20,8 @@ struct D3D12SessionDispatch {
     PFN_xrEnumerateSwapchainFormats formats;
 };
 
-enum class D3D12Restart { None, Session, Device, Instance, Exit };
-enum class D3D12Stage { None, Configuration, Requirements, Device, Session, Space, Color,
-                   Poll, EventsLost, State, Begin, Images, End, ReferenceChange, Frame, Formats };
+using D3D12Restart = Restart;
+using D3D12Stage = Stage;
 
 struct D3D12SessionStatus {
     XrSessionState state = XR_SESSION_STATE_UNKNOWN;
@@ -73,7 +72,11 @@ public:
 
 private:
     D3D12StereoReport Observe(D3D12StereoReport) noexcept;
-    void Transition(XrSessionState);
+    friend struct detail::SessionEvents;
+    bool StartFrames();
+    bool EndFrames() noexcept;
+    bool ReferenceChange(XrTime) noexcept { return Retire(Stage::ReferenceChange); }
+    void MaskChanged(uint32_t) noexcept {}
     bool Drain() noexcept;
     bool Retire(D3D12Stage, std::optional<XrResult> = {}, D3D12Restart = D3D12Restart::Session) noexcept;
 

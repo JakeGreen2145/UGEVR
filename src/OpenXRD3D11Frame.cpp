@@ -6,8 +6,7 @@ namespace ugevr::openxr {
 XrResult D3D11Frame::Initialize() {
     if (!images.empty()) return XR_ERROR_CALL_ORDER_INVALID;
     if (!owner.session || !owner.space || !owner.color || !owner.device ||
-        !xr.enumerate || !xr.wait || !xr.begin || !xr.locate || !xr.acquire ||
-        !xr.waitImage || !xr.release || !xr.end)
+        !xr.Complete())
         return XR_ERROR_VALIDATION_FAILURE;
 
     std::vector<XrSwapchainImageD3D11KHR> colors;
@@ -28,22 +27,14 @@ XrResult D3D11Frame::Initialize() {
 
 XrResult D3D11Frame::Images(XrSwapchain chain, std::vector<XrSwapchainImageD3D11KHR>& output,
                             std::vector<VerifiedD3D11Target>* targets) {
-    uint32_t count = 0;
-    auto result = xr.enumerate(chain, 0, &count, nullptr);
+    std::vector<XrSwapchainImageD3D11KHR> table;
+    auto result = Enumerate(chain, XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR, table);
     if (result != XR_SUCCESS) return result;
-    if (!count) return XR_ERROR_RUNTIME_FAILURE;
-    std::vector<XrSwapchainImageD3D11KHR> table(count, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
     std::vector<VerifiedD3D11Target> measured;
-    if (targets) measured.reserve(count);
-    uint32_t written = 0;
-    result = xr.enumerate(chain, count, &written,
-        reinterpret_cast<XrSwapchainImageBaseHeader*>(table.data()));
-    if (result != XR_SUCCESS) return result;
-    if (written != count) return XR_ERROR_RUNTIME_FAILURE;
+    if (targets) measured.reserve(table.size());
     // A replacement device can share the old adapter LUID. Validate the
     // whole borrowed image table before publishing a new generation.
     for (const auto& image : table) {
-        if (!image.texture) return XR_ERROR_RUNTIME_FAILURE;
         VerifiedD3D11Target verified;
         if (!verified.TryVerify(owner.device, image.texture)) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
         const auto& desc = verified.Desc();
@@ -64,93 +55,10 @@ XrResult D3D11Frame::Images(XrSwapchain chain, std::vector<XrSwapchainImageD3D11
     return XR_SUCCESS;
 }
 
-StereoReport D3D11Frame::Run(uint64_t generation, uint64_t number, StereoSource& producer) noexcept {
-    std::array<XrView, 2> predicted{};
-    auto report = Predict(generation, number, predicted);
-    if (report.outcome != Outcome::Predicted) return {report, {}, {}};
-    return Finish(report.frame, &producer);
-}
-
-Report D3D11Frame::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& predicted) noexcept {
-    if (images.empty()) return {{generation, number, 0}};
-    auto report = loop.Predict(generation, number);
-    if (report.outcome == Outcome::Predicted) predicted = views;
-    return report;
-}
-
-StereoReport D3D11Frame::Finish(const Frame& frame, StereoSource* producer) noexcept {
-    source = producer;
-    acquired.reset();
-    transfer.reset();
-    auto report = loop.Finish(frame, producer != nullptr);
-    source = nullptr;
-    if ((acquired && *acquired >= images.size()) ||
-        (report.depth.acquire && *report.depth.acquire >= 0 && depth.index >= depthImages.size()) ||
+bool D3D11Frame::TransferFailed(const Report& report) const noexcept {
+    return (report.depth.acquire && *report.depth.acquire >= 0 && depth.index >= depthImages.size()) ||
         (owner.depth && report.outcome == Outcome::WriteFailed) ||
-        transfer == TransferResult::DeviceLost ||
-        (transfer == TransferResult::ConversionFailed && !conversion.Ready())) {
-        report.teardownRequired = true;
-        loop.Stop();
-    }
-    return {report, acquired, transfer};
-}
-
-int32_t D3D11Frame::WaitFrame(int64_t& time, bool& render) noexcept {
-    XrFrameWaitInfo info{XR_TYPE_FRAME_WAIT_INFO};
-    XrFrameState state{XR_TYPE_FRAME_STATE};
-    auto result = xr.wait(owner.session, &info, &state);
-    if (XR_SUCCEEDED(result)) {
-        time = state.predictedDisplayTime;
-        // Never expose the transition frame to a producer using old calibration.
-        render = state.shouldRender == XR_TRUE && (!localChange || time < localChange);
-    }
-    return result;
-}
-
-int32_t D3D11Frame::BeginFrame() noexcept {
-    XrFrameBeginInfo info{XR_TYPE_FRAME_BEGIN_INFO};
-    return xr.begin(owner.session, &info);
-}
-
-int32_t D3D11Frame::LocateStereo(const Frame& frame, bool& valid) noexcept {
-    XrViewLocateInfo info{XR_TYPE_VIEW_LOCATE_INFO, nullptr,
-        XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, frame.displayTime, owner.space};
-    XrViewState state{XR_TYPE_VIEW_STATE};
-    views.fill(XrView{XR_TYPE_VIEW});
-    uint32_t count = 0;
-    auto result = xr.locate(owner.session, &info, &state, 2, &count, views.data());
-    constexpr auto required = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
-    valid = result == XR_SUCCESS && count == 2 && (state.viewStateFlags & required) == required;
-    return result;
-}
-
-int32_t D3D11Frame::Acquire(uint32_t& index) noexcept {
-    XrSwapchainImageAcquireInfo info{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-    auto result = xr.acquire(owner.color, &info, &index);
-    if (XR_SUCCEEDED(result)) acquired = index;
-    return result;
-}
-
-int32_t D3D11Frame::WaitImage(int64_t timeout) noexcept {
-    XrSwapchainImageWaitInfo info{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, timeout};
-    return xr.waitImage(owner.color, &info);
-}
-
-int32_t D3D11Frame::DepthChain::Acquire(uint32_t& acquiredIndex) noexcept {
-    XrSwapchainImageAcquireInfo info{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-    auto result = xr.acquire(handle, &info, &acquiredIndex);
-    index = acquiredIndex;
-    return result;
-}
-
-int32_t D3D11Frame::DepthChain::WaitImage(int64_t timeout) noexcept {
-    XrSwapchainImageWaitInfo info{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, timeout};
-    return xr.waitImage(handle, &info);
-}
-
-int32_t D3D11Frame::DepthChain::Release() noexcept {
-    XrSwapchainImageReleaseInfo info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    return xr.release(handle, &info);
+        (transfer == TransferResult::ConversionFailed && !conversion.Ready());
 }
 
 bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
@@ -162,7 +70,7 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
     if (owner.depth) {
         const auto& z = eyes.depth;
         transfer = TransferResult::DepthIndex;
-        if (depth.index >= depthImages.size()) return false;
+        if (!depth.index || *depth.index >= depthImages.size()) return false;
         transfer = TransferResult::DepthLayout;
         if (!z.left || !z.right || z.left == z.right ||
             !(z.nearMeters > 0 && z.farMeters > z.nearMeters && std::isfinite(z.farMeters)) ||
@@ -210,7 +118,7 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
     if (transfer != TransferResult::CopiesIssued) return false;
     if (owner.depth) {
         const auto& z = eyes.depth;
-        auto* destination = depthImages[depth.index].texture;
+        auto* destination = depthImages[*depth.index].texture;
         ID3D11DeviceContext* context = immediateContext.Context();
         if (floating) {
             if (!floatDepth.Draw(owner.device, context, z.left, z.right, destination, depthSource)) {
@@ -235,32 +143,13 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
     return true;
 }
 
-int32_t D3D11Frame::Release() noexcept {
-    XrSwapchainImageReleaseInfo info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    return xr.release(owner.color, &info);
-}
-
-int32_t D3D11Frame::EndFrame(const Frame& frame, bool project) noexcept {
-    XrFrameEndInfo info{XR_TYPE_FRAME_END_INFO, nullptr, frame.displayTime, owner.blend};
-    if (!project) return xr.end(owner.session, &info);
-
-    XrCompositionLayerProjectionView pair[2];
-    XrCompositionLayerDepthInfoKHR depths[2];
+void D3D11Frame::ChainExtensions(const Frame&, detail::Projection& projection) noexcept {
+    if (!owner.depth) return;
     for (uint32_t i = 0; i < 2; ++i) {
-        pair[i] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, nullptr, views[i].pose,
-            views[i].fov, {owner.color, {{0, 0}, extent}, i}};
-        if (owner.depth) {
-            depths[i] = {XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR, nullptr,
-                {owner.depth, {{0, 0}, extent}, i}, 0, 1, nearZ, farZ};
-            pair[i].next = &depths[i];
-        }
+        projection.depth[i] = {XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR, nullptr,
+            {owner.depth, {{0, 0}, extent}, i}, 0, 1, nearZ, farZ};
+        projection.pair[i].next = &projection.depth[i];
     }
-    XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr,
-        0, owner.space, 2, pair};
-    const auto* base = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer);
-    info.layerCount = 1;
-    info.layers = &base;
-    return xr.end(owner.session, &info);
 }
 
 }

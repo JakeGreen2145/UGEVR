@@ -1,27 +1,13 @@
 #pragma once
-#include "OpenXRFrame.h"
+#include "OpenXRStereoFrame.h"
 #include "OpenXRD3D11Transfer.h"
 #include <d3d11.h>
 #ifndef XR_USE_GRAPHICS_API_D3D11
 #define XR_USE_GRAPHICS_API_D3D11
 #endif
 #include "../vendor/openxr/openxr_platform.h"
-#include <array>
-#include <vector>
 
 namespace ugevr::openxr {
-
-// Populate from the owning instance's loader dispatch.
-struct Dispatch {
-    PFN_xrEnumerateSwapchainImages enumerate;
-    PFN_xrWaitFrame wait;
-    PFN_xrBeginFrame begin;
-    PFN_xrLocateViews locate;
-    PFN_xrAcquireSwapchainImage acquire;
-    PFN_xrWaitSwapchainImage waitImage;
-    PFN_xrReleaseSwapchainImage release;
-    PFN_xrEndFrame end;
-};
 
 struct RunningStereo {
     XrSession session;
@@ -56,62 +42,32 @@ struct StereoSource {
     virtual Eyes Render(const Frame&, const std::array<XrView, 2>&) noexcept = 0;
 };
 
-struct StereoReport {
-    Report protocol;
-    std::optional<uint32_t> index;
-    std::optional<TransferResult> transfer;
-};
+using StereoReport = detail::StereoReport<TransferResult>;
 
 // Borrow all session resources. Initialize once on the serialized frame owner.
-class D3D11Frame final : private Adapter {
+class D3D11Frame final : public detail::StereoFrame<
+    RunningStereo, XrSwapchainImageD3D11KHR, StereoSource, TransferResult> {
 public:
     D3D11Frame(Dispatch api, RunningStereo binding, uint64_t generation,
                SrgbTransfer::Finish finishCommands = nullptr) noexcept
-        : xr(api), owner(binding), conversion(finishCommands), loop(*this, generation) {}
+        : StereoFrame(api, binding, generation), conversion(finishCommands) {}
     [[nodiscard]] XrResult Initialize();
-    [[nodiscard]] StereoReport Run(uint64_t generation, uint64_t number, StereoSource&) noexcept;
-    [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&) noexcept;
-    [[nodiscard]] StereoReport Finish(const Frame&, StereoSource*) noexcept;
     void Stop() noexcept { loop.Stop(); }
 private:
-    struct DepthChain final : ImageAdapter {
-        const Dispatch& xr;
-        XrSwapchain handle;
-        uint32_t index = 0;
-        DepthChain(const Dispatch& api, XrSwapchain chain) : xr(api), handle(chain) {}
-        int32_t Acquire(uint32_t&) noexcept override;
-        int32_t WaitImage(int64_t) noexcept override;
-        int32_t Release() noexcept override;
-    };
+    bool WriteStereo(const Frame&, uint32_t) noexcept override;
+    bool TransferFailed(const Report&) const noexcept override;
+    void ChainExtensions(const Frame&, detail::Projection&) noexcept override;
+    friend class D3D11Session;
     ImageAdapter* Depth() noexcept override { return owner.depth ? &depth : nullptr; }
     XrResult Images(XrSwapchain, std::vector<XrSwapchainImageD3D11KHR>&, std::vector<VerifiedD3D11Target>* = nullptr);
-    int32_t WaitFrame(int64_t&, bool&) noexcept override;
-    int32_t BeginFrame() noexcept override;
-    int32_t LocateStereo(const Frame&, bool&) noexcept override;
-    int32_t Acquire(uint32_t&) noexcept override;
-    int32_t WaitImage(int64_t) noexcept override;
-    bool WriteStereo(const Frame&, uint32_t) noexcept override;
-    int32_t Release() noexcept override;
-    int32_t EndFrame(const Frame&, bool) noexcept override;
 
-    const Dispatch xr;
-    const RunningStereo owner;
-    DepthChain depth{xr, owner.depth};
+    detail::Swapchain depth{xr, owner.depth};
     float nearZ = 0, farZ = 0;
     SrgbTransfer conversion;
     FloatDepthTransfer floatDepth;
-    friend class D3D11Session;
-    FrameLoop loop;
-    XrTime localChange = 0;
-    std::vector<XrSwapchainImageD3D11KHR> images;
     std::vector<VerifiedD3D11Target> imageTargets;
     std::vector<XrSwapchainImageD3D11KHR> depthImages;
     VerifiedD3D11Context immediateContext;
-    std::array<XrView, 2> views{};
-    XrExtent2Di extent{};
-    StereoSource* source = nullptr;
-    std::optional<uint32_t> acquired;
-    std::optional<TransferResult> transfer;
 };
 
 }
