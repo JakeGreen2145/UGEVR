@@ -1,6 +1,8 @@
 #pragma once
 
 #include "HiddenAreaMesh.h"
+#include "D3D12FoveatedVrsAbi.h"
+#include "Il2CppDepthTextureDiscovery.h"
 #include "Il2CppEyeTexturePool.h"
 #include "Il2CppIcallBridge.h"
 #include "Il2CppRenderTextureBridge.h"
@@ -13,6 +15,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 
 namespace ugevr::il2cpp {
@@ -63,13 +66,45 @@ struct Il2CppStereoSubmission {
     void* rightNativeTexturePtr = nullptr;
     void* leftNativeDepthBufferPtr = nullptr;
     void* rightNativeDepthBufferPtr = nullptr;
+    void* leftMotionTexturePtr = nullptr;
+    void* rightMotionTexturePtr = nullptr;
+    bool spaceWarpEnabled = false;
+    bool spaceWarpActive = false;
+    bool reversedZ = false;
     int32_t width = 0;
     int32_t height = 0;
     int32_t graphicsFormat = 0;
     int32_t antiAliasing = 1;
     bool srgb = false;
     Il2CppStereoFrameReport coordinatorReport{};
+
+    bool HasWarpInputs() const noexcept {
+        void* surfaces[]{leftNativeTexturePtr, rightNativeTexturePtr, leftNativeDepthBufferPtr,
+            rightNativeDepthBufferPtr, leftMotionTexturePtr, rightMotionTexturePtr};
+        for (size_t i = 0; i < std::size(surfaces); ++i) {
+            if (!surfaces[i]) return false;
+            for (size_t j = 0; j < i; ++j) if (surfaces[j] == surfaces[i]) return false;
+        }
+        return antiAliasing == 1 && coordinatorReport.nearClip > 0 &&
+            coordinatorReport.farClip > coordinatorReport.nearClip && std::isfinite(coordinatorReport.farClip);
+    }
 };
+
+// Snapshot each eye separately while it is current. A recycled global
+// texture cannot stand in for two independently retained motion surfaces.
+inline void SetMotionSnapshots(UgevrIl2CppPerformanceExtensionC& options,
+    const Il2CppGlobalDepthMotionSnapshot& left, const Il2CppGlobalDepthMotionSnapshot& right) noexcept {
+    const auto& l = left.motionVectorsTexture;
+    const auto& r = right.motionVectorsTexture;
+    options.leftMotionTexturePtr = options.rightMotionTexturePtr = nullptr;
+    options.motionWidth = options.motionHeight = 0;
+    if (!l.available || !r.available || l.width <= 0 || l.height <= 0 ||
+        l.width != r.width || l.height != r.height) return;
+    options.leftMotionTexturePtr = l.nativeGpuTexturePtr;
+    options.rightMotionTexturePtr = r.nativeGpuTexturePtr;
+    options.motionWidth = l.width;
+    options.motionHeight = l.height;
+}
 
 struct Il2CppStereoRuntimeHostDiagnostics {
     bool initialized = false;
@@ -88,6 +123,11 @@ struct Il2CppStereoRuntimeHostDiagnostics {
     uint64_t rejectedWhilePairLeased = 0ull;
     uint64_t retiredLeases = 0ull;
     uint64_t rejectedWhileShuttingDown = 0ull;
+    float currentScale = 1.0f;
+    uint64_t stepDowns = 0, stepUps = 0;
+    bool casActive = false, casBypassed = false;
+    bool spaceWarpActive = false, d3d12VrsTier2 = false;
+    int32_t d3d12VrsStatus = UGEVR_VRS_NOT_ACTIVE;
 };
 
 // Cohesive native stereo session host for stripped IL2CPP Unity builds.
@@ -161,6 +201,11 @@ private:
     static Il2CppStereoHostStatus MapCoordinatorStatus(Il2CppStereoCoordinatorStatus st) noexcept;
     void RefreshPoolDiagnostics() noexcept;
     void StopVrs() noexcept;
+    bool StopVrs12() noexcept;
+    void PrepareVrs12(const UgevrIl2CppPerformanceExtensionC& options, uint32_t preset) noexcept;
+    uintptr_t QueueVrs12(uint32_t eye, const Il2CppEyeTextureDesc& desc, const Il2CppMat4& projection) noexcept;
+    bool Upscale(const Il2CppEyeTextureDesc& native, Il2CppStereoSubmission& submission, float sharpness) noexcept;
+    void ResetUpscaler() noexcept;
     void PrepareEyeEvents(const UgevrIl2CppPerformanceOptionsC& options, const Il2CppEyeTextureTarget& target,
         uint32_t generation, const Il2CppMat4& projection, uint32_t eye, UgevrIl2CppEyeEventsC& events) noexcept;
 
@@ -177,6 +222,24 @@ private:
     uint64_t probeToken_[2]{};
     std::shared_ptr<std::atomic<uint64_t>> d3d11ThreadSafety_[2]; // packed (token << 2) | safety (0=Unknown,1=ST,2=MT)
     HiddenAreaMesh hiddenArea_[2];
+
+    struct Adaptive {
+        int scale = 20, pressure = 0, recovery = 0;
+        int warpPressure = 0, warpRecovery = 0;
+        bool dynamic = false, autoEngaged = false;
+        float Update(const UgevrIl2CppPerformanceExtensionC&, float requested) noexcept;
+    } adaptive_;
+    struct SubmissionTargets {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> eyes[2];
+        uint64_t lease = 0;
+    } targets_[Il2CppEyeTexturePool::kMaxQuarantinedPairs + 1];
+    SubmissionTargets* currentTargets_ = nullptr;
+    Microsoft::WRL::ComPtr<ID3D11Device> casDevice_;
+    void* vrs12Device_ = nullptr;
+    UgevrVrsUnityBinding vrs12Binding_{};
+    UgevrVrsEvent vrs12Callback_ = nullptr;
+    uint32_t vrs12Preset_ = 0;
+    bool vrs12Stopping_ = false;
 
     bool initialized_ = false;
     bool shuttingDown_ = false;

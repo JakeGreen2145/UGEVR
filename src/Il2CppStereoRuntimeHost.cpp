@@ -1,6 +1,7 @@
 #include "Il2CppStereoRuntimeHost.h"
 #include "D3D11HiddenAreaDepth.h"
 #include "D3D11NvapiVrsAbi.h"
+#include "D3D11SpatialUpscaler.h"
 #include <algorithm>
 #include <mutex>
 
@@ -14,6 +15,12 @@ constexpr uint64_t kProbeSingleThreaded = 1u;
 constexpr uint64_t kProbeMultiThreaded = 2u;
 constexpr uint64_t kProbeStateMask = 3u;
 constexpr int kIl2CppD3D11ProbeEventBase = 0x55474550;
+
+#ifdef UGEVR_IL2CPP_SPATIAL_UPSCALER
+// The shared upscaler stages one stereo pair per module. Keep staging,
+// both draws, and consumption indivisible across native host instances.
+std::mutex spatialPairMutex;
+#endif
 
 constexpr uint64_t PackProbeState(uint64_t token, uint64_t state) noexcept {
     return (token << 2) | (state & kProbeStateMask);
@@ -76,14 +83,18 @@ struct Nvapi {
     decltype(&UgevrNv_Shutdown) shutdown = nullptr;
 };
 
+HMODULE LoadSibling(const wchar_t* file) noexcept {
+    wchar_t path[MAX_PATH]{};
+    const auto length = GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), path, MAX_PATH);
+    if (!length || length >= MAX_PATH) return nullptr;
+    auto* name = wcsrchr(path, L'\\');
+    if (!name || wcscpy_s(name + 1, MAX_PATH - (name + 1 - path), file)) return nullptr;
+    return LoadLibraryExW(path, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
+
 const Nvapi& VrsApi() noexcept {
     static const Nvapi api = []() noexcept -> Nvapi {
-        wchar_t path[MAX_PATH]{};
-        const auto length = GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), path, MAX_PATH);
-        if (!length || length >= MAX_PATH) return {};
-        auto* name = wcsrchr(path, L'\\');
-        if (!name || wcscpy_s(name + 1, MAX_PATH - (name + 1 - path), L"UgevrD3D11NvapiVrs.dll")) return {};
-        const auto module = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        const auto module = LoadSibling(L"UgevrD3D11NvapiVrs.dll");
         if (!module) return {};
         const auto version = reinterpret_cast<decltype(&UgevrNv_GetAbiVersion)>(GetProcAddress(module, "UgevrNv_GetAbiVersion"));
         const Nvapi candidate{
@@ -100,7 +111,212 @@ const Nvapi& VrsApi() noexcept {
     return api;
 }
 
+struct Vrs12 {
+    decltype(&UgevrVrs_Initialize) initialize{};
+    decltype(&UgevrVrs_ReadDiagnostics) read{};
+    decltype(&UgevrVrs_EnableSceneHook) enable{};
+    decltype(&UgevrVrs_QueueSceneEye) queue{};
+    decltype(&UgevrVrs_Shutdown) shutdown{};
+};
+
+const Vrs12& Vrs12Api() noexcept {
+    static const Vrs12 api = []() noexcept -> Vrs12 {
+        const auto module = LoadSibling(L"UgevrD3D12FoveatedVrs.dll");
+        if (!module) return {};
+#define VRS_ENTRY(name) reinterpret_cast<decltype(&UgevrVrs_##name)>(GetProcAddress(module, "UgevrVrs_" #name))
+        const auto version = VRS_ENTRY(GetAbiVersion);
+        const Vrs12 candidate{VRS_ENTRY(Initialize), VRS_ENTRY(ReadDiagnostics),
+            VRS_ENTRY(EnableSceneHook), VRS_ENTRY(QueueSceneEye), VRS_ENTRY(Shutdown)};
+#undef VRS_ENTRY
+        if (version && version() == UGEVR_VRS_ABI_VERSION && candidate.initialize && candidate.read &&
+            candidate.enable && candidate.queue && candidate.shutdown) return candidate;
+        FreeLibrary(module);
+        return {};
+    }();
+    return api;
+}
+
 } // namespace
+
+bool Il2CppStereoRuntimeHost::StopVrs12() noexcept {
+    if (!vrs12Device_) return true;
+    vrs12Callback_ = nullptr;
+    // The scene bridge samples its own Unity fence. Retry rather than
+    // claiming completion while an opaque pass or upload is outstanding.
+    const auto status = Vrs12Api().shutdown(0);
+    vrs12Stopping_ = status != UGEVR_VRS_OK;
+    if (vrs12Stopping_) {
+        diagnostics_.d3d12VrsStatus = status;
+        return false;
+    }
+    vrs12Device_ = nullptr;
+    vrs12Binding_ = {};
+    diagnostics_.d3d12VrsTier2 = false;
+    diagnostics_.d3d12VrsStatus = UGEVR_VRS_NOT_ACTIVE;
+    return true;
+}
+
+void Il2CppStereoRuntimeHost::PrepareVrs12(const UgevrIl2CppPerformanceExtensionC& o, uint32_t preset) noexcept {
+    const auto* binding = o.scheduleVrs ? static_cast<const UgevrVrsUnityBinding*>(o.d3d12UnityBinding) : nullptr;
+    const bool requested = o.d3d12VrsEnabled && preset && o.d3d12Device;
+    if (requested && !vrs12Stopping_ && vrs12Device_ == o.d3d12Device && vrs12Preset_ == preset &&
+        ((!binding && !vrs12Binding_.fence) || (binding && vrs12Binding_.fence == binding->fence &&
+         vrs12Binding_.eventId == binding->eventId && vrs12Binding_.frame == binding->frame))) {
+        if (vrs12Callback_) diagnostics_.d3d12VrsStatus = UGEVR_VRS_OK;
+        return;
+    }
+    if (!StopVrs12()) return;
+    auto& status = diagnostics_.d3d12VrsStatus;
+    status = UGEVR_VRS_NOT_ACTIVE;
+    if (!requested) return;
+    const auto& api = Vrs12Api();
+    if (!api.initialize) return;
+    UgevrVrsInitConfigAbi config{sizeof(config), UGEVR_VRS_ABI_VERSION, preset};
+    status = api.initialize(o.d3d12Device, &config);
+    if (status != UGEVR_VRS_OK) return;
+    vrs12Device_ = o.d3d12Device;
+    vrs12Preset_ = preset;
+    if (binding) vrs12Binding_ = *binding;
+    UgevrVrsDiagnosticsAbi probe{sizeof(probe), UGEVR_VRS_ABI_VERSION};
+    status = api.read(&probe);
+    if (status != UGEVR_VRS_OK) return;
+    diagnostics_.d3d12VrsTier2 = probe.tier2Supported != 0;
+    if (!probe.active || !probe.tier2Supported || !binding) {
+        status = UGEVR_VRS_NOT_ACTIVE;
+        return;
+    }
+    status = api.enable(binding, &vrs12Callback_);
+    if (status != UGEVR_VRS_OK) vrs12Callback_ = nullptr;
+}
+
+uintptr_t Il2CppStereoRuntimeHost::QueueVrs12(uint32_t eye, const Il2CppEyeTextureDesc& desc,
+    const Il2CppMat4& projection) noexcept {
+    const auto& m = projection.m;
+    if (!vrs12Callback_) return 0;
+    if (m[0] <= 0 || m[5] <= 0 || m[11] != -1 || m[15] != 0) {
+        diagnostics_.d3d12VrsStatus = UGEVR_VRS_INVALID_ARGUMENT;
+        return 0;
+    }
+    const UgevrVrsSceneEye input{eye, static_cast<uint32_t>(desc.width), static_cast<uint32_t>(desc.height),
+        vrs12Preset_, std::atan((m[8] - 1) / m[0]), std::atan((m[8] + 1) / m[0]),
+        std::atan((m[9] + 1) / m[5]), std::atan((m[9] - 1) / m[5])};
+    const auto ticket = Vrs12Api().queue(&input);
+    if (!ticket) diagnostics_.d3d12VrsStatus = UGEVR_VRS_FAILED;
+    return ticket;
+}
+
+float Il2CppStereoRuntimeHost::Adaptive::Update(
+    const UgevrIl2CppPerformanceExtensionC& o, float requested) noexcept {
+    const float hz = o.targetRefreshHz == 0 ? 90.0f : o.targetRefreshHz;
+    const double ratio = static_cast<double>(o.lastFrameTimeMs) * hz / 1000.0;
+    const bool valid = std::isfinite(ratio) && hz > 0 && o.lastFrameTimeMs > 0;
+    if (o.spaceWarpEnabled != 1 || !valid) {
+        warpPressure = warpRecovery = 0;
+        autoEngaged = false;
+    } else if (autoEngaged) {
+        warpRecovery = ratio < .72 ? warpRecovery + 1 : 0;
+        if (warpRecovery >= 120) { autoEngaged = false; warpPressure = 0; }
+    } else {
+        warpPressure = ratio > .92 ? warpPressure + 1 : 0;
+        if (warpPressure >= 20) { autoEngaged = true; warpRecovery = 0; }
+    }
+
+    // Work in the pool's integer twentieths so rounding cannot accumulate.
+    auto steps = [](float value) { return static_cast<int>(std::round(value * 20)); };
+    if (!o.dynamicResolutionEnabled) {
+        dynamic = false;
+        pressure = recovery = 0;
+        return steps(requested) / 20.0f;
+    }
+    const int ceiling = (std::min)(steps(requested), o.maxScale ? static_cast<int>(o.maxScale * 20) : 20);
+    const int floor = (std::min)(ceiling, o.minScale ? static_cast<int>(std::ceil(o.minScale * 20)) : 17);
+    if (!dynamic || !valid || scale < floor || scale > ceiling) {
+        scale = !valid ? floor : !dynamic ? ceiling : std::clamp(scale, floor, ceiling);
+        pressure = recovery = 0;
+        dynamic = true;
+    }
+    // Require a fresh uninterrupted 60-pair window following any change.
+    pressure = valid && ratio > .85 && scale > floor ? pressure + 1 : 0;
+    recovery = valid && ratio < .65 && scale < ceiling ? recovery + 1 : 0;
+    if (pressure >= 60) { --scale; pressure = 0; }
+    if (recovery >= 60) { ++scale; recovery = 0; }
+    return scale / 20.0f;
+}
+
+void Il2CppStereoRuntimeHost::ResetUpscaler() noexcept {
+    currentTargets_ = nullptr;
+    for (auto& target : targets_) if (!target.lease) target = {};
+#ifdef UGEVR_IL2CPP_SPATIAL_UPSCALER
+    if (casDevice_) {
+        std::lock_guard lock(spatialPairMutex);
+        ResetSpatialUpscaler();
+    }
+#endif
+    casDevice_.Reset();
+}
+
+#ifdef UGEVR_IL2CPP_SPATIAL_UPSCALER
+bool Il2CppStereoRuntimeHost::Upscale(const Il2CppEyeTextureDesc& native,
+    Il2CppStereoSubmission& sub, float sharpness) noexcept {
+    using Microsoft::WRL::ComPtr;
+    if (!IsSpatialUpscalerCompilerAvailable() || sub.antiAliasing != 1) return false;
+    ID3D11Texture2D* source[]{static_cast<ID3D11Texture2D*>(sub.leftNativeTexturePtr),
+        static_cast<ID3D11Texture2D*>(sub.rightNativeTexturePtr)};
+    D3D11_TEXTURE2D_DESC desc{};
+    ComPtr<ID3D11Device> device;
+    for (auto* texture : source) {
+        if (!texture) return false;
+        ComPtr<ID3D11Device> owner;
+        texture->GetDevice(&owner);
+        // Lease retirement and teardown can run on the owner thread.
+        if (!owner || (owner->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED)) return false;
+        D3D11_TEXTURE2D_DESC d{};
+        texture->GetDesc(&d);
+        if (d.Width != static_cast<UINT>(sub.width) || d.Height != static_cast<UINT>(sub.height) ||
+            d.SampleDesc.Count != 1 || d.ArraySize != 1 || !(d.BindFlags & D3D11_BIND_SHADER_RESOURCE) ||
+            (device && (owner != device || d.Format != desc.Format))) return false;
+        device = owner;
+        desc = d;
+    }
+    if (casDevice_ != device) {
+        ResetUpscaler();
+        casDevice_ = device;
+    }
+    if (GetSpatialUpscalerStatus() < 0) return false;
+    // A resize can leave earlier outputs in quarantine. Only the latest
+    // pair stays cached on retirement, regardless of retirement order.
+    auto* target = currentTargets_;
+    if (!target || target->lease) target = std::find_if(std::begin(targets_), std::end(targets_),
+        [](const SubmissionTargets& pair) { return !pair.lease; });
+    if (target == std::end(targets_)) return false;
+    currentTargets_ = target;
+
+    const CD3D11_TEXTURE2D_DESC output(desc.Format, native.width, native.height, 1, 1,
+        D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    for (auto& texture : target->eyes) {
+        D3D11_TEXTURE2D_DESC cached{};
+        if (texture) texture->GetDesc(&cached);
+        if (cached.Width != output.Width || cached.Height != output.Height || cached.Format != output.Format) {
+            texture.Reset();
+            if (FAILED(device->CreateTexture2D(&output, nullptr, &texture))) return false;
+        }
+    }
+    const int flags = sub.srgb ? SpatialUpscaleFlagSrcSrgb | SpatialUpscaleFlagDstSrgb : 0;
+    // Both slots must be armed before executing either render event.
+    std::lock_guard lock(spatialPairMutex);
+    if (!StageSpatialUpscale(0, source[0], target->eyes[0].Get(), sharpness, flags) ||
+        !StageSpatialUpscale(1, source[1], target->eyes[1].Get(), sharpness, flags)) return false;
+    SpatialUpscaleEvent(0);
+    SpatialUpscaleEvent(1);
+    if (ConsumeSpatialUpscalePairFailure() || GetSpatialUpscalerStatus() != SpatialUpscalerOk) return false;
+    target->lease = sub.leaseToken;
+    sub.leftNativeTexturePtr = target->eyes[0].Get();
+    sub.rightNativeTexturePtr = target->eyes[1].Get();
+    sub.width = native.width;
+    sub.height = native.height;
+    return true;
+}
+#endif
 
 void Il2CppStereoRuntimeHost::StopVrs() noexcept {
     if (vrsOwner_) {
@@ -276,6 +492,10 @@ void Il2CppStereoRuntimeHost::RefreshPoolDiagnostics() noexcept {
 
 Il2CppStereoRuntimeHost::~Il2CppStereoRuntimeHost() noexcept {
     (void)Shutdown();
+    // Match the eye pool's last-resort custody on an unretired lease.
+    for (auto& target : targets_) {
+        if (target.lease) for (auto& eye : target.eyes) (void)eye.Detach();
+    }
     for (uint32_t eye = 0u; eye < 2u; ++eye) {
         auto& safetyCell = d3d11ThreadSafety_[eye];
         if (!safetyCell) continue;
@@ -305,6 +525,7 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::Initialize(
     }
 
     diagnostics_ = {};
+    adaptive_ = {};
 
     if (!runtimeApi.IsInitialized() || !runtimeApi.Module()) {
         return Il2CppStereoHostStatus::NotInitialized;
@@ -374,8 +595,22 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
         ++diagnostics_.rejectedWhileShuttingDown;
         return outSubmission->status = Status::ShuttingDown;
     }
-    const auto options = performance ? *performance : UgevrIl2CppPerformanceOptionsC{};
+    auto options = performance ? *performance : UgevrIl2CppPerformanceOptionsC{};
     if (performance) performance = &options;
+    UgevrIl2CppPerformanceExtensionC ext{};
+    if (options.foveatedRendering & UGEVR_IL2CPP_PERFORMANCE_EXTENDED) {
+        const auto* input = static_cast<const UgevrIl2CppPerformanceExtensionC*>(options.scheduleUser);
+        if ((options.foveatedRendering & ~UGEVR_IL2CPP_PERFORMANCE_EXTENDED) > 3 ||
+            !input || input->structSize != sizeof(ext) || input->abiVersion != UGEVR_IL2CPP_STEREO_ABI_VERSION)
+            return outSubmission->status = Status::InvalidArgument;
+        ext = *input;
+        options.scheduleUser = ext.scheduleUser;
+        options.foveatedRendering &= ~UGEVR_IL2CPP_PERFORMANCE_EXTENDED;
+        if (ext.result) {
+            *ext.result = {};
+            ext.result->d3d12VrsStatus = UGEVR_VRS_NOT_ACTIVE;
+        }
+    }
 
     ++diagnostics_.framesAttempted;
     auto finish = [&](Status status) noexcept {
@@ -398,10 +633,18 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
     request.maxRigRootAscent = frameDesc.maxRigRootAscent;
     request.forceRediscover = frameDesc.forceRediscover;
 
-    auto desc = frameDesc.eyeTextureDesc;
-    if (!request.HasValidRestoreModes() ||
-        !Il2CppEyeTexturePool::ApplyScale(desc, performance ? performance->eyeScale : 1.0f))
+    const float requested = performance ? options.eyeScale : 1.0f;
+    auto validScale = [](float value) { return value >= .5f && value <= 1.0f; };
+    if (!request.HasValidRestoreModes() || !validScale(requested) ||
+        (ext.minScale && !validScale(ext.minScale)) || (ext.maxScale && !validScale(ext.maxScale)) ||
+        (ext.maxScale && ext.minScale > ext.maxScale) || ext.upscalerMode > UgevrIl2CppUpscaler_Cas ||
+        ext.dynamicResolutionEnabled > 1 || ext.spaceWarpEnabled > 2 || ext.d3d12VrsEnabled > 1 ||
+        (options.d3d11 && ext.d3d12VrsEnabled))
         return finish(Status::InvalidArgument);
+    auto next = adaptive_;
+    const float scale = next.Update(ext, requested);
+    auto desc = frameDesc.eyeTextureDesc;
+    if (!Il2CppEyeTexturePool::ApplyScale(desc, scale)) return finish(Status::InvalidArgument);
     if (!request.HasFiniteMatrices()) return finish(Status::InvalidValue);
     if (performance && (performance->foveatedRendering > 3 || performance->d3d11 > 1 || performance->reversedZ > 1))
         return finish(Status::InvalidArgument);
@@ -424,6 +667,7 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
     poolStatus = eyePool_.AcquireLease(pair.generation, &leaseToken);
     if (poolStatus != Il2CppEyeTexturePoolStatus::Ok) return finish(MapPoolStatus(poolStatus));
     if (!leaseToken) return finish(Status::PoolError);
+    PrepareVrs12(ext, options.foveatedRendering);
 
     struct LeasedTargets final : Il2CppStereoTargets {
         const Il2CppEyeTexturePool& pool;
@@ -440,11 +684,14 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
         const UgevrIl2CppPerformanceOptionsC* options;
         const Il2CppEyeTexturePair& pair;
         const Il2CppStereoHostFrameDesc& frame;
+        const UgevrIl2CppPerformanceExtensionC& ext;
+        const Il2CppEyeTextureDesc& desc;
+        uintptr_t ticket = 0;
         UgevrIl2CppEyeEventsC events{};
-    } scope{*this, performance, pair, frameDesc};
+    } scope{*this, performance, pair, frameDesc, ext, desc};
     // A CPU-only callback can composite the HUD while the eye is still
     // bound. Keep D3D11 preparation strictly behind the explicit opt-in.
-    if (performance && performance->scheduleEye) {
+    if (performance && (performance->scheduleEye || (vrs12Callback_ && ext.scheduleVrs))) {
         request.eyeHookUser = &scope;
         request.eyeHook = [](void* user, Il2CppObject* camera, uint32_t eye, bool after) noexcept {
             auto& scope = *static_cast<EyeScope*>(user);
@@ -455,7 +702,14 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
                     scope.pair.generation,
                     eye ? scope.frame.rightProjectionMatrix : scope.frame.leftProjectionMatrix, eye, scope.events);
             }
-            if (!options.d3d11 || scope.events.hiddenAreaCallback || scope.events.vrsCallback) {
+            if (scope.host.vrs12Callback_ && scope.ext.scheduleVrs) {
+                if (!after) scope.ticket = scope.host.QueueVrs12(eye, scope.desc,
+                    eye ? scope.frame.rightProjectionMatrix : scope.frame.leftProjectionMatrix);
+                if (scope.ticket) reinterpret_cast<UgevrIl2CppScheduleVrsFn>(scope.ext.scheduleVrs)(
+                    options.scheduleUser, camera, eye, after, reinterpret_cast<void*>(scope.host.vrs12Callback_),
+                    scope.host.vrs12Binding_.eventId, scope.ticket);
+            }
+            if (options.scheduleEye && (!options.d3d11 || scope.events.hiddenAreaCallback || scope.events.vrsCallback)) {
                 reinterpret_cast<UgevrIl2CppScheduleEyeFn>(options.scheduleEye)(
                     options.scheduleUser, camera, eye, after ? 1u : 0u, &scope.events);
             }
@@ -491,6 +745,51 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
     outSubmission->antiAliasing = pair.left.antiAliasing;
     outSubmission->srgb = pair.left.srgb;
 
+    if (status != Status::Ok) return finish(status);
+    auto& sub = *outSubmission;
+    auto& d = diagnostics_;
+    if (next.dynamic && adaptive_.dynamic) {
+        if (next.scale < adaptive_.scale) ++d.stepDowns;
+        if (next.scale > adaptive_.scale) ++d.stepUps;
+    }
+    adaptive_ = next;
+    d.currentScale = scale;
+    d.casActive = false;
+#ifdef UGEVR_IL2CPP_SPATIAL_UPSCALER
+    if (scaled && scale < .999f && options.d3d11 && ext.runGraphics &&
+        ext.upscalerMode != UgevrIl2CppUpscaler_Bilinear) {
+        struct Job {
+            Il2CppStereoRuntimeHost& host;
+            const Il2CppEyeTextureDesc& native;
+            Il2CppStereoSubmission& sub;
+            float sharpness;
+        } job{*this, frameDesc.eyeTextureDesc, sub,
+            ext.overrideSharpness || ext.casSharpness ? ext.casSharpness : .6f};
+        reinterpret_cast<UgevrIl2CppRunGraphicsFn>(ext.runGraphics)(options.scheduleUser, [](void* data) {
+            auto& j = *static_cast<Job*>(data);
+            j.host.diagnostics_.casActive = j.host.Upscale(j.native, j.sub, j.sharpness);
+        }, &job);
+    } else if (casDevice_) ResetUpscaler();
+#endif
+    d.casBypassed = !d.casActive;
+    sub.reversedZ = options.reversedZ != 0;
+    sub.spaceWarpEnabled = ext.spaceWarpEnabled != 0;
+    if (sub.spaceWarpEnabled && !scaled && ext.motionWidth == static_cast<uint32_t>(sub.width) &&
+        ext.motionHeight == static_cast<uint32_t>(sub.height)) {
+        sub.leftMotionTexturePtr = ext.leftMotionTexturePtr;
+        sub.rightMotionTexturePtr = ext.rightMotionTexturePtr;
+    }
+    const bool warpRequested = adaptive_.autoEngaged || ext.spaceWarpEnabled == 2;
+    sub.spaceWarpActive = d.spaceWarpActive = warpRequested && sub.HasWarpInputs();
+    if (adaptive_.autoEngaged && !sub.spaceWarpActive) {
+        adaptive_.autoEngaged = false;
+        adaptive_.warpPressure = adaptive_.warpRecovery = 0;
+    }
+    if (ext.result) {
+        *ext.result = {scale, d.casActive, d.casBypassed, d.spaceWarpActive, d.d3d12VrsStatus,
+            d.d3d12VrsTier2, d.stepDowns, d.stepUps, sub.leftMotionTexturePtr, sub.rightMotionTexturePtr};
+    }
+
     return finish(status);
 }
 
@@ -502,6 +801,12 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RetireFrameLease(uint64_t leaseT
     RefreshPoolDiagnostics();
     if (st != Il2CppEyeTexturePoolStatus::Ok) {
         return MapPoolStatus(st);
+    }
+    for (auto& target : targets_) {
+        if (target.lease != leaseToken) continue;
+        target.lease = 0;
+        if (&target != currentTargets_) target = {};
+        break;
     }
     ++diagnostics_.retiredLeases;
     return Il2CppStereoHostStatus::Ok;
@@ -531,6 +836,8 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::Shutdown() noexcept {
         return Il2CppStereoHostStatus::InFlightLeaseActive;
     }
 
+    if (!StopVrs12()) return Il2CppStereoHostStatus::InFlightLeaseActive;
+    ResetUpscaler();
     for (uint32_t eye = 0u; eye < 2u; ++eye) {
         auto& safetyCell = d3d11ThreadSafety_[eye];
         {

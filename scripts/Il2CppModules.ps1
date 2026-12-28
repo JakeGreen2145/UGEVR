@@ -22,8 +22,8 @@ function Get-Il2CppModules {
         if ($header -cnotmatch '(?m)^#ifdef (UGEVR_IL2CPP_\w+_ABI_EXPORTS)\b') { throw "Missing export definition for $key." }
         $module.Defines = @("/D$($Matches[1])")
         if ($key -eq 'StereoRuntime') {
-            $module.Defines += '/DUGEVR_IL2CPP_ICALL_NO_GLOBAL_EXPORTS'
-            $module.Sources += "$il2cppRoot\src\D3D11HiddenAreaDepth.cpp"
+            $module.Defines += '/DUGEVR_IL2CPP_ICALL_NO_GLOBAL_EXPORTS','/DUGEVR_IL2CPP_SPATIAL_UPSCALER'
+            $module.Sources += "$il2cppRoot\src\D3D11HiddenAreaDepth.cpp", "$il2cppRoot\src\D3D11SpatialUpscaler.cpp"
         }
         $module.Exports = @([regex]::Matches($header, '(?m)^UGEVR_IL2CPP_\w+_API\s+\w+\s+__cdecl\s+(UgevrIl2Cpp\w+)\(') |
             ForEach-Object { $_.Groups[1].Value })
