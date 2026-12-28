@@ -57,7 +57,8 @@ namespace Ugevr
                 frameRuntime = RuntimeSettings.Read("UGEVR_FRAME_RUNTIME", read) ?? "openvr";
                 if (frameRuntime == "openxr") frameOpenXrId = RuntimeSettings.Read("UGEVR_FRAME_OPENXR_ID", read);
             }
-            FrameArm64 = route.Name == SessionRoute.OpenVr && FrameStandalone &&
+            FrameArm64 = (route.Name == SessionRoute.OpenVr || route.Name == SessionRoute.OpenXr) &&
+                FrameStandalone &&
                 string.Equals(RuntimeSettings.Read("UGEVR_LINUX_HOST_ARCH", read), "arm64", StringComparison.OrdinalIgnoreCase);
             MetricsPath = RuntimeSettings.Read(FrameTimeTracker.MetricsPathEnvironmentKey, read);
             LocalAppData = RuntimeSettings.Read("LOCALAPPDATA", read);
@@ -140,12 +141,13 @@ namespace Ugevr
                 frameHdrpOwned ? "frame_hdrp_owned" : changed ? "pipeline_changed" : "hook_unavailable");
         }
 
-        internal void ReportVrs(bool available, bool adaptive)
+        internal void ReportVrs(bool available, bool adaptive, bool isD3D12 = false)
         {
             available &= Pipeline.Supported;
             Record(SessionFeature.Vrs, Preset != FoveatedRenderingPreset.Off, available,
                 Route.Name == SessionRoute.V5 ? "d3d12_host_unavailable" :
-                !Pipeline.Supported ? Pipeline.Refusal : "d3d11_host_unavailable");
+                !Pipeline.Supported ? Pipeline.Refusal :
+                isD3D12 ? "d3d12_vrs_unavailable" : "d3d11_host_unavailable");
             Record(SessionFeature.ExtendedVrs, ExtendedPasses, available,
                 !Pipeline.Supported ? Pipeline.Refusal : "vrs_unavailable");
             Record(SessionFeature.AdaptiveVrs, Adaptive, available && adaptive,
@@ -206,11 +208,16 @@ namespace Ugevr
         internal OpenXrSpaceWarpMode SpaceWarpMode { get; private set; }
         internal string SpaceWarpUnavailableReason { get; private set; }
 
-        internal bool SpaceWarp(bool configured, bool builtin, bool motionVectors)
+        internal bool SpaceWarp(bool configured, bool supportedPipeline, bool motionVectors)
         {
-            bool requested = OpenXRSpaceWarp.Enabled(configured, warpOverride);
-            return Record(SessionFeature.SpaceWarp, requested, Route.Name == SessionRoute.OpenXr && builtin && motionVectors,
-                Route.Name != SessionRoute.OpenXr ? "unsupported_route" : !builtin ? "requires_builtin" : "missing_motion_vectors");
+            return SpaceWarp(configured ? "true" : "false", supportedPipeline, motionVectors);
+        }
+
+        internal bool SpaceWarp(string configured, bool supportedPipeline, bool motionVectors)
+        {
+            bool requested = OpenXRSpaceWarp.Resolve(configured, warpOverride, FrameArm64 && Route.Name == SessionRoute.OpenXr);
+            return Record(SessionFeature.SpaceWarp, requested, Route.Name == SessionRoute.OpenXr && supportedPipeline && motionVectors,
+                Route.Name != SessionRoute.OpenXr ? "unsupported_route" : !supportedPipeline ? "unsupported_pipeline" : "missing_motion_vectors");
         }
 
         internal OpenXrSpaceWarpMode ResolveSpaceWarp(string configured, bool supportedPipeline, bool motionVectors)

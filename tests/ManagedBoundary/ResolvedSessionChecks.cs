@@ -161,6 +161,12 @@ static class ResolvedSessionChecks
         catch (InvalidOperationException) { refused = true; }
         assert(refused, "Frame reporting cannot silently cross runtime routes");
         values["UGEVR_LINUX_HOST_ARCH"] = "ARM64";
+        values["UGEVR_FRAME_RUNTIME"] = "openxr";
+        var steamXr = Resolve(route);
+        assert(steamXr.FrameArm64, "Steam Frame ARM64 detection applies to OpenXR sessions as well");
+        values["UGEVR_LINUX_HOST_ARCH"] = "x64";
+        assert(!Resolve(route).FrameArm64, "x64 Linux OpenXR sessions do not enable ARM64 Steam Frame defaults");
+        values["UGEVR_LINUX_HOST_ARCH"] = "ARM64";
         values["UGEVR_FRAME_RUNTIME"] = "openvr";
         var steam = Resolve(vr.Route);
         var autoFrame = new ResolvedSession(vr.Route,

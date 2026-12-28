@@ -582,6 +582,9 @@ try
             ["WINEDLLOVERRIDES"] = "custom=b",
             ["UGEVR_SRP_DYNAMIC_RESOLUTION"] = "0",
             ["UGEVR_PERFORMANCE_PRESET"] = "Custom",
+            ["UGEVR_OPENXR_SPACE_WARP"] = "1",
+            ["UGEVR_FOVEATED_MODE"] = "Balanced",
+            ["UGEVR_D3D12_VRS"] = "1",
             ["UGEVR_GAME_PRESET"] = "spoofed"
         }
     };
@@ -591,8 +594,11 @@ try
         hostArchitecture: Architecture.Arm64, environment: perfOverrideEnv);
     Require(perfOverrideStart.Environment["UGEVR_SRP_DYNAMIC_RESOLUTION"] == "0" &&
         perfOverrideStart.Environment["UGEVR_PERFORMANCE_PRESET"] == "Custom" &&
+        perfOverrideStart.Environment["UGEVR_OPENXR_SPACE_WARP"] == "1" &&
+        perfOverrideStart.Environment["UGEVR_FOVEATED_MODE"] == "Balanced" &&
+        perfOverrideStart.Environment["UGEVR_D3D12_VRS"] == "1" &&
         !perfOverrideStart.Environment.ContainsKey("UGEVR_GAME_PRESET"),
-        "ProtonStart preserves explicit UGEVR_SRP_DYNAMIC_RESOLUTION=0 and UGEVR_PERFORMANCE_PRESET while stripping spoofed UGEVR_GAME_PRESET");
+        "ProtonStart preserves explicit performance, SpaceWarp, and VRS env vars while stripping spoofed UGEVR_GAME_PRESET");
 
     // 5b. Refuse 32-bit prefix on launch
     Refuses(() => Host.ProtonStart(
@@ -709,6 +715,41 @@ try
         "linux-proton inspect JSON CLI exits 2 on missing ARM64 prerequisites");
     Require(await Host.Main(["frame", "inspect", "--steam-root", x64OnlySteam, "--host-arch", "arm64", "--format", "yaml"]) == 2,
         "frame inspect YAML CLI exits 2 with CLI parity");
+
+    // 5j. D3D12 Unity plugin staging moves payload DLL into Plugins/x86_64 and rejects case-insensitive conflicts
+    string stageOk = Directory.CreateDirectory(Path.Join(lpRoot, "stage-ok")).FullName;
+    Directory.CreateDirectory(Path.Join(stageOk, "Sample_Data"));
+    string stagedRootDll = Path.Join(stageOk, "UgevrUnityD3D12.dll");
+    File.WriteAllBytes(stagedRootDll, MinimalPeImage(x64: true, isDll: true));
+    string? stagedHash = Host.StageFrameD3D12Plugin(stageOk, "Sample.exe");
+    string stagedDest = Path.Join(stageOk, "Sample_Data", "Plugins", "x86_64", "UgevrUnityD3D12.dll");
+    Require(!string.IsNullOrEmpty(stagedHash) && !File.Exists(stagedRootDll) && File.Exists(stagedDest),
+        "StageFrameD3D12Plugin moves UgevrUnityD3D12.dll into <Game>_Data/Plugins/x86_64");
+
+    string stageConflict = Directory.CreateDirectory(Path.Join(lpRoot, "stage-conflict")).FullName;
+    string conflictPlugins = Directory.CreateDirectory(Path.Join(stageConflict, "Sample_Data", "Plugins", "x86_64")).FullName;
+    File.WriteAllBytes(Path.Join(stageConflict, "UgevrUnityD3D12.dll"), MinimalPeImage(x64: true, isDll: true));
+    File.WriteAllText(Path.Join(conflictPlugins, "ugevrunityd3d12.dll"), "existing-game-plugin");
+    Refuses(() => Host.StageFrameD3D12Plugin(stageConflict, "Sample.exe"),
+        "StageFrameD3D12Plugin refuses case-insensitive destination collision");
+
+    string stageParentConflict = Directory.CreateDirectory(Path.Join(lpRoot, "stage-parent-conflict")).FullName;
+    Directory.CreateDirectory(Path.Join(stageParentConflict, "Sample_Data", "plugins", "x86_64"));
+    File.WriteAllBytes(Path.Join(stageParentConflict, "UgevrUnityD3D12.dll"), MinimalPeImage(x64: true, isDll: true));
+    Refuses(() => Host.StageFrameD3D12Plugin(stageParentConflict, "Sample.exe"),
+        "StageFrameD3D12Plugin refuses case-insensitive Plugins parent-directory collision");
+
+    string stageArchConflict = Directory.CreateDirectory(Path.Join(lpRoot, "stage-arch-conflict")).FullName;
+    Directory.CreateDirectory(Path.Join(stageArchConflict, "Sample_Data", "Plugins", "X86_64"));
+    File.WriteAllBytes(Path.Join(stageArchConflict, "UgevrUnityD3D12.dll"), MinimalPeImage(x64: true, isDll: true));
+    Refuses(() => Host.StageFrameD3D12Plugin(stageArchConflict, "Sample.exe"),
+        "StageFrameD3D12Plugin refuses case-insensitive x86_64 parent-directory collision");
+
+    string stageNoData = Directory.CreateDirectory(Path.Join(lpRoot, "stage-nodata")).FullName;
+    string strayRootDll = Path.Join(stageNoData, "UgevrUnityD3D12.dll");
+    File.WriteAllBytes(strayRootDll, MinimalPeImage(x64: true, isDll: true));
+    Require(Host.StageFrameD3D12Plugin(stageNoData, "Sample.exe") == null && !File.Exists(strayRootDll),
+        "StageFrameD3D12Plugin removes root copy when <Game>_Data is absent");
 }
 finally { Directory.Delete(lpRoot, true); }
 return 0;

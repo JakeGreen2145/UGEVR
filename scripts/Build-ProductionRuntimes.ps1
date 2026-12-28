@@ -22,7 +22,9 @@ $abi = [ordered]@{
     'UGEVR.OpenXR.dll' = $inputAbi + $poseAbi + @('UgevrXr11Create','UgevrXr11EnableActions','UgevrXr11ReadActions')
     'UgevrUnityD3D12.dll' = 'UnityPluginLoad','UnityPluginUnload','XRSDKPreInit','UgevrD3D12Status','UgevrD3D12Copy',
         'UgevrD3D12Poll','UgevrD3D12Cancel','UgevrD3D12Drain','UgevrD3D12OpenVR','UgevrD3D12Outcome',
-        'UgevrD3D12OpenVRBinding','UgevrD3D12XR','UgevrD3D12XRStatus','UgevrD3D12XRFinishWarp','UgevrD3D12StartXRWithGaze'
+        'UgevrD3D12OpenVRBinding','UgevrD3D12XR','UgevrD3D12XRStatus','UgevrD3D12XRFinishWarp','UgevrD3D12StartXRWithGaze',
+        'UgevrD3D12VrsAvailable','UgevrD3D12VrsQueue','UgevrD3D12VrsQueueGaze','UgevrD3D12VrsStatus',
+        'UgevrOpenXrGazeAvailable','UgevrReadOpenXrGaze'
     'UgevrOpenXrDepthMotion.dll' = 'UgevrDepth_InitializeD3D11','UgevrDepth_InitializeD3D12','UgevrDepth_Shutdown'
     'UgevrD3D12FoveatedVrs.dll' = 'UgevrVrs_GetAbiVersion','UgevrVrs_Initialize','UgevrVrs_Shutdown'
     'UgevrLuaBridge.dll' = 'LuaCreate','LuaLoad','LuaReport','LuaSettings','LuaEyeResize','LuaRelease',

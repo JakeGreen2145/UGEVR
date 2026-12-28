@@ -66,6 +66,7 @@ namespace Ugevr
         // predicted view. Check the actual rendering camera at both callbacks.
         Camera expectedView;
         protected Camera MotionView { get; private set; }
+        protected bool RequestMotion { get; private set; }
         EyeView evidence;
         int phase;
         bool changed;
@@ -73,9 +74,10 @@ namespace Ugevr
         protected SrpCameraPass(string name, string cameraData, string assetType, Type manager = null)
         {
             if (Application.unityVersion != SessionRoute.CameraUnityVersion &&
-                !Application.unityVersion.StartsWith("2022.3.", StringComparison.Ordinal))
+                !Application.unityVersion.StartsWith("2022.3.", StringComparison.Ordinal) &&
+                !Application.unityVersion.StartsWith("6000.", StringComparison.Ordinal))
                 throw new InvalidOperationException("The " + name + " camera route requires Unity " +
-                    SessionRoute.CameraUnityVersion + " or 2022.3.");
+                    SessionRoute.CameraUnityVersion + ", 2022.3, or 6000.x.");
             this.name = name;
             this.assetType = assetType;
             getCurrentPipeline = SrpReflection.BindPipelineGetter(typeof(UnityEngine.Rendering.GraphicsSettings), allowLegacy: false)
@@ -159,6 +161,7 @@ namespace Ugevr
                 if (!source || !source.targetTexture || !ReferenceEquals(Select(), pipeline))
                     throw new InvalidOperationException(name + " source, target or pipeline changed.");
                 expectedView = predicted;
+                RequestMotion = requestMotion;
                 MotionView = requestMotion ? predicted : null;
                 target = source.targetTexture;
                 overlay = child;
@@ -190,6 +193,7 @@ namespace Ugevr
                 finally
                 {
                     rendering = overlay = expectedView = MotionView = null;
+                    RequestMotion = false;
                     target = null;
                     evidence = null;
                 }

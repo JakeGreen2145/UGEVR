@@ -25,17 +25,27 @@ If discovery is ambiguous, pass `--steam-root`, `--proton` and `--runtime` direc
 
 On OpenVR the default per-axis scale is 0.5. Adjust with `--render-scale`. Game input is opt-in. For the recognized Firewatch build, add `--game-preset firewatch-v1` to enable its paired input settings. Exit through the game. The controller waits for Proton and reports whether it observed active stereo. Each run records player.log and injector-status.yaml in a fresh sessions directory. Exit 3 means it could not verify rendering or the heartbeat failed validation. Stereo submission alone does not verify lens output or comfort.
 
-## Optional OpenXR launch
+## Optional OpenXR launch (D3D11 and D3D12)
 
-Use a distribution built with `-IncludeOpenXRHost` and prepare a fresh workspace. Preparation records the hash of the packaged Windows host. Supply your own trusted Windows x64 loader and a Proton installation with `wineopenxr` and a working OpenXR runtime (SteamVR OpenXR, Monado, or WiVRn).
+Use a distribution built with `-IncludeOpenXRHost` (and `UgevrUnityD3D12.dll` in the payload for `--graphics-api d3d12`) and prepare a fresh workspace. Preparation records the hash of `UGEVR.OpenXR.dll` and moves `UgevrUnityD3D12.dll` into `<Game>_Data/Plugins/x86_64/` so Unity loads a single native plugin instance. Supply your own trusted Windows x64 `openxr_loader.dll` and a Proton installation with `wineopenxr` and a working OpenXR runtime (SteamVR OpenXR on Frame, Monado, or WiVRn).
 
 ```sh
-./ugevr/UGEVR.Controller frame run --workspace "$HOME/firewatch-vr" --vr-runtime openxr --openxr-loader "$HOME/xr/openxr_loader.dll"
+./ugevr/UGEVR.Controller frame run --workspace "$HOME/valheim-vr" --vr-runtime openxr --openxr-loader "$HOME/xr/openxr_loader.dll"
+./ugevr/UGEVR.Controller frame run --workspace "$HOME/valheim-vr" --vr-runtime openxr --openxr-loader "$HOME/xr/openxr_loader.dll" --graphics-api d3d12
 ```
 
-`--runtime` still selects the Steam Linux Runtime directory. `--vr-runtime` selects `openvr` or `openxr`. Optionally pass `--openxr-runtime-json PATH` to validate and set `XR_RUNTIME_JSON`. The controller mounts the loader directory via `STEAM_COMPAT_MOUNTS`, exposes the native OpenXR runtime paths read-only via `PRESSURE_VESSEL_FILESYSTEMS_RO`, passes the loader's Wine path as one argument, and preserves the native runtime environment. The loader runs inside the game. The archive includes neither a loader nor an OpenXR runtime.
+`--runtime` still selects the Steam Linux Runtime directory. `--vr-runtime` selects `openvr` or `openxr`, and `--graphics-api` selects `d3d11` (DXVK) or `d3d12` (VKD3D-Proton). Optionally pass `--openxr-runtime-json PATH` to validate and set `XR_RUNTIME_JSON`. The controller mounts the loader directory via `STEAM_COMPAT_MOUNTS`, exposes the native OpenXR runtime paths read-only via `PRESSURE_VESSEL_FILESYSTEMS_RO`, passes the loader's Wine path as one argument, and preserves the native runtime environment as well as explicit performance/ASW/VRS overrides (`UGEVR_OPENXR_SPACE_WARP`, `UGEVR_FOVEATED_MODE`, `UGEVR_FOVEATED_EYE_TRACKED`, `UGEVR_D3D12_VRS`). The loader runs inside the game. The archive includes neither a loader nor an OpenXR runtime.
 
-OpenXR uses the runtime's eye dimensions at scale 1. Omit `--game-preset` and `--render-scale`. The controller checks the runtime, reporting identity and eye dimensions in the heartbeat. The injector counts confirmed submissions and keeps the OpenVR command channel disabled. Check the player log if the runtime cannot start. There is no automatic runtime switch. This route still needs validation on a physical Frame.
+OpenXR uses the runtime's eye dimensions at scale 1 (e.g. `1728x1728` per eye on Steam Frame). Omit `--game-preset` and `--render-scale`. The controller checks the runtime, reporting identity and eye dimensions in the heartbeat. The injector counts confirmed submissions and keeps the OpenVR command channel disabled. Both Built-in RP and Unity 6 HDRP run on D3D11 and D3D12 OpenXR, with automatic Built-in HUD capture falling back cleanly if a title rejects screen-canvas restoration.
+
+### Automatic ASW and ETFR on Steam Frame OpenXR
+
+Standalone ARM64 Steam Frame OpenXR sessions automatically enable hardware-backed reprojection and foveation where the runtime and graphics backend support them (all controls remain overridable via config or environment variables, and desktop x86_64 defaults are unchanged):
+
+- **Application SpaceWarp (`OpenXrSpaceWarp = Auto`)**: automatically requests `XR_FB_space_warp` on ARM64 Steam Frame OpenXR across D3D11 and D3D12 (Built-in, URP, and HDRP), preserving HDRP motion vectors in `HdrpVrFrameProfile` while keeping its other VR speedups active, and degrading cleanly to normal stereo if the runtime does not advertise `XR_FB_space_warp`. Opt out with `OpenXrSpaceWarp = false` or `UGEVR_OPENXR_SPACE_WARP=0`. Check `OPENXR_SPACEWARP` in the session log.
+- **Eye-Tracked Foveated Rendering (`PerformancePreset = Auto`, `FoveatedRendering/EyeTracked = auto`)**:
+  - On **D3D12 (VKD3D-Proton → Turnip `VK_KHR_fragment_shading_rate` Tier 2 VRS)**, ARM64 Steam Frame automatically enables `FoveatedRendering = Balanced` with live OpenXR `XR_EXT_eye_gaze_interaction` foveation center tracking (ETFR), falling back seamlessly to centered fixed foveated rendering (FFR) whenever eye gaze is untracked and restoring `1x1` full-rate shading on UI and post-processing passes. Opt out with `UGEVR_D3D12_VRS=0`, `UGEVR_FOVEATED_MODE=Off`, or `UGEVR_FOVEATED_EYE_TRACKED=0`. Check `D3D12_OPENXR_VRS` in the session log.
+  - On **D3D11 (DXVK)**, hardware VRS remains `Off` under `Auto` because DXVK does not expose NVAPI VRS on Adreno.
 
 ## Multi-pipeline 72 FPS tuning on Frame
 

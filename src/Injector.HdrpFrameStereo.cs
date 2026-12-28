@@ -13,6 +13,7 @@ namespace Ugevr
     {
         readonly HdrpVrPerformanceMode mode;
         readonly float lodBiasOverride;
+        readonly bool preserveMotionVectors;
         readonly Action<string> log;
         readonly Type additionalType;
         readonly FieldInfo customRenderingSettingsField;
@@ -80,11 +81,15 @@ namespace Ugevr
         bool savedLodCrossFade;
         readonly PropertyInfo lodCrossFadeProp;
 
-        static readonly string[] BalancedDisableFields =
+        static readonly string[] MotionVectorDisableFields =
         {
             "MotionVectors",
             "ObjectMotionVectors",
-            "TransparentsWriteMotionVector",
+            "TransparentsWriteMotionVector"
+        };
+
+        static readonly string[] BalancedDisableFields =
+        {
             "Refraction",
             "RoughRefraction",
             "Distortion",
@@ -181,14 +186,18 @@ namespace Ugevr
 
         internal bool Valid => valid;
         internal HdrpVrPerformanceMode Mode => mode;
+        internal bool PreserveMotionVectors => preserveMotionVectors;
+        internal int DisabledFieldCount => disableFieldEnums == null ? 0 : disableFieldEnums.Length;
         internal bool DisablesShadows => mode != HdrpVrPerformanceMode.Off && mode != HdrpVrPerformanceMode.Balanced;
         internal bool DisablesProbes => mode == HdrpVrPerformanceMode.PerformanceLite ||
             mode == HdrpVrPerformanceMode.UltraFast || mode == HdrpVrPerformanceMode.ForwardFast;
 
-        internal HdrpVrFrameProfile(object pipeline, HdrpVrPerformanceMode mode, float lodBiasOverride, Action<string> log)
+        internal HdrpVrFrameProfile(object pipeline, HdrpVrPerformanceMode mode, float lodBiasOverride, Action<string> log,
+            bool preserveMotionVectors = false)
         {
             this.mode = mode;
             this.lodBiasOverride = lodBiasOverride;
+            this.preserveMotionVectors = preserveMotionVectors;
             this.log = log;
             if (mode == HdrpVrPerformanceMode.Off) return;
             const BindingFlags pubStat = BindingFlags.Public | BindingFlags.Static;
@@ -285,7 +294,10 @@ namespace Ugevr
                     hasMaterialQuality = true;
                 }
 
-                var names = new List<string>(BalancedDisableFields);
+                var names = new List<string>(BalancedDisableFields.Length + MotionVectorDisableFields.Length);
+                if (!preserveMotionVectors)
+                    names.AddRange(MotionVectorDisableFields);
+                names.AddRange(BalancedDisableFields);
                 if (mode == HdrpVrPerformanceMode.Performance || mode == HdrpVrPerformanceMode.PerformanceLite ||
                     mode == HdrpVrPerformanceMode.UltraFast || mode == HdrpVrPerformanceMode.Forward ||
                     mode == HdrpVrPerformanceMode.ForwardFast)
@@ -500,6 +512,7 @@ namespace Ugevr
                 {
                     logged = true;
                     log?.Invoke("HDRP_VR_PROFILE active mode=" + mode + " forward=" + cachedForward +
+                        " preserveMotionVectors=" + preserveMotionVectors +
                         " disabledFields=" + disableFieldEnums.Length + " lodBias=" + cachedLod.ToString("0.##") +
                         " fixedDt=" + Time.fixedDeltaTime.ToString("0.####") +
                         " farClip=" + camera.farClipPlane.ToString("0.#") +

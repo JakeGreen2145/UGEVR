@@ -265,16 +265,20 @@ D3D12FoveatedVrsBridgeStatus D3D12FoveatedVrsBridge::Status() const noexcept {
 
 bool D3D12VrsScene::Begin(ID3D12GraphicsCommandList5* list, uintptr_t ticket, uint32_t eye,
                           uint32_t width, uint32_t height, FoveationPreset preset, const XrFovf& fov,
-                          uint64_t completed, uint64_t next, const VrsCommandSink* sink) noexcept {
+                          uint64_t completed, uint64_t next, const VrsCommandSink* sink,
+                          const GazeSample& gaze, bool eyeGazeActive) noexcept {
     if (!list || !ticket || bound_ || eye > 1 || preset == FoveationPreset::Off ||
         preset > FoveationPreset::Performance || next <= completed || next == UINT64_MAX ||
         next < lastFence_) return false;
     // A stalled frame fence must not accumulate unbounded staging resources.
     if (bridge_.RetireCompleted(completed) >= 64) return false;
     bridge_.SetPreset(preset);
+    bridge_.SetEyeGazeNegotiation(eyeGazeActive
+        ? EyeGazeNegotiationResult{true, true, true}
+        : EyeGazeNegotiationResult{});
     if (prepared_[eye] != ticket) {
         prepared_[eye] = 0;
-        if (!bridge_.PrepareEye(list, eye, width, height, fov, {}, next)) return false;
+        if (!bridge_.PrepareEye(list, eye, width, height, fov, gaze, next)) return false;
         prepared_[eye] = ticket;
     }
     if (!bridge_.ApplyForPass(list, eye, depth::CapturePassKind::SceneOpaque, next, sink)) return false;
