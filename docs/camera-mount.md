@@ -122,7 +122,7 @@ a new host only after reviewing the new selection and mount.
 
 ## Offline evidence
 
-Run `python -B tests/CameraMount/run.py`. This builds into disposable paths,
+The offline mount fixture builds into disposable paths,
 exports a browser snapshot against a Unity stand-in, saves and reloads the
 selection through the real controller, and loads the authored mount record.
 The persistence fixture also saves through the mount CLI, starts a fresh
@@ -131,8 +131,7 @@ composition and fresh approval after scene replacement or respawn. It checks
 missing and ambiguous paths, unsupported component types, and unsave without
 removing the selection.
 
-Run `python -B tests/CameraMount/run.py --selector-roles-only` for the standalone
-named-role lifecycle fixture. The disposable controller store and fresh managed
+The disposable controller store and fresh managed
 host verify independent mount and attachment approvals. For each role the
 fixture exercises missing and ambiguous paths, refuses approval from before
 respawn, and resumes only after fresh approval while the other role stays

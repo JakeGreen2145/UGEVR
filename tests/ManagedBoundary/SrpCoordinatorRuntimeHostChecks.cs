@@ -111,6 +111,33 @@ static class SrpCoordinatorRuntimeHostChecks
 
     public static void Run(Action<bool, string> check)
     {
+        // One flag must enable exactly its own service. Check the real host factory
+        // as well as the configuration so a swapped constructor argument fails CI.
+        var features = new (string Key, Func<SrpCoordinatorRuntimeHost, bool> Active)[]
+        {
+            (SrpCoordinatorConfig.EnvEnableMsaaGuard, h => h.MsaaAndHdrTargetGuard != null),
+            (SrpCoordinatorConfig.EnvEnableOverlayStereo, h => h.OverlayStackStereoCoordinator != null),
+            (SrpCoordinatorConfig.EnvEnablePostFxGuard, h => h.PostFxSafetyGuard != null),
+            (SrpCoordinatorConfig.EnvEnableRenderScaleGuard, h => h.RenderScaleGuard != null),
+            (SrpCoordinatorConfig.EnvEnableShaderStateGuard, h => h.ShaderGlobalStateGuard != null),
+            (SrpCoordinatorConfig.EnvEnableSpiProbe, h => h.SinglePassStereoDetector != null),
+            (SrpCoordinatorConfig.EnvEnableTelemetry, h => h.TelemetryExporter != null),
+            (SrpCoordinatorConfig.EnvEnableProjectionParityGuard, h => h.ProjectionParityGuard != null),
+            (SrpCoordinatorConfig.EnvEnableQualityPreset, h => h.QualityPresetController != null)
+        };
+        // The Unity stand-in lacks the static Shader API. Inject an inert guard
+        // to test host selection without simulating a graphics device.
+        var shaderGuard = new SrpShaderKeywordAndGlobalStateGuard(new SrpShaderStateGuardConfig(true), null);
+        for (int selected = -1; selected < features.Length; ++selected)
+        {
+            string key = selected < 0 ? null : features[selected].Key;
+            var config = SrpCoordinatorConfig.Resolve(true, false, false, false, k => k == key ? "1" : null);
+            using var host = SrpCoordinatorRuntimeHost.CreateForTargets(config, CreateTargets(), shaderGlobalStateGuard: shaderGuard);
+            foreach (var feature in features)
+                check(feature.Active(host) == (key == feature.Key),
+                    (key ?? "Defaults") + " unexpected service state for " + feature.Key);
+        }
+
         // 1. Strictly opt-in by default (disabled config returns null host)
         var disabledCfg = SrpCoordinatorConfig.Resolve(false, true, false, false, _ => null);
         check(!disabledCfg.Enabled && !disabledCfg.NeutralizePostFx && !disabledCfg.SharedStereoCulling && !disabledCfg.StereoShadowReuse,

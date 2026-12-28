@@ -63,7 +63,7 @@ space, the ordered `xrEnumerateSwapchainFormats` list and the actual
   failure and all four cleanup results. Do not infer color accuracy from
   successful projection.
 
-Run `scripts/Test-OpenXRD3D11Scheduler.ps1` for scripted negotiation and
+The scheduler fixture covers scripted negotiation and
 CPU WARP [readback](openxr-d3d11-transfer.md). For a controlled player
 check, use a Linear scene with distinct RGB midtones in each eye and a
 loader offering only 29, then only 91. Compare the waited slices before
@@ -187,17 +187,12 @@ host address. Session generation also persists across replacement.
 
 ## Offline evidence
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Test-OpenXRD3D11Host.ps1
-```
-
 The C# caller runs the production host DLL against CPU WARP. A temporary
 `openxr_loader.dll` exposes the two loader entry points and delegates to
 a scripted fixture. The host loads it by absolute path. A missing path
 must fail even when the test executable has a loader beside it. The test
 observes normal module release and deliberate retention after a failed
 instance destruction. The fixture and loader stay outside the distribution.
-Use `Test-OpenXRD3D11Scheduler.ps1` to run both suites with one host build.
 Checks cover readback, skipped and missed frames, wrong-thread events,
 replacement, late callbacks, setup failure and independent teardown results.
 

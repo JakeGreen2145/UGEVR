@@ -1,11 +1,5 @@
 # OpenVR D3D12 submission for #44
 
-Run the isolated x64 check from the repository root with Visual Studio C++ tools and a Windows SDK.
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-OpenVRD3D12Submission.ps1
-```
-
 ## Frame owner contract
 
 Keep one serialized `ugevr::d3d12::OpenVRSubmission` per generation and a longer-lived `OpenVRLease` for its single submission slot. Supply the actual single-node device and direct queue. The existing frame owner retains responsibility for runtime selection, adapter matching, pose waits, current generation, texture revision, presentation and shutdown. This adapter never initializes or looks up OpenVR. It makes no handoff call before Present.

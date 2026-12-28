@@ -33,6 +33,6 @@ Queued only records a successful signal request. Poll completion covers the copy
 
 ## Evidence
 
-Windows build 26300, CPU WARP 10.0.26100.10248, MSVC 14.29.30133, SDK 10.0.16299.0, x64 C++17 /O2 /MD /W4 /WX. The scripted registry exercised renderer and version refusal, missing getter, copy queue refusal, event configuration, stale generations, wrong event, changed table and direct queue, loss of the device pointer, reset and shutdown. WARP readback verified unchanged sentinels after refusal, asymmetric RGBA8 stereo slices, and a changed eye after rebinding. A queue wait held work pending through reset while the check observed retained references and later collection. The existing Test-D3D12Transfer.ps1 also passed.
+Windows build 26300, CPU WARP 10.0.26100.10248, MSVC 14.29.30133, SDK 10.0.16299.0, x64 C++17 /O2 /MD /W4 /WX. The scripted registry exercised renderer and version refusal, missing getter, copy queue refusal, event configuration, stale generations, wrong event, changed table and direct queue, loss of the device pointer, reset and shutdown. WARP readback verified unchanged sentinels after refusal, asymmetric RGBA8 stereo slices, and a changed eye after rebinding. A queue wait held work pending through reset while the check observed retained references and later collection.
 
 The registry, device events and missing device were scripted. No actual device removal, foreign-device queue, failed signal, debug-layer barrier validation, live Unity callback, game, hardware GPU, VR runtime or headset was exercised. No compatibility cell is qualified.

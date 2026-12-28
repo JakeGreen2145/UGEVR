@@ -1,11 +1,5 @@
 # OpenXR D3D11 frame dispatch (#43)
 
-Run the offline check from the repository root with x64 Visual Studio C++ tools and a Windows SDK.
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-OpenXRD3D11Frame.ps1
-```
-
 ## Session owner
 
 Supply the eight OpenXR function pointers in Dispatch from the owning instance, for example via xrGetInstanceProcAddr. Supply a running primary stereo session using XR_KHR_D3D11_enable, its bound device, a live base space, a supported blend mode and one dynamic two-slice color swapchain created for color attachment and transfer destination use. Use opaque content. The projection uses no source alpha blending. The [transfer restrictions](openxr-d3d11-transfer.md) apply, including negotiated format checks, single sampling and no miscellaneous resource flags.

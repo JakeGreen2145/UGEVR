@@ -1,11 +1,5 @@
 # OpenXR D3D11 session owner (#43)
 
-Run the offline contract with x64 Visual Studio C++ tools and a Windows SDK.
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-OpenXRD3D11Session.ps1
-```
-
 ## Calling contract
 
 Use D3D11Session on the serialized immediate-context thread, without reentry, including from StereoSource. Keep the injected dispatch, dedicated instance and system valid through cleanup. The caller enables XR_KHR_D3D11_enable and selects a supported primary stereo configuration, opaque blend mode, size and typed format under the [frame adapter restrictions](openxr-d3d11-frame.md). Supply a uint64_t counter initially zero by reference. Keep it alive and monotonic across all replacement owners on this route.
@@ -37,7 +31,7 @@ A pending boundary survives STOPPING and READY on the same session. A second cha
 
 The [Built-in producer](openxr-built-in-eyes.md) recenters position and yaw using the next valid stereo midpoint. This deliberately resets calibration across generations. It does not use poseInPreviousSpace for continuous world alignment. The D3D11 host drains up to 16 queued events per tick and defers prediction until the queue reports empty. The host regression verifies that a burst of visibility events cannot conceal an already-effective change. This behavior is specific to D3D11.
 
-The session contract covers an overlapping change, a pause across the boundary and failure of the closing frame. Run `scripts/Test-OpenXRD3D11Handoff.ps1` for public managed prediction and pixel readback before and after the skipped frame, and `scripts/Test-OpenXRBuiltInEyes.ps1` for recalibration against the controlled Unity surface. These checks use scripted events. Real runtime origin changes remain unverified.
+The session contract covers an overlapping change, a pause across the boundary and failure of the closing frame. The handoff fixture checks managed prediction and pixel readback before and after the skipped frame. Run `scripts/Test-OpenXRBuiltInEyes.ps1` for recalibration against the controlled Unity surface. These checks use scripted events. Real runtime origin changes remain unverified.
 
 ## Evidence limits
 

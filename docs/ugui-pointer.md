@@ -7,8 +7,7 @@ mouse, keyboard, controller, cursor or VR API is used to produce samples.
 
 ## Contract
 
-Compile the [pointer adapter](../adapters/UguiPointer) and geometry
-sources listed in the [test project](../tests/UguiPointer/UguiPointer.csproj)
+Compile the [pointer adapter and geometry sources](../adapters/UguiPointer)
 against Unity and uGUI, or reference their public types.
 Construct one `SyntheticUguiPointer` on the Unity main thread
 with the current EventSystem and the chosen root canvas GraphicRaycaster.
@@ -158,12 +157,6 @@ initialization requires the live raycast to still hit the same leaf and
 handler. Cancellation still sends the owed up.
 
 ## Offline replay
-
-Run the following command from the repository root.
-
-```powershell
-dotnet run --project tests/UguiPointer -c Release
-```
 
 The .NET checks use the real mapping and dispatch code with chosen raycast
 leaves. Verify event delivery separately with the target canvas, raycaster

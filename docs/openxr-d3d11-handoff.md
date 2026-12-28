@@ -60,11 +60,7 @@ and observe restart and cleanup results before replacing the host.
 
 ## Offline check and remaining work
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-OpenXRD3D11Handoff.ps1
-```
-
-The script uses x64 MSVC, the Windows SDK and .NET Framework csc. It builds a
+The offline fixture uses x64 MSVC, the Windows SDK and .NET Framework csc. It builds a
 temporary DLL with scripted dispatch and invokes its exports and render
 callback from C#. CPU WARP readback checks distinct eye pixels. The fixture
 also checks 64-bit identity, asymmetry, single consumption, delayed callbacks,
