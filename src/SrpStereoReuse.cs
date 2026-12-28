@@ -321,7 +321,15 @@ namespace Ugevr
             if (Culling.HasActiveSnapshot) Culling.Restore();
         }
 
-        internal void EndEye(int eye)
+        internal readonly struct EyeScope : IDisposable
+        {
+            readonly SrpStereoReuse owner;
+            readonly int eye;
+            internal EyeScope(SrpStereoReuse owner, int eye) { this.owner = owner; this.eye = eye; }
+            public void Dispose() => owner.EndEye(eye);
+        }
+
+        void EndEye(int eye)
         {
             if (eye == 0)
             {
