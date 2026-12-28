@@ -152,6 +152,9 @@
     <Compile Include="../../src/SrpCoordinatorDiagnostics.cs" Link="SrpCoordinatorDiagnostics.cs" />
     <Compile Include="../../src/SrpStereoDiagnosticTelemetryExporter.cs" Link="SrpStereoDiagnosticTelemetryExporter.cs" />
     <Compile Include="../../src/SrpCoordinatorRuntimeHost.cs" Link="SrpCoordinatorRuntimeHost.cs" />
+    <Compile Include="../../src/UrpStereoReuseHooks.cs" Link="UrpStereoReuseHooks.cs" />
+    <Compile Include="../../src/HdrpStereoReuseHooks.cs" Link="HdrpStereoReuseHooks.cs" />
+    <Compile Include="../../src/SrpStereoReuseInstaller.cs" Link="SrpStereoReuseInstaller.cs" />
     <Compile Include="../../src/NativeInputCoordinatorBridge.cs" Link="NativeInputCoordinatorBridge.cs" />
     <Compile Include="../../src/NativeInputRuntimeHost.cs" Link="NativeInputRuntimeHost.cs" />
     <Compile Include="../../src/NativeInputOpenVrSource.cs" Link="NativeInputOpenVrSource.cs" />

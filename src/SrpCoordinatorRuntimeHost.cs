@@ -754,7 +754,13 @@ namespace Ugevr
                     }
                     if (bridgeValid)
                     {
-                        var profile = chokepoint.Descriptor.Kind == RenderPipelineKind.HighDefinition
+                        var resolvedKind = chokepoint.Descriptor.Kind;
+                        if (resolvedKind == RenderPipelineKind.BuiltIn && UnityPipelineAccess.GetPipeline != null)
+                        {
+                            try { resolvedKind = SrpPipelineClassifier.ClassifyAsset(UnityPipelineAccess.GetPipeline()); }
+                            catch { }
+                        }
+                        var profile = resolvedKind == RenderPipelineKind.HighDefinition
                             ? SrpShadowPropertyProfile.Hdrp
                             : SrpShadowPropertyProfile.Urp;
                         try
