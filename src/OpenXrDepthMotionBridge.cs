@@ -211,9 +211,7 @@ namespace Ugevr
                 lastStatus = transport.InitializeD3D11(d3d11Device, ref config);
                 return lastStatus == StatusOk;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         public bool InitializeD3D12(IntPtr d3d12Device, ref OpenXrDepthSubmitConfig config)
@@ -226,9 +224,7 @@ namespace Ugevr
                 lastStatus = transport.InitializeD3D12(d3d12Device, ref config);
                 return lastStatus == StatusOk;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         // Zero-allocation steady-state diagnostics query.
@@ -247,9 +243,7 @@ namespace Ugevr
                     : transport.ReadDiagnostics(ref diagnostics);
                 return lastStatus == StatusOk;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         // Retryable shutdown: always attempts the native Shutdown export when opted in
@@ -272,9 +266,7 @@ namespace Ugevr
                 }
                 return false;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         public bool TryDiscoverExtensions(
@@ -293,9 +285,7 @@ namespace Ugevr
                 lastStatus = transport.DiscoverExtensions(xrExtensionProperties, propertyCount, ref support);
                 return lastStatus == StatusOk;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         public bool SessionBindD3D11(IntPtr d3d11Device, ref OpenXrDepthSessionBinding binding)
@@ -313,9 +303,7 @@ namespace Ugevr
                 }
                 return false;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         // Binds a D3D12 session. When active (OptInEnabled != 0 && DepthExtensionEnabled != 0),
@@ -359,9 +347,7 @@ namespace Ugevr
                 }
                 return false;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         // Zero-allocation steady-state D3D11 layer assembly.
@@ -385,9 +371,7 @@ namespace Ugevr
                     : transport.SessionAssembleD3D11Layers(ref input, projectionViews2, ref result);
                 return lastStatus == StatusOk;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         // Zero-allocation steady-state D3D12 layer assembly.
@@ -414,9 +398,7 @@ namespace Ugevr
                         activeSession, frameGeneration, frameNumber, displayTime, projectionViews2, ref result);
                 return lastStatus == StatusOk;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         // Zero-allocation detach-only cleanup for reused projection views while
@@ -444,9 +426,7 @@ namespace Ugevr
                 else
                     transport.SessionAssembleD3D11Layers(ref detachInput, projectionViews2, ref ignored);
             }
-            catch (DllNotFoundException) { MarkUnavailable(); }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); }
-            catch (BadImageFormatException) { MarkUnavailable(); }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); }
         }
 
         // Zero-allocation detach-only cleanup for reused projection views while
@@ -467,9 +447,7 @@ namespace Ugevr
                 else
                     transport.SessionAssembleD3D12Layers(0UL, 0UL, 0UL, 0L, projectionViews2, ref ignored);
             }
-            catch (DllNotFoundException) { MarkUnavailable(); }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); }
-            catch (BadImageFormatException) { MarkUnavailable(); }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); }
         }
 
         // Zero-allocation steady-state session diagnostics query.
@@ -488,9 +466,7 @@ namespace Ugevr
                     : transport.SessionReadDiagnostics(ref diagnostics);
                 return lastStatus == StatusOk;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         // Retryable session shutdown using the retained D3D12 submit queue.
@@ -532,9 +508,7 @@ namespace Ugevr
                 sessionDraining = true;
                 return false;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); sessionDraining = sessionD3D12SubmitQueueLease != null; return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); sessionDraining = sessionD3D12SubmitQueueLease != null; return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); sessionDraining = sessionD3D12SubmitQueueLease != null; return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); sessionDraining = sessionD3D12SubmitQueueLease != null; return false; }
         }
 
         private void ReleaseSessionQueueLease()
