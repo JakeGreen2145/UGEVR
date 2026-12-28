@@ -1187,8 +1187,12 @@ namespace Ugevr
                 // Compute deterministic light-state fingerprint from provider only when shadow reuse
                 // is enabled and wired (avoids per-eye RenderSettings/Light native queries when unused).
                 ulong effectiveLightHash = lightStateHash;
+                int expectedLightInstanceId = 0;
                 if (config.StereoShadowReuse && sinkReady && effectiveLightHash == 0UL && lightFingerprintProvider != null)
+                {
                     effectiveLightHash = lightFingerprintProvider.ComputeFingerprint(shadowDistance, clampedCascades);
+                    expectedLightInstanceId = lightFingerprintProvider.LastFingerprintedLightInstanceId;
+                }
 
                 bool shadowPathWired = config.StereoShadowReuse && sinkReady && effectiveLightHash != 0UL;
                 if (shadowPathWired && unityShadowSink != null)
@@ -1291,7 +1295,8 @@ namespace Ugevr
                             pairGeneration,
                             shadowUnionCullScratch,
                             plannedCascadeScratch,
-                            plannedCount);
+                            plannedCount,
+                            expectedLightInstanceId);
                         leftEyeShadowCaptureGateActive = true;
                     }
                 }

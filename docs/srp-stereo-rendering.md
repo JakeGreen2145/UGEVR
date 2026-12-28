@@ -104,14 +104,17 @@ against real Unity SRP assemblies on disk:
     and `RenderPipelineManager` camera begin/end subscription; otherwise
     unpatches and fails closed (`IsReady == false`).
   * On Eye 0, verifies that `camera.cullingMatrix` still matches the applied
-    stereo union matrix and that all rendered cascade spheres in
-    `m_CascadeSplitDistances` geometrically enclose the planned two-eye union
-    cascade spheres before snapshotting into preallocated buffers (0 B
-    steady-state).
+    stereo union matrix, resolves the actual selected directional light's stable
+    `VisibleLight.m_InstanceId` from `lightData.visibleLights[lightData.mainLightIndex]`
+    (matching the fingerprinted light when `SrpLightFingerprintProvider` is active),
+    and verifies all rendered cascade spheres in `m_CascadeSplitDistances`
+    geometrically enclose the planned two-eye union cascade spheres before
+    snapshotting into preallocated buffers (0 B steady-state).
   * On Right-eye suppression (requiring positive camera stack identification on
-    the exact eye `Camera`, frame, and pipeline asset; any nested or untracked
-    foreign camera shadow pass immediately disarms suppression), skips only
-    `ShadowUtils.RenderShadowSlice` caster draws while keeping
+    the exact eye `Camera`, frame, pipeline asset, and matching stable
+    `VisibleLight.m_InstanceId` of the selected directional light; any nested,
+    untracked, or fallback native shadow pass immediately disarms suppression),
+    skips only `ShadowUtils.RenderShadowSlice` caster draws while keeping
     `CoreUtils.SetKeyword`, `SetupMainLightShadowReceiverConstants`, and
     `context.ExecuteCommandBuffer` active using Eye 0's retained
     `_MainLightShadowmapTexture` and Eye 0's exact cascade slices/spheres.
@@ -149,13 +152,17 @@ against real Unity SRP assemblies on disk:
   * On Eye 0, derives active cascade count as `m_CascadeCount + 1` (matching
     `HDShadowManager.BindResources`), requires directional-only cascade requests
     (`m_ShadowRequestCount == activeCascades`, all `CascadedDirectional`),
+    resolves the actual selected directional light's stable
+    `VisibleLight.m_InstanceId` from `cullResults.visibleLights[lightIndex]`
+    (matching the fingerprinted light when `SrpLightFingerprintProvider` is active),
     verifies intact stereo union `camera.cullingMatrix`, and verifies all
     world-space `sphereCascades` enclose the planned two-eye union spheres. Any
     punctual or area shadow request fails closed to independent rendering.
   * On Right-eye suppression (matching active `HDCamera.camera`, frame,
-    `HDShadowManager` instance, directional-only request set, and cascade
-    count; any nested foreign camera shadow pass immediately disarms
-    suppression), skips `HDShadowManager.RenderShadows` (preserving
+    `HDShadowManager` instance, directional-only request set, cascade count, and
+    selected `VisibleLight.m_InstanceId`; any nested foreign camera or fallback
+    native shadow pass immediately disarms suppression so overwritten buffers are
+    never reused), skips `HDShadowManager.RenderShadows` (preserving
     `m_CascadeAtlas` and `m_Atlas` GPU textures) and skips the immediately
     following `HDShadowManager.SyncData()` (preserving Eye 0's
     `m_ShadowDataBuffer` and `m_DirectionalShadowDataBuffer`), while

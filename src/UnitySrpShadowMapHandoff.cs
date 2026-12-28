@@ -162,7 +162,8 @@ namespace Ugevr
             long pairGeneration,
             float[] expectedUnionCullingMatrix,
             StereoShadowCascade[] plannedCascades,
-            int plannedCascadeCount);
+            int plannedCascadeCount,
+            int expectedLightInstanceId = 0);
         bool EndLeftEyeShadowCapture(long pairGeneration);
         void InvalidateShadowCapture();
     }
@@ -233,6 +234,317 @@ namespace Ugevr
                     return false;
             }
             return true;
+        }
+    }
+
+    // Zero-allocation IL-compiled stable light-identity readers for Unity SRP VisibleLight collections.
+    // Extracts VisibleLight.m_InstanceId directly from URP LightData (visibleLights[mainLightIndex])
+    // and HDRP CullingResults (visibleLights[lightIndex]) without boxing or heap allocation.
+    internal static class SrpVisibleLightIdentity
+    {
+        internal delegate int RefIntReader<T>(ref T container);
+        internal delegate int RefIndexedIntReader<T>(ref T container, int index);
+
+        public static RefIntReader<TLightData> CompileLightDataMainLightIdReader<TLightData>()
+        {
+            const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            Type lightDataType = typeof(TLightData);
+
+            FieldInfo mainIdxField = lightDataType.GetField("mainLightIndex", instAny);
+            PropertyInfo mainIdxProp = mainIdxField == null ? lightDataType.GetProperty("mainLightIndex", instAny) : null;
+            MethodInfo mainIdxGetter = mainIdxProp != null && mainIdxProp.CanRead ? mainIdxProp.GetGetMethod(true) : null;
+            if ((mainIdxField == null || mainIdxField.FieldType != typeof(int)) &&
+                (mainIdxGetter == null || mainIdxGetter.ReturnType != typeof(int)))
+                return null;
+
+            FieldInfo visField = lightDataType.GetField("visibleLights", instAny);
+            PropertyInfo visProp = visField == null ? lightDataType.GetProperty("visibleLights", instAny) : null;
+            MethodInfo visGetter = visProp != null && visProp.CanRead ? visProp.GetGetMethod(true) : null;
+            Type visType = visField != null ? visField.FieldType : (visGetter != null ? visGetter.ReturnType : null);
+            if (visType == null) return null;
+
+            VisibleLightsAccess visAccess;
+            if (!TryBindVisibleLightsAccess(visType, out visAccess))
+                return null;
+
+            try
+            {
+                var dm = new DynamicMethod(
+                    "Ugevr_ReadMainLightId_" + lightDataType.Name,
+                    typeof(int),
+                    new[] { lightDataType.MakeByRefType() },
+                    typeof(SrpVisibleLightIdentity).Module,
+                    true);
+                var il = dm.GetILGenerator();
+                var returnZero = il.DefineLabel();
+                var locIdx = il.DeclareLocal(typeof(int));
+                var locVis = il.DeclareLocal(visType);
+                var locElem = il.DeclareLocal(visAccess.ElementType);
+
+                if (!lightDataType.IsValueType)
+                {
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Ldind_Ref);
+                    il.Emit(OpCodes.Brfalse, returnZero);
+                }
+
+                // Read mainLightIndex
+                EmitLoadMemberFromByRef(il, lightDataType, mainIdxField, mainIdxGetter);
+                il.Emit(OpCodes.Stloc, locIdx);
+                il.Emit(OpCodes.Ldloc, locIdx);
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Blt, returnZero);
+
+                // Read visibleLights
+                EmitLoadMemberFromByRef(il, lightDataType, visField, visGetter);
+                il.Emit(OpCodes.Stloc, locVis);
+
+                // Bounds check + element load + m_InstanceId extraction
+                EmitReadElementInstanceId(il, visType, visAccess, locVis, locIdx, null, locElem, returnZero);
+
+                il.MarkLabel(returnZero);
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Ret);
+
+                return (RefIntReader<TLightData>)dm.CreateDelegate(typeof(RefIntReader<TLightData>));
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public static RefIndexedIntReader<TCullingResults> CompileCullingResultsLightIdReader<TCullingResults>()
+        {
+            const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            Type cullType = typeof(TCullingResults);
+
+            FieldInfo visField = cullType.GetField("visibleLights", instAny);
+            PropertyInfo visProp = visField == null ? cullType.GetProperty("visibleLights", instAny) : null;
+            MethodInfo visGetter = visProp != null && visProp.CanRead ? visProp.GetGetMethod(true) : null;
+            Type visType = visField != null ? visField.FieldType : (visGetter != null ? visGetter.ReturnType : null);
+            if (visType == null) return null;
+
+            VisibleLightsAccess visAccess;
+            if (!TryBindVisibleLightsAccess(visType, out visAccess))
+                return null;
+
+            try
+            {
+                var dm = new DynamicMethod(
+                    "Ugevr_ReadCullLightId_" + cullType.Name,
+                    typeof(int),
+                    new[] { cullType.MakeByRefType(), typeof(int) },
+                    typeof(SrpVisibleLightIdentity).Module,
+                    true);
+                var il = dm.GetILGenerator();
+                var returnZero = il.DefineLabel();
+                var locVis = il.DeclareLocal(visType);
+                var locElem = il.DeclareLocal(visAccess.ElementType);
+
+                // index < 0 -> return 0
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Blt, returnZero);
+
+                if (!cullType.IsValueType)
+                {
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Ldind_Ref);
+                    il.Emit(OpCodes.Brfalse, returnZero);
+                }
+
+                // Read visibleLights
+                EmitLoadMemberFromByRef(il, cullType, visField, visGetter);
+                il.Emit(OpCodes.Stloc, locVis);
+
+                // Bounds check + element load + m_InstanceId extraction
+                EmitReadElementInstanceId(il, visType, visAccess, locVis, null, 1, locElem, returnZero);
+
+                il.MarkLabel(returnZero);
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Ret);
+
+                return (RefIndexedIntReader<TCullingResults>)dm.CreateDelegate(typeof(RefIndexedIntReader<TCullingResults>));
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        struct VisibleLightsAccess
+        {
+            public bool IsArray;
+            public Type ElementType;
+            public MethodInfo GetIsCreated;
+            public MethodInfo GetLength;
+            public MethodInfo GetItem;
+            public FieldInfo InstanceIdField;
+            public MethodInfo InstanceIdGetter;
+        }
+
+        static bool TryBindVisibleLightsAccess(Type visType, out VisibleLightsAccess access)
+        {
+            const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            access = default(VisibleLightsAccess);
+            if (visType == null) return false;
+
+            if (visType.IsArray)
+            {
+                access.IsArray = true;
+                access.ElementType = visType.GetElementType();
+            }
+            else
+            {
+                var getLen = visType.GetMethod("get_Length", instAny, null, Type.EmptyTypes, null);
+                var getItem = visType.GetMethod("get_Item", instAny, null, new[] { typeof(int) }, null);
+                if (getLen == null || getLen.ReturnType != typeof(int) || getItem == null)
+                    return false;
+                var getCreated = visType.GetMethod("get_IsCreated", instAny, null, Type.EmptyTypes, null);
+                if (getCreated != null && getCreated.ReturnType != typeof(bool))
+                    getCreated = null;
+                access.IsArray = false;
+                access.ElementType = getItem.ReturnType;
+                access.GetIsCreated = getCreated;
+                access.GetLength = getLen;
+                access.GetItem = getItem;
+            }
+
+            if (access.ElementType == null) return false;
+
+            // UnityEngine.Rendering.VisibleLight exposes private int m_InstanceId.
+            var idField = access.ElementType.GetField("m_InstanceId", instAny);
+            if (idField != null && idField.FieldType == typeof(int))
+            {
+                access.InstanceIdField = idField;
+                return true;
+            }
+
+            var idProp = access.ElementType.GetProperty("m_InstanceId", instAny) ??
+                         access.ElementType.GetProperty("instanceId", instAny);
+            var idGetter = idProp != null && idProp.CanRead ? idProp.GetGetMethod(true) : null;
+            if (idGetter != null && idGetter.ReturnType == typeof(int))
+            {
+                access.InstanceIdGetter = idGetter;
+                return true;
+            }
+
+            return false;
+        }
+
+        static void EmitLoadMemberFromByRef(ILGenerator il, Type ownerType, FieldInfo field, MethodInfo getter)
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            if (!ownerType.IsValueType)
+                il.Emit(OpCodes.Ldind_Ref);
+
+            if (field != null)
+                il.Emit(OpCodes.Ldfld, field);
+            else if (ownerType.IsValueType)
+                il.Emit(OpCodes.Call, getter);
+            else
+                il.Emit(OpCodes.Callvirt, getter);
+        }
+
+        static void EmitReadElementInstanceId(
+            ILGenerator il,
+            Type visType,
+            VisibleLightsAccess access,
+            LocalBuilder locVis,
+            LocalBuilder locIdx,
+            int? argIdx,
+            LocalBuilder locElem,
+            Label returnZero)
+        {
+            if (access.IsArray)
+            {
+                il.Emit(OpCodes.Ldloc, locVis);
+                il.Emit(OpCodes.Brfalse, returnZero);
+
+                EmitLoadIndex(il, locIdx, argIdx);
+                il.Emit(OpCodes.Ldloc, locVis);
+                il.Emit(OpCodes.Ldlen);
+                il.Emit(OpCodes.Conv_I4);
+                il.Emit(OpCodes.Bge, returnZero);
+
+                il.Emit(OpCodes.Ldloc, locVis);
+                EmitLoadIndex(il, locIdx, argIdx);
+                if (access.ElementType.IsValueType)
+                    il.Emit(OpCodes.Ldelem, access.ElementType);
+                else
+                    il.Emit(OpCodes.Ldelem_Ref);
+                il.Emit(OpCodes.Stloc, locElem);
+            }
+            else if (visType.IsValueType)
+            {
+                if (access.GetIsCreated != null)
+                {
+                    il.Emit(OpCodes.Ldloca, locVis);
+                    il.Emit(OpCodes.Call, access.GetIsCreated);
+                    il.Emit(OpCodes.Brfalse, returnZero);
+                }
+
+                EmitLoadIndex(il, locIdx, argIdx);
+                il.Emit(OpCodes.Ldloca, locVis);
+                il.Emit(OpCodes.Call, access.GetLength);
+                il.Emit(OpCodes.Bge, returnZero);
+
+                il.Emit(OpCodes.Ldloca, locVis);
+                EmitLoadIndex(il, locIdx, argIdx);
+                il.Emit(OpCodes.Call, access.GetItem);
+                il.Emit(OpCodes.Stloc, locElem);
+            }
+            else
+            {
+                il.Emit(OpCodes.Ldloc, locVis);
+                il.Emit(OpCodes.Brfalse, returnZero);
+
+                if (access.GetIsCreated != null)
+                {
+                    il.Emit(OpCodes.Ldloc, locVis);
+                    il.Emit(OpCodes.Callvirt, access.GetIsCreated);
+                    il.Emit(OpCodes.Brfalse, returnZero);
+                }
+
+                EmitLoadIndex(il, locIdx, argIdx);
+                il.Emit(OpCodes.Ldloc, locVis);
+                il.Emit(OpCodes.Callvirt, access.GetLength);
+                il.Emit(OpCodes.Bge, returnZero);
+
+                il.Emit(OpCodes.Ldloc, locVis);
+                EmitLoadIndex(il, locIdx, argIdx);
+                il.Emit(OpCodes.Callvirt, access.GetItem);
+                il.Emit(OpCodes.Stloc, locElem);
+            }
+
+            if (access.ElementType.IsValueType)
+            {
+                il.Emit(OpCodes.Ldloca, locElem);
+                if (access.InstanceIdField != null)
+                    il.Emit(OpCodes.Ldfld, access.InstanceIdField);
+                else
+                    il.Emit(OpCodes.Call, access.InstanceIdGetter);
+            }
+            else
+            {
+                il.Emit(OpCodes.Ldloc, locElem);
+                il.Emit(OpCodes.Brfalse, returnZero);
+                il.Emit(OpCodes.Ldloc, locElem);
+                if (access.InstanceIdField != null)
+                    il.Emit(OpCodes.Ldfld, access.InstanceIdField);
+                else
+                    il.Emit(OpCodes.Callvirt, access.InstanceIdGetter);
+            }
+            il.Emit(OpCodes.Ret);
+        }
+
+        static void EmitLoadIndex(ILGenerator il, LocalBuilder locIdx, int? argIdx)
+        {
+            if (locIdx != null)
+                il.Emit(OpCodes.Ldloc, locIdx);
+            else
+                il.Emit(OpCodes.Ldarg, argIdx.Value);
         }
     }
 

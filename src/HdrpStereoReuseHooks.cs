@@ -52,10 +52,12 @@ namespace Ugevr
         object capturedShadowManager;
         int capturedCascadeCount;
         int capturedShadowRequestCount;
+        int capturedDirectionalLightId;
         bool hasEye0ShadowCapture;
         Camera leftEyeCaptureCamera;
         int leftEyeCaptureFrame = -1;
         long leftEyeCapturePairGen;
+        int expectedLightInstanceId;
         bool leftEyeCaptureActive;
         readonly float[] expectedUnionCullingMatrix = new float[16];
         bool hasExpectedUnionCullingMatrix;
@@ -210,14 +212,23 @@ namespace Ugevr
                 readDirectionalSphereCascades == null || readShadowRequestIdentities == null)
                 return;
 
+            var renderShadowParams = renderShadowsMethod.GetParameters();
+            if (renderShadowParams == null || renderShadowParams.Length < 4)
+                return;
+            Type cullResultsParamType = renderShadowParams[2].ParameterType;
+            bool cullResultsByRef = cullResultsParamType.IsByRef;
+            Type cullResultsType = cullResultsByRef ? cullResultsParamType.GetElementType() : cullResultsParamType;
+            MethodInfo beforeRender;
+            MethodInfo afterRender;
+            if (!BindHdrpCullingResultsHooks(cullResultsType, cullResultsByRef, out beforeRender, out afterRender))
+                return;
+
             hookBackend = hookBackendOverride ?? new HarmonySrpHookBackend("dev.ugevr.srp.hdrp.shadow." + Guid.NewGuid().ToString("N"));
             activeInstance = this;
             skipNextSyncDataForManager = null;
 
             try
             {
-                var beforeRender = typeof(HdrpShadowPassSuppressor).GetMethod("BeforeRenderShadows", BindingFlags.Static | BindingFlags.NonPublic);
-                var afterRender = typeof(HdrpShadowPassSuppressor).GetMethod("AfterRenderShadows", BindingFlags.Static | BindingFlags.NonPublic);
                 var beforeSync = typeof(HdrpShadowPassSuppressor).GetMethod("BeforeSyncData", BindingFlags.Static | BindingFlags.NonPublic);
                 var afterShadowMaps = typeof(HdrpShadowPassSuppressor).GetMethod("AfterRenderShadowMaps", BindingFlags.Static | BindingFlags.NonPublic);
 
@@ -245,7 +256,8 @@ namespace Ugevr
             long pairGeneration,
             float[] expectedCullingMatrix,
             StereoShadowCascade[] plannedCascades,
-            int plannedCascadeCount)
+            int plannedCascadeCount,
+            int expectedLightInstanceId = 0)
         {
             InvalidateShadowCapture();
             if (!IsReady || leftEyeCamera == null || pairGeneration <= 0 ||
@@ -263,6 +275,7 @@ namespace Ugevr
             int unityFrame = SafeFrameCount();
             leftEyeCaptureFrame = unityFrame >= 0 ? unityFrame : frameCount;
             leftEyeCapturePairGen = pairGeneration;
+            this.expectedLightInstanceId = expectedLightInstanceId;
             leftEyeCaptureActive = true;
         }
 
@@ -272,6 +285,7 @@ namespace Ugevr
             leftEyeCaptureCamera = null;
             leftEyeCaptureFrame = -1;
             leftEyeCapturePairGen = 0;
+            expectedLightInstanceId = 0;
             hasExpectedUnionCullingMatrix = false;
             expectedPlannedCascadeCount = 0;
             return IsReady && hasEye0ShadowCapture && pairGeneration > 0 && capturedPairGen == pairGeneration;
@@ -283,15 +297,17 @@ namespace Ugevr
             leftEyeCaptureCamera = null;
             leftEyeCaptureFrame = -1;
             leftEyeCapturePairGen = 0;
+            expectedLightInstanceId = 0;
             hasExpectedUnionCullingMatrix = false;
             expectedPlannedCascadeCount = 0;
             capturedPairGen = 0;
             capturedFrame = -1;
+            capturedDirectionalLightId = 0;
             capturedShadowManager = null;
             hasEye0ShadowCapture = false;
         }
 
-        void InvalidateSuppressionOnForeignShadowPass()
+        void InvalidateSuppressionAfterNativeRender(bool incrementFallback)
         {
             suppressed = false;
             suppressedCamera = null;
@@ -301,7 +317,9 @@ namespace Ugevr
             capturedShadowManager = null;
             capturedPairGen = 0;
             capturedFrame = -1;
-            ++fallbackCount;
+            capturedDirectionalLightId = 0;
+            if (incrementFallback)
+                ++fallbackCount;
         }
 
         public bool SuppressRightEyeShadows(Camera rightEyeCamera)
@@ -361,7 +379,11 @@ namespace Ugevr
             catch { return -1; }
         }
 
-        static bool BeforeRenderShadows(object __instance, object __3)
+        internal static bool BeforeRenderShadowsCore<TCullingResults>(
+            object __instance,
+            SrpVisibleLightIdentity.RefIndexedIntReader<TCullingResults> readVisibleLightId,
+            ref TCullingResults cullResults,
+            object __3)
         {
             skipNextSyncDataForManager = null;
             var inst = activeInstance;
@@ -381,7 +403,7 @@ namespace Ugevr
             try { renderingCam = inst.getHdCamera(__3); }
             catch
             {
-                inst.InvalidateSuppressionOnForeignShadowPass();
+                inst.InvalidateSuppressionAfterNativeRender(true);
                 return true;
             }
 
@@ -389,11 +411,12 @@ namespace Ugevr
             {
                 // A nested probe or foreign camera rendering HDRP shadows while suppression is
                 // armed overwrites m_CascadeAtlas / m_Atlas / m_ShadowDataBuffer; disarm immediately.
-                inst.InvalidateSuppressionOnForeignShadowPass();
+                inst.InvalidateSuppressionAfterNativeRender(true);
                 return true;
             }
 
-            if (!inst.hasEye0ShadowCapture || !ReferenceEquals(__instance, inst.capturedShadowManager))
+            if (!inst.hasEye0ShadowCapture || !ReferenceEquals(__instance, inst.capturedShadowManager) ||
+                inst.capturedDirectionalLightId == 0)
             {
                 ++inst.fallbackCount;
                 return true;
@@ -427,8 +450,8 @@ namespace Ugevr
                 }
 
                 // Verify directional-only cascade requests (shadowMapType == 0, sequential shadowIndex)
-                // matching Eye 0 exactly. Any punctual/area shadow request (whose per-eye lightIndex and
-                // sequential shadowIndex cannot establish stable identity across eyes) fails closed.
+                // AND verify the actual selected directional light's stable VisibleLight.m_InstanceId
+                // from cullResults.visibleLights[lightIndex] matches Eye 0 exactly.
                 int needed = curRequests * 3;
                 if (inst.scratchRequestIdentities == null || inst.scratchRequestIdentities.Length < needed)
                     inst.scratchRequestIdentities = new int[needed];
@@ -446,6 +469,14 @@ namespace Ugevr
                         return true;
                     }
                 }
+                int curStableLightId = readVisibleLightId != null
+                    ? readVisibleLightId(ref cullResults, inst.scratchRequestIdentities[0])
+                    : 0;
+                if (curStableLightId == 0 || curStableLightId != inst.capturedDirectionalLightId)
+                {
+                    ++inst.fallbackCount;
+                    return true;
+                }
 
                 // Skip caster draws while preserving Eye 0's m_ShadowDataBuffer / m_DirectionalShadowDataBuffer
                 // on the immediately following PushShadowGlobalParams -> SyncData() call.
@@ -461,7 +492,11 @@ namespace Ugevr
             }
         }
 
-        static void AfterRenderShadows(object __instance, object __3)
+        internal static void AfterRenderShadowsCore<TCullingResults>(
+            object __instance,
+            SrpVisibleLightIdentity.RefIndexedIntReader<TCullingResults> readVisibleLightId,
+            ref TCullingResults cullResults,
+            object __3)
         {
             var inst = activeInstance;
             if (inst == null || !inst.IsReady || __instance == null) return;
@@ -476,8 +511,12 @@ namespace Ugevr
 
             if (inst.suppressed)
             {
-                if (skipNextSyncDataForManager == null && !ReferenceEquals(renderingCam, inst.suppressedCamera))
-                    inst.InvalidateSuppressionOnForeignShadowPass();
+                // Whenever native RenderShadows actually ran (skipNextSyncDataForManager == null),
+                // whether on a foreign probe camera OR via a same-camera fallback, Eye 0's atlases
+                // and buffers have been overwritten. Disarm suppression immediately so subsequent
+                // passes cannot skip against overwritten resources.
+                if (skipNextSyncDataForManager == null)
+                    inst.InvalidateSuppressionAfterNativeRender(!ReferenceEquals(renderingCam, inst.suppressedCamera));
                 return;
             }
 
@@ -495,6 +534,7 @@ namespace Ugevr
                 inst.capturedShadowManager = null;
                 inst.capturedPairGen = 0;
                 inst.capturedFrame = -1;
+                inst.capturedDirectionalLightId = 0;
                 return;
             }
 
@@ -506,6 +546,7 @@ namespace Ugevr
                     inst.capturedShadowManager = null;
                     inst.capturedPairGen = 0;
                     inst.capturedFrame = -1;
+                    inst.capturedDirectionalLightId = 0;
                     ++inst.fallbackCount;
                     return;
                 }
@@ -514,7 +555,7 @@ namespace Ugevr
                 // HDRP 7 HDShadowManager stores 0-indexed max cascade index in m_CascadeCount and
                 // publishes (m_CascadeCount + 1) to _CascadeShadowCount in BindResources().
                 // Only directional-only shadow sets (requests == activeCascades, all CascadedDirectional)
-                // can be safely reused across independently culled eyes without punctual light aliasing.
+                // with a verified stable VisibleLight.m_InstanceId can be safely reused across eyes.
                 int activeCascades = (cascades >= 0 && cascades < StereoShadowCascadePlanner.MaxCascades)
                     ? (cascades + 1)
                     : 0;
@@ -526,6 +567,7 @@ namespace Ugevr
                                       inst.getCascadeAtlas(__instance) != null &&
                                       inst.getPunctualAtlas(__instance) != null;
                 bool coverageVerified = false;
+                int capturedLightId = 0;
                 if (buffersPresent &&
                     StereoShadowCoverageVerifier.VerifyUnionCullingMatrix(
                         inst.leftEyeCaptureCamera, inst.expectedUnionCullingMatrix))
@@ -536,13 +578,21 @@ namespace Ugevr
                     int readCount = inst.readShadowRequestIdentities(__instance, requests, inst.capturedRequestIdentities);
                     if (readCount == requests && IsDirectionalCascadeOnlyRequests(inst.capturedRequestIdentities, requests))
                     {
-                        inst.readDirectionalSphereCascades(__instance, inst.scratchDirectionalSpheres);
-                        coverageVerified = StereoShadowCoverageVerifier.VerifyCascadeSpheresEnclosePlanned(
-                            inst.scratchDirectionalSpheres,
-                            activeCascades,
-                            true,
-                            inst.expectedPlannedCascades,
-                            inst.expectedPlannedCascadeCount);
+                        capturedLightId = readVisibleLightId != null
+                            ? readVisibleLightId(ref cullResults, inst.capturedRequestIdentities[0])
+                            : 0;
+                        bool lightIdentityMatches = capturedLightId != 0 &&
+                            (inst.expectedLightInstanceId == 0 || capturedLightId == inst.expectedLightInstanceId);
+                        if (lightIdentityMatches)
+                        {
+                            inst.readDirectionalSphereCascades(__instance, inst.scratchDirectionalSpheres);
+                            coverageVerified = StereoShadowCoverageVerifier.VerifyCascadeSpheresEnclosePlanned(
+                                inst.scratchDirectionalSpheres,
+                                activeCascades,
+                                true,
+                                inst.expectedPlannedCascades,
+                                inst.expectedPlannedCascadeCount);
+                        }
                     }
                 }
 
@@ -551,6 +601,7 @@ namespace Ugevr
                     inst.capturedShadowManager = __instance;
                     inst.capturedShadowRequestCount = requests;
                     inst.capturedCascadeCount = cascades;
+                    inst.capturedDirectionalLightId = capturedLightId;
                     inst.capturedPairGen = inst.leftEyeCapturePairGen;
                     inst.capturedFrame = frame;
                     inst.hasEye0ShadowCapture = true;
@@ -561,6 +612,7 @@ namespace Ugevr
                     inst.capturedShadowManager = null;
                     inst.capturedPairGen = 0;
                     inst.capturedFrame = -1;
+                    inst.capturedDirectionalLightId = 0;
                     ++inst.fallbackCount;
                 }
             }
@@ -569,6 +621,7 @@ namespace Ugevr
                 inst.hasEye0ShadowCapture = false;
                 inst.capturedPairGen = 0;
                 inst.capturedFrame = -1;
+                inst.capturedDirectionalLightId = 0;
             }
         }
 
@@ -643,6 +696,41 @@ namespace Ugevr
                     return m;
             }
             return null;
+        }
+
+        static bool BindHdrpCullingResultsHooks(Type cullType, bool byRef, out MethodInfo beforeRender, out MethodInfo afterRender)
+        {
+            beforeRender = null;
+            afterRender = null;
+            if (cullType == null) return false;
+            try
+            {
+                var helper = typeof(HdrpShadowPassSuppressor).GetMethod(
+                    "BindHdrpCullingResultsHooksGeneric", BindingFlags.Static | BindingFlags.NonPublic);
+                var methods = (MethodInfo[])helper.MakeGenericMethod(cullType).Invoke(null, new object[] { byRef });
+                if (methods == null || methods.Length != 2 || methods[0] == null || methods[1] == null)
+                    return false;
+                beforeRender = methods[0];
+                afterRender = methods[1];
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        static MethodInfo[] BindHdrpCullingResultsHooksGeneric<TCullingResults>(bool byRef)
+        {
+            var reader = SrpVisibleLightIdentity.CompileCullingResultsLightIdReader<TCullingResults>();
+            if (reader == null) return null;
+            HdrpShadowHookHelper<TCullingResults>.ReadVisibleLightId = reader;
+            var helperType = typeof(HdrpShadowHookHelper<TCullingResults>);
+            return new[]
+            {
+                helperType.GetMethod(byRef ? "BeforeRenderShadowsByRef" : "BeforeRenderShadowsByVal", BindingFlags.Static | BindingFlags.Public),
+                helperType.GetMethod(byRef ? "AfterRenderShadowsByRef" : "AfterRenderShadowsByVal", BindingFlags.Static | BindingFlags.Public)
+            };
         }
 
         static bool IsDirectionalCascadeOnlyRequests(int[] packedIds, int count)
@@ -935,6 +1023,31 @@ namespace Ugevr
                 catch { return null; }
             }
             return null;
+        }
+    }
+
+    internal static class HdrpShadowHookHelper<TCullingResults>
+    {
+        public static SrpVisibleLightIdentity.RefIndexedIntReader<TCullingResults> ReadVisibleLightId;
+
+        public static bool BeforeRenderShadowsByVal(object __instance, TCullingResults __2, object __3)
+        {
+            return HdrpShadowPassSuppressor.BeforeRenderShadowsCore(__instance, ReadVisibleLightId, ref __2, __3);
+        }
+
+        public static bool BeforeRenderShadowsByRef(object __instance, ref TCullingResults __2, object __3)
+        {
+            return HdrpShadowPassSuppressor.BeforeRenderShadowsCore(__instance, ReadVisibleLightId, ref __2, __3);
+        }
+
+        public static void AfterRenderShadowsByVal(object __instance, TCullingResults __2, object __3)
+        {
+            HdrpShadowPassSuppressor.AfterRenderShadowsCore(__instance, ReadVisibleLightId, ref __2, __3);
+        }
+
+        public static void AfterRenderShadowsByRef(object __instance, ref TCullingResults __2, object __3)
+        {
+            HdrpShadowPassSuppressor.AfterRenderShadowsCore(__instance, ReadVisibleLightId, ref __2, __3);
         }
     }
 

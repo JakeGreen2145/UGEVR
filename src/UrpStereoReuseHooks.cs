@@ -56,6 +56,8 @@ namespace Ugevr
         int capturedMainCascadeCount;
         int capturedMainWidth;
         int capturedMainHeight;
+        int capturedMainLightId;
+        int currentCallMainLightId;
         bool hasEye0MainSnapshot;
         bool mainSwapActive;
         object savedRightMainTex;
@@ -69,6 +71,7 @@ namespace Ugevr
         Camera leftEyeCaptureCamera;
         int leftEyeCaptureFrame = -1;
         long leftEyeCapturePairGen;
+        int expectedLightInstanceId;
         bool leftEyeCaptureActive;
         readonly float[] expectedUnionCullingMatrix = new float[16];
         bool hasExpectedUnionCullingMatrix;
@@ -212,6 +215,16 @@ namespace Ugevr
                 getMainWidth == null || getMainHeight == null)
                 return;
 
+            var mainParams = mainRenderMethod.GetParameters();
+            if (mainParams == null || mainParams.Length < 3)
+                return;
+            Type lightDataParamType = mainParams[2].ParameterType;
+            bool lightDataByRef = lightDataParamType.IsByRef;
+            Type lightDataType = lightDataByRef ? lightDataParamType.GetElementType() : lightDataParamType;
+            var mainPrefix = BindUrpLightDataPrefix(lightDataType, lightDataByRef);
+            if (mainPrefix == null)
+                return;
+
             hookBackend = hookBackendOverride ?? new HarmonySrpHookBackend("dev.ugevr.srp.urp.shadow." + Guid.NewGuid().ToString("N"));
             activeInstance = this;
 
@@ -220,7 +233,6 @@ namespace Ugevr
                 transpiledMainSliceCalls = 0;
                 transpiledMainReceiverCalls = 0;
 
-                var mainPrefix = typeof(UrpShadowPassSuppressor).GetMethod("BeforeRenderMainLight", BindingFlags.Static | BindingFlags.NonPublic);
                 var mainTranspiler = typeof(UrpShadowPassSuppressor).GetMethod("TranspileRenderMainLight", BindingFlags.Static | BindingFlags.NonPublic);
                 var mainFinalizer = typeof(UrpShadowPassSuppressor).GetMethod("AfterRenderMainLight", BindingFlags.Static | BindingFlags.NonPublic);
 
@@ -270,7 +282,8 @@ namespace Ugevr
             long pairGeneration,
             float[] expectedCullingMatrix,
             StereoShadowCascade[] plannedCascades,
-            int plannedCascadeCount)
+            int plannedCascadeCount,
+            int expectedLightInstanceId = 0)
         {
             InvalidateShadowCapture();
             if (!IsReady || leftEyeCamera == null || pairGeneration <= 0 ||
@@ -288,6 +301,7 @@ namespace Ugevr
             int unityFrame = SafeFrameCount();
             leftEyeCaptureFrame = unityFrame >= 0 ? unityFrame : frameCount;
             leftEyeCapturePairGen = pairGeneration;
+            this.expectedLightInstanceId = expectedLightInstanceId;
             leftEyeCaptureActive = true;
         }
 
@@ -297,6 +311,7 @@ namespace Ugevr
             leftEyeCaptureCamera = null;
             leftEyeCaptureFrame = -1;
             leftEyeCapturePairGen = 0;
+            expectedLightInstanceId = 0;
             hasExpectedUnionCullingMatrix = false;
             expectedPlannedCascadeCount = 0;
             return IsReady && hasEye0MainSnapshot && pairGeneration > 0 && capturedPairGen == pairGeneration;
@@ -308,15 +323,18 @@ namespace Ugevr
             leftEyeCaptureCamera = null;
             leftEyeCaptureFrame = -1;
             leftEyeCapturePairGen = 0;
+            expectedLightInstanceId = 0;
             hasExpectedUnionCullingMatrix = false;
             expectedPlannedCascadeCount = 0;
             capturedPairGen = 0;
             capturedFrame = -1;
+            capturedMainLightId = 0;
+            currentCallMainLightId = 0;
             hasEye0MainSnapshot = false;
             capturedMainPass = null;
         }
 
-        void InvalidateSuppressionOnForeignShadowPass()
+        void InvalidateSuppressionAfterNativeRender(bool incrementFallback)
         {
             suppressed = false;
             suppressedCamera = null;
@@ -326,7 +344,10 @@ namespace Ugevr
             capturedMainPass = null;
             capturedPairGen = 0;
             capturedFrame = -1;
-            ++fallbackCount;
+            capturedMainLightId = 0;
+            currentCallMainLightId = 0;
+            if (incrementFallback)
+                ++fallbackCount;
         }
 
         public bool SuppressRightEyeShadows(Camera rightEyeCamera)
@@ -440,12 +461,13 @@ namespace Ugevr
             return true;
         }
 
-        static void BeforeRenderMainLight(object __instance)
+        internal static void BeforeRenderMainLightCore(object __instance, int selectedLightId)
         {
             mainLightSkipActive = false;
             var inst = activeInstance;
             if (inst == null || !inst.IsReady || __instance == null) return;
             inst.mainSwapActive = false;
+            inst.currentCallMainLightId = 0;
 
             if (!inst.IsTargetRightEyeActive())
             {
@@ -453,11 +475,14 @@ namespace Ugevr
                 // Right-eye suppression window can overwrite global shadow textures/uniforms.
                 // Disarm suppression immediately so the Right eye renders its own shadows safely.
                 if (inst.suppressed)
-                    inst.InvalidateSuppressionOnForeignShadowPass();
+                    inst.InvalidateSuppressionAfterNativeRender(true);
+                else if (inst.IsAuthorizedLeftEyeCaptureActive())
+                    inst.currentCallMainLightId = selectedLightId;
                 return;
             }
 
-            if (!inst.hasEye0MainSnapshot || !ReferenceEquals(__instance, inst.capturedMainPass))
+            if (!inst.hasEye0MainSnapshot || !ReferenceEquals(__instance, inst.capturedMainPass) ||
+                selectedLightId == 0 || selectedLightId != inst.capturedMainLightId)
             {
                 ++inst.fallbackCount;
                 return;
@@ -523,6 +548,8 @@ namespace Ugevr
             mainLightSkipActive = false;
             var inst = activeInstance;
             if (inst == null || __instance == null) return __exception;
+            int callLightId = inst.currentCallMainLightId;
+            inst.currentCallMainLightId = 0;
 
             if (inst.mainSwapActive)
             {
@@ -546,22 +573,25 @@ namespace Ugevr
             }
 
             // Left-eye / non-suppressed path: only capture inside an authorized left-eye bracket.
-            // Any intervening desktop, probe, or foreign camera shadow pass invalidates prior captures.
+            // Any intervening desktop, probe, foreign camera, or same-camera fallback shadow pass
+            // overwrites global shadow textures/uniforms and invalidates prior captures/suppression.
             if (!inst.IsReady)
                 return __exception;
             if (inst.suppressed)
             {
-                if (!inst.IsTargetRightEyeActive())
-                    inst.InvalidateSuppressionOnForeignShadowPass();
+                inst.InvalidateSuppressionAfterNativeRender(!inst.IsTargetRightEyeActive());
                 return __exception;
             }
             if (__exception != null || !inst.IsAuthorizedLeftEyeCaptureActive() ||
-                !inst.hasExpectedUnionCullingMatrix || inst.expectedPlannedCascadeCount <= 0)
+                !inst.hasExpectedUnionCullingMatrix || inst.expectedPlannedCascadeCount <= 0 ||
+                callLightId == 0 ||
+                (inst.expectedLightInstanceId != 0 && callLightId != inst.expectedLightInstanceId))
             {
                 inst.hasEye0MainSnapshot = false;
                 inst.capturedMainPass = null;
                 inst.capturedPairGen = 0;
                 inst.capturedFrame = -1;
+                inst.capturedMainLightId = 0;
                 return __exception;
             }
 
@@ -592,6 +622,7 @@ namespace Ugevr
                     inst.capturedMainCascadeCount = cascades;
                     inst.capturedMainWidth = w;
                     inst.capturedMainHeight = h;
+                    inst.capturedMainLightId = callLightId;
                     inst.capturedPairGen = inst.leftEyeCapturePairGen;
                     inst.capturedFrame = SafeFrameCount();
                     inst.hasEye0MainSnapshot = true;
@@ -601,6 +632,7 @@ namespace Ugevr
                     inst.hasEye0MainSnapshot = false;
                     inst.capturedPairGen = 0;
                     inst.capturedFrame = -1;
+                    inst.capturedMainLightId = 0;
                     ++inst.fallbackCount;
                 }
             }
@@ -609,6 +641,7 @@ namespace Ugevr
                 inst.hasEye0MainSnapshot = false;
                 inst.capturedPairGen = 0;
                 inst.capturedFrame = -1;
+                inst.capturedMainLightId = 0;
             }
 
             return __exception;
@@ -756,6 +789,31 @@ namespace Ugevr
             catch { }
         }
 
+        static MethodInfo BindUrpLightDataPrefix(Type lightDataType, bool byRef)
+        {
+            if (lightDataType == null) return null;
+            try
+            {
+                var helper = typeof(UrpShadowPassSuppressor).GetMethod(
+                    "BindUrpLightDataPrefixGeneric", BindingFlags.Static | BindingFlags.NonPublic);
+                return (MethodInfo)helper.MakeGenericMethod(lightDataType).Invoke(null, new object[] { byRef });
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        static MethodInfo BindUrpLightDataPrefixGeneric<TLightData>(bool byRef)
+        {
+            var reader = SrpVisibleLightIdentity.CompileLightDataMainLightIdReader<TLightData>();
+            if (reader == null) return null;
+            UrpMainLightHookHelper<TLightData>.ReadMainLightId = reader;
+            return typeof(UrpMainLightHookHelper<TLightData>).GetMethod(
+                byRef ? "BeforeRenderMainLightByRef" : "BeforeRenderMainLightByVal",
+                BindingFlags.Static | BindingFlags.Public);
+        }
+
         internal static MethodInfo FindSingleMethodByName(Type type, string name, BindingFlags flags)
         {
             MethodInfo found = null;
@@ -824,6 +882,37 @@ namespace Ugevr
             {
                 return null;
             }
+        }
+    }
+
+    internal static class UrpMainLightHookHelper<TLightData>
+    {
+        public static SrpVisibleLightIdentity.RefIntReader<TLightData> ReadMainLightId;
+
+        public static void BeforeRenderMainLightByRef(object __instance, ref TLightData __2)
+        {
+            int lightId = 0;
+            try
+            {
+                var reader = ReadMainLightId;
+                if (reader != null)
+                    lightId = reader(ref __2);
+            }
+            catch { lightId = 0; }
+            UrpShadowPassSuppressor.BeforeRenderMainLightCore(__instance, lightId);
+        }
+
+        public static void BeforeRenderMainLightByVal(object __instance, TLightData __2)
+        {
+            int lightId = 0;
+            try
+            {
+                var reader = ReadMainLightId;
+                if (reader != null)
+                    lightId = reader(ref __2);
+            }
+            catch { lightId = 0; }
+            UrpShadowPassSuppressor.BeforeRenderMainLightCore(__instance, lightId);
         }
     }
 

@@ -16,6 +16,8 @@ static class SrpHarmonyReuseHooksChecks
     // CoreCLR 10 native JIT detour.
     sealed class TestSrpHookBackend : ISrpHookBackend
     {
+        public delegate void PrefixInstanceRefLightDataDelegate(object instance, ref FakeLightData lightData);
+
         public sealed class HookRecord
         {
             public MethodInfo Target;
@@ -27,9 +29,12 @@ static class SrpHarmonyReuseHooksChecks
 
             public Action PrefixVoid;
             public Action<object> PrefixInstance;
+            public PrefixInstanceRefLightDataDelegate PrefixInstanceRefLightData;
             public Func<object, bool> PrefixBoolInstance;
             public Func<object, object, bool> PrefixBoolInstanceArg;
+            public Func<object, FakeCullingResults, object, bool> PrefixBoolInstanceCullArg;
             public Action<object, object> PostfixInstanceArg;
+            public Action<object, FakeCullingResults, object> PostfixInstanceCullArg;
             public Func<Exception, Exception> FinalizerEx;
             public Func<object, Exception, Exception> FinalizerInstanceEx;
             public Func<bool> SkipPredicate;
@@ -63,10 +68,14 @@ static class SrpHarmonyReuseHooksChecks
                     rec.PrefixVoid = (Action)Delegate.CreateDelegate(typeof(Action), prefix);
                 else if (prefix.ReturnType == typeof(void) && ps.Length == 1)
                     rec.PrefixInstance = (Action<object>)Delegate.CreateDelegate(typeof(Action<object>), prefix);
+                else if (prefix.ReturnType == typeof(void) && ps.Length == 2 && ps[1].ParameterType == typeof(FakeLightData).MakeByRefType())
+                    rec.PrefixInstanceRefLightData = (PrefixInstanceRefLightDataDelegate)Delegate.CreateDelegate(typeof(PrefixInstanceRefLightDataDelegate), prefix);
                 else if (prefix.ReturnType == typeof(bool) && ps.Length == 1)
                     rec.PrefixBoolInstance = (Func<object, bool>)Delegate.CreateDelegate(typeof(Func<object, bool>), prefix);
                 else if (prefix.ReturnType == typeof(bool) && ps.Length == 2)
                     rec.PrefixBoolInstanceArg = (Func<object, object, bool>)Delegate.CreateDelegate(typeof(Func<object, object, bool>), prefix);
+                else if (prefix.ReturnType == typeof(bool) && ps.Length == 3 && ps[1].ParameterType == typeof(FakeCullingResults))
+                    rec.PrefixBoolInstanceCullArg = (Func<object, FakeCullingResults, object, bool>)Delegate.CreateDelegate(typeof(Func<object, FakeCullingResults, object, bool>), prefix);
             }
 
             if (postfix != null)
@@ -74,6 +83,8 @@ static class SrpHarmonyReuseHooksChecks
                 var ps = postfix.GetParameters();
                 if (postfix.ReturnType == typeof(void) && ps.Length == 2)
                     rec.PostfixInstanceArg = (Action<object, object>)Delegate.CreateDelegate(typeof(Action<object, object>), postfix);
+                else if (postfix.ReturnType == typeof(void) && ps.Length == 3 && ps[1].ParameterType == typeof(FakeCullingResults))
+                    rec.PostfixInstanceCullArg = (Action<object, FakeCullingResults, object>)Delegate.CreateDelegate(typeof(Action<object, FakeCullingResults, object>), postfix);
             }
 
             if (finalizer != null)
@@ -308,10 +319,38 @@ static class SrpHarmonyReuseHooksChecks
         public int CullingMask;
     }
 
+    struct FakeVisibleLight
+    {
+        public int m_InstanceId;
+    }
+
+    struct FakeNativeArray<T>
+    {
+        readonly T[] items;
+        public bool IsCreated => items != null;
+        public int Length => items != null ? items.Length : 0;
+        public T this[int index] => items[index];
+        public FakeNativeArray(T[] items) { this.items = items; }
+    }
+
+    struct FakeLightData
+    {
+        public int mainLightIndex;
+        public FakeNativeArray<FakeVisibleLight> visibleLights;
+    }
+
+    struct FakeShadowData
+    {
+        public FakeShadowGlobalBridge Bridge;
+        public int TexPropId;
+        public int MatPropId;
+    }
+
     struct FakeCullingResults
     {
         public int CullGenerationId;
         public int Mask;
+        public FakeNativeArray<FakeVisibleLight> visibleLights { get; set; }
     }
 
     struct FakeScriptableRenderContext
@@ -364,17 +403,38 @@ static class SrpHarmonyReuseHooksChecks
 #pragma warning restore 0414
 
         readonly ShadowMatrix4x4[] scratchMats = new ShadowMatrix4x4[1];
+        readonly FakeVisibleLight[] defaultVisibleLights = new[] { new FakeVisibleLight { m_InstanceId = 1001 } };
+        public FakeLightData CurrentLightData;
         public int ReceiverConstantsCalls;
         public FakeShadowTexture LastBoundTexture;
         public float LastBoundSlice0Tag;
         public Vector4 LastBoundSplit0;
         public bool ThrowInReceiverConstants;
 
+        public FakeMainLightShadowCasterPass()
+        {
+            CurrentLightData = new FakeLightData { mainLightIndex = 0, visibleLights = new FakeNativeArray<FakeVisibleLight>(defaultVisibleLights) };
+        }
+
+        public void RenderTest(FakeShadowGlobalBridge bridge, int texPropId, int matPropId)
+        {
+            var ctx = default(FakeScriptableRenderContext);
+            var cull = default(FakeCullingResults);
+            var shadow = new FakeShadowData { Bridge = bridge, TexPropId = texPropId, MatPropId = matPropId };
+            RenderMainLightCascadeShadowmap(ref ctx, ref cull, ref CurrentLightData, ref shadow);
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
-        public void RenderMainLightCascadeShadowmap(FakeShadowGlobalBridge bridge, int texPropId, int matPropId)
+        public void RenderMainLightCascadeShadowmap(
+            ref FakeScriptableRenderContext context,
+            ref FakeCullingResults cullResults,
+            ref FakeLightData lightData,
+            ref FakeShadowData shadowData)
         {
             var hook = activeBackend != null ? activeBackend.Get(RenderMethod) : null;
-            if (hook != null && hook.PrefixInstance != null)
+            if (hook != null && hook.PrefixInstanceRefLightData != null)
+                hook.PrefixInstanceRefLightData(this, ref lightData);
+            else if (hook != null && hook.PrefixInstance != null)
                 hook.PrefixInstance(this);
             Exception caught = null;
             try
@@ -384,7 +444,7 @@ static class SrpHarmonyReuseHooksChecks
                     if (hook == null || hook.SkipPredicate == null || !hook.SkipPredicate())
                         FakeShadowUtils.RenderShadowSlice(0, i, m_CascadeSlices[i].TransformTag);
                 }
-                SetupMainLightShadowReceiverConstants(bridge, texPropId, matPropId);
+                SetupMainLightShadowReceiverConstants(shadowData.Bridge, shadowData.TexPropId, shadowData.MatPropId);
             }
             catch (Exception ex)
             {
@@ -680,7 +740,9 @@ static class SrpHarmonyReuseHooksChecks
         {
             var hook = activeBackend != null ? activeBackend.Get(RenderShadowsMethod) : null;
             bool runOriginal = true;
-            if (hook != null && hook.PrefixBoolInstanceArg != null)
+            if (hook != null && hook.PrefixBoolInstanceCullArg != null)
+                runOriginal = hook.PrefixBoolInstanceCullArg(this, cull, hdCamera);
+            else if (hook != null && hook.PrefixBoolInstanceArg != null)
                 runOriginal = hook.PrefixBoolInstanceArg(this, hdCamera);
             if (runOriginal)
             {
@@ -688,7 +750,9 @@ static class SrpHarmonyReuseHooksChecks
                 ++m_CascadeAtlas.DrawCount;
                 ++m_Atlas.DrawCount;
             }
-            if (hook != null && hook.PostfixInstanceArg != null)
+            if (hook != null && hook.PostfixInstanceCullArg != null)
+                hook.PostfixInstanceCullArg(this, cull, hdCamera);
+            else if (hook != null && hook.PostfixInstanceArg != null)
                 hook.PostfixInstanceArg(this, hdCamera);
         }
 
@@ -994,7 +1058,7 @@ static class SrpHarmonyReuseHooksChecks
                         mainPass.m_CascadeSlices[0] = new FakeShadowSliceData { SliceId = 0, TransformTag = 42.5f };
                         PopulateUrpUnionSpheres(host, mainPass);
                         capturedSplit0W = mainPass.m_CascadeSplitDistances[0].w;
-                        mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                        mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
 
                         addPass.m_AdditionalLightsShadowmapTexture = leftAddTex;
                         addPass.m_AdditionalLightsShadowSlices[0] = new FakeShadowSliceData { SliceId = 0, TransformTag = 99.5f };
@@ -1018,7 +1082,7 @@ static class SrpHarmonyReuseHooksChecks
                         mainPass.m_MainLightShadowmapTexture = rightMainTex;
                         mainPass.m_CascadeSlices[0] = new FakeShadowSliceData { SliceId = 0, TransformTag = 999f };
                         mainPass.m_CascadeSplitDistances[0] = new Vector4 { x = 9f, y = 9f, z = 9f, w = 99f };
-                        mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                        mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
 
                         addPass.m_AdditionalLightsShadowmapTexture = rightAddTex;
                         addPass.m_AdditionalLightsShadowSlices[0] = new FakeShadowSliceData { SliceId = 0, TransformTag = 888f };
@@ -1047,7 +1111,7 @@ static class SrpHarmonyReuseHooksChecks
                         mainPass.ThrowInReceiverConstants = true;
                         bool threw = false;
                         urpSuppressor.NotifyCameraRenderBegin(rightCam);
-                        try { mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId); }
+                        try { mainPass.RenderTest(globalBridge, mainTexId, mainMatId); }
                         catch (InvalidOperationException) { threw = true; }
                         finally
                         {
@@ -1057,16 +1121,24 @@ static class SrpHarmonyReuseHooksChecks
                         check(threw && ReferenceEquals(mainPass.m_MainLightShadowmapTexture, rightMainTex),
                             "URP Finalizer restores m_MainLightShadowmapTexture cleanly on mid-eye exception");
 
-                        // Changed cascade count between Eye 0 and Eye 1 fails closed (renders casters normally)
+                        // Changed cascade count between Eye 0 and Eye 1 fails closed AND disarms suppression
+                        // so subsequent passes cannot skip against overwritten global shadow maps!
                         mainPass.m_ShadowCasterCascadesCount = 2;
                         urpSuppressor.NotifyCameraRenderBegin(rightCam);
-                        mainPass.RenderMainLightCascadeShadowmap(null, mainTexId, mainMatId);
+                        mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
                         urpSuppressor.NotifyCameraRenderEnd(rightCam);
-                        check(FakeShadowUtils.MainSliceDraws == 6 && urpSuppressor.FallbackCount >= 1,
-                            "Changed cascade count on Eye 1 fails closed to normal shadow caster draw");
+                        check(FakeShadowUtils.MainSliceDraws == 6 && urpSuppressor.FallbackCount >= 1 && !urpSuppressor.IsSuppressed,
+                            "Changed cascade count on Eye 1 fails closed to normal shadow caster draw and disarms suppression");
                         mainPass.m_ShadowCasterCascadesCount = 4;
 
-                        // Reordered URP additional-light indices with identical count/dimensions MUST fail closed!
+                        // Restoring cascade count after a same-camera fallback MUST NOT skip against overwritten globals!
+                        urpSuppressor.NotifyCameraRenderBegin(rightCam);
+                        mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
+                        urpSuppressor.NotifyCameraRenderEnd(rightCam);
+                        check(FakeShadowUtils.MainSliceDraws == 10,
+                            "URP same-camera fallback permanently disarmed pair suppression instead of reusing overwritten globals");
+
+                        // AdditionalLights always renders independently regardless of light index order
                         int addDrawsBeforeReorder = FakeShadowUtils.AdditionalSliceDraws;
                         addPass.m_AdditionalShadowCastingLightIndices[0] = 2;
                         addPass.m_AdditionalShadowCastingLightIndices[1] = 1;
@@ -1083,6 +1155,45 @@ static class SrpHarmonyReuseHooksChecks
                     check(!urpSuppressor.IsSuppressed, "URP shadow suppressor restored after Right-eye EndEye");
                 }
 
+                // 1a-lightid. URP same mainLightIndex==0 across eyes but DIFFERENT VisibleLight.m_InstanceId MUST fail closed!
+                using (var pair = host.BeginPair(4, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    var eye0Lights = new FakeNativeArray<FakeVisibleLight>(new[] { new FakeVisibleLight { m_InstanceId = 1001 } });
+                    var eye1DifferentLights = new FakeNativeArray<FakeVisibleLight>(new[] { new FakeVisibleLight { m_InstanceId = 2002 } });
+                    var savedLightData = mainPass.CurrentLightData;
+                    try
+                    {
+                        mainPass.CurrentLightData = new FakeLightData { mainLightIndex = 0, visibleLights = eye0Lights };
+                        using (var eye0 = host.BeginEye(0, leftCam, 4, 80f, 4, lightHash, true, true))
+                        {
+                            urpSuppressor.NotifyCameraRenderBegin(leftCam);
+                            mainPass.m_MainLightShadowmapTexture = leftMainTex;
+                            PopulateUrpUnionSpheres(host, mainPass);
+                            mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
+                            urpSuppressor.NotifyCameraRenderEnd(leftCam);
+                            eye0.CommitLeftEyeIfAuthorized();
+                        }
+                        using (var eye1 = host.BeginEye(1, rightCam, 4, 80f, 4, lightHash, true, true))
+                        {
+                            check(urpSuppressor.IsSuppressed, "URP Eye 1 is freshly armed prior to different directional light test");
+                            int drawsBeforeDiffLight = FakeShadowUtils.MainSliceDraws;
+                            mainPass.CurrentLightData = new FakeLightData { mainLightIndex = 0, visibleLights = eye1DifferentLights };
+                            urpSuppressor.NotifyCameraRenderBegin(rightCam);
+                            mainPass.m_MainLightShadowmapTexture = rightMainTex;
+                            mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
+                            urpSuppressor.NotifyCameraRenderEnd(rightCam);
+                            check(FakeShadowUtils.MainSliceDraws == drawsBeforeDiffLight + 4 &&
+                                  ReferenceEquals(mainPass.LastBoundTexture, rightMainTex) &&
+                                  !urpSuppressor.IsSuppressed,
+                                "URP different directional light occupying same mainLightIndex==0 fails closed, renders natively, and disarms suppression");
+                        }
+                    }
+                    finally
+                    {
+                        mainPass.CurrentLightData = savedLightData;
+                    }
+                }
+
                 // 1a-probe. Fresh armed URP pair: nested probe rendering WITH real globalBridge during Eye 1
                 //           MUST render normally AND disarm Right-eye suppression; and an untracked camera
                 //           (empty camera stack) MUST fail closed instead of skipping slices!
@@ -1093,7 +1204,7 @@ static class SrpHarmonyReuseHooksChecks
                         urpSuppressor.NotifyCameraRenderBegin(leftCam);
                         mainPass.m_MainLightShadowmapTexture = leftMainTex;
                         PopulateUrpUnionSpheres(host, mainPass);
-                        mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                        mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
                         urpSuppressor.NotifyCameraRenderEnd(leftCam);
                         eye0.CommitLeftEyeIfAuthorized();
                     }
@@ -1105,14 +1216,14 @@ static class SrpHarmonyReuseHooksChecks
                         urpSuppressor.NotifyCameraRenderBegin(probeCam);
                         mainPass.m_MainLightShadowmapTexture = probeShadowTex;
                         mainPass.m_CascadeSlices[0] = new FakeShadowSliceData { SliceId = 0, TransformTag = 777f };
-                        mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                        mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
                         urpSuppressor.NotifyCameraRenderEnd(probeCam);
                         check(FakeShadowUtils.MainSliceDraws == drawsBeforeProbe + 4 && !urpSuppressor.IsSuppressed,
                             "Nested URP probe shadow render during armed Eye 1 renders normally and disarms Right-eye suppression");
 
                         urpSuppressor.NotifyCameraRenderBegin(rightCam);
                         mainPass.m_MainLightShadowmapTexture = rightMainTex;
-                        mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                        mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
                         urpSuppressor.NotifyCameraRenderEnd(rightCam);
                         check(FakeShadowUtils.MainSliceDraws == drawsBeforeProbe + 8 && ReferenceEquals(mainPass.LastBoundTexture, rightMainTex),
                             "URP Right eye after nested probe overwrite renders its own full shadow maps instead of sampling probe globals");
@@ -1127,7 +1238,7 @@ static class SrpHarmonyReuseHooksChecks
                         urpSuppressor.NotifyCameraRenderBegin(leftCam);
                         mainPass.m_MainLightShadowmapTexture = leftMainTex;
                         PopulateUrpUnionSpheres(host, mainPass);
-                        mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                        mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
                         urpSuppressor.NotifyCameraRenderEnd(leftCam);
                         eye0.CommitLeftEyeIfAuthorized();
                     }
@@ -1137,7 +1248,7 @@ static class SrpHarmonyReuseHooksChecks
                         int drawsBeforeUntracked = FakeShadowUtils.MainSliceDraws;
                         var untrackedTex = new FakeShadowTexture("untracked_probe", 2048, 2048, 888);
                         mainPass.m_MainLightShadowmapTexture = untrackedTex;
-                        mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                        mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
                         check(FakeShadowUtils.MainSliceDraws == drawsBeforeUntracked + 4 &&
                               ReferenceEquals(mainPass.LastBoundTexture, untrackedTex) &&
                               !urpSuppressor.IsSuppressed,
@@ -1157,7 +1268,7 @@ static class SrpHarmonyReuseHooksChecks
                         urpSuppressor.NotifyCameraRenderBegin(leftCam);
                         mainPass.m_MainLightShadowmapTexture = leftMainTex;
                         PopulateUrpUnionSpheres(host, mainPass);
-                        mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                        mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
                         urpSuppressor.NotifyCameraRenderEnd(leftCam);
                         eye0.CommitLeftEyeIfAuthorized();
                     }
@@ -1165,7 +1276,7 @@ static class SrpHarmonyReuseHooksChecks
                     // Intervening desktop/probe shadow render between Eye 0 and Eye 1 invalidates the Left-eye snapshot!
                     urpSuppressor.NotifyCameraRenderBegin(probeCam);
                     mainPass.m_MainLightShadowmapTexture = rightMainTex;
-                    mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                    mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
                     urpSuppressor.NotifyCameraRenderEnd(probeCam);
 
                     using (var eye1 = host.BeginEye(1, rightCam, 101, 80f, 4, lightHash, true, true))
@@ -1192,7 +1303,7 @@ static class SrpHarmonyReuseHooksChecks
                             urpSuppressor.NotifyCameraRenderBegin(occCam);
                             mainPass.m_MainLightShadowmapTexture = leftMainTex;
                             PopulateUrpUnionSpheres(shadowHost, mainPass);
-                            mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                            mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
                             urpSuppressor.NotifyCameraRenderEnd(occCam);
                             eye0.CommitLeftEyeIfAuthorized();
                         }
@@ -1212,7 +1323,7 @@ static class SrpHarmonyReuseHooksChecks
                             urpSuppressor.NotifyCameraRenderBegin(leftCam);
                             mainPass.m_MainLightShadowmapTexture = leftMainTex;
                             PopulateUrpUnionSpheres(shadowHost, mainPass);
-                            mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                            mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
                             urpSuppressor.NotifyCameraRenderEnd(leftCam);
                             eye0.CommitLeftEyeIfAuthorized();
                         }
@@ -1231,7 +1342,7 @@ static class SrpHarmonyReuseHooksChecks
                             urpSuppressor.NotifyCameraRenderBegin(leftCam);
                             mainPass.m_MainLightShadowmapTexture = leftMainTex;
                             PopulateUrpUnionSpheres(shadowHost, mainPass, radiusScale: 0.5f);
-                            mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                            mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
                             urpSuppressor.NotifyCameraRenderEnd(leftCam);
                             eye0.CommitLeftEyeIfAuthorized();
                         }
@@ -1253,7 +1364,7 @@ static class SrpHarmonyReuseHooksChecks
                             urpSuppressor.NotifyCameraRenderBegin(leftCam);
                             mainPass.m_MainLightShadowmapTexture = leftMainTex;
                             PopulateUrpUnionSpheres(shadowHost, mainPass);
-                            mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                            mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
                             urpSuppressor.NotifyCameraRenderEnd(leftCam);
                             eye0.CommitLeftEyeIfAuthorized();
                         }
@@ -1355,7 +1466,7 @@ static class SrpHarmonyReuseHooksChecks
                             {
                                 urpSuppressor.NotifyCameraRenderBegin(leftCam);
                                 mainPass.m_MainLightShadowmapTexture = leftMainTex;
-                                mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                                mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
                                 addPass.m_AdditionalLightsShadowmapTexture = leftAddTex;
                                 addPass.RenderAdditionalShadowmapAtlas();
                                 urpSuppressor.NotifyCameraRenderEnd(leftCam);
@@ -1365,7 +1476,7 @@ static class SrpHarmonyReuseHooksChecks
                             {
                                 urpSuppressor.NotifyCameraRenderBegin(rightCam);
                                 mainPass.m_MainLightShadowmapTexture = rightMainTex;
-                                mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                                mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
                                 addPass.m_AdditionalLightsShadowmapTexture = rightAddTex;
                                 addPass.RenderAdditionalShadowmapAtlas();
                                 urpSuppressor.NotifyCameraRenderEnd(rightCam);
@@ -1415,7 +1526,7 @@ static class SrpHarmonyReuseHooksChecks
         var postDisposeMain = new FakeMainLightShadowCasterPass();
         postDisposeMain.m_MainLightShadowmapTexture = new FakeShadowTexture("after_dispose", 512, 512, 1);
         int drawsBeforeDisposeCheck = FakeShadowUtils.MainSliceDraws;
-        postDisposeMain.RenderMainLightCascadeShadowmap(null, mainTexId, mainMatId);
+        postDisposeMain.RenderTest(null, mainTexId, mainMatId);
         check(FakeShadowUtils.MainSliceDraws == drawsBeforeDisposeCheck + 4 && activeBackend.ActivePatchCount == 0,
             "URP Dispose cleanly removes all Harmony patches");
     }
@@ -1490,7 +1601,10 @@ static class SrpHarmonyReuseHooksChecks
             var rightF = EyeProjection.FromOpenVrRaw(-0.9, 1.0, -0.95, 0.95, 0.05, 200.0);
             var ctx = default(FakeScriptableRenderContext);
             var cmd = new FakeCommandBuffer();
-            var dummyCull = default(FakeCullingResults);
+            var dummyCull = new FakeCullingResults
+            {
+                visibleLights = new FakeNativeArray<FakeVisibleLight>(new[] { new FakeVisibleLight { m_InstanceId = 1001 } })
+            };
             var leftHdCam = new FakeHDCamera { camera = leftCam, xr = new FakeHdrpXRPass { multipassId = 0, cullingPassId = 0 } };
             var rightHdCam = new FakeHDCamera { camera = rightCam, xr = new FakeHdrpXRPass { multipassId = 1, cullingPassId = 0 } };
 
@@ -1549,14 +1663,35 @@ static class SrpHarmonyReuseHooksChecks
                               hdrp.LastDirectionalShadowIndex == 3,
                             "HDRP Eye 1 still invoked PrepareShadowGlobalParameters, PushShadowGlobalParams, BindResources, and _DirectionalShadowIndex");
 
-                        // Changed shadow request count fails closed to full shadow render
+                        // Changed shadow request count fails closed to full shadow render AND immediately
+                        // disarms suppression so overwritten atlases/buffers can never be reused!
                         hdrp.m_ShadowManager.m_ShadowRequestCount = 6;
                         hdrp.RenderShadowMaps(ctx, cmd, dummyCull, rightHdCam);
-                        check(hdrp.m_ShadowManager.RenderShadowsCalls == 2 && hdrpSuppressor.FallbackCount >= 1,
-                            "HDRP changed m_ShadowRequestCount fails closed and renders shadows normally");
+                        check(hdrp.m_ShadowManager.RenderShadowsCalls == 2 &&
+                              hdrpSuppressor.FallbackCount >= 1 &&
+                              !hdrpSuppressor.IsSuppressed,
+                            "HDRP changed m_ShadowRequestCount fails closed, renders shadows normally, and disarms suppression");
                         hdrp.m_ShadowManager.m_ShadowRequestCount = 4;
 
-                        // Exception inside PushShadowGlobalParams clears SyncData suppression via Finalizer
+                        // Restoring matching requests after same-camera fallback MUST NOT skip against overwritten buffers!
+                        hdrp.RenderShadowMaps(ctx, cmd, dummyCull, rightHdCam);
+                        check(hdrp.m_ShadowManager.RenderShadowsCalls == 3,
+                            "HDRP same-camera fallback prevents subsequent skip against overwritten shadow buffers");
+                    }
+                }
+
+                // 1a-exception. Freshly armed HDRP pair: exception inside PushShadowGlobalParams clears SyncData suppression via Finalizer
+                using (var pair = host.BeginPair(89, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var eye0 = host.BeginEye(0, leftCam, 89, 80f, 4, lightHash, true, true))
+                    {
+                        PopulateHdrpUnionSpheres(host, hdrp.m_ShadowManager);
+                        hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam);
+                        eye0.CommitLeftEyeIfAuthorized();
+                    }
+                    using (var eye1 = host.BeginEye(1, rightCam, 89, 80f, 4, lightHash, true, true))
+                    {
+                        check(hdrpSuppressor.IsSuppressed, "HDRP Eye 1 is freshly armed prior to PushShadowGlobalParams exception test");
                         hdrp.ThrowInPushShadowParams = true;
                         bool threw = false;
                         try { hdrp.RenderShadowMaps(ctx, cmd, dummyCull, rightHdCam); }
@@ -1612,6 +1747,80 @@ static class SrpHarmonyReuseHooksChecks
                             "HDRP scene with punctual shadow request fails closed instead of reusing per-eye culled punctual indices");
                     }
                     hdrp.m_ShadowManager.m_ShadowRequestCount = 4;
+                }
+
+                // Equal-count non-directional HDRP request (m_ShadowRequestCount == activeCascades == 4, slot 3 is PunctualAtlas) MUST fail closed!
+                using (var pair = host.BeginPair(92, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    var savedType = hdrp.m_ShadowManager.m_ShadowRequests[3].shadowMapType;
+                    hdrp.m_ShadowManager.m_ShadowRequests[3].shadowMapType = FakeHDShadowMapType.PunctualAtlas;
+                    try
+                    {
+                        using (var eye0 = host.BeginEye(0, leftCam, 92, 80f, 4, lightHash, true, true))
+                        {
+                            PopulateHdrpUnionSpheres(host, hdrp.m_ShadowManager);
+                            hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam);
+                            eye0.CommitLeftEyeIfAuthorized();
+                        }
+                        using (var eye1 = host.BeginEye(1, rightCam, 92, 80f, 4, lightHash, true, true))
+                        {
+                            check(!hdrpSuppressor.IsSuppressed && !host.HasActiveShadowHandoff,
+                                "HDRP equal-count request set containing a non-directional request fails closed");
+                        }
+                    }
+                    finally
+                    {
+                        hdrp.m_ShadowManager.m_ShadowRequests[3].shadowMapType = savedType;
+                    }
+                }
+
+                // Different directional light occupying the SAME lightIndex==0 across independent eye culls MUST fail closed!
+                using (var pair = host.BeginPair(93, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    var rightDifferentLightCull = new FakeCullingResults
+                    {
+                        visibleLights = new FakeNativeArray<FakeVisibleLight>(new[] { new FakeVisibleLight { m_InstanceId = 2002 } })
+                    };
+                    using (var eye0 = host.BeginEye(0, leftCam, 93, 80f, 4, lightHash, true, true))
+                    {
+                        PopulateHdrpUnionSpheres(host, hdrp.m_ShadowManager);
+                        hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam);
+                        eye0.CommitLeftEyeIfAuthorized();
+                    }
+                    using (var eye1 = host.BeginEye(1, rightCam, 93, 80f, 4, lightHash, true, true))
+                    {
+                        check(hdrpSuppressor.IsSuppressed, "HDRP Eye 1 is freshly armed prior to different directional light test");
+                        int callsBeforeDiffLight = hdrp.m_ShadowManager.RenderShadowsCalls;
+                        hdrp.RenderShadowMaps(ctx, cmd, rightDifferentLightCull, rightHdCam);
+                        check(hdrp.m_ShadowManager.RenderShadowsCalls == callsBeforeDiffLight + 1 &&
+                              !hdrpSuppressor.IsSuppressed,
+                            "HDRP different directional light occupying same lightIndex==0 fails closed, renders natively, and disarms suppression");
+                    }
+                }
+
+                // Expected fingerprinted light mismatch on Eye 0 MUST fail closed (refuse capture when renderer selects another light)!
+                using (var pair = host.BeginPair(94, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    var expectedMat = new float[16];
+                    expectedMat[0] = expectedMat[5] = expectedMat[10] = expectedMat[15] = 1f;
+                    var planned = new StereoShadowCascade[4];
+                    for (int c = 0; c < 4; ++c)
+                        planned[c] = host.Coordinator.GetPlannedCascade(c);
+                    var prevMat = leftCam.cullingMatrix;
+                    leftCam.cullingMatrix = Matrix4x4.identity;
+                    try
+                    {
+                        PopulateHdrpUnionSpheres(host, hdrp.m_ShadowManager);
+                        hdrpSuppressor.BeginLeftEyeShadowCapture(leftCam, 94, 94, expectedMat, planned, 4, expectedLightInstanceId: 9999);
+                        hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam);
+                        check(!hdrpSuppressor.EndLeftEyeShadowCapture(94),
+                            "HDRP Eye 0 refuses capture when actual selected VisibleLight.m_InstanceId differs from fingerprinted light");
+                    }
+                    finally
+                    {
+                        leftCam.cullingMatrix = prevMat;
+                        hdrpSuppressor.InvalidateShadowCapture();
+                    }
                 }
 
                 // 1b. HDRP left-eye ownership, nested probe invalidation during Eye 1, and renderer-level stereo coverage checks
