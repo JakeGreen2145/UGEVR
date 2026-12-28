@@ -117,7 +117,7 @@ namespace Ugevr
         RenderPipelineKind Kind { get; }
         void BeginPair(RenderTexture left, RenderTexture right);
         Camera Draw(Camera source, Camera view, int index, StereoDrawFeatures features, StereoFrameExecutor frame,
-            bool requestMotion);
+            bool requestMotion = false);
     }
 
     internal interface IOpenXRSingleContextEyes : IOpenXRSrpEyes

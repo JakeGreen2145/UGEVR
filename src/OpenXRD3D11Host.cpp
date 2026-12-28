@@ -425,7 +425,7 @@ HOST_API int UgevrXr11QueueSubRect(void* token, const Frame* id, ID3D11Texture2D
     if (linearRGBA8 && h->format != DXGI_FORMAT_R8G8B8A8_UNORM) return 0;
     const int ticket = h->bridge->Queue(*id, {left, right,
         linearRGBA8 ? EyeEncoding::LinearRGBA8 : EyeEncoding::Typed,
-        {}, {}, {subWidth, subHeight}});
+        {}, {}, EyeOrientation::TopDown, {subWidth, subHeight}});
 #ifdef UGEVR_OPENXR_ACTIONS
     if (ticket) h->actions.taken = {};
 #endif

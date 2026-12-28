@@ -25,7 +25,7 @@ namespace Ugevr
         }
 
         public Camera Draw(Camera source, Camera view, int index, StereoDrawFeatures features, StereoFrameExecutor frame,
-            bool requestMotion)
+            bool requestMotion = false)
         {
             Camera rendered;
             Render(source, view, null, index, features, frame, requestMotion, out rendered);
