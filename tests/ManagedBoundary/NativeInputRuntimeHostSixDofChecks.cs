@@ -26,7 +26,7 @@ static class NativeInputRuntimeHostSixDofChecks
         assert(hostDisabled.Start() && hostDisabled.Active && !hostDisabled.SixDofEnabled,
             "Host with disabled 6DOF provider reports SixDofEnabled=false");
         assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Warmup tick with disabled 6DOF succeeds");
-        CheckNoAllocations(assert, 200, i =>
+        NoAllocations.OnAnyThread(assert, 200, i =>
         {
             assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Disabled 6DOF tick succeeds");
         });
@@ -44,7 +44,7 @@ static class NativeInputRuntimeHostSixDofChecks
             host.LastSixDofSnapshot.LeftHand.PoseValid && host.LastSixDofSnapshot.RightHand.PoseValid,
             "Active 6DOF warmup tick populates LastSixDofSnapshot");
 
-        CheckNoAllocations(assert, 1000, i =>
+        NoAllocations.OnAnyThread(assert, 1000, i =>
         {
             ulong ts = (ulong)(200 + i);
             poseSource.Next.TimestampNs = ts;

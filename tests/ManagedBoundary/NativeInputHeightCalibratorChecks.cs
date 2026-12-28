@@ -32,7 +32,7 @@ static class NativeInputHeightCalibratorChecks
         NativeInputRigCalibrationOffset offset;
         NativeInputHandPose calibrated;
         NativeInputHeightCalibratorDiagnostics diag;
-        CheckNoAllocations(assert, 200, i =>
+        NoAllocations.OnAnyThread(assert, 200, i =>
         {
             assert(!disabled.RecalibrateHeight(ref hmd), "Disabled RecalibrateHeight returns false");
             assert(!disabled.RecenterYawAndPosition(ref hmd), "Disabled RecenterYawAndPosition returns false");
@@ -119,7 +119,7 @@ static class NativeInputHeightCalibratorChecks
 
         // 5. 1,200 steady-state frames allocate 0 B.
         var steadyHmd = MakeYawPitchRollPose(0.5f, 1.6f, 0.25f, 30.0, 5.0, 0.0, 1000UL);
-        CheckNoAllocations(assert, 1200, i =>
+        NoAllocations.OnAnyThread(assert, 1200, i =>
         {
             steadyHmd.TimestampNs = (ulong)(1000 + i);
             steadyHmd.Position.X = 0.5f + (i & 7) * 0.01f;

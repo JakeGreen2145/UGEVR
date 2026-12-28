@@ -448,17 +448,14 @@ static class SrpCoordinatorRuntimeHostChecks
                             using (var r = zeroAllocHost.BeginEye(1, cam, i, 80f, 4, 0xCAFEUL, true, false, mockShadowSink)) { }
                         }
                     }
-                    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                    for (int i = 30; i < 1030; ++i)
+                    NoAllocations.OnCurrentThread(check, 1000, i =>
                     {
                         using (var pair = zeroAllocHost.BeginPair(i, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
                         {
                             using (var l = zeroAllocHost.BeginEye(0, cam, i, 80f, 4, 0xCAFEUL, true, false, mockShadowSink)) { l.CommitLeftEyeIfAuthorized(); }
                             using (var r = zeroAllocHost.BeginEye(1, cam, i, 80f, 4, 0xCAFEUL, true, false, mockShadowSink)) { }
                         }
-                    }
-                    long allocAfter = GC.GetAllocatedBytesForCurrentThread();
-                    check(allocAfter == allocBefore, "Expected 0 B hot-path allocations across 1,000 live host stereo pairs, got " + (allocAfter - allocBefore));
+                    }, start: 30);
                 }
             }
 
@@ -567,15 +564,11 @@ static class SrpCoordinatorRuntimeHostChecks
 
             // 9. Lifecycle hardening: 0 B disabled CreateForUnity, one-shot diagnostics on pipeline swap,
             //    one-shot diagnostics on fault teardown, idempotent Dispose(), and 0 B steady-state pairs.
-            long beforeDisabled = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 1000; ++i)
+            NoAllocations.OnCurrentThread(check, 1000, i =>
             {
                 if (SrpCoordinatorRuntimeHost.CreateForUnity(SrpCoordinatorConfig.Disabled) != null)
                     throw new InvalidOperationException("Disabled CreateForUnity must return null");
-            }
-            long afterDisabled = GC.GetAllocatedBytesForCurrentThread();
-            check(afterDisabled == beforeDisabled,
-                "Expected 0 B across 1,000 disabled CreateForUnity calls, got " + (afterDisabled - beforeDisabled));
+            });
 
             UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
             var swapInfos = new List<string>();

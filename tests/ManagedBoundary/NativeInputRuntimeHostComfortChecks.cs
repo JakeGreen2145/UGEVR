@@ -40,7 +40,7 @@ static class NativeInputRuntimeHostComfortChecks
         assert(!hostDisabled.StepComfort(0f, 1f, 0.9f, 0.011f),
             "StepComfort returns false when no comfort controller is attached");
         assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Warmup tick without comfort succeeds");
-        CheckNoAllocations(assert, 200, i =>
+        NoAllocations.OnAnyThread(assert, 200, i =>
         {
             assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Disabled comfort tick succeeds");
         });
@@ -115,7 +115,7 @@ static class NativeInputRuntimeHostComfortChecks
 
         ctrlSource.LeftY = 0.75f;
         ctrlSource.RightX = 0.50f;
-        CheckNoAllocations(assert, 1000, i =>
+        NoAllocations.OnAnyThread(assert, 1000, i =>
         {
             assert(host.Tick(0.011f, true, NativeInputSixDofFlags.None) && host.LastComfortOutput.Valid,
                 "Steady-state comfort host tick succeeds");

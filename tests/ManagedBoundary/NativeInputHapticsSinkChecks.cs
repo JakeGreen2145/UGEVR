@@ -18,7 +18,7 @@ static class NativeInputHapticsSinkChecks
     {
         bool xr = sink is NativeInputOpenXrHapticsSink;
         assert(!nullSink.Available && sink.Available, route + " availability follows the transport");
-        CheckNoAllocations(assert, 100, i =>
+        NoAllocations.OnAnyThread(assert, 100, i =>
         {
             nullSink.EmitPulse(false, 0.5f, 0.02f, 160.0f);
             nullSink.StopAll();

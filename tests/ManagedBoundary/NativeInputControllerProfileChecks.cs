@@ -42,17 +42,14 @@ static class NativeInputControllerProfileChecks
             assert(!profile.TryCreateComfortConfig(NativeInputControllerFamily.MetaTouch, NativeInputTurnMode.Snap, out comfortCfg),
                 "Disabled TryCreateComfortConfig returns false");
 
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 600; ++i)
+            NoAllocations.OnCurrentThread(assert, 600, i =>
             {
                 profile.TryGetSpec(NativeInputControllerFamily.MetaTouch, out spec);
                 profile.TryResolveByPath("/interaction_profiles/valve/index_controller", out spec);
                 profile.TryCreateWeaponMountConfig(NativeInputControllerFamily.ValveIndex, NativeInputMountHand.Right, out mountCfg);
                 profile.TryCreatePointerRayConfig(NativeInputControllerFamily.ViveWand, NativeInputMountHand.Left, out ptrCfg);
                 profile.TryCreateComfortConfig(NativeInputControllerFamily.GenericOpenXr, NativeInputTurnMode.Snap, out comfortCfg);
-            }
-            long after = GC.GetAllocatedBytesForCurrentThread();
-            assert(after - before == 0, "Disabled controller profile lookups must allocate 0 bytes");
+            });
 
             var diag = profile.ReadDiagnostics();
             assert(diag.LookupsRequested == 0 && diag.LookupsSucceeded == 0 &&
@@ -232,8 +229,7 @@ static class NativeInputControllerProfileChecks
         profile.TryCreatePointerRayConfig(paths[2], NativeInputMountHand.Left, out ptrCfg);
         profile.TryCreateComfortConfig(paths[3], NativeInputTurnMode.Snap, out comfortCfg);
 
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1200; ++i)
+        NoAllocations.OnCurrentThread(assert, 1200, i =>
         {
             string p = paths[i % paths.Length];
             if (!profile.TryResolveByPath(p, out spec) || !spec.Valid)
@@ -244,8 +240,6 @@ static class NativeInputControllerProfileChecks
             {
                 assert(false, "Steady-state pointer config factory must succeed");
             }
-        }
-        long after = GC.GetAllocatedBytesForCurrentThread();
-        assert(after - before == 0, "1,200 steady-state controller profile lookups must allocate 0 bytes");
+        });
     }
 }

@@ -24,7 +24,7 @@ namespace Ugevr
     // UINT64_MAX device-removed fence sentinel, executes per-eye Prepare/Bind/Notify
     // with 0 B steady-state allocations, and preserves draining custody across
     // retryable TryShutdown() calls.
-    public sealed class D3D12FoveatedVrsRuntimeHost
+    public sealed class D3D12FoveatedVrsRuntimeHost : IEyeTrackedVrsSink
     {
         private readonly D3D12FoveatedVrsBridge bridge;
         private readonly IntPtr d3d12Device;
@@ -195,6 +195,11 @@ namespace Ugevr
             return new D3D12FoveatedVrsRuntimeHost(bridge, prerequisites.D3D12Device, resolvedAddRef,
                 resolvedRelease, cfg, initialDiag, started, logInfo, logWarning);
         }
+
+        bool ISrpVrsTierSink.IsAvailable => Active;
+        SrpVrsTierApplyMode ISrpVrsTierSink.ApplyMode => SrpVrsTierApplyMode.PresetOnly;
+        bool ISrpVrsTierSink.TryApplyTier(SrpFoveationTier tier, float innerRadius, float middleRadius)
+            => TryApplyPolicyTier((uint)tier);
 
         public bool Active => lifetime.Active;
         public bool Draining => lifetime.Draining;

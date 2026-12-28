@@ -24,7 +24,7 @@ static class NativeInputWeaponMountControllerChecks
 
         var disabled = new NativeInputWeaponMountController(false, NativeInputWeaponMountConfig.DefaultRightHand());
         assert(!disabled.Enabled, "Disabled weapon mount controller reports Enabled=false");
-        CheckNoAllocations(assert, 200, i => assert(!disabled.Apply(target, ref snap), "Disabled weapon mount controller does not apply"));
+        NoAllocations.OnAnyThread(assert, 200, i => assert(!disabled.Apply(target, ref snap), "Disabled weapon mount controller does not apply"));
         assert(target.position.x == 10f && target.position.y == 20f && target.position.z == 30f,
             "Disabled weapon mount controller never mutates target");
 
@@ -44,7 +44,7 @@ static class NativeInputWeaponMountControllerChecks
             "Active weapon mount controller applies rotated local aim offset to Transform");
 
         // 3. 1,200 steady-state frames allocate 0 B.
-        CheckNoAllocations(assert, 1200, i =>
+        NoAllocations.OnAnyThread(assert, 1200, i =>
         {
             snap.TimestampNs = (ulong)(300 + i);
             snap.RightHand.Position.X = 1.0f + (i & 7) * 0.01f;
@@ -178,7 +178,7 @@ static class NativeInputWeaponMountControllerChecks
                 "Two-handed weapon mount aims Transform +Z toward support hand");
 
             // 1,200 steady-state two-handed frames allocate 0 B.
-            CheckNoAllocations(assert, 1200, i =>
+            NoAllocations.OnAnyThread(assert, 1200, i =>
             {
                 ulong ts = (ulong)(2000 + i);
                 twoHandSnap.TimestampNs = ts;

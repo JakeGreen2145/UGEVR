@@ -130,7 +130,7 @@ static class NativeInputRuntimeHostChecks
 
         // 4. Zero-allocation hot-path check over 500 live ticks.
         activeHost.Tick(0.016f, true, NativeInputSixDofFlags.None); // warm
-        CheckNoAllocations(assert, 500, i => activeHost.Tick(0.016f, true, NativeInputSixDofFlags.None));
+        NoAllocations.OnAnyThread(assert, 500, i => activeHost.Tick(0.016f, true, NativeInputSixDofFlags.None));
 
         // Clean shutdown resets native coordinator and emits one-line shutdown diagnostic (idempotent).
         activeHost.Shutdown("game_lifecycle_end");

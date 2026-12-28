@@ -154,14 +154,11 @@ static class SrpCoordinatorDiagnosticsChecks
                     host.TryReadDiagnostics(out diag);
                     host.ShouldLogCheckpoint(i + 2);
                 }
-                long before = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < 1000; ++i)
+                NoAllocations.OnCurrentThread(check, 1000, i =>
                 {
                     if (!host.TryReadDiagnostics(out diag)) throw new InvalidOperationException("Unexpected false");
                     if (host.ShouldLogCheckpoint(2)) throw new InvalidOperationException("Unexpected true");
-                }
-                long after = GC.GetAllocatedBytesForCurrentThread();
-                check(after == before, "Expected 0 B allocated in TryReadDiagnostics + ShouldLogCheckpoint, got " + (after - before));
+                });
             }
 
             // Each profile is discovered once per source. With both policies enabled,
