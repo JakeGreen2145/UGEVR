@@ -196,14 +196,19 @@ static class DesktopFormsSmoke
 
     static async Task ExerciseDeploymentRecovery(string root, string executable)
     {
-        var sessions = Path.Combine(root, "recovery-sessions");
+        var data = Path.Combine(root, "recovery");
+        var sessions = Path.Combine(data, "sessions");
         var directory = Directory.CreateDirectory(Path.Combine(sessions, Guid.NewGuid().ToString())).FullName;
         var game = new LibraryGame(executable, "steam:100");
-        FlatYaml.Write(Path.Combine(directory, "session.yaml"), new()
+        var session = Path.Combine(directory, "session.yaml");
+        var saved = new Dictionary<string, string>
         {
+            ["schema_version"] = "1", ["run_id"] = Guid.NewGuid().ToString(), ["state"] = "active",
+            ["owned_process"] = "true", ["last_error"] = "",
             ["executable"] = executable, ["profile_game_id"] = game.GameId, ["cleanup_complete"] = "true",
             ["prepared_mode"] = "false", ["deployment_restored"] = "false"
-        });
+        };
+        FlatYaml.Write(session, saved);
         async Task<bool> NeedsRecovery(LibraryGame selected)
         {
             await foreach (var item in DesktopSessionDiscovery.Find(sessions, selected, () => false))
@@ -211,13 +216,88 @@ static class DesktopFormsSmoke
             return false;
         }
         var receipt = Path.Combine(directory, "deployment-receipt.yaml");
-        void Receipt(string state) => File.WriteAllText(receipt,
-            $"game_root: {System.Text.Json.JsonSerializer.Serialize(Path.GetDirectoryName(executable))}\nstate: \"{state}\"\nfiles:\n");
+        void Receipt(string state, string? gameRoot = null) => File.WriteAllText(receipt,
+            $"game_root: {System.Text.Json.JsonSerializer.Serialize(gameRoot ?? Path.GetDirectoryName(executable))}\nstate: \"{state}\"\nfiles:\n");
         Receipt("conflict");
         Check(!await NeedsRecovery(game with { Executable = executable + ".other" }), "conflict stays scoped to its game");
         Check(await NeedsRecovery(game), "completed supervisor cannot hide failed restoration");
         Receipt("restored");
         Check(!await NeedsRecovery(game), "manual restoration clears recovery on the next scan");
+
+        // Use real process identities that were alive when the supervisor wrote its last status.
+        foreach (var (pidKey, ticksKey) in new[]
+            { ("supervisor_process_id", "supervisor_start_utc_ticks"), ("process_id", "process_start_utc_ticks") })
+        {
+            using var child = Process.Start(new ProcessStartInfo("dotnet", "--version")
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
+            saved[pidKey] = child.Id.ToString();
+            saved[ticksKey] = child.StartTime.ToUniversalTime().Ticks.ToString();
+            await child.WaitForExitAsync();
+        }
+        saved["cleanup_complete"] = "false";
+        FlatYaml.Write(session, saved);
+        Check(!await NeedsRecovery(game), "manual restoration after supervisor loss must allow a new launch");
+        foreach (var key in new[] { "process_id", "supervisor_process_id" })
+        {
+            var original = saved[key];
+            foreach (var pid in new[] { Environment.ProcessId.ToString(), "0", "unknown" })
+            {
+                saved[key] = pid;
+                FlatYaml.Write(session, saved);
+                Check(await NeedsRecovery(game), $"live or uncertain {key} keeps launch blocked");
+            }
+            saved[key] = original;
+        }
+        foreach (var key in new[] { "owned_process", "process_start_utc_ticks", "supervisor_start_utc_ticks" })
+        {
+            var original = saved[key];
+            saved.Remove(key);
+            FlatYaml.Write(session, saved);
+            Check(await NeedsRecovery(game), $"missing {key} keeps launch blocked");
+            saved[key] = original;
+        }
+        FlatYaml.Write(session, saved);
+        Receipt("restored", data);
+        Check(await NeedsRecovery(game), "another game's restoration cannot clear this session");
+        Receipt("conflict");
+        Check(await NeedsRecovery(game), "crash with unresolved deployment remains blocked");
+        File.Delete(receipt);
+        Check(await NeedsRecovery(game), "missing deployment receipt is not proof of recovery");
+        saved["prepared_mode"] = "true";
+        saved["deployment_restored"] = "not_applicable";
+        FlatYaml.Write(session, saved);
+        Check(!await NeedsRecovery(game), "abandoned prepared launch needs no deployment receipt");
+        saved["prepared_mode"] = "false";
+        saved["deployment_restored"] = "false";
+        FlatYaml.Write(session, saved);
+        Receipt("restored");
+
+        foreach (bool remembered in new[] { false, true })
+        {
+            bool reviewed = false;
+            Frontend.DesktopLibrary? owner = null;
+            using var form = new Frontend.DesktopLibrary(data, (_, _, approve) =>
+            {
+                owner!.BeginInvoke(() =>
+                {
+                    var dialog = Application.OpenForms.OfType<DesktopLaunchDialog>().Single();
+                    reviewed = dialog.Owner == owner;
+                    dialog.CancelButton!.PerformClick();
+                });
+                Check(approve!(executable, new string('a', 64), [], null) == null, "recovered review can be cancelled");
+                return Task.FromResult(2);
+            });
+            owner = form;
+            if (remembered)
+                typeof(Frontend.DesktopLibrary).GetField("sessionDirectory", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(form, directory);
+            form.Show();
+            await Until(() => Descendants(form).OfType<Button>().Any(b => b.Text == "Artwork"), "recovery tile");
+            Descendants(form).OfType<Button>().Single(b => b.Text == "Artwork").PerformClick();
+            await Until(() => reviewed, $"fresh review after manual restoration, remembered={remembered}");
+            Check(FlatYaml.Read(session)["cleanup_complete"] == "false", "relaunch preserves the original crash record");
+        }
+        Console.WriteLine("PASS crash recovery, live owner refusal, and fresh review before and after reopening");
     }
 
     static async Task Exercise(string root, string executable)

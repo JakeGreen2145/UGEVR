@@ -1,4 +1,5 @@
-﻿using UGEVR.Controller;
+﻿using System.Diagnostics;
+using UGEVR.Controller;
 
 namespace UGEVR.Frontend;
 
@@ -39,6 +40,43 @@ internal static class DesktopSessionDiscovery
         }
     }
 
+    // A dead supervisor cannot publish cleanup_complete. Reconcile without
+    // rewriting the original session or caching a mutable deployment receipt.
+    internal static bool RecoveredAfterCrash(string directory, Dictionary<string, string> saved)
+    {
+        if (saved.GetValueOrDefault("cleanup_complete") != "false" ||
+            saved.GetValueOrDefault("schema_version") != "1" ||
+            !Guid.TryParseExact(saved.GetValueOrDefault("run_id"), "D", out _) ||
+            saved.GetValueOrDefault("owned_process") != "true" || saved.ContainsKey("provider_executable") ||
+            !Exited("supervisor_process_id", "supervisor_start_utc_ticks") ||
+            !Exited("process_id", "process_start_utc_ticks")) return false;
+
+        return saved.GetValueOrDefault("prepared_mode") switch
+        {
+            "true" => saved.GetValueOrDefault("deployment_restored") == "not_applicable",
+            "false" => !NeedsRecovery(directory, saved),
+            _ => false
+        };
+
+        bool Exited(string idKey, string timeKey)
+        {
+            if (!int.TryParse(saved.GetValueOrDefault(idKey), out int pid) || pid <= 0 ||
+                !long.TryParse(saved.GetValueOrDefault(timeKey), out long ticks) ||
+                ticks <= 0 || ticks > DateTime.UtcNow.Ticks) return false;
+            try
+            {
+                // A live PID, even a possible reuse, is insufficient evidence.
+                using var process = Process.GetProcessById(pid);
+                return process.HasExited;
+            }
+            catch (ArgumentException) { return true; } // No process with this PID.
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                return false;
+            }
+        }
+    }
+
     // The supervisor can finish with a restoration conflict. A later manual
     // restore updates the deployment receipt, leaving session.yaml unchanged.
     static bool NeedsRecovery(string directory, Dictionary<string, string> saved)
@@ -64,7 +102,12 @@ internal static class DesktopSessionDiscovery
             }
             return true;
         }
-        catch (FileNotFoundException) { return false; } // Pre-deployment refusal.
+        catch (FileNotFoundException)
+        {
+            // A completed supervisor can refuse before deployment. With an
+            // abandoned session we need positive evidence of restoration.
+            return saved.GetValueOrDefault("cleanup_complete") != "true";
+        }
     }
 
     internal static string RecoveryMessage(string directory) =>
@@ -108,7 +151,8 @@ internal static class DesktopSessionDiscovery
                 continue;
             }
             if (saved.GetValueOrDefault("profile_game_id") == game.GameId &&
-                string.Equals(saved.GetValueOrDefault("executable"), game.Executable, StringComparison.OrdinalIgnoreCase))
+                string.Equals(saved.GetValueOrDefault("executable"), game.Executable, StringComparison.OrdinalIgnoreCase) &&
+                !RecoveredAfterCrash(directory, saved))
                 matches.Add((directory, saved));
         }
         return (matches, true);

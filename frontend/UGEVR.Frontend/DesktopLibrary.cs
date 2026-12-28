@@ -520,7 +520,8 @@ internal static partial class Program
                 if (sessionDirectory != null)
                 {
                     var prior = await ReadStatus(sessionDirectory, null);
-                    if (prior.GetValueOrDefault("cleanup_complete") != "true")
+                    if (prior.GetValueOrDefault("cleanup_complete") != "true" &&
+                        !DesktopSessionDiscovery.RecoveredAfterCrash(sessionDirectory, prior))
                         throw new IOException("The previous launch is still running or awaiting cleanup. Check its session before trying again.");
                     sessionDirectory = null;
                 }

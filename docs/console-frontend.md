@@ -24,6 +24,11 @@ The controller refuses conflicting files and restores unchanged files it added a
 If restoration fails, check the session's deployment receipt and resolve the conflict
 before launching that copy again. External edits are preserved.
 
+After a supervisor crash, close the game and [restore the temporary deployment](session-deployment.md)
+using the original session directory. The library checks that both recorded processes
+have exited and that the receipt shows restoration for the same game folder. Prepared
+games need only the process checks. A fresh launch review leaves the old session intact.
+
 An existing pinned Mono installation uses **Launch in VR** with no deployment.
 A standalone build with `-p:UgevrDesktop=true` can use prepared games. It needs the
 extracted package layout to set up a clean game. IL2CPP remains unsupported here.
