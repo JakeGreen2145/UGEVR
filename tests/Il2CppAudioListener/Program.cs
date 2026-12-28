@@ -1,6 +1,4 @@
 using System;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
 using Ugevr.Il2CppTests;
@@ -12,36 +10,6 @@ namespace Ugevr.Il2CppAudioListenerTests
         const uint kStripAll = 1u << 0;
         const uint kRejectRestoreWriteOnly = 1u << 3;
         const uint kStripIsActiveAndEnabled = 1u << 7;
-
-        static Il2CppAudioListenerClient s_activeCallbackClient;
-        static bool s_callbackInvoked;
-        static bool s_callbackSawBusyDiag;
-        static bool s_callbackSawBusyShutdown;
-        static bool s_callbackSawBusyDiscover;
-        static bool s_callbackSawBusySync;
-        static bool s_callbackSawBusyRestoreAll;
-        static bool s_callbackTriggerReentrantDispose;
-        static Il2CppDisposalProbe<UgevrIl2CppAudioStatus, UgevrIl2CppAudioDiagnosticsNative> s_disposal;
-
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        static void ReentrancyNativeCallback()
-        {
-            s_callbackInvoked = true;
-            Il2CppAudioListenerClient client = s_activeCallbackClient;
-            if (client == null) return;
-
-            s_callbackSawBusyDiag = client.ReadDiagnostics(out _) == UgevrIl2CppAudioStatus.Busy;
-            s_callbackSawBusyShutdown = client.Shutdown() == UgevrIl2CppAudioStatus.Busy;
-            s_callbackSawBusyDiscover = client.DiscoverActiveListener(out _) == UgevrIl2CppAudioStatus.Busy;
-            UgevrIl2CppAudioPoseNative pose = MakePose(1.0f, 2.0f, 3.0f, 0.0f, 0.0f, 0.0f, 1.0f);
-            s_callbackSawBusySync = client.SyncActiveListenerPose(in pose) == UgevrIl2CppAudioStatus.Busy;
-            s_callbackSawBusyRestoreAll = client.RestoreAllListeners(out _) == UgevrIl2CppAudioStatus.Busy;
-
-            if (s_callbackTriggerReentrantDispose)
-            {
-                s_disposal.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics);
-            }
-        }
 
         static void Require(bool condition, string message)
         {
@@ -162,8 +130,7 @@ namespace Ugevr.Il2CppAudioListenerTests
                     Require(client.ReadDiagnostics(out _) == UgevrIl2CppAudioStatus.Ok, $"{label}: warmup diag failed");
                 }
                 uint scansBefore = mock.FindObjectsCalls();
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < 1000; i++)
+                NativeMock.CheckSteadyState(label, i =>
                 {
                     UgevrIl2CppAudioPoseNative framePose = MakePose(1.0f + 0.001f * i, 1.6f, -0.5f, 0.0f, 0.0f, 0.0f, 1.0f);
                     if (client.DiscoverActiveListener(out UgevrIl2CppAudioListenerInfoNative fi) != UgevrIl2CppAudioStatus.Ok ||
@@ -175,9 +142,7 @@ namespace Ugevr.Il2CppAudioListenerTests
                     {
                         throw new InvalidOperationException($"{label}: 1000-frame steady-state loop failed at {i}");
                     }
-                }
-                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-                Require(allocDelta == 0L, $"{label}: expected 0 B across 1,000 steady-state frames, got {allocDelta} B");
+                });
                 Require(mock.FindObjectsCalls() == scansBefore, $"{label}: steady-state loop must reuse cached active listener with 0 scans");
 
                 Require(client.RestoreAllListeners(out UgevrIl2CppAudioRestoreSummaryNative sum) == UgevrIl2CppAudioStatus.Ok &&
@@ -254,34 +219,20 @@ namespace Ugevr.Il2CppAudioListenerTests
                 Require(client.SyncActiveListenerPose(in pose) == UgevrIl2CppAudioStatus.Ok,
                     $"{label}: reentrancy sync failed");
 
-                s_activeCallbackClient = client;
-                s_callbackInvoked = false;
-                s_callbackSawBusyDiag = false;
-                s_callbackSawBusyShutdown = false;
-                s_callbackSawBusyDiscover = false;
-                s_callbackSawBusySync = false;
-                s_callbackSawBusyRestoreAll = false;
-                s_callbackTriggerReentrantDispose = true;
-                s_disposal = new();
-
-                delegate* unmanaged[Cdecl]<void> hookPtr = &ReentrancyNativeCallback;
-                mock.SetReentrancyHook((IntPtr)hookPtr);
-
-                Require(client.ReadListenerPose(mock.GetActiveListener(), out _) == UgevrIl2CppAudioStatus.Ok,
-                    $"{label}: ReadListenerPose with reentrancy hook failed");
-                mock.SetReentrancyHook(IntPtr.Zero);
-                s_activeCallbackClient = null;
-                s_callbackTriggerReentrantDispose = false;
-
-                s_disposal.Join(label);
-
-                Require(s_callbackInvoked && s_callbackSawBusyDiag && s_callbackSawBusyShutdown &&
-                        s_callbackSawBusyDiscover && s_callbackSawBusySync && s_callbackSawBusyRestoreAll,
-                    $"{label}: reentrant Busy checks failed");
-                Require(s_disposal.Status == UgevrIl2CppAudioStatus.Ok &&
-                        s_disposal.Output.Initialized == 1,
-                    $"{label}: concurrent admitted ReadDiagnostics failed during reentrant Dispose: {s_disposal.Status}");
-
+                var reentrantPose = MakePose(1.0f, 2.0f, 3.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+                var probe = new Il2CppDisposalProbe<UgevrIl2CppAudioStatus, UgevrIl2CppAudioDiagnosticsNative>();
+                mock.CheckReentrantDispose(label,
+                    () => client.ReadListenerPose(mock.GetActiveListener(), out _) == UgevrIl2CppAudioStatus.Ok,
+                    () => probe.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics),
+                    UgevrIl2CppAudioStatus.Busy,
+                    () => client.ReadDiagnostics(out _),
+                    client.Shutdown,
+                    () => client.DiscoverActiveListener(out _),
+                    () => client.SyncActiveListenerPose(in reentrantPose),
+                    () => client.RestoreAllListeners(out _));
+                probe.Join(label);
+                Require(probe.Status == UgevrIl2CppAudioStatus.Ok && probe.Output.Initialized == 1,
+                    $"{label}: admitted diagnostics failed during reentrant disposal ({probe.Status})");
                 Require(client.IsDisposePending && !client.IsDisposed && client.RetainedNativeLibraryOnDispose,
                     $"{label}: reentrant Dispose must defer cleanly");
                 Require(client.Shutdown() == UgevrIl2CppAudioStatus.Ok && mock.ActiveGcHandles() == 0u,

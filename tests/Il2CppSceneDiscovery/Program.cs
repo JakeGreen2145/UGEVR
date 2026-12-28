@@ -1,6 +1,4 @@
 using System;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
 using Ugevr.Il2CppTests;
@@ -11,31 +9,6 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
     {
         const uint kStripAll = 1u << 0;
         const uint kFaultOnActiveScene = 1u << 2;
-
-        static Il2CppSceneDiscoveryClient s_activeCallbackClient;
-        static bool s_callbackInvoked;
-        static bool s_callbackSawBusyDiag;
-        static bool s_callbackSawBusyShutdown;
-        static bool s_callbackSawBusyPoll;
-        static bool s_callbackTriggerReentrantDispose;
-        static Il2CppDisposalProbe<UgevrIl2CppSceneStatus, UgevrIl2CppSceneDiagnosticsNative> s_disposal;
-
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        static void ReentrancyNativeCallback()
-        {
-            s_callbackInvoked = true;
-            Il2CppSceneDiscoveryClient client = s_activeCallbackClient;
-            if (client == null) return;
-
-            s_callbackSawBusyDiag = client.ReadDiagnostics(out _) == UgevrIl2CppSceneStatus.Busy;
-            s_callbackSawBusyShutdown = client.Shutdown() == UgevrIl2CppSceneStatus.Busy;
-            s_callbackSawBusyPoll = client.PollScene(out _) == UgevrIl2CppSceneStatus.Busy;
-
-            if (s_callbackTriggerReentrantDispose)
-            {
-                s_disposal.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics);
-            }
-        }
 
         static void Require(bool condition, string message)
         {
@@ -152,8 +125,7 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
                     Require(client.ReadDiagnostics(out _) == UgevrIl2CppSceneStatus.Ok, $"{label}: warmup ReadDiagnostics failed");
                 }
                 uint namesBefore = mock.NameQueryCalls();
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < 1000; i++)
+                NativeMock.CheckSteadyState(label, i =>
                 {
                     if (client.PollScene(out UgevrIl2CppSceneSnapshotNative s) != UgevrIl2CppSceneStatus.Ok ||
                         s.Changed != 0 || s.SceneGeneration != 5u)
@@ -164,9 +136,7 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
                     {
                         throw new InvalidOperationException($"{label}: 1000-frame ReadDiagnostics failed at {i}");
                     }
-                }
-                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-                Require(allocDelta == 0L, $"{label}: expected 0 B across 1,000 steady-state polls, got {allocDelta} B");
+                });
                 Require(mock.NameQueryCalls() == namesBefore, $"{label}: steady-state polls invoked name icalls");
 
                 // SEH fault resilience
@@ -193,31 +163,17 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
                 var client = new Il2CppSceneDiscoveryClient(runtimeDllPath);
                 Require(client.Initialize(mock.Handle) == UgevrIl2CppSceneStatus.Ok, $"{label}: reentrancy init failed");
 
-                s_activeCallbackClient = client;
-                s_callbackInvoked = false;
-                s_callbackSawBusyDiag = false;
-                s_callbackSawBusyShutdown = false;
-                s_callbackSawBusyPoll = false;
-                s_callbackTriggerReentrantDispose = true;
-                s_disposal = new();
-
-                delegate* unmanaged[Cdecl]<void> hookPtr = &ReentrancyNativeCallback;
-                mock.SetReentrancyHook((IntPtr)hookPtr);
-
-                Require(client.PollScene(out _) == UgevrIl2CppSceneStatus.Ok, $"{label}: poll with reentrant hook failed");
-                mock.SetReentrancyHook(IntPtr.Zero);
-                s_activeCallbackClient = null;
-                s_callbackTriggerReentrantDispose = false;
-
-                s_disposal.Join(label);
-
-                Require(s_callbackInvoked && s_callbackSawBusyDiag && s_callbackSawBusyShutdown && s_callbackSawBusyPoll,
-                    $"{label}: reentrant Busy checks failed");
-                Require(s_disposal.Status == UgevrIl2CppSceneStatus.Ok &&
-                        s_disposal.Output.Initialized == 1,
-                    $"{label}: concurrent admitted ReadDiagnostics failed during reentrant Dispose: {s_disposal.Status}");
-
-                // Client deferred disposal without unloading DLL while reentrant callback ran.
+                var probe = new Il2CppDisposalProbe<UgevrIl2CppSceneStatus, UgevrIl2CppSceneDiagnosticsNative>();
+                mock.CheckReentrantDispose(label,
+                    () => client.PollScene(out _) == UgevrIl2CppSceneStatus.Ok,
+                    () => probe.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics),
+                    UgevrIl2CppSceneStatus.Busy,
+                    () => client.ReadDiagnostics(out _),
+                    client.Shutdown,
+                    () => client.PollScene(out _));
+                probe.Join(label);
+                Require(probe.Status == UgevrIl2CppSceneStatus.Ok && probe.Output.Initialized == 1,
+                    $"{label}: admitted diagnostics failed during reentrant disposal ({probe.Status})");
                 Require(client.IsDisposePending && !client.IsDisposed && client.RetainedNativeLibraryOnDispose,
                     $"{label}: reentrant Dispose must defer cleanly");
                 Require(client.PollScene(out _) == UgevrIl2CppSceneStatus.ShuttingDown,

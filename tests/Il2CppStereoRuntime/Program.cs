@@ -11,61 +11,24 @@ namespace Ugevr.Il2CppStereoRuntimeTests
     {
         const uint kStripCameraRenderOnly = 1u << 0;
 
-        static Il2CppStereoRuntimeClient s_activeCallbackClient;
-        static Il2CppStereoSessionAdapter s_activeCallbackSession;
-        static bool s_sessionCallbackSawBusy;
-        static bool s_sessionCallbackTriggerDispose;
-        static bool s_callbackSawBusyDiagnostics;
-        static bool s_callbackSawBusyShutdown;
-        static bool s_callbackSawBusyPollSrp;
-        static bool s_callbackInvoked;
-        static bool s_callbackTriggerReentrantDispose;
-        static Il2CppDisposalProbe<UgevrIl2CppAbiStatus, UgevrIl2CppDiagnosticsNative> s_disposal;
-
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         static int FallbackCameraRenderCallback(IntPtr user, IntPtr camera)
         {
-            s_callbackInvoked = true;
-            Il2CppStereoRuntimeClient client = s_activeCallbackClient;
-            if (client != null)
-            {
-                s_callbackSawBusyDiagnostics =
-                    client.ReadDiagnostics(out _) == UgevrIl2CppAbiStatus.Busy;
-                s_callbackSawBusyShutdown =
-                    client.Shutdown() == UgevrIl2CppAbiStatus.Busy;
-                s_callbackSawBusyPollSrp =
-                    client.PollSrp(out _) == UgevrIl2CppAbiStatus.Busy;
-                if (s_callbackTriggerReentrantDispose)
-                {
-                    // Arm the admission hook ONLY for the concurrent ReadDiagnostics() thread
-                    // (after the owner thread's own reentrant Busy checks above have completed).
-                    s_disposal.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics);
-                }
-            }
-            // Fail the render after attempting GPU submission to verify partial-render lease retention.
+            ReentryContract.Invoke();
+            // Fail after attempting GPU submission to verify partial-render lease retention.
             return (int)Il2CppStatus.AbiMismatch;
         }
 
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        static int FallbackSessionCameraRenderCallback(IntPtr user, IntPtr camera)
+        static UgevrIl2CppSubmissionNative CheckPartialRender(string label, Il2CppStereoRuntimeClient client,
+            Action dispose = null)
         {
-            s_callbackInvoked = true;
-            Il2CppStereoSessionAdapter session = s_activeCallbackSession;
-            if (session != null)
-            {
-                Il2CppStereoSessionFrameRequest dummyReq = StereoMockDll.MakeFrameRequest(1280, 720);
-                bool b1 = session.ReadDiagnostics(out _) == UgevrIl2CppAbiStatus.Busy;
-                bool b2 = session.Shutdown() == UgevrIl2CppAbiStatus.Busy;
-                bool b3 = session.PollSrp(out _, out _) == UgevrIl2CppAbiStatus.Busy;
-                bool b4 = session.RenderStereoFrame(in dummyReq, out _) == UgevrIl2CppAbiStatus.Busy;
-                bool b5 = session.RetireFrameLease(1ul) == UgevrIl2CppAbiStatus.Busy;
-                s_sessionCallbackSawBusy = b1 && b2 && b3 && b4 && b5;
-                if (s_sessionCallbackTriggerDispose)
-                {
-                    session.Dispose();
-                }
-            }
-            return (int)Il2CppStatus.AbiMismatch;
+            var desc = MakeFrameDesc(1280, 720);
+            UgevrIl2CppSubmissionNative sub = default;
+            ReentryContract.Check(label,
+                () => client.RenderStereoFrame(ref desc, out sub, "VRRig") == UgevrIl2CppAbiStatus.RenderFailed,
+                dispose, UgevrIl2CppAbiStatus.Busy,
+                () => client.ReadDiagnostics(out _), client.Shutdown, () => client.PollSrp(out _));
+            return sub;
         }
 
         static UgevrIl2CppFrameDescNative MakeFrameDesc(int width, int height)
@@ -203,8 +166,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                     Require(client.ReadDiagnostics(out _) == UgevrIl2CppAbiStatus.Ok, $"{label}: Warmup ReadDiagnostics failed");
                 }
 
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                for (int frame = 0; frame < 1000; frame++)
+                NativeMock.CheckSteadyState(label, frame =>
                 {
                     UgevrIl2CppAbiStatus rSt = client.RenderStereoFrame(ref descResize, out UgevrIl2CppSubmissionNative fSub, "VRRig");
                     if (rSt != UgevrIl2CppAbiStatus.Ok) throw new InvalidOperationException($"{label}: 1000-frame render failed at {frame}: {rSt}");
@@ -214,9 +176,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                     if (srpSt != UgevrIl2CppAbiStatus.Ok) throw new InvalidOperationException($"{label}: 1000-frame PollSrp failed at {frame}: {srpSt}");
                     UgevrIl2CppAbiStatus dSt = client.ReadDiagnostics(out _);
                     if (dSt != UgevrIl2CppAbiStatus.Ok) throw new InvalidOperationException($"{label}: 1000-frame ReadDiagnostics failed at {frame}: {dSt}");
-                }
-                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-                Require(allocDelta == 0L, $"{label}: 1000-frame steady-state allocated {allocDelta} bytes (expected 0)");
+                });
 
                 // Quiescing retryable Shutdown()
                 Require(client.RenderStereoFrame(ref descResize, out UgevrIl2CppSubmissionNative holdSub, "VRRig") == UgevrIl2CppAbiStatus.Ok,
@@ -260,27 +220,13 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 fb.Size = (uint)sizeof(StereoFallbackTableNative);
                 fb.CameraRender = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&FallbackCameraRenderCallback;
 
-                s_activeCallbackClient = client;
-                s_callbackInvoked = false;
-                s_callbackSawBusyDiagnostics = false;
-                s_callbackSawBusyShutdown = false;
-                s_callbackSawBusyPollSrp = false;
-                s_callbackTriggerReentrantDispose = false;
-
                 UgevrIl2CppAbiStatus initSt = client.Initialize(
                     gameAssemblyModule: mock.Handle,
                     fallbacks: (IntPtr)(&fb),
                     marshalObject: marshalFn);
                 Require(initSt == UgevrIl2CppAbiStatus.Ok, $"{label}: Fallback Initialize failed: {initSt}");
 
-                UgevrIl2CppFrameDescNative desc = MakeFrameDesc(1280, 720);
-                UgevrIl2CppAbiStatus renderSt = client.RenderStereoFrame(ref desc, out UgevrIl2CppSubmissionNative sub, "VRRig");
-                s_activeCallbackClient = null;
-
-                Require(renderSt == UgevrIl2CppAbiStatus.RenderFailed, $"{label}: expected RenderFailed from failing fallback, got {renderSt}");
-                Require(s_callbackInvoked, $"{label}: fallback callback was not invoked");
-                Require(s_callbackSawBusyDiagnostics && s_callbackSawBusyShutdown && s_callbackSawBusyPollSrp,
-                    $"{label}: expected Busy on reentrant ReadDiagnostics/Shutdown/PollSrp from native callback");
+                var sub = CheckPartialRender(label, client);
                 Require(sub.LeftEyeRenderAttempted == 1 && sub.LeftEyeRendered == 0 &&
                         sub.LeaseRetained == 1 && sub.LeaseToken != 0,
                     $"{label}: expected retained lease on partial-render failure");
@@ -321,30 +267,21 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 fb.Size = (uint)sizeof(StereoFallbackTableNative);
                 fb.CameraRender = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&FallbackCameraRenderCallback;
 
-                s_disposal = new();
-
-                s_activeCallbackClient = client;
-                s_callbackInvoked = false;
-                s_callbackTriggerReentrantDispose = true;
+                var probe = new Il2CppDisposalProbe<UgevrIl2CppAbiStatus, UgevrIl2CppDiagnosticsNative>();
 
                 Require(client.Initialize(
                     gameAssemblyModule: mock.Handle,
                     fallbacks: (IntPtr)(&fb),
                     marshalObject: marshalFn) == UgevrIl2CppAbiStatus.Ok, $"{label}: Reentrant-Dispose init failed");
 
-                UgevrIl2CppFrameDescNative desc = MakeFrameDesc(1280, 720);
-                UgevrIl2CppAbiStatus renderSt = client.RenderStereoFrame(ref desc, out UgevrIl2CppSubmissionNative sub, "VRRig");
-                s_activeCallbackClient = null;
-                s_callbackTriggerReentrantDispose = false;
-
-                s_disposal.Join(label);
-                Require(s_disposal.Status == UgevrIl2CppAbiStatus.Ok && s_disposal.Output.Initialized == 1 &&
-                        s_disposal.Output.HasOutstandingLeases == 1,
-                    $"{label}: admitted concurrent ReadDiagnostics failed after reentrant Dispose (status={s_disposal.Status})");
+                var sub = CheckPartialRender(label, client,
+                    () => probe.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics));
+                probe.Join(label);
+                Require(probe.Status == UgevrIl2CppAbiStatus.Ok && probe.Output.Initialized == 1 &&
+                        probe.Output.HasOutstandingLeases == 1,
+                    $"{label}: admitted concurrent ReadDiagnostics failed after reentrant Dispose (status={probe.Status})");
                 Require(client.ReadDiagnostics(out _) == UgevrIl2CppAbiStatus.NotInitialized,
                     $"{label}: new calls after reentrant Dispose must be rejected");
-                Require(renderSt == UgevrIl2CppAbiStatus.RenderFailed && s_callbackInvoked,
-                    $"{label}: reentrant-Dispose render did not complete without deadlock");
                 Require(client.IsDisposed && client.RetainedNativeLibraryOnDispose,
                     $"{label}: reentrant Dispose must retain native DLL");
                 Require(sub.LeaseRetained == 1 && sub.LeaseToken != 0,
@@ -464,8 +401,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                     Require(session.ReadDiagnostics(out _) == UgevrIl2CppAbiStatus.Ok, $"{label}: warmup diag failed");
                 }
 
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                for (int f = 0; f < 1000; f++)
+                NativeMock.CheckSteadyState(label, f =>
                 {
                     UgevrIl2CppAbiStatus rSt = session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult fRes);
                     if (rSt != UgevrIl2CppAbiStatus.Ok) throw new InvalidOperationException($"{label}: 1000-frame render failed at {f}: {rSt}");
@@ -473,9 +409,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                     if (retSt != UgevrIl2CppAbiStatus.Ok) throw new InvalidOperationException($"{label}: 1000-frame retire failed at {f}: {retSt}");
                     UgevrIl2CppAbiStatus dSt = session.ReadDiagnostics(out _);
                     if (dSt != UgevrIl2CppAbiStatus.Ok) throw new InvalidOperationException($"{label}: 1000-frame diag failed at {f}: {dSt}");
-                }
-                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-                Require(allocDelta == 0L, $"{label}: 1000-frame steady-state allocated {allocDelta} bytes (expected 0)");
+                });
 
                 Require(session.ReadDiagnostics(out diag) == UgevrIl2CppAbiStatus.Ok &&
                         diag.FramesRendered == 1006 && diag.LeasesRetired == 1006 &&
@@ -509,23 +443,20 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 var session = new Il2CppStereoSessionAdapter(runtimeDllPath);
                 StereoFallbackTableNative fb = default;
                 fb.Size = (uint)sizeof(StereoFallbackTableNative);
-                fb.CameraRender = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&FallbackSessionCameraRenderCallback;
-
-                s_activeCallbackSession = session;
-                s_callbackInvoked = false;
-                s_sessionCallbackSawBusy = false;
-                s_sessionCallbackTriggerDispose = disposeInCallback;
+                fb.CameraRender = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&FallbackCameraRenderCallback;
 
                 Require(session.Initialize(mock.Handle, fallbacks: (IntPtr)(&fb), marshalObject: marshalFn) == UgevrIl2CppAbiStatus.Ok,
                     $"{label}: partial-render init failed");
 
                 Il2CppStereoSessionFrameRequest req = StereoMockDll.MakeFrameRequest(1280, 720);
-                UgevrIl2CppAbiStatus st = session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult res);
-                s_activeCallbackSession = null;
-                s_sessionCallbackTriggerDispose = false;
-
-                Require(st == UgevrIl2CppAbiStatus.RenderFailed && s_callbackInvoked && s_sessionCallbackSawBusy,
-                    $"{label}: expected RenderFailed + Busy reentrancy checks in session callback");
+                Il2CppStereoSessionFrameResult res = default;
+                ReentryContract.Check(label,
+                    () => session.RenderStereoFrame(in req, out res) == UgevrIl2CppAbiStatus.RenderFailed,
+                    disposeInCallback ? session.Dispose : null, UgevrIl2CppAbiStatus.Busy,
+                    () => session.ReadDiagnostics(out _), session.Shutdown,
+                    () => session.PollSrp(out _, out _),
+                    () => session.RenderStereoFrame(in req, out _),
+                    () => session.RetireFrameLease(1ul));
                 Require(res.RequiresLeaseRetirement && res.LeaseToken != 0 && session.ActiveLeaseToken == res.LeaseToken,
                     $"{label}: partial-render failure must retain lease token in session");
                 Require(session.ReadDiagnostics(out Il2CppStereoSessionDiagnostics pDiag) == UgevrIl2CppAbiStatus.Ok &&
