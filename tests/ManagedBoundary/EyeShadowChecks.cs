@@ -30,8 +30,33 @@ namespace UnityEngine
 
 static class EyeShadowChecks
 {
+    static void DrawCascade() { }
+    static void DrawOther() { }
+    static Action RecordAtlas(bool other)
+    {
+        DrawCascade();
+        return other ? new Action(DrawOther) : new Action(DrawCascade);
+    }
+
     public static void Run(Action<bool,string> check)
     {
+        var graph = ((Func<bool, Action>)RecordAtlas).Method;
+        var cascade = ((Action)DrawCascade).Method;
+        check(HdrpMethodBodyScanner.ContainsCallTo(graph, cascade) &&
+            !HdrpMethodBodyScanner.ContainsCallTo(graph, ((Action)DrawOther).Method),
+            "HDRP distinguishes a direct draw from a deferred callback");
+        check(HdrpMethodBodyScanner.FindUniqueLdftnTarget(graph, m => m == cascade) == cascade &&
+            HdrpMethodBodyScanner.FindUniqueLdftnTarget(graph, m => true) == null,
+            "HDRP requires one unambiguous atlas callback");
+        var position = new Vector3(1, 2, 3);
+        var matrix = new Matrix4x4();
+        matrix[2, 3] = 2;
+        HdrpShadowBufferAdapter.ShiftShadowDataCore(new Vector3(0, 1, 0), new Vector3(1, 0, 0),
+            new Vector3(0, 0, 1), ref position, ref matrix, new Vector3(3, 1, 2));
+        check(position.x == 0 && position.y == -1 && position.z == 1 &&
+            matrix[2, 0] == 6 && matrix[2, 1] == 2 && matrix[2, 2] == 4 && matrix[2, 3] == 2,
+            "HDRP retained shadow data shifts both light and camera coordinates");
+
         foreach (float invalid in new[] { -1, 0, .9f, 10001, float.NaN, float.PositiveInfinity })
         {
             bool rejected = false;
