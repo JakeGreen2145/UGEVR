@@ -49,12 +49,12 @@ namespace Ugevr
             smaaActive=smaaActiveProp==null?null:SrpReflection.BindGetter<bool>(smaa.FieldType,smaaActiveProp);
             var fxaaActiveProp=fxaa==null?null:fxaa.FieldType.GetProperty("active");
             fxaaActive=fxaaActiveProp==null?null:SrpReflection.BindGetter<bool>(fxaa.FieldType,fxaaActiveProp);
-            getSlot=StereoTaaHistory.TryBindFieldGetter<object>(type,slot);
-            getSmaa=StereoTaaHistory.TryBindFieldGetter<object>(type,smaa);
-            getFxaa=StereoTaaHistory.TryBindFieldGetter<object>(type,fxaa);
-            getProfile=StereoTaaHistory.TryBindFieldGetter<UnityEngine.Object>(type,profile);
-            getTexture=StereoTaaHistory.TryBindFieldGetter<RenderTexture>(slot.FieldType,texture);
-            getReset=StereoTaaHistory.TryBindFieldGetter<bool>(slot.FieldType,reset);
+            getSlot=SrpReflection.TryBindFieldGetter<object>(slot);
+            getSmaa=SrpReflection.TryBindFieldGetter<object>(smaa);
+            getFxaa=SrpReflection.TryBindFieldGetter<object>(fxaa);
+            getProfile=SrpReflection.TryBindFieldGetter<UnityEngine.Object>(profile);
+            getTexture=SrpReflection.TryBindFieldGetter<RenderTexture>(texture);
+            getReset=SrpReflection.TryBindFieldGetter<bool>(reset);
         }
 
         public StereoTaaHistory Select(Camera camera,ulong generation,ulong frame,int width,int height)

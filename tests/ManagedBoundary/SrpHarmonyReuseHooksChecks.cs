@@ -1739,6 +1739,7 @@ static class SrpHarmonyReuseHooksChecks
         {
             CheckShadowBridge(check);
             CheckCullHandleLifetime(check);
+            CheckPooledLists(check);
             RunUrpEndToEndChecks(check);
             RunHdrpEndToEndChecks(check);
             RunHdrpCameraRelativeChecks(check);
@@ -1752,6 +1753,30 @@ static class SrpHarmonyReuseHooksChecks
             activeBackend = null;
             UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = prevPipeline;
         }
+    }
+
+    sealed class ProbeList { public List<int> Items = new List<int>(); }
+    sealed class PooledLists
+    {
+        public FakeCullingResults cullingResults = default;
+        public List<int> Direct;
+        public ProbeList Wrapped;
+    }
+
+    static void CheckPooledLists(Action<bool, string> check)
+    {
+        var copy = (Action<PooledLists, PooledLists>)HdrpCullResultsBridge.CompileReferenceCullResultsCopier(typeof(PooledLists));
+        var src = new PooledLists { Direct = new List<int> { 1 }, Wrapped = new ProbeList() };
+        src.Wrapped.Items.Add(2);
+        var dst = new PooledLists { Direct = src.Direct, Wrapped = src.Wrapped };
+        copy(src, dst);
+        src.Direct.Clear();
+        src.Wrapped.Items.Clear();
+        check(dst.Direct[0] == 1 && dst.Wrapped.Items[0] == 2, "Releasing one eye preserves the other eye's pooled lists");
+        var retained = dst.Wrapped;
+        copy(new PooledLists(), dst);
+        check(dst.Direct.Count == 0 && dst.Wrapped == retained && retained.Items.Count == 0,
+            "Absent cull lists clear stale results and retain independent pooled storage");
     }
 
     static void CheckCullHandleLifetime(Action<bool, string> check)
@@ -2376,19 +2401,22 @@ static class SrpHarmonyReuseHooksChecks
                     check(manager.RenderShadowsCalls == before + 1, "Reordered HDRP requests render independently");
                 });
 
-                void RejectPunctual(int frame, string reason) =>
+                void RejectRequests(int frame, string reason) =>
                     ShadowPair(host, frame, leftCam, rightCam, lightHash, RenderLeft,
                         () => check(!hdrpSuppressor.IsSuppressed && !host.HasActiveShadowHandoff, reason));
 
                 manager.m_ShadowRequestCount = 5;
-                RejectPunctual(91, "HDRP rejects four directional cascades plus a punctual shadow");
+                RejectRequests(91, "HDRP rejects four directional cascades plus a punctual shadow");
                 manager.m_ShadowRequestCount = 4;
                 var savedType = manager.m_ShadowRequests[3].shadowMapType;
                 manager.m_ShadowRequests[3].shadowMapType = FakeHDShadowMapType.PunctualAtlas;
-                RejectPunctual(92, "HDRP rejects a non-directional shadow even with equal request and cascade counts");
+                RejectRequests(92, "HDRP rejects a non-directional shadow even with equal request and cascade counts");
                 manager.m_ShadowRequests[3].shadowMapType = savedType;
+                manager.m_ShadowRequests[3].lightIndex = 1;
+                RejectRequests(93, "HDRP rejects sequential cascades split between lights");
+                manager.m_ShadowRequests[3].lightIndex = 0;
 
-                ShadowPair(host, 93, leftCam, rightCam, lightHash, RenderLeft, () =>
+                ShadowPair(host, 94, leftCam, rightCam, lightHash, RenderLeft, () =>
                 {
                     check(hdrpSuppressor.IsSuppressed, "HDRP armed before light identity changes");
                     int before = manager.RenderShadowsCalls;
@@ -2402,7 +2430,7 @@ static class SrpHarmonyReuseHooksChecks
                 });
 
                 // Expected fingerprinted light mismatch on Eye 0 MUST fail closed (refuse capture when renderer selects another light)!
-                using (var pair = BeginPair(host, 94, leftCam))
+                using (var pair = BeginPair(host, 95, leftCam))
                 {
                     var expectedMat = new float[16];
                     expectedMat[0] = expectedMat[5] = expectedMat[10] = expectedMat[15] = 1f;
@@ -2414,9 +2442,9 @@ static class SrpHarmonyReuseHooksChecks
                     try
                     {
                         PopulateHdrpUnionSpheres(host, hdrp.m_ShadowManager);
-                        hdrpSuppressor.BeginLeftEyeShadowCapture(leftCam, 94, 94, expectedMat, planned, 4, expectedLightInstanceId: 9999);
+                        hdrpSuppressor.BeginLeftEyeShadowCapture(leftCam, 95, 95, expectedMat, planned, 4, expectedLightInstanceId: 9999);
                         hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam);
-                        check(!hdrpSuppressor.EndLeftEyeShadowCapture(94),
+                        check(!hdrpSuppressor.EndLeftEyeShadowCapture(95),
                             "HDRP Eye 0 refuses capture when actual selected VisibleLight.m_InstanceId differs from fingerprinted light");
                     }
                     finally

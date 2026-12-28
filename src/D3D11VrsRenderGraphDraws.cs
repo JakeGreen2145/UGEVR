@@ -819,12 +819,7 @@ namespace Ugevr
             if (!hasIndex || (!hasContext && !hasFrame && !hasType))
                 throw new NotSupportedException("Unsupported RendererList field layout: " + t.FullName);
 
-            var dm = new DynamicMethod(
-                "UgevrReadRendererListKey",
-                typeof(RendererListKey),
-                new[] { t.MakeByRefType() },
-                typeof(D3D11VrsRenderGraphDraws).Module,
-                true);
+            var dm = SrpReflection.NewMethod(typeof(KeyReader<TRendererList>), "UgevrReadRendererListKey");
             var il = dm.GetILGenerator();
             var local = il.DeclareLocal(typeof(RendererListKey));
             il.Emit(OpCodes.Ldloca_S, local);
@@ -869,12 +864,7 @@ namespace Ugevr
                 fFilter == null || fFilter.FieldType != typeof(FilteringSettings))
                 return false;
 
-            var dm = new DynamicMethod(
-                "UgevrIsOpaqueParams",
-                typeof(bool),
-                new[] { t.MakeByRefType(), typeof(ShaderTagId[]) },
-                typeof(D3D11VrsRenderGraphDraws).Module,
-                true);
+            var dm = SrpReflection.NewMethod(typeof(ParamsOpaqueChecker<TParams>), "UgevrIsOpaqueParams");
             var il = dm.GetILGenerator();
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldflda, fDraw);
@@ -917,12 +907,7 @@ namespace Ugevr
             var mCam = t.GetMethod("get_camera", AnyInstance);
             var fCam = mCam == null ? t.GetField("camera", AnyInstance) ?? t.GetField("<camera>k__BackingField", AnyInstance) : null;
 
-            var dm = new DynamicMethod(
-                "UgevrIsOpaqueDesc",
-                typeof(bool),
-                new[] { t.MakeByRefType(), typeof(ShaderTagId[]), typeof(Camera) },
-                typeof(D3D11VrsRenderGraphDraws).Module,
-                true);
+            var dm = SrpReflection.NewMethod(typeof(DescOpaqueChecker<TDesc>), "UgevrIsOpaqueDesc");
             var il = dm.GetILGenerator();
 
             il.Emit(OpCodes.Ldarg_0);
@@ -1005,12 +990,7 @@ namespace Ugevr
             }
             if (wrapped == null) return false;
 
-            var dm = new DynamicMethod(
-                "UgevrUnwrapRasterCommandBuffer",
-                typeof(CommandBuffer),
-                new[] { typeof(TRaster) },
-                typeof(D3D11VrsRenderGraphDraws).Module,
-                true);
+            var dm = SrpReflection.NewMethod(typeof(RasterUnwrapper<TRaster>), "UgevrUnwrapRasterCommandBuffer");
             var il = dm.GetILGenerator();
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, wrapped);

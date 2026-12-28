@@ -17,8 +17,7 @@ namespace Ugevr
 
         internal SrpSettingsReader(Type type, ResolvedMember outer, ResolvedMember group = default)
         {
-            method = new DynamicMethod("Read_" + typeof(T).Name + "_" + type.Name, typeof(bool),
-                new[] { typeof(object), typeof(T).MakeByRefType() }, typeof(SrpGuardBindings).Module, true);
+            method = SrpReflection.NewMethod(typeof(Read), "Read_" + typeof(T).Name + "_" + type.Name);
             il = method.GetILGenerator();
             missing = il.DefineLabel();
             asset = il.DeclareLocal(type);

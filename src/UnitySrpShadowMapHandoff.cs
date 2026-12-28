@@ -267,15 +267,8 @@ namespace Ugevr
             if (!TryBindVisibleLightsAccess(visType, out visAccess))
                 return null;
 
-            try
+            return SrpReflection.TryCompile<RefIntReader<TLightData>>("Ugevr_ReadMainLightId_" + lightDataType.Name, il =>
             {
-                var dm = new DynamicMethod(
-                    "Ugevr_ReadMainLightId_" + lightDataType.Name,
-                    typeof(int),
-                    new[] { lightDataType.MakeByRefType() },
-                    typeof(SrpVisibleLightIdentity).Module,
-                    true);
-                var il = dm.GetILGenerator();
                 var returnZero = il.DefineLabel();
                 var locIdx = il.DeclareLocal(typeof(int));
                 var locVis = il.DeclareLocal(visType);
@@ -304,14 +297,7 @@ namespace Ugevr
 
                 il.MarkLabel(returnZero);
                 il.Emit(OpCodes.Ldc_I4_0);
-                il.Emit(OpCodes.Ret);
-
-                return (RefIntReader<TLightData>)dm.CreateDelegate(typeof(RefIntReader<TLightData>));
-            }
-            catch
-            {
-                return null;
-            }
+            });
         }
 
         public static RefIndexedIntReader<TCullingResults> CompileCullingResultsLightIdReader<TCullingResults>()
@@ -329,15 +315,8 @@ namespace Ugevr
             if (!TryBindVisibleLightsAccess(visType, out visAccess))
                 return null;
 
-            try
+            return SrpReflection.TryCompile<RefIndexedIntReader<TCullingResults>>("Ugevr_ReadCullLightId_" + cullType.Name, il =>
             {
-                var dm = new DynamicMethod(
-                    "Ugevr_ReadCullLightId_" + cullType.Name,
-                    typeof(int),
-                    new[] { cullType.MakeByRefType(), typeof(int) },
-                    typeof(SrpVisibleLightIdentity).Module,
-                    true);
-                var il = dm.GetILGenerator();
                 var returnZero = il.DefineLabel();
                 var locVis = il.DeclareLocal(visType);
                 var locElem = il.DeclareLocal(visAccess.ElementType);
@@ -363,14 +342,7 @@ namespace Ugevr
 
                 il.MarkLabel(returnZero);
                 il.Emit(OpCodes.Ldc_I4_0);
-                il.Emit(OpCodes.Ret);
-
-                return (RefIndexedIntReader<TCullingResults>)dm.CreateDelegate(typeof(RefIndexedIntReader<TCullingResults>));
-            }
-            catch
-            {
-                return null;
-            }
+            });
         }
 
         struct VisibleLightsAccess
@@ -946,8 +918,7 @@ namespace Ugevr
 
         static Func<T, TValue> ReadFields<T, TValue>(string[] fields)
         {
-            var method = new DynamicMethod("Read" + typeof(TValue).Name, typeof(TValue), new[] { typeof(T) },
-                typeof(UnityShaderShadowGlobalBridge), true);
+            var method = SrpReflection.NewMethod(typeof(Func<T, TValue>), "Read" + typeof(TValue).Name);
             var il = method.GetILGenerator();
             var parameters = new Type[fields.Length];
             for (int i = 0; i < fields.Length; ++i)
@@ -963,8 +934,7 @@ namespace Ugevr
 
         static Func<TValue, T> WriteFields<TValue, T>(string[] fields)
         {
-            var method = new DynamicMethod("Write" + typeof(TValue).Name, typeof(T), new[] { typeof(TValue) },
-                typeof(UnityShaderShadowGlobalBridge), true);
+            var method = SrpReflection.NewMethod(typeof(Func<TValue, T>), "Write" + typeof(TValue).Name);
             var il = method.GetILGenerator();
             var result = il.DeclareLocal(typeof(T));
             foreach (string name in fields)

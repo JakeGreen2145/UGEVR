@@ -60,8 +60,7 @@ namespace Ugevr
             {
                 int taaValue=Convert.ToInt32(taaMode);
                 int noneValue=Convert.ToInt32(noneMode);
-                var method=new DynamicMethod("UgevrHdrpCheckCameraData",typeof(int),new[]{typeof(object)},
-                    typeof(HighDefinitionCameraPass).Module,true);
+                var method = SrpReflection.NewMethod(typeof(Func<object,int>), "UgevrHdrpCheckCameraData");
                 var il=method.GetILGenerator();
                 var typed=il.DeclareLocal(additional);
                 var mode=il.DeclareLocal(typeof(int));
@@ -104,11 +103,8 @@ namespace Ugevr
         {
             if(persistent.IsStatic || persistent.FieldType!=typeof(bool)) return null;
             for(int i=0;i<extra.Length;i++) if(extra[i].IsStatic) return null;
-            try
+            return SrpReflection.TryCompile<Action<object,object>>("UgevrHdrpCopyExtraFields", il =>
             {
-                var method=new DynamicMethod("UgevrHdrpCopyExtraFields",typeof(void),new[]{typeof(object),typeof(object)},
-                    typeof(HighDefinitionCameraPass).Module,true);
-                var il=method.GetILGenerator();
                 var src=il.DeclareLocal(additional);
                 var dst=il.DeclareLocal(additional);
                 il.Emit(OpCodes.Ldarg_0);
@@ -127,10 +123,7 @@ namespace Ugevr
                 il.Emit(OpCodes.Ldloc,dst);
                 il.Emit(OpCodes.Ldc_I4_1);
                 il.Emit(OpCodes.Stfld,persistent);
-                il.Emit(OpCodes.Ret);
-                return (Action<object,object>)method.CreateDelegate(typeof(Action<object,object>));
-            }
-            catch { return null; }
+            });
         }
 
         FieldInfo Field(string name)
@@ -162,7 +155,7 @@ namespace Ugevr
             readonly Func<object,int,object> previous,current;
             readonly FieldInfo jitter,reset;
             readonly Func<object,Vector4> readJitter;
-            readonly Action<object> setReset;
+            readonly Action<object,bool> setReset;
             readonly int slot;
             readonly int[] lastFrame=new int[2];
             readonly object[] written=new object[2],read=new object[2];
@@ -183,43 +176,8 @@ namespace Ugevr
                 lookup=SrpReflection.BindStaticArgIntFunc<Camera>(lookupMethod);
                 previous=SrpReflection.BindInstanceIntFunc(type,previousMethod);
                 current=SrpReflection.BindInstanceIntFunc(type,currentMethod);
-                readJitter=TryBindReadJitter(type,jitter);
-                setReset=TryBindSetReset(type,reset);
-            }
-
-            static Func<object,Vector4> TryBindReadJitter(Type hdType,FieldInfo jitter)
-            {
-                if(jitter.IsStatic || jitter.FieldType!=typeof(Vector4)) return null;
-                try
-                {
-                    var method=new DynamicMethod("UgevrHdrpReadJitter",typeof(Vector4),new[]{typeof(object)},
-                        typeof(HighDefinitionCameraPass).Module,true);
-                    var il=method.GetILGenerator();
-                    il.Emit(OpCodes.Ldarg_0);
-                    il.Emit(OpCodes.Castclass,hdType);
-                    il.Emit(OpCodes.Ldfld,jitter);
-                    il.Emit(OpCodes.Ret);
-                    return (Func<object,Vector4>)method.CreateDelegate(typeof(Func<object,Vector4>));
-                }
-                catch { return null; }
-            }
-
-            static Action<object> TryBindSetReset(Type hdType,FieldInfo reset)
-            {
-                if(reset==null || reset.IsStatic || reset.FieldType!=typeof(bool)) return null;
-                try
-                {
-                    var method=new DynamicMethod("UgevrHdrpSetReset",typeof(void),new[]{typeof(object)},
-                        typeof(HighDefinitionCameraPass).Module,true);
-                    var il=method.GetILGenerator();
-                    il.Emit(OpCodes.Ldarg_0);
-                    il.Emit(OpCodes.Castclass,hdType);
-                    il.Emit(OpCodes.Ldc_I4_1);
-                    il.Emit(OpCodes.Stfld,reset);
-                    il.Emit(OpCodes.Ret);
-                    return (Action<object>)method.CreateDelegate(typeof(Action<object>));
-                }
-                catch { return null; }
+                readJitter=SrpReflection.TryBindFieldGetter<Vector4>(jitter);
+                setReset=SrpReflection.TryBindFieldSetter<bool>(reset);
             }
 
             object LookupCamera(Camera camera)
@@ -254,7 +212,7 @@ namespace Ugevr
                 if(Gap(eye))
                 {
                     var hd=LookupCamera(camera);
-                    if(setReset!=null) setReset(hd);
+                    if(setReset!=null) setReset(hd,true);
                     else reset.SetValue(hd,BoxedTrue);
                 }
             }
