@@ -1,8 +1,63 @@
 using System;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Ugevr
 {
+    // Owned OpenXR targets are linear RGBA8. A borrowed preview may use
+    // other formats and is validated by its caller instead.
+    internal static class OpenXREyeTarget
+    {
+        internal static RenderTexture Create(int width, int height, out IntPtr pointer, bool resolve4x = false)
+        {
+            if (width <= 0 || height <= 0 || width > SystemInfo.maxTextureSize || height > SystemInfo.maxTextureSize)
+                throw new InvalidOperationException("Unsupported runtime eye extent.");
+            var target = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+            try
+            {
+                target.hideFlags = HideFlags.HideAndDontSave;
+                target.useMipMap = false;
+                target.antiAliasing = resolve4x ? 4 : 1;
+#if UGEVR_V5_MONO
+                target.bindTextureMS = resolve4x;
+#endif
+                if (!target.Create() || !Matches(target, width, height, resolve4x))
+                    throw new InvalidOperationException("Invalid linear RGBA8 eye texture.");
+                pointer = target.GetNativeTexturePtr();
+                if (pointer == IntPtr.Zero) throw new InvalidOperationException("Missing OpenXR texture pointer.");
+                return target;
+            }
+            catch { Retire(target); throw; }
+        }
+
+        internal static bool Matches(RenderTexture target, int width, int height, bool resolve4x)
+        {
+            if (!target || !target.IsCreated() || target.width != width || target.height != height ||
+                target.depth <= 0 || target.sRGB || target.format != RenderTextureFormat.ARGB32 ||
+                target.dimension != TextureDimension.Tex2D || target.useMipMap ||
+                target.antiAliasing != (resolve4x ? 4 : 1)) return false;
+#if UGEVR_V5_MONO
+            // The native resource may be typeless. Check the actual Unity color view.
+            return target.bindTextureMS == resolve4x &&
+                target.graphicsFormat == UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm;
+#else
+            return !resolve4x;
+#endif
+        }
+
+        internal static bool Current(RenderTexture target, IntPtr pointer, int width, int height, bool resolve4x)
+        {
+            return pointer != IntPtr.Zero && Matches(target, width, height, resolve4x) && target.GetNativeTexturePtr() == pointer;
+        }
+
+        internal static void Retire(RenderTexture target)
+        {
+            if (!target) return;
+            if (target.IsCreated()) target.Release();
+            UnityEngine.Object.Destroy(target);
+        }
+    }
+
     // D3D11 and D3D12 render the same predicted views. The transport owns
     // admission, depth and resource retirement. This camera owns neither target.
     internal abstract class OpenXRPredictedCamera
