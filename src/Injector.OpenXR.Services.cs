@@ -196,7 +196,7 @@ public partial class Injector
             routing,
             hasActionRoute,
             candidateSource,
-            liveXr,
+            customTransport: null,
             hapticsRouter,
             sixDofProvider,
             Logger.LogInfo, Logger.LogWarning);

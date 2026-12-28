@@ -91,7 +91,8 @@ static class NativeInputWeaponMountWiringChecks
             return q;
         };
         assert(!NativeInputHapticsWiring.TryShutdownHost(ref vrHost, "component_disabled", warn) &&
-            vrHost != null && vrHost.WeaponMountRestorePending,
+            vrHost != null && !vrHost.Active && vrHost.WeaponMountRestorePending &&
+            lastWarn.Contains("weaponMountRestorePending=True"),
             "TryShutdownHost retains OpenVR host while weapon mount restore is pending");
         vrTarget.LocalRotationSetter = null;
         assert(NativeInputHapticsWiring.TryShutdownHost(ref vrHost, "game_lifecycle_end", warn) &&

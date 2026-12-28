@@ -5,8 +5,44 @@ using static NativeInputFixtures;
 
 static class NativeInputRuntimeHostChecks
 {
+    static void CheckProfileSwitch(Action<bool, string> assert, NativeInputHapticsRouter feedback)
+    {
+        var transport = new RecordingTransport();
+        var config = NativeInputRoutingConfig.Resolve("gamepad", null);
+        NativeInputRuntimeHost Start() => NativeInputRuntimeHost.TryStart(config, new FakeControllerSource(),
+            transport, null, null, feedback);
+        const NativeInputSixDofFlags menu = NativeInputSixDofFlags.UiPointerActive;
+        feedback?.SetSixDofPreset(NativeInputSixDofPreset.RightHandWeapon);
+        using (var host = Start())
+        {
+            assert(host.Tick(.01f, true, menu) && host.ApplyProfileSwitch(NativeInputRoutingProfile.HybridAll) &&
+                transport.SixDofFlags == (uint)(menu | (feedback?.EffectiveSixDofFlags ?? 0)),
+                "Profile changes preserve menu and hand ownership together");
+            assert(host.ApplyProfileSwitch(NativeInputRoutingProfile.Disabled) && !host.Active &&
+                transport.Profile == 0 && transport.SixDofFlags == 0,
+                "Disabling routing releases ownership even without a feedback device");
+            using (var replacement = Start())
+            {
+                host.Shutdown("late_retry");
+                assert(transport.Profile == (uint)replacement.Profile && transport.ResetCalls == 1,
+                    "Late teardown of a disabled host cannot reset its replacement");
+            }
+        }
+
+        using (var host = Start())
+        {
+            transport.RejectOwnership = true;
+            assert(!host.ApplyProfileSwitch(NativeInputRoutingProfile.HybridAll) && host.Faulted &&
+                !host.Active && transport.Profile == 0 && transport.SixDofFlags == 0,
+                "A rejected ownership update cannot leave a partially switched native profile active");
+        }
+    }
+
     public static void Run(Action<bool, string> assert)
     {
+        CheckProfileSwitch(assert, new NativeInputHapticsRouter(true, null));
+        CheckProfileSwitch(assert, null);
+
         // 1. Routing config resolution defaults to Disabled and honors env override.
         assert(NativeInputRoutingConfig.ParseProfile(null) == NativeInputRoutingProfile.Disabled, "Null routing parses to Disabled");
         assert(NativeInputRoutingConfig.ParseProfile("") == NativeInputRoutingProfile.Disabled, "Empty routing parses to Disabled");

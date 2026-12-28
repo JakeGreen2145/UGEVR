@@ -43,18 +43,7 @@ namespace Ugevr
             string reason,
             Action<string> logWarning)
         {
-            if (host == null) return true;
-            NativeInputRuntimeHost priorHost = host;
-            bool shutdownComplete = NativeInputHapticsWiring.TryShutdownHost(ref host, reason, logWarning);
-            if (priorHost.PointerRayEnabled)
-            {
-                NativeInputPointerRayState candidate = priorHost.LastPointerRayState;
-                if (candidate.JustReleased || !terminalPointerState.JustReleased)
-                {
-                    terminalPointerState = candidate;
-                }
-            }
-            return shutdownComplete;
+            return NativeInputRuntimeHost.TryRelease(ref host, ref terminalPointerState, reason, logWarning);
         }
 
         public static NativeInputPointerRayState ReadPointerRayState(

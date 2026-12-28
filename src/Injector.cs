@@ -496,15 +496,8 @@ public partial class Injector : BaseUnityPlugin
             openVrSixDofAdapter.Clear();
             openVrSixDofAdapter = null;
         }
-        if (nativeInputHost != null)
-        {
-            NativeInputPointerRayWiring.TryShutdownHostPreservingPointerRelease(
-                ref nativeInputHost,
-                ref terminalPointerRayState,
-                reason,
-                Logger.LogWarning);
-        }
-        if (nativeInputHost == null || !nativeInputHost.Active)
+        NativeInputRuntimeHost.TryRelease(ref nativeInputHost, ref terminalPointerRayState, reason, Logger.LogWarning);
+        if (!HasActiveInput)
         {
             NativeInputControllerProfileWiring.Reset(ref controllerProfileState, ref controllerProfileCatalog);
         }

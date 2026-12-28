@@ -134,34 +134,23 @@ namespace Ugevr
             effectiveSixDofFlags = ResolveFlags(currentPreset, uiPointerActive);
         }
 
-        // Switches routing profile and synchronizes 6DOF ownership flags on the bridge.
-        // Switching to Disabled updates native routing & 6DOF ownership even if Stop() throws.
+        internal void ClearOwnership()
+        {
+            currentPreset = NativeInputSixDofPreset.None;
+            uiPointerActive = false;
+            effectiveSixDofFlags = NativeInputSixDofFlags.None;
+        }
+
         public bool ApplyProfileSwitch(NativeInputCoordinatorBridge bridge, NativeInputRoutingProfile profile)
         {
-            if (profile == NativeInputRoutingProfile.Disabled)
-            {
-                currentPreset = NativeInputSixDofPreset.None;
-                uiPointerActive = false;
-                effectiveSixDofFlags = NativeInputSixDofFlags.None;
-                bool disabledOk = bridge != null && bridge.Available &&
-                    bridge.SetRoutingProfile(NativeInputRoutingProfile.Disabled) &&
-                    bridge.SetSixDofOwnership(NativeInputSixDofFlags.None);
-                Stop();
-                return disabledOk;
-            }
-
-            if (bridge == null || !bridge.Available) return false;
-            if (!bridge.SetRoutingProfile(profile))
-            {
-                Stop();
-                return false;
-            }
-            if (!bridge.SetSixDofOwnership(effectiveSixDofFlags))
-            {
-                Stop();
-                return false;
-            }
-            return true;
+            bool disable = profile == NativeInputRoutingProfile.Disabled;
+            bool ok = bridge != null && bridge.TrySetProfile(profile,
+                disable ? NativeInputSixDofFlags.None : effectiveSixDofFlags);
+            if (!ok) bridge?.Reset();
+            // Release native ownership before stopping a potentially throwing sink.
+            if (disable) ClearOwnership();
+            if (disable || !ok) Stop();
+            return ok;
         }
 
         // Zero-allocation steady-state haptics poll and dispatch.

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using Ugevr;
 using static NativeInputFixtures;
 
@@ -12,20 +13,20 @@ static class NativeInputOpenXrSourceChecks
         var infos = new List<string>();
         var warns = new List<string>();
 
-        // 1. Disabled routing host is a strict no-op (0 native calls, 0 logs).
-        var disabledConfig = NativeInputRoutingConfig.Resolve("disabled", null);
-        var disabledHost = new NativeInputRuntimeHost(
-            disabledConfig,
-            new NativeInputCoordinatorBridge(false, transport),
-            xrSource,
-            infos.Add,
-            warns.Add);
-        assert(!disabledHost.Start(), "Disabled OpenXR input host Start returns false");
-        assert(!disabledHost.Tick(0.011f, true, NativeInputSixDofFlags.None), "Disabled OpenXR input host Tick is no-op");
-        disabledHost.Shutdown("openxr_stop");
-        assert(transport.SetProfileCalls == 0 && transport.UpdateCalls == 0 &&
-               transport.BeginFrameCalls == 0 && transport.ResetCalls == 0,
-            "Disabled OpenXR input host performs zero native calls");
+        // Observe real P/Invoke selection without loading either player DLL.
+        bool probing = true, requested = false;
+        NativeLibrary.SetDllImportResolver(typeof(NativeInputCoordinatorBridge).Assembly, (library, _, _) =>
+        {
+            if (!probing) return IntPtr.Zero;
+            if (library != "UGEVR.OpenXR.dll") throw new InvalidOperationException("Unexpected OpenXR input host " + library);
+            requested = true;
+            throw new DllNotFoundException(library);
+        });
+        NativeInputRuntimeHost Start(string profile) => OpenXrNativeInputControllerSource.TryStartHost(
+            NativeInputRoutingConfig.Resolve(profile, null), true, xrSource, null, null, null);
+        assert(Start("disabled") == null && !requested, "Disabled routing skips native input");
+        assert(Start("gamepad") == null && requested, "Missing OpenXR host cannot fall back to OpenVR");
+        probing = false;
 
         // 2. Enabled host forwards OpenXR action snapshots, sanitizes non-finite/out-of-range axes, and releases on Clear().
         var activeConfig = NativeInputRoutingConfig.Resolve("gamepad", null);
