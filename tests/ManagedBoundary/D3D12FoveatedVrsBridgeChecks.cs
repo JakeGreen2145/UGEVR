@@ -36,6 +36,7 @@ static class D3D12FoveatedVrsBridgeChecks
             if (ThrowMissingDll) throw new DllNotFoundException("missing");
             if (config.StructSize != 40u) return D3D12FoveatedVrsBridge.StatusStructSizeMismatch;
             if (config.AbiVersion != D3D12FoveatedVrsBridge.AbiVersion) return D3D12FoveatedVrsBridge.StatusUnsupportedVersion;
+            if (InFlight != 0) return D3D12FoveatedVrsBridge.StatusInFlightWork;
             Active = config.Preset != 0u;
             return D3D12FoveatedVrsBridge.StatusOk;
         }
@@ -367,6 +368,25 @@ static class D3D12FoveatedVrsBridgeChecks
             warnings[warnings.Count - 1].Contains("reason=bridge_unavailable"),
             "Missing DLL fails closed with bridge_unavailable diagnostic");
         fake.ThrowMissingDll = false;
+
+        var pending = new FakeVrsTransport { Active = true, InFlight = 1,
+            ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusInFlightWork };
+        var owner = D3D12FoveatedVrsRuntimeHost.TryStart(true, validPrereqs, pending, null,
+            _ => throw new InvalidOperationException("logger offline"));
+        assert(owner != null && owner.Draining && !owner.Active && !owner.Tick() &&
+            D3D12FoveatedVrsRuntimeHost.TryStart(true, validPrereqs, pending, null, null) == null,
+            "Only the owner of work pending at initialization can retry shutdown");
+        pending.OnShutdownHook = () =>
+        {
+            pending.OnShutdownHook = null;
+            assert(owner.Draining && !owner.TryShutdown("nested"), "Shutdown callbacks cannot enter native cleanup twice");
+        };
+        assert(!owner.TryShutdown("pending") && pending.ShutdownCalls == 1 &&
+            owner.LastStatus == D3D12FoveatedVrsBridge.StatusInFlightWork,
+            "Polling busy diagnostics preserves the failed shutdown status");
+        pending.ShutdownReturnStatus = 0;
+        assert(owner.TryNotifyCompletedFence(10, out var pendingResources) && pendingResources == 0 &&
+            owner.TryShutdown("retired") && owner.Stopped, "The startup owner can retire work and release the gate");
 
         // 3. Active host: 0 B steady-state PrepareEye/BindEye/TryNotifyCompletedFence/Tick.
         var host = D3D12FoveatedVrsRuntimeHost.TryStart(true, validPrereqs, fake, logInfo, logWarning);

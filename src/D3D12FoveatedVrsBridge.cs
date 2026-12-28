@@ -107,11 +107,9 @@ namespace Ugevr
 
         private readonly ID3D12FoveatedVrsAbiTransport transport;
         private readonly bool useDirectPInvoke;
-        private readonly bool enabled;
-        private bool unavailable;
+        NativeBridgeState state;
         private bool draining;
         private bool ownsNativeState;
-        private int lastStatus;
 
         public D3D12FoveatedVrsBridge(FoveatedRenderingPreset configured)
             : this(FoveatedRenderingConfig.Resolve(configured, true) != FoveatedRenderingPreset.Off, null)
@@ -125,12 +123,9 @@ namespace Ugevr
 
         public D3D12FoveatedVrsBridge(bool optInEnabled, ID3D12FoveatedVrsAbiTransport customTransport)
         {
-            enabled = optInEnabled;
+            state = new NativeBridgeState(optInEnabled, StatusBridgeUnavailable);
             useDirectPInvoke = customTransport == null || ReferenceEquals(customTransport, PInvokeTransport.Instance);
             transport = customTransport ?? PInvokeTransport.Instance;
-            unavailable = false;
-            draining = false;
-            lastStatus = StatusOk;
         }
 
         public static bool IsEnvOptInEnabled()
@@ -138,11 +133,11 @@ namespace Ugevr
             return RuntimeSettings.OptIn(OptInEnvironmentKey);
         }
 
-        public bool Enabled { get { return enabled; } }
-        public bool Available { get { return enabled && !unavailable; } }
+        public bool Enabled => state.Enabled;
+        public bool Available => state.Available;
         public bool Draining { get { return draining; } }
         public bool OwnsNativeState { get { return ownsNativeState; } }
-        public int LastStatus { get { return lastStatus; } }
+        public int LastStatus => state.LastStatus;
 
         public bool TryGetAbiVersion(out uint version)
         {
@@ -151,10 +146,9 @@ namespace Ugevr
             try
             {
                 version = transport.GetAbiVersion();
-                lastStatus = version == AbiVersion ? StatusOk : StatusUnsupportedVersion;
-                return version == AbiVersion;
+                return state.Record(version == AbiVersion ? StatusOk : StatusUnsupportedVersion);
             }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
         }
 
         public bool Initialize(IntPtr d3d12Device, ref D3D12VrsInitConfig config)
@@ -166,8 +160,7 @@ namespace Ugevr
                 if (!Available || draining) return false;
                 if (NativeStateGate.ActiveOwner != null && !ReferenceEquals(NativeStateGate.ActiveOwner, this))
                 {
-                    lastStatus = StatusInFlightWork;
-                    return false;
+                    return state.Record(StatusInFlightWork);
                 }
 
                 bool previouslyOwned = ReferenceEquals(NativeStateGate.ActiveOwner, this);
@@ -185,13 +178,12 @@ namespace Ugevr
                 config.AbiVersion = AbiVersion;
                 try
                 {
-                    lastStatus = transport.Initialize(d3d12Device, ref config);
-                    if (lastStatus == StatusOk)
+                    if (state.Record(transport.Initialize(d3d12Device, ref config)))
                     {
                         if (config.Preset == 0u) ReleaseOwnershipLocked();
                         return true;
                     }
-                    if (lastStatus == StatusInFlightWork)
+                    if (LastStatus == StatusInFlightWork)
                     {
                         draining = true;
                         return false;
@@ -199,8 +191,16 @@ namespace Ugevr
                     if (!previouslyOwned) ReleaseOwnershipLocked();
                     return false;
                 }
-                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); if (!previouslyOwned) ReleaseOwnershipLocked(); return false; }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { state.MarkUnavailable(); if (!previouslyOwned) ReleaseOwnershipLocked(); return false; }
             }
+        }
+
+        // Keep the gate locked through the native call. Cleanup may retire
+        // pending work during drain, but only the current owner can submit it.
+        bool CanCallLocked(bool cleanup = false)
+        {
+            if (!Available || (!cleanup && draining)) return false;
+            return ReferenceEquals(NativeStateGate.ActiveOwner, this) || state.Record(StatusNotActive);
         }
 
         // Zero-allocation steady-state eye SRI preparation.
@@ -212,29 +212,22 @@ namespace Ugevr
                 input.UploadCompletionFenceValue == 0UL ||
                 input.UploadCompletionFenceValue == DeviceRemovedFenceValue)
             {
-                lastStatus = StatusInvalidArgument;
-                return false;
+                return state.Record(StatusInvalidArgument);
             }
 
             lock (NativeStateGate.SyncRoot)
             {
-                if (!Available || draining) return false;
-                if (!ReferenceEquals(NativeStateGate.ActiveOwner, this))
-                {
-                    lastStatus = StatusNotActive;
-                    return false;
-                }
+                if (!CanCallLocked()) return false;
 
                 input.StructSize = PrepareEyeSize;
                 if (input.AbiVersion != 2) input.AbiVersion = AbiVersion;
                 try
                 {
-                    lastStatus = useDirectPInvoke
+                    return state.Record(useDirectPInvoke
                         ? PInvokeTransport.UgevrVrs_PrepareEye(d3d12CmdList, ref input)
-                        : transport.PrepareEye(d3d12CmdList, ref input);
-                    return lastStatus == StatusOk;
+                        : transport.PrepareEye(d3d12CmdList, ref input));
                 }
-                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
             }
         }
 
@@ -246,27 +239,20 @@ namespace Ugevr
                 eyeIndex >= 2u ||
                 drawCompletionFenceValue == DeviceRemovedFenceValue)
             {
-                lastStatus = StatusInvalidArgument;
-                return false;
+                return state.Record(StatusInvalidArgument);
             }
 
             lock (NativeStateGate.SyncRoot)
             {
-                if (!Available || draining) return false;
-                if (!ReferenceEquals(NativeStateGate.ActiveOwner, this))
-                {
-                    lastStatus = StatusNotActive;
-                    return false;
-                }
+                if (!CanCallLocked()) return false;
 
                 try
                 {
-                    lastStatus = useDirectPInvoke
+                    return state.Record(useDirectPInvoke
                         ? PInvokeTransport.UgevrVrs_BindEye(d3d12CmdList5, eyeIndex, passKind, drawCompletionFenceValue)
-                        : transport.BindEye(d3d12CmdList5, eyeIndex, passKind, drawCompletionFenceValue);
-                    return lastStatus == StatusOk;
+                        : transport.BindEye(d3d12CmdList5, eyeIndex, passKind, drawCompletionFenceValue));
                 }
-                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
             }
         }
 
@@ -279,73 +265,35 @@ namespace Ugevr
             if (!Available) return false;
             if (completedFenceValue == DeviceRemovedFenceValue)
             {
-                lastStatus = StatusInvalidArgument;
-                return false;
+                return state.Record(StatusInvalidArgument);
             }
 
             lock (NativeStateGate.SyncRoot)
             {
-                if (!Available) return false;
-                if (!ReferenceEquals(NativeStateGate.ActiveOwner, this))
-                {
-                    lastStatus = StatusNotActive;
-                    return false;
-                }
+                if (!CanCallLocked(cleanup: true)) return false;
 
                 try
                 {
-                    lastStatus = useDirectPInvoke
+                    return state.Record(useDirectPInvoke
                         ? PInvokeTransport.UgevrVrs_NotifyCompletedFence(completedFenceValue, out remainingInFlight)
-                        : transport.NotifyCompletedFence(completedFenceValue, out remainingInFlight);
-                    return lastStatus == StatusOk;
+                        : transport.NotifyCompletedFence(completedFenceValue, out remainingInFlight));
                 }
-                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
             }
         }
 
-        public bool DiscardPendingEyeUpload(uint eyeIndex)
+        public bool DiscardPendingEyeUpload(uint eyeIndex) => ClearEye(eyeIndex, true);
+        public bool InvalidateEye(uint eyeIndex) => ClearEye(eyeIndex, false);
+
+        bool ClearEye(uint eyeIndex, bool discard)
         {
             if (!Available) return false;
-            if (eyeIndex >= 2u) { lastStatus = StatusInvalidArgument; return false; }
-
+            if (eyeIndex >= 2u) return state.Record(StatusInvalidArgument);
             lock (NativeStateGate.SyncRoot)
             {
-                if (!Available) return false;
-                if (!ReferenceEquals(NativeStateGate.ActiveOwner, this))
-                {
-                    lastStatus = StatusNotActive;
-                    return false;
-                }
-
-                try
-                {
-                    lastStatus = transport.DiscardPendingEyeUpload(eyeIndex);
-                    return lastStatus == StatusOk;
-                }
-                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
-            }
-        }
-
-        public bool InvalidateEye(uint eyeIndex)
-        {
-            if (!Available) return false;
-            if (eyeIndex >= 2u) { lastStatus = StatusInvalidArgument; return false; }
-
-            lock (NativeStateGate.SyncRoot)
-            {
-                if (!Available) return false;
-                if (!ReferenceEquals(NativeStateGate.ActiveOwner, this))
-                {
-                    lastStatus = StatusNotActive;
-                    return false;
-                }
-
-                try
-                {
-                    lastStatus = transport.InvalidateEye(eyeIndex);
-                    return lastStatus == StatusOk;
-                }
-                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+                if (!CanCallLocked(cleanup: true)) return false;
+                try { return state.Record(discard ? transport.DiscardPendingEyeUpload(eyeIndex) : transport.InvalidateEye(eyeIndex)); }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
             }
         }
 
@@ -360,12 +308,11 @@ namespace Ugevr
             if (!Available) return false;
             try
             {
-                lastStatus = useDirectPInvoke
+                return state.Record(useDirectPInvoke
                     ? PInvokeTransport.UgevrVrs_ReadDiagnostics(ref diagnostics)
-                    : transport.ReadDiagnostics(ref diagnostics);
-                return lastStatus == StatusOk;
+                    : transport.ReadDiagnostics(ref diagnostics));
             }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
         }
 
         // Retryable shutdown: serializes ownership verification through the native call so
@@ -375,47 +322,29 @@ namespace Ugevr
         // ownership + Draining == true on InFlightWork or any unproven failure.
         public bool TryShutdown(ulong completedFenceValue)
         {
-            if (!enabled) return true;
+            if (!Enabled) return true;
 
             lock (NativeStateGate.SyncRoot)
             {
                 if (!ReferenceEquals(NativeStateGate.ActiveOwner, this))
                 {
-                    lastStatus = StatusNotActive;
-                    return false;
+                    return state.Record(StatusNotActive);
                 }
-                if (completedFenceValue == DeviceRemovedFenceValue)
-                {
-                    lastStatus = StatusInvalidArgument;
-                    draining = true;
-                    return false;
-                }
-
+                draining = true;
+                if (completedFenceValue == DeviceRemovedFenceValue) return state.Record(StatusInvalidArgument);
                 try
                 {
                     int status = transport.Shutdown(completedFenceValue);
-                    if (!unavailable || status != StatusOk) lastStatus = status;
-                    if (status == StatusOk)
+                    if (!state.Record(status))
                     {
-                        draining = false;
-                        ReleaseOwnershipLocked();
-                        return true;
+                        if (!TryReadDiagnostics(out var confirm)) return false;
+                        if (confirm.Active != 0 || confirm.InFlightResources != 0) return state.Record(status);
                     }
-
-                    D3D12VrsDiagnostics confirm;
-                    if (TryReadDiagnostics(out confirm) &&
-                        confirm.Active == 0u &&
-                        confirm.InFlightResources == 0UL)
-                    {
-                        draining = false;
-                        ReleaseOwnershipLocked();
-                        return true;
-                    }
-
-                    draining = true;
-                    return false;
+                    draining = false;
+                    ReleaseOwnershipLocked();
+                    return true;
                 }
-                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); draining = true; return false; }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
             }
         }
 
@@ -426,12 +355,6 @@ namespace Ugevr
             {
                 NativeStateGate.ActiveOwner = null;
             }
-        }
-
-        private void MarkUnavailable()
-        {
-            unavailable = true;
-            lastStatus = StatusBridgeUnavailable;
         }
 
         private sealed class PInvokeTransport : ID3D12FoveatedVrsAbiTransport

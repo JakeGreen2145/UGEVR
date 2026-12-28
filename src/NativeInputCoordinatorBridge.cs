@@ -132,9 +132,7 @@ namespace Ugevr
         private static readonly uint DiagnosticsSize = (uint)Marshal.SizeOf(typeof(NativeInputDiagnostics));
 
         private readonly INativeInputAbiTransport transport;
-        private readonly bool enabled;
-        private bool unavailable;
-        private int lastStatus;
+        NativeBridgeState state;
 
         public NativeInputCoordinatorBridge()
             : this(IsEnvOptInEnabled(), PInvokeTransport.Instance)
@@ -143,25 +141,21 @@ namespace Ugevr
 
         public NativeInputCoordinatorBridge(bool optInEnabled, INativeInputAbiTransport customTransport)
         {
-            enabled = optInEnabled;
+            state = new NativeBridgeState(optInEnabled, -5);
             transport = customTransport ?? PInvokeTransport.Instance;
         }
 
         public static bool IsEnvOptInEnabled() => RuntimeSettings.OptIn(OptInEnvironmentKey);
 
-        public bool Enabled { get { return enabled; } }
-        public bool Available { get { return enabled && !unavailable; } }
-        public int LastStatus { get { return lastStatus; } }
+        public bool Enabled => state.Enabled;
+        public bool Available => state.Available;
+        public int LastStatus => state.LastStatus;
 
         public bool SetRoutingProfile(NativeInputRoutingProfile profile)
         {
             if (!Available) return false;
-            try
-            {
-                lastStatus = transport.SetRoutingProfile(AbiVersion, (uint)profile);
-                return lastStatus == 0;
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            try { return state.Record(transport.SetRoutingProfile(AbiVersion, (uint)profile)); }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
         }
 
         internal bool TrySetProfile(NativeInputRoutingProfile profile, NativeInputSixDofFlags ownership)
@@ -179,12 +173,8 @@ namespace Ugevr
                 Flags = (uint)flags,
                 Reserved = 0u,
             };
-            try
-            {
-                lastStatus = transport.SetSixDofOwnership(ref payload);
-                return lastStatus == 0;
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            try { return state.Record(transport.SetSixDofOwnership(ref payload)); }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
         }
 
         public bool UpdateVrControllers(ref NativeInputControllerPair pair, float deltaSeconds)
@@ -192,23 +182,15 @@ namespace Ugevr
             if (!Available) return false;
             pair.StructSize = ControllerPairSize;
             pair.AbiVersion = AbiVersion;
-            try
-            {
-                lastStatus = transport.UpdateVrControllers(ref pair, deltaSeconds);
-                return lastStatus == 0;
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            try { return state.Record(transport.UpdateVrControllers(ref pair, deltaSeconds)); }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
         }
 
         public bool BeginUnityFrame(float deltaSeconds)
         {
             if (!Available) return false;
-            try
-            {
-                lastStatus = transport.BeginUnityFrame(AbiVersion, deltaSeconds);
-                return lastStatus == 0;
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            try { return state.Record(transport.BeginUnityFrame(AbiVersion, deltaSeconds)); }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
         }
 
         public bool TryReadDiagnostics(out NativeInputDiagnostics diagnostics)
@@ -219,29 +201,19 @@ namespace Ugevr
                 AbiVersion = AbiVersion,
             };
             if (!Available) return false;
-            try
-            {
-                lastStatus = transport.ReadDiagnostics(ref diagnostics);
-                return lastStatus == 0;
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            try { return state.Record(transport.ReadDiagnostics(ref diagnostics)); }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
         }
 
         public void Reset()
         {
-            if (!enabled) return;
+            if (!Enabled) return;
             try
             {
                 transport.Reset();
-                if (!unavailable) lastStatus = 0;
+                state.Record(0);
             }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); }
-        }
-
-        private void MarkUnavailable()
-        {
-            unavailable = true;
-            lastStatus = -5;
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { state.MarkUnavailable(); }
         }
 
         // Scripted and live OpenXR actions share the coordinator in the OpenXR host.

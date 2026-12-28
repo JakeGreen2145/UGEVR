@@ -158,25 +158,25 @@ namespace Ugevr
 
             if (srpHost == null || !srpHost.Active)
             {
-                SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=srp_host_inactive");
+                GpuFeatureLifetime.SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=srp_host_inactive");
                 return null;
             }
 
             if (srpHost.QualityPresetController == null || !srpHost.QualityPresetController.Enabled)
             {
-                SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=srp_quality_preset_disabled");
+                GpuFeatureLifetime.SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=srp_quality_preset_disabled");
                 return null;
             }
 
             if (srpHost.FoveationPolicyAdapter == null || !srpHost.FoveationPolicyAdapter.Enabled)
             {
-                SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=srp_foveation_policy_disabled");
+                GpuFeatureLifetime.SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=srp_foveation_policy_disabled");
                 return null;
             }
 
             if (vrsHost == null || !vrsHost.IsAvailable)
             {
-                SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=vrs_host_inactive");
+                GpuFeatureLifetime.SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=vrs_host_inactive");
                 return null;
             }
 
@@ -185,7 +185,7 @@ namespace Ugevr
                 vrsHost);
             if (bridge == null)
             {
-                SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=bridge_unavailable");
+                GpuFeatureLifetime.SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=bridge_unavailable");
                 return null;
             }
 
@@ -201,7 +201,7 @@ namespace Ugevr
                 getTimestampTicks ?? DefaultTimestampProvider,
                 1000.0 / resolvedFreq);
             var bridgeDiag = bridge.ReadDiagnostics();
-            SafeLog(logInfo,
+            GpuFeatureLifetime.SafeLog(logInfo,
                 "SRP_DYNAMIC_VRS_ENABLED route=" + resolvedRoute +
                 " applyMode=" + bridgeDiag.ApplyMode +
                 " initialTier=" + srpHost.LastFoveationTier);
@@ -294,7 +294,7 @@ namespace Ugevr
                 if (!loggedSrpUnavailable)
                 {
                     loggedSrpUnavailable = true;
-                    SafeLog(logWarning, "SRP_DYNAMIC_VRS_SUSPENDED route=" + route + " reason=srp_host_inactive");
+                    GpuFeatureLifetime.SafeLog(logWarning, "SRP_DYNAMIC_VRS_SUSPENDED route=" + route + " reason=srp_host_inactive");
                 }
                 return false;
             }
@@ -325,7 +325,7 @@ namespace Ugevr
                 !loggedVrsUnavailable)
             {
                 loggedVrsUnavailable = true;
-                SafeLog(logWarning, "SRP_DYNAMIC_VRS_SUSPENDED route=" + route + " reason=vrs_host_inactive");
+                GpuFeatureLifetime.SafeLog(logWarning, "SRP_DYNAMIC_VRS_SUSPENDED route=" + route + " reason=vrs_host_inactive");
             }
             return false;
         }
@@ -396,20 +396,7 @@ namespace Ugevr
 
             if (logInfo != null)
             {
-                SafeLog(logInfo, ReadDiagnostics().FormatDiagnostic());
-            }
-        }
-
-        static void SafeLog(Action<string> logger, string message)
-        {
-            if (logger == null || string.IsNullOrEmpty(message))
-                return;
-            try
-            {
-                logger(message);
-            }
-            catch
-            {
+                GpuFeatureLifetime.SafeLog(logInfo, ReadDiagnostics().FormatDiagnostic());
             }
         }
     }

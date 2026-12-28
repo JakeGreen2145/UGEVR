@@ -16,7 +16,7 @@ public partial class Injector
 
     void ProbeV5Vrs()
     {
-        if (FoveatedRenderingConfig.Resolve(foveatedRendering, true) == FoveatedRenderingPreset.Off) return;
+        if (v5.VrsProbe != null || FoveatedRenderingConfig.Resolve(foveatedRendering, true) == FoveatedRenderingPreset.Off) return;
         IntPtr device = IntPtr.Zero;
         try
         {
@@ -26,7 +26,12 @@ public partial class Injector
             if (host == null) return;
             // Unity 2019's IUnityGraphicsD3D12v5 exposes ExecuteCommandList for
             // copies. Shading state on a separate list cannot affect scene draws.
-            host.TryShutdown("scene_command_list_unavailable");
+            v5.VrsProbe = host;
+            if (!v5.CloseVrsProbe())
+            {
+                Logger.LogWarning("D3D12_VRS_DRAIN_INCOMPLETE reason=scene_command_list_unavailable");
+                return;
+            }
             Logger.LogWarning("D3D12_VRS_DISABLED reason=unity_v5_scene_command_list_unavailable tier2=1");
         }
         catch (Exception error) { Logger.LogWarning("D3D12_VRS_DISABLED reason=" + error.Message); }
@@ -123,11 +128,22 @@ public partial class Injector
             return true;
         }
 
+        internal D3D12FoveatedVrsRuntimeHost VrsProbe;
+
+        internal bool CloseVrsProbe()
+        {
+            if (VrsProbe == null) return true;
+            if (!VrsProbe.TryShutdown("scene_command_list_unavailable")) return false;
+            VrsProbe = null;
+            return true;
+        }
+
         internal bool Close()
         {
             if (Closed) return true;
             if (selection != null) { selection.Dispose(); selection = null; }
             if (Started && !(eyes == null ? Transport.Stop() : eyes.Stop())) return false;
+            if (!CloseVrsProbe()) return false;
             reservation.Release();
             Closed = true;
             return true;
