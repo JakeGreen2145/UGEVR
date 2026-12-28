@@ -26,7 +26,7 @@ public partial class Injector
             var args = Environment.GetCommandLineArgs();
             eyeFarClip = EyeFarClipLimit.Parse(args);
             singleViewScript = SingleViewScript.Parse(args);
-            StartRuntime(args, RuntimePacing.Requested(args));
+            StartRuntime(args);
         }
         catch (Exception error) { Logger.LogError(error); }
     }

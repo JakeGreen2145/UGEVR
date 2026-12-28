@@ -61,17 +61,10 @@ public partial class Injector
     int localMenus;
     internal ulong LocalMenuGeneration { get; private set; }
     internal int? LocalMenuReleasedFrame { get; private set; }
-    partial void SelectPairedActions(string loader)
+    partial void SelectPairedActions(string loader, string[] args)
     {
         if (loader != null) BindMotionSettings();
-        const string flag = "-ugevrPairedActions";
-        var args = Environment.GetCommandLineArgs();
-        foreach (var arg in args) {
-            if (!arg.StartsWith(flag, StringComparison.OrdinalIgnoreCase)) continue;
-            if (pairedActions || arg != flag || loader == null)
-                throw new InvalidOperationException("Expected one scripted paired action flag with the explicit OpenXR loader");
-            pairedActions = true;
-        }
+        pairedActions = launch.PairedActions;
         actionSelection = OpenXRActionSelection.Parse(args, pairedActions, () => {
             var entry = Config.Bind("Input", "OpenXRBindingGameId", "",
                 "Independent game ID for explicit paired action bindings. Changing it requires a player restart.");

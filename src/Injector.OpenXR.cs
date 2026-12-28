@@ -7,15 +7,17 @@ using Host = Ugevr.OpenXRD3D11Host;
 public partial class Injector
 {
     OpenXRBuiltInOwner openXR;
-    bool openXRRequested, pumpingXR, stopXR, drainingXR, restartedXR;
+    SessionRoute launch;
+    bool openXRRequested { get { return launch != null && launch.Name != SessionRoute.OpenVr; } }
+    bool pumpingXR, stopXR, drainingXR, restartedXR;
     ulong confirmedOpenXrGeneration, confirmedOpenXrFrame;
     static OpenXRBuiltInOwner retainedXR;
     partial void SelectFrameRuntime(string loader, string directory);
-    partial void BindOpenXrPipeline(string[] args, ref IOpenXRSrpEyes pipeline, ref float near, ref float far);
+    partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref float near, ref float far);
     partial void ValidateOpenXrHooks();
     partial void RecordFrameSubmission();
     partial void PublishFrameStatus(bool activePair, string error, bool closing);
-    partial void SelectPairedActions(string loader);
+    partial void SelectPairedActions(string loader, string[] args);
     partial void StartPairedActions();
     partial void CheckLocalActionOwner();
     partial void DeliverPairedActions(OpenXRD3D11Scheduler.Pass pass);
@@ -23,18 +25,16 @@ public partial class Injector
 
     // Resolve the route once. Invalid explicit OpenXR options must never
     // fall through to OpenVR, even before a native owner can be created.
-    void StartRuntime(string[] args, bool requestPacing)
+    void StartRuntime(string[] args)
     {
         if (callbacks.ThreadId != 0) return;
-        openXRRequested = true;
-#if !UGEVR_V5_MONO
-        string loader;
         try
         {
-            loader = OpenXRStartup.Loader(args);
-            SelectFrameRuntime(loader, launchDirectory);
-            SelectPairedActions(loader);
-            openXRRequested = loader != null;
+            launch = new SessionRoute(args);
+#if !UGEVR_V5_MONO
+            SelectFrameRuntime(launch.PathToLoader, launchDirectory);
+            SelectPairedActions(launch.PathToLoader, args);
+#endif
         }
         catch (Exception error)
         {
@@ -43,7 +43,6 @@ public partial class Injector
             PublishFrameStatus(false, null, true);
             return;
         }
-#endif
         Action<bool> retire = openXRRequested ? new Action<bool>(RetireOpenXR) : RetireOpenVr;
         if (!callbacks.BeginSession(openXRRequested, retire))
         {
@@ -53,10 +52,10 @@ public partial class Injector
         try
         {
 #if UGEVR_V5_MONO
-            StartV5Mono(args);
+            StartV5Mono();
 #else
-            if (openXRRequested) StartOpenXR(loader, args, requestPacing);
-            else StartOpenVr(args, requestPacing);
+            if (openXRRequested) StartOpenXR();
+            else StartOpenVr();
 #endif
         }
         catch (Exception error)
@@ -67,16 +66,17 @@ public partial class Injector
         finally { callbacks.LeaveWork(); }
     }
 
-    void StartOpenXR(string loader, string[] args, bool requestPacing)
+    void StartOpenXR()
     {
+        string loader = launch.PathToLoader;
         RequireStandalone(loader, Path.Combine(Path.GetDirectoryName(Application.dataPath), "UGEVR.OpenXR.dll"));
         ExistingXr.RequireInactive();
         BindPoseHost();
         IOpenXRSrpEyes pipeline = null;
         float near = 0, far = 0;
-        BindOpenXrPipeline(args, ref pipeline, ref near, ref far);
-        BindStandalonePresentation(requestPacing);
-        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline)
+        BindOpenXrPipeline(ref pipeline, ref near, ref far);
+        BindStandalonePresentation(launch.RequestPacing);
+        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, launch.Depth)
         {
             CoordinatorHost = srpCoordinator, NearLimitMeters = near, FarLimitMeters = far
         };

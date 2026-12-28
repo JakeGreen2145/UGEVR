@@ -142,11 +142,9 @@ public partial class Injector
             QualitySettings.activeColorSpace == ColorSpace.Linear);
     }
 
-    void StartV5Mono(string[] args)
+    void StartV5Mono()
     {
-        bool resolve4x;
-        int scaleMilli;
-        var path = V5MonoOptions.Loader(args, out resolve4x, out scaleMilli);
+        var path = launch.PathToLoader;
         if (path == null) { StopOpenXR(); return; }
         var plugin = Path.Combine(Application.dataPath, "Plugins/x86_64/UgevrV5Transport.dll");
         if (retainedV5 != null || !OwnsOpenXR() || !String.IsNullOrEmpty(launchDirectory))
@@ -156,11 +154,11 @@ public partial class Injector
         RequireStandalone(path, plugin);
         RequireV5Ownership();
         BindStandalonePresentation(false);
-        v5 = retainedV5 = new V5Lease(path, resolve4x, scaleMilli, srpCoordinator);
+        v5 = retainedV5 = new V5Lease(path, launch.Resolve4x, launch.ScaleMilli, srpCoordinator);
         v5.Start(desktopSuppression);
         InitializeV5NativeInputHost();
         if (desktopSuppression != null) StartCoroutine(RestoreV5DesktopAtEndOfFrame());
-        Logger.LogInfo(resolve4x ? "UGEVR_V5_MONO starting 4x MSAA" : "UGEVR_V5_MONO starting");
+        Logger.LogInfo(launch.Resolve4x ? "UGEVR_V5_MONO starting 4x MSAA" : "UGEVR_V5_MONO starting");
     }
 
     // Restore before game Update scripts run. Update and PumpV5Mono also

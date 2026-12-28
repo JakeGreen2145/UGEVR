@@ -5,29 +5,12 @@ namespace Ugevr
     // Unity main thread only. The compositor still owns pose timing.
     internal sealed class RuntimePacing
     {
-        const string Option = "-ugevrRuntimePacing";
         readonly Func<int> cap, sync;
         readonly Action<int> setCap, setSync;
         readonly Action<bool> onOwnershipChanged;
         int savedCap, savedSync;
         bool active, ownsCap, ownsSync, yielded;
         internal bool Active { get { return active; } }
-
-        internal static bool Requested(string[] args)
-        {
-            bool requested=false, unsupportedXR=false;
-            for(int i=1; i<args.Length; ++i)
-            {
-                if(args[i].StartsWith("-ugevrOpenXR",StringComparison.OrdinalIgnoreCase) &&
-                   !String.Equals(args[i],"-ugevrOpenXR",StringComparison.OrdinalIgnoreCase)) unsupportedXR=true;
-                if(!args[i].StartsWith(Option,StringComparison.OrdinalIgnoreCase)) continue;
-                if(requested || !String.Equals(args[i],Option,StringComparison.OrdinalIgnoreCase))
-                    throw new ArgumentException("Use "+Option+" once without a value.");
-                requested=true;
-            }
-            if(requested && unsupportedXR) throw new NotSupportedException(Option+" requires OpenVR or OpenXR D3D11.");
-            return requested;
-        }
 
         internal static bool Enabled(bool requested,bool steadyStatePose,bool automatic)
         {

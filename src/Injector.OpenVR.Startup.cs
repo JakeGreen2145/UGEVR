@@ -11,7 +11,7 @@ public partial class Injector
 {
     // OpenVR only. Bind in launch order: presets can override runtime values,
     // but must never write those overrides back into the game's configuration.
-    void StartOpenVr(string[] args, bool requestPacing)
+    void StartOpenVr()
     {
         Logger.LogInfo("BOOT Unity=" + Application.unityVersion + " game=" + Application.productName +
             " graphics=" + SystemInfo.graphicsDeviceType);
@@ -26,9 +26,9 @@ public partial class Injector
         InitializeCaptureServices(processId, compatibility);
         BindKeyboard();
         BindGameCompatibility(compatibility?.Preset);
-        BindOpenVrPresentation(requestPacing);
+        BindOpenVrPresentation(launch.RequestPacing);
         BindCameraPasses();
-        BindEyeOverrides(hasPreset, EyeHdrOverride.Requested(args));
+        BindEyeOverrides(hasPreset, launch.DisableEyeHdr);
         BindPortalMode();
         Publish(true);
         if (!callbacks.Running) return;

@@ -49,7 +49,11 @@ namespace Ugevr
         }
 
         internal OpenXRD3D11Scheduler(string trustedLoader, Texture deviceTexture, int dxgiFormat,
-            bool allowSrgbFallback = false)
+            bool allowSrgbFallback = false
+#if UGEVR_OPENXR_DEPTH
+            , DepthSettings? depth = null
+#endif
+            )
         {
             // Resolve both entry points before reserving the module's only host slot.
             record = (RecordEvent)Bind(typeof(CommandBuffer), "IssuePluginEventAndData", false,
@@ -68,7 +72,11 @@ namespace Ugevr
                 if (activeSpace == ColorSpace.Linear || activeSpace == ColorSpace.Gamma) scene = activeSpace;
             }
             host = new Host(trustedLoader, bootstrap.GetNativeTexturePtr(), dxgiFormat,
-                scene == ColorSpace.Linear, scene == ColorSpace.Gamma);
+                scene == ColorSpace.Linear, scene == ColorSpace.Gamma
+#if UGEVR_OPENXR_DEPTH
+                , depth
+#endif
+                );
         }
 
         internal bool Read(out Host.Status status)

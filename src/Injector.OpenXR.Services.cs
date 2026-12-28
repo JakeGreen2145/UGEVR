@@ -53,7 +53,7 @@ public partial class Injector
         }
     }
 
-    partial void BindOpenXrPipeline(string[] args, ref IOpenXRSrpEyes pipeline, ref float near, ref float far)
+    partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref float near, ref float far)
     {
         string report;
         near = EyeClipLimit.Select(null, false, Config.Bind("Rendering", "EyeNearClipLimitMeters", 0f,

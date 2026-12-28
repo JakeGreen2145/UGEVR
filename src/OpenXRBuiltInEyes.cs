@@ -24,6 +24,7 @@ namespace Ugevr
         readonly Thread thread = Thread.CurrentThread;
         readonly Func<bool> exclusive;
         readonly string loader;
+        readonly DepthSettings? depth;
         readonly EngineCallbacks.OpenXRReservation reservation;
         readonly Scheduler scheduler;
         readonly Scheduler.RecordEyes recordOwnerEyes;
@@ -60,11 +61,11 @@ namespace Ugevr
         internal D3D11VrsCamera VrsCamera { get; set; }
 
         internal OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
-            double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline = null)
-            : this(trustedLoader, ownsExclusiveRoute, unitsPerMeter, retainGameTilt, pipeline, null) {}
+            double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline = null, DepthSettings? depth = null)
+            : this(trustedLoader, ownsExclusiveRoute, unitsPerMeter, retainGameTilt, pipeline, depth, null) {}
 
         OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
-            double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline, EngineCallbacks.OpenXRReservation inherited)
+            double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline, DepthSettings? depth, EngineCallbacks.OpenXRReservation inherited)
         {
             if (!OpenXRStartup.ValidPath(trustedLoader))
                 throw new ArgumentException("Supply a trusted absolute local openxr_loader.dll path.");
@@ -76,6 +77,7 @@ namespace Ugevr
             scale = unitsPerMeter;
             retainTilt = retainGameTilt;
             loader = trustedLoader;
+            this.depth = depth;
             reservation = inherited ?? new EngineCallbacks.OpenXRReservation();
             try
             {
@@ -84,7 +86,11 @@ namespace Ugevr
                 Allocate(ref bootstrap, 1, 1);
                 // The owner controls both non-sRGB ARGB32 views. The scheduler
                 // freezes the active scene encoding before allowing sRGB fallback.
-                scheduler = new Scheduler(trustedLoader, bootstrap, 28, allowSrgbFallback: true);
+                scheduler = new Scheduler(trustedLoader, bootstrap, 28,
+#if UGEVR_OPENXR_DEPTH
+                    depth: depth,
+#endif
+                    allowSrgbFallback: true);
             }
             catch
             {
@@ -302,7 +308,7 @@ namespace Ugevr
                 Host.Status final;
                 if (!Read(out final)) throw new InvalidOperationException("Missing final host status.");
                 verify(final);
-                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, srp, reservation)
+                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, srp, depth, reservation)
                 {
                     HiddenArea = HiddenArea,
                     NearLimitMeters = NearLimitMeters,

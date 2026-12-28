@@ -6,24 +6,9 @@ namespace Ugevr
     // One owner per startup. A game callback taking control ends the opt-in.
     internal sealed class EyeHdrOverride
     {
-        const string Option = "-ugevrDisableEyeHDR";
+        const string Option = SessionRoute.DisableHdr;
         int leaseId;
         bool active, refused;
-
-        internal static bool Requested(string[] args)
-        {
-            bool requested = false, openXR = false;
-            for (int i = 1; i < args.Length; ++i)
-            {
-                if (args[i].StartsWith("-ugevrOpenXR", StringComparison.OrdinalIgnoreCase)) openXR = true;
-                if (!args[i].StartsWith(Option, StringComparison.OrdinalIgnoreCase)) continue;
-                if (requested || !String.Equals(args[i], Option, StringComparison.OrdinalIgnoreCase))
-                    throw new ArgumentException("Use " + Option + " once without a value.");
-                requested = true;
-            }
-            if (requested && openXR) throw new NotSupportedException(Option + " is unavailable with OpenXR.");
-            return requested;
-        }
 
         internal EyeHdrOverride(bool preset, bool stack, bool pipelineAdapter, bool temporalAdapter)
         {

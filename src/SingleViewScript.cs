@@ -46,11 +46,9 @@ namespace Ugevr
         internal static SingleViewScript Parse(string[] args)
         {
             SingleViewScript request = null;
-            bool openXR = false;
             for (int i = 1; i < args.Length; ++i)
             {
                 string arg = args[i];
-                if (arg.StartsWith("-ugevrOpenXR", StringComparison.OrdinalIgnoreCase)) openXR = true;
                 if (!arg.StartsWith(Option, StringComparison.OrdinalIgnoreCase)) continue;
                 string[] parts = arg.Substring(Option.Length).Split('@');
                 if (parts.Length != 2 || parts[0].Length < 2 || parts[0][0] != '=')
@@ -63,7 +61,6 @@ namespace Ugevr
                     throw new ArgumentException("Select at most two distinct single-view scripts.");
                 else request.second = pin;
             }
-            if (openXR && request != null) throw new NotSupportedException(Option + " requires OpenVR.");
             return request;
         }
 
