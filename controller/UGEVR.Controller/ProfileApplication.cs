@@ -76,6 +76,7 @@ internal static partial class Program
     {
         var map = new Dictionary<string, SettingFieldMeta>(TrackingFieldMetas.Length + 5, StringComparer.Ordinal);
         foreach (var meta in TrackingFieldMetas) map[meta.Field] = meta;
+        map["runtime_preference"] = new SettingFieldMeta("runtime_preference", RuntimeSelection.Setting);
         map["render_scale"] = new SettingFieldMeta("render_scale", "Rendering.RenderScale");
         map["eye_near_clip_limit_meters"] = new SettingFieldMeta("eye_near_clip_limit_meters", "Rendering.EyeNearClipLimitMeters");
         map["pose_completion_wait_ms"] = new SettingFieldMeta("pose_completion_wait_ms", "Rendering.PoseCompletionWaitMs");
@@ -96,6 +97,7 @@ internal static partial class Program
             settings[meta.Field] = baseline.Length > 0 && value.Source == "built_in"
                 ? new(baseline, session["requested_game_preset"]) : value;
         }
+        settings["runtime_preference"] = profile.Values[RuntimeSelection.Setting];
         var scale = profile.Values["Rendering.RenderScale"];
         var source = session["baseline_scale_source"];
         settings["render_scale"] = source == "command_line" ||
@@ -302,6 +304,8 @@ internal static partial class Program
     {
         var directory = DirectoryPath(options);
         var view = View(directory);
+        if (view.GetValueOrDefault("requested_runtime") == "openxr")
+            throw new InvalidOperationException("Standalone OpenXR profile changes require a new launch.");
         var store = new ProfileStore(options.Required("storage-root"), options.Required("game-id"));
         string? overlay = options.Has("session-config") ? options.Required("session-config") : null;
         var binding = ProfileBinding(store, overlay);
@@ -331,6 +335,7 @@ internal static partial class Program
             bool supported = view.TryGetValue("live_" + liveField, out var actual);
             string current = field switch
             {
+                "runtime_preference" => view.GetValueOrDefault(meta.RequestedKey, "auto"),
                 "Tracking_CameraSlot" => Ugevr.CameraOffset.Parse(view["camera_offset"]).Slot,
                 "Tracking_UnitsPerMeter" or "Tracking_RetainGamePitchAndRoll" =>
                     ProfileModel.Validate(meta.ProfileKey, view.GetValueOrDefault(meta.LiveKey, view[field])),

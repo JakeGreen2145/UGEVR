@@ -286,7 +286,7 @@ internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget,
         var flags = pe.PEHeaders.CorHeader.Flags;
         return new(identity, assembly.Version.ToString(), reader.GetGuid(reader.GetModuleDefinition().Mvid).ToString("D"),
             flags.HasFlag(CorFlags.ILOnly), flags.HasFlag(CorFlags.Requires32Bit), flags.HasFlag(CorFlags.Prefers32Bit), references.ToArray(), versions.ToArray(),
-            identity == "UnityEngine.CoreModule" ? EngineAdapterFacts.Methods(reader, budget) : [])
+            identity is "UnityEngine.CoreModule" or "UnityEngine" ? EngineAdapterFacts.Methods(reader, budget) : [])
         {
             Interop = inspectInterop && identity == "UnityEngine.CoreModule" ? InteropInspection.Read(pe, reader, budget) : null
         };
@@ -295,9 +295,15 @@ internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget,
 
 internal sealed partial class PlayerInspection
 {
-    internal EngineAdapterFacts? Adapter { get; private set; }
+    internal EngineAdapterFacts? Adapter
+    {
+        get;
+        private set => field = value != null && injectorPayload == RuntimeSelection.LegacyInjector
+            ? RuntimeSelection.CheckLegacyWrappers(value, artifacts) : value;
+    }
+    string? injectorPayload;
     internal sealed record LaunchPlan(EngineAdapterFacts Adapter, string Loader,
-        (string Path, string? Hash)[] Backend, string[] Modules);
+        (string Path, string? Hash)[] Backend, string[] Modules, string? InjectorPayload);
 
     internal static LaunchPlan CheckLaunch(string path, string executableHash, string? expected,
         string? distribution, string? gameRoot, bool il2cppOptIn = false)
@@ -322,11 +328,11 @@ internal sealed partial class PlayerInspection
             !inspection.artifacts.Any(a => a.Role == "unity_player_module" && a.State != "absent") &&
             (distribution == null || !RequiresPayloadCheck(distribution));
         var backend = BackendInventory(inspection.artifacts);
-        if (helper) return new(adapter, "development_helper", backend, []);
+        if (helper) return new(adapter, "development_helper", backend, [], inspection.injectorPayload);
         if (gameRoot != null && !Path.TrimEndingDirectorySeparator(gameRoot).Equals(inspection.root, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Deploy the loader beside the selected player executable.");
-        var modules = RequirePayload(launch, distribution ?? inspection.root, distribution != null);
-        return new(adapter, launch.IntendedProduct, backend, modules);
+        var modules = RequirePayload(launch, distribution ?? inspection.root, distribution != null, inspection.injectorPayload);
+        return new(adapter, launch.IntendedProduct, backend, modules, inspection.injectorPayload);
     }
 
     // Deployment changes the loader inventory. Compare the original player
@@ -412,7 +418,7 @@ internal sealed partial class PlayerInspection
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InspectionRefusal)
         {discoveryComplete = false;issues.Add(error is InspectionRefusal r ? r.Code : error is UnauthorizedAccessException ? "directory_access_denied" : "directory_io_failure");return [];}
     }
-    public (object Report, int Exit) Run()
+    public (object Report, int Exit) Run(string? runtime = null, bool d3d12 = false)
     {
         ArtifactFacts? selected = null;string[] dataCandidates = [];string? data = null;
         try
@@ -476,6 +482,8 @@ internal sealed partial class PlayerInspection
         bool conflict = loaders.Any(a => a.ManagedIdentity?.StartsWith("BepInEx", StringComparison.Ordinal) == true) && loaders.Any(a => a.ManagedIdentity == "MelonLoader");
         bool mainOk = selected?.State == "observed" && selected.Pe != null;
         bool complete = discoveryComplete && artifacts.All(a => a.State is "observed" or "absent");
+        injectorPayload = RuntimeSelection.MonoInjector(mono && preflight == null && !versionConflict && !architectureConflict && complete,
+            families.Length == 1 ? families[0] : null);
         Adapter = EngineAdapterFacts.Describe(artifacts, selected?.Pe, complete, mono, preflight, architectureConflict, versionConflict, conflict, product.State);
         bool observedLoader = product.State is not ("absent" or AdapterLaunch.Il2CppCandidate) ||
             loaders.Length != 0 || preflight?.UnhollowerFiles.Length > 0 ||
@@ -485,6 +493,7 @@ internal sealed partial class PlayerInspection
             SchemaVersion = 1, Command = "inspect", State = mainOk && discoveryComplete ? "completed" : "refused", InstallationRoot = root,
             RuntimeSupportEstablished = false, TestedCompatibilityEstablished = false, WritesPerformed = false,
             EngineAdapter = Adapter,
+            RuntimeSelection = runtime == null ? null : RuntimeSelection.Select(root, runtime, d3d12, injectorPayload, executable: executable),
             SelectedExecutable = selected, DiscoveryComplete = discoveryComplete, EvidenceComplete = complete,
             Scope = new { DataDirectory = data, AdjacentDataCandidates = dataCandidates, RecursiveSearch = false, MaximumArtifacts = InspectionBudget.MaximumFiles, MaximumDirectoryEntries = InspectionBudget.MaximumDirectoryEntries, MaximumArtifactBytes = InspectionBudget.MaximumFileBytes, MaximumTotalReadBytes = InspectionBudget.MaximumTotalBytes, MaximumOutputBytes = InspectionBudget.MaximumOutput, ElapsedBudgetSeconds = 10, FilesAttempted = budget.Files, BytesCharged = budget.Bytes },
             Unity = new { Interpretation = !discoveryComplete ? "unknown_incomplete_inventory" : engine ? "unity_content_candidate" : "unconfirmed", RuntimeUnityVersion="unobserved", VersionState = versionConflict ? "conflicting_version_evidence" : families.Length == 1 ? "version_family_evidence" : "unknown", VersionFamily = !versionConflict&&families.Length == 1 ? families[0] : null, VersionEvidence = versions },
@@ -514,8 +523,17 @@ internal static class PlayerInspectionCli
     public static int Run(string[] args)
     {
         object report;int exit;string format="yaml";
-        try {var options = new Options(args);options.Allow("game-exe","format");format=options.Has("format")?options.Required("format"):"yaml";if(format is not ("yaml" or "json"))throw new InspectionRefusal("unsupported_output_format");(report, exit) = new PlayerInspection(options.Required("game-exe")).Run();}
-        catch (Exception error) when (error is ArgumentException or InspectionRefusal or IOException or UnauthorizedAccessException)
+        try
+        {
+            var options = new Options(args);
+            options.Allow("game-exe", "format", "runtime", "game-arg");
+            format = options.Has("format") ? options.Required("format") : "yaml";
+            if (format is not ("yaml" or "json")) throw new InspectionRefusal("unsupported_output_format");
+            (report, exit) = new PlayerInspection(options.Required("game-exe")).Run(
+                options.Has("runtime") ? options.Required("runtime") : "auto",
+                RuntimeSelection.RequestsD3D12(options.All("game-arg")));
+        }
+        catch (Exception error) when (error is ArgumentException or InspectionRefusal or IOException or UnauthorizedAccessException or FormatException)
         {report = new { SchemaVersion = 1, Command = "inspect", State = "refused", ReasonCode = error is InspectionRefusal r ? r.Code : "invalid_inspection_arguments_or_path", RuntimeSupportEstablished = false, TestedCompatibilityEstablished = false, WritesPerformed = false };exit = 2;}
         string Encode(object value)
         {
