@@ -12,7 +12,9 @@ Touch and Index action set and forwards sticks, triggers, squeezes and
 primary buttons to the native input coordinator. Both hands must be tracked.
 Loss of focus or a stale prediction releases input. This requires a runtime
 that accepts the action set. An attachment failure stops the session.
-Game consumption, haptics and pose-driven gameplay are unverified on V5.
+The shared input host can apply controller profiles and comfort settings.
+V5 supplies no haptic output or hand pose feed to that host. Game consumption
+of the sampled actions remains unverified.
 
 The normal build does not enable the V5 injector hooks. In this standalone
 build the injector stays idle without the explicit option. BepInEx still

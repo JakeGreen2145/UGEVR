@@ -258,7 +258,7 @@ public partial class Injector : BaseUnityPlugin
     NativeInputPointerRayState terminalPointerRayState;
     NativeInputControllerBindingsProfile controllerProfileCatalog;
     NativeInputControllerProfileState controllerProfileState;
-    OpenVrSixDofPoseAdapter openVrSixDofAdapter;
+    OpenVrNativeInputControllerSource openVrInputSource;
     ulong submittedPairs;
     readonly SpectatorOutput spectator = new SpectatorOutput();
     BepInEx.Configuration.ConfigEntry<SpectatorEye> desktopEye;
@@ -374,11 +374,12 @@ public partial class Injector : BaseUnityPlugin
         var haptics = NativeInputHapticsWiring.TryCreateOpenVrRouter(
             motion.Haptics || inputOptions.Haptics, system, Logger.LogInfo, Logger.LogWarning);
         var poses = NativeInputSixDofWiring.TryCreateOpenVrProvider(
-            motion.Controls || inputOptions.Poses, system, Logger.LogInfo, Logger.LogWarning, out openVrSixDofAdapter);
-        nativeInputHost = NativeInputRuntimeHost.TryStart(routing, new OpenVrNativeInputControllerSource(),
+            motion.Controls || inputOptions.Poses, system, Logger.LogInfo, Logger.LogWarning, out var adapter);
+        openVrInputSource = new OpenVrNativeInputControllerSource(system, this.poses, adapter);
+        nativeInputHost = NativeInputRuntimeHost.TryStart(routing, openVrInputSource,
             null, Logger.LogInfo, Logger.LogWarning, haptics, poses);
         if (nativeInputHost != null) AttachInputControllers("openvr", system);
-        else openVrSixDofAdapter = null;
+        else openVrInputSource = null;
     }
 
     void AttachInputControllers(string route, CVRSystem vrSystem)
@@ -392,10 +393,7 @@ public partial class Injector : BaseUnityPlugin
         ResolveControllerProfile(route, vrSystem);
         if (motion.Turn != "off" || inputOptions.Comfort)
         {
-            var comfort = motion.Turn != "off" ? MotionComfort() :
-                NativeInputControllerProfileWiring.ResolveComfortConfig(
-                    ref controllerProfileState, controllerProfileCatalog, NativeInputTurnMode.Snap);
-            NativeInputComfortWiring.TryAttachComfortController(nativeInputHost, true, route, comfort,
+            NativeInputComfortWiring.TryAttachComfortController(nativeInputHost, true, route, MotionComfort(),
                 Logger.LogInfo, Logger.LogWarning);
         }
         if (motion.Aim != "off" || inputOptions.WeaponMount)
@@ -474,13 +472,7 @@ public partial class Injector : BaseUnityPlugin
         if (nativeInputHost == null || !nativeInputHost.Active) return;
         bool vrActiveAndFocused = !quitting && active && runtimeReady && !draining &&
             !tracking.Recovering && !tracking.Paused && Application.isFocused;
-        if (openVrSixDofAdapter != null && system != null && runtimeReady)
-        {
-            uint leftIndex = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.LeftHand);
-            uint rightIndex = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.RightHand);
-            ulong tsNs = (ulong)(Stopwatch.GetTimestamp() * (1000000000.0 / (double)Stopwatch.Frequency));
-            openVrSixDofAdapter.UpdateFromTrackedPoses(poses, leftIndex, rightIndex, tsNs);
-        }
+        if (motion.Controls && vrActiveAndFocused && openVrInputSource.ResolveRoles()) SuspendMotion();
         NativeInputSixDofFlags sixDof = NativeInputSixDofFlags.None;
         if (panelReader != null)
             sixDof |= NativeInputSixDofFlags.UiPointerActive;
@@ -490,11 +482,7 @@ public partial class Injector : BaseUnityPlugin
     void ShutdownNativeInputHost(string reason)
     {
         ReleaseMotion();
-        if (openVrSixDofAdapter != null)
-        {
-            openVrSixDofAdapter.Clear();
-            openVrSixDofAdapter = null;
-        }
+        openVrInputSource = null;
         NativeInputRuntimeHost.TryRelease(ref nativeInputHost, ref terminalPointerRayState, reason, Logger.LogWarning);
         if (!HasActiveInput)
         {
