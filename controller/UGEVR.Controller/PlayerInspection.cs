@@ -46,11 +46,15 @@ internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget,
     static string? MatchExportMarker(ReadOnlySpan<byte> name) => name.Length switch
     {
         9 => name.SequenceEqual("UnityMain"u8) ? "UnityMain" : null,
-        17 => name.SequenceEqual("il2cpp_domain_get"u8) ? "il2cpp_domain_get" : null,
+        17 => name.SequenceEqual("il2cpp_domain_get"u8) ? "il2cpp_domain_get"
+            : name.SequenceEqual("il2cpp_object_new"u8) ? "il2cpp_object_new" : null,
         18 => name.SequenceEqual("mono_thread_attach"u8) ? "mono_thread_attach" : null,
-        19 => name.SequenceEqual("mono_runtime_invoke"u8) ? "mono_runtime_invoke" : null,
+        19 => name.SequenceEqual("mono_runtime_invoke"u8) ? "mono_runtime_invoke"
+            : name.SequenceEqual("il2cpp_gchandle_new"u8) ? "il2cpp_gchandle_new" : null,
         20 => name.SequenceEqual("mono_get_root_domain"u8) ? "mono_get_root_domain"
-            : name.SequenceEqual("il2cpp_thread_attach"u8) ? "il2cpp_thread_attach" : null,
+            : name.SequenceEqual("il2cpp_thread_attach"u8) ? "il2cpp_thread_attach"
+            : name.SequenceEqual("il2cpp_resolve_icall"u8) ? "il2cpp_resolve_icall"
+            : name.SequenceEqual("il2cpp_gchandle_free"u8) ? "il2cpp_gchandle_free" : null,
         21 => name.SequenceEqual("mono_jit_init_version"u8) ? "mono_jit_init_version"
             : name.SequenceEqual("il2cpp_runtime_invoke"u8) ? "il2cpp_runtime_invoke" : null,
         _ => null
@@ -402,7 +406,7 @@ internal sealed partial class PlayerInspection
                 if (matching.Length == 1) data = matching[0];else if (matching.Length > 1) {discoveryComplete = false;issues.Add("ambiguous_matching_data_directories");}
                 else issues.Add("matching_data_directory_not_observed");
                 Inspect("UnityPlayer.dll", "unity_player_module");
-                Inspect("GameAssembly.dll", "il2cpp_native_candidate");
+                var gameAssembly = Inspect("GameAssembly.dll", "il2cpp_native_candidate");
                 Inspect("BepInEx/interop/UnityEngine.CoreModule.dll", "interop_wrapper_candidate");
                 foreach (string dependency in new[] { "Il2CppInterop.Runtime.dll", "Il2CppInterop.Common.dll",
                     "Il2CppInterop.Generator.dll", "BepInEx.Unity.IL2CPP.dll", "BepInEx.Core.dll", "0Harmony.dll" })
@@ -420,6 +424,16 @@ internal sealed partial class PlayerInspection
                     foreach (string path in Entries(Path.Combine(root, data, "Managed")))
                         if (string.Equals(Path.GetExtension(path), ".dll", StringComparison.OrdinalIgnoreCase)) Inspect(Relative(path), "managed_inventory");
                 }
+                if (gameAssembly.State == "observed")
+                {
+                    foreach (string dll in Il2CppNativeRuntimeFileNames)
+                        Inspect(Il2CppPluginDirectoryPrefix + dll, "il2cpp_native_runtime_candidate");
+                    if (data != null)
+                    {
+                        foreach (string xrPlugin in ShippedXrPluginRelativePaths)
+                            Inspect(data + "/" + xrPlugin, "shipped_xr_plugin_candidate");
+                    }
+                }
             }
         }
         catch (InspectionRefusal error) {discoveryComplete = false;issues.Add(error.Code);}
@@ -432,7 +446,7 @@ internal sealed partial class PlayerInspection
             .SelectMany(a => (a.Pe?.FixedProductVersions ?? []).Select(v => VersionEvidence(a.Path, "pe_fixed_product_version", v)).Concat((a.Pe?.Managed?.VersionAttributes ?? []).Select(v => VersionEvidence(a.Path, "managed_version_attribute", v)))).ToArray();
         var families = versions.Select(v => v.Family).Where(v => v != null).Distinct(StringComparer.Ordinal).ToArray();
         bool versionConflict=families.Length>1 || versions.Where(v=>v.ReleaseTag!=null).Select(v=>v.Family+":"+v.ReleaseTag).Distinct(StringComparer.Ordinal).Count()>1;
-        bool architectureConflict=selected?.Pe!=null && artifacts.Any(a=>a.State=="observed" && a.Pe!=null && a.Pe.Managed==null && (a.Role is "unity_player_module" or "mono_runtime_candidate" or "il2cpp_native_candidate") && a.Pe.MachineCode!=selected.Pe.MachineCode);
+        bool architectureConflict=selected?.Pe!=null && artifacts.Any(a=>a.State=="observed" && a.Pe!=null && a.Pe.Managed==null && (a.Role is "unity_player_module" or "mono_runtime_candidate" or "il2cpp_native_candidate" or "il2cpp_native_runtime_candidate") && a.Pe.MachineCode!=selected.Pe.MachineCode);
         var pipeline = artifacts.Where(a => a.State == "observed" && a.Role == "managed_inventory" && a.Pe?.Managed != null).Select(a => new { Artifact = a.Path, Identity = a.Pe!.Managed!.AssemblyName, a.Pe.Managed.AssemblyVersion, References = a.Pe.Managed.PipelineReferences })
             .Where(a => PlayerFileReader.PipelineName(a.Identity) || a.References.Length != 0).ToArray();
         var loaders = artifacts.Where(a => a.Role == "loader_or_deployment_inventory" && a.State != "absent").Select(a => new { a.Path, a.State, a.Sha256, ManagedIdentity = a.Pe?.Managed?.AssemblyName }).ToArray();

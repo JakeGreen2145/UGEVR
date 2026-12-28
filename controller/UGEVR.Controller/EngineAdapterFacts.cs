@@ -62,10 +62,116 @@ internal sealed record HostedCapabilities(HostedCapability RenderTargets, Hosted
     }
 }
 
+internal sealed record Il2CppNativeRuntimeReadiness(
+    string State,
+    bool DirectIcallExportObserved,
+    string[] RequiredNativeExportsObserved,
+    string[] MissingNativeExports,
+    string[] ShippedXrPlugins,
+    string[] NativeRuntimeDllsObserved,
+    bool StereoRuntimeDllObserved,
+    bool LiveRetailConfirmationRequired,
+    string NextStep)
+{
+    static readonly string[] DirectIcallCoreExports =
+    [
+        "il2cpp_domain_get",
+        "il2cpp_resolve_icall",
+        "il2cpp_object_new",
+        "il2cpp_gchandle_new",
+        "il2cpp_gchandle_free",
+    ];
+
+    internal static Il2CppNativeRuntimeReadiness Describe(
+        bool exportPairObserved,
+        int? metadataHeaderVersion,
+        string[] exports,
+        List<ArtifactFacts> files)
+    {
+        var observedExports = new List<string>(DirectIcallCoreExports.Length);
+        var missingExports = new List<string>(DirectIcallCoreExports.Length);
+        for (int i = 0; i < DirectIcallCoreExports.Length; ++i)
+        {
+            string name = DirectIcallCoreExports[i];
+            if (Array.IndexOf(exports, name) >= 0) observedExports.Add(name);
+            else missingExports.Add(name);
+        }
+        bool directIcall = Array.IndexOf(exports, "il2cpp_resolve_icall") >= 0;
+
+        var shippedXr = new List<string>();
+        var nativeRuntimeDlls = new List<string>();
+        bool stereoDllObserved = false;
+        for (int i = 0; i < files.Count; ++i)
+        {
+            var a = files[i];
+            if (a.State != "observed") continue;
+            if (a.Role == "shipped_xr_plugin_candidate" && a.Pe is { Managed: null, ImageKind: "dll" })
+            {
+                shippedXr.Add(a.Path);
+            }
+            else if (a.Role == "il2cpp_native_runtime_candidate" &&
+                     a.Pe is { Managed: null, ImageKind: "dll", Machine: "x64" })
+            {
+                nativeRuntimeDlls.Add(a.Path);
+                if (a.Path.EndsWith("/" + PlayerInspection.Il2CppStereoRuntimeDllName, StringComparison.OrdinalIgnoreCase))
+                    stereoDllObserved = true;
+            }
+        }
+        shippedXr.Sort(StringComparer.Ordinal);
+        nativeRuntimeDlls.Sort(StringComparer.Ordinal);
+
+        string state, nextStep;
+        if (!exportPairObserved)
+        {
+            state = "missing_exports";
+            nextStep = "Verify x64 GameAssembly.dll with retained il2cpp_domain_get and il2cpp_runtime_invoke exports.";
+        }
+        else if (!metadataHeaderVersion.HasValue)
+        {
+            state = "missing_metadata";
+            nextStep = "Verify matching <game>_Data/il2cpp_data/Metadata/global-metadata.dat for this build.";
+        }
+        else if (missingExports.Count > 0)
+        {
+            state = "missing_direct_icall_exports";
+            nextStep = "Direct-icall IL2CPP runtime requires GameAssembly.dll exports: " +
+                string.Join(", ", missingExports) + ". Production IL2CPP launch remains gated.";
+        }
+        else if (shippedXr.Count > 0)
+        {
+            state = "shipped_xr_conflict";
+            nextStep = "Shipped XR plugin(s) observed (" + string.Join(", ", shippedXr) +
+                "). Verify XR runtime isolation and clean OpenVR detach before live testing; production IL2CPP launch remains gated on live retail confirmation.";
+        }
+        else if (!stereoDllObserved)
+        {
+            state = "missing_native_runtime";
+            nextStep = "Deploy x64 " + PlayerInspection.Il2CppStereoRuntimeDllName +
+                " for isolated live validation; production IL2CPP launch remains gated on live retail confirmation.";
+        }
+        else
+        {
+            state = "unverified_live_retail";
+            nextStep = "Offline direct-icall exports, metadata, and x64 native stereo runtime observed without shipped XR plugin conflicts. Production IL2CPP launch remains gated pending live retail confirmation of startup, stereo output, and clean shutdown.";
+        }
+
+        return new(
+            state,
+            directIcall,
+            observedExports.ToArray(),
+            missingExports.ToArray(),
+            shippedXr.ToArray(),
+            nativeRuntimeDlls.ToArray(),
+            stereoDllObserved,
+            LiveRetailConfirmationRequired: true,
+            nextStep);
+    }
+}
+
 internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataState, int? MetadataHeaderVersion, bool PartialInterop,
     string[] UnhollowerFiles,
     string[] MissingLoaderFiles, string[] UnverifiedLoaderFiles, InteropMethod[] InteropMethods,
-    HostedCapabilities HostedCapabilities)
+    HostedCapabilities HostedCapabilities, Il2CppNativeRuntimeReadiness NativeRuntimeReadiness)
 {
     // Selected binary hashes from the controlled probe's pinned archive. Even a full
     // match here says nothing about config, generated interop or callable methods.
@@ -148,9 +254,14 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
             else if (file?.State != "observed" || file.Sha256 != hash) unverified.Add(path);
         }
         var surface = interop?.Pe?.Managed?.Interop ?? InteropInspection.Unavailable();
-        return new(Array.IndexOf(exports, "il2cpp_domain_get") >= 0 && Array.IndexOf(exports, "il2cpp_runtime_invoke") >= 0,
+        bool exportPairObserved = Array.IndexOf(exports, "il2cpp_domain_get") >= 0 &&
+            Array.IndexOf(exports, "il2cpp_runtime_invoke") >= 0;
+        var nativeReadiness = Il2CppNativeRuntimeReadiness.Describe(
+            exportPairObserved, metadata?.Il2CppMetadataVersion, exports, files);
+        return new(exportPairObserved,
             metadata?.State ?? "not_inspected", metadata?.Il2CppMetadataVersion, partial, unhollower.ToArray(),
-            missing.ToArray(), unverified.ToArray(), surface.Methods, HostedCapabilities.Describe(surface));
+            missing.ToArray(), unverified.ToArray(), surface.Methods, HostedCapabilities.Describe(surface),
+            nativeReadiness);
     }
 }
 

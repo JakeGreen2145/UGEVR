@@ -39,6 +39,27 @@ internal sealed partial class PlayerInspection
     ];
     const string Injector = "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll";
     const string MonoProduct = "BepInEx_win_x64_5.4.23.5";
+    internal const string Il2CppPluginDirectoryPrefix = "BepInEx/plugins/UnityVRInjector/";
+    internal const string Il2CppStereoRuntimeDllName = "UgevrIl2CppStereoRuntime.dll";
+    internal static readonly string[] Il2CppNativeRuntimeFileNames =
+    [
+        Il2CppStereoRuntimeDllName,
+        "UgevrIl2CppCanvasInput.dll",
+        "UgevrIl2CppCameraRig.dll",
+        "UgevrIl2CppSceneDiscovery.dll",
+        "UgevrIl2CppDepthTexture.dll",
+        "UgevrIl2CppAudioListener.dll",
+        "UgevrIl2CppTimePhysics.dll",
+    ];
+    internal static readonly string[] ShippedXrPluginRelativePaths =
+    [
+        "Plugins/x86_64/UnityOpenXR.dll",
+        "Plugins/x86_64/openxr_loader.dll",
+        "Plugins/x86_64/openvr_api.dll",
+        "Plugins/UnityOpenXR.dll",
+        "Plugins/openxr_loader.dll",
+        "Plugins/openvr_api.dll",
+    ];
     LoaderProduct product = new("incomplete", null, [], []);
 
     internal static bool HasStartupFiles(string root)

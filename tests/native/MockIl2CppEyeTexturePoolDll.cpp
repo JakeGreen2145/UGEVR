@@ -60,6 +60,8 @@ uint32_t g_liveGpuResourceCount = 0u;
 uint32_t g_liveNativeObjectCount = 0u;
 uint32_t g_deadIcallCount = 0u;
 uint32_t g_uncreatedNativePtrCalls = 0u;
+uint32_t g_releasedWhileActiveCount = 0u;
+void* g_activeRenderTexture = nullptr;
 uint64_t g_nextGpuId = 1u;
 void* g_lastCreatedGpuPtr = nullptr;
 
@@ -182,9 +184,20 @@ uint8_t Icall_Create(void* self) {
     return 1u;
 }
 
+void* Icall_GetActive() {
+    return g_activeRenderTexture;
+}
+
+void Icall_SetActive(void* target) {
+    g_activeRenderTexture = target;
+}
+
 void Icall_Release(void* self) {
     auto* rt = UnwrapRt(self);
     if (!rt) return;
+    if (g_activeRenderTexture == self) {
+        ++g_releasedWhileActiveCount;
+    }
     ++g_releaseCallCount;
     if (rt->created) {
         rt->created = 0u;
@@ -317,6 +330,8 @@ MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     }
 
     if (matches("UnityEngine.Object::DestroyImmediate")) return reinterpret_cast<void*>(&Icall_DestroyImmediate);
+    if (matches("UnityEngine.RenderTexture::GetActive")) return reinterpret_cast<void*>(&Icall_GetActive);
+    if (matches("UnityEngine.RenderTexture::SetActive")) return reinterpret_cast<void*>(&Icall_SetActive);
 
     // Bridge getters & lifecycle
     if (matches("UnityEngine.RenderTexture::get_width")) return reinterpret_cast<void*>(&Icall_GetWidth);
@@ -346,6 +361,8 @@ MOCK_EXPORT void MockResetPool(uint32_t flags) {
     g_liveNativeObjectCount = 0u;
     g_deadIcallCount = 0u;
     g_uncreatedNativePtrCalls = 0u;
+    g_releasedWhileActiveCount = 0u;
+    g_activeRenderTexture = nullptr;
     g_nextGpuId = 1u;
     g_lastCreatedGpuPtr = nullptr;
     std::memset(g_managedPool, 0, sizeof(g_managedPool));
@@ -389,3 +406,5 @@ MOCK_EXPORT uint32_t MockReleaseCalls() { return g_releaseCallCount; }
 MOCK_EXPORT uint32_t MockDestroyImmediateCalls() { return g_destroyImmediateCount; }
 MOCK_EXPORT uint32_t MockDeadIcallCount() { return g_deadIcallCount; }
 MOCK_EXPORT uint32_t MockUncreatedNativePtrCalls() { return g_uncreatedNativePtrCalls; }
+MOCK_EXPORT void MockSetActiveRenderTexture(void* target) { g_activeRenderTexture = target; }
+MOCK_EXPORT uint32_t MockReleasedWhileActiveCount() { return g_releasedWhileActiveCount; }

@@ -65,13 +65,19 @@ void Il2CppEyeTexturePool::DestroySlot(EyeSlot& slot) noexcept {
             void* currentNativePtr = nullptr;
             if (rtBridge_->ValidateRenderTexture(handle, &currentNativePtr) == Il2CppRuntimeStatus::Ok &&
                 currentNativePtr != nullptr) {
+                void* target =
+                    (diagnostics_.abiMode == Il2CppRenderTextureAbiMode::Marshalled6000)
+                        ? currentNativePtr
+                        : static_cast<void*>(managedObj);
+                // Never Release() or DestroyImmediate() a RenderTexture while it is still
+                // bound as Unity's active render target; clear RenderTexture.active first.
+                if (getActive_ && setActive_ && getActive_() == target) {
+                    setActive_(nullptr);
+                    ++diagnostics_.clearedActiveTargets;
+                }
                 (void)rtBridge_->Release(handle);
                 if (destroyImmediate_) {
-                    void* destroyTarget =
-                        (diagnostics_.abiMode == Il2CppRenderTextureAbiMode::Marshalled6000)
-                            ? currentNativePtr
-                            : static_cast<void*>(managedObj);
-                    destroyImmediate_(destroyTarget, 0u);
+                    destroyImmediate_(target, 0u);
                 }
                 ++diagnostics_.releasedTargets;
             }
@@ -287,6 +293,8 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::Reset() noexcept {
     setDepthBits_ = nullptr;
     setAntiAliasing_ = nullptr;
     setSrgbReadWrite_ = nullptr;
+    getActive_ = nullptr;
+    setActive_ = nullptr;
     destroyImmediate_ = nullptr;
     return Il2CppEyeTexturePoolStatus::Ok;
 }
@@ -355,6 +363,14 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::Initialize(
         setSrgbReadWrite_ = ResolveFirst<SetBoolByteFn>(
             resolver,
             marshalled ? "UnityEngine.RenderTexture::SetSRGBReadWrite_Injected" : "UnityEngine.RenderTexture::SetSRGBReadWrite");
+        getActive_ = ResolveFirst<GetActiveRtFn>(
+            resolver,
+            marshalled ? "UnityEngine.RenderTexture::GetActive_Injected" : "UnityEngine.RenderTexture::GetActive",
+            marshalled ? nullptr : "UnityEngine.RenderTexture::get_active");
+        setActive_ = ResolveFirst<SetActiveRtFn>(
+            resolver,
+            marshalled ? "UnityEngine.RenderTexture::SetActive_Injected" : "UnityEngine.RenderTexture::SetActive",
+            marshalled ? nullptr : "UnityEngine.RenderTexture::set_active");
         destroyImmediate_ = ResolveFirst<DestroyImmediateFn>(
             resolver,
             marshalled ? "UnityEngine.Object::DestroyImmediate_Injected" : "UnityEngine.Object::DestroyImmediate");
@@ -398,6 +414,8 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::Initialize(
         setDepthBits_ = nullptr;
         setAntiAliasing_ = nullptr;
         setSrgbReadWrite_ = nullptr;
+        getActive_ = nullptr;
+        setActive_ = nullptr;
         destroyImmediate_ = nullptr;
         return Il2CppEyeTexturePoolStatus::MissingExport;
     }

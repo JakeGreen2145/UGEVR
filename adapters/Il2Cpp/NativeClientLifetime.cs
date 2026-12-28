@@ -137,6 +137,12 @@ namespace Ugevr.Il2Cpp
                 Interlocked.And(ref state, ~Closed);
                 return IntPtr.Zero;
             }
+            // Never call NativeLibrary.Free during CLR/process shutdown to avoid
+            // DLL_PROCESS_DETACH loader-lock races and heap corruption (0xC0000374).
+            if (Environment.HasShutdownStarted)
+            {
+                return IntPtr.Zero;
+            }
             var library = handle;
             handle = IntPtr.Zero;
             return library;
