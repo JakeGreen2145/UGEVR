@@ -1,5 +1,6 @@
 #include "../../src/Il2CppTransformHierarchy.h"
 
+#include "Il2CppContract.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -10,30 +11,16 @@ namespace {
 using namespace ugevr::il2cpp;
 
 struct HierarchyControls {
-    void (*Reset)() = nullptr;
-    void* (*GetManagedTransform)(int32_t) = nullptr;
-    void* (*GetNativeTransform)(int32_t) = nullptr;
-    void* (*GetDestroyedTransform)() = nullptr;
-    void* (*GetNonTransformCamera)() = nullptr;
+    HMODULE mod;
+    void (*Reset)() = Symbol<decltype(Reset)>(mod, "MockHierarchy_Reset");
+    void* (*GetManagedTransform)(int32_t) = Symbol<decltype(GetManagedTransform)>(mod, "MockHierarchy_GetManagedTransform");
+    void* (*GetNativeTransform)(int32_t) = Symbol<decltype(GetNativeTransform)>(mod, "MockHierarchy_GetNativeTransform");
+    void* (*GetDestroyedTransform)() = Symbol<decltype(GetDestroyedTransform)>(mod, "MockHierarchy_GetDestroyedTransform");
+    void* (*GetNonTransformCamera)() = Symbol<decltype(GetNonTransformCamera)>(mod, "MockHierarchy_GetNonTransformCamera");
 };
 
-template <typename Fn>
-bool LoadFn(HMODULE mod, const char* name, Fn& out) {
-    out = reinterpret_cast<Fn>(GetProcAddress(mod, name));
-    return out != nullptr;
-}
-
-bool LoadControls(HMODULE mod, HierarchyControls& c) {
-    return LoadFn(mod, "MockHierarchy_Reset", c.Reset) &&
-           LoadFn(mod, "MockHierarchy_GetManagedTransform", c.GetManagedTransform) &&
-           LoadFn(mod, "MockHierarchy_GetNativeTransform", c.GetNativeTransform) &&
-           LoadFn(mod, "MockHierarchy_GetDestroyedTransform", c.GetDestroyedTransform) &&
-           LoadFn(mod, "MockHierarchy_GetNonTransformCamera", c.GetNonTransformCamera);
-}
-
 int VerifyHierarchyBehavior(HMODULE mod, Il2CppHierarchyAbiMode expectedMode, int codeBase) {
-    HierarchyControls ctrl{};
-    if (!LoadControls(mod, ctrl)) return codeBase + 1;
+    HierarchyControls ctrl{mod};
     ctrl.Reset();
 
     Il2CppRuntimeApi api;
@@ -200,25 +187,10 @@ int VerifyHierarchyBehavior(HMODULE mod, Il2CppHierarchyAbiMode expectedMode, in
 
 } // namespace
 
-int main() {
-    HMODULE mod2021 = LoadLibraryW(L"MockIl2CppHierarchy2021.dll");
-    if (!mod2021) return 1;
-    const int rc1 = VerifyHierarchyBehavior(mod2021, Il2CppHierarchyAbiMode::Direct2018To2023, 10);
-    FreeLibrary(mod2021);
-    if (rc1 != 0) {
-        std::fprintf(stderr, "Direct 2021 hierarchy tests failed: %d\n", rc1);
-        return rc1;
-    }
-
-    HMODULE mod6000 = LoadLibraryW(L"MockIl2CppHierarchy6000.dll");
-    if (!mod6000) return 2;
-    const int rc2 = VerifyHierarchyBehavior(mod6000, Il2CppHierarchyAbiMode::Marshalled6000, 50);
-    FreeLibrary(mod6000);
-    if (rc2 != 0) {
-        std::fprintf(stderr, "Marshalled 6000 hierarchy tests failed: %d\n", rc2);
-        return rc2;
-    }
-
-    std::printf("Il2CppTransformHierarchyContract passed\n");
-    return 0;
+int wmain(int argc, wchar_t** argv) {
+    return RunBridgeContract(argc, argv, [](HMODULE mod, bool injected) {
+        using Mode = Il2CppHierarchyAbiMode;
+        return VerifyHierarchyBehavior(mod, injected ? Mode::Marshalled6000 : Mode::Direct2018To2023,
+                                       injected ? 50 : 10);
+    });
 }

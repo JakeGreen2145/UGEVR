@@ -23,73 +23,38 @@ constexpr uint32_t kStripAllGetters = 1u << 8;
 constexpr uint32_t kStripPrimaryNativePtr = 1u << 9;
 
 struct MockExports {
-    void (*resetState)(uint32_t) = nullptr;
-    uint32_t (*getIcallCount)() = nullptr;
-    void* (*getLeftEyeManaged)() = nullptr;
-    void* (*getLeftEyeNative)() = nullptr;
-    void* (*getRightEyeManaged)() = nullptr;
-    void* (*getRightEyeNative)() = nullptr;
-    void* (*getFailCreateManaged)() = nullptr;
-    void* (*getCustomRtManaged)() = nullptr;
-    void* (*getDestroyedRtManaged)() = nullptr;
-    void* (*getTexture2DManaged)() = nullptr;
-    void* (*getCameraManaged)() = nullptr;
-    void* (*getPlainManaged)() = nullptr;
-    uint8_t (*getLeftEyeSuppressWarnings)() = nullptr;
-    uint32_t (*getRightEyeCreateCalls)() = nullptr;
-    uint32_t (*getLeftEyeReleaseCalls)() = nullptr;
+    HMODULE mod;
+    void (*resetState)(uint32_t) = Symbol<decltype(resetState)>(mod, "MockResetState");
+    uint32_t (*getIcallCount)() = Symbol<decltype(getIcallCount)>(mod, "MockGetIcallCount");
+    void* (*getLeftEyeManaged)() = Symbol<decltype(getLeftEyeManaged)>(mod, "MockGetLeftEyeManaged");
+    void* (*getLeftEyeNative)() = Symbol<decltype(getLeftEyeNative)>(mod, "MockGetLeftEyeNative");
+    void* (*getRightEyeManaged)() = Symbol<decltype(getRightEyeManaged)>(mod, "MockGetRightEyeManaged");
+    void* (*getRightEyeNative)() = Symbol<decltype(getRightEyeNative)>(mod, "MockGetRightEyeNative");
+    void* (*getFailCreateManaged)() = Symbol<decltype(getFailCreateManaged)>(mod, "MockGetFailCreateManaged");
+    void* (*getCustomRtManaged)() = Symbol<decltype(getCustomRtManaged)>(mod, "MockGetCustomRtManaged");
+    void* (*getDestroyedRtManaged)() = Symbol<decltype(getDestroyedRtManaged)>(mod, "MockGetDestroyedRtManaged");
+    void* (*getTexture2DManaged)() = Symbol<decltype(getTexture2DManaged)>(mod, "MockGetTexture2DManaged");
+    void* (*getCameraManaged)() = Symbol<decltype(getCameraManaged)>(mod, "MockGetCameraManaged");
+    void* (*getPlainManaged)() = Symbol<decltype(getPlainManaged)>(mod, "MockGetPlainManaged");
+    uint8_t (*getLeftEyeSuppressWarnings)() = Symbol<decltype(getLeftEyeSuppressWarnings)>(mod, "MockGetLeftEyeSuppressWarnings");
+    uint32_t (*getRightEyeCreateCalls)() = Symbol<decltype(getRightEyeCreateCalls)>(mod, "MockGetRightEyeCreateCalls");
+    uint32_t (*getLeftEyeReleaseCalls)() = Symbol<decltype(getLeftEyeReleaseCalls)>(mod, "MockGetLeftEyeReleaseCalls");
 };
 
-bool LoadMockExports(HMODULE mod, MockExports& out) {
-    auto load = [mod](const char* name) -> void* {
-        return reinterpret_cast<void*>(GetProcAddress(mod, name));
-    };
-    out.resetState = reinterpret_cast<decltype(out.resetState)>(load("MockResetState"));
-    out.getIcallCount = reinterpret_cast<decltype(out.getIcallCount)>(load("MockGetIcallCount"));
-    out.getLeftEyeManaged = reinterpret_cast<decltype(out.getLeftEyeManaged)>(load("MockGetLeftEyeManaged"));
-    out.getLeftEyeNative = reinterpret_cast<decltype(out.getLeftEyeNative)>(load("MockGetLeftEyeNative"));
-    out.getRightEyeManaged = reinterpret_cast<decltype(out.getRightEyeManaged)>(load("MockGetRightEyeManaged"));
-    out.getRightEyeNative = reinterpret_cast<decltype(out.getRightEyeNative)>(load("MockGetRightEyeNative"));
-    out.getFailCreateManaged = reinterpret_cast<decltype(out.getFailCreateManaged)>(load("MockGetFailCreateManaged"));
-    out.getCustomRtManaged = reinterpret_cast<decltype(out.getCustomRtManaged)>(load("MockGetCustomRtManaged"));
-    out.getDestroyedRtManaged = reinterpret_cast<decltype(out.getDestroyedRtManaged)>(load("MockGetDestroyedRtManaged"));
-    out.getTexture2DManaged = reinterpret_cast<decltype(out.getTexture2DManaged)>(load("MockGetTexture2DManaged"));
-    out.getCameraManaged = reinterpret_cast<decltype(out.getCameraManaged)>(load("MockGetCameraManaged"));
-    out.getPlainManaged = reinterpret_cast<decltype(out.getPlainManaged)>(load("MockGetPlainManaged"));
-    out.getLeftEyeSuppressWarnings = reinterpret_cast<decltype(out.getLeftEyeSuppressWarnings)>(load("MockGetLeftEyeSuppressWarnings"));
-    out.getRightEyeCreateCalls = reinterpret_cast<decltype(out.getRightEyeCreateCalls)>(load("MockGetRightEyeCreateCalls"));
-    out.getLeftEyeReleaseCalls = reinterpret_cast<decltype(out.getLeftEyeReleaseCalls)>(load("MockGetLeftEyeReleaseCalls"));
-    return out.resetState && out.getIcallCount && out.getLeftEyeManaged && out.getLeftEyeNative &&
-           out.getRightEyeManaged && out.getRightEyeNative && out.getFailCreateManaged &&
-           out.getCustomRtManaged && out.getDestroyedRtManaged && out.getTexture2DManaged &&
-           out.getCameraManaged && out.getPlainManaged && out.getLeftEyeSuppressWarnings &&
-           out.getRightEyeCreateCalls && out.getLeftEyeReleaseCalls;
-}
-
-int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
-    HMODULE mod = LoadLibraryA(dllName);
-    if (!mod) {
-        std::fprintf(stderr, "Failed to load %s (err=%lu)\n", dllName, GetLastError());
-        return 1;
-    }
-
-    MockExports mock{};
-    if (!LoadMockExports(mod, mock)) {
-        FreeLibrary(mod);
-        return 2;
-    }
+int RunAbiSuite(HMODULE mod, bool isUnity6000) {
+    const auto expectedAbi = isUnity6000 ? Il2CppRenderTextureAbiMode::Marshalled6000 : Il2CppRenderTextureAbiMode::Direct2018To2023;
+    const char* dllName = isUnity6000 ? "Unity 6000" : "Direct";
+    MockExports mock{mod};
 
     // --- 1. Full resolution, inspection, lifecycle, native ptr extraction, and steady-state zero-alloc ---
     mock.resetState(0u);
     Il2CppRuntimeApi api;
     if (api.Initialize(mod) != Il2CppRuntimeStatus::Ok) {
-        FreeLibrary(mod);
         return 3;
     }
 
     Il2CppRenderTextureBridge bridge;
     if (bridge.Initialize(api) != Il2CppRuntimeStatus::Ok) {
-        FreeLibrary(mod);
         return 4;
     }
     if (!bridge.IsInitialized() || bridge.AbiMode() != expectedAbi) return 5;
@@ -242,15 +207,7 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
 
     // --- 3. Zero steady-state heap allocation verification ---
     // First prove our global operator new hook is active under /MD.
-    g_allocCount.store(0u, std::memory_order_relaxed);
-    g_countAllocs.store(true, std::memory_order_release);
-    int* probeAlloc = new int(42);
-    delete probeAlloc;
-    g_countAllocs.store(false, std::memory_order_release);
-    if (g_allocCount.load(std::memory_order_acquire) == 0u) {
-        std::fprintf(stderr, "%s operator new probe did not fire\n", dllName);
-        return 49;
-    }
+    CheckAllocationProbe();
 
     g_allocCount.store(0u, std::memory_order_relaxed);
     g_countAllocs.store(true, std::memory_order_release);
@@ -347,7 +304,6 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
     if (noClassesBridge.Initialize(api) != Il2CppRuntimeStatus::Ok) return 89;
     if (noClassesBridge.GetNativeTexturePtr(leftHandle, &tex2dPtr) != Il2CppRuntimeStatus::NotUnityObject) return 90;
 
-    FreeLibrary(mod);
     return 0;
 }
 
@@ -364,19 +320,6 @@ int TestUninitializedBridge() {
 
 } // namespace
 
-int main() {
-    if (const int rc = TestUninitializedBridge()) {
-        std::fprintf(stderr, "TestUninitializedBridge failed: %d\n", rc);
-        return rc;
-    }
-    if (const int rc = RunAbiSuite("MockIl2CppRenderTexture2021.dll", Il2CppRenderTextureAbiMode::Direct2018To2023)) {
-        std::fprintf(stderr, "Direct2018To2023 suite failed: %d\n", rc);
-        return rc;
-    }
-    if (const int rc = RunAbiSuite("MockIl2CppRenderTexture6000.dll", Il2CppRenderTextureAbiMode::Marshalled6000)) {
-        std::fprintf(stderr, "Marshalled6000 suite failed: %d\n", rc);
-        return rc;
-    }
-    std::printf("Il2CppRenderTextureBridge contract tests passed (Direct 2018-2023 + Marshalled 6000)\n");
-    return 0;
+int wmain(int argc, wchar_t** argv) {
+    return RunBridgeContract(argc, argv, RunAbiSuite, TestUninitializedBridge);
 }
