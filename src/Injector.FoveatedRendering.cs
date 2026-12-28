@@ -9,6 +9,13 @@ public partial class Injector
     D3D11VrsCamera vrsCamera;
     SrpVrsPolicyWiring vrsPolicy;
 
+    internal static bool UseSrpVrsInstrumentation(SrpCameraPass cameraPass, object activePipelineAsset)
+    {
+        if (cameraPass != null) return true;
+        var kind = SrpPipelineClassifier.ClassifyAsset(activePipelineAsset);
+        return kind == RenderPipelineKind.Universal || kind == RenderPipelineKind.HighDefinition;
+    }
+
     // Called before any frame work or eye leases are opened. A quality
     // override can replace the asset without changing the adapter or its kind.
     void RefreshPipelineServices()
@@ -42,12 +49,18 @@ public partial class Injector
             resolved.ReportVrs(false, false);
             return;
         }
+        object activePipeline = pipeline.Asset;
+        bool srp = UseSrpVrsInstrumentation(srpCamera, activePipeline);
         if (vrsCamera == null && resolved.Preset != FoveatedRenderingPreset.Off)
         {
             var host = D3D11NvapiVrsRuntimeHost.TryStart(resolved.Preset,
                 SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11, msg => Logger.LogWarning(msg));
             if (host != null)
-                vrsCamera = new D3D11VrsCamera(host, !pipeline.IsBuiltIn, msg => Logger.LogWarning(msg), resolved.ExtendedPasses);
+            {
+                if (resolved.ExtendedPasses)
+                    Logger.LogInfo("D3D11_VRS_" + (srp ? "SRP" : "BUILTIN") + "_EXTENDED_PASSES preset=" + resolved.Preset + " extended=true");
+                vrsCamera = new D3D11VrsCamera(host, srp, msg => Logger.LogWarning(msg), resolved.ExtendedPasses);
+            }
         }
         // Gaze negotiation is legal only while the native host is Created.
         // A pipeline swap retains the same camera and its negotiated gaze.

@@ -19,7 +19,7 @@ namespace Ugevr
             "UGEVR_D3D11_VRS or UGEVR_D3D12_VRS overrides the selected API (0 disables, 1 enables). Restart required.";
 
         public const string ExtendedPassesDescription =
-            "Extend Built-in D3D11 VRS to transparent (ForwardAlpha) and post-processing (ImageEffectsOpaque, ImageEffects) stages. " +
+            "Extend D3D11 VRS to transparent geometry and post-processing in Built-in, URP and HDRP, including HDRP pixel deferred lighting. " +
             "Active automatically under Performance; Conservative and Balanced remain opaque-only unless enabled here. " +
             "UGEVR_VRS_EXTENDED_PASSES overrides this (0 disables, 1 enables). Restart required.";
 
@@ -37,11 +37,19 @@ namespace Ugevr
         public static bool ResolveExtendedPasses(bool configured, FoveatedRenderingPreset resolvedPreset,
             Func<string, string> getEnv = null)
         {
+            return ResolveExtendedPasses(configured, resolvedPreset, null, getEnv);
+        }
+
+        public static bool ResolveExtendedPasses(bool configured, FoveatedRenderingPreset resolvedPreset,
+            bool? explicitOverride, Func<string, string> getEnv = null)
+        {
             if (resolvedPreset == FoveatedRenderingPreset.Off || (uint)resolvedPreset > 3)
                 return false;
             string raw = RuntimeSettings.Read(ExtendedPassesEnvironmentKey, getEnv);
             if (!string.IsNullOrEmpty(raw))
                 return RuntimeSettings.ParseFlag(raw) == true;
+            if (explicitOverride.HasValue)
+                return explicitOverride.Value;
             return configured || resolvedPreset == FoveatedRenderingPreset.Performance;
         }
     }

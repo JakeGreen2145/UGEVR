@@ -116,8 +116,8 @@ public partial class Injector
         bool warp = false;
 #if UGEVR_OPENXR_DEPTH
         warp = resolved.SpaceWarp(Config.Bind("Rendering", "OpenXrSpaceWarp", false,
-            "Experimental OpenXR Application SpaceWarp for Built-in D3D11. Restart required.").Value,
-            pipeline == null, SystemInfo.supportsMotionVectors);
+            "Experimental OpenXR Application SpaceWarp for Built-in, URP and HDRP on D3D11. Restart required.").Value,
+            OpenXRBuiltInOwner.SupportsWarp(pipeline), SystemInfo.supportsMotionVectors);
 #endif
         openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, resolved.Route.Depth, callbacks, warp)
         {
@@ -374,6 +374,7 @@ public partial class Injector
     void StartOpenXRServices()
     {
         openXR.SelectTargets = SelectOpenXrTargets;
+        openXR.SelectSubRect = SelectOpenXrSubRect;
         if (desktopSuppression != null) openXR.OnCameraRelease(desktopSuppression.Restore);
         StartPairedActions();
         // An active host survives a handoff. A replaced motion transport

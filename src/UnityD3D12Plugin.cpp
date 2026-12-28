@@ -2,6 +2,7 @@
 #include "UnityD3D12Plugin.h"
 #include "UnityD3D12OpenXRState.h"
 #include "UnityD3D12Producer.h"
+#include "D3D12FoveatedVrsBridge.h"
 #include "OpenVRD3D12Pattern.h"
 #include "UnityD3D12FixtureAllocation.h"
 #include <new>
@@ -52,7 +53,85 @@ struct Ticket {
 };
 std::optional<Ticket> ticket;
 
+// Only the render callback touches Unity's command list. The issuer copies
+// eye data into a bounded table and sends opaque integers, never GC pointers.
+struct VrsTicket {
+    uintptr_t token{};
+    uint64_t generation{};
+    VrsEye eye{};
+};
+VrsTicket vrsTickets[32]{};
+uintptr_t lastVrsToken{};
+UnityRecording recording;
+bool vrsSupported{};
+struct VrsSession {
+    Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+    ugevr::vrs::D3D12VrsScene scene;
+    explicit VrsSession(const UnityRecording& binding)
+        : fence(binding.fence), scene(binding.device.Get()) {}
+};
+// Keep custody across reset until the original Unity fence proves completion.
+VrsSession* vrsSession{};
+bool retiringVrs{};
+bool vrsRestorePending{};
+
+bool CollectVrs() {
+    if (!vrsSession) return true;
+    if (!vrsSession->scene.Drained(vrsSession->fence->GetCompletedValue())) return false;
+    if (retiringVrs) {
+        delete vrsSession;
+        vrsSession = nullptr;
+        retiringVrs = false;
+        vrsRestorePending = false;
+    }
+    return true;
+}
+
+bool VrsIdle() {
+    for (const auto& slot : vrsTickets) if (slot.token) return false;
+    return CollectVrs();
+}
+
+void UNITY_INTERFACE_API RenderVrs(int id, void* data) {
+    std::lock_guard lock(mutex);
+    const auto value = reinterpret_cast<uintptr_t>(data);
+    const auto token = value & ~uintptr_t{3};
+    const auto op = value & 3;
+    if (!token || op == 3 || id != status.eventId + 1) return;
+    auto& slot = vrsTickets[(token >> 2) % std::size(vrsTickets)];
+    if (slot.token != token) return;
+    if (op == 2) slot.token = 0;
+    if (stopped || !vrsSupported || slot.generation != lastGeneration || !vrsSession || retiringVrs) return;
+
+    auto& scene = vrsSession->scene;
+    if (op && scene.BoundTicket() != token) return;
+    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList5> list;
+    uint64_t next{};
+    if (!recording.Current(list, next)) {
+        if (op && scene.BoundTicket() == token) vrsRestorePending = true;
+        return;
+    }
+    if (op) {
+        vrsRestorePending = !scene.Restore(list.Get(), token);
+        return;
+    }
+    if (scene.BoundTicket() || vrsRestorePending) {
+        // A missing or failed restoration must never let a new eye inherit the old shading image.
+        if (scene.BoundTicket()) vrsRestorePending = !scene.Restore(list.Get(), scene.BoundTicket());
+        else vrsRestorePending = false;
+        return;
+    }
+    const auto& eye = slot.eye;
+    scene.Begin(list.Get(), token, eye.eye, eye.width, eye.height,
+                static_cast<ugevr::vrs::FoveationPreset>(eye.preset),
+                {eye.left, eye.right, eye.up, eye.down}, recording.fence->GetCompletedValue(), next);
+}
+
 void Invalidate(Result reason) {
+    vrsSupported = false;
+    recording = {};
+    retiringVrs = vrsSession != nullptr;
+    CollectVrs();
 #ifdef UGEVR_FIXTURE_SCENE
     scoredCopies = {};
 #endif
@@ -83,6 +162,8 @@ void UNITY_INTERFACE_API DeviceEvent(UnityGfxDeviceEventType event) {
     adapter.emplace(status.eventId);
     status.result = adapter->DeviceEvent(event, registry, ++lastGeneration);
     if (status.result == Result::Ready) status.generation = lastGeneration;
+    if (recording.Configure(registry, status.eventId + 1))
+        vrsSupported = ugevr::vrs::D3D12ShadingRateImageUploader::QueryCapabilities(recording.device.Get()).tier2Supported;
 }
 
 Result RenderOpenVR(int id) {
@@ -440,6 +521,27 @@ OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome() {
     return outcome;
 }
 
+bool UNITY_INTERFACE_API UgevrD3D12VrsAvailable() {
+    std::lock_guard lock(mutex);
+    return !stopped && vrsSupported && (!retiringVrs || CollectVrs());
+}
+
+RenderRequest UNITY_INTERFACE_API UgevrD3D12VrsQueue(const VrsEye* eye) {
+    std::lock_guard lock(mutex);
+    if (!eye || stopped || !vrsSupported || (retiringVrs && !CollectVrs()) ||
+        eye->eye > 1 || !eye->width || !eye->height ||
+        eye->width > ugevr::vrs::kMaxRenderTargetDimension || eye->height > ugevr::vrs::kMaxRenderTargetDimension ||
+        !eye->preset || eye->preset > 3 || lastVrsToken > UINTPTR_MAX - 7) return {};
+    const auto token = lastVrsToken + 4;
+    auto& slot = vrsTickets[(token >> 2) % std::size(vrsTickets)];
+    if (slot.token) return {};
+    if (!vrsSession) vrsSession = new (std::nothrow) VrsSession(recording);
+    if (!vrsSession) return {};
+    slot = {token, lastGeneration, *eye};
+    lastVrsToken = token;
+    return {RenderVrs, status.eventId + 1, reinterpret_cast<void*>(token)};
+}
+
 PluginStatus UNITY_INTERFACE_API UgevrD3D12Status() {
     std::lock_guard lock(mutex);
     return status;
@@ -471,7 +573,7 @@ bool UNITY_INTERFACE_API UgevrD3D12Drain(bool stop) {
     }
     const bool producerDone = !producing && producer.Collect();
     status.retirementRequired = Transfer::Collect() != 0 || (!producing && !producerDone);
-    if (status.callbackOutstanding || status.inFlight || status.retirementRequired) return false;
+    if (status.callbackOutstanding || status.inFlight || status.retirementRequired || !VrsIdle()) return false;
     if (xr) {
         if (xr->report.phase != XRPhase::Closed ||
             !xr->host.joined(xr->host.context, reinterpret_cast<void*>(lastToken))) return false;
@@ -494,8 +596,8 @@ void UNITY_INTERFACE_API UnityPluginLoad(IUnityInterfaces* unity) {
     auto* gfx = unity->Get<IUnityGraphics>();
     if (!gfx || !gfx->ReserveEventIDRange || !gfx->RegisterDeviceEventCallback ||
         !gfx->UnregisterDeviceEventCallback) return;
-    const int id = gfx->ReserveEventIDRange(1);
-    if (id < 0) return;
+    const int id = gfx->ReserveEventIDRange(2);
+    if (id < 0 || id == INT_MAX) return;
     // Hold a loader reference before publishing any function pointer.
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                            reinterpret_cast<LPCWSTR>(&module), &module)) return;
@@ -517,7 +619,7 @@ void UNITY_INTERFACE_API UnityPluginUnload() {
         std::lock_guard lock(mutex);
         stopped = true;
         Invalidate(Result::InvalidBinding);
-        safe = !status.ownerPending && !status.callbackOutstanding && !status.retirementRequired;
+        safe = !status.ownerPending && !status.callbackOutstanding && !status.retirementRequired && VrsIdle();
 #ifdef UGEVR_FIXTURE_SCENE
         safe = safe && !warmupsParked;
 #endif

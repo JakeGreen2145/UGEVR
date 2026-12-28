@@ -87,60 +87,6 @@ public partial class Injector
         pipeline = new OpenXrSrpEyes(srpCamera);
     }
 
-    sealed class OpenXrSrpEyes : IOpenXRSrpEyes
-    {
-        readonly SrpCameraPass pass;
-        readonly CameraState restore = new CameraState();
-        readonly object asset;
-
-        internal OpenXrSrpEyes(SrpCameraPass pass)
-        {
-            this.pass = pass;
-            asset = pass.SelectPair(null, null);
-        }
-
-        public bool Current { get { return UnityPipelineAccess.IsCurrent(asset); } }
-
-        public void BeginPair(RenderTexture left, RenderTexture right)
-        {
-            if (!ReferenceEquals(asset, pass.SelectPair(left, right)))
-                throw new InvalidOperationException("OpenXR render pipeline changed.");
-        }
-
-        public void Draw(Camera source, Camera view, int index, StereoDrawFeatures features, StereoFrameExecutor frame)
-        {
-            // URP needs the original AdditionalCameraData. HDRP copies it to
-            // its two private history cameras. Both validate SRP begin/end.
-            using (restore.Begin(source, null, CameraTransformRestoration.World, null, false))
-            using (var near = new EyeNearClipScope(source, view.nearClipPlane, 1))
-            {
-                near.Apply();
-                float originalFar = source.farClipPlane;
-                float expectedFar = view.farClipPlane;
-                try
-                {
-                    if (originalFar != expectedFar) source.farClipPlane = expectedFar;
-                    if (source.farClipPlane != expectedFar || source.nearClipPlane != view.nearClipPlane)
-                        throw new InvalidOperationException("SRP camera rejected OpenXR eye clips.");
-                    source.transform.position = view.transform.position;
-                    source.transform.rotation = view.transform.rotation;
-                    source.rect = view.rect;
-                    source.targetTexture = view.targetTexture;
-                    source.worldToCameraMatrix = view.worldToCameraMatrix;
-                    source.projectionMatrix = view.projectionMatrix;
-                    pass.RenderEye(source, null, asset, index, frame, features, view.projectionMatrix, predicted: view);
-                }
-                finally
-                {
-                    if (source && originalFar != expectedFar && source.farClipPlane == expectedFar)
-                        source.farClipPlane = originalFar;
-                }
-            }
-        }
-
-        public void Dispose() => pass.Dispose();
-    }
-
     void InitializeOpenXrNativeInputHost()
     {
         if (stopXR) return;

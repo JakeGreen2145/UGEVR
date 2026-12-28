@@ -260,4 +260,37 @@ D3D12FoveatedVrsBridgeStatus D3D12FoveatedVrsBridge::Status() const noexcept {
     return s;
 }
 
+bool D3D12VrsScene::Begin(ID3D12GraphicsCommandList5* list, uintptr_t ticket, uint32_t eye,
+                          uint32_t width, uint32_t height, FoveationPreset preset, const XrFovf& fov,
+                          uint64_t completed, uint64_t next, const VrsCommandSink* sink) noexcept {
+    if (!list || !ticket || bound_ || eye > 1 || preset == FoveationPreset::Off ||
+        preset > FoveationPreset::Performance || next <= completed || next == UINT64_MAX ||
+        next < lastFence_) return false;
+    // A stalled frame fence must not accumulate unbounded staging resources.
+    if (bridge_.RetireCompleted(completed) >= 64) return false;
+    bridge_.SetPreset(preset);
+    if (prepared_[eye] != ticket) {
+        prepared_[eye] = 0;
+        if (!bridge_.PrepareEye(list, eye, width, height, fov, {}, next)) return false;
+        prepared_[eye] = ticket;
+    }
+    if (!bridge_.ApplyForPass(list, eye, depth::CapturePassKind::SceneOpaque, next, sink)) return false;
+    lastFence_ = next;
+    bound_ = ticket;
+    return true;
+}
+
+bool D3D12VrsScene::Restore(ID3D12GraphicsCommandList5* list, uintptr_t ticket,
+                            const VrsCommandSink* sink) noexcept {
+    if (!bound_ || bound_ != ticket) return false;
+    // Restoring needs neither a new fence nor another upload.
+    if (!bridge_.ApplyForPass(list, 0, depth::CapturePassKind::UiOverlay, 0, sink)) return false;
+    bound_ = 0;
+    return true;
+}
+
+bool D3D12VrsScene::Drained(uint64_t completed) noexcept {
+    return completed != UINT64_MAX && bridge_.RetireCompleted(completed) == 0;
+}
+
 } // namespace ugevr::vrs

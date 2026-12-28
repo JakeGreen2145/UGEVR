@@ -83,6 +83,9 @@ namespace Ugevr
         [DllImport(Library)] static extern int UgevrXr11QueueWithSpaceWarp(IntPtr token, ref Frame id,
             IntPtr left, IntPtr right, IntPtr depthLeft, IntPtr depthRight, float nearMeters, float farMeters,
             int reversed, ref WarpSample sample);
+        [DllImport(Library)] static extern int UgevrXr11QueueWithSrpSpaceWarp(IntPtr token, ref Frame id,
+            IntPtr left, IntPtr right, IntPtr depthLeft, IntPtr depthRight, float nearMeters, float farMeters,
+            int reversed, ref WarpSample sample);
 
         internal bool WarpEnabled()
         {
@@ -155,7 +158,10 @@ namespace Ugevr
             IntPtr depthLeft, IntPtr depthRight, float nearMeters, float farMeters, bool reversed,
             bool verifySrp, bool warpActive, WarpSample sample)
         {
-            if (warpActive && !verifySrp)
+            if (warpActive && verifySrp)
+                return Schedule(issue, UgevrXr11QueueWithSrpSpaceWarp(token, ref id, left, right,
+                    depthLeft, depthRight, nearMeters, farMeters, reversed ? 1 : 0, ref sample));
+            if (warpActive)
                 return Schedule(issue, UgevrXr11QueueWithSpaceWarp(token, ref id, left, right,
                     depthLeft, depthRight, nearMeters, farMeters, reversed ? 1 : 0, ref sample));
             if (verifySrp)
@@ -177,12 +183,14 @@ namespace Ugevr
 
         OpenXRSpaceWarp warp;
         WarpSample sample;
+        int warpFrame;
         internal bool WarpActive { get; private set; }
 
         internal void SampleWarp(RigidPose anchor, TrackingOrigin origin, double scale, bool tilt, long selection)
         {
             if (warp == null) warp = new OpenXRSpaceWarp();
-            sample = warp.Sample(anchor, origin, scale, tilt, selection, Time.frameCount,
+            warpFrame = Time.frameCount;
+            sample = warp.Sample(anchor, origin, scale, tilt, selection, warpFrame,
                 Time.timeScale > 0 && Application.isFocused);
         }
 
@@ -193,6 +201,7 @@ namespace Ugevr
         }
 
         internal void InvalidateWarp() { sample = default(WarpSample); }
+        internal void RestartWarpHistory() { if (sample.Continuity == 2) sample.Continuity = 1; }
 
         void BeginDepth(Prediction prediction)
         {
@@ -216,7 +225,10 @@ namespace Ugevr
                 throw new InvalidOperationException("Expected one matched single-sample D24/D32 stereo pair for this OpenXR prediction.");
             nearMeters = (float)(near / unitsPerMeter);
             farMeters = (float)(far / unitsPerMeter);
-            if (!(nearMeters > 0 && farMeters > nearMeters && farMeters < Single.PositiveInfinity))
+            // With optional SRP warp the native host can still submit color
+            // if conversion to metres overflowed. Explicit checks stay strict.
+            if (!(nearMeters > 0 && farMeters > nearMeters && farMeters < Single.PositiveInfinity) &&
+                !(srp && WarpActive && host.DepthCheck == null))
                 throw new InvalidOperationException("Invalid OpenXR depth calibration.");
             reversed = SystemInfo.usesReversedZBuffer;
             colors = new StereoHandles(l, r);
@@ -273,6 +285,8 @@ namespace Ugevr
         {
             if (!depthBound || !id.Equals(depthFrame) || !colors.Matches(l, r)) return false;
             CheckDepth(left, right, new StereoHandles(left, right));
+            if (WarpActive && (warpFrame != Time.frameCount || !(Time.timeScale > 0) || !Application.isFocused))
+                InvalidateWarp();
             return host.SubmitDepth(issue, id, l, r, depths.Left, depths.Right, nearMeters, farMeters, reversed, verifySrp, WarpActive, sample);
         }
     }

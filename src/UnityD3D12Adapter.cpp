@@ -14,6 +14,62 @@ static IUnityGraphicsD3D12v7* Lookup(IUnityInterfaces* unity) noexcept {
     return api && api->GetDevice && api->GetCommandQueue && api->ConfigureEvent ? api : nullptr;
 }
 
+bool UnityRecording::Configure(IUnityInterfaces* unity, int eventId) noexcept {
+    *this = {};
+    if (!unity || !unity->GetInterface || eventId < 0) return false;
+    auto* graphics = unity->Get<IUnityGraphics>();
+    if (!graphics || !graphics->GetRenderer || graphics->GetRenderer() != kUnityGfxRendererD3D12)
+        return false;
+    const auto configure = [&](auto* api) {
+        if (!api || !api->ConfigureEvent || !api->CommandRecordingState || !api->GetDevice ||
+            !api->GetFrameFence || !api->GetNextFrameFenceValue) return false;
+        auto* current = api->GetDevice();
+        auto* completion = api->GetFrameFence();
+        Microsoft::WRL::ComPtr<ID3D12Device> owner;
+        if (!current || !completion || FAILED(current->GetDeviceRemovedReason()) ||
+            FAILED(completion->GetDevice(IID_PPV_ARGS(&owner))) || owner.Get() != current ||
+            completion->GetCompletedValue() == UINT64_MAX) return false;
+        const UnityD3D12PluginEventConfig config{
+            kUnityD3D12GraphicsQueueAccess_DontCare, kUnityD3D12EventConfigFlag_ModifiesCommandBuffersState, false
+        };
+        api->ConfigureEvent(eventId, &config);
+        registry = unity;
+        device = current;
+        fence = completion;
+        return true;
+    };
+    v7 = unity->Get<IUnityGraphicsD3D12v7>();
+    if (v7) return configure(v7);
+    v6 = unity->Get<IUnityGraphicsD3D12v6>();
+    return configure(v6);
+}
+
+bool UnityRecording::Current(Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList5>& list,
+                             uint64_t& next) const noexcept {
+    list.Reset();
+    next = 0;
+    if (!registry || FAILED(device->GetDeviceRemovedReason())) return false;
+    auto* graphics = registry->Get<IUnityGraphics>();
+    if (!graphics || !graphics->GetRenderer || graphics->GetRenderer() != kUnityGfxRendererD3D12)
+        return false;
+    const auto current = [&](auto* api, auto* expected) {
+        if (!api || api != expected || !api->GetDevice || api->GetDevice() != device.Get() ||
+            !api->CommandRecordingState) return false;
+        UnityGraphicsD3D12RecordingState state{};
+        Microsoft::WRL::ComPtr<ID3D12Device> owner;
+        if (!api->CommandRecordingState(&state) || !state.commandList ||
+            state.commandList->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT ||
+            FAILED(state.commandList->GetDevice(IID_PPV_ARGS(&owner))) || owner.Get() != device.Get() ||
+            FAILED(state.commandList->QueryInterface(IID_PPV_ARGS(&list)))) return false;
+        // Even if the fence changes, the current list is usable for restoration.
+        if (api->GetFrameFence && api->GetFrameFence() == fence.Get() && api->GetNextFrameFenceValue)
+            next = api->GetNextFrameFenceValue();
+        return true;
+    };
+    return v7 ? current(registry->Get<IUnityGraphicsD3D12v7>(), v7)
+              : current(registry->Get<IUnityGraphicsD3D12v6>(), v6);
+}
+
 Result UnityAdapter::Invalidate(Result reason) noexcept {
     transfer.reset(); // Transfer retires unfinished work without waiting.
     registry = nullptr;

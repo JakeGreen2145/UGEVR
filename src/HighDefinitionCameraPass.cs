@@ -274,7 +274,7 @@ namespace Ugevr
             if(taa) camera.depthTextureMode|=DepthTextureMode.MotionVectors|DepthTextureMode.Depth;
             camera.transform.position=eyePos;
             camera.transform.rotation=eyeRot;
-            camera.rect=new Rect(0,0,1,1);
+            camera.rect=source.rect.width>0f && source.rect.height>0f ? source.rect : new Rect(0,0,1,1);
             camera.targetTexture=eyeTarget;
             camera.worldToCameraMatrix=eyeView;
             camera.projectionMatrix=eyeProj;
@@ -286,7 +286,8 @@ namespace Ugevr
         }
 
         protected override SrpSingleContextOutcome TryRenderSingleContextPair(Camera source, EyeView sample, object pipeline,
-            ref SrpEyeView left, ref SrpEyeView right, StereoFrameExecutor frame, ISrpSingleContextStereoBridge bridge, D3D11VrsCamera vrs)
+            ref SrpEyeView left, ref SrpEyeView right, StereoFrameExecutor frame, ISrpSingleContextStereoBridge bridge,
+            D3D11VrsCamera vrs, Camera predictedLeft = null, Camera predictedRight = null)
         {
             var data=(owner==source && ownerAdditional!=null)?ownerAdditional:source.GetComponent(additional);
             if(data==null || getCustom(data))
@@ -305,7 +306,7 @@ namespace Ugevr
 
                 if(singleContextSession==null)
                 {
-                    singleContextSession=SrpSingleContextEyeSession.TryCreate();
+                    singleContextSession=SrpSingleContextEyeSession.TryCreate(eventManager);
                     if(singleContextSession==null) return SrpSingleContextOutcome.NotAttempted;
                 }
 
@@ -320,7 +321,7 @@ namespace Ugevr
 
                 rendering=eyes[0];
                 var outcome = singleContextSession.ExecuteCameras(frame, bridge, eyes[0], eyes[1],
-                    ref left, ref right, vrs, sample, privateLeft: true);
+                    ref left, ref right, vrs, sample, privateLeft: true, predictedLeft: predictedLeft, predictedRight: predictedRight);
                 if (outcome == SrpSingleContextOutcome.CompletedBothEyes || outcome == SrpSingleContextOutcome.LeftEyeOnlyFallback)
                 {
                     if (!ReferenceEquals(Select(), pipeline)) return SrpSingleContextOutcome.FailedMidPair;
@@ -337,8 +338,8 @@ namespace Ugevr
             {
                 try
                 {
-                    if(eyes[0]!=null) eyes[0].targetTexture=null;
-                    if(eyes[1]!=null) eyes[1].targetTexture=null;
+                    if(eyes[0]!=null) { eyes[0].targetTexture=null; eyes[0].rect=new Rect(0,0,1,1); }
+                    if(eyes[1]!=null) { eyes[1].targetTexture=null; eyes[1].rect=new Rect(0,0,1,1); }
                 }
                 finally { rendering=null; }
             }

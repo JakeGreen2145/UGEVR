@@ -9,7 +9,7 @@ namespace Ugevr
     internal interface ID3D11VrsSrpDraws : IDisposable
     {
         void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore, IntPtr callback, int ticket,
-            Camera ignoredSibling = null, bool alreadyBegun = false);
+            Camera ignoredSibling = null, bool alreadyBegun = false, IntPtr data = default);
         void End();
     }
 
@@ -23,8 +23,7 @@ namespace Ugevr
         internal readonly D3D11NvapiVrsRuntimeHost Host;
         readonly Action<string> warn;
         bool srp, suspended;
-        readonly bool extendedRequested;
-        bool extendedBuiltIn { get { return !srp && !suspended && extendedRequested; } }
+        readonly bool extended;
         CommandBuffer begin, end;
         ID3D11VrsSrpDraws draws;
         Camera camera;
@@ -34,14 +33,14 @@ namespace Ugevr
         int ticket;
         bool disposed;
 
-        internal bool ExtendedBuiltInPasses { get { return extendedBuiltIn; } }
+        internal bool ExtendedBuiltInPasses { get { return !srp && !suspended && extended; } }
 
         internal D3D11VrsCamera(D3D11NvapiVrsRuntimeHost host, bool useSrp, Action<string> warning,
-            bool extendedBuiltInPasses = false)
+            bool extendedPasses = false)
         {
             Host = host;
             srp = useSrp;
-            extendedRequested = extendedBuiltInPasses;
+            extended = extendedPasses;
             warn = warning;
         }
 
@@ -66,7 +65,7 @@ namespace Ugevr
 
         // Keep SRP type resolution off the Built-in path on older Unity versions.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static ID3D11VrsSrpDraws CreateSrpDraws() => new D3D11VrsSrpDraws();
+        static ID3D11VrsSrpDraws CreateSrpDraws(bool extended) => new D3D11VrsSrpDraws(extended);
 
         internal Lease Begin(Camera scene, int index, Matrix4x4 projection, Camera ignoredSibling = null, bool alreadyBegun = false)
         {
@@ -74,7 +73,8 @@ namespace Ugevr
             try
             {
                 var target = scene.targetTexture;
-                if (!target || !target.IsCreated() || projection.m00 <= 0 || projection.m11 <= 0)
+                if (!target || !target.IsCreated() || projection.m00 <= 0 || projection.m11 <= 0 ||
+                    !UnityValue.Same(scene.rect, new Rect(0, 0, 1, 1)))
                     return default(Lease);
                 var eye = new D3D11VrsEye {
                     Eye = (uint)index, Width = (uint)target.width, Height = (uint)target.height,
@@ -95,11 +95,11 @@ namespace Ugevr
                 if (end == null) end = new CommandBuffer { name = "UGEVR VRS restore" };
                 begin.Clear();
                 end.Clear();
-                begin.IssuePluginEvent(callback, ticket);
                 end.IssuePluginEvent(callback, ticket + 1);
+                begin.IssuePluginEvent(callback, ticket);
                 if (srp)
                 {
-                    if (draws == null) draws = CreateSrpDraws();
+                    if (draws == null) draws = CreateSrpDraws(extended);
                     draws.Begin(scene, target, begin, end, callback, ticket, ignoredSibling, alreadyBegun);
                 }
                 else
@@ -108,7 +108,7 @@ namespace Ugevr
                     before = deferred ? CameraEvent.BeforeGBuffer : CameraEvent.BeforeForwardOpaque;
                     after = deferred ? CameraEvent.AfterGBuffer : CameraEvent.AfterForwardOpaque;
                     camera = scene;
-                    attachedExtended = extendedBuiltIn;
+                    attachedExtended = ExtendedBuiltInPasses;
                     // Install every restoration point first so setup failure cannot leave an unmatched begin.
                     camera.AddCommandBuffer(after, end);
                     if (deferred) camera.AddCommandBuffer(CameraEvent.AfterLighting, end);
@@ -172,9 +172,12 @@ namespace Ugevr
                 camera = null;
                 attachedExtended = false;
                 // Backup restore for skipped camera stages or a throwing render.
-                GL.IssuePluginEvent(callback, ticket + 2);
-                ticket = 0;
-                if (disposed) Release();
+                try { GL.IssuePluginEvent(callback, ticket + 2); }
+                finally
+                {
+                    ticket = 0;
+                    if (disposed) Release();
+                }
             }
         }
 

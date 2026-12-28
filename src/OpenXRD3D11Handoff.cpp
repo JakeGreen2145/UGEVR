@@ -8,8 +8,10 @@ struct CompletedEyes final : StereoSource {
     DepthPair depth{};
     WarpSample warp{};
     EyeEncoding encoding = EyeEncoding::Typed;
+    EyeOrientation orientation = EyeOrientation::TopDown;
+    XrExtent2Di subRectExtent{};
     Eyes Render(const Frame&, const std::array<XrView, 2>&) noexcept override {
-        return {left.Get(), right.Get(), encoding, depth, warp};
+        return {left.Get(), right.Get(), encoding, depth, warp, orientation, subRectExtent};
     }
 };
 }
@@ -75,9 +77,10 @@ int D3D11Handoff::Queue(const Frame& id, Eyes eyes) noexcept {
     const auto& z = eyes.depth;
     if (eyes.left && (instance.Session()->depthEnabled || instance.Session()->warpEnabled)) {
         if (!z.left || !z.right || z.left == z.right ||
-            z.left == eyes.left || z.left == eyes.right || z.right == eyes.left || z.right == eyes.right ||
-            !(z.nearMeters > 0 && z.farMeters > z.nearMeters && std::isfinite(z.farMeters)) ||
-            z.reversed > 1) return 0;
+            z.left == eyes.left || z.left == eyes.right || z.right == eyes.left || z.right == eyes.right) return 0;
+        const bool calibrated = z.nearMeters > 0 && z.farMeters > z.nearMeters &&
+            std::isfinite(z.farMeters) && z.reversed <= 1;
+        if (!calibrated && !(z.verifyResolved && instance.Session()->warpEnabled)) return 0;
     } else if (z.left || z.right) return 0;
     left = eyes.left;
     right = eyes.right;
@@ -86,6 +89,8 @@ int D3D11Handoff::Queue(const Frame& id, Eyes eyes) noexcept {
     calibration = z;
     warp = eyes.warp;
     encoding = eyes.encoding;
+    orientation = eyes.orientation;
+    subRectExtent = eyes.subRectExtent;
     state = State::Queued;
     return ++serial;
 }
@@ -107,6 +112,9 @@ bool D3D11Handoff::Resolve(int ticket) noexcept {
         warp = {};
         calibration = {};
         source.encoding = encoding;
+        source.orientation = orientation;
+        source.subRectExtent = subRectExtent;
+        subRectExtent = {};
         id = prediction.frame;
         state = State::Empty;
     }

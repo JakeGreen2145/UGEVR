@@ -1,8 +1,83 @@
 using System;
 using System.Runtime.InteropServices;
+#if UGEVR_OPENXR_DEPTH
+using UnityEngine;
+using UnityEngine.Rendering;
+#endif
 
 namespace Ugevr
 {
+#if UGEVR_OPENXR_DEPTH
+    // Globals can outlive a camera and even point at a recycled temporary.
+    // Require a fresh publication inside this one observed camera render.
+    internal sealed class OpenXRSrpMotion
+    {
+        static readonly int motion = Shader.PropertyToID("_MotionVectorTexture");
+        static readonly int cameraMotion = Shader.PropertyToID("_CameraMotionVectorsTexture");
+        readonly Camera[] history = new Camera[2];
+        Texture savedMotion, savedCameraMotion;
+        bool saved;
+
+        internal bool Begin()
+        {
+            try
+            {
+                savedMotion = Shader.GetGlobalTexture(motion);
+                savedCameraMotion = Shader.GetGlobalTexture(cameraMotion);
+                saved = true;
+                Shader.SetGlobalTexture(motion, null);
+                Shader.SetGlobalTexture(cameraMotion, null);
+                return !Shader.GetGlobalTexture(motion) && !Shader.GetGlobalTexture(cameraMotion);
+            }
+            catch (Exception) { return false; }
+        }
+
+        internal void Restore()
+        {
+            if (!saved) return;
+            saved = false;
+            try { Shader.SetGlobalTexture(motion, savedMotion); }
+            finally { Shader.SetGlobalTexture(cameraMotion, savedCameraMotion); }
+            savedMotion = savedCameraMotion = null;
+        }
+
+        internal bool Capture(OpenXRD3D11Scheduler scheduler, CommandBuffer commands, int index,
+            Camera source, Camera rendered, RenderTexture target, Matrix4x4 projection)
+        {
+            try
+            {
+                const DepthTextureMode required = DepthTextureMode.Depth | DepthTextureMode.MotionVectors;
+                if (!rendered || rendered == source || rendered.enabled || rendered == history[1-index] ||
+                    (rendered.depthTextureMode & required) != required ||
+                    !UnityValue.Same(rendered.nonJitteredProjectionMatrix, projection) ||
+                    !scheduler.DepthClipsMatch(rendered)) return false;
+                if (history[index] != rendered) scheduler.RestartWarpHistory();
+                history[index] = rendered;
+
+                var first = Shader.GetGlobalTexture(motion);
+                var second = Shader.GetGlobalTexture(cameraMotion);
+                if (first && second && first != second) return false;
+                var vectors = (first ? first : second) as RenderTexture;
+                if (!vectors || !vectors.IsCreated() || vectors == target || vectors.useMipMap ||
+                    vectors.dimension != TextureDimension.Tex2D || vectors.antiAliasing != 1 ||
+                    vectors.width != target.width || vectors.height != target.height ||
+                    (vectors.format != RenderTextureFormat.RGHalf && vectors.format != RenderTextureFormat.RGFloat))
+                    return false;
+
+                // Bind the same DSV cleared by PrepareSrpDepth. The render
+                // thread checks its identity against the submitted eye and
+                // copies motion before the next camera can reuse the texture.
+                commands.Clear();
+                commands.SetRenderTarget(vectors, target);
+                scheduler.RecordWarp(commands, index);
+                Graphics.ExecuteCommandBuffer(commands);
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+    }
+#endif
+
     [StructLayout(LayoutKind.Sequential)]
     internal struct WarpSample
     {

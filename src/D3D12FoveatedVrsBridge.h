@@ -131,4 +131,26 @@ private:
     ShadingRateImagePlan scratchPlan_{};
 };
 
+// Render-thread event state. The host owns one instance per Unity device
+// and frame fence. A ticket identifies one immutable eye across multiple draws.
+class D3D12VrsScene final {
+public:
+    explicit D3D12VrsScene(ID3D12Device* device, const D3D12VrsCapabilities* caps = nullptr) noexcept
+        : bridge_(device, FoveationPreset::Off, caps) {}
+
+    bool Begin(ID3D12GraphicsCommandList5* list, uintptr_t ticket, uint32_t eye,
+               uint32_t width, uint32_t height, FoveationPreset preset, const XrFovf& fov,
+               uint64_t completed, uint64_t next, const VrsCommandSink* sink = nullptr) noexcept;
+    bool Restore(ID3D12GraphicsCommandList5* list, uintptr_t ticket,
+                 const VrsCommandSink* sink = nullptr) noexcept;
+    bool Drained(uint64_t completed) noexcept;
+    uintptr_t BoundTicket() const noexcept { return bound_; }
+
+private:
+    D3D12FoveatedVrsBridge bridge_;
+    uintptr_t prepared_[2]{};
+    uintptr_t bound_{};
+    uint64_t lastFence_{};
+};
+
 } // namespace ugevr::vrs

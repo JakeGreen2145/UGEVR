@@ -138,9 +138,10 @@ namespace Ugevr
             Type cullingParametersTypeOverride = null,
             Type cameraTypeOverride = null,
             Type renderPipelineManagerTypeOverride = null,
-            Type hdrpShaderConfigTypeOverride = null)
+            Type hdrpShaderConfigTypeOverride = null,
+            bool hdrpFrameStereoActive = false)
         {
-            if (stacked || (!config.SharedStereoCulling && !config.StereoShadowReuse)) return null;
+            if (!config.Enabled || hdrpFrameStereoActive || stacked || (!config.SharedStereoCulling && !config.StereoShadowReuse)) return null;
 
             object asset = null;
             try

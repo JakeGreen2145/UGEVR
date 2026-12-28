@@ -145,6 +145,7 @@ namespace Ugevr
 
         // V5Copy owns the explicit resolve of bindTextureMS sources.
         protected override bool CanScale { get { return !resolve4x; } }
+        protected override bool CanSubRect { get { return false; } }
 
         protected override void PreparePair(OpenXRStereo pair, float near, float far,
             RenderTexture drawLeft, RenderTexture drawRight)

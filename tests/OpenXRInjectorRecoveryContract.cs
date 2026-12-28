@@ -165,6 +165,22 @@ public partial class Injector : UnityEngine.Object
             if (section == "Rendering" && key == "Runtime") fallback = (T)(object)runtime;
             return new BepInEx.Configuration.ConfigEntry<T> { Value = fallback };
         }
+        internal static BepInEx.Configuration.ConfigEntry<string> Bind(string section, string key, string fallback, string description)
+        {
+            var entry = new BepInEx.Configuration.ConfigEntry<string> { Value = fallback };
+            if (section == "Rendering" && key == "Runtime")
+            {
+                entry.Value = runtime;
+                return entry;
+            }
+            if (key == "DynamicResolution")
+            {
+                Check(fallback == "Auto", "dynamic resolution must inherit Auto (default off)");
+                entry.Value = adaptive ? "true" : "Auto";
+                return entry;
+            }
+            return entry;
+        }
         internal static BepInEx.Configuration.ConfigEntry<bool> Bind(string section, string key, bool fallback, string description)
         {
             var entry = new BepInEx.Configuration.ConfigEntry<bool>();

@@ -36,14 +36,21 @@ namespace Ugevr
         }
 
         public static bool ContainsCallTo(MethodInfo caller, MethodInfo target) =>
-            target != null && Scan(caller, target, null) != null;
+            target != null && Scan(caller, target, null, calls: true, requireUnique: false) != null;
+
+        public static bool ContainsCallMatching(MethodInfo caller, Func<MethodInfo, bool> predicate) =>
+            predicate != null && Scan(caller, null, predicate, calls: true, requireUnique: false) != null;
+
+        public static MethodInfo FindUniqueCallTarget(MethodInfo caller, Func<MethodInfo, bool> predicate) =>
+            predicate == null ? null : Scan(caller, null, predicate, calls: true, requireUnique: true);
 
         public static MethodInfo FindUniqueLdftnTarget(MethodInfo container, Func<MethodInfo, bool> predicate) =>
-            predicate == null ? null : Scan(container, null, predicate);
+            predicate == null ? null : Scan(container, null, predicate, calls: false, requireUnique: true);
 
         // A direct call is sufficient evidence for interception. A deferred
-        // RenderGraph callback must be unambiguous across the entire method.
-        static MethodInfo Scan(MethodInfo container, MethodInfo call, Func<MethodInfo, bool> predicate)
+        // RenderGraph callback or unique call target must be unambiguous across the entire method.
+        static MethodInfo Scan(MethodInfo container, MethodInfo call, Func<MethodInfo, bool> predicate,
+            bool calls, bool requireUnique)
         {
             var il = container?.GetMethodBody()?.GetILAsByteArray();
             if (il == null || il.Length == 0) return null;
@@ -60,7 +67,7 @@ namespace Ugevr
                 if (!TryReadOpCode(il, ref i, out OpCode op))
                     return null;
 
-                if (call != null ? op == OpCodes.Call || op == OpCodes.Callvirt : op == OpCodes.Ldftn)
+                if (calls ? (op == OpCodes.Call || op == OpCodes.Callvirt) : op == OpCodes.Ldftn)
                 {
                     if (i + 4 > il.Length) return null;
                     int token = BitConverter.ToInt32(il, i);
@@ -75,6 +82,7 @@ namespace Ugevr
                         }
                         else if (predicate(resolved))
                         {
+                            if (!requireUnique) return resolved;
                             if (found != null && !IsSameMethod(found, resolved))
                                 return null;
                             found = resolved;

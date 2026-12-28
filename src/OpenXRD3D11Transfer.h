@@ -10,6 +10,7 @@ namespace ugevr::openxr {
 // LinearRGBA8 describes the non-sRGB Unity view. Scene values can already be encoded.
 enum class SceneColor { Exact, Linear, Gamma };
 enum class EyeEncoding { Typed, LinearRGBA8 };
+enum class EyeOrientation { TopDown, BottomUp };
 
 enum class TransferResult {
     CopiesIssued, MissingInput, AliasedTexture, WrongDevice, UnsupportedLayout,
@@ -20,6 +21,7 @@ enum class TransferResult {
 // Per-generation resources only. No borrowed Unity or swapchain views survive Draw.
 class FloatDepthTransfer {
 public:
+    bool HasScratch() const noexcept { return scratch != nullptr; }
     bool Draw(ID3D11Device*, ID3D11DeviceContext*, ID3D11Texture2D*, ID3D11Texture2D*,
               ID3D11Texture2D*, const D3D11_TEXTURE2D_DESC&) noexcept;
 private:
@@ -40,19 +42,23 @@ public:
     explicit SrgbTransfer(Finish finishCommands = nullptr) noexcept : finish(finishCommands) {}
     bool Ready() const noexcept { return byteCopy || deferred != nullptr; }
     bool Initialize(ID3D11Device*, SceneColor, DXGI_FORMAT) noexcept;
+    bool Configured() const noexcept { return destination != DXGI_FORMAT_UNKNOWN; }
     bool ByteCopy() const noexcept { return byteCopy; }
+    bool HasScratch() const noexcept { return packed || scratch; }
     bool Matches(DXGI_FORMAT format) const noexcept { return format == destination; }
     bool Draw(ID3D11Device*, ID3D11DeviceContext*, ID3D11Texture2D*, ID3D11Texture2D*,
-              ID3D11Texture2D*, const D3D11_TEXTURE2D_DESC&) noexcept;
+              ID3D11Texture2D*, const D3D11_TEXTURE2D_DESC& target,
+              const D3D11_TEXTURE2D_DESC& source, EyeOrientation, EyeEncoding) noexcept;
 private:
     const Finish finish;
     DXGI_FORMAT destination = DXGI_FORMAT_UNKNOWN;
     bool byteCopy = false;
-    bool repack = false;
+    bool gamma = false;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> scratch;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> packed;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> packedRtvs[2];
     UINT packedWidth = 0, packedHeight = 0;
-    Microsoft::WRL::ComPtr<ID3D11VertexShader> vertex;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> vertex, flippedVertex;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> pixel;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> deferred;
 };
@@ -96,7 +102,8 @@ private:
 [[nodiscard]] TransferResult CopyStereoD3D11(ID3D11Device* sessionDevice,
     ID3D11Texture2D* left, ID3D11Texture2D* right, ID3D11Texture2D* waitedImage,
     EyeEncoding encoding = EyeEncoding::Typed, DXGI_FORMAT negotiated = DXGI_FORMAT_UNKNOWN,
-    SrgbTransfer* conversion = nullptr, bool runtimeSharedColorCopy = false) noexcept;
+    SrgbTransfer* conversion = nullptr, bool runtimeSharedColorCopy = false,
+    EyeOrientation orientation = EyeOrientation::TopDown) noexcept;
 
 // Verified fast path for D3D11Frame: checks that `verifiedContext` and `verifiedTarget`
 // match `sessionDevice` and `waitedImage` before reusing the cached context/descriptor.
@@ -105,6 +112,7 @@ private:
     const VerifiedD3D11Context& verifiedContext, const VerifiedD3D11Target& verifiedTarget,
     ID3D11Texture2D* left, ID3D11Texture2D* right, ID3D11Texture2D* waitedImage,
     EyeEncoding encoding = EyeEncoding::Typed, DXGI_FORMAT negotiated = DXGI_FORMAT_UNKNOWN,
-    SrgbTransfer* conversion = nullptr, bool runtimeSharedColorCopy = false) noexcept;
+    SrgbTransfer* conversion = nullptr, bool runtimeSharedColorCopy = false,
+    EyeOrientation orientation = EyeOrientation::TopDown) noexcept;
 
 }
