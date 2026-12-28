@@ -23,24 +23,35 @@ namespace Ugevr
         internal readonly D3D11NvapiVrsRuntimeHost Host;
         readonly Action<string> warn;
         bool srp, suspended;
-        readonly bool extended;
+        readonly FoveatedVrsPassScope passScope;
         CommandBuffer begin, end;
         ID3D11VrsSrpDraws draws;
         Camera camera;
         CameraEvent before, after;
-        bool attachedExtended;
+        FoveatedVrsPassScope attachedScope;
         IntPtr callback;
         int ticket;
         bool disposed;
 
-        internal bool ExtendedBuiltInPasses { get { return !srp && !suspended && extended; } }
+        internal FoveatedVrsPassScope PassScope { get { return passScope; } }
+        internal FoveatedVrsPassScope EffectiveBuiltInPassScope { get { return !srp && !suspended ? passScope : FoveatedVrsPassScope.OpaqueOnly; } }
+        internal bool SafeExtendedBuiltInPasses { get { return EffectiveBuiltInPassScope >= FoveatedVrsPassScope.SafeExtended; } }
+        internal bool ExtendedBuiltInPasses { get { return EffectiveBuiltInPassScope >= FoveatedVrsPassScope.FullExtended; } }
 
         internal D3D11VrsCamera(D3D11NvapiVrsRuntimeHost host, bool useSrp, Action<string> warning,
             bool extendedPasses = false)
+            : this(host, useSrp, warning, FoveatedRenderingConfig.ResolveCameraPassScope(extendedPasses))
+        {
+        }
+
+        internal D3D11VrsCamera(D3D11NvapiVrsRuntimeHost host, bool useSrp, Action<string> warning,
+            FoveatedVrsPassScope scope)
         {
             Host = host;
             srp = useSrp;
-            extended = extendedPasses;
+            passScope = (uint)scope <= (uint)FoveatedVrsPassScope.FullExtended
+                ? scope
+                : FoveatedVrsPassScope.OpaqueOnly;
             warn = warning;
         }
 
@@ -65,7 +76,7 @@ namespace Ugevr
 
         // Keep SRP type resolution off the Built-in path on older Unity versions.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static ID3D11VrsSrpDraws CreateSrpDraws(bool extended) => new D3D11VrsSrpDraws(extended);
+        static ID3D11VrsSrpDraws CreateSrpDraws(FoveatedVrsPassScope scope) => new D3D11VrsSrpDraws(scope);
 
         internal Lease Begin(Camera scene, int index, Matrix4x4 projection, Camera ignoredSibling = null, bool alreadyBegun = false)
         {
@@ -99,7 +110,7 @@ namespace Ugevr
                 begin.IssuePluginEvent(callback, ticket);
                 if (srp)
                 {
-                    if (draws == null) draws = CreateSrpDraws(extended);
+                    if (draws == null) draws = CreateSrpDraws(passScope);
                     draws.Begin(scene, target, begin, end, callback, ticket, ignoredSibling, alreadyBegun);
                 }
                 else
@@ -108,21 +119,23 @@ namespace Ugevr
                     before = deferred ? CameraEvent.BeforeGBuffer : CameraEvent.BeforeForwardOpaque;
                     after = deferred ? CameraEvent.AfterGBuffer : CameraEvent.AfterForwardOpaque;
                     camera = scene;
-                    attachedExtended = ExtendedBuiltInPasses;
+                    attachedScope = EffectiveBuiltInPassScope;
+                    bool attachSafe = attachedScope >= FoveatedVrsPassScope.SafeExtended;
+                    bool attachFull = attachedScope >= FoveatedVrsPassScope.FullExtended;
                     // Install every restoration point first so setup failure cannot leave an unmatched begin.
                     camera.AddCommandBuffer(after, end);
-                    if (deferred) camera.AddCommandBuffer(CameraEvent.AfterLighting, end);
-                    if (attachedExtended)
+                    if (deferred && attachSafe) camera.AddCommandBuffer(CameraEvent.AfterLighting, end);
+                    if (attachSafe) camera.AddCommandBuffer(CameraEvent.AfterImageEffectsOpaque, end);
+                    if (attachFull)
                     {
-                        camera.AddCommandBuffer(CameraEvent.AfterImageEffectsOpaque, end);
                         camera.AddCommandBuffer(CameraEvent.AfterForwardAlpha, end);
                         camera.AddCommandBuffer(CameraEvent.AfterImageEffects, end);
                     }
                     camera.AddCommandBuffer(before, begin);
-                    if (deferred) camera.AddCommandBuffer(CameraEvent.BeforeLighting, begin);
-                    if (attachedExtended)
+                    if (deferred && attachSafe) camera.AddCommandBuffer(CameraEvent.BeforeLighting, begin);
+                    if (attachSafe) camera.AddCommandBuffer(CameraEvent.BeforeImageEffectsOpaque, begin);
+                    if (attachFull)
                     {
-                        camera.AddCommandBuffer(CameraEvent.BeforeImageEffectsOpaque, begin);
                         camera.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, begin);
                         camera.AddCommandBuffer(CameraEvent.BeforeImageEffects, begin);
                     }
@@ -146,21 +159,22 @@ namespace Ugevr
                 if (camera)
                 {
                     bool deferred = before == CameraEvent.BeforeGBuffer;
-                    bool extended = attachedExtended;
+                    bool attachSafe = attachedScope >= FoveatedVrsPassScope.SafeExtended;
+                    bool attachFull = attachedScope >= FoveatedVrsPassScope.FullExtended;
                     Exception firstError = null;
                     try { camera.RemoveCommandBuffer(before, begin); } catch (Exception error) { firstError = error; }
-                    if (deferred) { try { camera.RemoveCommandBuffer(CameraEvent.BeforeLighting, begin); } catch (Exception error) { if (firstError == null) firstError = error; } }
-                    if (extended)
+                    if (deferred && attachSafe) { try { camera.RemoveCommandBuffer(CameraEvent.BeforeLighting, begin); } catch (Exception error) { if (firstError == null) firstError = error; } }
+                    if (attachSafe) { try { camera.RemoveCommandBuffer(CameraEvent.BeforeImageEffectsOpaque, begin); } catch (Exception error) { if (firstError == null) firstError = error; } }
+                    if (attachFull)
                     {
-                        try { camera.RemoveCommandBuffer(CameraEvent.BeforeImageEffectsOpaque, begin); } catch (Exception error) { if (firstError == null) firstError = error; }
                         try { camera.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, begin); } catch (Exception error) { if (firstError == null) firstError = error; }
                         try { camera.RemoveCommandBuffer(CameraEvent.BeforeImageEffects, begin); } catch (Exception error) { if (firstError == null) firstError = error; }
                     }
                     try { camera.RemoveCommandBuffer(after, end); } catch (Exception error) { if (firstError == null) firstError = error; }
-                    if (deferred) { try { camera.RemoveCommandBuffer(CameraEvent.AfterLighting, end); } catch (Exception error) { if (firstError == null) firstError = error; } }
-                    if (extended)
+                    if (deferred && attachSafe) { try { camera.RemoveCommandBuffer(CameraEvent.AfterLighting, end); } catch (Exception error) { if (firstError == null) firstError = error; } }
+                    if (attachSafe) { try { camera.RemoveCommandBuffer(CameraEvent.AfterImageEffectsOpaque, end); } catch (Exception error) { if (firstError == null) firstError = error; } }
+                    if (attachFull)
                     {
-                        try { camera.RemoveCommandBuffer(CameraEvent.AfterImageEffectsOpaque, end); } catch (Exception error) { if (firstError == null) firstError = error; }
                         try { camera.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, end); } catch (Exception error) { if (firstError == null) firstError = error; }
                         try { camera.RemoveCommandBuffer(CameraEvent.AfterImageEffects, end); } catch (Exception error) { if (firstError == null) firstError = error; }
                     }
@@ -170,7 +184,7 @@ namespace Ugevr
             finally
             {
                 camera = null;
-                attachedExtended = false;
+                attachedScope = FoveatedVrsPassScope.OpaqueOnly;
                 // Backup restore for skipped camera stages or a throwing render.
                 try { GL.IssuePluginEvent(callback, ticket + 2); }
                 finally

@@ -21,6 +21,7 @@ public partial class Injector
     string configuredDynamicResolutionRaw = UnifiedPerformancePreset.AutoSettingToken;
     string configuredDynamicMinScaleRaw = UnifiedPerformancePreset.AutoSettingToken;
     string configuredVrQualityPresetRaw = UnifiedPerformancePreset.AutoSettingToken;
+    string configuredBuiltInShadowReuseRaw = UnifiedPerformancePreset.AutoSettingToken;
 
     bool frameHdrpModeBound;
     string configuredHdrpVrModeRaw = UnifiedPerformancePreset.AutoSettingToken;
@@ -29,6 +30,8 @@ public partial class Injector
     UnifiedPerformancePreset resolvedPerformancePreset;
     bool performancePresetResolved;
     bool performancePresetLogged;
+
+    internal bool ResolvedBuiltInShadowReuse => performancePresetResolved && resolvedPerformancePreset.BuiltInShadowReuse;
 
     void BindPerformancePresetSettings()
     {
@@ -139,7 +142,8 @@ public partial class Injector
             rawDynamicResolutionMinScale: configuredDynamicMinScaleRaw,
             rawVrQualityPreset: configuredVrQualityPresetRaw,
             rawHdrpVrPerformanceMode: frameHdrpModeBound ? configuredHdrpVrModeRaw : UnifiedPerformancePreset.AutoSettingToken,
-            defaultHdrpMode: hdrpDefault);
+            defaultHdrpMode: hdrpDefault,
+            rawBuiltInShadowReuse: configuredBuiltInShadowReuseRaw);
     }
 
     bool suppressAutoSrp;
@@ -159,6 +163,7 @@ public partial class Injector
         input.EnvironmentOverrides = srpSelection.Environment;
         extendedVrsOverride = input.FoveatedAlphaAndPostFxOverride;
         resolvedPerformancePreset = UnifiedPerformancePreset.Resolve(input);
+        FoveatedRenderingConfig.SessionPassScope = resolvedPerformancePreset.VrsPassScope;
         performancePresetResolved = true;
         if (emitLog && !performancePresetLogged)
         {
@@ -172,7 +177,7 @@ public partial class Injector
     }
 
     partial void ApplyUnifiedPerformancePreset(string rawDynamicRes, string rawMinScale, string rawQualityPreset,
-        ref bool dynamicRes, ref float minScale, ref VrQualityPreset qualityPreset)
+        ref bool dynamicRes, ref float minScale, ref VrQualityPreset qualityPreset, ref bool builtInShadowReuse)
     {
         dynamicPerformanceSettingsBound = true;
         configuredDynamicResolutionRaw = rawDynamicRes;
@@ -182,5 +187,6 @@ public partial class Injector
         dynamicRes = resolved.DynamicResolution;
         minScale = resolved.DynamicResolutionMinScale;
         qualityPreset = resolved.VrQualityPreset;
+        builtInShadowReuse = resolved.BuiltInShadowReuse;
     }
 }
