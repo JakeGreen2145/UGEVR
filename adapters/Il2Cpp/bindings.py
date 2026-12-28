@@ -24,15 +24,39 @@ def bindings(client):
     # A new calling convention or unsupported signature must fail the build.
     if not exports or len(exports) != len(re.findall(r"^UGEVR_IL2CPP_\w+_API\b", source, re.M)):
         raise ValueError(f"Unrecognized ABI declarations in {header}")
+    status, = re.findall(r"enum\s+(UgevrIl2Cpp\w+Status)\s*:\s*int32_t", source)
     fields, loads = [], []
     for result, symbol, params in exports:
         name = symbol.rsplit("_", 1)[1]
         types = [managed(arg.strip().rsplit(None, 1)[0]) for arg in params.split(",") if arg.strip()]
+        if name == "ReadDiagnostics":
+            diagnostics = types[0].removesuffix("*")
         signature = "delegate* unmanaged[Cdecl]<" + ", ".join(types + [managed(result)]) + ">"
         fields.append(f"    internal readonly {signature} {name};")
         loads.append(f'        {name} = ({signature})NativeLibrary.GetExport(handle, "{symbol}");')
-    return "\n".join([f"internal readonly unsafe struct {module}Api", "{", *fields, "",
-                      f"    internal {module}Api(IntPtr handle)", "    {", *loads, "    }", "}", ""])
+    return f"""internal readonly unsafe struct {module}Api : INativeModule<{status}, {diagnostics}>
+{{
+{chr(10).join(fields)}
+
+    internal {module}Api(IntPtr handle)
+    {{
+{chr(10).join(loads)}
+    }}
+
+    public uint Version => GetAbiVersion();
+    public {status} Stop() => ({status})Shutdown();
+    public {diagnostics} EmptyDiagnostics => new()
+    {{
+        StructSize = (uint)sizeof({diagnostics}),
+        AbiVersion = {client}.ExpectedAbiVersion
+    }};
+
+    public {status} Query(ref {diagnostics} value)
+    {{
+        fixed ({diagnostics}* p = &value) return ({status})ReadDiagnostics(p);
+    }}
+}}
+"""
 
 
 if __name__ == "__main__":

@@ -54,6 +54,12 @@ xr::Report StagedD3D12OpenXR::Predict(uint64_t generation, uint64_t number, uint
         if (fence == Result::Ready || fence == Result::Complete) {
             auto report = session.Predict(generation, number, views);
             if (report.outcome == xr::Outcome::Predicted) {
+                const auto result = session.SampleInput(report.frame);
+                if (result != XR_SUCCESS && result != XR_SESSION_NOT_FOCUSED) {
+                    report.outcome = xr::Outcome::LossPending;
+                    report.teardownRequired = true;
+                    return report;
+                }
                 prediction = report.frame;
                 revision = version;
             }

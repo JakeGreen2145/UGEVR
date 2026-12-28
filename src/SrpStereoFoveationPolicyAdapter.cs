@@ -58,8 +58,7 @@ namespace Ugevr
             int relaxHysteresisFrames = DefaultRelaxHysteresisFrames,
             Func<string, string> getEnv = null)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableFoveationPolicy), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnableFoveationPolicy, configEnabled, getEnv);
             return new SrpStereoFoveationPolicyConfig(
                 enabled,
                 initialAggressiveness,

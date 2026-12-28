@@ -122,36 +122,17 @@ namespace Ugevr.Il2Cpp
         // and before invoking the native export. Always null in production.
         internal Action OnDiagnosticsAdmittedForTest;
 
-        public uint LoadedAbiVersion { get; }
+        public uint LoadedAbiVersion => ExpectedAbiVersion;
         public bool IsDisposePending => lifetime.IsDisposePending;
         public bool IsDisposed => lifetime.IsDisposed;
         public bool RetainedNativeLibraryOnDispose => lifetime.RetainedOnDispose;
 
         public Il2CppCameraRigClient(string dllPath)
         {
-            if (string.IsNullOrEmpty(dllPath))
-                throw new ArgumentException("DLL path must be non-empty.", nameof(dllPath));
-
-            IntPtr handle = NativeLibrary.Load(dllPath);
-            try
-            {
-                api = new Il2CppCameraRigApi(handle);
-                uint ver = api.GetAbiVersion();
-                if (ver != ExpectedAbiVersion)
-                {
-                    throw new InvalidOperationException(
-                        $"UgevrIl2CppCameraRig.dll ABI version mismatch: expected {ExpectedAbiVersion}, got {ver}.");
-                }
-
-                LoadedAbiVersion = ver;
-                lifetime = new NativeClientLifetime<UgevrIl2CppRigStatus>(handle,
-                    UgevrIl2CppRigStatus.NotInitialized, UgevrIl2CppRigStatus.ShuttingDown, UgevrIl2CppRigStatus.Busy);
-            }
-            catch
-            {
-                NativeLibrary.Free(handle);
-                throw;
-            }
+            lifetime = NativeClientLifetime<UgevrIl2CppRigStatus>.Load(
+                dllPath, "UgevrIl2CppCameraRig.dll", ExpectedAbiVersion,
+                static handle => new Il2CppCameraRigApi(handle), out api,
+                UgevrIl2CppRigStatus.NotInitialized, UgevrIl2CppRigStatus.ShuttingDown, UgevrIl2CppRigStatus.Busy);
         }
 
         public UgevrIl2CppRigStatus Initialize(
@@ -179,39 +160,12 @@ namespace Ugevr.Il2Cpp
             }
         }
 
-        public UgevrIl2CppRigStatus Shutdown()
-        {
-            using (var call = lifetime.Enter(allowDuringShutdown: true))
-            {
-                if (!call.Admitted) return call.Rejection;
-                var status = (UgevrIl2CppRigStatus)api.Shutdown();
-                if (status != UgevrIl2CppRigStatus.Ok || !IsDisposePending) return status;
-                UgevrIl2CppRigDiagnosticsNative diag = default;
-                diag.StructSize = (uint)sizeof(UgevrIl2CppRigDiagnosticsNative);
-                diag.AbiVersion = ExpectedAbiVersion;
-                var diagnosticsStatus = (UgevrIl2CppRigStatus)api.ReadDiagnostics(&diag);
-                if (diagnosticsStatus != UgevrIl2CppRigStatus.Ok ||
-                    diag.Initialized != 0 ||
-                    diag.TrackedMountCount != 0u) return status;
-            }
-            lifetime.Unload();
-            return UgevrIl2CppRigStatus.Ok;
-        }
+        public UgevrIl2CppRigStatus Shutdown() =>
+            lifetime.Shutdown(api, static (UgevrIl2CppRigDiagnosticsNative diag) =>
+                diag.Initialized == 0 && diag.TrackedMountCount == 0);
 
-        public UgevrIl2CppRigStatus ReadDiagnostics(out UgevrIl2CppRigDiagnosticsNative diagnostics)
-        {
-            diagnostics = default;
-            diagnostics.StructSize = (uint)sizeof(UgevrIl2CppRigDiagnosticsNative);
-            diagnostics.AbiVersion = ExpectedAbiVersion;
-            using var call = lifetime.Enter(allowDuringShutdown: true);
-            if (!call.Admitted) return call.Rejection;
-            Action admittedHook = OnDiagnosticsAdmittedForTest;
-            if (admittedHook != null) admittedHook();
-            fixed (UgevrIl2CppRigDiagnosticsNative* p = &diagnostics)
-            {
-                return (UgevrIl2CppRigStatus)api.ReadDiagnostics(p);
-            }
-        }
+        public UgevrIl2CppRigStatus ReadDiagnostics(out UgevrIl2CppRigDiagnosticsNative diagnostics) =>
+            lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
 
         public UgevrIl2CppRigStatus ReadWorldPose(IntPtr transformObject, out UgevrIl2CppRigPoseNative pose)
         {

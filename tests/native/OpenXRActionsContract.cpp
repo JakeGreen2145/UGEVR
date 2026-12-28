@@ -1,5 +1,5 @@
 #include "OpenXRSessionFixture.h"
-#include "../../src/OpenXRActions.h"
+#include "../../src/OpenXRActionMailbox.h"
 #include <map>
 
 namespace {
@@ -278,6 +278,18 @@ extern "C" __declspec(dllexport) const char* InspectBindings(uint32_t touchMask,
 
 extern "C" __declspec(dllexport) void RunActionFixture(Actions::Publish publish) {
     static_assert(sizeof(ActionPair) == 184 && sizeof(ActionHand) == 76);
+    ActionMailbox box;
+    ActionPair sample{{4, 9, 123}}, copied{};
+    sample.hands[1].trigger = 0.75f;
+    ActionMailbox::Receive(&box, &sample, InputState::Active);
+    Check(!box.Snapshot(sample.frame, copied), "disabled input");
+    box.enabled = true;
+    Check(box.Snapshot(sample.frame, copied) && copied.hands[1].trigger == 0.75f &&
+          box.Snapshot(sample.frame, copied), "snapshot lost during producer retirement");
+    Check(!box.Snapshot({5, 9, 123}, copied) && !box.Snapshot({4, 10, 123}, copied) &&
+          !box.Snapshot({4, 9, 124}, copied), "stale controller snapshot");
+    ActionMailbox::Receive(&box, nullptr, InputState::Inactive);
+    Check(!box.Snapshot(sample.frame, copied), "revoked controller snapshot");
     Warp warp;
     device = warp.device.Get();
     ComPtr<IDXGIDevice> dxgi;

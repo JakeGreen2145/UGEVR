@@ -28,6 +28,9 @@ public:
     ~StagedD3D12OpenXR() { (void)Stop(); }
 
     [[nodiscard]] bool Create(XrInstance, XrSystemId, ID3D12Device*, uint32_t, uint32_t, DXGI_FORMAT);
+    [[nodiscard]] bool AttachInput(std::unique_ptr<xr::SessionInput> input) noexcept {
+        return session.AttachInput(std::move(input));
+    }
     [[nodiscard]] bool Poll();
     [[nodiscard]] bool RequestExit(PFN_xrRequestExitSession request) {
         return !prediction && !token && session.RequestExit(request);

@@ -39,8 +39,7 @@ namespace Ugevr
             Func<string, string> getEnv = null,
             int maxOverlays = DefaultMaxOverlays)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableOverlayStereo), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnableOverlayStereo, configEnabled, getEnv);
             return enabled
                 ? new SrpOverlayStackStereoConfig(true, maxOverlays)
                 : new SrpOverlayStackStereoConfig(false, maxOverlays);

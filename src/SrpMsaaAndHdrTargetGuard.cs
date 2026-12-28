@@ -46,8 +46,7 @@ namespace Ugevr
             bool configEnabled = false,
             Func<string, string> getEnv = null)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableMsaaGuard), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnableMsaaGuard, configEnabled, getEnv);
             return new SrpMsaaAndHdrTargetGuardConfig(enabled);
         }
     }

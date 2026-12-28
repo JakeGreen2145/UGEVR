@@ -146,36 +146,17 @@ namespace Ugevr.Il2Cpp
         // and before invoking the native export. Always null in production.
         internal Action OnDiagnosticsAdmittedForTest;
 
-        public uint LoadedAbiVersion { get; }
+        public uint LoadedAbiVersion => ExpectedAbiVersion;
         public bool IsDisposePending => lifetime.IsDisposePending;
         public bool IsDisposed => lifetime.IsDisposed;
         public bool RetainedNativeLibraryOnDispose => lifetime.RetainedOnDispose;
 
         public Il2CppCanvasInputClient(string dllPath)
         {
-            if (string.IsNullOrEmpty(dllPath))
-                throw new ArgumentException("DLL path must be non-empty.", nameof(dllPath));
-
-            IntPtr handle = NativeLibrary.Load(dllPath);
-            try
-            {
-                api = new Il2CppCanvasInputApi(handle);
-                uint ver = api.GetAbiVersion();
-                if (ver != ExpectedAbiVersion)
-                {
-                    throw new InvalidOperationException(
-                        $"UgevrIl2CppCanvasInput.dll ABI version mismatch: expected {ExpectedAbiVersion}, got {ver}.");
-                }
-
-                LoadedAbiVersion = ver;
-                lifetime = new NativeClientLifetime<UgevrIl2CppCIStatus>(handle,
-                    UgevrIl2CppCIStatus.NotInitialized, UgevrIl2CppCIStatus.ShuttingDown, UgevrIl2CppCIStatus.Busy);
-            }
-            catch
-            {
-                NativeLibrary.Free(handle);
-                throw;
-            }
+            lifetime = NativeClientLifetime<UgevrIl2CppCIStatus>.Load(
+                dllPath, "UgevrIl2CppCanvasInput.dll", ExpectedAbiVersion,
+                static handle => new Il2CppCanvasInputApi(handle), out api,
+                UgevrIl2CppCIStatus.NotInitialized, UgevrIl2CppCIStatus.ShuttingDown, UgevrIl2CppCIStatus.Busy);
         }
 
         public UgevrIl2CppCIStatus Initialize(
@@ -205,39 +186,12 @@ namespace Ugevr.Il2Cpp
             }
         }
 
-        public UgevrIl2CppCIStatus Shutdown()
-        {
-            using (var call = lifetime.Enter(allowDuringShutdown: true))
-            {
-                if (!call.Admitted) return call.Rejection;
-                var status = (UgevrIl2CppCIStatus)api.Shutdown();
-                if (status != UgevrIl2CppCIStatus.Ok || !IsDisposePending) return status;
-                UgevrIl2CppCIDiagnosticsNative diag = default;
-                diag.StructSize = (uint)sizeof(UgevrIl2CppCIDiagnosticsNative);
-                diag.AbiVersion = ExpectedAbiVersion;
-                var diagnosticsStatus = (UgevrIl2CppCIStatus)api.ReadDiagnostics(&diag);
-                if (diagnosticsStatus != UgevrIl2CppCIStatus.Ok ||
-                    diag.Initialized != 0 ||
-                    diag.AdaptedCanvasCount != 0) return status;
-            }
-            lifetime.Unload();
-            return UgevrIl2CppCIStatus.Ok;
-        }
+        public UgevrIl2CppCIStatus Shutdown() =>
+            lifetime.Shutdown(api, static (UgevrIl2CppCIDiagnosticsNative diag) =>
+                diag.Initialized == 0 && diag.AdaptedCanvasCount == 0);
 
-        public UgevrIl2CppCIStatus ReadDiagnostics(out UgevrIl2CppCIDiagnosticsNative diagnostics)
-        {
-            diagnostics = default;
-            diagnostics.StructSize = (uint)sizeof(UgevrIl2CppCIDiagnosticsNative);
-            diagnostics.AbiVersion = ExpectedAbiVersion;
-            using var call = lifetime.Enter(allowDuringShutdown: true);
-            if (!call.Admitted) return call.Rejection;
-            Action admittedHook = OnDiagnosticsAdmittedForTest;
-            if (admittedHook != null) admittedHook();
-            fixed (UgevrIl2CppCIDiagnosticsNative* p = &diagnostics)
-            {
-                return (UgevrIl2CppCIStatus)api.ReadDiagnostics(p);
-            }
-        }
+        public UgevrIl2CppCIStatus ReadDiagnostics(out UgevrIl2CppCIDiagnosticsNative diagnostics) =>
+            lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
 
         public UgevrIl2CppCIStatus InspectCanvas(IntPtr canvasObject, out UgevrIl2CppCICanvasInfoNative info)
         {

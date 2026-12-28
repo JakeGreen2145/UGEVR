@@ -42,6 +42,8 @@ try {
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $tools.Include.Split(';')[-1] -Parent) winrt)
     $env:LIB = $tools.Lib
     & $tools.Compiler /nologo /std:c++17 /EHsc /W4 /WX /MT /O2 "/I$api" /LD /DUGEVR_V5_PLAYER /DUGEVR_V5_MONO `
+        "$repo\src\OpenXRActions.cpp" "$repo\src\UniversalNativeInputCoordinator.cpp" "$repo\src\UniversalNativeInputAbi.cpp" `
+        "$repo\src\NativeXInputFallback.cpp" "$repo\src\NativeRawInputFallback.cpp" "$repo\src\NativeUnityInputFallback.cpp" `
         "$repo\src\V5Copy.cpp" "$repo\src\V5RenderTransport.cpp" `
         "$repo\src\StagedD3D12OpenXR.cpp" "$repo\src\D3D12Transfer.cpp" `
         "$repo\src\OpenXRFrame.cpp" "$repo\src\OpenXRD3D12Frame.cpp" "$repo\src\OpenXRD3D12Session.cpp" `
@@ -49,7 +51,7 @@ try {
     if ($LASTEXITCODE) { throw 'V5 native build failed' }
     $surface = & (Join-Path (Split-Path $tools.Compiler) 'dumpbin.exe') /exports /imports UgevrV5Transport.dll
     if ($LASTEXITCODE -or ($surface -match 'Fixture|ProbePredict|openxr_loader|openvr_api')) { throw 'Unexpected DLL surface' }
-    foreach ($export in 'UnityPluginLoad','V5Open','V5Connect','V5Predict','V5Close') {
+    foreach ($export in 'UnityPluginLoad','V5Open','V5Connect','V5Predict','V5Close','V5EnableActions','V5ReadActions','UgevrInput_UpdateVrControllers') {
         if (!($surface -match "\b$export\b")) { throw "Missing $export" }
     }
     $plugin = New-Item -ItemType Directory -Path "overlay\$DataFolder\Plugins\x86_64"

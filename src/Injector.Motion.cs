@@ -103,7 +103,7 @@ public partial class Injector
     void BindMotionSettings()
     {
         motion = new MotionSettings((key, fallback) =>
-            (session == null ? null : session.StartupMotionValue(key)) ??
+            session?.StartupValue("UGEVR_MOTION_" + key) ??
             Config.Bind("Motion", key, fallback, "Restart required. See docs/motion-controls.md.").Value);
 #if UGEVR_NO_PHYSICS
         if (motion.Roomscale || motion.MoveSpeed > 0)

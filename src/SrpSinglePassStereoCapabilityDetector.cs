@@ -48,8 +48,7 @@ namespace Ugevr
             bool configEnabled = false,
             Func<string, string> getEnv = null)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableSpiProbe), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnableSpiProbe, configEnabled, getEnv);
             return new SrpSinglePassStereoProbeConfig(enabled);
         }
     }

@@ -5,6 +5,18 @@ using UnityEngine;
 
 static class SrpCoordinatorRuntimeHostChecks
 {
+    struct CameraEyes : IStereoEyePass
+    {
+        internal Camera camera;
+        internal int draws;
+        public bool Current => camera;
+        public bool Draw(int index, RenderTexture target, StereoFrameExecutor frame)
+        {
+            using (var eye = frame.BeginEye(index, camera))
+                return eye.Active && index == (draws++ & 1);
+        }
+    }
+
     sealed class VignetteFixture : MonoBehaviour
     {
         public bool ThrowOnDisable;
@@ -437,15 +449,19 @@ static class SrpCoordinatorRuntimeHostChecks
 
                 // Steady-state pairs after swap allocate 0 B and emit 0 extra lines
                 int countBeforeSteady = swapInfos.Count;
+                var pass = new CameraEyes { camera = cam };
+                var leftTarget = new RenderTexture();
+                var rightTarget = new RenderTexture();
+                using (var warm = new StereoFrameExecutor(host, cam, leftPose, leftF, rightPose, rightF))
+                    check(warm.Execute(ref pass, leftTarget, rightTarget), "Warm both eye leases");
+                int completed = 0;
                 long beforeSteady = GC.GetAllocatedBytesForCurrentThread();
-                for (int f = 3; f < 1003; ++f)
-                {
-                    using (var p = host.BeginPair(f, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
-                    using (var e0 = host.BeginEye(0, cam, f, 80f, 4, 0UL, true, false)) { }
-                }
-                long afterSteady = GC.GetAllocatedBytesForCurrentThread();
-                check(afterSteady == beforeSteady && swapInfos.Count == countBeforeSteady,
-                    "Steady-state pairs after pipeline swap allocate 0 B (got " + (afterSteady - beforeSteady) + ") and emit 0 extra log lines");
+                for (int f = 0; f < 1000; ++f)
+                    using (var frame = new StereoFrameExecutor(host, cam, leftPose, leftF, rightPose, rightF))
+                        if (frame.Execute(ref pass, leftTarget, rightTarget)) ++completed;
+                long bytes = GC.GetAllocatedBytesForCurrentThread() - beforeSteady;
+                check(completed == 1000 && pass.draws == 2002 && bytes == 0 && swapInfos.Count == countBeforeSteady,
+                    "Steady pairs draw both eyes with no extra logs or allocations, bytes=" + bytes);
 
                 // Fault teardown emits one-shot SRP_COORDINATOR_STATS line with faulted=true alongside SRP_COORDINATOR_FAIL_CLOSED warning
                 vignette.ThrowOnDisable = true;

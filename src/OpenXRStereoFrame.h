@@ -36,7 +36,7 @@ struct Swapchain final : ImageAdapter {
     XrSwapchain handle;
     std::optional<uint32_t> index;
 
-    Swapchain(const Dispatch& api, XrSwapchain chain) noexcept : xr(api), handle(chain) {}
+    Swapchain(const Dispatch& frameDispatch, XrSwapchain chain) noexcept : xr(frameDispatch), handle(chain) {}
 
     int32_t Acquire(uint32_t& value) noexcept override {
         XrSwapchainImageAcquireInfo info{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
@@ -98,8 +98,8 @@ public:
     }
 
 protected:
-    StereoFrame(Dispatch api, Binding binding, uint64_t generation) noexcept
-        : xr(api), owner(binding), loop(*this, generation), color(xr, owner.color) {}
+    StereoFrame(Dispatch frameDispatch, Binding binding, uint64_t generation) noexcept
+        : xr(frameDispatch), owner(binding), loop(*this, generation), color(xr, owner.color) {}
 
     XrResult Enumerate(XrSwapchain chain, XrStructureType type, std::vector<Image>& table) const {
         uint32_t count = 0;
@@ -134,12 +134,12 @@ private:
 
     int32_t WaitFrame(int64_t& time, bool& render) noexcept override {
         XrFrameWaitInfo info{XR_TYPE_FRAME_WAIT_INFO};
-        XrFrameState state{XR_TYPE_FRAME_STATE};
-        auto result = xr.wait(owner.session, &info, &state);
+        XrFrameState frameState{XR_TYPE_FRAME_STATE};
+        auto result = xr.wait(owner.session, &info, &frameState);
         if (XR_SUCCEEDED(result)) {
-            time = state.predictedDisplayTime;
+            time = frameState.predictedDisplayTime;
             // Do not render across a pending LOCAL calibration boundary.
-            render = state.shouldRender == XR_TRUE && (!localChange || time < localChange);
+            render = frameState.shouldRender == XR_TRUE && (!localChange || time < localChange);
         }
         return result;
     }
@@ -152,13 +152,13 @@ private:
     int32_t LocateStereo(const Frame& frame, bool& viewsValid) noexcept override {
         XrViewLocateInfo info{XR_TYPE_VIEW_LOCATE_INFO, nullptr,
             XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, frame.displayTime, owner.space};
-        XrViewState state{XR_TYPE_VIEW_STATE};
+        XrViewState viewState{XR_TYPE_VIEW_STATE};
         views.fill(XrView{XR_TYPE_VIEW});
         uint32_t count = 0;
-        auto result = xr.locate(owner.session, &info, &state, 2, &count, views.data());
+        auto result = xr.locate(owner.session, &info, &viewState, 2, &count, views.data());
         constexpr auto required = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
-        viewsValid = result == XR_SUCCESS && count == 2 && (state.viewStateFlags & required) == required;
-        trackedPosition = viewsValid && (state.viewStateFlags & XR_VIEW_STATE_POSITION_TRACKED_BIT) != 0;
+        viewsValid = result == XR_SUCCESS && count == 2 && (viewState.viewStateFlags & required) == required;
+        trackedPosition = viewsValid && (viewState.viewStateFlags & XR_VIEW_STATE_POSITION_TRACKED_BIT) != 0;
         return result;
     }
 

@@ -141,7 +141,7 @@ namespace Ugevr
             lastStatus = 0;
         }
 
-        public static bool IsEnvOptInEnabled() => Environment.GetEnvironmentVariable(OptInEnvironmentKey) == "1";
+        public static bool IsEnvOptInEnabled() => RuntimeSettings.OptIn(OptInEnvironmentKey);
 
         public bool Enabled { get { return enabled; } }
         public bool Available { get { return enabled && !unavailable; } }
@@ -157,9 +157,7 @@ namespace Ugevr
                     : transport.SetRoutingProfile(AbiVersion, (uint)profile);
                 return lastStatus == 0;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         public bool SetSixDofOwnership(NativeInputSixDofFlags flags)
@@ -179,9 +177,7 @@ namespace Ugevr
                     : transport.SetSixDofOwnership(ref payload);
                 return lastStatus == 0;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         public bool UpdateVrControllers(ref NativeInputControllerPair pair, float deltaSeconds)
@@ -196,9 +192,7 @@ namespace Ugevr
                     : transport.UpdateVrControllers(ref pair, deltaSeconds);
                 return lastStatus == 0;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         public bool BeginUnityFrame(float deltaSeconds)
@@ -211,9 +205,7 @@ namespace Ugevr
                     : transport.BeginUnityFrame(AbiVersion, deltaSeconds);
                 return lastStatus == 0;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         public bool TryReadDiagnostics(out NativeInputDiagnostics diagnostics)
@@ -231,9 +223,7 @@ namespace Ugevr
                     : transport.ReadDiagnostics(ref diagnostics);
                 return lastStatus == 0;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         public void Reset()
@@ -247,9 +237,7 @@ namespace Ugevr
                     transport.Reset();
                 if (!unavailable) lastStatus = 0;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); }
-            catch (BadImageFormatException) { MarkUnavailable(); }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); }
         }
 
         private void MarkUnavailable()
@@ -261,7 +249,11 @@ namespace Ugevr
         private sealed class PInvokeTransport : INativeInputAbiTransport
         {
             public static readonly PInvokeTransport Instance = new PInvokeTransport();
+#if UGEVR_V5_MONO
+            private const string DllName = "UgevrV5Transport";
+#else
             private const string DllName = "UnityVRRenderBridge";
+#endif
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
             internal static extern int UgevrInput_SetRoutingProfile(uint abiVersion, uint profile);

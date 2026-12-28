@@ -77,8 +77,7 @@ namespace Ugevr
             float minDeterminantAbs = DefaultMinDeterminantAbs,
             Func<string, string> getEnv = null)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableProjectionParityGuard), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnableProjectionParityGuard, configEnabled, getEnv);
             return new SrpStereoProjectionParityConfig(
                 enabled,
                 clipPlaneEpsilon,

@@ -189,7 +189,9 @@ bool D3D12Session::AttachInput(std::unique_ptr<SessionInput> input) noexcept {
 XrResult D3D12Session::SampleInput(const Frame& frame) noexcept {
     if (!resources || !resources->input || status.state != XR_SESSION_STATE_FOCUSED)
         return XR_SESSION_NOT_FOCUSED;
-    return resources->input->Sample(frame);
+    const auto result = resources->input->Sample(frame);
+    if (result != XR_SUCCESS && result != XR_SESSION_NOT_FOCUSED) FailInput(frame, result);
+    return result;
 }
 
 void D3D12Session::FailInput(const Frame& frame, XrResult result) noexcept {

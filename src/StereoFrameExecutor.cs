@@ -37,6 +37,14 @@ namespace Ugevr
         }
     }
 
+    // Implementations own camera-specific state. The executor alone decides
+    // whether a second eye may run and whether the pair may be submitted.
+    internal interface IStereoEyePass
+    {
+        bool Current { get; }
+        bool Draw(int index, RenderTexture target, StereoFrameExecutor frame);
+    }
+
     // Capture the coordinator at pair entry. A camera callback may invalidate it
     // or install a different host, which must never inherit the previous eye.
     internal struct StereoFrameExecutor : IDisposable
@@ -59,6 +67,25 @@ namespace Ugevr
             pair = host.BeginPair(Time.frameCount, camera, left, leftBounds, right, rightBounds,
                 shadows ? QualitySettings.shadowDistance : 0, shadows ? QualitySettings.shadowCascades : 0,
                 disableOcclusion);
+        }
+
+        // The caller owns the pair lease around any route-specific preparation.
+        // Constrained calls keep mutable eye state on the stack without boxing.
+        internal bool Execute<T>(ref T pass, RenderTexture left, RenderTexture right)
+            where T : struct, IStereoEyePass
+        {
+            if (left == right || !Ready(left, right)) return false;
+            for (int index = 0; index < 2; ++index)
+            {
+                if (!pass.Draw(index, index == 0 ? left : right, this)) return false;
+                if (!pass.Current || !Ready(left, right)) return false;
+            }
+            return true;
+        }
+
+        static bool Ready(RenderTexture left, RenderTexture right)
+        {
+            return left && right && left.IsCreated() && right.IsCreated();
         }
 
         internal SrpCoordinatorRuntimeHost.EyeLease BeginEye(int index, Camera camera, bool preparedCamera = false)

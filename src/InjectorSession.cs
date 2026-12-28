@@ -50,14 +50,19 @@ namespace Ugevr
             PanelPlacementSettings.FormatDefault(placement);
             AppliedPanelPlacement = placement;
         }
+        internal string StartupValue(string key)
+        {
+            return Available ? Environment.GetEnvironmentVariable(key) : null;
+        }
         public void ApplyStartupSpectator()
         {
-            string selected = Available ? Environment.GetEnvironmentVariable(SpectatorSettings.EnvironmentKey) : null;
+            string selected = StartupValue(SpectatorSettings.EnvironmentKey);
             if (selected != null) SpectatorMode = SpectatorSettings.Validate(selected);
         }
         public bool? ApplyStartupDesktopSuppression()
         {
-            string value = Available ? Environment.GetEnvironmentVariable(SpectatorSettings.SuppressionEnvironmentKey) : null;
+            ApplyStartupSpectator();
+            string value = StartupValue(SpectatorSettings.SuppressionEnvironmentKey);
             if (value != null)
             {
                 DesktopSuppressionOverride = SpectatorSettings.ValidateSuppression(value);
@@ -69,7 +74,7 @@ namespace Ugevr
         public int? PoseCompletionWaitMs { get; private set; }
         public int ApplyStartupPoseWait(int fallback)
         {
-            var selected = Available ? Environment.GetEnvironmentVariable(PoseCompletionBudget.EnvironmentKey) : null;
+            var selected = StartupValue(PoseCompletionBudget.EnvironmentKey);
             var value = PoseCompletionBudget.Validate(selected ?? fallback.ToString(CultureInfo.InvariantCulture));
             int ms = int.Parse(value, CultureInfo.InvariantCulture);
             PoseCompletionWaitMs = ms;
@@ -125,22 +130,17 @@ namespace Ugevr
                 "\nlive_Tracking_UnitsPerMeter: "+Scalar(((float)units).ToString("R",CultureInfo.InvariantCulture))+
                 "\nlive_Tracking_RetainGamePitchAndRoll: "+(tilt?"true":"false")+"\n";
         }
-        internal string StartupMotionValue(string key)
-        {
-            return Available ? Environment.GetEnvironmentVariable("UGEVR_MOTION_" + key) : null;
-        }
 
         public bool ApplyStartupTracking(ref double unitsPerMeter, ref bool retainTilt)
         {
-            if (!Available) return false;
-            string units = Environment.GetEnvironmentVariable("UGEVR_TRACKING_UNITS");
-            string tilt = Environment.GetEnvironmentVariable("UGEVR_TRACKING_TILT");
+            string units = StartupValue("UGEVR_TRACKING_UNITS");
+            string tilt = StartupValue("UGEVR_TRACKING_TILT");
             if (units == null && tilt == null) return false;
             float scale;
             if (!Single.TryParse(units, NumberStyles.Float, CultureInfo.InvariantCulture, out scale)
                 || Single.IsInfinity(scale) || !(scale > 0) || (tilt != "true" && tilt != "false"))
                 throw new ArgumentException("Invalid or incomplete startup tracking profile.");
-            string motion = Environment.GetEnvironmentVariable(CameraMotionSettings.EnvironmentKey);
+            string motion = StartupValue(CameraMotionSettings.EnvironmentKey);
             if (motion != null) BaseMotion = CameraMotionSettings.Parse(motion);
             unitsPerMeter = scale;
             retainTilt = tilt == "true";
@@ -166,10 +166,10 @@ namespace Ugevr
             this.statusPath = Path.Combine(this.directory, "injector-status.yaml");
             this.processId = processId;
             this.processIdText = processId.ToString(CultureInfo.InvariantCulture);
-            if (Environment.GetEnvironmentVariable("UGEVR_QUICK_PROFILE") == "1") QuickProfiles = new QuickProfileClient(this.directory, this.runId);
+            if (StartupValue("UGEVR_QUICK_PROFILE") == "1") QuickProfiles = new QuickProfileClient(this.directory, this.runId);
             Directory.CreateDirectory(this.directory);
             timeline=new SessionTimeline(this.directory,this.runId,processId);
-            string camera = Environment.GetEnvironmentVariable(CameraOffset.EnvironmentKey);
+            string camera = StartupValue(CameraOffset.EnvironmentKey);
             if (camera != null) startupCamera = AppliedCamera = CameraOffset.Parse(camera);
         }
 

@@ -7,10 +7,7 @@ using UnityEngine.Rendering;
 
 public partial class Injector
 {
-    // This standalone build never falls through to another runtime.
-    bool v5Selected;
     V5Lease v5;
-    NativeInputV5ControllerSource v5InputSource;
     int v5CleanupTicks;
     static V5Lease retainedV5;
 
@@ -145,45 +142,25 @@ public partial class Injector
             QualitySettings.activeColorSpace == ColorSpace.Linear);
     }
 
-    bool TryV5Mono()
+    void StartV5Mono(string[] args)
     {
-        openXRRequested = v5Selected = true;
-        try
-        {
-            bool resolve4x;
-            int scaleMilli;
-            var path = V5MonoOptions.Loader(Environment.GetCommandLineArgs(), out resolve4x, out scaleMilli);
-            if (path == null) { stopXR = true; return true; }
-            var plugin = Path.Combine(Application.dataPath, "Plugins/x86_64/UgevrV5Transport.dll");
-            if (retainedV5 != null || retainedXR != null || !OwnsOpenXR() || !String.IsNullOrEmpty(
-                Environment.GetEnvironmentVariable("UGEVR_SESSION_ID")) || !String.IsNullOrEmpty(
-                Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY")))
-                throw new InvalidOperationException("Standalone V5 requires exclusive runtime ownership.");
-            if (Application.isEditor || Application.platform != RuntimePlatform.WindowsPlayer || IntPtr.Size != 8 ||
-                Type.GetType("Mono.Runtime") == null || Application.unityVersion != "2019.4.31f1")
-                throw new NotSupportedException("Requires Unity 2019.4.31f1 x64 Mono Built-in linear D3D12.");
-            if (!File.Exists(path) || !File.Exists(plugin)) throw new FileNotFoundException("Missing V5 plugin or explicit loader.");
-            RequireV5Ownership();
-            if (Config.Bind("Rendering", "RuntimePacing", true,
-                "Release desktop VSync and frame cap during V5 stereo submission.").Value)
-                runtimePacing = new RuntimePacing(0, () => Application.targetFrameRate,
-                    value => Application.targetFrameRate = value, () => QualitySettings.vSyncCount,
-                    value => QualitySettings.vSyncCount = value);
-            desktopSuppression = DesktopRenderSuppression.Bind((section, key, fallback, description) =>
-                Config.Bind(section, key, fallback, description).Value);
-            InitializeSrpCoordinator();
-            InitializeV5NativeInputHost();
-            v5 = retainedV5 = new V5Lease(path, resolve4x, scaleMilli, srpCoordinator);
-            v5.Start(desktopSuppression);
-            if (desktopSuppression != null) StartCoroutine(RestoreV5DesktopAtEndOfFrame());
-            Logger.LogInfo(resolve4x ? "UGEVR_V5_MONO starting 4x MSAA" : "UGEVR_V5_MONO starting");
-        }
-        catch (Exception error)
-        {
-            Logger.LogError("UGEVR_V5_MONO refused " + error);
-            StopV5Mono();
-        }
-        return true;
+        bool resolve4x;
+        int scaleMilli;
+        var path = V5MonoOptions.Loader(args, out resolve4x, out scaleMilli);
+        if (path == null) { stopXR = true; return; }
+        var plugin = Path.Combine(Application.dataPath, "Plugins/x86_64/UgevrV5Transport.dll");
+        if (retainedV5 != null || !OwnsOpenXR() || !String.IsNullOrEmpty(launchDirectory))
+            throw new InvalidOperationException("Standalone V5 requires exclusive runtime ownership.");
+        if (Application.unityVersion != "2019.4.31f1")
+            throw new NotSupportedException("Requires Unity 2019.4.31f1 x64 Mono Built-in linear D3D12.");
+        RequireStandalone(path, plugin);
+        RequireV5Ownership();
+        BindStandalonePresentation(false);
+        v5 = retainedV5 = new V5Lease(path, resolve4x, scaleMilli, srpCoordinator);
+        v5.Start(desktopSuppression);
+        InitializeV5NativeInputHost();
+        if (desktopSuppression != null) StartCoroutine(RestoreV5DesktopAtEndOfFrame());
+        Logger.LogInfo(resolve4x ? "UGEVR_V5_MONO starting 4x MSAA" : "UGEVR_V5_MONO starting");
     }
 
     // Restore before game Update scripts run. Update and PumpV5Mono also
@@ -194,14 +171,8 @@ public partial class Injector
         while (!stopXR)
         {
             yield return end;
-            RestoreV5Desktop();
+            RestoreStandaloneDesktop();
         }
-    }
-
-    void RestoreV5Desktop()
-    {
-        try { desktopSuppression?.BeforeUpdate(); }
-        catch (Exception error) { Logger.LogError(error); StopV5Mono(); }
     }
 
     Func<bool> CreateV5OwnershipCheck(Camera boundCamera)
@@ -214,62 +185,40 @@ public partial class Injector
 
     void PumpV5Mono()
     {
-        if (v5 == null || pumpingXR || drainingXR) return;
-        if (stopXR) { if (v5CleanupTicks < 60) StopV5Mono(); return; }
-        pumpingXR = true;
-        try
+        RequireV5Ownership();
+        var selected = SelectCamera();
+        var previous = v5.Revision;
+        // V5Lease only captures stillOwned when creating its V5CameraBinding.
+        // Keep closure creation in a separate method so C# does not hoist a
+        // display class into PumpV5Mono on steady-state frames.
+        bool retired = v5.Tick(selected, previous != 0 ? null : CreateV5OwnershipCheck(selected));
+        if (retired) ObserveVrPair(v5.LastRetired.Frame.DisplayTime);
+        V5Presentation.AfterTick(runtimePacing, desktopSuppression, retired, v5.Submitting && !stopXR,
+            selected, v5.SelectionToken, v5.LastRetired.Frame.Generation,
+            retired && desktopSuppression != null ? SelectCamera() : null);
+        TickV5NativeInputHost();
+        if (previous == 0 && v5.Revision != 0) ProbeV5Vrs();
+        if (previous != 0 && v5.Revision != previous)
+            Logger.LogInfo("UGEVR_V5_MONO rebound revision=" + v5.Revision + " pairs=" + v5.Pairs);
+        if (v5.Revision != previous)
         {
-            desktopSuppression?.BeforeUpdate();
-            if (runtimePacing != null && runtimePacing.Observe())
-                Logger.LogWarning("V5 runtime pacing yielded to a game edit.");
-            RequireV5Ownership();
-            var selected = SelectCamera();
-            var previous = v5.Revision;
-            // V5Lease only captures stillOwned when creating its V5CameraBinding.
-            // Keep closure creation in a separate method so C# does not hoist a
-            // display class into PumpV5Mono on steady-state frames.
-            bool retired = v5.Tick(selected, previous != 0 ? null : CreateV5OwnershipCheck(selected));
-            if (retired) ObserveVrPair(v5.LastRetired.Frame.DisplayTime);
-            V5Presentation.AfterTick(runtimePacing, desktopSuppression, retired, v5.Submitting && !stopXR,
-                selected, v5.SelectionToken, v5.LastRetired.Frame.Generation,
-                retired && desktopSuppression != null ? SelectCamera() : null);
-            TickV5NativeInputHost();
-            if (previous == 0 && v5.Revision != 0) ProbeV5Vrs();
-            if (previous != 0 && v5.Revision != previous)
-                Logger.LogInfo("UGEVR_V5_MONO rebound revision=" + v5.Revision + " pairs=" + v5.Pairs);
-            if (v5.Revision != previous)
-            {
-                var t = v5.Transport;
-                Logger.LogInfo("UGEVR_V5_MONO extent revision=" + v5.Revision +
-                    " recommended=" + t.RecommendedWidth + "x" + t.RecommendedHeight +
-                    " allocated=" + t.AllocatedWidth + "x" + t.AllocatedHeight +
-                    " scaleMilli=" + t.ScaleMilli);
-            }
-            if (retired && (v5.Pairs == 1 || v5.Pairs % 48 == 0))
-            {
-                var id = v5.LastRetired;
-                Logger.LogInfo("UGEVR_V5_MONO pairs=" + v5.Pairs + " frame=" + id.Frame.Number +
-                    " time=" + id.Frame.DisplayTime + " epoch=" + id.Epoch);
-            }
+            var t = v5.Transport;
+            Logger.LogInfo("UGEVR_V5_MONO extent revision=" + v5.Revision +
+                " recommended=" + t.RecommendedWidth + "x" + t.RecommendedHeight +
+                " allocated=" + t.AllocatedWidth + "x" + t.AllocatedHeight +
+                " scaleMilli=" + t.ScaleMilli);
         }
-        catch (Exception error)
+        if (retired && (v5.Pairs == 1 || v5.Pairs % 48 == 0))
         {
-            stopXR = true;
-            Logger.LogError("UGEVR_V5_MONO failed " + error);
+            var id = v5.LastRetired;
+            Logger.LogInfo("UGEVR_V5_MONO pairs=" + v5.Pairs + " frame=" + id.Frame.Number +
+                " time=" + id.Frame.DisplayTime + " epoch=" + id.Epoch);
         }
-        finally { pumpingXR = false; if (stopXR) StopV5Mono(); }
     }
 
-    void StopV5Mono()
+    void DrainV5Mono()
     {
-        stopXR = true;
-        DisposePerformancePresets();
-        RestoreDesktopSuppressionSafely();
-        ReleasePacing();
-        ShutdownNativeInputHost("v5_mono_stop");
-        v5InputSource = null;
-        if (v5 == null || pumpingXR || drainingXR) return;
-        drainingXR = true;
+        if (v5 == null) { DisposeSrpCoordinator(); return; }
         ++v5CleanupTicks;
         try
         {
@@ -291,32 +240,35 @@ public partial class Injector
             if (v5CleanupTicks == 60) Logger.LogError("UGEVR_V5_MONO retained after retirement timeout");
         }
         catch (Exception error) { Logger.LogError("UGEVR_V5_MONO retained " + error); }
-        finally { drainingXR = false; }
     }
+
+    [System.Runtime.InteropServices.DllImport("UgevrV5Transport")]
+    static extern int V5EnableActions();
+    [System.Runtime.InteropServices.DllImport("UgevrV5Transport")]
+    static extern int V5ReadActions(ref V5RenderTransport.Identity expected, out ActionPair sample);
 
     void InitializeV5NativeInputHost()
     {
         if (!TryBeginNativeInput("v5_resume_retry", out var routing)) return;
-        // Probe for a future/external UgevrV5Transport::V5ReadActions provider once
-        // at startup. Current in-repo V5RenderTransport.cpp does not export
-        // V5ReadActions, so TryStartHost refuses cleanly with a diagnostic until
-        // native V5 action polling is implemented.
-        var reader = new V5TransportControllerSnapshotReader();
-        var candidateSource = new NativeInputV5ControllerSource(reader.ProbeAvailable() ? reader : null);
-        nativeInputHost = NativeInputV5ControllerSource.TryStartHost(
-            routing,
-            candidateSource,
-            null,
-            msg => Logger.LogInfo(msg),
-            msg => Logger.LogWarning(msg));
-        v5InputSource = nativeInputHost != null ? candidateSource : null;
+        var source = new OpenXrNativeInputControllerSource();
+        nativeInputHost = NativeInputRuntimeHost.TryStart(routing, source, null, Logger.LogInfo, Logger.LogWarning);
+        if (nativeInputHost == null) return;
+        try
+        {
+            if (V5EnableActions() == 1) { openXrInputSource = source; return; }
+        }
+        catch (EntryPointNotFoundException) { }
+        Logger.LogWarning("NATIVE_INPUT_DISABLED reason=missing_v5_controller_source");
+        ShutdownNativeInputHost("v5_actions_unavailable");
     }
 
     void TickV5NativeInputHost()
     {
-        if (nativeInputHost == null || !nativeInputHost.Active) return;
-        bool activeFocused = !stopXR && isActiveAndEnabled && Application.isFocused;
-        nativeInputHost.Tick(Time.unscaledDeltaTime, activeFocused, NativeInputSixDofFlags.None);
+        if (openXrInputSource == null || nativeInputHost == null || !nativeInputHost.Active) return;
+        var expected = v5.Transport.Current;
+        bool focused = v5.Submitting && !stopXR && isActiveAndEnabled && Application.isFocused;
+        ActionPair snap = default;
+        TickActionSource(focused && V5ReadActions(ref expected, out snap) == 1, snap, focused);
     }
 }
 #endif
