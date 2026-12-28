@@ -45,6 +45,7 @@ public partial class Injector
         float deadline;
         internal ulong Pairs;
         internal bool Continuous = true;
+        internal Func<int, int, EyeTargetSet> SelectTargets;
         internal V5RenderTransport.Identity LastRetired;
         internal long SelectionToken { get { return token; } }
         internal bool Submitting { get { return eyes != null && eyes.Submitting; } }
@@ -110,7 +111,8 @@ public partial class Injector
                     delegate(RenderTexture target) { if (target.IsCreated()) target.Release(); Destroy(target); },
                     delegate { return (int)Screen.fullScreenMode; })
                 {
-                    CoordinatorHost = coordinatorHost
+                    CoordinatorHost = coordinatorHost,
+                    SelectTargets = SelectTargets
                 };
                 eyes.Bind(width, height);
             }
@@ -155,6 +157,7 @@ public partial class Injector
         RequireV5Ownership();
         BindStandalonePresentation(false);
         v5 = retainedV5 = new V5Lease(path, launch.Resolve4x, launch.ScaleMilli, srpCoordinator);
+        v5.SelectTargets = SelectOpenXrTargets;
         v5.Start(desktopSuppression);
         InitializeV5NativeInputHost();
         Logger.LogInfo(launch.Resolve4x ? "UGEVR_V5_MONO starting 4x MSAA" : "UGEVR_V5_MONO starting");
@@ -183,7 +186,12 @@ public partial class Injector
         TickV5NativeInputHost();
         if (previous == 0 && v5.Revision != 0) ProbeV5Vrs();
         if (previous != 0 && v5.Revision != previous)
+        {
+            frameTimeTracker.ResetVrPairClock();
+            DisposePerformancePresets();
+            InitializePerformancePresets();
             Logger.LogInfo("UGEVR_V5_MONO rebound revision=" + v5.Revision + " pairs=" + v5.Pairs);
+        }
         if (v5.Revision != previous)
         {
             var t = v5.Transport;

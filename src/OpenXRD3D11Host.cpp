@@ -1,5 +1,6 @@
 #include "OpenXRD3D11Handoff.h"
 #include "OpenXREyeGaze.h"
+#include "D3D11HiddenAreaDepth.h"
 #include <memory>
 #include <condition_variable>
 #include <chrono>
@@ -32,6 +33,7 @@ static_assert(sizeof(Snapshot) == 80 && sizeof(void*) == 8);
 struct Host {
     std::wstring path;
     ComPtr<ID3D11Texture2D> source;
+    ComPtr<ID3D11Device> device;
     DXGI_FORMAT format{};
     SceneColor scene = SceneColor::Exact;
     bool requestDepth = false, requestGaze = false;
@@ -107,7 +109,6 @@ struct Host {
         status.tick = -event;
         if (!bridge) {
             bridge.emplace(counter, requestDepth, requestGaze);
-            ComPtr<ID3D11Device> device;
             source->GetDevice(&device);
             source.Reset();
             PFN_xrGetInstanceProcAddr resolve{};
@@ -206,6 +207,12 @@ void __stdcall Render(int event, void* token) noexcept {
         h->status.failedCall = "render callback";
         h->status.failure = XR_ERROR_RUNTIME_FAILURE;
     }
+    // A failed frame can retire the session before the explicit drain.
+    // Keep GPU cleanup on this owner while the slot is still marked busy.
+    if (!event || h->status.phase == Phase::Failed) {
+        ugevr::ResetHiddenAreaDepth();
+        h->device.Reset();
+    }
     lock.lock();
     h->busy = false;
     completed.notify_all();
@@ -225,15 +232,29 @@ HOST_API int UgevrXr11EnableEyeGaze(void* token) noexcept {
 }
 HOST_API Event UgevrXr11Event() noexcept { return Render; }
 
+HOST_API auto __cdecl UgevrGetHiddenAreaRenderEventFunc() noexcept {
+    return &ugevr::HiddenAreaDepthEvent;
+}
+
 // The DLL has one exclusive slot. Render releases gate while busy, so never
 // touch the session until its prediction has finished publishing both eyes.
+static const HiddenAreaMesh* ActiveMask(int eye) noexcept {
+    if (!slot || slot->busy || slot->stopping || slot->status.phase != Phase::Running || !slot->bridge)
+        return nullptr;
+    return slot->bridge->Instance().Mask(eye);
+}
+
 HOST_API int __cdecl UgevrReadHiddenAreaMesh(int eye, float* pairs, int capacity, int* count, uint64_t* version) noexcept {
     std::lock_guard lock(gate);
-    if (slot && !slot->busy && !slot->stopping && slot->status.phase == Phase::Running && slot->bridge) {
-        if (auto mesh = slot->bridge->Instance().Mask(eye))
-            return mesh->Read(pairs, capacity, count, version);
-    }
+    if (auto mesh = ActiveMask(eye)) return mesh->Read(pairs, capacity, count, version);
     return HiddenAreaMesh{}.Read(pairs, capacity, count, version);
+}
+
+HOST_API int __cdecl UgevrPrepareHiddenAreaD3D11(int eye, int reversedZ) noexcept {
+    if (static_cast<unsigned>(reversedZ) >= 2) return 0;
+    std::lock_guard lock(gate);
+    auto mesh = ActiveMask(eye);
+    return mesh && ugevr::PrepareHiddenAreaDepth(slot->device.Get(), *mesh, eye | (reversedZ << 1)) ? 1 : 0;
 }
 
 static void* CreateHost(const wchar_t* path, ID3D11Texture2D* source, DXGI_FORMAT format,

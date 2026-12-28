@@ -7,6 +7,49 @@ using Xr = Ugevr.OpenXRD3D11Handoff;
 
 // Only the command line and existence checks are real. No DLL is loaded.
 namespace Mono { class Runtime {} }
+namespace BepInEx.Configuration { class ConfigEntry<T> { public T Value; } }
+namespace Valve.VR
+{
+    enum ETrackedPropertyError { TrackedProp_Success }
+    enum ETrackedDeviceProperty { Prop_DisplayFrequency_Float }
+    class OpenVR
+    {
+        public const int k_unTrackedDeviceIndex_Hmd = 0;
+        public float GetFloatTrackedDeviceProperty(int index, ETrackedDeviceProperty property,
+            ref ETrackedPropertyError error) { throw new Exception("OpenVR refresh query on OpenXR"); }
+    }
+}
+
+namespace Ugevr
+{
+    enum VrQualityPreset { Off }
+    struct VrPerformanceConfig
+    {
+        internal SrpStereoDynamicResolutionConfig Dynamic;
+        internal bool Enabled { get { return Dynamic.Enabled; } }
+        internal float TargetHz;
+        internal static VrPerformanceConfig Resolve(bool enabled, float min, float max, VrQualityPreset preset, float hz)
+        {
+            return new VrPerformanceConfig { TargetHz = hz, Dynamic = new SrpStereoDynamicResolutionConfig {
+                Enabled = enabled, MinScale = min, MaxScale = max } };
+        }
+    }
+    // ManagedBoundary tests the real timing controller. Drive an immediate
+    // scale step here so each session transition exercises a live private pair.
+    sealed class VrPerformancePresetHost
+    {
+        internal bool Stopped { get; private set; }
+        internal bool Dirty { get { return false; } }
+        internal long DisplayTime;
+        internal VrPerformancePresetHost(VrPerformanceConfig options, Func<object> pipeline, Action<string> log,
+            bool explicitEyeTargets, ISrpRenderScaleSink eyeScale)
+        {
+            if (!explicitEyeTargets || !eyeScale.TryWriteScale(.8f)) throw new Exception("no eye sink");
+        }
+        internal void CompletedPair(float ms, float hz, long displayTime) { DisplayTime = displayTime; }
+        internal void Dispose() { Stopped = true; }
+    }
+}
 namespace UnityEngine
 {
     enum RuntimePlatform { WindowsPlayer }
@@ -64,7 +107,7 @@ public partial class Injector : UnityEngine.Object
     Service vrsPolicy = null, openXrDepthHost = null;
     readonly Service frameTimeTracker = new Service();
     SrpCoordinatorRuntimeHost srpCoordinator = null;
-    void InitializeSrpCoordinator() {}
+    void InitializeSrpCoordinator() { InitializePerformancePresets(); }
     bool coordinatorReleased;
     void DisposeSrpCoordinator() { coordinatorReleased = true; }
     void InitializeOpenXrNativeInputHost() {}
@@ -83,29 +126,57 @@ public partial class Injector : UnityEngine.Object
     void ReleasePacing() { if (runtimePacing != null) runtimePacing.Disable(); }
 
     bool isActiveAndEnabled = true, runtimeReady = false;
-    object system = null;
+    Valve.VR.OpenVR system = null;
+    sealed class Options
+    {
+        internal bool CaptureBeforeUi, CaptureUncroppedUi;
+        internal EyeTargetSize Size { get { throw new Exception("OpenVR targets"); } }
+    }
+    readonly Options overlaySettings = new Options { CaptureBeforeUi = false, CaptureUncroppedUi = false };
+    readonly Options targets = null;
+    bool captureOpaqueLeft = false;
+    EyeTargetSet AllocateTargets(EyeTargetSize size) { throw new Exception("OpenVR allocation"); }
+    static void DestroyPrivateTargets(EyeTargetSet set)
+    {
+        foreach (var eye in set.Eyes) if (eye) Destroy(eye);
+    }
     Camera source = new GameObject("desktop").AddComponent<Camera>();
     bool cameraError;
     static class Config
     {
-        internal sealed class Setting { public bool Value; }
         internal static bool optIn = false, desktop = true;
-        internal static Setting Bind(string section, string key, bool fallback, string description)
+        internal static bool adaptive;
+        internal static BepInEx.Configuration.ConfigEntry<T> Bind<T>(string section, string key, T fallback, string description)
         {
+            return new BepInEx.Configuration.ConfigEntry<T> { Value = fallback };
+        }
+        internal static BepInEx.Configuration.ConfigEntry<bool> Bind(string section, string key, bool fallback, string description)
+        {
+            var entry = new BepInEx.Configuration.ConfigEntry<bool>();
+            if (key == "DynamicResolution")
+            {
+                Check(!fallback, "dynamic resolution must default off");
+                entry.Value = adaptive;
+                return entry;
+            }
             if (section == "Rendering")
             {
                 Check((key == "HiddenAreaMesh" || key == "RuntimePacing" || key == "SuppressRedundantDesktopRender") && fallback,
                     "rendering defaults");
-                return new Setting { Value = desktop && fallback };
+                entry.Value = desktop && fallback;
+                return entry;
             }
             Check(section == "Extensions" && key == "EnablePoseHost" && !fallback, "pose opt-in");
-            return new Setting { Value = optIn };
+            entry.Value = optIn;
+            return entry;
         }
     }
     int observedPairs;
-    void ObserveVrPair(long displayTime) { ++observedPairs; }
-    void InitializePerformancePresets() {}
-    void DisposePerformancePresets() {}
+    void ObserveVrPair(long displayTime)
+    {
+        ++observedPairs;
+        if (performancePresets != null) RecordPerformancePair(16, displayTime);
+    }
     Camera SelectCamera()
     {
         if (cameraError) { Host.failed = true; throw new InvalidOperationException("camera"); }
@@ -175,10 +246,11 @@ public partial class Injector : UnityEngine.Object
         Host.creating = delegate {
             Check(Host.live == 0 && !rival.StartInjector(), "overlap or lost domain");
             if (Host.created == 1)
-                Check(textures.Count == 4 && !textures[0] && !textures[1] && !textures[2], "old lease");
+                Check(textures.GetRange(0, textures.Count - 1).TrueForAll(t => !t), "old lease");
             Host.drained = Host.failed = false;
         };
         Config.desktop = scenario != "opt-out" && scenario != "explicit";
+        Config.adaptive = scenario == "dynamic";
         Check(TryOpenXR(scenario == "explicit") && openXRRequested && !stopXR && PoseHost == null, "startup");
         var first = openXR;
         const string key = "UGEVR.Mono.Injector.Started";
@@ -232,6 +304,49 @@ public partial class Injector : UnityEngine.Object
         }
         Check(Application.targetFrameRate == -1 && QualitySettings.vSyncCount == 0 &&
             !source.enabled && source.cullingMask == 15 && source.clearFlags == CameraClearFlags.SolidColor, "desktop overrides");
+        if (scenario == "dynamic")
+        {
+            Texture2D.flush = () => Host.drained = true;
+            var pool = dynamicEyes;
+            var drawn = pool.Current;
+            Check(Graphics.Blits == 2 && drawn.Eyes[0].width == 80 && performancePresets.DisplayTime == 32,
+                "first completed pair uses scaled eyes and XR timestamp");
+            int draws = 0;
+            Camera.during = eye => {
+                if (draws == 0) PausePerformance(true);
+                Check(eye.targetTexture == drawn.Eyes[draws++] && eye.targetTexture && pool.IsAvailable,
+                    "pause released or changed the pending eye pair");
+            };
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(draws == 2 && Graphics.Blits == 4 && !pool.IsAvailable && !drawn.Eyes[1] &&
+                textures[1] && textures[2] && performancePresets == null, "pause retires only intermediates");
+            Camera.during = eye => Check(eye.targetTexture.width == 100, "paused base target");
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(Graphics.Blits == 4, "paused resolve");
+            PausePerformance(false);
+            Camera.during = delegate {};
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            pool = dynamicEyes;
+            Check(pool != null && pool.Current != drawn && Graphics.Blits == 6, "resume with fresh pool");
+            Host.sample.Width = 120;
+            PumpOpenXR();
+            Check(first.Drained && !pool.IsAvailable && openXR != first && !stopXR, "resize disposed prior pool");
+            ++Host.sample.Id.Generation;
+            PumpOpenXR();
+            Check(dynamicEyes.Size.Width == 96 && Graphics.Blits == 8 && openXR.EyeWidth == 120,
+                "replacement uses new base and preserves submission dimensions");
+            dynamicEyes.Current.Eyes[1].Release();
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(!stopXR && dynamicEyes == null && openXR.Submitted == 2 && Graphics.Blits == 8,
+                "lost intermediate falls back without replacing the submission lease");
+            StopOpenXR();
+            Check(dynamicEyes == null && textures.TrueForAll(t => !t), "shutdown released both sets");
+            return;
+        }
         if (scenario == "resize")
         {
             Texture2D.flush = () => Host.drained = true;

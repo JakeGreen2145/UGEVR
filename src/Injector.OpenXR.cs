@@ -214,6 +214,7 @@ public partial class Injector
         try
         {
             PrepareDesktop();
+            RefreshPerformancePresets();
 #if UGEVR_V5_MONO
             PumpV5Mono();
 #else
@@ -226,8 +227,8 @@ public partial class Injector
         }
         finally
         {
-            pumpingXR = false;
-            callbacks.LeaveWork();
+            try { FinishPerformancePair(); }
+            finally { pumpingXR = false; callbacks.LeaveWork(); }
         }
     }
 
@@ -369,6 +370,7 @@ public partial class Injector
 
     void StartOpenXRServices()
     {
+        openXR.SelectTargets = SelectOpenXrTargets;
         if (desktopSuppression != null) openXR.OnCameraRelease(desktopSuppression.Restore);
         StartPairedActions();
         // An active host survives a handoff. A replaced motion transport

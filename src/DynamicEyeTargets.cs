@@ -8,21 +8,26 @@ namespace Ugevr
         internal readonly RenderTexture[] Eyes = new RenderTexture[2];
         internal readonly RenderTexture[] BeforeUi = new RenderTexture[2];
         internal readonly RenderTexture[] Uncropped = new RenderTexture[2];
-        internal RenderTexture Opaque;
+        internal RenderTexture Opaque = null;
 
-        // The bridge owns a revision of the base pair from WaitGetPoses through
-        // Submit (including a prefetched wait). The scaled pair stays out of that lease.
+        // Only the base pair is leased to the native runtime.
         internal void ResolveTo(EyeTargetSet submission)
         {
             if (ReferenceEquals(this, submission)) return;
+            ResolveTo(submission.Eyes[0], submission.Eyes[1]);
+        }
+
+        internal void ResolveTo(RenderTexture left, RenderTexture right)
+        {
             var previous = RenderTexture.active;
             bool write = GL.sRGBWrite;
             try
             {
                 for (int i = 0; i < 2; ++i)
                 {
-                    GL.sRGBWrite = submission.Eyes[i].sRGB;
-                    Graphics.Blit(Eyes[i], submission.Eyes[i], new Vector2(1, 1), new Vector2(0, 0));
+                    var destination = i == 0 ? left : right;
+                    GL.sRGBWrite = destination.sRGB;
+                    Graphics.Blit(Eyes[i], destination, new Vector2(1, 1), new Vector2(0, 0));
                 }
             }
             finally
@@ -33,8 +38,7 @@ namespace Ugevr
         }
     }
 
-    // Feedback may only stage a request. The OpenVR producer selects the entire
-    // set once, between completed submit and the next pose, never in an eye scope.
+    // Feedback only stages a request. Producers select once outside both eye scopes.
     internal sealed class DynamicEyeTargets : ISrpRenderScaleSink, IDisposable
     {
         const long PoolBudget = 192L * 1024 * 1024;
@@ -55,8 +59,8 @@ namespace Ugevr
         bool pooled;
         float requested = 1;
         EyeTargetSize basis;
-        internal EyeTargetSet Current => selected < 0 ? null : levels[selected].Targets;
-        internal EyeTargetSize Size => selected < 0 ? basis : levels[selected].Size;
+        internal EyeTargetSet Current { get { return selected < 0 ? null : levels[selected].Targets; } }
+        internal EyeTargetSize Size { get { return selected < 0 ? basis : levels[selected].Size; } }
 
         internal DynamicEyeTargets(SrpStereoDynamicResolutionConfig bounds, int bytesPerPixel,
             Func<EyeTargetSize, EyeTargetSet> allocate, Action<EyeTargetSet> release)
@@ -65,9 +69,10 @@ namespace Ugevr
             this.bytesPerPixel = bytesPerPixel;
             this.allocate = allocate;
             this.release = release;
+            IsAvailable = true;
         }
 
-        public bool IsAvailable { get; private set; } = true;
+        public bool IsAvailable { get; private set; }
         public bool TryReadScale(out float scale) { scale = requested; return IsAvailable; }
         public bool TryWriteScale(float scale)
         {
@@ -112,6 +117,16 @@ namespace Ugevr
                 Clear();
                 throw;
             }
+        }
+
+        // OpenXR already negotiated the base extent, including V5's launch scale.
+        internal EyeTargetSet BeginPair(int width, int height, int maximum)
+        {
+            if (!IsAvailable) return null;
+            if (basis == null || basis.Width != width || basis.Height != height)
+                Prepare(new EyeTargetSize((uint)width, (uint)height, "1", maximum), maximum);
+            BeginPair(basis, maximum);
+            return Current;
         }
 
         internal void BeginPair(EyeTargetSize size, int maximum)

@@ -14,8 +14,9 @@ public partial class Injector
     void InitializePerformancePresets()
     {
         if (performancePresets != null) return;
+        if (performancePaused) { resumePerformance = true; return; }
         dynamicSetting = Config.Bind("Rendering", "DynamicResolution", false,
-            "Adapt OpenVR eye render dimensions to completed stereo pairs. UGEVR_SRP_DYNAMIC_RESOLUTION overrides this.");
+            "Adapt eye render dimensions to completed stereo pairs. UGEVR_SRP_DYNAMIC_RESOLUTION overrides this.");
         configuredDynamic = dynamicSetting.Value;
         var options = VrPerformanceConfig.Resolve(
             configuredDynamic,
@@ -30,7 +31,9 @@ public partial class Injector
         if (!options.Enabled) return;
         readPerformanceRefresh = options.TargetHz == 0 && !openXRRequested;
         performanceRefreshHz = 0;
-        if (!openXRRequested && options.Dynamic.Enabled)
+        if (options.Dynamic.Enabled && openXRRequested)
+            dynamicEyes = new DynamicEyeTargets(options.Dynamic, 16, AllocateOpenXrTargets, DestroyPrivateTargets);
+        else if (options.Dynamic.Enabled)
         {
             // Two ARGB32 eyes with depth, plus any color-only diagnostic copies.
             int bytes = 16 + (overlaySettings.CaptureBeforeUi ? 8 : 0) +
@@ -42,21 +45,40 @@ public partial class Injector
         if (srpCoordinator != null) srpCoordinator.PerformancePresets = performancePresets;
     }
 
-    void SelectPerformanceTargets()
+    static EyeTargetSet AllocateOpenXrTargets(EyeTargetSize size)
+    {
+        var set = new EyeTargetSet();
+        try
+        {
+            for (int i = 0; i < 2; ++i)
+                OpenXRBuiltInOwner.Allocate(ref set.Eyes[i], size.Width, size.Height);
+            return set;
+        }
+        catch
+        {
+            DestroyPrivateTargets(set);
+            throw;
+        }
+    }
+
+    void RefreshPerformancePresets()
     {
         if (performancePaused) return;
         if (resumePerformance || (dynamicSetting != null && dynamicSetting.Value != configuredDynamic))
         {
             resumePerformance = false;
             DisposePerformancePresets();
+            // Auto-Hz needs two display timestamps from the new controller.
+            if (openXRRequested) frameTimeTracker.ResetVrPairClock();
             InitializePerformancePresets();
         }
-        if (dynamicEyes == null) return;
-        if (performancePresets.Stopped)
-        {
-            ReleaseDynamicEyes();
-            return;
-        }
+        if (dynamicEyes != null && performancePresets.Stopped) ReleaseDynamicEyes();
+    }
+
+    void SelectPerformanceTargets()
+    {
+        RefreshPerformancePresets();
+        if (performancePaused || dynamicEyes == null) return;
         try
         {
             // Session readiness validates the submission dimensions against the
@@ -64,6 +86,40 @@ public partial class Injector
             dynamicEyes.BeginPair(targets.Size, UnityEngine.SystemInfo.maxTextureSize);
         }
         catch (Exception error) { DisableDynamicEyes(error.Message); }
+    }
+
+    EyeTargetSet SelectOpenXrTargets(int width, int height)
+    {
+        if (performancePaused || dynamicEyes == null) return null;
+        renderingPair = true;
+        try
+        {
+            var set = dynamicEyes.BeginPair(width, height, UnityEngine.SystemInfo.maxTextureSize);
+            if (set == null) return null;
+            var size = dynamicEyes.Size;
+            if (OpenXRBuiltInOwner.ValidTarget(set.Eyes[0], size.Width, size.Height) &&
+                OpenXRBuiltInOwner.ValidTarget(set.Eyes[1], size.Width, size.Height)) return set;
+            DisableDynamicEyes("lost render target");
+            return null;
+        }
+        catch (Exception error) { DisableDynamicEyes(error.Message); return null; }
+    }
+
+    void FinishPerformancePair()
+    {
+        renderingPair = false;
+        if (releaseEyesPending) ReleaseDynamicEyes();
+    }
+
+    void PausePerformance(bool paused)
+    {
+        performancePaused = paused;
+        if (paused && dynamicEyes != null)
+        {
+            resumePerformance = true;
+            DisposePerformancePresets();
+        }
+        if (resumePerformance) frameTimeTracker.ResetVrPairClock();
     }
 
     void DisableDynamicEyes(string reason)
@@ -77,7 +133,7 @@ public partial class Injector
         // A camera callback can synchronously disable the injector mid-pair.
         if (renderingPair) { releaseEyesPending = true; return; }
         releaseEyesPending = false;
-        dynamicEyes?.Dispose();
+        if (dynamicEyes != null) dynamicEyes.Dispose();
         dynamicEyes = null;
     }
 

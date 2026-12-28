@@ -1286,11 +1286,7 @@ public partial class Injector : BaseUnityPlugin
             if (!active || draining || quitting || !cameras.Valid(selection)) return;
             RenderStereoPair(camera, selection, head, captureHud, desktopFlush);
         }
-        finally
-        {
-            renderingPair=false;
-            if (releaseEyesPending) ReleaseDynamicEyes();
-        }
+        finally { FinishPerformancePair(); }
     }
 
     bool TryReadPose(out RigidPose head)

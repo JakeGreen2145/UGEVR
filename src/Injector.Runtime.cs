@@ -195,13 +195,7 @@ public partial class Injector
     {
         try { desktopSuppression?.SetPaused(paused); }
         catch(Exception error) { Logger.LogError(error); }
-        if (!openXRRequested && dynamicEyes != null && paused)
-        {
-            frameTimeTracker.ResetVrPairClock();
-            DisposePerformancePresets();
-            resumePerformance = true;
-        }
-        performancePaused = paused;
+        PausePerformance(paused);
     }
 
     void OnApplicationQuit()

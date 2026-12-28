@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using Ugevr;
 using UnityEngine;
@@ -8,9 +9,10 @@ namespace UnityEngine
 {
     public class AssetBundle : Object
     {
-        internal static bool Unsupported;
+        internal static bool Unsupported, Reject;
         public static AssetBundle LoadFromMemory(byte[] bytes) =>
-            bytes.Length > 8 && bytes[0] == 'U' ? new AssetBundle() : null;
+            Reject ? throw new InvalidOperationException("incompatible bundle") :
+                bytes.Length > 8 && bytes[0] == 'U' ? new AssetBundle() : null;
         public T LoadAsset<T>(string name) where T : Object =>
             new Shader { isSupported = !Unsupported } as T;
         public void Unload(bool all) {}
@@ -176,9 +178,25 @@ static class HiddenAreaMeshChecks
 
         SystemInfo.graphicsDeviceType = GraphicsDeviceType.Direct3D11;
         SystemInfo.usesReversedZBuffer = true;
+        // Inspect the actual route without loading either native runtime.
+        var type = typeof(HiddenAreaMeshPass);
+        var prepare = type.GetField("prepareNative", BindingFlags.Instance | BindingFlags.NonPublic);
+        using (var xr = new HiddenAreaMeshPass(true, true))
+        using (var vr = new HiddenAreaMeshPass(false, true))
+            check(prepare.GetValue(xr) is Delegate xrPrepare && prepare.GetValue(vr) is Delegate vrPrepare &&
+                xrPrepare.Method != vrPrepare.Method, "OpenXR has its own native fallback");
+        foreach (var name in new[] { "UgevrGetHiddenAreaRenderEventFunc", "UgevrPrepareHiddenAreaD3D11" })
+            check(Array.Exists(type.GetMethods(BindingFlags.Static | BindingFlags.NonPublic), method =>
+            {
+                var import = method.GetCustomAttribute<DllImportAttribute>();
+                return import?.Value == "UGEVR.OpenXR.dll" && import.EntryPoint == name &&
+                    import.CallingConvention == CallingConvention.Cdecl;
+            }), "OpenXR D3D11 import " + name);
+
         var callback = new IntPtr(123);
         int logs = 0, preparations = 0, copies = runtime.Copies;
         string diagnostic = null;
+        AssetBundle.Reject = true;
         using (var fallback = new HiddenAreaMeshPass(runtime.Read, true,
             message => { ++logs; diagnostic = message; },
             (eye, reversed) => { ++preparations; return reversed == 1 ? callback : IntPtr.Zero; }))
@@ -201,7 +219,17 @@ static class HiddenAreaMeshChecks
                 diagnostic == "HIDDEN_AREA active=True mode=nativeD3D11 eye=0 tris=1",
                 "native fallback has one diagnostic and zero steady-state allocation");
         }
-        SystemInfo.graphicsDeviceType = GraphicsDeviceType.Null;
+        AssetBundle.Reject = false;
+        using (var legacy = new HiddenAreaMeshPass(runtime.Read, true, message => diagnostic = message,
+            (eye, reversed) => throw new EntryPointNotFoundException()))
+        using (legacy.Begin(camera, target, 1))
+            check(camera.Clean && diagnostic == "HIDDEN_AREA active=False reason=shader_unavailable",
+                "older host missing the native fallback leaves both render paths usable");
         AssetBundle.Unsupported = false;
+        using (var managed = new HiddenAreaMeshPass(runtime.Read, true, message => diagnostic = message,
+            (eye, reversed) => throw new Exception("native fallback attempted first")))
+        using (managed.Begin(camera, target, 0))
+            check(camera.Attached[0]?.Mesh != null && diagnostic.Contains("mode=managed"), "managed shader takes priority");
+        SystemInfo.graphicsDeviceType = GraphicsDeviceType.Null;
     }
 }

@@ -2,8 +2,8 @@
 
 The x64 development package can include this host with `-IncludeOpenXRHost`.
 The optional package places `payload/UGEVR.OpenXR.dll` beside the player
-and shares the same managed injector as OpenVR. The build checks the ten
-base host exports without loading the DLL. No OpenXR loader is bundled.
+and shares the same managed injector as OpenVR. The build checks the base
+host and hidden-area exports without loading the DLL. No OpenXR loader is bundled.
 See [pose SDK v1](openxr-d3d11-pose.md) for optional delivery of the
 tracking-space head used by each scheduled stereo pair.
 
@@ -46,6 +46,21 @@ HUD pass borrows screen-camera and overlay roots on the selected display,
 copies only visible projected root rectangles and restores desktop layout
 and layers. Set `UI.OverlayFollow` to `Fixed` or `HeadFollow`. Quick Settings
 can change placement, distance and width for the current run.
+
+### Eye rendering
+
+With `Rendering.HiddenAreaMesh` enabled (the default), the injector uses
+`XR_KHR_visibility_mask` when available. It tries the bundled shader first.
+If Unity rejects it, the host stages the mask for a D3D11 depth-only draw
+on Unity's render thread. Look for `HIDDEN_AREA` with `mode=managed` or
+`mode=nativeD3D11`. Missing masks or fallback exports leave the eye unmasked.
+
+[Dynamic resolution](injector-session-protocol.md#vr-quality-and-dynamic-resolution)
+is opt-in. Built-in, URP and HDRP can draw into a scaled pair and blit each
+eye once into the leased linear ARGB32 textures before submission. Matched
+depth stays at base resolution because the color blit leaves D24 untouched.
+Only confirmed submissions feed the timing controller. A replacement session
+starts with a fresh clock and pool.
 
 ### Experimental SRP cameras
 

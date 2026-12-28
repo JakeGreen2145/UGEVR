@@ -60,7 +60,7 @@ static class Contract
         public int Draws;
         public bool Swap;
         public bool Released;
-        RenderTexture left, right;
+        internal RenderTexture left, right;
         public void BeginPair(RenderTexture l, RenderTexture r) { left = l; right = r; Draws = 0; }
         public void Draw(Camera source, Camera view, int index, HiddenAreaMeshPass mask,
             D3D11VrsCamera vrs, StereoFrameExecutor frame)
@@ -70,6 +70,84 @@ static class Contract
             if (Swap) Current = false;
         }
         public void Dispose() { Released = true; }
+    }
+
+    sealed class V5Transport : IV5StereoTransport
+    {
+        internal bool Staged;
+        public Xr.Prediction Predict(IntPtr left, IntPtr right, ulong revision) { return Host.sample; }
+        public void Stage(IntPtr left, IntPtr right, ulong revision, Xr.Prediction frame)
+        {
+            Check(left == new IntPtr(1) && right == new IntPtr(2) && revision == 9 &&
+                Graphics.Blits == 2, "V5 stages the original pointers after both blits");
+            Staged = true;
+        }
+        public bool Retired(ulong revision, Xr.Prediction frame) { return Staged; }
+        public bool Stop() { return true; }
+    }
+
+    static void Scaling(Camera source, OpenXRBuiltInEyes producer, long token, RenderTexture left, RenderTexture right)
+    {
+        var config = new SrpStereoDynamicResolutionConfig { Enabled = true, MinScale = .8f, MaxScale = 1 };
+        using (var pool = new DynamicEyeTargets(config, 16, size => {
+            var set = new EyeTargetSet();
+            for (int i = 0; i < 2; ++i)
+                set.Eyes[i] = new RenderTexture { width = size.Width, height = size.Height, pointer = new IntPtr(10+i) };
+            return set;
+        }, set => { foreach (var t in set.Eyes) UnityEngine.Object.Destroy(t); }))
+        {
+            int selections = 0, draws = 0;
+            producer.SelectTargets = (w, h) => {
+                ++selections;
+                Check(w == 100 && h == 80, "scaled the base twice");
+                return pool.BeginPair(w, h, 8192);
+            };
+            pool.TryWriteScale(.8f);
+            var active = RenderTexture.active;
+            GL.sRGBWrite = true;
+            Camera.during = eye => {
+                Check(eye.targetTexture == pool.Current.Eyes[draws++] && eye.targetTexture.width == 80 &&
+                    eye.targetTexture.height == 64, "both views use the frozen level");
+                pool.TryWriteScale(1);
+            };
+            Graphics.OnBlit = (src, dst) => {
+                int i = Graphics.Blits % 2;
+                Check(draws == 2 && src == pool.Current.Eyes[i] && dst == (i == 0 ? left : right),
+                    "resolve order or lease changed");
+            };
+            Check(producer.Pump(token) == Pass.Submitted && selections == 1 && Graphics.Blits == 2 &&
+                RenderTexture.active == active && GL.sRGBWrite, "scaled pair restores graphics state");
+            Camera.during = eye => Check(eye.targetTexture == left || eye.targetTexture == right, "base restored");
+            Check(producer.Pump(token) == Pass.Submitted && selections == 2 && Graphics.Blits == 2, "no base blit");
+            pool.TryWriteScale(.8f);
+            Camera.during = eye => right.pointer = left.pointer;
+            Check(producer.Pump(token) == Pass.Skipped && Graphics.Blits == 2, "mutated lease resolved");
+            right.pointer = new IntPtr(2);
+            var pipeline = new SrpEyes { Current = true };
+            producer.Pipeline = pipeline;
+            Check(producer.Pump(token) == Pass.Submitted && pipeline.Draws == 2 && Graphics.Blits == 4 &&
+                pipeline.left == pool.Current.Eyes[0] && pipeline.right == pool.Current.Eyes[1], "scaled SRP pair");
+            producer.Pipeline = null;
+
+            var transport = new V5Transport();
+            var v5 = new V5StereoCamera(source, left, right, 9, new TrackingOrigin(), 1, transport);
+            v5.SelectTargets = producer.SelectTargets;
+            draws = Graphics.Blits = 0;
+            Camera.during = eye => Check(GL.invertCulling && eye.targetTexture == pool.Current.Eyes[draws++],
+                "V5 scaled pair preserves winding");
+            Check(!v5.Tick() && transport.Staged && v5.Tick() && v5.Stop() && !GL.invertCulling, "V5 retirement");
+            left.antiAliasing = right.antiAliasing = 4;
+            left.bindTextureMS = right.bindTextureMS = true;
+            v5 = new V5StereoCamera(source, left, right, 9, new TrackingOrigin(), 1, transport, resolve4x: true);
+            v5.SelectTargets = delegate { throw new Exception("V5 4x attempted color scaling"); };
+            Camera.during = eye => Check(eye.targetTexture.bindTextureMS, "V5 4x lost multisample source");
+            Check(!v5.Tick() && v5.Tick() && v5.Stop() && Graphics.Blits == 2, "V5 4x changed base pair");
+            left.antiAliasing = right.antiAliasing = 1;
+            left.bindTextureMS = right.bindTextureMS = false;
+            producer.SelectTargets = null;
+            Graphics.OnBlit = delegate {};
+            GL.sRGBWrite = false;
+        }
     }
 
     static void OwnerChecks(Camera source)
@@ -313,6 +391,8 @@ static class Contract
             origin.Center = new Position(20,0,0);
         };
         pump(Pass.Submitted,"LR13");
+        Scaling(source, producer, token, left, right);
+        restored();
         InterruptedPair(source, left, right);
         var preparedHost = new SrpCoordinatorRuntimeHost();
         using (var frame = new StereoFrameExecutor(preparedHost, source, default(RigidPose), default(EyeFrustum),

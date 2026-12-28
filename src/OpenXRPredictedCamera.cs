@@ -8,6 +8,7 @@ namespace Ugevr
     internal abstract class OpenXRPredictedCamera
     {
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
+        internal Func<int, int, EyeTargetSet> SelectTargets { get; set; }
         internal float NearLimitMeters { get; set; }
         internal float FarLimitMeters { get; set; }
         internal RigidPose? MotionAnchor { get; set; }
@@ -152,6 +153,11 @@ namespace Ugevr
                 eye.enabled = false;
             }
 
+            // Freeze both render targets before any camera callbacks. Only the
+            // original pair may be handed to the transport, even on a scale step.
+            var scaled = SelectTargets == null || !CanScale ? null : SelectTargets(left.width, left.height);
+            var drawLeft = scaled == null ? left : scaled.Eyes[0];
+            var drawRight = scaled == null ? right : scaled.Eyes[1];
             var active = RenderTexture.active;
             try
             {
@@ -161,10 +167,10 @@ namespace Ugevr
                 eye.farClipPlane = drawFar;
                 eye.stereoTargetEye = StereoTargetEyeMask.None;
                 eye.rect = new Rect(0, 0, 1, 1);
-                PreparePair(pair, drawNear, drawFar);
+                PreparePair(pair, drawNear, drawFar, drawLeft, drawRight);
                 using (var frame = new StereoFrameExecutor(CoordinatorHost, source,
                     leftPose, leftFrustum, rightPose, rightFrustum))
-                    return frame.Execute(ref pass, left, right);
+                    if (!frame.Execute(ref pass, drawLeft, drawRight)) return false;
             }
             finally
             {
@@ -178,9 +184,17 @@ namespace Ugevr
                 }
                 finally { RenderTexture.active = active; }
             }
+            if (scaled != null)
+            {
+                if (!pass.Current) return false;
+                scaled.ResolveTo(left, right);
+            }
+            return true;
         }
 
-        protected virtual void PreparePair(OpenXRStereo pair, float near, float far) {}
+        protected virtual bool CanScale { get { return true; } }
+        protected virtual void PreparePair(OpenXRStereo pair, float near, float far,
+            RenderTexture drawLeft, RenderTexture drawRight) {}
         protected virtual void PrepareEye(int index, RenderTexture target, OpenXRStereo pair) {}
         protected abstract bool PairCurrent(Camera source);
         protected abstract void RenderEye(int index, RenderTexture target, Matrix4x4 projection);

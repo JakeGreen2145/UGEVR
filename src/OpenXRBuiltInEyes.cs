@@ -40,6 +40,7 @@ namespace Ugevr
         internal bool ResizePending { get; private set; }
         OpenXRBuiltInEyes eyes;
         internal HiddenAreaMeshPass HiddenArea { get; set; }
+        internal Func<int, int, EyeTargetSet> SelectTargets { get; set; }
         RenderTexture bootstrap, left, right;
         IntPtr leftPtr, rightPtr;
         bool active, requireFullCleanup;
@@ -108,15 +109,20 @@ namespace Ugevr
                 throw new InvalidOperationException("Requires exclusive OpenXR ownership and the selected D3D11 pipeline.");
         }
 
-        static IntPtr Allocate(ref RenderTexture target, int width, int height)
+        internal static bool ValidTarget(RenderTexture target, int width, int height)
+        {
+            return target && target.IsCreated() && target.width == width && target.height == height &&
+                target.format == RenderTextureFormat.ARGB32 && !target.sRGB && target.depth > 0 &&
+                target.dimension == TextureDimension.Tex2D && target.antiAliasing == 1 && !target.useMipMap;
+        }
+
+        internal static IntPtr Allocate(ref RenderTexture target, int width, int height)
         {
             target = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
             target.hideFlags = HideFlags.HideAndDontSave;
             target.useMipMap = false;
             target.antiAliasing = 1;
-            if (!target.Create() || !target.IsCreated() || target.width != width || target.height != height ||
-                target.format != RenderTextureFormat.ARGB32 || target.sRGB || target.depth <= 0 ||
-                target.dimension != TextureDimension.Tex2D || target.antiAliasing != 1 || target.useMipMap)
+            if (!target.Create() || !ValidTarget(target, width, height))
                 throw new InvalidOperationException("Could not create a linear ARGB32 OpenXR target.");
             var pointer = target.GetNativeTexturePtr();
             if (pointer == IntPtr.Zero) throw new InvalidOperationException("Missing OpenXR texture pointer.");
@@ -125,9 +131,8 @@ namespace Ugevr
 
         void CheckLease(Prediction p)
         {
-            if (!OpenXRBuiltInEyes.Ready(left, p) || !OpenXRBuiltInEyes.Ready(right, p) ||
-                left.sRGB || right.sRGB || left.format != RenderTextureFormat.ARGB32 ||
-                right.format != RenderTextureFormat.ARGB32 || leftPtr == rightPtr ||
+            if (!ValidTarget(left, (int)p.Width, (int)p.Height) || !ValidTarget(right, (int)p.Width, (int)p.Height) ||
+                leftPtr == rightPtr ||
                 left.GetNativeTexturePtr() != leftPtr || right.GetNativeTexturePtr() != rightPtr)
                 throw new InvalidOperationException("OpenXR target lease changed. Drain before replacement.");
         }
@@ -238,6 +243,7 @@ namespace Ugevr
                 eyes = new OpenXRBuiltInEyes(scheduler, selection, origin, scale, retainTilt, left, right)
                 {
                     HiddenArea = HiddenArea,
+                    SelectTargets = SelectTargets,
                     Pipeline = srp,
                     OwnsSession = exclusive,
                     CoordinatorHost = CoordinatorHost
@@ -471,16 +477,19 @@ namespace Ugevr
             return true;
         }
 
-        protected override void PreparePair(OpenXRStereo pair, float near, float far)
+        protected override void PreparePair(OpenXRStereo pair, float near, float far,
+            RenderTexture drawLeft, RenderTexture drawRight)
         {
 #if UGEVR_OPENXR_DEPTH
             scheduler.BindDepth(pair.Id, left, right, near, far, scale, Pipeline != null);
 #endif
-            if (Pipeline != null) Pipeline.BeginPair(left, right);
+            if (Pipeline != null) Pipeline.BeginPair(drawLeft, drawRight);
             else BeginHud(pair);
         }
 
 #if UGEVR_OPENXR_DEPTH
+        // A color blit cannot populate the leased D24 attachments.
+        protected override bool CanScale { get { return !scheduler.DepthActive; } }
         protected override bool ViewCurrent() { return scheduler.DepthClipsMatch(eye); }
 #endif
 

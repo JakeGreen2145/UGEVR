@@ -7,6 +7,19 @@ using Scheduler = Ugevr.OpenXRD3D11Scheduler;
 
 namespace Ugevr
 {
+    internal interface ISrpRenderScaleSink
+    {
+        bool IsAvailable { get; }
+        bool TryReadScale(out float scale);
+        bool TryWriteScale(float scale);
+    }
+    internal struct SrpStereoDynamicResolutionConfig
+    {
+        internal float MinScale, MaxScale;
+        internal bool Enabled;
+        internal static bool IsFinite(float value) { return !float.IsNaN(value) && !float.IsInfinity(value); }
+    }
+
     internal sealed class HiddenAreaMeshPass : IDisposable
     {
         internal HiddenAreaMeshPass(bool xr, bool enabled, Action<string> log = null) {}
@@ -60,8 +73,24 @@ namespace UnityEngine.Rendering
     }
 }
 
+#if UGEVR_V5_MONO
+namespace UnityEngine.Experimental.Rendering { public enum GraphicsFormat { R8G8B8A8_UNorm } }
+#endif
+
 namespace UnityEngine
 {
+    public struct Vector2
+    {
+        public float x, y;
+        public Vector2(float x, float y) { this.x = x; this.y = y; }
+    }
+    static class GL
+    {
+        public static bool sRGBWrite;
+#if UGEVR_V5_MONO
+        public static bool invertCulling;
+#endif
+    }
     enum ColorSpace { Gamma, Linear, Uninitialized }
     public struct Color { public float r,g,b,a; public static Color clear { get { return default(Color); } } }
 #if UGEVR_OPENXR_DEPTH
@@ -93,6 +122,17 @@ namespace UnityEngine
     }
     static class Graphics
     {
+        internal static int Blits;
+        internal static Action<RenderTexture, RenderTexture> OnBlit = delegate {};
+        public static void Blit(RenderTexture source, RenderTexture destination, Vector2 scale, Vector2 offset)
+        {
+            if (!source || !destination || !source.IsCreated() || !destination.IsCreated() ||
+                GL.sRGBWrite != destination.sRGB || scale.x != 1 || scale.y != 1 || offset.x != 0 || offset.y != 0)
+                throw new Exception("invalid resolve");
+            RenderTexture.active = destination;
+            OnBlit(source, destination);
+            ++Blits;
+        }
         public static bool interrupt = false;
         public static string trace = "";
         public static void ExecuteCommandBuffer(CommandBuffer buffer)
@@ -124,6 +164,10 @@ namespace UnityEngine
     }
     public partial class RenderTexture : Texture
     {
+#if UGEVR_V5_MONO
+        public bool bindTextureMS;
+        public Experimental.Rendering.GraphicsFormat graphicsFormat;
+#endif
         public static readonly System.Collections.Generic.List<RenderTexture> allocated =
             new System.Collections.Generic.List<RenderTexture>();
         public static int failAt;
@@ -192,6 +236,8 @@ namespace UnityEngine
     public class Camera : Object
     {
 #if UGEVR_V5_MONO
+        public static Camera current;
+        public static void SetupCurrent(Camera camera) { current = camera; }
         public bool allowMSAA;
         public RenderingPath actualRenderingPath;
 #endif
@@ -247,6 +293,7 @@ namespace Ugevr
 
     sealed class SrpCoordinatorRuntimeHost
     {
+        public object PerformancePresets { get; set; }
         public bool ShadowBridgeReady { get { return false; } }
         public bool Active { get { return true; } }
         public string Trace = "";

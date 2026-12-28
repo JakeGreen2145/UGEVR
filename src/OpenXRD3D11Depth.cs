@@ -138,6 +138,7 @@ namespace Ugevr
     {
         bool depthActive, depthBound, reversed, verifySrp;
         int depthBits;
+        internal bool DepthActive { get { return depthActive; } }
         Frame depthFrame;
         IntPtr depthLeft, depthRight, colorLeft, colorRight;
         float nearMeters, farMeters, nearUnits, farUnits;
