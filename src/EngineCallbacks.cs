@@ -9,23 +9,50 @@ namespace Ugevr
     internal sealed class EngineCallbacks
     {
         Thread owner;
-        bool running, busy, retirementPending;
+        bool busy, retirementPending;
+        object standaloneRoute;
         System.Action<bool> retire;
+        System.Func<bool> drain;
 
-        // Both runtime routes use the same callback lifetime. OpenXR owns a
-        // releasable reservation in its native owner, OpenVR keeps it for life.
-        internal bool BeginSession(bool standalone, System.Action<bool> onRetire)
+        // Claim before binding actions, publishing status or installing hooks.
+        // A duplicate injector must never start services or run their cleanup.
+        internal bool BeginSession(System.Action<bool> onRetire, System.Func<bool> tryDrain, System.Action configure = null)
         {
-            if (!(standalone ? Start() : StartInjector())) return false;
+            if (owner != null) return false;
+            var route = TryReserve();
+            if (route == null) return false;
+            try { if (configure != null) configure(); }
+            catch { Release(route); throw; }
+
+            drain = tryDrain;
+            if (drain != null) standaloneRoute = route;
             retire = onRetire;
-            busy = true;
-            return true;
+            busy = onRetire != null;
+            return Start();
         }
 
-        // Camera.Render and log/error handlers can disable or destroy the
-        // injector synchronously. Close admission immediately, then unwind
-        // the borrowed scene and native frame before releasing any services.
-        internal bool CanRetryDrain { get { return Thread.CurrentThread == owner && !busy && State == "stopped"; } }
+        // OpenVR cannot prove retirement of queued callbacks and keeps the
+        // domain for process life. Standalone owners confirm both cleanup steps.
+        internal bool OwnsStandalone { get { return standaloneRoute != null && Running; } }
+
+        // A terminal stop runs services once. Unity can offer another chance
+        // to acknowledge outstanding native work without reopening admission.
+        internal void RetryDrain()
+        {
+            if (busy || standaloneRoute == null || Thread.CurrentThread != owner || State != "stopped") return;
+            busy = true;
+            try { Drain(); }
+            finally { busy = false; }
+        }
+
+        void Drain()
+        {
+            if (!drain()) return;
+            Release(standaloneRoute);
+            standaloneRoute = null;
+        }
+
+        internal bool Busy { get { return busy; } }
 
         internal bool EnterWork()
         {
@@ -42,16 +69,19 @@ namespace Ugevr
                 while (retirementPending)
                 {
                     retirementPending = false;
-                    if (retire != null) retire(State == "stopped");
+                    bool final = State == "stopped";
+                    try { if (retire != null) retire(final); }
+                    finally { if (final && standaloneRoute != null) Drain(); }
                 }
             }
             finally { busy = false; }
         }
 
+        // Close admission immediately, then unwind a borrowed camera and
+        // any native frame before the owner leaves the current callback.
         void EndActivation(string state)
         {
             State = state;
-            running = false;
             retirementPending = true;
             if (busy) return;
             busy = true;
@@ -60,7 +90,7 @@ namespace Ugevr
 
         readonly StringBuilder statusBuilder = new StringBuilder(160);
         public int ThreadId { get { return owner==null ? 0 : owner.ManagedThreadId; } }
-        public bool Running { get { return running && Thread.CurrentThread==owner; } }
+        public bool Running { get { return State == "running" && Thread.CurrentThread == owner; } }
         public bool Ready { get { return Running && Updates>=2; } }
         public string State { get; private set; }
         public long Epoch { get; private set; }
@@ -70,43 +100,29 @@ namespace Ugevr
         // Separate plugin loads have separate statics but share the Unity domain.
         const string RouteKey = "UGEVR.Mono.Injector.Started";
 
-        // The controlled OpenXR host can release its own reservation after verified
-        // drain. A stale owner must never clear another plugin's startup marker.
-        internal sealed class OpenXRReservation
+        // The identity is shared across plugin copies without rooting a
+        // destroyed injector. A stale release cannot clear a successor's claim.
+        internal static object TryReserve()
         {
-            readonly System.AppDomain domain = System.AppDomain.CurrentDomain;
-
-            internal OpenXRReservation()
+            var domain = System.AppDomain.CurrentDomain;
+            lock (domain)
             {
-                lock (domain)
-                {
-                    if (domain.GetData(RouteKey) != null)
-                        throw new System.InvalidOperationException("Another UGEVR route owns this Unity domain.");
-                    domain.SetData(RouteKey, this);
-                }
-            }
-
-            internal void Release()
-            {
-                lock (domain)
-                {
-                    if (ReferenceEquals(domain.GetData(RouteKey), this)) domain.SetData(RouteKey, null);
-                }
+                if (domain.GetData(RouteKey) != null) return null;
+                var token = new object();
+                domain.SetData(RouteKey, token);
+                return token;
             }
         }
 
-        // Never release the OpenVR marker on failure or destroy. Native callbacks may
-        // still be in flight and this adapter cannot prove safe reinitialization.
-        public bool StartInjector()
+        internal static void Release(object token)
         {
-            var domain=System.AppDomain.CurrentDomain;
-            lock(domain)
-            {
-                if(owner!=null || domain.GetData(RouteKey)!=null) return false;
-                domain.SetData(RouteKey,true);
-                return Start();
-            }
+            if (token == null) return;
+            var domain = System.AppDomain.CurrentDomain;
+            lock (domain)
+                if (ReferenceEquals(domain.GetData(RouteKey), token)) domain.SetData(RouteKey, null);
         }
+
+        public bool StartInjector() { return BeginSession(null, null); }
 
         public bool Start()
         {
@@ -121,7 +137,6 @@ namespace Ugevr
             ++Epoch;
             Updates=EndFrames=0;
             State="running";
-            running=true;
         }
 
         public bool Resume()

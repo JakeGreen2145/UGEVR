@@ -41,7 +41,6 @@ public partial class Injector
     sealed class V5Lease
     {
         internal readonly V5RenderTransport Transport;
-        readonly EngineCallbacks.OpenXRReservation reservation = new EngineCallbacks.OpenXRReservation();
         readonly string loader;
         readonly SrpCoordinatorRuntimeHost coordinatorHost;
         CameraLifetime selection;
@@ -72,30 +71,11 @@ public partial class Injector
             Transport.Start();
         }
 
-        RenderTexture Allocate(int w, int h)
+        RenderTexture Allocate(int width, int height)
         {
-            if (w <= 0 || h <= 0 || w > SystemInfo.maxTextureSize || h > SystemInfo.maxTextureSize)
-                throw new InvalidOperationException("Unsupported runtime eye extent.");
-            var target = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
-            try
-            {
-                target.hideFlags = HideFlags.HideAndDontSave;
-                target.useMipMap = false;
-                target.antiAliasing = Transport.Resolve4x ? 4 : 1;
-                if (Transport.Resolve4x)
-                {
-                    // Unity 2019 has no per-descriptor sample count query.
-                    // Check the created eyes and native resolve support below.
-                    if (SystemInfo.supportsMultisampledTextures <= 0)
-                        throw new NotSupportedException("V5 requires multisampled textures.");
-                    target.bindTextureMS = true;
-                }
-                if (!target.Create() || target.width != w || target.height != h ||
-                    !V5StereoCamera.MatchesEye(target, Transport.Resolve4x) || target.GetNativeTexturePtr() == IntPtr.Zero)
-                    throw new InvalidOperationException("Invalid linear RGBA8 eye texture.");
-                return target;
-            }
-            catch { Destroy(target); throw; }
+            if (Transport.Resolve4x && SystemInfo.supportsMultisampledTextures <= 0)
+                throw new NotSupportedException("V5 requires multisampled textures.");
+            return OpenXREyeTarget.Create(width, height, out _, Transport.Resolve4x);
         }
 
         internal bool Tick(Camera camera, Func<bool> stillOwned)
@@ -112,7 +92,7 @@ public partial class Injector
                     throw new InvalidOperationException("D3D12 OpenXR loader or stereo negotiation refused.");
                 eyes = new V5CameraBinding(Transport, camera,
                     delegate { return stillOwned() && selection.Valid(token); }, Allocate,
-                    delegate(RenderTexture target) { if (target.IsCreated()) target.Release(); Destroy(target); },
+                    OpenXREyeTarget.Retire,
                     delegate { return (int)Screen.fullScreenMode; })
                 {
                     CoordinatorHost = coordinatorHost
@@ -144,7 +124,6 @@ public partial class Injector
             if (selection != null) { selection.Dispose(); selection = null; }
             if (Started && !(eyes == null ? Transport.Stop() : eyes.Stop())) return false;
             if (!CloseVrsProbe()) return false;
-            reservation.Release();
             Closed = true;
             return true;
         }
@@ -163,7 +142,7 @@ public partial class Injector
         var path = launch.PathToLoader;
         if (path == null) { StopOpenXR(); return; }
         var plugin = Path.Combine(Application.dataPath, "Plugins/x86_64/UgevrV5Transport.dll");
-        if (retainedV5 != null || !OwnsOpenXR() || !String.IsNullOrEmpty(launchDirectory))
+        if (!OwnsOpenXR() || !String.IsNullOrEmpty(launchDirectory))
             throw new InvalidOperationException("Standalone V5 requires exclusive runtime ownership.");
         if (Application.unityVersion != "2019.4.31f1")
             throw new NotSupportedException("Requires Unity 2019.4.31f1 x64 Mono Built-in linear D3D12.");
@@ -234,9 +213,9 @@ public partial class Injector
         }
     }
 
-    void DrainV5Mono()
+    bool DrainOpenXR()
     {
-        if (v5 == null) { DisposeSrpCoordinator(); return; }
+        if (v5 == null) { DisposeSrpCoordinator(); return true; }
         ++v5CleanupTicks;
         try
         {
@@ -249,7 +228,7 @@ public partial class Injector
                     Logger.LogInfo("UGEVR_V5_MONO drained pairs=" + v5.Pairs);
                     retainedV5 = v5 = null;
                     DisposeSrpCoordinator();
-                    return;
+                    return true;
                 }
                 if (v5CleanupTicks > 1 && isActiveAndEnabled) break;
                 if (attempt < 2) FlushOpenXR();
@@ -258,6 +237,7 @@ public partial class Injector
             if (v5CleanupTicks == 60) Logger.LogError("UGEVR_V5_MONO retained after retirement timeout");
         }
         catch (Exception error) { Logger.LogError("UGEVR_V5_MONO retained " + error); }
+        return false;
     }
 
     [System.Runtime.InteropServices.DllImport("UgevrV5Transport")]

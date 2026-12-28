@@ -110,7 +110,7 @@ public partial class Injector
         ResetOpenXrUi();
         xrMenuRoute = null;
         xrProfilePending = false;
-        if (!replacing && !pumpingXR && overlayCamera)
+        if (!replacing && overlayCamera)
         {
             Destroy(overlayCamera.gameObject);
             overlayCamera = null;
