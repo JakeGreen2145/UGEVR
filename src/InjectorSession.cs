@@ -130,10 +130,6 @@ namespace Ugevr
                 "\nlive_Tracking_UnitsPerMeter: "+Scalar(((float)units).ToString("R",CultureInfo.InvariantCulture))+
                 "\nlive_Tracking_RetainGamePitchAndRoll: "+(tilt?"true":"false")+"\n";
         }
-        internal string StartupMotionValue(string key)
-        {
-            return StartupValue("UGEVR_MOTION_" + key);
-        }
 
         public bool ApplyStartupTracking(ref double unitsPerMeter, ref bool retainTilt)
         {
