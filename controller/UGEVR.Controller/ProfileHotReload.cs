@@ -12,7 +12,7 @@ public static class ProfileHotReload
         "Tracking.UnitsPerMeter" or "Tracking.CameraSlot" or "Tracking.RetainGamePitchAndRoll"
             => HotReloadTier.Instant,
         "Rendering.RenderScale" => HotReloadTier.VrReinit,
-        "Rendering.EyeNearClipLimitMeters" or "Rendering.Spectator" or "Rendering.PoseCompletionWaitMs" or
+        "Rendering.EyeNearClipLimitMeters" or "Rendering.Spectator" or "Rendering.SuppressRedundantDesktopRender" or "Rendering.PoseCompletionWaitMs" or
         "Tracking.BaseXHalfLifeMs" or "Tracking.BaseYHalfLifeMs" or "Tracking.BaseZHalfLifeMs" or
         "Tracking.BaseYawHalfLifeMs" or "Tracking.CameraPreset1" or "Tracking.CameraPreset2" or "Tracking.CameraPreset3"
             => HotReloadTier.GameRestart,

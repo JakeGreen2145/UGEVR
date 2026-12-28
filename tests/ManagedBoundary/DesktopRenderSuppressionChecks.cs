@@ -29,6 +29,51 @@ internal static class DesktopRenderSuppressionChecks
         return camera;
     }
 
+    static void Configuration(Action<bool,string> check)
+    {
+        bool? configured=null;
+        bool Read(string section,string key,bool fallback,string description)
+        {
+            check(section=="Rendering" && key=="SuppressRedundantDesktopRender" && fallback,
+                "all routes bind the same default-on rendering setting");
+            return configured ?? fallback;
+        }
+        var source=Live();
+        var desktop=DesktopRenderSuppression.Bind(Read);
+        desktop.AfterPair(source,1,1);
+        desktop.BeforeDesktop(source,false);
+        check(source.cullingMask==0,"missing setting suppresses one completed pair by default");
+        desktop.Restore();
+        configured=false;
+        check(DesktopRenderSuppression.Bind(Read)==null && source.cullingMask==27,
+            "explicit plugin false installs no suppression");
+        check(DesktopRenderSuppression.Bind(Read,true)!=null,"explicit profile true overrides plugin false");
+        configured=true;
+        check(DesktopRenderSuppression.Bind(Read,false)==null,"profile false overrides plugin true");
+        string spectator=Environment.GetEnvironmentVariable(SpectatorSettings.EnvironmentKey);
+        string key=SpectatorSettings.SuppressionEnvironmentKey;
+        string previous=Environment.GetEnvironmentVariable(key);
+        try
+        {
+            Environment.SetEnvironmentVariable(SpectatorSettings.EnvironmentKey,"off");
+            Environment.SetEnvironmentVariable(key,null);
+            var session=new InjectorSession(Guid.NewGuid().ToString(),System.IO.Path.GetTempPath(),123);
+            session.ApplyStartupSpectator();
+            check(session.ApplyStartupDesktopSuppression()==false && session.DesktopSuppressionOverride==null,
+                "legacy spectator-off profile keeps normal desktop draws without inventing a saved override");
+            Environment.SetEnvironmentVariable(key,"true");
+            check(session.ApplyStartupDesktopSuppression()==true,"explicit override takes precedence over spectator-off fallback");
+            Environment.SetEnvironmentVariable(key,"false");
+            check(new InjectorSession(null,null,123).ApplyStartupDesktopSuppression()==null,
+                "standalone injector ignores inherited profile opt-out");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(key,previous);
+            Environment.SetEnvironmentVariable(SpectatorSettings.EnvironmentKey,spectator);
+        }
+    }
+
     static void V5Checks(Action<bool,string> check)
     {
         int sync=2, cap=45;
@@ -107,7 +152,10 @@ internal static class DesktopRenderSuppressionChecks
                 overlay.clearFlags==CameraClearFlags.Depth && overlay.targetTexture==null &&
                 stack.Count==1 && stack[0]==overlay,"URP suppresses base draws without borrowing a shared overlay");
             scope.BeforeUpdate();
-            check(scene.cullingMask==27 && scene.clearFlags==CameraClearFlags.Skybox,"URP restores after missed end of frame");
+            scope.BeforeDesktop(scene,false);
+            check(scene.cullingMask==27 && scene.clearFlags==CameraClearFlags.Skybox &&
+                overlay.cullingMask==32 && overlay.clearFlags==CameraClearFlags.Depth && stack[0]==overlay,
+                "URP restores only the base after missed end of frame and cannot replay a borrow");
             stack.Clear();
             Borrow(urp,overlay);
             check(scene.cullingMask==27 && !scope.Pending,"URP rejects changed stack");
@@ -132,6 +180,13 @@ internal static class DesktopRenderSuppressionChecks
             Borrow(hd);
             check(scene.cullingMask==0 && !eyes[0].enabled && !eyes[1].enabled &&
                 eyes[0].cullingMask==27 && eyes[1].cullingMask==27,"HDRP borrows only desktop owner");
+            eyes[0].cullingMask=41;
+            eyes[1].clearFlags=CameraClearFlags.Depth;
+            scope.BeforeUpdate();
+            check(scene.cullingMask==27 && scene.clearFlags==CameraClearFlags.Skybox &&
+                eyes[0].cullingMask==41 && eyes[1].clearFlags==CameraClearFlags.Depth &&
+                !eyes[0].enabled && !eyes[1].enabled,"HDRP restore never writes either private history camera");
+            Borrow(hd);
             scene.clearFlags=CameraClearFlags.Depth;
             scope.Restore();
             Borrow(hd);
@@ -187,6 +242,7 @@ internal static class DesktopRenderSuppressionChecks
 
     public static void Run(Action<bool,string> check)
     {
+        Configuration(check);
         V5Checks(check);
         Srp(check);
         using var lifetime=new CameraLifetime(new RenderActivity());
@@ -209,6 +265,20 @@ internal static class DesktopRenderSuppressionChecks
         Acquire();
         suppression.BeforeUpdate();
         check(Original() && !suppression.Pending,"missing end-of-frame callback cannot hold camera across updates");
+        suppression.BeforeDesktop(camera,false);
+        check(Original(),"no new pair after a skipped callback leaves desktop draws enabled");
+        Acquire();
+        suppression.SetPaused(true);
+        check(Original(),"pause restores an already suppressed desktop immediately");
+        Arm();
+        suppression.SetPaused(false);
+        suppression.BeforeDesktop(camera,false);
+        check(Original() && !suppression.Pending,"resume cannot consume a pair rendered while paused");
+        Arm();
+        float scale=Time.timeScale;
+        try { Time.timeScale=0; suppression.BeforeDesktop(camera,false); }
+        finally { Time.timeScale=scale; }
+        check(Original() && !suppression.Pending,"game pause cancels pending desktop skip");
         Acquire();
         suppression.Restore();
         int draws=0;
@@ -241,9 +311,15 @@ internal static class DesktopRenderSuppressionChecks
         try
         {
             var spectator=new SpectatorOutput();
-            var result=spectator.Present(1,1,1,left,right,SpectatorEye.Right,SpectatorSource.Upright);
-            check(result.Status==SpectatorStatus.BlitIssued && Graphics.Source==right &&
-                Graphics.Destination==null && draws==3,"spectator can blit submitted eye to desktop without another scene draw");
+            ulong frame=0;
+            foreach(var eye in new[]{SpectatorEye.Left,SpectatorEye.Right})
+            {
+                var result=spectator.Present(1,1,++frame,left,right,eye,SpectatorSource.Upright);
+                check(result.Status==SpectatorStatus.BlitIssued && Graphics.Source==(eye==SpectatorEye.Left?left:right) &&
+                    Graphics.Destination==null && draws==3 && camera.cullingMask==0 &&
+                    camera.targetTexture==null && camera.clearFlags==CameraClearFlags.Nothing,
+                    "spectator blits submitted "+eye+" eye to backbuffer without disturbing suppression");
+            }
         }
         finally { Camera.main=null; Graphics.Source=Graphics.Destination=null; }
         lifetime.Select(other);
@@ -299,15 +375,32 @@ internal static class DesktopRenderSuppressionChecks
         offscreenMain.name="MainCamera";
         offscreenMain.cullingMask=0x48808317;
         offscreenMain.clearFlags=CameraClearFlags.Skybox;
-        offscreenMain.targetTexture=new RenderTexture { width=1280, height=720, created=true };
+        var composition=new RenderTexture { width=1280, height=720, created=true };
+        offscreenMain.targetTexture=composition;
         long offscreenToken=offscreenLifetime.Select(offscreenMain);
+        check(CameraLifetime.OffscreenSceneMain(offscreenMain),"offscreen main remains eligible for stereo");
         offscreenSuppression.AfterPair(offscreenMain,offscreenToken,1);
         offscreenSuppression.BeforeDesktop(offscreenMain,false);
-        check(offscreenMain.cullingMask==0 && offscreenMain.clearFlags==CameraClearFlags.Nothing,
-            "suppression also skips scene-sized offscreen Camera.main desktop renders");
+        check(offscreenMain.cullingMask==0x48808317 && offscreenMain.clearFlags==CameraClearFlags.Skybox &&
+            offscreenMain.targetTexture==composition && !offscreenSuppression.Pending,
+            "offscreen main keeps rendering its downstream composition input");
+        offscreenMain.targetTexture=null;
+        offscreenSuppression.AfterPair(offscreenMain,offscreenToken,1);
+        offscreenMain.targetTexture=composition;
+        offscreenSuppression.BeforeDesktop(offscreenMain,false);
+        check(offscreenMain.cullingMask==0x48808317,"late offscreen redirect cancels pending skip");
+        offscreenMain.targetTexture=null;
+        offscreenSuppression.AfterPair(offscreenMain,offscreenToken,1);
+        offscreenSuppression.BeforeDesktop(offscreenMain,false);
+        check(offscreenMain.cullingMask==0,"same main can be borrowed while targeting desktop");
+        offscreenMain.targetTexture=composition;
+        offscreenMain.cullingMask=13;
         offscreenSuppression.Restore();
-        check(offscreenMain.cullingMask==0x48808317 && offscreenMain.clearFlags==CameraClearFlags.Skybox,
-            "offscreen Camera.main mask and clear flags restore cleanly");
+        check(offscreenMain.cullingMask==13 && offscreenMain.clearFlags==CameraClearFlags.Skybox &&
+            offscreenMain.targetTexture==composition,"offscreen switch preserves game mask and restores owned flags");
+        offscreenMain.targetTexture=null;
+        offscreenSuppression.AfterPair(offscreenMain,offscreenToken,1);
+        check(!offscreenSuppression.Pending,"foreign edit yields even after switching back to desktop");
 
         using var faultLifetime=new CameraLifetime(new RenderActivity());
         var faultSuppression=new DesktopRenderSuppression();
@@ -324,5 +417,13 @@ internal static class DesktopRenderSuppressionChecks
         // Retrying Restore during Fail/OnDisable must not rethrow on the same broken camera.
         faultSuppression.Restore();
         faultCamera.MaskSetter=null;
+        faultCamera=Live();
+        faultSuppression.AfterPair(faultCamera,faultLifetime.Select(faultCamera),1);
+        faultSuppression.BeforeDesktop(faultCamera,false);
+        faultCamera.MaskSetter=()=>{ faultCamera.MaskSetter=null; throw new InvalidOperationException("transient"); };
+        try { faultSuppression.Restore(); }
+        catch(InvalidOperationException error) when(error.Message=="transient") { }
+        check(faultCamera.cullingMask==27 && faultCamera.clearFlags==CameraClearFlags.Skybox,
+            "transient restore fault cannot strand a zero mask");
     }
 }

@@ -1,7 +1,9 @@
 # Primary desktop spectator output
 
 The OpenVR injector can show either completed eye on the primary desktop.
-The default leaves normal game output alone. An explicit [saved profile selection](profiles.md#saved-spectator-output) overrides the two plugin fields for that launch. In the injector configuration,
+The mirror defaults to `Off`. [Desktop scene suppression](srp-stereo-rendering.md#desktop-scene-rendering)
+defaults to `true`, so the window may show a stale image without a mirror.
+An explicit [saved profile selection](profiles.md#saved-spectator-output) overrides the two plugin fields for that launch. In the injector configuration,
 select an eye and specify the known source orientation for the game.
 
 ```ini
@@ -14,7 +16,9 @@ Choose `Off`, `Left` or `Right`. An unspecified orientation skips the copy.
 Set `UpsideDown` for vertically inverted sources. The injector reads the
 bound values per pair. File changes take effect after a configuration
 reload or restart. This is an optional view of the submitted eye, so
-desktop-only menus can be obscured. Use Off for normal desktop interaction.
+desktop-only menus can be obscured. For normal desktop interaction, set
+`Eye = Off` under `[Spectator]` and `SuppressRedundantDesktopRender = false`
+under `[Rendering]`, then restart.
 
 ## Integration
 
@@ -73,7 +77,8 @@ whose sRGB setting matches the desktop write conversion. A main camera with
 a target texture can redirect a null destination, so presentation skips it.
 Missing, aliased, uncreated or differently sized eyes leave the desktop alone.
 There is no fallback to the opposite eye, saved image, camera change or input
-remapping. Off leaves subsequent normal game draws untouched.
+remapping. If a requested copy cannot be issued, that pair cannot suppress
+the next desktop scene draw. Off skips the copy independently of suppression.
 
 Check Failure, TargetRestoreFailure and ColorRestoreFailure separately.
 Disable spectator output and report any exception without retrying the frame

@@ -76,9 +76,9 @@ public partial class Injector : UnityEngine.Object
         {
             if (section == "Rendering")
             {
-                Check((key == "RuntimePacing" && fallback) ||
-                    (key == "SuppressRedundantDesktopRender" && !fallback), "rendering defaults");
-                return new Setting { Value = desktop };
+                Check((key == "RuntimePacing" || key == "SuppressRedundantDesktopRender") && fallback,
+                    "rendering defaults");
+                return new Setting { Value = desktop && fallback };
             }
             Check(section == "Extensions" && key == "EnablePoseHost" && !fallback, "pose opt-in");
             return new Setting { Value = optIn };

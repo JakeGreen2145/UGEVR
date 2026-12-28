@@ -649,10 +649,11 @@ public partial class Injector : BaseUnityPlugin
         }
     }
 
-    void PresentDesktop(ulong pairGeneration, ulong pairFrame)
+    bool PresentDesktop(ulong pairGeneration, ulong pairFrame)
     {
         var eye = session.SpectatorMode == null ? desktopEye.Value : profileEye;
-        if (desktopFailed || eye == SpectatorEye.Off) return;
+        if (desktopFailed) return false;
+        if (eye == SpectatorEye.Off) return true;
         var orientation = session.SpectatorMode == null ? desktopOrientation.Value : profileOrientation;
         var result = spectator.Present(generation, pairGeneration, pairFrame,
             eyes[0], eyes[1], eye, orientation);
@@ -668,6 +669,7 @@ public partial class Injector : BaseUnityPlugin
             Logger.LogInfo("SPECTATOR status=" + desktopStatus + " eye=" + eye +
                 " orientation=" + orientation + " crop=center");
         }
+        return !desktopFailed && result.Status == SpectatorStatus.BlitIssued;
     }
 
     void Awake()
@@ -698,12 +700,11 @@ public partial class Injector : BaseUnityPlugin
             session.Callbacks=callbacks;
             session.EnableCalibrationReporting();
             cameras=new CameraLifetime(renderActivity);
-            if(Config.Bind("Rendering","SuppressRedundantDesktopRender",false,
-                "Skip primary Built-in, URP 7 or HDRP 7 scene draws after stereo pairs. Set Spectator.Eye to Left or Right for a live desktop image. Restart required.").Value)
-            {
-                desktopSuppression=new DesktopRenderSuppression();
+            session.ApplyStartupSpectator();
+            desktopSuppression=DesktopRenderSuppression.Bind((section,key,fallback,description)=>
+                Config.Bind(section,key,fallback,description).Value,session.ApplyStartupDesktopSuppression());
+            if(desktopSuppression!=null)
                 cameras.Releasing+=desktopSuppression.Restore;
-            }
             viewport=CameraViewport.Parse(Config.Bind("Rendering","CameraViewport","",
                 "Optional exact display,x,y,width,height in normalized desktop coordinates. Empty uses automatic selection. Restart required.").Value,
                 Config.Bind("Rendering","CameraStack","",
@@ -731,7 +732,7 @@ public partial class Injector : BaseUnityPlugin
             captureUncroppedUi=Config.Bind("Diagnostics","CaptureUncroppedUi",false,"Save both full UI scratch targets and panel coverage for comparison. Requires CaptureBeforeUi and CopyPanelOnly.").Value && captureBeforeUi;
             captureOpaqueLeft=Config.Bind("Diagnostics","CaptureOpaqueLeft",false,"Also sample the left camera at BeforeImageEffectsOpaque. Requires CaptureBeforeUi. The camera event can change rendering behavior.").Value && captureBeforeUi;
             desktopEye = Config.Bind("Spectator", "Eye", SpectatorEye.Off,
-                "Primary desktop eye. Off preserves the original game output.");
+                "Primary desktop eye. Off skips the copy. Disable SuppressRedundantDesktopRender for normal desktop draws.");
             desktopOrientation = Config.Bind("Spectator", "SourceOrientation", SpectatorSource.Unspecified,
                 "Specify Upright or UpsideDown for the eye texture. Unspecified skips the desktop copy.");
             bool captureGuardedFailures=Config.Bind("Diagnostics","CaptureGuardedCameraFailures",false,"Save up to eight private cached transform failure records with guarded-local restoration, CaptureImages and a controller session. Does not limit ordinary image requests.").Value;
@@ -1121,7 +1122,6 @@ public partial class Injector : BaseUnityPlugin
                 throw new InvalidOperationException("CameraStack requires unjittered eyes without the Camera.current experiment.");
             if(viewport!=null && viewport.Stacked && captureOverlayCanvases && !overlayAfterImageEffects)
                 throw new InvalidOperationException("CameraStack requires OverlayAfterImageEffects when borrowing overlay canvases.");
-            session.ApplyStartupSpectator();
             if (session.SpectatorMode != null)
                 SpectatorSettings.Decode(session.SpectatorMode, out profileEye, out profileOrientation);
             poseCompletionWaitMs=session.ApplyStartupPoseWait(poseCompletionWaitMs);
@@ -1770,6 +1770,12 @@ public partial class Injector : BaseUnityPlugin
         }
     }
 
+    void OnApplicationPause(bool paused)
+    {
+        try { desktopSuppression?.SetPaused(paused); }
+        catch(Exception error) { Logger.LogError(error); }
+    }
+
     void LateUpdate()
     {
         if(openXRRequested)
@@ -1785,7 +1791,10 @@ public partial class Injector : BaseUnityPlugin
             {
                 try
                 {
-                    if(!active || draining || quitting) desktopSuppression.Restore();
+                    // Early pose may already have acknowledged the pair. Otherwise
+                    // check once without waiting or advancing the pose scheduler.
+                    if(!active || !runtimeReady || tracking.Paused || draining || quitting ||
+                        (phase!=1 && (phase!=2 || !TryReadCompletedSubmit(out _)))) desktopSuppression.Restore();
                     else desktopSuppression.BeforeDesktop(SelectCamera(),displayTransitions!=null && displayTransitions.Flat);
                 }
                 catch(Exception error) { Fail(error); }
@@ -1808,21 +1817,25 @@ public partial class Injector : BaseUnityPlugin
         phase=2; mirrorQueued=false; phaseStarted=Time.realtimeSinceStartup; ++rendered;
     }
 
+    bool TryReadCompletedSubmit(out NativeFrameDiagnostics diag)
+    {
+        if (GetNativeFrameDiagnostics(out diag, NativeFrameDiagnosticsSize)==0 ||
+            diag.CompletedSubmitGeneration!=generation || diag.CompletedSubmitFrame!=frameId) return false;
+        if (diag.Generation!=generation || diag.Frame!=frameId) throw new InvalidOperationException("Stale OpenVR submission.");
+        if (diag.Status!=0) throw new InvalidOperationException("Native bridge rejected submit: "+diag.Status);
+        if (diag.LeftSubmitError!=0 || diag.RightSubmitError!=0)
+            throw new InvalidOperationException("OpenVR submit failed: "+diag.LeftSubmitError+","+diag.RightSubmitError);
+        return true;
+    }
+
     void AdvanceToPoseRequest()
     {
         bool useHandoff=phase==2 && handoffQueued;
         if (phase==2)
         {
             NativeFrameDiagnostics diag;
-            if (GetNativeFrameDiagnostics(out diag, NativeFrameDiagnosticsSize)==0 ||
-                diag.CompletedSubmitGeneration!=generation || diag.CompletedSubmitFrame!=frameId)
-            { CheckPhaseTimeout(); return; }
-            int leftError=diag.LeftSubmitError,rightError=diag.RightSubmitError;
+            if (!TryReadCompletedSubmit(out diag)) { CheckPhaseTimeout(); return; }
             submittedPairs=diag.SubmittedPairs;
-            int bridgeStatus=diag.Status;
-            if (diag.Generation!=generation || diag.Frame!=frameId) throw new InvalidOperationException("Stale OpenVR submission.");
-            if (bridgeStatus!=0) throw new InvalidOperationException("Native bridge rejected submit: "+bridgeStatus);
-            if (leftError!=0 || rightError!=0) throw new InvalidOperationException("OpenVR submit failed: "+leftError+","+rightError);
             // Both eyes succeeded even if the camera token expired in flight.
             ObserveVrPair();
             if(cameras.Submitted(pendingCamera,InputClock()))
@@ -2011,6 +2024,7 @@ public partial class Injector : BaseUnityPlugin
         CameraRestorationPoseRecord cameraPoseDetails=null;
         GuardedCameraFailureRecord guardedFailure=guardedFailureDiagnostics!=null && cameraTransformRestoration==CameraTransformRestoration.GuardedLocal?guardedFailureDiagnostics.Begin(frameId,generation,rendered+1):null;
         object pairPipeline=null;
+        bool desktopReady;
         using(var rectBuffer=captureHud?overlayRects.Begin():null)
         try
         {
@@ -2372,7 +2386,7 @@ public partial class Injector : BaseUnityPlugin
         if(measurePair) GL.IssuePluginEvent(timingEvent,15);
         QueueStereoSubmit(pairCaptureEnabled);
         if(openVrVrsPolicyWiring!=null) openVrVrsPolicyWiring.CompleteStereoFrameWork();
-        PresentDesktop(pairGeneration, pairFrame);
+        desktopReady=PresentDesktop(pairGeneration, pairFrame);
         // A producer may still hold capture-request open. A diagnostic file
         // conflict must not tear down an already submitted stereo session.
         bool consumeCapture=false;
@@ -2468,7 +2482,7 @@ public partial class Injector : BaseUnityPlugin
             }
             finally {if(poseRequest!=null)poseRequest.Dispose();}
         }
-        if(desktopSuppression!=null && active && !quitting && !draining && !desktopFailed &&
+        if(desktopSuppression!=null && active && !quitting && !draining && desktopReady &&
             cameras.Valid(selection))
             desktopSuppression.AfterPair(camera,selection,generation,
                 (ISrpDesktopPass)universal ?? highDefinition,pairPipeline,universal!=null?viewport.Viewmodel:null);

@@ -40,6 +40,7 @@ namespace Ugevr
         long cancelledRevision;
         public EyeTargetSize EyeTarget;
         public string SpectatorMode { get; private set; }
+        public string DesktopSuppressionOverride { get; private set; }
         public ControlledPanelPlacement AppliedPanelPlacement { get; private set; }
 
         internal void ApplyPanelPlacement(ControlledPanelPlacement placement)
@@ -51,6 +52,17 @@ namespace Ugevr
         {
             string selected = Available ? Environment.GetEnvironmentVariable(SpectatorSettings.EnvironmentKey) : null;
             if (selected != null) SpectatorMode = SpectatorSettings.Validate(selected);
+        }
+        public bool? ApplyStartupDesktopSuppression()
+        {
+            string value = Available ? Environment.GetEnvironmentVariable(SpectatorSettings.SuppressionEnvironmentKey) : null;
+            if (value != null)
+            {
+                DesktopSuppressionOverride = SpectatorSettings.ValidateSuppression(value);
+                return DesktopSuppressionOverride == "true";
+            }
+            // Existing profiles use an explicit spectator "off" for normal desktop interaction.
+            return SpectatorMode == "off" ? (bool?)false : null;
         }
         public int? PoseCompletionWaitMs { get; private set; }
         public int ApplyStartupPoseWait(int fallback)
@@ -359,6 +371,8 @@ namespace Ugevr
                   .Append("\nstartup_camera_offset: "); AppendScalar(sb, startupCamera.ToString()); sb.Append('\n');
             }
             if (SpectatorMode != null) { sb.Append("spectator_mode: "); AppendScalar(sb, SpectatorMode); sb.Append('\n'); }
+            if (DesktopSuppressionOverride != null)
+                sb.Append("suppress_redundant_desktop_render: ").Append(DesktopSuppressionOverride).Append('\n');
             sb.Append("panel_placement: "); AppendScalar(sb, PanelPlacementSettings.FormatDefault(AppliedPanelPlacement)); sb.Append('\n');
             if (EyeNearClipLimitMeters != null)
             { sb.Append("eye_near_clip_limit_meters: "); AppendScalar(sb, EyeNearClipLimitMeters); sb.Append('\n'); }

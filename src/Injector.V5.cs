@@ -147,9 +147,8 @@ public partial class Injector
                 runtimePacing = new RuntimePacing(0, () => Application.targetFrameRate,
                     value => Application.targetFrameRate = value, () => QualitySettings.vSyncCount,
                     value => QualitySettings.vSyncCount = value);
-            if (Config.Bind("Rendering", "SuppressRedundantDesktopRender", false,
-                "Skip the Built-in desktop scene after completed V5 pairs.").Value)
-                desktopSuppression = new DesktopRenderSuppression();
+            desktopSuppression = DesktopRenderSuppression.Bind((section, key, fallback, description) =>
+                Config.Bind(section, key, fallback, description).Value);
             InitializeSrpCoordinator();
             InitializeV5NativeInputHost();
             v5 = retainedV5 = new V5Lease(path, resolve4x, scaleMilli, srpCoordinator);

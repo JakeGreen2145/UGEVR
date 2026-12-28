@@ -3,6 +3,12 @@
 The net35 injector selects OpenXRBuiltInOwner through [explicit standalone startup](openxr-d3d11-host.md#standalone-injector-startup). The supported source
 is one perspective desktop camera with a full color or skybox clear.
 
+The standalone injector defaults to `SuppressRedundantDesktopRender = true`
+under `[Rendering]`. A submitted stereo pair can skip one automatic desktop
+scene draw. Pending or skipped pairs leave the desktop camera available.
+The window can show a stale image. Set the option to `false` and restart
+to keep normal desktop rendering.
+
 ## Controlled player contract
 
 1. On the Unity main thread, reserve OpenXR exclusively before constructing

@@ -75,18 +75,19 @@ internal static partial class Program
 
     static Dictionary<string, SettingFieldMeta> BuildPreviewFieldMetas()
     {
-        var map = new Dictionary<string, SettingFieldMeta>(TrackingFieldMetas.Length + 4, StringComparer.Ordinal);
+        var map = new Dictionary<string, SettingFieldMeta>(TrackingFieldMetas.Length + 5, StringComparer.Ordinal);
         foreach (var meta in TrackingFieldMetas) map[meta.Field] = meta;
         map["render_scale"] = new SettingFieldMeta("render_scale", "Rendering.RenderScale");
         map["eye_near_clip_limit_meters"] = new SettingFieldMeta("eye_near_clip_limit_meters", "Rendering.EyeNearClipLimitMeters");
         map["pose_completion_wait_ms"] = new SettingFieldMeta("pose_completion_wait_ms", "Rendering.PoseCompletionWaitMs");
         map["spectator_mode"] = new SettingFieldMeta("spectator_mode", "Rendering.Spectator");
+        map["suppress_redundant_desktop_render"] = new SettingFieldMeta("suppress_redundant_desktop_render", "Rendering.SuppressRedundantDesktopRender");
         return map;
     }
 
     static Dictionary<string, ProfileValue> SelectedSettings(Dictionary<string,string> session, ProfileResolution profile)
     {
-        var settings = new Dictionary<string, ProfileValue>(TrackingFieldMetas.Length + 4, StringComparer.Ordinal);
+        var settings = new Dictionary<string, ProfileValue>(TrackingFieldMetas.Length + 5, StringComparer.Ordinal);
         foreach (var meta in TrackingFieldMetas)
         {
             var value = profile.Values[meta.ProfileKey];
@@ -108,6 +109,8 @@ internal static partial class Program
         settings["pose_completion_wait_ms"] = new(wait.Value == ProfileModel.PluginDefault ? "" : wait.Value, wait.Source);
         var spectator = profile.Values["Rendering.Spectator"];
         settings["spectator_mode"] = new(spectator.Value == ProfileModel.PluginDefault ? "" : spectator.Value, spectator.Source);
+        var suppression = profile.Values["Rendering.SuppressRedundantDesktopRender"];
+        settings["suppress_redundant_desktop_render"] = new(suppression.Value == ProfileModel.PluginDefault ? "" : suppression.Value, suppression.Source);
         return settings;
     }
 
@@ -162,7 +165,8 @@ internal static partial class Program
                 "Tracking_UnitsPerMeter" or "Tracking_RetainGamePitchAndRoll" =>
                     ProfileModel.Validate(meta.ProfileKey, view.GetValueOrDefault(meta.LiveKey, view[field])),
                 // Sessions predating this descriptor leave the plugin in control.
-                "eye_near_clip_limit_meters" or "pose_completion_wait_ms" or "spectator_mode" => view.GetValueOrDefault(meta.RequestedKey, ""),
+                "eye_near_clip_limit_meters" or "pose_completion_wait_ms" or "spectator_mode" or
+                    "suppress_redundant_desktop_render" => view.GetValueOrDefault(meta.RequestedKey, ""),
                 _ when meta.IsBaseOffset => view.GetValueOrDefault(meta.RequestedKey, "0"),
                 _ => view[meta.RequestedKey]
             };

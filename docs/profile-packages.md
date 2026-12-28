@@ -138,7 +138,7 @@ Build the offline receiver with `dotnet build tests/ProfileLuaHandoff -c Release
 
 The settings package carries every authored shared field listed by
 `profile resolve` with a setting type. This includes render scale, near clip
-limit, spectator mode, pose completion timing, base motion smoothing, world
+limit, spectator mode, desktop scene suppression, pose completion timing, base motion smoothing, world
 scale, game tilt, the active camera slot and all three camera offsets. These
 fields retain their saved values and revision through settings export and
 import. A fresh settings-only export of the imported layer produces the same

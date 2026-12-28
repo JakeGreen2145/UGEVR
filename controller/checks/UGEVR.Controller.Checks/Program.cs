@@ -34,6 +34,7 @@ if (args.FirstOrDefault() == "child")
     if (mode == "wrong-pose-wait") Environment.SetEnvironmentVariable(Ugevr.PoseCompletionBudget.EnvironmentKey, null);
     if (mode == "wrong-spectator") Environment.SetEnvironmentVariable(Ugevr.SpectatorSettings.EnvironmentKey, "off");
     if (mode != "legacy-spectator") producer.ApplyStartupSpectator();
+    if (mode != "legacy-suppression") producer.ApplyStartupDesktopSuppression();
     if (mode != "legacy-pose-wait") producer.ApplyStartupPoseWait(0);
     double units = 1;
     bool tilt = true;
@@ -391,18 +392,28 @@ async Task CheckSpectator()
              "--value", value, "--expected-revision", revision]);
     Require((await Save("right", "0")).Code == 2, "reject spectator without orientation");
     Require((await Save("right-flipped", "0")).Code == 0, "save spectator");
+    const string suppression = "Rendering.SuppressRedundantDesktopRender";
+    Require((await Cli(["profile", "save", ..profile, "--scope", "personal", "--setting", suppression,
+        "--value", "false", "--expected-revision", "1"])).Code == 0, "save desktop opt-out");
     var child = await Launch("profile", [..profile, "--render-scale", "auto"]);
     Require(child.Code == 0 && Field(child.Output, "spectator_mode", "right-flipped") &&
         Field(child.Output, "spectator_mode_source", "personal"), "acknowledge profile spectator");
-    Require((await Save("off", "1")).Code == 0, "save spectator off");
+    Require(Field(child.Output, "suppress_redundant_desktop_render", "false") &&
+        Field(child.Output, "suppress_redundant_desktop_render_source", "personal"), "acknowledge desktop opt-out");
+    Require((await Save("off", "2")).Code == 0, "save spectator off");
+    Require((await Cli(["profile", "reset", ..profile, "--scope", "personal", "--setting", suppression,
+        "--expected-revision", "3"])).Code == 0, "reset desktop setting to plugin");
     var preview = await Cli(["profile", "preview", ..profile, "--session-dir", child.Directory]);
     Require(preview.Code == 0 && Field(preview.Output, "operation_result", "restart_required") &&
         Field(preview.Output, "current_spectator_mode", "right-flipped") &&
         Field(preview.Output, "desired_spectator_mode", "off"), "spectator changes require restart" + (preview.Code == 0 ? "" : preview.Output));
+    Require(Field(preview.Output, "current_suppress_redundant_desktop_render", "false") &&
+        Field(preview.Output, "desired_suppress_redundant_desktop_render", "plugin") &&
+        Field(preview.Output, "suppress_redundant_desktop_render_apply", "restart"), "desktop opt-out requires restart");
     Require((await Cli("stop", "--session-dir", child.Directory, "--force", "true")).Code == 0, "stop spectator fixture");
     var layer = Path.Combine(root, "spectator.txt");
-    File.WriteAllText(layer, "[Rendering]\nSpectator=left-upright\n");
-    foreach (string mode in new[] { "legacy-spectator", "wrong-spectator" })
+    File.WriteAllText(layer, "[Rendering]\nSpectator=left-upright\nSuppressRedundantDesktopRender=false\n");
+    foreach (string mode in new[] { "legacy-spectator", "wrong-spectator", "legacy-suppression" })
     {
         var refused = await Launch(mode, [..profile, "--session-config", layer]);
         Require(refused.Code != 0 && Field(refused.Output, "requested_spectator_mode", "left-upright"),

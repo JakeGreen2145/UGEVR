@@ -54,7 +54,7 @@ namespace UnityEngine
     enum ColorSpace { Gamma, Linear, Uninitialized }
     public struct Color { public float r,g,b,a; }
     enum ShadowQuality { Disable }
-    static class Time { internal static int frameCount = 1; }
+    static class Time { internal static int frameCount = 1; internal static float timeScale = 1; }
     static class QualitySettings
     {
         internal static ColorSpace activeColorSpace = ColorSpace.Linear;

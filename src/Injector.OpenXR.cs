@@ -47,12 +47,10 @@ public partial class Injector
                 runtimePacing = new RuntimePacing(0,
                     () => Application.targetFrameRate, value => Application.targetFrameRate = value,
                     () => QualitySettings.vSyncCount, value => QualitySettings.vSyncCount = value);
-            if (Config.Bind("Rendering", "SuppressRedundantDesktopRender", false,
-                "Skip the Built-in desktop scene draw after OpenXR D3D11 stereo pairs. The desktop image may freeze.").Value)
-            {
-                desktopSuppression = new DesktopRenderSuppression();
+            desktopSuppression = DesktopRenderSuppression.Bind((section, key, fallback, description) =>
+                Config.Bind(section, key, fallback, description).Value);
+            if (desktopSuppression != null)
                 openXR.OnCameraRelease(desktopSuppression.Restore);
-            }
             StartPairedActions();
             InitializeOpenXrNativeInputHost();
             InitializeOpenXrDepthMotionHost();

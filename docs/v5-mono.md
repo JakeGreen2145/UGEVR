@@ -97,10 +97,11 @@ pair. A pending fence still blocks reuse. In the BepInEx `[Rendering]` section,
 `RuntimePacing` defaults to `true`. Once a completed pair is followed by a
 new submission, V5 releases desktop VSync and the frame cap. It restores
 owned settings on suspension or shutdown and yields to game edits.
-`SuppressRedundantDesktopRender` defaults to `false`. Enabling it skips
-the primary desktop scene after a completed pair while stereo continues.
-This can leave a stale desktop image. The camera is restored before the
-next eye render.
+`SuppressRedundantDesktopRender` defaults to `true`. A retired pair can skip
+one primary desktop scene draw while stereo continues. A pending fence
+cannot repeat the skip. The camera is restored before the next eye render.
+The desktop image may be stale. Set `SuppressRedundantDesktopRender = false`
+under `[Rendering]` and restart for normal desktop draws.
 
 Inspect the BepInEx log for `UGEVR_V5_MONO` startup, refusal, submitted-pair
 and drain messages. Disable or quit cancels outstanding work, orders the GL
