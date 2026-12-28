@@ -113,9 +113,9 @@ static class SrpCoordinatorRuntimeHostChecks
         out SrpCoordinatorConfig defaults, out SrpCoordinatorConfig optedIn)
     {
         string Read(string name) => name == key ? "1" : null;
-        defaults = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
-        optedIn = SrpCoordinatorConfig.Resolve(true, false, false, false, Read);
-        var disabled = SrpCoordinatorConfig.Resolve(false, false, false, false, Read);
+        defaults = new SrpCoordinatorConfig(true, false, false, false);
+        optedIn = new SrpCoordinatorConfig(true, false, false, false, environment: new SrpEnvironment(Read));
+        var disabled = new SrpCoordinatorConfig(false, false, false, false, environment: new SrpEnvironment(Read));
         check(defaults.Enabled && !enabled(defaults), key + " defaults off");
         check(optedIn.Enabled && enabled(optedIn), key + "=1 enables the feature");
         check(!disabled.Enabled && !enabled(disabled), key + " requires the coordinator");
@@ -197,7 +197,7 @@ static class SrpCoordinatorRuntimeHostChecks
         for (int selected = -1; selected < features.Length; ++selected)
         {
             string key = selected < 0 ? null : features[selected].Key;
-            var config = SrpCoordinatorConfig.Resolve(true, false, false, false, k => k == key ? "1" : null);
+            var config = new SrpCoordinatorConfig(true, false, false, false, environment: new SrpEnvironment(k => k == key ? "1" : null));
             using var host = SrpCoordinatorRuntimeHost.CreateForTargets(config, CreateTargets(), shaderGlobalStateGuard: shaderGuard);
             foreach (var feature in features)
                 check(feature.Active(host) == (key == feature.Key),
@@ -205,19 +205,18 @@ static class SrpCoordinatorRuntimeHostChecks
         }
 
         // 1. Strictly opt-in by default (disabled config returns null host)
-        var disabledCfg = SrpCoordinatorConfig.Resolve(false, true, false, false, _ => null);
+        var disabledCfg = new SrpCoordinatorConfig(false, true, false, false);
         check(!disabledCfg.Enabled && !disabledCfg.NeutralizePostFx && !disabledCfg.SharedStereoCulling && !disabledCfg.StereoShadowReuse,
             "SrpCoordinatorConfig defaults strictly disabled");
         check(SrpCoordinatorRuntimeHost.CreateForTargets(disabledCfg, CreateTargets()) == null,
             "Disabled config creates null runtime host (zero overhead)");
 
         Func<string, string> preset = key => key == SrpCoordinatorConfig.EnvStereoReuse ? "1" : null;
-        var reuse = SrpCoordinatorConfig.Resolve(true, false, false, false, preset);
+        var reuse = new SrpCoordinatorConfig(true, false, false, false, environment: new SrpEnvironment(preset));
         check(reuse.SharedStereoCulling && reuse.StereoShadowReuse &&
-            !SrpCoordinatorConfig.Resolve(false, false, false, false, preset).Enabled,
+            !new SrpCoordinatorConfig(false, false, false, false, environment: new SrpEnvironment(preset)).Enabled,
             "Stereo reuse preset requires explicit coordinator activation");
-        var partial = SrpCoordinatorConfig.Resolve(true, false, false, false,
-            key => key == SrpCoordinatorConfig.EnvSharedStereoCulling ? "0" : preset(key));
+        var partial = new SrpCoordinatorConfig(true, false, false, false, environment: new SrpEnvironment(key => key == SrpCoordinatorConfig.EnvSharedStereoCulling ? "0" : preset(key)));
         check(!partial.SharedStereoCulling && partial.StereoShadowReuse, "Individual override wins over preset");
 
         // 2. Environment variable opt-in override
@@ -228,7 +227,7 @@ static class SrpCoordinatorRuntimeHostChecks
             { SrpCoordinatorConfig.EnvSharedStereoCulling, "1" },
             { SrpCoordinatorConfig.EnvStereoShadowReuse, "1" }
         };
-        var envCfg = SrpCoordinatorConfig.Resolve(false, false, false, false, k => envMap.TryGetValue(k, out var v) ? v : null);
+        var envCfg = new SrpCoordinatorConfig(false, false, false, false, environment: new SrpEnvironment(k => envMap.TryGetValue(k, out var v) ? v : null));
         check(envCfg.Enabled && envCfg.NeutralizePostFx && envCfg.SharedStereoCulling && envCfg.StereoShadowReuse,
             "Env vars enable opt-in coordinator flags");
 
@@ -806,7 +805,6 @@ static class SrpCoordinatorRuntimeHostChecks
 
     static void CheckReusePolicy(Action<bool, string> check)
     {
-        var disabledReuseCfg = new SrpCoordinatorConfig(true, true, false, false);
         foreach (var (configured, value, expected) in new[]
         {
             (false, (string)null, false), (true, null, true),
@@ -815,14 +813,12 @@ static class SrpCoordinatorRuntimeHostChecks
         {
             string Read(string key) => key == SrpCoordinatorConfig.EnvStereoReuse ? value : null;
             string inputs = $"configured={configured}, env={value ?? "unset"}";
-            check(SrpStereoReuseInstaller.ResolveReuseEnabled(configured, Read) == expected,
+            var cfg = new SrpCoordinatorConfig(true, true, configured, configured, environment: new SrpEnvironment(Read));
+            check(cfg.SharedStereoCulling == expected && cfg.StereoShadowReuse == expected,
                 "Reuse preset with " + inputs);
-            check(SrpStereoReuseInstaller.IsReuseRequested(disabledReuseCfg, configured, Read) == expected,
-                "Direct config inherits reuse preset with " + inputs);
         }
 
-        var killedCfg = SrpCoordinatorConfig.Resolve(true, true, true, true,
-            k => k == SrpCoordinatorConfig.EnvStereoReuse ? "0" : null);
+        var killedCfg = new SrpCoordinatorConfig(true, true, true, true, environment: new SrpEnvironment(k => k == SrpCoordinatorConfig.EnvStereoReuse ? "0" : null));
         check(killedCfg.Enabled && !killedCfg.SharedStereoCulling && !killedCfg.StereoShadowReuse,
             "UGEVR_SRP_STEREO_REUSE=0 globally disables individual shared culling and shadow reuse settings");
 
@@ -833,14 +829,16 @@ static class SrpCoordinatorRuntimeHostChecks
             return key == SrpCoordinatorConfig.EnvSharedStereoCulling || key == SrpCoordinatorConfig.EnvStereoShadowReuse
                 ? "0" : null;
         }
-        var resolved = SrpCoordinatorConfig.Resolve(true, false, true, true, BothOff);
-        check(!SrpStereoReuseInstaller.IsReuseRequested(resolved, true, BothOff) && masterReads == 1,
+        var resolved = new SrpCoordinatorConfig(true, false, true, true, environment: new SrpEnvironment(BothOff));
+        check(!resolved.SharedStereoCulling && !resolved.StereoShadowReuse && masterReads == 1,
             "Explicit culling and shadow refusals survive the reuse preset without re-reading it");
-        bool inspected = false;
-        using (var hooks = SrpStereoReuseInstaller.TryInstall(resolved, true, false,
-                   getPipelineOverride: () => { inspected = true; return null; }))
-            check(hooks == null && !inspected, "Disabled reuse never inspects the renderer or installs patches");
-        check(!SrpStereoReuseInstaller.IsReuseRequested(killedCfg, true, _ => "1"),
-            "A resolved global refusal cannot be reversed by a later environment change");
+        foreach (var config in new[] { resolved, killedCfg, SrpCoordinatorConfig.Disabled })
+        {
+            bool inspected = false;
+            using var hooks = SrpStereoReuseInstaller.TryInstall(config, stacked: false,
+                getPipelineOverride: () => { inspected = true; return null; });
+            check(hooks == null && !inspected && masterReads == 1,
+                "Disabled reuse never re-reads switches, inspects the renderer or installs patches");
+        }
     }
 }

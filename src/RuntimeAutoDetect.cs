@@ -22,12 +22,14 @@ namespace Ugevr
 
         internal readonly struct Srp
         {
+            internal readonly SrpEnvironment Environment;
             internal readonly bool Universal, HighDefinition, AutomaticPass, Coordinator, AutomaticCoordinator, Reuse;
 
             internal Srp(RenderPipelineKind pipeline, bool suppressAuto, string universal, string highDefinition,
                 string coordinator, string reuse, Func<string, string> read = null)
             {
-                suppressAuto |= !RuntimeSettings.Flag(SrpCoordinatorConfig.EnvStereoReuse, true, read);
+                Environment = new SrpEnvironment(read ?? System.Environment.GetEnvironmentVariable);
+                suppressAuto |= Environment.Reuse == false;
                 bool urp = Enabled(universal, false), hdrp = Enabled(highDefinition, false);
                 bool match = !suppressAuto && !urp && !hdrp;
                 Universal = urp || (match && Auto(universal) && pipeline == RenderPipelineKind.Universal);
@@ -36,8 +38,7 @@ namespace Ugevr
                 bool selected = !suppressAuto && (pipeline == RenderPipelineKind.Universal && Universal ||
                     pipeline == RenderPipelineKind.HighDefinition && HighDefinition);
                 Coordinator = Enabled(coordinator, selected);
-                AutomaticCoordinator = Coordinator && Auto(coordinator) &&
-                    RuntimeSettings.ParseFlag(RuntimeSettings.Read(SrpCoordinatorConfig.EnvEnableCoordinator, read)) == null;
+                AutomaticCoordinator = Coordinator && Auto(coordinator) && Environment.Coordinator == null;
                 Reuse = Enabled(reuse, selected);
             }
         }
@@ -76,9 +77,8 @@ namespace Ugevr
             return NativeInputRoutingConfig.Resolve(value, null);
         }
 
-        internal static FoveatedRenderingPreset Foveation(string mode, string legacy, bool d3d11Nvidia, bool preset)
+        internal static FoveatedRenderingPreset Foveation(string value, bool d3d11Nvidia, bool preset)
         {
-            string value = Auto(mode) ? legacy : mode;
             if (Auto(value)) return d3d11Nvidia && !preset ? FoveatedRenderingPreset.Balanced : FoveatedRenderingPreset.Off;
             if (Is(value, "Conservative") || value == "1") return FoveatedRenderingPreset.Conservative;
             if (Is(value, "Balanced") || value == "2" || Is(value, "true") || Is(value, "on")) return FoveatedRenderingPreset.Balanced;

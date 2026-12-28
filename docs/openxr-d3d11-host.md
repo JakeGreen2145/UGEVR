@@ -149,7 +149,7 @@ the two TAA histories. Both paths validate the pipeline asset, clip
 distances, matrices and camera callbacks for each draw.
 
 To request shared culling and shadow generation, enable both
-`EnableSrpCoordinator` and `EnableSrpStereoReuse`. Missing or incompatible
+`SrpUnifiedCoordinator` and `SrpStereoReuse`. Missing or incompatible
 hooks leave per-eye rendering in place. With matched depth enabled,
 the host verifies the resolved depth of each eye before projection.
 A color-only resolve or unverified attachment stops that generation.

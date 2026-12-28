@@ -324,31 +324,9 @@ static class SrpSingleContextStereoChecks
     }
 
     // ---- Fake HDRP 7 (Camera[], struct HDCullingResults) & HDRP 14 (List<Camera>, class HDCullingResults) ----
-    sealed class FakeXrPass
-    {
-        public int multipassId { get; set; }
-        public int cullingPassId { get; set; }
-        public FakeScriptableCullingParameters cullingParams { get; set; }
-        public bool singlePassEnabled { get; set; }
-    }
-
-    sealed class FakeHdrp7XrSystem
-    {
-        public static Delegate Layout;
-        public static void SetCustomLayout(Action<List<FakeXrPass>> layout) => Layout = layout;
-        public void SetupFrame(Camera[] cameras, bool singlePass) { }
-    }
-
-    static class FakeHdrp14XrSystem
-    {
-        public static Delegate Layout;
-        public static void SetLayoutOverride(Action<List<FakeXrPass>> layout) => Layout = layout;
-    }
-
     sealed class FakeHdCamera
     {
         public Camera camera;
-        public FakeXrPass xr { get; set; } = new FakeXrPass();
     }
 
     sealed class FakeSkyManager
@@ -556,31 +534,29 @@ static class SrpSingleContextStereoChecks
     static void TestConfigAndFailClosedGating(Action<bool, string> assert)
     {
         // 1. Disabled coordinator => SingleContextStereo false.
-        var disabled = SrpCoordinatorConfig.Resolve(false, true, true, true, _ => null, configSingleContextStereo: true);
+        var disabled = new SrpCoordinatorConfig(false, true, true, true);
         assert(!disabled.SingleContextStereo, "Disabled coordinator keeps SingleContextStereo false");
 
         // 2. Enabled coordinator without reuse => SingleContextStereo false.
-        var noReuse = SrpCoordinatorConfig.Resolve(true, true, false, false, _ => null, configSingleContextStereo: true);
+        var noReuse = new SrpCoordinatorConfig(true, true, false, false);
         assert(!noReuse.SingleContextStereo, "SingleContextStereo stays false when neither culling nor shadow reuse is active");
 
         // 3. Enabled coordinator + reuse => SingleContextStereo defaults true, overridable by env=0.
-        var reuseOn = SrpCoordinatorConfig.Resolve(true, true, true, true, _ => null, configSingleContextStereo: true);
+        var reuseOn = new SrpCoordinatorConfig(true, true, true, true);
         assert(reuseOn.SingleContextStereo, "SingleContextStereo defaults true when coordinator + stereo reuse are enabled");
 
-        var envOff = SrpCoordinatorConfig.Resolve(true, true, true, true,
-            k => k == SrpCoordinatorConfig.EnvSingleContextStereo ? "0" : null, configSingleContextStereo: true);
+        var envOff = new SrpCoordinatorConfig(true, true, true, true, environment: new SrpEnvironment(k => k == SrpCoordinatorConfig.EnvSingleContextStereo ? "0" : null));
         assert(!envOff.SingleContextStereo, "UGEVR_SRP_SINGLE_CONTEXT_STEREO=0 disables SingleContextStereo");
 
-        var envOn = SrpCoordinatorConfig.Resolve(true, true, true, false,
-            k => k == SrpCoordinatorConfig.EnvSingleContextStereo ? "1" : null, configSingleContextStereo: false);
+        var envOn = new SrpCoordinatorConfig(true, true, true, false, singleContextStereo: false, environment: new SrpEnvironment(k => k == SrpCoordinatorConfig.EnvSingleContextStereo ? "1" : null));
         assert(envOn.SingleContextStereo, "UGEVR_SRP_SINGLE_CONTEXT_STEREO=1 overrides config false");
 
         // 4. Stacked URP fails closed in installer (never installs single-context or cull hooks).
         var urpAsset = new FakeUniversalRenderPipelineAsset();
         ResetGlobals(urpAsset);
         var backend = new ChainedSrpHookBackend();
-        var stackedInstaller = SrpStereoReuseInstaller.TryInstallInternal(
-            reuseOn, true, stacked: true, hookBackendOverride: backend,
+        var stackedInstaller = SrpStereoReuseInstaller.TryInstall(
+            reuseOn, stacked: true, hookBackendOverride: backend,
             urpPipelineTypeOverride: typeof(FakeUrp7Pipeline),
             scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
             cullingResultsTypeOverride: typeof(FakeCullingResults),
@@ -591,7 +567,7 @@ static class SrpSingleContextStereoChecks
         // 5. Custom SRP asset fails closed.
         var customAsset = new FakeCustomRenderPipelineAsset();
         ResetGlobals(customAsset);
-        var customBridge = SrpSingleContextStereoBridge.TryInstallInternal(
+        var customBridge = SrpSingleContextStereoBridge.TryInstall(
             customAsset, hookBackendOverride: backend,
             pipelineTypeOverride: typeof(FakeUrp7Pipeline),
             scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext));
@@ -599,13 +575,13 @@ static class SrpSingleContextStereoChecks
 
         // 6. Duplicate install refused; non-matching camera / multi-camera / nested render / pipeline swap ignored.
         ResetGlobals(urpAsset);
-        using (var bridge = SrpSingleContextStereoBridge.TryInstallInternal(
+        using (var bridge = SrpSingleContextStereoBridge.TryInstall(
             urpAsset, hookBackendOverride: backend,
             pipelineTypeOverride: typeof(FakeUrp7Pipeline),
             scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext)))
         {
             assert(bridge != null && bridge.IsValid && !bridge.UsesCameraList, "URP 7 single-context bridge installs on Camera[]");
-            var dup = SrpSingleContextStereoBridge.TryInstallInternal(
+            var dup = SrpSingleContextStereoBridge.TryInstall(
                 urpAsset, hookBackendOverride: backend,
                 pipelineTypeOverride: typeof(FakeUrp7Pipeline),
                 scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext));
@@ -661,9 +637,9 @@ static class SrpSingleContextStereoChecks
         var renderMethod = typeof(FakeUrp7Pipeline).GetMethod("Render");
         var renderSingle = typeof(FakeUrp7Pipeline).GetMethod("RenderSingleCamera", BindingFlags.Static | BindingFlags.NonPublic);
 
-        var config = new SrpCoordinatorConfig(true, false, true, false, singleContextStereo: true);
-        using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
-            config, true, stacked: false, hookBackendOverride: backend,
+        var config = new SrpCoordinatorConfig(true, false, true, false);
+        using (var installer = SrpStereoReuseInstaller.TryInstall(
+            config, stacked: false, hookBackendOverride: backend,
             urpPipelineTypeOverride: typeof(FakeUrp7Pipeline),
             scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
             cullingResultsTypeOverride: typeof(FakeCullingResults),
@@ -1034,9 +1010,9 @@ static class SrpSingleContextStereoChecks
         var renderListMethod = typeof(FakeUrp14Pipeline).GetMethod("Render", new[] { typeof(FakeScriptableRenderContext), typeof(List<Camera>) });
         var renderSingle = typeof(FakeUrp14Pipeline).GetMethod("RenderSingleCamera", BindingFlags.Static | BindingFlags.NonPublic);
 
-        var config = new SrpCoordinatorConfig(true, false, true, false, singleContextStereo: true);
-        using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
-            config, true, stacked: false, hookBackendOverride: backend,
+        var config = new SrpCoordinatorConfig(true, false, true, false);
+        using (var installer = SrpStereoReuseInstaller.TryInstall(
+            config, stacked: false, hookBackendOverride: backend,
             urpPipelineTypeOverride: typeof(FakeUrp14Pipeline),
             scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
             cullingResultsTypeOverride: typeof(FakeCullingResults),
@@ -1109,13 +1085,11 @@ static class SrpSingleContextStereoChecks
         var backend = new ChainedSrpHookBackend();
         var renderMethod = typeof(FakeHdrp7Pipeline).GetMethod("Render");
 
-        var config = new SrpCoordinatorConfig(true, false, true, false, singleContextStereo: true);
-        using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
-            config, true, stacked: false, hookBackendOverride: backend,
+        var config = new SrpCoordinatorConfig(true, false, true, false);
+        using (var installer = SrpStereoReuseInstaller.TryInstall(
+            config, stacked: false, hookBackendOverride: backend,
             hdrpPipelineTypeOverride: typeof(FakeHdrp7Pipeline),
             hdrpCameraTypeOverride: typeof(FakeHdCamera),
-            hdrpXrSystemTypeOverride: typeof(FakeHdrp7XrSystem),
-            hdrpXrPassTypeOverride: typeof(FakeXrPass),
             scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext)))
         {
             assert(installer != null && installer.CullInstalled && installer.SingleContextInstalled,
@@ -1195,19 +1169,17 @@ static class SrpSingleContextStereoChecks
         var renderListMethod = typeof(FakeHdrp14CleanPipeline).GetMethod("Render", new[] { typeof(FakeScriptableRenderContext), typeof(List<Camera>) });
         var prepMethod = typeof(FakeHdrp14CleanPipeline).GetMethod("PrepareAndCullCamera", BindingFlags.Instance | BindingFlags.NonPublic);
 
-        var config = new SrpCoordinatorConfig(true, false, true, false, singleContextStereo: true);
-        using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
-            config, true, stacked: false, hookBackendOverride: backend,
+        var config = new SrpCoordinatorConfig(true, false, true, false);
+        using (var installer = SrpStereoReuseInstaller.TryInstall(
+            config, stacked: false, hookBackendOverride: backend,
             hdrpPipelineTypeOverride: typeof(FakeHdrp14CleanPipeline),
             hdrpCameraTypeOverride: typeof(FakeHdCamera),
-            hdrpXrSystemTypeOverride: typeof(FakeHdrp14XrSystem),
-            hdrpXrPassTypeOverride: typeof(FakeXrPass),
             scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext)))
         {
             assert(installer != null && installer.CullInstalled && installer.SingleContextInstalled,
                 "HDRP 14 clean installer installs cull + single-context bridges");
             var hdrpCull = installer.CullBridge as HdrpCullResultsBridge;
-            assert(hdrpCull.UsesSeparateTryCullCaller && installer.SingleContextBridge.UsesCameraList,
+            assert(backend.Get(prepMethod)?.CullInterceptor != null && installer.SingleContextBridge.UsesCameraList,
                 "HDRP 14 binds List<Camera> Render and PrepareAndCullCamera TryCull caller");
 
             var tryCullDel = (HdrpTryCullInterceptor<FakeHdCamera, FakeScriptableRenderContext, FakeSkyManager,
@@ -1268,12 +1240,10 @@ static class SrpSingleContextStereoChecks
         // Part B: HDRP 14 with uncopyable pooled DecalSystem.CullResult decalCullResults MUST fail closed!
         ResetGlobals(asset);
         var decalBackend = new ChainedSrpHookBackend();
-        var decalCullBridge = HdrpCullResultsBridge.TryInstallInternal(
+        var decalCullBridge = HdrpCullResultsBridge.TryInstall(
             asset, hookBackendOverride: decalBackend,
             hdRenderPipelineTypeOverride: typeof(FakeHdrp14DecalPipeline),
-            hdCameraTypeOverride: typeof(FakeHdCamera),
-            xrSystemTypeOverride: typeof(FakeHdrp14XrSystem),
-            xrPassTypeOverride: typeof(FakeXrPass));
+            hdCameraTypeOverride: typeof(FakeHdCamera));
         assert(decalCullBridge == null && decalBackend.ActivePatchCount == 0,
             "HDRP 14 decalCullResults fail-closed boundary remains intact (never drops decals or aliases pooled containers)");
     }
@@ -1284,14 +1254,12 @@ static class SrpSingleContextStereoChecks
         ResetGlobals(asset);
         var backend = new ChainedSrpHookBackend();
         var renderMethod = typeof(FakeHdrp7Pipeline).GetMethod("Render");
-        var config = new SrpCoordinatorConfig(true, false, true, false, singleContextStereo: true);
+        var config = new SrpCoordinatorConfig(true, false, true, false);
 
-        using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
-            config, true, stacked: false, hookBackendOverride: backend,
+        using (var installer = SrpStereoReuseInstaller.TryInstall(
+            config, stacked: false, hookBackendOverride: backend,
             hdrpPipelineTypeOverride: typeof(FakeHdrp7Pipeline),
             hdrpCameraTypeOverride: typeof(FakeHdCamera),
-            hdrpXrSystemTypeOverride: typeof(FakeHdrp7XrSystem),
-            hdrpXrPassTypeOverride: typeof(FakeXrPass),
             scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext)))
         {
             var hdrpCull = installer.CullBridge as HdrpCullResultsBridge;
@@ -1684,10 +1652,10 @@ static class SrpSingleContextStereoChecks
             var backend = new ChainedSrpHookBackend();
             var renderMethod = typeof(FakeUrp7Pipeline).GetMethod("Render");
             var renderSingle = typeof(FakeUrp7Pipeline).GetMethod("RenderSingleCamera", BindingFlags.Static | BindingFlags.NonPublic);
-            var config = new SrpCoordinatorConfig(true, false, true, false, singleContextStereo: true);
+            var config = new SrpCoordinatorConfig(true, false, true, false);
 
-            using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
-                config, true, stacked: false, hookBackendOverride: backend,
+            using (var installer = SrpStereoReuseInstaller.TryInstall(
+                config, stacked: false, hookBackendOverride: backend,
                 urpPipelineTypeOverride: typeof(FakeUrp7Pipeline),
                 scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
                 cullingResultsTypeOverride: typeof(FakeCullingResults),
@@ -1773,14 +1741,12 @@ static class SrpSingleContextStereoChecks
             var backend = new ChainedSrpHookBackend();
             var renderListMethod = typeof(FakeHdrp14CleanPipeline).GetMethod("Render", new[] { typeof(FakeScriptableRenderContext), typeof(List<Camera>) });
             var prepMethod = typeof(FakeHdrp14CleanPipeline).GetMethod("PrepareAndCullCamera", BindingFlags.Instance | BindingFlags.NonPublic);
-            var config = new SrpCoordinatorConfig(true, false, true, false, singleContextStereo: true);
+            var config = new SrpCoordinatorConfig(true, false, true, false);
 
-            using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
-                config, true, stacked: false, hookBackendOverride: backend,
+            using (var installer = SrpStereoReuseInstaller.TryInstall(
+                config, stacked: false, hookBackendOverride: backend,
                 hdrpPipelineTypeOverride: typeof(FakeHdrp14CleanPipeline),
                 hdrpCameraTypeOverride: typeof(FakeHdCamera),
-                hdrpXrSystemTypeOverride: typeof(FakeHdrp14XrSystem),
-                hdrpXrPassTypeOverride: typeof(FakeXrPass),
                 scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext)))
             using (var host = SrpCoordinatorRuntimeHost.CreateForInjector(config, stacked: false))
             using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))

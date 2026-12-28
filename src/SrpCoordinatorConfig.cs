@@ -2,14 +2,30 @@ using System;
 
 namespace Ugevr
 {
+    // Route selection and hook installation must agree even when a launcher
+    // changes the process environment between sessions.
+    internal readonly struct SrpEnvironment
+    {
+        readonly Func<string, string> read;
+        internal readonly bool? Coordinator, Reuse;
+
+        internal SrpEnvironment(Func<string, string> read)
+        {
+            this.read = read;
+            Coordinator = RuntimeSettings.ParseFlag(read(SrpCoordinatorConfig.EnvEnableCoordinator));
+            Reuse = RuntimeSettings.ParseFlag(read(SrpCoordinatorConfig.EnvStereoReuse));
+        }
+
+        internal bool Flag(string key, bool fallback) =>
+            read == null ? fallback : RuntimeSettings.Flag(key, fallback, read);
+    }
+
     public readonly struct SrpCoordinatorConfig
     {
         public const string EnvEnableCoordinator = "UGEVR_SRP_COORDINATOR";
         public const string EnvNeutralizePostFx = "UGEVR_SRP_NEUTRALIZE_POSTFX";
-        public const string EnvPostFxAlias = "UGEVR_SRP_POSTFX";
         public const string EnvStereoReuse = "UGEVR_SRP_STEREO_REUSE";
         public const string EnvSharedStereoCulling = "UGEVR_SRP_SHARED_CULLING";
-        public const string EnvCullReuseAlias = "UGEVR_SRP_CULL_REUSE";
         public const string EnvStereoShadowReuse = "UGEVR_SRP_SHADOW_REUSE";
         public const string EnvLockDynamicRes = "UGEVR_SRP_LOCK_DYNAMIC_RES";
         public const string EnvEnableOverlayStereo = SrpOverlayStackStereoConfig.EnvEnableOverlayStereo;
@@ -24,15 +40,10 @@ namespace Ugevr
         public const string EnvEnableFoveationPolicy = SrpStereoFoveationPolicyConfig.EnvEnableFoveationPolicy;
         public const string EnvSingleContextStereo = "UGEVR_SRP_SINGLE_CONTEXT_STEREO";
 
-        // Directly constructed configs can still inherit an install-time preset.
-        // A resolved config already applied it, including both individual refusals.
-        internal readonly bool ReuseResolved;
         public readonly bool Enabled;
         public readonly bool NeutralizePostFx;
         public readonly bool SharedStereoCulling;
-        public bool EnableCullReuse => SharedStereoCulling;
         public readonly bool StereoShadowReuse;
-        public bool EnableShadowReuse => StereoShadowReuse;
         public readonly bool EnableDynamicResolutionGuard;
         public readonly bool EnableOverlayStackStereo;
         public readonly bool EnableMsaaAndHdrGuard;
@@ -46,7 +57,7 @@ namespace Ugevr
         public readonly bool EnableFoveationPolicyAdapter;
         public readonly bool SingleContextStereo;
 
-        public SrpCoordinatorConfig(
+        internal SrpCoordinatorConfig(
             bool enabled,
             bool neutralizePostFx,
             bool sharedStereoCulling,
@@ -62,79 +73,32 @@ namespace Ugevr
             bool enableShaderGlobalStateGuard = false,
             bool enableQualityPresetController = false,
             bool enableFoveationPolicyAdapter = false,
-            bool singleContextStereo = false)
+            bool singleContextStereo = true,
+            SrpEnvironment environment = default)
         {
-            ReuseResolved = false;
-            Enabled = enabled;
-            NeutralizePostFx = enabled && neutralizePostFx;
-            SharedStereoCulling = enabled && sharedStereoCulling;
-            StereoShadowReuse = enabled && stereoShadowReuse;
-            EnableDynamicResolutionGuard = enabled && enableDynamicResolutionGuard;
-            EnableOverlayStackStereo = enabled && enableOverlayStackStereo;
-            EnableMsaaAndHdrGuard = enabled && enableMsaaAndHdrGuard;
-            EnableSinglePassStereoProbe = enabled && enableSinglePassStereoProbe;
-            EnableDiagnosticTelemetry = enabled && enableDiagnosticTelemetry;
-            EnablePostFxSafetyGuard = enabled && enablePostFxSafetyGuard;
-            EnableRenderScaleGuard = enabled && enableRenderScaleGuard;
-            EnableProjectionParityGuard = enabled && enableProjectionParityGuard;
-            EnableShaderGlobalStateGuard = enabled && enableShaderGlobalStateGuard;
-            EnableQualityPresetController = enabled && enableQualityPresetController;
-            EnableFoveationPolicyAdapter = enabled && enableFoveationPolicyAdapter;
-            SingleContextStereo = enabled && singleContextStereo && (SharedStereoCulling || StereoShadowReuse);
-        }
-
-        public static SrpCoordinatorConfig Disabled => default(SrpCoordinatorConfig);
-
-        public static SrpCoordinatorConfig Resolve(
-            bool configEnabled,
-            bool configNeutralizePostFx,
-            bool configSharedCulling,
-            bool configShadowReuse,
-            Func<string, string> getEnv = null,
-            bool configLockDynamicRes = false,
-            bool configEnableOverlayStackStereo = false,
-            bool configEnableMsaaAndHdrGuard = false,
-            bool configEnableSinglePassStereoProbe = false,
-            bool configEnableDiagnosticTelemetry = false,
-            bool configEnablePostFxSafetyGuard = false,
-            bool configEnableRenderScaleGuard = false,
-            bool configEnableProjectionParityGuard = false,
-            bool configEnableShaderGlobalStateGuard = false,
-            bool configEnableQualityPresetController = false,
-            bool configEnableFoveationPolicyAdapter = false,
-            bool configSingleContextStereo = true)
-        {
-            if (!RuntimeSettings.Flag(EnvEnableCoordinator, configEnabled, getEnv)) return Disabled;
-            var defaults = new SrpCoordinatorConfig(true, configNeutralizePostFx, configSharedCulling, configShadowReuse,
-                configLockDynamicRes, configEnableOverlayStackStereo, configEnableMsaaAndHdrGuard,
-                configEnableSinglePassStereoProbe, configEnableDiagnosticTelemetry, configEnablePostFxSafetyGuard,
-                configEnableRenderScaleGuard, configEnableProjectionParityGuard, configEnableShaderGlobalStateGuard,
-                configEnableQualityPresetController, configEnableFoveationPolicyAdapter, configSingleContextStereo);
-            return new SrpCoordinatorConfig(defaults, getEnv);
-        }
-
-        SrpCoordinatorConfig(SrpCoordinatorConfig defaults, Func<string, string> read)
-        {
+            this = default;
+            if (!(environment.Coordinator ?? enabled)) return;
             Enabled = true;
-            ReuseResolved = true;
-            bool? reuse = RuntimeSettings.ParseFlag(RuntimeSettings.Read(EnvStereoReuse, read));
-            bool Flag(string key, bool fallback, string alias = null) => RuntimeSettings.Flag(key, fallback, read, alias);
-
-            NeutralizePostFx = Flag(EnvNeutralizePostFx, defaults.NeutralizePostFx, EnvPostFxAlias);
-            SharedStereoCulling = reuse != false && Flag(EnvSharedStereoCulling, reuse == true || defaults.SharedStereoCulling, EnvCullReuseAlias);
-            StereoShadowReuse = reuse != false && Flag(EnvStereoShadowReuse, reuse == true || defaults.StereoShadowReuse);
-            EnableDynamicResolutionGuard = Flag(EnvLockDynamicRes, defaults.EnableDynamicResolutionGuard);
-            EnableOverlayStackStereo = Flag(EnvEnableOverlayStereo, defaults.EnableOverlayStackStereo);
-            EnableMsaaAndHdrGuard = Flag(EnvEnableMsaaGuard, defaults.EnableMsaaAndHdrGuard);
-            EnableSinglePassStereoProbe = Flag(EnvEnableSpiProbe, defaults.EnableSinglePassStereoProbe);
-            EnableDiagnosticTelemetry = Flag(EnvEnableTelemetry, defaults.EnableDiagnosticTelemetry);
-            EnablePostFxSafetyGuard = Flag(EnvEnablePostFxGuard, defaults.EnablePostFxSafetyGuard);
-            EnableRenderScaleGuard = Flag(EnvEnableRenderScaleGuard, defaults.EnableRenderScaleGuard);
-            EnableProjectionParityGuard = Flag(EnvEnableProjectionParityGuard, defaults.EnableProjectionParityGuard);
-            EnableShaderGlobalStateGuard = Flag(EnvEnableShaderStateGuard, defaults.EnableShaderGlobalStateGuard);
-            EnableQualityPresetController = Flag(EnvEnableQualityPreset, defaults.EnableQualityPresetController);
-            EnableFoveationPolicyAdapter = Flag(EnvEnableFoveationPolicy, defaults.EnableFoveationPolicyAdapter);
-            SingleContextStereo = (SharedStereoCulling || StereoShadowReuse) && Flag(EnvSingleContextStereo, defaults.SingleContextStereo);
+            NeutralizePostFx = environment.Flag(EnvNeutralizePostFx, neutralizePostFx);
+            SharedStereoCulling = environment.Reuse != false &&
+                environment.Flag(EnvSharedStereoCulling, environment.Reuse == true || sharedStereoCulling);
+            StereoShadowReuse = environment.Reuse != false &&
+                environment.Flag(EnvStereoShadowReuse, environment.Reuse == true || stereoShadowReuse);
+            EnableDynamicResolutionGuard = environment.Flag(EnvLockDynamicRes, enableDynamicResolutionGuard);
+            EnableOverlayStackStereo = environment.Flag(EnvEnableOverlayStereo, enableOverlayStackStereo);
+            EnableMsaaAndHdrGuard = environment.Flag(EnvEnableMsaaGuard, enableMsaaAndHdrGuard);
+            EnableSinglePassStereoProbe = environment.Flag(EnvEnableSpiProbe, enableSinglePassStereoProbe);
+            EnableDiagnosticTelemetry = environment.Flag(EnvEnableTelemetry, enableDiagnosticTelemetry);
+            EnablePostFxSafetyGuard = environment.Flag(EnvEnablePostFxGuard, enablePostFxSafetyGuard);
+            EnableRenderScaleGuard = environment.Flag(EnvEnableRenderScaleGuard, enableRenderScaleGuard);
+            EnableProjectionParityGuard = environment.Flag(EnvEnableProjectionParityGuard, enableProjectionParityGuard);
+            EnableShaderGlobalStateGuard = environment.Flag(EnvEnableShaderStateGuard, enableShaderGlobalStateGuard);
+            EnableQualityPresetController = environment.Flag(EnvEnableQualityPreset, enableQualityPresetController);
+            EnableFoveationPolicyAdapter = environment.Flag(EnvEnableFoveationPolicy, enableFoveationPolicyAdapter);
+            SingleContextStereo = (SharedStereoCulling || StereoShadowReuse) &&
+                environment.Flag(EnvSingleContextStereo, singleContextStereo);
         }
+
+        public static SrpCoordinatorConfig Disabled => default;
     }
 }

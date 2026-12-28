@@ -69,13 +69,25 @@ static class RuntimeAutoDetectChecks
         foreach (string reuse in new[] { "auto", "true", "false" })
         {
             var srp = new Auto.Srp(kind, false, "auto", "auto", coordinator, reuse, Empty);
-            var resolved = SrpCoordinatorConfig.Resolve(srp.Coordinator, true, srp.Reuse, srp.Reuse, Empty);
+            var resolved = new SrpCoordinatorConfig(srp.Coordinator, true, srp.Reuse, srp.Reuse, environment: srp.Environment);
             bool active = coordinator != "false", shared = active && reuse != "false";
             check(srp.AutomaticCoordinator == (coordinator == "auto") && resolved.Enabled == active &&
                 resolved.SharedStereoCulling == shared && resolved.StereoShadowReuse == shared &&
                 resolved.SingleContextStereo == shared, "URP and HDRP honor independent coordinator and reuse selections");
         }
-        var config = SrpCoordinatorConfig.Resolve(true, true, true, true, NoReuse);
+        int reuseReads = 0, coordinatorReads = 0;
+        string ReadOnce(string key)
+        {
+            if (key == SrpCoordinatorConfig.EnvStereoReuse) return ++reuseReads == 1 ? "1" : "0";
+            if (key == SrpCoordinatorConfig.EnvEnableCoordinator) return ++coordinatorReads == 1 ? "1" : "0";
+            return null;
+        }
+        var selected = new Auto.Srp(Kind.Universal, false, "auto", "auto", "auto", "auto", ReadOnce);
+        var activeConfig = new SrpCoordinatorConfig(selected.Coordinator, true, false, false, environment: selected.Environment);
+        check(reuseReads == 1 && coordinatorReads == 1 && !selected.AutomaticCoordinator &&
+            activeConfig.Enabled && activeConfig.SharedStereoCulling && activeConfig.StereoShadowReuse,
+            "Route selection and service binding use one sample of each master switch");
+        var config = new SrpCoordinatorConfig(true, true, true, true, environment: new SrpEnvironment(NoReuse));
         check(config.Enabled && !config.SharedStereoCulling && !config.StereoShadowReuse && !config.SingleContextStereo,
             "Reuse veto survives an explicitly enabled coordinator");
     }
@@ -96,7 +108,7 @@ static class RuntimeAutoDetectChecks
             var hud = new OverlayStartup();
             hud.ApplyPreset(game.Render);
             check(!srp.Coordinator && !srp.AutomaticPass && !Auto.Input("auto", true, game != null).Enabled &&
-                Auto.Foveation("auto", "auto", true, game != null) == Preset.Off && hud.DepthSlice &&
+                Auto.Foveation("auto", true, game != null) == Preset.Off && hud.DepthSlice &&
                 hud.CaptureOverlayCanvases && !hud.CaptureScreenCameraCanvases, "Preserve named preset " + name);
         }
         foreach (bool present in new[] { false, true })
@@ -131,13 +143,13 @@ static class RuntimeAutoDetectChecks
 
     static void Foveation(Action<bool, string> check)
     {
-        var preset = Auto.Foveation("auto", "auto", true, false);
-        check(preset == Preset.Balanced && Auto.Foveation("auto", "auto", false, false) == Preset.Off,
+        var preset = Auto.Foveation("auto", true, false);
+        check(preset == Preset.Balanced && Auto.Foveation("auto", false, false) == Preset.Off,
             "Only D3D11 NVIDIA candidates probe Balanced by default");
         foreach (Preset value in Enum.GetValues<Preset>())
-            check(Auto.Foveation("auto", value.ToString(), true, false) == value, "Legacy preset " + value);
+            check(Auto.Foveation(value.ToString(), true, false) == value, "Explicit preset " + value);
         foreach (var value in new[] { "Off", "false", "disabled", "invalid" })
-            check(Auto.Foveation(value, "auto", true, false) == Preset.Off, "Explicit or invalid mode fails closed");
+            check(Auto.Foveation(value, true, false) == Preset.Off, "Explicit or invalid mode fails closed");
         var route = new SessionRoute(new[] { "game", "-ugevrOpenXR", @"C:\xr\openxr_loader.dll" });
         ResolvedSession Resolve(string gaze, string env) => new ResolvedSession(route, default, preset,
             Auto.Enabled(gaze, true), .005f, false, key => key == D3D11NvapiVrsBridge.OptInEnvironmentKey ? env : null);

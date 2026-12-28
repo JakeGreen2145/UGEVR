@@ -39,7 +39,6 @@ public partial class Injector
             SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11;
         var foveatedRendering = RuntimeAutoDetect.Foveation(
             Preference("FoveatedRendering", "Mode", "auto, Off, Conservative, Balanced or Performance. " + FoveatedRenderingConfig.Description),
-            Preference("Rendering", "FoveatedRendering", "Legacy preset used when FoveatedRendering.Mode is auto."),
             d3d11 && SystemInfo.graphicsDeviceVendorID == 0x10de, preset);
         bool eyeTracked = RuntimeAutoDetect.Enabled(Preference("FoveatedRendering", "EyeTracked",
             "auto, true or false. Use OpenXR gaze with active foveation, otherwise use centered fixed shading."), true);
@@ -56,24 +55,20 @@ public partial class Injector
     SrpCoordinatorConfig BindSrpSettings(bool suppressAuto)
     {
         string Setting(string key, string help) => Preference("Rendering", key, "auto, true or false. " + help);
-        string Alias(string key, string legacy, string help)
-        {
-            string setting = Setting(legacy, help);
-            return RuntimeAutoDetect.Auto(setting) ? Setting(key, help) : setting;
-        }
         srpSelection = new RuntimeAutoDetect.Srp(RuntimeAutoDetect.Detect(UnityPipelineAccess.GetPipeline), suppressAuto,
             Setting("UseUniversalCameraPass", "Select the URP stereo route."),
             Setting("UseHighDefinitionCameraPass", "Select the HDRP stereo route."),
-            Alias("SrpUnifiedCoordinator", "EnableSrpCoordinator", "Coordinate URP/HDRP stereo draws."),
-            Alias("SrpStereoReuse", "EnableSrpStereoReuse", "UGEVR_SRP_STEREO_REUSE=0 disables both reuse paths."));
-        return SrpCoordinatorConfig.Resolve(
+            Setting("SrpUnifiedCoordinator", "Coordinate URP/HDRP stereo draws."),
+            Setting("SrpStereoReuse", "UGEVR_SRP_STEREO_REUSE=0 disables both reuse paths."));
+        return new SrpCoordinatorConfig(
             srpSelection.Coordinator,
             Config.Bind("Rendering", "SrpNeutralizePostFx", true,
-                "Neutralize VR-breaking full-screen post-FX while EnableSrpCoordinator is active.").Value,
+                "Neutralize VR-breaking full-screen post-FX while SrpUnifiedCoordinator is active.").Value,
             RuntimeAutoDetect.Enabled(Setting("SrpSharedStereoCulling", "Requires a cull bridge."), srpSelection.Reuse),
             RuntimeAutoDetect.Enabled(Setting("SrpStereoShadowReuse", "Requires a shadow handoff and generation-only suppressor."), srpSelection.Reuse),
-            configSingleContextStereo: Config.Bind("Rendering", "SrpSingleContextStereo", true,
-                "Render both URP/HDRP stereo eyes inside one ScriptableRenderContext when EnableSrpCoordinator and EnableSrpStereoReuse are enabled. Overridden by UGEVR_SRP_SINGLE_CONTEXT_STEREO=1/0.").Value);
+            singleContextStereo: Config.Bind("Rendering", "SrpSingleContextStereo", true,
+                "Render both URP/HDRP stereo eyes inside one ScriptableRenderContext when SrpUnifiedCoordinator and SrpStereoReuse are enabled. Overridden by UGEVR_SRP_SINGLE_CONTEXT_STEREO=1/0.").Value,
+            environment: srpSelection.Environment);
     }
 
     bool QuickSettingsEnabled()

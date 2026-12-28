@@ -3,15 +3,13 @@
 In the injector's BepInEx configuration, choose a preset and restart the player.
 
 ```ini
-[Rendering]
-FoveatedRendering = Balanced
-
 [FoveatedRendering]
+Mode = Balanced
 EyeTracked = true
 DirtyThreshold = 0.005
 ```
 
-The default is `Off`. `Conservative` preserves the largest full-resolution area, `Balanced` reduces the center radius, and `Performance` uses the smallest center. With a preset enabled, the OpenXR D3D11 host requests `XR_EXT_eye_gaze_interaction` if the runtime advertises it. Set `EyeTracked = false` to skip the request and use fixed foveation (FFR) at the midpoint of each texture. OpenVR also uses FFR.
+The default `auto` tries `Balanced` on NVIDIA D3D11 players without a game preset. Other players default to `Off`. `Conservative` preserves the largest full-resolution area, `Balanced` reduces the center radius, and `Performance` uses the smallest center. With a preset enabled, the OpenXR D3D11 host requests `XR_EXT_eye_gaze_interaction` if the runtime advertises it. Set `EyeTracked = false` to skip the request and use fixed foveation (FFR) at the midpoint of each texture. OpenVR also uses FFR.
 
 The OpenXR host samples the gaze direction once per focused prediction. Each eye projects that direction through its own frustum. The filter suppresses jitter, follows large gaze shifts immediately and eases back to the midpoint when tracking is unavailable, invalid or more than 50 ms behind the predicted display time. `DirtyThreshold` sets the minimum movement from the last uploaded center in normalized texture coordinates. The default is 0.005 and the allowed range is 0 to 0.1. Changes to the preset or target dimensions also refresh the image.
 
