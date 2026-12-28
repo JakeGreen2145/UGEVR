@@ -85,12 +85,8 @@ Run `dotnet run --project tests/AuthoringOperations -c Release` and
 `dotnet run --project tests/Authoring -c Release`. The controlled camera
 records reads, writes and calls, including failures after effects. Rebuild
 `src/UnityVRInjector.csproj` with `-c Release -t:Rebuild -p:GameManaged=<directory>`
-for each retained Firewatch and Outer Wilds Managed directory. The CoreModule
-hashes match the [reference table](spectator.md#offline-evidence). Compilation
-checks the signatures. No player, callback scheduling, visible rendering,
-physical device or broader engine compatibility is qualified by these checks.
-
-The separate [controlled Unity 2019 player](../diagnostics/UnityCameraSelection/README.md) verified five approved operations over six frames. It restored mask 5, preserved external mask 65 and reset the custom projection only on frame 6. It used a disposable camera. In-game approval and scheduling remain open.
+for the target game's Managed directory. Compilation checks the signatures.
+Check callback scheduling, rendering and device behavior in the player.
 
 ## Cooperative typed fixture call
 

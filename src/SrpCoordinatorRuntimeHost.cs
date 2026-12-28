@@ -109,22 +109,22 @@ namespace Ugevr
                 cullRaw = env(EnvCullReuseAlias);
             bool reuse = ParseEnvOverride(env(EnvStereoReuse), false);
             return new SrpCoordinatorConfig(true, postFx,
-                ParseEnvOverride(cullRaw, reuse || configSharedCulling),
-                ParseEnvOverride(env(EnvStereoShadowReuse), reuse || configShadowReuse),
-                ParseEnvOverride(env(EnvLockDynamicRes), configLockDynamicRes),
-                ParseEnvOverride(env(EnvEnableOverlayStereo), configEnableOverlayStackStereo),
-                ParseEnvOverride(env(EnvEnableMsaaGuard), configEnableMsaaAndHdrGuard),
-                ParseEnvOverride(env(EnvEnableSpiProbe), configEnableSinglePassStereoProbe),
-                ParseEnvOverride(env(EnvEnableTelemetry), configEnableDiagnosticTelemetry),
-                ParseEnvOverride(env(EnvEnablePostFxGuard), configEnablePostFxSafetyGuard),
-                ParseEnvOverride(env(EnvEnableRenderScaleGuard), configEnableRenderScaleGuard),
-                ParseEnvOverride(env(EnvEnableProjectionParityGuard), configEnableProjectionParityGuard),
-                ParseEnvOverride(env(EnvEnableShaderStateGuard), configEnableShaderGlobalStateGuard),
-                ParseEnvOverride(env(EnvEnableQualityPreset), configEnableQualityPresetController),
-                ParseEnvOverride(env(EnvEnableFoveationPolicy), configEnableFoveationPolicyAdapter));
+                sharedStereoCulling: ParseEnvOverride(cullRaw, reuse || configSharedCulling),
+                stereoShadowReuse: ParseEnvOverride(env(EnvStereoShadowReuse), reuse || configShadowReuse),
+                enableDynamicResolutionGuard: ParseEnvOverride(env(EnvLockDynamicRes), configLockDynamicRes),
+                enableOverlayStackStereo: ParseEnvOverride(env(EnvEnableOverlayStereo), configEnableOverlayStackStereo),
+                enableMsaaAndHdrGuard: ParseEnvOverride(env(EnvEnableMsaaGuard), configEnableMsaaAndHdrGuard),
+                enableSinglePassStereoProbe: ParseEnvOverride(env(EnvEnableSpiProbe), configEnableSinglePassStereoProbe),
+                enableDiagnosticTelemetry: ParseEnvOverride(env(EnvEnableTelemetry), configEnableDiagnosticTelemetry),
+                enablePostFxSafetyGuard: ParseEnvOverride(env(EnvEnablePostFxGuard), configEnablePostFxSafetyGuard),
+                enableRenderScaleGuard: ParseEnvOverride(env(EnvEnableRenderScaleGuard), configEnableRenderScaleGuard),
+                enableProjectionParityGuard: ParseEnvOverride(env(EnvEnableProjectionParityGuard), configEnableProjectionParityGuard),
+                enableShaderGlobalStateGuard: ParseEnvOverride(env(EnvEnableShaderStateGuard), configEnableShaderGlobalStateGuard),
+                enableQualityPresetController: ParseEnvOverride(env(EnvEnableQualityPreset), configEnableQualityPresetController),
+                enableFoveationPolicyAdapter: ParseEnvOverride(env(EnvEnableFoveationPolicy), configEnableFoveationPolicyAdapter));
         }
 
-        static bool ParseEnvOverride(string raw, bool fallback)
+        internal static bool ParseEnvOverride(string raw, bool fallback)
         {
             if (string.IsNullOrEmpty(raw)) return fallback;
             string trimmed = raw.Trim();
@@ -1259,14 +1259,13 @@ namespace Ugevr
                     }
                     else if (directHandoff != null)
                     {
-                        bool suppressed = false;
                         try
                         {
-                            if (hostShadowPassSuppressor != null)
-                            {
-                                rightEyeShadowsSuppressed = true;
-                                suppressed = hostShadowPassSuppressor.SuppressRightEyeShadows(camera);
-                            }
+                            rightEyeShadowsSuppressed = hostShadowPassSuppressor != null;
+                            if (!rightEyeShadowsSuppressed || !hostShadowPassSuppressor.SuppressRightEyeShadows(camera))
+                                throw new InvalidOperationException("Shadow-pass suppressor failed to suppress Right-eye shadow rendering.");
+                            if (!directHandoff.BindCapturedShadowsForRightEye())
+                                throw new InvalidOperationException("Host shadow handoff rejected Right-eye shadow map rebind.");
                         }
                         catch
                         {
@@ -1281,54 +1280,6 @@ namespace Ugevr
                             activeShadowHandoff = null;
                             scope.Dispose();
                             throw;
-                        }
-                        if (!suppressed)
-                        {
-                            rightEyeShadowsSuppressed = false;
-                            if (hostShadowPassSuppressor != null)
-                            {
-                                try { hostShadowPassSuppressor.RestoreRightEyeShadows(); }
-                                catch { }
-                            }
-                            coordinator.ShadowController.RevertRightEyeReuse();
-                            directHandoff.ReleaseCapturedShadows();
-                            activeShadowHandoff = null;
-                            scope.Dispose();
-                            throw new InvalidOperationException("Shadow-pass suppressor failed to suppress Right-eye shadow rendering.");
-                        }
-
-                        bool bound = false;
-                        try
-                        {
-                            bound = directHandoff.BindCapturedShadowsForRightEye();
-                        }
-                        catch
-                        {
-                            rightEyeShadowsSuppressed = false;
-                            if (hostShadowPassSuppressor != null)
-                            {
-                                try { hostShadowPassSuppressor.RestoreRightEyeShadows(); }
-                                catch { }
-                            }
-                            coordinator.ShadowController.RevertRightEyeReuse();
-                            directHandoff.ReleaseCapturedShadows();
-                            activeShadowHandoff = null;
-                            scope.Dispose();
-                            throw;
-                        }
-                        if (!bound)
-                        {
-                            rightEyeShadowsSuppressed = false;
-                            if (hostShadowPassSuppressor != null)
-                            {
-                                try { hostShadowPassSuppressor.RestoreRightEyeShadows(); }
-                                catch { }
-                            }
-                            coordinator.ShadowController.RevertRightEyeReuse();
-                            directHandoff.ReleaseCapturedShadows();
-                            activeShadowHandoff = null;
-                            scope.Dispose();
-                            throw new InvalidOperationException("Host shadow handoff rejected Right-eye shadow map rebind.");
                         }
                         activeShadowHandoff = directHandoff;
                         ++shadowHandoffsApplied;

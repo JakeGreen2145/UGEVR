@@ -174,7 +174,7 @@ namespace Ugevr
             this.getActivePipelineAsset = getActivePipelineAsset;
 
             if (cameraType != null)
-                BindBoolMember(cameraType, "allowDynamicResolution", out getAllowDynamicResolution, out setAllowDynamicResolution);
+                SrpGuardBindings.BindBoolMember(cameraType, "allowDynamicResolution", out getAllowDynamicResolution, out setAllowDynamicResolution);
 
             if (urpAssetType != null && getActivePipelineAsset != null)
                 getUrpRenderScale = BindFloatGetter(urpAssetType, "renderScale");
@@ -225,7 +225,7 @@ namespace Ugevr
 
         public Scope BeginScope(object camera)
         {
-            if (inScope || !IsCameraBindingValid || IsNullOrDestroyed(camera))
+            if (inScope || !IsCameraBindingValid || SrpGuardBindings.IsNullOrDestroyed(camera))
                 return default(Scope);
 
             // Read-only URP renderScale inspection (never mutates shared RenderPipelineAsset).
@@ -308,7 +308,7 @@ namespace Ugevr
                     Exception rollbackEx = null;
                     try
                     {
-                        if (!IsNullOrDestroyed(camera))
+                        if (!SrpGuardBindings.IsNullOrDestroyed(camera))
                             setAllowDynamicResolution(camera, prior);
                     }
                     catch (Exception ex)
@@ -340,7 +340,7 @@ namespace Ugevr
 
             try
             {
-                if (suppressedInScope && !IsNullOrDestroyed(activeCamera))
+                if (suppressedInScope && !SrpGuardBindings.IsNullOrDestroyed(activeCamera))
                 {
                     bool current = false;
                     bool readOk = false;
@@ -368,44 +368,6 @@ namespace Ugevr
                 savedAllowDynamicResolution = false;
                 suppressedInScope = false;
                 inScope = false;
-            }
-        }
-
-        static bool IsNullOrDestroyed(object obj)
-        {
-            if (obj == null) return true;
-            var uo = obj as UnityEngine.Object;
-            return !ReferenceEquals(uo, null) && uo == null;
-        }
-
-        static void BindBoolMember(
-            Type type,
-            string memberName,
-            out Func<object, bool> getter,
-            out Action<object, bool> setter)
-        {
-            getter = null;
-            setter = null;
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-
-            var prop = type.GetProperty(memberName, flags);
-            if (prop != null && prop.PropertyType == typeof(bool) && prop.CanRead && prop.CanWrite)
-            {
-                var gm = prop.GetGetMethod(false);
-                var sm = prop.GetSetMethod(false);
-                if (gm != null && !gm.IsStatic && sm != null && !sm.IsStatic)
-                {
-                    getter = SrpReflection.BindGetter<bool>(prop.DeclaringType, prop);
-                    setter = CompileBoolPropertySetter(prop.DeclaringType, sm);
-                    return;
-                }
-            }
-
-            var field = type.GetField(memberName, flags);
-            if (field != null && field.FieldType == typeof(bool))
-            {
-                getter = CompileBoolFieldGetter(field);
-                setter = CompileBoolFieldSetter(field);
             }
         }
 
@@ -437,56 +399,6 @@ namespace Ugevr
                 return (Func<object, float>)dm.CreateDelegate(typeof(Func<object, float>));
             }
             return null;
-        }
-
-        static Action<object, bool> CompileBoolPropertySetter(Type declaringType, MethodInfo setMethod)
-        {
-            var dm = new DynamicMethod(
-                "Ugevr_DynRes_SetProp_" + declaringType.Name,
-                typeof(void),
-                new[] { typeof(object), typeof(bool) },
-                declaringType,
-                true);
-            var il = dm.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Castclass, declaringType);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(setMethod.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, setMethod);
-            il.Emit(OpCodes.Ret);
-            return (Action<object, bool>)dm.CreateDelegate(typeof(Action<object, bool>));
-        }
-
-        static Func<object, bool> CompileBoolFieldGetter(FieldInfo field)
-        {
-            var dm = new DynamicMethod(
-                "Ugevr_DynRes_GetFld_" + field.DeclaringType.Name,
-                typeof(bool),
-                new[] { typeof(object) },
-                field.DeclaringType,
-                true);
-            var il = dm.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Castclass, field.DeclaringType);
-            il.Emit(OpCodes.Ldfld, field);
-            il.Emit(OpCodes.Ret);
-            return (Func<object, bool>)dm.CreateDelegate(typeof(Func<object, bool>));
-        }
-
-        static Action<object, bool> CompileBoolFieldSetter(FieldInfo field)
-        {
-            var dm = new DynamicMethod(
-                "Ugevr_DynRes_SetFld_" + field.DeclaringType.Name,
-                typeof(void),
-                new[] { typeof(object), typeof(bool) },
-                field.DeclaringType,
-                true);
-            var il = dm.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Castclass, field.DeclaringType);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Stfld, field);
-            il.Emit(OpCodes.Ret);
-            return (Action<object, bool>)dm.CreateDelegate(typeof(Action<object, bool>));
         }
     }
 }

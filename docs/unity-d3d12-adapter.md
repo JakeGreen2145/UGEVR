@@ -6,9 +6,11 @@ This standalone native adapter has no plugin entry point or shared build registr
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-UnityD3D12Adapter.ps1
 ```
 
-## Controlled player boundary
+## Player requirements
 
-The [Windows x64 registry probe](../diagnostics/UnityD3D12/README.md) observed v5 present and v6 and v7 absent in a Unity 2019.4.31f1 Mono player running Direct3D 12. This excludes the direct v7 path on that build. The probe never called the D3D12 interfaces. Engine-scheduled copies through v5 require their own state and completion evidence.
+Check for the required interface version on the active device. A player
+exposing only v5 cannot use the direct v7 path. For a v5 producer, see
+[Mono v5 setup](v5-mono.md).
 
 ## Interface source and distribution
 
