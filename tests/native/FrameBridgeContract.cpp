@@ -559,17 +559,21 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
     Check(mock.calls.size() == 1 && mock.calls[0].syncInterval == 0 && handoffCalls() == handoffsBeforeAux + 2,
           "production discovery uniquely matches single visible unowned companion window");
 
-    // Create a second visible unowned window so discovery becomes ambiguous and must fail closed.
+    // Create a second visible unowned window WITHOUT clearing any cache so
+    // live revalidation detects single-to-multiple-window ambiguity and fails closed.
     HWND autoAmbiguousHwnd = createWindowExW(0, L"BUTTON", L"", WS_POPUP | WS_VISIBLE, -32000, -32000, 8, 8, nullptr, nullptr, nullptr, nullptr);
     Check(autoAmbiguousHwnd != nullptr, "create second visible unowned window for ambiguity check");
-    setCompanionHwnd(nullptr);
     frame(18, 13); event(0); event(1);
     mock.calls.clear(); auxSameDeviceMock.calls.clear();
     Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "ambiguous multi-window present");
     Check(mock.calls.size() == 1 && mock.calls[0].syncInterval == 1 && mock.calls[0].flags == 0 &&
           handoffCalls() == handoffsBeforeAux + 2,
-          "ambiguous multi-window discovery fails closed without pacing or consuming handoff");
+          "single-to-multi-window transition fails closed without cache clearing");
     destroyWindow(autoAmbiguousHwnd);
+    mock.calls.clear();
+    Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "recovered unambiguous companion present");
+    Check(mock.calls.size() == 1 && mock.calls[0].syncInterval == 0 && handoffCalls() == handoffsBeforeAux + 3,
+          "destroying secondary window restores unambiguous companion discovery");
     destroyWindow(autoMainHwnd);
     mock.outputWindow = mainTestHwnd;
     setTargetSc(static_cast<IDXGISwapChain*>(&mock));

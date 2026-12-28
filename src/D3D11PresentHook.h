@@ -80,6 +80,7 @@ public:
             targetThread_.store(0, std::memory_order_release);
             targetSwapChain_.store(nullptr, std::memory_order_release);
             companionWindow_.store(nullptr, std::memory_order_release);
+            companionWindowExplicit_.store(false, std::memory_order_release);
             UninstallLocked();
             installFailed_.store(false, std::memory_order_release);
             return PresentHookDisabled;
@@ -114,6 +115,7 @@ public:
 
     void SetCompanionWindow(HWND hwnd) {
         companionWindow_.store(hwnd, std::memory_order_release);
+        companionWindowExplicit_.store(hwnd != nullptr, std::memory_order_release);
     }
 
     int GetStatus() const {
@@ -231,6 +233,7 @@ public:
         targetThread_.store(0, std::memory_order_release);
         targetSwapChain_.store(nullptr, std::memory_order_release);
         companionWindow_.store(nullptr, std::memory_order_release);
+        companionWindowExplicit_.store(false, std::memory_order_release);
         std::lock_guard<std::mutex> lock(hookMutex_);
         UninstallLocked();
         installFailed_.store(false, std::memory_order_release);
@@ -480,12 +483,9 @@ private:
 
     void EnsureCompanionWindowResolved() {
         if (targetSwapChain_.load(std::memory_order_acquire) != nullptr) return;
-        HWND current = companionWindow_.load(std::memory_order_acquire);
-        if (current) return;
+        if (companionWindowExplicit_.load(std::memory_order_acquire)) return;
         HWND resolved = ResolveCompanionWindow();
-        if (resolved) {
-            companionWindow_.store(resolved, std::memory_order_release);
-        }
+        companionWindow_.store(resolved, std::memory_order_release);
     }
 
     bool MatchesCompanionSwapChain(IDXGISwapChain* swapChain) {
@@ -493,31 +493,19 @@ private:
         if (expectedSwapChain) {
             return static_cast<void*>(swapChain) == expectedSwapChain;
         }
-        HWND expectedHwnd = companionWindow_.load(std::memory_order_acquire);
-        if (!expectedHwnd) {
-            expectedHwnd = ResolveCompanionWindow();
-            if (expectedHwnd) {
-                companionWindow_.store(expectedHwnd, std::memory_order_release);
-            }
-        }
-        if (!expectedHwnd) {
-            return false;
-        }
         DXGI_SWAP_CHAIN_DESC scDesc{};
         if (FAILED(swapChain->GetDesc(&scDesc)) || !scDesc.OutputWindow) {
             return false;
         }
-        if (scDesc.OutputWindow == expectedHwnd) {
-            return true;
+        if (companionWindowExplicit_.load(std::memory_order_acquire)) {
+            HWND explicitHwnd = companionWindow_.load(std::memory_order_acquire);
+            return explicitHwnd != nullptr && scDesc.OutputWindow == explicitHwnd;
         }
-        // If Unity recreated its companion window (e.g., display mode switch),
-        // refresh only when the previously recorded HWND is no longer live.
-        if (!IsLiveWindow(expectedHwnd)) {
-            HWND refreshed = ResolveCompanionWindow();
-            companionWindow_.store(refreshed, std::memory_order_release);
-            return refreshed != nullptr && scDesc.OutputWindow == refreshed;
-        }
-        return false;
+        // Always revalidate automatic companion-window discovery so a newly opened
+        // secondary window triggers multi-window ambiguity fail-closed immediately.
+        HWND resolved = ResolveCompanionWindow();
+        companionWindow_.store(resolved, std::memory_order_release);
+        return resolved != nullptr && scDesc.OutputWindow == resolved;
     }
 
     static bool QueryVtableMemory(void* address, MEMORY_BASIC_INFORMATION* mbi) {
@@ -616,6 +604,13 @@ private:
             }
         }
 
+        // Guarantee the bridge module stays resident before publishing any detour
+        // into a swapchain vtable so no uninstall failure or external hook chain
+        // can ever leave a dangling code pointer.
+        if (!PinSelfModuleLocked()) {
+            return false;
+        }
+
         // Publish original pointer BEFORE making the detour reachable in the vtable.
         targetSlot->origPresent.store(reinterpret_cast<PresentFn>(current), std::memory_order_release);
         targetSlot->slotAddr = vtableSlot;
@@ -642,15 +637,17 @@ private:
         return true;
     }
 
-    void PinSelfModuleLocked() {
-        if (selfPinned_.load(std::memory_order_acquire)) return;
+    bool PinSelfModuleLocked() {
+        if (selfPinned_.load(std::memory_order_acquire)) return true;
         HMODULE selfMod = nullptr;
         if (GetModuleHandleExW(
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                 reinterpret_cast<LPCWSTR>(&D3D11PresentHook::DetourPresent<0>),
                 &selfMod)) {
             selfPinned_.store(true, std::memory_order_release);
+            return true;
         }
+        return false;
     }
 
     void UninstallLocked() {
@@ -674,6 +671,8 @@ private:
                 (slot.allocationBase && mbi.AllocationBase != slot.allocationBase) ||
                 (slot.imageBacked && mbi.Type != MEM_IMAGE)) {
                 slot.patched = false;
+                slot.chainedExternally = true;
+                PinSelfModuleLocked();
                 if (slot.pinnedModule) { FreeLibrary(slot.pinnedModule); slot.pinnedModule = nullptr; }
                 continue;
             }
@@ -838,6 +837,7 @@ private:
     std::atomic<DWORD> targetThread_{0};
     std::atomic<void*> targetSwapChain_{nullptr};
     std::atomic<HWND> companionWindow_{nullptr};
+    std::atomic<bool> companionWindowExplicit_{false};
     std::atomic<PostPresentHandoffFn> handoffFn_{nullptr};
 
     std::atomic<uint64_t> presentCalls_{0};
