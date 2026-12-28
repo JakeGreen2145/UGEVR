@@ -9,7 +9,7 @@ static class NativeInputRuntimeHostChecks
     {
         var transport = new RecordingTransport();
         var config = NativeInputRoutingConfig.Resolve("gamepad", null);
-        NativeInputRuntimeHost Start() => NativeInputRuntimeHost.TryStart(config, new FakeControllerSource(),
+        NativeInputRuntimeHost Start() => NativeInputRuntimeHost.TryStart(SessionRoute.OpenVr, config, new FakeControllerSource(),
             transport, null, null, feedback);
         const NativeInputSixDofFlags menu = NativeInputSixDofFlags.UiPointerActive;
         feedback?.SetSixDofPreset(NativeInputSixDofPreset.RightHandWeapon);
@@ -166,7 +166,7 @@ static class NativeInputRuntimeHostChecks
         {
             var calls = new RecordingTransport();
             var lines = new List<string>();
-            var host = NativeInputRuntimeHost.TryStart(resolvedEnvOverride, source, calls, lines.Add, null);
+            var host = NativeInputRuntimeHost.TryStart(SessionRoute.OpenVr, resolvedEnvOverride, source, calls, lines.Add, null);
             if (reason == "source_shutdown") source.OnSample = () => host.Shutdown(reason);
             else if (reason == "controller_source_exception") source.OnSample = () => throw new InvalidOperationException();
             else calls.ReturnStatus = -3;

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using Valve.VR;
 
 namespace Ugevr
@@ -26,6 +27,22 @@ namespace Ugevr
             this.system = system;
             this.poses = poses;
             this.adapter = adapter;
+        }
+
+        internal string DetectProfile()
+        {
+            uint index = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.RightHand);
+            if (index == OpenVR.k_unTrackedDeviceIndexInvalid) return null;
+            var err = ETrackedPropertyError.TrackedProp_Success;
+            var sb = new StringBuilder(128);
+            uint len = system.GetStringTrackedDeviceProperty(
+                index,
+                ETrackedDeviceProperty.Prop_ControllerType_String,
+                sb,
+                (uint)sb.Capacity,
+                ref err);
+            if (err != ETrackedPropertyError.TrackedProp_Success || len <= 1u) return null;
+            return sb.ToString();
         }
 
         // Resolve once before the tick so a role change can suspend motion and

@@ -5,7 +5,7 @@ using Valve.VR;
 public partial class Injector
 {
     readonly bool gameplayGamepad = false;
-    readonly NativeInputHostFixture nativeInputHost = null;
+    readonly NativeInputHostFixture nativeInputHost = new();
     readonly HudFixture overlaySettings = new();
     readonly OverlayPanelPlacement overlayPlacement = null;
     double unitsPerMeter = 1;
@@ -108,7 +108,6 @@ namespace Ugevr
 {
     sealed class NativeInputHostFixture
     {
-        internal bool Active => false;
         internal NativeInputLocomotionComfortController ComfortController => null;
     }
 

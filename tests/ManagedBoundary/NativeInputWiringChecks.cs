@@ -76,7 +76,7 @@ static class NativeInputWiringChecks
 
     static void CheckAdmission(Action<bool, string> assert, string route)
     {
-        using var host = NativeInputRuntimeHost.TryStart(Routing, new FakeControllerSource(), new RecordingTransport(), null, null);
+        using var host = NativeInputRuntimeHost.TryStart(SessionRoute.OpenVr, Routing, new FakeControllerSource(), new RecordingTransport(), null, null);
         string warning = null;
         Action<string> warn = line => warning = line;
         foreach (var (name, attach) in Features)
@@ -182,16 +182,13 @@ static class NativeInputWiringChecks
         Feed(1000, .9f, 0);
         if (route == "openvr")
         {
-            host = NativeInputRuntimeHost.TryStart(Routing, buttons, transport, null, null, haptics);
-            assert(!host.SixDofEnabled && host.Tick(.011f, true, 0) && !host.LastSixDofSnapshot.Valid,
-                "OpenVR starts before the pose feed arrives");
-            assert(NativeInputSixDofWiring.TryAttachOpenVrProvider(host, true, vr, log, log) &&
-                !NativeInputSixDofWiring.TryAttachOpenVrProvider(host, true, vr, log, log), "Late attach exactly once");
+            var provider = NativeInputSixDofWiring.TryCreateOpenVrProvider(true, vr, log, log);
+            host = NativeInputRuntimeHost.TryStart(SessionRoute.OpenVr, Routing, buttons, transport, null, null, haptics, provider);
         }
         else
         {
             var provider = NativeInputSixDofWiring.TryCreateOpenXrProvider(true, true, xr, log, log);
-            host = OpenXrNativeInputControllerSource.TryStartHost(Routing, true, actions, transport, haptics, provider, null, null);
+            host = NativeInputRuntimeHost.TryStart(SessionRoute.OpenXr, Routing, actions, transport, null, null, haptics, provider, hasActions: true);
         }
         assert(host.Active && host.SixDofEnabled && message == $"NATIVE_INPUT_SIXDOF_ENABLED route={route}",
             $"{route} starts with a live pose provider");
@@ -210,9 +207,7 @@ static class NativeInputWiringChecks
         assert(host.HeightCalibrationEnabled && host.ComfortEnabled && host.WeaponMountEnabled && host.PointerRayEnabled,
             $"{route} all opted-in controllers active");
         var target = new Transform { position = new Vector3(10, 20, 30), rotation = new Quaternion(0, 0, 0, 1) };
-        assert(NativeInputWeaponMountWiring.TryBindWeaponMountTarget(host, target, route, log, log) &&
-            message.Contains($"NATIVE_INPUT_WEAPON_MOUNT_ENABLED route={route} targetBound=True"),
-            "Mount reports the transition from waiting to bound");
+        assert(host.SetWeaponMountTarget(target), "Bind a live target after mount activation");
         assert(host.Tick(.011f, true, 0) && Math.Abs(target.position.x - 1.4f) < .0001f &&
             host.LastSixDofSnapshot.LeftHand.PoseValid && host.LastSixDofSnapshot.RightHand.PoseValid,
             $"{route} applies the right pose to the target");
@@ -257,8 +252,7 @@ static class NativeInputWiringChecks
         Feed(4000, 0, .9f);
         assert(host.Tick(.011f, true, 0) && host.LastPointerRayState.Pressed, "Pointer pressed before stop");
         var stopped = host;
-        NativeInputPointerRayState terminal = default;
-        bool Release() => NativeInputPointerRayWiring.TryShutdownHostPreservingPointerRelease(ref host, ref terminal, route, log);
+        bool Release() => NativeInputRuntimeHost.TryRelease(ref host, route, log);
         if (failure != Failure.None)
         {
             if (failure == Failure.Restore) target.LocalRotationSetter = q => throw new InvalidOperationException("restore");
@@ -267,13 +261,13 @@ static class NativeInputWiringChecks
             if (failure == Failure.Restore)
                 assert(host.WeaponMountRestorePending && message.Contains("weaponMountRestorePending=True"), "Reports pending restore");
             target.LocalRotationSetter = null;
-            var held = NativeInputPointerRayWiring.ReadPointerRayState(host, ref terminal);
+            var held = host.LastPointerRayState;
             assert(!held.Valid && !held.Pressed && held.JustReleased, "Terminal release survives failed teardown");
         }
         assert(Release() && host == null && transport.ResetCalls == 1 &&
             target.position.x == 10 && target.position.y == 20 && target.position.z == 30,
             $"{route} restores the target and retires native input once after {failure}");
-        var state = NativeInputPointerRayWiring.ReadPointerRayState(host, ref terminal);
+        var state = stopped.LastPointerRayState;
         assert(!state.Valid && !state.Pressed && state.JustReleased && state.Hand == NativeInputMountHand.Right &&
             !stopped.Active && !stopped.LastSixDofSnapshot.Valid && !stopped.LastComfortOutput.Valid &&
             !stopped.ComfortController.SnapLatched && stopped.ComfortController.CurrentVignetteIntensity == 0,

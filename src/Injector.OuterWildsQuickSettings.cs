@@ -17,7 +17,7 @@ public partial class Injector
     bool ReserveOuterPanelInput(LegacyPairSample pair, bool neutral, double now)
     {
         if (outerPanelBinding != null && outerPanelGeneration != generation) ReleaseOuterPanelInput();
-        if (HasCompetingPanelInput())
+        if (HasActiveInput)
         {
             ReleaseOuterPanelInput();
             return outerPanelGate.Sample(false, false, false, neutral);
@@ -74,7 +74,7 @@ public partial class Injector
     {
         double age = InputClock() - outerPanelTime;
         if (outerPanelBinding == null || outerPanelGeneration != currentGeneration ||
-            HasCompetingPanelInput() || !(age >= 0 && age <= .10)) return new ControlledPanelPointer();
+            HasActiveInput || !(age >= 0 && age <= .10)) return new ControlledPanelPointer();
         outerPanelPointer.Frame = frame;
         return outerPanelPointer;
     }

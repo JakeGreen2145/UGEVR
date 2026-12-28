@@ -15,7 +15,7 @@ public partial class Injector
     {
         if (firewatchPanelBinding != null && firewatchPanelGeneration != generation)
             ReleaseFirewatchPanelInput();
-        if (HasCompetingPanelInput())
+        if (HasActiveInput)
         {
             ReleaseFirewatchPanelInput();
             return firewatchPanelGate.Sample(false, false, false, neutral);

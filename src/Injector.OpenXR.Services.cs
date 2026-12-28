@@ -202,10 +202,9 @@ public partial class Injector
                     if (xrProfilePending)
                     {
                         SuspendMotion();
-                        ControllerProfilePath = sample.Profile == 1 ? "/interaction_profiles/oculus/touch_controller"
-                            : "/interaction_profiles/valve/index_controller";
-                        ResolveControllerProfile(resolved.RouteLabel, null);
-                        resolved.Input(InputAdmission.Enabled, inputOptions, nativeInputHost, ControllerProfilesEnabled);
+                        ResolveControllerProfile(sample.Profile == 1 ? "/interaction_profiles/oculus/touch_controller"
+                            : "/interaction_profiles/valve/index_controller");
+                        ReportActiveInput();
                         xrProfilePending = false;
                     }
                     TickActionSource(true, sample, MotionFocused);
@@ -225,7 +224,7 @@ public partial class Injector
     void TickOpenXrNativeInputHost()
     {
         if (liveXr != null) return;
-        if (nativeInputHost == null || !nativeInputHost.Active) return;
+        if (!HasActiveInput) return;
         ActionPair snap = default;
         bool sampled = openXR != null && openXR.ActionRoute != null && openXR.ActionRoute.TryReadLatestSnapshot(out snap);
         TickActionSource(sampled, snap, MotionFocused && openXR != null && openXR.LastPass == OpenXRD3D11Scheduler.Pass.Submitted);

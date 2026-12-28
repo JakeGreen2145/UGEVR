@@ -29,13 +29,13 @@ static class NativeInputControllerProfileWiringChecks
         assert(disAlloc == 0L && !disState.Enabled && disState.ActiveFamily == NativeInputControllerFamily.Unknown,
             "Disabled controller profile wiring allocates 0 B (got " + disAlloc + ")");
 
-        // 1b. Disabled TryResolveAndBindFromDetector must NOT invoke the OpenVR/runtime detector callback (0 calls, 0 B).
+        // 1b. Disabled TryResolveAndBind must NOT invoke the OpenVR/runtime detector callback (0 calls, 0 B).
         int detectorCalls = 0;
         Func<string> detector = () => { detectorCalls++; return "knuckles"; };
         long detBefore = GC.GetAllocatedBytesForCurrentThread();
-        assert(!NativeInputControllerProfileWiring.TryResolveAndBindFromDetector(
-            ref disState, ref disCatalog, false, "openvr", null, detector, null, null),
-            "Disabled TryResolveAndBindFromDetector returns false");
+        assert(!NativeInputControllerProfileWiring.TryResolveAndBind(
+            ref disState, ref disCatalog, false, "openvr", null, null, null, detector),
+            "Disabled TryResolveAndBind returns false");
         long detAlloc = GC.GetAllocatedBytesForCurrentThread() - detBefore;
         assert(detectorCalls == 0 && detAlloc == 0L && disCatalog == null,
             "Disabled detection must never invoke controller detector or allocate (calls=" + detectorCalls + ", alloc=" + detAlloc + ")");
@@ -50,8 +50,8 @@ static class NativeInputControllerProfileWiringChecks
             NativeInputControllerBindingsProfile rhMissingCatalog = null;
             int rhDetectorCalls = 0;
             Func<string> rightHandMissingDetector = () => { rhDetectorCalls++; return null; };
-            assert(!NativeInputControllerProfileWiring.TryResolveAndBindFromDetector(
-                ref rhMissingState, ref rhMissingCatalog, true, "openvr", null, rightHandMissingDetector, null, null),
+            assert(!NativeInputControllerProfileWiring.TryResolveAndBind(
+                ref rhMissingState, ref rhMissingCatalog, true, "openvr", null, null, null, rightHandMissingDetector),
                 "Missing right-hand controller type must not fall back to left hand");
             assert(rhDetectorCalls == 1 && rhMissingState.ActiveFamily == NativeInputControllerFamily.Unknown,
                 "Missing right-hand detection leaves ActiveFamily Unknown");
@@ -164,11 +164,8 @@ static class NativeInputControllerProfileWiringChecks
         // 4. OpenVR & OpenXR end-to-end 1,000 steady-state 0 B ticks with profile-calibrated configs + teardown reset.
         var routing = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
         var transport = new RecordingTransport();
-        var bridge = new NativeInputCoordinatorBridge(true, transport);
         var ctrlSource = new FakeControllerSource();
 
-        // OpenVR route: Awake() before OpenVR.Init() attaches comfort with default config ->
-        // late OpenVR.Init() detects Valve Index ("knuckles") and updates comfort + attaches pointer ray.
         var vrAdapter = new OpenVrSixDofPoseAdapter();
         var poses = new TrackedDevicePose_t[4];
         poses[0] = MakeOpenVrPose(0.0f, 1.6f, 0.0f);
@@ -176,21 +173,18 @@ static class NativeInputControllerProfileWiringChecks
         poses[2] = MakeOpenVrPose(0.3f, 1.1f, 0.2f);
         vrAdapter.UpdateFromTrackedPoses(poses, 1u, 2u, 1000UL);
 
-        var vrHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource, null, null);
-        assert(vrHost.Start(), "OpenVR host starts cleanly before OpenVR.Init()");
+        var vrProvider = NativeInputSixDofWiring.TryCreateOpenVrProvider(true, vrAdapter, null, null);
+        var vrHost = NativeInputRuntimeHost.TryStart(SessionRoute.OpenVr, routing, ctrlSource, transport,
+            null, null, poses: vrProvider);
+        assert(vrHost.Active && vrHost.SixDofEnabled, "OpenVR acquires poses at host startup");
+        assert(NativeInputControllerProfileWiring.TryResolveAndBind(
+            ref state, ref catalog, true, "openvr", null, null, null, detector) && detectorCalls == 1 &&
+            state.ActiveFamily == NativeInputControllerFamily.ValveIndex,
+            "OpenVR detects the controller profile before attaching controllers");
         assert(NativeInputComfortWiring.TryAttachComfortController(
             vrHost, true, "openvr",
             NativeInputControllerProfileWiring.ResolveComfortConfig(ref state, catalog, NativeInputTurnMode.Snap), null, null),
-            "OpenVR comfort attaches before OpenVR.Init() with default fallback config");
-
-        assert(NativeInputSixDofWiring.TryAttachOpenVrProvider(vrHost, true, vrAdapter, null, null),
-            "OpenVR host late-attaches 6DOF provider");
-        assert(NativeInputControllerProfileWiring.TryResolveAndBind(
-            ref state, ref catalog, true, "openvr", "knuckles", null, null) &&
-            state.ActiveFamily == NativeInputControllerFamily.ValveIndex,
-            "Late OpenVR knuckles resolves ValveIndex profile");
-        vrHost.ComfortController.UpdateConfig(
-            NativeInputControllerProfileWiring.ResolveComfortConfig(ref state, catalog, NativeInputTurnMode.Snap));
+            "OpenVR comfort uses the detected profile");
         assert(NativeInputPointerRayWiring.TryAttachPointerRayRouter(
             vrHost, true, "openvr",
             NativeInputControllerProfileWiring.ResolvePointerRayConfig(ref state, catalog, NativeInputMountHand.Right), null, null),
@@ -208,8 +202,7 @@ static class NativeInputControllerProfileWiringChecks
             "OpenVR keeps calibrated pointer and comfort outputs valid");
 
         NativeInputRuntimeHost vrRef = vrHost;
-        var vrTerm = default(NativeInputPointerRayState);
-        assert(NativeInputPointerRayWiring.TryShutdownHostPreservingPointerRelease(ref vrRef, ref vrTerm, "openvr_stop", null) && vrRef == null,
+        assert(NativeInputRuntimeHost.TryRelease(ref vrRef, "openvr_stop", null) && vrRef == null,
             "OpenVR host shuts down cleanly");
         NativeInputControllerProfileWiring.Reset(ref state, ref catalog);
         assert(!state.Enabled && state.ActiveFamily == NativeInputControllerFamily.Unknown && catalog == null,
@@ -229,8 +222,8 @@ static class NativeInputControllerProfileWiringChecks
         xrPoseAdapter.UpdatePoses(1000UL, ref hmd, ref lh, ref rh);
         var xrSixDof = new NativeInputSixDofPoseProvider(true, xrPoseAdapter);
 
-        var xrHost = OpenXrNativeInputControllerSource.TryStartHost(
-            routing, true, xrCtrl, transport, null, xrSixDof, null, null);
+        var xrHost = NativeInputRuntimeHost.TryStart(
+            SessionRoute.OpenXr, routing, xrCtrl, transport, null, null, poses: xrSixDof, hasActions: true);
         assert(xrHost != null && xrHost.Active, "OpenXR host starts with 6DOF");
         assert(NativeInputComfortWiring.TryAttachComfortController(
             xrHost, true, "openxr",
@@ -254,8 +247,7 @@ static class NativeInputControllerProfileWiringChecks
             "OpenXR keeps calibrated pointer and comfort outputs valid");
 
         NativeInputRuntimeHost xrRef = xrHost;
-        var xrTerm = default(NativeInputPointerRayState);
-        assert(NativeInputPointerRayWiring.TryShutdownHostPreservingPointerRelease(ref xrRef, ref xrTerm, "openxr_stop", null) && xrRef == null,
+        assert(NativeInputRuntimeHost.TryRelease(ref xrRef, "openxr_stop", null) && xrRef == null,
             "OpenXR host shuts down cleanly");
         NativeInputControllerProfileWiring.Reset(ref state, ref catalog);
         assert(!state.Enabled && state.ActiveFamily == NativeInputControllerFamily.Unknown && catalog == null,

@@ -1,5 +1,3 @@
-using System;
-
 namespace Ugevr
 {
     public struct OpenXrHandSnapshot
@@ -42,54 +40,6 @@ namespace Ugevr
     public sealed class OpenXrNativeInputControllerSource : INativeInputControllerSource
     {
         private OpenXrControllerSnapshot latest;
-
-        // Live motion and scripted actions both require an active OpenXR route.
-        public static NativeInputRuntimeHost TryStartHost(
-            NativeInputRoutingConfig routing,
-            bool hasOpenXrActionRoute,
-            OpenXrNativeInputControllerSource source,
-            INativeInputAbiTransport customTransport,
-            Action<string> logInfo,
-            Action<string> logWarning)
-        {
-            return TryStartHost(routing, hasOpenXrActionRoute, source, customTransport, null, null, logInfo, logWarning);
-        }
-
-        public static NativeInputRuntimeHost TryStartHost(
-            NativeInputRoutingConfig routing,
-            bool hasOpenXrActionRoute,
-            OpenXrNativeInputControllerSource source,
-            INativeInputAbiTransport customTransport,
-            NativeInputHapticsRouter optionalHapticsRouter,
-            Action<string> logInfo,
-            Action<string> logWarning)
-        {
-            return TryStartHost(routing, hasOpenXrActionRoute, source, customTransport, optionalHapticsRouter, null, logInfo, logWarning);
-        }
-
-        public static NativeInputRuntimeHost TryStartHost(
-            NativeInputRoutingConfig routing,
-            bool hasOpenXrActionRoute,
-            OpenXrNativeInputControllerSource source,
-            INativeInputAbiTransport customTransport,
-            NativeInputHapticsRouter optionalHapticsRouter,
-            NativeInputSixDofPoseProvider optionalSixDofProvider,
-            Action<string> logInfo,
-            Action<string> logWarning)
-        {
-            if (!routing.Enabled) return null;
-            if (!hasOpenXrActionRoute || source == null)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_DISABLED reason=missing_openxr_action_route profile=" +
-                        routing.Profile + " prerequisite=-ugevrPairedActions");
-                }
-                return null;
-            }
-            return NativeInputRuntimeHost.TryStart(routing, source, customTransport ?? NativeInputCoordinatorBridge.OpenXr,
-                logInfo, logWarning, optionalHapticsRouter, optionalSixDofProvider);
-        }
 
         public void Clear()
         {

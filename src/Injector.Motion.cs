@@ -149,7 +149,7 @@ public partial class Injector
         rebaseMotion = true;
 #endif
         hasMotionAim = blockWorld = false;
-        if (nativeInputHost != null && nativeInputHost.Active)
+        if (HasActiveInput)
         {
             if (motion.Aim != "off") nativeInputHost.SetWeaponMountTarget(null);
             nativeInputHost.Tick(0, false, NativeInputSixDofFlags.None);

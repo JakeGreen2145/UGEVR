@@ -261,7 +261,7 @@ public partial class Injector
 
     void TickV5NativeInputHost()
     {
-        if (openXrInputSource == null || nativeInputHost == null || !nativeInputHost.Active) return;
+        if (openXrInputSource == null || !HasActiveInput) return;
         var expected = v5.Transport.Current;
         bool focused = v5.Submitting && !stopXR && isActiveAndEnabled && Application.isFocused;
         ActionPair snap = default;

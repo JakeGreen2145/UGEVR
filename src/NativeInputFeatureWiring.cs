@@ -81,22 +81,6 @@ namespace Ugevr
                 " hand=" + router.Config.Hand + " smoothing=" + router.Config.SmoothingEnabled);
             return true;
         }
-
-        public static bool TryShutdownHostPreservingPointerRelease(
-            ref NativeInputRuntimeHost host,
-            ref NativeInputPointerRayState terminalPointerState,
-            string reason,
-            Action<string> logWarning)
-        {
-            return NativeInputRuntimeHost.TryRelease(ref host, ref terminalPointerState, reason, logWarning);
-        }
-
-        public static NativeInputPointerRayState ReadPointerRayState(
-            NativeInputRuntimeHost host,
-            ref NativeInputPointerRayState terminalPointerState)
-        {
-            return host?.PointerRayEnabled == true ? host.LastPointerRayState : terminalPointerState;
-        }
     }
 
     public static class NativeInputWeaponMountWiring
@@ -123,26 +107,6 @@ namespace Ugevr
             bool bound = !ReferenceEquals(initialTarget, null) && initialTarget != null && host.SetWeaponMountTarget(initialTarget);
             logInfo?.Invoke("NATIVE_INPUT_WEAPON_MOUNT_" + (bound ? "ENABLED" : "WAITING_FOR_TARGET") +
                 " route=" + (route ?? "unknown") + " hand=" + config.Hand + " targetBound=" + bound);
-            return true;
-        }
-
-        // Binds a live game Transform onto an attached weapon-mount host and logs
-        // transition from WAITING_FOR_TARGET to ENABLED.
-        public static bool TryBindWeaponMountTarget(
-            NativeInputRuntimeHost host,
-            Transform target,
-            string route,
-            Action<string> logInfo, Action<string> logWarning)
-        {
-            if (host == null || !host.Active || !host.WeaponMountEnabled) return false;
-            if (ReferenceEquals(target, null) || target == null)
-            {
-                logWarning?.Invoke("NATIVE_INPUT_WEAPON_MOUNT_WAITING_FOR_TARGET route=" + (route ?? "unknown") +
-                    " reason=null_or_destroyed_target targetBound=False");
-                return false;
-            }
-            if (!host.SetWeaponMountTarget(target)) return false;
-            logInfo?.Invoke("NATIVE_INPUT_WEAPON_MOUNT_ENABLED route=" + (route ?? "unknown") + " targetBound=True");
             return true;
         }
     }
