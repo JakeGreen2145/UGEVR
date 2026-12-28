@@ -177,8 +177,6 @@ private:
     };
     static_assert(sizeof(ManagedSpanWrapper) == 16u, "ManagedSpanWrapper layout mismatch");
 
-    using ResolveIcallFn = void* (*)(const char*);
-    using StringNewFn = Il2CppString* (*)(const char*);
     using GetInt32Fn = int32_t (*)(void*);
     using SetInt32Fn = void (*)(void*, int32_t);
     using PropertyToIdDirectFn = int32_t (*)(Il2CppString*);
@@ -220,7 +218,7 @@ private:
     GetPtrFn getNativeTexturePtr_ = nullptr;
     GetInt32Fn getTextureWidth_ = nullptr;
     GetInt32Fn getTextureHeight_ = nullptr;
-    StringNewFn stringNew_ = nullptr;
+    decltype(Il2CppRuntimeExports::string_new) stringNew_ = nullptr;
 
     TrackedCameraEntry tracked_[kMaxTrackedCameras]{};
 };

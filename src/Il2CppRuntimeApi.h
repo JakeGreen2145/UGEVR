@@ -31,6 +31,8 @@ struct Il2CppObject;
 struct Il2CppThread;
 struct Il2CppException;
 struct Il2CppString;
+struct Il2CppArray;
+struct Il2CppType;
 
 using Il2CppGcHandle = uint32_t;
 
@@ -114,6 +116,15 @@ struct Il2CppRuntimeExports {
     void (*format_exception)(const Il2CppException* ex, char* message, int message_size) = nullptr;
     const wchar_t* (*string_chars)(Il2CppString* str) = nullptr;
     int32_t (*string_length)(Il2CppString* str) = nullptr;
+
+    // Optional Unity bridge operations. A stripped export disables only its consumers.
+    void* (*resolve_icall)(const char*) = nullptr;
+    Il2CppString* (*string_new)(const char*) = nullptr;
+    Il2CppArray* (*array_new)(Il2CppClass*, uintptr_t) = nullptr;
+    uint32_t (*array_length)(const Il2CppArray*) = nullptr;
+    Il2CppObject* (*object_new)(Il2CppClass*) = nullptr;
+    const Il2CppType* (*class_get_type)(Il2CppClass*) = nullptr;
+    Il2CppObject* (*type_get_object)(const Il2CppType*) = nullptr;
 };
 
 class Il2CppRuntimeApi final {

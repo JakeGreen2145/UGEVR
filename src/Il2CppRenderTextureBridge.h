@@ -230,7 +230,6 @@ public:
     static const char* SlotName(Il2CppRenderTextureIcallSlot slot) noexcept;
 
 private:
-    using ResolveIcallFn = void* (*)(const char*);
     using GetInt32Fn = int32_t (*)(void*);
     using GetColorFormatFn = int32_t (*)(void*, uint8_t);
     using GetBoolByteFn = uint8_t (*)(void*);

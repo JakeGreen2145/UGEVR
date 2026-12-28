@@ -116,7 +116,6 @@ public:
         const Il2CppQuatf& localRotation) const noexcept;
 
 private:
-    using ResolveIcallFn = void* (*)(const char*);
     using GetPtrFn = void* (*)(void*);
     using GetIntFn = int32_t (*)(void*);
     using GetChildFn = void* (*)(void*, int32_t);

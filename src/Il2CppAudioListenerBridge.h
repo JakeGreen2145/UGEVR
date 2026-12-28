@@ -7,8 +7,6 @@
 
 namespace ugevr::il2cpp {
 
-struct Il2CppArray;
-struct Il2CppType;
 
 enum class Il2CppAudioAbiMode : uint8_t {
     Unknown = 0,
@@ -183,10 +181,6 @@ private:
         Il2CppAudioPose savedPose{};
     };
 
-    using ResolveIcallFn = void* (*)(const char*);
-    using ClassGetTypeFn = const Il2CppType* (*)(Il2CppClass*);
-    using TypeGetObjectFn = Il2CppObject* (*)(const Il2CppType*);
-    using ArrayLengthFn = uint32_t (*)(const Il2CppArray*);
     using FindObjects2Fn = Il2CppArray* (*)(Il2CppObject*, uint8_t);
     using FindObjects1Fn = Il2CppArray* (*)(Il2CppObject*);
     using GetBoolByteFn = uint8_t (*)(void*);
@@ -247,7 +241,7 @@ private:
     size_t trackedHighWater_ = 0u;
     Il2CppAudioDiagnostics diagnostics_{};
 
-    ArrayLengthFn arrayLength_ = nullptr;
+    decltype(Il2CppRuntimeExports::array_length) arrayLength_ = nullptr;
     FindObjects2Fn findObjects2_ = nullptr;
     FindObjects1Fn findObjects1_ = nullptr;
     GetBoolByteFn getIsActiveAndEnabled_ = nullptr;

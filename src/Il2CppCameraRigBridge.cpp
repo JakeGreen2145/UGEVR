@@ -177,8 +177,7 @@ Il2CppRigStatus Il2CppCameraRigBridge::Initialize(
         return Il2CppRigStatus::NotInitialized;
     }
 
-    auto resolver = reinterpret_cast<ResolveIcallFn>(
-        GetProcAddress(runtimeApi.Module(), "il2cpp_resolve_icall"));
+    auto resolver = runtimeApi.Exports().resolve_icall;
     diagnostics_.hasResolveIcallExport = (resolver != nullptr);
     diagnostics_.hasGcHandles = HasCapability(runtimeApi.Capabilities(), Il2CppRuntimeCapabilities::GcHandles);
 
@@ -196,20 +195,12 @@ Il2CppRigStatus Il2CppCameraRigBridge::Initialize(
     // if the ABI cannot be established unambiguously.
     Il2CppRigAbiMode detectedAbi = abiOverride;
     if (detectedAbi == Il2CppRigAbiMode::Unknown) {
-        uint32_t directHits = 0u;
-        uint32_t marshalledHits = 0u;
-        if (resolver("UnityEngine.Transform::GetParent") != nullptr) ++directHits;
-        if (resolver("UnityEngine.Transform::get_childCount") != nullptr) ++directHits;
-        if (resolver("UnityEngine.Object::GetName") != nullptr) ++directHits;
-        if (resolver("UnityEngine.Transform::GetParent_Injected") != nullptr) ++marshalledHits;
-        if (resolver("UnityEngine.Transform::get_childCount_Injected") != nullptr) ++marshalledHits;
-        if (resolver("UnityEngine.Object::GetName_Injected") != nullptr) ++marshalledHits;
-
-        if (marshalledHits > directHits) {
-            detectedAbi = Il2CppRigAbiMode::Marshalled6000;
-        } else if (directHits > marshalledHits) {
-            detectedAbi = Il2CppRigAbiMode::Direct2018To2023;
-        } else {
+        IcallProbe probe(resolver);
+        probe.Probe("UnityEngine.Transform::GetParent");
+        probe.Probe("UnityEngine.Transform::get_childCount");
+        probe.Probe("UnityEngine.Object::GetName");
+        detectedAbi = probe.Select(detectedAbi, IcallPreference::RequireMajority);
+        if (detectedAbi == Il2CppRigAbiMode::Unknown) {
             auto getVer = ResolveSingle<GetStringNoArgsFn>(resolver, "UnityEngine.Application::get_unityVersion");
             uint32_t major = 0u;
             if (getVer && SehProbeUnityMajorVersion(runtimeApi.Exports(), getVer, &major)) {
@@ -228,27 +219,11 @@ Il2CppRigStatus Il2CppCameraRigBridge::Initialize(
         return Il2CppRigStatus::MissingExport;
     }
 
-    getPosition_ = ResolveSingle<GetVec3Fn>(resolver, "UnityEngine.Transform::get_position_Injected");
-    setPosition_ = ResolveSingle<SetVec3Fn>(resolver, "UnityEngine.Transform::set_position_Injected");
-    getRotation_ = ResolveSingle<GetQuatFn>(resolver, "UnityEngine.Transform::get_rotation_Injected");
-    setRotation_ = ResolveSingle<SetQuatFn>(resolver, "UnityEngine.Transform::set_rotation_Injected");
-    getLocalPosition_ = ResolveSingle<GetVec3Fn>(resolver, "UnityEngine.Transform::get_localPosition_Injected");
-    setLocalPosition_ = ResolveSingle<SetVec3Fn>(resolver, "UnityEngine.Transform::set_localPosition_Injected");
-    getLocalRotation_ = ResolveSingle<GetQuatFn>(resolver, "UnityEngine.Transform::get_localRotation_Injected");
-    setLocalRotation_ = ResolveSingle<SetQuatFn>(resolver, "UnityEngine.Transform::set_localRotation_Injected");
-
-    uint32_t resolved = 0u;
-    if (getPosition_) ++resolved;
-    if (setPosition_) ++resolved;
-    if (getRotation_) ++resolved;
-    if (setRotation_) ++resolved;
-    if (getLocalPosition_) ++resolved;
-    if (setLocalPosition_) ++resolved;
-    if (getLocalRotation_) ++resolved;
-    if (setLocalRotation_) ++resolved;
-
+    UnityIcalls calls(resolver, detectedAbi);
+    calls.WorldPose(getPosition_, setPosition_, getRotation_, setRotation_);
+    calls.LocalPose(getLocalPosition_, setLocalPosition_, getLocalRotation_, setLocalRotation_);
     diagnostics_.abiMode = detectedAbi;
-    diagnostics_.resolvedIcallCount = resolved;
+    diagnostics_.resolvedIcallCount = calls.count;
     diagnostics_.hasWorldRead = (getPosition_ != nullptr && getRotation_ != nullptr);
     diagnostics_.hasWorldWrite = (setPosition_ != nullptr && setRotation_ != nullptr);
     diagnostics_.hasLocalRead = (getLocalPosition_ != nullptr && getLocalRotation_ != nullptr);
@@ -258,7 +233,7 @@ Il2CppRigStatus Il2CppCameraRigBridge::Initialize(
     diagnostics_.supportsReversibleLocalWrite =
         diagnostics_.hasLocalRead && diagnostics_.hasLocalWrite && diagnostics_.hasGcHandles;
 
-    if (resolved == 0u) {
+    if (calls.count == 0u) {
         transformClass_ = nullptr;
         diagnostics_.abiMode = Il2CppRigAbiMode::Unknown;
         return Il2CppRigStatus::MissingExport;

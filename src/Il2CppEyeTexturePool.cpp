@@ -1,21 +1,8 @@
 #include "Il2CppEyeTexturePool.h"
 
+#include "Il2CppBridgeSupport.h"
+
 namespace ugevr::il2cpp {
-namespace {
-
-template <typename FnPtr>
-FnPtr ResolveFirst(void* (*resolver)(const char*), const char* primary, const char* alternate = nullptr) noexcept {
-    if (!resolver) return nullptr;
-    if (primary) {
-        if (void* fn = resolver(primary)) return reinterpret_cast<FnPtr>(fn);
-    }
-    if (alternate) {
-        if (void* fn = resolver(alternate)) return reinterpret_cast<FnPtr>(fn);
-    }
-    return nullptr;
-}
-
-} // namespace
 
 const char* Il2CppEyeTexturePool::StatusName(Il2CppEyeTexturePoolStatus status) noexcept {
     switch (status) {
@@ -316,10 +303,9 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::Initialize(
         abiMode != Il2CppRenderTextureAbiMode::Marshalled6000) {
         return Il2CppEyeTexturePoolStatus::NotInitialized;
     }
-    const bool marshalled = (abiMode == Il2CppRenderTextureAbiMode::Marshalled6000);
     diagnostics_.abiMode = abiMode;
 
-    objectNew_ = reinterpret_cast<ObjectNewFn>(GetProcAddress(runtimeApi.Module(), "il2cpp_object_new"));
+    objectNew_ = runtimeApi.Exports().object_new;
     diagnostics_.hasObjectNewExport = (objectNew_ != nullptr);
 
     diagnostics_.hasGcHandles = HasCapability(runtimeApi.Capabilities(), Il2CppRuntimeCapabilities::GcHandles);
@@ -327,53 +313,24 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::Initialize(
     (void)runtimeApi.FindClass("UnityEngine", "RenderTexture", &renderTextureClass_, "UnityEngine.CoreModule", false);
     diagnostics_.hasRenderTextureClass = (renderTextureClass_ != nullptr);
 
-    auto resolver = reinterpret_cast<ResolveIcallFn>(GetProcAddress(runtimeApi.Module(), "il2cpp_resolve_icall"));
+    auto resolver = runtimeApi.Exports().resolve_icall;
     if (resolver) {
         // Internal_Create([Writable] RenderTexture mono) takes the managed Il2CppObject*
         // on both Unity 2018-2023 and Unity 6000 so Unity can populate m_CachedPtr.
-        internalCreate_ = ResolveFirst<InternalCreateFn>(
-            resolver,
-            "UnityEngine.RenderTexture::Internal_Create");
-
-        // Resolve setter icalls strictly matching renderTextureBridge.AbiMode() — never mix ABIs.
-        setWidth_ = ResolveFirst<SetInt32Fn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::set_width_Injected" : "UnityEngine.RenderTexture::set_width");
-        setHeight_ = ResolveFirst<SetInt32Fn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::set_height_Injected" : "UnityEngine.RenderTexture::set_height");
-        setColorFormat_ = ResolveFirst<SetInt32Fn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::SetColorFormat_Injected" : "UnityEngine.RenderTexture::SetColorFormat");
-        setGraphicsFormat_ = ResolveFirst<SetInt32Fn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::set_graphicsFormat_Injected" : "UnityEngine.RenderTexture::set_graphicsFormat");
-        setLegacyFormat_ = ResolveFirst<SetInt32Fn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::set_format_Injected" : "UnityEngine.RenderTexture::set_format");
-        setDepthStencilFormat_ = ResolveFirst<SetInt32Fn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::set_depthStencilFormat_Injected" : "UnityEngine.RenderTexture::set_depthStencilFormat");
-        setDepthBits_ = ResolveFirst<SetInt32Fn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::set_depth_Injected" : "UnityEngine.RenderTexture::set_depth");
-        setAntiAliasing_ = ResolveFirst<SetInt32Fn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::set_antiAliasing_Injected" : "UnityEngine.RenderTexture::set_antiAliasing");
-        setSrgbReadWrite_ = ResolveFirst<SetBoolByteFn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::SetSRGBReadWrite_Injected" : "UnityEngine.RenderTexture::SetSRGBReadWrite");
-        getActive_ = ResolveFirst<GetActiveRtFn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::GetActive_Injected" : "UnityEngine.RenderTexture::GetActive",
-            marshalled ? nullptr : "UnityEngine.RenderTexture::get_active");
-        setActive_ = ResolveFirst<SetActiveRtFn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::SetActive_Injected" : "UnityEngine.RenderTexture::SetActive",
-            marshalled ? nullptr : "UnityEngine.RenderTexture::set_active");
-        destroyImmediate_ = ResolveFirst<DestroyImmediateFn>(
-            resolver,
-            marshalled ? "UnityEngine.Object::DestroyImmediate_Injected" : "UnityEngine.Object::DestroyImmediate");
+        internalCreate_ = ResolveSingle<InternalCreateFn>(resolver, "UnityEngine.RenderTexture::Internal_Create");
+        UnityIcalls calls(resolver, abiMode);
+        calls.Bind(setWidth_, "UnityEngine.RenderTexture::set_width");
+        calls.Bind(setHeight_, "UnityEngine.RenderTexture::set_height");
+        calls.Bind(setColorFormat_, "UnityEngine.RenderTexture::SetColorFormat");
+        calls.Bind(setGraphicsFormat_, "UnityEngine.RenderTexture::set_graphicsFormat");
+        calls.Bind(setLegacyFormat_, "UnityEngine.RenderTexture::set_format");
+        calls.Bind(setDepthStencilFormat_, "UnityEngine.RenderTexture::set_depthStencilFormat");
+        calls.Bind(setDepthBits_, "UnityEngine.RenderTexture::set_depth");
+        calls.Bind(setAntiAliasing_, "UnityEngine.RenderTexture::set_antiAliasing");
+        calls.Bind(setSrgbReadWrite_, "UnityEngine.RenderTexture::SetSRGBReadWrite");
+        calls.Bind(getActive_, "UnityEngine.RenderTexture::GetActive", "UnityEngine.RenderTexture::get_active");
+        calls.Bind(setActive_, "UnityEngine.RenderTexture::SetActive", "UnityEngine.RenderTexture::set_active");
+        calls.Bind(destroyImmediate_, "UnityEngine.Object::DestroyImmediate");
     }
 
     diagnostics_.hasInternalCreate = (internalCreate_ != nullptr);

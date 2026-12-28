@@ -44,8 +44,7 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Initialize(
     diagnostics_ = {};
     api_ = &runtimeApi;
 
-    HMODULE mod = runtimeApi.Module();
-    auto resolveIcall = reinterpret_cast<ResolveIcallFn>(GetProcAddress(mod, "il2cpp_resolve_icall"));
+    auto resolveIcall = runtimeApi.Exports().resolve_icall;
     diagnostics_.hasResolveIcallExport = (resolveIcall != nullptr);
     if (!resolveIcall) {
         api_ = nullptr;

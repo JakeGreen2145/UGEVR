@@ -212,8 +212,6 @@ private:
         bool occupied = false;
     };
 
-    using ObjectNewFn = Il2CppObject* (*)(Il2CppClass*);
-    using ResolveIcallFn = void* (*)(const char*);
     using InternalCreateFn = void (*)(Il2CppObject*);
     using SetInt32Fn = void (*)(void*, int32_t);
     using SetBoolByteFn = void (*)(void*, uint8_t);
@@ -248,7 +246,7 @@ private:
     QuarantinedPair quarantine_[kMaxQuarantinedPairs]{};
     Il2CppEyeTexturePoolDiagnostics diagnostics_{};
 
-    ObjectNewFn objectNew_ = nullptr;
+    decltype(Il2CppRuntimeExports::object_new) objectNew_ = nullptr;
     InternalCreateFn internalCreate_ = nullptr;
     SetInt32Fn setWidth_ = nullptr;
     SetInt32Fn setHeight_ = nullptr;

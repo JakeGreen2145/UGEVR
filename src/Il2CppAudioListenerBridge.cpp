@@ -256,8 +256,7 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::Initialize(
     getRotation_ = nullptr;
     setRotation_ = nullptr;
 
-    HMODULE mod = runtimeApi.Module();
-    auto resolveIcall = reinterpret_cast<ResolveIcallFn>(GetProcAddress(mod, "il2cpp_resolve_icall"));
+    auto resolveIcall = runtimeApi.Exports().resolve_icall;
     diagnostics_.hasResolveIcallExport = (resolveIcall != nullptr);
     if (!resolveIcall) {
         api_ = nullptr;
@@ -284,52 +283,25 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::Initialize(
     diagnostics_.hasGcHandles = HasCapability(runtimeApi.Capabilities(), Il2CppRuntimeCapabilities::GcHandles);
 
     // Probe Unity 6000 _Injected vs Unity 2018-2023 Direct icalls.
-    auto getTransform6000 = ResolveSingle<GetPtrFn>(resolveIcall, "UnityEngine.Component::get_transform_Injected");
-    auto getActive6000 = ResolveSingle<GetBoolByteFn>(resolveIcall, "UnityEngine.Behaviour::get_isActiveAndEnabled_Injected");
-    auto getTransformDirect = ResolveSingle<GetPtrFn>(resolveIcall, "UnityEngine.Component::get_transform");
-    auto getActiveDirect = ResolveSingle<GetBoolByteFn>(resolveIcall, "UnityEngine.Behaviour::get_isActiveAndEnabled");
-
-    auto getPos = ResolveSingle<GetVec3Fn>(resolveIcall, "UnityEngine.Transform::get_position_Injected");
-    auto setPos = ResolveSingle<SetVec3Fn>(resolveIcall, "UnityEngine.Transform::set_position_Injected");
-    auto getRot = ResolveSingle<GetQuatFn>(resolveIcall, "UnityEngine.Transform::get_rotation_Injected");
-    auto setRot = ResolveSingle<SetQuatFn>(resolveIcall, "UnityEngine.Transform::set_rotation_Injected");
-
-    findObjects2_ = ResolveSingle<FindObjects2Fn>(resolveIcall, "UnityEngine.Object::FindObjectsOfType(System.Type,System.Boolean)");
-    findObjects1_ = ResolveSingle<FindObjects1Fn>(resolveIcall, "UnityEngine.Object::FindObjectsOfType");
-    arrayLength_ = reinterpret_cast<ArrayLengthFn>(GetProcAddress(mod, "il2cpp_array_length"));
-
-    Il2CppAudioAbiMode selectedMode = abiOverride;
-    if (selectedMode == Il2CppAudioAbiMode::Unknown) {
-        if (getTransform6000 || getActive6000) {
-            selectedMode = Il2CppAudioAbiMode::Marshalled6000;
-        } else if (getTransformDirect || getActiveDirect) {
-            selectedMode = Il2CppAudioAbiMode::Direct2018To2023;
-        }
-    }
-
+    IcallProbe probe(resolveIcall);
+    const auto transform = probe.Probe("UnityEngine.Component::get_transform");
+    const auto active = probe.Probe("UnityEngine.Behaviour::get_isActiveAndEnabled");
+    const auto selectedMode = abiOverride != Il2CppAudioAbiMode::Unknown
+        ? abiOverride : probe.Select(abiOverride, IcallPreference::PreferInjected);
     if (selectedMode == Il2CppAudioAbiMode::Unknown) {
         api_ = nullptr;
         return Il2CppAudioStatus::MissingExport;
     }
 
     diagnostics_.abiMode = selectedMode;
-    getTransform_ = (selectedMode == Il2CppAudioAbiMode::Marshalled6000) ? getTransform6000 : getTransformDirect;
-    getIsActiveAndEnabled_ = (selectedMode == Il2CppAudioAbiMode::Marshalled6000) ? getActive6000 : getActiveDirect;
-    getPosition_ = getPos;
-    setPosition_ = setPos;
-    getRotation_ = getRot;
-    setRotation_ = setRot;
-
-    uint32_t resolvedCount = 0u;
-    if (findObjects2_ || findObjects1_) ++resolvedCount;
-    if (getIsActiveAndEnabled_) ++resolvedCount;
-    if (getTransform_) ++resolvedCount;
-    if (getPosition_) ++resolvedCount;
-    if (setPosition_) ++resolvedCount;
-    if (getRotation_) ++resolvedCount;
-    if (setRotation_) ++resolvedCount;
-
-    diagnostics_.resolvedIcallCount = resolvedCount;
+    UnityIcalls calls(resolveIcall, selectedMode);
+    calls.Bind(getTransform_, transform);
+    calls.Bind(getIsActiveAndEnabled_, active);
+    calls.WorldPose(getPosition_, setPosition_, getRotation_, setRotation_);
+    findObjects2_ = ResolveSingle<FindObjects2Fn>(resolveIcall, "UnityEngine.Object::FindObjectsOfType(System.Type,System.Boolean)");
+    findObjects1_ = ResolveSingle<FindObjects1Fn>(resolveIcall, "UnityEngine.Object::FindObjectsOfType");
+    arrayLength_ = runtimeApi.Exports().array_length;
+    diagnostics_.resolvedIcallCount = calls.count + (findObjects2_ || findObjects1_ ? 1u : 0u);
     diagnostics_.hasFindObjectsOfType = ((findObjects2_ != nullptr || findObjects1_ != nullptr) && arrayLength_ != nullptr);
     diagnostics_.hasIsActiveAndEnabled = (getIsActiveAndEnabled_ != nullptr);
     diagnostics_.hasGetTransform = (getTransform_ != nullptr);
@@ -337,8 +309,8 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::Initialize(
     diagnostics_.hasWorldPoseWrite = (setPosition_ != nullptr && setRotation_ != nullptr);
 
     // Resolve and pin System.Type for UnityEngine.AudioListener once at init so discovery does 0 allocs.
-    auto classGetType = reinterpret_cast<ClassGetTypeFn>(GetProcAddress(mod, "il2cpp_class_get_type"));
-    auto typeGetObject = reinterpret_cast<TypeGetObjectFn>(GetProcAddress(mod, "il2cpp_type_get_object"));
+    auto classGetType = runtimeApi.Exports().class_get_type;
+    auto typeGetObject = runtimeApi.Exports().type_get_object;
     if (audioListenerClass_ && classGetType && typeGetObject && diagnostics_.hasGcHandles) {
         const Il2CppType* ilType = classGetType(audioListenerClass_);
         Il2CppObject* refType = ilType ? typeGetObject(ilType) : nullptr;

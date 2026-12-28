@@ -178,6 +178,13 @@ Il2CppRuntimeStatus Il2CppRuntimeApi::Initialize(HMODULE gameAssemblyModule) noe
     ResolveProc(module_, "il2cpp_format_exception", exports_.format_exception);
     ResolveProc(module_, "il2cpp_string_chars", exports_.string_chars);
     ResolveProc(module_, "il2cpp_string_length", exports_.string_length);
+    ResolveProc(module_, "il2cpp_resolve_icall", exports_.resolve_icall);
+    ResolveProc(module_, "il2cpp_string_new", exports_.string_new);
+    ResolveProc(module_, "il2cpp_array_new", exports_.array_new);
+    ResolveProc(module_, "il2cpp_array_length", exports_.array_length);
+    ResolveProc(module_, "il2cpp_object_new", exports_.object_new);
+    ResolveProc(module_, "il2cpp_class_get_type", exports_.class_get_type);
+    ResolveProc(module_, "il2cpp_type_get_object", exports_.type_get_object);
 
     RecomputeCapabilities();
 

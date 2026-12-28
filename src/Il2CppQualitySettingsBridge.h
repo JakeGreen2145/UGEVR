@@ -141,7 +141,6 @@ public:
     static const char* StatusName(Il2CppQualityStatus status) noexcept;
 
 private:
-    using ResolveIcallFn = void* (*)(const char*);
     using GetIntFn = int32_t (*)();
     using SetIntFn = void (*)(int32_t);
     using GetFloatFn = float (*)();

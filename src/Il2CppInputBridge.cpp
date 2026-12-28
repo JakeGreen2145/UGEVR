@@ -7,14 +7,14 @@
 namespace ugevr::il2cpp {
 namespace {
 
-bool SehCallJoystickCount(void* (*getNames)(), uint32_t (*arrayLen)(void*), uint32_t* outCount) noexcept {
+bool SehCallJoystickCount(void* (*getNames)(), decltype(Il2CppRuntimeExports::array_length) arrayLen, uint32_t* outCount) noexcept {
     __try {
         void* arr = getNames();
         if (!arr) {
             *outCount = 0u;
             return true;
         }
-        *outCount = arrayLen(arr);
+        *outCount = arrayLen(static_cast<Il2CppArray*>(arr));
         return true;
     } __except (SehFilter(GetExceptionCode())) {
         *outCount = 0u;
@@ -96,11 +96,7 @@ Il2CppInputStatus Il2CppInputBridge::Reset() noexcept {
     diagnostics_ = {};
     stringNew_ = nullptr;
     arrayLength_ = nullptr;
-    getAxisRawDirect_ = nullptr;
-    getAxisDirect_ = nullptr;
     activeAxisDirect_ = nullptr;
-    getAxisRawInjected_ = nullptr;
-    getAxisInjected_ = nullptr;
     activeAxisInjected_ = nullptr;
     getKeyInt_ = nullptr;
     getMouseButton_ = nullptr;
@@ -120,10 +116,10 @@ Il2CppInputStatus Il2CppInputBridge::Initialize(Il2CppRuntimeApi& runtimeApi) no
         return Il2CppInputStatus::NotInitialized;
     }
 
-    auto resolver = reinterpret_cast<ResolveIcallFn>(GetProcAddress(runtimeApi.Module(), "il2cpp_resolve_icall"));
+    auto resolver = runtimeApi.Exports().resolve_icall;
     diagnostics_.hasResolveIcallExport = (resolver != nullptr);
-    stringNew_ = reinterpret_cast<StringNewFn>(GetProcAddress(runtimeApi.Module(), "il2cpp_string_new"));
-    arrayLength_ = reinterpret_cast<ArrayLengthFn>(GetProcAddress(runtimeApi.Module(), "il2cpp_array_length"));
+    stringNew_ = runtimeApi.Exports().string_new;
+    arrayLength_ = runtimeApi.Exports().array_length;
     diagnostics_.hasStringNewExport = (stringNew_ != nullptr);
     diagnostics_.hasGcHandles = HasCapability(runtimeApi.Capabilities(), Il2CppRuntimeCapabilities::GcHandles);
 
@@ -133,72 +129,32 @@ Il2CppInputStatus Il2CppInputBridge::Initialize(Il2CppRuntimeApi& runtimeApi) no
         return Il2CppInputStatus::MissingExport;
     }
 
-    // Probe Unity 6000 _Injected (ManagedSpanWrapper*) vs Unity 2018-2023 direct (Il2CppString*) axis ABI.
-    // Never mix direct and _Injected string signatures in one bridge instance.
-    auto rawInjected = ResolveSingle<GetAxisInjectedFn>(resolver, "UnityEngine.Input::GetAxisRaw_Injected");
-    auto axisInjected = ResolveSingle<GetAxisInjectedFn>(resolver, "UnityEngine.Input::GetAxis_Injected");
-    auto rawDirect = ResolveSingle<GetAxisDirectFn>(resolver, "UnityEngine.Input::GetAxisRaw");
-    auto axisDirect = ResolveSingle<GetAxisDirectFn>(resolver, "UnityEngine.Input::GetAxis");
-
-    const uint32_t injectedHits = (rawInjected ? 1u : 0u) + (axisInjected ? 1u : 0u);
-    const uint32_t directHits = (rawDirect ? 1u : 0u) + (axisDirect ? 1u : 0u);
-
-    const bool marshalled = injectedHits > directHits;
-    if (marshalled) {
-        diagnostics_.abiMode = Il2CppInputAbiMode::Marshalled6000;
-        getAxisRawInjected_ = rawInjected;
-        getAxisInjected_ = axisInjected;
-        activeAxisInjected_ = rawInjected ? rawInjected : axisInjected;
-    } else if (directHits > 0u) {
-        diagnostics_.abiMode = Il2CppInputAbiMode::Direct2018To2023;
-        getAxisRawDirect_ = rawDirect;
-        getAxisDirect_ = axisDirect;
-        activeAxisDirect_ = rawDirect ? rawDirect : axisDirect;
+    IcallProbe probe(resolver);
+    const auto raw = probe.Probe("UnityEngine.Input::GetAxisRaw");
+    const auto axis = probe.Probe("UnityEngine.Input::GetAxis");
+    diagnostics_.abiMode = probe.Select(Il2CppInputAbiMode::Direct2018To2023);
+    UnityIcalls calls(resolver, diagnostics_.abiMode);
+    GetAxisDirectFn rawDirect;
+    GetAxisInjectedFn rawInjected;
+    diagnostics_.hasGetAxisRaw = calls.BindVariant(rawDirect, rawInjected, raw);
+    diagnostics_.hasGetAxis = calls.BindVariant(activeAxisDirect_, activeAxisInjected_, axis);
+    if (diagnostics_.hasGetAxisRaw) {
+        activeAxisDirect_ = rawDirect;
+        activeAxisInjected_ = rawInjected;
     }
 
-    // Static primitive/out-param icalls (same signature across Unity 2018-2023 and Unity 6000).
-    getKeyInt_ = ResolveSingle<GetBoolByIntFn>(resolver, "UnityEngine.Input::GetKeyInt");
-    if (!getKeyInt_) {
-        getKeyInt_ = ResolveSingle<GetBoolByIntFn>(resolver, "UnityEngine.Input::GetKeyInt_Injected");
-    }
-    getMouseButton_ = ResolveSingle<GetBoolByIntFn>(resolver, "UnityEngine.Input::GetMouseButton");
-    if (!getMouseButton_) {
-        getMouseButton_ = ResolveSingle<GetBoolByIntFn>(resolver, "UnityEngine.Input::GetMouseButton_Injected");
-    }
-    getMousePosition_ = ResolveSingle<GetVec3OutFn>(resolver, "UnityEngine.Input::get_mousePosition_Injected");
-    if (!getMousePosition_) {
-        getMousePosition_ = ResolveSingle<GetVec3OutFn>(resolver, "UnityEngine.Input::INTERNAL_get_mousePosition");
-    }
-    resetInputAxes_ = ResolveSingle<VoidNoArgsFn>(resolver, "UnityEngine.Input::ResetInputAxes");
-    getJoystickNames_ = ResolveSingle<GetPtrNoArgsFn>(resolver, "UnityEngine.Input::GetJoystickNames");
-
-    diagnostics_.hasGetAxisRaw = (getAxisRawDirect_ != nullptr || getAxisRawInjected_ != nullptr);
-    diagnostics_.hasGetAxis = (getAxisDirect_ != nullptr || getAxisInjected_ != nullptr);
-    diagnostics_.hasGetKeyInt = (getKeyInt_ != nullptr);
-    diagnostics_.hasGetMouseButton = (getMouseButton_ != nullptr);
-    diagnostics_.hasGetMousePosition = (getMousePosition_ != nullptr);
-    diagnostics_.hasResetInputAxes = (resetInputAxes_ != nullptr);
-    diagnostics_.hasGetJoystickNames = (getJoystickNames_ != nullptr);
-
-    uint32_t count = 0u;
-    if (diagnostics_.hasGetAxisRaw) ++count;
-    if (diagnostics_.hasGetAxis) ++count;
-    if (diagnostics_.hasGetKeyInt) ++count;
-    if (diagnostics_.hasGetMouseButton) ++count;
-    if (diagnostics_.hasGetMousePosition) ++count;
-    if (diagnostics_.hasResetInputAxes) ++count;
-    if (diagnostics_.hasGetJoystickNames) ++count;
-    diagnostics_.resolvedIcallCount = count;
-
-    if (count == 0u) {
+    // These static signatures are independent of the axis string convention.
+    diagnostics_.hasGetKeyInt = calls.BindExact(getKeyInt_, "UnityEngine.Input::GetKeyInt", "UnityEngine.Input::GetKeyInt_Injected");
+    diagnostics_.hasGetMouseButton = calls.BindExact(getMouseButton_, "UnityEngine.Input::GetMouseButton", "UnityEngine.Input::GetMouseButton_Injected");
+    diagnostics_.hasGetMousePosition = calls.BindExact(getMousePosition_, "UnityEngine.Input::get_mousePosition_Injected", "UnityEngine.Input::INTERNAL_get_mousePosition");
+    diagnostics_.hasResetInputAxes = calls.BindExact(resetInputAxes_, "UnityEngine.Input::ResetInputAxes");
+    diagnostics_.hasGetJoystickNames = calls.BindExact(getJoystickNames_, "UnityEngine.Input::GetJoystickNames");
+    diagnostics_.resolvedIcallCount = calls.count;
+    if (!calls.count) {
         diagnostics_.abiMode = Il2CppInputAbiMode::Unknown;
         stringNew_ = nullptr;
         arrayLength_ = nullptr;
         return Il2CppInputStatus::MissingExport;
-    }
-
-    if (diagnostics_.abiMode == Il2CppInputAbiMode::Unknown) {
-        diagnostics_.abiMode = Il2CppInputAbiMode::Direct2018To2023;
     }
 
     api_ = &runtimeApi;
