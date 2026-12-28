@@ -1,7 +1,6 @@
 #pragma once
 #include "OpenXRStereoFrame.h"
 #include "D3D12Transfer.h"
-#include "NativeDepthMotionContract.h"
 #ifndef XR_USE_GRAPHICS_API_D3D12
 #define XR_USE_GRAPHICS_API_D3D12
 #endif
@@ -24,22 +23,22 @@ struct D3D12RunningStereo {
     XrExtent2Di warpExtent{};
 };
 
-struct D3D12ProjectionExtensions {
+struct D3D12ProjectionExtensions : OpenXrProjectionExtensions::AttachInput {
     // Explicit session ownership and current-frame swapchain image release
     // attestation; EndFrame refuses pNext attachment on any mismatch.
     XrSession ownerSession = XR_NULL_HANDLE;
     XrTime frameDisplayTime = 0;
     bool depthImageReleasedForFrame = false;
     bool motionImageReleasedForFrame = false;
-    bool enableDepthLayer = false;
-    bool enableSpaceWarp = false;
-    XrSwapchain depthSwapchain = XR_NULL_HANDLE;
-    XrSwapchain motionSwapchain = XR_NULL_HANDLE;
-    XrRect2Di depthRect{};
-    XrRect2Di motionRect{};
-    ugevr::depth::DepthCaptureDescriptor depth[2]{};
-    ugevr::depth::MotionVectorCaptureDescriptor motion[2]{};
-    ugevr::depth::SpaceWarpPoseDelta appSpaceDelta{};
+
+    // Only narrow the producer's claims. A missing motion image still permits depth.
+    bool Admit(XrSession session, XrTime displayTime, bool depthEnabled, bool warpEnabled) noexcept {
+        if (!session || ownerSession != session || frameDisplayTime != displayTime ||
+            !depthImageReleasedForFrame) return false;
+        enableDepthLayer &= depthEnabled;
+        enableSpaceWarp &= warpEnabled && motionImageReleasedForFrame;
+        return enableDepthLayer || enableSpaceWarp;
+    }
 };
 
 struct D3D12Eyes {

@@ -82,12 +82,7 @@ bool D3D11Session::CreateWarpTargets() {
 }
 
 bool D3D11Session::AttachInput(std::unique_ptr<SessionInput> requested) noexcept {
-    if (!requested || input || !binding.session || status.state != XR_SESSION_STATE_UNKNOWN) return false;
-    input = std::move(requested);
-    const auto result = input->Attach(instance, binding.session, binding.space);
-    if (result == XR_SUCCESS) return true;
-    status.inputFailure = result;
-    return Retire(Stage::Configuration, result);
+    return detail::SessionCore::AttachInput(*this, binding, input, std::move(requested));
 }
 
 void D3D11Session::Invalidate() noexcept {
@@ -108,9 +103,7 @@ void D3D11Session::Close() noexcept {
 }
 
 bool D3D11Session::Retire(Stage reason, std::optional<XrResult> failure, Restart restart) noexcept {
-    status.reason = reason;
-    status.failure = failure;
-    status.restart = failure == XR_ERROR_INSTANCE_LOST ? Restart::Instance : restart;
+    status.RecordFailure(reason, failure, restart);
     Close();
     return false;
 }
@@ -196,10 +189,7 @@ StereoReport D3D11Session::Observe(StereoReport report) noexcept {
     const auto& p = report.protocol;
     if (frame && p.outcome == Outcome::Submitted && frame->WarpSubmitted()) status.warpSubmitted = true;
     if (p.teardownRequired) {
-        const auto failure = p.Failure();
-        if (!status.inputFailure) status.failedFrameCall = failure.call;
-        Retire(Stage::Frame, status.inputFailure ? status.inputFailure : detail::ResultOf(failure),
-               detail::FrameRestart(failure, report.transfer == TransferResult::DeviceLost));
+        detail::SessionCore::FailFrame(*this, p, report.transfer == TransferResult::DeviceLost);
     } else if (frame && localChange && p.outcome == Outcome::Skipped && p.frame.displayTime >= localChange) {
         // WaitFrame suppressed rendering and xrEndFrame succeeded without a layer.
         if (counter == UINT64_MAX || !frame->loop.AdvanceGeneration(counter + 1)) {

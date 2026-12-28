@@ -132,10 +132,7 @@ namespace Ugevr
         private static readonly uint DiagnosticsSize = (uint)Marshal.SizeOf(typeof(NativeInputDiagnostics));
 
         private readonly INativeInputAbiTransport transport;
-        private readonly bool useDirectPInvoke;
-        private bool enabled;
-        private bool unavailable;
-        private int lastStatus;
+        NativeBridgeState state;
 
         public NativeInputCoordinatorBridge()
             : this(IsEnvOptInEnabled(), PInvokeTransport.Instance)
@@ -144,30 +141,26 @@ namespace Ugevr
 
         public NativeInputCoordinatorBridge(bool optInEnabled, INativeInputAbiTransport customTransport)
         {
-            enabled = optInEnabled;
+            state = new NativeBridgeState(optInEnabled, -5);
             transport = customTransport ?? PInvokeTransport.Instance;
-            useDirectPInvoke = ReferenceEquals(transport, PInvokeTransport.Instance);
-            unavailable = false;
-            lastStatus = 0;
         }
 
         public static bool IsEnvOptInEnabled() => RuntimeSettings.OptIn(OptInEnvironmentKey);
 
-        public bool Enabled { get { return enabled; } }
-        public bool Available { get { return enabled && !unavailable; } }
-        public int LastStatus { get { return lastStatus; } }
+        public bool Enabled => state.Enabled;
+        public bool Available => state.Available;
+        public int LastStatus => state.LastStatus;
 
         public bool SetRoutingProfile(NativeInputRoutingProfile profile)
         {
             if (!Available) return false;
-            try
-            {
-                lastStatus = useDirectPInvoke
-                    ? PInvokeTransport.UgevrInput_SetRoutingProfile(AbiVersion, (uint)profile)
-                    : transport.SetRoutingProfile(AbiVersion, (uint)profile);
-                return lastStatus == 0;
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            try { return state.Record(transport.SetRoutingProfile(AbiVersion, (uint)profile)); }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
+        }
+
+        internal bool TrySetProfile(NativeInputRoutingProfile profile, NativeInputSixDofFlags ownership)
+        {
+            return SetRoutingProfile(profile) && SetSixDofOwnership(ownership);
         }
 
         public bool SetSixDofOwnership(NativeInputSixDofFlags flags)
@@ -180,14 +173,8 @@ namespace Ugevr
                 Flags = (uint)flags,
                 Reserved = 0u,
             };
-            try
-            {
-                lastStatus = useDirectPInvoke
-                    ? PInvokeTransport.UgevrInput_SetSixDofOwnership(ref payload)
-                    : transport.SetSixDofOwnership(ref payload);
-                return lastStatus == 0;
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            try { return state.Record(transport.SetSixDofOwnership(ref payload)); }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
         }
 
         public bool UpdateVrControllers(ref NativeInputControllerPair pair, float deltaSeconds)
@@ -195,27 +182,15 @@ namespace Ugevr
             if (!Available) return false;
             pair.StructSize = ControllerPairSize;
             pair.AbiVersion = AbiVersion;
-            try
-            {
-                lastStatus = useDirectPInvoke
-                    ? PInvokeTransport.UgevrInput_UpdateVrControllers(ref pair, deltaSeconds)
-                    : transport.UpdateVrControllers(ref pair, deltaSeconds);
-                return lastStatus == 0;
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            try { return state.Record(transport.UpdateVrControllers(ref pair, deltaSeconds)); }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
         }
 
         public bool BeginUnityFrame(float deltaSeconds)
         {
             if (!Available) return false;
-            try
-            {
-                lastStatus = useDirectPInvoke
-                    ? PInvokeTransport.UgevrInput_BeginUnityFrame(AbiVersion, deltaSeconds)
-                    : transport.BeginUnityFrame(AbiVersion, deltaSeconds);
-                return lastStatus == 0;
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            try { return state.Record(transport.BeginUnityFrame(AbiVersion, deltaSeconds)); }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
         }
 
         public bool TryReadDiagnostics(out NativeInputDiagnostics diagnostics)
@@ -226,34 +201,53 @@ namespace Ugevr
                 AbiVersion = AbiVersion,
             };
             if (!Available) return false;
-            try
-            {
-                lastStatus = useDirectPInvoke
-                    ? PInvokeTransport.UgevrInput_ReadDiagnostics(ref diagnostics)
-                    : transport.ReadDiagnostics(ref diagnostics);
-                return lastStatus == 0;
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            try { return state.Record(transport.ReadDiagnostics(ref diagnostics)); }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
         }
 
         public void Reset()
         {
-            if (!enabled) return;
+            if (!Enabled) return;
             try
             {
-                if (useDirectPInvoke)
-                    PInvokeTransport.UgevrInput_Reset();
-                else
-                    transport.Reset();
-                if (!unavailable) lastStatus = 0;
+                transport.Reset();
+                state.Record(0);
             }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { state.MarkUnavailable(); }
         }
 
-        private void MarkUnavailable()
+        // Scripted and live OpenXR actions share the coordinator in the OpenXR host.
+        internal static INativeInputAbiTransport OpenXr => OpenXrTransport.Instance;
+
+        private sealed class OpenXrTransport : INativeInputAbiTransport
         {
-            unavailable = true;
-            lastStatus = -5;
+            public static readonly OpenXrTransport Instance = new OpenXrTransport();
+            private const string DllName = "UGEVR.OpenXR.dll";
+
+            [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+            static extern int UgevrInput_SetRoutingProfile(uint abiVersion, uint profile);
+
+            [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+            static extern int UgevrInput_SetSixDofOwnership(ref NativeInputSixDofOwnership ownership);
+
+            [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+            static extern int UgevrInput_UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds);
+
+            [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+            static extern int UgevrInput_BeginUnityFrame(uint abiVersion, float deltaSeconds);
+
+            [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+            static extern int UgevrInput_ReadDiagnostics(ref NativeInputDiagnostics diagnostics);
+
+            [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+            static extern void UgevrInput_Reset();
+
+            public int SetRoutingProfile(uint abiVersion, uint profile) { return UgevrInput_SetRoutingProfile(abiVersion, profile); }
+            public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { return UgevrInput_SetSixDofOwnership(ref ownership); }
+            public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds) { return UgevrInput_UpdateVrControllers(ref state, deltaSeconds); }
+            public int BeginUnityFrame(uint abiVersion, float deltaSeconds) { return UgevrInput_BeginUnityFrame(abiVersion, deltaSeconds); }
+            public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics) { return UgevrInput_ReadDiagnostics(ref diagnostics); }
+            public void Reset() { UgevrInput_Reset(); }
         }
 
         private sealed class PInvokeTransport : INativeInputAbiTransport
@@ -266,22 +260,22 @@ namespace Ugevr
 #endif
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-            internal static extern int UgevrInput_SetRoutingProfile(uint abiVersion, uint profile);
+            static extern int UgevrInput_SetRoutingProfile(uint abiVersion, uint profile);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-            internal static extern int UgevrInput_SetSixDofOwnership(ref NativeInputSixDofOwnership ownership);
+            static extern int UgevrInput_SetSixDofOwnership(ref NativeInputSixDofOwnership ownership);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-            internal static extern int UgevrInput_UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds);
+            static extern int UgevrInput_UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-            internal static extern int UgevrInput_BeginUnityFrame(uint abiVersion, float deltaSeconds);
+            static extern int UgevrInput_BeginUnityFrame(uint abiVersion, float deltaSeconds);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-            internal static extern int UgevrInput_ReadDiagnostics(ref NativeInputDiagnostics diagnostics);
+            static extern int UgevrInput_ReadDiagnostics(ref NativeInputDiagnostics diagnostics);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-            internal static extern void UgevrInput_Reset();
+            static extern void UgevrInput_Reset();
 
             public int SetRoutingProfile(uint abiVersion, uint profile) { return UgevrInput_SetRoutingProfile(abiVersion, profile); }
             public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { return UgevrInput_SetSixDofOwnership(ref ownership); }

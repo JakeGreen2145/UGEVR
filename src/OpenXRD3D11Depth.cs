@@ -172,7 +172,7 @@ namespace Ugevr
         int depthBits;
         internal bool DepthActive { get { return depthActive; } }
         Frame depthFrame;
-        IntPtr depthLeft, depthRight, colorLeft, colorRight;
+        StereoHandles colors, depths;
         float nearMeters, farMeters, nearUnits, farUnits;
 
         OpenXRSpaceWarp warp;
@@ -219,17 +219,14 @@ namespace Ugevr
             if (!(nearMeters > 0 && farMeters > nearMeters && farMeters < Single.PositiveInfinity))
                 throw new InvalidOperationException("Invalid OpenXR depth calibration.");
             reversed = SystemInfo.usesReversedZBuffer;
-            colorLeft = l.GetNativeTexturePtr();
-            colorRight = r.GetNativeTexturePtr();
-            depthLeft = l.GetNativeDepthBufferPtr();
-            depthRight = r.GetNativeDepthBufferPtr();
-            if (colorLeft == IntPtr.Zero || colorRight == IntPtr.Zero || colorLeft == colorRight ||
-                depthLeft == IntPtr.Zero || depthRight == IntPtr.Zero || depthLeft == depthRight ||
-                depthLeft == colorLeft || depthLeft == colorRight || depthRight == colorLeft || depthRight == colorRight)
+            colors = new StereoHandles(l, r);
+            depths = new StereoHandles(l.GetNativeDepthBufferPtr(), r.GetNativeDepthBufferPtr());
+            if (!colors.Valid || !depths.Valid || depths.Left == colors.Left || depths.Left == colors.Right ||
+                depths.Right == colors.Left || depths.Right == colors.Right)
                 throw new InvalidOperationException("Missing or aliased OpenXR depth attachments.");
             if (host.DepthCheck != null)
             {
-                host.DepthCheck.Bind(id, nearMeters, farMeters, reversed, colorLeft, colorRight, depthLeft, depthRight,
+                host.DepthCheck.Bind(id, nearMeters, farMeters, reversed, colors.Left, colors.Right, depths.Left, depths.Right,
                     unitsPerMeter);
                 nearMeters = host.DepthCheck.SubmittedNear;
                 farMeters = host.DepthCheck.SubmittedFar;
@@ -262,20 +259,21 @@ namespace Ugevr
             finally { RenderTexture.active = previous; }
         }
 
-        internal void CheckDepth(RenderTexture l, RenderTexture r)
+        internal void CheckDepth(RenderTexture l, RenderTexture r, StereoHandles currentColors)
         {
             if (!depthActive) return;
-            if (!depthBound || l.depth != depthBits || r.depth != depthBits || l.GetNativeDepthBufferPtr() != depthLeft || r.GetNativeDepthBufferPtr() != depthRight ||
-                l.GetNativeTexturePtr() != colorLeft || r.GetNativeTexturePtr() != colorRight ||
+            if (!depthBound || l.depth != depthBits || r.depth != depthBits ||
+                !depths.Matches(l.GetNativeDepthBufferPtr(), r.GetNativeDepthBufferPtr()) ||
+                !colors.Matches(currentColors.Left, currentColors.Right) ||
                 SystemInfo.usesReversedZBuffer != reversed)
                 throw new InvalidOperationException("OpenXR eye attachments changed during render.");
         }
 
         bool SubmitDepth(Host.Issue issue, Frame id, IntPtr l, IntPtr r)
         {
-            if (!depthBound || !id.Equals(depthFrame) || l != colorLeft || r != colorRight) return false;
-            CheckDepth(left, right);
-            return host.SubmitDepth(issue, id, l, r, depthLeft, depthRight, nearMeters, farMeters, reversed, verifySrp, WarpActive, sample);
+            if (!depthBound || !id.Equals(depthFrame) || !colors.Matches(l, r)) return false;
+            CheckDepth(left, right, new StereoHandles(left, right));
+            return host.SubmitDepth(issue, id, l, r, depths.Left, depths.Right, nearMeters, farMeters, reversed, verifySrp, WarpActive, sample);
         }
     }
 }

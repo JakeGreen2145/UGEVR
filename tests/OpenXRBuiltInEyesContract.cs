@@ -43,6 +43,7 @@ static class Contract
         {
             Check(!frame.Execute(ref pass, left, left) && pass.draws == 0, "aliased pair drew");
             Check(!frame.Execute(ref pass, left, right) && pass.draws == 1, "stale pair advanced");
+            Check(!frame.Execute(ref pass, left, right) && pass.draws == 1, "stale pair drew before admission");
         }
         Check(host.Trace == "[(0)]", "stale pair leaked");
         Reject<InvalidOperationException>(delegate {
@@ -415,12 +416,17 @@ static class Contract
         Camera.during = c => Camera.onPreRender(c);
         pump(Pass.Skipped,"L23");
         Check(replacement.Trace == "[(0)]", "duplicate render callback committed or leaked a lease");
+        replacement.Trace = "";
+        Camera.during = delegate {};
+        Camera.afterPreRender = c => c.projectionMatrix.l = 0;
+        pump(Pass.Skipped,"L23");
+        Camera.afterPreRender = null;
+        Check(replacement.Trace == "[(0)]", "a changed projection committed left-eye reuse");
         producer.CoordinatorHost = null;
         source.nearClipPlane = 1e-12f;
         pump(Pass.Skipped,"23");
         source.nearClipPlane = .2f;
-        producer.NearLimitMeters = .05f;
-        producer.FarLimitMeters = 25;
+        producer.ClipLimits = new EyeClipLimits(.05f, 25);
         Camera.during = c => {
             Near(c.projectionMatrix.n, .1);
             Near(c.projectionMatrix.f, 50);
@@ -431,7 +437,9 @@ static class Contract
         Check(source.nearClipPlane == .2f && source.farClipPlane == 200, "eye caps leave desktop clips untouched");
         Camera.during = c => c.farClipPlane++;
         pump(Pass.Skipped,"L23");
-        producer.NearLimitMeters = producer.FarLimitMeters = 0;
+        producer.ClipLimits = new EyeClipLimits(0, float.MaxValue);
+        pump(Pass.Skipped,"23"); // Scaled limit cannot be represented by a Unity camera.
+        producer.ClipLimits = default(EyeClipLimits);
         // A callback rebinds the right target to the just-written left resource.
         // Never issue the second draw into the aliased texture.
         Camera.during = c => right.pointer = left.pointer;
@@ -440,8 +448,6 @@ static class Contract
         Camera.during = c => { if (c.targetTexture == right) left.pointer = new IntPtr(3); };
         pump(Pass.Skipped,"LR23");
         left.pointer = new IntPtr(1);
-        Camera.during = c => c.projectionMatrix.l = 0;
-        pump(Pass.Skipped,"L23");
         Camera.during = c => source.nearClipPlane++;
         pump(Pass.Skipped,"L23");
         Camera.during = c => selection.Select(new GameObject("replacement").AddComponent<Camera>());

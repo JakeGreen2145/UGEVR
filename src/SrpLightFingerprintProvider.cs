@@ -42,10 +42,8 @@ namespace Ugevr
 
         public static SrpLightFingerprintProvider CreateForUnity()
         {
-            var type = Type.GetType("UnityEngine.Light, UnityEngine.CoreModule", false)
-                    ?? Type.GetType("UnityEngine.Light, UnityEngine", false);
-            var renderSettings = Type.GetType("UnityEngine.RenderSettings, UnityEngine.CoreModule", false)
-                              ?? Type.GetType("UnityEngine.RenderSettings, UnityEngine", false);
+            var type = SrpReflection.UnityType("UnityEngine.Light");
+            var renderSettings = SrpReflection.UnityType("UnityEngine.RenderSettings");
             Func<object> sunGetter = null;
             if (renderSettings != null)
             {
@@ -282,12 +280,7 @@ namespace Ugevr
             var typed = (Func<TInstance, TEnum>)Delegate.CreateDelegate(typeof(Func<TInstance, TEnum>), getter);
             try
             {
-                var dm = new DynamicMethod(
-                    "EnumToInt_" + typeof(TEnum).Name,
-                    typeof(int),
-                    new[] { typeof(TEnum) },
-                    typeof(SrpLightFingerprintProvider),
-                    true);
+                var dm = SrpReflection.NewMethod(typeof(Func<TEnum, int>), "EnumToInt_" + typeof(TEnum).Name);
                 var il = dm.GetILGenerator();
                 il.Emit(OpCodes.Ldarg_0);
                 il.Emit(OpCodes.Conv_I4);

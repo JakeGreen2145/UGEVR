@@ -22,7 +22,6 @@ public partial class Injector
     bool hasMotionAim;
     RigidPose motionAim;
     Transform motionTarget;
-    uint motionLeft, motionRight;
     bool motionMenu;
     int reservedFrame = -1;
 
@@ -61,8 +60,8 @@ public partial class Injector
         {
             bool right = hand == FeedbackHand.Right;
             var role = right ? Valve.VR.ETrackedControllerRole.RightHand : Valve.VR.ETrackedControllerRole.LeftHand;
-            return injector.nativeInputHost == host && injector.MotionFocused &&
-                injector.system.GetTrackedDeviceIndexForControllerRole(role) == (right ? injector.motionRight : injector.motionLeft) &&
+            return injector.nativeInputHost == host && injector.openVrInputSource != null && injector.MotionFocused &&
+                injector.system.GetTrackedDeviceIndexForControllerRole(role) == (right ? injector.openVrInputSource.RightIndex : injector.openVrInputSource.LeftIndex) &&
                 host.Pulse(right, intensity, milliseconds * .001f, hz);
         }
 
@@ -82,8 +81,9 @@ public partial class Injector
     void TickOwnedFeedback()
     {
         var host = nativeInputHost;
-        if (!motion.Haptics || host == null || !host.HapticsEnabled || !host.OwnedGamepadFeedback ||
+        if (!motion.Haptics || openVrInputSource == null || host == null || !host.HapticsEnabled || !host.OwnedGamepadFeedback ||
             !host.Motion.Admitted) { CloseFeedback(); return; }
+        uint motionLeft = openVrInputSource.LeftIndex, motionRight = openVrInputSource.RightIndex;
         var owner = gamepadBinding.Dual == null ? null : gamepadBinding.Dual.FeedbackOwner(motionLeft, motionRight);
         if (owner != feedbackOwner) CloseFeedback();
         if (owner == null) return;
@@ -229,14 +229,6 @@ public partial class Injector
             if (!BeginMotion(camera, selection, generation, origin, unitsPerMeter)) return;
             if (motion.Controls)
             {
-                uint left = system.GetTrackedDeviceIndexForControllerRole(Valve.VR.ETrackedControllerRole.LeftHand);
-                uint right = system.GetTrackedDeviceIndexForControllerRole(Valve.VR.ETrackedControllerRole.RightHand);
-                if (motionLeft != left || motionRight != right)
-                {
-                    SuspendMotion();
-                    motionLeft = left;
-                    motionRight = right;
-                }
                 TickNativeInputHost();
                 TickOwnedFeedback();
             }

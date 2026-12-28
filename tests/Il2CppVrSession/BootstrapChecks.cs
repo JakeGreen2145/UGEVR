@@ -1,5 +1,7 @@
+using System.Collections.Generic;
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
 using Ugevr.Il2CppTests;
@@ -19,40 +21,71 @@ namespace Ugevr.Il2CppVrSessionTests
             if (includeTime) File.Copy(timePhysicsDll, Path.Combine(directory, Il2CppVrRuntimeBootstrap.TimePhysicsDllFileName));
         }
 
-        static readonly string[] EnableVariables =
+        static Il2CppVrBootstrapOptions AllModules(string directory) => new()
         {
-            Il2CppVrRuntimeBootstrap.EnvEnableStereo,
-            Il2CppVrRuntimeBootstrap.EnvEnableCanvasInput,
-            Il2CppVrRuntimeBootstrap.EnvEnableCameraRig,
-            Il2CppVrRuntimeBootstrap.EnvEnableSceneDiscovery,
-            Il2CppVrRuntimeBootstrap.EnvEnableDepthTexture,
-            Il2CppVrRuntimeBootstrap.EnvEnableAudioListener,
-            Il2CppVrRuntimeBootstrap.EnvEnableTimePhysics,
+            PluginDirectory = directory,
+            EnableStereo = true,
+            EnableCanvasInput = true,
+            EnableCameraRig = true,
+            EnableSceneDiscovery = true,
+            EnableDepthTexture = true,
+            EnableAudioListener = true,
+            EnableTimePhysics = true,
         };
+
+        // Round-trip the controller's exact verified set through the player's
+        // environment parser, including inherited flags from a prior launch.
+        void CheckModuleSelection(string directory)
+        {
+            var env = new Dictionary<string, string>();
+            var verified = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string key in Il2CppVrRuntimeBootstrap.AllEnvironmentVariables) env[key] = "1";
+            void Check(Il2CppVrSubsystemMask expected)
+            {
+                Il2CppModules.Configure(env, verified);
+                foreach (string key in Il2CppVrRuntimeBootstrap.AllEnvironmentVariables)
+                    Environment.SetEnvironmentVariable(key, env.GetValueOrDefault(key));
+                var options = Il2CppVrBootstrapOptions.FromEnvironment(directory);
+                bool active = expected != Il2CppVrSubsystemMask.None;
+                Require(options.GetEnabledMask() == expected && options.AutoDetachOpenVr == active &&
+                    options.HookProcessExit == active && options.RefuseIfShippedOpenXrLoaded == active,
+                    $"{label}: verified subsystem selection {expected}");
+            }
+            verified.Add(Path.GetFileName(audioListenerDll));
+            Check(Il2CppVrSubsystemMask.None);
+            verified.Add(Path.GetFileName(stereoDll));
+            Check(Il2CppVrSubsystemMask.Stereo | Il2CppVrSubsystemMask.AudioListener);
+            verified.Clear();
+            foreach (var module in Il2CppModules.Modules) verified.Add(module.File);
+            Check(Il2CppVrSubsystemMask.All);
+            foreach (var flag in Il2CppModules.SessionFlags) Environment.SetEnvironmentVariable(flag, null);
+        }
 
         public void RunBootstrapSuite()
         {
             string pluginDir = Path.GetDirectoryName(stereoDll);
             var initReq = MakeInitRequest();
-            var saved = Array.ConvertAll(EnableVariables, Environment.GetEnvironmentVariable);
+            var keys = Il2CppVrRuntimeBootstrap.AllEnvironmentVariables;
+            var saved = Array.ConvertAll(keys, Environment.GetEnvironmentVariable);
             try
             {
                 CheckDisabledStartup(pluginDir, in initReq);
                 CheckMissingAndCorruptPlugin(pluginDir, in initReq);
                 CheckStartupFailureUnloadsPlugins(pluginDir, in initReq);
 
-                foreach (string key in EnableVariables) Environment.SetEnvironmentVariable(key, "1");
+                CheckModuleSelection(pluginDir);
                 CheckBootstrapFrames(pluginDir, in initReq);
                 CheckBootstrapDeferredDisposal(pluginDir, in initReq);
-                CheckBootstrapNonOwnerDisposal(pluginDir, in initReq);
-                CheckShutdownCallbackDisposal(pluginDir, in initReq);
+                CheckDetachOrder(pluginDir, in initReq, worker: true, dispose: true);
+                CheckDetachOrder(pluginDir, in initReq, worker: false, dispose: false);
+                CheckDetachOrder(pluginDir, in initReq, worker: false, dispose: true);
                 CheckStartupCallbackDisposal(pluginDir, in initReq);
                 CheckBootstrapPreflightAndRuntimeDetach(pluginDir, in initReq);
             }
             finally
             {
-                for (int i = 0; i < EnableVariables.Length; ++i)
-                    Environment.SetEnvironmentVariable(EnableVariables[i], saved[i]);
+                for (int i = 0; i < keys.Length; ++i)
+                    Environment.SetEnvironmentVariable(keys[i], saved[i]);
             }
 
             Console.WriteLine($"Il2CppVrRuntimeBootstrap 7-DLL live P/Invoke suite passed ({label}, 1000-frame 0 B allocs)");
@@ -98,20 +131,12 @@ namespace Ugevr.Il2CppVrSessionTests
             {
                 CopyPlugins(tempDir, includeTime: false);
                 // Check the whole plugin set before loading the first DLL.
-                Il2CppVrBootstrapOptions missingOpts = new Il2CppVrBootstrapOptions
-                {
-                    PluginDirectory = tempDir,
-                    EnableStereo = true,
-                    EnableCanvasInput = true,
-                    EnableCameraRig = true,
-                    EnableSceneDiscovery = true,
-                    EnableDepthTexture = true,
-                    EnableAudioListener = true,
-                    EnableTimePhysics = true,
-                };
+                var missingOpts = AllModules(tempDir);
                 using (var boot = new Il2CppVrRuntimeBootstrap())
                 {
-                    Require(boot.TryStart(in missingOpts, in initReq, out Il2CppVrBootstrapStartResult res) == Il2CppVrBootstrapStatus.MissingNativeDll &&
+                    Require(boot.Preflight(in missingOpts, initReq.StereoGameAssemblyModule, out var pre) == Il2CppVrBootstrapStatus.MissingNativeDll &&
+                            boot.TryStart(in missingOpts, in initReq, out var res) == pre.Status &&
+                            res.FailedSubsystem == pre.MissingSubsystemDll && res.EnabledSubsystems == pre.RequestedSubsystems &&
                             res.FailedSubsystem == Il2CppVrSubsystemMask.TimePhysics &&
                             !boot.IsStarted && boot.Orchestrator == null,
                         $"{label}: missing 7th DLL must fail closed with MissingNativeDll");
@@ -142,17 +167,7 @@ namespace Ugevr.Il2CppVrSessionTests
             {
                 CopyPlugins(tempInitDir);
 
-                Il2CppVrBootstrapOptions all7Opts = new Il2CppVrBootstrapOptions
-                {
-                    PluginDirectory = tempInitDir,
-                    EnableStereo = true,
-                    EnableCanvasInput = true,
-                    EnableCameraRig = true,
-                    EnableSceneDiscovery = true,
-                    EnableDepthTexture = true,
-                    EnableAudioListener = true,
-                    EnableTimePhysics = true,
-                };
+                var all7Opts = AllModules(tempInitDir);
                 using (var boot = new Il2CppVrRuntimeBootstrap())
                 {
                     Require(boot.TryStart(in all7Opts, in initReq, out Il2CppVrBootstrapStartResult res) == Il2CppVrBootstrapStatus.InitializeFailed &&
@@ -191,6 +206,18 @@ namespace Ugevr.Il2CppVrSessionTests
                 Require(orch.ConfigureDepthTextureMode(depthCam, UgevrIl2CppDepthModeFlags.Depth | UgevrIl2CppDepthModeFlags.MotionVectors, false, out _) == Il2CppVrSessionStatus.Ok,
                     $"{label}: bootstrap depth config failed");
                 Require(orch.PollSceneAndTransition(out _) == Il2CppVrSessionStatus.Ok, $"{label}: bootstrap baseline scene poll failed");
+
+                // A duplicate host loads the same seven DLLs, but owns none of the live sessions.
+                using (var duplicate = new Il2CppVrRuntimeBootstrap())
+                {
+                    Require(duplicate.TryStartFromEnvironment(pluginDir, in initReq, out var denied) ==
+                            Il2CppVrBootstrapStatus.InitializeFailed && denied.FailedSubsystem == Il2CppVrSubsystemMask.Stereo &&
+                            !duplicate.RetainedNativeLibraryOnDispose, $"{label}: duplicate launch must release only its references");
+                }
+                Require(orch.PollSrp(out _, out _, out _) == Il2CppVrSessionStatus.Ok &&
+                        orch.PollSceneAndTransition(out _) == Il2CppVrSessionStatus.Ok &&
+                        orch.QueryGlobalDepthTextures(out _, out _) == Il2CppVrSessionStatus.Ok,
+                    $"{label}: rejected bootstrap stopped the live session");
 
                 for (int w = 0; w < 5; w++)
                 {
@@ -299,33 +326,34 @@ namespace Ugevr.Il2CppVrSessionTests
                 $"{label}: bootstrap deferred Dispose leaked handles");
         }
 
-        void CheckBootstrapNonOwnerDisposal(string pluginDir, in Il2CppVrSessionInitRequest initReq)
+        [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+        static extern IntPtr GetModuleHandleW(string name);
+
+        void CheckDetachOrder(string pluginDir, in Il2CppVrSessionInitRequest initReq, bool worker, bool dispose)
         {
             ResetMocks();
+            using var boot = new Il2CppVrRuntimeBootstrap();
+            var options = Il2CppVrBootstrapOptions.FromEnvironment(pluginDir);
+            int detaches = 0;
+            bool loadedDuringDetach = false;
+            options.RuntimeDetachCallback = () =>
             {
-                var boot = new Il2CppVrRuntimeBootstrap();
-                Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
-                    $"{label}: bootstrap non-owner start failed");
-                var bgDispose = new Thread(() => boot.Dispose());
+                detaches++;
+                loadedDuringDetach = GetModuleHandleW(stereoDll) != IntPtr.Zero;
+            };
+            Require(boot.TryStart(in options, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
+                $"{label}: bootstrap start for detach failed");
+            if (worker)
+            {
+                var bgDispose = new Thread(boot.Dispose);
                 bgDispose.Start();
                 bgDispose.Join();
-
-                Require(boot.IsDisposePending && !boot.IsDisposed && boot.RetainedNativeLibraryOnDispose,
-                    $"{label}: bootstrap non-owner Dispose must defer cleanly");
-                Require(boot.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrBootstrapStatus.Ok &&
-                        shutRes.AllSubsystemsShutdown && boot.IsDisposed && !boot.RetainedNativeLibraryOnDispose,
-                    $"{label}: bootstrap owner Shutdown after non-owner Dispose failed");
+                Require(boot.IsDisposePending && !boot.IsDisposed && boot.RetainedNativeLibraryOnDispose &&
+                        boot.Orchestrator.IsDraining && detaches == 0,
+                    $"{label}: non-owner Dispose must defer and prevent new frames");
             }
-        }
-
-        void CheckShutdownCallbackDisposal(string pluginDir, in Il2CppVrSessionInitRequest initReq)
-        {
-            // A synchronous restore callback may request disposal during shutdown or disposal.
-            ResetMocks();
+            else
             {
-                var boot = new Il2CppVrRuntimeBootstrap();
-                Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
-                    $"{label}: bootstrap reentrant shutdown-callback start failed");
                 IntPtr depthCam = depthMock.GetMainCamera();
                 Require(boot.Orchestrator.ConfigureDepthTextureMode(depthCam, UgevrIl2CppDepthModeFlags.Depth, false, out _) == Il2CppVrSessionStatus.Ok,
                     $"{label}: bootstrap reentrant shutdown-callback depth config failed");
@@ -336,46 +364,20 @@ namespace Ugevr.Il2CppVrSessionTests
                 s_bootstrapCallbackSawPendingDispose = false;
                 delegate* unmanaged[Cdecl]<void> reenterHook = &BootstrapShutdownRestoreReentrantDisposeCallback;
                 depthMock.SetReentrancyHook((IntPtr)reenterHook);
-
-                Il2CppVrBootstrapStatus shutSt = boot.Shutdown(out Il2CppVrShutdownResult shutRes);
-                depthMock.SetReentrancyHook(IntPtr.Zero);
-                s_activeCallbackBootstrap = null;
-
-                Require(shutSt == Il2CppVrBootstrapStatus.Ok && shutRes.AllSubsystemsShutdown,
-                    $"{label}: bootstrap Shutdown with reentrant Dispose callback failed");
-                Require(s_bootstrapCallbackInvoked && s_bootstrapCallbackSawBusyShutdown && s_bootstrapCallbackSawPendingDispose,
-                    $"{label}: bootstrap Shutdown callback must observe Busy + deferred DisposePending without deadlocking");
-                Require(boot.IsDisposed && !boot.RetainedNativeLibraryOnDispose && boot.Orchestrator == null &&
-                        depthMock.ActiveGcHandles() == 0u && audioMock.ActiveGcHandles() == 0u,
-                    $"{label}: bootstrap Shutdown with reentrant Dispose callback must complete full cleanup");
             }
+            if (dispose && !worker) boot.Dispose();
+            else Require(boot.Shutdown(out var result) == Il2CppVrBootstrapStatus.Ok && result.AllSubsystemsShutdown,
+                $"{label}: owner Shutdown failed");
+            depthMock.SetReentrancyHook(IntPtr.Zero);
+            s_activeCallbackBootstrap = null;
 
-            ResetMocks();
-            {
-                var boot = new Il2CppVrRuntimeBootstrap();
-                Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
-                    $"{label}: bootstrap reentrant dispose-callback start failed");
-                IntPtr depthCam = depthMock.GetMainCamera();
-                Require(boot.Orchestrator.ConfigureDepthTextureMode(depthCam, UgevrIl2CppDepthModeFlags.Depth, false, out _) == Il2CppVrSessionStatus.Ok,
-                    $"{label}: bootstrap reentrant dispose-callback depth config failed");
-
-                s_activeCallbackBootstrap = boot;
-                s_bootstrapCallbackInvoked = false;
-                s_bootstrapCallbackSawBusyShutdown = false;
-                s_bootstrapCallbackSawPendingDispose = false;
-                delegate* unmanaged[Cdecl]<void> reenterHook = &BootstrapShutdownRestoreReentrantDisposeCallback;
-                depthMock.SetReentrancyHook((IntPtr)reenterHook);
-
-                boot.Dispose();
-                depthMock.SetReentrancyHook(IntPtr.Zero);
-                s_activeCallbackBootstrap = null;
-
-                Require(s_bootstrapCallbackInvoked && s_bootstrapCallbackSawBusyShutdown && s_bootstrapCallbackSawPendingDispose,
-                    $"{label}: bootstrap Dispose callback must observe Busy + deferred DisposePending without deadlocking");
-                Require(boot.IsDisposed && !boot.RetainedNativeLibraryOnDispose && boot.Orchestrator == null &&
-                        depthMock.ActiveGcHandles() == 0u && audioMock.ActiveGcHandles() == 0u,
-                    $"{label}: bootstrap Dispose with reentrant Dispose callback must complete full cleanup");
-            }
+            Require(worker || (s_bootstrapCallbackInvoked && s_bootstrapCallbackSawBusyShutdown && s_bootstrapCallbackSawPendingDispose),
+                $"{label}: restore callback must observe Busy and deferred disposal");
+            Require(detaches == 1 && loadedDuringDetach && GetModuleHandleW(stereoDll) == IntPtr.Zero,
+                $"{label}: detach must run once before unload (worker={worker}, dispose={dispose})");
+            Require(boot.IsDisposed && !boot.RetainedNativeLibraryOnDispose && boot.Orchestrator == null &&
+                    depthMock.ActiveGcHandles() == 0u && audioMock.ActiveGcHandles() == 0u,
+                $"{label}: bootstrap did not finish disposal");
         }
 
         void CheckStartupCallbackDisposal(string pluginDir, in Il2CppVrSessionInitRequest initReq)
@@ -388,17 +390,7 @@ namespace Ugevr.Il2CppVrSessionTests
             {
                 CopyPlugins(tempStartDisposeDir);
 
-                Il2CppVrBootstrapOptions startOpts = new Il2CppVrBootstrapOptions
-                {
-                    PluginDirectory = tempStartDisposeDir,
-                    EnableStereo = true,
-                    EnableCanvasInput = true,
-                    EnableCameraRig = true,
-                    EnableSceneDiscovery = true,
-                    EnableDepthTexture = true,
-                    EnableAudioListener = true,
-                    EnableTimePhysics = true,
-                };
+                var startOpts = AllModules(tempStartDisposeDir);
                 var boot = new Il2CppVrRuntimeBootstrap();
                 s_activeCallbackBootstrap = boot;
                 s_bootstrapStartupCallbackInvoked = false;
@@ -434,18 +426,8 @@ namespace Ugevr.Il2CppVrSessionTests
             ResetMocks();
 
             // 1. Preflight verifies direct-icall core exports, DLL presence, and shipped OpenXR conflicts.
-            Il2CppVrBootstrapOptions preflightOpts = new Il2CppVrBootstrapOptions
-            {
-                PluginDirectory = pluginDir,
-                EnableStereo = true,
-                EnableCanvasInput = true,
-                EnableCameraRig = true,
-                EnableSceneDiscovery = true,
-                EnableDepthTexture = true,
-                EnableAudioListener = true,
-                EnableTimePhysics = true,
-                RefuseIfShippedOpenXrLoaded = true,
-            };
+            var preflightOpts = AllModules(pluginDir);
+            preflightOpts.RefuseIfShippedOpenXrLoaded = true;
             using (var boot = new Il2CppVrRuntimeBootstrap())
             {
                 Require(boot.Preflight(in preflightOpts, initReq.StereoGameAssemblyModule, out Il2CppVrBootstrapPreflightResult okPre) == Il2CppVrBootstrapStatus.Ok &&

@@ -1,8 +1,64 @@
-using System;
-using UnityEngine;
-
 namespace Ugevr
 {
+    using System;
+
+    // Native resources may change while Unity keeps the same texture objects.
+    // The transport decides when to sample them, outside the SRP feature loop.
+    internal struct StereoHandles
+    {
+        internal readonly IntPtr Left, Right;
+
+        internal StereoHandles(IntPtr left, IntPtr right)
+        {
+            Left = left;
+            Right = right;
+        }
+
+        internal bool Valid { get { return Left != IntPtr.Zero && Right != IntPtr.Zero && Left != Right; } }
+
+        internal bool Matches(IntPtr left, IntPtr right)
+        {
+            return Valid && Left == left && Right == right;
+        }
+
+#if !UGEVR_DIRECT_IL2CPP
+        internal StereoHandles(UnityEngine.RenderTexture left, UnityEngine.RenderTexture right)
+            : this(left.GetNativeTexturePtr(), right.GetNativeTexturePtr()) { }
+
+        internal bool Current(UnityEngine.RenderTexture left, UnityEngine.RenderTexture right)
+        {
+            return left && right && left.IsCreated() && right.IsCreated() &&
+                Matches(left.GetNativeTexturePtr(), right.GetNativeTexturePtr());
+        }
+#endif
+    }
+
+    // Unity cameras and direct IL2CPP targets use the same admission points.
+    // Keep both the owner and mutable pass on the stack across callbacks.
+    internal interface IStereoPair<T>
+    {
+        bool Ready(ref T state);
+        bool Draw(ref T state, int index);
+    }
+
+    internal static class StereoPair
+    {
+        internal static bool Execute<TOwner, T>(ref TOwner owner, ref T state)
+            where TOwner : struct, IStereoPair<T>
+        {
+            return owner.Ready(ref state) &&
+                owner.Draw(ref state, 0) && owner.Ready(ref state) &&
+                owner.Draw(ref state, 1) && owner.Ready(ref state);
+        }
+    }
+}
+
+#if !UGEVR_DIRECT_IL2CPP
+namespace Ugevr
+{
+    using System;
+    using UnityEngine;
+
     internal interface IStereoWorkTiming
     {
         void BeginStereoFrameWork();
@@ -113,8 +169,22 @@ namespace Ugevr
                 disableOcclusion);
         }
 
-        // Built-in-only adapters omit the optional SRP target policy.
+        // Built-in-only adapters omit the optional SRP policies. Check the
+        // generation without repeating pipeline getters or target diagnostics.
         partial void CheckTargets(RenderTexture left, RenderTexture right, ref bool accepted);
+        partial void CheckGeneration(ref bool current);
+
+        bool PairCurrent()
+        {
+            bool current = true;
+            CheckGeneration(ref current);
+            return current;
+        }
+
+        static bool Ready(RenderTexture left, RenderTexture right)
+        {
+            return left && right && left.IsCreated() && right.IsCreated();
+        }
 
         // Shared target admission check (parity + MSAA/HDR target guard + created targets).
         // Cached per exact (left, right) target pair so single-context fallback never double-counts checks.
@@ -137,17 +207,24 @@ namespace Ugevr
             where T : struct, IStereoEyePass
         {
             if (!AcceptTargets(left, right)) return false;
-            for (int index = 0; index < 2; ++index)
-            {
-                if (!pass.Draw(index, index == 0 ? left : right, this)) return false;
-                if (!pass.Current || !Ready(left, right)) return false;
-            }
-            return true;
+            var targets = new UnityPair<T> { frame = this, left = left, right = right };
+            return StereoPair.Execute(ref targets, ref pass);
         }
 
-        static bool Ready(RenderTexture left, RenderTexture right)
+        struct UnityPair<T> : IStereoPair<T> where T : struct, IStereoEyePass
         {
-            return left && right && left.IsCreated() && right.IsCreated();
+            internal StereoFrameExecutor frame;
+            internal RenderTexture left, right;
+
+            public bool Ready(ref T pass)
+            {
+                return pass.Current && left && right && left.IsCreated() && right.IsCreated() && frame.PairCurrent();
+            }
+
+            public bool Draw(ref T pass, int index)
+            {
+                return pass.Draw(index, index == 0 ? left : right, frame);
+            }
         }
 
         internal SrpCoordinatorRuntimeHost Host { get { return host; } }
@@ -158,7 +235,7 @@ namespace Ugevr
 
         internal SrpCoordinatorRuntimeHost.EyeLease BeginEye(int index, Camera camera, bool preparedCamera = false)
         {
-            if (!pair.Active || !host.Active) return default(SrpCoordinatorRuntimeHost.EyeLease);
+            if (!pair.Active || !host.Active || !PairCurrent()) return default(SrpCoordinatorRuntimeHost.EyeLease);
             bool shadows = !requireShadowBridge || host.ShadowBridgeReady;
             return host.BeginEye(index, camera, Time.frameCount,
                 shadows ? QualitySettings.shadowDistance : 0, shadows ? QualitySettings.shadowCascades : 0,
@@ -168,3 +245,4 @@ namespace Ugevr
         public void Dispose() { pair.Dispose(); }
     }
 }
+#endif

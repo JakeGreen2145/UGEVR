@@ -96,10 +96,11 @@ namespace Ugevr
         public static RenderPipelineKind ClassifyAsset(object pipelineAsset)
         {
             if (pipelineAsset == null) return RenderPipelineKind.BuiltIn;
-            var type = pipelineAsset.GetType();
-            var asmName = type.Assembly != null ? type.Assembly.GetName().Name : null;
-            return ClassifyTypeName(type.FullName, asmName);
+            return ClassifyType(pipelineAsset.GetType());
         }
+
+        internal static RenderPipelineKind ClassifyType(Type type) =>
+            ClassifyTypeName(type.FullName, type.Assembly.GetName().Name);
 
         public static RenderPipelineKind ClassifyTypeName(string fullTypeName, string assemblyName)
         {
@@ -186,9 +187,9 @@ namespace Ugevr
 
         public static SrpDispatchChokepoint CreateForUnity()
         {
-            var cameraType = ResolveUnityType("UnityEngine.Camera");
-            var graphicsSettingsType = ResolveUnityType("UnityEngine.Rendering.GraphicsSettings");
-            var managerType = ResolveUnityType("UnityEngine.Rendering.RenderPipelineManager");
+            var cameraType = SrpReflection.UnityType("UnityEngine.Camera");
+            var graphicsSettingsType = SrpReflection.UnityType("UnityEngine.Rendering.GraphicsSettings");
+            var managerType = SrpReflection.UnityType("UnityEngine.Rendering.RenderPipelineManager");
             return new SrpDispatchChokepoint(new SrpBindingTargets
             {
                 GraphicsSettingsType = graphicsSettingsType,
@@ -470,11 +471,5 @@ namespace Ugevr
             Dispatch(SrpRenderStage.CameraBegin, camera, 1);
         void BuiltInEnd<TCamera>(TCamera camera) where TCamera : class =>
             Dispatch(SrpRenderStage.CameraEnd, camera, 1);
-
-        static Type ResolveUnityType(string fullName)
-        {
-            return Type.GetType(fullName + ", UnityEngine.CoreModule", false)
-                ?? Type.GetType(fullName + ", UnityEngine", false);
-        }
     }
 }

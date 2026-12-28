@@ -1,16 +1,72 @@
 using System;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Ugevr
 {
+    // Owned OpenXR targets are linear RGBA8. A borrowed preview may use
+    // other formats and is validated by its caller instead.
+    internal static class OpenXREyeTarget
+    {
+        internal static RenderTexture Create(int width, int height, out IntPtr pointer, bool resolve4x = false)
+        {
+            if (width <= 0 || height <= 0 || width > SystemInfo.maxTextureSize || height > SystemInfo.maxTextureSize)
+                throw new InvalidOperationException("Unsupported runtime eye extent.");
+            var target = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+            try
+            {
+                target.hideFlags = HideFlags.HideAndDontSave;
+                target.useMipMap = false;
+                target.antiAliasing = resolve4x ? 4 : 1;
+#if UGEVR_V5_MONO
+                target.bindTextureMS = resolve4x;
+#endif
+                if (!target.Create() || !Matches(target, width, height, resolve4x))
+                    throw new InvalidOperationException("Invalid linear RGBA8 eye texture.");
+                pointer = target.GetNativeTexturePtr();
+                if (pointer == IntPtr.Zero) throw new InvalidOperationException("Missing OpenXR texture pointer.");
+                return target;
+            }
+            catch { Retire(target); throw; }
+        }
+
+        internal static bool Matches(RenderTexture target, int width, int height, bool resolve4x)
+        {
+            if (!target || !target.IsCreated() || target.width != width || target.height != height ||
+                target.depth <= 0 || target.sRGB || target.format != RenderTextureFormat.ARGB32 ||
+                target.dimension != TextureDimension.Tex2D || target.useMipMap ||
+                target.antiAliasing != (resolve4x ? 4 : 1)) return false;
+#if UGEVR_V5_MONO
+            // The native resource may be typeless. Check the actual Unity color view.
+            return target.bindTextureMS == resolve4x &&
+                target.graphicsFormat == UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm;
+#else
+            return !resolve4x;
+#endif
+        }
+
+        internal static bool Current(RenderTexture left, RenderTexture right, StereoHandles handles,
+            int width, int height, bool resolve4x)
+        {
+            return Matches(left, width, height, resolve4x) && Matches(right, width, height, resolve4x) &&
+                handles.Current(left, right);
+        }
+
+        internal static void Retire(RenderTexture target)
+        {
+            if (!target) return;
+            if (target.IsCreated()) target.Release();
+            UnityEngine.Object.Destroy(target);
+        }
+    }
+
     // D3D11 and D3D12 render the same predicted views. The transport owns
     // admission, depth and resource retirement. This camera owns neither target.
     internal abstract class OpenXRPredictedCamera
     {
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
         internal Func<int, int, EyeTargetSet> SelectTargets { get; set; }
-        internal float NearLimitMeters { get; set; }
-        internal float FarLimitMeters { get; set; }
+        internal EyeClipLimits ClipLimits { get; set; }
         internal RigidPose? MotionAnchor { get; set; }
         protected Camera eye;
         Transform eyeTransform;
@@ -59,11 +115,11 @@ namespace Ugevr
                 Projection = Matrix4x4.Frustum((float)bounds.Left, (float)bounds.Right,
                     (float)(flipY ? bounds.Top : bounds.Bottom), (float)(flipY ? bounds.Bottom : bounds.Top),
                     (float)bounds.Near, (float)bounds.Far);
-                if (!(Projection.m22 < -1 && Projection.m23 < 0))
+                if (!EyeClipLimits.FiniteDepth(Projection.m22, Projection.m23))
                     throw new ArgumentException("Unity projection lost its finite far plane.");
                 if (!Finite(Projection.m00) || !Finite(Projection.m01) || !Finite(Projection.m02) || !Finite(Projection.m03) ||
                     !Finite(Projection.m10) || !Finite(Projection.m11) || !Finite(Projection.m12) || !Finite(Projection.m13) ||
-                    !Finite(Projection.m20) || !Finite(Projection.m21) || !Finite(Projection.m22) || !Finite(Projection.m23) ||
+                    !Finite(Projection.m20) || !Finite(Projection.m21) ||
                     !Finite(Projection.m30) || !Finite(Projection.m31) || !Finite(Projection.m32) || !Finite(Projection.m33))
                     throw new ArgumentException("Nonfinite Unity projection.");
             }
@@ -121,13 +177,10 @@ namespace Ugevr
             var position = transform.position;
             var rotation = transform.rotation;
             float near = source.nearClipPlane, far = source.farClipPlane;
-            if (!(near > 0 && near < far && far <= float.MaxValue)) return false;
-            drawNear = NearLimitMeters > 0 ? Math.Min(near, (float)(NearLimitMeters * scale)) : near;
-            drawFar = FarLimitMeters > 0 ? Math.Min(far, (float)(FarLimitMeters * scale)) : far;
-            if (!(drawNear > 0 && drawNear < drawFar)) return false;
+            if (!ClipLimits.TryResolve(near, far, scale, out drawNear, out drawFar)) return false;
             var pass = new PredictedEyes
             {
-                renderer = this, source = source, pair = pair, transform = transform,
+                renderer = this, pair = pair, source = source, transform = transform,
                 position = position, rotation = rotation, near = near, far = far,
                 mask = source.cullingMask, clear = source.clearFlags,
                 projection = source.projectionMatrix, worldToCamera = source.worldToCameraMatrix
@@ -255,7 +308,9 @@ namespace Ugevr
                     try { RenderEye(index, target, drawProjection); }
                     finally { Camera.onPreRender -= onPreRenderCheck; }
                     if (drawObserved != 1) return false;
-                    if (lease.Active) lease.CommitLeftEyeIfAuthorized();
+                    if (!lease.Active) return DrawUnchanged();
+                    if (!DrawUnchanged()) return false;
+                    lease.CommitLeftEyeIfAuthorized();
                 }
                 return DrawUnchanged();
             }

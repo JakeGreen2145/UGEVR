@@ -46,17 +46,6 @@ Il2CppDepthTextureDiscovery::~Il2CppDepthTextureDiscovery() noexcept {
     if (initialized_ && IsOwnerThread()) {
         (void)Reset();
     }
-    // Off-thread or failed-restore custody: detach any remaining GC handles without calling
-    // il2cpp_gchandle_free off-thread or releasing un-restored camera wrappers prematurely.
-    for (size_t i = 0u; i < trackedHighWater_; ++i) {
-        tracked_[i].occupied = false;
-        tracked_[i].managedObject = nullptr;
-        tracked_[i].nativePtr = nullptr;
-        tracked_[i].gcHandle = 0u;
-        tracked_[i].originalMode = 0u;
-    }
-    trackedHighWater_ = 0u;
-    initialized_ = false;
 }
 
 bool Il2CppDepthTextureDiscovery::IsOwnerThread() const noexcept {
@@ -67,17 +56,6 @@ void* Il2CppDepthTextureDiscovery::CallTarget(Il2CppObject* managedObj, void* na
     return (diagnostics_.abiMode == Il2CppDepthAbiMode::Marshalled6000)
         ? nativePtr
         : static_cast<void*>(managedObj);
-}
-
-void Il2CppDepthTextureDiscovery::FreeEntryGcHandle(TrackedCameraEntry& entry) noexcept {
-    if (entry.gcHandle != 0u && api_ != nullptr) {
-        (void)api_->FreeGcHandle(entry.gcHandle);
-        entry.gcHandle = 0u;
-    }
-}
-
-int32_t Il2CppDepthTextureDiscovery::FindTrackedByNativePtr(void* nativePtr, int32_t* outFreeIdx) const noexcept {
-    return FindTracked(tracked_, trackedHighWater_, &TrackedCameraEntry::nativePtr, nativePtr, outFreeIdx);
 }
 
 Il2CppDepthStatus Il2CppDepthTextureDiscovery::ValidateLiveNativePtr(
@@ -132,104 +110,48 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::Initialize(
     getTextureHeight_ = nullptr;
     stringNew_ = nullptr;
 
-    HMODULE mod = runtimeApi.Module();
-    auto resolveIcall = reinterpret_cast<ResolveIcallFn>(GetProcAddress(mod, "il2cpp_resolve_icall"));
+    auto resolveIcall = runtimeApi.Exports().resolve_icall;
     diagnostics_.hasResolveIcallExport = (resolveIcall != nullptr);
     if (!resolveIcall) {
         api_ = nullptr;
         return Il2CppDepthStatus::MissingExport;
     }
 
-    stringNew_ = reinterpret_cast<StringNewFn>(GetProcAddress(mod, "il2cpp_string_new"));
+    stringNew_ = runtimeApi.Exports().string_new;
 
     // Resolve Camera & Texture classes + cached m_CachedPtr offset.
     size_t cachedPtrOffset = 0u;
     (void)runtimeApi.ResolveUnityObjectCachedPtrOffset(&cachedPtrOffset);
 
-    Il2CppClass* camCls = nullptr;
-    if (runtimeApi.FindClass("UnityEngine", "Camera", &camCls, "UnityEngine.CoreModule.dll", false) == Il2CppRuntimeStatus::Ok && camCls) {
-        cameraClass_ = camCls;
-        diagnostics_.hasCameraClass = true;
-    }
-
-    Il2CppClass* texCls = nullptr;
-    if (runtimeApi.FindClass("UnityEngine", "Texture", &texCls, "UnityEngine.CoreModule.dll", false) == Il2CppRuntimeStatus::Ok && texCls) {
-        textureClass_ = texCls;
-        diagnostics_.hasTextureClass = true;
-    }
-
+    cameraClass_ = runtimeApi.FindUnityClass("Camera");
+    textureClass_ = runtimeApi.FindUnityClass("Texture");
+    diagnostics_.hasCameraClass = cameraClass_ != nullptr;
+    diagnostics_.hasTextureClass = textureClass_ != nullptr;
     diagnostics_.hasGcHandles = HasCapability(runtimeApi.Capabilities(), Il2CppRuntimeCapabilities::GcHandles);
 
-    // Probe Direct 2018-2023 vs Unity 6000 _Injected icalls.
-    auto getMode6000 = ResolveSingle<GetInt32Fn>(resolveIcall, "UnityEngine.Camera::get_depthTextureMode_Injected");
-    auto setMode6000 = ResolveSingle<SetInt32Fn>(resolveIcall, "UnityEngine.Camera::set_depthTextureMode_Injected");
-    auto propId6000 = ResolveSingle<PropertyToIdInjectedFn>(resolveIcall, "UnityEngine.Shader::PropertyToID_Injected");
-    auto getGlobal6000 = ResolveSingle<GetGlobalTextureFn>(resolveIcall, "UnityEngine.Shader::GetGlobalTextureImpl_Injected");
-    if (!getGlobal6000) {
-        getGlobal6000 = ResolveSingle<GetGlobalTextureFn>(resolveIcall, "UnityEngine.Shader::GetGlobalTexture_Injected");
-    }
-    auto getNativeTex6000 = ResolveSingle<GetPtrFn>(resolveIcall, "UnityEngine.Texture::GetNativeTexturePtr_Injected");
-    auto getWidth6000 = ResolveSingle<GetInt32Fn>(resolveIcall, "UnityEngine.Texture::GetDataWidth_Injected");
-    auto getHeight6000 = ResolveSingle<GetInt32Fn>(resolveIcall, "UnityEngine.Texture::GetDataHeight_Injected");
-
-    auto getModeDirect = ResolveSingle<GetInt32Fn>(resolveIcall, "UnityEngine.Camera::get_depthTextureMode");
-    auto setModeDirect = ResolveSingle<SetInt32Fn>(resolveIcall, "UnityEngine.Camera::set_depthTextureMode");
-    auto propIdDirect = ResolveSingle<PropertyToIdDirectFn>(resolveIcall, "UnityEngine.Shader::PropertyToID");
-    auto getGlobalDirect = ResolveSingle<GetGlobalTextureFn>(resolveIcall, "UnityEngine.Shader::GetGlobalTextureImpl");
-    if (!getGlobalDirect) {
-        getGlobalDirect = ResolveSingle<GetGlobalTextureFn>(resolveIcall, "UnityEngine.Shader::GetGlobalTexture");
-    }
-    auto getNativeTexDirect = ResolveSingle<GetPtrFn>(resolveIcall, "UnityEngine.Texture::GetNativeTexturePtr");
-    auto getWidthDirect = ResolveSingle<GetInt32Fn>(resolveIcall, "UnityEngine.Texture::GetDataWidth");
-    auto getHeightDirect = ResolveSingle<GetInt32Fn>(resolveIcall, "UnityEngine.Texture::GetDataHeight");
-
-    const bool hasAny6000 = (getMode6000 || setMode6000 || propId6000 || getGlobal6000 || getNativeTex6000);
-    const bool hasAnyDirect = (getModeDirect || setModeDirect || propIdDirect || getGlobalDirect || getNativeTexDirect);
-
-    Il2CppDepthAbiMode selectedMode = abiOverride;
-    if (selectedMode == Il2CppDepthAbiMode::Unknown) {
-        if (hasAny6000) {
-            selectedMode = Il2CppDepthAbiMode::Marshalled6000;
-        } else if (hasAnyDirect) {
-            selectedMode = Il2CppDepthAbiMode::Direct2018To2023;
-        }
-    }
-
+    IcallProbe probe(resolveIcall);
+    const auto getMode = probe.Probe("UnityEngine.Camera::get_depthTextureMode");
+    const auto setMode = probe.Probe("UnityEngine.Camera::set_depthTextureMode");
+    const auto property = probe.Probe("UnityEngine.Shader::PropertyToID");
+    const auto global = probe.Probe("UnityEngine.Shader::GetGlobalTextureImpl", "UnityEngine.Shader::GetGlobalTexture");
+    const auto native = probe.Probe("UnityEngine.Texture::GetNativeTexturePtr");
+    const auto selectedMode = abiOverride != Il2CppDepthAbiMode::Unknown
+        ? abiOverride : probe.Select(abiOverride, IcallPreference::PreferInjected);
     if (selectedMode == Il2CppDepthAbiMode::Unknown) {
         api_ = nullptr;
         return Il2CppDepthStatus::MissingExport;
     }
 
     diagnostics_.abiMode = selectedMode;
-    uint32_t resolvedCount = 0u;
-
-    if (selectedMode == Il2CppDepthAbiMode::Marshalled6000) {
-        getDepthTextureMode_ = getMode6000;
-        setDepthTextureMode_ = setMode6000;
-        propertyToIdInjected_ = propId6000;
-        getGlobalTexture_ = getGlobal6000;
-        getNativeTexturePtr_ = getNativeTex6000;
-        getTextureWidth_ = getWidth6000;
-        getTextureHeight_ = getHeight6000;
-    } else {
-        getDepthTextureMode_ = getModeDirect;
-        setDepthTextureMode_ = setModeDirect;
-        propertyToIdDirect_ = propIdDirect;
-        getGlobalTexture_ = getGlobalDirect;
-        getNativeTexturePtr_ = getNativeTexDirect;
-        getTextureWidth_ = getWidthDirect;
-        getTextureHeight_ = getHeightDirect;
-    }
-
-    if (getDepthTextureMode_) ++resolvedCount;
-    if (setDepthTextureMode_) ++resolvedCount;
-    if (propertyToIdDirect_ || propertyToIdInjected_) ++resolvedCount;
-    if (getGlobalTexture_) ++resolvedCount;
-    if (getNativeTexturePtr_) ++resolvedCount;
-    if (getTextureWidth_) ++resolvedCount;
-    if (getTextureHeight_) ++resolvedCount;
-
-    diagnostics_.resolvedIcallCount = resolvedCount;
+    UnityIcalls calls(resolveIcall, selectedMode);
+    calls.Bind(getDepthTextureMode_, getMode);
+    calls.Bind(setDepthTextureMode_, setMode);
+    calls.BindVariant(propertyToIdDirect_, propertyToIdInjected_, property);
+    calls.Bind(getGlobalTexture_, global);
+    calls.Bind(getNativeTexturePtr_, native);
+    calls.Bind(getTextureWidth_, "UnityEngine.Texture::GetDataWidth");
+    calls.Bind(getTextureHeight_, "UnityEngine.Texture::GetDataHeight");
+    diagnostics_.resolvedIcallCount = calls.count;
     diagnostics_.hasGetDepthTextureMode = (getDepthTextureMode_ != nullptr);
     diagnostics_.hasSetDepthTextureMode = (setDepthTextureMode_ != nullptr);
     diagnostics_.hasPropertyToId = (propertyToIdDirect_ != nullptr || propertyToIdInjected_ != nullptr);
@@ -322,7 +244,6 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::Reset() noexcept {
     getTextureWidth_ = nullptr;
     getTextureHeight_ = nullptr;
     stringNew_ = nullptr;
-    trackedHighWater_ = 0u;
     ownerThreadId_ = 0u;
     initialized_ = false;
     diagnostics_ = {};
@@ -384,166 +305,54 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::ConfigureDepthTextureMode(
 
     const uint32_t targetMode = replaceExisting ? modeFlags : (currentMode | modeFlags);
 
-    // Check if an existing entry has the same managed wrapper pointing to a DIFFERENT (replaced)
-    // native camera; retire that stale entry cleanly so we never apply old originals to a new camera.
-    for (size_t i = 0u; i < trackedHighWater_; ++i) {
-        if (tracked_[i].occupied &&
-            tracked_[i].managedObject == cameraObject &&
-            tracked_[i].nativePtr != nativePtr) {
-            FreeEntryGcHandle(tracked_[i]);
-            tracked_[i] = {};
-            if (diagnostics_.trackedCameraCount > 0u) diagnostics_.trackedCameraCount--;
-            diagnostics_.destroyedOrReplacedSkips++;
-        }
+    Changes::Change change;
+    const auto tracked = tracked_.Remember(change, cameraObject, nativePtr, currentMode);
+    if (tracked != Il2CppDepthStatus::Ok) return tracked;
+
+    const auto live = ValidateLiveNativePtr(cameraObject, nativePtr, nullptr);
+    if (live != Il2CppDepthStatus::Ok) {
+        tracked_.DiscardNew(change);
+        return live;
     }
 
-    int32_t freeIdx = -1;
-    int32_t existingIdx = FindTrackedByNativePtr(nativePtr, &freeIdx);
-    bool newlyTracked = false;
-    int32_t slotIdx = existingIdx;
+    uint32_t observed = 0;
+    const auto status = WriteAndVerify(cameraObject, nativePtr, targetMode, observed);
+    if (status == Il2CppDepthStatus::DestroyedObject) tracked_.Skip(*change.entry);
+    else if (status == Il2CppDepthStatus::WriteVerificationFailed && observed == currentMode)
+        tracked_.DiscardNew(change);
+    else if (status == Il2CppDepthStatus::Ok) ++diagnostics_.totalModeWrites;
+    return status;
+}
 
-    if (existingIdx < 0) {
-        if (freeIdx < 0) {
-            return Il2CppDepthStatus::CapacityReached;
-        }
-        Il2CppGcHandle gcHandle = 0u;
-        if (api_->CreateGcHandle(cameraObject, Il2CppGcHandleKind::Strong, &gcHandle) != Il2CppRuntimeStatus::Ok ||
-            gcHandle == 0u) {
-            return Il2CppDepthStatus::AllocationFailed;
-        }
-        slotIdx = freeIdx;
-        // Record original state BEFORE invoking set_depthTextureMode.
-        TrackedCameraEntry& slot = tracked_[slotIdx];
-        slot.occupied = true;
-        slot.managedObject = cameraObject;
-        slot.nativePtr = nativePtr;
-        slot.gcHandle = gcHandle;
-        slot.originalMode = currentMode;
-        if (static_cast<size_t>(slotIdx) + 1u > trackedHighWater_) {
-            trackedHighWater_ = static_cast<size_t>(slotIdx) + 1u;
-        }
-        diagnostics_.trackedCameraCount++;
-        newlyTracked = true;
-    }
-
-    // Revalidate nativePtr immediately before writing (CLR class was already verified above).
-    void* writeNativePtr = nullptr;
-    const Il2CppDepthStatus preWriteVal = ValidateLiveNativePtr(cameraObject, nativePtr, &writeNativePtr);
-    if (preWriteVal != Il2CppDepthStatus::Ok) {
-        if (newlyTracked) {
-            FreeEntryGcHandle(tracked_[slotIdx]);
-            tracked_[slotIdx] = {};
-            diagnostics_.trackedCameraCount--;
-        }
-        return preWriteVal;
-    }
-
-    if (!SehInvoke(setDepthTextureMode_, CallTarget(cameraObject, writeNativePtr), static_cast<int32_t>(targetMode))) {
-        diagnostics_.readFaults++;
-        // Keep entry tracked for caller restoration in case the setter mutated before faulting.
+Il2CppDepthStatus Il2CppDepthTextureDiscovery::WriteAndVerify(
+    Il2CppObject* camera, void* native, uint32_t mode, uint32_t& observed) noexcept {
+    // A faulting setter may already have mutated Unity. Retain the baseline.
+    void* target = CallTarget(camera, native);
+    if (!SehInvoke(setDepthTextureMode_, target, static_cast<int32_t>(mode))) {
+        ++diagnostics_.readFaults;
         return Il2CppDepthStatus::ReadFault;
     }
-
-    // Read-back verification (revalidating object liveness & native identity first).
-    void* postWriteNativePtr = nullptr;
-    const Il2CppDepthStatus postVal = ValidateLiveNativePtr(cameraObject, nativePtr, &postWriteNativePtr);
-    if (postVal != Il2CppDepthStatus::Ok) {
-        if (postVal == Il2CppDepthStatus::DestroyedObject) {
-            FreeEntryGcHandle(tracked_[slotIdx]);
-            tracked_[slotIdx] = {};
-            if (diagnostics_.trackedCameraCount > 0u) diagnostics_.trackedCameraCount--;
-            diagnostics_.destroyedOrReplacedSkips++;
-        }
-        return postVal;
-    }
+    const auto live = ValidateLiveNativePtr(camera, native, nullptr);
+    if (live != Il2CppDepthStatus::Ok) return live;
 
     int32_t readBack = 0;
-    if (!SehRead(&readBack, getDepthTextureMode_, CallTarget(cameraObject, postWriteNativePtr))) {
-        diagnostics_.readFaults++;
+    if (!SehRead(&readBack, getDepthTextureMode_, target)) {
+        ++diagnostics_.readFaults;
         return Il2CppDepthStatus::ReadFault;
     }
-
-    if (static_cast<uint32_t>(readBack) != targetMode) {
-        diagnostics_.verificationFailures++;
-        if (newlyTracked && static_cast<uint32_t>(readBack) == currentMode) {
-            // Setter rejected cleanly without mutating -> release the newly added slot.
-            FreeEntryGcHandle(tracked_[slotIdx]);
-            tracked_[slotIdx] = {};
-            if (diagnostics_.trackedCameraCount > 0u) diagnostics_.trackedCameraCount--;
-        }
-        return Il2CppDepthStatus::WriteVerificationFailed;
-    }
-
-    diagnostics_.totalModeWrites++;
-    return Il2CppDepthStatus::Ok;
+    observed = static_cast<uint32_t>(readBack);
+    if (observed == mode) return Il2CppDepthStatus::Ok;
+    ++diagnostics_.verificationFailures;
+    return Il2CppDepthStatus::WriteVerificationFailed;
 }
 
 Il2CppDepthStatus Il2CppDepthTextureDiscovery::RestoreEntry(
-    TrackedCameraEntry& entry,
-    bool& outSkippedDestroyedOrReplaced) noexcept {
-    outSkippedDestroyedOrReplaced = false;
-    if (!entry.occupied) return Il2CppDepthStatus::NotTracked;
-
-    Il2CppObject* targetObj = nullptr;
-    if (entry.gcHandle != 0u) {
-        (void)api_->GetGcHandleTarget(entry.gcHandle, &targetObj);
-    }
-    if (!targetObj) {
-        targetObj = entry.managedObject;
-    }
-
-    void* currentNativePtr = nullptr;
-    const Il2CppDepthStatus valSt = ValidateManagedObject(targetObj, cameraClass_, entry.nativePtr, &currentNativePtr);
-    if (valSt == Il2CppDepthStatus::DestroyedObject || valSt == Il2CppDepthStatus::InvalidObjectType) {
-        // Original native camera was destroyed or replaced -> zero setter icalls!
-        FreeEntryGcHandle(entry);
-        entry = {};
-        if (diagnostics_.trackedCameraCount > 0u) diagnostics_.trackedCameraCount--;
-        diagnostics_.destroyedOrReplacedSkips++;
-        outSkippedDestroyedOrReplaced = true;
-        return Il2CppDepthStatus::Ok;
-    }
-    if (valSt != Il2CppDepthStatus::Ok) {
-        return valSt;
-    }
-
-    if (!SehInvoke(setDepthTextureMode_, CallTarget(targetObj, currentNativePtr), static_cast<int32_t>(entry.originalMode))) {
-        diagnostics_.readFaults++;
-        return Il2CppDepthStatus::ReadFault;
-    }
-
-    // Revalidate nativePtr == entry.nativePtr before read-back verification.
-    void* verifyNativePtr = nullptr;
-    const Il2CppDepthStatus postVal = ValidateLiveNativePtr(targetObj, entry.nativePtr, &verifyNativePtr);
-    if (postVal == Il2CppDepthStatus::DestroyedObject || postVal == Il2CppDepthStatus::InvalidObjectType) {
-        FreeEntryGcHandle(entry);
-        entry = {};
-        if (diagnostics_.trackedCameraCount > 0u) diagnostics_.trackedCameraCount--;
-        diagnostics_.destroyedOrReplacedSkips++;
-        outSkippedDestroyedOrReplaced = true;
-        return Il2CppDepthStatus::Ok;
-    }
-    if (postVal != Il2CppDepthStatus::Ok) {
-        return postVal;
-    }
-
-    int32_t readBack = 0;
-    if (!SehRead(&readBack, getDepthTextureMode_, CallTarget(targetObj, verifyNativePtr))) {
-        diagnostics_.readFaults++;
-        return Il2CppDepthStatus::ReadFault;
-    }
-
-    if (static_cast<uint32_t>(readBack) != entry.originalMode) {
-        diagnostics_.verificationFailures++;
-        // Retain entry and GC handle so caller can retry restoration.
-        return Il2CppDepthStatus::WriteVerificationFailed;
-    }
-
-    FreeEntryGcHandle(entry);
-    entry = {};
-    if (diagnostics_.trackedCameraCount > 0u) diagnostics_.trackedCameraCount--;
-    diagnostics_.totalRestorations++;
-    return Il2CppDepthStatus::Ok;
+    Il2CppObject* object, const Changes::Entry& entry) noexcept {
+    const auto live = ValidateManagedObject(object, cameraClass_, entry.native, nullptr);
+    if (live == Il2CppDepthStatus::InvalidObjectType) return Il2CppDepthStatus::DestroyedObject;
+    if (live != Il2CppDepthStatus::Ok) return live;
+    uint32_t observed = 0;
+    return WriteAndVerify(object, entry.native, entry.original, observed);
 }
 
 Il2CppDepthStatus Il2CppDepthTextureDiscovery::RestoreCamera(Il2CppObject* cameraObject) noexcept {
@@ -554,25 +363,9 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::RestoreCamera(Il2CppObject* camer
 
     // Locate entry by exact live nativePtr first, or fallback to managedObject if destroyed/replaced.
     void* liveNativePtr = nullptr;
-    const Il2CppDepthStatus probeSt = ValidateManagedObject(cameraObject, cameraClass_, nullptr, &liveNativePtr);
-    int32_t idx = -1;
-    if (probeSt == Il2CppDepthStatus::Ok && liveNativePtr != nullptr) {
-        idx = FindTrackedByNativePtr(liveNativePtr, nullptr);
-    }
-    if (idx < 0) {
-        for (size_t i = 0u; i < trackedHighWater_; ++i) {
-            if (tracked_[i].occupied && tracked_[i].managedObject == cameraObject) {
-                idx = static_cast<int32_t>(i);
-                break;
-            }
-        }
-    }
-    if (idx < 0) {
-        return Il2CppDepthStatus::NotTracked;
-    }
-
-    bool skipped = false;
-    return RestoreEntry(tracked_[idx], skipped);
+    (void)ValidateManagedObject(cameraObject, cameraClass_, nullptr, &liveNativePtr);
+    return tracked_.RestoreOne(cameraObject, liveNativePtr,
+        [this](Il2CppObject* target, const Changes::Entry& entry) { return RestoreEntry(target, entry); });
 }
 
 Il2CppDepthStatus Il2CppDepthTextureDiscovery::RestoreAll(Il2CppDepthRestoreSummary* outSummary) noexcept {
@@ -580,34 +373,8 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::RestoreAll(Il2CppDepthRestoreSumm
     if (!initialized_) return Il2CppDepthStatus::NotInitialized;
     if (!IsOwnerThread()) return Il2CppDepthStatus::WrongThread;
 
-    Il2CppDepthRestoreSummary summary{};
-    Il2CppDepthStatus firstError = Il2CppDepthStatus::Ok;
-
-    for (size_t i = 0u; i < trackedHighWater_; ++i) {
-        if (!tracked_[i].occupied) continue;
-        summary.attemptedCount++;
-        bool skipped = false;
-        const Il2CppDepthStatus st = RestoreEntry(tracked_[i], skipped);
-        if (st == Il2CppDepthStatus::Ok) {
-            if (skipped) {
-                summary.skippedDestroyedOrReplacedCount++;
-            } else {
-                summary.restoredCount++;
-            }
-        } else {
-            summary.faultCount++;
-            if (firstError == Il2CppDepthStatus::Ok) {
-                firstError = st;
-            }
-        }
-    }
-
-    while (trackedHighWater_ > 0u && !tracked_[trackedHighWater_ - 1u].occupied) {
-        --trackedHighWater_;
-    }
-
-    if (outSummary) *outSummary = summary;
-    return firstError;
+    return tracked_.RestoreAll(outSummary,
+        [this](Il2CppObject* target, const Changes::Entry& entry) { return RestoreEntry(target, entry); });
 }
 
 Il2CppDepthStatus Il2CppDepthTextureDiscovery::QuerySingleGlobalTexture(

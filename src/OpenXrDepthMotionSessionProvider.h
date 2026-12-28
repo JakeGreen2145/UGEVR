@@ -27,16 +27,11 @@ struct OpenXrDepthSessionBinding {
     uint32_t minSceneDrawCalls = 2;
 };
 
-struct OpenXrD3D11LayerAssemblyInput {
+struct OpenXrD3D11LayerAssemblyInput : ProjectionImages {
     XrSession activeSession = XR_NULL_HANDLE;
     XrTime predictedDisplayTime = 0;
     bool depthImageReleasedForFrame = false;
     bool motionImageReleasedForFrame = false;
-    XrRect2Di depthRect{};
-    XrRect2Di motionRect{};
-    ugevr::depth::DepthCaptureDescriptor depth[2]{};
-    ugevr::depth::MotionVectorCaptureDescriptor motion[2]{};
-    ugevr::depth::SpaceWarpPoseDelta appSpaceDelta{};
 };
 
 struct OpenXrDepthSessionProviderDiagnostics {
@@ -86,16 +81,16 @@ public:
         ID3D12CommandQueue* submitQueue,
         const OpenXrDepthSessionBinding& binding) noexcept;
 
-    [[nodiscard]] bool Active() const noexcept { return bound_ && coordinator_.Active(); }
+    [[nodiscard]] bool Active() const noexcept { return session_ && coordinator_.Active(); }
     [[nodiscard]] bool Draining() const noexcept { return coordinator_.Draining(); }
-    [[nodiscard]] bool DepthActive() const noexcept { return bound_ && coordinator_.DepthActive(); }
-    [[nodiscard]] bool SpaceWarpActive() const noexcept { return bound_ && coordinator_.SpaceWarpActive(); }
+    [[nodiscard]] bool DepthActive() const noexcept { return session_ && coordinator_.DepthActive(); }
+    [[nodiscard]] bool SpaceWarpActive() const noexcept { return session_ && coordinator_.SpaceWarpActive(); }
 
     [[nodiscard]] ugevr::d3d11::D3D11DepthMotionSubmitBridge* D3D11Bridge() noexcept {
-        return bound_ ? coordinator_.D3D11Bridge() : nullptr;
+        return session_ ? coordinator_.D3D11Bridge() : nullptr;
     }
     [[nodiscard]] ugevr::d3d12::D3D12DepthMotionSubmitBridge* D3D12Bridge() noexcept {
-        return bound_ ? coordinator_.D3D12Bridge() : nullptr;
+        return session_ ? coordinator_.D3D12Bridge() : nullptr;
     }
 
     // Assembles XR_KHR_composition_layer_depth (+ optional XR_FB_space_warp) onto
@@ -130,11 +125,18 @@ public:
 private:
     static bool SameComObject(IUnknown* a, IUnknown* b) noexcept;
 
+    template<class Device>
+    bool Bind(Device* device, ID3D12CommandQueue* queue, const OpenXrDepthSessionBinding& binding) noexcept;
+
+    template<class Emit>
+    bool Assemble(XrSession session, XrTime displayTime, bool backendReady,
+                  std::array<XrCompositionLayerProjectionView, 2>& views,
+                  OpenXrProjectionExtensions::AttachResult& result, Emit emit) noexcept;
+
     OpenXrDepthMotionCoordinator coordinator_{};
-    OpenXrProjectionExtensions d3d11ProjectionExtensions_{};
-    OpenXrDepthSessionBinding binding_{};
+    XrSession session_ = XR_NULL_HANDLE;
+    bool spaceWarpEnabled_ = false; // Remains bound during a retryable drain.
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> boundD3D12Queue_;
-    bool bound_ = false;
     uint64_t layerAssemblies_ = 0;
     uint64_t depthLayersEmitted_ = 0;
     uint64_t spaceWarpLayersEmitted_ = 0;

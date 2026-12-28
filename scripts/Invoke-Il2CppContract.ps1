@@ -3,7 +3,7 @@ param(
     [string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion,
     [Parameter(Mandatory)] [string]$Name,
     [ValidateSet('Bridge','Abi','Client','Session')] [string]$Mode = 'Bridge',
-    [string]$Mock, [string[]]$Sources, [switch]$PassMockPaths
+    [string]$Mock, [string[]]$Sources, [switch]$SkipManaged
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -47,17 +47,32 @@ try {
     $env:LIB = $tools.Lib
     $env:MSBUILDDISABLENODEREUSE = '1'
     if ($Mode -eq 'Bridge') {
-        Build-MockPair $Mock $Mock
+        if ($Name -eq 'IcallBridge') {
+            Build-ContractBinary 'UgevrIl2CppIcall.dll' "$repo\src\Il2CppIcallBridge.cpp" '/DUGEVR_IL2CPP_ICALL_EXPORTS'
+            Build-ContractBinary 'FakeGameAssembly.dll' "$repo\tests\native\FakeGameAssembly.cpp"
+        } else {
+            Build-MockPair $Mock $Mock
+        }
         $inputs = @($Sources | ForEach-Object { "$repo\src\Il2Cpp$_.cpp" })
         if ($Name -eq 'StereoRuntimeHost') { $inputs += "$repo\src\D3D11HiddenAreaDepth.cpp", 'd3d11.lib' }
         $inputs += "$repo\tests\native\Il2Cpp$($Name)Contract.cpp"
         Build-ContractBinary "Il2Cpp$($Name)Contract.exe" $inputs
         $mockPaths = @()
-        if ($PassMockPaths) {
+        if ($Mock) {
             $mockPaths = '2021','6000' | ForEach-Object { Join-Path $output.FullName "MockIl2Cpp$Mock$_.dll" }
+            if ($Mock -eq 'CameraStack') {
+                $mockPaths += Join-Path $output.FullName 'MockIl2CppCameraStackStripped.dll'
+            }
         }
         & ".\Il2Cpp$($Name)Contract.exe" @mockPaths
         if ($LASTEXITCODE) { throw "$Name contract failed." }
+        if ($Name -eq 'IcallBridge' -and !$SkipManaged) {
+            $oldNativeDir = $env:UGEVR_TEST_NATIVE_DIR
+            try {
+                $env:UGEVR_TEST_NATIVE_DIR = $output.FullName
+                Invoke-ManagedContract 'Il2CppIcall' @()
+            } finally { $env:UGEVR_TEST_NATIVE_DIR = $oldNativeDir }
+        }
         return
     }
 
@@ -86,22 +101,15 @@ try {
         $definition.Exports | ForEach-Object { "IL2CPP_ENTRY($($_.Split('_')[-1]), $_)" } |
             Set-Content -Encoding Ascii -LiteralPath 'Il2CppExports.inc'
         $testInclude = "/I$($output.FullName)"
-        $dynamicArgs = @()
-        $staticArgs = @()
-        $staticFlags = @($testInclude, '/DUGEVR_STATIC_ZERO_ALLOC_PROBE')
-        if ($Name -in 'AudioListener','DepthTexture','TimeAndPhysics') {
-            $dynamicArgs = $runtimes + $direct + $injected
-            $staticArgs = $direct + $injected
-            $staticFlags += $definition.Defines
-        }
+        $dynamicArgs = $runtimes + $direct + $injected
+        $staticArgs = $direct + $injected
+        $staticFlags = @($testInclude, '/DUGEVR_STATIC_ZERO_ALLOC_PROBE') + $definition.Defines
         Build-ContractBinary "Il2Cpp$($Name)AbiContract.exe" $test $testInclude
         & ".\Il2Cpp$($Name)AbiContract.exe" @dynamicArgs
         if ($LASTEXITCODE) { throw "$Name dynamic contract failed." }
-        if ($Name -ne 'StereoRuntime') {
-            Build-ContractBinary "Il2Cpp$($Name)AbiZeroAlloc.exe" ($inputs + $test) $staticFlags
-            & ".\Il2Cpp$($Name)AbiZeroAlloc.exe" @staticArgs
-            if ($LASTEXITCODE) { throw "$Name zero allocation probe failed." }
-        }
+        Build-ContractBinary "Il2Cpp$($Name)AbiZeroAlloc.exe" ($inputs + $test) $staticFlags
+        & ".\Il2Cpp$($Name)AbiZeroAlloc.exe" @staticArgs
+        if ($LASTEXITCODE) { throw "$Name zero allocation probe failed." }
     }
 } finally {
     $env:INCLUDE = $oldInclude

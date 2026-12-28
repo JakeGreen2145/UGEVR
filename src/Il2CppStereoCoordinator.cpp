@@ -7,35 +7,6 @@
 namespace ugevr::il2cpp {
 namespace {
 
-Il2CppRuntimeStatus SafeValidateAndReadCachedPtr(
-    const ugevr::il2cpp::Il2CppRuntimeExports& exports,
-    Il2CppObject* obj,
-    Il2CppClass* requiredClass,
-    size_t cachedPtrOffset,
-    void** outNativePtr) noexcept {
-    *outNativePtr = nullptr;
-    if (!obj || !requiredClass || !exports.object_get_class) {
-        return Il2CppRuntimeStatus::NotUnityObject;
-    }
-    __try {
-        Il2CppClass* cls = exports.object_get_class(obj);
-        if (!IsSubclass(exports, cls, requiredClass)) {
-            return Il2CppRuntimeStatus::NotUnityObject;
-        }
-        void* nativePtr = nullptr;
-        const auto* addr = reinterpret_cast<const uint8_t*>(obj) + cachedPtrOffset;
-        std::memcpy(&nativePtr, addr, sizeof(void*));
-        if (!nativePtr) {
-            return Il2CppRuntimeStatus::DestroyedObject;
-        }
-        *outNativePtr = nativePtr;
-        return Il2CppRuntimeStatus::Ok;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outNativePtr = nullptr;
-        return Il2CppRuntimeStatus::ReadFault;
-    }
-}
-
 bool HasSymbol(const Il2CppBridgeDiagnostics& diag, Il2CppSymbolId id) noexcept {
     return diag.sources[static_cast<size_t>(id)] != Il2CppSourceMissing;
 }
@@ -141,9 +112,9 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::Initialize(
     api_ = &runtimeApi;
     bridge_ = &icallBridge;
 
-    (void)api_->FindClass("UnityEngine", "Camera", &cameraClass_, "UnityEngine.CoreModule", false);
-    (void)api_->FindClass("UnityEngine", "RenderTexture", &renderTextureClass_, "UnityEngine.CoreModule", false);
-    (void)api_->FindClass("UnityEngine", "Transform", &transformClass_, "UnityEngine.CoreModule", false);
+    cameraClass_ = api_->FindUnityClass("Camera");
+    renderTextureClass_ = api_->FindUnityClass("RenderTexture");
+    transformClass_ = api_->FindUnityClass("Transform");
     cachedPtrOffsetResolved_ =
         (api_->ResolveUnityObjectCachedPtrOffset(&cachedPtrOffset_) == Il2CppRuntimeStatus::Ok);
 
@@ -219,20 +190,7 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::ValidateManagedObject(
         runtime = Il2CppRuntimeStatus::NotInitialized;
         return Il2CppStereoCoordinatorStatus::NotInitialized;
     }
-    if (!requiredClass) {
-        runtime = Il2CppRuntimeStatus::NotUnityObject;
-    } else if (cachedPtrOffsetResolved_) {
-        runtime = SafeValidateAndReadCachedPtr(api_->Exports(), obj, requiredClass, cachedPtrOffset_, &native);
-    } else {
-        runtime = api_->TryReadCachedNativePtr(obj, &native);
-        if (runtime == Il2CppRuntimeStatus::Ok) {
-            const auto sub = SafeCheckSubclass(api_->Exports(), obj, requiredClass);
-            if (sub != SubclassCheckResult::Match)
-                runtime = sub == SubclassCheckResult::ReadFault ? Il2CppRuntimeStatus::ReadFault
-                                                               : Il2CppRuntimeStatus::NotUnityObject;
-        }
-    }
-    if (runtime != Il2CppRuntimeStatus::Ok) native = nullptr;
+    runtime = api_->TryReadTypedNativePtr(obj, requiredClass, &native);
     return ObjectStatus(runtime);
 }
 
@@ -535,19 +493,23 @@ struct Il2CppStereoCoordinator::CameraPass {
         return Status::Ok;
     }
 
-    Status Draw(const Il2CppStereoEyeTarget& eye, void* nativeTarget, uint32_t index,
-                Il2CppStereoEyeReport& result) noexcept {
-        result.bridgeStatus = Il2CppOk;
-        // A Unity callback in the first eye can replace either wrapper's backing object.
-        auto valid = owner.ValidateLiveNativePtr(camera, report.cameraNativePtr, report.runtimeStatus);
-        if (valid == Status::DestroyedObject) report.cameraDestroyedMidFrame = true;
-        if (valid == Status::Ok)
-            valid = owner.ValidateLiveNativePtr(eye.renderTexture, nativeTarget, report.runtimeStatus);
-        if (valid != Status::Ok) {
-            if (valid == Status::DestroyedObject) result.bridgeStatus = Il2CppDestroyedObject;
-            return valid;
+    Status Ready(void* left, void* right) noexcept {
+        auto status = owner.ValidateLiveNativePtr(camera, report.cameraNativePtr, report.runtimeStatus);
+        if (status == Status::DestroyedObject) report.cameraDestroyedMidFrame = true;
+        if (status != Status::Ok) return status;
+        if (request.targets) {
+            if (request.targets->Current()) return Status::Ok;
+            report.runtimeStatus = Il2CppRuntimeStatus::DestroyedObject;
+            return Status::DestroyedObject;
         }
+        status = owner.ValidateLiveNativePtr(request.leftEye.renderTexture, left, report.runtimeStatus);
+        if (status == Status::Ok)
+            status = owner.ValidateLiveNativePtr(request.rightEye.renderTexture, right, report.runtimeStatus);
+        return status;
+    }
 
+    Status Draw(const Il2CppStereoEyeTarget& eye, uint32_t index, Il2CppStereoEyeReport& result) noexcept {
+        result.bridgeStatus = Il2CppOk;
         // Ensure RenderTexture backing GPU resource is created when requested.
         if (eye.ensureRenderTextureCreated) {
             if (!HasSymbol(bridgeDiag, Il2CppSymRenderTextureIsCreated) ||
@@ -652,11 +614,20 @@ struct Il2CppStereoCoordinator::CameraPass {
 
     Status Run(void* left, void* right) noexcept {
         auto status = Capture();
-        if (status == Status::Ok) status = Draw(request.leftEye, left, 0, report.leftEye);
-        if (status == Status::Ok) status = Draw(request.rightEye, right, 1, report.rightEye);
+        if (status == Status::Ok) status = Ready(left, right);
+        if (status == Status::Ok) status = Draw(request.leftEye, 0, report.leftEye);
+        if (status == Status::Ok) status = Ready(left, right);
+        if (status == Status::Ok) status = Draw(request.rightEye, 1, report.rightEye);
         const auto rollback = Restore();
         report.restoredCleanly = rollback == Status::Ok;
-        if (status == Status::Ok) return rollback;
+        // Restoration can itself run Unity code. Check before publishing the pair.
+        if (status == Status::Ok && rollback != Status::Ok) return rollback;
+        if (status == Status::Ok) status = Ready(left, right);
+        if (status == Status::Ok) return status;
+        if (status == Status::DestroyedObject) {
+            report.bridgeStatus = Il2CppDestroyedObject;
+            return status;
+        }
         const auto failure = report.leftEye.bridgeStatus != Il2CppOk
             ? report.leftEye.bridgeStatus : report.rightEye.bridgeStatus;
         if (failure != Il2CppNotBound) report.bridgeStatus = failure;

@@ -16,35 +16,10 @@ namespace Ugevr.Il2Cpp
         }
     }
 
-    // Zero-allocation managed P/Invoke client for UgevrIl2CppCanvasInput.dll.
-    // Binds all 14 UgevrIl2CppCI_* exports via readonly delegate* unmanaged[Cdecl] pointers
-    // with strict ABI-version & struct-size checks, retryable quiescing Shutdown(), and
-    // reentrant/concurrent Dispose() safety that never clears export pointers or frees the
-    // native DLL while admitted calls are active or canvas restores remain pending.
-    public sealed unsafe class Il2CppCanvasInputClient : IDisposable
+    public sealed unsafe partial class Il2CppCanvasInputClient : IDisposable
     {
-        public const uint ExpectedAbiVersion = 1u;
-
-        readonly NativeClientLifetime<UgevrIl2CppCIStatus> lifetime;
-
-        readonly Il2CppCanvasInputApi api;
-
-        // Deterministic concurrency test seam invoked after ReadDiagnostics() admission
-        // and before invoking the native export. Always null in production.
-        internal Action OnDiagnosticsAdmittedForTest;
-
-        public uint LoadedAbiVersion => ExpectedAbiVersion;
         public bool IsDisposePending => lifetime.IsDisposePending;
         public bool IsDisposed => lifetime.IsDisposed;
-        public bool RetainedNativeLibraryOnDispose => lifetime.RetainedOnDispose;
-
-        public Il2CppCanvasInputClient(string dllPath)
-        {
-            lifetime = NativeClientLifetime<UgevrIl2CppCIStatus>.Load(
-                dllPath, "UgevrIl2CppCanvasInput.dll", ExpectedAbiVersion,
-                static handle => new Il2CppCanvasInputApi(handle), out api,
-                UgevrIl2CppCIStatus.NotInitialized, UgevrIl2CppCIStatus.ShuttingDown, UgevrIl2CppCIStatus.Busy);
-        }
 
         public UgevrIl2CppCIStatus Initialize(
             IntPtr gameAssemblyModule,
@@ -52,33 +27,16 @@ namespace Ugevr.Il2Cpp
             IntPtr marshalUser = default)
         {
             if (gameAssemblyModule == IntPtr.Zero) return UgevrIl2CppCIStatus.InvalidArgument;
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
             UgevrIl2CppCIInitParamsNative p = default;
             p.StructSize = (uint)sizeof(UgevrIl2CppCIInitParamsNative);
             p.AbiVersion = ExpectedAbiVersion;
             p.GameAssemblyModule = gameAssemblyModule;
             p.MarshalObject = marshalObject;
             p.MarshalUser = marshalUser;
-            return (UgevrIl2CppCIStatus)api.Initialize(&p);
+            return InitializeRaw(ref p);
         }
 
-        public UgevrIl2CppCIStatus InitializeRaw(ref UgevrIl2CppCIInitParamsNative rawParams)
-        {
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
-            fixed (UgevrIl2CppCIInitParamsNative* p = &rawParams)
-            {
-                return (UgevrIl2CppCIStatus)api.Initialize(p);
-            }
-        }
-
-        public UgevrIl2CppCIStatus Shutdown() =>
-            lifetime.Shutdown(api, static (UgevrIl2CppCIDiagnosticsNative diag) =>
-                diag.Initialized == 0 && diag.AdaptedCanvasCount == 0);
-
-        public UgevrIl2CppCIStatus ReadDiagnostics(out UgevrIl2CppCIDiagnosticsNative diagnostics) =>
-            lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
+        public UgevrIl2CppCIStatus Shutdown() => lifetime.Shutdown(api);
 
         public UgevrIl2CppCIStatus InspectCanvas(IntPtr canvasObject, out UgevrIl2CppCICanvasInfoNative info)
         {

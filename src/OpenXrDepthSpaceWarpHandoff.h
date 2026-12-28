@@ -1,6 +1,6 @@
 #pragma once
 
-#include "NativeDepthMotionContract.h"
+#include "OpenXRProjection.h"
 #include <array>
 #include <cstdint>
 #include <d3d11.h>
@@ -83,39 +83,6 @@ private:
     DXGI_FORMAT prevScratchFmt_ = DXGI_FORMAT_UNKNOWN;
     UINT prevScratchW_ = 0;
     UINT prevScratchH_ = 0;
-};
-
-// Zero-allocation owner of per-frame OpenXR projection view extension structs
-// (XR_KHR_composition_layer_depth and XR_FB_space_warp) for both stereo eyes.
-// Must remain alive through xrEndFrame().
-class OpenXrProjectionExtensions final {
-public:
-    struct AttachInput {
-        XrSwapchain depthSwapchain = XR_NULL_HANDLE;
-        XrSwapchain motionSwapchain = XR_NULL_HANDLE;
-        XrRect2Di depthRect{};
-        XrRect2Di motionRect{};
-        bool enableDepthLayer = false;
-        bool enableSpaceWarp = false;
-        ugevr::depth::DepthCaptureDescriptor depth[2]{};
-        ugevr::depth::MotionVectorCaptureDescriptor motion[2]{};
-        ugevr::depth::SpaceWarpPoseDelta appSpaceDelta{};
-    };
-
-    struct AttachResult {
-        bool depthAttached = false;
-        bool spaceWarpAttached = false;
-    };
-
-    // Builds and chains depth and/or SpaceWarp structs onto `views[0..1].next`.
-    // Preserves any existing `views[eye].next` tail pointer safely.
-    [[nodiscard]] AttachResult AttachToViews(
-        std::array<XrCompositionLayerProjectionView, 2>& views,
-        const AttachInput& input) noexcept;
-
-private:
-    std::array<XrCompositionLayerDepthInfoKHR, 2> depthInfos_{};
-    std::array<XrCompositionLayerSpaceWarpInfoFB, 2> spaceWarpInfos_{};
 };
 
 } // namespace ugevr::openxr

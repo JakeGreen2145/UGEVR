@@ -4,7 +4,7 @@ $v5Exe = Join-Path ([IO.Path]::GetTempPath()) ("OpenXRBuiltInEyesV5-" + [guid]::
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
     $baseSources = @(
-        'src\DynamicEyeTargets.cs', 'src\EyeTargetSize.cs',
+        'src\DynamicEyeTargets.cs', 'src\EyeTargetSize.cs', 'src\RenderTargetScope.cs',
         'src\OpenXRStartup.cs', 'src\UnityValue.cs', 'src\StereoFrameExecutor.cs', 'src\OpenXRPredictedCamera.cs', 'src\OpenXRBuiltInEyes.cs', 'src\OpenXRD3D11Scheduler.cs', 'src\OpenXRD3D11Handoff.cs', 'src\OpenXRStereo.cs',
         'src\CameraOffset.cs', 'src\TrackingMath.cs', 'src\EyeProjection.cs', 'src\EngineCallbacks.cs', 'src\CameraLifetime.cs', 'src\RenderActivity.cs',
         'tests\OpenXRBuiltInSurface.cs', 'tests\OpenXRBuiltInEyesContract.cs'

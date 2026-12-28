@@ -50,9 +50,7 @@ namespace Ugevr
                 var projection=camera.projectionMatrix;
                 float plane=canvas.planeDistance;
                 int display=camera.targetDisplay;
-                var active=RenderTexture.active;
-                bool write=GL.sRGBWrite,invert=GL.invertCulling;
-                try
+                using (new RenderTargetScope(pushMatrix: false))
                 {
                     camera.Render();
                     Validate(afterTree);
@@ -60,12 +58,6 @@ namespace Ugevr
                         !UnityValue.Same(camera.worldToCameraMatrix, view) || !UnityValue.Same(camera.projectionMatrix, projection) ||
                         canvas.planeDistance!=plane || camera.targetDisplay!=display)
                         throw new InvalidOperationException("HUD camera context or hierarchy changed during capture.");
-                }
-                finally
-                {
-                    RenderTexture.active=active;
-                    GL.sRGBWrite=write;
-                    GL.invertCulling=invert;
                 }
             }
             finally

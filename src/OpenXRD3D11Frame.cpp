@@ -212,17 +212,9 @@ void D3D11Frame::ChainExtensions(const Frame& frame, detail::Projection& project
         previous = frame;
     }
     current[0] = current[1] = nullptr;
-    for (uint32_t i = 0; i < 2; ++i) {
-        if (converted) {
-            XrRect2Di rect{{0, 0}, owner.warpExtent};
-            projection.warp[i] = {XR_TYPE_COMPOSITION_LAYER_SPACE_WARP_INFO_FB, nullptr, 0,
-                {owner.motion, rect, i}, delta, {owner.warpDepth, rect, i}, 0, 1, warpNear, warpFar};
-        }
-        if (!owner.depth) continue;
-        projection.depth[i] = {XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR, nullptr,
-            {owner.depth, {{0, 0}, extent}, i}, 0, 1, nearZ, farZ};
-    }
-    projection.Attach(owner.depth != nullptr, converted);
+    projection.extensions.AttachCopied(
+        projection.pair, owner.depth, nearZ, farZ,
+        converted, owner.motion, owner.warpDepth, owner.warpExtent, delta, warpNear, warpFar);
 }
 
 }

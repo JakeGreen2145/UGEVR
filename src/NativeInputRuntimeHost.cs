@@ -88,7 +88,7 @@ namespace Ugevr
 
         private NativeInputRoutingProfile activeProfile;
         private NativeInputControllerPair pairBuffer;
-        private NativeInputSixDofFlags lastSixDofFlags;
+        private NativeInputSixDofFlags frameOwnership, lastSixDofFlags;
         private NativeInputSixDofSnapshot lastSixDofSnapshot;
         private NativeInputSixDofSnapshot lastCalibratedSixDofSnapshot;
         private NativeInputComfortOutput lastComfortOutput;
@@ -96,13 +96,11 @@ namespace Ugevr
         private bool hasLastSixDofSnapshot;
         private bool hasLastCalibratedSixDofSnapshot;
         private bool sixDofInitialized;
-        private bool started;
-        private bool active;
-        private bool faulted;
+        private enum State { New, Active, Stopped, Faulted }
+        private State state;
         private bool hapticsQuiesced;
         private bool sixDofQuiesced;
         private bool weaponMountQuiesced;
-        private bool shutdownLogged;
         private bool sentNeutralAfterPause;
         private bool comfortAwaitingCenter;
         private ulong tickCount;
@@ -206,8 +204,8 @@ namespace Ugevr
 
         public NativeInputRoutingProfile Profile { get { return activeProfile; } }
         public bool Enabled { get { return config.Enabled; } }
-        public bool Active { get { return active && !faulted; } }
-        public bool Faulted { get { return faulted; } }
+        public bool Active => state == State.Active;
+        public bool Faulted => state == State.Faulted;
         public ulong TickCount { get { return tickCount; } }
         public NativeInputHapticsRouter HapticsRouter { get { return hapticsRouter; } }
         public bool HapticsEnabled { get { return hapticsRouter != null && hapticsRouter.Enabled && !hapticsQuiesced; } }
@@ -230,10 +228,9 @@ namespace Ugevr
         }
         public NativeInputSeatedStandingHeightCalibrator HeightCalibrator { get { return heightCalibrator; } }
         public bool HeightCalibrationEnabled { get { return heightCalibrator != null && heightCalibrator.Enabled; } }
-        public NativeInputSixDofSnapshot LastCalibratedSixDofSnapshot
-        {
-            get { return hasLastCalibratedSixDofSnapshot ? lastCalibratedSixDofSnapshot : lastSixDofSnapshot; }
-        }
+        private ref NativeInputSixDofSnapshot EffectivePoses =>
+            ref (hasLastCalibratedSixDofSnapshot ? ref lastCalibratedSixDofSnapshot : ref lastSixDofSnapshot);
+        public NativeInputSixDofSnapshot LastCalibratedSixDofSnapshot => EffectivePoses;
         public NativeInputRigCalibrationOffset HeightCalibrationOffset
         {
             get
@@ -275,8 +272,13 @@ namespace Ugevr
             return available;
         }
 
-        internal bool HasPoseSource(string feature, string route, Action<string> warn)
-            => Require(SixDofEnabled, feature, route, "missing_sixdof_provider prerequisite=UGEVR_NATIVE_INPUT_SIXDOF=1", warn);
+        internal static bool CanAttach(NativeInputRuntimeHost host, string feature, string route, Action<string> warn,
+            bool needsPoses = true)
+        {
+            if (!Require(host?.Active == true, feature, route, "host_inactive", warn)) return false;
+            return !needsPoses || Require(host.SixDofEnabled, feature, route,
+                "missing_sixdof_provider prerequisite=UGEVR_NATIVE_INPUT_SIXDOF=1", warn);
+        }
 
         // An active session can acquire each optional controller only once.
         private bool TryAttach<T>(ref T slot, T candidate, bool enabled) where T : class
@@ -404,12 +406,12 @@ namespace Ugevr
 
         public bool Start()
         {
-            if (started || faulted) return Active;
-            started = true;
+            if (state != State.New) return Active;
+            state = State.Stopped;
             if (!config.Enabled) return false;
             if (bridge == null || !bridge.Available)
             {
-                faulted = true;
+                state = State.Faulted;
                 EmitWarning("NATIVE_INPUT_DISABLED reason=bridge_unavailable profile=" + config.Profile +
                     " status=" + (bridge != null ? bridge.LastStatus : -5));
                 return false;
@@ -417,7 +419,7 @@ namespace Ugevr
 
             if (!bridge.SetRoutingProfile(config.Profile))
             {
-                faulted = true;
+                state = State.Faulted;
                 int status = bridge.LastStatus;
                 bridge.Reset();
                 EmitWarning("NATIVE_INPUT_DISABLED reason=set_profile_failed profile=" + config.Profile +
@@ -425,40 +427,37 @@ namespace Ugevr
                 return false;
             }
 
-            active = true;
+            state = State.Active;
             sentNeutralAfterPause = true;
             sixDofInitialized = false;
             EmitInfo("NATIVE_INPUT_ENABLED profile=" + config.Profile + " available=True");
             return true;
         }
 
-        // Synchronized profile + 6DOF ownership switch on the live bridge.
+        // A profile switch between ticks must preserve the caller's menu/hand
+        // ownership as well as the current controller preset.
+        private NativeInputSixDofFlags EffectiveOwnership =>
+            frameOwnership | (hapticsRouter?.EffectiveSixDofFlags ?? NativeInputSixDofFlags.None);
+
         public bool ApplyProfileSwitch(NativeInputRoutingProfile profile)
         {
-            if (!Active || bridge == null || !bridge.Available) return false;
-            Motion?.Suspend();
-            if (profile == NativeInputRoutingProfile.Disabled)
+            if (!Active) return false;
+            bool disable = profile == NativeInputRoutingProfile.Disabled;
+            if (!disable) Motion?.Suspend();
+            var ownership = disable ? NativeInputSixDofFlags.None : EffectiveOwnership;
+            if (!bridge.TrySetProfile(profile, ownership))
             {
-                active = false;
-                activeProfile = NativeInputRoutingProfile.Disabled;
-                ResetControllerState(false);
-                TryRestoreWeaponMountSafely(true);
+                HandleNativeFault("profile_switch_failed");
+                return false;
             }
-
-            if (hapticsRouter != null)
-            {
-                bool ok = hapticsRouter.ApplyProfileSwitch(bridge, profile);
-                if (ok)
-                {
-                    activeProfile = profile;
-                    lastSixDofFlags = hapticsRouter.EffectiveSixDofFlags;
-                    sixDofInitialized = true;
-                }
-                return ok;
-            }
-
-            if (!bridge.SetRoutingProfile(profile)) return false;
             activeProfile = profile;
+            lastSixDofFlags = ownership;
+            sixDofInitialized = true;
+            if (disable)
+            {
+                hapticsRouter?.ClearOwnership();
+                Shutdown("profile_disabled");
+            }
             return true;
         }
 
@@ -531,9 +530,8 @@ namespace Ugevr
             if (!Active) return false;
 
             float dt = SanitizeDeltaSeconds(deltaSeconds);
-            NativeInputSixDofFlags effectiveSixDof = hapticsRouter != null
-                ? (sixDofFlags | hapticsRouter.EffectiveSixDofFlags)
-                : sixDofFlags;
+            frameOwnership = sixDofFlags;
+            var effectiveSixDof = EffectiveOwnership;
 
             if (!sixDofInitialized || effectiveSixDof != lastSixDofFlags)
             {
@@ -546,11 +544,13 @@ namespace Ugevr
                 sixDofInitialized = true;
             }
 
+            // A controller source may stage poses using the same role check
+            // and timestamp. Consume them only after the controller poll.
+            bool sampled = SampleControllers(vrActiveAndFocused);
+            if (!Active) return false;
             SamplePoses(vrActiveAndFocused);
             if (!Active) return false;
             bool gameplay = vrActiveAndFocused && (effectiveSixDof & NativeInputSixDofFlags.UiPointerActive) == 0;
-            bool sampled = SampleControllers(vrActiveAndFocused);
-            if (!Active) return false;
             var routed = pairBuffer;
             if (Motion != null)
             {
@@ -594,14 +594,7 @@ namespace Ugevr
                 {
                     try
                     {
-                        if (hasLastCalibratedSixDofSnapshot)
-                        {
-                            weaponMountController.Apply(weaponMountTarget, ref lastCalibratedSixDofSnapshot);
-                        }
-                        else
-                        {
-                            weaponMountController.Apply(weaponMountTarget, ref lastSixDofSnapshot);
-                        }
+                        weaponMountController.Apply(weaponMountTarget, ref EffectivePoses);
                     }
                     catch (Exception ex)
                     {
@@ -612,7 +605,7 @@ namespace Ugevr
                 }
             }
 
-            if (active && !faulted && comfortController != null && comfortController.Enabled)
+            if (Active && ComfortEnabled)
             {
                 // Keep the pointer live, but never interpret its menu input as a
                 // comfort turn. A missing hand cannot count as a centered stick.
@@ -645,7 +638,7 @@ namespace Ugevr
                 }
             }
 
-            if (active && !faulted && pointerRayRouter != null && pointerRayRouter.Enabled)
+            if (Active && PointerRayEnabled)
             {
                 float triggerValue = pointerRayRouter.Config.Hand == NativeInputMountHand.Left
                     ? pairBuffer.Left.Trigger : pairBuffer.Right.Trigger;
@@ -655,14 +648,7 @@ namespace Ugevr
                     var emptySnap = default(NativeInputSixDofSnapshot);
                     lastPointerRayState = pointerRayRouter.Step(ref emptySnap, triggerValue, dt, vrActiveAndFocused);
                 }
-                else if (hasLastCalibratedSixDofSnapshot)
-                {
-                    lastPointerRayState = pointerRayRouter.Step(ref lastCalibratedSixDofSnapshot, triggerValue, dt, true);
-                }
-                else
-                {
-                    lastPointerRayState = pointerRayRouter.Step(ref lastSixDofSnapshot, triggerValue, dt, true);
-                }
+                else lastPointerRayState = pointerRayRouter.Step(ref EffectivePoses, triggerValue, dt, true);
             }
 
             tickCount++;
@@ -707,20 +693,24 @@ namespace Ugevr
             return restored;
         }
 
-        // Retryable shutdown returning true only when native bridge reset, haptics stop,
-        // and any mutated weapon-mount baseline restoration have all succeeded (or target destroyed).
         public bool TryShutdown(string reason)
         {
-            bool hapticsOk = true;
-            try
-            {
-                Shutdown(reason);
-            }
-            catch (Exception)
-            {
-                hapticsOk = false;
-            }
-            return hapticsOk && !WeaponMountRestorePending;
+            try { Shutdown(reason); }
+            catch (Exception) { return false; }
+            return !WeaponMountRestorePending;
+        }
+
+        internal static bool TryRelease(ref NativeInputRuntimeHost host,
+            ref NativeInputPointerRayState terminal, string reason, Action<string> warn)
+        {
+            if (host == null) return true;
+            bool done = host.TryShutdown(reason);
+            if (host.PointerRayEnabled && (host.lastPointerRayState.JustReleased || !terminal.JustReleased))
+                terminal = host.lastPointerRayState;
+            if (done) host = null;
+            else warn?.Invoke("NATIVE_INPUT_HAPTICS_STOP_RETRY_PENDING reason=" + (reason ?? "unspecified") +
+                " weaponMountRestorePending=" + host.WeaponMountRestorePending);
+            return done;
         }
 
         private void ApplyHeightCalibrationToSnapshot()
@@ -746,13 +736,13 @@ namespace Ugevr
             return false;
         }
 
-        private void ResetControllerState(bool resetHeight)
+        private void ResetControllerState()
         {
             ClearPoses();
             pairBuffer = default;
             sentNeutralAfterPause = true;
             lastComfortOutput = default;
-            if (resetHeight) heightCalibrator?.Reset();
+            heightCalibrator?.Reset();
             comfortController?.Reset();
             ResetPointerRayPreservingTerminalRelease();
         }
@@ -772,47 +762,31 @@ namespace Ugevr
             lastPointerRayState = resetState;
         }
 
-        public void Shutdown(string reason)
-        {
-            Motion?.Suspend();
-            bool hadActiveSession = active;
-            active = false;
-            if (!shutdownLogged || hadActiveSession)
-            {
-                ResetControllerState(true);
-                if (config.Enabled) ShutdownBridge(reason, hadActiveSession);
-            }
+        public void Shutdown(string reason) => Shutdown(reason, State.Stopped);
 
-            // Retry both on subsequent shutdown calls, after native routing is disabled.
+        private void Shutdown(string reason, State terminal)
+        {
+            // Only the current owner may reset the shared coordinator. A late
+            // retry can run after a replacement has already claimed it.
+            if (Active)
+            {
+                state = terminal;
+                Motion?.Suspend();
+                ResetControllerState();
+                int status = bridge.LastStatus;
+                NativeInputDiagnostics diagnostics;
+                try { bridge.TryReadDiagnostics(out diagnostics); }
+                finally { bridge.Reset(); }
+                if (!Faulted || status == 0) status = bridge.LastStatus;
+                EmitInfo("NATIVE_INPUT_SHUTDOWN reason=" + (reason ?? "unspecified") +
+                    " profile=" + activeProfile + " ticks=" + tickCount +
+                    " pendingRaw=" + diagnostics.PendingRawInputEvents + " lastStatus=" + status);
+            }
+            else if (state == State.New) state = State.Stopped;
+
+            // Retry only device cleanup after native routing is disabled.
             TryRestoreWeaponMountSafely(true);
             hapticsRouter?.Stop();
-        }
-
-        private void ShutdownBridge(string reason, bool hadActiveSession)
-        {
-            ulong pendingRaw = 0UL;
-            int lastStatus = bridge != null ? bridge.LastStatus : -5;
-            if (bridge != null)
-            {
-                if (bridge.Available)
-                {
-                    NativeInputDiagnostics diag;
-                    if (bridge.TryReadDiagnostics(out diag))
-                        pendingRaw = diag.PendingRawInputEvents;
-                }
-                bridge.Reset();
-                if (!faulted || lastStatus == 0) lastStatus = bridge.LastStatus;
-            }
-
-            if ((hadActiveSession || faulted) && !shutdownLogged)
-            {
-                shutdownLogged = true;
-                EmitInfo("NATIVE_INPUT_SHUTDOWN reason=" + (reason ?? "unspecified") +
-                    " profile=" + activeProfile +
-                    " ticks=" + tickCount +
-                    " pendingRaw=" + pendingRaw +
-                    " lastStatus=" + lastStatus);
-            }
         }
 
         public void Dispose()
@@ -828,11 +802,7 @@ namespace Ugevr
             }
         }
 
-        private void HandleNativeFault(string reason)
-        {
-            faulted = true;
-            Shutdown(reason);
-        }
+        private void HandleNativeFault(string reason) => Shutdown(reason, State.Faulted);
 
         private static float SanitizeDeltaSeconds(float dt)
         {

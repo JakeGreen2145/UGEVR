@@ -171,9 +171,6 @@ namespace Ugevr
             public bool Supported;
         }
 
-        static readonly Func<object> DefaultPipelineAssetProvider =
-            UnityPipelineAccess.GetPipeline ?? (() => null);
-
         readonly Func<object> getActivePipelineAsset;
         readonly SrpBindingCache<AssetTypeBinding> typeCache =
             new SrpBindingCache<AssetTypeBinding>(TypeCacheCapacity, BuildBinding);
@@ -182,14 +179,14 @@ namespace Ugevr
 
         public SrpRenderScaleSink(Func<object> getActivePipelineAsset = null)
         {
-            this.getActivePipelineAsset = getActivePipelineAsset ?? DefaultPipelineAssetProvider;
+            this.getActivePipelineAsset = getActivePipelineAsset ?? UnityPipelineAccess.GetPipeline;
         }
 
         public bool IsAvailable
         {
             get
             {
-                object asset = ReadActiveAsset();
+                object asset = UnityPipelineAccess.Read(getActivePipelineAsset);
                 if (SrpGuardBindings.IsNullOrDestroyed(asset))
                     return false;
                 return typeCache.Get(asset.GetType()).Supported;
@@ -203,14 +200,14 @@ namespace Ugevr
                 if (!hasTrackedTarget)
                     return false;
                 object tracked = trackedAssetRef.Target;
-                object current = ReadActiveAsset();
+                object current = UnityPipelineAccess.Read(getActivePipelineAsset);
                 return !object.ReferenceEquals(tracked, current);
             }
         }
 
         public bool TryReadScale(out float scale)
         {
-            object asset = ReadActiveAsset();
+            object asset = UnityPipelineAccess.Read(getActivePipelineAsset);
             if (SrpGuardBindings.IsNullOrDestroyed(asset))
             {
                 scale = 0f;
@@ -225,7 +222,7 @@ namespace Ugevr
             }
 
             float value = binding.Getter(asset);
-            if (!SrpStereoDynamicResolutionConfig.IsFinite(value) || value <= 0f)
+            if (!SrpRenderScale.Valid(value))
             {
                 scale = 0f;
                 return false;
@@ -239,10 +236,10 @@ namespace Ugevr
 
         public bool TryWriteScale(float scale)
         {
-            if (!SrpStereoDynamicResolutionConfig.IsFinite(scale) || scale <= 0f)
+            if (!SrpRenderScale.Valid(scale))
                 return false;
 
-            object asset = ReadActiveAsset();
+            object asset = UnityPipelineAccess.Read(getActivePipelineAsset);
             if (SrpGuardBindings.IsNullOrDestroyed(asset))
                 return false;
 
@@ -270,7 +267,7 @@ namespace Ugevr
         {
             relinquished = false;
             observedScaleAfterFailedWrite = float.NaN;
-            if (!SrpStereoDynamicResolutionConfig.IsFinite(baselineScale) || baselineScale <= 0f)
+            if (!SrpRenderScale.Valid(baselineScale))
                 return false;
 
             if (!hasTrackedTarget)
@@ -289,8 +286,8 @@ namespace Ugevr
             if (!binding.Supported || binding.Setter == null || binding.Getter == null)
                 return false;
 
-            bool checkApplied = SrpStereoDynamicResolutionConfig.IsFinite(expectedAppliedScale) && expectedAppliedScale > 0f;
-            bool checkPending = SrpStereoDynamicResolutionConfig.IsFinite(expectedPendingScale) && expectedPendingScale > 0f;
+            bool checkApplied = SrpRenderScale.Valid(expectedAppliedScale);
+            bool checkPending = SrpRenderScale.Valid(expectedPendingScale);
             if (checkApplied || checkPending)
             {
                 float live = binding.Getter(tracked);
@@ -330,18 +327,6 @@ namespace Ugevr
             hasTrackedTarget = false;
         }
 
-        object ReadActiveAsset()
-        {
-            try
-            {
-                return getActivePipelineAsset();
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
         static AssetTypeBinding BuildBinding(Type assetType)
         {
             var binding = new AssetTypeBinding
@@ -377,12 +362,7 @@ namespace Ugevr
 
         static Func<object, float> BuildPropertyGetter(Type ownerType, MethodInfo getMethod)
         {
-            var dm = new DynamicMethod(
-                "Ugevr_GetRenderScale_" + ownerType.Name,
-                typeof(float),
-                new[] { typeof(object) },
-                typeof(SrpRenderScaleSink).Module,
-                true);
+            var dm = SrpReflection.NewMethod(typeof(Func<object, float>), "Ugevr_GetRenderScale_" + ownerType.Name);
             ILGenerator il = dm.GetILGenerator();
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(ownerType.IsValueType ? OpCodes.Unbox : OpCodes.Castclass, ownerType);
@@ -465,9 +445,7 @@ namespace Ugevr
             if (!config.Enabled || disposed)
                 return false;
 
-            if (!recommendation.Enabled ||
-                !SrpStereoDynamicResolutionConfig.IsFinite(recommendation.RenderScale) ||
-                recommendation.RenderScale <= 0f)
+            if (!recommendation.Enabled)
             {
                 ++failureCount;
                 return false;
@@ -481,13 +459,7 @@ namespace Ugevr
             if (!config.Enabled || disposed)
                 return false;
 
-            if (!SrpStereoDynamicResolutionConfig.IsFinite(targetScale) || targetScale <= 0f)
-            {
-                ++failureCount;
-                return false;
-            }
-
-            if (sink == null)
+            if (!SrpRenderScale.Valid(targetScale) || sink == null)
             {
                 ++failureCount;
                 return false;
@@ -520,7 +492,7 @@ namespace Ugevr
                     initial = 0f;
                 }
 
-                if (!readOk || !SrpStereoDynamicResolutionConfig.IsFinite(initial) || initial <= 0f)
+                if (!readOk || !SrpRenderScale.Valid(initial))
                 {
                     ++failureCount;
                     return false;
@@ -636,7 +608,7 @@ namespace Ugevr
                         hasPendingWriteScale ? pendingWriteScale : float.NaN,
                         out relinquished,
                         out observedAfterFailedWrite);
-                    if (!writeOk && SrpStereoDynamicResolutionConfig.IsFinite(observedAfterFailedWrite) && observedAfterFailedWrite > 0f)
+                    if (!writeOk && SrpRenderScale.Valid(observedAfterFailedWrite))
                     {
                         pendingWriteScale = observedAfterFailedWrite;
                         hasPendingWriteScale = true;

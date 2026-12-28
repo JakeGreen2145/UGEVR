@@ -1,6 +1,7 @@
 #include "OpenXrDepthMotionCoordinator.h"
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 
 namespace ugevr::openxr {
 
@@ -17,146 +18,85 @@ OpenXrDepthMotionCoordinator::~OpenXrDepthMotionCoordinator() {
     (void)Shutdown(nullptr, 0);
 }
 
-bool OpenXrDepthMotionCoordinator::InitializeD3D11(
-    ID3D11Device* device,
-    const OpenXrDepthCoordinatorConfig& config) noexcept {
-    if (draining_ || (d3d12Bridge_ && d3d12Bridge_->HasPendingOrQuarantinedWork())) {
-        return false;
+template<class Device, class Bridge>
+bool OpenXrDepthMotionCoordinator::Initialize(
+    Device* device, const OpenXrDepthCoordinatorConfig& config,
+    depth::GraphicsApi api, std::unique_ptr<Bridge>& destination) noexcept {
+    if (draining_ || (d3d12Bridge_ && d3d12Bridge_->HasPendingOrQuarantinedWork()) ||
+        !Shutdown(nullptr, 0)) return false;
+
+    if (config.enabled && config.depthExtensionEnabled) {
+        if (!device) return false;
+        depth::DepthMotionSubmitConfig submit{};
+        submit.enabled = true;
+        submit.enableSpaceWarp = config.spaceWarpExtensionEnabled;
+        submit.capture.expectedWidth = config.expectedWidth;
+        submit.capture.expectedHeight = config.expectedHeight;
+        submit.capture.minSceneDrawCalls = config.minSceneDrawCalls;
+        try {
+            auto bridge = std::make_unique<Bridge>(device, submit);
+            if constexpr (std::is_same_v<Device, ID3D12Device>) {
+                if (!bridge->Ready()) return false;
+            }
+            destination = std::move(bridge);
+        } catch (...) {
+            return false;
+        }
     }
-    if (!Shutdown(nullptr, 0)) {
-        return false;
-    }
+
+    backend_ = api;
     config_ = config;
-    backend_ = ugevr::depth::GraphicsApi::D3D11;
-
-    // Fail-closed & zero-cost when disabled or when XR_KHR_composition_layer_depth is absent.
-    if (!config.enabled || !config.depthExtensionEnabled) {
-        return true;
-    }
-    if (!device) {
-        backend_ = ugevr::depth::GraphicsApi::Unknown;
-        return false;
-    }
-
-    ugevr::d3d11::D3D11DepthSubmitConfig cfg{};
-    cfg.enabled = true;
-    cfg.enableSpaceWarp = config.spaceWarpExtensionEnabled;
-    cfg.capture.expectedWidth = config.expectedWidth;
-    cfg.capture.expectedHeight = config.expectedHeight;
-    cfg.capture.minSceneDrawCalls = config.minSceneDrawCalls;
-
-    try {
-        d3d11Bridge_ = std::make_unique<ugevr::d3d11::D3D11DepthMotionSubmitBridge>(device, cfg);
-    } catch (...) {
-        d3d11Bridge_.reset();
-        backend_ = ugevr::depth::GraphicsApi::Unknown;
-        return false;
-    }
-
-    active_ = true;
-    depthActive_ = true;
-    spaceWarpActive_ = config.spaceWarpExtensionEnabled;
     return true;
 }
 
+bool OpenXrDepthMotionCoordinator::InitializeD3D11(
+    ID3D11Device* device, const OpenXrDepthCoordinatorConfig& config) noexcept {
+    return Initialize(device, config, depth::GraphicsApi::D3D11, d3d11Bridge_);
+}
+
 bool OpenXrDepthMotionCoordinator::InitializeD3D12(
-    ID3D12Device* device,
-    const OpenXrDepthCoordinatorConfig& config) noexcept {
-    if (draining_ || (d3d12Bridge_ && d3d12Bridge_->HasPendingOrQuarantinedWork())) {
-        return false;
-    }
-    if (!Shutdown(nullptr, 0)) {
-        return false;
-    }
-    config_ = config;
-    backend_ = ugevr::depth::GraphicsApi::D3D12;
-
-    // Fail-closed & zero-cost when disabled or when XR_KHR_composition_layer_depth is absent.
-    if (!config.enabled || !config.depthExtensionEnabled) {
-        return true;
-    }
-    if (!device) {
-        backend_ = ugevr::depth::GraphicsApi::Unknown;
-        return false;
-    }
-
-    ugevr::d3d12::DepthMotionSubmitConfig cfg{};
-    cfg.enabled = true;
-    cfg.enableSpaceWarp = config.spaceWarpExtensionEnabled;
-    cfg.capture.expectedWidth = config.expectedWidth;
-    cfg.capture.expectedHeight = config.expectedHeight;
-    cfg.capture.minSceneDrawCalls = config.minSceneDrawCalls;
-
-    try {
-        auto bridge = std::make_unique<ugevr::d3d12::D3D12DepthMotionSubmitBridge>(device, cfg);
-        if (!bridge->Ready()) {
-            backend_ = ugevr::depth::GraphicsApi::Unknown;
-            return false;
-        }
-        d3d12Bridge_ = std::move(bridge);
-    } catch (...) {
-        d3d12Bridge_.reset();
-        backend_ = ugevr::depth::GraphicsApi::Unknown;
-        return false;
-    }
-
-    active_ = true;
-    depthActive_ = true;
-    spaceWarpActive_ = config.spaceWarpExtensionEnabled;
-    return true;
+    ID3D12Device* device, const OpenXrDepthCoordinatorConfig& config) noexcept {
+    return Initialize(device, config, depth::GraphicsApi::D3D12, d3d12Bridge_);
 }
 
 void OpenXrDepthMotionCoordinator::DetachProjectionLayers(
     std::array<XrCompositionLayerProjectionView, 2>& views) noexcept {
-    if (views[0].next == nullptr && views[1].next == nullptr) {
-        return;
-    }
-    OpenXrProjectionExtensions::AttachInput disabled{};
-    (void)projectionExtensions_.AttachToViews(views, disabled);
+    projectionExtensions_.Detach(views);
+}
+
+OpenXrProjectionExtensions::AttachResult OpenXrDepthMotionCoordinator::EmitD3D11ProjectionLayers(
+    std::array<XrCompositionLayerProjectionView, 2>& views, const ProjectionImages& images,
+    bool motionReleased) noexcept {
+    OpenXrProjectionExtensions::AttachInput input{images};
+    input.depthSwapchain = config_.depthSwapchain;
+    input.motionSwapchain = config_.motionSwapchain;
+    input.enableDepthLayer = D3D11Bridge() != nullptr;
+    input.enableSpaceWarp = input.enableDepthLayer && SpaceWarpActive() && motionReleased;
+    return projectionExtensions_.AttachToViews(views, input);
 }
 
 bool OpenXrDepthMotionCoordinator::EmitD3D12ProjectionLayers(
     const Frame& frame,
     std::array<XrCompositionLayerProjectionView, 2>& views,
     OpenXrProjectionExtensions::AttachResult& outResult) noexcept {
-    if (!active_ || !depthActive_ || !d3d12Bridge_) {
-        outResult = {};
-        DetachProjectionLayers(views);
-        return false;
-    }
-
     D3D12ProjectionExtensions ext{};
-    if (!d3d12Bridge_->FillProjectionExtensions(frame, ext)) {
+    const auto session = config_.session;
+    if (!D3D12Bridge() || !d3d12Bridge_->FillProjectionExtensions(frame, ext) ||
+        (session && ext.depthSwapchain != config_.depthSwapchain) ||
+        !ext.Admit(session ? session : ext.ownerSession, frame.displayTime, DepthActive(),
+                   SpaceWarpActive() && (!session || ext.motionSwapchain == config_.motionSwapchain)) ||
+        !ext.enableDepthLayer) {
         outResult = {};
         DetachProjectionLayers(views);
         return false;
     }
-
-    OpenXrProjectionExtensions::AttachInput input{};
-    input.depthSwapchain = ext.depthSwapchain;
-    input.motionSwapchain = ext.motionSwapchain;
-    input.depthRect = ext.depthRect;
-    input.motionRect = ext.motionRect;
-    input.enableDepthLayer = depthActive_ && ext.enableDepthLayer && ext.depthImageReleasedForFrame;
-    input.enableSpaceWarp = spaceWarpActive_ && input.enableDepthLayer &&
-                            ext.enableSpaceWarp && ext.motionImageReleasedForFrame;
-    input.depth[0] = ext.depth[0];
-    input.depth[1] = ext.depth[1];
-    input.motion[0] = ext.motion[0];
-    input.motion[1] = ext.motion[1];
-    input.appSpaceDelta = ext.appSpaceDelta;
-
-    outResult = projectionExtensions_.AttachToViews(views, input);
+    outResult = projectionExtensions_.AttachToViews(views, ext);
     return outResult.depthAttached;
 }
 
 bool OpenXrDepthMotionCoordinator::Shutdown(
     ID3D12CommandQueue* d3d12SubmitQueue,
     uint32_t timeoutMs) noexcept {
-    active_ = false;
-    depthActive_ = false;
-    spaceWarpActive_ = false;
-
     if (d3d12Bridge_) {
         draining_ = true;
         if (d3d12Bridge_->HasPendingOrQuarantinedWork() &&
@@ -181,9 +121,9 @@ bool OpenXrDepthMotionCoordinator::Shutdown(
 OpenXrDepthCoordinatorDiagnostics OpenXrDepthMotionCoordinator::Diagnostics() const noexcept {
     OpenXrDepthCoordinatorDiagnostics d{};
     d.backend = backend_;
-    d.active = active_;
-    d.depthActive = depthActive_;
-    d.spaceWarpActive = spaceWarpActive_;
+    d.active = Active();
+    d.depthActive = DepthActive();
+    d.spaceWarpActive = SpaceWarpActive();
     if (d3d12Bridge_) {
         const auto bd = d3d12Bridge_->Diagnostics();
         d.framesPrepared = bd.framesPrepared;

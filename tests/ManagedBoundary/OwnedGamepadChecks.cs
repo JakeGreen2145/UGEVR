@@ -115,6 +115,28 @@ static class OwnedGamepadChecks
             Hub.Reset();var terminal=new OpenVrGamepadDiagnostic(Backend,5,0.2,"refuse",1);terminal.Cancel(lifecycle,0);terminal.Tick(true,true,1,Neutral(),1);
             check(terminal.Complete && Hub.Adds==0 && Hub.Registers==0,"Terminal lifecycle cancellation remains final even when the first window never started: "+lifecycle);
         }
+        Hub.Reset();
+        var admission = new OpenVrGamepadDiagnostic(Backend,5,.2,"refuse");
+        var sample = Neutral();
+        sample.Packet = 8;
+        admission.Tick(true,true,1,sample,0);
+        sample.Packet = 11;
+        admission.Tick(true,true,1,sample,.1);
+        sample.Packet = 10;
+        admission.Tick(true,true,1,sample,.2);
+        check(admission.NeutralReads == 0 && Hub.Adds == 0, "A stale third single-hand sample cannot activate a gamepad");
+        sample.Packet = uint.MaxValue;
+        admission.Tick(true,true,2,sample,.3);
+        sample.Packet = 0;
+        admission.Tick(true,true,2,sample,.4);
+        admission.Tick(true,true,2,sample,.5);
+        check(admission.Started && Hub.Adds == 1, "Single-hand admission accepts packet wrap and repeated current state");
+        external=new Pad {added=true,enabled=true,layout="external"};
+        Hub.Devices.Add(external);
+        external.MakeCurrent();
+        admission.Tick(true,true,2,sample,.6);
+        check(admission.Complete && admission.Reason=="current_device_conflict" && Pad.current==external,
+            "Single-hand takeover retains the current device and reports the conflict");
         Hub.Reset();var stable=new OpenVrGamepadDiagnostic(Backend,5,0.2,"refuse");var stableInput=Neutral();
         stable.Tick(true,true,1,stableInput,0);stable.Tick(true,true,1,stableInput,0.1);
         check(stable.RequiredNeutralReads==3 && stable.NeutralReads==2 && Hub.Registers==0 && Hub.Adds==0,"Production default admission waits for three successive valid neutral samples before any registry/device mutation");

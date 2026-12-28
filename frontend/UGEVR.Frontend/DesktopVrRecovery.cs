@@ -1,4 +1,5 @@
 using System.Globalization;
+using UGEVR.Controller;
 
 namespace UGEVR.Frontend;
 
@@ -7,11 +8,7 @@ internal static class DesktopVrRecovery
     internal static bool TryGetCancelledRevision(IReadOnlyDictionary<string, string> view, out long revision)
     {
         revision = 0;
-        if (view.GetValueOrDefault("state") != "active" ||
-            view.GetValueOrDefault("owned_process") != "true" ||
-            view.GetValueOrDefault("process_identity") != "matched" ||
-            view.GetValueOrDefault("injector_status") != "fresh" ||
-            view.GetValueOrDefault("runtime_ready") != "true" ||
+        if (!new SessionStatus(view).Connected ||
             view.GetValueOrDefault("rendering_requested") != "true" ||
             !long.TryParse(view.GetValueOrDefault("last_command_revision"), NumberStyles.None,
                 CultureInfo.InvariantCulture, out long last) ||

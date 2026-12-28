@@ -27,7 +27,7 @@ public partial class Injector
         BindKeyboard();
         BindGameCompatibility(compatibility?.Preset);
         BindOpenVrPresentation(launch.RequestPacing);
-        BindCameraPasses();
+        srpCamera = BindCameraPass();
         hiddenArea = BindHiddenArea(false);
         BindEyeOverrides(hasPreset, launch.DisableEyeHdr);
         BindPortalMode();
@@ -304,7 +304,7 @@ public partial class Injector
             "Experimental Built-in right-eye shadow cap (1 to 10000 meters, 0 off). May cause stereo mismatch. Includes nested cameras.").Value;
         if(compatibility!=null) shadowMeters=rightShadowMeters=0;
         if(shadowMeters!=0 || rightShadowMeters!=0) eyeShadows=new EyeShadowDistance(shadowMeters,rightShadowMeters);
-        eyeNearClipLimitMeters=BindNearClip(session.StartupValue(EyeClipLimit.EnvironmentKey),
+        eyeClips = BindEyeClips(session.StartupValue(EyeClipLimit.EnvironmentKey),
             compatibility!=null, out session.EyeNearClipLimitMeters);
         string preset=session.StartupValue(RenderPreset.EnvironmentKey);
         lightweightUi=Config.Bind("UI","LightweightOverlayCamera",false,"Experimental: omit scene depth textures, HDR and MSAA on the private after-effects UI camera. Custom shaders may depend on these settings.").Value;
@@ -353,11 +353,7 @@ public partial class Injector
         poseCompletionWaitMs=Config.Bind("Rendering","PoseCompletionWaitMs",0,
             "Experimental end-of-frame pose callback wait in milliseconds (0-15). Can delay the game thread. Zero keeps asynchronous polling.").Value;
         earlyPose=Config.Bind("Rendering","EarlyPose",false,"Request the next render-thread pose during Update or LateUpdate after an acknowledged submission. Experimental.").Value;
-        if(!profileTracking)
-        {
-            unitsPerMeter=Config.Bind("Tracking","UnitsPerMeter",1f,"Game world units per physical meter.").Value;
-            retainGameTilt=Config.Bind("Tracking","RetainGamePitchAndRoll",false,"Keep game camera pitch and roll in the tracking anchor.").Value;
-        }
+        if (!profileTracking) BindTracking();
         disableOcclusionCulling=Config.Bind("Rendering","DisableOcclusionCulling",false,"Explicit fidelity remedy: disable the selected camera's occlusion culling only during eye rendering.").Value;
         useEyeCullingMatrix=Config.Bind("Rendering","UseEyeCullingMatrix",false,"Explicit fidelity remedy: replace a fixed desktop culling matrix with Unity's automatic per-eye frustum during stereo rendering.").Value;
         useDesktopJitter=Config.Bind("Rendering","UseDesktopJitter",false,"Experimental Built-in perspective projection correction. Preserve one measured desktop jitter sample across both eyes. Does not separate effect histories.").Value;
@@ -532,50 +528,23 @@ public partial class Injector
         else SyncNativePresentPacing(false);
     }
 
-    CameraViewport BindViewport()
-    {
-        return CameraViewport.Parse(Config.Bind("Rendering","CameraViewport","",
-            "Optional exact display,x,y,width,height in normalized desktop coordinates. Empty uses automatic selection. Restart required.").Value,
-            Config.Bind("Rendering","CameraStack","",
-            "Optional scene,viewmodel camera names. Requires CameraViewport and a depth-only child. Restart required.").Value);
-    }
-
-    void BindCameraPasses()
-    {
-        bool compatible = viewport != null && !overlaySettings.CaptureOverlayCanvases && !useEyeCullingMatrix &&
-            !restoreBorrowedCameraCurrent && !useDesktopJitter && outerTaa == null;
-        if(Config.Bind("Rendering","UseUniversalCameraPass",false,
-            "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no post-processing.").Value)
-        {
-            if (!compatible)
-                throw new InvalidOperationException("UseUniversalCameraPass requires CameraViewport without UI, culling, current-camera or jitter adapters.");
-            universal=new UniversalCameraPass();
-            viewport.UniversalStack=true;
-        }
-        if(Config.Bind("Rendering","UseHighDefinitionCameraPass",false,
-            "Experimental Unity 2019.4.31f1 HDRP 7. Requires one CameraViewport and separate history cameras.").Value)
-        {
-            if (!compatible || universal != null || viewport.Stacked)
-                throw new InvalidOperationException("UseHighDefinitionCameraPass requires one CameraViewport without URP, stack, UI, culling, current-camera or jitter adapters.");
-            highDefinition=new HighDefinitionCameraPass();
-            highDefinition.ResetHistoryOnFrameGap=Config.Bind("Rendering","ResetHdrpHistoryOnFrameGap",false,
-                "Restart HDRP post-processing histories on private TAA cameras after missed Unity frames. Can reduce temporal smoothing and reset exposure.").Value;
-        }
-    }
-
     void BindEyeOverrides(bool hasPreset, bool disableEyeHdr)
     {
-        bool stacked = viewport != null && viewport.Stacked;
-        bool scriptable = universal != null || highDefinition != null;
-        bool jitter = useDesktopJitter || outerTaa != null;
+        var setup = new SceneEyeSetup
+        {
+            Preset = hasPreset, Stack = viewport != null && viewport.Stacked,
+            Overlay = overlaySettings.CaptureOverlayCanvases,
+            PipelineAdapter = srpCamera != null,
+            TemporalAdapter = useDesktopJitter || outerTaa != null
+        };
         if(singleViewScript!=null)
         {
-            singleViewScript.RequireRoute(hasPreset, stacked, overlaySettings.CaptureOverlayCanvases,scriptable, jitter);
+            singleViewScript.RequireRoute(setup);
             Logger.LogWarning("Single-view remedy requested. Selected camera scripts will be disabled only during scene eye draws.");
         }
         if(eyeFarClip!=null)
         {
-            eyeFarClip.RequireRoute(hasPreset, stacked, overlaySettings.CaptureOverlayCanvases,scriptable, jitter);
+            eyeFarClip.RequireRoute(setup);
             Logger.LogWarning("EXPLICIT_FIDELITY_REMEDY EyeFarClipMeters="+eyeFarClip.Meters.ToString("R",CultureInfo.InvariantCulture)+
                 " Built-in OpenVR scene eyes only. Distant geometry and effects may disappear.");
         }
@@ -583,7 +552,7 @@ public partial class Injector
         BindProfileOverlay();
         if(disableEyeHdr)
         {
-            eyeHdr=new EyeHdrOverride(hasPreset, stacked, scriptable, jitter);
+            eyeHdr=new EyeHdrOverride(setup);
             Logger.LogWarning("EXPLICIT_FIDELITY_REMEDY DisableEyeHDR: Built-in OpenVR scene draws only. Temporarily clear Camera.allowHDR per eye. Highlights and HDR-dependent effects may change.");
         }
     }

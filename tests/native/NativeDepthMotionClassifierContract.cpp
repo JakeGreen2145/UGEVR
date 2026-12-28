@@ -1,6 +1,6 @@
 #include "../../src/NativeDepthMotionClassifier.h"
 #include "../../src/D3DDepthMotionCapture.h"
-#include "../../src/OpenXrDepthSpaceWarpHandoff.h"
+#include "../../src/OpenXRProjection.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>

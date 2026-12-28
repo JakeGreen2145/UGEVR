@@ -422,6 +422,14 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
     if (poolStatus != Il2CppEyeTexturePoolStatus::Ok) return finish(MapPoolStatus(poolStatus));
     if (!leaseToken) return finish(Status::PoolError);
 
+    struct LeasedTargets final : Il2CppStereoTargets {
+        const Il2CppEyeTexturePool& pool;
+        uint32_t generation;
+        LeasedTargets(const Il2CppEyeTexturePool& pool, uint32_t generation) noexcept
+            : pool(pool), generation(generation) {}
+        bool Current() const noexcept override { return pool.IsCurrent(generation); }
+    } targets(eyePool_, pair.generation);
+    request.targets = &targets;
     request.leftEye.renderTexture = pair.left.managedObject;
     request.rightEye.renderTexture = pair.right.managedObject;
     struct EyeScope {

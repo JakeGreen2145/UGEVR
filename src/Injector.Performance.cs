@@ -50,8 +50,9 @@ public partial class Injector
         var set = new EyeTargetSet();
         try
         {
+            IntPtr unused;
             for (int i = 0; i < 2; ++i)
-                OpenXRBuiltInOwner.Allocate(ref set.Eyes[i], size.Width, size.Height);
+                set.Eyes[i] = OpenXREyeTarget.Create(size.Width, size.Height, out unused);
             return set;
         }
         catch
@@ -97,8 +98,8 @@ public partial class Injector
             var set = dynamicEyes.BeginPair(width, height, UnityEngine.SystemInfo.maxTextureSize);
             if (set == null) return null;
             var size = dynamicEyes.Size;
-            if (OpenXRBuiltInOwner.ValidTarget(set.Eyes[0], size.Width, size.Height) &&
-                OpenXRBuiltInOwner.ValidTarget(set.Eyes[1], size.Width, size.Height)) return set;
+            if (OpenXREyeTarget.Matches(set.Eyes[0], size.Width, size.Height, false) &&
+                OpenXREyeTarget.Matches(set.Eyes[1], size.Width, size.Height, false)) return set;
             DisableDynamicEyes("lost render target");
             return null;
         }

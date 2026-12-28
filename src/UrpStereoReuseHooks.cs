@@ -106,14 +106,7 @@ namespace Ugevr
         {
             if (pipelineAsset == null || shadowGlobalBridge == null || !shadowGlobalBridge.IsValid)
                 return null;
-            if (activeInstance != null)
-            {
-                if (logWarning != null)
-                    logWarning("URP shadow suppressor already installed; refusing duplicate install.");
-                return null;
-            }
-
-            try
+            return SrpHookSet.TryInstall(activeInstance, "URP shadow suppressor", logWarning, () =>
             {
                 var asm = pipelineAsset.GetType().Assembly;
                 Type mainType = mainLightPassTypeOverride ??
@@ -121,26 +114,13 @@ namespace Ugevr
                 if (mainType == null)
                     return null;
 
-                var instance = new UrpShadowPassSuppressor(
+                return new UrpShadowPassSuppressor(
                     pipelineAsset,
                     shadowGlobalBridge,
                     hookBackendOverride,
                     mainType,
                     renderPipelineManagerTypeOverride);
-
-                if (!instance.IsReady)
-                {
-                    instance.Dispose();
-                    return null;
-                }
-                return instance;
-            }
-            catch (Exception ex)
-            {
-                if (logWarning != null)
-                    logWarning("URP shadow suppressor failed closed during install: " + ex.Message);
-                return null;
-            }
+            }, result => result.IsReady);
         }
 
         UrpShadowPassSuppressor(
@@ -181,7 +161,7 @@ namespace Ugevr
 
             mainTexFieldType = mainTexField.FieldType;
             getMainTex = SrpReflection.BindFieldGetter<object>(mainTexField, false);
-            setMainTex = CompileFieldSetter(mainLightPassType, mainTexField);
+            setMainTex = SrpReflection.TryBindFieldSetter<object>(mainTexField);
             getMainSlices = SrpReflection.BindFieldGetter<Array>(mainSlicesField, false);
             getMainSplitDistances = SrpReflection.BindFieldGetter<Vector4[]>(mainSplitField, false);
             getMainCascadeCount = SrpReflection.BindFieldGetter<int>(mainCascadeCountField, false);
@@ -284,11 +264,13 @@ namespace Ugevr
             if (disposed) return;
             disposed = true;
             ready = false;
-            RestoreRightEyeShadows();
-            try { cameraEvents?.Dispose(); } catch { }
-            hooks?.Dispose();
-            if (ReferenceEquals(activeInstance, this))
-                activeInstance = null;
+            try { RestoreRightEyeShadows(); }
+            finally
+            {
+                try { cameraEvents?.Dispose(); } catch { }
+                hooks?.Dispose();
+                if (ReferenceEquals(activeInstance, this)) activeInstance = null;
+            }
         }
 
         // Nested probes must not consume or replace another camera's capture.
@@ -570,32 +552,6 @@ namespace Ugevr
                 byRef ? "BeforeRenderMainLightByRef" : "BeforeRenderMainLightByVal",
                 BindingFlags.Static | BindingFlags.Public);
         }
-
-        internal static Action<object, object> CompileFieldSetter(Type ownerType, FieldInfo field)
-        {
-            if (ownerType == null || field == null || field.IsStatic || field.FieldType.IsValueType) return null;
-            try
-            {
-                var dm = new DynamicMethod(
-                    "Ugevr_Set_" + ownerType.Name + "_" + field.Name,
-                    typeof(void),
-                    new[] { typeof(object), typeof(object) },
-                    typeof(UrpShadowPassSuppressor).Module,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, ownerType);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Castclass, field.FieldType);
-                il.Emit(OpCodes.Stfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Action<object, object>)dm.CreateDelegate(typeof(Action<object, object>));
-            }
-            catch
-            {
-                return null;
-            }
-        }
     }
 
     internal static class UrpMainLightHookHelper<TLightData>
@@ -777,14 +733,7 @@ namespace Ugevr
             Type modernXrPassTypeOverride = null)
         {
             if (pipelineAsset == null) return null;
-            if (activeInstance != null)
-            {
-                if (logWarning != null)
-                    logWarning("URP cull bridge already installed; refusing duplicate install.");
-                return null;
-            }
-
-            try
+            return SrpHookSet.TryInstall(activeInstance, "URP cull bridge", logWarning, () =>
             {
                 var urpAsm = pipelineAsset.GetType().Assembly;
                 Type urpType = universalRenderPipelineTypeOverride ??
@@ -811,7 +760,7 @@ namespace Ugevr
                 Type xrPassType = modernXrPassTypeOverride ??
                                   UnityPipelineAccess.FindLoadedType("UnityEngine.Experimental.Rendering.XRPass");
 
-                var bridge = new UrpCullResultsBridge(
+                return new UrpCullResultsBridge(
                     pipelineAsset,
                     hookBackendOverride,
                     urpType,
@@ -821,20 +770,7 @@ namespace Ugevr
                     camType,
                     xrSystemType,
                     xrPassType);
-
-                if (!bridge.IsValid)
-                {
-                    bridge.Dispose();
-                    return null;
-                }
-                return bridge;
-            }
-            catch (Exception ex)
-            {
-                if (logWarning != null)
-                    logWarning("URP cull bridge failed closed during install: " + ex.Message);
-                return null;
-            }
+            }, result => result.IsValid);
         }
 
         UrpCullResultsBridge(
@@ -889,7 +825,7 @@ namespace Ugevr
             // Bind closed generic interceptor + compiled original Cull delegate (0 B steady-state).
             var interceptorType = typeof(UrpCullCallInterceptor<,,>).MakeGenericType(contextType, paramsType, resultsType);
             var delegateType = interceptorType.GetNestedType("CullDelegate").MakeGenericType(contextType, paramsType, resultsType);
-            var originalCullDelegate = CompileStructCullDelegate(delegateType, cullMethod, contextType, paramsType, resultsType);
+            var originalCullDelegate = CompileStructCullDelegate(delegateType, cullMethod);
             if (originalCullDelegate == null)
                 return;
 
@@ -1029,21 +965,11 @@ namespace Ugevr
             catch { return null; }
         }
 
-        static Delegate CompileStructCullDelegate(
-            Type delegateType,
-            MethodInfo cullMethod,
-            Type contextType,
-            Type paramsType,
-            Type resultsType)
+        static Delegate CompileStructCullDelegate(Type delegateType, MethodInfo cullMethod)
         {
             try
             {
-                var dm = new DynamicMethod(
-                    "Ugevr_UrpOriginalCull",
-                    resultsType,
-                    new[] { contextType.MakeByRefType(), paramsType.MakeByRefType() },
-                    typeof(UrpCullResultsBridge).Module,
-                    true);
+                var dm = SrpReflection.NewMethod(delegateType, "Ugevr_UrpOriginalCull");
                 var il = dm.GetILGenerator();
                 il.Emit(OpCodes.Ldarg_0);
                 il.Emit(OpCodes.Ldarg_1);

@@ -19,15 +19,16 @@ namespace Ugevr
         {
             // A head-locked screen two meters away preserves desktop aspect.
             const double halfWidth = .9;
-            material.mainTexture = source;
-            try
-            {
-                StereoQuad.Draw(material, eyes, optics,
-                    new RigidPose(default(Position), Orientation.Identity),
-                    new RigidPose(new Position(0, 0, 2), Orientation.Identity),
-                    halfWidth, halfWidth * source.height / source.width, null);
-            }
-            finally { material.mainTexture = null; }
+            Draw(source, null, eyes, optics, new RigidPose(default(Position), Orientation.Identity),
+                new RigidPose(new Position(0, 0, 2), Orientation.Identity), halfWidth, halfWidth * source.height / source.width);
+        }
+
+        internal void Draw(RenderTexture left, RenderTexture right, RenderTexture[] eyes, StereoOptics optics,
+            RigidPose head, RigidPose anchor, double halfWidth, double halfHeight)
+        {
+            material.mainTexture = left;
+            try { StereoQuad.Draw(material, eyes, optics, head, anchor, halfWidth, halfHeight, null, right); }
+            finally { if (material) material.mainTexture = null; }
         }
 
         public void Dispose()

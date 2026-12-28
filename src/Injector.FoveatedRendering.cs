@@ -18,7 +18,7 @@ public partial class Injector
     {
         if (openXRRequested && openXR == null) return;
         if (vrsCamera == null)
-            vrsCamera = CreateD3D11VrsCamera(!openXRRequested && (universal != null || highDefinition != null));
+            vrsCamera = CreateD3D11VrsCamera(!openXRRequested && srpCamera != null);
         if (openXR != null)
         {
             openXR.VrsCamera = vrsCamera;

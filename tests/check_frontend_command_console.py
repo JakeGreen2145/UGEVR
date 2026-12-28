@@ -181,6 +181,14 @@ class CommandConsole(unittest.TestCase):
                 self.assertEqual(view["owned_process"], "false")
                 self.assertEqual(view["process_identity"], "matched")
                 self.assertEqual(view["injector_status"], "fresh")
+                metadata_args = (UI, "command-console", borrowed, "--metadata")
+                observed = yaml.safe_load(self.call(*metadata_args).stdout)
+                self.assertEqual((observed["current_value"], observed["set_available"]), (initial, "false"))
+                self.assertIn("owned session", self.call(*guarded, code=2).stdout)
+                # Even an owned session requires a complete cooperative handoff.
+                (borrowed / "session.yaml").write_bytes(owned.rstrip() + b'\nprovider_executable: "pending.exe"\n')
+                pending = yaml.safe_load(self.call(*metadata_args).stdout)
+                self.assertEqual((pending["read_available"], pending["set_available"]), ("false", "false"))
                 self.assertIn("owned session", self.call(*guarded, code=2).stdout)
                 self.assertFalse((borrowed / "command.txt").exists())
                 metadata = self.call(*ui, "--metadata").stdout

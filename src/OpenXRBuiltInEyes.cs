@@ -24,7 +24,7 @@ namespace Ugevr
         readonly Func<bool> exclusive;
         readonly string loader;
         readonly DepthSettings? depth;
-        readonly EngineCallbacks.OpenXRReservation reservation;
+        readonly object reservation;
         readonly Scheduler scheduler;
         readonly Scheduler.RecordEyes recordOwnerEyes;
         readonly CameraLifetime selection;
@@ -33,8 +33,7 @@ namespace Ugevr
         bool retainTilt;
         readonly IOpenXRSrpEyes srp;
         readonly bool requestWarp;
-        internal float NearLimitMeters { get; set; }
-        internal float FarLimitMeters { get; set; }
+        internal EyeClipLimits ClipLimits { get; set; }
         internal uint EyeWidth { get; private set; }
         internal uint EyeHeight { get; private set; }
         internal bool ResizePending { get; private set; }
@@ -42,7 +41,7 @@ namespace Ugevr
         internal HiddenAreaMeshPass HiddenArea { get; set; }
         internal Func<int, int, EyeTargetSet> SelectTargets { get; set; }
         RenderTexture bootstrap, left, right;
-        IntPtr leftPtr, rightPtr;
+        StereoHandles handles;
         bool active, requireFullCleanup;
         ulong calibratedGeneration;
         long pumpToken;
@@ -63,12 +62,12 @@ namespace Ugevr
 
         internal OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
             double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline = null, DepthSettings? depth = null,
-            bool spaceWarp = false)
-            : this(trustedLoader, ownsExclusiveRoute, unitsPerMeter, retainGameTilt, pipeline, depth, null, spaceWarp) {}
+            EngineCallbacks injector = null, bool spaceWarp = false)
+            : this(trustedLoader, ownsExclusiveRoute, unitsPerMeter, retainGameTilt, pipeline, depth, injector, null, spaceWarp) {}
 
         OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
             double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline, DepthSettings? depth,
-            EngineCallbacks.OpenXRReservation inherited, bool spaceWarp)
+            EngineCallbacks injector, OpenXRBuiltInOwner previous, bool spaceWarp)
         {
             if (!OpenXRStartup.ValidPath(trustedLoader))
                 throw new ArgumentException("Supply a trusted absolute local openxr_loader.dll path.");
@@ -82,12 +81,21 @@ namespace Ugevr
             retainTilt = retainGameTilt;
             loader = trustedLoader;
             this.depth = depth;
-            reservation = inherited ?? new EngineCallbacks.OpenXRReservation();
+            // Direct hosts own a reservation. The injector holds its own through
+            // replacement and managed hook cleanup, even after native drain.
+            if (previous != null) reservation = previous.reservation;
+            else if (injector != null)
+            {
+                if (!injector.OwnsStandalone) throw new InvalidOperationException("Missing standalone session.");
+            }
+            else if ((reservation = EngineCallbacks.TryReserve()) == null)
+                throw new InvalidOperationException("Another UGEVR route owns this Unity domain.");
             try
             {
                 recordOwnerEyes = RecordOwnerEyes;
                 selection = new CameraLifetime(new RenderActivity());
-                Allocate(ref bootstrap, 1, 1);
+                IntPtr unused;
+                bootstrap = OpenXREyeTarget.Create(1, 1, out unused);
                 // The owner controls both non-sRGB ARGB32 views. The scheduler
                 // freezes the active scene encoding before allowing sRGB fallback.
                 scheduler = new Scheduler(trustedLoader, bootstrap, 28,
@@ -99,8 +107,8 @@ namespace Ugevr
             catch
             {
                 if (selection != null) selection.Dispose();
-                Retire(ref bootstrap);
-                if (inherited == null) reservation.Release();
+                OpenXREyeTarget.Retire(bootstrap);
+                if (previous == null) EngineCallbacks.Release(reservation);
                 throw;
             }
         }
@@ -112,42 +120,10 @@ namespace Ugevr
                 throw new InvalidOperationException("Requires exclusive OpenXR ownership and the selected D3D11 pipeline.");
         }
 
-        internal static bool ValidTarget(RenderTexture target, int width, int height)
+        void CheckLease()
         {
-            return target && target.IsCreated() && target.width == width && target.height == height &&
-                target.format == RenderTextureFormat.ARGB32 && !target.sRGB && target.depth > 0 &&
-                target.dimension == TextureDimension.Tex2D && target.antiAliasing == 1 && !target.useMipMap;
-        }
-
-        internal static IntPtr Allocate(ref RenderTexture target, int width, int height)
-        {
-            target = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
-            target.hideFlags = HideFlags.HideAndDontSave;
-            target.useMipMap = false;
-            target.antiAliasing = 1;
-            if (!target.Create() || !ValidTarget(target, width, height))
-                throw new InvalidOperationException("Could not create a linear ARGB32 OpenXR target.");
-            var pointer = target.GetNativeTexturePtr();
-            if (pointer == IntPtr.Zero) throw new InvalidOperationException("Missing OpenXR texture pointer.");
-            return pointer;
-        }
-
-        void CheckLease(Prediction p)
-        {
-            if (!ValidTarget(left, (int)p.Width, (int)p.Height) || !ValidTarget(right, (int)p.Width, (int)p.Height) ||
-                leftPtr == rightPtr ||
-                left.GetNativeTexturePtr() != leftPtr || right.GetNativeTexturePtr() != rightPtr)
+            if (!OpenXREyeTarget.Current(left, right, handles, (int)EyeWidth, (int)EyeHeight, false))
                 throw new InvalidOperationException("OpenXR target lease changed. Drain before replacement.");
-        }
-
-        static void Retire(ref RenderTexture target)
-        {
-            if (target)
-            {
-                if (target.IsCreated()) target.Release();
-                UnityEngine.Object.Destroy(target);
-            }
-            target = null;
         }
 
         void CheckThread()
@@ -217,10 +193,7 @@ namespace Ugevr
             {
                 // Only an actual prediction size change permits a replacement.
                 // A lost or mutated texture is still a fatal lease violation.
-                var leased = p;
-                leased.Width = EyeWidth;
-                leased.Height = EyeHeight;
-                CheckLease(leased);
+                CheckLease();
                 if (p.Width != EyeWidth || p.Height != EyeHeight)
                 {
                     ResizePending = true;
@@ -238,11 +211,13 @@ namespace Ugevr
             if (!selection.Valid(pumpToken)) return false;
             if (eyes == null)
             {
-                leftPtr = Allocate(ref left, (int)p.Width, (int)p.Height);
-                rightPtr = Allocate(ref right, (int)p.Width, (int)p.Height);
-                CheckLease(p);
+                IntPtr leftPtr, rightPtr;
+                left = OpenXREyeTarget.Create((int)p.Width, (int)p.Height, out leftPtr);
+                right = OpenXREyeTarget.Create((int)p.Width, (int)p.Height, out rightPtr);
+                handles = new StereoHandles(leftPtr, rightPtr);
                 EyeWidth = p.Width;
                 EyeHeight = p.Height;
+                CheckLease();
                 eyes = new OpenXRBuiltInEyes(scheduler, selection, origin, scale, retainTilt, left, right)
                 {
                     HiddenArea = HiddenArea,
@@ -256,22 +231,21 @@ namespace Ugevr
             {
                 eyes.CoordinatorHost = CoordinatorHost;
             }
-            eyes.NearLimitMeters = NearLimitMeters;
-            eyes.FarLimitMeters = FarLimitMeters;
+            eyes.ClipLimits = ClipLimits;
             eyes.VrsCamera = VrsCamera;
             PrepareEyeGaze(pair);
             PrepareMotion(pair);
-            CheckLease(p);
+            CheckLease();
             eyes.SetTracking(scale, retainTilt);
             bool rendered = eyes.Render(pumpToken, p, pair);
             RequireRoute();
-            CheckLease(p);
+            CheckLease();
             if (!rendered) return false;
             pumpScheduled = p.Id;
             FinishMotion(pair);
             if (!selection.Valid(pumpToken)) return false;
             RequireRoute();
-            CheckLease(p);
+            CheckLease();
             CapturePose(pair);
             CaptureActions(p.Id);
             l = left;
@@ -297,37 +271,42 @@ namespace Ugevr
             return Drain(false);
         }
 
-        // Only the successor may release the reservation after a successful handoff.
-        internal OpenXRBuiltInOwner Replace(Action flush, Action<Host.Status> verify)
+        internal Host.Status DrainWithFlush(Action flush, bool replacing = false)
         {
-            CheckThread();
-            if (Stopping && !ResizePending) throw new InvalidOperationException("OpenXR is stopping.");
-            RequireRoute();
-            // A terminal cleanup retry must not relax the replacement checks.
-            requireFullCleanup = true;
-            if (!Drain(true))
+            if (!Drain(replacing))
             {
                 active = true;
                 try { flush(); }
                 finally { active = false; }
-                if (!Drain(true)) throw new InvalidOperationException("Render drain not acknowledged.");
+                if (!Drain(replacing)) throw new InvalidOperationException("Render drain not acknowledged.");
             }
+            Host.Status final;
+            if (!Read(out final)) throw new InvalidOperationException("Missing final host status.");
+            return final;
+        }
+
+        // Only the successor may release the reservation after a successful handoff.
+        internal OpenXRBuiltInOwner Replace(Action flush, Action<Host.Status> verify)
+        {
+            CheckThread();
+            if (Drained || (Stopping && !ResizePending)) throw new InvalidOperationException("OpenXR is stopping.");
+            RequireRoute();
+            // A terminal cleanup retry must not relax the replacement checks.
+            requireFullCleanup = true;
+            var final = DrainWithFlush(flush, true);
             try
             {
-                Host.Status final;
-                if (!Read(out final)) throw new InvalidOperationException("Missing final host status.");
                 verify(final);
-                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, srp, depth, reservation, requestWarp)
+                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, srp, depth, null, this, requestWarp)
                 {
                     HiddenArea = HiddenArea,
-                    NearLimitMeters = NearLimitMeters,
-                    FarLimitMeters = FarLimitMeters,
+                    ClipLimits = ClipLimits,
                     CoordinatorHost = CoordinatorHost
                 };
             }
             catch
             {
-                reservation.Release();
+                EngineCallbacks.Release(reservation);
                 throw;
             }
         }
@@ -344,9 +323,10 @@ namespace Ugevr
                 if (!released) return false;
                 selection.Dispose();
                 if (srp != null) srp.Dispose();
-                Retire(ref right);
-                Retire(ref left);
-                Retire(ref bootstrap);
+                OpenXREyeTarget.Retire(right);
+                OpenXREyeTarget.Retire(left);
+                OpenXREyeTarget.Retire(bootstrap);
+                right = left = bootstrap = null;
                 Host.Status final;
                 // INT_MIN means the native owner never acquired an instance.
                 // A failed destroy retains the loader and poisons this domain.
@@ -360,7 +340,7 @@ namespace Ugevr
                         " session=" + final.DestroySession + " instance=" + final.DestroyInstance);
                 if (final.DestroyInstance != 0 && final.DestroyInstance != int.MinValue)
                     throw new InvalidOperationException("OpenXR instance destruction unconfirmed. Restart the player. Result=" + final.DestroyInstance);
-                if (!replacing) reservation.Release();
+                if (!replacing) EngineCallbacks.Release(reservation);
                 Drained = true;
                 return true;
             }
@@ -385,7 +365,7 @@ namespace Ugevr
         readonly RenderTexture left, right;
         long activeSelectionToken;
         Prediction prediction;
-        IntPtr leftPtr, rightPtr;
+        StereoHandles handles;
 
         internal OpenXRBuiltInEyes(Scheduler scheduler, CameraLifetime selection, TrackingOrigin origin,
             double unitsPerMeter, bool retainGameTilt, RenderTexture left, RenderTexture right)
@@ -464,9 +444,8 @@ namespace Ugevr
         {
             var source = selection.Current;
             if (!Valid(token, source, p) || !origin.Initialized || origin.Offset == null) return false;
-            leftPtr = left.GetNativeTexturePtr();
-            rightPtr = right.GetNativeTexturePtr();
-            if (leftPtr == IntPtr.Zero || rightPtr == IntPtr.Zero || leftPtr == rightPtr) return false;
+            handles = new StereoHandles(left, right);
+            if (!handles.Valid) return false;
             activeSelectionToken = token;
             prediction = p;
             try { return RenderPair(source, pair, origin, scale, retainTilt, left, right, false); }
@@ -476,10 +455,9 @@ namespace Ugevr
         protected override bool PairCurrent(Camera source)
         {
             // Reject either target being recreated by a render callback.
-            if (!Valid(activeSelectionToken, source, prediction) ||
-                left.GetNativeTexturePtr() != leftPtr || right.GetNativeTexturePtr() != rightPtr) return false;
+            if (!Valid(activeSelectionToken, source, prediction) || !handles.Current(left, right)) return false;
 #if UGEVR_OPENXR_DEPTH
-            scheduler.CheckDepth(left, right);
+            scheduler.CheckDepth(left, right, handles);
 #endif
             return true;
         }

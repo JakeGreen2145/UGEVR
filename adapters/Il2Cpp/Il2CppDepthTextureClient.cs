@@ -19,45 +19,10 @@ namespace Ugevr.Il2Cpp
         MotionVectors = 1u << 2
     }
 
-    // Zero-allocation managed P/Invoke client for UgevrIl2CppDepthTexture.dll.
-    // Binds all 9 UgevrIl2CppDepth_* exports via readonly delegate* unmanaged[Cdecl] pointers
-    // with lock-free packed callState admission, strict ABI-version & struct-size checks,
-    // retryable quiescing Shutdown(), and deferred Dispose() custody that keeps RestoreCamera,
-    // RestoreAllCameras, ReadDepthTextureMode, Shutdown, and ReadDiagnostics callable on the
-    // same client until cleanup succeeds cleanly with zero leaked handles or premature unloads.
-    public sealed unsafe class Il2CppDepthTextureClient : IDisposable
+    public sealed unsafe partial class Il2CppDepthTextureClient : IDisposable
     {
-        public const uint ExpectedAbiVersion = 1u;
-
-        readonly NativeClientLifetime<UgevrIl2CppDepthStatus> lifetime;
-
-        readonly Il2CppDepthTextureApi api;
-
-        // Deterministic concurrency test seam invoked after ReadDiagnostics() admission
-        // and before invoking the native export. Always null in production.
-        internal Action OnDiagnosticsAdmittedForTest;
-
-        public uint LoadedAbiVersion => ExpectedAbiVersion;
         public bool IsDisposePending => lifetime.IsDisposePending;
         public bool IsDisposed => lifetime.IsDisposed;
-        public bool RetainedNativeLibraryOnDispose => lifetime.RetainedOnDispose;
-
-        public Il2CppDepthTextureClient(string dllPath)
-        {
-            if (sizeof(UgevrIl2CppDepthInitParamsNative) != 40 ||
-                sizeof(UgevrIl2CppDepthGlobalTexInfoNative) != 40 ||
-                sizeof(UgevrIl2CppDepthGlobalSnapshotNative) != 96 ||
-                sizeof(UgevrIl2CppDepthRestoreSummaryNative) != 24 ||
-                sizeof(UgevrIl2CppDepthDiagnosticsNative) != 104)
-            {
-                throw new InvalidOperationException("Native depth texture struct layout mismatch.");
-            }
-
-            lifetime = NativeClientLifetime<UgevrIl2CppDepthStatus>.Load(
-                dllPath, "UgevrIl2CppDepthTexture.dll", ExpectedAbiVersion,
-                static handle => new Il2CppDepthTextureApi(handle), out api,
-                UgevrIl2CppDepthStatus.NotInitialized, UgevrIl2CppDepthStatus.ShuttingDown, UgevrIl2CppDepthStatus.Busy);
-        }
 
         public UgevrIl2CppDepthStatus Initialize(
             IntPtr gameAssemblyModule,
@@ -66,8 +31,6 @@ namespace Ugevr.Il2Cpp
             IntPtr marshalUser = default)
         {
             if (gameAssemblyModule == IntPtr.Zero) return UgevrIl2CppDepthStatus.InvalidArgument;
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
             UgevrIl2CppDepthInitParamsNative p = default;
             p.StructSize = (uint)sizeof(UgevrIl2CppDepthInitParamsNative);
             p.AbiVersion = ExpectedAbiVersion;
@@ -75,25 +38,10 @@ namespace Ugevr.Il2Cpp
             p.AbiOverride = (uint)abiOverride;
             p.MarshalObject = marshalObject;
             p.MarshalUser = marshalUser;
-            return (UgevrIl2CppDepthStatus)api.Initialize(&p);
+            return InitializeRaw(ref p);
         }
 
-        public UgevrIl2CppDepthStatus InitializeRaw(ref UgevrIl2CppDepthInitParamsNative rawParams)
-        {
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
-            fixed (UgevrIl2CppDepthInitParamsNative* p = &rawParams)
-            {
-                return (UgevrIl2CppDepthStatus)api.Initialize(p);
-            }
-        }
-
-        public UgevrIl2CppDepthStatus Shutdown() =>
-            lifetime.Shutdown(api, static (UgevrIl2CppDepthDiagnosticsNative diag) =>
-                diag.Initialized == 0 && diag.TrackedCameraCount == 0);
-
-        public UgevrIl2CppDepthStatus ReadDiagnostics(out UgevrIl2CppDepthDiagnosticsNative diagnostics) =>
-            lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
+        public UgevrIl2CppDepthStatus Shutdown() => lifetime.Shutdown(api);
 
         public UgevrIl2CppDepthStatus ReadDepthTextureMode(IntPtr cameraObject, out uint modeFlags)
         {

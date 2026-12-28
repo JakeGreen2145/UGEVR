@@ -1,3 +1,5 @@
+using Ugevr.Il2Cpp;
+
 namespace UGEVR.Controller;
 
 // Loader identity is separate from backend evidence. No target assembly is loaded.
@@ -41,18 +43,10 @@ internal sealed partial class PlayerInspection
     const string MonoProduct = "BepInEx_win_x64_5.4.23.5";
     internal const string Il2CppProduct = "BepInEx_UnityIL2CPP_win_x64_6.0.0-be.794+54792c7";
     internal const string Il2CppPluginDirectoryPrefix = "BepInEx/plugins/UnityVRInjector/";
-    internal const string Il2CppStereoRuntimeDllName = "UgevrIl2CppStereoRuntime.dll";
-    internal const string RenderBridgeDllName = "UnityVRRenderBridge.dll";
+    internal const string Il2CppStereoRuntimeDllName = Il2CppModules.StereoDllFileName;
+    internal const string RenderBridgeDllName = Il2CppModules.RenderBridgeDllFileName;
     internal static readonly string[] Il2CppNativeRuntimeFileNames =
-    [
-        Il2CppStereoRuntimeDllName,
-        "UgevrIl2CppCanvasInput.dll",
-        "UgevrIl2CppCameraRig.dll",
-        "UgevrIl2CppSceneDiscovery.dll",
-        "UgevrIl2CppDepthTexture.dll",
-        "UgevrIl2CppAudioListener.dll",
-        "UgevrIl2CppTimePhysics.dll",
-    ];
+        Array.ConvertAll(Il2CppModules.Modules, module => module.File);
     internal static readonly string[] ShippedXrPluginRelativePaths =
     [
         "Plugins/x86_64/UnityOpenXR.dll",
@@ -290,32 +284,25 @@ internal sealed partial class PlayerInspection
                     throw new InvalidOperationException($"IL2CPP loader preflight refused unexpected plugin file: {probe.Relative(injectorEntries[i])}.");
             }
 
-            var verifiedNative = new List<string>(Il2CppNativeRuntimeFileNames.Length);
-            for (int i = 0; i < Il2CppNativeRuntimeFileNames.Length; ++i)
+            bool CheckModule(string dllName)
             {
-                string dllName = Il2CppNativeRuntimeFileNames[i];
-                var artifact = probe.Inspect(Il2CppPluginDirectoryPrefix + dllName, "il2cpp_native_runtime_candidate", "pe");
-                if (artifact.State == "absent")
-                {
-                    if (dllName.Equals(Il2CppStereoRuntimeDllName, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException(
-                            $"IL2CPP loader preflight refused (missing_native_runtime): x64 {Il2CppStereoRuntimeDllName} is required under {Il2CppPluginDirectoryPrefix}.");
-                    continue;
-                }
-                if (artifact.State != "observed" || artifact.Pe is not { Managed: null, ImageKind: "dll", Machine: "x64" })
+                var artifact = probe.Inspect(Il2CppPluginDirectoryPrefix + dllName, "il2cpp_native_runtime_candidate");
+                if (artifact.State == "absent") return false;
+                if (!artifact.IsNativeX64Dll)
                     throw new InvalidOperationException(
                         $"IL2CPP loader preflight refused (invalid_native_runtime): {artifact.Path} must be a readable x64 native DLL.");
-                verifiedNative.Add(dllName);
+                return true;
             }
 
-            var bridge = probe.Inspect(Il2CppPluginDirectoryPrefix + RenderBridgeDllName, "il2cpp_native_runtime_candidate", "pe");
-            if (bridge.State != "absent" &&
-                (bridge.State != "observed" || bridge.Pe is not { Managed: null, ImageKind: "dll", Machine: "x64" }))
+            var verifiedNative = new List<string>(Il2CppNativeRuntimeFileNames.Length);
+            foreach (string dllName in Il2CppNativeRuntimeFileNames)
             {
-                throw new InvalidOperationException(
-                    $"IL2CPP loader preflight refused (invalid_native_runtime): {bridge.Path} must be a readable x64 native DLL.");
+                if (CheckModule(dllName)) verifiedNative.Add(dllName);
+                else if (dllName == Il2CppStereoRuntimeDllName)
+                    throw new InvalidOperationException(
+                        $"IL2CPP loader preflight refused (missing_native_runtime): x64 {Il2CppStereoRuntimeDllName} is required under {Il2CppPluginDirectoryPrefix}.");
             }
-
+            CheckModule(RenderBridgeDllName); // Optional bridge has no module flag.
             verifiedNative.Sort(StringComparer.Ordinal);
             return verifiedNative.ToArray();
         }

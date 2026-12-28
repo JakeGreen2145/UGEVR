@@ -10,14 +10,6 @@ namespace {
 
 static_assert(sizeof(void*) == 8u, "Il2CppCameraDiscovery targets Windows x64 IL2CPP.");
 
-template <typename FnPtr>
-FnPtr ResolveIcall(void* (*resolver)(const char*), const char* primary, const char* secondary = nullptr) noexcept {
-    if (!resolver) return nullptr;
-    void* fn = primary ? resolver(primary) : nullptr;
-    if (!fn && secondary) fn = resolver(secondary);
-    return reinterpret_cast<FnPtr>(fn);
-}
-
 inline char ToLowerAscii(char c) noexcept {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c | 0x20) : c;
 }
@@ -142,32 +134,6 @@ bool SafeZeroArrayElements(
     }
 }
 
-bool SafeCheckCameraSubclass(
-    const Il2CppRuntimeExports& exports,
-    Il2CppObject* camObj,
-    Il2CppClass* cameraClass) noexcept {
-    if (!camObj || !cameraClass || !exports.object_get_class) return false;
-    __try {
-        Il2CppClass* objClass = exports.object_get_class(camObj);
-        if (!objClass) return false;
-        if (objClass == cameraClass) return true;
-        if (exports.class_is_subclass_of) {
-            return exports.class_is_subclass_of(objClass, cameraClass, false);
-        }
-        if (!exports.class_get_parent) return false;
-        Il2CppClass* current = exports.class_get_parent(objClass);
-        for (int depth = 0; current && depth < Il2CppRuntimeApi::kMaxInheritanceDepth; ++depth) {
-            if (current == cameraClass) return true;
-            Il2CppClass* next = exports.class_get_parent(current);
-            if (next == current) break;
-            current = next;
-        }
-        return false;
-    } __except (SehFilter(GetExceptionCode())) {
-        return false;
-    }
-}
-
 void CopyWidePtrToAscii64(const wchar_t* chars, int32_t len, char (&dest)[64]) noexcept {
     if (!chars || len <= 0) {
         dest[0] = '\0';
@@ -194,63 +160,36 @@ Il2CppRuntimeStatus Il2CppCameraDiscovery::Initialize(
         return Il2CppRuntimeStatus::InvalidArgument;
     }
 
-    HMODULE mod = runtimeApi.Module();
-    auto resolver = reinterpret_cast<ResolveIcallFn>(GetProcAddress(mod, "il2cpp_resolve_icall"));
+    auto resolver = runtimeApi.Exports().resolve_icall;
     if (!resolver) {
         return Il2CppRuntimeStatus::MissingExport;
     }
 
     api_ = &runtimeApi;
     arrayDataOffset_ = arrayDataOffset;
-    resolveIcall_ = resolver;
-    arrayNew_ = reinterpret_cast<ArrayNewFn>(GetProcAddress(mod, "il2cpp_array_new"));
-    arrayLength_ = reinterpret_cast<ArrayLengthFn>(GetProcAddress(mod, "il2cpp_array_length"));
+    arrayNew_ = runtimeApi.Exports().array_new;
+    arrayLength_ = runtimeApi.Exports().array_length;
 
-    // Probe direct 2018-2023 icall vs Unity 6000 _Injected marshalled icall.
-    void* directDepth = resolver("UnityEngine.Camera::get_depth");
-    void* injectedDepth = resolver("UnityEngine.Camera::get_depth_Injected");
-    void* directMain = resolver("UnityEngine.Camera::get_main");
-    void* injectedMain = resolver("UnityEngine.Camera::get_main_Injected");
+    IcallProbe probe(resolver);
+    const auto depth = probe.Probe("UnityEngine.Camera::get_depth");
+    const auto main = probe.Probe("UnityEngine.Camera::get_main");
+    abiMode_ = probe.Select(Il2CppCameraAbiMode::Direct2018To2023, IcallPreference::PreferDirect);
+    UnityIcalls calls(resolver, abiMode_);
+    getAllCamerasCount_ = ResolveSingle<GetAllCamerasCountFn>(resolver, "UnityEngine.Camera::GetAllCamerasCount");
+    getAllCamerasImpl_ = ResolveSingle<GetAllCamerasImplFn>(resolver, "UnityEngine.Camera::GetAllCamerasImpl");
+    calls.Bind(getMain_, main);
+    calls.Bind(getDepth_, depth);
+    calls.Bind(getOrthographic_, "UnityEngine.Camera::get_orthographic");
+    calls.Bind(getClearFlags_, "UnityEngine.Camera::get_clearFlags");
+    calls.Bind(getCullingMask_, "UnityEngine.Camera::get_cullingMask");
+    calls.Bind(getTargetTexture_, "UnityEngine.Camera::get_targetTexture");
+    calls.Bind(getFieldOfView_, "UnityEngine.Camera::get_fieldOfView");
+    calls.Bind(getNearClip_, "UnityEngine.Camera::get_nearClipPlane");
+    calls.Bind(getFarClip_, "UnityEngine.Camera::get_farClipPlane");
+    calls.Bind(getIsActiveAndEnabled_, "UnityEngine.Behaviour::get_isActiveAndEnabled");
+    calls.Bind(getObjectName_, "UnityEngine.Object::GetName");
 
-    if (!directDepth && !directMain && (injectedDepth || injectedMain)) {
-        abiMode_ = Il2CppCameraAbiMode::Marshalled6000;
-    } else {
-        abiMode_ = Il2CppCameraAbiMode::Direct2018To2023;
-    }
-
-    getAllCamerasCount_ = ResolveIcall<GetAllCamerasCountFn>(
-        resolver, "UnityEngine.Camera::GetAllCamerasCount");
-    getAllCamerasImpl_ = ResolveIcall<GetAllCamerasImplFn>(
-        resolver, "UnityEngine.Camera::GetAllCamerasImpl");
-
-    if (abiMode_ == Il2CppCameraAbiMode::Marshalled6000) {
-        getMain_ = ResolveIcall<GetMainFn>(resolver, "UnityEngine.Camera::get_main_Injected", "UnityEngine.Camera::get_main");
-        getDepth_ = ResolveIcall<GetFloatFn>(resolver, "UnityEngine.Camera::get_depth_Injected");
-        getOrthographic_ = ResolveIcall<GetBoolByteFn>(resolver, "UnityEngine.Camera::get_orthographic_Injected");
-        getClearFlags_ = ResolveIcall<GetInt32Fn>(resolver, "UnityEngine.Camera::get_clearFlags_Injected");
-        getCullingMask_ = ResolveIcall<GetInt32Fn>(resolver, "UnityEngine.Camera::get_cullingMask_Injected");
-        getTargetTexture_ = ResolveIcall<GetPtrFn>(resolver, "UnityEngine.Camera::get_targetTexture_Injected");
-        getFieldOfView_ = ResolveIcall<GetFloatFn>(resolver, "UnityEngine.Camera::get_fieldOfView_Injected");
-        getNearClip_ = ResolveIcall<GetFloatFn>(resolver, "UnityEngine.Camera::get_nearClipPlane_Injected");
-        getFarClip_ = ResolveIcall<GetFloatFn>(resolver, "UnityEngine.Camera::get_farClipPlane_Injected");
-        getIsActiveAndEnabled_ = ResolveIcall<GetBoolByteFn>(resolver, "UnityEngine.Behaviour::get_isActiveAndEnabled_Injected");
-        getObjectName_ = ResolveIcall<GetStringFn>(resolver, "UnityEngine.Object::GetName_Injected");
-    } else {
-        getMain_ = ResolveIcall<GetMainFn>(resolver, "UnityEngine.Camera::get_main");
-        getDepth_ = ResolveIcall<GetFloatFn>(resolver, "UnityEngine.Camera::get_depth");
-        getOrthographic_ = ResolveIcall<GetBoolByteFn>(resolver, "UnityEngine.Camera::get_orthographic");
-        getClearFlags_ = ResolveIcall<GetInt32Fn>(resolver, "UnityEngine.Camera::get_clearFlags");
-        getCullingMask_ = ResolveIcall<GetInt32Fn>(resolver, "UnityEngine.Camera::get_cullingMask");
-        getTargetTexture_ = ResolveIcall<GetPtrFn>(resolver, "UnityEngine.Camera::get_targetTexture");
-        getFieldOfView_ = ResolveIcall<GetFloatFn>(resolver, "UnityEngine.Camera::get_fieldOfView");
-        getNearClip_ = ResolveIcall<GetFloatFn>(resolver, "UnityEngine.Camera::get_nearClipPlane");
-        getFarClip_ = ResolveIcall<GetFloatFn>(resolver, "UnityEngine.Camera::get_farClipPlane");
-        getIsActiveAndEnabled_ = ResolveIcall<GetBoolByteFn>(resolver, "UnityEngine.Behaviour::get_isActiveAndEnabled");
-        getObjectName_ = ResolveIcall<GetStringFn>(resolver, "UnityEngine.Object::GetName");
-    }
-
-    // Best-effort Camera class lookup for il2cpp_array_new(Camera, N).
-    (void)api_->FindClass("UnityEngine", "Camera", &cameraClass_, "UnityEngine.CoreModule", false);
+    cameraClass_ = api_->FindUnityClass("Camera");
 
     if (!SupportsMultiCameraEnumeration() && !SupportsMainCameraFallback()) {
         Reset();
@@ -270,7 +209,6 @@ void Il2CppCameraDiscovery::Reset() noexcept {
     arrayDataOffset_ = kDefaultArrayDataOffset;
     abiMode_ = Il2CppCameraAbiMode::Direct2018To2023;
     initialized_ = false;
-    resolveIcall_ = nullptr;
     arrayNew_ = nullptr;
     arrayLength_ = nullptr;
     getAllCamerasCount_ = nullptr;
@@ -477,16 +415,7 @@ void Il2CppCameraDiscovery::ClassifyAndSelect(Il2CppCameraDiscoverySnapshot& sna
 bool Il2CppCameraDiscovery::ValidateManagedCamera(Il2CppObject* camObj, void** outNativePtr) const noexcept {
     if (!outNativePtr) return false;
     *outNativePtr = nullptr;
-    if (!api_ || !camObj || !cameraClass_) return false;
-    void* nativePtr = nullptr;
-    if (api_->TryReadCachedNativePtr(camObj, &nativePtr) != Il2CppRuntimeStatus::Ok || !nativePtr) {
-        return false;
-    }
-    if (!SafeCheckCameraSubclass(api_->Exports(), camObj, cameraClass_)) {
-        return false;
-    }
-    *outNativePtr = nativePtr;
-    return true;
+    return api_ && api_->TryReadTypedNativePtr(camObj, cameraClass_, outNativePtr) == Il2CppRuntimeStatus::Ok;
 }
 
 Il2CppRuntimeStatus Il2CppCameraDiscovery::Discover(Il2CppCameraDiscoverySnapshot& outSnapshot) noexcept {

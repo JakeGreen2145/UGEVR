@@ -38,6 +38,12 @@ struct Il2CppStereoEyeTarget {
     bool ensureRenderTextureCreated = true;
 };
 
+// Borrowed for ExecuteFrame. Owners can invalidate both eyes even while
+// the managed RenderTexture wrappers are still alive.
+struct Il2CppStereoTargets {
+    virtual bool Current() const noexcept = 0;
+};
+
 struct Il2CppStereoFrameRequest {
     using EyeHook = void (*)(void* user, Il2CppObject* camera, uint32_t eye, bool afterRender) noexcept;
     Il2CppStereoEyeTarget leftEye{};
@@ -52,6 +58,7 @@ struct Il2CppStereoFrameRequest {
     bool forceRediscover = false;
     EyeHook eyeHook = nullptr;
     void* eyeHookUser = nullptr;
+    const Il2CppStereoTargets* targets = nullptr;
 
     bool HasValidRestoreModes() const noexcept {
         auto valid = [](Il2CppMatrixRestoreMode mode) noexcept {

@@ -77,7 +77,8 @@ namespace UnityEngine
 
 public partial class Injector : UnityEngine.Object
 {
-    readonly object universal = null, highDefinition = null;
+    sealed class CameraPass { internal RenderPipelineKind Pipeline { get; set; } }
+    readonly CameraPass srpCamera = null;
     readonly EngineCallbacks callbacks = new EngineCallbacks();
     string launchId = null, launchDirectory = null;
 
@@ -108,9 +109,15 @@ public partial class Injector : UnityEngine.Object
     Service vrsPolicy = null, openXrDepthHost = null;
     readonly Service frameTimeTracker = new Service();
     SrpCoordinatorRuntimeHost srpCoordinator = null;
-    void InitializeSrpCoordinator() { InitializePerformancePresets(); }
+    bool servicesStarted;
+    void InitializeSrpCoordinator() { servicesStarted = true; InitializePerformancePresets(); }
     bool coordinatorReleased;
-    void DisposeSrpCoordinator() { coordinatorReleased = true; }
+    bool reservedAtCleanup;
+    void DisposeSrpCoordinator()
+    {
+        reservedAtCleanup = AppDomain.CurrentDomain.GetData("UGEVR.Mono.Injector.Started") != null;
+        coordinatorReleased = true;
+    }
     void InitializeOpenXrNativeInputHost() {}
     void InitializeOpenXrDepthMotionHost() {}
     void StartD3D11Vrs() {}
@@ -236,6 +243,10 @@ public partial class Injector : UnityEngine.Object
                 Check(refused.openVrStarts == 0 && Host.created == 0 && !refused.callbacks.Running &&
                     refused.callbacks.ThreadId == 0, "unsupported options claimed a session: " + rejected[1]);
             }
+            var failed = new Injector { isActiveAndEnabled = false };
+            failed.TryOpenXR();
+            Check(!failed.callbacks.Running && Host.created == 0 && failed.coordinatorReleased &&
+                AppDomain.CurrentDomain.GetData("UGEVR.Mono.Injector.Started") == null, "failed setup leaked the route");
             StartRuntime(new[] { "player" });
             StartRuntime(Environment.GetCommandLineArgs());
             Check(!openXRRequested && openVrStarts == 1 && Host.created == 0 && callbacks.Running, "route selected twice");
@@ -265,12 +276,18 @@ public partial class Injector : UnityEngine.Object
         Camera scratch = null;
         if (scenario == "retry-stop")
         {
+            var duplicate = new Injector();
+            duplicate.TryOpenXR();
+            Check(!duplicate.servicesStarted && duplicate.callbacks.ThreadId == 0 && duplicate.serviceStops == 0 &&
+                !duplicate.coordinatorReleased && Host.created == 1 && callbacks.Running,
+                "duplicate startup touched services before route admission");
             Texture2D.flush = delegate {};
             StopOpenXR();
             Check(retainedXR == first && !first.Drained && serviceStops == 1, "unconfirmed stop lost ownership");
             Texture2D.flush = () => Host.drained = true;
             StopOpenXR();
-            Check(first.Drained && retainedXR == null && serviceStops == 1, "retry repeated service teardown");
+            Check(first.Drained && retainedXR == null && serviceStops == 1 && reservedAtCleanup &&
+                rival.StartInjector(), "retry must release the route after native and managed cleanup");
             return;
         }
         if (scenario == "nested-stop")

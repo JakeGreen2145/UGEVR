@@ -22,18 +22,10 @@ struct SessionDispatch {
     Dispatch frames;
 };
 
-struct SessionStatus {
-    XrSessionState state = XR_SESSION_STATE_UNKNOWN;
-    uint64_t generation = 0; // Zero disables frame dispatch.
-    bool stopped = false;
-    Restart restart = Restart::None;
-    Stage reason = Stage::None;
-    std::optional<XrResult> failure, destroyColor, destroySpace, destroySession;
+struct SessionStatus : detail::SessionState {
     std::optional<XrResult> destroyDepth;
     bool depthEnabled = false, warpEnabled = false, warpSubmitted = false;
     std::optional<XrResult> destroyMotion, destroyWarpDepth;
-    const char* failedFrameCall = nullptr; // Static literal, valid after loader retirement.
-    std::optional<XrResult> inputFailure, destroyInput;
 };
 
 // Serialized, non-reentrant owner of one session on a dedicated borrowed instance.

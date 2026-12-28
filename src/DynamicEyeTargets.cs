@@ -19,9 +19,7 @@ namespace Ugevr
 
         internal void ResolveTo(RenderTexture left, RenderTexture right)
         {
-            var previous = RenderTexture.active;
-            bool write = GL.sRGBWrite;
-            try
+            using (new RenderTargetScope(pushMatrix: false))
             {
                 for (int i = 0; i < 2; ++i)
                 {
@@ -29,11 +27,6 @@ namespace Ugevr
                     GL.sRGBWrite = destination.sRGB;
                     Graphics.Blit(Eyes[i], destination, new Vector2(1, 1), new Vector2(0, 0));
                 }
-            }
-            finally
-            {
-                try { RenderTexture.active = previous; }
-                finally { GL.sRGBWrite = write; }
             }
         }
     }

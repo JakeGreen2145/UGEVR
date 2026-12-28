@@ -14,18 +14,14 @@
 
 #define MOCK_EXPORT extern "C" __declspec(dllexport)
 
+#define MOCK_STRING_CAPACITY 128
+#include "MockIl2CppStrings.h"
+
 namespace {
 
 struct MockSceneHandle { int32_t handle; };
 struct MockSpan { const void* begin; int32_t length; int32_t padding; };
 struct MockDomain { int id; };
-
-struct MockIl2CppString {
-    void* klass;
-    void* monitor;
-    int32_t length;
-    wchar_t chars[128];
-};
 
 struct MockSceneData {
     int32_t handle;
@@ -52,15 +48,6 @@ using ReentrancyHookFn = void(__cdecl*)();
 ReentrancyHookFn g_reentrancyHook = nullptr;
 std::atomic<uint32_t> g_nameQueryCalls{0u};
 std::atomic<uint32_t> g_totalIcallCalls{0u};
-
-void InitString(MockIl2CppString& dst, const wchar_t* text) {
-    dst.klass = nullptr;
-    dst.monitor = nullptr;
-    int32_t len = 0;
-    while (text[len] != L'\0' && len < 127) { dst.chars[len] = text[len]; ++len; }
-    dst.chars[len] = L'\0';
-    dst.length = len;
-}
 
 MockSceneData* FindScene(int32_t handle) noexcept {
     for (int32_t i = 0; i < g_sceneCount && i < static_cast<int32_t>(kMaxMockScenes); ++i) {
@@ -160,9 +147,6 @@ void Icall_GetPathInjected(int32_t handle, MockSpan* outSpan) {
 } // namespace
 
 MOCK_EXPORT void* il2cpp_domain_get() { return &g_domain; }
-MOCK_EXPORT const wchar_t* il2cpp_string_chars(void* s) { return s ? static_cast<MockIl2CppString*>(s)->chars : nullptr; }
-MOCK_EXPORT int32_t il2cpp_string_length(void* s) { return s ? static_cast<MockIl2CppString*>(s)->length : 0; }
-
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (!name || (g_flags & kStripAll)) return nullptr;
 

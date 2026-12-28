@@ -5,7 +5,6 @@ using System.Reflection.Emit;
 using HarmonyLib;
 using UnityEngine;
 using UnityEngine.Rendering;
-using Pipeline = Ugevr.HiddenAreaMeshPass.Pipeline;
 
 namespace Ugevr
 {
@@ -16,19 +15,19 @@ namespace Ugevr
     {
         const string Owner = "dev.codex.unityvrinjector.hiddenarea";
         const BindingFlags PrivateStatic = BindingFlags.Static | BindingFlags.NonPublic;
-        readonly Pipeline pipeline;
+        readonly RenderPipelineKind pipeline;
         readonly Harmony harmony = new Harmony(Owner);
         readonly List<MethodInfo> methods = new List<MethodInfo>();
         [ThreadStatic] static HiddenAreaMeshPass current;
         [ThreadStatic] static Camera hdCamera;
         [ThreadStatic] static CommandBuffer hdBuffer;
 
-        internal HiddenAreaSrp(Pipeline pipeline)
+        internal HiddenAreaSrp(RenderPipelineKind pipeline)
         {
             this.pipeline = pipeline;
             try
             {
-                if (pipeline == Pipeline.Universal)
+                if (pipeline == RenderPipelineKind.Universal)
                 {
                     foreach (var name in new[] { "DepthOnlyPass", "DrawObjectsPass" })
                     {
@@ -37,7 +36,7 @@ namespace Ugevr
                         Patch(type.GetMethod("Execute"), "Universal");
                     }
                 }
-                else
+                else if (pipeline == RenderPipelineKind.HighDefinition)
                 {
                     var type = Type.GetType("UnityEngine.Rendering.HighDefinition.HDRenderPipeline, Unity.RenderPipelines.HighDefinition.Runtime", true);
                     Patch(type.GetMethod("RenderDepthPrepass", PrivateStatic), "Depth");
@@ -50,6 +49,7 @@ namespace Ugevr
                     }
                     if (methods.Count != 2) throw new NotSupportedException();
                 }
+                else throw new NotSupportedException();
             }
             catch { Dispose(); throw; }
         }
@@ -61,7 +61,7 @@ namespace Ugevr
             harmony.Patch(method, transpiler: new HarmonyMethod(typeof(HiddenAreaSrp).GetMethod(name, PrivateStatic)));
         }
 
-        internal void Begin(HiddenAreaMeshPass pass, Pipeline route)
+        internal void Begin(HiddenAreaMeshPass pass, RenderPipelineKind route)
         {
             if (route != pipeline || current != null) throw new InvalidOperationException();
             current = pass;

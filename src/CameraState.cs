@@ -106,9 +106,9 @@ namespace Ugevr
                 try
                 {
                     camera.ResetProjectionMatrix();
-                    automaticProjection=Equal(projection,camera.projectionMatrix);
+                    automaticProjection=UnityValue.ExactFiniteMatrixEqual(projection,camera.projectionMatrix);
                     camera.ResetWorldToCameraMatrix();
-                    automaticView=Equal(view,camera.worldToCameraMatrix);
+                    automaticView=UnityValue.ExactFiniteMatrixEqual(view,camera.worldToCameraMatrix);
                 }
                 catch(Exception error) {if(!guardedLocal)throw;snapshotFailure=error;}
                 finally
@@ -158,11 +158,11 @@ namespace Ugevr
             if(!inspectCulling) throw new InvalidOperationException("Eye culling was not selected before borrowing the camera.");
             if(!borrowedCulling)
             {
-                automaticCulling=!Equal(savedCulling,camera.cullingMatrix);
+                automaticCulling=!UnityValue.ExactFiniteMatrixEqual(savedCulling,camera.cullingMatrix);
                 borrowedCulling=true;
                 camera.ResetCullingMatrix();
                 eyeCulling=camera.cullingMatrix;
-                ambiguousCulling=!automaticCulling && Equal(savedCulling,eyeCulling);
+                ambiguousCulling=!automaticCulling && UnityValue.ExactFiniteMatrixEqual(savedCulling,eyeCulling);
             }
             else
             {
@@ -183,7 +183,7 @@ namespace Ugevr
             if(rendering!=camera || rendering==null) return;
             ++eyeCallbacks;
             // Never throw through a game callback. Reject after Render returns.
-            try { cullingChanged|=!Equal(eyeCulling,rendering.cullingMatrix); }
+            try { cullingChanged|=!UnityValue.ExactFiniteMatrixEqual(eyeCulling,rendering.cullingMatrix); }
             catch(Exception) { cullingChanged=true; }
         }
         public void VerifyEyeCulling()
@@ -191,7 +191,7 @@ namespace Ugevr
             StopWatchingCulling();
             if(eyeCallbacks!=1)
                 throw new InvalidOperationException("Expected one scene camera pre-render callback for eye culling, observed "+eyeCallbacks+".");
-            if(cullingChanged || !Equal(eyeCulling,camera.cullingMatrix))
+            if(cullingChanged || !UnityValue.ExactFiniteMatrixEqual(eyeCulling,camera.cullingMatrix))
                 throw new InvalidOperationException("Eye culling matrix changed during render. Check game camera overrides before retrying.");
         }
         void StopWatchingCulling()
@@ -205,7 +205,7 @@ namespace Ugevr
             if(automaticCulling || ambiguousCulling)
             {
                 camera.ResetCullingMatrix();
-                if(automaticCulling || Equal(savedCulling,camera.cullingMatrix)) return;
+                if(automaticCulling || UnityValue.ExactFiniteMatrixEqual(savedCulling,camera.cullingMatrix)) return;
             }
             camera.cullingMatrix=savedCulling;
         }
@@ -292,10 +292,6 @@ namespace Ugevr
                 NoteFailure(conflict??"restoration_setter_or_query_exception");
                 throw new InvalidOperationException("Guarded camera restoration failed: "+(conflict??"restoration_setter_or_query_exception"),first);
             }
-        }
-        static bool Equal(Matrix4x4 a,Matrix4x4 b)
-        {
-            return UnityValue.ExactFiniteMatrixEqual(a, b);
         }
     }
 }

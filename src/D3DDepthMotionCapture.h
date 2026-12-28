@@ -14,6 +14,12 @@ struct DepthMotionCaptureConfig {
     bool allowHalfResMotionVectors = true;
 };
 
+struct DepthMotionSubmitConfig {
+    bool enabled = false;
+    bool enableSpaceWarp = false;
+    DepthMotionCaptureConfig capture{};
+};
+
 struct SubresourceSlice {
     uint32_t mipSlice = 0;
     uint32_t firstArraySlice = 0;

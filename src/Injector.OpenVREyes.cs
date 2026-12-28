@@ -10,10 +10,9 @@ public partial class Injector
     // references are scoped to one pair and never survive on the injector.
     struct OpenVrEyes : IStereoEyePass
     {
-        internal Injector owner;
+        internal OpenVrFrame pair;
+        Injector owner => pair.Owner;
         internal Camera camera;
-        internal long selection;
-        internal ulong pairGeneration, pairFrame;
         internal StereoOptics optics;
         internal object pairPipeline;
         internal bool measurePair, pairCaptureEnabled;
@@ -31,8 +30,7 @@ public partial class Injector
         internal string[] hierarchy;
         internal int copiedEyes;
 
-        public bool Current => owner.callbacks.Running && owner.active && !owner.draining &&
-            owner.generation == pairGeneration && owner.frameId == pairFrame && owner.cameras.Valid(selection);
+        public bool Current => pair.Current;
 
         internal bool TryExecuteSingleContext(StereoFrameExecutor frameExecutor, RenderTexture left, RenderTexture right, out bool renderedBoth)
         {
@@ -51,8 +49,10 @@ public partial class Injector
 
             var bridge = frameExecutor.Host.SingleContextBridge;
             if (bridge == null || !bridge.IsValid) return false;
-            if (owner.highDefinition != null && bridge.PipelineKind != RenderPipelineKind.HighDefinition) return false;
-            if (owner.universal != null && bridge.PipelineKind != RenderPipelineKind.Universal) return false;
+            var hd = owner.srpCamera as HighDefinitionCameraPass;
+            var urp = owner.srpCamera as UniversalCameraPass;
+            if (hd != null && bridge.PipelineKind != RenderPipelineKind.HighDefinition) return false;
+            if (urp != null && bridge.PipelineKind != RenderPipelineKind.Universal) return false;
 
             var actualEyes = owner.pairActualEyes;
             var beforeRenderProjection = owner.pairBeforeRenderProjection;
@@ -122,17 +122,17 @@ public partial class Injector
 
             if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 9);
             SrpSingleContextOutcome outcome;
-            if (owner.highDefinition != null)
+            if (hd != null)
             {
-                outcome = owner.highDefinition.TryRenderSingleContextPair(
+                outcome = hd.TryRenderSingleContextPair(
                     camera, eyeView, pairPipeline,
                     left, leftPos, leftRot, leftView, leftProj, leftProj,
                     right, rightPos, rightRot, rightView, rightProj, rightProj,
                     frameExecutor, leftMask, rightMask, owner.vrsCamera);
             }
-            else if (owner.universal != null)
+            else if (urp != null)
             {
-                outcome = owner.universal.TryRenderSingleContextPair(
+                outcome = urp.TryRenderSingleContextPair(
                     camera, eyeView, pairPipeline,
                     left, leftProj,
                     right, rightPos, rightRot, rightView, rightProj, rightProj,
@@ -162,7 +162,7 @@ public partial class Injector
                 if (!owner.farClipReported)
                 {
                     owner.farClipReported = true;
-                    owner.Logger.LogInfo("EYE_FAR_CLIP generation=" + pairGeneration + " frame=" + pairFrame +
+                    owner.Logger.LogInfo("EYE_FAR_CLIP generation=" + pair.Generation + " frame=" + pair.Number +
                         " beforeUnits=" + Number(farClip.Original) + " eyeUnits=" + Number(farClip.Effective) +
                         " unitsPerMeter=" + Number(owner.unitsPerMeter));
                 }
@@ -194,7 +194,7 @@ public partial class Injector
             var host = owner.srpCoordinator;
             if (host == null || !host.Active) return default;
             bool geometry = host.ShadowBridgeReady || host.CullBridgeReady;
-            float near = geometry ? (owner.eyeNearClipLimitMeters > 0 ? eyeClip.EffectiveNear : camera.nearClipPlane) : 0;
+            float near = geometry ? (owner.eyeClips.NearMeters > 0 ? eyeClip.EffectiveNear : camera.nearClipPlane) : 0;
             float far = geometry ? (owner.eyeFarClip != null ? farClip.Effective : camera.farClipPlane) : 0;
             return new StereoFrameExecutor(host, camera,
                 owner.pairActualEyes[0], geometry ? optics[0].Frustum(near, far) : default,
@@ -226,7 +226,7 @@ public partial class Injector
 
         public bool Draw(int i, RenderTexture target, StereoFrameExecutor frameExecutor)
         {
-            if (!Current || owner.eyes[i] != target) return false;
+            if (owner.eyes[i] != target) return false;
             var actualEyes = owner.pairActualEyes;
             var beforeRenderProjection = owner.pairBeforeRenderProjection;
             var eye = optics[i];
@@ -286,7 +286,7 @@ public partial class Injector
                 if (!Current) return false;
                 if (jitter != null) jitter.Verify();
                 if (owner.useEyeCullingMatrix) restore.VerifyEyeCulling();
-                if (stacked && owner.universal == null)
+                if (stacked && owner.srpCamera == null)
                 {
                     var child = owner.viewport.Viewmodel;
                     if (child == null) throw new InvalidOperationException("Selected viewmodel camera disappeared.");
@@ -370,23 +370,35 @@ public partial class Injector
             var features = new StereoDrawFeatures(mask, owner.vrsCamera);
             var shadows = owner.eyeShadows == null ? null : owner.eyeShadows.Begin(owner.unitsPerMeter, i);
             using (shadows)
+            {
+                if (owner.srpCamera != null)
+                {
+                    var child = stacked ? owner.viewport.Viewmodel : null;
+                    if (stacked && !child) throw new InvalidOperationException("Selected URP overlay disappeared.");
+                    owner.srpCamera.RenderEye(camera, eyeView, pairPipeline, i, frameExecutor, features, stableProjection,
+                        child, stacked ? EyeCameraProjection.Projection(optics[i], child.nearClipPlane, child.farClipPlane) : default);
+                }
+                else DrawBuiltIn(i, target, frameExecutor, features, stableProjection, separateUi);
+            }
+            if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 10 + 3 * i);
+            if (shadows != null && shadows.Overridden)
+                owner.Logger.LogWarning("Game changed shadow distance during eye rendering. Leaving game settings in control.");
+            if (captureAdmission.CaptureBeforeUi)
+                owner.Logger.LogInfo("EYE_SHADOW eye=" + i + " applied=" + (shadows == null ? "unchanged" : shadows.Applied.ToString(CultureInfo.InvariantCulture)) +
+                    " after=" + QualitySettings.shadowDistance.ToString(CultureInfo.InvariantCulture));
+        }
+
+        void DrawBuiltIn(int i, RenderTexture target, StereoFrameExecutor frameExecutor, StereoDrawFeatures features,
+            Matrix4x4 stableProjection, bool separateUi)
+        {
             using (taa == null ? default(StereoTaaHistory.Pass) : taa.BeginEye(i, owner.pairBeforeRenderProjection[i]))
             using (owner.eyeHdr == null ? default(EyeHdrOverride.Draw) : owner.eyeHdr.Begin(camera))
             using (var script = owner.singleViewScript == null ? default(SingleViewScript.Draw) : owner.singleViewScript.Begin(camera))
-            using (var srpEye = owner.highDefinition == null ? frameExecutor.BeginEye(i, camera) : default(SrpCoordinatorRuntimeHost.EyeLease))
+            using (var srpEye = frameExecutor.BeginEye(i, camera))
             {
-                using (owner.highDefinition == null ? features.Begin(camera, target, i, stableProjection) : default)
+                using (features.Begin(camera, target, i, stableProjection))
                 {
-                    if (owner.highDefinition != null) owner.highDefinition.Render(camera, eyeView, pairPipeline, i, frameExecutor, features, stableProjection);
-                    else if (owner.universal != null && stacked)
-                    {
-                        var child = owner.viewport.Viewmodel;
-                        if (child == null) throw new InvalidOperationException("Selected URP overlay disappeared.");
-                        owner.universal.RenderStack(camera, eyeView, pairPipeline, child,
-                            EyeCameraProjection.Projection(optics[i], child.nearClipPlane, child.farClipPlane));
-                    }
-                    else if (owner.universal != null) owner.universal.Render(camera, eyeView, pairPipeline);
-                    else if (i == 0 && separateUi && captureAdmission.CaptureBeforeUi && owner.captureOpaqueLeft)
+                    if (i == 0 && separateUi && captureAdmission.CaptureBeforeUi && owner.captureOpaqueLeft)
                         owner.RenderWithOpaqueCapture(camera, overlays);
                     else if (overlays != null) overlays.RenderGameEye(i); else camera.Render();
                 }
@@ -397,7 +409,7 @@ public partial class Injector
                     if (i == 1 && !owner.farClipReported)
                     {
                         owner.farClipReported = true;
-                        owner.Logger.LogInfo("EYE_FAR_CLIP generation=" + pairGeneration + " frame=" + pairFrame +
+                        owner.Logger.LogInfo("EYE_FAR_CLIP generation=" + pair.Generation + " frame=" + pair.Number +
                             " beforeUnits=" + Number(farClip.Original) + " eyeUnits=" + Number(farClip.Effective) +
                             " unitsPerMeter=" + Number(owner.unitsPerMeter));
                     }
@@ -406,12 +418,6 @@ public partial class Injector
                 if (srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
                 if (owner.outerTaa != null && captureAdmission.CaptureBeforeUi) owner.outerTaa.Observe(i);
             }
-            if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 10 + 3 * i);
-            if (shadows != null && shadows.Overridden)
-                owner.Logger.LogWarning("Game changed shadow distance during eye rendering. Leaving game settings in control.");
-            if (captureAdmission.CaptureBeforeUi)
-                owner.Logger.LogInfo("EYE_SHADOW eye=" + i + " applied=" + (shadows == null ? "unchanged" : shadows.Applied.ToString(CultureInfo.InvariantCulture)) +
-                    " after=" + QualitySettings.shadowDistance.ToString(CultureInfo.InvariantCulture));
         }
     }
 

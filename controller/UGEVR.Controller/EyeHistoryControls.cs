@@ -7,9 +7,6 @@ namespace UGEVR.Controller;
 // The player alone can check retained APIs, history identity and the effective TAA pass.
 internal static class EyeHistoryControls
 {
-    const string UnityVersion = "2019.4.31f1";
-    const string HdrpMajor = "7";
-
     internal static int Describe(Options options)
     {
         string[] incompatible = ["dynamic-resolution", "custom-render", "fullscreen-passthrough",
@@ -23,12 +20,14 @@ internal static class EyeHistoryControls
         string Declared(string key, string supported) =>
             discover ? supported : options.Has(key) ? options.Required(key) : "unknown";
         string pipeline = Declared("pipeline", "hdrp");
-        string version = Declared("unity-version", UnityVersion);
-        string major = Declared("hdrp-major", HdrpMajor);
+        string version = Declared("unity-version", SessionRoute.CameraUnityVersion);
+        string major = Declared("hdrp-major", SessionRoute.CameraPipelineMajor);
         string aa = Declared("aa", "taa");
-        SessionRoute.RequireKnown(route);
-        string? reason = route != SessionRoute.OpenVr || pipeline != "hdrp" ? "The frame-gap reset requires OpenVR with HDRP."
-            : version != UnityVersion || major != HdrpMajor ? "Only Unity 2019.4.31f1 with HDRP 7 is covered."
+        string? reason = SessionRoute.CameraPassRefusal(route, universal: false, highDefinition: true,
+            hasViewport: true, stacked: false, conflictingAdapters: false);
+        if (reason == "") reason = pipeline != "hdrp" ? "The frame-gap reset requires HDRP."
+            : version != SessionRoute.CameraUnityVersion || major != SessionRoute.CameraPipelineMajor
+                ? $"Only Unity {SessionRoute.CameraUnityVersion} with HDRP {SessionRoute.CameraPipelineMajor} is covered."
             : aa != "taa" ? "The private cameras only request history resets when the source uses TAA."
             : null;
         foreach (string key in incompatible)
@@ -53,7 +52,7 @@ internal static class EyeHistoryControls
         {
             result["setting"] = "Rendering.ResetHdrpHistoryOnFrameGap";
             result["setting_type"] = "Boolean";
-            result["requires"] = "Rendering.UseHighDefinitionCameraPass, one CameraViewport, standard HD camera data, active TAA and retained reset API";
+            result["requires"] = "Rendering.UseHighDefinitionCameraPass, one CameraViewport, standard HD camera data and active TAA";
             result["incompatible"] = string.Join(",", incompatible);
             result["scope"] = "private_eye_post_processing_before_render";
             result["frame_delta_units"] = "Unity frames since the same private eye last wrote history";
@@ -70,9 +69,10 @@ internal static class EyeHistoryControls
                     throw new ArgumentException("--frame-delta requires first or a nonnegative integer.");
                 result["reset_on_frame_gap"] = enabled ? "true" : "false";
                 result["frame_delta"] = text;
-                result["reset_requested"] = enabled && !first && delta != 1 ? "true" : "false";
+                bool gap = SessionRoute.HistoryGap(!first, delta);
+                result["reset_requested"] = enabled && gap ? "true" : "false";
                 result["decision"] = first ? "no_prior_write" : !enabled ? "disabled"
-                    : delta == 1 ? "consecutive" : "nonconsecutive";
+                    : gap ? "nonconsecutive" : "consecutive";
             }
         }
         FlatYaml.Print(result);

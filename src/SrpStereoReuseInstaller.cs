@@ -5,9 +5,6 @@ using HarmonyLib;
 
 namespace Ugevr
 {
-    // Internal seam around HarmonyLib.Harmony so production Unity Mono players always patch via
-    // 0Harmony.dll while offline ManagedBoundary tests on .NET 10 can exercise the exact Prefix,
-    // Postfix, Finalizer, and IL Transpiler logic without MonoMod 21.x CoreCLR 10 JIT crashes.
     internal interface ISrpHookBackend
     {
         void Patch(MethodInfo target, MethodInfo prefix, MethodInfo postfix, MethodInfo transpiler, MethodInfo finalizer);
@@ -51,6 +48,28 @@ namespace Ugevr
         internal SrpHookSet(ISrpHookBackend backend, string name)
         {
             this.backend = backend ?? new HarmonySrpHookBackend("dev.ugevr.srp." + name + "." + Guid.NewGuid().ToString("N"));
+        }
+
+        internal static T TryInstall<T>(T active, string name, Action<string> warn, Func<T> create, Func<T, bool> ready)
+            where T : class, IDisposable
+        {
+            if (active != null)
+            {
+                warn?.Invoke(name + " already installed; refusing duplicate install.");
+                return null;
+            }
+
+            try
+            {
+                T instance = create();
+                if (instance == null || ready(instance)) return instance;
+                instance.Dispose();
+            }
+            catch (Exception ex)
+            {
+                warn?.Invoke(name + " failed closed during install: " + ex.Message);
+            }
+            return null;
         }
 
         internal void Patch(MethodInfo target, MethodInfo prefix = null, MethodInfo postfix = null,
@@ -114,7 +133,7 @@ namespace Ugevr
         }
 
         // Resolves whether automatic SRP stereo reuse hooks are requested via config or environment.
-        // UGEVR_SRP_STEREO_REUSE=0 overrides configEnableStereoReuse unless individual flags remain active.
+        // Only the legacy constructor leaves the install-time preset unresolved.
         public static bool IsReuseRequested(
             SrpCoordinatorConfig config,
             bool configEnableStereoReuse,
@@ -122,7 +141,7 @@ namespace Ugevr
         {
             if (!config.Enabled) return false;
             if (config.SharedStereoCulling || config.StereoShadowReuse) return true;
-            return ResolveReuseEnabled(configEnableStereoReuse, getEnv);
+            return !config.ReuseResolved && ResolveReuseEnabled(configEnableStereoReuse, getEnv);
         }
 
         public static SrpStereoReuseInstaller TryInstall(

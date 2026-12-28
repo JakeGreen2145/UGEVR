@@ -13,6 +13,8 @@
 
 #include "MockIl2CppDomain.h"
 
+#include "MockIl2CppIcalls.h"
+
 namespace {
 
 struct MockNativeTexture {
@@ -33,11 +35,8 @@ struct MockNativeTexture {
     uint8_t lastSuppressWarnings;
 };
 
-MockClass g_textureClass{"UnityEngine", "Texture", &g_unityObjectClass};
-MockClass g_renderTextureClass{"UnityEngine", "RenderTexture", &g_textureClass};
 MockClass g_customRenderTextureClass{"UnityEngine", "CustomRenderTexture", &g_renderTextureClass};
 MockClass g_texture2dClass{"UnityEngine", "Texture2D", &g_textureClass};
-MockClass g_cameraClass{"UnityEngine", "Camera", &g_unityObjectClass};
 MockClass g_plainManagedClass{"Game", "PlainObject", &g_systemObjectClass};
 
 // Strip control flags (configurable by tests).
@@ -196,38 +195,16 @@ void* Icall_GetNativeDepthBufferPtr(void* self) noexcept {
 // Standard IL2CPP runtime C-API exports
 
 MOCK_EXPORT void* il2cpp_class_from_name(const void* image, const char* ns, const char* name) {
-    if (!image || !ns || !name) return nullptr;
-    if (std::strcmp(ns, "UnityEngine") == 0) {
-        if (std::strcmp(name, "Object") == 0) return &g_unityObjectClass;
-        if (std::strcmp(name, "Texture") == 0) {
-            return (g_stripFlags & kHideTextureClass) ? nullptr : &g_textureClass;
-        }
-        if (std::strcmp(name, "RenderTexture") == 0) {
-            return (g_stripFlags & kHideRenderTextureClass) ? nullptr : &g_renderTextureClass;
-        }
-        if (std::strcmp(name, "CustomRenderTexture") == 0) return &g_customRenderTextureClass;
-        if (std::strcmp(name, "Texture2D") == 0) return &g_texture2dClass;
-        if (std::strcmp(name, "Camera") == 0) return &g_cameraClass;
-    }
-    return nullptr;
+    if (image != &g_coreImage) return nullptr;
+    return FindMockClass(ns, name, {&g_unityObjectClass, &g_customRenderTextureClass, &g_texture2dClass, &g_cameraClass,
+        (g_stripFlags & kHideTextureClass) ? nullptr : &g_textureClass,
+        (g_stripFlags & kHideRenderTextureClass) ? nullptr : &g_renderTextureClass});
 }
 
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (!name || (g_stripFlags & kStripAll)) return nullptr;
 
-#ifdef MOCK_UNITY_6000
-    constexpr const char* kSuffix = "_Injected";
-#else
-    constexpr const char* kSuffix = "";
-#endif
-
-    auto matches = [name, kSuffix](const char* baseName) noexcept -> bool {
-        const size_t baseLen = std::strlen(baseName);
-        const size_t sufLen = std::strlen(kSuffix);
-        return std::strncmp(name, baseName, baseLen) == 0 &&
-               std::strcmp(name + baseLen, kSuffix) == 0 &&
-               std::strlen(name) == baseLen + sufLen;
-    };
+    auto matches = MockIcallMatcher(name);
 
     if (!(g_stripFlags & kStripCreateRelease)) {
         if (matches("UnityEngine.RenderTexture::Create")) return reinterpret_cast<void*>(&Icall_Create);

@@ -12,6 +12,7 @@ namespace Ugevr
         public ulong Pressed;
         public RigidPose Aim;
         internal HmdVector3_t Forward;
+        internal ControllerStick Stick(double radius) {return new ControllerStick(X,Y,radius,Pressed,Forward);}
         public double X,Y,Trigger;
     }
     public struct RewiredPairSample

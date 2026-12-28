@@ -64,10 +64,9 @@ namespace Ugevr
             return request;
         }
 
-        internal void RequireRoute(bool preset, bool stack, bool overlays, bool pipeline, bool temporal)
+        internal void RequireRoute(SceneEyeSetup setup)
         {
-            if (preset || stack || overlays || pipeline || temporal || !ViewmodelPass.BuiltIn)
-                throw new NotSupportedException(Option + " requires one Built-in OpenVR camera without presets, overlay capture or temporal adapters.");
+            setup.Require(Option);
         }
 
         void CheckShape(Type type)

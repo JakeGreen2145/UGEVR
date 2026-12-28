@@ -207,6 +207,8 @@ public:
         const Il2CppRenderTextureHandle& handle,
         void** outNativeDepthPtr) const noexcept;
 
+    bool MatchesBuffers(const Il2CppRenderTextureHandle& handle, void* color, void* depth) const noexcept;
+
     // Ensures a RenderTexture is created (calling Create() if IsCreated() is false)
     // and extracts a non-null native GPU texture pointer. Returns NotFound if the
     // texture remains uncreated or produces a null native pointer.
@@ -230,12 +232,15 @@ public:
     static const char* SlotName(Il2CppRenderTextureIcallSlot slot) noexcept;
 
 private:
-    using ResolveIcallFn = void* (*)(const char*);
     using GetInt32Fn = int32_t (*)(void*);
     using GetColorFormatFn = int32_t (*)(void*, uint8_t);
     using GetBoolByteFn = uint8_t (*)(void*);
     using VoidCallFn = void (*)(void*);
     using GetPtrFn = void* (*)(void*);
+
+    template<class Result, class Fn>
+    Il2CppRuntimeStatus ReadProperty(const Il2CppRenderTextureHandle& handle,
+        Il2CppClass* requiredClass, Fn getter, Result* output) const noexcept;
 
     Il2CppRuntimeStatus ValidateAndResolveTarget(
         const Il2CppRenderTextureHandle& handle,

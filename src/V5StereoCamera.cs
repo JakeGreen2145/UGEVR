@@ -26,8 +26,8 @@ namespace Ugevr
         readonly Func<bool> stillOwned;
         readonly IV5StereoTransport transport;
         readonly IV5StereoPacing pacing;
-        readonly RenderTexture[] targets;
-        readonly IntPtr[] pointers;
+        readonly RenderTexture left, right;
+        readonly StereoHandles handles;
         readonly CameraCurrentScope currentScope = new CameraCurrentScope(null, false);
         readonly TrackingOrigin origin;
         readonly double scale;
@@ -50,8 +50,9 @@ namespace Ugevr
             stillOwned = ownership;
             transport = dispatch;
             pacing = dispatch as IV5StereoPacing;
-            targets = new[] { left, right };
-            pointers = new[] { left.GetNativeTexturePtr(), right.GetNativeTexturePtr() };
+            this.left = left;
+            this.right = right;
+            handles = new StereoHandles(left, right);
             revision = textureRevision;
             width = left.width;
             height = left.height;
@@ -64,7 +65,7 @@ namespace Ugevr
         {
             if ((stillOwned != null && !stillOwned()) || !source || !source.enabled || source.targetTexture || source.orthographic ||
                 (source.clearFlags != CameraClearFlags.SolidColor && source.clearFlags != CameraClearFlags.Skybox) ||
-                GraphicsSettings.renderPipelineAsset != null || pointers[0] == pointers[1])
+                GraphicsSettings.renderPipelineAsset != null)
                 throw new InvalidOperationException("Desktop camera or eye binding changed");
             if (!TargetsCurrent()) throw new InvalidOperationException("Eye resource changed");
 #if UGEVR_V5_MONO
@@ -73,30 +74,9 @@ namespace Ugevr
 #endif
         }
 
-        // Unity can expose a typeless native resource. Neither its address
-        // nor the linear flag identifies the color view used for rendering.
-        internal static bool MatchesEye(RenderTexture target, bool resolve4x)
-        {
-            if (!target || !target.IsCreated() || target.depth <= 0 || target.sRGB ||
-                target.format != RenderTextureFormat.ARGB32 || target.dimension != TextureDimension.Tex2D ||
-                target.useMipMap || target.antiAliasing != (resolve4x ? 4 : 1)) return false;
-#if UGEVR_V5_MONO
-            return target.bindTextureMS == resolve4x &&
-                target.graphicsFormat == UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm;
-#else
-            return !resolve4x;
-#endif
-        }
-
         internal bool TargetsCurrent()
         {
-            for (int i = 0; i < 2; ++i)
-            {
-                var t = targets[i];
-                if (!MatchesEye(t, resolve4x) || t.width != width || t.height != height || pointers[i] == IntPtr.Zero ||
-                    t.GetNativeTexturePtr() != pointers[i]) return false;
-            }
-            return true;
+            return OpenXREyeTarget.Current(left, right, handles, width, height, resolve4x);
         }
 
         void Enter()
@@ -123,7 +103,7 @@ namespace Ugevr
                     if (!continueAfterRetirement) return true;
                 }
                 else CheckLease();
-                var next = transport.Predict(pointers[0], pointers[1], revision);
+                var next = transport.Predict(handles.Left, handles.Right, revision);
                 if (pacing != null && pacing.AwaitingFrame) return retired;
                 if (next.Id.Generation == 0 || next.Id.Number <= frame.Id.Number || next.Id.DisplayTime <= frame.Id.DisplayTime ||
                     (frame.Id.Generation != 0 && next.Id.Generation != frame.Id.Generation))
@@ -133,7 +113,7 @@ namespace Ugevr
                 Render(new OpenXRStereo(frame));
                 // Render callbacks and camera restoration can re-enter Unity.
                 CheckLease();
-                transport.Stage(pointers[0], pointers[1], revision, frame);
+                transport.Stage(handles.Left, handles.Right, revision, frame);
                 return retired;
             }
             catch { stopping = true; throw; }
@@ -156,7 +136,7 @@ namespace Ugevr
             try
             {
                 using (currentScope)
-                    if (!RenderPair(source, pair, origin, scale, true, targets[0], targets[1], flipY))
+                    if (!RenderPair(source, pair, origin, scale, true, left, right, flipY))
                         throw new InvalidOperationException("Camera changed during stereo render");
                 if (currentScope.Conflict) throw new InvalidOperationException("Current camera restoration failed");
             }
@@ -172,6 +152,8 @@ namespace Ugevr
 #if UGEVR_V5_MONO
             if (resolve4x) eye.allowMSAA = true;
 #endif
+            if (width != pair.Width || height != pair.Height)
+                throw new InvalidOperationException("Unexpected prediction extent");
             currentScope.AllowUiCamera(eye);
         }
 
@@ -199,6 +181,7 @@ namespace Ugevr
 
         protected override void RenderEye(int index, RenderTexture target, Matrix4x4 projection)
         {
+            currentScope.MarkRender(eye);
 #if UGEVR_V5_MONO
             priorWinding = GL.invertCulling;
             rendering = true;

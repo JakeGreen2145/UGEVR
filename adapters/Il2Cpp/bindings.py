@@ -87,25 +87,53 @@ def icall_bindings():
         types[value + "*"] = "out " + value
         types["const " + value + "*"] = "in " + value
 
-    fields, loads, wrappers = [], [], []
+    fields, loads, wrappers, callbacks, dispatch = [], [], [], [], []
     for name, params in re.findall(r"Il2CppStatus (\w+)\(([^)]*)\);", contract):
         if name in ("BindModule", "Drain", "ReadDiagnostics"):
             continue
         signature, args, reset, convert = [], [], "", ""
+        inputs, kinds, arguments, output = [], [], [], ""
         for native, param in zip(methods[name].split(", "), params.split(", "), strict=True):
             expected = types[native.rsplit(" ", 1)[0]]
             kind, arg = param.rsplit(" ", 1)
             if kind != expected.replace("out byte", "out bool"):
                 raise ValueError(f"{name} expects {expected}, found {param}")
             signature.append(expected)
-            if kind.startswith("out "):
+            modifier = kind.partition(" ")[0] if " " in kind else ""
+            arguments.append(f"{modifier} {arg}".strip())
+            if output:
+                raise ValueError(f"{name} only supports one trailing output")
+            kinds.append(kind.split()[-1])
+            if modifier == "out":
                 reset = f"{arg} = default;"
+                output = f"{arg} = "
+            else:
+                inputs.append(arg)
             if expected == "out byte":
                 args.append("out byte raw")
                 convert = f"{arg} = raw != 0;"
             else:
-                modifier = kind.partition(" ")[0] if " " in kind else ""
-                args.append(f"{modifier} {arg}".strip())
+                args.append(arguments[-1])
+
+        # The transport contract also defines the managed fallback signature.
+        # Native status, including non-symbol failures, always takes precedence.
+        delegate = "Func" if output else "Action"
+        callbacks.append(f"    public {delegate}<{', '.join(kinds)}> {name} {{ get; set; }}")
+        guard = f"CheckTarget({inputs[0]})" if inputs else "CheckThread()"
+        validation = ", bool valid" if len(inputs) > 1 else ""
+        reject = "if (!valid) return Il2CppStatus.InvalidValue;" if validation else ""
+        dispatch.append(f"""
+    Il2CppStatus {name}({params}{validation})
+    {{
+        {reset}
+        var guard = {guard};
+        if (guard != Il2CppStatus.Ok) return guard;
+        {reject}
+        var status = transport.{name}({", ".join(arguments)});
+        if (status != Il2CppStatus.SymbolUnavailable || fallbacks?.{name} is not {{ }} fallback) return status;
+        {output}fallback({", ".join(inputs)});
+        return Il2CppStatus.Ok;
+    }}""")
         pointer = "delegate* unmanaged[Cdecl]<" + ", ".join(signature + ["Il2CppStatus"]) + ">"
         fields.append(f"        internal readonly {pointer} {name};")
         loads.append(f'            {name} = ({pointer})NativeLibrary.GetExport(handle, "UgevrIl2Cpp{name}");')
@@ -113,14 +141,11 @@ def icall_bindings():
     public Il2CppStatus {name}({params})
     {{
         {reset}
-        if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-        try
-        {{
-            var status = calls.{name}({", ".join(args)});
-            {convert}
-            return status;
-        }}
-        finally {{ ExitNativeCall(); }}
+        using var call = EnterEngineCall();
+        if (!call.Admitted) return call.Rejection;
+        var status = calls.{name}({", ".join(args)});
+        {convert}
+        return status;
     }}""")
     ids = ",\n    ".join(methods)
     return f"""public enum Il2CppSymbolId : uint
@@ -130,13 +155,29 @@ def icall_bindings():
     Count
 }}
 
+public sealed class Il2CppManagedFallbacks
+{{
+{chr(10).join(callbacks)}
+}}
+
+public sealed partial class Il2CppIcallClient
+{{
+{chr(10).join(dispatch)}
+}}
+
 public sealed unsafe partial class NativeIl2CppIcallTransport
 {{
-    readonly struct EngineCalls
+    readonly partial struct EngineCalls
     {{
+        readonly BindModuleFn bind;
+        readonly DrainFn drain;
+        internal readonly ReadDiagFn ReadDiagnostics;
 {chr(10).join(fields)}
         internal EngineCalls(IntPtr handle)
         {{
+            bind = Load<BindModuleFn>(handle, "UgevrIl2CppBindModule");
+            drain = Load<DrainFn>(handle, "UgevrIl2CppDrain");
+            ReadDiagnostics = Load<ReadDiagFn>(handle, "UgevrIl2CppReadDiagnostics");
 {chr(10).join(loads)}
         }}
     }}
@@ -145,7 +186,124 @@ public sealed unsafe partial class NativeIl2CppIcallTransport
 """
 
 
+def client_binding(source, client, status, init, diagnostics):
+    """Keep the managed layout checks and DLL version tied to the native contract."""
+    (key, version), = re.findall(r"constexpr uint32_t UGEVR_IL2CPP_(\w+)_ABI_VERSION = (\d+)u;", source)
+    dll = "".join(word.title() for word in key.split("_")) + "DllFileName"
+    api = client.removesuffix("Client") + "Api"
+    checks = []
+    for name in re.findall(r"^struct\s+(UgevrIl2Cpp\w+)\s*\{", source, re.M):
+        size, = re.findall(rf"static_assert\(sizeof\({name}\)\s*==\s*(\d+)u,", source)
+        checks.append(f"        if (sizeof({struct_name(name)}) != {size}) "
+                      f'throw new InvalidOperationException("{name} layout mismatch.");')
+    return f"""public sealed unsafe partial class {client}
+{{
+    public const uint ExpectedAbiVersion = {version}u;
+    readonly NativeClientLifetime<{status}> lifetime;
+    readonly {api} api;
+    internal Action OnDiagnosticsAdmittedForTest;
+
+    static {api} Bind(IntPtr handle)
+    {{
+        var bound = new {api}(handle);
+        uint loaded = bound.GetAbiVersion();
+        if (loaded != ExpectedAbiVersion)
+            throw new InvalidOperationException(
+                $"{{Il2CppModules.{dll}}} ABI version mismatch: expected {{ExpectedAbiVersion}}, got {{loaded}}.");
+        return bound;
+    }}
+
+    public {client}(string dllPath)
+    {{
+{chr(10).join(checks)}
+        lifetime = NativeClientLifetime<{status}>.Load(
+            dllPath, Bind, out api,
+            {status}.NotInitialized, {status}.ShuttingDown, {status}.Busy);
+    }}
+
+    public uint LoadedAbiVersion => ExpectedAbiVersion;
+    public bool RetainedNativeLibraryOnDispose => lifetime.RetainedOnDispose;
+    public {status} InitializeRaw(ref {init} rawParams) => lifetime.Initialize(api, ref rawParams);
+    public {status} ReadDiagnostics(out {diagnostics} diagnostics) =>
+        lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
+}}
+
+"""
+
+
+def session_bindings():
+    """Implement the session's typed partial methods. C# checks both signatures."""
+    source = Path(__file__).with_name("Il2CppVrSessionOrchestrator.cs").read_text(encoding="utf-8")
+    source = re.sub(r"//[^\n]*|/\*.*?\*/", "", source, flags=re.S)
+    init, = re.findall(r"struct Il2CppVrSessionInitResult\s*\{([^}]*)\}", source)
+    modules = dict(re.findall(r"public (UgevrIl2Cpp\w+Status) (\w+)Status;", init))
+    lines = ["public sealed partial class Il2CppVrSessionOrchestrator", "{"]
+    for status, module in modules.items():
+        # Native status numbers differ across DLLs, even for common failures.
+        names = ["Ok", "NotInitialized", "AlreadyInitialized", "ShuttingDown",
+                 "WrongThread", "InvalidArgument", "InvalidValue", "Busy"]
+        if module == "Stereo":
+            names.append("InFlightLeaseActive")
+        lines += [f"    static Il2CppVrSessionStatus MapStatus({status} value) => value switch", "    {"]
+        lines.extend(f"        {status}.{key} => Il2CppVrSessionStatus.{key}," for key in names)
+        lines += ["        _ => Il2CppVrSessionStatus.SubsystemFailed", "    };"]
+
+    aliases = {
+        "RestoreAllMounts": "RestoreAll",
+        "QueryGlobalDepthTextures": "QueryGlobalTextures",
+        "RestoreDepthCamera": "RestoreCamera",
+        "RestoreAllDepthCameras": "RestoreAllCameras",
+        "DiscoverActiveAudioListener": "DiscoverActiveListener",
+        "ReadAudioListenerPose": "ReadListenerPose",
+        "SyncActiveAudioListenerPose": "SyncActiveListenerPose",
+        "SyncAudioListenerPose": "SyncListenerPose",
+        "RestoreAudioListener": "RestoreListener",
+        "RestoreAllAudioListeners": "RestoreAllListeners",
+        "ReadTimeTelemetry": "ReadTelemetry",
+    }
+    # Only inspection and restoration may enter a draining subsystem.
+    during_drain = {
+        "InspectCanvas", "RestoreCanvas", "RestoreAllCanvases",
+        "ReadWorldPose", "ReadLocalPose", "RestoreMount",
+        "RestoreAllMounts", "ReadDepthTextureMode", "RestoreDepthCamera",
+        "RestoreAllDepthCameras", "ReadAudioListenerPose", "RestoreAudioListener",
+        "RestoreAllAudioListeners", "ReadTimeTelemetry", "RestoreFixedDeltaTime",
+    }
+    pattern = r"public partial Il2CppVrSessionStatus (\w+)\(([^)]*)\);"
+    routes = re.findall(pattern, source)
+    unused = (aliases.keys() | during_drain) - {name for name, _ in routes}
+    if unused:
+        raise ValueError(f"Unknown session routes: {sorted(unused)}")
+    for name, params in routes:
+        # Defaults belong to the partial declaration, never the implementation.
+        signature = ", ".join(" ".join(p.partition("=")[0].split()) for p in params.split(","))
+        arguments, outputs = [], []
+        (status, result), = re.findall(r"out (UgevrIl2Cpp\w+Status) (\w+)\b", signature)
+        module = modules[status]
+        target = module[0].lower() + module[1:]
+        for param in signature.split(", "):
+            kind, arg = param.rsplit(" ", 1)
+            modifier = kind.partition(" ")[0] if " " in kind else ""
+            value = f"{modifier} {arg}".strip()
+            if modifier == "out":
+                outputs.append(value)
+            if arg != result:
+                arguments.append(value)
+        allow = ", allowWhileDraining: true" if name in during_drain else ""
+        lines.append(f"""
+    public partial Il2CppVrSessionStatus {name}({signature})
+    {{
+        using var call = BeginCall(Il2CppVrSubsystemMask.{module}{allow});
+        if (!call.Admitted) return call.Reject({", ".join(outputs)});
+        {result} = {target}.{aliases.get(name, name)}({", ".join(arguments)});
+        return MapStatus({result});
+    }}""")
+    return "\n".join(lines) + "\n}\n"
+
+
 def bindings(client):
+    if client == "Il2CppVrSessionOrchestrator":
+        return session_bindings()
     if client == "Il2CppIcallBridge":
         return icall_bindings()
     module = client.removesuffix("Client")
@@ -161,6 +319,8 @@ def bindings(client):
     for result, symbol, params in exports:
         name = symbol.rsplit("_", 1)[1]
         types = [managed(arg.strip().rsplit(None, 1)[0]) for arg in params.split(",") if arg.strip()]
+        if name == "Initialize":
+            init = types[0].removesuffix("*")
         if name == "ReadDiagnostics":
             diagnostics = types[0].removesuffix("*")
         signature = "delegate* unmanaged[Cdecl]<" + ", ".join(types + [managed(result)]) + ">"
@@ -169,7 +329,9 @@ def bindings(client):
             loads.append(f'        {name} = NativeLibrary.TryGetExport(handle, "{symbol}", out var optional) ? ({signature})optional : null;')
         else:
             loads.append(f'        {name} = ({signature})NativeLibrary.GetExport(handle, "{symbol}");')
-    return abi_types(source, status) + f"""internal readonly unsafe struct {module}Api : INativeModule<{status}, {diagnostics}>
+    layouts = abi_types(source, status)
+    client_code = client_binding(source, client, status, init, diagnostics)
+    return layouts + client_code + f"""internal readonly unsafe struct {module}Api : INativeModule<{status}, {diagnostics}>, INativeStartup<{status}, {init}>
 {{
 {chr(10).join(fields)}
 
@@ -178,7 +340,10 @@ def bindings(client):
 {chr(10).join(loads)}
     }}
 
-    public uint Version => GetAbiVersion();
+    public {status} Start(ref {init} value)
+    {{
+        fixed ({init}* p = &value) return ({status})Initialize(p);
+    }}
     public {status} Stop() => ({status})Shutdown();
     public {diagnostics} EmptyDiagnostics => new()
     {{

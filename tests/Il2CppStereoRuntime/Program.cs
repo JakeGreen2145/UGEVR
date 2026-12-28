@@ -162,6 +162,14 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                         sub1.HasRigRoot == 1 && sub1.ReadCameraName() == "MainCamera" && sub1.ReadRigRootName() == "VRRig",
                     $"{label}: Frame 1 submission fields mismatch");
 
+                using (var other = new Il2CppStereoRuntimeClient(runtimeDllPath))
+                {
+                    Require(other.RetireFrameLease(sub1.LeaseToken) == UgevrIl2CppAbiStatus.NotInitialized &&
+                            other.PollSrp(out _) == UgevrIl2CppAbiStatus.NotInitialized &&
+                            other.Shutdown() == UgevrIl2CppAbiStatus.Ok,
+                        $"{label}: a second DLL reference must not control the live session");
+                }
+
                 // Same-size Frame 2 while Frame 1 lease is still active -> InFlightLeaseActive
                 Require(client.RenderStereoFrame(ref desc1, out UgevrIl2CppSubmissionNative subBusy, "VRRig") == UgevrIl2CppAbiStatus.InFlightLeaseActive,
                     $"{label}: expected InFlightLeaseActive on same-size reuse");
@@ -228,8 +236,23 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                     $"{label}: clean Dispose should free native library");
             }
 
+            // A raw client closed off-thread can only be recovered by its original owner.
+            var abandoned = new Il2CppStereoRuntimeClient(runtimeDllPath);
+            Require(abandoned.Initialize(mock.Handle, marshalObject: marshalFn) == UgevrIl2CppAbiStatus.Ok,
+                $"{label}: recovery setup failed");
+            var worker = new Thread(abandoned.Dispose);
+            worker.Start();
+            worker.Join();
+            using (var recovery = new Il2CppStereoRuntimeClient(runtimeDllPath))
+            {
+                Require(abandoned.RetainedNativeLibraryOnDispose && recovery.Shutdown() == UgevrIl2CppAbiStatus.Ok &&
+                        !abandoned.RetainedNativeLibraryOnDispose && recovery.ReadDiagnostics(out var stopped) == UgevrIl2CppAbiStatus.Ok &&
+                        stopped.Initialized == 0, $"{label}: owner failed to recover closed session without leases");
+            }
+
             // 2. Partial-render lease retention + callback Busy reentrancy + Dispose() retaining native DLL while leased.
             mock.ResetAll(kStripCameraRenderOnly);
+            Il2CppStereoRuntimeClient retained;
             ulong retainedPartialToken = 0;
             {
                 var client = new Il2CppStereoRuntimeClient(runtimeDllPath);
@@ -261,6 +284,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 Require(sub.LeftEyeRenderAttempted == 1 && sub.LeftEyeRendered == 0 &&
                         sub.LeaseRetained == 1 && sub.LeaseToken != 0,
                     $"{label}: expected retained lease on partial-render failure");
+                retained = client;
                 retainedPartialToken = sub.LeaseToken;
 
                 // Dispose() while partial-render lease is STILL unretired must NOT unload native DLL or free GPU resources!
@@ -281,7 +305,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 Require(mock.LiveGpuResources() == 0 && mock.LiveNativeRts() == 0 && mock.RtGcHandles() == 0,
                     $"{label}: expected 0 live GPU resources after cleanup shutdown");
                 cleanupClient.Dispose();
-                Require(!cleanupClient.RetainedNativeLibraryOnDispose,
+                Require(!retained.RetainedNativeLibraryOnDispose && !cleanupClient.RetainedNativeLibraryOnDispose,
                     $"{label}: cleanup client Dispose should not retain");
             }
 

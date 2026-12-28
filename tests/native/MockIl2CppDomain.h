@@ -1,19 +1,12 @@
 #pragma once
 
-#include <cstddef>
-#include <cstring>
-
-// Each test DLL owns a domain. The fixture supplies class lookup, object
-// storage and icalls. Canvas fixtures also advertise UnityEngine.UIModule.
-#define MOCK_EXPORT extern "C" __declspec(dllexport)
+#include "MockIl2CppAssemblies.h"
+#include <initializer_list>
 
 namespace {
 
-struct MockClass { const char* ns; const char* name; MockClass* parent; };
 struct MockField { const char* name; size_t offset; };
-struct MockImage { const char* name; };
-struct MockAssembly { MockImage* image; };
-struct MockDomain { int id; };
+struct MockClass { const char* ns; const char* name; MockClass* parent; MockField* field = nullptr; };
 
 struct MockManagedObject {
     MockClass* klass;
@@ -22,49 +15,49 @@ struct MockManagedObject {
 };
 static_assert(offsetof(MockManagedObject, cachedPtr) == 16u, "m_CachedPtr must be at offset 16");
 
-MockDomain g_domain{1};
-MockImage g_coreImage{"UnityEngine.CoreModule.dll"};
-MockAssembly g_coreAssembly{&g_coreImage};
-#ifdef MOCK_IL2CPP_UI_MODULE
-MockImage g_uiImage{"UnityEngine.UIModule.dll"};
-MockAssembly g_uiAssembly{&g_uiImage};
-const MockAssembly* g_assemblies[] = {&g_coreAssembly, &g_uiAssembly};
-#else
-const MockAssembly* g_assemblies[] = {&g_coreAssembly};
+MockField g_cachedPtrField{"m_CachedPtr", offsetof(MockManagedObject, cachedPtr)};
+MockClass g_systemObjectClass{"System", "Object", nullptr};
+MockClass g_unityObjectClass{"UnityEngine", "Object", &g_systemObjectClass, &g_cachedPtrField};
+MockClass g_scriptableObjectClass{"UnityEngine", "ScriptableObject", &g_unityObjectClass};
+MockClass g_componentClass{"UnityEngine", "Component", &g_unityObjectClass};
+MockClass g_behaviourClass{"UnityEngine", "Behaviour", &g_componentClass};
+MockClass g_cameraClass{"UnityEngine", "Camera", &g_behaviourClass};
+MockClass g_transformClass{"UnityEngine", "Transform", &g_componentClass};
+MockClass g_textureClass{"UnityEngine", "Texture", &g_unityObjectClass};
+MockClass g_renderTextureClass{"UnityEngine", "RenderTexture", &g_textureClass};
+MockClass g_rpAssetBaseClass{"UnityEngine.Rendering", "RenderPipelineAsset", &g_scriptableObjectClass};
+MockClass g_rpBaseClass{"UnityEngine.Rendering", "RenderPipeline", &g_systemObjectClass};
+MockClass g_gameObjectClass{"UnityEngine", "GameObject", &g_unityObjectClass};
+
+// The class hierarchy is shared. Each fixture exposes just its own types.
+inline MockClass* FindMockClass(const char* ns, const char* name, std::initializer_list<MockClass*> classes) {
+    if (!ns || !name) return nullptr;
+    for (auto* cls : classes) {
+        if (cls && !std::strcmp(ns, cls->ns) && !std::strcmp(name, cls->name)) return cls;
+    }
+    return nullptr;
+}
+
+#ifdef MOCK_IL2CPP_COUNT_METADATA
+unsigned g_classMetadataWalkCalls = 0;
 #endif
 
-MockClass g_systemObjectClass{"System", "Object", nullptr};
-MockClass g_unityObjectClass{"UnityEngine", "Object", &g_systemObjectClass};
-MockField g_cachedPtrField{"m_CachedPtr", offsetof(MockManagedObject, cachedPtr)};
+inline MockClass* ReadMockClass(void* klass) {
+#ifdef MOCK_IL2CPP_COUNT_METADATA
+    ++g_classMetadataWalkCalls;
+#endif
+    return static_cast<MockClass*>(klass);
+}
 
 } // namespace
 
-MOCK_EXPORT void* il2cpp_domain_get() { return &g_domain; }
-
-MOCK_EXPORT const void** il2cpp_domain_get_assemblies(const void* domain, size_t* size) {
-    if (!domain || !size) return nullptr;
-    *size = sizeof(g_assemblies) / sizeof(g_assemblies[0]);
-    return reinterpret_cast<const void**>(g_assemblies);
-}
-
-MOCK_EXPORT const void* il2cpp_assembly_get_image(const void* assembly) {
-    return assembly ? static_cast<const MockAssembly*>(assembly)->image : nullptr;
-}
-
-MOCK_EXPORT const char* il2cpp_image_get_name(const void* image) {
-    return image ? static_cast<const MockImage*>(image)->name : nullptr;
-}
-
+#ifndef MOCK_IL2CPP_PARENT_ONLY
 MOCK_EXPORT const char* il2cpp_class_get_name(void* klass) {
-    return klass ? static_cast<MockClass*>(klass)->name : nullptr;
+    return klass ? ReadMockClass(klass)->name : nullptr;
 }
 
 MOCK_EXPORT const char* il2cpp_class_get_namespace(void* klass) {
-    return klass ? static_cast<MockClass*>(klass)->ns : nullptr;
-}
-
-MOCK_EXPORT void* il2cpp_class_get_parent(void* klass) {
-    return klass ? static_cast<MockClass*>(klass)->parent : nullptr;
+    return klass ? ReadMockClass(klass)->ns : nullptr;
 }
 
 MOCK_EXPORT bool il2cpp_class_is_subclass_of(void* klass, void* baseClass, bool) {
@@ -74,9 +67,15 @@ MOCK_EXPORT bool il2cpp_class_is_subclass_of(void* klass, void* baseClass, bool)
     return false;
 }
 
+#endif
+
+MOCK_EXPORT void* il2cpp_class_get_parent(void* klass) {
+    return klass ? ReadMockClass(klass)->parent : nullptr;
+}
+
 MOCK_EXPORT void* il2cpp_class_get_field_from_name(void* klass, const char* name) {
-    return klass == &g_unityObjectClass && name && std::strcmp(name, "m_CachedPtr") == 0
-        ? &g_cachedPtrField : nullptr;
+    auto* field = klass ? static_cast<MockClass*>(klass)->field : nullptr;
+    return field && name && !std::strcmp(name, field->name) ? field : nullptr;
 }
 
 MOCK_EXPORT size_t il2cpp_field_get_offset(void* field) {

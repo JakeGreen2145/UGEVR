@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
+using BepInEx.Configuration;
 using Ugevr;
 using UnityEngine;
 
@@ -43,11 +44,54 @@ public partial class Injector
                 "Open Quick Settings with F10, both OpenXR primary buttons or OpenVR left stick click + right menu.").Value;
     }
 
-    float BindNearClip(string requested, bool gamePreset, out string report)
+    EyeClipLimits BindEyeClips(string requested, bool gamePreset, out string report)
     {
         float configured = Config.Bind("Rendering", "EyeNearClipLimitMeters", 0f,
             "Optional upper limit for the eye near clip in meters. Zero keeps the game's plane. Smaller distances can reduce depth precision.").Value;
-        return EyeClipLimit.Select(requested, gamePreset, configured, out report);
+        return new EyeClipLimits(EyeClipLimit.Select(requested, gamePreset, configured, out report),
+            eyeFarClip == null ? 0 : eyeFarClip.Meters);
+    }
+
+    ConfigEntry<float> trackingScale;
+    ConfigEntry<bool> trackingTilt;
+
+    void BindTracking()
+    {
+        trackingScale = Config.Bind("Tracking", "UnitsPerMeter", 1f, "Game world units per physical meter.");
+        trackingTilt = Config.Bind("Tracking", "RetainGamePitchAndRoll", openXRRequested,
+            "Keep game camera pitch and roll in the tracking anchor.");
+        unitsPerMeter = trackingScale.Value;
+        retainGameTilt = trackingTilt.Value;
+        if (!(unitsPerMeter > 0 && unitsPerMeter <= float.MaxValue))
+            throw new ArgumentException("UnitsPerMeter must be finite and greater than zero.");
+    }
+
+    CameraViewport BindViewport()
+    {
+        return CameraViewport.Parse(Config.Bind("Rendering","CameraViewport","",
+            "Optional exact display,x,y,width,height in normalized desktop coordinates. Empty uses automatic selection. Restart required.").Value,
+            Config.Bind("Rendering","CameraStack","",
+            "Optional scene,viewmodel camera names. Requires CameraViewport and a depth-only child. Restart required.").Value);
+    }
+
+    SrpCameraPass BindCameraPass()
+    {
+        bool urp = Config.Bind("Rendering", "UseUniversalCameraPass", false,
+            "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no post-processing.").Value;
+        bool hdrp = Config.Bind("Rendering", "UseHighDefinitionCameraPass", false,
+            "Experimental Unity 2019.4.31f1 HDRP 7. Requires one CameraViewport and separate history cameras.").Value;
+        if (!urp && !hdrp && launch.Name == SessionRoute.OpenVr) return null;
+        string refusal = SessionRoute.CameraPassRefusal(launch.Name, urp, hdrp, viewport != null,
+            viewport != null && viewport.Stacked, overlaySettings.CaptureOverlayCanvases || useEyeCullingMatrix ||
+            restoreBorrowedCameraCurrent || useDesktopJitter || outerTaa != null);
+        if (refusal.Length != 0) throw new InvalidOperationException(refusal);
+        viewport.UniversalStack = urp;
+        if (urp) return new UniversalCameraPass();
+        return new HighDefinitionCameraPass
+        {
+            ResetHistoryOnFrameGap = Config.Bind("Rendering","ResetHdrpHistoryOnFrameGap",false,
+                "Restart HDRP post-processing histories on private TAA cameras after missed Unity frames. Can reduce temporal smoothing and reset exposure.").Value
+        };
     }
 
     void BindStereoHud()

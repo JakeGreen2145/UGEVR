@@ -66,8 +66,8 @@ internal static partial class Program
             ["schema_version"] = "1", ["provider"] = "ugevr-session",
             ["command_count"] = actions.Length.ToString(CultureInfo.InvariantCulture)
         };
-        var tilt = CurrentTilt(view);
-        var placement = CurrentPlacement(view);
+        var tilt = CurrentSetting(view, placement: false);
+        var placement = CurrentSetting(view, placement: true);
         for (int i = 0; i < actions.Length; ++i)
         {
             var action = actions[i];
@@ -133,35 +133,21 @@ internal static partial class Program
         return entries.ToArray();
     }
 
-    static string? CurrentTilt(Dictionary<string, string> view)
+    static string? CurrentSetting(Dictionary<string, string> view, bool placement)
     {
-        if (!view.ContainsKey("profile_game_id") || view["injector_status"] != "fresh" ||
-            MatchProcess(Identify(view), view["process_alive"]) != "matched" ||
-            view["acknowledged_revision"] != view["last_command_revision"])
-            return null;
+        if (!new SessionStatus(view).Observable || MatchProcess(Identify(view), view["process_alive"]) != "matched" ||
+            view["acknowledged_revision"] != view["last_command_revision"]) return null;
+        if (placement)
+            return view.GetValueOrDefault("panel_placement") is string panel
+                ? Ugevr.PanelPlacementSettings.FormatDefault(Ugevr.PanelPlacementSettings.ParseDefault(panel))
+                : null;
+        if (!view.ContainsKey("profile_game_id")) return null;
         var value = view.GetValueOrDefault(view.ContainsKey("tracking_revision") ? "live_" + Tilt : Tilt);
         return value is "true" or "false" ? value : null;
     }
 
     static bool SettingWritable(Dictionary<string, string> view, string? current) =>
-        current != null && view["owned_process"] == "true" && view["state"] == "active" &&
-        view["engine_ready"] == "true" && view["runtime_ready"] == "true" && view["rendering_active"] == "true";
-
-    static string? CurrentPlacement(Dictionary<string, string> view)
-    {
-        if (!HasProviderOwnership(view) || view["injector_status"] != "fresh" ||
-            MatchProcess(Identify(view), view["process_alive"]) != "matched" ||
-            view["acknowledged_revision"] != view["last_command_revision"])
-            return null;
-        return view.GetValueOrDefault("panel_placement") is string value
-            ? Ugevr.PanelPlacementSettings.FormatDefault(Ugevr.PanelPlacementSettings.ParseDefault(value))
-            : null;
-    }
-
-    static bool ConsoleRenderingReady(Dictionary<string, string> view) =>
-        view["state"] == "active" && view["engine_ready"] == "true" &&
-        view["runtime_ready"] == "true" && view["rendering_active"] == "true" &&
-        ulong.TryParse(view.GetValueOrDefault("submitted_pairs"), out var pairs) && pairs > 0;
+        current != null && new SessionStatus(view).CanChange(view["last_command_revision"]);
 
     static async Task<int> ExecuteConsoleCommand(string directory, Identity selected, ConsoleCommand command,
         bool confirm, StartupPhase? phase = null)
@@ -170,19 +156,19 @@ internal static partial class Program
         bool placement = command.Action is ConsoleAction.GetPlacement or ConsoleAction.SetPlacement;
         var setting = placement ? "panel-placement" : "retain-game-tilt";
         var settingLabel = placement ? "Panel placement" : "Tilt";
-        var current = placement ? CurrentPlacement(view) : CurrentTilt(view);
+        var current = CurrentSetting(view, placement);
         bool writable = SettingWritable(view, current);
         if (phase == StartupPhase.RenderingReady)
         {
             RequireActive(view, "Startup rendering-ready phase");
-            if (!ConsoleRenderingReady(view))
+            if (!new SessionStatus(view).Ready(waitForRender: true))
                 throw new IOException("The selected session has not reached rendering readiness.");
         }
         if (command.Action == ConsoleAction.Status)
         {
             ShowStatus(view);
             Console.WriteLine($"retain-game-tilt   read {(current == null ? "unavailable" : "available")}, set {(writable ? "available" : "unavailable")}");
-            var panelDefault = CurrentPlacement(view);
+            var panelDefault = CurrentSetting(view, placement: true);
             Console.WriteLine($"panel-placement   read {(panelDefault == null ? "unavailable" : "available")}, set {(SettingWritable(view, panelDefault) ? "available" : "unavailable")}");
             return 0;
         }
@@ -206,7 +192,7 @@ internal static partial class Program
             Console.WriteLine($"Type {phrase} to apply. Enter cancels.");
             if (Console.ReadLine() != phrase) throw new IOException("Change cancelled.");
             var latest = await ReadStatus(directory, selected);
-            var latestValue = placement ? CurrentPlacement(latest) : CurrentTilt(latest);
+            var latestValue = CurrentSetting(latest, placement);
             if (!SettingWritable(latest, latestValue) || latestValue != current ||
                 latest["acknowledged_revision"] != revision)
                 throw new IOException("Setting or availability changed during confirmation. Review current status.");
@@ -257,7 +243,7 @@ internal static partial class Program
                 }
                 bool placement = args.Length == 3;
                 var setting = placement ? "panel-placement" : "retain-game-tilt";
-                var current = placement ? CurrentPlacement(initial) : CurrentTilt(initial);
+                var current = CurrentSetting(initial, placement);
                 FlatYaml.Print(new Dictionary<string, string>
                 {
                     ["schema_version"] = "1", ["provider"] = "ugevr-session",
@@ -282,7 +268,7 @@ internal static partial class Program
                     if (entry.Phase == StartupPhase.RenderingReady && !enteredRenderingPhase)
                     {
                         var view = await ReadStatus(directory, selected);
-                        if (!ConsoleRenderingReady(view))
+                        if (!new SessionStatus(view).Ready(waitForRender: true))
                         {
                             var selection = await WaitForSelection(["wait-session", "--session-dir", directory,
                                 "--exe", selected.Path, "--expected-run-id", selected.Run,

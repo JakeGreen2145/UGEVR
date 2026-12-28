@@ -222,20 +222,10 @@ namespace Ugevr
             Action restoreCallback = null)
         {
             var coreAsm = typeof(Camera).Assembly;
-            Type contextType = coreAsm.GetType("UnityEngine.Rendering.ScriptableRenderContext", false) ??
-                               Type.GetType("UnityEngine.Rendering.ScriptableRenderContext, UnityEngine.CoreModule", false) ??
-                               Type.GetType("UnityEngine.Rendering.ScriptableRenderContext, UnityEngine", false);
-            Type resultsType = coreAsm.GetType("UnityEngine.Rendering.CullingResults", false) ??
-                               Type.GetType("UnityEngine.Rendering.CullingResults, UnityEngine.CoreModule", false) ??
-                               Type.GetType("UnityEngine.Rendering.CullingResults, UnityEngine", false);
-            Type paramsType = coreAsm.GetType("UnityEngine.Rendering.ScriptableCullingParameters", false) ??
-                              Type.GetType("UnityEngine.Rendering.ScriptableCullingParameters, UnityEngine.CoreModule", false) ??
-                              Type.GetType("UnityEngine.Rendering.ScriptableCullingParameters, UnityEngine", false);
-
             return new UnitySrpCullResultsBridge(
-                contextType,
-                resultsType,
-                paramsType,
+                SrpReflection.UnityType("UnityEngine.Rendering.ScriptableRenderContext", coreAsm),
+                SrpReflection.UnityType("UnityEngine.Rendering.CullingResults", coreAsm),
+                SrpReflection.UnityType("UnityEngine.Rendering.ScriptableCullingParameters", coreAsm),
                 typeof(Camera),
                 captureCallback,
                 bindCallback,

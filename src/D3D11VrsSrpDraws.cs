@@ -20,7 +20,7 @@ namespace Ugevr
         RenderTexture target;
         CommandBuffer begin, end;
         int matchDepth, nestedOtherDepth;
-        bool matching, inside;
+        bool matching;
 
         internal D3D11VrsSrpDraws()
         {
@@ -57,7 +57,6 @@ namespace Ugevr
             matchDepth = alreadyBegun ? 1 : 0;
             nestedOtherDepth = 0;
             matching = alreadyBegun;
-            inside = false;
             active = this;
             if (renderGraph != null)
             {
@@ -68,12 +67,13 @@ namespace Ugevr
         public void End()
         {
             if (renderGraph != null) renderGraph.End();
-            active = null;
+            if (active == this) active = null;
+            begin = end = null;
             expectedCamera = null;
             ignoredSiblingCamera = null;
             target = null;
             matchDepth = nestedOtherDepth = 0;
-            matching = inside = false;
+            matching = false;
         }
         void CameraBegin(ScriptableRenderContext context, Camera camera)
         {
@@ -120,32 +120,16 @@ namespace Ugevr
         }
 
         static void Before(ref ScriptableRenderContext __instance, ref DrawingSettings __1,
-            ref FilteringSettings __2, out bool __state)
+            ref FilteringSettings __2, out D3D11VrsDrawScope __state)
         {
-            __state = false;
             var self = active;
-            if (self == null || !self.matching || self.inside ||
-                __2.renderQueueRange.upperBound > RenderQueueRange.opaque.upperBound) return;
-            // URP can put SRPDefaultUnlit first. Exclude depth, velocity,
-            // shadow and UI-only draws even when their queues are opaque.
-            for (int i = 0; i < DrawingSettings.maxShaderPasses; i++)
-            {
-                var tag = __1.GetShaderPassName(i);
-                for (int j = 0; j < self.opaque.Length; ++j)
-                    if (self.opaque[j].Equals(tag))
-                    {
-                        __instance.ExecuteCommandBuffer(self.begin);
-                        __state = self.inside = true;
-                        return;
-                    }
-            }
+            __state = self != null && self.matching && !D3D11VrsDrawScope.Inside &&
+                D3D11VrsRenderGraphDraws.IsOpaqueSettings(ref __1, ref __2, self.opaque)
+                ? D3D11VrsDrawScope.Begin(ref __instance, self.begin, self.end) : default;
         }
-        static void After(ref ScriptableRenderContext __instance, bool __state)
-        {
-            if (!__state || active == null) return;
-            active.inside = false;
-            __instance.ExecuteCommandBuffer(active.end);
-        }
+
+        static void After(ref ScriptableRenderContext __instance, D3D11VrsDrawScope __state)
+            => __state.Restore(ref __instance);
 
         public void Dispose()
         {

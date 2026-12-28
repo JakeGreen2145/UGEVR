@@ -88,33 +88,9 @@ namespace Ugevr.Il2Cpp
         }
     }
 
-    // Zero-allocation managed P/Invoke client for UgevrIl2CppStereoRuntime.dll.
-    // Enforces strict ABI-version & struct-size checks, explicit RenderStereoFrame ->
-    // RetireFrameLease GPU lease custody, quiescing retryable Shutdown(), and Dispose()
-    // safety that never unloads the native DLL while GPU leases remain unretired or
-    // another thread is inside ReadDiagnostics().
-    public sealed unsafe class Il2CppStereoRuntimeClient : IDisposable
+    public sealed unsafe partial class Il2CppStereoRuntimeClient : IDisposable
     {
-        public const uint ExpectedAbiVersion = 1u;
-
-        readonly NativeClientLifetime<UgevrIl2CppAbiStatus> lifetime;
-        readonly Il2CppStereoRuntimeApi api;
-
-        // Deterministic concurrency test seam invoked after ReadDiagnostics() admission
-        // and before invoking the native export. Always null in production.
-        internal Action OnDiagnosticsAdmittedForTest;
-
-        public uint LoadedAbiVersion => ExpectedAbiVersion;
         public bool IsDisposed => lifetime.IsDisposePending;
-        public bool RetainedNativeLibraryOnDispose => lifetime.RetainedOnDispose;
-
-        public Il2CppStereoRuntimeClient(string dllPath)
-        {
-            lifetime = NativeClientLifetime<UgevrIl2CppAbiStatus>.Load(
-                dllPath, "UgevrIl2CppStereoRuntime.dll", ExpectedAbiVersion,
-                static handle => new Il2CppStereoRuntimeApi(handle), out api,
-                UgevrIl2CppAbiStatus.NotInitialized, UgevrIl2CppAbiStatus.ShuttingDown, UgevrIl2CppAbiStatus.Busy);
-        }
 
         public UgevrIl2CppAbiStatus Initialize(
             IntPtr gameAssemblyModule,
@@ -126,8 +102,6 @@ namespace Ugevr.Il2Cpp
             ulong cameraArrayDataOffset = 0ul)
         {
             if (gameAssemblyModule == IntPtr.Zero) return UgevrIl2CppAbiStatus.InvalidArgument;
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
             byte* versionPtr = null;
             byte* stackBuf = stackalloc byte[64];
             if (!string.IsNullOrEmpty(unityVersionOverride))
@@ -153,20 +127,10 @@ namespace Ugevr.Il2Cpp
             p.MarshalObject = marshalObject;
             p.MarshalUser = marshalUser;
             p.CameraArrayDataOffset = cameraArrayDataOffset;
-            return (UgevrIl2CppAbiStatus)api.Initialize(&p);
+            return InitializeRaw(ref p);
         }
 
         // Raw InitParams overload for explicit ABI/struct-size contract testing.
-        public UgevrIl2CppAbiStatus InitializeRaw(ref UgevrIl2CppInitParamsNative rawParams)
-        {
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
-            fixed (UgevrIl2CppInitParamsNative* p = &rawParams)
-            {
-                return (UgevrIl2CppAbiStatus)api.Initialize(p);
-            }
-        }
-
         public UgevrIl2CppAbiStatus PollSrp(out UgevrIl2CppSrpInfoNative info)
         {
             info = default;
@@ -248,32 +212,16 @@ namespace Ugevr.Il2Cpp
 
         public UgevrIl2CppAbiStatus RetireFrameLease(ulong leaseToken)
         {
-            using var call = lifetime.Enter();
+            using var call = lifetime.EnterLibrary();
             if (!call.Admitted) return call.Rejection;
-            return (UgevrIl2CppAbiStatus)api.RetireFrameLease(leaseToken);
+            if (!lifetime.OwnsSession && !lifetime.CanRecover) return UgevrIl2CppAbiStatus.NotInitialized;
+            var status = (UgevrIl2CppAbiStatus)api.RetireFrameLease(leaseToken);
+            if (status == UgevrIl2CppAbiStatus.Ok && !lifetime.OwnsSession) lifetime.FinishRecovery(keepSession: true);
+            return status;
         }
 
-        public UgevrIl2CppAbiStatus Shutdown()
-        {
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
-            return api.Stop();
-        }
+        public UgevrIl2CppAbiStatus Shutdown() => lifetime.Shutdown(api, allowRecovery: true);
 
-        public UgevrIl2CppAbiStatus ReadDiagnostics(out UgevrIl2CppDiagnosticsNative diagnostics) =>
-            lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
-
-        public void Dispose() => lifetime.ClosePermanently(CanRelease);
-
-        bool CanRelease()
-        {
-            var shutStatus = api.Stop();
-            var diag = api.EmptyDiagnostics;
-            var diagStatus = api.Query(ref diag);
-            return shutStatus == UgevrIl2CppAbiStatus.Ok &&
-                diagStatus == UgevrIl2CppAbiStatus.Ok &&
-                diag.HasOutstandingLeases == 0 &&
-                diag.Initialized == 0;
-        }
+        public void Dispose() => lifetime.ClosePermanently(api);
     }
 }

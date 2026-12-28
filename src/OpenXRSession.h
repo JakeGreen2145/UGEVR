@@ -11,15 +11,21 @@ enum class Stage { None, Configuration, Requirements, Device, Session, Space, Co
                    Poll, EventsLost, State, Begin, Images, End, ReferenceChange, Frame, Formats, Depth };
 
 namespace detail {
-inline std::optional<XrResult> ResultOf(const FrameFailure& failure) noexcept {
-    if (!failure.result) return {};
-    return static_cast<XrResult>(*failure.result);
-}
+struct SessionState {
+    XrSessionState state = XR_SESSION_STATE_UNKNOWN;
+    uint64_t generation = 0; // Zero disables frame dispatch.
+    bool stopped = false;
+    Restart restart = Restart::None;
+    Stage reason = Stage::None;
+    std::optional<XrResult> failure, inputFailure, destroyInput, destroyColor, destroySpace, destroySession;
+    const char* failedFrameCall = nullptr; // Static literal, valid after loader retirement.
 
-inline Restart FrameRestart(const FrameFailure& failure, bool deviceLost) noexcept {
-    if (failure.instanceLost) return Restart::Instance;
-    return deviceLost ? Restart::Device : Restart::Session;
-}
+    void RecordFailure(Stage stage, std::optional<XrResult> result, Restart recovery) noexcept {
+        reason = stage;
+        failure = result;
+        restart = result == XR_ERROR_INSTANCE_LOST ? Restart::Instance : recovery;
+    }
+};
 
 template<class Api>
 bool ValidSession(const Api& xr, DXGI_FORMAT format) noexcept {
@@ -125,8 +131,30 @@ struct SessionCore {
         return true;
     }
 
-    template<class Status>
-    static void CloseInput(std::unique_ptr<SessionInput>& input, Status& status) noexcept {
+    template<class Owner, class Binding>
+    static bool AttachInput(Owner& owner, const Binding& binding, std::unique_ptr<SessionInput>& input,
+                            std::unique_ptr<SessionInput> requested) noexcept {
+        if (!requested || input || !binding.session || owner.status.state != XR_SESSION_STATE_UNKNOWN) return false;
+        input = std::move(requested);
+        const auto result = input->Attach(owner.instance, binding.session, binding.space);
+        if (result == XR_SUCCESS) return true;
+        owner.status.inputFailure = result;
+        return owner.Retire(Stage::Configuration, result);
+    }
+
+    template<class Owner>
+    static void FailFrame(Owner& owner, const Report& report, bool deviceLost) noexcept {
+        const auto failure = report.Failure();
+        auto result = owner.status.inputFailure;
+        if (!result) {
+            owner.status.failedFrameCall = failure.call;
+            if (failure.result) result = static_cast<XrResult>(*failure.result);
+        }
+        owner.Retire(Stage::Frame, result, failure.instanceLost ? Restart::Instance :
+                     deviceLost ? Restart::Device : Restart::Session);
+    }
+
+    static void CloseInput(std::unique_ptr<SessionInput>& input, SessionState& status) noexcept {
         if (!input) return;
         status.destroyInput = input->Close();
         input.reset();
@@ -134,8 +162,8 @@ struct SessionCore {
             status.restart = Restart::Instance;
     }
 
-    template<class Api, class Binding, class Status>
-    static void DestroyTargets(const Api& xr, const Binding& binding, Status& status) noexcept {
+    template<class Api, class Binding>
+    static void DestroyTargets(const Api& xr, const Binding& binding, SessionState& status) noexcept {
         if (binding.color) status.destroyColor = xr.destroyColor(binding.color);
         if (binding.space) status.destroySpace = xr.destroySpace(binding.space);
         if (binding.session) status.destroySession = xr.destroy(binding.session);

@@ -57,40 +57,34 @@ void D3D12Frame::ChainExtensions(const Frame& frame, detail::Projection& project
     const auto prior = previous;
     previous = {};
     D3D12ProjectionExtensions ext{};
-    if (!source->FillProjectionExtensions(frame, ext) || ext.ownerSession != owner.session ||
-        ext.frameDisplayTime != frame.displayTime || ext.depthSwapchain == owner.color ||
-        !ext.depthImageReleasedForFrame || ext.depthRect.extent.width != extent.width ||
-        ext.depthRect.extent.height != extent.height ||
-        !ugevr::depth::MatchedDepthPair(ext.depth[0], ext.depth[1], ext.depthRect)) return;
-
-    bool depthReady = owner.depthExtensionEnabled && ext.enableDepthLayer;
-    bool warpReady = owner.spaceWarpExtensionEnabled && ext.enableSpaceWarp &&
-                     ext.motionImageReleasedForFrame && ext.motionSwapchain != owner.color &&
-                     ext.motionSwapchain != ext.depthSwapchain && !ext.appSpaceDelta.frameSkip &&
-                     trackingContinuous && owner.warpExtent.width > 0 && owner.warpExtent.height > 0 &&
-                     ext.motionRect.offset.x == 0 && ext.motionRect.offset.y == 0 &&
-                     ext.motionRect.extent.width == owner.warpExtent.width &&
-                     ext.motionRect.extent.height == owner.warpExtent.height;
-    for (uint32_t i = 0; i < 2; ++i) {
-        depthReady = depthReady && ugevr::depth::BuildDepthLayerInfo(
-            ext.depth[i], ext.depthSwapchain, i, ext.depthRect, projection.depth[i]);
-        warpReady = warpReady &&
-            ext.motion[i].target.width == static_cast<uint32_t>(owner.warpExtent.width) &&
-            ext.motion[i].target.height == static_cast<uint32_t>(owner.warpExtent.height) &&
-            ugevr::depth::BuildSpaceWarpLayerInfo(
-            ext.depth[i], ext.motion[i], ext.appSpaceDelta, ext.depthSwapchain, ext.motionSwapchain,
-            i, ext.depthRect, ext.motionRect, projection.warp[i]);
+    if (!source->FillProjectionExtensions(frame, ext) ||
+        !ext.Admit(owner.session, frame.displayTime, owner.depthExtensionEnabled, owner.spaceWarpExtensionEnabled)) return;
+    if (ext.enableSpaceWarp) {
+        const bool extentOk = trackingContinuous && !ext.appSpaceDelta.frameSkip &&
+            owner.warpExtent.width > 0 && owner.warpExtent.height > 0 &&
+            ext.motionRect.offset.x == 0 && ext.motionRect.offset.y == 0 &&
+            ext.motionRect.extent.width == owner.warpExtent.width &&
+            ext.motionRect.extent.height == owner.warpExtent.height &&
+            ext.motion[0].target.width == static_cast<uint32_t>(owner.warpExtent.width) &&
+            ext.motion[0].target.height == static_cast<uint32_t>(owner.warpExtent.height) &&
+            ext.motion[1].target.width == static_cast<uint32_t>(owner.warpExtent.width) &&
+            ext.motion[1].target.height == static_cast<uint32_t>(owner.warpExtent.height);
+        XrCompositionLayerSpaceWarpInfoFB probe{};
+        const bool probeOk = extentOk && ugevr::depth::BuildSpaceWarpLayerInfo(
+            ext.depth[0], ext.motion[0], ext.appSpaceDelta, ext.depthSwapchain, ext.motionSwapchain,
+            0, ext.depthRect, ext.motionRect, probe);
+        if (probeOk) {
+            previous = frame;
+            ext.enableSpaceWarp = detail::Consecutive(prior, frame) && ViewsContinuous() &&
+                detail::ContinuousPose({{0, 0, 0, 1}, {}}, probe.appSpaceDeltaPose) &&
+                previousNear == probe.nearZ && previousFar == probe.farZ;
+            previousNear = probe.nearZ;
+            previousFar = probe.farZ;
+        } else {
+            ext.enableSpaceWarp = false;
+        }
     }
-    if (warpReady) {
-        const auto& warp = projection.warp[0];
-        previous = frame;
-        warpReady = detail::Consecutive(prior, frame) && ViewsContinuous() &&
-            detail::ContinuousPose({{0, 0, 0, 1}, {}}, warp.appSpaceDeltaPose) &&
-            previousNear == warp.nearZ && previousFar == warp.farZ;
-        previousNear = warp.nearZ;
-        previousFar = warp.farZ;
-    }
-    projection.Attach(depthReady, warpReady);
+    (void)projection.extensions.AttachToViews(projection.pair, ext);
 }
 
 }

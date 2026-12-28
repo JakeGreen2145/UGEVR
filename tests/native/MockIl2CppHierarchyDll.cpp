@@ -7,63 +7,22 @@
 
 #include <cstdint>
 #include <cstring>
-#include <string>
 #include <vector>
 
-#define MOCK_EXPORT extern "C" __declspec(dllexport)
+// Omit the subclass export so production must walk the parent chain.
+#define MOCK_IL2CPP_PARENT_ONLY
+#include "MockIl2CppDomain.h"
+#include "MockIl2CppIcalls.h"
+
+#include "MockIl2CppStrings.h"
 
 namespace {
 
 using ugevr::il2cpp::Il2CppQuatf;
 using ugevr::il2cpp::Il2CppVec3f;
 
-struct MockField {
-    const char* name;
-    size_t offset;
-    size_t size;
-};
-
-struct MockClass {
-    const char* ns;
-    const char* name;
-    MockClass* parent;
-    const MockField* fields;
-    size_t fieldCount;
-};
-
-struct MockImage {
-    const char* name;
-    MockClass* const* classes;
-    size_t classCount;
-};
-
-struct MockAssembly {
-    const MockImage* image;
-};
-
-struct MockDomain {
-    int marker = 0x7788;
-};
-
-struct alignas(8) MockObjectHeader {
-    MockClass* klass = nullptr;
-    void* monitor = nullptr;
-};
-static_assert(sizeof(MockObjectHeader) == 16u);
-
-struct alignas(8) MockString {
-    MockObjectHeader header{};
-    int32_t length = 0;
-    wchar_t chars[64]{};
-};
-
 struct MockNativeGameObject {
     uint8_t activeInHierarchy = 1u;
-};
-
-struct alignas(8) MockManagedObject {
-    MockObjectHeader header{};
-    void* cachedPtr = nullptr; // +0x10
 };
 
 struct MockNativeTransform {
@@ -78,24 +37,8 @@ struct MockNativeTransform {
     Il2CppVec3f localPos{};
     Il2CppQuatf localRot{0.0f, 0.0f, 0.0f, 1.0f};
     Il2CppVec3f lossyScale{1.0f, 1.0f, 1.0f};
-    MockString name{};
+    MockIl2CppString name{};
 };
-
-MockDomain gDomain{};
-MockClass gSystemObjectClass{"System", "Object", nullptr, nullptr, 0u};
-MockField gUnityObjectFields[] = {{"m_CachedPtr", 0x10u, sizeof(void*)}};
-MockClass gUnityObjectClass{"UnityEngine", "Object", &gSystemObjectClass, gUnityObjectFields, 1u};
-MockClass gComponentClass{"UnityEngine", "Component", &gUnityObjectClass, nullptr, 0u};
-MockClass gTransformClass{"UnityEngine", "Transform", &gComponentClass, nullptr, 0u};
-MockClass gGameObjectClass{"UnityEngine", "GameObject", &gUnityObjectClass, nullptr, 0u};
-MockClass gCameraClass{"UnityEngine", "Camera", &gComponentClass, nullptr, 0u};
-
-MockClass* const gCoreClasses[] = {
-    &gUnityObjectClass, &gComponentClass, &gTransformClass, &gGameObjectClass, &gCameraClass
-};
-MockImage gCoreImage{"UnityEngine.CoreModule.dll", gCoreClasses, 5u};
-MockAssembly gCoreAssembly{&gCoreImage};
-const MockAssembly* gAssemblies[] = {&gCoreAssembly};
 
 // Indices:
 // 0: PlayerRig
@@ -117,15 +60,6 @@ MockManagedObject gDestroyedTransform{};
 MockManagedObject gNotATransformCamera{};
 int gCameraNativeDummy = 0x4444;
 
-void SetWide(MockString& s, const wchar_t* text) {
-    s.header.klass = &gSystemObjectClass;
-    size_t len = std::wcslen(text);
-    if (len > 63u) len = 63u;
-    s.length = static_cast<int32_t>(len);
-    std::memcpy(s.chars, text, len * sizeof(wchar_t));
-    s.chars[len] = L'\0';
-}
-
 void LinkChild(int parentIdx, int childIdx) {
     gNativeTransforms[childIdx].parentNative = &gNativeTransforms[parentIdx];
     gNativeTransforms[childIdx].parentManaged = &gManagedTransforms[parentIdx];
@@ -141,18 +75,18 @@ void ResetHierarchy() {
         gNativeTransforms[i].localRot = {0.0f, 0.0f, 0.0f, 1.0f};
         gNativeTransforms[i].lossyScale = {1.0f, 1.0f, 1.0f};
         gNativeTransforms[i].gameObjectNative.activeInHierarchy = 1u;
-        gNativeTransforms[i].gameObjectManaged = {{&gGameObjectClass, nullptr}, &gNativeTransforms[i].gameObjectNative};
-        gManagedTransforms[i] = {{&gTransformClass, nullptr}, &gNativeTransforms[i]};
+        gNativeTransforms[i].gameObjectManaged = {&g_gameObjectClass, nullptr, &gNativeTransforms[i].gameObjectNative};
+        gManagedTransforms[i] = {&g_transformClass, nullptr, &gNativeTransforms[i]};
     }
 
-    SetWide(gNativeTransforms[0].name, L"PlayerRig");
-    SetWide(gNativeTransforms[1].name, L"CameraOffset");
-    SetWide(gNativeTransforms[2].name, L"MainCamera");
-    SetWide(gNativeTransforms[3].name, L"RightHand");
-    SetWide(gNativeTransforms[4].name, L"WeaponSocket");
-    SetWide(gNativeTransforms[5].name, L"InactiveDebugMount");
-    SetWide(gNativeTransforms[6].name, L"CycleA");
-    SetWide(gNativeTransforms[7].name, L"CycleB");
+    InitString(gNativeTransforms[0].name, L"PlayerRig", &g_systemObjectClass);
+    InitString(gNativeTransforms[1].name, L"CameraOffset", &g_systemObjectClass);
+    InitString(gNativeTransforms[2].name, L"MainCamera", &g_systemObjectClass);
+    InitString(gNativeTransforms[3].name, L"RightHand", &g_systemObjectClass);
+    InitString(gNativeTransforms[4].name, L"WeaponSocket", &g_systemObjectClass);
+    InitString(gNativeTransforms[5].name, L"InactiveDebugMount", &g_systemObjectClass);
+    InitString(gNativeTransforms[6].name, L"CycleA", &g_systemObjectClass);
+    InitString(gNativeTransforms[7].name, L"CycleB", &g_systemObjectClass);
 
     gNativeTransforms[4].pos = {2.5f, 1.4f, -1.0f};
     gNativeTransforms[4].localPos = {0.1f, -0.05f, 0.3f};
@@ -170,15 +104,15 @@ void ResetHierarchy() {
     LinkChild(7, 6);
 
     // Wide tree for traversal-budget tests
-    SetWide(gNativeTransforms[kWideRootIndex].name, L"WideRoot");
+    InitString(gNativeTransforms[kWideRootIndex].name, L"WideRoot", &g_systemObjectClass);
     for (int i = 0; i < kWideLeafCount; ++i) {
         const int idx = kWideRootIndex + 1 + i;
-        SetWide(gNativeTransforms[idx].name, L"WideLeaf");
+        InitString(gNativeTransforms[idx].name, L"WideLeaf", &g_systemObjectClass);
         LinkChild(kWideRootIndex, idx);
     }
 
-    gDestroyedTransform = {{&gTransformClass, nullptr}, nullptr};
-    gNotATransformCamera = {{&gCameraClass, nullptr}, &gCameraNativeDummy};
+    gDestroyedTransform = {&g_transformClass, nullptr, nullptr};
+    gNotATransformCamera = {&g_cameraClass, nullptr, &gCameraNativeDummy};
 }
 
 int32_t gInvalidateTriggerChildIdx = -1;
@@ -289,68 +223,29 @@ MOCK_EXPORT void __cdecl MockHierarchy_SetInvalidateOnGetChild(int32_t triggerCh
 }
 MOCK_EXPORT long __cdecl MockHierarchy_GetDestroyedIcallHits() { return gDestroyedIcallHits; }
 
-MOCK_EXPORT void* __cdecl il2cpp_domain_get() { return &gDomain; }
-MOCK_EXPORT const MockAssembly** __cdecl il2cpp_domain_get_assemblies(const void*, size_t* size) {
-    *size = 1u;
-    return gAssemblies;
-}
-MOCK_EXPORT const MockImage* __cdecl il2cpp_assembly_get_image(const MockAssembly* a) { return a ? a->image : nullptr; }
-MOCK_EXPORT const char* __cdecl il2cpp_image_get_name(const MockImage* img) { return img ? img->name : nullptr; }
-MOCK_EXPORT MockClass* __cdecl il2cpp_class_from_name(const MockImage* img, const char* ns, const char* name) {
-    if (!img || !name) return nullptr;
-    const char* expectNs = ns ? ns : "";
-    for (size_t i = 0u; i < img->classCount; ++i) {
-        if (std::strcmp(img->classes[i]->ns, expectNs) == 0 && std::strcmp(img->classes[i]->name, name) == 0) {
-            return img->classes[i];
-        }
-    }
-    return nullptr;
-}
-MOCK_EXPORT MockClass* __cdecl il2cpp_class_get_parent(MockClass* c) { return c ? c->parent : nullptr; }
-MOCK_EXPORT MockField* __cdecl il2cpp_class_get_field_from_name(MockClass* c, const char* name) {
-    if (!c || !name) return nullptr;
-    for (size_t i = 0u; i < c->fieldCount; ++i) {
-        if (std::strcmp(c->fields[i].name, name) == 0) return const_cast<MockField*>(&c->fields[i]);
-    }
-    return nullptr;
-}
-MOCK_EXPORT size_t __cdecl il2cpp_field_get_offset(MockField* f) { return f ? f->offset : 0u; }
-MOCK_EXPORT MockClass* __cdecl il2cpp_object_get_class(void* obj) {
-    return obj ? reinterpret_cast<MockObjectHeader*>(obj)->klass : nullptr;
-}
-MOCK_EXPORT const wchar_t* __cdecl il2cpp_string_chars(void* s) {
-    return s ? reinterpret_cast<const MockString*>(s)->chars : nullptr;
-}
-MOCK_EXPORT int32_t __cdecl il2cpp_string_length(void* s) {
-    return s ? reinterpret_cast<const MockString*>(s)->length : 0;
+MOCK_EXPORT void* il2cpp_class_from_name(const void* image, const char* ns, const char* name) {
+    if (image != &g_coreImage) return nullptr;
+    return FindMockClass(ns, name, {&g_unityObjectClass, &g_componentClass, &g_transformClass,
+        &g_gameObjectClass, &g_cameraClass});
 }
 
 MOCK_EXPORT void* __cdecl il2cpp_resolve_icall(const char* name) {
     if (!name) return nullptr;
-    const std::string key(name);
-#ifdef MOCK_UNITY_6000
-    if (key == "UnityEngine.Transform::GetParent_Injected") return reinterpret_cast<void*>(&IcallGetParent);
-    if (key == "UnityEngine.Transform::get_childCount_Injected") return reinterpret_cast<void*>(&IcallGetChildCount);
-    if (key == "UnityEngine.Transform::GetChild_Injected") return reinterpret_cast<void*>(&IcallGetChild);
-    if (key == "UnityEngine.Component::get_gameObject_Injected") return reinterpret_cast<void*>(&IcallGetGameObject);
-    if (key == "UnityEngine.GameObject::get_activeInHierarchy_Injected") return reinterpret_cast<void*>(&IcallGetActiveInHierarchy);
-    if (key == "UnityEngine.Object::GetName_Injected") return reinterpret_cast<void*>(&IcallGetName);
-#else
-    if (key == "UnityEngine.Transform::GetParent") return reinterpret_cast<void*>(&IcallGetParent);
-    if (key == "UnityEngine.Transform::get_childCount") return reinterpret_cast<void*>(&IcallGetChildCount);
-    if (key == "UnityEngine.Transform::GetChild") return reinterpret_cast<void*>(&IcallGetChild);
-    if (key == "UnityEngine.Component::get_gameObject") return reinterpret_cast<void*>(&IcallGetGameObject);
-    if (key == "UnityEngine.GameObject::get_activeInHierarchy") return reinterpret_cast<void*>(&IcallGetActiveInHierarchy);
-    if (key == "UnityEngine.Object::GetName") return reinterpret_cast<void*>(&IcallGetName);
-#endif
-    if (key == "UnityEngine.Transform::get_position_Injected") return reinterpret_cast<void*>(&IcallGetPos);
-    if (key == "UnityEngine.Transform::set_position_Injected") return reinterpret_cast<void*>(&IcallSetPos);
-    if (key == "UnityEngine.Transform::get_rotation_Injected") return reinterpret_cast<void*>(&IcallGetRot);
-    if (key == "UnityEngine.Transform::set_rotation_Injected") return reinterpret_cast<void*>(&IcallSetRot);
-    if (key == "UnityEngine.Transform::get_localPosition_Injected") return reinterpret_cast<void*>(&IcallGetLocalPos);
-    if (key == "UnityEngine.Transform::set_localPosition_Injected") return reinterpret_cast<void*>(&IcallSetLocalPos);
-    if (key == "UnityEngine.Transform::get_localRotation_Injected") return reinterpret_cast<void*>(&IcallGetLocalRot);
-    if (key == "UnityEngine.Transform::set_localRotation_Injected") return reinterpret_cast<void*>(&IcallSetLocalRot);
-    if (key == "UnityEngine.Transform::get_lossyScale_Injected") return reinterpret_cast<void*>(&IcallGetLossyScale);
+    const auto matches = MockIcallMatcher(name);
+    if (matches("UnityEngine.Transform::GetParent")) return reinterpret_cast<void*>(&IcallGetParent);
+    if (matches("UnityEngine.Transform::get_childCount")) return reinterpret_cast<void*>(&IcallGetChildCount);
+    if (matches("UnityEngine.Transform::GetChild")) return reinterpret_cast<void*>(&IcallGetChild);
+    if (matches("UnityEngine.Component::get_gameObject")) return reinterpret_cast<void*>(&IcallGetGameObject);
+    if (matches("UnityEngine.GameObject::get_activeInHierarchy")) return reinterpret_cast<void*>(&IcallGetActiveInHierarchy);
+    if (matches("UnityEngine.Object::GetName")) return reinterpret_cast<void*>(&IcallGetName);
+    if (std::strcmp(name, "UnityEngine.Transform::get_position_Injected") == 0) return reinterpret_cast<void*>(&IcallGetPos);
+    if (std::strcmp(name, "UnityEngine.Transform::set_position_Injected") == 0) return reinterpret_cast<void*>(&IcallSetPos);
+    if (std::strcmp(name, "UnityEngine.Transform::get_rotation_Injected") == 0) return reinterpret_cast<void*>(&IcallGetRot);
+    if (std::strcmp(name, "UnityEngine.Transform::set_rotation_Injected") == 0) return reinterpret_cast<void*>(&IcallSetRot);
+    if (std::strcmp(name, "UnityEngine.Transform::get_localPosition_Injected") == 0) return reinterpret_cast<void*>(&IcallGetLocalPos);
+    if (std::strcmp(name, "UnityEngine.Transform::set_localPosition_Injected") == 0) return reinterpret_cast<void*>(&IcallSetLocalPos);
+    if (std::strcmp(name, "UnityEngine.Transform::get_localRotation_Injected") == 0) return reinterpret_cast<void*>(&IcallGetLocalRot);
+    if (std::strcmp(name, "UnityEngine.Transform::set_localRotation_Injected") == 0) return reinterpret_cast<void*>(&IcallSetLocalRot);
+    if (std::strcmp(name, "UnityEngine.Transform::get_lossyScale_Injected") == 0) return reinterpret_cast<void*>(&IcallGetLossyScale);
     return nullptr;
 }

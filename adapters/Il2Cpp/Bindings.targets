@@ -1,9 +1,18 @@
 <Project>
   <!-- Import in projects compiling the IL2CPP clients. Python 3.11+ emits
-       only the APIs in use, using the native ABI headers and icall catalog. -->
+       only the APIs in use, using the native ABI headers, icall catalog and session declarations. -->
   <Target Name="GenerateIl2CppBindings" BeforeTargets="CoreCompile">
     <ItemGroup>
-      <_Client Include="@(Compile)" Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Compile.Filename)', '^Il2Cpp(\w+Client|IcallBridge)$'))" />
+      <_DirectEyes Include="@(Compile)" Condition="'%(Compile.Filename)' == 'Il2CppStereoEyeDriver'" />
+      <_StereoExecutor Include="@(Compile)" Condition="'%(Compile.Filename)' == 'StereoFrameExecutor'" />
+      <_Client Include="@(Compile)" Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Compile.Filename)', '^Il2Cpp(\w+Client|IcallBridge|VrSessionOrchestrator)$'))" />
+    </ItemGroup>
+    <!-- A direct driver without Unity assemblies needs only the shared pair loop. -->
+    <PropertyGroup Condition="'@(_DirectEyes)' != '' and '@(_StereoExecutor)' == ''">
+      <DefineConstants>$(DefineConstants);UGEVR_DIRECT_IL2CPP</DefineConstants>
+    </PropertyGroup>
+    <ItemGroup Condition="'@(_DirectEyes)' != '' and '@(_StereoExecutor)' == ''">
+      <Compile Include="$(MSBuildThisFileDirectory)../../src/StereoFrameExecutor.cs" />
     </ItemGroup>
     <Exec Command="python -B &quot;$(MSBuildThisFileDirectory)bindings.py&quot; &quot;$(IntermediateOutputPath)Il2CppBindings.g.cs&quot; @(_Client->'%(Filename)', ' ')" />
     <ItemGroup>

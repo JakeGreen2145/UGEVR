@@ -10,16 +10,8 @@ namespace {
 
 using namespace ugevr::il2cpp;
 
-struct AbiRigState {
-    // Declared in dependency order so destruction tears down rig -> runtimeApi.
-    Il2CppRuntimeApi runtimeApi{};
+struct AbiRigState : ReversibleAbiOwner<UgevrIl2CppRig_AlreadyInitialized, UgevrIl2CppRig_ShuttingDown> {
     Il2CppCameraRigBridge rig{};
-    uint32_t ownerThreadId = 0u;
-    bool shuttingDown = false;
-
-    UgevrIl2CppRigStatus DuplicateInitStatus() const noexcept {
-        return shuttingDown ? UgevrIl2CppRig_ShuttingDown : UgevrIl2CppRig_AlreadyInitialized;
-    }
 };
 
 AbiModule<AbiRigState, UgevrIl2CppRigStatus> abi{
@@ -48,23 +40,6 @@ UgevrIl2CppRigStatus MapRigStatus(Il2CppRigStatus st) noexcept {
     }
 }
 
-Il2CppRigPose FromCPose(const UgevrIl2CppRigPoseC& p) noexcept {
-    Il2CppRigPose out{};
-    out.position = {p.posX, p.posY, p.posZ};
-    out.rotation = {p.rotX, p.rotY, p.rotZ, p.rotW};
-    return out;
-}
-
-void ToCPose(const Il2CppRigPose& p, UgevrIl2CppRigPoseC* out) noexcept {
-    out->posX = p.position.x;
-    out->posY = p.position.y;
-    out->posZ = p.position.z;
-    out->rotX = p.rotation.x;
-    out->rotY = p.rotation.y;
-    out->rotZ = p.rotation.z;
-    out->rotW = p.rotation.w;
-}
-
 } // namespace
 
 UGEVR_IL2CPP_RIG_API uint32_t __cdecl UgevrIl2CppRig_GetAbiVersion() noexcept {
@@ -86,8 +61,7 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_Initialize(
 }
 
 UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_Shutdown() noexcept {
-    return abi.Shutdown([](AbiRigState* state) {
-        state->shuttingDown = true;
+    return abi.RestoreAndShutdown([](AbiRigState* state) {
         return MapRigStatus(state->rig.Reset());
     });
 }
@@ -126,7 +100,7 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_ReadWorldPose(
         Il2CppRigPose pose{};
         const Il2CppRigStatus st = state->rig.ReadWorldPose(
             static_cast<Il2CppObject*>(transformObject), &pose);
-        if (st == Il2CppRigStatus::Ok) ToCPose(pose, outPose);
+        if (st == Il2CppRigStatus::Ok) pose.CopyTo(*outPose);
         return MapRigStatus(st);
     });
 }
@@ -141,7 +115,7 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_ReadLocalPose(
         Il2CppRigPose pose{};
         const Il2CppRigStatus st = state->rig.ReadLocalPose(
             static_cast<Il2CppObject*>(transformObject), &pose);
-        if (st == Il2CppRigStatus::Ok) ToCPose(pose, outPose);
+        if (st == Il2CppRigStatus::Ok) pose.CopyTo(*outPose);
         return MapRigStatus(st);
     });
 }
@@ -150,11 +124,9 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_WriteWorldPose(
     void* transformObject,
     const UgevrIl2CppRigPoseC* pose) noexcept {
     if (!transformObject || !pose) return UgevrIl2CppRig_InvalidArgument;
-    return abi.Invoke([&](AbiRigState* state) {
-        if (state->shuttingDown) return UgevrIl2CppRig_ShuttingDown;
-
+    return abi.Submit([&](AbiRigState* state) {
         return MapRigStatus(state->rig.WriteWorldPose(
-            static_cast<Il2CppObject*>(transformObject), FromCPose(*pose)));
+            static_cast<Il2CppObject*>(transformObject), UnityPose::FromC(*pose)));
     });
 }
 
@@ -162,11 +134,9 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_WriteLocalPose(
     void* transformObject,
     const UgevrIl2CppRigPoseC* pose) noexcept {
     if (!transformObject || !pose) return UgevrIl2CppRig_InvalidArgument;
-    return abi.Invoke([&](AbiRigState* state) {
-        if (state->shuttingDown) return UgevrIl2CppRig_ShuttingDown;
-
+    return abi.Submit([&](AbiRigState* state) {
         return MapRigStatus(state->rig.WriteLocalPose(
-            static_cast<Il2CppObject*>(transformObject), FromCPose(*pose)));
+            static_cast<Il2CppObject*>(transformObject), UnityPose::FromC(*pose)));
     });
 }
 
@@ -182,9 +152,7 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_RestoreMount(
 UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_RestoreAll(
     UgevrIl2CppRigRestoreSummaryC* outSummary) noexcept {
     if (outSummary) {
-        const UgevrIl2CppRigStatus hdrSt = abi.ValidateHeader(outSummary);
-        if (hdrSt != UgevrIl2CppRig_Ok) return hdrSt;
-        ClearOutputKeepingHeader(outSummary);
+        if (const auto status = abi.PrepareOutput(outSummary); status != UgevrIl2CppRig_Ok) return status;
     }
     return abi.Invoke([&](AbiRigState* state) {
         Il2CppRigRestoreSummary summary{};

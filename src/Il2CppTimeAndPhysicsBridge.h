@@ -116,7 +116,6 @@ public:
     static const char* StatusName(Il2CppTimeStatus status) noexcept;
 
 private:
-    using ResolveIcallFn = void* (*)(const char*);
     using GetFloatFn = float (*)();
     using SetFloatFn = void (*)(float);
     using GetIntFn = int32_t (*)();

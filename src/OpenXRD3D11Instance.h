@@ -41,6 +41,7 @@ public:
         return {{{generation, number, 0}}, {}, {}};
     }
     void Stop() noexcept;
+    PFN_xrGetInstanceProcAddr Resolver() const noexcept { return core.resolve; }
     const InstanceStatus& Status() const noexcept { return core.status; }
     const SessionStatus* Session() const noexcept { return session ? &session->Status() : nullptr; }
     const HiddenAreaMesh* Mask(int eye) const noexcept {

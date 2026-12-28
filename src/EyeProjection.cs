@@ -2,6 +2,43 @@ using System;
 
 namespace Ugevr
 {
+    // Limits are in meters. Resolve against the current camera and tracking
+    // scale for each pair. Zero keeps the original plane.
+    internal struct EyeClipLimits
+    {
+        internal readonly float NearMeters, FarMeters;
+
+        internal EyeClipLimits(float nearMeters, float farMeters)
+        {
+            NearMeters = nearMeters;
+            FarMeters = farMeters;
+        }
+
+        // A rounded z of -1 represents an infinite far plane. Check the
+        // preview estimate and the actual Unity perspective rows identically.
+        internal static bool FiniteDepth(float z, float offset)
+        {
+            return z < -1 && z >= float.MinValue && offset < 0 && offset >= float.MinValue;
+        }
+
+        internal static bool TryCap(float original, double meters, double scale, out float effective)
+        {
+            float limit = (float)(meters * scale);
+            effective = Math.Min(original, limit);
+            return limit > 0 && limit <= float.MaxValue;
+        }
+
+        internal bool TryResolve(float near, float far, double scale, out float drawNear, out float drawFar)
+        {
+            drawNear = near;
+            drawFar = far;
+            return near > 0 && near < far && far <= float.MaxValue &&
+                (NearMeters == 0 || TryCap(near, NearMeters, scale, out drawNear)) &&
+                (FarMeters == 0 || TryCap(far, FarMeters, scale, out drawFar)) &&
+                drawNear < drawFar;
+        }
+    }
+
     public struct EyeFrustum
     {
         public readonly double Left,Right,Bottom,Top,Near,Far;

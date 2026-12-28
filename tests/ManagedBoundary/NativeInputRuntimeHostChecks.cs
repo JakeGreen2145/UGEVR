@@ -5,8 +5,44 @@ using static NativeInputFixtures;
 
 static class NativeInputRuntimeHostChecks
 {
+    static void CheckProfileSwitch(Action<bool, string> assert, NativeInputHapticsRouter feedback)
+    {
+        var transport = new RecordingTransport();
+        var config = NativeInputRoutingConfig.Resolve("gamepad", null);
+        NativeInputRuntimeHost Start() => NativeInputRuntimeHost.TryStart(config, new FakeControllerSource(),
+            transport, null, null, feedback);
+        const NativeInputSixDofFlags menu = NativeInputSixDofFlags.UiPointerActive;
+        feedback?.SetSixDofPreset(NativeInputSixDofPreset.RightHandWeapon);
+        using (var host = Start())
+        {
+            assert(host.Tick(.01f, true, menu) && host.ApplyProfileSwitch(NativeInputRoutingProfile.HybridAll) &&
+                transport.SixDofFlags == (uint)(menu | (feedback?.EffectiveSixDofFlags ?? 0)),
+                "Profile changes preserve menu and hand ownership together");
+            assert(host.ApplyProfileSwitch(NativeInputRoutingProfile.Disabled) && !host.Active &&
+                transport.Profile == 0 && transport.SixDofFlags == 0,
+                "Disabling routing releases ownership even without a feedback device");
+            using (var replacement = Start())
+            {
+                host.Shutdown("late_retry");
+                assert(transport.Profile == (uint)replacement.Profile && transport.ResetCalls == 1,
+                    "Late teardown of a disabled host cannot reset its replacement");
+            }
+        }
+
+        using (var host = Start())
+        {
+            transport.RejectOwnership = true;
+            assert(!host.ApplyProfileSwitch(NativeInputRoutingProfile.HybridAll) && host.Faulted &&
+                !host.Active && transport.Profile == 0 && transport.SixDofFlags == 0,
+                "A rejected ownership update cannot leave a partially switched native profile active");
+        }
+    }
+
     public static void Run(Action<bool, string> assert)
     {
+        CheckProfileSwitch(assert, new NativeInputHapticsRouter(true, null));
+        CheckProfileSwitch(assert, null);
+
         // 1. Routing config resolution defaults to Disabled and honors env override.
         assert(NativeInputRoutingConfig.ParseProfile(null) == NativeInputRoutingProfile.Disabled, "Null routing parses to Disabled");
         assert(NativeInputRoutingConfig.ParseProfile("") == NativeInputRoutingProfile.Disabled, "Empty routing parses to Disabled");
@@ -94,13 +130,7 @@ static class NativeInputRuntimeHostChecks
 
         // 4. Zero-allocation hot-path check over 500 live ticks.
         activeHost.Tick(0.016f, true, NativeInputSixDofFlags.None); // warm
-        long beforeBytes = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 500; i++)
-        {
-            activeHost.Tick(0.016f, true, NativeInputSixDofFlags.None);
-        }
-        long allocatedBytes = GC.GetTotalAllocatedBytes(true) - beforeBytes;
-        assert(allocatedBytes == 0L, "NativeInputRuntimeHost.Tick allocates 0 bytes on hot path (got " + allocatedBytes + ")");
+        NoAllocations.OnAnyThread(assert, 500, i => activeHost.Tick(0.016f, true, NativeInputSixDofFlags.None));
 
         // Clean shutdown resets native coordinator and emits one-line shutdown diagnostic (idempotent).
         activeHost.Shutdown("game_lifecycle_end");

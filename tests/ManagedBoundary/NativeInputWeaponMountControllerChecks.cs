@@ -5,20 +5,6 @@ using UnityEngine;
 
 static class NativeInputWeaponMountControllerChecks
 {
-    private static NativeInputHandPose MakePose(
-        float px, float py, float pz,
-        float qx, float qy, float qz, float qw,
-        ulong ts)
-    {
-        var p = new NativeInputHandPose();
-        p.IsTracked = true;
-        p.PoseValid = true;
-        p.Position = new NativeInputVec3(px, py, pz);
-        p.Rotation = new NativeInputQuat(qx, qy, qz, qw);
-        p.TimestampNs = ts;
-        return p;
-    }
-
     public static void Run(Action<bool, string> assert)
     {
         // 1. Env opt-in defaults OFF and disabled controller allocates 0 B with zero mutations.
@@ -31,21 +17,16 @@ static class NativeInputWeaponMountControllerChecks
         var snap = new NativeInputSixDofSnapshot
         {
             TimestampNs = 100UL,
-            RightHand = MakePose(1f, 2f, 3f, 0f, 0f, 0f, 1f, 100UL),
-            LeftHand = MakePose(-1f, 2f, 3f, 0f, 0f, 0f, 1f, 100UL),
+            RightHand = MakePose(1f, 2f, 3f, 100UL),
+            LeftHand = MakePose(-1f, 2f, 3f, 100UL),
             Valid = true,
         };
 
         var disabled = new NativeInputWeaponMountController(false, NativeInputWeaponMountConfig.DefaultRightHand());
         assert(!disabled.Enabled, "Disabled weapon mount controller reports Enabled=false");
-        long disabledBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
-        {
-            assert(!disabled.Apply(target, ref snap), "Disabled weapon mount controller does not apply");
-        }
-        long disabledAlloc = GC.GetTotalAllocatedBytes(true) - disabledBefore;
-        assert(disabledAlloc == 0L && target.position.x == 10f && target.position.y == 20f && target.position.z == 30f,
-            "Disabled weapon mount controller allocates 0 B and never mutates target (got " + disabledAlloc + ")");
+        NoAllocations.OnAnyThread(assert, 200, i => assert(!disabled.Apply(target, ref snap), "Disabled weapon mount controller does not apply"));
+        assert(target.position.x == 10f && target.position.y == 20f && target.position.z == 30f,
+            "Disabled weapon mount controller never mutates target");
 
         // 2. Active right-hand mount with local aim offset (+90 deg Y hand + local +0.5m Z offset).
         float invSqrt2 = (float)(1.0 / Math.Sqrt(2.0));
@@ -54,7 +35,7 @@ static class NativeInputWeaponMountControllerChecks
         cfg.LocalRotationOffset = new NativeInputQuat(invSqrt2, 0f, 0f, invSqrt2);
 
         var controller = new NativeInputWeaponMountController(true, cfg);
-        snap.RightHand = MakePose(1f, 2f, 3f, 0f, invSqrt2, 0f, invSqrt2, 200UL);
+        snap.RightHand = MakePose(1f, 2f, 3f, 200UL, new NativeInputQuat(0f, invSqrt2, 0f, invSqrt2));
         assert(controller.Apply(target, ref snap) && controller.IsMutated && controller.HasBoundTarget,
             "Active weapon mount controller records baseline and applies composed pose");
         assert(Math.Abs(target.position.x - 1.5f) < 1e-4f &&
@@ -63,18 +44,16 @@ static class NativeInputWeaponMountControllerChecks
             "Active weapon mount controller applies rotated local aim offset to Transform");
 
         // 3. 1,200 steady-state frames allocate 0 B.
-        long steadyBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 1200; i++)
+        NoAllocations.OnAnyThread(assert, 1200, i =>
         {
             snap.TimestampNs = (ulong)(300 + i);
             snap.RightHand.Position.X = 1.0f + (i & 7) * 0.01f;
             assert(controller.Apply(target, ref snap), "Steady-state weapon mount Apply succeeds");
-        }
-        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
+        });
         NativeInputWeaponMountDiagnostics diag;
         controller.ReadDiagnostics(out diag);
-        assert(steadyAlloc == 0L && diag.FramesApplied == 1201UL,
-            "1200 steady-state weapon mount frames allocate 0 B (got " + steadyAlloc + ")");
+        assert(diag.FramesApplied == 1201UL,
+            "1200 steady-state weapon mount frames stay active");
 
         // 4. Tracking loss restores recorded baseline automatically, and tracking recovery re-applies cleanly.
         snap.RightHand.IsTracked = false;
@@ -181,8 +160,8 @@ static class NativeInputWeaponMountControllerChecks
         var twoHandSnap = new NativeInputSixDofSnapshot
         {
             TimestampNs = 1000UL,
-            RightHand = MakePose(0.0f, 1.2f, 0.0f, 0f, 0f, 0f, 1f, 1000UL),
-            LeftHand = MakePose(0.5f, 1.2f, 0.0f, 0f, 0f, 0f, 1f, 1000UL), // +X aim
+            RightHand = MakePose(0.0f, 1.2f, 0.0f, 1000UL),
+            LeftHand = MakePose(0.5f, 1.2f, 0.0f, 1000UL), // +X aim
             Valid = true,
         };
 
@@ -199,8 +178,7 @@ static class NativeInputWeaponMountControllerChecks
                 "Two-handed weapon mount aims Transform +Z toward support hand");
 
             // 1,200 steady-state two-handed frames allocate 0 B.
-            long thBefore = GC.GetTotalAllocatedBytes(true);
-            for (int i = 0; i < 1200; i++)
+            NoAllocations.OnAnyThread(assert, 1200, i =>
             {
                 ulong ts = (ulong)(2000 + i);
                 twoHandSnap.TimestampNs = ts;
@@ -208,11 +186,10 @@ static class NativeInputWeaponMountControllerChecks
                 twoHandSnap.LeftHand.Position.Z = (i & 7) * 0.02f;
                 twoHandSnap.LeftHand.TimestampNs = ts;
                 assert(twoHandMount.Apply(mountTarget, ref twoHandSnap), "Steady-state two-handed mount Apply succeeds");
-            }
-            long thAlloc = GC.GetTotalAllocatedBytes(true) - thBefore;
+            });
             twoHandMount.ReadDiagnostics(out diag);
-            assert(thAlloc == 0L && diag.TwoHandedFramesApplied == 1201UL && diag.SingleHandFallbackFramesApplied == 0UL,
-                "1200 steady-state two-handed mount frames allocate 0 B (got " + thAlloc + ")");
+            assert(diag.TwoHandedFramesApplied == 1201UL && diag.SingleHandFallbackFramesApplied == 0UL,
+                "1200 steady-state two-handed mount frames stay active");
 
             // Support-hand tracking loss -> single-hand fallback -> recovery.
             twoHandSnap.LeftHand.IsTracked = false;

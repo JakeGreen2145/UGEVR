@@ -4,6 +4,13 @@ using UnityEngine;
 
 static class SrpSettingsReaderChecks
 {
+    sealed class CustomUrpBridge
+    {
+        public int msaaSampleCount => 1;
+        public bool supportsHDR => false;
+        public float renderScale = float.NaN;
+    }
+
     sealed class MixedAsset
     {
         public int Reads;
@@ -58,5 +65,35 @@ static class SrpSettingsReaderChecks
         for (int i = 0; i < 1000; ++i)
             ok &= capabilities.TryRead(asset, out _) && targets.TryRead(asset, out _) && scale.Validate(left, right).IsOk;
         check(ok && before == GC.GetAllocatedBytesForCurrentThread(), "warm settings reads recover without allocations");
+
+        var custom = new CustomUrpBridge();
+        bool fault = false;
+        Func<object> provider = () => fault ? throw new InvalidOperationException() : custom;
+        var guard = new SrpRenderScaleAndViewportGuard(scale.Config, provider);
+        var probe = new SrpSinglePassStereoCapabilityDetector(new SrpSinglePassStereoProbeConfig(true), provider, () => true);
+        right.pixelWidth = 16;
+        var mismatch = guard.Validate(left, right);
+        var capability = probe.Probe();
+        check(mismatch.PipelineKind == RenderPipelineKind.CustomSrp && capability.PipelineKind == mismatch.PipelineKind &&
+            capability.Capability == SrpStereoRenderCapability.UnsupportedOrUnavailable,
+            "A custom pipeline containing Urp in its name uses the dispatch classifier in both guards");
+        var diag = guard.ReadDiagnostics();
+        check(diag.TotalChecks == 1 && diag.EyeDimensionMismatchCount == 1 && diag.RenderScaleOutOfRangeCount == 0 &&
+            diag.LastFlags == (SrpRenderScaleFlags.EyeDimensionMismatch | SrpRenderScaleFlags.InvalidRenderScale),
+            "Multiple failures count once under the primary status and retain both flags");
+        fault = true;
+        check(guard.Validate(left, right).Status == SrpRenderScaleStatus.UnsupportedOrUnavailable &&
+            probe.Probe().Capability == SrpStereoRenderCapability.MultiPassRequired,
+            "A failed provider blocks scale validation while the single-pass probe falls back to multi-pass");
+        fault = false;
+        custom.renderScale = 1;
+        right.pixelWidth = left.pixelWidth;
+        guard.ResetStats();
+        probe.ResetStats();
+        check(guard.Validate(left, right).IsOk && guard.ReadDiagnostics().TotalChecks == 1 &&
+            guard.ReadDiagnostics().TypeCacheMisses == 0 && guard.ReadDiagnostics().UnavailableCount == 0 &&
+            probe.Probe().Capability == SrpStereoRenderCapability.MultiPassRequired &&
+            probe.ReadDiagnostics().TotalProbes == 1 && probe.ReadDiagnostics().TypeCacheMisses == 0,
+            "Reset clears outcomes without discarding compiled readers or promoting a custom pipeline");
     }
 }

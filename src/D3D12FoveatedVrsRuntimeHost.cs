@@ -24,7 +24,7 @@ namespace Ugevr
     // UINT64_MAX device-removed fence sentinel, executes per-eye Prepare/Bind/Notify
     // with 0 B steady-state allocations, and preserves draining custody across
     // retryable TryShutdown() calls.
-    public sealed class D3D12FoveatedVrsRuntimeHost
+    public sealed class D3D12FoveatedVrsRuntimeHost : IEyeTrackedVrsSink
     {
         private readonly D3D12FoveatedVrsBridge bridge;
         private readonly IntPtr d3d12Device;
@@ -37,10 +37,7 @@ namespace Ugevr
         private ulong lastCompletedFence;
         private uint activePolicyPreset;
         private bool policySuspended;
-        private bool active;
-        private bool draining;
-        private bool stopped;
-        private bool faultLogged;
+        GpuFeatureLifetime lifetime;
 
         private D3D12FoveatedVrsRuntimeHost(
             D3D12FoveatedVrsBridge activeBridge,
@@ -63,10 +60,7 @@ namespace Ugevr
             activePolicyPreset = activeInitConfig.Preset;
             logInfo = infoLogger;
             logWarning = warningLogger;
-            active = startActive;
-            draining = !startActive;
-            stopped = false;
-            faultLogged = false;
+            if (!startActive) lifetime.FinishShutdown(false);
         }
 
         // OpenVR route startup gate used by Injector.cs: strictly zero-cost when
@@ -113,9 +107,7 @@ namespace Ugevr
                 // implies both the negotiated extension and system support.
                 bool available = false;
                 try { available = UgevrOpenXrGazeAvailable() != 0; }
-                catch (DllNotFoundException) { }
-                catch (EntryPointNotFoundException) { }
-                catch (BadImageFormatException) { }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { }
                 prerequisites.EyeGazeActive = prerequisites.EyeGazeExtensionAdvertised =
                     prerequisites.EyeGazeSystemSupported = available;
             }
@@ -176,52 +168,42 @@ namespace Ugevr
                 OverrideTileSize = prerequisites.OverrideTileSize,
             };
 
-            if (!bridge.Initialize(prerequisites.D3D12Device, ref cfg))
+            D3D12VrsDiagnostics initialDiag = default;
+            bool started = bridge.Initialize(prerequisites.D3D12Device, ref cfg);
+            if (started && bridge.TryReadDiagnostics(out initialDiag) && initialDiag.Active != 0)
             {
-                if (logWarning != null)
-                {
-                    logWarning("D3D12_VRS_DISABLED reason=" + MapFailureReason(bridge.LastStatus) +
-                        " status=" + bridge.LastStatus);
-                }
-                return null;
+                GpuFeatureLifetime.SafeLog(logInfo, "D3D12_VRS_ENABLED preset=" + prerequisites.Preset +
+                    " tileSize=" + initialDiag.TileSize + " eyeGaze=" + (initialDiag.EyeGazeActive != 0 ? "1" : "0"));
             }
-
-            D3D12VrsDiagnostics initialDiag;
-            if (!bridge.TryReadDiagnostics(out initialDiag) || initialDiag.Active == 0u)
+            else
             {
-                bool cleaned = bridge.TryShutdown(0UL);
-                if (cleaned || !bridge.OwnsNativeState)
+                // Native initialization itself may report in-flight work. Only
+                // the actual owner gets a host that can retire the pending work.
+                if (started) bridge.TryShutdown(0);
+                if (!bridge.OwnsNativeState)
                 {
-                    if (logWarning != null)
-                    {
-                        logWarning("D3D12_VRS_DISABLED reason=tier2_unsupported status=" + bridge.LastStatus);
-                    }
+                    GpuFeatureLifetime.SafeLog(logWarning, "D3D12_VRS_DISABLED reason=" +
+                        (started ? "tier2_unsupported" : MapFailureReason(bridge.LastStatus)) +
+                        " status=" + bridge.LastStatus);
                     return null;
                 }
-
-                // Post-init cleanup failed while the bridge still holds process-wide
-                // native ownership: return a quiesced Draining host so the caller can
-                // retry TryShutdown() and release ownership cleanly.
-                if (logWarning != null)
-                {
-                    logWarning("D3D12_VRS_DRAIN_INCOMPLETE reason=startup_cleanup_failed status=" + bridge.LastStatus);
-                }
-                return new D3D12FoveatedVrsRuntimeHost(bridge, prerequisites.D3D12Device, resolvedAddRef, resolvedRelease, cfg, initialDiag, false, logInfo, logWarning);
+                GpuFeatureLifetime.SafeLog(logWarning, "D3D12_VRS_DRAIN_INCOMPLETE reason=" +
+                    (started ? "startup_cleanup_failed" : "in_flight_work") + " status=" + bridge.LastStatus);
+                started = false;
             }
 
-            if (logInfo != null)
-            {
-                logInfo("D3D12_VRS_ENABLED preset=" + prerequisites.Preset +
-                    " tileSize=" + initialDiag.TileSize +
-                    " eyeGaze=" + (initialDiag.EyeGazeActive != 0u ? "1" : "0"));
-            }
-
-            return new D3D12FoveatedVrsRuntimeHost(bridge, prerequisites.D3D12Device, resolvedAddRef, resolvedRelease, cfg, initialDiag, true, logInfo, logWarning);
+            return new D3D12FoveatedVrsRuntimeHost(bridge, prerequisites.D3D12Device, resolvedAddRef,
+                resolvedRelease, cfg, initialDiag, started, logInfo, logWarning);
         }
 
-        public bool Active { get { return active; } }
-        public bool Draining { get { return draining; } }
-        public bool Stopped { get { return stopped; } }
+        bool ISrpVrsTierSink.IsAvailable => Active;
+        SrpVrsTierApplyMode ISrpVrsTierSink.ApplyMode => SrpVrsTierApplyMode.PresetOnly;
+        bool ISrpVrsTierSink.TryApplyTier(SrpFoveationTier tier, float innerRadius, float middleRadius)
+            => TryApplyPolicyTier((uint)tier);
+
+        public bool Active => lifetime.Active;
+        public bool Draining => lifetime.Draining;
+        public bool Stopped => lifetime.Stopped;
         public bool PolicySuspended { get { return policySuspended; } }
         public uint ActivePolicyPreset { get { return policySuspended ? 0u : activePolicyPreset; } }
         public int LastStatus { get { return bridge.LastStatus; } }
@@ -238,7 +220,7 @@ namespace Ugevr
         //   the native VRS bridge at the new preset so the next PrepareEye() generates the new SRI.
         public bool TryApplyPolicyTier(uint targetPreset)
         {
-            if (!active || draining || stopped || targetPreset > 3u)
+            if (!Active || targetPreset > 3u)
                 return false;
 
             if (targetPreset == 0u)
@@ -267,48 +249,30 @@ namespace Ugevr
             // native uploader releasing its ComPtr<ID3D12Device> cannot drop the last reference
             // and leave d3d12Device dangling during re-initialization. Balanced on every exit path.
             bool deviceRefHeld = false;
-            if (addRefDevice != null && releaseDevice != null)
-            {
-                addRefDevice(d3d12Device);
-                deviceRefHeld = true;
-            }
-
+            if (!Active || !lifetime.BeginShutdown()) return false;
             try
             {
-                if (!bridge.TryShutdown(lastCompletedFence))
+                if (addRefDevice != null && releaseDevice != null)
                 {
-                    active = false;
-                    draining = true;
-                    return false;
+                    addRefDevice(d3d12Device);
+                    deviceRefHeld = true;
                 }
-
                 D3D12VrsInitConfig nextCfg = initConfig;
                 nextCfg.Preset = targetPreset;
-                if (!bridge.Initialize(d3d12Device, ref nextCfg))
-                {
-                    active = false;
-                    draining = bridge.OwnsNativeState;
-                    stopped = !bridge.OwnsNativeState;
+                if (!bridge.TryShutdown(lastCompletedFence) || !bridge.Initialize(d3d12Device, ref nextCfg) ||
+                    !bridge.TryReadDiagnostics(out var nextDiag) || nextDiag.Active == 0)
                     return false;
-                }
-
-                D3D12VrsDiagnostics nextDiag;
-                if (!bridge.TryReadDiagnostics(out nextDiag) || nextDiag.Active == 0u)
-                {
-                    active = false;
-                    draining = bridge.OwnsNativeState;
-                    stopped = !bridge.OwnsNativeState;
-                    return false;
-                }
 
                 initConfig = nextCfg;
                 lastDiagnostics = nextDiag;
                 policySuspended = false;
                 activePolicyPreset = targetPreset;
+                lifetime.ResumeAfterRebind();
                 return true;
             }
             finally
             {
+                if (lifetime.Draining) lifetime.FinishShutdown(!bridge.OwnsNativeState);
                 if (deviceRefHeld)
                     releaseDevice(d3d12Device);
             }
@@ -329,15 +293,13 @@ namespace Ugevr
             ulong generation, ulong number, long displayTime, bool eyeTracked = true,
             float dirtyThreshold = FoveatedRenderingConfig.DefaultDirtyThreshold, Orientation? eyeToHead = null)
         {
-            if (!active || draining || policySuspended || input.EyeIndex > 1) return false;
+            if (!Active || policySuspended || input.EyeIndex > 1) return false;
             OpenXrGazeSample sample = default(OpenXrGazeSample);
             if (eyeTracked && !legacyPackets && !gazeUnavailable && initConfig.EyeGazeActive != 0 &&
                 initConfig.EyeGazeSystemSupported != 0 && initConfig.EyeGazeExtensionAdvertised != 0)
             {
                 try { UgevrReadOpenXrGaze(out sample); }
-                catch (DllNotFoundException) { gazeUnavailable = true; }
-                catch (EntryPointNotFoundException) { gazeUnavailable = true; }
-                catch (BadImageFormatException) { gazeUnavailable = true; }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { gazeUnavailable = true; }
             }
             var eye = new EyeFrustum(Math.Tan(input.FovAngleLeft), Math.Tan(input.FovAngleRight),
                 Math.Tan(input.FovAngleDown), Math.Tan(input.FovAngleUp), 1, 2);
@@ -358,14 +320,14 @@ namespace Ugevr
         // Zero-allocation steady-state per-eye SRI preparation.
         public bool PrepareEye(IntPtr d3d12CmdList, ref D3D12VrsPrepareEyeInput input)
         {
-            if (!active || draining || policySuspended) return false;
+            if (!Active || policySuspended) return false;
             return bridge.PrepareEye(d3d12CmdList, ref input);
         }
 
         // Zero-allocation steady-state per-eye pass binding.
         public bool BindEye(IntPtr d3d12CmdList5, uint eyeIndex, uint passKind, ulong drawCompletionFenceValue)
         {
-            if (!active || draining || policySuspended) return false;
+            if (!Active || policySuspended) return false;
             return bridge.BindEye(d3d12CmdList5, eyeIndex, passKind, drawCompletionFenceValue);
         }
 
@@ -374,7 +336,7 @@ namespace Ugevr
         public bool TryNotifyCompletedFence(ulong completedFenceValue, out ulong remainingInFlight)
         {
             remainingInFlight = 0UL;
-            if (stopped) return false;
+            if (Stopped) return false;
             if (!bridge.TryNotifyCompletedFence(completedFenceValue, out remainingInFlight))
             {
                 return false;
@@ -388,37 +350,23 @@ namespace Ugevr
 
         public bool DiscardPendingEyeUpload(uint eyeIndex)
         {
-            if (!active || draining) return false;
+            if (!Active) return false;
             return bridge.DiscardPendingEyeUpload(eyeIndex);
         }
 
         public bool InvalidateEye(uint eyeIndex)
         {
-            if (!active || draining) return false;
+            if (!Active) return false;
             return bridge.InvalidateEye(eyeIndex);
         }
 
         // Zero-allocation steady-state diagnostics tick.
         public bool Tick()
         {
-            if (!active || draining) return false;
-            if (bridge.TryReadDiagnostics(out lastDiagnostics))
-            {
-                return true;
-            }
-
-            if (!bridge.Available)
-            {
-                active = false;
-                if (!faultLogged)
-                {
-                    faultLogged = true;
-                    if (logWarning != null)
-                    {
-                        logWarning("D3D12_VRS_FAULT reason=bridge_unavailable status=" + bridge.LastStatus);
-                    }
-                }
-            }
+            if (!Active) return false;
+            if (bridge.TryReadDiagnostics(out lastDiagnostics)) return true;
+            if (!bridge.Available && lifetime.Fault() && logWarning != null)
+                GpuFeatureLifetime.SafeLog(logWarning, "D3D12_VRS_FAULT reason=bridge_unavailable status=" + LastStatus);
             return false;
         }
 
@@ -433,44 +381,26 @@ namespace Ugevr
         // native bridge confirms zero in-flight SRI resources.
         public bool TryShutdown(ulong completedFenceValue, string reason)
         {
-            if (stopped) return true;
-            active = false;
-
-            if (completedFenceValue == D3D12FoveatedVrsBridge.DeviceRemovedFenceValue)
+            if (!lifetime.BeginShutdown()) return Stopped;
+            bool released = false;
+            try
             {
-                draining = true;
-                if (logWarning != null)
+                bool removed = completedFenceValue == D3D12FoveatedVrsBridge.DeviceRemovedFenceValue;
+                if (!removed)
                 {
-                    logWarning("D3D12_VRS_DRAIN_INCOMPLETE reason=" + (reason ?? "shutdown") +
-                        " status=" + D3D12FoveatedVrsBridge.StatusInvalidArgument);
+                    lastCompletedFence = Math.Max(lastCompletedFence, completedFenceValue);
+                    released = bridge.TryShutdown(lastCompletedFence);
                 }
-                return false;
-            }
 
-            if (completedFenceValue > lastCompletedFence)
-            {
-                lastCompletedFence = completedFenceValue;
+                reason = reason ?? "shutdown";
+                if (released)
+                    GpuFeatureLifetime.SafeLog(logInfo, "D3D12_VRS_STOPPED reason=" + reason + " fence=" + lastCompletedFence);
+                else
+                    GpuFeatureLifetime.SafeLog(logWarning, "D3D12_VRS_DRAIN_INCOMPLETE reason=" + reason +
+                        " status=" + (removed ? D3D12FoveatedVrsBridge.StatusInvalidArgument : LastStatus));
+                return released;
             }
-
-            if (bridge.TryShutdown(lastCompletedFence))
-            {
-                draining = false;
-                stopped = true;
-                if (logInfo != null)
-                {
-                    logInfo("D3D12_VRS_STOPPED reason=" + (reason ?? "shutdown") +
-                        " fence=" + lastCompletedFence);
-                }
-                return true;
-            }
-
-            draining = true;
-            if (logWarning != null)
-            {
-                logWarning("D3D12_VRS_DRAIN_INCOMPLETE reason=" + (reason ?? "shutdown") +
-                    " status=" + bridge.LastStatus);
-            }
-            return false;
+            finally { lifetime.FinishShutdown(released); }
         }
 
         private static string MapFailureReason(int status)

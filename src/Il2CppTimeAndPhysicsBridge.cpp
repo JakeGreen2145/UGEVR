@@ -65,8 +65,7 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::Initialize(
     savedOriginalFixedDeltaTime_ = 0.0f;
     lastAppliedFixedDeltaTime_ = 0.0f;
 
-    HMODULE mod = runtimeApi.Module();
-    auto resolveIcall = reinterpret_cast<ResolveIcallFn>(GetProcAddress(mod, "il2cpp_resolve_icall"));
+    auto resolveIcall = runtimeApi.Exports().resolve_icall;
     diagnostics_.hasResolveIcallExport = (resolveIcall != nullptr);
     if (!resolveIcall) {
         api_ = nullptr;

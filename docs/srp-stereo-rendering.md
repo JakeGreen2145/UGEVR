@@ -34,22 +34,22 @@ The [profile override](profiles.md#saved-spectator-output) takes effect at launc
 
 ## Renderer integration
 
-Enable `Rendering.EnableSrpCoordinator` together with
-`Rendering.EnableSrpStereoReuse` (or set `UGEVR_SRP_STEREO_REUSE=1`) to
-automatically install the built-in URP/HDRP Harmony stereo reuse hooks before
-`SrpCoordinatorRuntimeHost.CreateForInjector(...)`. When stereo reuse is
-active, `Rendering.SrpSingleContextStereo` defaults to `true` (overridable via
-`UGEVR_SRP_SINGLE_CONTEXT_STEREO=1/0`) to expand Eye 0's `Camera.Render()`
-into a single-`ScriptableRenderContext` `[eye0, eye1]` stereo batch on
-compatible non-stacked URP and HDRP pipelines. Check `cullBridgeReady`,
-`shadowBridgeReady`, and `singleContextReady` at startup:
-* All three remain `false` when only stock camera events are active (Built-in,
-  Custom SRP, stacked URP, or when `EnableSrpStereoReuse` /
-  `UGEVR_SRP_STEREO_REUSE` is off).
-* On compatible Mono URP and HDRP players, `SrpStereoReuseInstaller` installs
-  one `Ugevr.SrpRendererHooks` bound to the exact active pipeline asset so
-  `cullBridgeReady`, `shadowBridgeReady`, and `singleContextReady` report `true`
-  for the verified hooks supported by that pipeline build.
+Enable `Rendering.EnableSrpCoordinator` and `Rendering.EnableSrpStereoReuse`
+(or set `UGEVR_SRP_STEREO_REUSE=1` with the coordinator enabled) to request
+both reuse paths. `UGEVR_SRP_STEREO_REUSE=0` disables both. With reuse enabled,
+set `UGEVR_SRP_SHARED_CULLING=0` or `UGEVR_SRP_SHADOW_REUSE=0` to opt out
+of either path. If both are off, the installer skips patching entirely.
+
+When stereo reuse is active, `Rendering.SrpSingleContextStereo` defaults to
+`true` (overridable via `UGEVR_SRP_SINGLE_CONTEXT_STEREO=1/0`) to expand Eye
+0's `Camera.Render()` into a single-`ScriptableRenderContext` `[eye0, eye1]`
+stereo batch on compatible non-stacked URP and HDRP pipelines when a verified
+cull bridge is installed.
+
+On compatible Mono URP and HDRP players, check `cullBridgeReady`,
+`shadowBridgeReady`, and `singleContextReady` at startup to see which hooks
+installed for the active pipeline asset. All three stay `false` with only stock
+camera events, including Built-in, Custom SRP and stacked URP.
 
 External renderer integrations can still construct one `Ugevr.SrpRendererHooks`
 on the Unity main thread before Injector initialization; `SrpStereoReuseInstaller`

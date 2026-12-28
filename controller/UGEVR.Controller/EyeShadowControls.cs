@@ -19,28 +19,10 @@ internal static class EyeShadowControls
     {
         options.Allow("route", "pipeline", "game-preset", "cap-meters", "units-per-meter", "current-distance-units");
         bool preview = options.Has("cap-meters") || options.Has("units-per-meter") || options.Has("current-distance-units");
-        var (route, pipeline, reason) = SceneEyeRoute.Read(options, preview, "The shadow cap preview");
-        if (options.Has("game-preset"))
-        {
-            GamePreset.Parse(options.Required("game-preset"));
-            reason ??= "Game presets force EyeShadowDistanceMeters to zero.";
-        }
-        if (preview && reason != null) throw new ArgumentException(reason);
-
-        var result = new Dictionary<string, string>
-        {
-            ["schema_version"] = "1",
-            ["operation"] = preview ? "preview" : "describe",
-            ["route"] = route,
-            ["pipeline"] = pipeline,
-            ["supported_route"] = "openvr",
-            ["supported_pipeline"] = "builtin",
-            ["runtime_verified"] = "false",
-            ["shadow_cap_default_meters"] = "0",
-            ["shadow_cap_apply"] = reason == null ? "startup" : "unavailable"
-        };
-        if (reason != null) result["reason"] = reason;
-        else
+        bool available = SceneEyeControls.Describe(options, preview, "The shadow cap preview", "shadow_cap_apply", out var result,
+            "Game presets force EyeShadowDistanceMeters to zero.");
+        result["shadow_cap_default_meters"] = "0";
+        if (available)
         {
             result["setting"] = "Rendering.EyeShadowDistanceMeters";
             result["shadow_cap_type"] = nameof(ProfileValueType.Meters);

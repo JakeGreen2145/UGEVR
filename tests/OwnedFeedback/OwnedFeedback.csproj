@@ -5,7 +5,7 @@
     <OutputType Condition="'$(TargetFramework)'=='net10.0'">Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../src/PublicOwnedGamepad.cs;../../src/PublicOwnedGamepadFeedback.cs" />
+    <Compile Include="../../src/OwnedGamepad.cs;../../src/PublicOwnedGamepad.cs;../../src/PublicOwnedGamepadFeedback.cs" />
     <Compile Include="../ManagedBoundary/OwnedGamepadFixture.cs" Condition="'$(TargetFramework)'=='net10.0'" />
     <Compile Remove="Checks.cs;CommandFixture.cs" Condition="'$(TargetFramework)'=='net35'" />
   </ItemGroup>

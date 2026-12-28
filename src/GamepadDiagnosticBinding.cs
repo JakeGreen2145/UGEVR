@@ -34,10 +34,10 @@ namespace Ugevr
         public LegacyRightSample LastSingle {get;private set;}
         public LegacyPairSample LastPair {get;private set;}
         public string LastError {get;private set;}
-        public bool Releasing {get {return CancelDual!=null?CancelDual.Status=="releasing":
-            Single!=null?Single.Status=="releasing":Dual!=null && Dual.Status=="releasing";}}
-        public bool Started {get {return CancelDual!=null?CancelDual.Started:Single!=null?Single.Started:Dual!=null && Dual.Started;}}
-        public bool Complete {get {return CancelDual!=null?CancelDual.Complete:Single!=null?Single.Complete:Dual==null || Dual.Complete;}}
+        internal OwnedGamepadSession Session {get {return (OwnedGamepadSession)Dual ?? (OwnedGamepadSession)Single ?? CancelDual;}}
+        public bool Releasing {get {return Session!=null && Session.ending && !Session.Complete;}}
+        public bool Started {get {return Session!=null && Session.Started;}}
+        public bool Complete {get {return Session==null || Session.Complete;}}
         public bool SupportsIdentityCapture {get {return Single!=null;}}
 
         public static GamepadDiagnosticBinding Create(bool activation,bool sessionAvailable,bool rewiredActivation,bool engineExperiment,
@@ -101,23 +101,24 @@ namespace Ugevr
                 if(next==null) LastError="dual_resume_refused";
                 else Dual=next;
             }
+            bool sample=enabled && focused && !Complete && !Releasing;
             if(CancelDual!=null)
             {
                 var input=new LegacyCancelPairSample();
-                if(enabled && focused && !CancelDual.Complete && CancelDual.Status!="releasing")try {input=readCancel();}catch {input.Pair.UnavailableReason="cancel_pair_reader_exception";}
+                if(sample)try {input=readCancel();}catch {input.Pair.UnavailableReason="cancel_pair_reader_exception";}
                 LastCancelPair=input;CancelDual.Tick(enabled,focused,generation,input,now);
             }
             else if(Single!=null)
             {
                 var input=new LegacyRightSample();
-                if(enabled && focused && !Single.Complete && !Releasing)
+                if(sample)
                     try {input=readSingle();}catch(Exception error){input.UnavailableReason="reader_exception:"+error.GetType().FullName;}
                 LastSingle=input;Single.Tick(enabled,focused,generation,input,now);
             }
             else if(Dual!=null)
             {
                 var input=new LegacyPairSample();
-                if(enabled && focused && !Dual.Complete && !Releasing)
+                if(sample)
                     try {input=readDual();}catch(Exception error){input.UnavailableReason="reader_exception:"+error.GetType().FullName;}
                 LastPair=input;Dual.Tick(enabled,focused,generation,input,now);
                 if(!resumePending && (Dual.Started || Dual.Complete)) sceneGeneration=0;
@@ -154,18 +155,14 @@ namespace Ugevr
             resumePending=false;
             disabledBySession=reason=="session_disabled" && Dual!=null &&
                 ((Dual.Started && !Releasing && Dual.CanResume) || Dual.RestartAvailable);
-            if(CancelDual!=null)CancelDual.Pause(reason,now);
-            else if(Single!=null) Single.Pause(reason,now);
-            else if(Dual!=null) Dual.Pause(reason,now);
+            if(Session!=null) Session.Pause(reason,now);
         }
         public void Cancel(string reason,double now)
         {
             if(!OwnerThread()) return;
             sceneGeneration=0;
             disabledBySession=resumePending=false;
-            if(CancelDual!=null)CancelDual.Cancel(reason,now);
-            else if(Single!=null) Single.Cancel(reason,now);
-            else if(Dual!=null) Dual.Cancel(reason,now);
+            if(Session!=null) Session.Cancel(reason,now);
         }
     }
 }

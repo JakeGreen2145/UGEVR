@@ -9,11 +9,14 @@ public partial class Injector
     OpenXRBuiltInOwner openXR;
     SessionRoute launch;
     bool openXRRequested { get { return launch != null && launch.Name != SessionRoute.OpenVr; } }
-    bool pumpingXR, stopXR, drainingXR, restartedXR;
+    bool stopXR, restartedXR;
+    bool pumpingXR { get { return callbacks.Busy; } }
     ulong confirmedOpenXrGeneration, confirmedOpenXrFrame;
+#if !UGEVR_V5_MONO
     static OpenXRBuiltInOwner retainedXR;
+#endif
     partial void SelectFrameRuntime(string loader, string directory);
-    partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref float near, ref float far);
+    partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref EyeClipLimits clips);
     partial void ValidateOpenXrHooks();
     partial void RecordFrameSubmission();
     partial void PublishFrameStatus(bool activePair, string error, bool closing);
@@ -31,22 +34,24 @@ public partial class Injector
         try
         {
             launch = new SessionRoute(args);
+            Action<bool> retire = openXRRequested ? new Action<bool>(RetireOpenXR) : RetireOpenVr;
+            Func<bool> drain = openXRRequested ? new Func<bool>(DrainOpenXR) : null;
+            if (!callbacks.BeginSession(retire, drain, delegate {
 #if !UGEVR_V5_MONO
-            SelectFrameRuntime(launch.PathToLoader, launchDirectory);
-            SelectPairedActions(args);
+                SelectFrameRuntime(launch.PathToLoader, launchDirectory);
+                SelectPairedActions(args);
 #endif
+            }))
+            {
+                Logger.LogWarning("UGEVR duplicate startup refused. Keep one injector installation and restart the player.");
+                return;
+            }
         }
         catch (Exception error)
         {
             FailStandalone(error, true);
             ClosePairedActions(false);
             PublishFrameStatus(false, null, true);
-            return;
-        }
-        Action<bool> retire = openXRRequested ? new Action<bool>(RetireOpenXR) : RetireOpenVr;
-        if (!callbacks.BeginSession(openXRRequested, retire))
-        {
-            Logger.LogWarning("UGEVR duplicate startup refused. Keep one injector installation and restart the player.");
             return;
         }
         try
@@ -73,8 +78,8 @@ public partial class Injector
         ExistingXr.RequireInactive();
         BindPoseHost();
         IOpenXRSrpEyes pipeline = null;
-        float near = 0, far = 0;
-        BindOpenXrPipeline(ref pipeline, ref near, ref far);
+        var clips = default(EyeClipLimits);
+        BindOpenXrPipeline(ref pipeline, ref clips);
         BindStandalonePresentation(launch.RequestPacing);
 #if UGEVR_OPENXR_DEPTH
         bool warp = OpenXRSpaceWarp.Enabled(Config.Bind("Rendering", "OpenXrSpaceWarp", false,
@@ -85,13 +90,16 @@ public partial class Injector
             Logger.LogInfo("OPENXR_SPACE_WARP unavailable on this pipeline or device");
             warp = false;
         }
-        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, launch.Depth, warp);
+        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, launch.Depth, callbacks, warp)
+        {
+            CoordinatorHost = srpCoordinator, ClipLimits = clips
+        };
 #else
-        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, launch.Depth);
+        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, launch.Depth, callbacks)
+        {
+            CoordinatorHost = srpCoordinator, ClipLimits = clips
+        };
 #endif
-        openXR.CoordinatorHost = srpCoordinator;
-        openXR.NearLimitMeters = near;
-        openXR.FarLimitMeters = far;
         openXR.HiddenArea = BindHiddenArea(true);
         StartOpenXRServices();
         Logger.LogInfo("OpenXR D3D11 selected. Pipeline=" + (pipeline == null ? "Built-in" : "SRP") + ".");
@@ -112,7 +120,12 @@ public partial class Injector
 
     void RequireStandalone(string loader, string plugin)
     {
-        if (retainedXR != null) throw new InvalidOperationException("Previous OpenXR drain incomplete.");
+#if UGEVR_V5_MONO
+        if (retainedV5 != null)
+#else
+        if (retainedXR != null)
+#endif
+            throw new InvalidOperationException("Previous OpenXR drain incomplete.");
         if (IntPtr.Size != 8 || Application.platform != RuntimePlatform.WindowsPlayer ||
             Type.GetType("Mono.Runtime") == null || Application.isEditor || !String.IsNullOrEmpty(launchId))
             throw new NotSupportedException("OpenXR requires a standalone Windows x64 Mono player without an OpenVR controller session.");
@@ -129,8 +142,7 @@ public partial class Injector
 
     HiddenAreaMeshPass BindHiddenArea(bool xr)
     {
-        var pipeline = highDefinition != null ? HiddenAreaMeshPass.Pipeline.HighDefinition :
-            universal != null ? HiddenAreaMeshPass.Pipeline.Universal : HiddenAreaMeshPass.Pipeline.BuiltIn;
+        var pipeline = srpCamera == null ? RenderPipelineKind.BuiltIn : srpCamera.Pipeline;
         return new HiddenAreaMeshPass(xr, Config.Bind("Rendering", "HiddenAreaMesh", true,
             "Pre-fill depth in lens-hidden regions when the runtime supplies an occlusion mesh. Restart required.").Value,
             message => Logger.LogInfo(message), pipeline);
@@ -169,7 +181,7 @@ public partial class Injector
 
     bool OwnsOpenXR()
     {
-        return openXRRequested && callbacks.Running && !stopXR && isActiveAndEnabled && system == null && !runtimeReady;
+        return callbacks.OwnsStandalone && !stopXR && isActiveAndEnabled && system == null && !runtimeReady;
     }
 
     static bool SessionLost(Host.Status status)
@@ -216,15 +228,13 @@ public partial class Injector
 
     void PumpOpenXR()
     {
-        if (pumpingXR || drainingXR) return;
 #if UGEVR_V5_MONO
         if (v5 == null) return;
-        if (stopXR) { if (v5CleanupTicks < 60) DrainOpenXR(); return; }
+        if (stopXR) { if (v5CleanupTicks < 60) callbacks.RetryDrain(); return; }
 #else
         if (stopXR || openXR == null) return;
 #endif
         if (!callbacks.EnterWork()) return;
-        pumpingXR = true;
         try
         {
             PrepareDesktop();
@@ -242,7 +252,7 @@ public partial class Injector
         finally
         {
             try { FinishPerformancePair(); }
-            finally { pumpingXR = false; callbacks.LeaveWork(); }
+            finally { callbacks.LeaveWork(); }
         }
     }
 
@@ -423,16 +433,7 @@ public partial class Injector
             try { ClosePoseHost(); }
             finally { callbacks.Stop(); }
         }
-        else if (callbacks.CanRetryDrain)
-        {
-            // A later Unity teardown may be our last chance to confirm a
-            // pending native release. Never restart services or repeat a stop.
-#if UGEVR_V5_MONO
-            if (v5 != null) DrainOpenXR();
-#else
-            if (openXR != null && retainedXR == openXR) DrainOpenXR();
-#endif
-        }
+        else callbacks.RetryDrain();
     }
 
     void RetireOpenXR(bool final)
@@ -441,25 +442,10 @@ public partial class Injector
         // runs after any active eye, including a stop requested by a client.
         try { StopOpenXRServices(false); }
         catch (Exception error) { Logger.LogError("OpenXR service cleanup failed. " + error); }
-        finally { DrainOpenXR(); }
     }
 
-    void DrainOpenXR()
-    {
-        if (pumpingXR || drainingXR) return;
-        drainingXR = true;
-        try
-        {
-#if UGEVR_V5_MONO
-            DrainV5Mono();
-#else
-            DrainD3D11();
-#endif
-        }
-        finally { drainingXR = false; }
-    }
-
-    void DrainD3D11()
+#if !UGEVR_V5_MONO
+    bool DrainOpenXR()
     {
         PublishFrameStatus(false, null, true);
         // A failed successor allocation can leave the previous owner drained.
@@ -467,24 +453,23 @@ public partial class Injector
         if (openXR == null || openXR.Drained)
         {
             DisposeSrpCoordinator();
-            return;
+            return true;
         }
         // Disable/destroy may be the last callback. Keep the lease rooted if
         // the render thread cannot acknowledge shutdown before the player exits.
         retainedXR = openXR;
         try
         {
-            if (!openXR.TryDrain())
-            {
-                FlushOpenXR();
-                if (!openXR.TryDrain()) throw new InvalidOperationException("Render drain not acknowledged.");
-            }
-            OpenXRD3D11Host.Status status;
-            if (!openXR.Read(out status)) throw new InvalidOperationException("Missing final host status.");
+            var status = openXR.DrainWithFlush(FlushOpenXR);
             retainedXR = null;
             LogCleanup(status);
+            return true;
         }
-        catch (Exception error) { Logger.LogError("OpenXR cleanup failed. " + error); }
+        catch (Exception error)
+        {
+            Logger.LogError("OpenXR cleanup failed. " + error);
+            return false;
+        }
         finally
         {
             // Unpatch managed rendering even if native custody must be retained.
@@ -492,6 +477,7 @@ public partial class Injector
             DisposeSrpCoordinator();
         }
     }
+#endif
 
     void LogCleanup(Host.Status status)
     {

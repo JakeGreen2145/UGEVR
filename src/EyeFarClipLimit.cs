@@ -38,26 +38,23 @@ namespace Ugevr
             return request;
         }
 
-        internal void RequireRoute(bool preset, bool stack, bool overlays, bool pipelineAdapter, bool temporalAdapter)
+        internal void RequireRoute(SceneEyeSetup setup)
         {
-            if (preset || stack || overlays || pipelineAdapter || temporalAdapter || !ViewmodelPass.BuiltIn)
-                throw new NotSupportedException(Option + " requires one Built-in OpenVR camera without presets, stacks, overlay capture, pipeline or temporal adapters.");
+            setup.Require(Option);
         }
 
         internal Pair Begin(Camera camera, double unitsPerMeter)
         {
             if (active || lost || camera == null || !ViewmodelPass.BuiltIn)
                 throw new InvalidOperationException(Option + " cannot borrow this scene camera.");
-            float limit = (float)(Meters * unitsPerMeter);
             float original = camera.farClipPlane;
             float nearClip = camera.nearClipPlane;
-            if (!(limit > 0 && limit <= float.MaxValue && original > nearClip &&
-                  original <= float.MaxValue && nearClip > 0))
+            if (!(original > nearClip && original <= float.MaxValue && nearClip > 0) ||
+                !EyeClipLimits.TryCap(original, Meters, unitsPerMeter, out pairFar))
                 throw new InvalidOperationException("Invalid camera clip range or scaled far limit.");
             ulong id = ++currentPairId;
             pairCamera = camera;
             pairOriginal = original;
-            pairFar = Math.Min(original, limit);
             pairNear = 0;
             pairWrote = pairWatching = pairMismatch = pairDisposed = false;
             pairCallbacks = 0;
@@ -77,7 +74,7 @@ namespace Ugevr
             for (int i = 0; i < 16; ++i)
                 if (float.IsNaN(pairExpected[i]) || float.IsInfinity(pairExpected[i]))
                     throw new InvalidOperationException("Non-finite capped eye projection.");
-            if (!(pairExpected[2,2] < -1 && pairExpected[2,3] < 0))
+            if (!EyeClipLimits.FiniteDepth(pairExpected[2,2], pairExpected[2,3]))
                 throw new InvalidOperationException("The eye projection cannot represent a finite far plane.");
             if (!pairWrote && pairFar < pairOriginal)
             {

@@ -1,5 +1,7 @@
 using System;
 using System.Threading;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Ugevr.Il2Cpp;
 using Ugevr.Il2CppTests;
 
@@ -129,6 +131,12 @@ namespace Ugevr.Il2CppVrSessionTests
                 IntPtr depthMainCam = depthMock.GetMainCamera();
                 IntPtr audioListenerObj = audioMock.GetActiveListener();
 
+                Require(orch.ReadLocalPose(IntPtr.Zero, out _, out var badRig) == Il2CppVrSessionStatus.InvalidArgument &&
+                        badRig == UgevrIl2CppRigStatus.InvalidArgument &&
+                        orch.ApplyRefreshRateHz(float.NaN, out var badTime) == Il2CppVrSessionStatus.InvalidValue &&
+                        badTime == UgevrIl2CppTimeStatus.InvalidValue,
+                    $"{label}: preserve native status alongside the session error");
+
                 // Configure canvas + rig + depth + audio listener sync + VR 90 Hz fixedDeltaTime.
                 Require(orch.AdaptOverlayCanvas(hud, uiCam, 1.75f, out _) == Il2CppVrSessionStatus.Ok, $"{label}: adapt failed");
                 UgevrIl2CppRigPoseNative vrRootPose = MakePose(1.5f, 1.7f, -0.4f, 0.0f, 0.70710678f, 0.0f, 0.70710678f);
@@ -226,6 +234,15 @@ namespace Ugevr.Il2CppVrSessionTests
                 Require(orch.RestoreFixedDeltaTime(out _) == Il2CppVrSessionStatus.Ok &&
                         timeMock.GetFixedDeltaTimeDirect() == 0.02f,
                     $"{label}: RestoreFixedDeltaTime recovery failed");
+
+                Require(orch.OnSceneTransition(out var manual) == Il2CppVrSessionStatus.Ok &&
+                        manual.TimePhysicsAttempted && manual.CanvasInputAttempted && manual.CameraRigAttempted &&
+                        manual.DepthTextureAttempted && manual.AudioListenerAttempted &&
+                        orch.ReadDiagnostics(out var activity) == Il2CppVrSessionStatus.Ok &&
+                        activity.ScenePolls == 3 && activity.AutoSceneTransitions == 2 &&
+                        activity.SceneTransitions == 3 && activity.SceneTransitionFailures == 1 &&
+                        activity.CurrentSceneGeneration == p2.Snapshot.SceneGeneration,
+                    $"{label}: manual and automatic transition accounting");
 
                 // Wrong-thread enforcement on depth, audio, & time methods + concurrent 7-subsystem ReadDiagnostics.
                 Il2CppVrSessionStatus wtDepthQuery = Il2CppVrSessionStatus.Ok;
@@ -414,121 +431,95 @@ namespace Ugevr.Il2CppVrSessionTests
                 $"{label}: 7-subsystem deferred dispose leaked handles");
         }
 
+        static Il2CppVrSessionOrchestrator s_activeCallbackOrch;
+        static int s_callbacks;
+        static bool s_callbackSawAllBusy;
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        static int FallbackCameraRenderCallback(IntPtr user, IntPtr camera)
+        {
+            CheckCallback();
+            return (int)Il2CppStatus.AbiMismatch;
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        static void ReadCallback() => CheckCallback();
+
+        static void CheckCallback()
+        {
+            var orch = s_activeCallbackOrch;
+            if (orch == null) return;
+            s_callbacks++;
+            const Il2CppVrSessionStatus busy = Il2CppVrSessionStatus.Busy;
+            s_callbackSawAllBusy &= orch.ReadDiagnostics(out _) == busy &&
+                orch.Shutdown(out _) == busy && orch.RetireFrameLease(1, out _) == busy &&
+                orch.OnSceneTransition(out _) == busy && orch.PollSceneAndTransition(out _) == busy &&
+                orch.GetKeyInt(32, out var pressed, out var status) == busy && !pressed && status == default &&
+                orch.ReadLocalPose(IntPtr.Zero, out _, out _) == busy &&
+                orch.QueryGlobalDepthTextures(out _, out _) == busy && orch.RestoreAllDepthCameras(out _, out _) == busy &&
+                orch.DiscoverActiveAudioListener(out _, out _) == busy && orch.RestoreAllAudioListeners(out _, out _) == busy &&
+                orch.ReadTimeTelemetry(out _, out _) == busy && orch.ApplyRefreshRateHz(90f, out _) == busy &&
+                orch.RestoreFixedDeltaTime(out _) == busy;
+            orch.Dispose();
+        }
+
         void CheckReentrancy()
         {
-            // Reentrant callback Busy + callback-time Dispose() from Stereo, Depth, Audio, AND TimePhysics callbacks.
-            ResetMocks(stereoFlags: kStereoStripCameraRenderOnly);
+            CheckCallbackDisposal("stereo");
+            CheckCallbackDisposal("canvas", ciMock.SetReentrancyHook,
+                o => o.GetAxisRaw("Horizontal", out _, out _));
+            CheckCallbackDisposal("rig", rigMock.SetReentrancyHook,
+                o => o.ReadWorldPose(rigMock.RigRoot(), out _, out _));
+            CheckCallbackDisposal("scene", sceneMock.SetReentrancyHook,
+                o => o.PollSceneAndTransition(out _));
+            CheckCallbackDisposal("depth", depthMock.SetReentrancyHook,
+                o => o.ReadDepthTextureMode(depthMock.GetMainCamera(), out _, out _));
+            CheckCallbackDisposal("audio", audioMock.SetReentrancyHook,
+                o => o.ReadAudioListenerPose(audioMock.GetActiveListener(), out _, out _));
+            CheckCallbackDisposal("time", timeMock.SetReentrancyHook,
+                o => o.ReadTimeTelemetry(out _, out _));
+        }
+
+        void CheckCallbackDisposal(string name, Action<IntPtr> setHook = null,
+            Func<Il2CppVrSessionOrchestrator, Il2CppVrSessionStatus> read = null)
+        {
+            bool stereo = setHook == null;
+            ResetMocks(stereoFlags: stereo ? kStereoStripCameraRenderOnly : 0);
+            StereoFallbackTableNative fb = default;
+            fb.Size = (uint)sizeof(StereoFallbackTableNative);
+            fb.CameraRender = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&FallbackCameraRenderCallback;
+            using var orch = CreateOrchestrator();
+            var init = MakeInitRequest(stereo ? (IntPtr)(&fb) : IntPtr.Zero);
+            Require(orch.Initialize(in init, out _) == Il2CppVrSessionStatus.Ok, $"{label}: {name} callback init");
+            Require(orch.ApplyRefreshRateHz(90f, out _) == Il2CppVrSessionStatus.Ok, $"{label}: {name} callback pacing");
+            s_activeCallbackOrch = orch;
+            s_callbacks = 0;
+            s_callbackSawAllBusy = true;
+            try
             {
-                StereoFallbackTableNative fb = default;
-                fb.Size = (uint)sizeof(StereoFallbackTableNative);
-                delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> cbPtr = &FallbackCameraRenderCallback;
-                fb.CameraRender = (IntPtr)cbPtr;
-
-                var orch = CreateOrchestrator();
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest((IntPtr)(&fb));
-                Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: stereo cb init failed");
-
-                s_activeCallbackOrch = orch;
-                s_callbackRigMount = rigMock.LeftHand();
-                s_callbackInvoked = false;
-                s_callbackSawAllBusy = false;
-                s_callbackTriggerDispose = true;
-
-                Il2CppStereoSessionFrameRequest frameReq = StereoMockDll.MakeFrameRequest(1280, 720);
-                Il2CppVrSessionStatus renderSt = orch.RenderStereoFrame(in frameReq, out Il2CppStereoSessionFrameResult fr);
-                s_activeCallbackOrch = null;
-                s_callbackTriggerDispose = false;
-
-                Require(s_callbackInvoked && s_callbackSawAllBusy && renderSt != Il2CppVrSessionStatus.Ok && fr.RequiresLeaseRetirement,
-                    $"{label}: stereo callback Busy + retained lease failed");
-                Require(orch.RetireFrameLease(fr.LeaseToken, out _) == Il2CppVrSessionStatus.Ok, $"{label}: retire failed");
-                Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok && shutRes.AllSubsystemsShutdown,
-                    $"{label}: shutdown after stereo cb failed");
-                Require(orch.IsDisposed && !orch.RetainedNativeLibraryOnDispose, $"{label}: stereo cb dispose incomplete");
+                if (stereo)
+                {
+                    var request = StereoMockDll.MakeFrameRequest(1280, 720);
+                    Require(orch.RenderStereoFrame(in request, out var frame) != Il2CppVrSessionStatus.Ok &&
+                            frame.RequiresLeaseRetirement, $"{label}: failed fallback must retain lease");
+                    Require(orch.RetireFrameLease(frame.LeaseToken, out _) == Il2CppVrSessionStatus.Ok, $"{label}: retire");
+                }
+                else
+                {
+                    setHook((IntPtr)(delegate* unmanaged[Cdecl]<void>)&ReadCallback);
+                    Require(read(orch) == Il2CppVrSessionStatus.Ok, $"{label}: {name} callback read");
+                }
             }
-
-            ResetMocks();
+            finally
             {
-                var orch = CreateOrchestrator();
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest();
-                Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: depth cb init failed");
-
-                s_activeCallbackOrch = orch;
-                s_callbackInvoked = false;
-                s_callbackSawAllBusy = false;
-                s_callbackTriggerDispose = true;
-                delegate* unmanaged[Cdecl]<void> depthHookPtr = &DepthReentrancyCallback;
-                depthMock.SetReentrancyHook((IntPtr)depthHookPtr);
-
-                Require(orch.ReadDepthTextureMode(depthMock.GetMainCamera(), out _, out _) == Il2CppVrSessionStatus.Ok,
-                    $"{label}: depth callback read failed");
-                depthMock.SetReentrancyHook(IntPtr.Zero);
+                setHook?.Invoke(IntPtr.Zero);
                 s_activeCallbackOrch = null;
-                s_callbackTriggerDispose = false;
-
-                Require(s_callbackInvoked && s_callbackSawAllBusy, $"{label}: depth callback Busy reentrancy failed");
-                Require(orch.IsDisposePending && !orch.IsDisposed && orch.RetainedNativeLibraryOnDispose,
-                    $"{label}: depth callback Dispose must defer cleanly");
-                Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok && shutRes.AllSubsystemsShutdown,
-                    $"{label}: shutdown after depth callback Dispose failed");
-                Require(orch.IsDisposed && !orch.RetainedNativeLibraryOnDispose, $"{label}: depth callback Dispose incomplete");
             }
-
-            ResetMocks();
-            {
-                var orch = CreateOrchestrator();
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest();
-                Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: audio cb init failed");
-
-                s_activeCallbackOrch = orch;
-                s_callbackInvoked = false;
-                s_callbackSawAllBusy = false;
-                s_callbackTriggerDispose = true;
-                delegate* unmanaged[Cdecl]<void> audioHookPtr = &AudioReentrancyCallback;
-                audioMock.SetReentrancyHook((IntPtr)audioHookPtr);
-
-                Require(orch.ReadAudioListenerPose(audioMock.GetActiveListener(), out _, out _) == Il2CppVrSessionStatus.Ok,
-                    $"{label}: audio callback read failed");
-                audioMock.SetReentrancyHook(IntPtr.Zero);
-                s_activeCallbackOrch = null;
-                s_callbackTriggerDispose = false;
-
-                Require(s_callbackInvoked && s_callbackSawAllBusy, $"{label}: audio callback Busy reentrancy failed");
-                Require(orch.IsDisposePending && !orch.IsDisposed && orch.RetainedNativeLibraryOnDispose,
-                    $"{label}: audio callback Dispose must defer cleanly");
-                Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok && shutRes.AllSubsystemsShutdown,
-                    $"{label}: shutdown after audio callback Dispose failed");
-                Require(orch.IsDisposed && !orch.RetainedNativeLibraryOnDispose, $"{label}: audio callback Dispose incomplete");
-            }
-
-            ResetMocks();
-            {
-                var orch = CreateOrchestrator();
-                Il2CppVrSessionInitRequest initReq = MakeInitRequest();
-                Require(orch.Initialize(in initReq, out _) == Il2CppVrSessionStatus.Ok, $"{label}: time cb init failed");
-                Require(orch.ApplyRefreshRateHz(90.0f, out _) == Il2CppVrSessionStatus.Ok, $"{label}: time cb apply failed");
-
-                s_activeCallbackOrch = orch;
-                s_callbackInvoked = false;
-                s_callbackSawAllBusy = false;
-                s_callbackTriggerDispose = true;
-                delegate* unmanaged[Cdecl]<void> timeHookPtr = &TimeReentrancyCallback;
-                timeMock.SetReentrancyHook((IntPtr)timeHookPtr);
-
-                Require(orch.ReadTimeTelemetry(out _, out _) == Il2CppVrSessionStatus.Ok,
-                    $"{label}: time callback read failed");
-                timeMock.SetReentrancyHook(IntPtr.Zero);
-                s_activeCallbackOrch = null;
-                s_callbackTriggerDispose = false;
-
-                Require(s_callbackInvoked && s_callbackSawAllBusy, $"{label}: time callback Busy reentrancy failed");
-                Require(orch.IsDisposePending && !orch.IsDisposed && orch.RetainedNativeLibraryOnDispose,
-                    $"{label}: time callback Dispose must defer cleanly");
-                Require(orch.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrSessionStatus.Ok && shutRes.AllSubsystemsShutdown &&
-                        timeMock.GetFixedDeltaTimeDirect() == 0.02f,
-                    $"{label}: shutdown after time callback Dispose failed");
-                Require(orch.IsDisposed && !orch.RetainedNativeLibraryOnDispose, $"{label}: time callback Dispose incomplete");
-            }
+            Require(s_callbacks > 0 && s_callbackSawAllBusy && orch.IsDisposePending && !orch.IsDisposed &&
+                    orch.RetainedNativeLibraryOnDispose, $"{label}: {name} callback must refuse reentry and defer disposal");
+            Require(orch.Shutdown(out var result) == Il2CppVrSessionStatus.Ok && result.AllSubsystemsShutdown &&
+                    timeMock.GetFixedDeltaTimeDirect() == 0.02f && orch.IsDisposed && !orch.RetainedNativeLibraryOnDispose,
+                $"{label}: {name} callback shutdown failed");
         }
 
         void CheckNonOwnerDisposal()

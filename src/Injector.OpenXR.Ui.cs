@@ -1,5 +1,4 @@
 using System;
-using BepInEx.Configuration;
 using Ugevr;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -50,8 +49,6 @@ namespace Ugevr
 
 public partial class Injector
 {
-    ConfigEntry<float> xrScale;
-    ConfigEntry<bool> xrTilt;
     OpenXrMotionRoute xrMenuRoute;
     ActionPair xrActions;
     bool xrActionsAvailable, xrActionsChanged, xrProfilePending, xrToggle;
@@ -60,15 +57,10 @@ public partial class Injector
 
     void StartOpenXrUi()
     {
-        if (xrScale == null)
+        if (trackingScale == null)
         {
             genericQuickSettings = QuickSettingsEnabled();
-            xrScale = Config.Bind("Tracking", "UnitsPerMeter", 1f, "Game world units per physical meter.");
-            xrTilt = Config.Bind("Tracking", "RetainGamePitchAndRoll", true, "Keep game camera pitch and roll.");
-            unitsPerMeter = xrScale.Value;
-            retainGameTilt = xrTilt.Value;
-            if (!(unitsPerMeter > 0 && unitsPerMeter <= float.MaxValue))
-                throw new ArgumentException("OpenXR requires finite positive units per meter.");
+            BindTracking();
             if (genericQuickSettings)
             {
                 BindKeyboard();
@@ -99,8 +91,8 @@ public partial class Injector
 
     void SaveOpenXrTracking()
     {
-        xrScale.Value = (float)unitsPerMeter;
-        xrTilt.Value = retainGameTilt;
+        trackingScale.Value = (float)unitsPerMeter;
+        trackingTilt.Value = retainGameTilt;
         Config.Save();
         Logger.LogInfo("OpenXR Quick Settings saved tracking scale and tilt.");
     }
@@ -119,7 +111,7 @@ public partial class Injector
         ResetOpenXrUi();
         xrMenuRoute = null;
         xrProfilePending = false;
-        if (!replacing && !pumpingXR && overlayCamera)
+        if (!replacing && overlayCamera)
         {
             Destroy(overlayCamera.gameObject);
             overlayCamera = null;

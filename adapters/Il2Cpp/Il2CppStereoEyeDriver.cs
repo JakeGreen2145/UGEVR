@@ -120,35 +120,34 @@ namespace Ugevr.Il2Cpp
         public Il2CppStereoPassOutcome RenderStereoPair(in Il2CppStereoPassRequest request)
         {
             var pass = new CameraPass(client, request.Camera);
-            var left = new Il2CppEyeRenderOutcome(Il2CppStatus.NotBound, IntPtr.Zero, 0, 0, false, false);
-            var right = left;
             var status = pass.Capture(request);
             var restored = Il2CppStatus.Ok;
             if (status == Il2CppStatus.Ok)
             {
+                var eyes = request;
                 bool completed = false;
                 try
                 {
-                    left = pass.Draw(request.LeftEye);
-                    status = left.Status;
-                    if (status == Il2CppStatus.Ok)
-                    {
-                        right = pass.Draw(request.RightEye);
-                        status = right.Status;
-                    }
+                    StereoPair.Execute(ref pass, ref eyes);
+                    status = pass.Status;
                     completed = true;
                 }
                 finally { restored = pass.Restore(request, completed); }
+                if (status == Il2CppStatus.Ok && restored == Il2CppStatus.Ok && !pass.Ready(ref eyes))
+                    status = pass.Status;
             }
-            return new Il2CppStereoPassOutcome(status == Il2CppStatus.Ok ? restored : status, restored,
-                pass.Camera, pass.Near, pass.Far, left, right, restored == Il2CppStatus.Ok);
+            if (status == Il2CppStatus.Ok) status = restored;
+            return new Il2CppStereoPassOutcome(status, restored, pass.Camera, pass.Near, pass.Far,
+                pass.Left, pass.Right, restored == Il2CppStatus.Ok);
         }
 
         // Caller-owned targets and managed fallbacks, including setters that
         // can throw after mutating Unity state. One snapshot spans both eyes.
-        struct CameraPass
+        struct CameraPass : IStereoPair<Il2CppStereoPassRequest>
         {
             readonly Il2CppIcallClient client;
+            internal Il2CppStatus Status;
+            internal Il2CppEyeRenderOutcome Left, Right;
             internal IntPtr Camera;
             internal float Near, Far;
             IntPtr target;
@@ -160,14 +159,15 @@ namespace Ugevr.Il2Cpp
                 this = default;
                 this.client = client;
                 Camera = camera;
+                Left = Right = new Il2CppEyeRenderOutcome(Il2CppStatus.NotBound, IntPtr.Zero, 0, 0, false, false);
             }
 
             internal Il2CppStatus Capture(in Il2CppStereoPassRequest request)
             {
                 var left = request.LeftEye;
                 var right = request.RightEye;
-                if (left.TargetRenderTexture == IntPtr.Zero || right.TargetRenderTexture == IntPtr.Zero ||
-                    left.TargetRenderTexture == right.TargetRenderTexture) return Il2CppStatus.InvalidArgument;
+                if (!new StereoHandles(left.TargetRenderTexture, right.TargetRenderTexture).Valid)
+                    return Il2CppStatus.InvalidArgument;
                 var status = Il2CppStereoPreflight.Validate(request.ViewMatrixRestoreMode,
                     request.ProjectionMatrixRestoreMode, left.WorldToCameraMatrix, left.ProjectionMatrix,
                     right.WorldToCameraMatrix, right.ProjectionMatrix);
@@ -201,7 +201,42 @@ namespace Ugevr.Il2Cpp
                 return Il2CppStatus.Ok;
             }
 
-            internal Il2CppEyeRenderOutcome Draw(in Il2CppEyeRenderRequest eye)
+            public bool Ready(ref Il2CppStereoPassRequest request)
+            {
+                if (!Left.Rendered)
+                {
+                    Left = Prepare(request.LeftEye);
+                    Status = Left.Status;
+                    if (Status == Il2CppStatus.Ok)
+                    {
+                        Right = Prepare(request.RightEye);
+                        Status = Right.Status;
+                    }
+                    if (Status == Il2CppStatus.Ok && !new StereoHandles(Left.NativeTexturePtr, Right.NativeTexturePtr).Valid)
+                        Status = Il2CppStatus.InvalidArgument;
+                    // Creating the second target can also invalidate the first one.
+                    if (Status == Il2CppStatus.Ok && Right.CreatedRenderTexture)
+                        Status = CheckTarget(request.LeftEye.TargetRenderTexture, Left.NativeTexturePtr);
+                }
+                else
+                {
+                    Status = CheckTarget(request.LeftEye.TargetRenderTexture, Left.NativeTexturePtr);
+                    if (Status == Il2CppStatus.Ok)
+                        Status = CheckTarget(request.RightEye.TargetRenderTexture, Right.NativeTexturePtr);
+                }
+                return Status == Il2CppStatus.Ok;
+            }
+
+            Il2CppStatus CheckTarget(IntPtr texture, IntPtr expected)
+            {
+                var status = client.TryIsRenderTextureCreated(texture, out bool ready);
+                if (status != Il2CppStatus.Ok) return status;
+                if (!ready) return Il2CppStatus.DestroyedObject;
+                status = client.TryGetNativeTexturePtr(texture, out var native);
+                return status == Il2CppStatus.Ok && native != expected ? Il2CppStatus.DestroyedObject : status;
+            }
+
+            Il2CppEyeRenderOutcome Prepare(in Il2CppEyeRenderRequest eye)
             {
                 var texture = eye.TargetRenderTexture;
                 var status = client.TryIsRenderTextureCreated(texture, out bool ready);
@@ -218,12 +253,19 @@ namespace Ugevr.Il2Cpp
                 status = client.TryGetTextureSize(texture, out int width, out int height);
                 if (status != Il2CppStatus.Ok)
                     return new Il2CppEyeRenderOutcome(status, IntPtr.Zero, 0, 0, false, created);
+                IntPtr native = IntPtr.Zero;
                 if (width <= 0 || height <= 0) status = Il2CppStatus.InvalidValue;
-                if (status == Il2CppStatus.Ok)
-                {
-                    targetDirty = true;
-                    status = client.TrySetCameraTargetTexture(Camera, texture);
-                }
+                else status = client.TryGetNativeTexturePtr(texture, out native);
+                if (status == Il2CppStatus.Ok && native == IntPtr.Zero) status = Il2CppStatus.InvalidValue;
+                return new Il2CppEyeRenderOutcome(status, native, width, height, false, created);
+            }
+
+            public bool Draw(ref Il2CppStereoPassRequest request, int index)
+            {
+                var eye = index == 0 ? request.LeftEye : request.RightEye;
+                ref var result = ref (index == 0 ? ref Left : ref Right);
+                targetDirty = true;
+                var status = client.TrySetCameraTargetTexture(Camera, eye.TargetRenderTexture);
                 if (status == Il2CppStatus.Ok)
                 {
                     viewDirty = true;
@@ -235,15 +277,11 @@ namespace Ugevr.Il2Cpp
                     status = client.TrySetCameraProjectionMatrix(Camera, eye.ProjectionMatrix);
                 }
                 if (status == Il2CppStatus.Ok) status = client.TryRenderCamera(Camera);
-                bool rendered = status == Il2CppStatus.Ok;
-                IntPtr native = IntPtr.Zero;
-                if (rendered)
-                {
-                    status = client.TryGetNativeTexturePtr(texture, out native);
-                    if (status != Il2CppStatus.Ok) native = IntPtr.Zero;
-                    else if (native == IntPtr.Zero) status = Il2CppStatus.InvalidValue;
-                }
-                return new Il2CppEyeRenderOutcome(status, native, width, height, rendered, created);
+                Status = status;
+                var rendered = status == Il2CppStatus.Ok;
+                result = new Il2CppEyeRenderOutcome(status, rendered ? result.NativeTexturePtr : IntPtr.Zero,
+                    result.Width, result.Height, rendered, result.CreatedRenderTexture);
+                return rendered;
             }
 
             internal Il2CppStatus Restore(in Il2CppStereoPassRequest request, bool completed)

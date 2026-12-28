@@ -82,19 +82,13 @@ public partial class Injector
         }
     }
 
-    partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref float near, ref float far)
+    partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref EyeClipLimits clips)
     {
-        string report;
-        near = BindNearClip(null, false, out report);
-        far = eyeFarClip == null ? 0 : eyeFarClip.Meters;
+        clips = BindEyeClips(null, false, out _);
         if (ViewmodelPass.BuiltIn) return;
         viewport = BindViewport();
-        if (viewport == null || viewport.Stacked)
-            throw new NotSupportedException("OpenXR SRP requires one CameraViewport without a stack.");
-        BindCameraPasses();
-        if (universal == null && highDefinition == null)
-            throw new NotSupportedException("Select the matching URP or HDRP camera pass for OpenXR.");
-        pipeline = new OpenXrSrpEyes(universal, highDefinition);
+        srpCamera = BindCameraPass();
+        pipeline = new OpenXrSrpEyes(srpCamera);
     }
 
     partial void ValidateOpenXrHooks()
@@ -105,23 +99,21 @@ public partial class Injector
 
     sealed class OpenXrSrpEyes : IOpenXRSrpEyes
     {
-        readonly UniversalCameraPass urp;
-        readonly HighDefinitionCameraPass hdrp;
+        readonly SrpCameraPass pass;
         readonly CameraState restore = new CameraState();
         readonly object asset;
 
-        internal OpenXrSrpEyes(UniversalCameraPass universalPass, HighDefinitionCameraPass highDefinitionPass)
+        internal OpenXrSrpEyes(SrpCameraPass pass)
         {
-            urp = universalPass;
-            hdrp = highDefinitionPass;
-            asset = urp != null ? urp.Select() : hdrp.SelectPair(null, null);
+            this.pass = pass;
+            asset = pass.SelectPair(null, null);
         }
 
         public bool Current { get { return UnityPipelineAccess.IsCurrent(asset); } }
 
         public void BeginPair(RenderTexture left, RenderTexture right)
         {
-            if (!ReferenceEquals(asset, urp != null ? urp.Select() : hdrp.SelectPair(left, right)))
+            if (!ReferenceEquals(asset, pass.SelectPair(left, right)))
                 throw new InvalidOperationException("OpenXR render pipeline changed.");
         }
 
@@ -135,8 +127,6 @@ public partial class Injector
                 near.Apply();
                 float originalFar = source.farClipPlane;
                 float expectedFar = view.farClipPlane;
-                var pass = (SrpCameraPass)urp ?? hdrp;
-                pass.ExpectedOpenXrView = view;
                 try
                 {
                     if (originalFar != expectedFar) source.farClipPlane = expectedFar;
@@ -148,28 +138,17 @@ public partial class Injector
                     source.targetTexture = view.targetTexture;
                     source.worldToCameraMatrix = view.worldToCameraMatrix;
                     source.projectionMatrix = view.projectionMatrix;
-                    if (hdrp != null)
-                    {
-                        hdrp.Render(source, null, asset, index, frame, features, view.projectionMatrix);
-                        return;
-                    }
-                    using (var eye = frame.BeginEye(index, source))
-                    {
-                        using (features.Begin(source, view.targetTexture, index, view.projectionMatrix))
-                            urp.Render(source, null, asset);
-                        if (eye.Active) eye.CommitLeftEyeIfAuthorized();
-                    }
+                    pass.RenderEye(source, null, asset, index, frame, features, view.projectionMatrix, predicted: view);
                 }
                 finally
                 {
-                    pass.ExpectedOpenXrView = null;
                     if (source && originalFar != expectedFar && source.farClipPlane == expectedFar)
                         source.farClipPlane = originalFar;
                 }
             }
         }
 
-        public void Dispose() { if (hdrp != null) hdrp.Dispose(); }
+        public void Dispose() => pass.Dispose();
     }
 
     void InitializeOpenXrNativeInputHost()
@@ -198,7 +177,7 @@ public partial class Injector
             routing,
             hasActionRoute,
             candidateSource,
-            liveXr,
+            customTransport: null,
             hapticsRouter,
             sixDofProvider,
             Logger.LogInfo, Logger.LogWarning);
@@ -248,8 +227,7 @@ public partial class Injector
                         ResolveControllerProfile("openxr", null);
                         xrProfilePending = false;
                     }
-                    UpdateActionSource(sample);
-                    nativeInputHost.Tick(Time.unscaledDeltaTime, MotionFocused, NativeInputSixDofFlags.None);
+                    TickActionSource(true, sample, MotionFocused);
                 }
                 StepMotor(camera, pair.Head, calibration, scale);
             }
@@ -263,13 +241,6 @@ public partial class Injector
         return new RigidPose(Position(camera.transform.position), Rotation(camera.transform.rotation));
     }
 
-    void UpdateActionSource(ActionPair snap)
-    {
-        openXrInputSource.UpdateFromActionValues(true, snap.DisplayTime,
-            true, snap.Left.X, snap.Left.Y, snap.Left.Trigger, snap.Left.Squeeze, snap.Left.Primary,
-            true, snap.Right.X, snap.Right.Y, snap.Right.Trigger, snap.Right.Squeeze, snap.Right.Primary);
-    }
-
     void TickOpenXrNativeInputHost()
     {
         if (liveXr != null) return;
@@ -281,7 +252,10 @@ public partial class Injector
 
     void TickActionSource(bool sampled, ActionPair snap, bool focused)
     {
-        if (sampled) UpdateActionSource(snap);
+        if (sampled)
+            openXrInputSource.UpdateFromActionValues(true, snap.DisplayTime,
+                true, snap.Left.X, snap.Left.Y, snap.Left.Trigger, snap.Left.Squeeze, snap.Left.Primary,
+                true, snap.Right.X, snap.Right.Y, snap.Right.Trigger, snap.Right.Squeeze, snap.Right.Primary);
         else openXrInputSource?.Clear();
         nativeInputHost.Tick(Time.unscaledDeltaTime, focused, NativeInputSixDofFlags.None);
     }

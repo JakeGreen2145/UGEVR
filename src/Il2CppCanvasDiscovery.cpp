@@ -133,13 +133,13 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::Initialize(
         return Il2CppCanvasStatus::NotInitialized;
     }
 
-    auto resolver = reinterpret_cast<ResolveIcallFn>(GetProcAddress(runtimeApi.Module(), "il2cpp_resolve_icall"));
+    auto resolver = runtimeApi.Exports().resolve_icall;
     diagnostics_.hasResolveIcallExport = (resolver != nullptr);
     diagnostics_.hasMarshalCallback = (marshalNativeObject != nullptr);
     diagnostics_.hasGcHandles = HasCapability(runtimeApi.Capabilities(), Il2CppRuntimeCapabilities::GcHandles);
 
-    (void)runtimeApi.FindClass("UnityEngine", "Canvas", &canvasClass_, "UnityEngine.UIModule", false);
-    (void)runtimeApi.FindClass("UnityEngine", "Camera", &cameraClass_, "UnityEngine.CoreModule", false);
+    canvasClass_ = runtimeApi.FindUnityClass("Canvas", "UnityEngine.UIModule");
+    cameraClass_ = runtimeApi.FindUnityClass("Camera");
     diagnostics_.hasCanvasClass = (canvasClass_ != nullptr);
     diagnostics_.hasCameraClass = (cameraClass_ != nullptr);
 
@@ -149,85 +149,32 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::Initialize(
         return Il2CppCanvasStatus::MissingExport;
     }
 
-    static constexpr const char* kDirectProbes[] = {
-        "UnityEngine.Canvas::get_renderMode",
-        "UnityEngine.Canvas::set_renderMode",
-        "UnityEngine.Canvas::get_worldCamera",
-        "UnityEngine.Canvas::set_worldCamera",
-        "UnityEngine.Canvas::get_planeDistance",
-        "UnityEngine.Canvas::set_planeDistance",
-        "UnityEngine.Canvas::get_isRootCanvas",
-    };
-    static constexpr const char* kMarshalledProbes[] = {
-        "UnityEngine.Canvas::get_renderMode_Injected",
-        "UnityEngine.Canvas::set_renderMode_Injected",
-        "UnityEngine.Canvas::get_worldCamera_Injected",
-        "UnityEngine.Canvas::set_worldCamera_Injected",
-        "UnityEngine.Canvas::get_planeDistance_Injected",
-        "UnityEngine.Canvas::set_planeDistance_Injected",
-        "UnityEngine.Canvas::get_isRootCanvas_Injected",
-    };
-
-    constexpr size_t kProbeCount = 7u;
-    void* directPtrs[kProbeCount]{};
-    uint32_t directHits = 0u;
-    for (size_t i = 0u; i < kProbeCount; ++i) {
-        directPtrs[i] = resolver(kDirectProbes[i]);
-        if (directPtrs[i] != nullptr) ++directHits;
-    }
-    void* marshalledPtrs[kProbeCount]{};
-    uint32_t marshalledHits = 0u;
-    for (size_t i = 0u; i < kProbeCount; ++i) {
-        marshalledPtrs[i] = resolver(kMarshalledProbes[i]);
-        if (marshalledPtrs[i] != nullptr) ++marshalledHits;
-    }
-
-    if (directHits == 0u && marshalledHits == 0u) {
-        diagnostics_.abiMode = Il2CppCanvasAbiMode::Unknown;
+    IcallProbe probe(resolver);
+    const auto getMode = probe.Probe("UnityEngine.Canvas::get_renderMode");
+    const auto setMode = probe.Probe("UnityEngine.Canvas::set_renderMode");
+    const auto getCamera = probe.Probe("UnityEngine.Canvas::get_worldCamera");
+    const auto setCamera = probe.Probe("UnityEngine.Canvas::set_worldCamera");
+    const auto getDistance = probe.Probe("UnityEngine.Canvas::get_planeDistance");
+    const auto setDistance = probe.Probe("UnityEngine.Canvas::set_planeDistance");
+    const auto root = probe.Probe("UnityEngine.Canvas::get_isRootCanvas");
+    diagnostics_.abiMode = probe.Select(Il2CppCanvasAbiMode::Unknown);
+    if (diagnostics_.abiMode == Il2CppCanvasAbiMode::Unknown) {
         canvasClass_ = nullptr;
         cameraClass_ = nullptr;
         return Il2CppCanvasStatus::MissingExport;
     }
 
-    const bool marshalled = marshalledHits > directHits;
-    diagnostics_.abiMode = marshalled
-        ? Il2CppCanvasAbiMode::Marshalled6000
-        : Il2CppCanvasAbiMode::Direct2018To2023;
-
-    void* const* selectedPtrs = marshalled ? marshalledPtrs : directPtrs;
-    getRenderMode_ = reinterpret_cast<GetInt32Fn>(selectedPtrs[0]);
-    setRenderMode_ = reinterpret_cast<SetInt32Fn>(selectedPtrs[1]);
-    getWorldCamera_ = reinterpret_cast<GetPtrFn>(selectedPtrs[2]);
-    setWorldCamera_ = reinterpret_cast<SetPtrFn>(selectedPtrs[3]);
-    getPlaneDistance_ = reinterpret_cast<GetFloatFn>(selectedPtrs[4]);
-    setPlaneDistance_ = reinterpret_cast<SetFloatFn>(selectedPtrs[5]);
-    getIsRootCanvas_ = reinterpret_cast<GetBoolByteFn>(selectedPtrs[6]);
-    getIsActiveAndEnabled_ = ResolveSingle<GetBoolByteFn>(
-        resolver, marshalled ? "UnityEngine.Behaviour::get_isActiveAndEnabled_Injected" : "UnityEngine.Behaviour::get_isActiveAndEnabled");
-    getObjectName_ = ResolveSingle<GetStringFn>(
-        resolver, marshalled ? "UnityEngine.Object::GetName_Injected" : "UnityEngine.Object::GetName");
-
-    diagnostics_.hasGetRenderMode = (getRenderMode_ != nullptr);
-    diagnostics_.hasSetRenderMode = (setRenderMode_ != nullptr);
-    diagnostics_.hasGetWorldCamera = (getWorldCamera_ != nullptr);
-    diagnostics_.hasSetWorldCamera = (setWorldCamera_ != nullptr);
-    diagnostics_.hasGetPlaneDistance = (getPlaneDistance_ != nullptr);
-    diagnostics_.hasSetPlaneDistance = (setPlaneDistance_ != nullptr);
-    diagnostics_.hasGetIsRootCanvas = (getIsRootCanvas_ != nullptr);
-    diagnostics_.hasGetIsActiveAndEnabled = (getIsActiveAndEnabled_ != nullptr);
-    diagnostics_.hasGetObjectName = (getObjectName_ != nullptr);
-
-    uint32_t count = 0u;
-    if (getRenderMode_) ++count;
-    if (setRenderMode_) ++count;
-    if (getWorldCamera_) ++count;
-    if (setWorldCamera_) ++count;
-    if (getPlaneDistance_) ++count;
-    if (setPlaneDistance_) ++count;
-    if (getIsRootCanvas_) ++count;
-    if (getIsActiveAndEnabled_) ++count;
-    if (getObjectName_) ++count;
-    diagnostics_.resolvedIcallCount = count;
+    UnityIcalls calls(resolver, diagnostics_.abiMode);
+    diagnostics_.hasGetRenderMode = calls.Bind(getRenderMode_, getMode);
+    diagnostics_.hasSetRenderMode = calls.Bind(setRenderMode_, setMode);
+    diagnostics_.hasGetWorldCamera = calls.Bind(getWorldCamera_, getCamera);
+    diagnostics_.hasSetWorldCamera = calls.Bind(setWorldCamera_, setCamera);
+    diagnostics_.hasGetPlaneDistance = calls.Bind(getPlaneDistance_, getDistance);
+    diagnostics_.hasSetPlaneDistance = calls.Bind(setPlaneDistance_, setDistance);
+    diagnostics_.hasGetIsRootCanvas = calls.Bind(getIsRootCanvas_, root);
+    diagnostics_.hasGetIsActiveAndEnabled = calls.Bind(getIsActiveAndEnabled_, "UnityEngine.Behaviour::get_isActiveAndEnabled");
+    diagnostics_.hasGetObjectName = calls.Bind(getObjectName_, "UnityEngine.Object::GetName");
+    diagnostics_.resolvedIcallCount = calls.count;
 
     diagnostics_.supportsOverlayAdaptation =
         diagnostics_.hasCanvasClass &&
@@ -259,7 +206,7 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::ValidateManagedObject(
     if (!api_) return Il2CppCanvasStatus::NotInitialized;
 
     void* nativePtr = nullptr;
-    const Il2CppRuntimeStatus ptrStatus = api_->TryReadCachedNativePtr(obj, &nativePtr);
+    const Il2CppRuntimeStatus ptrStatus = api_->TryReadTypedNativePtr(obj, requiredClass, &nativePtr);
     if (ptrStatus == Il2CppRuntimeStatus::ReadFault) {
         ++diagnostics_.readFaults;
         return Il2CppCanvasStatus::ReadFault;
@@ -268,20 +215,6 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::ValidateManagedObject(
         return Il2CppCanvasStatus::DestroyedObject;
     }
     if (ptrStatus != Il2CppRuntimeStatus::Ok || !nativePtr) {
-        return Il2CppCanvasStatus::InvalidObjectType;
-    }
-
-    // Fail closed when required UnityEngine.Canvas / UnityEngine.Camera class metadata is missing.
-    if (!requiredClass) {
-        return Il2CppCanvasStatus::InvalidObjectType;
-    }
-
-    const SubclassCheckResult sub = SafeCheckSubclass(api_->Exports(), obj, requiredClass);
-    if (sub == SubclassCheckResult::ReadFault) {
-        ++diagnostics_.readFaults;
-        return Il2CppCanvasStatus::ReadFault;
-    }
-    if (sub != SubclassCheckResult::Match) {
         return Il2CppCanvasStatus::InvalidObjectType;
     }
 

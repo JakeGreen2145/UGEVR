@@ -134,6 +134,23 @@ namespace Ugevr
         int SessionShutdown(IntPtr d3d12SubmitQueueOverride, uint timeoutMs);
     }
 
+    // Each coordinator/session has its own queue. Publish the new custody
+    // before calling the previous lease's potentially reentrant Dispose.
+    internal struct DepthSubmitQueue
+    {
+        IDisposable lease;
+        internal IntPtr Pointer { get; private set; }
+        internal bool Retained => lease != null;
+
+        internal void Replace(IntPtr pointer = default, IDisposable next = null)
+        {
+            var previous = lease;
+            Pointer = pointer;
+            lease = next;
+            if (!ReferenceEquals(previous, next)) previous?.Dispose();
+        }
+    }
+
     // Opt-in, fail-closed, net35-compatible managed P/Invoke wrapper for
     // OpenXrDepthMotionAbi (UGEVR_OPENXR_DEPTH_SUBMIT=1, default OFF).
     // Performs zero P/Invokes and zero allocations when disabled.
@@ -162,13 +179,10 @@ namespace Ugevr
 
         private readonly IOpenXrDepthMotionAbiTransport transport;
         private readonly bool useDirectPInvoke;
-        private readonly bool enabled;
-        private bool unavailable;
+        NativeBridgeState state;
         private bool draining;
         private bool sessionDraining;
-        private IntPtr sessionD3D12SubmitQueue;
-        private IDisposable sessionD3D12SubmitQueueLease;
-        private int lastStatus;
+        DepthSubmitQueue sessionQueue;
 
         public OpenXrDepthMotionBridge()
             : this(IsEnvOptInEnabled(), PInvokeTransport.Instance)
@@ -177,15 +191,9 @@ namespace Ugevr
 
         public OpenXrDepthMotionBridge(bool optInEnabled, IOpenXrDepthMotionAbiTransport customTransport)
         {
-            enabled = optInEnabled;
+            state = new NativeBridgeState(optInEnabled, StatusBridgeUnavailable);
             useDirectPInvoke = customTransport == null || ReferenceEquals(customTransport, PInvokeTransport.Instance);
             transport = customTransport ?? PInvokeTransport.Instance;
-            unavailable = false;
-            draining = false;
-            sessionDraining = false;
-            sessionD3D12SubmitQueue = IntPtr.Zero;
-            sessionD3D12SubmitQueueLease = null;
-            lastStatus = StatusOk;
         }
 
         public static bool IsEnvOptInEnabled()
@@ -193,80 +201,52 @@ namespace Ugevr
             return RuntimeSettings.OptIn(OptInEnvironmentKey);
         }
 
-        public bool Enabled { get { return enabled; } }
-        public bool Available { get { return enabled && !unavailable; } }
+        public bool Enabled => state.Enabled;
+        public bool Available => state.Available;
         public bool Draining { get { return draining; } }
         public bool SessionDraining { get { return sessionDraining; } }
-        public IntPtr RetainedSessionD3D12Queue { get { return sessionD3D12SubmitQueue; } }
-        public bool HasRetainedSessionD3D12QueueLease { get { return sessionD3D12SubmitQueueLease != null; } }
-        public int LastStatus { get { return lastStatus; } }
+        public IntPtr RetainedSessionD3D12Queue { get { return sessionQueue.Pointer; } }
+        public bool HasRetainedSessionD3D12QueueLease { get { return sessionQueue.Retained; } }
+        public int LastStatus => state.LastStatus;
 
-        public bool InitializeD3D11(IntPtr d3d11Device, ref OpenXrDepthSubmitConfig config)
+        public bool InitializeD3D11(IntPtr d3d11Device, ref OpenXrDepthSubmitConfig config) =>
+            Initialize(d3d11Device, false, ref config);
+
+        public bool InitializeD3D12(IntPtr d3d12Device, ref OpenXrDepthSubmitConfig config) =>
+            Initialize(d3d12Device, true, ref config);
+
+        bool Initialize(IntPtr device, bool d3d12, ref OpenXrDepthSubmitConfig config)
         {
             if (!Available || draining) return false;
             config.StructSize = ConfigSize;
             config.AbiVersion = AbiVersion;
             try
             {
-                lastStatus = transport.InitializeD3D11(d3d11Device, ref config);
-                return lastStatus == StatusOk;
+                return state.Record(d3d12 ? transport.InitializeD3D12(device, ref config)
+                    : transport.InitializeD3D11(device, ref config));
             }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
         }
 
-        public bool InitializeD3D12(IntPtr d3d12Device, ref OpenXrDepthSubmitConfig config)
-        {
-            if (!Available || draining) return false;
-            config.StructSize = ConfigSize;
-            config.AbiVersion = AbiVersion;
-            try
-            {
-                lastStatus = transport.InitializeD3D12(d3d12Device, ref config);
-                return lastStatus == StatusOk;
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
-        }
+        public bool TryReadDiagnostics(out OpenXrDepthSubmitDiagnostics diagnostics) =>
+            ReadDiagnostics(false, out diagnostics);
 
-        // Zero-allocation steady-state diagnostics query.
-        public bool TryReadDiagnostics(out OpenXrDepthSubmitDiagnostics diagnostics)
+        public bool TrySessionReadDiagnostics(out OpenXrDepthSubmitDiagnostics diagnostics) =>
+            ReadDiagnostics(true, out diagnostics);
+
+        internal bool ReadDiagnostics(bool session, out OpenXrDepthSubmitDiagnostics diagnostics)
         {
-            diagnostics = new OpenXrDepthSubmitDiagnostics
-            {
-                StructSize = DiagnosticsSize,
-                AbiVersion = AbiVersion,
-            };
+            diagnostics = new OpenXrDepthSubmitDiagnostics { StructSize = DiagnosticsSize, AbiVersion = AbiVersion };
             if (!Available) return false;
             try
             {
-                lastStatus = useDirectPInvoke
-                    ? PInvokeTransport.UgevrDepth_ReadDiagnostics(ref diagnostics)
-                    : transport.ReadDiagnostics(ref diagnostics);
-                return lastStatus == StatusOk;
+                if (session)
+                    return state.Record(useDirectPInvoke ? PInvokeTransport.UgevrDepth_SessionReadDiagnostics(ref diagnostics)
+                        : transport.SessionReadDiagnostics(ref diagnostics));
+                return state.Record(useDirectPInvoke ? PInvokeTransport.UgevrDepth_ReadDiagnostics(ref diagnostics)
+                    : transport.ReadDiagnostics(ref diagnostics));
             }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
-        }
-
-        // Retryable shutdown: always attempts the native Shutdown export when opted in
-        // (even if ReadDiagnostics previously failed due to a missing export).
-        public bool TryShutdown(IntPtr d3d12SubmitQueue, uint timeoutMs)
-        {
-            if (!enabled) return true;
-            try
-            {
-                int status = transport.Shutdown(d3d12SubmitQueue, timeoutMs);
-                if (!unavailable || status != StatusOk) lastStatus = status;
-                if (status == StatusOk)
-                {
-                    draining = false;
-                    return true;
-                }
-                if (status == StatusDrainIncomplete)
-                {
-                    draining = true;
-                }
-                return false;
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
         }
 
         public bool TryDiscoverExtensions(
@@ -280,252 +260,131 @@ namespace Ugevr
                 AbiVersion = AbiVersion,
             };
             if (!Available) return false;
-            try
-            {
-                lastStatus = transport.DiscoverExtensions(xrExtensionProperties, propertyCount, ref support);
-                return lastStatus == StatusOk;
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            try { return state.Record(transport.DiscoverExtensions(xrExtensionProperties, propertyCount, ref support)); }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
         }
 
-        public bool SessionBindD3D11(IntPtr d3d11Device, ref OpenXrDepthSessionBinding binding)
-        {
-            if (!Available || sessionDraining) return false;
-            binding.StructSize = SessionBindingSize;
-            binding.AbiVersion = AbiVersion;
-            try
-            {
-                lastStatus = transport.SessionBindD3D11(d3d11Device, ref binding);
-                if (lastStatus == StatusOk)
-                {
-                    ReleaseSessionQueueLease();
-                    return true;
-                }
-                return false;
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
-        }
+        public bool SessionBindD3D11(IntPtr d3d11Device, ref OpenXrDepthSessionBinding binding) =>
+            Bind(d3d11Device, false, IntPtr.Zero, null, ref binding);
 
-        // Binds a D3D12 session. When active (OptInEnabled != 0 && DepthExtensionEnabled != 0),
-        // requires both a non-zero submit queue and an explicit IDisposable custody lease;
-        // ownership of the lease transfers to the bridge ONLY when this method returns true.
-        public bool SessionBindD3D12(
-            IntPtr d3d12Device,
-            IntPtr d3d12SubmitQueue,
-            IDisposable d3d12SubmitQueueLease,
-            ref OpenXrDepthSessionBinding binding)
+        // A successful, active D3D12 bind transfers the queue lease to the bridge.
+        public bool SessionBindD3D12(IntPtr d3d12Device, IntPtr d3d12SubmitQueue,
+            IDisposable d3d12SubmitQueueLease, ref OpenXrDepthSessionBinding binding) =>
+            Bind(d3d12Device, true, d3d12SubmitQueue, d3d12SubmitQueueLease, ref binding);
+
+        bool Bind(IntPtr device, bool d3d12, IntPtr queue, IDisposable lease, ref OpenXrDepthSessionBinding binding)
         {
             if (!Available || sessionDraining) return false;
-            bool requiresQueue = binding.OptInEnabled != 0u && binding.DepthExtensionEnabled != 0u;
-            if (requiresQueue && (d3d12SubmitQueue == IntPtr.Zero || d3d12SubmitQueueLease == null))
-            {
-                lastStatus = StatusInvalidArgument;
-                return false;
-            }
+            bool retain = d3d12 && binding.OptInEnabled != 0 && binding.DepthExtensionEnabled != 0;
+            if (retain && (queue == IntPtr.Zero || lease == null)) return state.Record(StatusInvalidArgument);
 
             binding.StructSize = SessionBindingSize;
             binding.AbiVersion = AbiVersion;
             try
             {
-                lastStatus = transport.SessionBindD3D12(d3d12Device, d3d12SubmitQueue, ref binding);
-                if (lastStatus == StatusOk)
-                {
-                    if (requiresQueue)
-                    {
-                        if (!ReferenceEquals(sessionD3D12SubmitQueueLease, d3d12SubmitQueueLease))
-                        {
-                            ReleaseSessionQueueLease();
-                        }
-                        sessionD3D12SubmitQueue = d3d12SubmitQueue;
-                        sessionD3D12SubmitQueueLease = d3d12SubmitQueueLease;
-                    }
-                    else
-                    {
-                        ReleaseSessionQueueLease();
-                    }
-                    return true;
-                }
-                return false;
+                if (!state.Record(d3d12 ? transport.SessionBindD3D12(device, queue, ref binding)
+                    : transport.SessionBindD3D11(device, ref binding))) return false;
             }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
+            sessionQueue.Replace(retain ? queue : IntPtr.Zero, retain ? lease : null);
+            return true;
         }
 
-        // Zero-allocation steady-state D3D11 layer assembly.
-        public bool TrySessionAssembleD3D11Layers(
-            ref OpenXrDepthD3D11AssembleInput input,
-            IntPtr projectionViews2,
+        public bool TrySessionAssembleD3D11Layers(ref OpenXrDepthD3D11AssembleInput input,
+            IntPtr projectionViews2, out OpenXrDepthAttachResult result) =>
+            Assemble11(ref input, projectionViews2, false, out result);
+
+        public bool TrySessionAssembleD3D12Layers(ulong activeSession, ulong frameGeneration, ulong frameNumber,
+            long displayTime, IntPtr projectionViews2, out OpenXrDepthAttachResult result) =>
+            Assemble12(activeSession, frameGeneration, frameNumber, displayTime, projectionViews2, false, out result);
+
+        // A zero session unlinks provider-owned nodes on reused views. This is
+        // allowed during drain and must not overwrite the pending shutdown status.
+        public void TryDetachSessionD3D11Layers(IntPtr projectionViews2)
+        {
+            var input = default(OpenXrDepthD3D11AssembleInput);
+            if (projectionViews2 != IntPtr.Zero) Assemble11(ref input, projectionViews2, true, out _);
+        }
+
+        public void TryDetachSessionD3D12Layers(IntPtr projectionViews2)
+        {
+            if (projectionViews2 != IntPtr.Zero) Assemble12(0, 0, 0, 0, projectionViews2, true, out _);
+        }
+
+        bool BeginAssembly(bool detach, out OpenXrDepthAttachResult result)
+        {
+            result = new OpenXrDepthAttachResult { StructSize = AttachResultSize, AbiVersion = AbiVersion };
+            return Available && (detach || !sessionDraining);
+        }
+
+        bool Assemble11(ref OpenXrDepthD3D11AssembleInput input, IntPtr views, bool detach,
             out OpenXrDepthAttachResult result)
         {
-            result = new OpenXrDepthAttachResult
-            {
-                StructSize = AttachResultSize,
-                AbiVersion = AbiVersion,
-            };
-            if (!Available || sessionDraining) return false;
+            if (!BeginAssembly(detach, out result)) return false;
             input.StructSize = D3D11AssembleInputSize;
             input.AbiVersion = AbiVersion;
             try
             {
-                lastStatus = useDirectPInvoke
-                    ? PInvokeTransport.UgevrDepth_SessionAssembleD3D11Layers(ref input, projectionViews2, ref result)
-                    : transport.SessionAssembleD3D11Layers(ref input, projectionViews2, ref result);
-                return lastStatus == StatusOk;
+                int status = useDirectPInvoke
+                    ? PInvokeTransport.UgevrDepth_SessionAssembleD3D11Layers(ref input, views, ref result)
+                    : transport.SessionAssembleD3D11Layers(ref input, views, ref result);
+                return !detach && state.Record(status);
             }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
         }
 
-        // Zero-allocation steady-state D3D12 layer assembly.
-        public bool TrySessionAssembleD3D12Layers(
-            ulong activeSession,
-            ulong frameGeneration,
-            ulong frameNumber,
-            long displayTime,
-            IntPtr projectionViews2,
+        bool Assemble12(ulong session, ulong generation, ulong number, long time, IntPtr views, bool detach,
             out OpenXrDepthAttachResult result)
         {
-            result = new OpenXrDepthAttachResult
-            {
-                StructSize = AttachResultSize,
-                AbiVersion = AbiVersion,
-            };
-            if (!Available || sessionDraining) return false;
+            if (!BeginAssembly(detach, out result)) return false;
             try
             {
-                lastStatus = useDirectPInvoke
-                    ? PInvokeTransport.UgevrDepth_SessionAssembleD3D12Layers(
-                        activeSession, frameGeneration, frameNumber, displayTime, projectionViews2, ref result)
-                    : transport.SessionAssembleD3D12Layers(
-                        activeSession, frameGeneration, frameNumber, displayTime, projectionViews2, ref result);
-                return lastStatus == StatusOk;
+                int status = useDirectPInvoke
+                    ? PInvokeTransport.UgevrDepth_SessionAssembleD3D12Layers(session, generation, number, time, views, ref result)
+                    : transport.SessionAssembleD3D12Layers(session, generation, number, time, views, ref result);
+                return !detach && state.Record(status);
             }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
         }
 
-        // Zero-allocation detach-only cleanup for reused projection views while
-        // inactive or draining: invokes native SessionAssembleD3D11Layers with an
-        // invalid session so provider-owned nodes are unlinked without admitting work.
-        public void TryDetachSessionD3D11Layers(IntPtr projectionViews2)
-        {
-            if (!Available || projectionViews2 == IntPtr.Zero) return;
-            var detachInput = new OpenXrDepthD3D11AssembleInput
-            {
-                StructSize = D3D11AssembleInputSize,
-                AbiVersion = AbiVersion,
-                ActiveSession = 0UL,
-                PredictedDisplayTime = 0L,
-            };
-            var ignored = new OpenXrDepthAttachResult
-            {
-                StructSize = AttachResultSize,
-                AbiVersion = AbiVersion,
-            };
-            try
-            {
-                if (useDirectPInvoke)
-                    PInvokeTransport.UgevrDepth_SessionAssembleD3D11Layers(ref detachInput, projectionViews2, ref ignored);
-                else
-                    transport.SessionAssembleD3D11Layers(ref detachInput, projectionViews2, ref ignored);
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); }
-        }
+        public bool TryShutdown(IntPtr d3d12SubmitQueue, uint timeoutMs) =>
+            Shutdown(false, d3d12SubmitQueue, timeoutMs, false, out _);
 
-        // Zero-allocation detach-only cleanup for reused projection views while
-        // inactive or draining: invokes native SessionAssembleD3D12Layers with an
-        // invalid session so provider-owned nodes are unlinked without admitting work.
-        public void TryDetachSessionD3D12Layers(IntPtr projectionViews2)
-        {
-            if (!Available || projectionViews2 == IntPtr.Zero) return;
-            var ignored = new OpenXrDepthAttachResult
-            {
-                StructSize = AttachResultSize,
-                AbiVersion = AbiVersion,
-            };
-            try
-            {
-                if (useDirectPInvoke)
-                    PInvokeTransport.UgevrDepth_SessionAssembleD3D12Layers(0UL, 0UL, 0UL, 0L, projectionViews2, ref ignored);
-                else
-                    transport.SessionAssembleD3D12Layers(0UL, 0UL, 0UL, 0L, projectionViews2, ref ignored);
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); }
-        }
+        public bool TrySessionShutdown(uint timeoutMs) => TrySessionShutdown(IntPtr.Zero, timeoutMs);
 
-        // Zero-allocation steady-state session diagnostics query.
-        public bool TrySessionReadDiagnostics(out OpenXrDepthSubmitDiagnostics diagnostics)
-        {
-            diagnostics = new OpenXrDepthSubmitDiagnostics
-            {
-                StructSize = DiagnosticsSize,
-                AbiVersion = AbiVersion,
-            };
-            if (!Available) return false;
-            try
-            {
-                lastStatus = useDirectPInvoke
-                    ? PInvokeTransport.UgevrDepth_SessionReadDiagnostics(ref diagnostics)
-                    : transport.SessionReadDiagnostics(ref diagnostics);
-                return lastStatus == StatusOk;
-            }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
-        }
-
-        // Retryable session shutdown using the retained D3D12 submit queue.
-        public bool TrySessionShutdown(uint timeoutMs)
-        {
-            return TrySessionShutdown(sessionD3D12SubmitQueue, timeoutMs);
-        }
-
-        // Retryable session shutdown: preserves retained D3D12 queue & custody lease
-        // across ANY failed shutdown until drain is proven or native diagnostics confirm idle.
         public bool TrySessionShutdown(IntPtr d3d12SubmitQueueOverride, uint timeoutMs)
         {
-            if (!enabled) return true;
-            IntPtr effectiveQueue = d3d12SubmitQueueOverride != IntPtr.Zero
-                ? d3d12SubmitQueueOverride
-                : sessionD3D12SubmitQueue;
+            if (!Shutdown(true, d3d12SubmitQueueOverride, timeoutMs, true, out _)) return false;
+            ReleaseSessionQueue();
+            return true;
+        }
+
+        internal void ReleaseSessionQueue() => sessionQueue.Replace();
+
+        // Direct coordinator callers consume the raw shutdown result. Hosts and
+        // session owners can also prove idle from the corresponding diagnostics.
+        internal bool Shutdown(bool session, IntPtr queue, uint timeoutMs, bool verifyIdle,
+            out OpenXrDepthSubmitDiagnostics? idle)
+        {
+            idle = null;
+            if (!Enabled) return true;
+            if (session && queue == IntPtr.Zero) queue = sessionQueue.Pointer;
+            ref bool pending = ref (session ? ref sessionDraining : ref draining);
+            pending = true;
             try
             {
-                int status = transport.SessionShutdown(effectiveQueue, timeoutMs);
-                if (!unavailable || status != StatusOk) lastStatus = status;
-                if (status == StatusOk)
+                int status = session ? transport.SessionShutdown(queue, timeoutMs) : transport.Shutdown(queue, timeoutMs);
+                if (!state.Record(status))
                 {
-                    sessionDraining = false;
-                    ReleaseSessionQueueLease();
-                    return true;
+                    if (!verifyIdle || !ReadDiagnostics(session, out var diag)) return false;
+                    if (diag.Active != 0 || diag.HasUnprovenGpuWork != 0 || diag.InFlightCopyResources != 0)
+                        return state.Record(status);
+                    idle = diag;
                 }
-
-                OpenXrDepthSubmitDiagnostics confirm;
-                if (TrySessionReadDiagnostics(out confirm) &&
-                    confirm.Active == 0u &&
-                    confirm.HasUnprovenGpuWork == 0u &&
-                    confirm.InFlightCopyResources == 0UL)
-                {
-                    sessionDraining = false;
-                    ReleaseSessionQueueLease();
-                    return true;
-                }
-
-                sessionDraining = true;
-                return false;
             }
-            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); sessionDraining = sessionD3D12SubmitQueueLease != null; return false; }
-        }
-
-        private void ReleaseSessionQueueLease()
-        {
-            sessionD3D12SubmitQueue = IntPtr.Zero;
-            IDisposable lease = sessionD3D12SubmitQueueLease;
-            sessionD3D12SubmitQueueLease = null;
-            if (lease != null)
-            {
-                lease.Dispose();
-            }
-        }
-
-        private void MarkUnavailable()
-        {
-            unavailable = true;
-            lastStatus = StatusBridgeUnavailable;
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
+            pending = false;
+            return true;
         }
 
         private sealed class PInvokeTransport : IOpenXrDepthMotionAbiTransport

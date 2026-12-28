@@ -89,7 +89,7 @@ try
     {
         ["executable"] = path, ["profile_game_id"] = first.GameId, ["run_id"] = run,
         ["owned_process"] = "true", ["process_identity"] = "matched", ["state"] = "active",
-        ["runtime_ready"] = "true", ["injector_status"] = "fresh",
+        ["engine_ready"] = "true", ["runtime_ready"] = "true", ["injector_status"] = "fresh",
         ["injector_sample_utc_ticks"] = now.AddMilliseconds(-100).Ticks.ToString(),
         ["tracking_command_write_utc_ticks"] = now.AddMilliseconds(-200).Ticks.ToString(),
         ["last_command_revision"] = "2", ["tracking_command_revision"] = "2",
@@ -116,7 +116,7 @@ try
     foreach (var (field, wrong) in new[] {
         ("tracking_command_run_id", Guid.NewGuid().ToString("D")), ("executable", second.Executable),
         ("last_command_revision", "3"), ("tracking_revision", "1"), ("live_Tracking_UnitsPerMeter", "2"),
-        ("tracking_command_units", "2"), ("injector_status", "stale"),
+        ("engine_ready", "false"), ("tracking_command_units", "2"), ("injector_status", "stale"),
         ("injector_sample_utc_ticks", now.AddSeconds(-11).Ticks.ToString()),
         ("tracking_command_write_utc_ticks", now.AddMilliseconds(-50).Ticks.ToString())
     })

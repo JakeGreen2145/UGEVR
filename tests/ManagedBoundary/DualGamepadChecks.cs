@@ -22,7 +22,12 @@ static partial class DualGamepadChecks
         public IVRSystem Table()
         {
             var t=new IVRSystem();
-            t.GetTrackedDeviceIndexForControllerRole=delegate(ETrackedControllerRole role) {return Fault=="duplicate_index"?1u:Fault=="left_index_during_right" && StateCalls==2 && role==ETrackedControllerRole.LeftHand?3u:role==ETrackedControllerRole.LeftHand?1u:2u;};
+            t.GetTrackedDeviceIndexForControllerRole = role =>
+            {
+                if (Fault == "duplicate_index") return 1u;
+                if (role == ETrackedControllerRole.RightHand) return Fault == "hmd_as_right" ? 0u : 2u;
+                return Fault == "left_index_during_right" && StateCalls == 2 ? 3u : 1u;
+            };
             t.GetTrackedDeviceClass=delegate(uint index) {return Fault=="left_class_during_right" && StateCalls==2 && index==1?ETrackedDeviceClass.GenericTracker:ETrackedDeviceClass.Controller;};
             t.GetControllerRoleForTrackedDeviceIndex=delegate(uint index) {return Fault=="wrong_role" && index==2?ETrackedControllerRole.LeftHand:index==1?ETrackedControllerRole.LeftHand:ETrackedControllerRole.RightHand;};
             t.GetControllerStateWithPose=delegate(ETrackingUniverseOrigin origin,uint index,ref VRControllerState_t state,uint size,ref TrackedDevicePose_t pose)
@@ -144,16 +149,28 @@ static partial class DualGamepadChecks
         {
             Marshal.StructureToPtr(table, pointer, false);
             var system = new CVRSystem(pointer);
+            var poses = new[] {
+                NativeInputFixtures.MakeOpenVrPose(0, 1.6f, 0),
+                NativeInputFixtures.MakeOpenVrPose(-1, 1, 0),
+                NativeInputFixtures.MakeOpenVrPose(1, 1, 0)
+            };
+            var adapter = new OpenVrSixDofPoseAdapter();
+            var source = new OpenVrNativeInputControllerSource(system, poses, adapter);
             var native = new NativeInputControllerPair { AbiVersion = 99 };
             bool Sample(string fault, ulong time)
             {
                 runtime.Fault = fault;
                 runtime.StateCalls = 0;
-                return OpenVrNativeInputControllerSource.Sample(system, time, ref native);
+                bool received = source.Sample(time, ref native);
+                check(adapter.TrySampleRawSnapshot(out var sample) && sample.Hmd.IsTracked && sample.TimestampNs == time &&
+                    sample.LeftHand.IsTracked == (native.Left.Connected != 0) &&
+                    sample.RightHand.IsTracked == (native.Right.Connected != 0),
+                    "Button and pose validity must agree for " + fault);
+                return received;
             }
             check(Sample("", 1) && native.Left.Connected == 1 && native.Right.Trigger == runtime.Pressure,
                 "Native input uses the joint poll for both hands");
-            foreach (var fault in new[] { "wrong_role", "nonfinite_pose", "bad_axis", "disconnected" })
+            foreach (var fault in new[] { "hmd_as_right", "wrong_role", "nonfinite_pose", "bad_axis", "disconnected" })
                 check(Sample(fault, 2) && native.Left.Connected == 1 && native.Right.Connected == 0 && native.Right.Trigger == 0,
                     "Native input clears only the invalid hand on " + fault);
             check(Sample("left_index_during_right", 3) && native.Left.Connected == 0 && native.Right.Connected == 1,
@@ -161,6 +178,22 @@ static partial class DualGamepadChecks
             check(!Sample("duplicate_index", 4) && runtime.StateCalls == 0 && native.Left.Connected == 0 &&
                 native.Right.Connected == 0 && native.TimestampNs == 3 && native.AbiVersion == 99,
                 "Aliased controllers release both hands and preserve sample time and ABI");
+            runtime.Fault = "";
+            var transport = new NativeInputFixtures.RecordingTransport();
+            var routing = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
+            using (var host = NativeInputRuntimeHost.TryStart(routing, source, transport, null, null,
+                       poses: new NativeInputSixDofPoseProvider(true, adapter)))
+            {
+                check(source.ResolveRoles() && !source.ResolveRoles() && host.Tick(.01f, true, 0) &&
+                    host.LastSixDofSnapshot.TimestampNs == transport.LastPair.TimestampNs &&
+                    host.LastSixDofSnapshot.LeftHand.Position.X == -1 && host.LastSixDofSnapshot.RightHand.Position.X == 1,
+                    "The first host tick after remapping uses this frame's controller and pose sample");
+                runtime.Fault = "left_index_during_right";
+                runtime.StateCalls = 0;
+                check(host.Tick(.01f, true, 0) && !host.LastSixDofSnapshot.LeftHand.IsTracked &&
+                    host.LastSixDofSnapshot.RightHand.IsTracked && transport.LastPair.Left.Connected == 0,
+                    "Role loss cannot leave stale aim on a released hand");
+            }
             runtime.Fault = "";
             var pair = OpenVrLegacyPairReader.ReadSafely(system);
             var output = new OpenVrPulseOutput(system, () => now);

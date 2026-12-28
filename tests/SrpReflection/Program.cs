@@ -9,13 +9,19 @@ static class Program
 
     enum FakeRenderType { Base = 0, Overlay = 1 }
 
+    enum Wide : long { Zero }
+
     sealed class FakeCameraData
     {
         public bool HasCustomRender { get; set; }
         public FakeRenderType RenderType { get; set; }
         public System.Collections.Generic.List<object> CameraStack { get; set; }
         public int CopiedValue;
+        public FakeRenderType Role = FakeRenderType.Overlay;
+        public Wide Unsupported = Wide.Zero;
         public object SlotTarget;
+        public FakeCameraData History = null;
+        public readonly FakeCameraData LockedHistory = null;
         public void CopyTo(FakeCameraData other) { other.CopiedValue = CopiedValue; }
         public object GetSlot(int slot) { return slot == 7 ? SlotTarget : null; }
     }
@@ -48,6 +54,27 @@ static class Program
         var getSlot = SrpReflection.BindInstanceIntFunc(typeof(FakeCameraData), typeof(FakeCameraData).GetMethod("GetSlot"));
         var copyTo = SrpReflection.BindSameTypeAction(typeof(FakeCameraData), typeof(FakeCameraData).GetMethod("CopyTo"));
 
+        var history = typeof(FakeCameraData).GetField(nameof(FakeCameraData.History));
+        var role = SrpReflection.TryBindIntOrEnumField(typeof(FakeCameraData).GetField("Role"));
+        var copied = SrpReflection.TryBindIntOrEnumField(typeof(FakeCameraData).GetField("CopiedValue"));
+        if (role(data) != 1 || copied(data) != 42 ||
+            SrpReflection.TryBindIntOrEnumField(typeof(FakeCameraData).GetField("Unsupported")) != null)
+            throw new InvalidOperationException("Camera setting field mismatch");
+        data.Role = FakeRenderType.Base;
+        var readHistory = SrpReflection.TryBindFieldGetter<object>(history);
+        var writeHistory = SrpReflection.TryBindFieldSetter<object>(history);
+        if (SrpReflection.TryBindFieldSetter<object>(typeof(FakeCameraData).GetField("LockedHistory")) != null ||
+            SrpReflection.TryBindFieldSetter<object>(typeof(FakeCameraData).GetField("CopiedValue")) != null)
+            throw new InvalidOperationException("Opaque writes must reject readonly and value fields");
+        writeHistory(data, dst);
+        try
+        {
+            writeHistory(data, slotObj);
+            throw new InvalidOperationException("History accepted the wrong runtime type");
+        }
+        catch (InvalidCastException) { }
+        if (data.History != dst) throw new InvalidOperationException("Rejected write changed history");
+
         // Warm up JIT + verify semantics
         add();
         FakePipelineEvent(3, "x");
@@ -77,9 +104,11 @@ static class Program
             if (!ReferenceEquals(getPipeline(), pipelineObj)) throw new InvalidOperationException("Unexpected pipeline");
             if (!getCustom(data)) throw new InvalidOperationException("Unexpected false");
             if (!ReferenceEquals(getStack(data), stackList)) throw new InvalidOperationException("Unexpected stack");
-            if (!isBase(data) || isOverlay(data)) throw new InvalidOperationException("Unexpected enum");
+            if (role(data) != 0 || copied(data) != 42 || !isBase(data) || isOverlay(data)) throw new InvalidOperationException("Unexpected enum");
             if (!ReferenceEquals(lookupCam("cam", 0), data)) throw new InvalidOperationException("Unexpected lookup");
             if (!ReferenceEquals(getSlot(data, 7), slotObj)) throw new InvalidOperationException("Unexpected slot");
+            writeHistory(data, dst);
+            if (readHistory(data) != dst) throw new InvalidOperationException("History binding mismatch");
             copyTo(data, dst);
         }
         long allocAfter = GC.GetAllocatedBytesForCurrentThread();

@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -210,4 +211,46 @@ internal readonly record struct AdapterLaunch(string? Route, string? InputsSha25
         var adapter = new AdapterLaunch(receipt.GetValueOrDefault("adapter_route"), receipt.GetValueOrDefault("adapter_inputs_sha256"), null);
         return adapter.Pin ?? throw new FormatException("Invalid session adapter identity.");
     }
+}
+
+// Read one controller receipt at a time. An injector can report ready before
+// the supervisor records active, and rendering can start before the first pair.
+internal readonly struct SessionStatus(IReadOnlyDictionary<string, string> view)
+{
+    string? Get(string key) => view.GetValueOrDefault(key);
+
+    internal static bool ValidHandoff(int provider, long started, int player, long created) =>
+        provider > 0 && player > 0 && player != provider && started > 0 && created >= started;
+
+    internal bool Owned => Get("owned_process") == "true" && (!view.ContainsKey("provider_executable") ||
+        int.TryParse(Get("provider_process_id"), NumberStyles.None, CultureInfo.InvariantCulture, out var provider) &&
+        int.TryParse(Get("process_id"), NumberStyles.None, CultureInfo.InvariantCulture, out var player) &&
+        long.TryParse(Get("provider_start_utc_ticks"), NumberStyles.None, CultureInfo.InvariantCulture, out var started) &&
+        long.TryParse(Get("process_start_utc_ticks"), NumberStyles.None, CultureInfo.InvariantCulture, out var created) &&
+        ValidHandoff(provider, started, player, created));
+
+    // A direct session can be observed without control. A provider receipt
+    // cannot identify its player until the ownership handoff is complete.
+    internal bool Observable => Get("process_identity") == "matched" && Get("injector_status") == "fresh" &&
+        (!view.ContainsKey("provider_executable") || Owned);
+    internal bool Current => Observable && Get("owned_process") == "true";
+    internal bool Active => Current && Get("state") == "active";
+    internal bool RuntimeReady => Get("engine_ready") == "true" && Get("runtime_ready") == "true";
+    internal bool Connected => Active && RuntimeReady;
+    internal bool AwaitSupervisor => Get("state") == "waiting_for_injector" && Current && RuntimeReady &&
+        Get("failure_kind") != "initialization";
+
+    internal bool Rendering => Get("rendering_active") == "true";
+    internal bool TryReadPairs(out ulong pairs) =>
+        ulong.TryParse(Get("submitted_pairs"), NumberStyles.None, CultureInfo.InvariantCulture, out pairs);
+    internal bool HasRendered(out ulong pairs)
+    {
+        pairs = 0;
+        return Connected && Rendering && TryReadPairs(out pairs) && pairs > 0;
+    }
+    internal bool Ready(bool waitForRender) => waitForRender ? HasRendered(out _) : Connected;
+
+    // Resume requires an explicit off acknowledgement. A missing flag cannot authorize either change.
+    internal bool CanChange(string revision, bool resume = false) => Connected &&
+        Get("rendering_active") == (resume ? "false" : "true") && Get("acknowledged_revision") == revision;
 }

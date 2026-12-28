@@ -8,6 +8,58 @@ using UnityEngine.Rendering;
 
 namespace Ugevr
 {
+    // Harmony passes this value from prefix to finalizer. The eye may change
+    // during a draw, and another hook may see the same draw inside a wrapper.
+    internal readonly struct D3D11VrsDrawScope
+    {
+        [ThreadStatic] static bool inside;
+        readonly CommandBuffer buffer;
+        readonly IntPtr callback;
+        readonly int restoreEvent;
+
+        D3D11VrsDrawScope(CommandBuffer buffer, IntPtr callback, int restoreEvent)
+        {
+            this.buffer = buffer;
+            this.callback = callback;
+            this.restoreEvent = restoreEvent;
+        }
+
+        internal static bool Inside => inside;
+
+        internal static D3D11VrsDrawScope Begin(CommandBuffer cmd, IntPtr callback, int ticket)
+        {
+            if (inside || cmd == null || callback == IntPtr.Zero || ticket <= 0 || ticket == int.MaxValue)
+                return default;
+            inside = true;
+            try { cmd.IssuePluginEvent(callback, ticket); }
+            catch { inside = false; throw; }
+            return new D3D11VrsDrawScope(cmd, callback, ticket + 1);
+        }
+
+        internal static D3D11VrsDrawScope Begin(ref ScriptableRenderContext context, CommandBuffer enable, CommandBuffer restore)
+        {
+            if (inside || enable == null || restore == null) return default;
+            inside = true;
+            try { context.ExecuteCommandBuffer(enable); }
+            catch { inside = false; throw; }
+            return new D3D11VrsDrawScope(restore, IntPtr.Zero, 0);
+        }
+
+        internal void Restore()
+        {
+            if (buffer == null) return;
+            try { buffer.IssuePluginEvent(callback, restoreEvent); }
+            finally { inside = false; }
+        }
+
+        internal void Restore(ref ScriptableRenderContext context)
+        {
+            if (buffer == null) return;
+            try { context.ExecuteCommandBuffer(buffer); }
+            finally { inside = false; }
+        }
+    }
+
     // HDRP 12-17 and Unity 6 URP 17 submit opaque RenderGraph geometry via
     // ScriptableRenderContext.CreateRendererList + CommandBuffer.DrawRendererList
     // (and optional HDRP pixel deferred lighting) instead of DrawRenderers.
@@ -93,7 +145,6 @@ namespace Ugevr
             internal MethodInfo RasterDraw;
             internal MethodInfo HdrpOpaqueDraw;
             internal MethodInfo ContextDraw;
-            internal MethodInfo IssuePluginEvent;
             internal MethodInfo HdrpPixelDeferred;
             internal MethodInfo HdrpComputeAsPixelDeferred;
             internal Type RendererListType;
@@ -125,23 +176,18 @@ namespace Ugevr
         }
 
         [ThreadStatic] static D3D11VrsRenderGraphDraws active;
-        [ThreadStatic] static D3D11VrsRenderGraphDraws registered;
 
         readonly ISrpHookBackend hookBackend;
         readonly List<MethodInfo> patched = new List<MethodInfo>();
         readonly ShaderTagId[] opaque;
         readonly RendererListKey[] eligible = new RendererListKey[MaxTrackedRendererLists];
-        D3D11VrsRenderGraphDraws previousRegistered;
 
         Camera expectedCamera;
         CommandBuffer beginBuffer, endBuffer;
-        CommandBuffer trackedBegin, trackedEnd;
-        IntPtr capturedCallback, capturedEndCallback;
-        int capturedBeginEvent, capturedEndEvent;
         IntPtr activeCallback;
-        int activeBeginEvent, activeEndEvent;
+        int activeBeginEvent;
         int eligibleCount;
-        bool matching, inside;
+        bool matching;
         bool disposed;
 
         internal int PatchedMethodCount { get { return patched.Count; } }
@@ -161,135 +207,29 @@ namespace Ugevr
 
             hookBackend = backend ?? new HarmonySrpHookBackend(Owner);
             opaque = BuildOpaqueTags();
-            previousRegistered = registered;
-            registered = this;
 
             try
             {
                 EnsureKeyReader(targets.RendererListType);
 
-                int createCount = 0;
-                if (targets.CreateFromParams != null)
-                {
-                    var p = targets.CreateFromParams.GetParameters();
-                    if (p.Length == 1 && p[0].ParameterType.IsByRef)
-                    {
-                        var paramsType = p[0].ParameterType.GetElementType();
-                        if (paramsType != null && paramsType.IsValueType && EnsureParamsChecker(paramsType))
-                        {
-                            var postfix = typeof(D3D11VrsRenderGraphDraws)
-                                .GetMethod("AfterCreateParams", AnyStatic)
-                                .MakeGenericMethod(paramsType, targets.RendererListType);
-                            PatchMethod(targets.CreateFromParams, postfix: postfix);
-                            ++createCount;
-                        }
-                    }
-                }
-                if (createCount == 0 && targets.CreateFromDesc != null)
-                {
-                    var p = targets.CreateFromDesc.GetParameters();
-                    if (p.Length == 1)
-                    {
-                        var descType = p[0].ParameterType.IsByRef
-                            ? p[0].ParameterType.GetElementType()
-                            : p[0].ParameterType;
-                        if (descType != null && descType.IsValueType && EnsureDescChecker(descType))
-                        {
-                            var postfix = typeof(D3D11VrsRenderGraphDraws)
-                                .GetMethod("AfterCreateDesc", AnyStatic)
-                                .MakeGenericMethod(descType, targets.RendererListType);
-                            PatchMethod(targets.CreateFromDesc, postfix: postfix);
-                            ++createCount;
-                        }
-                    }
-                }
-                if (createCount == 0)
+                var list = targets.RendererListType;
+                if (!PatchCreate(targets.CreateFromParams, list, true) &&
+                    !PatchCreate(targets.CreateFromDesc, list, false))
                     throw new NotSupportedException("No compatible CreateRendererList overload.");
 
-                int drawCount = 0;
-                if (targets.CommandBufferDraw != null)
-                {
-                    var prefix = typeof(D3D11VrsRenderGraphDraws)
-                        .GetMethod("BeforeCmdDraw", AnyStatic)
-                        .MakeGenericMethod(targets.RendererListType);
-                    var finalizer = typeof(D3D11VrsRenderGraphDraws)
-                        .GetMethod("AfterCmdDraw", AnyStatic);
-                    PatchMethod(targets.CommandBufferDraw, prefix: prefix, finalizer: finalizer);
-                    ++drawCount;
-                }
-                if (targets.CoreUtilsDraw3 != null)
-                {
-                    var prefix = typeof(D3D11VrsRenderGraphDraws)
-                        .GetMethod("BeforeCoreUtils3", AnyStatic)
-                        .MakeGenericMethod(targets.RendererListType);
-                    var finalizer = typeof(D3D11VrsRenderGraphDraws)
-                        .GetMethod("AfterCoreUtils3", AnyStatic);
-                    PatchMethod(targets.CoreUtilsDraw3, prefix: prefix, finalizer: finalizer);
-                    ++drawCount;
-                }
-                if (targets.CoreUtilsDraw2 != null)
-                {
-                    var prefix = typeof(D3D11VrsRenderGraphDraws)
-                        .GetMethod("BeforeCoreUtils2", AnyStatic)
-                        .MakeGenericMethod(targets.RendererListType);
-                    var finalizer = typeof(D3D11VrsRenderGraphDraws)
-                        .GetMethod("AfterCoreUtils2", AnyStatic);
-                    PatchMethod(targets.CoreUtilsDraw2, prefix: prefix, finalizer: finalizer);
-                    ++drawCount;
-                }
-                if (targets.RasterDraw != null && targets.RasterDraw.DeclaringType != null &&
-                    !targets.RasterDraw.DeclaringType.IsValueType &&
-                    EnsureRasterUnwrapper(targets.RasterDraw.DeclaringType))
-                {
-                    var prefix = typeof(D3D11VrsRenderGraphDraws)
-                        .GetMethod("BeforeRasterDraw", AnyStatic)
-                        .MakeGenericMethod(targets.RasterDraw.DeclaringType, targets.RendererListType);
-                    var finalizer = typeof(D3D11VrsRenderGraphDraws)
-                        .GetMethod("AfterRasterDraw", AnyStatic);
-                    PatchMethod(targets.RasterDraw, prefix: prefix, finalizer: finalizer);
-                    ++drawCount;
-                }
-                if (targets.HdrpOpaqueDraw != null)
-                {
-                    var prefix = typeof(D3D11VrsRenderGraphDraws)
-                        .GetMethod("BeforeHdrpOpaqueDraw", AnyStatic)
-                        .MakeGenericMethod(targets.RendererListType);
-                    var finalizer = typeof(D3D11VrsRenderGraphDraws)
-                        .GetMethod("AfterHdrpOpaqueDraw", AnyStatic);
-                    PatchMethod(targets.HdrpOpaqueDraw, prefix: prefix, finalizer: finalizer);
-                    ++drawCount;
-                }
-                if (targets.ContextDraw != null)
-                {
-                    var prefix = typeof(D3D11VrsRenderGraphDraws)
-                        .GetMethod("BeforeCtxDraw", AnyStatic)
-                        .MakeGenericMethod(targets.RendererListType);
-                    var finalizer = typeof(D3D11VrsRenderGraphDraws)
-                        .GetMethod("AfterCtxDraw", AnyStatic);
-                    PatchMethod(targets.ContextDraw, prefix: prefix, finalizer: finalizer);
-                    ++drawCount;
-                }
-                if (drawCount == 0)
+                int count = PatchDraw(targets.CommandBufferDraw, nameof(BeforeCmdDraw), list)
+                          + PatchDraw(targets.CoreUtilsDraw3, nameof(BeforeCoreUtils3), list)
+                          + PatchDraw(targets.CoreUtilsDraw2, nameof(BeforeCoreUtils2), list)
+                          + PatchDraw(targets.HdrpOpaqueDraw, nameof(BeforeHdrpOpaqueDraw), list)
+                          + PatchDraw(targets.ContextDraw, nameof(BeforeCtxDraw), list);
+                var raster = targets.RasterDraw?.DeclaringType;
+                if (raster != null && !raster.IsValueType && EnsureRasterUnwrapper(raster))
+                    count += PatchDraw(targets.RasterDraw, nameof(BeforeRasterDraw), raster, list);
+                if (count == 0)
                     throw new NotSupportedException("No compatible DrawRendererList overload.");
 
-                if (targets.IssuePluginEvent != null)
-                {
-                    PatchMethod(targets.IssuePluginEvent,
-                        prefix: typeof(D3D11VrsRenderGraphDraws).GetMethod("ObserveIssuePluginEvent", AnyStatic));
-                }
-
-                if (targets.HdrpPixelDeferred != null)
-                {
-                    PatchMethod(targets.HdrpPixelDeferred,
-                        prefix: typeof(D3D11VrsRenderGraphDraws).GetMethod("BeforeDeferredLighting", AnyStatic),
-                        finalizer: typeof(D3D11VrsRenderGraphDraws).GetMethod("AfterDeferredLighting", AnyStatic));
-                }
-                if (targets.HdrpComputeAsPixelDeferred != null)
-                {
-                    PatchMethod(targets.HdrpComputeAsPixelDeferred,
-                        prefix: typeof(D3D11VrsRenderGraphDraws).GetMethod("BeforeDeferredLighting", AnyStatic),
-                        finalizer: typeof(D3D11VrsRenderGraphDraws).GetMethod("AfterDeferredLighting", AnyStatic));
-                }
+                PatchDraw(targets.HdrpPixelDeferred, nameof(BeforeDeferredLighting));
+                PatchDraw(targets.HdrpComputeAsPixelDeferred, nameof(BeforeDeferredLighting));
             }
             catch
             {
@@ -306,48 +246,42 @@ namespace Ugevr
             return result;
         }
 
-        internal void Begin(Camera scene, CommandBuffer enable, CommandBuffer restore)
+        bool PatchCreate(MethodInfo target, Type list, bool fromParams)
         {
-            IntPtr callback = IntPtr.Zero;
-            int beginEvent = 0;
-            int endEvent = 0;
-            if (enable != null && restore != null &&
-                ReferenceEquals(enable, trackedBegin) && ReferenceEquals(restore, trackedEnd) &&
-                capturedCallback != IntPtr.Zero && capturedCallback == capturedEndCallback &&
-                capturedBeginEvent > 0 && capturedEndEvent == capturedBeginEvent + 1)
-            {
-                callback = capturedCallback;
-                beginEvent = capturedBeginEvent;
-                endEvent = capturedEndEvent;
-            }
-            trackedBegin = enable;
-            trackedEnd = restore;
-            ClearCapturedEvents();
-            BeginInternal(scene, enable, restore, callback, beginEvent, endEvent);
+            if (target == null) return false;
+            var args = target.GetParameters();
+            if (args.Length != 1) return false;
+            var input = args[0].ParameterType;
+            if (input.IsByRef) input = input.GetElementType();
+            else if (fromParams) return false;
+            if (input == null || !input.IsValueType ||
+                !(fromParams ? EnsureParamsChecker(input) : EnsureDescChecker(input))) return false;
+            string name = fromParams ? nameof(AfterCreateParams) : nameof(AfterCreateDesc);
+            PatchMethod(target, postfix: typeof(D3D11VrsRenderGraphDraws).GetMethod(name, AnyStatic)
+                .MakeGenericMethod(input, list));
+            return true;
+        }
+
+        int PatchDraw(MethodInfo target, string name, params Type[] types)
+        {
+            if (target == null) return 0;
+            var hooks = typeof(D3D11VrsRenderGraphDraws);
+            var prefix = hooks.GetMethod(name, AnyStatic);
+            if (types.Length > 0) prefix = prefix.MakeGenericMethod(types);
+            string after = name == nameof(BeforeCtxDraw) ? nameof(AfterCtxDraw) : nameof(AfterDraw);
+            PatchMethod(target, prefix: prefix, finalizer: hooks.GetMethod(after, AnyStatic));
+            return 1;
         }
 
         internal void Begin(Camera scene, CommandBuffer enable, CommandBuffer restore, IntPtr callback, int ticket)
-        {
-            trackedBegin = enable;
-            trackedEnd = restore;
-            ClearCapturedEvents();
-            int beginEvent = (callback != IntPtr.Zero && ticket > 0) ? ticket : 0;
-            int endEvent = beginEvent > 0 ? ticket + 1 : 0;
-            BeginInternal(scene, enable, restore, callback, beginEvent, endEvent);
-        }
-
-        void BeginInternal(Camera scene, CommandBuffer enable, CommandBuffer restore,
-            IntPtr callback, int beginEvent, int endEvent)
         {
             expectedCamera = scene;
             beginBuffer = enable;
             endBuffer = restore;
             activeCallback = callback;
-            activeBeginEvent = beginEvent;
-            activeEndEvent = endEvent;
+            activeBeginEvent = ticket;
             eligibleCount = 0;
             matching = false;
-            inside = false;
             active = this;
         }
 
@@ -364,19 +298,8 @@ namespace Ugevr
             endBuffer = null;
             activeCallback = IntPtr.Zero;
             activeBeginEvent = 0;
-            activeEndEvent = 0;
             eligibleCount = 0;
             matching = false;
-            inside = false;
-            ClearCapturedEvents();
-        }
-
-        void ClearCapturedEvents()
-        {
-            capturedCallback = IntPtr.Zero;
-            capturedEndCallback = IntPtr.Zero;
-            capturedBeginEvent = 0;
-            capturedEndEvent = 0;
         }
 
         public void Dispose()
@@ -384,11 +307,6 @@ namespace Ugevr
             if (disposed) return;
             disposed = true;
             End();
-            if (ReferenceEquals(registered, this))
-                registered = previousRegistered;
-            previousRegistered = null;
-            trackedBegin = null;
-            trackedEnd = null;
             for (int i = patched.Count - 1; i >= 0; --i)
             {
                 try { hookBackend.Unpatch(patched[i]); }
@@ -418,23 +336,6 @@ namespace Ugevr
             for (int i = 0; i < eligibleCount; ++i)
                 if (eligible[i].Equals(key)) return true;
             return false;
-        }
-
-        bool TryBeginCmd(CommandBuffer cmd)
-        {
-            if (cmd == null || !matching || inside ||
-                activeCallback == IntPtr.Zero || activeBeginEvent <= 0 || activeEndEvent <= 0)
-                return false;
-            cmd.IssuePluginEvent(activeCallback, activeBeginEvent);
-            inside = true;
-            return true;
-        }
-
-        void EndCmd(CommandBuffer cmd)
-        {
-            inside = false;
-            if (cmd != null && activeCallback != IntPtr.Zero && activeEndEvent > 0)
-                cmd.IssuePluginEvent(activeCallback, activeEndEvent);
         }
 
         internal static bool IsOpaqueSettings(
@@ -483,22 +384,6 @@ namespace Ugevr
             return false;
         }
 
-        static void ObserveIssuePluginEvent(CommandBuffer __instance, IntPtr __0, int __1)
-        {
-            var inst = registered;
-            if (inst == null || __instance == null) return;
-            if (ReferenceEquals(__instance, inst.trackedBegin))
-            {
-                inst.capturedCallback = __0;
-                inst.capturedBeginEvent = __1;
-            }
-            else if (ReferenceEquals(__instance, inst.trackedEnd))
-            {
-                inst.capturedEndCallback = __0;
-                inst.capturedEndEvent = __1;
-            }
-        }
-
         static void AfterCreateParams<TParams, TRendererList>(ref TParams __0, ref TRendererList __result)
             where TParams : struct
             where TRendererList : struct
@@ -523,141 +408,53 @@ namespace Ugevr
             self.TrackEligible(read(ref __result));
         }
 
-        static void BeforeCmdDraw<TRendererList>(CommandBuffer __instance, ref TRendererList __0, out bool __state)
-            where TRendererList : struct
+        static D3D11VrsRenderGraphDraws Eligible<T>(ref T list) where T : struct
         {
-            __state = false;
             var self = active;
-            if (self == null || !self.matching || self.inside) return;
-            var read = RendererListAccessor<TRendererList>.ReadKey;
-            if (read == null || !self.IsEligible(read(ref __0))) return;
-            __state = self.TryBeginCmd(__instance);
+            if (self == null || !self.matching || D3D11VrsDrawScope.Inside) return null;
+            var read = RendererListAccessor<T>.ReadKey;
+            return read != null && self.IsEligible(read(ref list)) ? self : null;
         }
 
-        static void AfterCmdDraw(CommandBuffer __instance, bool __state)
-        {
-            if (!__state) return;
-            var self = active;
-            if (self == null) return;
-            self.EndCmd(__instance);
-        }
+        D3D11VrsDrawScope BeginDraw(CommandBuffer cmd) =>
+            D3D11VrsDrawScope.Begin(cmd, activeCallback, activeBeginEvent);
 
-        static void BeforeCoreUtils3<TRendererList>(CommandBuffer __1, ref TRendererList __2, out bool __state)
-            where TRendererList : struct
-        {
-            __state = false;
-            var self = active;
-            if (self == null || !self.matching || self.inside) return;
-            var read = RendererListAccessor<TRendererList>.ReadKey;
-            if (read == null || !self.IsEligible(read(ref __2))) return;
-            __state = self.TryBeginCmd(__1);
-        }
+        // Harmony argument indices vary across Unity and HDRP wrappers.
+        static void BeforeCmdDraw<T>(CommandBuffer __instance, ref T __0, out D3D11VrsDrawScope __state) where T : struct
+            => __state = Eligible(ref __0)?.BeginDraw(__instance) ?? default;
 
-        static void AfterCoreUtils3(CommandBuffer __1, bool __state)
-        {
-            if (!__state) return;
-            var self = active;
-            if (self == null) return;
-            self.EndCmd(__1);
-        }
+        static void BeforeCoreUtils3<T>(CommandBuffer __1, ref T __2, out D3D11VrsDrawScope __state) where T : struct
+            => __state = Eligible(ref __2)?.BeginDraw(__1) ?? default;
 
-        static void BeforeCoreUtils2<TRendererList>(CommandBuffer __0, ref TRendererList __1, out bool __state)
-            where TRendererList : struct
-        {
-            __state = false;
-            var self = active;
-            if (self == null || !self.matching || self.inside) return;
-            var read = RendererListAccessor<TRendererList>.ReadKey;
-            if (read == null || !self.IsEligible(read(ref __1))) return;
-            __state = self.TryBeginCmd(__0);
-        }
+        static void BeforeCoreUtils2<T>(CommandBuffer __0, ref T __1, out D3D11VrsDrawScope __state) where T : struct
+            => __state = Eligible(ref __1)?.BeginDraw(__0) ?? default;
 
-        static void AfterCoreUtils2(CommandBuffer __0, bool __state)
-        {
-            if (!__state) return;
-            var self = active;
-            if (self == null) return;
-            self.EndCmd(__0);
-        }
+        static void BeforeHdrpOpaqueDraw<T>(CommandBuffer __1, ref T __3, out D3D11VrsDrawScope __state) where T : struct
+            => __state = Eligible(ref __3)?.BeginDraw(__1) ?? default;
 
-        static void BeforeRasterDraw<TRaster, TRendererList>(TRaster __instance, ref TRendererList __0, out CommandBuffer __state)
-            where TRaster : class
-            where TRendererList : struct
+        static void BeforeRasterDraw<TRaster, T>(TRaster __instance, ref T __0, out D3D11VrsDrawScope __state)
+            where TRaster : class where T : struct
         {
-            __state = null;
-            var self = active;
-            if (self == null || !self.matching || self.inside || __instance == null) return;
-            var read = RendererListAccessor<TRendererList>.ReadKey;
+            var self = Eligible(ref __0);
             var unwrap = RasterAccessor<TRaster>.Unwrap;
-            if (read == null || unwrap == null || !self.IsEligible(read(ref __0))) return;
-            var cmd = unwrap(__instance);
-            if (self.TryBeginCmd(cmd)) __state = cmd;
+            __state = self != null && __instance != null && unwrap != null
+                ? self.BeginDraw(unwrap(__instance)) : default;
         }
 
-        static void AfterRasterDraw(CommandBuffer __state)
+        static void BeforeCtxDraw<T>(ref ScriptableRenderContext __instance, ref T __0, out D3D11VrsDrawScope __state)
+            where T : struct
         {
-            if (__state == null) return;
-            var self = active;
-            if (self == null) return;
-            self.EndCmd(__state);
+            var self = Eligible(ref __0);
+            __state = self == null ? default : D3D11VrsDrawScope.Begin(ref __instance, self.beginBuffer, self.endBuffer);
         }
 
-        static void BeforeHdrpOpaqueDraw<TRendererList>(CommandBuffer __1, ref TRendererList __3, out bool __state)
-            where TRendererList : struct
-        {
-            __state = false;
-            var self = active;
-            if (self == null || !self.matching || self.inside) return;
-            var read = RendererListAccessor<TRendererList>.ReadKey;
-            if (read == null || !self.IsEligible(read(ref __3))) return;
-            __state = self.TryBeginCmd(__1);
-        }
+        static void AfterCtxDraw(ref ScriptableRenderContext __instance, D3D11VrsDrawScope __state)
+            => __state.Restore(ref __instance);
 
-        static void AfterHdrpOpaqueDraw(CommandBuffer __1, bool __state)
-        {
-            if (!__state) return;
-            var self = active;
-            if (self == null) return;
-            self.EndCmd(__1);
-        }
+        static void BeforeDeferredLighting(CommandBuffer __2, out D3D11VrsDrawScope __state)
+            => __state = active != null && active.matching ? active.BeginDraw(__2) : default;
 
-        static void BeforeCtxDraw<TRendererList>(ref ScriptableRenderContext __instance, ref TRendererList __0, out bool __state)
-            where TRendererList : struct
-        {
-            __state = false;
-            var self = active;
-            if (self == null || !self.matching || self.inside ||
-                self.beginBuffer == null || self.endBuffer == null) return;
-            var read = RendererListAccessor<TRendererList>.ReadKey;
-            if (read == null || !self.IsEligible(read(ref __0))) return;
-            __instance.ExecuteCommandBuffer(self.beginBuffer);
-            __state = self.inside = true;
-        }
-
-        static void AfterCtxDraw(ref ScriptableRenderContext __instance, bool __state)
-        {
-            if (!__state) return;
-            var self = active;
-            if (self == null) return;
-            self.inside = false;
-            if (self.endBuffer != null) __instance.ExecuteCommandBuffer(self.endBuffer);
-        }
-
-        static void BeforeDeferredLighting(CommandBuffer __2, out bool __state)
-        {
-            __state = false;
-            var self = active;
-            if (self == null || !self.matching || self.inside) return;
-            __state = self.TryBeginCmd(__2);
-        }
-
-        static void AfterDeferredLighting(CommandBuffer __2, bool __state)
-        {
-            if (!__state) return;
-            var self = active;
-            if (self == null) return;
-            self.EndCmd(__2);
-        }
+        static void AfterDraw(D3D11VrsDrawScope __state) => __state.Restore();
 
         static Targets DiscoverTargets()
         {
@@ -697,12 +494,6 @@ namespace Ugevr
                 CreateFromDesc = createDesc,
                 CommandBufferDraw = cmdDraw,
                 ContextDraw = ctxDraw,
-                IssuePluginEvent = typeof(CommandBuffer).GetMethod(
-                    "IssuePluginEvent",
-                    BindingFlags.Instance | BindingFlags.Public,
-                    null,
-                    new[] { typeof(IntPtr), typeof(int) },
-                    null),
                 RendererListType = rendererListType
             };
 
@@ -819,12 +610,7 @@ namespace Ugevr
             if (!hasIndex || (!hasContext && !hasFrame && !hasType))
                 throw new NotSupportedException("Unsupported RendererList field layout: " + t.FullName);
 
-            var dm = new DynamicMethod(
-                "UgevrReadRendererListKey",
-                typeof(RendererListKey),
-                new[] { t.MakeByRefType() },
-                typeof(D3D11VrsRenderGraphDraws).Module,
-                true);
+            var dm = SrpReflection.NewMethod(typeof(KeyReader<TRendererList>), "UgevrReadRendererListKey");
             var il = dm.GetILGenerator();
             var local = il.DeclareLocal(typeof(RendererListKey));
             il.Emit(OpCodes.Ldloca_S, local);
@@ -869,12 +655,7 @@ namespace Ugevr
                 fFilter == null || fFilter.FieldType != typeof(FilteringSettings))
                 return false;
 
-            var dm = new DynamicMethod(
-                "UgevrIsOpaqueParams",
-                typeof(bool),
-                new[] { t.MakeByRefType(), typeof(ShaderTagId[]) },
-                typeof(D3D11VrsRenderGraphDraws).Module,
-                true);
+            var dm = SrpReflection.NewMethod(typeof(ParamsOpaqueChecker<TParams>), "UgevrIsOpaqueParams");
             var il = dm.GetILGenerator();
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldflda, fDraw);
@@ -917,12 +698,7 @@ namespace Ugevr
             var mCam = t.GetMethod("get_camera", AnyInstance);
             var fCam = mCam == null ? t.GetField("camera", AnyInstance) ?? t.GetField("<camera>k__BackingField", AnyInstance) : null;
 
-            var dm = new DynamicMethod(
-                "UgevrIsOpaqueDesc",
-                typeof(bool),
-                new[] { t.MakeByRefType(), typeof(ShaderTagId[]), typeof(Camera) },
-                typeof(D3D11VrsRenderGraphDraws).Module,
-                true);
+            var dm = SrpReflection.NewMethod(typeof(DescOpaqueChecker<TDesc>), "UgevrIsOpaqueDesc");
             var il = dm.GetILGenerator();
 
             il.Emit(OpCodes.Ldarg_0);
@@ -1005,12 +781,7 @@ namespace Ugevr
             }
             if (wrapped == null) return false;
 
-            var dm = new DynamicMethod(
-                "UgevrUnwrapRasterCommandBuffer",
-                typeof(CommandBuffer),
-                new[] { typeof(TRaster) },
-                typeof(D3D11VrsRenderGraphDraws).Module,
-                true);
+            var dm = SrpReflection.NewMethod(typeof(RasterUnwrapper<TRaster>), "UgevrUnwrapRasterCommandBuffer");
             var il = dm.GetILGenerator();
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, wrapped);

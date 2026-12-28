@@ -10,14 +10,14 @@ namespace Ugevr
         readonly float original,limit;
         readonly bool active;
         bool changed;
-        internal float EffectiveNear { get { return active && limit < original ? limit : original; } }
+        internal float EffectiveNear { get { return active ? limit : original; } }
 
         public EyeNearClipScope(Camera camera,double meters,double unitsPerMeter)
         {
             this.camera=camera;
             original=camera.nearClipPlane;
-            limit=(float)(meters*unitsPerMeter);
-            if(!(original>0 && original<camera.farClipPlane && limit>0 && limit<=Single.MaxValue))
+            if (!(original > 0 && original < camera.farClipPlane) ||
+                !EyeClipLimits.TryCap(original, meters, unitsPerMeter, out limit))
                 throw new InvalidOperationException("Invalid near clip or tracking scale.");
             active=true;
             changed=false;

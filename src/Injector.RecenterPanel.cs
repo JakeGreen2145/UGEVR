@@ -178,7 +178,7 @@ public partial class Injector
 
     bool PanelEnvironmentEligible()
     {
-        return universal == null && highDefinition == null &&
+        return srpCamera == null &&
             ViewmodelPass.BuiltIn && system.IsInputAvailable() &&
             compositor.GetTrackingSpace() == ETrackingUniverseOrigin.TrackingUniverseStanding;
     }

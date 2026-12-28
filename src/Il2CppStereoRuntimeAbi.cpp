@@ -11,16 +11,13 @@ namespace {
 
 using namespace ugevr::il2cpp;
 
-struct AbiRuntimeState {
-    // Declared in dependency order so destruction tears down host -> srpDiscovery -> icallBridge -> runtimeApi.
-    Il2CppRuntimeApi runtimeApi{};
+struct AbiRuntimeState : AbiOwner {
     ugevr::Il2CppIcallBridge icallBridge{};
     Il2CppSrpDiscovery srpDiscovery{};
     Il2CppStereoRuntimeHost host{};
     Il2CppMarshalObjectFn userMarshalFn = nullptr;
     void* userMarshalCtx = nullptr;
     Il2CppUnmarshallObjectFn userUnmarshallFn = nullptr;
-    uint32_t ownerThreadId = 0u;
     bool hasSrpDiscovery = false;
 
     UgevrIl2CppAbiStatus DuplicateInitStatus() const noexcept {
@@ -156,9 +153,7 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_Initialize(
 
 UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_PollSrp(
     UgevrIl2CppSrpInfoC* outInfo) noexcept {
-    const UgevrIl2CppAbiStatus hdrSt = abi.ValidateHeader(outInfo);
-    if (hdrSt != UgevrIl2CppAbi_Ok) return hdrSt;
-    ClearOutputKeepingHeader(outInfo);
+    if (const auto header = abi.PrepareOutput(outInfo); header != UgevrIl2CppAbi_Ok) return header;
     return abi.Invoke([&](AbiRuntimeState* state) {
         if (!state->hasSrpDiscovery) return UgevrIl2CppAbi_MissingCapabilities;
 
@@ -186,9 +181,7 @@ static int32_t RenderStereoFrame(
     const UgevrIl2CppPerformanceOptionsC* options) noexcept {
     const UgevrIl2CppAbiStatus descHdr = abi.ValidateHeader(frameDesc);
     if (descHdr != UgevrIl2CppAbi_Ok) return descHdr;
-    const UgevrIl2CppAbiStatus outHdr = abi.ValidateHeader(outSubmission);
-    if (outHdr != UgevrIl2CppAbi_Ok) return outHdr;
-    ClearOutputKeepingHeader(outSubmission);
+    if (const auto header = abi.PrepareOutput(outSubmission); header != UgevrIl2CppAbi_Ok) return header;
     return abi.Invoke([&](AbiRuntimeState* state) {
         Il2CppStereoHostFrameDesc desc{};
         desc.eyeTextureDesc.width = frameDesc->width;

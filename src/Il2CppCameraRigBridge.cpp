@@ -7,22 +7,6 @@
 namespace ugevr::il2cpp {
 namespace {
 
-constexpr float kUnitQuatNormSqTolerance = 0.004f;
-constexpr float kPosVerifyTolerance = 1e-3f;
-constexpr float kQuatVerifyDotMin = 0.999f;
-
-bool SehCheckTransformSubclass(
-    const Il2CppRuntimeExports& exports,
-    Il2CppObject* obj,
-    Il2CppClass* transformClass,
-    bool* outIsSubclass) noexcept {
-    *outIsSubclass = false;
-    if (!obj || !transformClass || !exports.object_get_class) return false;
-    const auto result = SafeCheckSubclass(exports, obj, transformClass);
-    *outIsSubclass = result == SubclassCheckResult::Match;
-    return result != SubclassCheckResult::ReadFault;
-}
-
 bool SehProbeUnityMajorVersion(
     const Il2CppRuntimeExports& exports,
     Il2CppString* (*getVersionFn)(),
@@ -51,31 +35,7 @@ bool SehProbeUnityMajorVersion(
     }
 }
 
-bool Vec3Close(const Il2CppRigVec3& a, const Il2CppRigVec3& b) noexcept {
-    return std::fabs(a.x - b.x) <= kPosVerifyTolerance &&
-           std::fabs(a.y - b.y) <= kPosVerifyTolerance &&
-           std::fabs(a.z - b.z) <= kPosVerifyTolerance;
-}
-
-bool QuatClose(const Il2CppRigQuat& a, const Il2CppRigQuat& b) noexcept {
-    const float dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
-    return std::fabs(dot) >= kQuatVerifyDotMin;
-}
-
 } // namespace
-
-bool Il2CppCameraRigBridge::IsFiniteVec3(const Il2CppRigVec3& v) noexcept {
-    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
-}
-
-bool Il2CppCameraRigBridge::IsValidUnitQuat(const Il2CppRigQuat& q) noexcept {
-    if (!std::isfinite(q.x) || !std::isfinite(q.y) ||
-        !std::isfinite(q.z) || !std::isfinite(q.w)) {
-        return false;
-    }
-    const float normSq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
-    return std::fabs(normSq - 1.0f) <= kUnitQuatNormSqTolerance;
-}
 
 const char* Il2CppCameraRigBridge::StatusName(Il2CppRigStatus status) noexcept {
     switch (status) {
@@ -100,65 +60,23 @@ bool Il2CppCameraRigBridge::IsOwnerThread() const noexcept {
     return ownerThreadId_ != 0u && GetCurrentThreadId() == ownerThreadId_;
 }
 
-void Il2CppCameraRigBridge::FreeEntryGcHandle(TrackedMountEntry& entry) noexcept {
-    if (entry.gcHandle != 0u) {
-        if (api_) {
-            (void)api_->FreeGcHandle(entry.gcHandle);
-        }
-        entry.gcHandle = 0u;
-    }
-}
-
 Il2CppCameraRigBridge::~Il2CppCameraRigBridge() noexcept {
-    // Deterministically restore and free GC handles when destroyed on the owner thread.
-    // If destroyed on a non-owner thread (or if restore fails on teardown), detach live
-    // GC handles without invoking Unity icalls or il2cpp_gchandle_free off-thread.
-    if (Reset() != Il2CppRigStatus::Ok) {
-        for (size_t i = 0u; i < trackedHighWater_; ++i) {
-            tracked_[i].gcHandle = 0u;
-            tracked_[i].occupied = false;
-        }
-        trackedHighWater_ = 0u;
-        api_ = nullptr;
-        transformClass_ = nullptr;
-        initialized_ = false;
-        ownerThreadId_ = 0u;
-    }
+    if (initialized_ && IsOwnerThread()) (void)Reset();
 }
 
 Il2CppRigStatus Il2CppCameraRigBridge::Reset() noexcept {
-    if (initialized_ && !IsOwnerThread()) {
-        return Il2CppRigStatus::WrongThread;
-    }
     if (initialized_) {
-        const Il2CppRigStatus restoreSt = RestoreAll(nullptr);
-        if (restoreSt != Il2CppRigStatus::Ok) {
-            // Fail closed: keep initialized state, icalls, and un-restored entries for retry.
-            return restoreSt;
-        }
-    } else {
-        for (size_t i = 0u; i < trackedHighWater_; ++i) {
-            if (tracked_[i].occupied) {
-                FreeEntryGcHandle(tracked_[i]);
-                tracked_[i] = {};
-            }
-        }
+        const auto status = RestoreAll();
+        if (status != Il2CppRigStatus::Ok) return status;
     }
 
     api_ = nullptr;
     transformClass_ = nullptr;
     initialized_ = false;
     ownerThreadId_ = 0u;
-    trackedHighWater_ = 0u;
     diagnostics_ = {};
-    getPosition_ = nullptr;
-    setPosition_ = nullptr;
-    getRotation_ = nullptr;
-    setRotation_ = nullptr;
-    getLocalPosition_ = nullptr;
-    setLocalPosition_ = nullptr;
-    getLocalRotation_ = nullptr;
-    setLocalRotation_ = nullptr;
+    world_ = {};
+    local_ = {};
     return Il2CppRigStatus::Ok;
 }
 
@@ -177,12 +95,11 @@ Il2CppRigStatus Il2CppCameraRigBridge::Initialize(
         return Il2CppRigStatus::NotInitialized;
     }
 
-    auto resolver = reinterpret_cast<ResolveIcallFn>(
-        GetProcAddress(runtimeApi.Module(), "il2cpp_resolve_icall"));
+    auto resolver = runtimeApi.Exports().resolve_icall;
     diagnostics_.hasResolveIcallExport = (resolver != nullptr);
     diagnostics_.hasGcHandles = HasCapability(runtimeApi.Capabilities(), Il2CppRuntimeCapabilities::GcHandles);
 
-    (void)runtimeApi.FindClass("UnityEngine", "Transform", &transformClass_, "UnityEngine.CoreModule", false);
+    transformClass_ = runtimeApi.FindUnityClass("Transform");
     diagnostics_.hasTransformClass = (transformClass_ != nullptr);
 
     if (!resolver || !transformClass_) {
@@ -196,20 +113,12 @@ Il2CppRigStatus Il2CppCameraRigBridge::Initialize(
     // if the ABI cannot be established unambiguously.
     Il2CppRigAbiMode detectedAbi = abiOverride;
     if (detectedAbi == Il2CppRigAbiMode::Unknown) {
-        uint32_t directHits = 0u;
-        uint32_t marshalledHits = 0u;
-        if (resolver("UnityEngine.Transform::GetParent") != nullptr) ++directHits;
-        if (resolver("UnityEngine.Transform::get_childCount") != nullptr) ++directHits;
-        if (resolver("UnityEngine.Object::GetName") != nullptr) ++directHits;
-        if (resolver("UnityEngine.Transform::GetParent_Injected") != nullptr) ++marshalledHits;
-        if (resolver("UnityEngine.Transform::get_childCount_Injected") != nullptr) ++marshalledHits;
-        if (resolver("UnityEngine.Object::GetName_Injected") != nullptr) ++marshalledHits;
-
-        if (marshalledHits > directHits) {
-            detectedAbi = Il2CppRigAbiMode::Marshalled6000;
-        } else if (directHits > marshalledHits) {
-            detectedAbi = Il2CppRigAbiMode::Direct2018To2023;
-        } else {
+        IcallProbe probe(resolver);
+        probe.Probe("UnityEngine.Transform::GetParent");
+        probe.Probe("UnityEngine.Transform::get_childCount");
+        probe.Probe("UnityEngine.Object::GetName");
+        detectedAbi = probe.Select(detectedAbi, IcallPreference::RequireMajority);
+        if (detectedAbi == Il2CppRigAbiMode::Unknown) {
             auto getVer = ResolveSingle<GetStringNoArgsFn>(resolver, "UnityEngine.Application::get_unityVersion");
             uint32_t major = 0u;
             if (getVer && SehProbeUnityMajorVersion(runtimeApi.Exports(), getVer, &major)) {
@@ -228,37 +137,21 @@ Il2CppRigStatus Il2CppCameraRigBridge::Initialize(
         return Il2CppRigStatus::MissingExport;
     }
 
-    getPosition_ = ResolveSingle<GetVec3Fn>(resolver, "UnityEngine.Transform::get_position_Injected");
-    setPosition_ = ResolveSingle<SetVec3Fn>(resolver, "UnityEngine.Transform::set_position_Injected");
-    getRotation_ = ResolveSingle<GetQuatFn>(resolver, "UnityEngine.Transform::get_rotation_Injected");
-    setRotation_ = ResolveSingle<SetQuatFn>(resolver, "UnityEngine.Transform::set_rotation_Injected");
-    getLocalPosition_ = ResolveSingle<GetVec3Fn>(resolver, "UnityEngine.Transform::get_localPosition_Injected");
-    setLocalPosition_ = ResolveSingle<SetVec3Fn>(resolver, "UnityEngine.Transform::set_localPosition_Injected");
-    getLocalRotation_ = ResolveSingle<GetQuatFn>(resolver, "UnityEngine.Transform::get_localRotation_Injected");
-    setLocalRotation_ = ResolveSingle<SetQuatFn>(resolver, "UnityEngine.Transform::set_localRotation_Injected");
-
-    uint32_t resolved = 0u;
-    if (getPosition_) ++resolved;
-    if (setPosition_) ++resolved;
-    if (getRotation_) ++resolved;
-    if (setRotation_) ++resolved;
-    if (getLocalPosition_) ++resolved;
-    if (setLocalPosition_) ++resolved;
-    if (getLocalRotation_) ++resolved;
-    if (setLocalRotation_) ++resolved;
-
+    UnityIcalls calls(resolver, detectedAbi);
+    calls.WorldPose(world_);
+    calls.LocalPose(local_);
     diagnostics_.abiMode = detectedAbi;
-    diagnostics_.resolvedIcallCount = resolved;
-    diagnostics_.hasWorldRead = (getPosition_ != nullptr && getRotation_ != nullptr);
-    diagnostics_.hasWorldWrite = (setPosition_ != nullptr && setRotation_ != nullptr);
-    diagnostics_.hasLocalRead = (getLocalPosition_ != nullptr && getLocalRotation_ != nullptr);
-    diagnostics_.hasLocalWrite = (setLocalPosition_ != nullptr && setLocalRotation_ != nullptr);
+    diagnostics_.resolvedIcallCount = calls.count;
+    diagnostics_.hasWorldRead = world_.CanRead();
+    diagnostics_.hasWorldWrite = world_.CanWrite();
+    diagnostics_.hasLocalRead = local_.CanRead();
+    diagnostics_.hasLocalWrite = local_.CanWrite();
     diagnostics_.supportsReversibleWorldWrite =
         diagnostics_.hasWorldRead && diagnostics_.hasWorldWrite && diagnostics_.hasGcHandles;
     diagnostics_.supportsReversibleLocalWrite =
         diagnostics_.hasLocalRead && diagnostics_.hasLocalWrite && diagnostics_.hasGcHandles;
 
-    if (resolved == 0u) {
+    if (calls.count == 0u) {
         transformClass_ = nullptr;
         diagnostics_.abiMode = Il2CppRigAbiMode::Unknown;
         return Il2CppRigStatus::MissingExport;
@@ -272,89 +165,16 @@ Il2CppRigStatus Il2CppCameraRigBridge::Initialize(
     return Il2CppRigStatus::Ok;
 }
 
-Il2CppRigStatus Il2CppCameraRigBridge::ValidateLiveNativePtr(
-    Il2CppObject* transformObject,
-    void* expectedNativePtr,
-    void** outNativePtr) noexcept {
-    *outNativePtr = nullptr;
-    if (!transformObject) return Il2CppRigStatus::InvalidArgument;
-    if (!api_ || !transformClass_) return Il2CppRigStatus::NotInitialized;
-
-    void* nativePtr = nullptr;
-    const Il2CppRuntimeStatus cachedSt = api_->TryReadCachedNativePtr(transformObject, &nativePtr);
-    if (cachedSt == Il2CppRuntimeStatus::ReadFault) {
-        ++diagnostics_.readFaults;
-        return Il2CppRigStatus::ReadFault;
-    }
-    if (cachedSt == Il2CppRuntimeStatus::NotUnityObject) {
-        return Il2CppRigStatus::InvalidObjectType;
-    }
-    if (cachedSt == Il2CppRuntimeStatus::DestroyedObject || !nativePtr) {
-        return Il2CppRigStatus::DestroyedObject;
-    }
-    if (cachedSt != Il2CppRuntimeStatus::Ok) {
-        return Il2CppRigStatus::InvalidArgument;
-    }
-    if (expectedNativePtr != nullptr && nativePtr != expectedNativePtr) {
-        return Il2CppRigStatus::DestroyedObject;
-    }
-
-    *outNativePtr = nativePtr;
-    return Il2CppRigStatus::Ok;
-}
-
-Il2CppRigStatus Il2CppCameraRigBridge::ValidateTransform(
-    Il2CppObject* transformObject,
-    void** outNativePtr) noexcept {
-    void* nativePtr = nullptr;
-    const Il2CppRigStatus liveSt = ValidateLiveNativePtr(transformObject, nullptr, &nativePtr);
-    if (liveSt != Il2CppRigStatus::Ok) {
-        *outNativePtr = nullptr;
-        return liveSt;
-    }
-
-    bool isTransform = false;
-    if (!SehCheckTransformSubclass(api_->Exports(), transformObject, transformClass_, &isTransform)) {
-        ++diagnostics_.readFaults;
-        *outNativePtr = nullptr;
-        return Il2CppRigStatus::ReadFault;
-    }
-    if (!isTransform) {
-        *outNativePtr = nullptr;
-        return Il2CppRigStatus::InvalidObjectType;
-    }
-
-    *outNativePtr = nativePtr;
-    return Il2CppRigStatus::Ok;
-}
-
-void* Il2CppCameraRigBridge::CallTarget(Il2CppObject* managedObj, void* nativePtr) const noexcept {
-    return (diagnostics_.abiMode == Il2CppRigAbiMode::Marshalled6000)
-        ? nativePtr
-        : static_cast<void*>(managedObj);
-}
-
-int32_t Il2CppCameraRigBridge::FindTrackedIndex(
-    Il2CppObject* managedObj,
-    void* nativePtr,
-    int32_t* outFreeIdx) const noexcept {
-    int32_t freeIdx = -1;
-    const size_t limit = trackedHighWater_ < kMaxTrackedMounts ? trackedHighWater_ : kMaxTrackedMounts;
-    for (size_t i = 0u; i < limit; ++i) {
-        if (tracked_[i].occupied) {
-            if ((nativePtr && tracked_[i].nativePtr == nativePtr) ||
-                (managedObj && tracked_[i].managedObject == managedObj)) {
-                return static_cast<int32_t>(i);
-            }
-        } else if (freeIdx < 0) {
-            freeIdx = static_cast<int32_t>(i);
-        }
-    }
-    if (freeIdx < 0 && limit < kMaxTrackedMounts) {
-        freeIdx = static_cast<int32_t>(limit);
-    }
-    if (outFreeIdx) *outFreeIdx = freeIdx;
-    return -1;
+Il2CppRigStatus Il2CppCameraRigBridge::ResolveTarget(
+    Il2CppObject* object, void*& native, void*& target) noexcept {
+    // The first call admits the managed type. Every subsequent call checks
+    // that the same wrapper still refers to the original native Transform.
+    const auto status = native
+        ? ValidateTrackedObject<Il2CppRigStatus, false>(api_, diagnostics_.readFaults, object, nullptr, native, nullptr)
+        : ValidateTrackedObject<Il2CppRigStatus, true>(api_, diagnostics_.readFaults, object, transformClass_, nullptr, &native);
+    if (status == Il2CppRigStatus::Ok)
+        target = diagnostics_.abiMode == Il2CppRigAbiMode::Marshalled6000 ? native : static_cast<void*>(object);
+    return status;
 }
 
 Il2CppRigStatus Il2CppCameraRigBridge::ReadPoseInSpace(
@@ -366,39 +186,15 @@ Il2CppRigStatus Il2CppCameraRigBridge::ReadPoseInSpace(
     if (!initialized_) return Il2CppRigStatus::NotInitialized;
     if (!IsOwnerThread()) return Il2CppRigStatus::WrongThread;
 
-    GetVec3Fn getPos = (space == Il2CppRigPoseSpace::World) ? getPosition_ : getLocalPosition_;
-    GetQuatFn getRot = (space == Il2CppRigPoseSpace::World) ? getRotation_ : getLocalRotation_;
-    if (!getPos || !getRot) return Il2CppRigStatus::MissingExport;
-
-    void* nativePtr = nullptr;
-    const Il2CppRigStatus valSt = ValidateTransform(transformObject, &nativePtr);
-    if (valSt != Il2CppRigStatus::Ok) return valSt;
-
-    void* target = CallTarget(transformObject, nativePtr);
-    Il2CppRigVec3 pos{};
-    if (!SehReadInjected(&pos, getPos, target)) {
-        ++diagnostics_.readFaults;
-        return Il2CppRigStatus::ReadFault;
-    }
-
-    // Revalidate transform liveness and native identity before reading rotation in case an icall hook mutated or rebound it.
-    // CLR class is immutable for an object's lifetime, so only m_CachedPtr liveness + identity needs rechecking.
-    void* nativePtr2 = nullptr;
-    const Il2CppRigStatus valSt2 = ValidateLiveNativePtr(transformObject, nativePtr, &nativePtr2);
-    if (valSt2 != Il2CppRigStatus::Ok) return valSt2;
-
-    Il2CppRigQuat rot{};
-    if (!SehReadInjected(&rot, getRot, CallTarget(transformObject, nativePtr2))) {
-        ++diagnostics_.readFaults;
-        return Il2CppRigStatus::ReadFault;
-    }
-
-    if (!IsFiniteVec3(pos) || !IsValidUnitQuat(rot)) {
-        return Il2CppRigStatus::InvalidValue;
-    }
-
-    outPose->position = pos;
-    outPose->rotation = rot;
+    const auto& calls = Calls(space);
+    if (!calls.CanRead()) return Il2CppRigStatus::MissingExport;
+    void* native = nullptr;
+    UnityPose pose;
+    const auto status = calls.Read([&](void*& target) { return ResolveTarget(transformObject, native, target); },
+        pose, diagnostics_.readFaults);
+    if (status != Il2CppRigStatus::Ok) return status;
+    if (!pose.Valid()) return Il2CppRigStatus::InvalidValue;
+    *outPose = pose;
     ++diagnostics_.totalPoseReads;
     return Il2CppRigStatus::Ok;
 }
@@ -422,131 +218,29 @@ Il2CppRigStatus Il2CppCameraRigBridge::WritePoseInSpace(
     if (!initialized_) return Il2CppRigStatus::NotInitialized;
     if (!IsOwnerThread()) return Il2CppRigStatus::WrongThread;
     if (!transformObject) return Il2CppRigStatus::InvalidArgument;
-    if (!IsFiniteVec3(pose.position) || !IsValidUnitQuat(pose.rotation)) {
-        return Il2CppRigStatus::InvalidValue;
-    }
+    if (!pose.Valid()) return Il2CppRigStatus::InvalidValue;
 
-    const bool supported = (space == Il2CppRigPoseSpace::World)
-        ? diagnostics_.supportsReversibleWorldWrite
-        : diagnostics_.supportsReversibleLocalWrite;
-    if (!supported) return Il2CppRigStatus::MissingExport;
+    const auto& calls = Calls(space);
+    if (!calls.CanWrite() || !calls.CanRead() || !diagnostics_.hasGcHandles)
+        return Il2CppRigStatus::MissingExport;
 
-    SetVec3Fn setPos = (space == Il2CppRigPoseSpace::World) ? setPosition_ : setLocalPosition_;
-    SetQuatFn setRot = (space == Il2CppRigPoseSpace::World) ? setRotation_ : setLocalRotation_;
-    GetVec3Fn getPos = (space == Il2CppRigPoseSpace::World) ? getPosition_ : getLocalPosition_;
-    GetQuatFn getRot = (space == Il2CppRigPoseSpace::World) ? getRotation_ : getLocalRotation_;
+    void* native = nullptr;
+    auto resolve = [&](void*& target) { return ResolveTarget(transformObject, native, target); };
+    UnityPose previous;
+    auto status = calls.Read(resolve, previous, diagnostics_.readFaults);
+    if (status != Il2CppRigStatus::Ok) return status;
+    if (!previous.Valid()) return Il2CppRigStatus::InvalidValue;
 
-    void* nativePtr = nullptr;
-    const Il2CppRigStatus valSt = ValidateTransform(transformObject, &nativePtr);
-    if (valSt != Il2CppRigStatus::Ok) return valSt;
+    Changes::Change change;
+    status = tracked_.Remember(change, transformObject, native, {space, previous});
+    if (status != Il2CppRigStatus::Ok) return status;
 
-    int32_t freeIdx = -1;
-    int32_t idx = FindTrackedIndex(transformObject, nativePtr, &freeIdx);
-    if (idx >= 0 && tracked_[static_cast<size_t>(idx)].nativePtr != nativePtr) {
-        // Managed wrapper was rebound to a different native Transform; retire the stale
-        // tracking entry without touching the replacement and capture its own baseline pose.
-        FreeEntryGcHandle(tracked_[static_cast<size_t>(idx)]);
-        tracked_[static_cast<size_t>(idx)] = {};
-        if (diagnostics_.trackedMountCount > 0u) --diagnostics_.trackedMountCount;
-        ++diagnostics_.destroyedSkips;
-        freeIdx = idx;
-        idx = -1;
-    }
-
-    // Capture current pose before mutating (used both for initial tracking and for partial-write rollback).
-    Il2CppRigPose priorPose{};
-    {
-        void* target = CallTarget(transformObject, nativePtr);
-        if (!SehReadInjected(&priorPose.position, getPos, target)) {
-            ++diagnostics_.readFaults;
-            return Il2CppRigStatus::ReadFault;
-        }
-        void* checkPtr = nullptr;
-        const Il2CppRigStatus checkSt = ValidateLiveNativePtr(transformObject, nativePtr, &checkPtr);
-        if (checkSt != Il2CppRigStatus::Ok) return checkSt;
-        if (!SehReadInjected(&priorPose.rotation, getRot, CallTarget(transformObject, checkPtr))) {
-            ++diagnostics_.readFaults;
-            return Il2CppRigStatus::ReadFault;
-        }
-        if (!IsFiniteVec3(priorPose.position) || !IsValidUnitQuat(priorPose.rotation)) {
-            return Il2CppRigStatus::InvalidValue;
-        }
-    }
-
-    bool newlyAllocatedSlot = false;
-    if (idx < 0) {
-        if (freeIdx < 0) return Il2CppRigStatus::CapacityReached;
-
-        Il2CppGcHandle gcHandle = 0u;
-        if (api_->CreateGcHandle(transformObject, Il2CppGcHandleKind::Strong, &gcHandle) != Il2CppRuntimeStatus::Ok ||
-            gcHandle == 0u) {
-            return Il2CppRigStatus::AllocationFailed;
-        }
-
-        idx = freeIdx;
-        TrackedMountEntry& slot = tracked_[static_cast<size_t>(idx)];
-        slot.occupied = true;
-        slot.managedObject = transformObject;
-        slot.nativePtr = nativePtr;
-        slot.gcHandle = gcHandle;
-        slot.savedSpace = space;
-        slot.savedPose = priorPose;
-        if (static_cast<size_t>(idx) + 1u > trackedHighWater_) {
-            trackedHighWater_ = static_cast<size_t>(idx) + 1u;
-        }
-        ++diagnostics_.trackedMountCount;
-        newlyAllocatedSlot = true;
-    }
-
-    auto rollbackNewSlot = [&]() noexcept {
-        if (newlyAllocatedSlot) {
-            FreeEntryGcHandle(tracked_[static_cast<size_t>(idx)]);
-            tracked_[static_cast<size_t>(idx)] = {};
-            if (diagnostics_.trackedMountCount > 0u) --diagnostics_.trackedMountCount;
-        }
-    };
-
-    // Revalidate liveness and identity before set_position.
-    void* posNativePtr = nullptr;
-    const Il2CppRigStatus posValSt = ValidateLiveNativePtr(transformObject, nativePtr, &posNativePtr);
-    if (posValSt != Il2CppRigStatus::Ok) {
-        rollbackNewSlot();
-        return posValSt;
-    }
-    if (!SehInvoke(setPos, CallTarget(transformObject, posNativePtr), &pose.position)) {
-        ++diagnostics_.readFaults;
-        rollbackNewSlot();
-        return Il2CppRigStatus::ReadFault;
-    }
-
-    // Revalidate liveness and identity before set_rotation; if destroyed/rebound or faulted, roll back position only if original is still alive.
-    void* rotNativePtr = nullptr;
-    const Il2CppRigStatus rotValSt = ValidateLiveNativePtr(transformObject, nativePtr, &rotNativePtr);
-    if (rotValSt != Il2CppRigStatus::Ok) {
-        if (rotValSt == Il2CppRigStatus::DestroyedObject) {
-            FreeEntryGcHandle(tracked_[static_cast<size_t>(idx)]);
-            tracked_[static_cast<size_t>(idx)] = {};
-            if (diagnostics_.trackedMountCount > 0u) --diagnostics_.trackedMountCount;
-            ++diagnostics_.destroyedSkips;
-        }
-        return rotValSt;
-    }
-    if (!SehInvoke(setRot, CallTarget(transformObject, rotNativePtr), &pose.rotation)) {
-        ++diagnostics_.readFaults;
-        void* rbPtr = nullptr;
-        const Il2CppRigStatus rbValSt = ValidateLiveNativePtr(transformObject, nativePtr, &rbPtr);
-        const bool rolledBackOrDestroyed =
-            (rbValSt == Il2CppRigStatus::DestroyedObject) ||
-            (rbValSt == Il2CppRigStatus::Ok &&
-             SehInvoke(setPos, CallTarget(transformObject, rbPtr), &priorPose.position));
-        if (rolledBackOrDestroyed) {
-            rollbackNewSlot();
-        }
-        return Il2CppRigStatus::ReadFault;
-    }
-
-    ++diagnostics_.totalPoseWrites;
-    return Il2CppRigStatus::Ok;
+    bool unchanged = false;
+    status = calls.Write(resolve, pose, diagnostics_.readFaults, &previous, &unchanged);
+    if (status == Il2CppRigStatus::Ok) ++diagnostics_.totalPoseWrites;
+    else if (status == Il2CppRigStatus::DestroyedObject) tracked_.Skip(*change.entry);
+    else if (unchanged) tracked_.DiscardNew(change);
+    return status;
 }
 
 Il2CppRigStatus Il2CppCameraRigBridge::WriteWorldPose(
@@ -562,105 +256,14 @@ Il2CppRigStatus Il2CppCameraRigBridge::WriteLocalPose(
 }
 
 Il2CppRigStatus Il2CppCameraRigBridge::RestoreEntry(
-    TrackedMountEntry& entry,
-    bool& outSkippedDestroyed) noexcept {
-    outSkippedDestroyed = false;
-
-    Il2CppObject* managedObj = entry.managedObject;
-    if (entry.gcHandle != 0u && api_) {
-        Il2CppObject* targetObj = nullptr;
-        if (api_->GetGcHandleTarget(entry.gcHandle, &targetObj) == Il2CppRuntimeStatus::Ok && targetObj) {
-            managedObj = targetObj;
-        }
-    }
-
-    void* nativePtr = nullptr;
-    const Il2CppRigStatus valSt = ValidateTransform(managedObj, &nativePtr);
-    if (valSt == Il2CppRigStatus::DestroyedObject ||
-        (valSt == Il2CppRigStatus::Ok && nativePtr != entry.nativePtr)) {
-        outSkippedDestroyed = true;
-        ++diagnostics_.destroyedSkips;
-        FreeEntryGcHandle(entry);
-        entry = {};
-        if (diagnostics_.trackedMountCount > 0u) --diagnostics_.trackedMountCount;
-        return Il2CppRigStatus::Ok;
-    }
-    if (valSt != Il2CppRigStatus::Ok) {
-        return valSt;
-    }
-
-    const bool isWorld = (entry.savedSpace == Il2CppRigPoseSpace::World);
-    SetVec3Fn setPos = isWorld ? setPosition_ : setLocalPosition_;
-    SetQuatFn setRot = isWorld ? setRotation_ : setLocalRotation_;
-    GetVec3Fn getPos = isWorld ? getPosition_ : getLocalPosition_;
-    GetQuatFn getRot = isWorld ? getRotation_ : getLocalRotation_;
-    if (!setPos || !setRot || !getPos || !getRot) {
-        return Il2CppRigStatus::MissingExport;
-    }
-
-    // Write saved position (validated immediately above).
-    if (!SehInvoke(setPos, CallTarget(managedObj, nativePtr), &entry.savedPose.position)) {
-        ++diagnostics_.readFaults;
-        return Il2CppRigStatus::ReadFault;
-    }
-
-    // Revalidate BEFORE writing saved rotation (guards against mid-setter destruction or replacement).
-    void* rotNativePtr = nullptr;
-    const Il2CppRigStatus rotValSt = ValidateTransform(managedObj, &rotNativePtr);
-    if (rotValSt == Il2CppRigStatus::DestroyedObject ||
-        (rotValSt == Il2CppRigStatus::Ok && rotNativePtr != entry.nativePtr)) {
-        outSkippedDestroyed = true;
-        ++diagnostics_.destroyedSkips;
-        FreeEntryGcHandle(entry);
-        entry = {};
-        if (diagnostics_.trackedMountCount > 0u) --diagnostics_.trackedMountCount;
-        return Il2CppRigStatus::Ok;
-    }
-    if (rotValSt != Il2CppRigStatus::Ok) {
-        return rotValSt;
-    }
-    if (!SehInvoke(setRot, CallTarget(managedObj, rotNativePtr), &entry.savedPose.rotation)) {
-        ++diagnostics_.readFaults;
-        return Il2CppRigStatus::ReadFault;
-    }
-
-    // Read back and verify restored pose before releasing entry / GC handle.
-    void* verifyPtr = nullptr;
-    const Il2CppRigStatus verifyValSt = ValidateTransform(managedObj, &verifyPtr);
-    if (verifyValSt == Il2CppRigStatus::DestroyedObject ||
-        (verifyValSt == Il2CppRigStatus::Ok && verifyPtr != entry.nativePtr)) {
-        outSkippedDestroyed = true;
-        ++diagnostics_.destroyedSkips;
-        FreeEntryGcHandle(entry);
-        entry = {};
-        if (diagnostics_.trackedMountCount > 0u) --diagnostics_.trackedMountCount;
-        return Il2CppRigStatus::Ok;
-    }
-    if (verifyValSt != Il2CppRigStatus::Ok) {
-        return verifyValSt;
-    }
-
-    Il2CppRigVec3 readBackPos{};
-    Il2CppRigQuat readBackRot{};
-    if (!SehReadInjected(&readBackPos, getPos, CallTarget(managedObj, verifyPtr)) ||
-        !SehReadInjected(&readBackRot, getRot, CallTarget(managedObj, verifyPtr))) {
-        ++diagnostics_.readFaults;
-        return Il2CppRigStatus::ReadFault;
-    }
-
-    if (!IsFiniteVec3(readBackPos) || !IsValidUnitQuat(readBackRot) ||
-        !Vec3Close(readBackPos, entry.savedPose.position) ||
-        !QuatClose(readBackRot, entry.savedPose.rotation)) {
-        ++diagnostics_.verificationFailures;
-        // Retain entry and GC handle so caller can retry restoration cleanly.
-        return Il2CppRigStatus::WriteVerificationFailed;
-    }
-
-    FreeEntryGcHandle(entry);
-    entry = {};
-    if (diagnostics_.trackedMountCount > 0u) --diagnostics_.trackedMountCount;
-    ++diagnostics_.totalRestorations;
-    return Il2CppRigStatus::Ok;
+    Il2CppObject* object, const Changes::Entry& entry) noexcept {
+    const auto& calls = Calls(entry.original.space);
+    if (!calls.CanRead() || !calls.CanWrite()) return Il2CppRigStatus::MissingExport;
+    void* native = nullptr;
+    return calls.Restore([&](void*& target) {
+        const auto status = ResolveTarget(object, native, target);
+        return status == Il2CppRigStatus::Ok && native != entry.native ? Il2CppRigStatus::DestroyedObject : status;
+    }, entry.original.pose, diagnostics_);
 }
 
 Il2CppRigStatus Il2CppCameraRigBridge::RestoreMount(Il2CppObject* transformObject) noexcept {
@@ -674,11 +277,8 @@ Il2CppRigStatus Il2CppCameraRigBridge::RestoreMount(Il2CppObject* transformObjec
         ++diagnostics_.readFaults;
         return Il2CppRigStatus::ReadFault;
     }
-    const int32_t idx = FindTrackedIndex(transformObject, nativePtr, nullptr);
-    if (idx < 0) return Il2CppRigStatus::NotTracked;
-
-    bool skipped = false;
-    return RestoreEntry(tracked_[static_cast<size_t>(idx)], skipped);
+    return tracked_.RestoreOne(transformObject, nativePtr,
+        [this](Il2CppObject* target, const Changes::Entry& entry) { return RestoreEntry(target, entry); });
 }
 
 Il2CppRigStatus Il2CppCameraRigBridge::RestoreAll(Il2CppRigRestoreSummary* outSummary) noexcept {
@@ -686,28 +286,8 @@ Il2CppRigStatus Il2CppCameraRigBridge::RestoreAll(Il2CppRigRestoreSummary* outSu
     if (!initialized_) return Il2CppRigStatus::NotInitialized;
     if (!IsOwnerThread()) return Il2CppRigStatus::WrongThread;
 
-    Il2CppRigRestoreSummary summary{};
-    Il2CppRigStatus firstError = Il2CppRigStatus::Ok;
-
-    for (size_t i = 0u; i < trackedHighWater_; ++i) {
-        if (!tracked_[i].occupied) continue;
-        ++summary.attemptedCount;
-        bool skippedDestroyed = false;
-        const Il2CppRigStatus st = RestoreEntry(tracked_[i], skippedDestroyed);
-        if (st == Il2CppRigStatus::Ok) {
-            if (skippedDestroyed) {
-                ++summary.skippedDestroyedCount;
-            } else {
-                ++summary.restoredCount;
-            }
-        } else {
-            ++summary.faultCount;
-            if (firstError == Il2CppRigStatus::Ok) firstError = st;
-        }
-    }
-
-    if (outSummary) *outSummary = summary;
-    return firstError;
+    return tracked_.RestoreAll(outSummary,
+        [this](Il2CppObject* target, const Changes::Entry& entry) { return RestoreEntry(target, entry); });
 }
 
 } // namespace ugevr::il2cpp

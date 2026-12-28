@@ -4,66 +4,6 @@ using Ugevr;
 
 static class SrpVrsPolicyWiringChecks
 {
-    sealed class FakeWiringVrsTransport : ID3D12FoveatedVrsAbiTransport
-    {
-        public uint ActivePreset;
-        public uint LastPreparedPreset;
-        public int InitializeCalls;
-        public int PrepareCalls;
-        public int BindCalls;
-        public bool Initialized;
-
-        public uint GetAbiVersion() => D3D12FoveatedVrsBridge.AbiVersion;
-
-        public int Initialize(IntPtr d3d12Device, ref D3D12VrsInitConfig config)
-        {
-            ++InitializeCalls;
-            ActivePreset = config.Preset;
-            Initialized = true;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int PrepareEye(IntPtr d3d12CmdList, ref D3D12VrsPrepareEyeInput input)
-        {
-            if (!Initialized) return D3D12FoveatedVrsBridge.StatusNotActive;
-            ++PrepareCalls;
-            LastPreparedPreset = ActivePreset;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int BindEye(IntPtr d3d12CmdList5, uint eyeIndex, uint passKind, ulong drawCompletionFenceValue)
-        {
-            if (!Initialized) return D3D12FoveatedVrsBridge.StatusNotActive;
-            ++BindCalls;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int NotifyCompletedFence(ulong completedFenceValue, out ulong remainingInFlight)
-        {
-            remainingInFlight = 0UL;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int DiscardPendingEyeUpload(uint eyeIndex) => D3D12FoveatedVrsBridge.StatusOk;
-        public int InvalidateEye(uint eyeIndex) => Initialized ? D3D12FoveatedVrsBridge.StatusOk : D3D12FoveatedVrsBridge.StatusNotActive;
-
-        public int Shutdown(ulong completedFenceValue)
-        {
-            Initialized = false;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int ReadDiagnostics(ref D3D12VrsDiagnostics outDiagnostics)
-        {
-            outDiagnostics.Preset = ActivePreset;
-            outDiagnostics.Active = Initialized ? 1u : 0u;
-            outDiagnostics.Tier2Supported = 1u;
-            outDiagnostics.TileSize = 16u;
-            outDiagnostics.InFlightResources = 0UL;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-    }
-
     static SrpCoordinatorRuntimeHost CreateSrpHost(bool enableFoveation, bool enableQuality = true)
     {
         var cfg = new SrpCoordinatorConfig(
@@ -100,8 +40,34 @@ static class SrpVrsPolicyWiringChecks
             foveationPolicyAdapter: foveation);
     }
 
+    static void CheckIndependentWindows(Action<bool, string> check)
+    {
+        using var host = SrpCoordinatorRuntimeHost.CreateForTargets(
+            new SrpCoordinatorConfig(true, false, false, false,
+                enableQualityPresetController: true, enableFoveationPolicyAdapter: true),
+            new SrpBindingTargets(),
+            qualityPresetController: new SrpStereoQualityPresetController(new SrpStereoQualityPresetConfig(
+                true, targetRefreshHz: 100, emaAlpha: 1, stepDownHysteresisFrames: 3, stepUpHysteresisFrames: 2)),
+            foveationPolicyAdapter: new SrpStereoFoveationPolicyAdapter(new SrpStereoFoveationPolicyConfig(
+                true, escalateHysteresisFrames: 2, relaxHysteresisFrames: 3)));
+
+        void Sample(float ms, float scale, SrpFoveationTier tier) =>
+            check(host.TryRecordStereoFrameTimeMs(ms, out var quality) && quality.RenderScale == scale &&
+                host.LastFoveationTier == tier, "Quality and foveation require independent uninterrupted windows");
+
+        Sample(12, 1, SrpFoveationTier.Subtle);
+        Sample(8, 1, SrpFoveationTier.Subtle); // Deadband breaks both streaks.
+        Sample(12, 1, SrpFoveationTier.Subtle);
+        Sample(12, 1, SrpFoveationTier.Balanced);
+        Sample(12, .95f, SrpFoveationTier.Balanced);
+        Sample(4, .95f, SrpFoveationTier.Balanced);
+        Sample(4, 1, SrpFoveationTier.Balanced);
+        Sample(4, 1, SrpFoveationTier.Subtle);
+    }
+
     public static void Run(Action<bool, string> check)
     {
+        CheckIndependentWindows(check);
         // 1. Opt-in env parsing defaults to OFF
         check(!SrpVrsPolicyWiring.IsEnvOptInEnabled(_ => null),
             "UGEVR_SRP_DYNAMIC_VRS defaults to false when unset");
@@ -127,16 +93,14 @@ static class SrpVrsPolicyWiringChecks
         // 2. Disabled TryCreate allocates 0 B and logs nothing across 1,000 calls
         int disabledLogCount = 0;
         Action<string> countLogs = _ => ++disabledLogCount;
-        long beforeDisabled = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1000; ++i)
+        NoAllocations.OnCurrentThread(check, 1000, i =>
         {
             var w = SrpVrsPolicyWiring.TryCreate(false, null, null, "openvr", countLogs, countLogs);
             if (w != null)
                 throw new InvalidOperationException("Disabled SrpVrsPolicyWiring.TryCreate must return null");
-        }
-        long afterDisabled = GC.GetAllocatedBytesForCurrentThread();
-        check(afterDisabled == beforeDisabled && disabledLogCount == 0,
-            "Disabled SrpVrsPolicyWiring.TryCreate allocates 0 B and logs nothing across 1,000 calls, got " + (afterDisabled - beforeDisabled));
+        });
+        check(disabledLogCount == 0,
+            "Disabled wiring logs nothing");
 
         // 3. Fail-closed refusal diagnostics when SRP host, foveation policy, or VRS host is absent/inactive
         var warnings = new List<string>();
@@ -177,10 +141,31 @@ static class SrpVrsPolicyWiringChecks
                 "Missing D3D12 VRS host fails closed with vrs_host_inactive");
         }
 
+        void CheckSteadyRoute(SrpVrsPolicyWiring wiring, VrsTransport transport, string route)
+        {
+            check(wiring != null && wiring.Active && wiring.Route == route && infos.Count == 1 &&
+                  infos[0].Contains("SRP_DYNAMIC_VRS_ENABLED route=" + route) &&
+                  infos[0].Contains("applyMode=PresetOnly") && warnings.Count == 0,
+                route + " creates preset-only wiring");
+            check(wiring.Tick() && wiring.Bridge.HasAppliedTier &&
+                  wiring.Bridge.AppliedTier == SrpFoveationTier.Subtle && transport.ActivePreset == 1u,
+                route + " applies Subtle on the first tick");
+            int calls = transport.InitCalls;
+            NoAllocations.OnCurrentThread(check, 1000, i =>
+            {
+                if (!wiring.Tick()) throw new InvalidOperationException(route + " tick failed at " + i);
+            });
+            var diag = wiring.ReadDiagnostics();
+            check(transport.InitCalls == calls && diag.TotalTicks == 1001 &&
+                  diag.ForwardedTicks == 1001 && diag.FailedTicks == 0 &&
+                  diag.Bridge.AppliedTransitions == 1 && diag.Bridge.SkippedUnchanged == 1000,
+                route + " must skip 1,000 unchanged presets");
+        }
+
         // 4. OpenVR route: 1,000 steady-state 0 B ticks + preset transition propagation + Disabled suspension
         using (var srpHost = CreateSrpHost(enableFoveation: true, enableQuality: true))
         {
-            var openVrTransport = new FakeWiringVrsTransport();
+            var openVrTransport = new VrsTransport();
             var openVrVrs = D3D12FoveatedVrsRuntimeHost.TryStartForOpenVrRoute(
                 true,
                 true,
@@ -196,39 +181,7 @@ static class SrpVrsPolicyWiringChecks
             warnings.Clear();
             using (var wiring = SrpVrsPolicyWiring.TryCreate(true, srpHost, openVrVrs, "openvr", infos.Add, warnings.Add))
             {
-                check(wiring != null &&
-                      wiring.Active &&
-                      wiring.Route == "openvr" &&
-                      infos.Count == 1 &&
-                      infos[0].Contains("SRP_DYNAMIC_VRS_ENABLED route=openvr") &&
-                      infos[0].Contains("applyMode=PresetOnly") &&
-                      warnings.Count == 0,
-                    "OpenVR SrpVrsPolicyWiring created cleanly with PresetOnly diagnostic");
-
-                // Initial Balanced aggressiveness starts at Subtle (Preset=1): first tick latches tier
-                check(wiring.Tick() &&
-                      wiring.Bridge.HasAppliedTier &&
-                      wiring.Bridge.AppliedTier == SrpFoveationTier.Subtle &&
-                      openVrTransport.ActivePreset == 1u,
-                    "First OpenVR tick applies initial Subtle tier");
-
-                int initCallsBeforeSteady = openVrTransport.InitializeCalls;
-                long beforeSteady = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < 1000; ++i)
-                {
-                    if (!wiring.Tick())
-                        throw new InvalidOperationException("Steady-state OpenVR wiring tick failed at " + i);
-                }
-                long afterSteady = GC.GetAllocatedBytesForCurrentThread();
-                var steadyDiag = wiring.ReadDiagnostics();
-                check(afterSteady == beforeSteady &&
-                      openVrTransport.InitializeCalls == initCallsBeforeSteady &&
-                      steadyDiag.TotalTicks == 1001 &&
-                      steadyDiag.ForwardedTicks == 1001 &&
-                      steadyDiag.FailedTicks == 0 &&
-                      steadyDiag.Bridge.AppliedTransitions == 1 &&
-                      steadyDiag.Bridge.SkippedUnchanged == 1000,
-                    "OpenVR wiring allocates 0 B and makes 0 redundant VRS calls across 1,000 steady-state ticks, got " + (afterSteady - beforeSteady));
+                CheckSteadyRoute(wiring, openVrTransport, "openvr");
 
                 // Drive OverBudget frame times into SrpCoordinatorRuntimeHost -> escalates Subtle -> Balanced -> Aggressive
                 SrpStereoQualityRecommendation rec;
@@ -280,7 +233,7 @@ static class SrpVrsPolicyWiringChecks
         // 5. OpenXR route: 1,000 steady-state 0 B ticks + Reset() retry + teardown on VRS/SRP shutdown
         using (var srpHost = CreateSrpHost(enableFoveation: true, enableQuality: true))
         {
-            var openXrTransport = new FakeWiringVrsTransport();
+            var openXrTransport = new VrsTransport();
             var prereqs = new D3D12FoveatedVrsPrerequisites
             {
                 D3D12Device = new IntPtr(0x2345),
@@ -292,19 +245,7 @@ static class SrpVrsPolicyWiringChecks
             infos.Clear();
             warnings.Clear();
             var xrWiring = SrpVrsPolicyWiring.TryCreate(true, srpHost, openXrVrs, "openxr", infos.Add, warnings.Add);
-            check(xrWiring != null && xrWiring.Active && xrWiring.Route == "openxr",
-                "OpenXR SrpVrsPolicyWiring created cleanly");
-
-            check(xrWiring.Tick(), "First OpenXR tick succeeds");
-            long beforeXr = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 1000; ++i)
-            {
-                if (!xrWiring.Tick())
-                    throw new InvalidOperationException("Steady-state OpenXR wiring tick failed at " + i);
-            }
-            long afterXr = GC.GetAllocatedBytesForCurrentThread();
-            check(afterXr == beforeXr && xrWiring.ReadDiagnostics().Bridge.SkippedUnchanged == 1000,
-                "OpenXR wiring allocates 0 B across 1,000 steady-state ticks, got " + (afterXr - beforeXr));
+            CheckSteadyRoute(xrWiring, openXrTransport, "openxr");
 
             // Reset clears counters & re-applies cleanly on next tick
             xrWiring.Reset();
@@ -317,41 +258,25 @@ static class SrpVrsPolicyWiringChecks
 
             // Shutdown VRS host -> Tick() fails closed with one-shot warning and 0 B on subsequent ticks
             check(openXrVrs.TryShutdown("openxr_stop"), "OpenXR VRS host shut down");
-            warnings.Clear();
-            check(!xrWiring.Tick() &&
-                  !xrWiring.Active &&
-                  warnings.Count == 1 &&
-                  warnings[0].Contains("SRP_DYNAMIC_VRS_SUSPENDED route=openxr reason=vrs_host_inactive"),
-                "VRS host shutdown suspends wiring with one-shot warning");
-
-            long beforeSuspended = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 100; ++i)
-            {
-                if (xrWiring.Tick())
-                    throw new InvalidOperationException("Suspended OpenXR wiring must return false");
-            }
-            long afterSuspended = GC.GetAllocatedBytesForCurrentThread();
-            check(afterSuspended == beforeSuspended && warnings.Count == 1,
-                "Repeated suspended ticks after VRS shutdown allocate 0 B and do not spam warnings, got " + (afterSuspended - beforeSuspended));
-
-            // Dispose SRP host -> Tick() fails closed with one-shot srp_host_inactive warning and 0 B thereafter
+            CheckSuspended("vrs_host_inactive");
             srpHost.Dispose();
-            warnings.Clear();
-            check(!xrWiring.Tick() &&
-                  warnings.Count == 1 &&
-                  warnings[0].Contains("SRP_DYNAMIC_VRS_SUSPENDED route=openxr reason=srp_host_inactive") &&
-                  xrWiring.ReadDiagnostics().SrpUnavailableTicks == 1,
-                "SRP host disposal suspends wiring with one-shot srp_host_inactive warning");
+            CheckSuspended("srp_host_inactive");
 
-            long beforeSrpDead = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 100; ++i)
+            void CheckSuspended(string reason)
             {
-                if (xrWiring.Tick())
-                    throw new InvalidOperationException("Wiring with disposed SRP host must return false");
+                warnings.Clear();
+                check(!xrWiring.Tick() && !xrWiring.Active && warnings.Count == 1 &&
+                      warnings[0].Contains("SRP_DYNAMIC_VRS_SUSPENDED route=openxr reason=" + reason),
+                    "Wiring suspends with one warning for " + reason);
+                if (reason == "srp_host_inactive")
+                    check(xrWiring.ReadDiagnostics().SrpUnavailableTicks == 1, "First missing SRP tick counted");
+                NoAllocations.OnCurrentThread(check, 100, i =>
+                {
+                    if (xrWiring.Tick()) throw new InvalidOperationException("Suspended tick succeeded");
+                });
+                check(warnings.Count == 1,
+                    "Suspended ticks do not repeat warnings for " + reason);
             }
-            long afterSrpDead = GC.GetAllocatedBytesForCurrentThread();
-            check(afterSrpDead == beforeSrpDead && warnings.Count == 1,
-                "Repeated ticks after SRP disposal allocate 0 B and do not spam warnings, got " + (afterSrpDead - beforeSrpDead));
 
             // Dispose wiring: idempotent, emits one-shot diagnostic summary, preserves final counters, 0 B post-dispose ticks
             infos.Clear();
@@ -368,22 +293,18 @@ static class SrpVrsPolicyWiringChecks
                   disposedDiag.SrpUnavailableTicks == 101,
                 "Dispose() is idempotent, emits one-shot summary, clears references, and preserves final counters");
 
-            long beforePostDispose = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 100; ++i)
+            NoAllocations.OnCurrentThread(check, 100, i =>
             {
                 if (xrWiring.Tick())
                     throw new InvalidOperationException("Disposed wiring must return false");
                 xrWiring.Reset();
-            }
-            long afterPostDispose = GC.GetAllocatedBytesForCurrentThread();
-            check(afterPostDispose == beforePostDispose,
-                "Post-dispose Tick()/Reset() allocates 0 B, got " + (afterPostDispose - beforePostDispose));
+            });
         }
 
         // 6. Throwing log callbacks are safely isolated
         using (var srpHost = CreateSrpHost(enableFoveation: true, enableQuality: true))
         {
-            var t = new FakeWiringVrsTransport();
+            var t = new VrsTransport();
             var vrs = D3D12FoveatedVrsRuntimeHost.TryStart(
                 true,
                 new D3D12FoveatedVrsPrerequisites { D3D12Device = new IntPtr(0x3456), Preset = 1u },
@@ -407,7 +328,7 @@ static class SrpVrsPolicyWiringChecks
         //    - 1,000 steady-state BeginStereoFrameWork/CompleteStereoFrameWork/Tick cycles allocate 0 B.
         using (var srpHost = CreateSrpHost(enableFoveation: true, enableQuality: true))
         {
-            var timingTransport = new FakeWiringVrsTransport();
+            var timingTransport = new VrsTransport();
             var timingVrs = D3D12FoveatedVrsRuntimeHost.TryStart(
                 true,
                 new D3D12FoveatedVrsPrerequisites { D3D12Device = new IntPtr(0x4567), Preset = 1u },
@@ -471,21 +392,18 @@ static class SrpVrsPolicyWiringChecks
                     "Paced 90 Hz stream with 3.5 ms active work stays Optimal with zero false escalations");
 
                 // 1,000 steady-state paced 90 Hz Begin/Complete/Tick cycles allocate 0 B
-                long beforeSteadyTiming = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < 1000; ++i)
+                NoAllocations.OnCurrentThread(check, 1000, i =>
                 {
                     timingWiring.BeginStereoFrameWork();
                     fakeClockTicks += 3500L;
                     if (!timingWiring.CompleteStereoFrameWork() || !timingWiring.Tick())
                         throw new InvalidOperationException("Steady-state paced timing loop failed at " + i);
                     fakeClockTicks += 7611L;
-                }
-                long afterSteadyTiming = GC.GetAllocatedBytesForCurrentThread();
-                check(afterSteadyTiming == beforeSteadyTiming &&
-                      timingWiring.ReadDiagnostics().RecordedFrameSamples == 1060 &&
+                });
+                check(timingWiring.ReadDiagnostics().RecordedFrameSamples == 1060 &&
                       srpHost.LastHeadroomState == SrpStereoHeadroomState.Optimal &&
                       srpHost.FoveationPolicyAdapter.ReadDiagnostics().Escalations == 0,
-                    "1,000 steady-state paced 90 Hz Begin/Complete/Tick cycles allocate 0 B and never falsely escalate, got " + (afterSteadyTiming - beforeSteadyTiming));
+                    "Paced stereo work never escalates quality pressure");
 
                 // Inject slow active render work (18.0 ms active work -> OverBudget):
                 // under Balanced aggressiveness, policy escalates Disabled (0) -> Subtle (1) -> Balanced (2) and VRS observes Preset=2

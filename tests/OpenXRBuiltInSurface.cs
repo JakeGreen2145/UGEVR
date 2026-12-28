@@ -7,6 +7,7 @@ using Scheduler = Ugevr.OpenXRD3D11Scheduler;
 
 namespace Ugevr
 {
+    internal enum RenderPipelineKind { BuiltIn, Universal, HighDefinition }
     internal interface ISrpRenderScaleSink
     {
         bool IsAvailable { get; }
@@ -19,11 +20,9 @@ namespace Ugevr
         internal bool Enabled;
         internal static bool IsFinite(float value) { return !float.IsNaN(value) && !float.IsInfinity(value); }
     }
-
     internal sealed class HiddenAreaMeshPass : IDisposable
     {
-        internal enum Pipeline { BuiltIn, Universal, HighDefinition }
-        internal HiddenAreaMeshPass(bool xr, bool enabled, Action<string> log = null, Pipeline pipeline = Pipeline.BuiltIn) {}
+        internal HiddenAreaMeshPass(bool xr, bool enabled, Action<string> log = null, RenderPipelineKind pipeline = RenderPipelineKind.BuiltIn) {}
         internal struct Scope : IDisposable { public void Dispose() {} }
         internal Scope Begin(Camera camera, RenderTexture target, int index) { return new Scope(); }
         public void Dispose() {}
@@ -88,9 +87,9 @@ namespace UnityEngine
     static class GL
     {
         public static bool sRGBWrite;
-#if UGEVR_V5_MONO
         public static bool invertCulling;
-#endif
+        public static void PushMatrix() {}
+        public static void PopMatrix() {}
     }
     enum ColorSpace { Gamma, Linear, Uninitialized }
     public struct Color { public float r,g,b,a; public static Color clear { get { return default(Color); } } }
@@ -274,13 +273,9 @@ namespace UnityEngine
 #endif
             during(this);
             if (onPreRender != null) onPreRender(this);
-#if UGEVR_OPENXR_DEPTH
             if (afterPreRender != null) afterPreRender(this);
-#endif
         }
-#if UGEVR_OPENXR_DEPTH
-        public static CameraCallback afterPreRender;
-#endif
+        public static CameraCallback afterPreRender = null;
     }
 }
 

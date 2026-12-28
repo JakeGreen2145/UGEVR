@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Threading;
 
 namespace Ugevr.Il2Cpp
 {
@@ -75,22 +74,18 @@ namespace Ugevr.Il2Cpp
 
         public static Il2CppVrBootstrapOptions FromEnvironment(string pluginDirectory)
         {
-            Il2CppVrBootstrapOptions opts = default;
-            opts.PluginDirectory = pluginDirectory;
-            if (!IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvEnableStereo))
-            {
-                return opts;
-            }
+            var opts = new Il2CppVrBootstrapOptions { PluginDirectory = pluginDirectory };
+            if (!IsEnvFlagEnabled(Il2CppModules.EnvEnableStereo)) return opts;
             opts.EnableStereo = true;
-            opts.EnableCanvasInput = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvEnableCanvasInput);
-            opts.EnableCameraRig = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvEnableCameraRig);
-            opts.EnableSceneDiscovery = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvEnableSceneDiscovery);
-            opts.EnableDepthTexture = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvEnableDepthTexture);
-            opts.EnableAudioListener = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvEnableAudioListener);
-            opts.EnableTimePhysics = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvEnableTimePhysics);
-            opts.RefuseIfShippedOpenXrLoaded = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvRefuseShippedOpenXr);
-            opts.AutoDetachOpenVr = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvDetachOpenVr);
-            opts.HookProcessExit = opts.AutoDetachOpenVr || IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvHookProcessExit);
+            opts.EnableCanvasInput = IsEnvFlagEnabled(Il2CppModules.EnvEnableCanvasInput);
+            opts.EnableCameraRig = IsEnvFlagEnabled(Il2CppModules.EnvEnableCameraRig);
+            opts.EnableSceneDiscovery = IsEnvFlagEnabled(Il2CppModules.EnvEnableSceneDiscovery);
+            opts.EnableDepthTexture = IsEnvFlagEnabled(Il2CppModules.EnvEnableDepthTexture);
+            opts.EnableAudioListener = IsEnvFlagEnabled(Il2CppModules.EnvEnableAudioListener);
+            opts.EnableTimePhysics = IsEnvFlagEnabled(Il2CppModules.EnvEnableTimePhysics);
+            opts.RefuseIfShippedOpenXrLoaded = IsEnvFlagEnabled(Il2CppModules.EnvRefuseShippedOpenXr);
+            opts.AutoDetachOpenVr = IsEnvFlagEnabled(Il2CppModules.EnvDetachOpenVr);
+            opts.HookProcessExit = opts.AutoDetachOpenVr || IsEnvFlagEnabled(Il2CppModules.EnvHookProcessExit);
             return opts;
         }
     }
@@ -148,54 +143,41 @@ namespace Ugevr.Il2Cpp
         public bool HasSessionDiagnostics;
     }
 
-    // Opt-in, zero-allocation fail-closed bootstrap host for real IL2CPP game hosts standing up
-    // the full 7-DLL Pillar #1 -> Pillar #3 VR stack:
-    //   - UGEVR_IL2CPP_STEREO=1 (required; default OFF -> returns Disabled with 0 B alloc)
-    //   - UGEVR_IL2CPP_CANVAS_INPUT=1 (optional)
-    //   - UGEVR_IL2CPP_CAMERA_RIG=1 (optional)
-    //   - UGEVR_IL2CPP_SCENE_DISCOVERY=1 (optional)
-    //   - UGEVR_IL2CPP_DEPTH_TEXTURE=1 (optional)
-    //   - UGEVR_IL2CPP_AUDIO_LISTENER=1 (optional)
-    //   - UGEVR_IL2CPP_TIME_PHYSICS=1 (optional)
-    //
-    // Validates all enabled DLL paths before loading any native library, rolls back completely on
-    // load/init failure (zero leaked DLL handles), and preserves deferred Dispose() / retryable
-    // Shutdown() custody across all 7 subsystems until every GPU lease and GC handle retires cleanly.
+    // Validate the entire request before loading a library. Retain ownership
+    // during rollback until every GPU lease and GC handle has retired.
     public sealed class Il2CppVrRuntimeBootstrap : IDisposable
     {
-        public const string EnvEnableStereo = "UGEVR_IL2CPP_STEREO";
-        public const string EnvEnableCanvasInput = "UGEVR_IL2CPP_CANVAS_INPUT";
-        public const string EnvEnableCameraRig = "UGEVR_IL2CPP_CAMERA_RIG";
-        public const string EnvEnableSceneDiscovery = "UGEVR_IL2CPP_SCENE_DISCOVERY";
-        public const string EnvEnableDepthTexture = "UGEVR_IL2CPP_DEPTH_TEXTURE";
-        public const string EnvEnableAudioListener = "UGEVR_IL2CPP_AUDIO_LISTENER";
-        public const string EnvEnableTimePhysics = "UGEVR_IL2CPP_TIME_PHYSICS";
-        public const string EnvRefuseShippedOpenXr = "UGEVR_IL2CPP_REFUSE_SHIPPED_OPENXR";
-        public const string EnvHookProcessExit = "UGEVR_IL2CPP_HOOK_PROCESS_EXIT";
-        public const string EnvDetachOpenVr = "UGEVR_IL2CPP_DETACH_OPENVR";
+        public const string EnvEnableStereo = Il2CppModules.EnvEnableStereo;
+        public const string EnvEnableCanvasInput = Il2CppModules.EnvEnableCanvasInput;
+        public const string EnvEnableCameraRig = Il2CppModules.EnvEnableCameraRig;
+        public const string EnvEnableSceneDiscovery = Il2CppModules.EnvEnableSceneDiscovery;
+        public const string EnvEnableDepthTexture = Il2CppModules.EnvEnableDepthTexture;
+        public const string EnvEnableAudioListener = Il2CppModules.EnvEnableAudioListener;
+        public const string EnvEnableTimePhysics = Il2CppModules.EnvEnableTimePhysics;
+        public const string EnvRefuseShippedOpenXr = Il2CppModules.EnvRefuseShippedOpenXr;
+        public const string EnvHookProcessExit = Il2CppModules.EnvHookProcessExit;
+        public const string EnvDetachOpenVr = Il2CppModules.EnvDetachOpenVr;
 
-        public static readonly string[] AllEnvironmentVariables =
+        public static readonly string[] AllEnvironmentVariables = EnvironmentKeys();
+
+        static string[] EnvironmentKeys()
         {
-            EnvEnableStereo,
-            EnvEnableCanvasInput,
-            EnvEnableCameraRig,
-            EnvEnableSceneDiscovery,
-            EnvEnableDepthTexture,
-            EnvEnableAudioListener,
-            EnvEnableTimePhysics,
-            EnvRefuseShippedOpenXr,
-            EnvHookProcessExit,
-            EnvDetachOpenVr,
-        };
+            var modules = Il2CppModules.Modules;
+            var flags = Il2CppModules.SessionFlags;
+            var keys = new string[modules.Length + flags.Length];
+            for (int i = 0; i < modules.Length; ++i) keys[i] = modules[i].Flag;
+            flags.CopyTo(keys, modules.Length);
+            return keys;
+        }
 
-        public const string StereoDllFileName = "UgevrIl2CppStereoRuntime.dll";
-        public const string CanvasInputDllFileName = "UgevrIl2CppCanvasInput.dll";
-        public const string CameraRigDllFileName = "UgevrIl2CppCameraRig.dll";
-        public const string SceneDiscoveryDllFileName = "UgevrIl2CppSceneDiscovery.dll";
-        public const string DepthTextureDllFileName = "UgevrIl2CppDepthTexture.dll";
-        public const string AudioListenerDllFileName = "UgevrIl2CppAudioListener.dll";
-        public const string TimePhysicsDllFileName = "UgevrIl2CppTimePhysics.dll";
-        public const string RenderBridgeDllFileName = "UnityVRRenderBridge.dll";
+        public const string StereoDllFileName = Il2CppModules.StereoDllFileName;
+        public const string CanvasInputDllFileName = Il2CppModules.CanvasInputDllFileName;
+        public const string CameraRigDllFileName = Il2CppModules.CameraRigDllFileName;
+        public const string SceneDiscoveryDllFileName = Il2CppModules.SceneDiscoveryDllFileName;
+        public const string DepthTextureDllFileName = Il2CppModules.DepthTextureDllFileName;
+        public const string AudioListenerDllFileName = Il2CppModules.AudioListenerDllFileName;
+        public const string TimePhysicsDllFileName = Il2CppModules.TimePhysicsDllFileName;
+        public const string RenderBridgeDllFileName = Il2CppModules.RenderBridgeDllFileName;
         public const string RenderBridgeDetachExportName = "UgevrDetachOpenVrRuntime";
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
@@ -208,11 +190,9 @@ namespace Ugevr.Il2Cpp
 
         readonly object bootstrapLock = new object();
         volatile Il2CppVrSessionOrchestrator activeOrchestrator;
-        volatile bool started;
         volatile bool disposePending;
         volatile bool disposed;
         bool inLifecycleCall;
-        int lifecycleCallThreadId;
         int ownerManagedThreadId;
         bool shippedOpenXrLoaded;
         bool openXrLoaderLoaded;
@@ -234,7 +214,7 @@ namespace Ugevr.Il2Cpp
         ulong runtimeDetachFailures;
 
         public Il2CppVrSessionOrchestrator Orchestrator { get { return activeOrchestrator; } }
-        public bool IsStarted { get { return started; } }
+        public bool IsStarted => activeOrchestrator != null;
         public bool IsDisposePending { get { return disposePending; } }
         public bool IsDisposed { get { return disposed; } }
 
@@ -272,7 +252,7 @@ namespace Ugevr.Il2Cpp
             IntPtr gameAssemblyModule,
             out Il2CppVrBootstrapPreflightResult result)
         {
-            return PreflightCore(in options, gameAssemblyModule, ModuleLoadedProbeForTest, out result);
+            return PreflightCore(in options, gameAssemblyModule, ModuleLoadedProbeForTest, out result, out _);
         }
 
         public static Il2CppVrBootstrapStatus PreflightStatic(
@@ -280,69 +260,43 @@ namespace Ugevr.Il2Cpp
             IntPtr gameAssemblyModule,
             out Il2CppVrBootstrapPreflightResult result)
         {
-            return PreflightCore(in options, gameAssemblyModule, null, out result);
+            return PreflightCore(in options, gameAssemblyModule, null, out result, out _);
         }
 
         static Il2CppVrBootstrapStatus PreflightCore(
             in Il2CppVrBootstrapOptions options,
             IntPtr gameAssemblyModule,
             Func<string, bool> moduleProbe,
-            out Il2CppVrBootstrapPreflightResult result)
-        {
-            result = default;
-            if (!options.EnableStereo)
-            {
-                result.Status = Il2CppVrBootstrapStatus.Disabled;
-                return Il2CppVrBootstrapStatus.Disabled;
-            }
-
-            Il2CppVrSubsystemMask requestedMask = options.GetEnabledMask();
-            result.RequestedSubsystems = requestedMask;
-            result.ShippedOpenXrLoaded = IsNativeModuleLoaded("UnityOpenXR.dll", moduleProbe);
-            result.OpenXrLoaderLoaded = IsNativeModuleLoaded("openxr_loader.dll", moduleProbe);
-
-            if (string.IsNullOrWhiteSpace(options.PluginDirectory) || !Directory.Exists(options.PluginDirectory))
-            {
-                result.Status = Il2CppVrBootstrapStatus.InvalidPluginDirectory;
-                result.MissingSubsystemDll = Il2CppVrSubsystemMask.Stereo;
-                return result.Status;
-            }
-
-            if (gameAssemblyModule == IntPtr.Zero)
-            {
-                result.Status = Il2CppVrBootstrapStatus.InvalidArgument;
-                return result.Status;
-            }
-
-            result.HasDomainGet = NativeLibrary.TryGetExport(gameAssemblyModule, "il2cpp_domain_get", out _);
-            result.HasRuntimeInvoke = NativeLibrary.TryGetExport(gameAssemblyModule, "il2cpp_runtime_invoke", out _);
-            result.HasResolveIcall = NativeLibrary.TryGetExport(gameAssemblyModule, "il2cpp_resolve_icall", out _);
-            result.HasObjectNew = NativeLibrary.TryGetExport(gameAssemblyModule, "il2cpp_object_new", out _);
-            result.HasGcHandleNew = NativeLibrary.TryGetExport(gameAssemblyModule, "il2cpp_gchandle_new", out _);
-            result.HasGcHandleFree = NativeLibrary.TryGetExport(gameAssemblyModule, "il2cpp_gchandle_free", out _);
-
-            if (!result.AllDirectIcallCoreExportsPresent)
-            {
-                result.Status = Il2CppVrBootstrapStatus.MissingGameAssemblyExports;
-                return result.Status;
-            }
-
-            if (options.RefuseIfShippedOpenXrLoaded && (result.ShippedOpenXrLoaded || result.OpenXrLoaderLoaded))
-            {
-                result.Status = Il2CppVrBootstrapStatus.ShippedXrConflict;
-                return result.Status;
-            }
-
-            result.MissingSubsystemDll = ResolveDlls(options.PluginDirectory, requestedMask, out _);
-            return result.Status = result.MissingSubsystemDll == Il2CppVrSubsystemMask.None
-                ? Il2CppVrBootstrapStatus.Ok : Il2CppVrBootstrapStatus.MissingNativeDll;
-        }
-
-        // Preflight and startup must report the same first missing plugin,
-        // before any DLL is loaded. Disabled subsystems have no path.
-        static Il2CppVrSubsystemMask ResolveDlls(string directory, Il2CppVrSubsystemMask requested,
+            out Il2CppVrBootstrapPreflightResult result,
             out (string Stereo, string Canvas, string Rig, string Scene, string Depth, string Audio, string Time) paths)
         {
+            paths = default;
+            result = default;
+            if (!options.EnableStereo) return result.Status = Il2CppVrBootstrapStatus.Disabled;
+
+            result.RequestedSubsystems = options.GetEnabledMask();
+            result.ShippedOpenXrLoaded = IsNativeModuleLoaded("UnityOpenXR.dll", moduleProbe);
+            result.OpenXrLoaderLoaded = IsNativeModuleLoaded("openxr_loader.dll", moduleProbe);
+            if (string.IsNullOrWhiteSpace(options.PluginDirectory) || !Directory.Exists(options.PluginDirectory))
+            {
+                result.MissingSubsystemDll = Il2CppVrSubsystemMask.Stereo;
+                return result.Status = Il2CppVrBootstrapStatus.InvalidPluginDirectory;
+            }
+            if (gameAssemblyModule == IntPtr.Zero) return result.Status = Il2CppVrBootstrapStatus.InvalidArgument;
+
+            result.HasDomainGet = NativeLibrary.TryGetExport(gameAssemblyModule, Il2CppModules.DomainGet, out _);
+            result.HasRuntimeInvoke = NativeLibrary.TryGetExport(gameAssemblyModule, Il2CppModules.RuntimeInvoke, out _);
+            result.HasResolveIcall = NativeLibrary.TryGetExport(gameAssemblyModule, Il2CppModules.ResolveIcall, out _);
+            result.HasObjectNew = NativeLibrary.TryGetExport(gameAssemblyModule, Il2CppModules.ObjectNew, out _);
+            result.HasGcHandleNew = NativeLibrary.TryGetExport(gameAssemblyModule, Il2CppModules.GcHandleNew, out _);
+            result.HasGcHandleFree = NativeLibrary.TryGetExport(gameAssemblyModule, Il2CppModules.GcHandleFree, out _);
+            if (!result.AllDirectIcallCoreExportsPresent)
+                return result.Status = Il2CppVrBootstrapStatus.MissingGameAssemblyExports;
+            if (options.RefuseIfShippedOpenXrLoaded && (result.ShippedOpenXrLoaded || result.OpenXrLoaderLoaded))
+                return result.Status = Il2CppVrBootstrapStatus.ShippedXrConflict;
+
+            var requested = result.RequestedSubsystems;
+            var directory = options.PluginDirectory;
             var missing = Il2CppVrSubsystemMask.None;
             string Resolve(Il2CppVrSubsystemMask subsystem, string file)
             {
@@ -359,7 +313,9 @@ namespace Ugevr.Il2Cpp
                 Resolve(Il2CppVrSubsystemMask.DepthTexture, DepthTextureDllFileName),
                 Resolve(Il2CppVrSubsystemMask.AudioListener, AudioListenerDllFileName),
                 Resolve(Il2CppVrSubsystemMask.TimePhysics, TimePhysicsDllFileName));
-            return missing;
+            result.MissingSubsystemDll = missing;
+            return result.Status = missing == Il2CppVrSubsystemMask.None
+                ? Il2CppVrBootstrapStatus.Ok : Il2CppVrBootstrapStatus.MissingNativeDll;
         }
 
         // Invokes UnityVRRenderBridge.dll!UgevrDetachOpenVrRuntime ONLY if the render bridge
@@ -428,13 +384,6 @@ namespace Ugevr.Il2Cpp
             }
         }
 
-        EventHandler DetachProcessExitHandlerLocked()
-        {
-            EventHandler handler = processExitHandler;
-            processExitHandler = null;
-            return handler;
-        }
-
         void OnProcessExit(object sender, EventArgs e)
         {
             // During process termination, cleanly detach the VR runtime (e.g., ClearLastSubmittedFrame
@@ -492,18 +441,14 @@ namespace Ugevr.Il2Cpp
                     result.Status = Il2CppVrBootstrapStatus.Busy;
                     return Il2CppVrBootstrapStatus.Busy;
                 }
-                if (started || activeOrchestrator != null)
+                if (IsStarted)
                 {
                     result.Status = Il2CppVrBootstrapStatus.AlreadyStarted;
                     return Il2CppVrBootstrapStatus.AlreadyStarted;
                 }
                 inLifecycleCall = true;
-                lifecycleCallThreadId = callerTid;
                 startAttempts++;
             }
-
-            Il2CppVrSubsystemMask requestedMask = options.GetEnabledMask();
-            result.EnabledSubsystems = requestedMask;
 
             Il2CppVrSessionOrchestrator createdOrch = null;
             Il2CppVrBootstrapStatus finalStatus = Il2CppVrBootstrapStatus.InitializeFailed;
@@ -512,44 +457,17 @@ namespace Ugevr.Il2Cpp
 
             try
             {
-                if (string.IsNullOrWhiteSpace(options.PluginDirectory) || !Directory.Exists(options.PluginDirectory))
+                var status = PreflightCore(in options, initRequest.StereoGameAssemblyModule,
+                    ModuleLoadedProbeForTest, out var admission, out var paths);
+                result.EnabledSubsystems = admission.RequestedSubsystems;
+                result.ShippedOpenXrLoaded = admission.ShippedOpenXrLoaded;
+                result.OpenXrLoaderLoaded = admission.OpenXrLoaderLoaded;
+                if (status != Il2CppVrBootstrapStatus.Ok)
                 {
-                    failedSubsys = Il2CppVrSubsystemMask.Stereo;
-                    return finalStatus = Il2CppVrBootstrapStatus.InvalidPluginDirectory;
+                    failedSubsys = admission.MissingSubsystemDll == Il2CppVrSubsystemMask.None
+                        ? Il2CppVrSubsystemMask.Stereo : admission.MissingSubsystemDll;
+                    return finalStatus = status;
                 }
-
-                if (initRequest.StereoGameAssemblyModule == IntPtr.Zero)
-                {
-                    failedSubsys = Il2CppVrSubsystemMask.Stereo;
-                    return finalStatus = Il2CppVrBootstrapStatus.InvalidArgument;
-                }
-
-                if (!NativeLibrary.TryGetExport(initRequest.StereoGameAssemblyModule, "il2cpp_domain_get", out _) ||
-                    !NativeLibrary.TryGetExport(initRequest.StereoGameAssemblyModule, "il2cpp_resolve_icall", out _) ||
-                    !NativeLibrary.TryGetExport(initRequest.StereoGameAssemblyModule, "il2cpp_object_new", out _) ||
-                    !NativeLibrary.TryGetExport(initRequest.StereoGameAssemblyModule, "il2cpp_gchandle_new", out _) ||
-                    !NativeLibrary.TryGetExport(initRequest.StereoGameAssemblyModule, "il2cpp_gchandle_free", out _))
-                {
-                    finalStatus = Il2CppVrBootstrapStatus.MissingGameAssemblyExports;
-                    failedSubsys = Il2CppVrSubsystemMask.Stereo;
-                    result.Status = finalStatus;
-                    result.FailedSubsystem = failedSubsys;
-                    return finalStatus;
-                }
-
-                bool openXrLoaded = IsNativeModuleLoaded("UnityOpenXR.dll", ModuleLoadedProbeForTest);
-                bool openXrLoader = IsNativeModuleLoaded("openxr_loader.dll", ModuleLoadedProbeForTest);
-                result.ShippedOpenXrLoaded = openXrLoaded;
-                result.OpenXrLoaderLoaded = openXrLoader;
-                if (options.RefuseIfShippedOpenXrLoaded && (openXrLoaded || openXrLoader))
-                {
-                    failedSubsys = Il2CppVrSubsystemMask.Stereo;
-                    return finalStatus = Il2CppVrBootstrapStatus.ShippedXrConflict;
-                }
-
-                failedSubsys = ResolveDlls(options.PluginDirectory, requestedMask, out var paths);
-                if (failedSubsys != Il2CppVrSubsystemMask.None)
-                    return finalStatus = Il2CppVrBootstrapStatus.MissingNativeDll;
 
                 // Construct orchestrator (disposes any already-loaded DLLs internally on failure).
                 try
@@ -559,7 +477,7 @@ namespace Ugevr.Il2Cpp
                 }
                 catch
                 {
-                    failedSubsys = requestedMask;
+                    failedSubsys = result.EnabledSubsystems;
                     return finalStatus = Il2CppVrBootstrapStatus.DllLoadFailed;
                 }
 
@@ -578,12 +496,11 @@ namespace Ugevr.Il2Cpp
                 {
                     if (!disposePending)
                     {
-                        activeOrchestrator = createdOrch;
-                        started = true;
+                        createdOrch.BeforeUnload = InvokeRuntimeDetachOnce;
                         ownerManagedThreadId = callerTid;
-                        enabledSubsystems = requestedMask;
-                        shippedOpenXrLoaded = openXrLoaded;
-                        openXrLoaderLoaded = openXrLoader;
+                        enabledSubsystems = result.EnabledSubsystems;
+                        shippedOpenXrLoaded = result.ShippedOpenXrLoaded;
+                        openXrLoaderLoaded = result.OpenXrLoaderLoaded;
                         runtimeDetachCallback = options.RuntimeDetachCallback;
                         autoDetachOpenVr = options.AutoDetachOpenVr;
                         runtimeDetachInvoked = false;
@@ -595,6 +512,7 @@ namespace Ugevr.Il2Cpp
                             hookToRegister = OnProcessExit;
                             processExitHandler = hookToRegister;
                         }
+                        activeOrchestrator = createdOrch;
                         successfulStarts++;
                         lastStatus = Il2CppVrBootstrapStatus.Ok;
                         lastFailedSubsystem = Il2CppVrSubsystemMask.None;
@@ -630,9 +548,8 @@ namespace Ugevr.Il2Cpp
                         {
                             // Defensive custody retention if rollback/disposal could not fully unload a subsystem.
                             activeOrchestrator = createdOrch;
-                            started = true;
                             ownerManagedThreadId = callerTid;
-                            enabledSubsystems = requestedMask;
+                            enabledSubsystems = result.EnabledSubsystems;
                             disposePending = true;
                         }
                         else if (disposePending)
@@ -641,8 +558,6 @@ namespace Ugevr.Il2Cpp
                         }
                     }
                     inLifecycleCall = false;
-                    lifecycleCallThreadId = 0;
-                    if (disposePending) Monitor.PulseAll(bootstrapLock);
                 }
             }
         }
@@ -657,7 +572,7 @@ namespace Ugevr.Il2Cpp
             {
                 if (disposed) return Il2CppVrBootstrapStatus.Disposed;
                 if (inLifecycleCall) return Il2CppVrBootstrapStatus.Busy;
-                if (!started || activeOrchestrator == null)
+                if (!IsStarted)
                 {
                     if (disposePending) disposed = true;
                     shutdownResult.AllSubsystemsShutdown = true;
@@ -666,28 +581,26 @@ namespace Ugevr.Il2Cpp
                 }
                 if (callerTid != ownerManagedThreadId) return Il2CppVrBootstrapStatus.WrongThread;
                 inLifecycleCall = true;
-                lifecycleCallThreadId = callerTid;
                 shutdownAttempts++;
                 orch = activeOrchestrator;
             }
 
-            Il2CppVrSessionStatus shutSt = Il2CppVrSessionStatus.PartialFailure;
             bool fullyCleaned = false;
             EventHandler unhookHandler = null;
             try
             {
-                shutSt = orch.Shutdown(out shutdownResult);
-                if (shutSt == Il2CppVrSessionStatus.Ok && shutdownResult.AllSubsystemsShutdown)
+                // A bootstrap never reuses its orchestrator. The orchestrator
+                // detaches the runtime after the last lease and before DLL release.
+                orch.RequestDisposal();
+                if (orch.IsDisposed)
                 {
-                    // All 7 IL2CPP subsystems are quiesced and zero GPU frame leases remain active.
-                    // Detach the external VR runtime (e.g. ClearLastSubmittedFrame + VR_Shutdown)
-                    // before unloading native libraries so compositor handles retire promptly.
-                    InvokeRuntimeDetachOnce();
-                    if (!orch.IsDisposed)
-                    {
-                        orch.Dispose();
-                    }
-                    fullyCleaned = orch.IsDisposed;
+                    shutdownResult.AllSubsystemsShutdown = true;
+                    fullyCleaned = true;
+                }
+                else
+                {
+                    fullyCleaned = orch.Shutdown(out shutdownResult) == Il2CppVrSessionStatus.Ok &&
+                        shutdownResult.AllSubsystemsShutdown && orch.IsDisposed;
                 }
                 return fullyCleaned ? Il2CppVrBootstrapStatus.Ok : Il2CppVrBootstrapStatus.PartialShutdown;
             }
@@ -698,12 +611,12 @@ namespace Ugevr.Il2Cpp
                     if (fullyCleaned)
                     {
                         activeOrchestrator = null;
-                        started = false;
                         ownerManagedThreadId = 0;
                         enabledSubsystems = Il2CppVrSubsystemMask.None;
                         runtimeDetachCallback = null;
                         autoDetachOpenVr = false;
-                        unhookHandler = DetachProcessExitHandlerLocked();
+                        unhookHandler = processExitHandler;
+                        processExitHandler = null;
                         lastStatus = Il2CppVrBootstrapStatus.Ok;
                         if (disposePending) disposed = true;
                     }
@@ -713,8 +626,6 @@ namespace Ugevr.Il2Cpp
                         lastStatus = Il2CppVrBootstrapStatus.PartialShutdown;
                     }
                     inLifecycleCall = false;
-                    lifecycleCallThreadId = 0;
-                    if (disposePending) Monitor.PulseAll(bootstrapLock);
                 }
                 if (unhookHandler != null)
                 {
@@ -732,7 +643,7 @@ namespace Ugevr.Il2Cpp
 
             lock (bootstrapLock)
             {
-                diagnostics.Started = started;
+                diagnostics.Started = IsStarted;
                 diagnostics.DisposePending = disposePending;
                 diagnostics.Disposed = disposed;
                 diagnostics.ShippedOpenXrLoaded = shippedOpenXrLoaded;
@@ -779,77 +690,22 @@ namespace Ugevr.Il2Cpp
 
         public void Dispose()
         {
-            Il2CppVrSessionOrchestrator orchToDispose = null;
-            int callerTid = Environment.CurrentManagedThreadId;
-            bool isOwner = false;
-
             lock (bootstrapLock)
             {
                 if (disposed) return;
                 disposePending = true;
-
-                // Same-thread reentrant Dispose() from a synchronous callback inside TryStart/Shutdown/Dispose:
-                // defer without waiting so the active lifecycle call can unwind and finish cleanup without deadlocking.
-                if (inLifecycleCall && lifecycleCallThreadId == callerTid)
-                {
-                    return;
-                }
-
-                while (inLifecycleCall)
-                {
-                    Monitor.Wait(bootstrapLock);
-                }
-
-                if (disposed) return;
-
-                if (!started || activeOrchestrator == null)
+                // A native callback can be waiting on this thread. Quiesce now
+                // and let the active lifecycle call or the owner finish cleanup.
+                activeOrchestrator?.RequestDisposal();
+                if (inLifecycleCall) return;
+                if (activeOrchestrator == null)
                 {
                     disposed = true;
                     return;
                 }
-
-                isOwner = (callerTid == ownerManagedThreadId);
-                orchToDispose = activeOrchestrator;
-                inLifecycleCall = true;
-                lifecycleCallThreadId = callerTid;
+                if (Environment.CurrentManagedThreadId != ownerManagedThreadId) return;
             }
-
-            bool finalized = false;
-            EventHandler unhookHandler = null;
-            try
-            {
-                orchToDispose.Dispose();
-                finalized = isOwner && orchToDispose.IsDisposed;
-                if (finalized)
-                {
-                    InvokeRuntimeDetachOnce();
-                }
-            }
-            finally
-            {
-                lock (bootstrapLock)
-                {
-                    if (finalized)
-                    {
-                        activeOrchestrator = null;
-                        started = false;
-                        ownerManagedThreadId = 0;
-                        enabledSubsystems = Il2CppVrSubsystemMask.None;
-                        runtimeDetachCallback = null;
-                        autoDetachOpenVr = false;
-                        unhookHandler = DetachProcessExitHandlerLocked();
-                        disposed = true;
-                        lastStatus = Il2CppVrBootstrapStatus.Ok;
-                    }
-                    inLifecycleCall = false;
-                    lifecycleCallThreadId = 0;
-                    Monitor.PulseAll(bootstrapLock);
-                }
-                if (unhookHandler != null)
-                {
-                    AppDomain.CurrentDomain.ProcessExit -= unhookHandler;
-                }
-            }
+            Shutdown(out _);
         }
     }
 }

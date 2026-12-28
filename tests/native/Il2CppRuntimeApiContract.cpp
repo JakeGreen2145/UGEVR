@@ -1,4 +1,4 @@
-#include "../../src/Il2CppRuntimeApi.h"
+#include "../../src/Il2CppBridgeSupport.h"
 
 #include <cmath>
 #include <cstdio>
@@ -8,6 +8,49 @@
 namespace {
 
 using namespace ugevr::il2cpp;
+
+// Exercise both the native subclass export and the stripped parent fallback.
+bool CheckTypedRead(Il2CppRuntimeApi& api, Il2CppObject* camera, void* expected) {
+    auto* component = api.FindUnityClass("Component");
+    auto* texture = api.FindUnityClass("RenderTexture");
+    void* native = nullptr;
+    if (!texture || api.TryReadTypedNativePtr(camera, component, &native) != Il2CppRuntimeStatus::Ok ||
+        native != expected) return false;
+    if (api.TryReadTypedNativePtr(camera, texture, &native) != Il2CppRuntimeStatus::NotUnityObject || native) return false;
+    native = expected;
+    return api.TryReadTypedNativePtr(camera, nullptr, &native) == Il2CppRuntimeStatus::NotUnityObject && !native;
+}
+
+bool CheckIcallSelection() {
+    enum class Mode { Unknown, Direct2018To2023, Marshalled6000 };
+    auto resolve = [](const char* name) -> void* {
+        if (!std::strcmp(name, "Old") || !std::strcmp(name, "Alternate"))
+            return reinterpret_cast<void*>(+[] { return 1; });
+        if (!std::strcmp(name, "New_Injected") || !std::strcmp(name, "Other_Injected"))
+            return reinterpret_cast<void*>(+[] { return 2; });
+        return nullptr;
+    };
+
+    IcallProbe probe(resolve);
+    if (probe.Select(Mode::Unknown) != Mode::Unknown) return false;
+    const auto old = probe.Probe("Old", "Alternate");
+    const auto newer = probe.Probe("New");
+    // Two aliases for a single direct call must still tie one injected call.
+    if (probe.Select(Mode::Unknown) != Mode::Direct2018To2023 ||
+        probe.Select(Mode::Unknown, IcallPreference::RequireMajority) != Mode::Unknown ||
+        probe.Select(Mode::Unknown, IcallPreference::PreferInjected) != Mode::Marshalled6000) return false;
+    probe.Probe("Other");
+    const auto mode = probe.Select(Mode::Unknown);
+    if (mode != Mode::Marshalled6000 ||
+        probe.Select(Mode::Unknown, IcallPreference::PreferDirect) != Mode::Direct2018To2023) return false;
+
+    UnityIcalls calls(resolve, mode);
+    int (*direct)() = +[] { return 0; };
+    int (*injected)() = nullptr;
+    return calls.BindVariant(direct, injected, newer) && !direct && injected && injected() == 2 &&
+           !calls.Bind(injected, old) && !injected &&
+           !calls.Bind(injected, "Missing", "Old") && !injected && calls.count == 1;
+}
 
 struct MockControls {
     void (*Reset)() = nullptr;
@@ -102,6 +145,7 @@ int TestFullRuntime(HMODULE mod) {
     auto* liveCam = reinterpret_cast<Il2CppObject*>(ctrl.GetLiveCamera());
     auto* deadCam = reinterpret_cast<Il2CppObject*>(ctrl.GetDestroyedCamera());
     auto* plainObj = reinterpret_cast<Il2CppObject*>(ctrl.GetPlainObject());
+    if (!CheckTypedRead(api, liveCam, ctrl.GetNativeCameraSentinel())) return 120;
 
     void* nativePtr = nullptr;
     if (api.TryReadCachedNativePtr(liveCam, &nativePtr) != Il2CppRuntimeStatus::Ok ||
@@ -297,6 +341,7 @@ int TestStrippedExportsFallback(HMODULE mod) {
 
     auto* liveCam = reinterpret_cast<Il2CppObject*>(ctrl.GetLiveCamera());
     auto* plainObj = reinterpret_cast<Il2CppObject*>(ctrl.GetPlainObject());
+    if (!CheckTypedRead(api, liveCam, ctrl.GetNativeCameraSentinel())) return 120;
 
     void* nativePtr = nullptr;
     if (api.TryReadCachedNativePtr(liveCam, &nativePtr) != Il2CppRuntimeStatus::Ok ||
@@ -347,6 +392,11 @@ int TestStrippedExportsFallback(HMODULE mod) {
 } // namespace
 
 int main() {
+    if (!CheckIcallSelection()) {
+        std::fprintf(stderr, "Mixed Unity call selection failed\n");
+        return 3;
+    }
+
     HMODULE fullMod = LoadLibraryW(L"MockIl2CppRuntimeFull.dll");
     if (!fullMod) {
         std::fprintf(stderr, "Failed to load MockIl2CppRuntimeFull.dll (err=%lu)\n", GetLastError());
