@@ -97,48 +97,23 @@ namespace Ugevr
             bool configEnableQualityPresetController = false,
             bool configEnableFoveationPolicyAdapter = false)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = ParseEnvOverride(env(EnvEnableCoordinator), configEnabled);
-            if (!enabled) return Disabled;
-            string postFxRaw = env(EnvNeutralizePostFx);
-            if (string.IsNullOrEmpty(postFxRaw))
-                postFxRaw = env(EnvPostFxAlias);
-            bool postFx = ParseEnvOverride(postFxRaw, configNeutralizePostFx);
-            string cullRaw = env(EnvSharedStereoCulling);
-            if (string.IsNullOrEmpty(cullRaw))
-                cullRaw = env(EnvCullReuseAlias);
-            string reuseRaw = env(EnvStereoReuse);
-            bool reuseExplicitlyOff = !string.IsNullOrEmpty(reuseRaw) && !ParseEnvOverride(reuseRaw, true);
-            bool reuse = ParseEnvOverride(reuseRaw, false);
+            if (!RuntimeSettings.Flag(EnvEnableCoordinator, configEnabled, getEnv)) return Disabled;
+            bool postFx = RuntimeSettings.Flag(EnvNeutralizePostFx, configNeutralizePostFx, getEnv, EnvPostFxAlias);
+            bool? reuse = RuntimeSettings.ParseFlag(RuntimeSettings.Read(EnvStereoReuse, getEnv));
             return new SrpCoordinatorConfig(true, postFx,
-                sharedStereoCulling: reuseExplicitlyOff ? false : ParseEnvOverride(cullRaw, reuse || configSharedCulling),
-                stereoShadowReuse: reuseExplicitlyOff ? false : ParseEnvOverride(env(EnvStereoShadowReuse), reuse || configShadowReuse),
-                enableDynamicResolutionGuard: ParseEnvOverride(env(EnvLockDynamicRes), configLockDynamicRes),
-                enableOverlayStackStereo: ParseEnvOverride(env(EnvEnableOverlayStereo), configEnableOverlayStackStereo),
-                enableMsaaAndHdrGuard: ParseEnvOverride(env(EnvEnableMsaaGuard), configEnableMsaaAndHdrGuard),
-                enableSinglePassStereoProbe: ParseEnvOverride(env(EnvEnableSpiProbe), configEnableSinglePassStereoProbe),
-                enableDiagnosticTelemetry: ParseEnvOverride(env(EnvEnableTelemetry), configEnableDiagnosticTelemetry),
-                enablePostFxSafetyGuard: ParseEnvOverride(env(EnvEnablePostFxGuard), configEnablePostFxSafetyGuard),
-                enableRenderScaleGuard: ParseEnvOverride(env(EnvEnableRenderScaleGuard), configEnableRenderScaleGuard),
-                enableProjectionParityGuard: ParseEnvOverride(env(EnvEnableProjectionParityGuard), configEnableProjectionParityGuard),
-                enableShaderGlobalStateGuard: ParseEnvOverride(env(EnvEnableShaderStateGuard), configEnableShaderGlobalStateGuard),
-                enableQualityPresetController: ParseEnvOverride(env(EnvEnableQualityPreset), configEnableQualityPresetController),
-                enableFoveationPolicyAdapter: ParseEnvOverride(env(EnvEnableFoveationPolicy), configEnableFoveationPolicyAdapter));
-        }
-
-        internal static bool ParseEnvOverride(string raw, bool fallback)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            string trimmed = raw.Trim();
-            if (trimmed == "1" ||
-                string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (trimmed == "0" ||
-                string.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(trimmed, "no", StringComparison.OrdinalIgnoreCase))
-                return false;
-            return fallback;
+                sharedStereoCulling: reuse != false && RuntimeSettings.Flag(EnvSharedStereoCulling, reuse == true || configSharedCulling, getEnv, EnvCullReuseAlias),
+                stereoShadowReuse: reuse != false && RuntimeSettings.Flag(EnvStereoShadowReuse, reuse == true || configShadowReuse, getEnv),
+                enableDynamicResolutionGuard: RuntimeSettings.Flag(EnvLockDynamicRes, configLockDynamicRes, getEnv),
+                enableOverlayStackStereo: RuntimeSettings.Flag(EnvEnableOverlayStereo, configEnableOverlayStackStereo, getEnv),
+                enableMsaaAndHdrGuard: RuntimeSettings.Flag(EnvEnableMsaaGuard, configEnableMsaaAndHdrGuard, getEnv),
+                enableSinglePassStereoProbe: RuntimeSettings.Flag(EnvEnableSpiProbe, configEnableSinglePassStereoProbe, getEnv),
+                enableDiagnosticTelemetry: RuntimeSettings.Flag(EnvEnableTelemetry, configEnableDiagnosticTelemetry, getEnv),
+                enablePostFxSafetyGuard: RuntimeSettings.Flag(EnvEnablePostFxGuard, configEnablePostFxSafetyGuard, getEnv),
+                enableRenderScaleGuard: RuntimeSettings.Flag(EnvEnableRenderScaleGuard, configEnableRenderScaleGuard, getEnv),
+                enableProjectionParityGuard: RuntimeSettings.Flag(EnvEnableProjectionParityGuard, configEnableProjectionParityGuard, getEnv),
+                enableShaderGlobalStateGuard: RuntimeSettings.Flag(EnvEnableShaderStateGuard, configEnableShaderGlobalStateGuard, getEnv),
+                enableQualityPresetController: RuntimeSettings.Flag(EnvEnableQualityPreset, configEnableQualityPresetController, getEnv),
+                enableFoveationPolicyAdapter: RuntimeSettings.Flag(EnvEnableFoveationPolicy, configEnableFoveationPolicyAdapter, getEnv));
         }
     }
 

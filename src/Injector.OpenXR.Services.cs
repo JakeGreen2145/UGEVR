@@ -16,12 +16,12 @@ public partial class Injector
 
     partial void SelectFrameRuntime(string loader, string directory)
     {
-        if (Environment.GetEnvironmentVariable("UGEVR_FRAME_STANDALONE") != "1") return;
-        string requested = Environment.GetEnvironmentVariable("UGEVR_FRAME_RUNTIME") ?? "openvr";
+        if (!RuntimeSettings.OptIn("UGEVR_FRAME_STANDALONE")) return;
+        string requested = RuntimeSettings.Read("UGEVR_FRAME_RUNTIME") ?? "openvr";
         if (requested == "openvr" && loader == null) return;
         if (requested != "openxr" || loader == null)
             throw new InvalidOperationException("Frame runtime does not match the explicit OpenXR loader selection.");
-        string id = Environment.GetEnvironmentVariable("UGEVR_FRAME_OPENXR_ID");
+        string id = RuntimeSettings.Read("UGEVR_FRAME_OPENXR_ID");
         if (String.IsNullOrEmpty(id) || String.IsNullOrEmpty(directory))
             throw new InvalidOperationException("Missing Frame OpenXR reporting identity.");
         using (var process = System.Diagnostics.Process.GetCurrentProcess())

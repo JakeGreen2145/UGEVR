@@ -96,7 +96,7 @@ namespace Ugevr
             enabled = optInEnabled;
         }
 
-        public static bool IsEnvOptInEnabled() => Environment.GetEnvironmentVariable(OptInEnvironmentKey) == "1";
+        public static bool IsEnvOptInEnabled() => RuntimeSettings.OptIn(OptInEnvironmentKey);
 
         public bool Enabled { get { return enabled; } }
 

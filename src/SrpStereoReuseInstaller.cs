@@ -108,8 +108,7 @@ namespace Ugevr
         // Resolves UGEVR_SRP_STEREO_REUSE precedence once: explicit env override wins over config.
         public static bool ResolveReuseEnabled(bool configEnableStereoReuse, Func<string, string> getEnv = null)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            return SrpCoordinatorConfig.ParseEnvOverride(env(SrpCoordinatorConfig.EnvStereoReuse), configEnableStereoReuse);
+            return RuntimeSettings.Flag(SrpCoordinatorConfig.EnvStereoReuse, configEnableStereoReuse, getEnv);
         }
 
         // Resolves whether automatic SRP stereo reuse hooks are requested via config or environment.

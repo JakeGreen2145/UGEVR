@@ -100,6 +100,8 @@ static class NativeInputRuntimeHostChecks
 
         string enabledKey = NativeInputHapticsRouter.OptInEnvironmentKey;
         Func<string, string> readOption = key => key == enabledKey ? "1" : "true";
+        assert(!RuntimeSettings.OptIn("feature", readOption) && RuntimeSettings.Flag("feature", false, readOption),
+            "A friendly SRP preference cannot opt in to a native hook");
         var initial = new NativeInputSessionOptions(readOption);
         enabledKey = NativeInputSixDofPoseProvider.OptInEnvironmentKey;
         var resumed = new NativeInputSessionOptions(readOption);

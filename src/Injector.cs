@@ -370,7 +370,7 @@ public partial class Injector : BaseUnityPlugin
         if (nativeInputHost != null) return false;
         routing = ReadNativeInputRouting();
         if (!routing.Enabled) return false;
-        inputOptions = new NativeInputSessionOptions(Environment.GetEnvironmentVariable);
+        inputOptions = new NativeInputSessionOptions(read: null);
         return true;
     }
 
@@ -658,7 +658,7 @@ public partial class Injector : BaseUnityPlugin
             singleViewScript=SingleViewScript.Parse(args);
         }
         catch(Exception error) { Logger.LogError(error); return; }
-        frameTimeMetricsPath = Environment.GetEnvironmentVariable(FrameTimeTracker.MetricsPathEnvironmentKey);
+        frameTimeMetricsPath = RuntimeSettings.Read(FrameTimeTracker.MetricsPathEnvironmentKey);
         if(TryOpenXR(requestPacing, args)) return;
         if(!callbacks.StartInjector())
         {

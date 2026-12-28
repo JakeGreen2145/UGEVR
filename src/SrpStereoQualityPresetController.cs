@@ -99,8 +99,7 @@ namespace Ugevr
             float optimalThresholdRatio = DefaultOptimalThresholdRatio,
             Func<string, string> getEnv = null)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableQualityPreset), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnableQualityPreset, configEnabled, getEnv);
             return new SrpStereoQualityPresetConfig(
                 enabled,
                 initialPreset,

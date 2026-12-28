@@ -190,8 +190,7 @@ namespace Ugevr
 
         public static bool IsEnvOptInEnabled()
         {
-            string value = Environment.GetEnvironmentVariable(OptInEnvironmentKey);
-            return string.Equals(value, "1", StringComparison.Ordinal);
+            return RuntimeSettings.OptIn(OptInEnvironmentKey);
         }
 
         public bool Enabled { get { return enabled; } }

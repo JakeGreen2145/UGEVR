@@ -15,7 +15,7 @@ namespace Ugevr
             Func<string, string> getEnv = null)
         {
             var key = d3d12 ? D3D12FoveatedVrsBridge.OptInEnvironmentKey : D3D11NvapiVrsBridge.OptInEnvironmentKey;
-            string raw = getEnv == null ? Environment.GetEnvironmentVariable(key) : getEnv(key);
+            string raw = RuntimeSettings.Read(key, getEnv);
             if ((uint)configured > 3) return FoveatedRenderingPreset.Off;
             if (string.IsNullOrEmpty(raw)) return configured;
             if (raw != "1") return FoveatedRenderingPreset.Off;

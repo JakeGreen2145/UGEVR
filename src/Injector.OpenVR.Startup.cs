@@ -185,7 +185,7 @@ public partial class Injector
         }
         BindMotionSticks(game,route);
         BindInputResume(route, compatibility);
-        genericQuickSettings = game == null && (Environment.GetEnvironmentVariable(GamePreset.QuickSettingsEnvironmentKey) == "1" ||
+        genericQuickSettings = game == null && (RuntimeSettings.OptIn(GamePreset.QuickSettingsEnvironmentKey) ||
             Config.Bind("Input", "EnableQuickSettings", false, "Open Quick Settings with F10 or left stick click + right menu.").Value);
         return compatibility;
     }
@@ -385,7 +385,7 @@ public partial class Injector
             Directory.CreateDirectory(evidenceDir);
             try
             {
-                string local=Environment.GetEnvironmentVariable("LOCALAPPDATA");
+                string local=RuntimeSettings.Read("LOCALAPPDATA");
                 if(String.IsNullOrEmpty(local)) local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 if(String.IsNullOrEmpty(local)) throw new IOException("Cannot locate local bitmap settings.");
                 bitmapDir=RawBitmapStorage.Configure(evidenceDir,launchId,
