@@ -135,8 +135,7 @@ namespace Ugevr
 
         public static bool IsEnvOptInEnabled()
         {
-            string value = Environment.GetEnvironmentVariable(OptInEnvironmentKey);
-            return string.Equals(value, "1", StringComparison.Ordinal);
+            return RuntimeSettings.OptIn(OptInEnvironmentKey);
         }
 
         public bool Enabled { get { return enabled; } }
@@ -155,9 +154,7 @@ namespace Ugevr
                 lastStatus = version == AbiVersion ? StatusOk : StatusUnsupportedVersion;
                 return version == AbiVersion;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         public bool Initialize(IntPtr d3d12Device, ref D3D12VrsInitConfig config)
@@ -202,9 +199,7 @@ namespace Ugevr
                     if (!previouslyOwned) ReleaseOwnershipLocked();
                     return false;
                 }
-                catch (DllNotFoundException) { MarkUnavailable(); if (!previouslyOwned) ReleaseOwnershipLocked(); return false; }
-                catch (EntryPointNotFoundException) { MarkUnavailable(); if (!previouslyOwned) ReleaseOwnershipLocked(); return false; }
-                catch (BadImageFormatException) { MarkUnavailable(); if (!previouslyOwned) ReleaseOwnershipLocked(); return false; }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); if (!previouslyOwned) ReleaseOwnershipLocked(); return false; }
             }
         }
 
@@ -239,9 +234,7 @@ namespace Ugevr
                         : transport.PrepareEye(d3d12CmdList, ref input);
                     return lastStatus == StatusOk;
                 }
-                catch (DllNotFoundException) { MarkUnavailable(); return false; }
-                catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-                catch (BadImageFormatException) { MarkUnavailable(); return false; }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
             }
         }
 
@@ -273,9 +266,7 @@ namespace Ugevr
                         : transport.BindEye(d3d12CmdList5, eyeIndex, passKind, drawCompletionFenceValue);
                     return lastStatus == StatusOk;
                 }
-                catch (DllNotFoundException) { MarkUnavailable(); return false; }
-                catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-                catch (BadImageFormatException) { MarkUnavailable(); return false; }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
             }
         }
 
@@ -308,9 +299,7 @@ namespace Ugevr
                         : transport.NotifyCompletedFence(completedFenceValue, out remainingInFlight);
                     return lastStatus == StatusOk;
                 }
-                catch (DllNotFoundException) { MarkUnavailable(); return false; }
-                catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-                catch (BadImageFormatException) { MarkUnavailable(); return false; }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
             }
         }
 
@@ -333,9 +322,7 @@ namespace Ugevr
                     lastStatus = transport.DiscardPendingEyeUpload(eyeIndex);
                     return lastStatus == StatusOk;
                 }
-                catch (DllNotFoundException) { MarkUnavailable(); return false; }
-                catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-                catch (BadImageFormatException) { MarkUnavailable(); return false; }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
             }
         }
 
@@ -358,9 +345,7 @@ namespace Ugevr
                     lastStatus = transport.InvalidateEye(eyeIndex);
                     return lastStatus == StatusOk;
                 }
-                catch (DllNotFoundException) { MarkUnavailable(); return false; }
-                catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-                catch (BadImageFormatException) { MarkUnavailable(); return false; }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
             }
         }
 
@@ -380,9 +365,7 @@ namespace Ugevr
                     : transport.ReadDiagnostics(ref diagnostics);
                 return lastStatus == StatusOk;
             }
-            catch (DllNotFoundException) { MarkUnavailable(); return false; }
-            catch (EntryPointNotFoundException) { MarkUnavailable(); return false; }
-            catch (BadImageFormatException) { MarkUnavailable(); return false; }
+            catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); return false; }
         }
 
         // Retryable shutdown: serializes ownership verification through the native call so
@@ -432,9 +415,7 @@ namespace Ugevr
                     draining = true;
                     return false;
                 }
-                catch (DllNotFoundException) { MarkUnavailable(); draining = true; return false; }
-                catch (EntryPointNotFoundException) { MarkUnavailable(); draining = true; return false; }
-                catch (BadImageFormatException) { MarkUnavailable(); draining = true; return false; }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { MarkUnavailable(); draining = true; return false; }
             }
         }
 

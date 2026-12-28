@@ -74,7 +74,7 @@ namespace Ugevr
             pulsesEmitted = 0UL;
         }
 
-        public static bool IsEnvOptInEnabled() => Environment.GetEnvironmentVariable(OptInEnvironmentKey) == "1";
+        public static bool IsEnvOptInEnabled() => RuntimeSettings.OptIn(OptInEnvironmentKey);
 
         public static NativeInputSixDofFlags ResolveFlags(NativeInputSixDofPreset preset, bool uiPointer)
         {

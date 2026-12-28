@@ -60,8 +60,7 @@ internal static class DesktopRenderSuppressionChecks
             Environment.SetEnvironmentVariable(SpectatorSettings.EnvironmentKey,"off");
             Environment.SetEnvironmentVariable(key,null);
             var session=new InjectorSession(Guid.NewGuid().ToString(),System.IO.Path.GetTempPath(),123);
-            session.ApplyStartupSpectator();
-            check(session.ApplyStartupDesktopSuppression()==false && session.DesktopSuppressionOverride==null,
+            check(session.ApplyStartupDesktopSuppression()==false && session.SpectatorMode=="off" && session.DesktopSuppressionOverride==null,
                 "legacy spectator-off profile keeps normal desktop draws without inventing a saved override");
             Environment.SetEnvironmentVariable(key,"true");
             check(session.ApplyStartupDesktopSuppression()==true,"explicit override takes precedence over spectator-off fallback");

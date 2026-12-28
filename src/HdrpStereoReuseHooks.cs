@@ -325,7 +325,7 @@ namespace Ugevr
             FieldInfo dirBufField,
             bool requireDirectGpuUpload)
         {
-            var getList = UrpShadowPassSuppressor.CompileFieldGetter<List<TShadowData>>(mgrType, shadowDatasField);
+            var getList = HdrpShadowPassSuppressor.CompileFieldGetter<List<TShadowData>>(mgrType, shadowDatasField);
             var readDir = CompileDirDataReader(mgrType, dirDataField);
             var writeDir = CompileDirDataWriter(mgrType, dirDataField);
             var shiftShadow = CompileShadowDataShifter();
@@ -1002,12 +1002,12 @@ namespace Ugevr
                 cascadeAtlasField == null || punctualAtlasField == null)
                 return;
 
-            getShadowRequestCount = UrpShadowPassSuppressor.CompileFieldGetter<int>(mgrType, reqCountField);
-            getCascadeCount = UrpShadowPassSuppressor.CompileFieldGetter<int>(mgrType, cascadeCountField);
-            getShadowDataBuffer = UrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, shadowBufField);
-            getDirectionalShadowDataBuffer = UrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, dirBufField);
-            getCascadeAtlas = UrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, cascadeAtlasField);
-            getPunctualAtlas = UrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, punctualAtlasField);
+            getShadowRequestCount = HdrpShadowPassSuppressor.CompileFieldGetter<int>(mgrType, reqCountField);
+            getCascadeCount = HdrpShadowPassSuppressor.CompileFieldGetter<int>(mgrType, cascadeCountField);
+            getShadowDataBuffer = HdrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, shadowBufField);
+            getDirectionalShadowDataBuffer = HdrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, dirBufField);
+            getCascadeAtlas = HdrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, cascadeAtlasField);
+            getPunctualAtlas = HdrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, punctualAtlasField);
             readDirectionalSphereCascades = CompileDirectionalSphereCascadeReader(mgrType);
 
             if (getShadowRequestCount == null || getCascadeCount == null ||
@@ -1021,8 +1021,8 @@ namespace Ugevr
             renderShadowsMethod = FindFourArgShadowMethod(mgrType, "RenderShadows", hdCamType, instAny);
             syncDataMethod = mgrType.GetMethod("SyncData", instAny, null, Type.EmptyTypes, null);
             var bindResourcesMethod = FindSingleArgMethod(mgrType, "BindResources", instAny);
-            var prepareParams = UrpShadowPassSuppressor.FindSingleMethodByName(hdrpType, "PrepareShadowGlobalParameters", instAny);
-            var pushParams = UrpShadowPassSuppressor.FindSingleMethodByName(
+            var prepareParams = SrpReflection.FindSingleMethodByName(hdrpType, "PrepareShadowGlobalParameters", instAny);
+            var pushParams = SrpReflection.FindSingleMethodByName(
                 hdrpType, "PushShadowGlobalParams", BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
 
             bool hasNonRgPath = renderShadowMapsMethod != null && renderShadowsMethod != null &&
@@ -1121,8 +1121,8 @@ namespace Ugevr
             if (atlasBlurField.FieldType.IsEnum && Enum.GetUnderlyingType(atlasBlurField.FieldType) != typeof(int))
                 return;
 
-            getAtlasShadowRequestsList = UrpShadowPassSuppressor.CompileFieldGetter<object>(atlasReqsField.DeclaringType, atlasReqsField);
-            getAtlasUseSharedTexture = UrpShadowPassSuppressor.CompileFieldGetter<bool>(atlasSharedField.DeclaringType, atlasSharedField);
+            getAtlasShadowRequestsList = HdrpShadowPassSuppressor.CompileFieldGetter<object>(atlasReqsField.DeclaringType, atlasReqsField);
+            getAtlasUseSharedTexture = HdrpShadowPassSuppressor.CompileFieldGetter<bool>(atlasSharedField.DeclaringType, atlasSharedField);
             getAtlasBlurAlgorithm = CompileIntOrEnumFieldGetter(atlasBlurField.DeclaringType, atlasBlurField);
             getAtlasWidth = BindIntPropertyOrFieldGetter(cascadeAtlasField.FieldType, "width");
             getAtlasHeight = BindIntPropertyOrFieldGetter(cascadeAtlasField.FieldType, "height");
@@ -1151,7 +1151,7 @@ namespace Ugevr
             if (rgAtlasRenderShadowMapsFuncMethod == null || passDataShadowReqsField == null)
                 return;
 
-            getPassDataShadowRequestsList = UrpShadowPassSuppressor.CompileFieldGetter<object>(
+            getPassDataShadowRequestsList = HdrpShadowPassSuppressor.CompileFieldGetter<object>(
                 passDataShadowReqsField.DeclaringType, passDataShadowReqsField);
             if (getPassDataShadowRequestsList == null)
                 return;
@@ -2478,7 +2478,7 @@ namespace Ugevr
                 }
                 var field = t.GetField(name, flags);
                 if (field != null && field.FieldType == typeof(int))
-                    return UrpShadowPassSuppressor.CompileFieldGetter<int>(t, field);
+                    return HdrpShadowPassSuppressor.CompileFieldGetter<int>(t, field);
             }
             return null;
         }
@@ -2943,12 +2943,19 @@ namespace Ugevr
             }
         }
 
+        internal static Func<object, T> CompileFieldGetter<T>(Type ownerType, FieldInfo field)
+        {
+            if (ownerType == null || field == null) return null;
+            try { return SrpReflection.BindFieldGetter<T>(field, false); }
+            catch { return null; }
+        }
+
         internal static Func<object, Camera> BindCameraAccessor(Type hdCamType)
         {
             const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
             var field = hdCamType.GetField("camera", instAny);
             if (field != null && field.FieldType == typeof(Camera))
-                return UrpShadowPassSuppressor.CompileFieldGetter<Camera>(hdCamType, field);
+                return HdrpShadowPassSuppressor.CompileFieldGetter<Camera>(hdCamType, field);
 
             var prop = hdCamType.GetProperty("camera", instAny);
             if (prop != null && prop.PropertyType == typeof(Camera))

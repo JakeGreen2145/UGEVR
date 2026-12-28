@@ -6,13 +6,14 @@ namespace Ugevr
     // shares GamePreset but does not depend on Unity or the input adapters.
     internal sealed class GameCompatibility
     {
-        public readonly bool UsesRewired;
+        public readonly GamePreset Preset;
+        public bool UsesRewired { get { return Preset.Firewatch; } }
         public readonly string InputProfile, InputConflict;
         public readonly string LoadingCamera, ConfirmCamera, BodySelector, FullViewCanvas, RootSelector;
 
         public GameCompatibility(GamePreset preset)
         {
-            UsesRewired = preset.Firewatch;
+            Preset = preset;
             if (UsesRewired)
             {
                 InputProfile = preset.Name == GamePreset.MenuFirewatch ? PublicOwnedRewiredInput.ObservedMenuPairProfile :

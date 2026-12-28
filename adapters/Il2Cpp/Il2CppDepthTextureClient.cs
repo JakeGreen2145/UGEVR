@@ -139,16 +139,13 @@ namespace Ugevr.Il2Cpp
         // and before invoking the native export. Always null in production.
         internal Action OnDiagnosticsAdmittedForTest;
 
-        public uint LoadedAbiVersion { get; }
+        public uint LoadedAbiVersion => ExpectedAbiVersion;
         public bool IsDisposePending => lifetime.IsDisposePending;
         public bool IsDisposed => lifetime.IsDisposed;
         public bool RetainedNativeLibraryOnDispose => lifetime.RetainedOnDispose;
 
         public Il2CppDepthTextureClient(string dllPath)
         {
-            if (string.IsNullOrEmpty(dllPath))
-                throw new ArgumentException("DLL path must be non-empty.", nameof(dllPath));
-
             if (sizeof(UgevrIl2CppDepthInitParamsNative) != 40 ||
                 sizeof(UgevrIl2CppDepthGlobalTexInfoNative) != 40 ||
                 sizeof(UgevrIl2CppDepthGlobalSnapshotNative) != 96 ||
@@ -158,26 +155,10 @@ namespace Ugevr.Il2Cpp
                 throw new InvalidOperationException("Native depth texture struct layout mismatch.");
             }
 
-            IntPtr handle = NativeLibrary.Load(dllPath);
-            try
-            {
-                api = new Il2CppDepthTextureApi(handle);
-                uint ver = api.GetAbiVersion();
-                if (ver != ExpectedAbiVersion)
-                {
-                    throw new InvalidOperationException(
-                        $"UgevrIl2CppDepthTexture.dll ABI version mismatch: expected {ExpectedAbiVersion}, got {ver}.");
-                }
-
-                LoadedAbiVersion = ver;
-                lifetime = new NativeClientLifetime<UgevrIl2CppDepthStatus>(handle,
-                    UgevrIl2CppDepthStatus.NotInitialized, UgevrIl2CppDepthStatus.ShuttingDown, UgevrIl2CppDepthStatus.Busy);
-            }
-            catch
-            {
-                NativeLibrary.Free(handle);
-                throw;
-            }
+            lifetime = NativeClientLifetime<UgevrIl2CppDepthStatus>.Load(
+                dllPath, "UgevrIl2CppDepthTexture.dll", ExpectedAbiVersion,
+                static handle => new Il2CppDepthTextureApi(handle), out api,
+                UgevrIl2CppDepthStatus.NotInitialized, UgevrIl2CppDepthStatus.ShuttingDown, UgevrIl2CppDepthStatus.Busy);
         }
 
         public UgevrIl2CppDepthStatus Initialize(
@@ -209,53 +190,12 @@ namespace Ugevr.Il2Cpp
             }
         }
 
-        public UgevrIl2CppDepthStatus Shutdown()
-        {
-            using (var call = lifetime.Enter(allowDuringShutdown: true))
-            {
-                if (!call.Admitted) return call.Rejection;
-                var status = (UgevrIl2CppDepthStatus)api.Shutdown();
-                if (status != UgevrIl2CppDepthStatus.Ok || !IsDisposePending) return status;
-                UgevrIl2CppDepthDiagnosticsNative diag = default;
-                diag.StructSize = (uint)sizeof(UgevrIl2CppDepthDiagnosticsNative);
-                diag.AbiVersion = ExpectedAbiVersion;
-                var diagnosticsStatus = (UgevrIl2CppDepthStatus)api.ReadDiagnostics(&diag);
-                if (diagnosticsStatus != UgevrIl2CppDepthStatus.Ok ||
-                    diag.Initialized != 0 ||
-                    diag.TrackedCameraCount != 0u) return status;
-            }
-            lifetime.Unload();
-            return UgevrIl2CppDepthStatus.Ok;
-        }
+        public UgevrIl2CppDepthStatus Shutdown() =>
+            lifetime.Shutdown(api, static (UgevrIl2CppDepthDiagnosticsNative diag) =>
+                diag.Initialized == 0 && diag.TrackedCameraCount == 0);
 
-        public UgevrIl2CppDepthStatus ReadDiagnostics(out UgevrIl2CppDepthDiagnosticsNative diagnostics)
-        {
-            using var call = lifetime.Enter(allowDuringShutdown: true);
-            if (!call.Admitted)
-            {
-                diagnostics = default;
-                diagnostics.StructSize = (uint)sizeof(UgevrIl2CppDepthDiagnosticsNative);
-                diagnostics.AbiVersion = ExpectedAbiVersion;
-                return call.Rejection;
-            }
-            Unsafe.SkipInit(out diagnostics);
-            diagnostics.StructSize = (uint)sizeof(UgevrIl2CppDepthDiagnosticsNative);
-            diagnostics.AbiVersion = ExpectedAbiVersion;
-            Action admittedHook = OnDiagnosticsAdmittedForTest;
-            if (admittedHook != null) admittedHook();
-            UgevrIl2CppDepthStatus st;
-            fixed (UgevrIl2CppDepthDiagnosticsNative* p = &diagnostics)
-            {
-                st = (UgevrIl2CppDepthStatus)api.ReadDiagnostics(p);
-            }
-            if (st != UgevrIl2CppDepthStatus.Ok)
-            {
-                diagnostics = default;
-                diagnostics.StructSize = (uint)sizeof(UgevrIl2CppDepthDiagnosticsNative);
-                diagnostics.AbiVersion = ExpectedAbiVersion;
-            }
-            return st;
-        }
+        public UgevrIl2CppDepthStatus ReadDiagnostics(out UgevrIl2CppDepthDiagnosticsNative diagnostics) =>
+            lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
 
         public UgevrIl2CppDepthStatus ReadDepthTextureMode(IntPtr cameraObject, out uint modeFlags)
         {

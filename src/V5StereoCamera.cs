@@ -185,11 +185,11 @@ namespace Ugevr
 
 #if UGEVR_V5_MONO
         bool rendering, priorWinding;
+        bool MsaaAvailable { get { return !resolve4x || (eye.allowMSAA && eye.actualRenderingPath == RenderingPath.Forward); } }
 
         protected override bool ViewCurrent()
         {
-            return (!rendering || GL.invertCulling != priorWinding) &&
-                (!resolve4x || (eye.allowMSAA && eye.actualRenderingPath == RenderingPath.Forward));
+            return (!rendering || GL.invertCulling != priorWinding) && MsaaAvailable;
         }
 #endif
 
@@ -204,6 +204,8 @@ namespace Ugevr
                 eye.Render();
                 if (GL.invertCulling == priorWinding)
                     throw new InvalidOperationException("Eye winding changed during render");
+                if (!MsaaAvailable)
+                    throw new InvalidOperationException("V5 camera MSAA disabled during render");
             }
             finally
             {

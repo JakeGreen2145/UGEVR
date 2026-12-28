@@ -7,8 +7,6 @@
 #include "Il2CppStereoRuntimeHost.h"
 #include "Il2CppAbiSupport.h"
 
-#include <new>
-
 namespace {
 
 using namespace ugevr::il2cpp;
@@ -24,17 +22,17 @@ struct AbiRuntimeState {
     Il2CppUnmarshallObjectFn userUnmarshallFn = nullptr;
     uint32_t ownerThreadId = 0u;
     bool hasSrpDiscovery = false;
+
+    UgevrIl2CppAbiStatus DuplicateInitStatus() const noexcept {
+        return host.HasOutstandingLeases() ? UgevrIl2CppAbi_InFlightLeaseActive : UgevrIl2CppAbi_AlreadyInitialized;
+    }
 };
 
-// Pure aggregate zero-static-constructor synchronization and state pointer.
-// No DllMain, no global C++ constructors/destructors, no global hooks.
-AbiStateLock g_stateLock{};
-AbiRuntimeState* g_state = nullptr;
-
-constexpr AbiChecks<UgevrIl2CppAbiStatus> abi{
+AbiModule<AbiRuntimeState, UgevrIl2CppAbiStatus> abi{
     UGEVR_IL2CPP_STEREO_ABI_VERSION, UgevrIl2CppAbi_Ok,
     UgevrIl2CppAbi_InvalidArgument, UgevrIl2CppAbi_AbiVersionMismatch, UgevrIl2CppAbi_StructSizeMismatch,
-    UgevrIl2CppAbi_Busy, UgevrIl2CppAbi_NotInitialized, UgevrIl2CppAbi_WrongThread
+    UgevrIl2CppAbi_Busy, UgevrIl2CppAbi_NotInitialized, UgevrIl2CppAbi_WrongThread,
+    UgevrIl2CppAbi_OutOfMemory, UgevrIl2CppAbi_MissingCapabilities, UgevrIl2CppAbi_InternalError
 };
 
 void* __cdecl TrampolineUnmarshall(void* managedObj, void* user) {
@@ -118,36 +116,11 @@ UGEVR_IL2CPP_STEREO_API uint32_t __cdecl UgevrIl2Cpp_GetAbiVersion() noexcept {
 
 UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_Initialize(
     const UgevrIl2CppInitParams* params) noexcept {
-    try {
-        const UgevrIl2CppAbiStatus hdrSt = abi.ValidateHeader(params);
-        if (hdrSt != UgevrIl2CppAbi_Ok) return hdrSt;
-        if (!params->gameAssemblyModule) return UgevrIl2CppAbi_InvalidArgument;
-
-        SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppAbi_Busy;
-        if (g_state != nullptr) {
-            if (g_state->host.HasOutstandingLeases()) {
-                return UgevrIl2CppAbi_InFlightLeaseActive;
-            }
-            return UgevrIl2CppAbi_AlreadyInitialized;
-        }
-
-        auto* state = new (std::nothrow) AbiRuntimeState();
-        if (!state) return UgevrIl2CppAbi_OutOfMemory;
-
-        state->ownerThreadId = guard.CallerThreadId();
+    if (const auto status = abi.ValidateInit(params); status != UgevrIl2CppAbi_Ok) return status;
+    return abi.Initialize(params->gameAssemblyModule, [&](AbiRuntimeState* state) {
         state->userMarshalFn = params->marshalObject;
         state->userMarshalCtx = params->marshalUser;
         state->userUnmarshallFn = params->unmarshallObject;
-
-        const Il2CppRuntimeStatus rtSt =
-            state->runtimeApi.Initialize(static_cast<HMODULE>(params->gameAssemblyModule));
-        if (rtSt != Il2CppRuntimeStatus::Ok) {
-            delete state;
-            return (rtSt == Il2CppRuntimeStatus::MissingExport)
-                ? UgevrIl2CppAbi_MissingCapabilities
-                : UgevrIl2CppAbi_InvalidArgument;
-        }
 
         const Il2CppStatus bridgeSt = state->icallBridge.BindFromModule(
             params->gameAssemblyModule,
@@ -157,8 +130,6 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_Initialize(
             params->marshalObject ? &TrampolineMarshalBridge : nullptr,
             state);
         if (bridgeSt != Il2CppOk) {
-            state->runtimeApi.Reset();
-            delete state;
             return MapBridgeStatus(bridgeSt);
         }
 
@@ -170,8 +141,6 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_Initialize(
             state->host.Initialize(state->runtimeApi, state->icallBridge, arrayOffset);
         if (hostSt != Il2CppStereoHostStatus::Ok) {
             (void)state->icallBridge.Drain();
-            state->runtimeApi.Reset();
-            delete state;
             return MapHostStatus(hostSt);
         }
 
@@ -181,27 +150,20 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_Initialize(
             params->marshalObject ? &TrampolineMarshalSrp : nullptr,
             state);
         state->hasSrpDiscovery = (srpSt == Il2CppSrpDiscoveryStatus::Ok);
-
-        g_state = state;
         return UgevrIl2CppAbi_Ok;
-    } catch (...) {
-        return UgevrIl2CppAbi_InternalError;
-    }
+    });
 }
 
 UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_PollSrp(
     UgevrIl2CppSrpInfoC* outInfo) noexcept {
-    try {
-        const UgevrIl2CppAbiStatus hdrSt = abi.ValidateHeader(outInfo);
-        if (hdrSt != UgevrIl2CppAbi_Ok) return hdrSt;
-        ClearOutputKeepingHeader(outInfo);
-
-        SrwExclusiveGuard guard(g_stateLock);
-        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppAbi_Ok) return status;
-        if (!g_state->hasSrpDiscovery) return UgevrIl2CppAbi_MissingCapabilities;
+    const UgevrIl2CppAbiStatus hdrSt = abi.ValidateHeader(outInfo);
+    if (hdrSt != UgevrIl2CppAbi_Ok) return hdrSt;
+    ClearOutputKeepingHeader(outInfo);
+    return abi.Invoke([&](AbiRuntimeState* state) {
+        if (!state->hasSrpDiscovery) return UgevrIl2CppAbi_MissingCapabilities;
 
         Il2CppSrpInfo info;
-        const Il2CppSrpDiscoveryStatus st = g_state->srpDiscovery.Poll(&info);
+        const Il2CppSrpDiscoveryStatus st = state->srpDiscovery.Poll(&info);
         outInfo->discoveryStatus = static_cast<int32_t>(st);
         outInfo->kind = static_cast<uint32_t>(info.kind);
         outInfo->source = static_cast<uint32_t>(info.source);
@@ -215,24 +177,18 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_PollSrp(
         if (info.classNamespace[0] != '\0') CopyFixed(outInfo->classNamespace, info.classNamespace);
         if (info.className[0] != '\0') CopyFixed(outInfo->className, info.className);
         return MapSrpStatus(st);
-    } catch (...) {
-        return UgevrIl2CppAbi_InternalError;
-    }
+    });
 }
 
 UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RenderStereoFrame(
     const UgevrIl2CppFrameDescC* frameDesc,
     UgevrIl2CppSubmissionC* outSubmission) noexcept {
-    try {
-        const UgevrIl2CppAbiStatus descHdr = abi.ValidateHeader(frameDesc);
-        if (descHdr != UgevrIl2CppAbi_Ok) return descHdr;
-        const UgevrIl2CppAbiStatus outHdr = abi.ValidateHeader(outSubmission);
-        if (outHdr != UgevrIl2CppAbi_Ok) return outHdr;
-        ClearOutputKeepingHeader(outSubmission);
-
-        SrwExclusiveGuard guard(g_stateLock);
-        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppAbi_Ok) return status;
-
+    const UgevrIl2CppAbiStatus descHdr = abi.ValidateHeader(frameDesc);
+    if (descHdr != UgevrIl2CppAbi_Ok) return descHdr;
+    const UgevrIl2CppAbiStatus outHdr = abi.ValidateHeader(outSubmission);
+    if (outHdr != UgevrIl2CppAbi_Ok) return outHdr;
+    ClearOutputKeepingHeader(outSubmission);
+    return abi.Invoke([&](AbiRuntimeState* state) {
         Il2CppStereoHostFrameDesc desc{};
         desc.eyeTextureDesc.width = frameDesc->width;
         desc.eyeTextureDesc.height = frameDesc->height;
@@ -257,7 +213,7 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RenderStereoFrame(
         desc.forceRediscover = (frameDesc->forceRediscover != 0u);
 
         Il2CppStereoSubmission sub;
-        const Il2CppStereoHostStatus hostSt = g_state->host.RenderStereoFrame(desc, &sub);
+        const Il2CppStereoHostStatus hostSt = state->host.RenderStereoFrame(desc, &sub);
 
         outSubmission->hostStatus = static_cast<int32_t>(sub.status);
         outSubmission->poolStatus = static_cast<int32_t>(sub.poolStatus);
@@ -306,63 +262,36 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RenderStereoFrame(
         }
 
         return MapHostStatus(hostSt);
-    } catch (...) {
-        return UgevrIl2CppAbi_InternalError;
-    }
+    });
 }
 
 UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RetireFrameLease(
     uint64_t leaseToken) noexcept {
-    try {
-        SrwExclusiveGuard guard(g_stateLock);
-        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppAbi_Ok) return status;
-        return MapHostStatus(g_state->host.RetireFrameLease(leaseToken));
-    } catch (...) {
-        return UgevrIl2CppAbi_InternalError;
-    }
+    return abi.Invoke([&](AbiRuntimeState* state) {
+        return MapHostStatus(state->host.RetireFrameLease(leaseToken));
+    });
 }
 
 UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_Shutdown() noexcept {
-    try {
-        SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppAbi_Busy;
-        if (!g_state) return UgevrIl2CppAbi_Ok;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppAbi_WrongThread;
-
-        const Il2CppStereoHostStatus shutSt = g_state->host.Shutdown();
+    return abi.Shutdown([](AbiRuntimeState* state) {
+        const Il2CppStereoHostStatus shutSt = state->host.Shutdown();
         if (shutSt != Il2CppStereoHostStatus::Ok) {
             // Preserve state & GPU lease custody across shutdown retries while leases remain active.
             return MapHostStatus(shutSt);
         }
 
-        g_state->srpDiscovery.Reset();
-        (void)g_state->icallBridge.Drain();
-        g_state->runtimeApi.Reset();
-        delete g_state;
-        g_state = nullptr;
+        state->srpDiscovery.Reset();
+        (void)state->icallBridge.Drain();
         return UgevrIl2CppAbi_Ok;
-    } catch (...) {
-        return UgevrIl2CppAbi_InternalError;
-    }
+    });
 }
 
 UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_ReadDiagnostics(
     UgevrIl2CppDiagnosticsC* outDiagnostics) noexcept {
-    try {
-        const UgevrIl2CppAbiStatus hdrSt = abi.ValidateHeader(outDiagnostics);
-        if (hdrSt != UgevrIl2CppAbi_Ok) return hdrSt;
-        ClearOutputKeepingHeader(outDiagnostics);
+    return abi.ReadDiagnostics(outDiagnostics, [&](AbiRuntimeState* state) {
+        const auto& hostDiag = state->host.Diagnostics();
+        const auto& srpDiag = state->srpDiscovery.Diagnostics();
 
-        SrwSharedGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppAbi_Busy;
-        if (!g_state) {
-            return UgevrIl2CppAbi_Ok;
-        }
-
-        const auto& hostDiag = g_state->host.Diagnostics();
-        const auto& srpDiag = g_state->srpDiscovery.Diagnostics();
-
-        outDiagnostics->ownerThreadId = g_state->ownerThreadId;
         outDiagnostics->renderTextureAbi = static_cast<uint32_t>(hostDiag.renderTextureAbi);
         outDiagnostics->srpAbi = static_cast<uint32_t>(srpDiag.abiMode);
         outDiagnostics->activeLeaseCount = hostDiag.activeLeaseCount;
@@ -370,8 +299,8 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_ReadDiagnostics(
         outDiagnostics->srpGeneration = srpDiag.currentGeneration;
         outDiagnostics->initialized = hostDiag.initialized ? 1u : 0u;
         outDiagnostics->shuttingDown = hostDiag.shuttingDown ? 1u : 0u;
-        outDiagnostics->hasSrpDiscovery = g_state->hasSrpDiscovery ? 1u : 0u;
-        outDiagnostics->hasOutstandingLeases = g_state->host.HasOutstandingLeases() ? 1u : 0u;
+        outDiagnostics->hasSrpDiscovery = state->hasSrpDiscovery ? 1u : 0u;
+        outDiagnostics->hasOutstandingLeases = state->host.HasOutstandingLeases() ? 1u : 0u;
         outDiagnostics->framesAttempted = hostDiag.framesAttempted;
         outDiagnostics->framesSucceeded = hostDiag.framesSucceeded;
         outDiagnostics->framesFailed = hostDiag.framesFailed;
@@ -382,8 +311,5 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_ReadDiagnostics(
         outDiagnostics->rejectedWhileShuttingDown = hostDiag.rejectedWhileShuttingDown;
         outDiagnostics->srpTotalPolls = srpDiag.totalPolls;
         outDiagnostics->srpSwapCount = srpDiag.pipelineSwapCount;
-        return UgevrIl2CppAbi_Ok;
-    } catch (...) {
-        return UgevrIl2CppAbi_InternalError;
-    }
+    });
 }

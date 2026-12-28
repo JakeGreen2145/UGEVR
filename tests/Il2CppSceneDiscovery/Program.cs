@@ -18,12 +18,7 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
         static bool s_callbackSawBusyShutdown;
         static bool s_callbackSawBusyPoll;
         static bool s_callbackTriggerReentrantDispose;
-        static ManualResetEventSlim s_diagAdmitted;
-        static ManualResetEventSlim s_releaseDiagAfterDispose;
-        static Thread s_concurrentDiagThread;
-        static UgevrIl2CppSceneStatus s_concurrentDiagStatus;
-        static UgevrIl2CppSceneDiagnosticsNative s_concurrentDiagOutput;
-        static Exception s_concurrentDiagException;
+        static Il2CppDisposalProbe<UgevrIl2CppSceneStatus, UgevrIl2CppSceneDiagnosticsNative> s_disposal;
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         static void ReentrancyNativeCallback()
@@ -38,34 +33,7 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
 
             if (s_callbackTriggerReentrantDispose)
             {
-                int hookArmed = 1;
-                client.OnDiagnosticsAdmittedForTest = () =>
-                {
-                    if (Interlocked.Exchange(ref hookArmed, 0) == 1)
-                    {
-                        s_diagAdmitted.Set();
-                        s_releaseDiagAfterDispose.Wait(TimeSpan.FromSeconds(5));
-                    }
-                };
-
-                s_concurrentDiagThread = new Thread(() =>
-                {
-                    try
-                    {
-                        s_concurrentDiagStatus = client.ReadDiagnostics(out s_concurrentDiagOutput);
-                    }
-                    catch (Exception ex)
-                    {
-                        s_concurrentDiagException = ex;
-                    }
-                });
-                s_concurrentDiagThread.Start();
-                if (!s_diagAdmitted.Wait(TimeSpan.FromSeconds(5)))
-                {
-                    s_concurrentDiagException = new TimeoutException("Timed out waiting for concurrent ReadDiagnostics admission.");
-                }
-                client.Dispose();
-                s_releaseDiagAfterDispose.Set();
+                s_disposal.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics);
             }
         }
 
@@ -231,10 +199,7 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
                 s_callbackSawBusyShutdown = false;
                 s_callbackSawBusyPoll = false;
                 s_callbackTriggerReentrantDispose = true;
-                s_diagAdmitted = new ManualResetEventSlim(false);
-                s_releaseDiagAfterDispose = new ManualResetEventSlim(false);
-                s_concurrentDiagThread = null;
-                s_concurrentDiagException = null;
+                s_disposal = new();
 
                 delegate* unmanaged[Cdecl]<void> hookPtr = &ReentrancyNativeCallback;
                 mock.SetReentrancyHook((IntPtr)hookPtr);
@@ -244,17 +209,13 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
                 s_activeCallbackClient = null;
                 s_callbackTriggerReentrantDispose = false;
 
-                Require(s_concurrentDiagThread != null, $"{label}: concurrent diag thread not started");
-                s_concurrentDiagThread.Join();
-                s_diagAdmitted.Dispose();
-                s_releaseDiagAfterDispose.Dispose();
+                s_disposal.Join(label);
 
                 Require(s_callbackInvoked && s_callbackSawBusyDiag && s_callbackSawBusyShutdown && s_callbackSawBusyPoll,
                     $"{label}: reentrant Busy checks failed");
-                Require(s_concurrentDiagException == null &&
-                        s_concurrentDiagStatus == UgevrIl2CppSceneStatus.Ok &&
-                        s_concurrentDiagOutput.Initialized == 1,
-                    $"{label}: concurrent admitted ReadDiagnostics failed during reentrant Dispose: {s_concurrentDiagException}");
+                Require(s_disposal.Status == UgevrIl2CppSceneStatus.Ok &&
+                        s_disposal.Output.Initialized == 1,
+                    $"{label}: concurrent admitted ReadDiagnostics failed during reentrant Dispose: {s_disposal.Status}");
 
                 // Client deferred disposal without unloading DLL while reentrant callback ran.
                 Require(client.IsDisposePending && !client.IsDisposed && client.RetainedNativeLibraryOnDispose,

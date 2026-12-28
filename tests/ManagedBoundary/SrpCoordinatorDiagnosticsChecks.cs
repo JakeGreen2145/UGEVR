@@ -162,6 +162,21 @@ static class SrpCoordinatorDiagnosticsChecks
                 check(after == before, "Expected 0 B allocated in TryReadDiagnostics + ShouldLogCheckpoint, got " + (after - before));
             }
 
+            // Right-eye suppression owns a snapshot even though only the left eye updates cascades.
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(fullCfg, targets))
+            using (host.BeginPair(2, urpCam, leftPose, leftF, rightPose, rightF, 80f, 4, false, cullConsumer))
+            {
+                using (var left = host.BeginEye(0, urpCam, 2, 80f, 4, 0xABCDUL, true, false, shadowSink))
+                    left.CommitLeftEyeIfAuthorized();
+                using (var right = host.BeginEye(1, urpCam, 2, 80f, 4, 0xABCDUL, true, false, shadowSink))
+                {
+                    check(right.Active && !urpData.renderShadows, "Right eye suppresses native shadows");
+                    host.Dispose();
+                    check(urpData.renderShadows && !shadowSink.HasActiveSnapshot && !shadowSink.Handoff.HasCapturedShadowMaps,
+                        "Disposing the host mid-eye restores camera shadows and releases the captured atlas");
+                }
+            }
+
             // Disposed host returns false from TryReadDiagnostics
             SrpCoordinatorDiagnostics afterDispose;
             check(!disposedHostRef.TryReadDiagnostics(out afterDispose) && !afterDispose.Active,

@@ -52,8 +52,7 @@ namespace Ugevr
             SrpPostFxSafetyMask mask = SrpPostFxSafetyMask.DefaultVrComfort,
             int maxComponents = DefaultMaxComponents)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnablePostFxGuard), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnablePostFxGuard, configEnabled, getEnv);
             return new SrpPostFxSafetyGuardConfig(enabled, mask, maxComponents);
         }
     }

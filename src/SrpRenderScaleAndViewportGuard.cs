@@ -70,8 +70,7 @@ namespace Ugevr
             bool requireFullFrameViewport = true,
             Func<string, string> getEnv = null)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableRenderScaleGuard), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnableRenderScaleGuard, configEnabled, getEnv);
             return new SrpRenderScaleGuardConfig(
                 enabled,
                 minRenderScale,

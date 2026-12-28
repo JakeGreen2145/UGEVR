@@ -132,7 +132,7 @@ namespace Ugevr.Il2Cpp
         // and before invoking the native export. Always null in production.
         internal Action OnDiagnosticsAdmittedForTest;
 
-        public uint LoadedAbiVersion { get; }
+        public uint LoadedAbiVersion => ExpectedAbiVersion;
         public bool OwnsNativeSession => lifetime.OwnsSession;
         public bool IsDisposePending => lifetime.IsDisposePending;
         public bool IsDisposed => lifetime.IsDisposed;
@@ -140,9 +140,6 @@ namespace Ugevr.Il2Cpp
 
         public Il2CppAudioListenerClient(string dllPath)
         {
-            if (string.IsNullOrEmpty(dllPath))
-                throw new ArgumentException("DLL path must be non-empty.", nameof(dllPath));
-
             if (sizeof(UgevrIl2CppAudioInitParamsNative) != 40 ||
                 sizeof(UgevrIl2CppAudioPoseNative) != 28 ||
                 sizeof(UgevrIl2CppAudioListenerInfoNative) != 72 ||
@@ -152,26 +149,10 @@ namespace Ugevr.Il2Cpp
                 throw new InvalidOperationException("Native audio listener struct layout mismatch.");
             }
 
-            IntPtr handle = NativeLibrary.Load(dllPath);
-            try
-            {
-                api = new Il2CppAudioListenerApi(handle);
-                uint ver = api.GetAbiVersion();
-                if (ver != ExpectedAbiVersion)
-                {
-                    throw new InvalidOperationException(
-                        $"UgevrIl2CppAudioListener.dll ABI version mismatch: expected {ExpectedAbiVersion}, got {ver}.");
-                }
-
-                LoadedAbiVersion = ver;
-                lifetime = new NativeClientLifetime<UgevrIl2CppAudioStatus>(handle,
-                    UgevrIl2CppAudioStatus.NotInitialized, UgevrIl2CppAudioStatus.ShuttingDown, UgevrIl2CppAudioStatus.Busy);
-            }
-            catch
-            {
-                NativeLibrary.Free(handle);
-                throw;
-            }
+            lifetime = NativeClientLifetime<UgevrIl2CppAudioStatus>.Load(
+                dllPath, "UgevrIl2CppAudioListener.dll", ExpectedAbiVersion,
+                static handle => new Il2CppAudioListenerApi(handle), out api,
+                UgevrIl2CppAudioStatus.NotInitialized, UgevrIl2CppAudioStatus.ShuttingDown, UgevrIl2CppAudioStatus.Busy);
         }
 
         public UgevrIl2CppAudioStatus Initialize(
@@ -205,58 +186,12 @@ namespace Ugevr.Il2Cpp
             }
         }
 
-        public UgevrIl2CppAudioStatus Shutdown()
-        {
-            using (var call = lifetime.Enter(allowDuringShutdown: true))
-            {
-                if (!call.Admitted) return call.Rejection;
-                if (OwnsNativeSession)
-                {
-                    var status = (UgevrIl2CppAudioStatus)api.Shutdown();
-                    if (status != UgevrIl2CppAudioStatus.Ok) return status;
-                    lifetime.SetOwnership(false);
-                    if (!IsDisposePending) return status;
+        public UgevrIl2CppAudioStatus Shutdown() =>
+            lifetime.Shutdown(api, static (UgevrIl2CppAudioDiagnosticsNative diag) =>
+                diag.Initialized == 0 && diag.TrackedListenerCount == 0, requireOwner: true);
 
-                    UgevrIl2CppAudioDiagnosticsNative diag = default;
-                    diag.StructSize = (uint)sizeof(UgevrIl2CppAudioDiagnosticsNative);
-                    diag.AbiVersion = ExpectedAbiVersion;
-                    var diagnosticsStatus = (UgevrIl2CppAudioStatus)api.ReadDiagnostics(&diag);
-                    if (diagnosticsStatus != UgevrIl2CppAudioStatus.Ok ||
-                        diag.Initialized != 0 || diag.TrackedListenerCount != 0u) return status;
-                }
-            }
-            if (IsDisposePending) lifetime.Unload();
-            return UgevrIl2CppAudioStatus.Ok;
-        }
-
-        public UgevrIl2CppAudioStatus ReadDiagnostics(out UgevrIl2CppAudioDiagnosticsNative diagnostics)
-        {
-            using var call = lifetime.Enter(allowDuringShutdown: true);
-            if (!call.Admitted)
-            {
-                diagnostics = default;
-                diagnostics.StructSize = (uint)sizeof(UgevrIl2CppAudioDiagnosticsNative);
-                diagnostics.AbiVersion = ExpectedAbiVersion;
-                return call.Rejection;
-            }
-            Unsafe.SkipInit(out diagnostics);
-            diagnostics.StructSize = (uint)sizeof(UgevrIl2CppAudioDiagnosticsNative);
-            diagnostics.AbiVersion = ExpectedAbiVersion;
-            Action admittedHook = OnDiagnosticsAdmittedForTest;
-            if (admittedHook != null) admittedHook();
-            UgevrIl2CppAudioStatus st;
-            fixed (UgevrIl2CppAudioDiagnosticsNative* p = &diagnostics)
-            {
-                st = (UgevrIl2CppAudioStatus)api.ReadDiagnostics(p);
-            }
-            if (st != UgevrIl2CppAudioStatus.Ok)
-            {
-                diagnostics = default;
-                diagnostics.StructSize = (uint)sizeof(UgevrIl2CppAudioDiagnosticsNative);
-                diagnostics.AbiVersion = ExpectedAbiVersion;
-            }
-            return st;
-        }
+        public UgevrIl2CppAudioStatus ReadDiagnostics(out UgevrIl2CppAudioDiagnosticsNative diagnostics) =>
+            lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
 
         public UgevrIl2CppAudioStatus DiscoverActiveListener(
             out UgevrIl2CppAudioListenerInfoNative info,

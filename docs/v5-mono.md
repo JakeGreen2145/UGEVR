@@ -3,8 +3,16 @@
 This experimental package targets a trusted Windows x64 Unity 2019.4.31f1
 Mono player using the Built-in pipeline, linear color and Direct3D 12. It
 provides automatic desktop camera selection and stereo head tracking at one
-world unit per metre. No controller, input actions, depth composition,
-external pose service or runtime loader ships with this package.
+world unit per metre. Controller input is disabled by default. The package
+omits depth composition, external pose services and the runtime loader.
+
+To opt into controller sampling, set `UGEVR_NATIVE_INPUT_ROUTING` to
+`gamepad`, `kbm` or `hybrid` before startup. V5 uses the shared OpenXR
+Touch and Index action set and forwards sticks, triggers, squeezes and
+primary buttons to the native input coordinator. Both hands must be tracked.
+Loss of focus or a stale prediction releases input. This requires a runtime
+that accepts the action set. An attachment failure stops the session.
+Game consumption, haptics and pose-driven gameplay are unverified on V5.
 
 The normal build does not enable the V5 injector hooks. In this standalone
 build the injector stays idle without the explicit option. BepInEx still

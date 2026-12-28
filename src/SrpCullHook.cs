@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
+using UnityEngine;
 
 namespace Ugevr
 {
@@ -14,6 +15,23 @@ namespace Ugevr
         readonly FieldInfo activeContext;
         internal readonly SrpCullContext Context;
         internal bool Matched { get; private set; }
+
+        internal static MethodInfo FindRenderMethod(Type pipelineType, Type contextType)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            var methods = pipelineType.GetMethods(flags);
+            for (int i = 0; i < methods.Length; ++i)
+            {
+                var m = methods[i];
+                if (m.Name != "Render" || m.ReturnType != typeof(void)) continue;
+                var ps = m.GetParameters();
+                if (ps.Length == 2 && ps[0].ParameterType == contextType &&
+                    (ps[1].ParameterType == typeof(Camera[]) ||
+                     (ps[1].ParameterType.IsGenericType && ps[1].ParameterType.GetGenericTypeDefinition() == typeof(List<>))))
+                    return m;
+            }
+            return null;
+        }
 
         internal SrpCullHook(Type interceptor, MethodInfo target, Delegate original)
         {

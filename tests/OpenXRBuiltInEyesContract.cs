@@ -18,6 +18,42 @@ static class Contract
         throw new Exception("Expected " + typeof(T).Name);
     }
 
+    struct InterruptedEyes : IStereoEyePass
+    {
+        public int draws;
+        public bool stopAfterLeft;
+        public bool Current { get { return !stopAfterLeft || draws == 0; } }
+        public bool Draw(int index, RenderTexture target, StereoFrameExecutor frame)
+        {
+            Check(index == draws++, "wrong eye order");
+            using (frame.BeginEye(index, null))
+            {
+                if (index == 1) throw new InvalidOperationException("right eye failed");
+                return true;
+            }
+        }
+    }
+
+    static void InterruptedPair(Camera source, RenderTexture left, RenderTexture right)
+    {
+        var host = new SrpCoordinatorRuntimeHost();
+        var pass = new InterruptedEyes { stopAfterLeft = true };
+        using (var frame = new StereoFrameExecutor(host, source, default(RigidPose), default(EyeFrustum),
+            default(RigidPose), default(EyeFrustum)))
+        {
+            Check(!frame.Execute(ref pass, left, left) && pass.draws == 0, "aliased pair drew");
+            Check(!frame.Execute(ref pass, left, right) && pass.draws == 1, "stale pair advanced");
+        }
+        Check(host.Trace == "[(0)]", "stale pair leaked");
+        Reject<InvalidOperationException>(delegate {
+            var failing = new InterruptedEyes();
+            using (var frame = new StereoFrameExecutor(host, source, default(RigidPose), default(EyeFrustum),
+                default(RigidPose), default(EyeFrustum)))
+                frame.Execute(ref failing, left, right);
+        });
+        Check(host.Trace == "[(0)][(0)(1)]", "interrupted pair leaked");
+    }
+
     sealed class SrpEyes : IOpenXRSrpEyes
     {
         public bool Current { get; set; }
@@ -267,6 +303,7 @@ static class Contract
             origin.Center = new Position(20,0,0);
         };
         pump(Pass.Submitted,"LR13");
+        InterruptedPair(source, left, right);
         var preparedHost = new SrpCoordinatorRuntimeHost();
         using (var frame = new StereoFrameExecutor(preparedHost, source, default(RigidPose), default(EyeFrustum),
             default(RigidPose), default(EyeFrustum), true, true))

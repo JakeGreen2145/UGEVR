@@ -247,6 +247,21 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         // submit and advance to Ready in this same tick instead of waiting a full tick.
         submitSteamFrame();
     };
+    auto prepareSteam = [&]() noexcept {
+        if (steam->focused) {
+            const auto result = instance->SampleInput(report.frame);
+            if (result != XR_SUCCESS && result != XR_SESSION_NOT_FOCUSED) {
+                report.outcome = openxr::Outcome::LossPending;
+                report.failure = result;
+                return false;
+            }
+        }
+        const auto origin = steam->Locate(report);
+        steam->status.originX = origin.x;
+        steam->status.originY = origin.y;
+        steam->status.originZ = origin.z;
+        return true;
+    };
     auto predict = [&](bool requestPrediction) noexcept {
         // Never predict across an unobserved LOCAL change or loss event.
         unsigned budget = 16;
@@ -285,19 +300,7 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
                 // Fold SteamXR input sampling, origin localization, and (in Built-in
                 // mode) producer start directly into Predict so each stereo pair saves
                 // a full Predicted -> Prepare/Produce Unity-frame round-trip.
-                if (steam->focused) {
-                    const auto result = instance->SampleInput(report.frame);
-                    if (result != XR_SUCCESS && result != XR_SESSION_NOT_FOCUSED) {
-                        instance->FailInput(report.frame, result);
-                        report.outcome = openxr::Outcome::LossPending;
-                        report.failure = result;
-                        return Stop();
-                    }
-                }
-                const auto origin = steam->Locate(report);
-                steam->status.originX = origin.x;
-                steam->status.originY = origin.y;
-                steam->status.originZ = origin.z;
+                if (!prepareSteam()) return Stop();
                 if (steam->srp) report.phase = XRPhase::RenderingSrp;
                 else startSteamProducer(false);
             } else report.phase = XRPhase::Predicted;
@@ -308,21 +311,7 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
     } else if (step == XRStep::Predict || step == XRStep::PredictSteamSrpAhead) {
         predict(true);
     } else if (step == XRStep::ProduceSteam || step == XRStep::PrepareSteamSrp || step == XRStep::AdoptSteamSrp) {
-        if (step != XRStep::AdoptSteamSrp && steam->focused) {
-            const auto result = instance->SampleInput(report.frame);
-            if (result != XR_SUCCESS && result != XR_SESSION_NOT_FOCUSED) {
-                instance->FailInput(report.frame, result);
-                report.outcome = openxr::Outcome::LossPending;
-                report.failure = result;
-                return Stop();
-            }
-        }
-        if (step != XRStep::AdoptSteamSrp) {
-            const auto origin = steam->Locate(report);
-            steam->status.originX = origin.x;
-            steam->status.originY = origin.y;
-            steam->status.originZ = origin.z;
-        }
+        if (step != XRStep::AdoptSteamSrp && !prepareSteam()) return Stop();
         if (step == XRStep::PrepareSteamSrp) {
             report.phase = XRPhase::RenderingSrp;
             return;

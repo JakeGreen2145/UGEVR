@@ -49,8 +49,7 @@ namespace Ugevr
             int maxEntries = DefaultMaxEntries,
             Func<string, string> getEnv = null)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableShaderStateGuard), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnableShaderStateGuard, configEnabled, getEnv);
             return new SrpShaderStateGuardConfig(enabled, maxEntries);
         }
     }

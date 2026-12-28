@@ -14,15 +14,14 @@ public partial class Injector
     ulong framePairs;
     bool frameRendering;
 
-    partial void SelectFrameRuntime(string loader)
+    partial void SelectFrameRuntime(string loader, string directory)
     {
-        if (Environment.GetEnvironmentVariable("UGEVR_FRAME_STANDALONE") != "1") return;
-        string requested = Environment.GetEnvironmentVariable("UGEVR_FRAME_RUNTIME") ?? "openvr";
+        if (!RuntimeSettings.OptIn("UGEVR_FRAME_STANDALONE")) return;
+        string requested = RuntimeSettings.Read("UGEVR_FRAME_RUNTIME") ?? "openvr";
         if (requested == "openvr" && loader == null) return;
         if (requested != "openxr" || loader == null)
             throw new InvalidOperationException("Frame runtime does not match the explicit OpenXR loader selection.");
-        string id = Environment.GetEnvironmentVariable("UGEVR_FRAME_OPENXR_ID");
-        string directory = Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY");
+        string id = RuntimeSettings.Read("UGEVR_FRAME_OPENXR_ID");
         if (String.IsNullOrEmpty(id) || String.IsNullOrEmpty(directory))
             throw new InvalidOperationException("Missing Frame OpenXR reporting identity.");
         using (var process = System.Diagnostics.Process.GetCurrentProcess())
@@ -54,16 +53,14 @@ public partial class Injector
         }
     }
 
-    partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref float near, ref float far)
+    partial void BindOpenXrPipeline(string[] args, ref IOpenXRSrpEyes pipeline, ref float near, ref float far)
     {
         string report;
         near = EyeClipLimit.Select(false, false, Config.Bind("Rendering", "EyeNearClipLimitMeters", 0f,
             "Optional upper limit for the eye near clip in meters. Zero keeps the game's plane.").Value, out report);
         far = eyeFarClip == null ? 0 : eyeFarClip.Meters;
         if (ViewmodelPass.BuiltIn) return;
-        viewport = CameraViewport.Parse(Config.Bind("Rendering", "CameraViewport", "",
-            "Exact display,x,y,width,height for a single SRP scene camera.").Value,
-            Config.Bind("Rendering", "CameraStack", "", "Optional camera stack.").Value);
+        viewport = BindViewport();
         if (viewport == null || viewport.Stacked)
             throw new NotSupportedException("OpenXR SRP requires one CameraViewport without a stack.");
         BindCameraPasses();
@@ -71,7 +68,7 @@ public partial class Injector
             throw new NotSupportedException("Select the matching URP or HDRP camera pass for OpenXR.");
         // These pipelines may resolve only color from an intermediate target.
         // Never describe a private D24 attachment as scene depth without proof.
-        if (Array.Exists(Environment.GetCommandLineArgs(),
+        if (Array.Exists(args,
             arg => String.Equals(arg, "-ugevrDepth", StringComparison.OrdinalIgnoreCase)))
             throw new NotSupportedException("OpenXR matched depth requires a verified Built-in D24 eye target.");
         pipeline = new OpenXrSrpEyes(universal, highDefinition);
@@ -225,17 +222,16 @@ public partial class Injector
     {
         if (liveXr != null) return;
         if (nativeInputHost == null || !nativeInputHost.Active) return;
-        ActionPair snap;
-        if (openXR != null && openXR.ActionRoute != null && openXR.ActionRoute.TryReadLatestSnapshot(out snap))
-        {
-            UpdateActionSource(snap);
-        }
-        else if (openXrInputSource != null)
-        {
-            openXrInputSource.Clear();
-        }
-        bool activeFocused = MotionFocused && openXR.LastPass == OpenXRD3D11Scheduler.Pass.Submitted;
-        nativeInputHost.Tick(Time.unscaledDeltaTime, activeFocused, NativeInputSixDofFlags.None);
+        ActionPair snap = default;
+        bool sampled = openXR != null && openXR.ActionRoute != null && openXR.ActionRoute.TryReadLatestSnapshot(out snap);
+        TickActionSource(sampled, snap, MotionFocused && openXR != null && openXR.LastPass == OpenXRD3D11Scheduler.Pass.Submitted);
+    }
+
+    void TickActionSource(bool sampled, ActionPair snap, bool focused)
+    {
+        if (sampled) UpdateActionSource(snap);
+        else openXrInputSource?.Clear();
+        nativeInputHost.Tick(Time.unscaledDeltaTime, focused, NativeInputSixDofFlags.None);
     }
 
     void InitializeOpenXrDepthMotionHost()

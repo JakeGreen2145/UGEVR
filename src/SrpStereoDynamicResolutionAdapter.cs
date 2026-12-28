@@ -61,8 +61,7 @@ namespace Ugevr
             int cooldownFrames = DefaultCooldownFrames,
             Func<string, string> getEnv = null)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableDynamicResolution), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnableDynamicResolution, configEnabled, getEnv);
             return new SrpStereoDynamicResolutionConfig(
                 enabled,
                 minScale,

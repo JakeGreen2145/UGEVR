@@ -4,6 +4,7 @@
 #include <new>
 #ifdef UGEVR_V5_MONO
 #include "OpenXRInstance.h"
+#include "OpenXRActionMailbox.h"
 #endif
 
 namespace {
@@ -53,6 +54,7 @@ int DrainRoute() {
     if (!route->Stop()) return 0;
     const auto& status = route->Status();
     if (status.destroySession.value_or(XR_SUCCESS) != XR_SUCCESS ||
+        status.destroyInput.value_or(XR_SUCCESS) != XR_SUCCESS ||
         status.destroyColor.value_or(XR_SUCCESS) != XR_SUCCESS ||
         status.destroySpace.value_or(XR_SUCCESS) != XR_SUCCESS) return -1;
     delete route;
@@ -198,6 +200,13 @@ int V5Bind(XrInstance instance, XrSystemId system, const D3D12SessionDispatch* d
         state = State::Failed;
         return 0;
     }
+#ifdef UGEVR_V5_MONO
+    if (actions.enabled && !route->AttachInput(std::unique_ptr<SessionInput>(
+            new (std::nothrow) Actions(resolveAction, ActionMailbox::Receive, &actions)))) {
+        state = State::Failed;
+        return 0;
+    }
+#endif
     state = State::Idle;
     return 1;
 }

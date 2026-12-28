@@ -30,7 +30,7 @@ namespace Ugevr
 
         public static NativeInputRoutingConfig Resolve(string configValue)
         {
-            return Resolve(configValue, Environment.GetEnvironmentVariable(RoutingEnvironmentKey));
+            return Resolve(configValue, RuntimeSettings.Read(RoutingEnvironmentKey));
         }
 
         public static NativeInputRoutingConfig Resolve(string configValue, string envValue)
@@ -51,13 +51,13 @@ namespace Ugevr
 
         internal NativeInputSessionOptions(Func<string, string> read)
         {
-            Haptics = read(NativeInputHapticsRouter.OptInEnvironmentKey) == "1";
-            Poses = read(NativeInputSixDofPoseProvider.OptInEnvironmentKey) == "1";
-            Profiles = read(NativeInputControllerBindingsProfile.OptInEnvironmentKey) == "1";
-            Comfort = read(NativeInputLocomotionComfortController.OptInEnvironmentKey) == "1";
-            Pointer = read(NativeInputPointerRayRouter.OptInEnvironmentKey) == "1";
-            WeaponMount = read(NativeInputWeaponMountController.OptInEnvironmentKey) == "1";
-            Height = read(NativeInputSeatedStandingHeightCalibrator.OptInEnvironmentKey) == "1";
+            Haptics = RuntimeSettings.OptIn(NativeInputHapticsRouter.OptInEnvironmentKey, read);
+            Poses = RuntimeSettings.OptIn(NativeInputSixDofPoseProvider.OptInEnvironmentKey, read);
+            Profiles = RuntimeSettings.OptIn(NativeInputControllerBindingsProfile.OptInEnvironmentKey, read);
+            Comfort = RuntimeSettings.OptIn(NativeInputLocomotionComfortController.OptInEnvironmentKey, read);
+            Pointer = RuntimeSettings.OptIn(NativeInputPointerRayRouter.OptInEnvironmentKey, read);
+            WeaponMount = RuntimeSettings.OptIn(NativeInputWeaponMountController.OptInEnvironmentKey, read);
+            Height = RuntimeSettings.OptIn(NativeInputSeatedStandingHeightCalibrator.OptInEnvironmentKey, read);
         }
     }
 

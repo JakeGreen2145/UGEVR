@@ -119,13 +119,8 @@ namespace Ugevr
 
         public static bool IsEnabled(FoveatedRenderingPreset preset, Func<string, string> getEnv = null)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            string raw = env(EnvEnableDynamicVrs);
-            if (string.IsNullOrEmpty(raw)) return (uint)preset >= 1 && (uint)preset <= 3;
-            string trimmed = raw.Trim();
-            return trimmed == "1" ||
-                   string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase);
+            string raw = RuntimeSettings.Read(EnvEnableDynamicVrs, getEnv);
+            return string.IsNullOrEmpty(raw) ? (uint)preset >= 1 && (uint)preset <= 3 : RuntimeSettings.ParseFlag(raw) == true;
         }
 
         public static SrpVrsPolicyWiring TryCreate(

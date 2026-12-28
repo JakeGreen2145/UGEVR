@@ -16,6 +16,7 @@ static class SrpHarmonyReuseHooksChecks
     // CoreCLR 10 native JIT detour.
     sealed class TestSrpHookBackend : ISrpHookBackend
     {
+        public bool FailAfterRegistration;
         public delegate void PrefixInstanceRefLightDataDelegate(object instance, ref FakeLightData lightData);
 
         public sealed class HookRecord
@@ -154,6 +155,11 @@ static class SrpHarmonyReuseHooksChecks
             }
 
             hooks[target] = rec;
+            if (FailAfterRegistration)
+            {
+                FailAfterRegistration = false;
+                throw new InvalidOperationException("post-registration failure");
+            }
         }
 
         public bool ReapplyCullPatch()
@@ -1820,6 +1826,12 @@ static class SrpHarmonyReuseHooksChecks
     {
         var urpAsset = new FakeUniversalRenderPipelineAsset();
         UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = urpAsset;
+        var capture = new SrpShadowCapture(urpAsset);
+        var camera = new Camera();
+        capture.Begin(camera, 1, 7, new float[16], new StereoShadowCascade[1], 1, 91);
+        capture.Record(new object(), 91);
+        check(!capture.End(8) && !capture.Suppress(camera),
+            "Rejecting a mismatched pair generation also invalidates the captured atlas");
 
         var globalBridge = new FakeShadowGlobalBridge();
         int mainTexId = globalBridge.PropertyToId("_MainLightShadowmapTexture");
@@ -3983,6 +3995,13 @@ static class SrpHarmonyReuseHooksChecks
             cullingParametersTypeOverride: typeof(FakeScriptableCullingParameters),
             cameraTypeOverride: typeof(FakeSrpCameraApi)) == null,
             "Stacked URP refuses automatic stereo reuse installation");
+
+        activeBackend.FailAfterRegistration = true;
+        using (var failed = UrpShadowPassSuppressor.TryInstallInternal(
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline, globalBridge, null, activeBackend,
+            typeof(FakeMainLightShadowCasterPass)))
+            check(!activeBackend.FailAfterRegistration && failed == null && activeBackend.ActivePatchCount == 0,
+                "Rollback removes a patch even when the backend throws after registration");
 
         var failedInstaller = SrpStereoReuseInstaller.TryInstallInternal(
             cfg, true, false, _ => throw new InvalidOperationException("log failure"), null, null, globalBridge, activeBackend,
