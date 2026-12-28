@@ -16,6 +16,7 @@ namespace Ugevr
         public float? Units;
         public bool? Tilt;
         public ControlledPanelPlacement? PanelPlacement;
+        public string Extension, ExtensionApproval;
         public bool ChangesTracking { get { return Units.HasValue || Tilt.HasValue; } }
         public bool NeedsPose { get { return Recenter!=null || Camera!=null || ChangesTracking; } }
     }
@@ -84,6 +85,7 @@ namespace Ugevr
         string trackingStatus = "";
         public int[] BaseMotion { get; private set; }
         string liveTrackingStatus = "";
+        string extensionStatus;
         string calibrationStatus;
         long calibrationRevision;
         string calibrationOperation = "none";
@@ -219,7 +221,7 @@ namespace Ugevr
                     !IsPendingRevision(lastIgnoredRevision)) return null;
                 string[] lines=content.Split('\n');
                 string id = null, revision = null, enabled = null, recenter = null, camera = null;
-                string units=null, tilt=null, panelPlacement=null;
+                string units=null, tilt=null, panelPlacement=null, extension=null, approval=null;
                 foreach (string line in lines)
                 {
                     if (line.Trim().Length == 0) continue;
@@ -236,6 +238,8 @@ namespace Ugevr
                         case "units_per_meter": if (units!=null) throw new FormatException("Duplicate units_per_meter."); units=value; break;
                         case "retain_game_tilt": if (tilt!=null) throw new FormatException("Duplicate retain_game_tilt."); tilt=value; break;
                         case "panel_placement": if (panelPlacement!=null) throw new FormatException("Duplicate panel_placement."); panelPlacement=value; break;
+                        case "extension": if (extension!=null) throw new FormatException("Duplicate extension."); extension=value; break;
+                        case "extension_approval": if (approval!=null) throw new FormatException("Duplicate extension_approval."); approval=value; break;
                         default: throw new FormatException("Unsupported command key: " + key);
                     }
                 }
@@ -255,6 +259,18 @@ namespace Ugevr
                 if (camera != null && !active) throw new FormatException("Camera adjustment requires enabled VR.");
                 var command=new SessionCommand { Revision=number, Enabled=active, Recenter=recenter == "false" ? null : recenter,
                     Camera=camera == null ? null : CameraOffset.Parse(camera) };
+                if (extension!=null || approval!=null)
+                {
+                    bool pinned = extension=="lua-load" || extension=="lua-reload";
+                    if (extension!="inspect" && extension!="attachment-save" && extension!="attachment-reload" &&
+                        extension!="attachment-detach" && !pinned && extension!="lua-disable" && extension!="lua-status")
+                        throw new FormatException("Unsupported session extension operation.");
+                    if (!active || recenter!=null || camera!=null || units!=null || tilt!=null || panelPlacement!=null ||
+                        (pinned ? !ValidExtensionApproval(approval) : approval!=null))
+                        throw new FormatException("Invalid standalone extension command or approval.");
+                    command.Extension=extension;
+                    command.ExtensionApproval=approval;
+                }
                 if (panelPlacement!=null)
                 {
                     if (!active || command.NeedsPose || units!=null || tilt!=null)
@@ -282,6 +298,14 @@ namespace Ugevr
             catch (Exception ex) { LastError="command: " + ex.Message; return null; }
         }
 
+        static bool ValidExtensionApproval(string value)
+        {
+            if (value==null || value.Length!=64) return false;
+            foreach (char c in value)
+                if ((c<'0' || c>'9') && (c<'a' || c>'f')) return false;
+            return true;
+        }
+
         static bool TryGuid(string value, out Guid result)
         {
             try { result=new Guid(value); return true; }
@@ -306,7 +330,19 @@ namespace Ugevr
         {
             if (command.PanelPlacement.HasValue) ApplyPanelPlacement(command.PanelPlacement.Value);
             AcknowledgedRevision=command.Revision;
+            extensionStatus=null;
             LastError="";
+        }
+
+        internal void AcknowledgeExtension(SessionCommand command, bool success, string detail)
+        {
+            Acknowledge(command);
+            if (detail==null) detail="";
+            var clean = new StringBuilder(Math.Min(detail.Length, 2048));
+            for (int i=0; i<detail.Length && i<2048; ++i)
+                clean.Append(Char.IsControl(detail[i]) ? ' ' : detail[i]);
+            extensionStatus="\nextension_result: "+(success ? "ok" : "failed")+
+                "\nextension_operation: "+Scalar(command.Extension)+"\nextension_detail: "+Scalar(clean.ToString());
         }
         static string Scalar(string value)
         {
@@ -372,6 +408,7 @@ namespace Ugevr
               .Append("\nrendering_active: ").Append(renderingActive ? "true" : "false")
               .Append("\nsubmitted_pairs: ").Append(submittedPairs.ToString(CultureInfo.InvariantCulture))
               .Append("\nacknowledged_revision: ").Append(AcknowledgedRevision.ToString(CultureInfo.InvariantCulture));
+            if (extensionStatus!=null) sb.Append(extensionStatus);
             if (cancelledRevision>AcknowledgedRevision)
                 sb.Append("\ncancelled_revision: ").Append(cancelledRevision.ToString(CultureInfo.InvariantCulture));
             sb.Append("\nlast_error: "); AppendScalar(sb, LastError);

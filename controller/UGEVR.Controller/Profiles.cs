@@ -419,11 +419,11 @@ internal static class ProfileCli
         else if (action == "inspect-components") o.Allow("storage-root", "game-id", "build-sha256", "archive");
         else if (action == "select-component") o.Allow("storage-root", "game-id", "build-sha256", "archive", "component", "expected-plan");
         else if (action == "revoke-component") o.Allow("storage-root", "game-id", "archive", "component");
-        else if (action == "inspect-uevr") o.Allow("game-id", "build-sha256", "profile-id", "uevr-config", "select-setting", "archive");
-        else if (action == "convert-uevr") o.Allow("game-id", "build-sha256", "profile-id", "uevr-config", "select-setting", "archive", "expected-plan");
+        else if (action == "inspect-uevr") o.Allow("game-id", "build-sha256", "profile-id", "uevr-config", "select-setting", "archive", "authoring-selector", "lua-component");
+        else if (action == "convert-uevr") o.Allow("game-id", "build-sha256", "profile-id", "uevr-config", "select-setting", "archive", "expected-plan", "authoring-selector", "lua-component");
         else if (action == "import") o.Allow("storage-root", "game-id", "build-sha256", "archive", "expected-plan", "keep-shared");
         else if (action == "inspect-package") o.Allow("storage-root", "game-id", "build-sha256", "archive", "keep-shared");
-        else if (action == "export") o.Allow("storage-root", "game-id", "build-sha256", "archive", "native-component", "managed-component", "lua-component");
+        else if (action == "export") o.Allow("storage-root", "game-id", "build-sha256", "archive", "native-component", "managed-component", "lua-component", "authoring-selector");
         else if (action == "rollback") o.Allow("storage-root", "game-id", "build-sha256", "rollback-id");
         else o.Allow("storage-root", "game-id", "build-sha256", "session-config", "scope", "setting", "value", "expected-revision");
         var root = o.Has("storage-root") ? o.Required("storage-root") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR", "profiles");
@@ -444,10 +444,12 @@ internal static class ProfileCli
         {
             var selected = o.Has("select-setting") ? o.Required("select-setting") : null;
             bool convert = action == "convert-uevr";
-            if (!convert && selected == null && o.Has("archive"))
+            bool extras = o.Has("authoring-selector") || o.Has("lua-component");
+            if (!convert && selected == null && !extras && o.Has("archive"))
                 throw new ArgumentException("Inspection accepts --archive with --select-setting.");
             ProfilePackages.ConvertUevr(store, o.Required("profile-id"), o.Required("build-sha256"), o.Required("uevr-config"),
-                output, selected, convert || selected != null ? o.Required("archive") : null, convert ? o.Required("expected-plan") : null);
+                output, selected, convert || selected != null || extras ? o.Required("archive") : null,
+                convert ? o.Required("expected-plan") : null, o);
         }
         else if (action is "export" or "inspect-package" or "import")
         {

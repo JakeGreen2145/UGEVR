@@ -75,7 +75,7 @@ if (args.FirstOrDefault() == "child")
     if (mode == "command-warning") producer.LastError = "command: recenter requires a valid head sample";
     bool enabled = true;
     // Profile scenarios need an ordinary idle heartbeat, not a replacement on every poll.
-    bool profileHeartbeat = mode is "frontend-profile" or "noack" or "desktop";
+    bool profileHeartbeat = mode is "frontend-profile" or "noack" or "desktop" or "profile-rollback";
     if (profileHeartbeat)
     {
         string statusPath = Path.Combine(directory, "injector-status.yaml");
@@ -115,8 +115,14 @@ if (args.FirstOrDefault() == "child")
             producer.CancelPendingEnable(ref command);
             enabled = false;
         }
+        else if (command?.Extension != null)
+        {
+            producer.AcknowledgeExtension(command, command.Extension == "inspect", new string('x', 3000));
+        }
         else if (command is not null && mode != "noack")
         {
+            if (mode == "profile-rollback" && command is { Revision: 2, Camera: not null })
+                command.Camera = null; // Apply tracking and acknowledge, leaving the camera at its previous value.
             enabled = command.Enabled;
             producer.ApplyTracking(command, ref units, ref tilt);
             if (command.Camera != null) producer.AppliedCamera = command.Camera;
@@ -990,8 +996,69 @@ async Task CheckPoseWait()
     }
     finally { Environment.SetEnvironmentVariable(Ugevr.PoseCompletionBudget.EnvironmentKey, inherited); }
 }
+async Task CheckLiveProfileAndAuthoring()
+{
+    var rollbackStore = Path.Combine(root, "live-profile");
+    Directory.CreateDirectory(rollbackStore);
+    var rollbackSession = await Launch("profile-rollback", "--storage-root", rollbackStore, "--game-id", "steam:200", "--render-scale", "auto");
+    Require(rollbackSession.Code == 0, "launch rollback fixture");
+    var rollbackArgs = new[] { "--session-dir", rollbackSession.Directory };
+    string[] sessionArgs = ["--storage-root", rollbackStore, "--game-id", "steam:200", .. rollbackArgs];
+    var offset = await Cli(["configure", .. rollbackArgs, "--enabled", "true", "--camera-offset-mm", "-10,25,0",
+        "--units-per-meter", "1.5", "--retain-game-tilt", "false"]);
+    Require(offset.Code == 0, "establish prior custom camera and tracking");
+    var review = await Cli(["profile", "preview", .. sessionArgs]);
+    string PlanHash(string output) => JsonSerializer.Deserialize<string>(
+        output.Split('\n').Single(x => x.StartsWith("plan_sha256: "))[13..])!;
+    Require(review.Code == 0 && Field(review.Output, "operation_result", "live_pending"),
+        "preview live changes before a mismatched acknowledgment");
+    var reviewHash = PlanHash(review.Output);
+    var rolledBack = await Cli(["profile", "apply", .. sessionArgs, "--expected-plan", reviewHash, "--timeout-seconds", "3"]);
+    Require(rolledBack.Code == 4 && Field(rolledBack.Output, "rollback_result", "acknowledged") &&
+        Field(rolledBack.Output, "rollback_revision", "3") && Field(rolledBack.Output, "camera_offset", "custom:-10,25,0") &&
+        Field(rolledBack.Output, "live_Tracking_UnitsPerMeter", "1.5") &&
+        Field(rolledBack.Output, "live_Tracking_RetainGamePitchAndRoll", "false"),
+        "mismatched profile acknowledgment rolls back and verifies the previous live settings");
+    var newReview = await Cli(["profile", "preview", .. sessionArgs]);
+    var newHash = PlanHash(newReview.Output);
+    var applied = await Cli(["profile", "apply", .. sessionArgs, "--expected-plan", newHash, "--timeout-seconds", "3"]);
+    Require(applied.Code == 0 && Field(applied.Output, "applied_plan_sha256", newHash) &&
+        Field(applied.Output, "live_Tracking_UnitsPerMeter", "1") && Field(applied.Output, "camera_offset", "0:0,0,0"),
+        "reviewed profile retry applies and verifies live settings");
+    var committed = File.ReadAllText(Path.Combine(rollbackSession.Directory, "command.txt"));
+    Require((await Cli(["profile", "apply", .. sessionArgs, "--expected-plan", newHash])).Code == 2 &&
+        File.ReadAllText(Path.Combine(rollbackSession.Directory, "command.txt")) == committed,
+        "a completed profile plan cannot be replayed");
+    Require((await Cli("profile", "save", "--storage-root", rollbackStore, "--game-id", "steam:200", "--scope", "personal",
+        "--expected-revision", "0", "--setting", "Tracking.BaseYawHalfLifeMs", "--value", "15")).Code == 0,
+        "save restart-only setting");
+    var restartReview = await Cli(["profile", "preview", .. sessionArgs]);
+    var deferred = await Cli(["profile", "apply", .. sessionArgs, "--expected-plan", PlanHash(restartReview.Output)]);
+    Require(deferred.Code == 4 && Field(deferred.Output, "operation_result", "restart_required") &&
+        File.ReadAllText(Path.Combine(rollbackSession.Directory, "command.txt")) == committed,
+        "restart-only settings are refused before publishing a command");
+    var liveRun = JsonSerializer.Deserialize<string>(
+        rollbackSession.Output.Split('\n').Single(x => x.StartsWith("run_id: "))[8..])!;
+    string[] liveArgs = ["--expected-run-id", liveRun, .. rollbackArgs];
+    var inspected = await Cli(["live", "inspect", .. liveArgs]);
+    Require(inspected.Code == 0 && Field(inspected.Output, "extension_operation", "inspect") &&
+        Field(inspected.Output, "extension_detail", new string('x', 2048)), "live inspection receives a bounded matching receipt");
+    Require((await Cli(["live", "lua-load", .. liveArgs])).Code == 2, "live Lua requires explicit source approval");
+    var refusedLua = await Cli(["live", "lua-load", .. liveArgs, "--approved-sha256", new string('a', 64)]);
+    Require(refusedLua.Code == 4 && Field(refusedLua.Output, "operation_result", "extension_failed"),
+        "live Lua failure is surfaced by the acknowledged command");
+    Require((await Cli(["stop", .. rollbackArgs, "--force", "true", "--timeout-seconds", "3"])).Code == 0, "stop rollback fixture");
+}
+
+
 try
 {
+    if (args.ElementAtOrDefault(1) == "--live-profile-only")
+    {
+        await CheckLiveProfileAndAuthoring();
+        Console.WriteLine($"Completed {checks} public live profile and authoring checks.");
+        return 0;
+    }
     if (args.ElementAtOrDefault(1) == "--quick-profile-only")
     {
         await CheckQuickProfile();
@@ -1011,7 +1078,8 @@ try
     }
     if (args.ElementAtOrDefault(1) == "--snapshot-only")
     {
-        await CheckSnapshot();
+        await CheckLiveProfileAndAuthoring();
+    await CheckSnapshot();
         return 0;
     }
     if (args.ElementAtOrDefault(1) == "--spectator-only")

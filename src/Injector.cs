@@ -794,6 +794,13 @@ public partial class Injector : BaseUnityPlugin
         if (session!=null)
         {
             SessionCommand command=session.Poll(DateTime.UtcNow);
+            if (command!=null && command.Extension!=null && (pending==null || command.Revision>pending.Revision))
+            {
+                var superseded = pending!=null;
+                pending=null;
+                ApplyAuthoringSessionCommand(command, superseded);
+                command=null;
+            }
             if (command!=null && (pending==null || command.Revision>pending.Revision))
             {
                 pending=command; poseCommands.CancelShortcut(); ResetPanel();
@@ -1167,7 +1174,11 @@ public partial class Injector : BaseUnityPlugin
         frameTimeTracker.ResetVrPairClock();
         ResetPanel();
         ResetDisplayTransitions();
-        if (!active || quitting) ClosePoseHost();
+        if (!active || quitting)
+        {
+            SuspendAuthoringSessionCommands();
+            ClosePoseHost();
+        }
         if(highDefinition!=null) highDefinition.Dispose();
         if(!active || quitting)
         {
@@ -2426,6 +2437,7 @@ public partial class Injector : BaseUnityPlugin
         if(!callbacks.Stop()) return;
         ReleasePacing();
         quitting=true;
+        SuspendAuthoringSessionCommands();
         ClosePoseHost();
         if(cameras!=null) cameras.Dispose();
         if(cloudGuard!=null)

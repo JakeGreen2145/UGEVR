@@ -203,4 +203,68 @@ namespace Ugevr
             return result;
         }
     }
+
+    // The cooperative host owns reviewed storage, supplies current approved roots,
+    // and renders through Current. Reload never approves a substitute live object.
+    public sealed class SessionVisualAttachment
+    {
+        readonly Thread owner=Thread.CurrentThread;
+        readonly Func<RebindingVisualAttachment> load;
+        readonly Func<VisualAttachmentReset, AuthoringStatus> save;
+        bool busy;
+
+        public RebindingVisualAttachment Current { get; private set; }
+
+        public SessionVisualAttachment(Func<RebindingVisualAttachment> load,
+            Func<VisualAttachmentReset, AuthoringStatus> save)
+        {
+            if (load==null || save==null || load.GetInvocationList().Length!=1 || save.GetInvocationList().Length!=1)
+                throw new ArgumentException("Supply one reviewed attachment loader and writer.");
+            this.load=load;
+            this.save=save;
+        }
+
+        internal AuthoringStatus Execute(string operation, Func<GameObject[]> roots)
+        {
+            if (Thread.CurrentThread!=owner) return AuthoringStatus.WrongThread;
+            if (busy) return AuthoringStatus.Disabled;
+            busy=true;
+            try
+            {
+                switch (operation)
+                {
+                    case "attachment-save":
+                        return Current==null ? AuthoringStatus.Missing : Current.SaveSessionOffset(roots(),save);
+                    case "attachment-reload":
+                        var candidate=load();
+                        if (candidate==null) return AuthoringStatus.Missing;
+                        if (ReferenceEquals(Current,candidate)) return AuthoringStatus.Stale;
+                        var status=candidate.PrepareReload(roots(),Current);
+                        if (status!=AuthoringStatus.Unique) return status;
+                        if (Current!=null) Current.Detach();
+                        Current=candidate;
+                        return AuthoringStatus.Unique;
+                    case "attachment-detach":
+                        DetachCurrent();
+                        return AuthoringStatus.Complete;
+                    default:
+                        return AuthoringStatus.Unavailable;
+                }
+            }
+            finally { busy=false; }
+        }
+
+        internal void Detach()
+        {
+            if (Thread.CurrentThread!=owner || busy)
+                throw new InvalidOperationException("Detach the session attachment on its Unity owner.");
+            DetachCurrent();
+        }
+
+        void DetachCurrent()
+        {
+            if (Current!=null) Current.Detach();
+            Current=null;
+        }
+    }
 }

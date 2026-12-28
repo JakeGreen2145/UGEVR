@@ -40,6 +40,7 @@ internal static partial class Program
 
         readonly Dictionary<string, Button> tiles = new(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, SteamUnityGame> discovered = new(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, StoreUnityGame> otherStores = new(StringComparer.OrdinalIgnoreCase);
         readonly CancellationTokenSource libraryLifetime = new();
 
         internal DesktopLibrary() : this(
@@ -83,7 +84,7 @@ internal static partial class Program
             profiles.Click += async (_, _) => await OpenProfiles();
             launch.Click += async (_, _) => await LaunchSelected();
             retryPreflight.Click += async (_, _) => await LaunchSelected();
-            Shown += async (_, _) => await LoadSteamGames();
+            Shown += async (_, _) => await LoadStoreGames();
             Disposed += ReleaseLibrary;
             void ReleaseLibrary(object? sender, EventArgs args)
             {
@@ -227,13 +228,21 @@ internal static partial class Program
             }
         }
 
-        async Task LoadSteamGames()
+        async Task LoadStoreGames()
         {
             var token = libraryLifetime.Token;
             var inFlight = new List<Task<(Button Tile, ArtworkSlot Slot, CancellationTokenRegistration Registration)>>();
             try
             {
                 var detected = await Task.Run(() => SteamGameDiscovery.Discover(SteamRoot()), token);
+                if (IsDisposed || token.IsCancellationRequested) return;
+                var storeGames = await Task.Run(() =>
+                {
+                    var manifests = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                        "Epic", "EpicGamesLauncher", "Data", "Manifests");
+                    return StoreGameDiscovery.DiscoverEpic(manifests)
+                        .Concat(StoreGameDiscovery.DiscoverGog(StoreGameDiscovery.GogInstalls())).ToArray();
+                }, token);
                 if (IsDisposed || token.IsCancellationRequested) return;
                 var saved = library.Read().Games;
                 var savedByGameId = new Dictionary<string, string?>(saved.Length, StringComparer.Ordinal);
@@ -254,8 +263,19 @@ internal static partial class Program
                         discovered[game.Executable] = game;
                         var tile = AddTile(new LibraryGame(game.Executable, game.GameId));
                         tile.Text = Display(game.Name);
-                    FitTileText(tile);
+                        FitTileText(tile);
                         pendingArtwork.Add((game, tile));
+                    }
+                    foreach (var game in storeGames)
+                    {
+                        if (discovered.ContainsKey(game.Executable) || otherStores.ContainsKey(game.Executable) ||
+                            (savedByGameId.TryGetValue(game.GameId, out var savedExe) &&
+                             !string.Equals(savedExe, game.Executable, StringComparison.OrdinalIgnoreCase)))
+                            continue;
+                        otherStores.Add(game.Executable, game);
+                        var tile = AddTile(new LibraryGame(game.Executable, game.GameId) { Store = game.Store });
+                        tile.Text = TileLabel(game.Name, game.Store);
+                        FitTileText(tile);
                     }
                 }
                 finally { games.ResumeLayout(); }
@@ -299,7 +319,7 @@ internal static partial class Program
             catch (Exception error) when (IsLibraryError(error))
             {
                 // Manual entries and the executable picker remain usable.
-                if (!IsDisposed && selected == null && !busy) status.Text = "Steam library unavailable. Use Add game to select a player.";
+                if (!IsDisposed && selected == null && !busy) status.Text = "Store discovery unavailable. Use Add game to select a player.";
             }
             finally
             {
@@ -314,12 +334,15 @@ internal static partial class Program
                         CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
         }
+        static string TileLabel(string name, string? store) =>
+            Display(name) + (store == null ? "" : Environment.NewLine + store);
+
         Button AddTile(LibraryGame game)
         {
             if (tiles.TryGetValue(game.Executable, out var existing)) return existing;
             var tile = new Button
             {
-                Text = Display(Path.GetFileNameWithoutExtension(game.Executable)), Size = new Size(220, 88),
+                Text = TileLabel(Path.GetFileNameWithoutExtension(game.Executable), game.Store), Size = new Size(220, 88),
                 BackColor = Color.FromArgb(43, 44, 47), ForeColor = Color.WhiteSmoke,
                 UseVisualStyleBackColor = false, Margin = new Padding(8)
             };
@@ -329,8 +352,10 @@ internal static partial class Program
                 if (busy) return;
                 try
                 {
-                    bool steam = discovered.TryGetValue(game.Executable, out var match);
-                    selected = library.Select(game.Executable, add: steam, discoveredGameId: match?.GameId);
+                    discovered.TryGetValue(game.Executable, out var steam);
+                    otherStores.TryGetValue(game.Executable, out var store);
+                    selected = library.Select(game.Executable, add: steam != null || store != null,
+                        discoveredGameId: steam?.GameId ?? store?.GameId, store: store?.Store);
                     ShowSelection();
                     if (observedSession?.Game == selected)
                         await RefreshSession();

@@ -86,7 +86,12 @@ internal static class AuthoringCli
     internal static (Dictionary<string, string> Fields, long Revision) Read(string file, string game, string build,
         bool stored, string? role = null)
     {
-        var fields = ReadStrings(file);
+        return ValidateSelector(ReadStrings(file), game, build, stored, role);
+    }
+
+    internal static (Dictionary<string, string> Fields, long Revision) ValidateSelector(
+        Dictionary<string, string> fields, string game, string build, bool stored, string? role)
+    {
         var remaining = new Dictionary<string, string>(fields, StringComparer.Ordinal);
         string Required(string key) => remaining.Remove(key, out var value) ? value
             : throw new FormatException("Missing selector field: " + key);

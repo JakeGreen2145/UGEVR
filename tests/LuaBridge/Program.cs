@@ -96,6 +96,18 @@ static class Program
                   generation == 2 && frame == 52, "stale cleanup left replacement intact");
             Check(next.Disable() == PoseStatus.Ok, "detach");
         }
+        var session = new LuaSessionScript();
+        session.Review("demo", "height.lua", height, pin);
+        Check(!session.Execute(host, "lua-load", Digest(changed), out error), "session refuses an unreviewed digest");
+        Check(session.Execute(host, "lua-load", pin.ToLowerInvariant(), out error) && owner.Publish(3, 60, 1) == 0,
+            "session starts the reviewed Lua");
+        Check(!session.Execute(host, "lua-reload", Digest(changed), out error) &&
+            session.Execute(host, "lua-status", null, out error) && error == "Ok", "refused reload preserves Lua");
+        Check(session.Execute(host, "lua-reload", pin, out error) &&
+            session.Execute(host, "lua-status", null, out error) && error == "Waiting for pose",
+            "approved session reload starts with fresh Lua state");
+        Check(session.Execute(host, "lua-disable", null, out error) &&
+            session.Execute(host, "lua-disable", null, out error), "session disable releases the slot");
         Check(LuaPose.TriggerTrusted(host, "demo", "height.lua", height, pin, out client, out error)
               == PoseStatus.Ok, "last registration");
         owner.Close();

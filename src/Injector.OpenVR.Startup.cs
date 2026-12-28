@@ -69,6 +69,7 @@ public partial class Injector
         if(Config.Bind("Extensions","EnableControlledRecenterPanel",false,
             "Built-in OpenVR only. Allow a trusted in-process host to open the panel with its own exclusive pointer. No automatic activation or device binding.").Value)
             panelThread=System.Threading.Thread.CurrentThread;
+        authoringSessionThread=System.Threading.Thread.CurrentThread;
         BindPoseHost();
         return launchScale;
     }
