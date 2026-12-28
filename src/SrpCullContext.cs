@@ -97,8 +97,9 @@ namespace Ugevr
     }
 
     // The pipeline supplies its concrete result type when installing the hook.
-    // Keep the native result unboxed and clear it at the outer render boundary.
-    internal sealed class SrpCullContext<T> : SrpCullContext where T : struct
+    // Value-type results (URP / HDRP 7) stay unboxed; reference-type results
+    // (HDRP 14 class HDCullingResults) are cleared to null at the outer render boundary.
+    internal sealed class SrpCullContext<T> : SrpCullContext
     {
         T results;
 
