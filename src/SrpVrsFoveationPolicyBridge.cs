@@ -6,8 +6,6 @@ namespace Ugevr
 {
     public readonly struct SrpVrsPolicyBridgeConfig
     {
-        public const string EnvEnableVrsPolicyBridge = "UGEVR_SRP_VRS_POLICY_BRIDGE";
-
         public readonly bool Enabled;
 
         public SrpVrsPolicyBridgeConfig(bool enabled)
@@ -16,14 +14,6 @@ namespace Ugevr
         }
 
         public static SrpVrsPolicyBridgeConfig Disabled => new SrpVrsPolicyBridgeConfig(false);
-
-        public static SrpVrsPolicyBridgeConfig Resolve(
-            bool configEnabled = false,
-            Func<string, string> getEnv = null)
-        {
-            bool enabled = RuntimeSettings.Flag(EnvEnableVrsPolicyBridge, configEnabled, getEnv);
-            return new SrpVrsPolicyBridgeConfig(enabled);
-        }
     }
 
     public enum SrpVrsTierApplyMode

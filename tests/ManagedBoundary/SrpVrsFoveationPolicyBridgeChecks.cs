@@ -54,23 +54,15 @@ static class SrpVrsFoveationPolicyBridgeChecks
 
     public static void Run(Action<bool, string> check)
     {
-        // 1. Opt-in config defaults to OFF; UGEVR_SRP_VRS_POLICY_BRIDGE=1 enables it
-        var defaultCfg = SrpVrsPolicyBridgeConfig.Resolve(false, _ => null);
-        check(!defaultCfg.Enabled,
-            "SrpVrsPolicyBridgeConfig defaults to disabled");
-
-        var envOnCfg = SrpVrsPolicyBridgeConfig.Resolve(
-            false,
-            k => k == SrpVrsPolicyBridgeConfig.EnvEnableVrsPolicyBridge ? "1" : null);
-        check(envOnCfg.Enabled,
-            "UGEVR_SRP_VRS_POLICY_BRIDGE=1 enables SrpVrsPolicyBridgeConfig");
-
+        // Dynamic VRS admission belongs to SrpVrsPolicyWiring. The bridge
+        // receives its resolved state and never consults the environment.
+        var enabled = new SrpVrsPolicyBridgeConfig(true);
         var sink = new MockVrsTierSink();
-        check(SrpVrsFoveationPolicyBridge.CreateForSink(defaultCfg, sink) == null &&
-              SrpVrsFoveationPolicyBridge.CreateForSink(envOnCfg, null) == null,
+        check(SrpVrsFoveationPolicyBridge.CreateForSink(SrpVrsPolicyBridgeConfig.Disabled, sink) == null &&
+              SrpVrsFoveationPolicyBridge.CreateForSink(enabled, null) == null,
             "CreateForSink rejects a disabled policy or missing sink");
 
-        var readyBridge = SrpVrsFoveationPolicyBridge.CreateForSink(envOnCfg, sink);
+        var readyBridge = SrpVrsFoveationPolicyBridge.CreateForSink(enabled, sink);
         check(readyBridge != null && readyBridge.Enabled && !readyBridge.HasAppliedTier,
             "CreateForSink returns enabled bridge with no applied tier initially");
 
@@ -86,7 +78,7 @@ static class SrpVrsFoveationPolicyBridgeChecks
             "Disabled bridge never calls the sink");
 
         // 3. 1,200 steady-state unchanged frames: 0 B alloc and exactly 1 sink apply
-        var bridge = new SrpVrsFoveationPolicyBridge(envOnCfg, sink);
+        var bridge = new SrpVrsFoveationPolicyBridge(enabled, sink);
         check(bridge.ApplyDecision(ref subtleDec) &&
               bridge.HasAppliedTier &&
               bridge.AppliedTier == SrpFoveationTier.Subtle &&
@@ -197,7 +189,7 @@ static class SrpVrsFoveationPolicyBridgeChecks
             "Reset() clears applied-tier tracking and zeroes all counters");
 
         var custom = new MockVrsTierSink();
-        var customBridge = SrpVrsFoveationPolicyBridge.CreateForSink(envOnCfg, custom);
+        var customBridge = SrpVrsFoveationPolicyBridge.CreateForSink(enabled, custom);
         var narrower = MakeDecision(SrpFoveationTier.Balanced, inner: 0.45f, middle: 0.75f);
         var wider = MakeDecision(SrpFoveationTier.Balanced, inner: 0.45f, middle: 0.80f);
         check(customBridge.ApplyDecision(ref balancedDec), "Apply initial custom radii");
@@ -220,7 +212,7 @@ static class SrpVrsFoveationPolicyBridgeChecks
         check(vrsHost != null && vrsHost.Active && transport.ActivePreset == 1u,
             "Production D3D12FoveatedVrsRuntimeHost started at Preset=1");
 
-        var prodBridge = SrpVrsFoveationPolicyBridge.CreateForSink(envOnCfg, vrsHost);
+        var prodBridge = SrpVrsFoveationPolicyBridge.CreateForSink(enabled, vrsHost);
         check(prodBridge != null, "The D3D12 runtime host receives policy changes directly");
 
         var eyeInput = new D3D12VrsPrepareEyeInput
@@ -321,7 +313,7 @@ static class SrpVrsFoveationPolicyBridgeChecks
         check(deviceRefCount == 1 && !deviceDestroyed,
             "Caller released its device ref; only native VRS uploader holds refCount=1");
 
-        var comBridge = SrpVrsFoveationPolicyBridge.CreateForSink(envOnCfg, comHost);
+        var comBridge = SrpVrsFoveationPolicyBridge.CreateForSink(enabled, comHost);
         check(comBridge.ApplyDecision(ref balancedDec) &&
               !deviceDestroyed &&
               deviceRefCount == 1 &&

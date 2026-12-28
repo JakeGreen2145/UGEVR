@@ -36,7 +36,6 @@ namespace Ugevr
 
     public readonly struct SrpRenderScaleGuardConfig
     {
-        public const string EnvEnableRenderScaleGuard = "UGEVR_SRP_RENDER_SCALE_GUARD";
         public const float DefaultMinRenderScale = 0.25f;
         public const float DefaultMaxRenderScale = 2.0f;
 
@@ -60,21 +59,6 @@ namespace Ugevr
         }
 
         public static SrpRenderScaleGuardConfig Disabled => new SrpRenderScaleGuardConfig(false);
-
-        public static SrpRenderScaleGuardConfig Resolve(
-            bool configEnabled = false,
-            float minRenderScale = DefaultMinRenderScale,
-            float maxRenderScale = DefaultMaxRenderScale,
-            bool requireFullFrameViewport = true,
-            Func<string, string> getEnv = null)
-        {
-            bool enabled = RuntimeSettings.Flag(EnvEnableRenderScaleGuard, configEnabled, getEnv);
-            return new SrpRenderScaleGuardConfig(
-                enabled,
-                minRenderScale,
-                maxRenderScale,
-                requireFullFrameViewport);
-        }
     }
 
     public readonly struct SrpRenderScaleCheckResult

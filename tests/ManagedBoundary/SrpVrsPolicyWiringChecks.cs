@@ -68,16 +68,13 @@ static class SrpVrsPolicyWiringChecks
     public static void Run(Action<bool, string> check)
     {
         CheckIndependentWindows(check);
-        // 1. Opt-in env parsing defaults to OFF
-        check(!SrpVrsPolicyWiring.IsEnvOptInEnabled(_ => null),
-            "UGEVR_SRP_DYNAMIC_VRS defaults to false when unset");
-        check(!SrpVrsPolicyWiring.IsEnvOptInEnabled(_ => "0") &&
-              !SrpVrsPolicyWiring.IsEnvOptInEnabled(_ => "false"),
-            "UGEVR_SRP_DYNAMIC_VRS=0/false stays disabled");
-        check(SrpVrsPolicyWiring.IsEnvOptInEnabled(k => k == SrpVrsPolicyWiring.EnvEnableDynamicVrs ? "1" : null) &&
-              SrpVrsPolicyWiring.IsEnvOptInEnabled(k => k == SrpVrsPolicyWiring.EnvEnableDynamicVrs ? "true" : null) &&
-              SrpVrsPolicyWiring.IsEnvOptInEnabled(k => k == SrpVrsPolicyWiring.EnvEnableDynamicVrs ? "yes" : null),
-            "UGEVR_SRP_DYNAMIC_VRS=1/true/yes enables dynamic VRS wiring");
+        foreach (var (value, expected) in new[] { ((string)null, false), ("0", false), ("false", false),
+            ("1", true), ("true", true), ("yes", true) })
+        {
+            bool enabled = SrpVrsPolicyWiring.IsEnabled(FoveatedRenderingPreset.Off,
+                key => key == SrpVrsPolicyWiring.EnvEnableDynamicVrs ? value : null);
+            check(enabled == expected, "UGEVR_SRP_DYNAMIC_VRS=" + (value ?? "unset"));
+        }
 
         check(SrpVrsPolicyWiring.IsEnabled(FoveatedRenderingPreset.Conservative, _ => null) &&
               !SrpVrsPolicyWiring.IsEnabled(FoveatedRenderingPreset.Performance, _ => "0"),

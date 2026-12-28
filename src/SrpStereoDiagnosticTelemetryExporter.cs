@@ -20,7 +20,6 @@ namespace Ugevr
 
     public readonly struct SrpTelemetryExporterConfig
     {
-        public const string EnvEnableTelemetry = "UGEVR_SRP_TELEMETRY";
         public const int DefaultRingCapacity = 64;
         public const int MaxRingCapacity = 1024;
 
@@ -36,15 +35,6 @@ namespace Ugevr
         }
 
         public static SrpTelemetryExporterConfig Disabled => new SrpTelemetryExporterConfig(false, DefaultRingCapacity);
-
-        public static SrpTelemetryExporterConfig Resolve(
-            bool configEnabled = false,
-            Func<string, string> getEnv = null,
-            int ringCapacity = DefaultRingCapacity)
-        {
-            bool enabled = RuntimeSettings.Flag(EnvEnableTelemetry, configEnabled, getEnv);
-            return new SrpTelemetryExporterConfig(enabled, ringCapacity);
-        }
     }
 
     public readonly struct SrpTelemetryRingEntry

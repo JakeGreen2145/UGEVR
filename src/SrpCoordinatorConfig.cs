@@ -28,16 +28,16 @@ namespace Ugevr
         public const string EnvSharedStereoCulling = "UGEVR_SRP_SHARED_CULLING";
         public const string EnvStereoShadowReuse = "UGEVR_SRP_SHADOW_REUSE";
         public const string EnvLockDynamicRes = "UGEVR_SRP_LOCK_DYNAMIC_RES";
-        public const string EnvEnableOverlayStereo = SrpOverlayStackStereoConfig.EnvEnableOverlayStereo;
-        public const string EnvEnableMsaaGuard = SrpMsaaAndHdrTargetGuardConfig.EnvEnableMsaaGuard;
-        public const string EnvEnableSpiProbe = SrpSinglePassStereoProbeConfig.EnvEnableSpiProbe;
-        public const string EnvEnableTelemetry = SrpTelemetryExporterConfig.EnvEnableTelemetry;
-        public const string EnvEnablePostFxGuard = SrpPostFxSafetyGuardConfig.EnvEnablePostFxGuard;
-        public const string EnvEnableRenderScaleGuard = SrpRenderScaleGuardConfig.EnvEnableRenderScaleGuard;
-        public const string EnvEnableProjectionParityGuard = SrpStereoProjectionParityConfig.EnvEnableProjectionParityGuard;
-        public const string EnvEnableShaderStateGuard = SrpShaderStateGuardConfig.EnvEnableShaderStateGuard;
+        public const string EnvEnableOverlayStereo = "UGEVR_SRP_OVERLAY_STEREO";
+        public const string EnvEnableMsaaGuard = "UGEVR_SRP_MSAA_GUARD";
+        public const string EnvEnableSpiProbe = "UGEVR_SRP_SPI_PROBE";
+        public const string EnvEnableTelemetry = "UGEVR_SRP_TELEMETRY";
+        public const string EnvEnablePostFxGuard = "UGEVR_SRP_POSTFX_GUARD";
+        public const string EnvEnableRenderScaleGuard = "UGEVR_SRP_RENDER_SCALE_GUARD";
+        public const string EnvEnableProjectionParityGuard = "UGEVR_SRP_PROJECTION_PARITY_GUARD";
+        public const string EnvEnableShaderStateGuard = "UGEVR_SRP_SHADER_STATE_GUARD";
         public const string EnvEnableQualityPreset = SrpStereoQualityPresetConfig.EnvEnableQualityPreset;
-        public const string EnvEnableFoveationPolicy = SrpStereoFoveationPolicyConfig.EnvEnableFoveationPolicy;
+        public const string EnvEnableFoveationPolicy = "UGEVR_SRP_FOVEATION_POLICY";
         public const string EnvSingleContextStereo = "UGEVR_SRP_SINGLE_CONTEXT_STEREO";
 
         public readonly bool Enabled;

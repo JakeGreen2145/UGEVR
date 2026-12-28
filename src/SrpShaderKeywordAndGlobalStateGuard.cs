@@ -8,7 +8,6 @@ namespace Ugevr
 {
     public readonly struct SrpShaderStateGuardConfig
     {
-        public const string EnvEnableShaderStateGuard = "UGEVR_SRP_SHADER_STATE_GUARD";
         public const int DefaultMaxEntries = 32;
         public const int HardMaxEntries = 128;
 
@@ -27,15 +26,6 @@ namespace Ugevr
         }
 
         public static SrpShaderStateGuardConfig Disabled => new SrpShaderStateGuardConfig(false);
-
-        public static SrpShaderStateGuardConfig Resolve(
-            bool configEnabled = false,
-            int maxEntries = DefaultMaxEntries,
-            Func<string, string> getEnv = null)
-        {
-            bool enabled = RuntimeSettings.Flag(EnvEnableShaderStateGuard, configEnabled, getEnv);
-            return new SrpShaderStateGuardConfig(enabled, maxEntries);
-        }
     }
 
     public readonly struct SrpShaderStateGuardDiagnostics

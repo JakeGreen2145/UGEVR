@@ -107,11 +107,6 @@ namespace Ugevr
             return vrs != null && vrs.IsAvailable ? null : "vrs_host_inactive";
         }
 
-        public static bool IsEnvOptInEnabled(Func<string, string> getEnv = null)
-        {
-            return IsEnabled(FoveatedRenderingPreset.Off, getEnv);
-        }
-
         public static bool IsEnabled(FoveatedRenderingPreset preset, Func<string, string> getEnv = null)
         {
             string raw = RuntimeSettings.Read(EnvEnableDynamicVrs, getEnv);

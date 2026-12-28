@@ -17,7 +17,6 @@ namespace Ugevr
 
     public readonly struct SrpOverlayStackStereoConfig
     {
-        public const string EnvEnableOverlayStereo = "UGEVR_SRP_OVERLAY_STEREO";
         public const int DefaultMaxOverlays = 16;
         public const int MaxAllowedOverlays = 64;
 
@@ -33,17 +32,6 @@ namespace Ugevr
         }
 
         public static SrpOverlayStackStereoConfig Disabled => new SrpOverlayStackStereoConfig(false, DefaultMaxOverlays);
-
-        public static SrpOverlayStackStereoConfig Resolve(
-            bool configEnabled = false,
-            Func<string, string> getEnv = null,
-            int maxOverlays = DefaultMaxOverlays)
-        {
-            bool enabled = RuntimeSettings.Flag(EnvEnableOverlayStereo, configEnabled, getEnv);
-            return enabled
-                ? new SrpOverlayStackStereoConfig(true, maxOverlays)
-                : new SrpOverlayStackStereoConfig(false, maxOverlays);
-        }
     }
 
     public readonly struct SrpOverlayStackStereoDiagnostics

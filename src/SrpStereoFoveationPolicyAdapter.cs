@@ -22,7 +22,6 @@ namespace Ugevr
 
     public readonly struct SrpStereoFoveationPolicyConfig
     {
-        public const string EnvEnableFoveationPolicy = "UGEVR_SRP_FOVEATION_POLICY";
         public const int DefaultEscalateHysteresisFrames = 20;
         public const int DefaultRelaxHysteresisFrames = 60;
 
@@ -50,21 +49,6 @@ namespace Ugevr
         }
 
         public static SrpStereoFoveationPolicyConfig Disabled => new SrpStereoFoveationPolicyConfig(false);
-
-        public static SrpStereoFoveationPolicyConfig Resolve(
-            bool configEnabled = false,
-            SrpFoveationAggressiveness initialAggressiveness = SrpFoveationAggressiveness.Balanced,
-            int escalateHysteresisFrames = DefaultEscalateHysteresisFrames,
-            int relaxHysteresisFrames = DefaultRelaxHysteresisFrames,
-            Func<string, string> getEnv = null)
-        {
-            bool enabled = RuntimeSettings.Flag(EnvEnableFoveationPolicy, configEnabled, getEnv);
-            return new SrpStereoFoveationPolicyConfig(
-                enabled,
-                initialAggressiveness,
-                escalateHysteresisFrames,
-                relaxHysteresisFrames);
-        }
 
         internal static bool IsValidAggressiveness(SrpFoveationAggressiveness mode)
         {
