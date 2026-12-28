@@ -52,25 +52,7 @@ namespace Ugevr
         public long CameraRelativeShiftsApplied => cameraRelativeShiftsApplied;
         public long FallbackCount => capture.Fallbacks;
 
-        public static HdrpShadowPassSuppressor TryInstall(
-            object pipelineAsset,
-            Action<string> logWarning = null,
-            Type hdRenderPipelineTypeOverride = null,
-            Type hdShadowManagerTypeOverride = null,
-            Type hdCameraTypeOverride = null,
-            Type hdShaderConfigTypeOverride = null)
-        {
-            return TryInstallInternal(
-                pipelineAsset,
-                logWarning,
-                null,
-                hdRenderPipelineTypeOverride,
-                hdShadowManagerTypeOverride,
-                hdCameraTypeOverride,
-                hdShaderConfigTypeOverride);
-        }
-
-        internal static HdrpShadowPassSuppressor TryInstallInternal(
+        internal static HdrpShadowPassSuppressor TryInstall(
             object pipelineAsset,
             Action<string> logWarning = null,
             ISrpHookBackend hookBackendOverride = null,

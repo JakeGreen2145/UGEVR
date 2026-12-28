@@ -741,17 +741,16 @@ static class SrpCoordinatorRuntimeHostChecks
             var initThrowingBridge = new ThrowingShadowGlobalBridge { ThrowOnPropertyToId = true };
             var okSuppressor = new ThrowingShadowSuppressor { ThrowOnReady = false, ThrowOnSuppressed = false, ThrowOnRestore = false };
             bool createThrew = false;
-            SrpCoordinatorRuntimeHost safeInitHost = null;
+            SrpStereoReuse safeInitHost = null;
             try
             {
-                safeInitHost = SrpCoordinatorRuntimeHost.CreateForUnity(
+                safeInitHost = SrpStereoReuse.ForUnity(
                     new SrpCoordinatorConfig(true, false, false, true),
-                    shadowGlobalBridge: initThrowingBridge,
-                    shadowPassSuppressor: okSuppressor);
+                    SrpDispatchChokepoint.CreateForUnity(), initThrowingBridge, okSuppressor, null);
             }
             catch { createThrew = true; }
-            check(!createThrew && safeInitHost != null && !safeInitHost.ShadowBridgeReady,
-                "CreateForUnity catches throwing external shadow bridge constructor and fails closed");
+            check(!createThrew && safeInitHost != null && !safeInitHost.ShadowReady,
+                "Reuse initialization catches throwing shadow bridge constructor and fails closed");
             if (safeInitHost != null) safeInitHost.Dispose();
 
             var lateBridge = new ThrowingShadowGlobalBridge();

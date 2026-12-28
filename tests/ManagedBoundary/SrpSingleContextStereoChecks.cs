@@ -656,9 +656,8 @@ static class SrpSingleContextStereoChecks
                 backend.Get(renderSingle).CullInterceptor;
             assert(cullDel != null, "URP cull interceptor bound");
 
-            var consumer = new UnitySrpRightEyeCullConsumer(urpCull);
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
-                config, CreateFakeTargets(), rightEyeCullConsumer: consumer))
+                config, CreateFakeTargets(), rightEyeCullConsumer: urpCull))
             using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
             {
                 assert(session != null && session.IsValid, "Single-context session created");
@@ -998,7 +997,6 @@ static class SrpSingleContextStereoChecks
                         "Single-context session declines execution when no cull bridge notifier is present");
                 }
             }
-            consumer.Dispose();
         }
     }
 
@@ -1028,9 +1026,8 @@ static class SrpSingleContextStereoChecks
             var cullDel = (UrpCullCallInterceptor<FakeScriptableRenderContext, FakeScriptableCullingParameters, FakeCullingResults>.CullDelegate)
                 backend.Get(renderSingle).CullInterceptor;
 
-            var consumer = new UnitySrpRightEyeCullConsumer(urpCull);
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
-                config, CreateFakeTargets(), rightEyeCullConsumer: consumer))
+                config, CreateFakeTargets(), rightEyeCullConsumer: urpCull))
             using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
             {
                 var eye0 = new Camera { name = "URP14_Eye0", cullingMask = 0xFF, useOcclusionCulling = false };
@@ -1074,7 +1071,6 @@ static class SrpSingleContextStereoChecks
                 assert(FakeScriptableRenderContext.NativeCullCalls == 1 && urpCull.CullCallsSkipped == 1 && diag.SharedCullHits == 1,
                     "URP 14 List<Camera> skipped Eye 1 cull and recorded cullHits=1");
             }
-            consumer.Dispose();
         }
     }
 
@@ -1094,6 +1090,9 @@ static class SrpSingleContextStereoChecks
         {
             assert(installer != null && installer.CullInstalled && installer.SingleContextInstalled,
                 "HDRP 7 installer installs cull + single-context bridges");
+            using (var independent = SrpCoordinatorRuntimeHost.CreateForUnity(config))
+                assert(!independent.CullBridgeReady && !independent.SingleContextStereoReady,
+                    "A coordinator cannot inherit hooks from another session");
             var hdrpCull = installer.CullBridge as HdrpCullResultsBridge;
             var scBridge = installer.SingleContextBridge;
             assert(hdrpCull != null && scBridge != null && !scBridge.UsesCameraList, "HDRP 7 uses Camera[] overload");
@@ -1104,7 +1103,7 @@ static class SrpSingleContextStereoChecks
             assert(tryCullDel != null, "HDRP 7 TryCull interceptor bound");
 
             using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
-            using (var injectorHost = SrpCoordinatorRuntimeHost.CreateForInjector(config, stacked: false))
+            using (var injectorHost = SrpCoordinatorRuntimeHost.CreateForUnity(config, installer))
             {
                 var eye0 = new Camera { name = "HDRP7_Eye0", cullingMask = 0x3F, useOcclusionCulling = false };
                 var eye1 = new Camera { name = "HDRP7_Eye1", cullingMask = 0x3F, useOcclusionCulling = false };
@@ -1113,7 +1112,7 @@ static class SrpSingleContextStereoChecks
                 var sky = new FakeSkyManager();
 
                 assert(injectorHost != null && injectorHost.CullBridgeReady && injectorHost.SingleContextStereoReady,
-                    "CreateForInjector exposes CullBridgeReady and SingleContextStereoReady");
+                    "CreateForUnity exposes CullBridgeReady and SingleContextStereoReady");
 
                 var res0 = default(FakeHdrp7CullingResults);
                 var res1 = default(FakeHdrp7CullingResults);
@@ -1186,7 +1185,7 @@ static class SrpSingleContextStereoChecks
                 FakeScriptableCullingParameters, FakeHDRenderPipelineAsset, FakeHdrp14CleanCullingResults>.TryCullDelegate)
                 backend.Get(prepMethod).CullInterceptor;
 
-            using (var host = SrpCoordinatorRuntimeHost.CreateForInjector(config, stacked: false))
+            using (var host = SrpCoordinatorRuntimeHost.CreateForUnity(config, installer))
             using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
             {
                 var eye0 = new Camera { name = "HDRP14_Eye0", cullingMask = 0xFF, useOcclusionCulling = false };
@@ -1268,7 +1267,7 @@ static class SrpSingleContextStereoChecks
                 FakeScriptableCullingParameters, FakeHDRenderPipelineAsset, FakeHdrp7CullingResults>.TryCullDelegate)
                 backend.Get(renderMethod).CullInterceptor;
 
-            using (var host = SrpCoordinatorRuntimeHost.CreateForInjector(config, stacked: false))
+            using (var host = SrpCoordinatorRuntimeHost.CreateForUnity(config, installer))
             using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
             {
                 var eye0 = new Camera { name = "Ex_Eye0", cullingMask = 0xFF, useOcclusionCulling = false };
@@ -1661,7 +1660,7 @@ static class SrpSingleContextStereoChecks
                 cullingResultsTypeOverride: typeof(FakeCullingResults),
                 cullingParametersTypeOverride: typeof(FakeScriptableCullingParameters),
                 cameraTypeOverride: typeof(FakeCameraWithTryGet)))
-            using (var host = SrpCoordinatorRuntimeHost.CreateForInjector(config, stacked: false))
+            using (var host = SrpCoordinatorRuntimeHost.CreateForUnity(config, installer))
             using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
             {
                 var urpCull = installer.CullBridge as UrpCullResultsBridge;
@@ -1748,7 +1747,7 @@ static class SrpSingleContextStereoChecks
                 hdrpPipelineTypeOverride: typeof(FakeHdrp14CleanPipeline),
                 hdrpCameraTypeOverride: typeof(FakeHdCamera),
                 scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext)))
-            using (var host = SrpCoordinatorRuntimeHost.CreateForInjector(config, stacked: false))
+            using (var host = SrpCoordinatorRuntimeHost.CreateForUnity(config, installer))
             using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
             {
                 var hdrpCull = installer.CullBridge as HdrpCullResultsBridge;

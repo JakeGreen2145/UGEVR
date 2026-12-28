@@ -3,47 +3,6 @@ using UnityEngine;
 
 namespace Ugevr
 {
-    // Installed on the Unity main thread before Injector initialization by a
-    // renderer integration. Camera events alone expose neither the result of
-    // context.Cull nor a way to omit only the shadow caster pass.
-    public sealed class SrpRendererHooks : IDisposable
-    {
-        static SrpRendererHooks installed;
-        readonly object asset;
-        internal readonly ISrpCullResultsBridge Cull;
-        internal readonly ISrpShadowGlobalBridge Globals;
-        internal readonly ISrpShadowPassSuppressor Shadows;
-        internal readonly ISrpSingleContextStereoBridge SingleContext;
-
-        public SrpRendererHooks(object pipelineAsset, ISrpCullResultsBridge cull,
-            ISrpShadowGlobalBridge globals, ISrpShadowPassSuppressor shadows,
-            ISrpSingleContextStereoBridge singleContext = null)
-        {
-            var kind = SrpPipelineClassifier.ClassifyAsset(pipelineAsset);
-            if (kind != RenderPipelineKind.Universal && kind != RenderPipelineKind.HighDefinition)
-                throw new ArgumentException("Expected a URP or HDRP asset.");
-            if ((globals == null) != (shadows == null))
-                throw new ArgumentException("Shadow hooks require both atlas access and generation-only suppression.");
-            if (installed != null) throw new InvalidOperationException("SRP hooks already installed.");
-            asset = pipelineAsset;
-            Cull = cull;
-            Globals = globals;
-            Shadows = shadows;
-            SingleContext = singleContext;
-            installed = this;
-        }
-
-        internal bool Current => ReferenceEquals(installed, this) && UnityPipelineAccess.GetPipeline != null &&
-            UnityPipelineAccess.IsCurrent(asset);
-
-        internal static SrpRendererHooks CurrentHooks => installed != null && installed.Current ? installed : null;
-
-        public void Dispose()
-        {
-            if (ReferenceEquals(installed, this)) installed = null;
-        }
-    }
-
     // Explicit consumer contract for right-eye stereo culling handoff (e.g. SRP
     // ScriptableRenderContext reusing Left eye's CullingResults). Shared stereo culling
     // stays inactive unless a real right-eye consumer is wired.

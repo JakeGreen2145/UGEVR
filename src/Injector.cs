@@ -257,9 +257,8 @@ public partial class Injector : BaseUnityPlugin
                     stacked: isStacked,
                     logInfo: Logger.LogInfo,
                     logWarning: Logger.LogWarning);
-                srpCoordinator = SrpCoordinatorRuntimeHost.CreateForInjector(
-                    srpConfig,
-                    Logger.LogWarning, Logger.LogInfo, isStacked, srpCamera?.Stack);
+                srpCoordinator = SrpCoordinatorRuntimeHost.CreateForUnity(
+                    srpConfig, srpStereoReuse, Logger.LogWarning, Logger.LogInfo, srpCamera?.Stack);
             }
             catch (Exception error)
             {

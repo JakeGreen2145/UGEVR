@@ -86,69 +86,21 @@ namespace Ugevr
         }
     }
 
-    // REA-verified HDRP shared stereo culling bridge implementing ISrpCullResultsBridge.
-    // Verified against:
-    //   - Unity.RenderPipelines.HighDefinition.Runtime.dll (HDRP 7, Unity 2019.4):
-    //       HDRenderPipeline.Render(ctx, Camera[]) calling TryCull(..., ref struct HDCullingResults)
-    //       + XRSystem.SetCustomLayout / SetupFrame
-    //   - Unity.RenderPipelines.HighDefinition.Runtime.dll (HDRP 14.0.12, Unity 2022.3):
-    //       HDRenderPipeline.Render(ctx, List<Camera>) -> PrepareAndCullCamera(...) calling TryCull(..., ref class HDCullingResults)
-    //       + UnityEngine.Experimental.Rendering.XRSystem.SetLayoutOverride / XRPass
-    //
-    // Enforces strict single-ScriptableRenderContext lifetime (never reuses stale native CullingResults
-    // across separate Camera.Render() calls), copies reference-type HDCullingResults fields safely into
-    // Eye 1's own pooled container (avoiding m_CullingResultsPool double-release), and protects
-    // XRSystem custom layout / layout override callbacks from external null wipes.
-    public sealed class HdrpCullResultsBridge : ISrpCullResultsBridge, ISrpSingleContextCullNotifier, IDisposable
+    // Only the enclosing Render may share TryCull results. HDRP 14 gives each
+    // eye a pooled container, so copy supported fields and retain its identity.
+    internal sealed class HdrpCullResultsBridge : SrpCullBridge
     {
         static HdrpCullResultsBridge activeInstance;
 
-        readonly MethodInfo renderMethod;
-        readonly SrpXrLayout layout;
-        readonly MethodInfo tryCullCallerMethod;
-        readonly SrpCullHook hook;
         readonly Type interceptorType;
-        SrpCullContext capture => hook.Context;
-        long setupFrameWipesBlocked;
 
-        public bool IsValid => ReferenceEquals(activeInstance, this) && hook != null && hook.Valid;
-        public bool IsInRenderContext => IsValid && capture.InRender;
-        public bool IsRightEyeBound => IsValid && capture.RightEyeBound;
-        public bool HasXrCustomLayoutSupport => layout != null;
-        public bool HasActiveCustomLayout => IsValid && layout != null && layout.Active;
-        public bool UsesSeparateTryCullCaller => tryCullCallerMethod != null && !ReferenceEquals(tryCullCallerMethod, renderMethod);
-        public long CullCallsSkipped => capture.CullCallsSkipped;
-        public long LeftCullCount => capture.LeftCullCount;
-        public long RightCullCount => capture.RightCullCount;
-        public long CrossContextRefusals => capture.CrossContextRefusals;
-        public long SetupFrameWipesBlocked => setupFrameWipesBlocked;
-
-        public static HdrpCullResultsBridge TryInstall(
-            object pipelineAsset,
-            Action<string> logWarning = null,
-            Type hdRenderPipelineTypeOverride = null,
-            Type hdCameraTypeOverride = null,
-            Type xrSystemTypeOverride = null,
-            Type xrPassTypeOverride = null)
-        {
-            return TryInstallInternal(
-                pipelineAsset,
-                logWarning,
-                null,
-                hdRenderPipelineTypeOverride,
-                hdCameraTypeOverride,
-                xrSystemTypeOverride,
-                xrPassTypeOverride);
-        }
-
-        internal static HdrpCullResultsBridge TryInstallInternal(
+        public override bool IsValid => ReferenceEquals(activeInstance, this) && hook != null && hook.Valid;
+        internal static HdrpCullResultsBridge TryInstall(
             object pipelineAsset,
             Action<string> logWarning = null,
             ISrpHookBackend hookBackendOverride = null,
             Type hdRenderPipelineTypeOverride = null,
-            Type hdCameraTypeOverride = null,
-            Type xrSystemTypeOverride = null,
-            Type xrPassTypeOverride = null)
+            Type hdCameraTypeOverride = null)
         {
             if (pipelineAsset == null) return null;
             return SrpHookSet.TryInstall(activeInstance, "HDRP cull bridge", logWarning, () =>
@@ -158,17 +110,10 @@ namespace Ugevr
                                 asm.GetType("UnityEngine.Rendering.HighDefinition.HDRenderPipeline", false);
                 Type hdCamType = hdCameraTypeOverride ??
                                  asm.GetType("UnityEngine.Rendering.HighDefinition.HDCamera", false);
-                Type xrSystemType = xrSystemTypeOverride ??
-                                    asm.GetType("UnityEngine.Rendering.HighDefinition.XRSystem", false) ??
-                                    UnityPipelineAccess.FindLoadedType("UnityEngine.Experimental.Rendering.XRSystem");
-                Type xrPassType = xrPassTypeOverride ??
-                                  asm.GetType("UnityEngine.Rendering.HighDefinition.XRPass", false) ??
-                                  UnityPipelineAccess.FindLoadedType("UnityEngine.Experimental.Rendering.XRPass");
-
-                if (hdrpType == null || hdCamType == null || xrSystemType == null || xrPassType == null)
+                if (hdrpType == null || hdCamType == null)
                     return null;
 
-                return new HdrpCullResultsBridge(pipelineAsset, hookBackendOverride, hdrpType, hdCamType, xrSystemType, xrPassType);
+                return new HdrpCullResultsBridge(pipelineAsset, hookBackendOverride, hdrpType, hdCamType);
             }, result => result.IsValid);
         }
 
@@ -176,29 +121,10 @@ namespace Ugevr
             object pipelineAsset,
             ISrpHookBackend hookBackendOverride,
             Type hdrpType,
-            Type hdCamType,
-            Type xrSystemType,
-            Type xrPassType)
+            Type hdCamType)
         {
-            // Verify XRPass & HDCamera compatibility (REA-verified members required for multi-pass shared culling).
             const BindingFlags instAny = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
             const BindingFlags statAny = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
-
-            var cullingParamsProp = xrPassType.GetProperty("cullingParams", instAny);
-            var singlePassProp = xrPassType.GetProperty("singlePassEnabled", instAny);
-            var hdCamXrProp = hdCamType.GetProperty("xr", instAny);
-            var hdCamGetter = HdrpCameraAccess.Bind(hdCamType);
-
-            if (cullingParamsProp == null ||
-                singlePassProp == null || singlePassProp.PropertyType != typeof(bool) ||
-                hdCamXrProp == null || hdCamXrProp.PropertyType != xrPassType ||
-                hdCamGetter == null)
-                return;
-
-            // Verify XRSystem custom layout API (HDRP 7 SetCustomLayout + SetupFrame, or SRP Core 14+ SetLayoutOverride).
-            layout = SrpXrLayout.Bind(xrSystemType, xrPassType, instAny,
-                allowCustom: FindSetupFrameMethod(xrSystemType, instAny) != null);
-            if (layout == null) return;
 
             // Locate HDRenderPipeline.TryCull (7-arg static bool method ending in ref HDCullingResults).
             var tryCullMethod = FindTryCullMethod(hdrpType, hdCamType, statAny);
@@ -216,11 +142,11 @@ namespace Ugevr
 
             // Prefer Render(ctx, List<Camera>) on HDRP 14 (where Render(ctx, Camera[]) only wraps into a List<Camera>),
             // falling back to Render(ctx, Camera[]) on HDRP 7.
-            renderMethod = FindHdrpRenderMethod(hdrpType, contextType);
+            var renderMethod = SrpCullHook.FindRenderMethod(hdrpType, contextType);
             if (renderMethod == null) return;
 
             // Locate the exact method calling TryCull: Render on HDRP 7, or PrepareAndCullCamera on HDRP 14.
-            tryCullCallerMethod = FindTryCullCallerMethod(hdrpType, renderMethod, tryCullMethod, instAny);
+            var tryCullCallerMethod = FindTryCullCallerMethod(hdrpType, renderMethod, tryCullMethod, instAny);
             if (tryCullCallerMethod == null) return;
 
             Delegate copyReusedDelegate = null;
@@ -240,7 +166,7 @@ namespace Ugevr
             if (originalTryCullDelegate == null) return;
 
             var hooks = new SrpHookSet(hookBackendOverride, "hdrp.cull");
-            hook = new SrpCullHook(pipelineAsset, layout, hooks, interceptorType, tryCullMethod, originalTryCullDelegate);
+            hook = new SrpCullHook(pipelineAsset, hooks, interceptorType, tryCullMethod, originalTryCullDelegate);
             activeInstance = this;
             try
             {
@@ -248,9 +174,6 @@ namespace Ugevr
                 interceptorType.GetField("UpdateSkySettings").SetValue(null, updateSkyDelegate);
                 var innerMethod = ReferenceEquals(tryCullCallerMethod, renderMethod) ? null : tryCullCallerMethod;
                 hook.Install(typeof(HdrpCullResultsBridge), renderMethod, innerMethod);
-                if (hook.Valid)
-                    hooks.Patch(layout.Setter, typeof(HdrpCullResultsBridge).GetMethod(
-                        nameof(BeforeSetCustomLayout), BindingFlags.Static | BindingFlags.NonPublic));
             }
             catch
             {
@@ -259,49 +182,7 @@ namespace Ugevr
             }
         }
 
-        // Installs a custom XRSystem multi-pass layout callback (e.g. multipassId=0/1 sharing cullingPassId=0,
-        // singlePassEnabled=false) protected from HDRP's SetupFrame/Initialize null reset.
-        public bool TrySetCustomXrLayout(Delegate layoutCallback) => IsValid && layout.TrySet(layoutCallback);
-
-        public void ClearCustomXrLayout() => layout?.Clear();
-
-        public bool TryCaptureLeftEyeCull(ulong cullToken, int cullingMask, ref object capturedHandle)
-            => IsValid && hook.Capture(cullToken, ref capturedHandle);
-
-        public bool TryBindRightEyeCull(ulong cullToken, object capturedHandle)
-            => IsValid && hook.Bind(cullToken, capturedHandle);
-
-        public void RestoreRightEyeCull() => capture.Restore();
-
-        public void ReleaseCullHandle(ref object capturedHandle) => capture.Release(ref capturedHandle);
-
-        void ISrpSingleContextCullNotifier.SetLeftEyeRecordedCallback(Action callback)
-        {
-            if (hook != null && capture != null)
-                capture.OnRecorded = callback;
-        }
-
-        void ISrpSingleContextCullNotifier.AuthorizeCameras(Camera left, Camera right, bool disableOcclusion)
-        {
-            if (hook != null && capture != null)
-                capture.AuthorizeCameras(left, right, disableOcclusion);
-        }
-
-        void ISrpSingleContextCullNotifier.ClearAuthorizedCameras()
-        {
-            if (hook != null && capture != null)
-                capture.ClearAuthorizedCameras();
-        }
-
-        void ISrpSingleContextCullNotifier.OnCameraBegin(Camera camera)
-        {
-            if (hook != null && capture != null)
-                capture.NotifyTwoPhaseCameraBegin(camera);
-        }
-
-        void ISrpSingleContextCullNotifier.OnCameraEnd() { }
-
-        public void Dispose()
+        public override void Dispose()
         {
             if (!ReferenceEquals(activeInstance, this)) return;
             activeInstance = null;
@@ -314,55 +195,19 @@ namespace Ugevr
                 }
             }
             catch { }
-            hook?.Dispose();
-        }
-
-        static bool BeforeSetCustomLayout(object __0)
-        {
-            var inst = activeInstance;
-            if (inst == null || inst.layout.Mutating)
-                return true;
-            // HDRP 7's XRSystem.SetupFrame / SRP Core 14's XRSystem.Initialize can pass null.
-            // Protect our actively installed custom stereo layout!
-            if (__0 == null && inst.layout.Active)
-            {
-                ++inst.setupFrameWipesBlocked;
-                return false;
-            }
-            return true;
+            ReleaseHook();
         }
 
         static void BeforeRender() => activeInstance?.hook.BeginRender();
 
         static Exception AfterRender(Exception __exception)
         {
-            activeInstance?.capture.EndRender();
+            activeInstance?.Context.EndRender();
             return __exception;
         }
 
         static IEnumerable<CodeInstruction> TranspileCull(IEnumerable<CodeInstruction> instructions)
             => activeInstance?.hook.Rewrite(instructions) ?? instructions;
-
-        static MethodInfo FindHdrpRenderMethod(Type hdrpType, Type contextType)
-        {
-            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
-            var methods = hdrpType.GetMethods(flags);
-            MethodInfo arrayOverload = null;
-            for (int i = 0; i < methods.Length; ++i)
-            {
-                var m = methods[i];
-                if (m.Name != "Render" || m.ReturnType != typeof(void)) continue;
-                var ps = m.GetParameters();
-                if (ps.Length != 2 || ps[0].ParameterType != contextType) continue;
-                if (ps[1].ParameterType.IsGenericType &&
-                    ps[1].ParameterType.GetGenericTypeDefinition() == typeof(List<>) &&
-                    ps[1].ParameterType.GetGenericArguments()[0] == typeof(Camera))
-                    return m;
-                if (ps[1].ParameterType == typeof(Camera[]))
-                    arrayOverload = m;
-            }
-            return arrayOverload;
-        }
 
         static MethodInfo FindTryCullCallerMethod(Type hdrpType, MethodInfo renderMethod, MethodInfo tryCullMethod, BindingFlags instAny)
         {
@@ -566,20 +411,6 @@ namespace Ugevr
                 }
             }
             return found;
-        }
-
-        static MethodInfo FindSetupFrameMethod(Type xrSystemType, BindingFlags flags)
-        {
-            var methods = xrSystemType.GetMethods(flags);
-            for (int i = 0; i < methods.Length; ++i)
-            {
-                var m = methods[i];
-                if (m.Name != "SetupFrame") continue;
-                var ps = m.GetParameters();
-                if (ps.Length >= 1 && ps[0].ParameterType == typeof(Camera[]))
-                    return m;
-            }
-            return null;
         }
     }
 }
