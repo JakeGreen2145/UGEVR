@@ -89,6 +89,7 @@ public partial class Injector : UnityEngine.Object
 
     ResolvedSession ResolveSession(SessionRoute route) { return ResolvedSession.BuiltIn(route, Logger.LogInfo); }
     int openVrStarts, openVrStops;
+    void SelectD3D12() { throw new Exception("unexpected graphics API"); }
     void StartOpenVr() { ++openVrStarts; }
     void RetireOpenVr(bool final) { ++openVrStops; }
     void Fail(Exception error, bool startup) { throw error; }
@@ -156,10 +157,12 @@ public partial class Injector : UnityEngine.Object
     bool cameraError;
     static class Config
     {
+        internal static string runtime = "openvr";
         internal static bool optIn = false, desktop = true;
         internal static bool adaptive;
         internal static BepInEx.Configuration.ConfigEntry<T> Bind<T>(string section, string key, T fallback, string description)
         {
+            if (section == "Rendering" && key == "Runtime") fallback = (T)(object)runtime;
             return new BepInEx.Configuration.ConfigEntry<T> { Value = fallback };
         }
         internal static BepInEx.Configuration.ConfigEntry<bool> Bind(string section, string key, bool fallback, string description)
@@ -260,10 +263,18 @@ public partial class Injector : UnityEngine.Object
                 "matching native success advances clock exactly once");
             return;
         }
+        if (scenario == "discover" || scenario == "config" || scenario == "flag")
+        {
+            Config.runtime = scenario == "config" ? "openxr" : scenario == "discover" ? "auto" : "openvr";
+            StartRuntime(scenario == "flag" ? new[] { "player", "-ugevrOpenXR" } : new[] { "player" });
+            Check(openXRRequested && !stopXR && openVrStarts == 0 && Host.created == 1 &&
+                resolved.Route.PathToLoader == Environment.GetCommandLineArgs()[3], "standalone runtime selection");
+            return;
+        }
         if (scenario == "select")
         {
             var invalid = new Injector();
-            invalid.StartRuntime(new[] { "player", "-ugevrOpenXR" });
+            invalid.StartRuntime(new[] { "player", "-ugevrOpenXR", "relative.dll" });
             Check(invalid.openVrStarts == 0 && invalid.stopXR && !invalid.callbacks.Running, "invalid loader fell back");
             var loader = Environment.GetCommandLineArgs()[3];
             foreach (var rejected in new[] {

@@ -193,7 +193,8 @@ internal sealed partial class PlayerInspection
         for (int i = 0; i < injectorDirEntries.Length && unknownList.Count < 8; ++i)
         {
             string rel = Relative(injectorDirEntries[i]);
-            if (!rel.Equals(Injector, StringComparison.OrdinalIgnoreCase))
+            if (!rel.Equals(Injector, StringComparison.OrdinalIgnoreCase) &&
+                !(AllowInjectorVariants && rel.Equals(RuntimeSelection.LegacyPath, StringComparison.OrdinalIgnoreCase)))
                 unknownList.Add(rel);
         }
         if (unknownList.Count != 0) return new("mixed_or_foreign", null, [], unknownList.ToArray());
@@ -224,13 +225,18 @@ internal sealed partial class PlayerInspection
                    AdapterLaunch.MonoProduct, missing, mismatch);
     }
 
+    // Only the distribution probe may see two injector variants. The deployed
+    // loader must still see exactly one canonical plugin.
+    bool AllowInjectorVariants { get; init; }
+
     static bool IsNativeComponent(ArtifactFacts artifact) =>
         artifact.IsNativeX64Dll && NativePayload.TryGetValue(artifact.Path, out var marker) &&
         artifact.Pe!.RetainedExportNames.Contains(marker);
 
-    static string[] RequirePayload(AdapterLaunch launch, string directory, bool distribution)
+    static string[] RequirePayload(AdapterLaunch launch, string directory, bool distribution, string? injector = null)
     {
-        var probe = new PlayerInspection(Path.Combine(directory, launch.IsIl2Cpp ? "version.dll" : "winhttp.dll"));
+        var probe = new PlayerInspection(Path.Combine(directory, launch.IsIl2Cpp ? "version.dll" : "winhttp.dll"))
+            { AllowInjectorVariants = distribution && !launch.IsIl2Cpp };
         try
         {
             if (distribution && probe.Entries(directory).Any(PlayerFile))
@@ -238,8 +244,11 @@ internal sealed partial class PlayerInspection
             if (!launch.IsIl2Cpp)
             {
                 var loader = probe.ReadProduct();
+                bool legacy = injector == RuntimeSelection.LegacyInjector;
+                var selected = legacy && distribution ? RuntimeSelection.LegacyPath : Injector;
                 if (loader.State == AdapterLaunch.MonoPinned &&
-                    probe.Inspect(Injector, "injector", "pe") is { State: "observed", Pe.Managed.AssemblyName: "UnityVRInjector" })
+                    probe.Inspect(selected, "injector", "pe") is { State: "observed", Pe.Managed.AssemblyName: { } name } &&
+                    (name == "UnityVRInjector" || legacy && name == "UnityVRInjector.V5"))
                     return [];
                 throw new InvalidOperationException($"Loader preflight refused ({loader.State}). Supply the complete pinned x64 Mono distribution with its injector.");
             }

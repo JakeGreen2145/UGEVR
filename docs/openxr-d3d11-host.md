@@ -7,15 +7,91 @@ host and hidden-area exports without loading the DLL. No OpenXR loader is bundle
 See [pose SDK v1](openxr-d3d11-pose.md) for optional delivery of the
 tracking-space head used by each scheduled stereo pair.
 
-## Standalone injector startup
+## Production native build
 
-In an isolated Windows x64 Mono Built-in D3D11 player with this payload,
-pass `-ugevrOpenXR "C:\trusted\openxr_loader.dll"` on the player command line.
-Use only a trusted loader you have verified separately. The DLL executes
-inside the player. The option selects OpenXR before OpenVR can claim the
-Unity domain. Omitting it preserves the normal OpenVR route. Malformed
-arguments, missing files, an active Unity XR device, incompatible graphics
-or a controller session refuse startup without falling back to OpenVR.
+From a Windows x64 checkout with Visual Studio C++ tools, a Windows SDK,
+.NET 10 and `tar.exe`, run
+
+```powershell
+.\scripts\Fetch-Dependencies.ps1
+.\scripts\Build-ProductionRuntimes.ps1 -OutputDirectory build\runtimes
+.\tests\RuntimeSelection\Test-ProductionRuntimes.ps1 -OutputDirectory build\runtimes
+```
+
+The builder downloads and verifies pinned Unity headers and Lua 5.4.8.
+It checks PE architecture and ABI exports before copying these six DLLs
+into the output directory. Use an empty directory or a previous build.
+
+| DLL | Role |
+| --- | --- |
+| `UnityVRRenderBridge.dll` | D3D11 OpenVR bridge. Deploy the matching `openvr_api.dll` separately. |
+| `UgevrD3D11NvapiVrs.dll` | D3D11 NVAPI variable rate shading |
+| `UGEVR.OpenXR.dll` | D3D11 host with pose publishing, actions, gaze and native input |
+| `UgevrUnityD3D12.dll` | Unity v7 graphics plugin with OpenVR and OpenXR scheduler exports |
+| `UgevrLuaBridge.dll` | Restricted Lua pose and action adapters. The older SDK sample imports the pose adapter as `UGEVRLuaPose.dll`. |
+| `UniversalNativeInput.dll` | Standalone controller, gamepad and keyboard/mouse fallback ABI |
+
+These are native build outputs. Supply the managed injector and loader separately.
+The presence of the Lua DLL grants no script approval. Retain the applicable
+third-party notices when distributing these files.
+
+## Runtime selection
+
+For Windows x64 Mono D3D11, put `UGEVR.OpenXR.dll` beside the player.
+Controller `launch` and `inspect` accept `--runtime auto|openxr|openvr`.
+The CLI takes precedence over the controller profile. For direct launches,
+the injector reads the same setting from its BepInEx config.
+
+```ini
+[Rendering]
+Runtime = auto
+```
+
+* `auto` is the default. It checks `XR_RUNTIME_JSON` first, then the
+  64-bit `HKLM\SOFTWARE\Khronos\OpenXR\1\ActiveRuntime` value if the
+  variable is unset. A missing override file disables automatic OpenXR
+  selection. The manifest must be an existing local JSON file. The OpenXR
+  loader validates its contents. Without the manifest, host or loader,
+  auto selects OpenVR.
+* `openxr` requires the host and a loader. It leaves runtime negotiation
+  to the loader. Explicit failures never start OpenVR.
+* `openvr` skips discovery. Use it for OpenVR-specific presets, providers,
+  custom profile values and live commands. Auto keeps those launches on
+  OpenVR. An explicit OpenXR request with incompatible options is refused.
+
+Discovery checks for `openxr_loader.dll` beside the host, then in the system
+directory and standard SteamVR, Oculus and Virtual Desktop Streamer install
+directories. It never searches PATH or follows a manifest's runtime-library
+field as a loader. Use trusted installations only. The loader executes inside
+the player. The player flag `-ugevrOpenXR` selects OpenXR with discovery.
+For a deterministic override use `-ugevrOpenXR "C:\trusted\openxr_loader.dll"`.
+Malformed paths or incompatible graphics refuse startup.
+
+Controller OpenXR launches use the standalone reporting identity. Status and
+stop are available. Readiness requires a confirmed stereo submission.
+
+### Unity payload selection
+
+Inspection reports `runtime_selection` separately from compatibility. Unity 5.x
+Mono uses the camera and equality signatures in the monolithic UnityEngine
+assembly. Supply a compatible `UnityVRInjector.V5.dll` alongside
+`UnityVRInjector.dll` in the distribution's `BepInEx/plugins/UnityVRInjector`
+directory. Transient deployment stages only the selected assembly under the
+canonical filename. Prepared installations should already contain only the
+selected assembly. The [V5 transport](v5-mono.md) targets Unity 2019.4.31f1's
+graphics interface and cannot supply the Unity 5.x managed build.
+
+`--game-arg -force-d3d12` previews D3D12 selection. Installed files alone
+cannot establish the live graphics API. Transient Mono deployment places the
+D3D12 plugin under `<game>_Data/Plugins/x86_64` for Unity initialization.
+The injector checks the running graphics API and plugin generation before
+any D3D11 submission. **Live D3D12 stereo is unavailable in the stock Mono
+camera loop.** The [D3D12 scheduler](unity-d3d12-plugin.md) needs an owner
+that verifies queue access, eye resource states and callback retirement.
+The OpenVR route also needs compositor retirement evidence. WARP checks
+exercise these contracts with controlled owners.
+
+## Standalone injector startup
 
 The standalone route defaults to one game unit per metre and retained game tilt.
 Set `Tracking.UnitsPerMeter` and `Tracking.RetainGamePitchAndRoll` in BepInEx
