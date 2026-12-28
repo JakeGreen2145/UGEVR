@@ -1,0 +1,128 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using UGEVR.Controller;
+
+internal static class NativeDeploymentChecks
+{
+    internal static int Run()
+    {
+        var work = Path.Combine(Path.GetTempPath(), "ugevr-deployment-" + Guid.NewGuid().ToString("N"));
+        var game = Directory.CreateDirectory(Path.Combine(work, "game")).FullName;
+        var payload = Directory.CreateDirectory(Path.Combine(work, "payload")).FullName;
+        var session = Path.Combine(work, "session");
+        const string replaced = "replaced.bin";
+        const string added = "BepInEx/plugins/added.bin";
+        const string reused = "same.txt";
+        byte[] original = [0, 255, 13, 10, 128, 0];
+        byte[] deployed = [128, 5, 3, 2, 0];
+        byte[] extra = [123, 222, 0];
+        byte[] unchanged = [0, 1, 2];
+        byte[] external = [44, 99];
+
+        try
+        {
+            Check(NativeSessionDeployment.UsesNativeBackend(new Options([])), "implicit native deployment");
+            Check(NativeSessionDeployment.UsesNativeBackend(new Options(["--deployment-script", "native"])), "explicit native deployment");
+            Check(!NativeSessionDeployment.UsesNativeBackend(new Options(["--deployment-script", Path.Combine(work, "legacy.ps1")])), "legacy PowerShell path");
+            Write(game, replaced, original);
+            Write(game, reused, unchanged);
+            Write(payload, replaced, deployed);
+            Write(payload, added, extra);
+            Write(payload, reused, unchanged);
+
+            Refuse(() => NativeSessionDeployment.Deploy(game, session, payload, []), "Explicit conflict selection required");
+            Check(!Directory.Exists(session) && !Directory.Exists(Path.Combine(game, "BepInEx")), "preflight conflict leaves no partial deployment");
+            CheckBytes(game, replaced, original);
+            Refuse(() => NativeSessionDeployment.Deploy(game, session, payload, ["../outside"]), "Invalid relative deployment path");
+            Refuse(() => NativeSessionDeployment.Deploy(game, session, payload, [replaced], Environment.ProcessId), "still running");
+
+            NativeSessionDeployment.Deploy(game, session, payload, [replaced]);
+            CheckBytes(game, replaced, deployed);
+            CheckBytes(game, added, extra);
+            CheckBytes(session, "backups/" + replaced, original);
+            Check(!File.Exists(Path.Combine(session, "backups", reused)), "identical file is reused");
+            var receiptPath = Path.Combine(session, NativeSessionDeployment.ReceiptName);
+            var receipt = File.ReadAllLines(receiptPath);
+            Check(receipt.Contains("schema_version: 1") && receipt.Contains("state: \"active\""), "active schema 1 receipt");
+            CheckReceiptFile(receipt, replaced, Hash(deployed), Hash(original), owned: true);
+            CheckReceiptFile(receipt, added, Hash(extra), null, owned: true);
+            CheckReceiptFile(receipt, reused, Hash(unchanged), Hash(unchanged), owned: false);
+            Refuse(() => NativeSessionDeployment.Deploy(game, session, payload, [replaced]), "already has a deployment receipt");
+            Refuse(() => NativeSessionDeployment.Restore(game, session, Environment.ProcessId), "still running");
+
+            Write(game, added, external);
+            Write(session, "backups/" + replaced, external);
+            Refuse(() => NativeSessionDeployment.Restore(game, session), "Restoration preserved changed files");
+            CheckBytes(game, replaced, deployed);
+            CheckBytes(game, added, external);
+            Check(File.ReadAllLines(receiptPath).Contains("state: \"conflict\""), "restore records conflicts");
+            Check(File.ReadAllLines(receiptPath).Contains("    restore_state: \"backup_conflict\""), "restore verifies original SHA-256");
+
+            Write(game, added, extra);
+            Write(session, "backups/" + replaced, original);
+            NativeSessionDeployment.Restore(game, session);
+            NativeSessionDeployment.Restore(game, session);
+            CheckBytes(game, replaced, original);
+            CheckBytes(game, reused, unchanged);
+            Check(!Directory.Exists(Path.Combine(game, "BepInEx")), "restoration removes ownership-marked empty directories");
+            Check(File.ReadAllLines(receiptPath).Contains("state: \"restored\""), "restore records completion");
+            CheckRollback(work);
+            Console.WriteLine("Native deployment checks passed (selector, preflight, SHA-256 receipt, backup, conflicts, rollback and byte-exact restore).");
+            return 0;
+        }
+        finally { Directory.Delete(work, recursive: true); }
+    }
+
+    private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    private static void CheckRollback(string work)
+    {
+        var game = Path.Combine(work, "rollback-game");
+        var payload = Path.Combine(work, "rollback-payload");
+        var session = Path.Combine(work, "rollback-session");
+        byte[] original = [0, 128, 255];
+        byte[] existingBackup = [128, 15];
+        Write(game, "z.bin", original);
+        Write(payload, "a/new.bin", [3, 4]);
+        Write(payload, "z.bin", [1, 2]);
+        Write(session, "backups/z.bin", existingBackup);
+        Refuse(() => NativeSessionDeployment.Deploy(game, session, payload, ["z.bin"]), "owned files were restored");
+        CheckBytes(game, "z.bin", original);
+        CheckBytes(session, "backups/z.bin", existingBackup);
+        Check(!Directory.Exists(Path.Combine(game, "a")), "failed deployment rolls back earlier files and directories");
+        Check(File.ReadAllLines(Path.Combine(session, NativeSessionDeployment.ReceiptName)).Contains("state: \"restored\""),
+            "rollback records completion");
+    }
+
+    private static void CheckReceiptFile(string[] receipt, string relative, string deployed, string original, bool owned)
+    {
+        var name = Path.GetRelativePath(".", relative);
+        var index = Array.IndexOf(receipt, "  - relative_path: " + JsonSerializer.Serialize(name));
+        Check(index >= 0, "receipt file " + relative);
+        Check(receipt[index + 1] == "    deployed_sha256: " + JsonSerializer.Serialize(deployed), "receipt deployed digest " + relative);
+        Check(receipt[index + 2] == "    original_sha256: " + JsonSerializer.Serialize(original), "receipt original digest " + relative);
+        Check(receipt[index + 5] == "    owned: " + JsonSerializer.Serialize(owned), "receipt ownership " + relative);
+    }
+
+    private static void Write(string root, string relative, byte[] bytes)
+    {
+        var path = Path.Combine(root, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, bytes);
+    }
+
+    private static void CheckBytes(string root, string relative, byte[] expected) =>
+        Check(File.ReadAllBytes(Path.Combine(root, relative)).SequenceEqual(expected), "exact bytes for " + relative);
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private static void Refuse(Action action, string message)
+    {
+        try { action(); }
+        catch (IOException error) when (error.Message.Contains(message, StringComparison.Ordinal)) { return; }
+        throw new InvalidOperationException("Expected refusal: " + message);
+    }
+}

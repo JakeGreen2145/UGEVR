@@ -2,6 +2,39 @@
 
 [S1: package the integrated development distribution with provenance](https://github.com/JakeGreen2145/UGEVR/issues/31) creates one experimental S1 distribution. Its physical gameplay status is unvalidated. Packaging success does not establish that a game works on a headset.
 
+## Windows user release
+
+Download the Windows x64 ZIP from GitHub Releases, extract it outside the game
+directory, and open `controller/UGEVR.Frontend.exe`. The default release includes
+the .NET 10 Desktop Runtime and uses the controller's native session deployment.
+Windows x64, the Visual C++ runtime, and a configured OpenVR runtime are required
+for a compatible Mono Unity game.
+
+On a Windows build machine with the x64 .NET 10 SDK, PowerShell 7, and the Visual
+Studio C++ x64 tools and Windows SDK, run:
+
+```powershell
+./scripts/Package-Release.ps1 -Destination ./build/UGEVR-win-x64
+```
+
+The release packager restores the pinned dependencies on first use, compiles
+the injector against the [public reference stubs](../src/UnityReferenceStubs/README.md),
+and uses native DLLs from `build/runtimes/` or `build/`. It builds the required
+native bridge and VRS DLLs when missing. Use `-BuildNative` to rebuild those
+outputs and include the OpenXR host, or `-FrameworkDependent` to produce a
+smaller ZIP for machines with .NET 10 Desktop Runtime already installed.
+GitHub Actions builds self-contained release ZIPs on `v*` tags and manual runs.
+The ZIP stores ordinally sorted paths with fixed timestamps. Its manifest
+contains SHA-256 hashes of the shipped files.
+
+At the command line, pass the extracted `payload/` directory as
+`--distribution-root`. Omitting `--deployment-script` or passing
+`--deployment-script native` selects native deployment. The release frontend
+uses the packaged native deployment marker. Existing explicit PowerShell script
+paths continue to use PowerShell 7. Native deployment writes the same version 1
+receipt and restores files after the game process exits, including when
+`stop` is requested. Restore preserves any files changed outside the session.
+
 ## Build once and package
 
 Prepare the official BepInEx 5.4.23.5 Windows x64 release with `scripts/Fetch-Dependencies.ps1`. Packaging verifies the archive against its published release digest, `82f9878551030f54657792c0740d9d51a09500eeae1fba21106b0c441e6732c4`. The prepared BepInEx reference DLL must match that archive. The same script restores the OpenVR and OpenXR files and verifies their SHA-256 digests against the [SDK manifest](../vendor/vr-sdk.json).
