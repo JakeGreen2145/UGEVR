@@ -13,6 +13,8 @@ namespace Ugevr
         public bool IsAvailable { get { return !stopped; } }
         public bool NeedsTexture { get { return !stopped && !bridge.Initialized; } }
         public IntPtr Callback { get { return bridge.Callback; } }
+        public IntPtr LastCallback { get { return bridge.LastCallback; } }
+        public bool IsCleanupPending { get { return bridge.IsCleanupPending; } }
         public SrpVrsTierApplyMode ApplyMode { get { return SrpVrsTierApplyMode.PresetOnly; } }
 
         D3D11NvapiVrsRuntimeHost(FoveatedRenderingPreset value, Action<string> warning, ID3D11NvapiVrsTransport transport)

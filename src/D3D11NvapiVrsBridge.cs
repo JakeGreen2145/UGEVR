@@ -24,16 +24,28 @@ namespace Ugevr
         NvVrsStatus Initialize(IntPtr texture, out uint owner, out IntPtr callback);
         NvVrsStatus QueueEye(uint owner, ref D3D11VrsEye eye, out int ticket);
         void Shutdown(uint owner);
+        bool IsCleanupPending();
     }
 
     public sealed class D3D11NvapiVrsBridge : IDisposable
     {
         public const string OptInEnvironmentKey = "UGEVR_D3D11_VRS";
+        public const int CleanupEventId = 3;
         readonly ID3D11NvapiVrsTransport transport;
         uint owner;
         IntPtr callback;
+        IntPtr lastCallback;
         public IntPtr Callback { get { return callback; } }
+        public IntPtr LastCallback { get { return callback != IntPtr.Zero ? callback : lastCallback; } }
         public bool Initialized { get { return owner != 0; } }
+        public bool IsCleanupPending
+        {
+            get
+            {
+                try { return transport.IsCleanupPending(); }
+                catch (Exception) { return false; }
+            }
+        }
 
         public D3D11NvapiVrsBridge(ID3D11NvapiVrsTransport custom = null)
         {
@@ -50,6 +62,7 @@ namespace Ugevr
                 uint token;
                 IntPtr render;
                 var status = transport.Initialize(texture, out token, out render);
+                if (render != IntPtr.Zero) lastCallback = render;
                 if (status != NvVrsStatus.Ok) return status;
                 owner = token;
                 callback = render;
@@ -92,6 +105,8 @@ namespace Ugevr
             static extern NvVrsStatus UgevrNv_QueueEye(uint owner, ref D3D11VrsEye eye, out int ticket);
             [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
             static extern void UgevrNv_Shutdown(uint owner);
+            [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+            static extern int UgevrNv_IsCleanupPending();
 
             public uint GetAbiVersion() { return UgevrNv_GetAbiVersion(); }
             public NvVrsStatus Initialize(IntPtr texture, out uint owner, out IntPtr callback)
@@ -99,6 +114,7 @@ namespace Ugevr
             public NvVrsStatus QueueEye(uint owner, ref D3D11VrsEye eye, out int ticket)
             { return UgevrNv_QueueEye(owner, ref eye, out ticket); }
             public void Shutdown(uint owner) { UgevrNv_Shutdown(owner); }
+            public bool IsCleanupPending() { return UgevrNv_IsCleanupPending() != 0; }
         }
     }
 }

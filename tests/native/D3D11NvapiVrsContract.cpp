@@ -9,8 +9,8 @@
 using namespace ugevr::vrs;
 using namespace ugevr::vrs::nv;
 namespace {
-int loads, unloads, creates, changes;
-bool supported, bound, enabled, failRates, failView, failRestore;
+int loads, unloads, creates, changes, failRestoreCount;
+bool supported, bound, enabled, failRates, failView;
 std::vector<uint8_t> pixels;
 HMODULE WINAPI Missing(LPCWSTR path) {
     assert(wcsstr(path, L"\\nvapi64.dll"));
@@ -61,7 +61,7 @@ int Rates(IUnknown*, ViewportsV1* rates) {
     assert(rates->version == 0x10010);
     if (!rates->count) {
         assert(!rates->viewports);
-        if (failRestore) { failRestore = false; return -1; }
+        if (failRestoreCount > 0) { --failRestoreCount; return -1; }
         enabled = false;
         return 0;
     }
@@ -103,15 +103,23 @@ void CheckEvents(ID3D11Device* device, const Dispatch& api) {
     assert(!enabled && !bound);
     assert(UgevrNv_QueueEye(token, &input, &first) == 0);
     render(first);
-    // Regression: restore failure on a live device keeps renderer/context alive
-    // (restorePending) and recovers cleanly on the subsequent retirement event.
-    failRestore = true;
+    // Regression: consecutive restore failures through BOTH end (first + 1) AND final
+    // retirement (first + 2) keep restorePending alive after managed shutdown without stranding
+    // driver state; kUgevrNvCleanupEvent recovers cleanly without another eye submission.
+    failRestoreCount = 2;
     UgevrNv_Shutdown(token);
     assert(UgevrNv_QueueEye(token, &input, &second) == int(Status::Unavailable));
+    assert(UgevrNv_IsCleanupPending() == 1);
     render(first + 1);
-    assert(enabled && loads != unloads);
+    assert(enabled && loads != unloads && UgevrNv_IsCleanupPending() == 1);
     render(first + 2);
-    assert(!enabled && !bound && loads == unloads);
+    assert(enabled && loads != unloads && UgevrNv_IsCleanupPending() == 1);
+    uint32_t busyToken{};
+    UgevrNvEvent recoveryRender{};
+    assert(InitializeForContract(target.Get(), &busyToken, &recoveryRender, api) == int(Status::Busy) &&
+        recoveryRender == render);
+    recoveryRender(kUgevrNvCleanupEvent);
+    assert(!enabled && !bound && loads == unloads && UgevrNv_IsCleanupPending() == 0);
     uint32_t next{};
     assert(InitializeForContract(target.Get(), &next, &render, api) == 0 && next != token);
     UgevrNv_Shutdown(token);
@@ -280,7 +288,7 @@ int main(int argc, char** argv) {
     failRates = true;
     assert(begin(0) == Status::BindFailed && !enabled && !bound);
     failRates = false;
-    failRestore = true;
+    failRestoreCount = 1;
     assert(begin(0) == Status::Ok && renderer.End() == Status::RestoreFailed && !bound);
     assert(renderer.End() == Status::Ok && !enabled);
     assert(begin(0) == Status::Ok);

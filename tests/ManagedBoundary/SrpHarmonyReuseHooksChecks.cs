@@ -611,6 +611,11 @@ static class SrpHarmonyReuseHooksChecks
     sealed class FakeComputeBuffer { public int UploadCount; public int LastTag; }
     sealed class FakeHDShadowAtlas { public int DrawCount; public int BindCount; }
 
+    unsafe struct FakeHDDirectionalShadowData
+    {
+        public fixed float sphereCascades[16];
+    }
+
     sealed class FakeHDShadowManager
     {
         static readonly MethodInfo RenderShadowsMethod = typeof(FakeHDShadowManager).GetMethod("RenderShadows");
@@ -618,10 +623,23 @@ static class SrpHarmonyReuseHooksChecks
 
         public int m_ShadowRequestCount = 4;
         public int m_CascadeCount = 4;
+        public FakeHDDirectionalShadowData m_DirectionalShadowData = default(FakeHDDirectionalShadowData);
         public FakeComputeBuffer m_ShadowDataBuffer = new FakeComputeBuffer();
         public FakeComputeBuffer m_DirectionalShadowDataBuffer = new FakeComputeBuffer();
         public FakeHDShadowAtlas m_CascadeAtlas = new FakeHDShadowAtlas();
         public FakeHDShadowAtlas m_Atlas = new FakeHDShadowAtlas();
+
+        public unsafe void SetCascadeSphere(int cascadeIndex, float cx, float cy, float cz, float radius)
+        {
+            fixed (float* p = m_DirectionalShadowData.sphereCascades)
+            {
+                int o = cascadeIndex * 4;
+                p[o + 0] = cx;
+                p[o + 1] = cy;
+                p[o + 2] = cz;
+                p[o + 3] = radius * radius;
+            }
+        }
 
         public int RenderShadowsCalls;
         public int SyncDataCalls;
@@ -806,6 +824,32 @@ static class SrpHarmonyReuseHooksChecks
         public void Render(FakeScriptableRenderContext ctx, Camera[] cams) { }
     }
 
+    static void PopulateUrpUnionSpheres(SrpCoordinatorRuntimeHost host, FakeMainLightShadowCasterPass pass, float radiusScale = 1.02f)
+    {
+        int count = host.Coordinator.PlannedCascadeCount;
+        for (int c = 0; c < count; ++c)
+        {
+            var s = host.Coordinator.GetPlannedCascade(c).CullingSphere;
+            pass.m_CascadeSplitDistances[c] = new Vector4
+            {
+                x = (float)s.Center.X,
+                y = (float)s.Center.Y,
+                z = (float)s.Center.Z,
+                w = (float)(s.Radius * radiusScale)
+            };
+        }
+    }
+
+    static void PopulateHdrpUnionSpheres(SrpCoordinatorRuntimeHost host, FakeHDShadowManager mgr, float radiusScale = 1.02f)
+    {
+        int count = host.Coordinator.PlannedCascadeCount;
+        for (int c = 0; c < count; ++c)
+        {
+            var s = host.Coordinator.GetPlannedCascade(c).CullingSphere;
+            mgr.SetCascadeSphere(c, (float)s.Center.X, (float)s.Center.Y, (float)s.Center.Z, (float)(s.Radius * radiusScale));
+        }
+    }
+
     public static void Run(Action<bool, string> check)
     {
         var prevPipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
@@ -908,8 +952,10 @@ static class SrpHarmonyReuseHooksChecks
                 FakeShadowUtils.MainSliceDraws = 0;
                 FakeShadowUtils.AdditionalSliceDraws = 0;
 
-                // 1. URP Shadow pass suppression: Eye 0 renders casters, Eye 1 skips casters while STILL running SetupMainLightShadowReceiverConstants
+                // 1. URP Shadow pass suppression: Eye 0 renders casters with verified union cascade coverage,
+                //    Eye 1 skips casters while STILL running SetupMainLightShadowReceiverConstants
                 const ulong lightHash = 0x1122334455667788UL;
+                float capturedSplit0W;
                 using (var pair = host.BeginPair(1, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
                 {
                     using (var eye0 = host.BeginEye(0, leftCam, 1, 80f, 4, lightHash, true, true))
@@ -917,7 +963,8 @@ static class SrpHarmonyReuseHooksChecks
                         urpSuppressor.NotifyCameraRenderBegin(leftCam);
                         mainPass.m_MainLightShadowmapTexture = leftMainTex;
                         mainPass.m_CascadeSlices[0] = new FakeShadowSliceData { SliceId = 0, TransformTag = 42.5f };
-                        mainPass.m_CascadeSplitDistances[0] = new Vector4 { x = 1f, y = 2f, z = 3f, w = 10f };
+                        PopulateUrpUnionSpheres(host, mainPass);
+                        capturedSplit0W = mainPass.m_CascadeSplitDistances[0].w;
                         mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
 
                         addPass.m_AdditionalLightsShadowmapTexture = leftAddTex;
@@ -937,15 +984,6 @@ static class SrpHarmonyReuseHooksChecks
                         check(host.HasActiveShadowHandoff && urpSuppressor.IsSuppressed,
                             "URP Eye 1 activates shadow handoff and suppressor");
 
-                        // Nested reflection probe camera during Eye 1 MUST NOT be suppressed!
-                        urpSuppressor.NotifyCameraRenderBegin(probeCam);
-                        mainPass.m_MainLightShadowmapTexture = rightMainTex;
-                        mainPass.m_CascadeSlices[0] = new FakeShadowSliceData { SliceId = 0, TransformTag = 777f };
-                        mainPass.RenderMainLightCascadeShadowmap(null, mainTexId, mainMatId);
-                        urpSuppressor.NotifyCameraRenderEnd(probeCam);
-                        check(FakeShadowUtils.MainSliceDraws == 8,
-                            "Nested non-target camera renders shadow casters normally even during Right-eye suppression");
-
                         // Actual Right eye: skip ALL shadow caster draws while STILL executing receiver constants with Left-eye atlas & matrices!
                         urpSuppressor.NotifyCameraRenderBegin(rightCam);
                         mainPass.m_MainLightShadowmapTexture = rightMainTex;
@@ -958,15 +996,15 @@ static class SrpHarmonyReuseHooksChecks
                         addPass.RenderAdditionalShadowmapAtlas();
                         urpSuppressor.NotifyCameraRenderEnd(rightCam);
 
-                        check(FakeShadowUtils.MainSliceDraws == 8,
+                        check(FakeShadowUtils.MainSliceDraws == 4,
                             "URP Eye 1 skipped all 4 main-light shadow caster slice draws");
                         check(FakeShadowUtils.AdditionalSliceDraws == 2,
                             "URP Eye 1 skipped all additional-light shadow caster slice draws");
-                        check(mainPass.ReceiverConstantsCalls == 3 &&
+                        check(mainPass.ReceiverConstantsCalls == 2 &&
                               mainPass.LastBoundTexture != null &&
                               mainPass.LastBoundTexture.Stamp == 100 &&
                               mainPass.LastBoundSlice0Tag == 42.5f &&
-                              mainPass.LastBoundSplit0.w == 10f,
+                              Math.Abs(mainPass.LastBoundSplit0.w - capturedSplit0W) < 1e-4f,
                             "URP Eye 1 still ran SetupMainLightShadowReceiverConstants with Left-eye retained atlas & cascade slices");
                         check(ReferenceEquals(mainPass.m_MainLightShadowmapTexture, rightMainTex) &&
                               mainPass.m_CascadeSlices[0].TransformTag == 999f,
@@ -997,9 +1035,29 @@ static class SrpHarmonyReuseHooksChecks
                         urpSuppressor.NotifyCameraRenderBegin(rightCam);
                         mainPass.RenderMainLightCascadeShadowmap(null, mainTexId, mainMatId);
                         urpSuppressor.NotifyCameraRenderEnd(rightCam);
-                        check(FakeShadowUtils.MainSliceDraws == 10 && urpSuppressor.FallbackCount >= 1,
+                        check(FakeShadowUtils.MainSliceDraws == 6 && urpSuppressor.FallbackCount >= 1,
                             "Changed cascade count on Eye 1 fails closed to normal shadow caster draw");
                         mainPass.m_ShadowCasterCascadesCount = 4;
+
+                        // Nested reflection probe camera rendering WITH real globalBridge during Eye 1 MUST render
+                        // normally AND immediately disarm Right-eye suppression so Right eye does not consume
+                        // the probe's overwritten global shadow texture alongside Eye 0's slices!
+                        var probeShadowTex = new FakeShadowTexture("probe_main", 2048, 2048, 777);
+                        urpSuppressor.NotifyCameraRenderBegin(probeCam);
+                        mainPass.m_MainLightShadowmapTexture = probeShadowTex;
+                        mainPass.m_CascadeSlices[0] = new FakeShadowSliceData { SliceId = 0, TransformTag = 777f };
+                        mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                        urpSuppressor.NotifyCameraRenderEnd(probeCam);
+                        check(FakeShadowUtils.MainSliceDraws == 10 && !urpSuppressor.IsSuppressed,
+                            "Nested URP probe shadow render during Eye 1 renders normally and disarms Right-eye suppression");
+
+                        // Subsequent Right eye render in the same window must now draw its own shadows (fails closed)
+                        urpSuppressor.NotifyCameraRenderBegin(rightCam);
+                        mainPass.m_MainLightShadowmapTexture = rightMainTex;
+                        mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                        urpSuppressor.NotifyCameraRenderEnd(rightCam);
+                        check(FakeShadowUtils.MainSliceDraws == 14 && ReferenceEquals(mainPass.LastBoundTexture, rightMainTex),
+                            "URP Right eye after nested probe overwrite renders its own full shadow maps instead of sampling probe globals");
                     }
                     check(!urpSuppressor.IsSuppressed, "URP shadow suppressor restored after Right-eye EndEye");
                 }
@@ -1015,6 +1073,7 @@ static class SrpHarmonyReuseHooksChecks
                     {
                         urpSuppressor.NotifyCameraRenderBegin(leftCam);
                         mainPass.m_MainLightShadowmapTexture = leftMainTex;
+                        PopulateUrpUnionSpheres(host, mainPass);
                         mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
                         urpSuppressor.NotifyCameraRenderEnd(leftCam);
                         eye0.CommitLeftEyeIfAuthorized();
@@ -1023,7 +1082,7 @@ static class SrpHarmonyReuseHooksChecks
                     // Intervening desktop/probe shadow render between Eye 0 and Eye 1 invalidates the Left-eye snapshot!
                     urpSuppressor.NotifyCameraRenderBegin(probeCam);
                     mainPass.m_MainLightShadowmapTexture = rightMainTex;
-                    mainPass.RenderMainLightCascadeShadowmap(null, mainTexId, mainMatId);
+                    mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
                     urpSuppressor.NotifyCameraRenderEnd(probeCam);
 
                     using (var eye1 = host.BeginEye(1, rightCam, 101, 80f, 4, lightHash, true, true))
@@ -1035,9 +1094,11 @@ static class SrpHarmonyReuseHooksChecks
                 check(FakeShadowUtils.MainSliceDraws == drawsBeforeIntervening + 8,
                     "Intervening probe render executed normally without poisoning snapshot");
 
-                // Host faulted from right-eye suppressor refusal above; verify fresh host refuses direct shadow
-                // reuse when useOcclusionCulling=true and disableOcclusionCulling=false, and applies union
-                // cullingMatrix on Eye 0 when shadow-only reuse runs with occlusion disabled.
+                // 1c. Renderer-level stereo coverage verification:
+                //     (i) useOcclusionCulling=true blocks direct shadow reuse;
+                //     (ii) callback replacing Camera.cullingMatrix on Eye 0 fails closed;
+                //     (iii) under-sized Left-eye-only cascade spheres on Eye 0 fail closed;
+                //     (iv) intact union cullingMatrix + enclosing cascade spheres authorize Right-eye reuse.
                 using (var shadowHost = SrpCoordinatorRuntimeHost.CreateForInjector(new SrpCoordinatorConfig(true, false, false, true)))
                 {
                     var occCam = new Camera { name = "OccEye", enabled = true, cullingMask = 0xFF, nearClipPlane = 0.05f, farClipPlane = 200f, useOcclusionCulling = true };
@@ -1047,6 +1108,7 @@ static class SrpHarmonyReuseHooksChecks
                         {
                             urpSuppressor.NotifyCameraRenderBegin(occCam);
                             mainPass.m_MainLightShadowmapTexture = leftMainTex;
+                            PopulateUrpUnionSpheres(shadowHost, mainPass);
                             mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
                             urpSuppressor.NotifyCameraRenderEnd(occCam);
                             eye0.CommitLeftEyeIfAuthorized();
@@ -1058,22 +1120,63 @@ static class SrpHarmonyReuseHooksChecks
                         }
                     }
 
-                    int writesBefore = leftCam.CullingWrites;
+                    // (ii) Pipeline or camera callback overwrites Camera.cullingMatrix before shadow pass -> fails closed!
                     using (var pair = shadowHost.BeginPair(103, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
                     {
                         using (var eye0 = shadowHost.BeginEye(0, leftCam, 103, 80f, 4, lightHash, true, true))
+                        {
+                            leftCam.ResetCullingMatrix(); // simulated callback clobbering union matrix
+                            urpSuppressor.NotifyCameraRenderBegin(leftCam);
+                            mainPass.m_MainLightShadowmapTexture = leftMainTex;
+                            PopulateUrpUnionSpheres(shadowHost, mainPass);
+                            mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                            urpSuppressor.NotifyCameraRenderEnd(leftCam);
+                            eye0.CommitLeftEyeIfAuthorized();
+                        }
+                        using (var eye1 = shadowHost.BeginEye(1, rightCam, 103, 80f, 4, lightHash, true, true))
+                        {
+                            check(!shadowHost.HasActiveShadowHandoff && !urpSuppressor.IsSuppressed,
+                                "URP Eye 0 capture fails closed when callback overwrites Camera.cullingMatrix");
+                        }
+                    }
+
+                    // (iii) Under-sized Left-eye-only cascade spheres (0.5x radius) fail renderer-level stereo coverage verification!
+                    using (var pair = shadowHost.BeginPair(104, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                    {
+                        using (var eye0 = shadowHost.BeginEye(0, leftCam, 104, 80f, 4, lightHash, true, true))
+                        {
+                            urpSuppressor.NotifyCameraRenderBegin(leftCam);
+                            mainPass.m_MainLightShadowmapTexture = leftMainTex;
+                            PopulateUrpUnionSpheres(shadowHost, mainPass, radiusScale: 0.5f);
+                            mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                            urpSuppressor.NotifyCameraRenderEnd(leftCam);
+                            eye0.CommitLeftEyeIfAuthorized();
+                        }
+                        using (var eye1 = shadowHost.BeginEye(1, rightCam, 104, 80f, 4, lightHash, true, true))
+                        {
+                            check(!shadowHost.HasActiveShadowHandoff && !urpSuppressor.IsSuppressed,
+                                "URP Eye 0 capture fails closed when rendered cascade spheres do not enclose planned two-eye union cascades");
+                        }
+                    }
+
+                    // (iv) Verified union cullingMatrix + enclosing rendered cascade spheres authorize Right-eye reuse
+                    int writesBefore = leftCam.CullingWrites;
+                    using (var pair = shadowHost.BeginPair(105, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                    {
+                        using (var eye0 = shadowHost.BeginEye(0, leftCam, 105, 80f, 4, lightHash, true, true))
                         {
                             check(leftCam.CullingWrites > writesBefore && !leftCam.AutomaticCulling,
                                 "URP direct shadow-only Eye 0 applies stereo union cullingMatrix for two-eye shadow coverage");
                             urpSuppressor.NotifyCameraRenderBegin(leftCam);
                             mainPass.m_MainLightShadowmapTexture = leftMainTex;
+                            PopulateUrpUnionSpheres(shadowHost, mainPass);
                             mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
                             urpSuppressor.NotifyCameraRenderEnd(leftCam);
                             eye0.CommitLeftEyeIfAuthorized();
                         }
                         check(leftCam.AutomaticCulling,
                             "URP direct shadow-only Eye 0 restores Camera.cullingMatrix on EndEye");
-                        using (var eye1 = shadowHost.BeginEye(1, rightCam, 103, 80f, 4, lightHash, true, true))
+                        using (var eye1 = shadowHost.BeginEye(1, rightCam, 105, 80f, 4, lightHash, true, true))
                         {
                             check(shadowHost.HasActiveShadowHandoff && urpSuppressor.IsSuppressed,
                                 "URP direct shadow-only Eye 1 reuses Left-eye shadows after verified stereo union coverage");
@@ -1156,10 +1259,11 @@ static class SrpHarmonyReuseHooksChecks
                     "Cross-Camera.Render() fallback runs per-eye Cull and records cross-context refusal");
 
                 // 3. Zero steady-state allocations on 500 warmed URP shadow pairs AND 500 single-context cull pairs
-                //    (separated from mock CameraFixture.Matrix4x4[r,c] which clones float[16] per write in the test fixture).
                 var shadowOnlyCfg = new SrpCoordinatorConfig(true, false, false, true);
                 using (var shadowHost = SrpCoordinatorRuntimeHost.CreateForInjector(shadowOnlyCfg))
                 {
+                    using (var initPair = shadowHost.BeginPair(9, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                        PopulateUrpUnionSpheres(shadowHost, mainPass);
                     Action<int> runWarmedUrpShadowPair = f =>
                     {
                         using (var p = shadowHost.BeginPair(f, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
@@ -1297,12 +1401,13 @@ static class SrpHarmonyReuseHooksChecks
 
                 const ulong lightHash = 0xCAFEBABE12345678UL;
 
-                // 1. HDRP Shadow pass suppression
+                // 1. HDRP Shadow pass suppression (with verified union cascade spheres)
                 using (var pair = host.BeginPair(1, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
                 {
                     using (var eye0 = host.BeginEye(0, leftCam, 1, 80f, 4, lightHash, true, true))
                     {
                         hdrp.m_ShadowManager.CurrentEyeTag = 101;
+                        PopulateHdrpUnionSpheres(host, hdrp.m_ShadowManager);
                         hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam);
                         eye0.CommitLeftEyeIfAuthorized();
                     }
@@ -1361,23 +1466,82 @@ static class SrpHarmonyReuseHooksChecks
                         "HDRP RenderShadowMaps Finalizer cleared SyncData suppression after exception");
                 }
 
-                // 1b. HDRP left-eye ownership & intervening non-eye shadow render invalidation
+                // 1b. HDRP left-eye ownership, nested probe invalidation during Eye 1, and renderer-level stereo coverage checks
                 check(!hdrpSuppressor.SuppressRightEyeShadows(rightCam),
                     "HDRP SuppressRightEyeShadows fails closed when no authorized Left-eye capture occurred");
                 using (var ownershipHost = SrpCoordinatorRuntimeHost.CreateForInjector(new SrpCoordinatorConfig(true, false, false, true)))
                 {
                     var desktopCam = new Camera { name = "Desktop", enabled = true, cullingMask = 0x7F };
                     var desktopHdCam = new FakeHDCamera { camera = desktopCam };
+                    var probeCam = new Camera { name = "HdrpProbe", enabled = true, cullingMask = 0x7F };
+                    var probeHdCam = new FakeHDCamera { camera = probeCam };
+
+                    // Nested probe during Eye 1 suppression overwrites atlases/buffers -> disarms Right-eye suppression immediately!
+                    using (var pair = ownershipHost.BeginPair(100, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                    {
+                        using (var eye0 = ownershipHost.BeginEye(0, leftCam, 100, 80f, 4, lightHash, true, true))
+                        {
+                            PopulateHdrpUnionSpheres(ownershipHost, hdrp.m_ShadowManager);
+                            hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam);
+                            eye0.CommitLeftEyeIfAuthorized();
+                        }
+                        using (var eye1 = ownershipHost.BeginEye(1, rightCam, 100, 80f, 4, lightHash, true, true))
+                        {
+                            check(hdrpSuppressor.IsSuppressed, "HDRP Eye 1 armed before nested probe");
+                            int callsBeforeProbe = hdrp.m_ShadowManager.RenderShadowsCalls;
+                            hdrp.RenderShadowMaps(ctx, cmd, dummyCull, probeHdCam);
+                            check(hdrp.m_ShadowManager.RenderShadowsCalls == callsBeforeProbe + 1 && !hdrpSuppressor.IsSuppressed,
+                                "HDRP nested probe during Eye 1 renders normally and immediately disarms Right-eye suppression");
+                            hdrp.RenderShadowMaps(ctx, cmd, dummyCull, rightHdCam);
+                            check(hdrp.m_ShadowManager.RenderShadowsCalls == callsBeforeProbe + 2,
+                                "HDRP Right eye after nested probe overwrite renders its own full shadow maps");
+                        }
+                    }
+
+                    // Under-sized Left-eye-only HDRP sphereCascades fail renderer-level coverage verification
                     using (var pair = ownershipHost.BeginPair(101, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
                     {
                         using (var eye0 = ownershipHost.BeginEye(0, leftCam, 101, 80f, 4, lightHash, true, true))
                         {
+                            PopulateHdrpUnionSpheres(ownershipHost, hdrp.m_ShadowManager, radiusScale: 0.5f);
                             hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam);
                             eye0.CommitLeftEyeIfAuthorized();
                         }
-                        // Intervening desktop shadow render invalidates HDRP's Left-eye snapshot!
-                        hdrp.RenderShadowMaps(ctx, cmd, dummyCull, desktopHdCam);
                         using (var eye1 = ownershipHost.BeginEye(1, rightCam, 101, 80f, 4, lightHash, true, true))
+                        {
+                            check(!hdrpSuppressor.IsSuppressed && !ownershipHost.HasActiveShadowHandoff,
+                                "HDRP Eye 0 capture fails closed when m_DirectionalShadowData.sphereCascades do not enclose two-eye union cascades");
+                        }
+                    }
+
+                    // Callback replacing Camera.cullingMatrix on Eye 0 fails renderer-level coverage verification
+                    using (var pair = ownershipHost.BeginPair(102, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                    {
+                        using (var eye0 = ownershipHost.BeginEye(0, leftCam, 102, 80f, 4, lightHash, true, true))
+                        {
+                            leftCam.ResetCullingMatrix();
+                            PopulateHdrpUnionSpheres(ownershipHost, hdrp.m_ShadowManager);
+                            hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam);
+                            eye0.CommitLeftEyeIfAuthorized();
+                        }
+                        using (var eye1 = ownershipHost.BeginEye(1, rightCam, 102, 80f, 4, lightHash, true, true))
+                        {
+                            check(!hdrpSuppressor.IsSuppressed && !ownershipHost.HasActiveShadowHandoff,
+                                "HDRP Eye 0 capture fails closed when callback overwrites Camera.cullingMatrix");
+                        }
+                    }
+
+                    // Intervening desktop shadow render between Eye 0 and Eye 1 invalidates HDRP's Left-eye snapshot
+                    using (var pair = ownershipHost.BeginPair(103, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                    {
+                        using (var eye0 = ownershipHost.BeginEye(0, leftCam, 103, 80f, 4, lightHash, true, true))
+                        {
+                            PopulateHdrpUnionSpheres(ownershipHost, hdrp.m_ShadowManager);
+                            hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam);
+                            eye0.CommitLeftEyeIfAuthorized();
+                        }
+                        hdrp.RenderShadowMaps(ctx, cmd, dummyCull, desktopHdCam);
+                        using (var eye1 = ownershipHost.BeginEye(1, rightCam, 103, 80f, 4, lightHash, true, true))
                         {
                             check(!hdrpSuppressor.IsSuppressed && !ownershipHost.HasActiveShadowHandoff,
                                 "HDRP intervening non-eye shadow render invalidates snapshot and prevents stale Right-eye suppression");
@@ -1619,5 +1783,9 @@ static class SrpHarmonyReuseHooksChecks
             "UGEVR_SRP_STEREO_REUSE=1 env override requests reuse");
         check(!SrpStereoReuseInstaller.IsReuseRequested(disabledReuseCfg, true, k => k == SrpCoordinatorConfig.EnvStereoReuse ? "0" : null),
             "UGEVR_SRP_STEREO_REUSE=0 env override disables reuse");
+        var killedCfg = SrpCoordinatorConfig.Resolve(true, true, true, true,
+            k => k == SrpCoordinatorConfig.EnvStereoReuse ? "0" : null);
+        check(killedCfg.Enabled && !killedCfg.SharedStereoCulling && !killedCfg.StereoShadowReuse,
+            "UGEVR_SRP_STEREO_REUSE=0 globally disables individual shared culling and shadow reuse settings");
     }
 }

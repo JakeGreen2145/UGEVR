@@ -99,6 +99,10 @@ namespace Ugevr
         int leftEyeCaptureFrame = -1;
         long leftEyeCapturePairGen;
         bool leftEyeCaptureActive;
+        readonly float[] expectedUnionCullingMatrix = new float[16];
+        bool hasExpectedUnionCullingMatrix;
+        readonly StereoShadowCascade[] expectedPlannedCascades = new StereoShadowCascade[StereoShadowCascadePlanner.MaxCascades];
+        int expectedPlannedCascadeCount;
         long capturedPairGen;
         int capturedFrame = -1;
 
@@ -353,10 +357,26 @@ namespace Ugevr
             }
         }
 
-        public void BeginLeftEyeShadowCapture(Camera leftEyeCamera, int frameCount, long pairGeneration)
+        public void BeginLeftEyeShadowCapture(
+            Camera leftEyeCamera,
+            int frameCount,
+            long pairGeneration,
+            float[] expectedCullingMatrix,
+            StereoShadowCascade[] plannedCascades,
+            int plannedCascadeCount)
         {
             InvalidateShadowCapture();
-            if (!IsReady || leftEyeCamera == null || pairGeneration <= 0) return;
+            if (!IsReady || leftEyeCamera == null || pairGeneration <= 0 ||
+                expectedCullingMatrix == null || expectedCullingMatrix.Length < 16 ||
+                plannedCascades == null || plannedCascadeCount <= 0 ||
+                plannedCascadeCount > expectedPlannedCascades.Length ||
+                plannedCascades.Length < plannedCascadeCount)
+                return;
+            Array.Copy(expectedCullingMatrix, 0, expectedUnionCullingMatrix, 0, 16);
+            hasExpectedUnionCullingMatrix = true;
+            for (int c = 0; c < plannedCascadeCount; ++c)
+                expectedPlannedCascades[c] = plannedCascades[c];
+            expectedPlannedCascadeCount = plannedCascadeCount;
             leftEyeCaptureCamera = leftEyeCamera;
             int unityFrame = SafeFrameCount();
             leftEyeCaptureFrame = unityFrame >= 0 ? unityFrame : frameCount;
@@ -370,6 +390,8 @@ namespace Ugevr
             leftEyeCaptureCamera = null;
             leftEyeCaptureFrame = -1;
             leftEyeCapturePairGen = 0;
+            hasExpectedUnionCullingMatrix = false;
+            expectedPlannedCascadeCount = 0;
             return IsReady && hasEye0MainSnapshot && pairGeneration > 0 && capturedPairGen == pairGeneration;
         }
 
@@ -379,12 +401,30 @@ namespace Ugevr
             leftEyeCaptureCamera = null;
             leftEyeCaptureFrame = -1;
             leftEyeCapturePairGen = 0;
+            hasExpectedUnionCullingMatrix = false;
+            expectedPlannedCascadeCount = 0;
             capturedPairGen = 0;
             capturedFrame = -1;
             hasEye0MainSnapshot = false;
             hasEye0AdditionalSnapshot = false;
             capturedMainPass = null;
             capturedAdditionalPass = null;
+        }
+
+        void InvalidateSuppressionOnForeignShadowPass()
+        {
+            suppressed = false;
+            suppressedCamera = null;
+            suppressedFrame = -1;
+            mainLightSkipActive = false;
+            additionalLightSkipActive = false;
+            hasEye0MainSnapshot = false;
+            hasEye0AdditionalSnapshot = false;
+            capturedMainPass = null;
+            capturedAdditionalPass = null;
+            capturedPairGen = 0;
+            capturedFrame = -1;
+            ++fallbackCount;
         }
 
         public bool SuppressRightEyeShadows(Camera rightEyeCamera)
@@ -534,7 +574,14 @@ namespace Ugevr
             inst.mainSwapActive = false;
 
             if (!inst.IsTargetRightEyeActive())
+            {
+                // A nested reflection probe or foreign camera rendering shadows during the
+                // Right-eye suppression window can overwrite global shadow textures/uniforms.
+                // Disarm suppression immediately so the Right eye renders its own shadows safely.
+                if (inst.suppressed)
+                    inst.InvalidateSuppressionOnForeignShadowPass();
                 return;
+            }
 
             if (!inst.hasEye0MainSnapshot || !ReferenceEquals(__instance, inst.capturedMainPass))
             {
@@ -626,9 +673,15 @@ namespace Ugevr
 
             // Left-eye / non-suppressed path: only capture inside an authorized left-eye bracket.
             // Any intervening desktop, probe, or foreign camera shadow pass invalidates prior captures.
-            if (!inst.IsReady || inst.suppressed)
+            if (!inst.IsReady)
                 return __exception;
-            if (__exception != null || !inst.IsAuthorizedLeftEyeCaptureActive())
+            if (inst.suppressed)
+            {
+                inst.InvalidateSuppressionOnForeignShadowPass();
+                return __exception;
+            }
+            if (__exception != null || !inst.IsAuthorizedLeftEyeCaptureActive() ||
+                !inst.hasExpectedUnionCullingMatrix || inst.expectedPlannedCascadeCount <= 0)
             {
                 inst.hasEye0MainSnapshot = false;
                 inst.hasEye0AdditionalSnapshot = false;
@@ -646,8 +699,14 @@ namespace Ugevr
                 int h = inst.getMainHeight(__instance);
                 Array slices = inst.getMainSlices(__instance);
                 Vector4[] splits = inst.getMainSplitDistances(__instance);
-                if (cascades > 0 && w > 0 && h > 0 && slices != null && splits != null &&
-                    slices.Length >= cascades && splits.Length >= cascades)
+                bool coverageVerified =
+                    cascades > 0 && w > 0 && h > 0 && slices != null && splits != null &&
+                    slices.Length >= cascades && splits.Length >= cascades &&
+                    StereoShadowCoverageVerifier.VerifyUnionCullingMatrix(
+                        inst.leftEyeCaptureCamera, inst.expectedUnionCullingMatrix) &&
+                    StereoShadowCoverageVerifier.VerifyCascadeSpheresEnclosePlanned(
+                        splits, cascades, false, inst.expectedPlannedCascades, inst.expectedPlannedCascadeCount);
+                if (coverageVerified)
                 {
                     if (inst.capturedMainSlices == null || inst.capturedMainSlices.Length < slices.Length)
                         inst.capturedMainSlices = Array.CreateInstance(slices.GetType().GetElementType(), slices.Length);
@@ -669,6 +728,7 @@ namespace Ugevr
                     inst.hasEye0MainSnapshot = false;
                     inst.capturedPairGen = 0;
                     inst.capturedFrame = -1;
+                    ++inst.fallbackCount;
                 }
             }
             catch
@@ -689,7 +749,11 @@ namespace Ugevr
             inst.additionalSwapActive = false;
 
             if (!inst.IsTargetRightEyeActive())
+            {
+                if (inst.suppressed)
+                    inst.InvalidateSuppressionOnForeignShadowPass();
                 return;
+            }
 
             if (!inst.hasEye0AdditionalSnapshot || !ReferenceEquals(__instance, inst.capturedAdditionalPass) ||
                 inst.retainedAdditionalShadowTex == null ||
@@ -765,8 +829,13 @@ namespace Ugevr
                 return __exception;
             }
 
-            if (!inst.IsReady || inst.suppressed)
+            if (!inst.IsReady)
                 return __exception;
+            if (inst.suppressed)
+            {
+                inst.InvalidateSuppressionOnForeignShadowPass();
+                return __exception;
+            }
             if (__exception != null || !inst.IsAuthorizedLeftEyeCaptureActive())
             {
                 inst.hasEye0AdditionalSnapshot = false;

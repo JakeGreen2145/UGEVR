@@ -280,6 +280,11 @@ namespace Ugevr
             Stage = 0, Failure = int.MinValue, DestroyColor = 0, DestroySpace = 0, DestroySession = 0, DestroyInstance = 0
         };
         internal static Outcome submitOutcome = Outcome.Submitted;
+        internal static bool deferSubmitComplete = false;
+        static ulong pendingGeneration, pendingFinished;
+        static Outcome pendingOutcome;
+        static bool hasPendingSubmit;
+        static bool suppressPendingPublishOnce;
         internal static Action creating = delegate {};
         internal static Action reading = delegate {};
         internal static int live, created;
@@ -311,15 +316,40 @@ namespace Ugevr
                 id.DisplayTime != sample.Id.DisplayTime || l.ToInt32()!=offset+1 || r.ToInt32()!=offset+2)
                 throw new Exception("wrong prediction or pointers");
             issue(IntPtr.Zero, 1, IntPtr.Zero);
-            snapshot.Generation = id.Generation;
-            snapshot.Finished = submitOutcome == Outcome.Submitted ? id.Number : 0;
-            snapshot.LastOutcome = submitOutcome;
+            if (deferSubmitComplete)
+            {
+                pendingGeneration = id.Generation;
+                pendingFinished = submitOutcome == Outcome.Submitted ? id.Number : 0;
+                pendingOutcome = submitOutcome;
+                hasPendingSubmit = true;
+                suppressPendingPublishOnce = true;
+            }
+            else
+            {
+                snapshot.Generation = id.Generation;
+                snapshot.Finished = submitOutcome == Outcome.Submitted ? id.Number : 0;
+                snapshot.LastOutcome = submitOutcome;
+            }
             return true;
         }
         internal void WaitTick(int expected) {}
         internal bool Read(out Status status)
         {
             reading();
+            if (hasPendingSubmit)
+            {
+                if (suppressPendingPublishOnce)
+                {
+                    suppressPendingPublishOnce = false;
+                }
+                else
+                {
+                    snapshot.Generation = pendingGeneration;
+                    snapshot.Finished = pendingFinished;
+                    snapshot.LastOutcome = pendingOutcome;
+                    hasPendingSubmit = false;
+                }
+            }
             status = snapshot;
             status.Tick = lagTick && tick > 0 ? tick - 1 : tick;
             status.DestroyInstance = destroyInstance;

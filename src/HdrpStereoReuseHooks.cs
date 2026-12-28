@@ -42,6 +42,8 @@ namespace Ugevr
         readonly Func<object, object> getDirectionalShadowDataBuffer;
         readonly Func<object, object> getCascadeAtlas;
         readonly Func<object, object> getPunctualAtlas;
+        readonly Action<object, Vector4[]> readDirectionalSphereCascades;
+        readonly Vector4[] scratchDirectionalSpheres = new Vector4[StereoShadowCascadePlanner.MaxCascades];
 
         object capturedShadowManager;
         int capturedCascadeCount;
@@ -51,6 +53,10 @@ namespace Ugevr
         int leftEyeCaptureFrame = -1;
         long leftEyeCapturePairGen;
         bool leftEyeCaptureActive;
+        readonly float[] expectedUnionCullingMatrix = new float[16];
+        bool hasExpectedUnionCullingMatrix;
+        readonly StereoShadowCascade[] expectedPlannedCascades = new StereoShadowCascade[StereoShadowCascadePlanner.MaxCascades];
+        int expectedPlannedCascadeCount;
         long capturedPairGen;
         int capturedFrame = -1;
 
@@ -178,10 +184,12 @@ namespace Ugevr
             getDirectionalShadowDataBuffer = UrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, dirBufField);
             getCascadeAtlas = UrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, cascadeAtlasField);
             getPunctualAtlas = UrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, punctualAtlasField);
+            readDirectionalSphereCascades = CompileDirectionalSphereCascadeReader(mgrType);
 
             if (getShadowRequestCount == null || getCascadeCount == null ||
                 getShadowDataBuffer == null || getDirectionalShadowDataBuffer == null ||
-                getCascadeAtlas == null || getPunctualAtlas == null)
+                getCascadeAtlas == null || getPunctualAtlas == null ||
+                readDirectionalSphereCascades == null)
                 return;
 
             hookBackend = hookBackendOverride ?? new HarmonySrpHookBackend("dev.ugevr.srp.hdrp.shadow." + Guid.NewGuid().ToString("N"));
@@ -213,10 +221,26 @@ namespace Ugevr
             }
         }
 
-        public void BeginLeftEyeShadowCapture(Camera leftEyeCamera, int frameCount, long pairGeneration)
+        public void BeginLeftEyeShadowCapture(
+            Camera leftEyeCamera,
+            int frameCount,
+            long pairGeneration,
+            float[] expectedCullingMatrix,
+            StereoShadowCascade[] plannedCascades,
+            int plannedCascadeCount)
         {
             InvalidateShadowCapture();
-            if (!IsReady || leftEyeCamera == null || pairGeneration <= 0) return;
+            if (!IsReady || leftEyeCamera == null || pairGeneration <= 0 ||
+                expectedCullingMatrix == null || expectedCullingMatrix.Length < 16 ||
+                plannedCascades == null || plannedCascadeCount <= 0 ||
+                plannedCascadeCount > expectedPlannedCascades.Length ||
+                plannedCascades.Length < plannedCascadeCount)
+                return;
+            Array.Copy(expectedCullingMatrix, 0, expectedUnionCullingMatrix, 0, 16);
+            hasExpectedUnionCullingMatrix = true;
+            for (int c = 0; c < plannedCascadeCount; ++c)
+                expectedPlannedCascades[c] = plannedCascades[c];
+            expectedPlannedCascadeCount = plannedCascadeCount;
             leftEyeCaptureCamera = leftEyeCamera;
             int unityFrame = SafeFrameCount();
             leftEyeCaptureFrame = unityFrame >= 0 ? unityFrame : frameCount;
@@ -230,6 +254,8 @@ namespace Ugevr
             leftEyeCaptureCamera = null;
             leftEyeCaptureFrame = -1;
             leftEyeCapturePairGen = 0;
+            hasExpectedUnionCullingMatrix = false;
+            expectedPlannedCascadeCount = 0;
             return IsReady && hasEye0ShadowCapture && pairGeneration > 0 && capturedPairGen == pairGeneration;
         }
 
@@ -239,10 +265,25 @@ namespace Ugevr
             leftEyeCaptureCamera = null;
             leftEyeCaptureFrame = -1;
             leftEyeCapturePairGen = 0;
+            hasExpectedUnionCullingMatrix = false;
+            expectedPlannedCascadeCount = 0;
             capturedPairGen = 0;
             capturedFrame = -1;
             capturedShadowManager = null;
             hasEye0ShadowCapture = false;
+        }
+
+        void InvalidateSuppressionOnForeignShadowPass()
+        {
+            suppressed = false;
+            suppressedCamera = null;
+            suppressedFrame = -1;
+            skipNextSyncDataForManager = null;
+            hasEye0ShadowCapture = false;
+            capturedShadowManager = null;
+            capturedPairGen = 0;
+            capturedFrame = -1;
+            ++fallbackCount;
         }
 
         public bool SuppressRightEyeShadows(Camera rightEyeCamera)
@@ -320,10 +361,19 @@ namespace Ugevr
 
             Camera renderingCam;
             try { renderingCam = inst.getHdCamera(__3); }
-            catch { return true; }
+            catch
+            {
+                inst.InvalidateSuppressionOnForeignShadowPass();
+                return true;
+            }
 
             if (!ReferenceEquals(renderingCam, inst.suppressedCamera))
+            {
+                // A nested probe or foreign camera rendering HDRP shadows while suppression is
+                // armed overwrites m_CascadeAtlas / m_Atlas / m_ShadowDataBuffer; disarm immediately.
+                inst.InvalidateSuppressionOnForeignShadowPass();
                 return true;
+            }
 
             if (!inst.hasEye0ShadowCapture || !ReferenceEquals(__instance, inst.capturedShadowManager))
             {
@@ -365,7 +415,12 @@ namespace Ugevr
         {
             var inst = activeInstance;
             if (inst == null || !inst.IsReady || __instance == null) return;
-            if (inst.suppressed) return;
+            if (inst.suppressed)
+            {
+                if (skipNextSyncDataForManager == null)
+                    inst.InvalidateSuppressionOnForeignShadowPass();
+                return;
+            }
 
             int frame = SafeFrameCount();
             Camera renderingCam = null;
@@ -377,6 +432,8 @@ namespace Ugevr
 
             bool authorized = inst.leftEyeCaptureActive &&
                               inst.leftEyeCapturePairGen > 0 &&
+                              inst.hasExpectedUnionCullingMatrix &&
+                              inst.expectedPlannedCascadeCount > 0 &&
                               inst.IsPipelineAssetStillCurrent() &&
                               ReferenceEquals(renderingCam, inst.leftEyeCaptureCamera) &&
                               (inst.leftEyeCaptureFrame < 0 || frame < 0 || frame == inst.leftEyeCaptureFrame);
@@ -394,11 +451,29 @@ namespace Ugevr
             {
                 int requests = inst.getShadowRequestCount(__instance);
                 int cascades = inst.getCascadeCount(__instance);
-                if (requests > 0 &&
-                    inst.getShadowDataBuffer(__instance) != null &&
-                    inst.getDirectionalShadowDataBuffer(__instance) != null &&
-                    inst.getCascadeAtlas(__instance) != null &&
-                    inst.getPunctualAtlas(__instance) != null)
+                bool buffersPresent = requests > 0 &&
+                                      inst.getShadowDataBuffer(__instance) != null &&
+                                      inst.getDirectionalShadowDataBuffer(__instance) != null &&
+                                      inst.getCascadeAtlas(__instance) != null &&
+                                      inst.getPunctualAtlas(__instance) != null;
+                bool coverageVerified = false;
+                if (buffersPresent &&
+                    StereoShadowCoverageVerifier.VerifyUnionCullingMatrix(
+                        inst.leftEyeCaptureCamera, inst.expectedUnionCullingMatrix))
+                {
+                    inst.readDirectionalSphereCascades(__instance, inst.scratchDirectionalSpheres);
+                    int effectiveCascades = cascades >= inst.expectedPlannedCascadeCount
+                        ? cascades
+                        : StereoShadowCascadePlanner.MaxCascades;
+                    coverageVerified = StereoShadowCoverageVerifier.VerifyCascadeSpheresEnclosePlanned(
+                        inst.scratchDirectionalSpheres,
+                        effectiveCascades,
+                        true,
+                        inst.expectedPlannedCascades,
+                        inst.expectedPlannedCascadeCount);
+                }
+
+                if (coverageVerified)
                 {
                     inst.capturedShadowManager = __instance;
                     inst.capturedShadowRequestCount = requests;
@@ -410,8 +485,10 @@ namespace Ugevr
                 else
                 {
                     inst.hasEye0ShadowCapture = false;
+                    inst.capturedShadowManager = null;
                     inst.capturedPairGen = 0;
                     inst.capturedFrame = -1;
+                    ++inst.fallbackCount;
                 }
             }
             catch
@@ -493,6 +570,81 @@ namespace Ugevr
                     return m;
             }
             return null;
+        }
+
+        static Action<object, Vector4[]> CompileDirectionalSphereCascadeReader(Type mgrType)
+        {
+            const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var dirDataField = mgrType.GetField("m_DirectionalShadowData", instAny);
+            if (dirDataField == null || !dirDataField.FieldType.IsValueType)
+                return null;
+
+            var spheresField = dirDataField.FieldType.GetField("sphereCascades", instAny);
+            if (spheresField == null || !spheresField.FieldType.IsValueType)
+                return null;
+
+            var fixedElemField = spheresField.FieldType.GetField("FixedElementField", instAny);
+            if (fixedElemField == null || fixedElemField.FieldType != typeof(float))
+                return null;
+
+            var vecType = typeof(Vector4);
+            var fx = vecType.GetField("x", BindingFlags.Instance | BindingFlags.Public);
+            var fy = vecType.GetField("y", BindingFlags.Instance | BindingFlags.Public);
+            var fz = vecType.GetField("z", BindingFlags.Instance | BindingFlags.Public);
+            var fw = vecType.GetField("w", BindingFlags.Instance | BindingFlags.Public);
+            if (fx == null || fy == null || fz == null || fw == null)
+                return null;
+
+            try
+            {
+                var dm = new DynamicMethod(
+                    "Ugevr_ReadHdrpDirectionalSpheres",
+                    typeof(void),
+                    new[] { typeof(object), typeof(Vector4[]) },
+                    typeof(HdrpShadowPassSuppressor).Module,
+                    true);
+                var il = dm.GetILGenerator();
+                var pinnedFloat = il.DeclareLocal(typeof(float).MakeByRefType(), true);
+                var vecFields = new[] { fx, fy, fz, fw };
+
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Castclass, mgrType);
+                il.Emit(OpCodes.Ldflda, dirDataField);
+                il.Emit(OpCodes.Ldflda, spheresField);
+                il.Emit(OpCodes.Ldflda, fixedElemField);
+                il.Emit(OpCodes.Stloc, pinnedFloat);
+
+                for (int c = 0; c < StereoShadowCascadePlanner.MaxCascades; ++c)
+                {
+                    for (int comp = 0; comp < 4; ++comp)
+                    {
+                        int byteOffset = (c * 4 + comp) * 4;
+                        il.Emit(OpCodes.Ldarg_1);
+                        il.Emit(OpCodes.Ldc_I4, c);
+                        il.Emit(OpCodes.Ldelema, vecType);
+                        il.Emit(OpCodes.Ldloc, pinnedFloat);
+                        il.Emit(OpCodes.Conv_U);
+                        if (byteOffset != 0)
+                        {
+                            il.Emit(OpCodes.Ldc_I4, byteOffset);
+                            il.Emit(OpCodes.Conv_U);
+                            il.Emit(OpCodes.Add);
+                        }
+                        il.Emit(OpCodes.Ldind_R4);
+                        il.Emit(OpCodes.Stfld, vecFields[comp]);
+                    }
+                }
+
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Conv_U);
+                il.Emit(OpCodes.Stloc, pinnedFloat);
+                il.Emit(OpCodes.Ret);
+                return (Action<object, Vector4[]>)dm.CreateDelegate(typeof(Action<object, Vector4[]>));
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         internal static Func<object, Camera> BindCameraAccessor(Type hdCamType)

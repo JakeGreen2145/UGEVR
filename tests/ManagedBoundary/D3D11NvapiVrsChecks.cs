@@ -3,6 +3,19 @@ using System.Runtime.InteropServices;
 using Ugevr;
 using Preset = Ugevr.FoveatedRenderingPreset;
 
+namespace Ugevr
+{
+    internal sealed class D3D11VrsCamera : IDisposable
+    {
+        internal readonly struct Lease : IDisposable
+        {
+            public void Dispose() { }
+        }
+        internal Lease Begin(UnityEngine.Camera scene, int index, UnityEngine.Matrix4x4 projection) { return default(Lease); }
+        public void Dispose() { }
+    }
+}
+
 static class D3D11NvapiVrsChecks
 {
     sealed class Fake : ID3D11NvapiVrsTransport
@@ -11,6 +24,7 @@ static class D3D11NvapiVrsChecks
         public int Inits, Calls, Stops;
         public D3D11VrsEye Input;
         public NvVrsStatus Status;
+        public bool CleanupPending;
         public uint GetAbiVersion() { return Version; }
         public NvVrsStatus Initialize(IntPtr texture, out uint token, out IntPtr callback)
         {
@@ -27,6 +41,7 @@ static class D3D11NvapiVrsChecks
             return Status;
         }
         public void Shutdown(uint token) { if (token == 42) ++Stops; }
+        public bool IsCleanupPending() { return CleanupPending; }
     }
 
     public static void Run(Action<bool, string> check)
@@ -80,5 +95,17 @@ static class D3D11NvapiVrsChecks
         using (var unavailable = D3D11NvapiVrsRuntimeHost.TryStart(Preset.Balanced, true, s => diagnostic = s, fake))
             check(!unavailable.QueueEye(texture, ref eye, out ticket) && diagnostic.Contains("Unsupported") &&
                 fake.Stops == 1, "Unsupported GPU has diagnostic and no ownership");
+        // Verify pending cleanup retains LastCallback after RestoreFailed / Dispose so render-thread retry can finish.
+        fake.Status = NvVrsStatus.Ok;
+        fake.CleanupPending = true;
+        var restoreFailHost = D3D11NvapiVrsRuntimeHost.TryStart(Preset.Balanced, true, null, fake);
+        check(restoreFailHost.QueueEye(texture, ref eye, out ticket) && restoreFailHost.LastCallback == new IntPtr(3),
+            "Active host records callback");
+        fake.Status = NvVrsStatus.RestoreFailed;
+        check(!restoreFailHost.QueueEye(IntPtr.Zero, ref eye, out ticket) && !restoreFailHost.IsAvailable &&
+            restoreFailHost.IsCleanupPending && restoreFailHost.LastCallback == new IntPtr(3),
+            "RestoreFailed disposes host while preserving LastCallback and IsCleanupPending for render-thread retry");
+        fake.CleanupPending = false;
+        check(!restoreFailHost.IsCleanupPending, "CleanupPending clears once native renderer completes restore");
     }
 }

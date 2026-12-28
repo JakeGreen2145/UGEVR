@@ -1795,6 +1795,7 @@ public partial class Injector : BaseUnityPlugin
 
     void LateUpdate()
     {
+        D3D11VrsCamera.PumpPendingCleanup();
         if(openXRRequested)
         {
             if(!stopXR) ObserveFrameTime();
@@ -2261,9 +2262,9 @@ public partial class Injector : BaseUnityPlugin
                 using(var srpEye=(srpPair.Active && highDefinition==null)?srpCoordinator.BeginEye(i,camera,Time.frameCount,
                     readShadows?QualitySettings.shadowDistance:0,readShadows?QualitySettings.shadowCascades:0,0UL,readShadows && QualitySettings.shadows!=ShadowQuality.Disable,disableOcclusionCulling):default(SrpCoordinatorRuntimeHost.EyeLease))
                 {
-                    using (openVrVrsHost == null ? default(D3D11VrsCamera.Lease) : openVrVrsHost.Begin(camera, i, stableProjection))
+                    using (highDefinition != null || openVrVrsHost == null ? default(D3D11VrsCamera.Lease) : openVrVrsHost.Begin(camera, i, stableProjection))
                     {
-                        if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i,mask);
+                        if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i,mask,openVrVrsHost,stableProjection);
                         else if(universal!=null && stacked)
                         {
                             var child=viewport.Viewmodel;

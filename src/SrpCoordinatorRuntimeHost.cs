@@ -107,9 +107,11 @@ namespace Ugevr
             string cullRaw = env(EnvSharedStereoCulling);
             if (string.IsNullOrEmpty(cullRaw))
                 cullRaw = env(EnvCullReuseAlias);
-            bool reuse = ParseEnvOverride(env(EnvStereoReuse), false);
-            bool sharedCull = ParseEnvOverride(cullRaw, reuse || configSharedCulling);
-            bool shadowReuse = ParseEnvOverride(env(EnvStereoShadowReuse), reuse || configShadowReuse);
+            string reuseRaw = env(EnvStereoReuse);
+            bool reuseExplicitlyOff = !string.IsNullOrEmpty(reuseRaw) && !ParseEnvOverride(reuseRaw, true);
+            bool reuse = ParseEnvOverride(reuseRaw, false);
+            bool sharedCull = reuseExplicitlyOff ? false : ParseEnvOverride(cullRaw, reuse || configSharedCulling);
+            bool shadowReuse = reuseExplicitlyOff ? false : ParseEnvOverride(env(EnvStereoShadowReuse), reuse || configShadowReuse);
             bool lockDynamicRes = ParseEnvOverride(env(EnvLockDynamicRes), configLockDynamicRes);
             bool overlayStereo = ParseEnvOverride(env(EnvEnableOverlayStereo), configEnableOverlayStackStereo);
             bool msaaGuard = ParseEnvOverride(env(EnvEnableMsaaGuard), configEnableMsaaAndHdrGuard);
@@ -468,6 +470,7 @@ namespace Ugevr
         readonly float[] shadowUnionViewScratch = new float[16];
         readonly float[] shadowUnionProjScratch = new float[16];
         readonly float[] shadowUnionCullScratch = new float[16];
+        readonly StereoShadowCascade[] plannedCascadeScratch = new StereoShadowCascade[StereoShadowCascadePlanner.MaxCascades];
 
         public SrpCoordinatorConfig Config => config;
         public SrpStereoPipelineCoordinator Coordinator => coordinator;
@@ -1247,6 +1250,8 @@ namespace Ugevr
                 if (eyeIndex == 0 && shadowPathWired && directHandoff != null &&
                     scope.ShadowDecision.Action == ShadowEyeAction.RenderAndCapture)
                 {
+                    currentFramePlan.UnionFrustum.WriteCullingMatrix(
+                        shadowUnionCullScratch, shadowUnionViewScratch, shadowUnionProjScratch);
                     bool stereoCoverageApplied = cullPathWired &&
                                                  scope.CullDecision.Action == StereoCullAction.ExecuteUnionCull &&
                                                  cullingSink.HasActiveSnapshot;
@@ -1256,8 +1261,6 @@ namespace Ugevr
                         {
                             cullingSink.Bind(camera);
                             cullingSink.BeginUpdate();
-                            currentFramePlan.UnionFrustum.WriteCullingMatrix(
-                                shadowUnionCullScratch, shadowUnionViewScratch, shadowUnionProjScratch);
                             cullingSink.SetCullingMatrix(shadowUnionCullScratch);
                             directShadowUnionCullingApplied = true;
                             stereoCoverageApplied = true;
@@ -1271,7 +1274,8 @@ namespace Ugevr
                         }
                     }
 
-                    if (!stereoCoverageApplied)
+                    int plannedCount = coordinator.PlannedCascadeCount;
+                    if (!stereoCoverageApplied || plannedCount <= 0 || plannedCount > plannedCascadeScratch.Length)
                     {
                         shadowPathWired = false;
                         directHandoff = null;
@@ -1279,7 +1283,15 @@ namespace Ugevr
                     }
                     else if (hostShadowPassSuppressor is ISrpLeftEyeShadowCaptureGate captureGate)
                     {
-                        captureGate.BeginLeftEyeShadowCapture(camera, frameCount, pairGeneration);
+                        for (int c = 0; c < plannedCount; ++c)
+                            plannedCascadeScratch[c] = coordinator.GetPlannedCascade(c);
+                        captureGate.BeginLeftEyeShadowCapture(
+                            camera,
+                            frameCount,
+                            pairGeneration,
+                            shadowUnionCullScratch,
+                            plannedCascadeScratch,
+                            plannedCount);
                         leftEyeShadowCaptureGateActive = true;
                     }
                 }

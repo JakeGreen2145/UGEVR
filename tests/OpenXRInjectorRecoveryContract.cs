@@ -194,6 +194,24 @@ public partial class Injector : UnityEngine.Object
             PumpOpenXR();
             Check(first.Submitted == 6 && observedPairs == pairsBeforeFailedEnd + 1 && source.cullingMask == 0,
                 "confirmed xrEndFrame restores desktop suppression and pair observation");
+            // Regression: delayed/asynchronous native completion becomes visible only on the next
+            // pump. Confirmation must NOT suppress source before openXR.Pump(source) runs (which
+            // would cause alternating skipped frames), and must suppress only after Pump finishes.
+            Host.deferSubmitComplete = true;
+            int pairsBeforeAsync = observedPairs;
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 7 && observedPairs == pairsBeforeAsync && source.cullingMask == 15,
+                "async submission must not suppress desktop or record pair before native completion");
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 8 && observedPairs == pairsBeforeAsync + 1 && source.cullingMask == 0,
+                "delayed confirmation must not suppress next Pump and must suppress desktop afterward");
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 9 && observedPairs == pairsBeforeAsync + 2 && source.cullingMask == 0,
+                "consecutive async pumps sustain continuous stereo without alternating skips");
+            Host.deferSubmitComplete = false;
             StopOpenXR();
             Check(Application.targetFrameRate == 75 && QualitySettings.vSyncCount == 2, "foreign cap lost");
             return;

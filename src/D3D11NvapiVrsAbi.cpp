@@ -35,6 +35,20 @@ void Release() noexcept {
 void __stdcall Render(int event) noexcept {
     std::lock_guard lock(guard);
     if (!renderer || event <= 0) return;
+    if (event == kUgevrNvCleanupEvent) {
+        if (restorePending || current) {
+            const Status retry = renderer->End();
+            if (retry == Status::Ok || renderer->IsDeviceRemoved()) {
+                restorePending = false;
+                current = 0;
+            } else {
+                fault = retry;
+                restorePending = true;
+            }
+        }
+        if (!owner && !current && !restorePending) Release();
+        return;
+    }
     const int ticket = event & ~3;
     auto& slot = slots[(ticket >> 2) % capacity];
     if (!ticket || slot.ticket != ticket) {
@@ -106,7 +120,10 @@ uint32_t __cdecl UgevrNv_GetAbiVersion() noexcept { return 1; }
 static int32_t Initialize(void* texture, uint32_t* token, UgevrNvEvent* callback, const Dispatch* injected) noexcept {
     if (!texture || !token || !callback) return int(Status::InvalidInput);
     std::lock_guard lock(guard);
-    if (renderer) return int(Status::Busy);
+    if (renderer) {
+        if (!owner) *callback = Render;
+        return int(Status::Busy);
+    }
     ComPtr<ID3D11Device> device;
     static_cast<ID3D11Resource*>(texture)->GetDevice(&device);
     auto* candidate = new (std::nothrow) D3D11NvapiVrs();
@@ -155,7 +172,13 @@ void __cdecl UgevrNv_Shutdown(uint32_t token) noexcept {
     std::lock_guard lock(guard);
     if (!token || owner != token) return;
     // Never mutate the immediate context from the Unity main thread. If
-    // currently bound or awaiting 1x1 restore, the already queued end/retire event owns final cleanup.
+    // currently bound or awaiting 1x1 restore, the already queued end/retire
+    // or kUgevrNvCleanupEvent render-thread pass owns final cleanup.
     owner = 0;
     if (!current && !restorePending) Release();
+}
+
+int32_t __cdecl UgevrNv_IsCleanupPending() noexcept {
+    std::lock_guard lock(guard);
+    return (renderer && (!owner || restorePending)) ? 1 : 0;
 }

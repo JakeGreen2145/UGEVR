@@ -150,11 +150,90 @@ namespace Ugevr
     // Optional left-eye capture gate implemented by renderer-owned suppressors so only the exact
     // authorized left-eye camera render within the active stereo pair may populate a reusable
     // shadow snapshot, and any intervening desktop/reflection/probe pass invalidates it.
+    // Optional lifecycle & stereo-coverage verification gate implemented by automatic
+    // Harmony shadow suppressors so Eye 0 snapshots are owned strictly by the active
+    // left-eye stereo render, invalidated on any intervening non-eye shadow render,
+    // and verified against the applied stereo union culling matrix and rendered cascade spheres.
     public interface ISrpLeftEyeShadowCaptureGate
     {
-        void BeginLeftEyeShadowCapture(Camera leftEyeCamera, int frameCount, long pairGeneration);
+        void BeginLeftEyeShadowCapture(
+            Camera leftEyeCamera,
+            int frameCount,
+            long pairGeneration,
+            float[] expectedUnionCullingMatrix,
+            StereoShadowCascade[] plannedCascades,
+            int plannedCascadeCount);
         bool EndLeftEyeShadowCapture(long pairGeneration);
         void InvalidateShadowCapture();
+    }
+
+    // Zero-allocation renderer-level stereo shadow coverage verification helpers used by
+    // URP and HDRP Harmony shadow suppressors during Eye 0 capture.
+    internal static class StereoShadowCoverageVerifier
+    {
+        public static bool VerifyUnionCullingMatrix(Camera camera, float[] expectedMatrix, float tolerance = 1e-4f)
+        {
+            if (camera == null || expectedMatrix == null || expectedMatrix.Length < 16)
+                return false;
+            try
+            {
+                Matrix4x4 actual = camera.cullingMatrix;
+                for (int i = 0; i < 16; ++i)
+                {
+                    float e = expectedMatrix[i];
+                    float a = actual[i];
+                    if (float.IsNaN(e) || float.IsInfinity(e) || float.IsNaN(a) || float.IsInfinity(a))
+                        return false;
+                    if (Math.Abs(a - e) > tolerance)
+                        return false;
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool VerifyCascadeSpheresEnclosePlanned(
+            Vector4[] renderedSpheres,
+            int renderedCount,
+            bool radiusIsSquared,
+            StereoShadowCascade[] plannedCascades,
+            int plannedCount,
+            double tolerance = 1e-3)
+        {
+            if (renderedSpheres == null || plannedCascades == null ||
+                plannedCount <= 0 || renderedCount < plannedCount ||
+                renderedSpheres.Length < plannedCount || plannedCascades.Length < plannedCount)
+                return false;
+
+            for (int c = 0; c < plannedCount; ++c)
+            {
+                Vector4 s = renderedSpheres[c];
+                if (float.IsNaN(s.x) || float.IsInfinity(s.x) ||
+                    float.IsNaN(s.y) || float.IsInfinity(s.y) ||
+                    float.IsNaN(s.z) || float.IsInfinity(s.z) ||
+                    float.IsNaN(s.w) || float.IsInfinity(s.w))
+                    return false;
+
+                double renderedRadius = radiusIsSquared ? (s.w > 0f ? Math.Sqrt(s.w) : -1.0) : s.w;
+                if (renderedRadius <= 0.0 || double.IsNaN(renderedRadius) || double.IsInfinity(renderedRadius))
+                    return false;
+
+                BoundingSphere3D planned = plannedCascades[c].CullingSphere;
+                if (planned.Radius <= 0.0 || double.IsNaN(planned.Radius) || double.IsInfinity(planned.Radius))
+                    return false;
+
+                double dx = s.x - planned.Center.X;
+                double dy = s.y - planned.Center.Y;
+                double dz = s.z - planned.Center.Z;
+                double centerDist = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                if (centerDist + planned.Radius > renderedRadius + tolerance)
+                    return false;
+            }
+            return true;
+        }
     }
 
     // Low-level GPU/global-shader bridge for shadow-map snapshot and right-eye rebinding.

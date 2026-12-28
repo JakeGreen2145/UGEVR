@@ -8,6 +8,9 @@ namespace Ugevr
     // cameras, desktop presentation and the eye submission run outside it.
     internal sealed class D3D11VrsCamera : IDisposable
     {
+        static D3D11NvapiVrsRuntimeHost pendingCleanupHost;
+        static IntPtr pendingCleanupCallback;
+
         internal readonly D3D11NvapiVrsRuntimeHost Host;
         readonly Action<string> warn;
         readonly bool srp;
@@ -50,7 +53,10 @@ namespace Ugevr
                 };
                 int queued;
                 if (!Host.QueueEye(Host.NeedsTexture ? target.GetNativeTexturePtr() : IntPtr.Zero, ref eye, out queued))
+                {
+                    ScheduleCleanupIfPending();
                     return default(Lease);
+                }
                 ticket = queued;
                 callback = Host.Callback;
                 if (begin == null) begin = new CommandBuffer { name = "UGEVR VRS opaque" };
@@ -114,10 +120,40 @@ namespace Ugevr
 
         void Release()
         {
+            IntPtr cleanupCb = callback != IntPtr.Zero ? callback : Host.LastCallback;
             Host.Dispose();
+            if (cleanupCb != IntPtr.Zero && Host.IsCleanupPending)
+            {
+                pendingCleanupHost = Host;
+                pendingCleanupCallback = cleanupCb;
+                GL.IssuePluginEvent(cleanupCb, D3D11NvapiVrsBridge.CleanupEventId);
+            }
             if (draws != null) { draws.Dispose(); draws = null; }
             if (begin != null) { begin.Release(); begin = null; }
             if (end != null) { end.Release(); end = null; }
+        }
+
+        void ScheduleCleanupIfPending()
+        {
+            IntPtr cleanupCb = callback != IntPtr.Zero ? callback : Host.LastCallback;
+            if (cleanupCb != IntPtr.Zero && Host.IsCleanupPending)
+            {
+                pendingCleanupHost = Host;
+                pendingCleanupCallback = cleanupCb;
+                GL.IssuePluginEvent(cleanupCb, D3D11NvapiVrsBridge.CleanupEventId);
+            }
+        }
+
+        internal static void PumpPendingCleanup()
+        {
+            if (pendingCleanupCallback == IntPtr.Zero) return;
+            if (pendingCleanupHost == null || !pendingCleanupHost.IsCleanupPending)
+            {
+                pendingCleanupHost = null;
+                pendingCleanupCallback = IntPtr.Zero;
+                return;
+            }
+            GL.IssuePluginEvent(pendingCleanupCallback, D3D11NvapiVrsBridge.CleanupEventId);
         }
     }
 }
