@@ -314,9 +314,11 @@ static partial class Contract
     {
         try
         {
-            if (args.Length != 0 && args[0] == "owner") OpenVROwner();
-            else if (args.Length != 0 && args[0] == "xr") OpenXR(args.Length > 1);
-            else Run(args.Length != 0);
+            if (args.Length == 0) Run(false);
+            else if (args.Length == 1 && args[0] == "shutdown") Run(true);
+            else if (args[0] == "xr" && (args.Length == 1 || (args.Length == 2 && args[1] == "destroy")))
+                OpenXR(args.Length == 2);
+            else throw new ArgumentException("Unknown scheduler test.");
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
