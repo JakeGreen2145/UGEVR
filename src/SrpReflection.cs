@@ -219,25 +219,27 @@ namespace Ugevr
             return target => (IList)get(target);
         }
 
+        // Only a public property is a control. Some post-processing adapters also
+        // support a private setter or a known backing field supplied by the caller.
         internal static bool BindBoolMember(Type type, string name,
             out Func<object, bool> getter, out Action<object, bool> setter,
-            bool compiledOnly = false, bool nonPublic = false, bool fieldFirst = false)
+            bool compiledOnly = false, bool privateAccessors = false, FieldInfo preferredField = null)
         {
             getter = null;
             setter = null;
-            const BindingFlags instance = BindingFlags.Instance | BindingFlags.Public;
-            var flags = nonPublic ? instance | BindingFlags.NonPublic : instance;
-            var field = type.GetField(name, flags);
-            if (!fieldFirst || field?.FieldType != typeof(bool))
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public;
+            var field = preferredField;
+            if (field?.FieldType != typeof(bool))
             {
                 var prop = type.GetProperty(name, flags);
                 if (prop?.PropertyType == typeof(bool) && prop.GetIndexParameters().Length == 0 &&
-                    prop.GetGetMethod(nonPublic) != null && prop.GetSetMethod(nonPublic) != null)
+                    prop.GetGetMethod(privateAccessors) != null && prop.GetSetMethod(privateAccessors) != null)
                 {
-                    getter = BindGetter<bool>(prop.DeclaringType, prop, nonPublic);
-                    setter = BindBoolSetter(prop.GetSetMethod(nonPublic));
+                    getter = BindGetter<bool>(prop.DeclaringType, prop, privateAccessors);
+                    setter = BindBoolSetter(prop.GetSetMethod(privateAccessors));
                     return true;
                 }
+                field = type.GetField(name, flags);
             }
             if (field?.FieldType != typeof(bool) || field.IsInitOnly) return false;
             getter = BindFieldGetter<bool>(field, !compiledOnly);

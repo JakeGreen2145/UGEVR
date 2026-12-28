@@ -326,7 +326,8 @@ namespace Ugevr
             // the current parameter because the game can replace it between eyes.
             var parameter = type.GetField("active", instance | BindingFlags.NonPublic);
             if (parameter != null && !parameter.FieldType.IsValueType &&
-                SrpReflection.BindBoolMember(parameter.FieldType, "value", out var read, out var write, fieldFirst: true))
+                SrpReflection.BindBoolMember(parameter.FieldType, "value", out var read, out var write,
+                    privateAccessors: true, preferredField: parameter.FieldType.GetField("value", instance)))
             {
                 var get = SrpReflection.BindFieldGetter<object>(parameter);
                 return new ToggleAccessor(PostFxTargetKind.VolumeComponent,
@@ -335,10 +336,10 @@ namespace Ugevr
             }
 
             if (SrpReflection.BindBoolMember(type, "active", out var getter, out var setter,
-                nonPublic: true, fieldFirst: true))
+                privateAccessors: true, preferredField: parameter))
                 return new ToggleAccessor(PostFxTargetKind.VolumeComponent, getter, setter);
 
-            return SrpReflection.BindBoolMember(type, "enabled", out getter, out setter)
+            return SrpReflection.BindBoolMember(type, "enabled", out getter, out setter, privateAccessors: true)
                 ? new ToggleAccessor(PostFxTargetKind.BehaviourComponent, getter, setter) : null;
         }
     }

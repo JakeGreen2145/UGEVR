@@ -271,7 +271,8 @@ namespace Ugevr
             var getEnabledParam = SrpReflection.BindObjectMember(settingType, "enabled", true, out var paramType);
             if (getEnabledParam == null) return null;
             return SrpReflection.BindBoolMember(paramType, "value", out var getter, out var setter,
-                nonPublic: true, fieldFirst: true)
+                privateAccessors: true, preferredField: paramType.GetField("value",
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
                 ? new EffectToggleBinding(getEnabledParam, getter, setter) : null;
         }
 
