@@ -13,7 +13,7 @@ internal sealed class DesktopLaunchDialog : Form
     internal bool FirewatchQuickSettings => firewatchQuickSettings?.Checked == true;
 
     internal DesktopLaunchDialog(string executable, ProfileResolution profile, IReadOnlyList<string> diagnostics,
-        bool offerFirewatchQuickSettings, Font? font = null)
+        bool offerFirewatchQuickSettings, Font? font = null, bool deploy = false)
     {
         if (font != null) Font = font;
         Text = "Launch in VR";
@@ -28,6 +28,10 @@ internal sealed class DesktopLaunchDialog : Form
                     ? shared + " + personal settings" : "Personal settings and defaults") };
         var list = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, FlowDirection = FlowDirection.TopDown,
             WrapContents = false, Padding = new(12, 0, 12, 0) };
+        list.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(530, 0),
+            Text = deploy
+                ? "Temporary setup for this launch. UGEVR will add its loader and VR files beside the game, then remove unchanged files it added when the game exits. Conflicting files stop launch."
+                : "Using the existing VR installation. UGEVR will check it before starting the game." });
         if (offerFirewatchQuickSettings)
         {
             firewatchQuickSettings = new CheckBox { AutoSize = true, Text = "Enable Firewatch Quick Settings for this launch" };
@@ -79,7 +83,7 @@ internal sealed class DesktopLaunchDialog : Form
         var footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft,
             AutoSize = true, Padding = new(8) };
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
-        var launch = new Button { Text = "Launch in VR", DialogResult = DialogResult.OK, AutoSize = true,
+        var launch = new Button { Text = deploy ? "Set up and launch in VR" : "Launch in VR", DialogResult = DialogResult.OK, AutoSize = true,
             BackColor = Color.FromArgb(255, 164, 104), ForeColor = Color.Black };
         var expand = new Button { Text = "Show Details", AutoSize = true };
         var details = new TextBox { Dock = DockStyle.Bottom, Height = 145, Multiline = true, ReadOnly = true,

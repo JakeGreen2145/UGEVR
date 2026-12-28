@@ -39,6 +39,37 @@ internal static class DesktopSessionDiscovery
         }
     }
 
+    // The supervisor can finish with a restoration conflict. A later manual
+    // restore updates the deployment receipt, leaving session.yaml unchanged.
+    static bool NeedsRecovery(string directory, Dictionary<string, string> saved)
+    {
+        var path = Path.Combine(directory, "deployment-receipt.yaml");
+        ProfileStore.CheckPath(path);
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            // Only the top-level, flat header precedes the file list.
+            var lines = new List<string>();
+            while (lines.Count < 8 && reader.ReadLine() is { } line)
+            {
+                if (line == "files:")
+                {
+                    var header = FlatYaml.Parse(string.Join("\n", lines));
+                    return header.GetValueOrDefault("state") != "restored" ||
+                        !string.Equals(header.GetValueOrDefault("game_root"),
+                            Path.GetDirectoryName(saved["executable"]), StringComparison.OrdinalIgnoreCase);
+                }
+                lines.Add(line);
+            }
+            return true;
+        }
+        catch (FileNotFoundException) { return false; } // Pre-deployment refusal.
+    }
+
+    internal static string RecoveryMessage(string directory) =>
+        $"Temporary setup needs recovery. Close the game and check the deployment receipt in {directory}.";
+
     static (List<(string Directory, Dictionary<string, string> Receipt)> Matches, bool HasMore) InspectNextBatch(
         IEnumerator<string> enumerator, LibraryGame game)
     {
@@ -61,6 +92,14 @@ internal static class DesktopSessionDiscovery
             var saved = FlatYaml.Read(receipt);
             if (saved.GetValueOrDefault("cleanup_complete") == "true")
             {
+                if (saved.GetValueOrDefault("prepared_mode") == "false" &&
+                    saved.GetValueOrDefault("deployment_restored") != "true")
+                {
+                    if (string.Equals(saved.GetValueOrDefault("executable"), game.Executable, StringComparison.OrdinalIgnoreCase) &&
+                        NeedsRecovery(directory, saved))
+                        matches.Add((directory, saved));
+                    continue;
+                }
                 lock (CacheGate)
                 {
                     if (CompletedCache.Count >= MaxCachedCompleted) CompletedCache.Clear();
