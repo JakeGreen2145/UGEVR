@@ -126,6 +126,7 @@ class Program
         if (args.Length == 1 && args[0] == "--screen-camera-hud")
         {
             ScreenCameraHudChecks.Run(Assert);
+            ScreenUiCompositionChecks.Run(Assert);
             Console.WriteLine("Screen-camera HUD checks passed: " + checks);
             return;
         }
