@@ -38,8 +38,8 @@ against the pinned editor's assemblies without starting Unity.
 
 ## Exclusive validation procedure
 
-Run only on the assigned validation worker after the exact harness commit has
-passed review and the validation queue has authorized the attempt. Use a
+Run only after the exact harness commit has passed review and you have
+authorization for exclusive use of the test machine. Use a
 disposable player workspace, Unity 2019.4.31f1, and the verified `9ea4534`
 OpenXR archive from the LOCAL probe. Allow up to 240 seconds for the build
 and 90 seconds for the player, plus packaging and evidence collection.

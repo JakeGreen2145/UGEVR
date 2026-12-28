@@ -14,7 +14,7 @@ function Invoke-OwnedPhase {
         if ($build.status -ne 'passed') { throw 'Player phase requires an on-time successful editor exit.' }
     }
 
-    # The exclusive queue lease is required. The reservation also prevents
+    # Exclusive use of the test machine is required. The reservation also prevents
     # a second invocation of this phase against the same evidence directory.
     $reservation = [IO.File]::Open((Join-Path $RunDirectory "$Phase.started"), 'CreateNew')
     $reservation.Dispose()
@@ -72,7 +72,7 @@ function Invoke-OwnedPhase {
             observedElapsedSeconds = $timer.Elapsed.TotalSeconds
             checkedUtc = [DateTime]::UtcNow.ToString('o')
         } | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath (Join-Path $RunDirectory "$Phase-timeout-cleanup.json")
-        throw "$Phase timed out. Stop this attempt and retain the lease until owned cleanup is confirmed."
+        throw "$Phase timed out. Stop this attempt and keep the machine reserved until owned cleanup is confirmed."
     }
 
     $identity.exitCode = $owned.ExitCode

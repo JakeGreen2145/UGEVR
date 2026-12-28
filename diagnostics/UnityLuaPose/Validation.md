@@ -35,8 +35,7 @@ Offline success alone establishes no Unity result.
 ## Controlled run
 
 Reserve exclusive use of the test machine and use a clean checkout at
-the approved commit. Confirm
-a fresh build environment, no conflicting editor, player, game or VR processes,
+the approved commit. Confirm a fresh build environment, no conflicting editor, player, game or VR processes,
 and the prerequisites above. Budget about 90 seconds total. Never start a
 game, VR service, headset or graphics workload. The private openvr_api.dll is
 a native import only. No OpenVR initialization or physical input is requested.
