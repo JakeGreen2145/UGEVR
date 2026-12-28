@@ -2395,7 +2395,13 @@ public partial class Injector : BaseUnityPlugin
     {
         RestoreDesktopSuppressionSafely();
         frameTimeTracker.ResetVrPairClock();
-        if(openXRRequested) { StopOpenXR(); return; }
+        if(openXRRequested)
+        {
+            StopOpenXR();
+            if(!FrameTimeTracker.DrainAsyncWrites(2000))
+                Logger.LogWarning("Frame time async write pending at OpenXR shutdown.");
+            return;
+        }
         DisposeSrpCoordinator();
         ShutdownOpenVrVrsHost("game_lifecycle_end");
         FlushFrameTimeBaseline(Stopwatch.GetTimestamp(), true);

@@ -272,8 +272,6 @@ public partial class Injector
         confirmedOpenXrFrame = 0;
         DisposePerformancePresets();
         FlushFrameTimeBaseline(System.Diagnostics.Stopwatch.GetTimestamp(), true);
-        if (!FrameTimeTracker.DrainAsyncWrites(2000))
-            Logger.LogWarning("Frame time async write pending at OpenXR shutdown.");
         frameTimeTracker.ResetVrPairClock();
 #if UGEVR_V5_MONO
         if (v5Selected) { StopV5Mono(); return; }
