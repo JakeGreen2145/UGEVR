@@ -50,3 +50,14 @@ function Build-Il2CppModule($Module, $Compiler, $Directory, [string[]]$LinkFlags
         throw "Unexpected export count in $file."
     }
 }
+
+# Keep the standalone ABI usable without OpenVR. Only the in-player driver
+# imports the stereo DLL and the OpenVR SDK. The proxy uses the static CRT.
+function Build-Il2CppPlayer($Compiler, $Directory, [string[]]$LinkFlags) {
+    $flags = '/nologo','/LD','/EHsc','/std:c++17','/W4','/WX','/O2',"/Fo$Directory/"
+    & $Compiler @flags /MT "$il2cppRoot\src\Il2CppProxy.cpp" "/Fe$Directory\UgevrIl2CppProxy.dll" /link @LinkFlags
+    if ($LASTEXITCODE) { throw 'Native IL2CPP loader compilation failed.' }
+    $sources = "$il2cppRoot\src\Il2CppPlayer.cpp","$il2cppRoot\src\Il2CppRuntimeApi.cpp","$il2cppRoot\src\Il2CppCameraDiscovery.cpp"
+    & $Compiler @flags /MD @sources "$Directory\UgevrIl2CppStereoRuntime.lib" "$il2cppRoot\vendor\openvr_api.lib" version.lib "/Fe$Directory\UgevrIl2CppPlayer.dll" /link @LinkFlags
+    if ($LASTEXITCODE) { throw 'Native IL2CPP player compilation failed.' }
+}

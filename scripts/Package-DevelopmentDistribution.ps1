@@ -92,6 +92,12 @@ if ($IncludeOpenXRHost) {
     $hostBuild = Join-Path $stage 'openxr'
     & (Join-Path $PSScriptRoot 'Build-OpenXRD3D11Host.ps1') -Tools $tools -OutputDirectory $hostBuild -IncludePoseSdk -IncludeActions:$IncludeOpenXRActions
 }
+$nativePayload = Join-Path $package 'payload-il2cpp'
+$nativePlayer = Join-Path $nativePayload 'UGEVR'
+$null = New-Item -ItemType Directory -Path $nativePlayer -Force
+Copy-Item -LiteralPath (Join-Path $repo 'build/UgevrIl2CppProxy.dll') -Destination (Join-Path $nativePayload 'version.dll')
+Copy-Item -LiteralPath (Join-Path $repo 'build/UgevrIl2CppPlayer.dll'),
+    (Join-Path $repo 'build/UgevrIl2CppStereoRuntime.dll'),(Join-Path $repo 'vendor/openvr_api.dll') -Destination $nativePlayer
 $payload=Join-Path $package 'payload'
 $null=New-Item -ItemType Directory -Path $payload,(Join-Path $package 'controller'),(Join-Path $package 'scripts'),(Join-Path $package 'docs'),(Join-Path $package 'vendor')
 # Copy the official release, never arbitrary local loader plugins/configuration.
@@ -141,11 +147,12 @@ $instructions=@(
     'UGEVR development distribution','',
     'Status: experimental S1. Physical gameplay is unvalidated.',
     'Requirements: Windows x64, .NET 10 Desktop Runtime, PowerShell 7 on PATH, compatible',
-    'Mono Unity game, Visual C++ runtime, D3D11 and a configured OpenVR runtime.','',
+    'Mono or IL2CPP Unity game, Visual C++ runtime, D3D11 and a configured OpenVR runtime.','',
     'Open controller/UGEVR.Frontend.exe for the game library and per-launch setup.',
     'Optional installation is described in docs/persistent-installation.md.',
     'Use controller/UGEVR.Controller.exe. Pass payload/ as --distribution-root and',
-    'scripts/Deploy-Session.ps1 as --deployment-script. The controller, docs and',
+    'scripts/Deploy-Session.ps1 as --deployment-script for Mono. For IL2CPP use',
+    'payload-il2cpp/ as --distribution-root. The controller, docs and',
     'metadata are not deployed to the game. See docs/development-distribution.md.','',
     'The injector includes the native render bridge and optional D3D11 NVAPI VRS support.',
     'Game assemblies, local evidence and Frame Testbench are excluded.',
@@ -174,7 +181,7 @@ $headers=[ordered]@{
     support_controller_deployment='controlled_fixture';
     support_mono_d3d11_openvr='named_build_simulated';
     support_desktop_spectator='offline_contract_only';
-    support_retail_il2cpp='experimental_not_packaged';
+    support_retail_il2cpp='experimental_native_d3d11_openvr'; il2cpp_payload='payload-il2cpp';
     support_physical_headset='unverified';
     symbols= $(if ($IncludeSymbols) { 'managed_portable_pdb' } else { 'omitted' });
     injector_version=([regex]::Match([IO.File]::ReadAllText((Join-Path $repo 'src/Injector.cs')),'BepInPlugin\s*\(\s*\x22[^\x22]+\x22\s*,\s*\x22[^\x22]+\x22\s*,\s*\x22([^\x22]+)\x22').Groups[1].Value); native_contract_version=1; controller_schema_version=1;
