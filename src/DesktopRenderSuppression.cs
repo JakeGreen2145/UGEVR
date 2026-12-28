@@ -97,25 +97,48 @@ namespace Ugevr
         }
 
         // A foreign re-enable yields for the rest of this selection and generation.
-        // Clear ownership up front so a persistent setter fault cannot trap
-        // shutdown or failure cleanup in a retry loop.
+        // Bound each Restore() call to at most two setter attempts, while retaining
+        // ownership if the camera remains disabled so later lifecycle callbacks can recover.
         public void Restore()
         {
             Cancel();
             var camera=owned;
-            owned=null;
-            if(ReferenceEquals(camera,null) || camera==null) return;
+            if(ReferenceEquals(camera,null) || camera==null)
+            {
+                owned=null;
+                return;
+            }
             try
             {
-                if(camera.enabled) yielded=true;
-                else camera.enabled=true;
+                if(camera.enabled)
+                {
+                    yielded=true;
+                    owned=null;
+                }
+                else
+                {
+                    camera.enabled=true;
+                    if(camera.enabled) owned=null;
+                    else yielded=true;
+                }
             }
             catch
             {
                 // One bounded retry for a transient Unity setter failure. Never
-                // keep ownership across failure cleanup or borrow again on this selection.
+                // borrow again on this selection, but keep ownership while the camera
+                // stays disabled so subsequent pause/stop/disable/shutdown hooks can retry.
                 yielded=true;
-                if(camera!=null && !camera.enabled) camera.enabled=true;
+                if(camera==null || camera.enabled)
+                {
+                    owned=null;
+                    throw;
+                }
+                try
+                {
+                    camera.enabled=true;
+                    if(camera.enabled) owned=null;
+                }
+                catch { }
                 throw;
             }
         }

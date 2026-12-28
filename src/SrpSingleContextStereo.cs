@@ -44,7 +44,12 @@ namespace Ugevr
     // and BEFORE TryCull(eye1) executes.
     internal interface ISrpSingleContextCullNotifier
     {
+        long CullCallsSkipped { get; }
         void SetLeftEyeRecordedCallback(Action callback);
+        void AuthorizeCameras(Camera left, Camera right);
+        void ClearAuthorizedCameras();
+        void OnCameraBegin(Camera camera);
+        void OnCameraEnd();
     }
 
     // REA-verified Harmony Prefix + Finalizer bridge on:
@@ -472,8 +477,13 @@ namespace Ugevr
 
                 onBeforeArmEye0?.Invoke();
 
-                if (activeTwoPhase && activeCullNotifier != null)
-                    activeCullNotifier.SetLeftEyeRecordedCallback(leftEyeCulledHandler);
+                long cullSkipsBefore = activeCullNotifier != null ? activeCullNotifier.CullCallsSkipped : 0L;
+                if (activeCullNotifier != null)
+                {
+                    activeCullNotifier.AuthorizeCameras(eye0, eye1);
+                    if (activeTwoPhase)
+                        activeCullNotifier.SetLeftEyeRecordedCallback(leftEyeCulledHandler);
+                }
 
                 cameraEvents.Attach();
                 attached = true;
@@ -483,14 +493,18 @@ namespace Ugevr
                 if (!bridge.LastRenderExpanded)
                 {
                     CloseEye0PeripheralsSafe();
+                    bool leftRendered = sawEye0Begin && sawEye0End && !transitionFaulted && !bridge.LastRenderFaulted;
                     if (eye0Lease.Active)
                     {
-                        eye0Lease.CommitLeftEyeIfAuthorized();
+                        if (leftRendered)
+                            eye0Lease.CommitLeftEyeIfAuthorized();
                         eye0Lease.Dispose();
                         eye0Lease = default(SrpCoordinatorRuntimeHost.EyeLease);
                     }
                     bridge.RecordFallback();
-                    return SrpSingleContextOutcome.LeftEyeOnlyFallback;
+                    return leftRendered
+                        ? SrpSingleContextOutcome.LeftEyeOnlyFallback
+                        : SrpSingleContextOutcome.FailedMidPair;
                 }
 
                 // Ensure Eye 1 peripherals and lease are cleanly closed even if EndCameraRendering(eye1) was missed.
@@ -501,7 +515,10 @@ namespace Ugevr
                     eye1Lease = default(SrpCoordinatorRuntimeHost.EyeLease);
                 }
 
-                if (!transitionFaulted && sawEye0End && transitionedToEye1 && sawEye1End && !bridge.LastRenderFaulted)
+                bool eye1BeginVerified = sawEye1Begin ||
+                    (activeTwoPhase && activeCullNotifier != null && activeCullNotifier.CullCallsSkipped > cullSkipsBefore);
+                if (!transitionFaulted && sawEye0Begin && sawEye0End && transitionedToEye1 &&
+                    eye1BeginVerified && sawEye1End && !bridge.LastRenderFaulted)
                 {
                     bridge.RecordPairCompleted();
                     return SrpSingleContextOutcome.CompletedBothEyes;
@@ -525,6 +542,7 @@ namespace Ugevr
                 if (activeCullNotifier != null)
                 {
                     try { activeCullNotifier.SetLeftEyeRecordedCallback(null); } catch { }
+                    try { activeCullNotifier.ClearAuthorizedCameras(); } catch { }
                 }
                 if (armed)
                 {
@@ -579,6 +597,7 @@ namespace Ugevr
             if (camera == null) return;
             try
             {
+                activeCullNotifier?.OnCameraBegin(camera);
                 if (ReferenceEquals(camera, activeEye0))
                 {
                     sawEye0Begin = true;
@@ -601,6 +620,7 @@ namespace Ugevr
             if (camera == null) return;
             try
             {
+                activeCullNotifier?.OnCameraEnd();
                 if (ReferenceEquals(camera, activeEye0))
                 {
                     if (sawEye0End) return;

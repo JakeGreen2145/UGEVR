@@ -1809,11 +1809,36 @@ static class SrpHarmonyReuseHooksChecks
         second.Record(42);
         check(!second.Bind(7, handle), "Matching token and generation cannot cross pipelines");
         first.BeginRender();
-        check(first.Bind(7, handle) && first.TryReuse(out var value) && value == 41,
-            "Nested render shares the outer cull context");
+        check(!first.Bind(7, handle) && !first.TryReuse(out var value) && !first.RightEyeBound,
+            "Nested render invalidates outer cull capture and refuses reuse");
         first.EndRender();
-        check(first.RightEyeBound, "Nested exit preserves outer binding");
+        check(!first.RightEyeBound && !first.Bind(7, handle),
+            "Nested render keeps outer cull capture disarmed after exit");
         first.EndRender();
+        // Verify authorized-camera & one-shot consumption boundaries in the outer render.
+        var eye0 = new Camera { name = "OuterEye0" };
+        var eye1 = new Camera { name = "OuterEye1" };
+        var probe = new Camera { name = "ForeignProbe" };
+        first.AuthorizeCameras(eye0, eye1);
+        first.BeginRender();
+        first.Record(51, eye0);
+        check(first.Capture(8, ref handle) && first.Bind(8, handle), "Authorized eye0 captures and binds");
+        check(!first.TryReuse(out value, probe) && !first.RightEyeBound,
+            "Foreign camera cannot consume right-eye cull and disarms reuse");
+        first.EndRender();
+        first.BeginRender();
+        first.Record(52, eye0);
+        first.Record(99, probe);
+        check(!first.Capture(9, ref handle), "Foreign camera invalidates left-eye cull capture");
+        first.EndRender();
+        first.BeginRender();
+        first.Record(53, eye0);
+        check(first.Capture(10, ref handle) && first.Bind(10, handle) &&
+            first.TryReuse(out value, eye1) && value == 53 && !first.RightEyeBound,
+            "Authorized eye1 consumes cull once and disarms");
+        check(!first.TryReuse(out value, eye1), "Second reuse attempt in same render is refused");
+        first.EndRender();
+        first.ClearAuthorizedCameras();
         first.BeginRender();
         first.Record(43);
         check(!first.Bind(7, handle), "Reusing a token cannot revive an earlier render's handle");

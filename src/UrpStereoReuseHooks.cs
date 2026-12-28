@@ -642,13 +642,35 @@ namespace Ugevr
         public static SrpCullContext<TResults> ActiveContext;
 #pragma warning restore 0649
 
+        static TContext capturedContext;
+        static long capturedGeneration;
+
         public static TResults Intercept(ref TContext context, ref TParams parameters)
         {
             var capture = ActiveContext;
-            if (capture != null && capture.TryReuse(out var reused)) return reused;
+            if (capture != null && capture.RightEyeBound)
+            {
+                if (capture.Generation == capturedGeneration &&
+                    SrpContextEquality<TContext>.AreEqual(ref context, ref capturedContext))
+                {
+                    if (capture.TryReuse(out var reused)) return reused;
+                }
+                else
+                {
+                    capture.Invalidate();
+                }
+            }
 
             TResults results = Original(ref context, ref parameters);
-            if (capture != null) capture.Record(results);
+            if (capture != null)
+            {
+                if (capture.CanRecord())
+                {
+                    capturedContext = context;
+                    capturedGeneration = capture.Generation;
+                }
+                capture.Record(results);
+            }
             return results;
         }
     }
@@ -661,7 +683,7 @@ namespace Ugevr
     //      reuse is always refused!).
     //   2. SRP Core 14+/17+ UnityEngine.Experimental.Rendering.XRSystem.SetLayoutOverride / XRPass multi-pass
     //      shared culling capability probing & lifecycle management where present.
-    public sealed class UrpCullResultsBridge : ISrpCullResultsBridge, IDisposable
+    public sealed class UrpCullResultsBridge : ISrpCullResultsBridge, ISrpSingleContextCullNotifier, IDisposable
     {
         static UrpCullResultsBridge activeInstance;
 
@@ -840,6 +862,31 @@ namespace Ugevr
         public void RestoreRightEyeCull() => capture.Restore();
 
         public void ReleaseCullHandle(ref object capturedHandle) => capture.Release(ref capturedHandle);
+
+        void ISrpSingleContextCullNotifier.SetLeftEyeRecordedCallback(Action callback)
+        {
+            if (capture != null) capture.OnRecorded = callback;
+        }
+
+        void ISrpSingleContextCullNotifier.AuthorizeCameras(Camera left, Camera right)
+        {
+            capture?.AuthorizeCameras(left, right);
+        }
+
+        void ISrpSingleContextCullNotifier.ClearAuthorizedCameras()
+        {
+            capture?.ClearAuthorizedCameras();
+        }
+
+        void ISrpSingleContextCullNotifier.OnCameraBegin(Camera camera)
+        {
+            capture?.BeginCamera(camera);
+        }
+
+        void ISrpSingleContextCullNotifier.OnCameraEnd()
+        {
+            capture?.EndCamera();
+        }
 
         public bool TrySetModernXrLayoutOverride(Delegate layoutOverride) =>
             IsValid && layout != null && layout.TrySet(layoutOverride);

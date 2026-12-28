@@ -401,5 +401,43 @@ internal static class DesktopRenderSuppressionChecks
         check(threw && faultCamera.enabled,"transient restore fault cannot strand a disabled camera");
         faultSuppression.AfterPair(faultCamera,faultToken,1);
         check(!faultSuppression.Pending,"restore fault yields for the selection");
+
+        // Regression (R1 P1 #3): persistent double-throw during Restore() must NOT drop ownership;
+        // subsequent lifecycle callbacks (e.g. pause / disable / shutdown) must still recover enabled=true.
+        using var persistLifetime=new CameraLifetime(new RenderActivity());
+        var persistSuppression=new DesktopRenderSuppression();
+        var persistCamera=Live();
+        long persistToken=persistLifetime.Select(persistCamera);
+        persistSuppression.AfterPair(persistCamera,persistToken,1);
+        persistSuppression.BeforeDesktop(persistCamera,false);
+        check(!persistCamera.enabled,"camera disabled before persistent fault test");
+        int setterCalls=0;
+        persistCamera.EnabledSetter=()=>{ ++setterCalls; throw new InvalidOperationException("persistent"); };
+        bool persistThrew=false;
+        try { persistSuppression.Restore(); }
+        catch(InvalidOperationException error) when(error.Message=="persistent") { persistThrew=true; }
+        check(persistThrew && !persistCamera.enabled && setterCalls==2,
+            "persistent fault bounds retries per Restore() call without clearing ownership");
+        // Next lifecycle callback once the transient Unity fault clears must still restore enabled=true.
+        persistCamera.EnabledSetter=null;
+        persistSuppression.SetPaused(true);
+        check(persistCamera.enabled,"retained ownership restores disabled camera on subsequent lifecycle callback");
+        persistSuppression.SetPaused(false);
+        persistSuppression.AfterPair(persistCamera,persistToken,1);
+        check(!persistSuppression.Pending,"persistent fault stays yielded for the selection after recovery");
+
+        // Regression (R1 P1 #2): legacy runtime fallback must NEVER subscribe to Canvas.willRenderCanvases
+        // (which Canvas.ForceUpdateCanvases fires synchronously during gameplay Update), and must pair
+        // Application.onBeforeRender strictly with OpenVR EndFrames WaitForEndOfFrame restoration.
+        string runtimePath=System.IO.Path.Combine(AppContext.BaseDirectory,"..","..","..","..","..","src","Injector.Runtime.cs");
+        if(System.IO.File.Exists(runtimePath))
+        {
+            string runtimeSource=System.IO.File.ReadAllText(runtimePath);
+            check(!runtimeSource.Contains("willRenderCanvases") &&
+                runtimeSource.Contains("Application.onBeforeRender += SuppressDesktopAfterLateUpdate") &&
+                runtimeSource.Contains("(!desktopLoopInstalled && !endFramesRunning)") &&
+                runtimeSource.Contains("RestoreDesktopBeforeGameplay();"),
+                "legacy desktop suppression avoids Canvas.willRenderCanvases and pairs Application.onBeforeRender with EndFrames restoration");
+        }
     }
 }

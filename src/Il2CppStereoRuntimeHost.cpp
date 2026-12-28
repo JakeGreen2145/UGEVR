@@ -61,6 +61,10 @@ void Il2CppStereoRuntimeHost::PrepareEyeEvents(const UgevrIl2CppPerformanceOptio
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     resource->GetDevice(&device);
     if (!device) return;
+    // Il2CppStereoRuntimeHost runs on the Unity owner thread without a render-thread
+    // shutdown drain event; fail closed on single-threaded D3D11 devices to preserve
+    // D3D11_CREATE_DEVICE_SINGLETHREADED ownership invariants.
+    if ((device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0) return;
 
     if (hasMesh) {
         auto& mesh = hiddenArea_[eye];
@@ -378,9 +382,6 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::Shutdown() noexcept {
     // Quiesce all new RenderStereoFrame() calls immediately.
     shuttingDown_ = true;
     diagnostics_.shuttingDown = true;
-    StopVrs();
-    ResetHiddenAreaDepth();
-    for (auto& mesh : hiddenArea_) mesh = {};
 
     // Release any unleased active eye pair immediately, or move a leased active pair to quarantine.
     const Il2CppEyeTexturePoolStatus releaseSt = eyePool_.ReleasePair();
@@ -391,10 +392,15 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::Shutdown() noexcept {
         return MapPoolStatus(releaseSt);
     }
 
-    // Refuse premature teardown while any active or quarantined GPU lease remains unretired.
+    // Refuse premature teardown while any active or quarantined GPU lease remains unretired,
+    // keeping cached VRS and hidden-area GPU resources intact until all leases drain.
     if (eyePool_.HasOutstandingLeases()) {
         return Il2CppStereoHostStatus::InFlightLeaseActive;
     }
+
+    StopVrs();
+    ResetHiddenAreaDepth();
+    for (auto& mesh : hiddenArea_) mesh = {};
 
     coordinator_.Reset();
     const Il2CppEyeTexturePoolStatus poolResetSt = eyePool_.Reset();

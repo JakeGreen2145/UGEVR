@@ -484,18 +484,18 @@ namespace Ugevr
                     return SrpSingleContextOutcome.NotAttempted;
             }
 
-            if(singleContextSession==null)
-            {
-                singleContextSession=SrpSingleContextEyeSession.TryCreate();
-                if(singleContextSession==null) return SrpSingleContextOutcome.NotAttempted;
-            }
-
             try
             {
                 if(owner!=source || !ReferenceEquals(asset,pipeline) || usingTaa!=taa ||
                    (!ReferenceEquals(targets[0],null) && targets[0]!=leftTarget) ||
                    (!ReferenceEquals(targets[1],null) && targets[1]!=rightTarget))
                     Dispose();
+
+                if(singleContextSession==null)
+                {
+                    singleContextSession=SrpSingleContextEyeSession.TryCreate();
+                    if(singleContextSession==null) return SrpSingleContextOutcome.NotAttempted;
+                }
 
                 usingTaa=taa;
                 if(taa && temporal==null) temporal=new TemporalHistory(additional.Assembly);

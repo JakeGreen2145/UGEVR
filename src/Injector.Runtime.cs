@@ -61,12 +61,6 @@ public partial class Injector
         overlaySettings.OverlaySceneScanLimit=Config.Bind("UI","OverlaySceneScanLimit",OverlayLayerInventory.DefaultScanLimit,"Per-query object inspection bound for UI layer inventory and exclusivity. Explicit range 100000..1000000; incomplete inventories reject borrowing. Unity still allocates each complete query result.").Value;
     }
 
-    void FixedUpdate()
-    {
-        if (desktopCanvasHooked && desktopSuppression != null && callbacks.Running)
-            RestoreDesktopBeforeGameplay();
-    }
-
     void Update()
     {
         if (!callbacks.Update() || !callbacks.EnterWork()) return;
@@ -107,8 +101,11 @@ public partial class Injector
         try
         {
             // Check once without waiting or advancing the pose scheduler.
-            if (openXRRequested ? stopXR :
+            // On legacy runtimes without PlayerLoop, only suppress while EndFrames
+            // is running so WaitForEndOfFrame restores camera.enabled before next FixedUpdate.
+            if (openXRRequested ? (stopXR || !desktopLoopInstalled) :
                 !active || !runtimeReady || tracking.Paused || draining || quitting ||
+                (!desktopLoopInstalled && !endFramesRunning) ||
                 (phase != 1 && (phase != 2 || !TryReadCompletedSubmit(out _))))
                 desktopSuppression.Restore();
             else desktopSuppression.BeforeDesktop(SelectCamera(), displayTransitions != null && displayTransitions.Flat);
@@ -123,19 +120,20 @@ public partial class Injector
 
     // MonoBehaviour execution order applies to both Update and LateUpdate.
     // Use the player loop on Unity 2019.3+ to run after all LateUpdates and before any FixedUpdates.
-    // On older runtimes without UnityEngine.LowLevel.PlayerLoop (e.g. Unity 2017.4),
-    // fall back to Canvas.willRenderCanvases (post-LateUpdate, pre-Camera.Render) + FixedUpdate restore.
-    bool desktopLoopInstalled, desktopLoopUnavailable, desktopCanvasHooked;
+    // On older OpenVR runtimes without UnityEngine.LowLevel.PlayerLoop (e.g. Unity 2017.4),
+    // fall back to Application.onBeforeRender (invoked strictly post-LateUpdate / pre-Camera.Render,
+    // never by Canvas.ForceUpdateCanvases) paired with unconditional WaitForEndOfFrame restoration.
+    bool desktopLoopInstalled, desktopLoopUnavailable, desktopBeforeRenderHooked, endFramesRunning;
 
     void SetDesktopLoop(bool install)
     {
         if (desktopSuppression == null) return;
         if (!install)
         {
-            if (desktopCanvasHooked)
+            if (desktopBeforeRenderHooked)
             {
-                Canvas.willRenderCanvases -= SuppressDesktopAfterLateUpdate;
-                desktopCanvasHooked = false;
+                Application.onBeforeRender -= SuppressDesktopAfterLateUpdate;
+                desktopBeforeRenderHooked = false;
             }
             if (desktopLoopInstalled)
             {
@@ -145,7 +143,7 @@ public partial class Injector
             }
             return;
         }
-        if (desktopLoopInstalled || desktopCanvasHooked) return;
+        if (desktopLoopInstalled || desktopBeforeRenderHooked) return;
         if (!desktopLoopUnavailable)
         {
             try
@@ -160,11 +158,14 @@ public partial class Injector
             catch (MissingMethodException) { desktopLoopUnavailable = true; }
             catch (MissingFieldException) { desktopLoopUnavailable = true; }
             catch (FileNotFoundException) { desktopLoopUnavailable = true; }
-            if (desktopLoopUnavailable)
-                Logger.LogInfo("Desktop suppression PlayerLoop API unavailable on this Unity runtime; using Canvas.willRenderCanvases fallback.");
+            if (desktopLoopUnavailable && !openXRRequested)
+                Logger.LogInfo("Desktop suppression PlayerLoop API unavailable on this Unity runtime; using Application.onBeforeRender fallback.");
         }
-        Canvas.willRenderCanvases += SuppressDesktopAfterLateUpdate;
-        desktopCanvasHooked = true;
+        if (!openXRRequested)
+        {
+            Application.onBeforeRender += SuppressDesktopAfterLateUpdate;
+            desktopBeforeRenderHooked = true;
+        }
     }
 
     void RestoreDesktopBeforeGameplay()
@@ -180,14 +181,24 @@ public partial class Injector
 
     IEnumerator EndFrames(long epoch)
     {
-        var end=new WaitForEndOfFrame();
-        while (callbacks.Running)
+        var end = new WaitForEndOfFrame();
+        endFramesRunning = true;
+        try
         {
-            yield return end;
-            if (!callbacks.EndFrame(epoch) || !callbacks.EnterWork()) yield break;
-            try { Tick(); }
-            catch (Exception ex) { Fail(ex); }
-            finally { callbacks.LeaveWork(); }
+            while (callbacks.Running)
+            {
+                yield return end;
+                RestoreDesktopBeforeGameplay();
+                if (!callbacks.EndFrame(epoch) || !callbacks.EnterWork()) yield break;
+                try { Tick(); }
+                catch (Exception ex) { Fail(ex); }
+                finally { callbacks.LeaveWork(); }
+            }
+        }
+        finally
+        {
+            endFramesRunning = false;
+            RestoreDesktopSuppressionSafely();
         }
     }
 
@@ -274,7 +285,7 @@ namespace Ugevr
             if (install && (early < 0 || late < 0))
             {
                 if (warn != null)
-                    warn("Desktop suppression requires the EarlyUpdate and PreLateUpdate player loop phases; falling back to Canvas.willRenderCanvases.");
+                    warn("Desktop suppression requires the EarlyUpdate and PreLateUpdate player loop phases.");
                 return false;
             }
             if (early >= 0) SetPhase(ref phases[early], typeof(RestoreDesktopCamera),

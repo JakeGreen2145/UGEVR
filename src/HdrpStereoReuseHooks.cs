@@ -3026,6 +3026,9 @@ namespace Ugevr
         public static Action<TSkyManager, THdCamera> UpdateSkySettings;
 #pragma warning restore 0649
 
+        static TContext capturedContext;
+        static long capturedGeneration;
+
         public static bool Intercept(
             Camera camera,
             THdCamera hdCamera,
@@ -3036,25 +3039,39 @@ namespace Ugevr
             ref THdCullResults cullingResults)
         {
             var capture = ActiveContext;
-            if (capture != null && capture.TryReuse(out var reused))
+            if (capture != null && capture.RightEyeBound)
             {
-                if (CopyReused != null &&
-                    !ReferenceEquals(cullingResults, null) &&
-                    !ReferenceEquals(reused, null))
+                if (capture.Generation == capturedGeneration &&
+                    SrpContextEquality<TContext>.AreEqual(ref renderContext, ref capturedContext) &&
+                    capture.TryReuse(out var reused, camera))
                 {
-                    CopyReused(reused, cullingResults);
+                    if (CopyReused != null &&
+                        !ReferenceEquals(cullingResults, null) &&
+                        !ReferenceEquals(reused, null))
+                    {
+                        CopyReused(reused, cullingResults);
+                    }
+                    else
+                    {
+                        cullingResults = reused;
+                    }
+                    if (UpdateSkySettings != null && !ReferenceEquals(skyManager, null))
+                        UpdateSkySettings(skyManager, hdCamera);
+                    return true;
                 }
-                else
-                {
-                    cullingResults = reused;
-                }
-                if (UpdateSkySettings != null && !ReferenceEquals(skyManager, null))
-                    UpdateSkySettings(skyManager, hdCamera);
-                return true;
+                capture.Invalidate();
             }
 
             bool ok = Original(camera, hdCamera, renderContext, skyManager, cullingParams, hdrp, ref cullingResults);
-            if (ok && capture != null) capture.Record(cullingResults);
+            if (ok && capture != null)
+            {
+                if (capture.CanRecord(camera))
+                {
+                    capturedContext = renderContext;
+                    capturedGeneration = capture.Generation;
+                }
+                capture.Record(cullingResults, camera);
+            }
             return ok;
         }
     }
@@ -3064,7 +3081,7 @@ namespace Ugevr
     //   - Unity.RenderPipelines.HighDefinition.Runtime.dll (HDRP 7, Unity 2019.4):
     //       HDRenderPipeline.Render(ctx, Camera[]) calling TryCull(..., ref struct HDCullingResults)
     //       + XRSystem.SetCustomLayout / SetupFrame
-    //   - Unity.RenderPipelines.HighDefinition.Runtime.dll (HDRP 14.0.12, Lethal Company):
+    //   - Unity.RenderPipelines.HighDefinition.Runtime.dll (HDRP 14.0.12, Unity 2022.3):
     //       HDRenderPipeline.Render(ctx, List<Camera>) -> PrepareAndCullCamera(...) calling TryCull(..., ref class HDCullingResults)
     //       + UnityEngine.Experimental.Rendering.XRSystem.SetLayoutOverride / XRPass
     //
@@ -3270,6 +3287,26 @@ namespace Ugevr
             if (hook != null && capture != null)
                 capture.OnRecorded = callback;
         }
+
+        void ISrpSingleContextCullNotifier.AuthorizeCameras(Camera left, Camera right)
+        {
+            if (hook != null && capture != null)
+                capture.AuthorizeCameras(left, right);
+        }
+
+        void ISrpSingleContextCullNotifier.ClearAuthorizedCameras()
+        {
+            if (hook != null && capture != null)
+                capture.ClearAuthorizedCameras();
+        }
+
+        void ISrpSingleContextCullNotifier.OnCameraBegin(Camera camera)
+        {
+            if (hook != null && capture != null)
+                capture.NotifyTwoPhaseCameraBegin(camera);
+        }
+
+        void ISrpSingleContextCullNotifier.OnCameraEnd() { }
 
         public void Dispose()
         {

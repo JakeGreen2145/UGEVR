@@ -1046,7 +1046,7 @@ static class SrpSingleContextStereoChecks
                 assert(diagAfterFault.SharedCullHits == 0 && diagAfterFault.SharedCullFallbacks == 1,
                     "Phase 2 fault before Eye 1 renders reverts pre-bound SharedCullHits cleanly (hits=" + diagAfterFault.SharedCullHits + ")");
 
-                // 2. Unexpanded render (e.g. another mod replaced batch with [other]) => LeftEyeOnlyFallback!
+                // 2. Unexpanded render (e.g. another mod replaced batch with [other]) => LeftEyeOnlyFallback ONLY when Eye 0 actually rendered!
                 ++Time.frameCount;
                 using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
                 {
@@ -1063,7 +1063,91 @@ static class SrpSingleContextStereoChecks
                         "Unexpanded single-context call returns LeftEyeOnlyFallback for per-eye Eye 1 fallback");
                 }
 
+                // 2b. Regression (R1 P1 #4): Unexpanded render where a competing patch skipped Eye 0 (no Begin/End callbacks)
+                // MUST return FailedMidPair, NEVER LeftEyeOnlyFallback (which would submit a stale left eye!).
+                ++Time.frameCount;
+                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    var skippedOutcome = session.Execute(
+                        host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                        renderEye0: () => { /* competing patch skipped original RenderSingleCamera */ });
+                    assert(skippedOutcome == SrpSingleContextOutcome.FailedMidPair,
+                        "Skipped left eye with no callbacks returns FailedMidPair instead of LeftEyeOnlyFallback");
+                }
+
+                // 2c. Regression (R1 P1 #4): Expanded render missing Eye 0 BeginCameraRendering callback returns FailedMidPair!
+                ++Time.frameCount;
+                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    var missingBegin = session.Execute(
+                        host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                        renderEye0: () =>
+                        {
+                            var cams = new[] { eye0 };
+                            backend.InvokeRenderArray(renderMethod, ref cams, batch =>
+                            {
+                                var ctx = default(FakeScriptableRenderContext);
+                                // Omit BeginCameraRendering(eye0) while raising EndCameraRendering
+                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                            });
+                        });
+                    assert(missingBegin == SrpSingleContextOutcome.FailedMidPair,
+                        "Expanded render missing Eye 0 BeginCameraRendering returns FailedMidPair");
+                }
+
+                // 2d. Regression (R1 P1 #5): Foreign probe camera calling TryCull while RightEyeBound is armed
+                // MUST NOT consume Eye 1's culling results and MUST disarm reuse so Eye 1 runs native TryCull.
+                ++Time.frameCount;
+                var foreignProbe = new Camera { name = "HdrpForeignProbe", cullingMask = 0xFF };
+                var hdProbe = new FakeHdCamera { camera = foreignProbe };
+                int nativeBeforeProbe = FakeHdrp7Pipeline.NativeTryCullCalls;
+                long skipsBeforeProbe = hdrpCull.CullCallsSkipped;
+                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    var probeOutcome = session.Execute(
+                        host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                        renderEye0: () =>
+                        {
+                            var cams = new[] { eye0 };
+                            backend.InvokeRenderArray(renderMethod, ref cams, batch =>
+                            {
+                                var ctx = default(FakeScriptableRenderContext);
+                                var cp = new FakeScriptableCullingParameters();
+                                var r0 = default(FakeHdrp7CullingResults);
+                                var rProbe = default(FakeHdrp7CullingResults);
+                                var r1 = default(FakeHdrp7CullingResults);
+                                tryCullDel(batch[0], hd0, ctx, sky, cp, asset, ref r0);
+                                // Intervening foreign probe tries to cull while RightEyeBound is armed
+                                tryCullDel(foreignProbe, hdProbe, ctx, sky, cp, asset, ref rProbe);
+                                tryCullDel(batch[1], hd1, ctx, sky, cp, asset, ref r1);
+                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                            });
+                        });
+                    assert(probeOutcome == SrpSingleContextOutcome.CompletedBothEyes &&
+                           hdrpCull.CullCallsSkipped == skipsBeforeProbe &&
+                           FakeHdrp7Pipeline.NativeTryCullCalls == nativeBeforeProbe + 3,
+                        "Foreign probe camera cannot steal right-eye cull and disarms reuse so Eye 1 runs native TryCull");
+                }
+
+                // 2e. Regression (R1 P1 #1): HighDefinitionCameraPass creates singleContextSession AFTER Dispose() reset.
+                {
+                    string hdrpPath = System.IO.Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "HighDefinitionCameraPass.cs");
+                    if (System.IO.File.Exists(hdrpPath))
+                    {
+                        string hdrpSource = System.IO.File.ReadAllText(hdrpPath);
+                        int resetIdx = hdrpSource.IndexOf("if(owner!=source || !ReferenceEquals(asset,pipeline) || usingTaa!=taa", StringComparison.Ordinal);
+                        int createIdx = hdrpSource.IndexOf("singleContextSession=SrpSingleContextEyeSession.TryCreate();", StringComparison.Ordinal);
+                        assert(resetIdx >= 0 && createIdx > resetIdx,
+                            "HighDefinitionCameraPass creates singleContextSession strictly after generation Dispose() reset");
+                    }
+                }
+
                 // 3. Recovery: next stereo pair succeeds cleanly!
+                SrpCoordinatorDiagnostics diagBeforeRecover;
+                host.TryReadDiagnostics(out diagBeforeRecover);
+                long skipsBeforeRecover = hdrpCull.CullCallsSkipped;
                 ++Time.frameCount;
                 using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
                 {
@@ -1089,7 +1173,8 @@ static class SrpSingleContextStereoChecks
 
                 SrpCoordinatorDiagnostics diagAfterRecover;
                 host.TryReadDiagnostics(out diagAfterRecover);
-                assert(diagAfterRecover.SharedCullHits == 1, "Recovered pair records cullHits=1");
+                assert(diagAfterRecover.SharedCullHits == diagBeforeRecover.SharedCullHits + 1 &&
+                       hdrpCull.CullCallsSkipped == skipsBeforeRecover + 1, "Recovered pair records cullHits+1 and skips Eye 1 TryCull");
 
                 // 4. Mid-pair missing Eye 1 EndCameraRendering callback => FailedMidPair with clean peripheral teardown.
                 ++Time.frameCount;

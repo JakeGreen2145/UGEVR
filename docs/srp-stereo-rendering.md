@@ -93,11 +93,11 @@ against real Unity SRP assemblies on disk:
 | `Unity.RenderPipelines.Core.Runtime.dll` | Unity 2019.4 / SRP Core 7 | `eb9c9c6941a05b16fb544f8500ed8fa5625b6177d88b7e91702bd976b02e0f01` | `ev_1a9f53ab41cec32977f2e0b2c728bc0f7a3f0285d725866840710e01aeb84359` | `ev_53989479810c162b9183370a853533d3af4102e821bc43e8f2ea8bb8276fcc7a` |
 | `Unity.RenderPipelines.HighDefinition.Runtime.dll` | Unity 2019.4 / HDRP 7 | `dcb4e55f259fb7e0eac8f5a704914a0bb5dabc5c4cfba0a82b24202179890320` | `ev_859457b356954739a28c0f1f24319cc2c5e5e77435f50d91717fda421d160cec` | `ev_7b61ff91df95aa6793d7804c8103215a85dab2180eefc6c76e479b40b91c9305` |
 | `Unity.RenderPipelines.HighDefinition.Config.Runtime.dll` | Unity 2019.4 / HDRP 7 | `74f3c8e808602600a683d6f529f4affb8430f77a75a27d95e2cb1dbc17918c0e` | `ildasm` IL inspection | `ShaderConfig.s_CameraRelativeRendering` |
-| `Unity.RenderPipelines.HighDefinition.Runtime.dll` | Unity 2022.3.62f2 / HDRP 14.0.12 (Lethal Company) | `d1985d5a5b73272d0873d85b4a85fe0d76ea1b9c9c4c527bc89f88f4c19f2ae2` | `ildasm` IL inspection | `HDShadowManager`, `HDShadowAtlas`, `HDShadowData`, `HDDirectionalShadowData`, `HDRenderPipeline`, `HDCamera` |
-| `Unity.RenderPipelines.HighDefinition.Config.Runtime.dll` | Unity 2022.3.62f2 / HDRP 14.0.12 (Lethal Company) | `7af24e5053112b2a7bec16afcddde466a3b0c5a656a50febe6193b429cb0faef` | `ildasm` IL inspection | `ShaderConfig.s_CameraRelativeRendering = 1` |
-| `Unity.RenderPipelines.Core.Runtime.dll` | Unity 2022.3.62f2 / SRP Core 14.0.12 (Lethal Company) | `168d2ee3f8a0252790ca1caccc05ed5ffe263fc5f05518817479dc982f2bbfba` | `ildasm` IL inspection | `CoreMatrixUtils`, `XRSystem.SetLayoutOverride`, `XRPass`, `RenderGraphResourceRegistry` |
+| `Unity.RenderPipelines.HighDefinition.Runtime.dll` | Unity 2022.3.62f2 / HDRP 14.0.12 | `d1985d5a5b73272d0873d85b4a85fe0d76ea1b9c9c4c527bc89f88f4c19f2ae2` | `ildasm` IL inspection | `HDShadowManager`, `HDShadowAtlas`, `HDShadowData`, `HDDirectionalShadowData`, `HDRenderPipeline`, `HDCamera` |
+| `Unity.RenderPipelines.HighDefinition.Config.Runtime.dll` | Unity 2022.3.62f2 / HDRP 14.0.12 | `7af24e5053112b2a7bec16afcddde466a3b0c5a656a50febe6193b429cb0faef` | `ildasm` IL inspection | `ShaderConfig.s_CameraRelativeRendering = 1` |
+| `Unity.RenderPipelines.Core.Runtime.dll` | Unity 2022.3.62f2 / SRP Core 14.0.12 | `168d2ee3f8a0252790ca1caccc05ed5ffe263fc5f05518817479dc982f2bbfba` | `ildasm` IL inspection | `CoreMatrixUtils`, `XRSystem.SetLayoutOverride`, `XRPass`, `RenderGraphResourceRegistry` |
 | `UnityEngine.CoreModule.dll` | Unity 2019.4 | `f1ccb568c98638c4295b71788174d27065a4d401034ddc8d8559fc03d9774418` | `ildasm` IL inspection | `RenderPipelineManager.DoRenderLoop_Internal`, `RenderPipeline.InternalRender(ScriptableRenderContext, Camera[])` |
-| `UnityEngine.CoreModule.dll` | Unity 2022.3.62f2 (Lethal Company) | `80d43e5f8d52964e3ec0ac514076c3e2ee032af8d9c0c3ef511dfdd9067eee8e` | `ildasm` IL inspection | `RenderPipelineManager.DoRenderLoop_Internal` (`List<Camera> s_Cameras`), `RenderPipeline.InternalRender(ScriptableRenderContext, List<Camera>)` |
+| `UnityEngine.CoreModule.dll` | Unity 2022.3.62f2 | `80d43e5f8d52964e3ec0ac514076c3e2ee032af8d9c0c3ef511dfdd9067eee8e` | `ildasm` IL inspection | `RenderPipelineManager.DoRenderLoop_Internal` (`List<Camera> s_Cameras`), `RenderPipeline.InternalRender(ScriptableRenderContext, List<Camera>)` |
 | `Unity.RenderPipelines.HighDefinition.Runtime.dll` | Unity 2019.4 / HDRP 7.7.1 | `9d5768c28875283919726754f0af3299d06be5bdb70527c30a7d452e2c4d51b7` | `ildasm` IL inspection | `HDRenderPipeline.Render(ScriptableRenderContext, Camera[])` two-phase `TryCull` / `ExecuteRenderRequest` loop |
 | `Unity.RenderPipelines.Core.Runtime.dll` | Unity 6 / SRP Core 17 | `b642bb22713202f667ccd0b50e44ed3d359b93a905f714344f6797290dbe87b2` | `ev_41fb6dd8404c64e694bd60baed9c2c397339faeb25183b8ed438642650a39b6e` | `ev_2b411ae735734f8e5cb8e9a68a0f3e3d8f6bd3fc80b56e87a5b8911134b093c6` |
 
@@ -152,7 +152,7 @@ against real Unity SRP assemblies on disk:
 * **Shadow suppression (`HdrpShadowPassSuppressor`):**
   * Supports **both** world-space (`ShaderConfig.s_CameraRelativeRendering == 0`)
     AND default camera-relative HDRP (`ShaderConfig.s_CameraRelativeRendering == 1`,
-    used by shipped HDRP games including Lethal Company on HDRP 14.0.12), across
+    used by shipped HDRP 14.0.12 players), across
     both non-RenderGraph HDRP 7 and RenderGraph HDRP 14!
   * **Camera-relative shadow math (verified identical in HDRP 7 & HDRP 14 IL):**
     * Both HDRP 7 and HDRP 14 offset shadow transforms by
@@ -193,7 +193,7 @@ against real Unity SRP assemblies on disk:
       `m_DirectionalShadowData` for `SyncData()` to upload natively and restores
       Eye 1's CPU buffers in `AfterSyncData` + `AfterRenderShadowMaps` Finalizer
       (even on exception).
-  * **HDRP 14 RenderGraph path (Lethal Company HDRP 14.0.12 verified):**
+  * **HDRP 14 RenderGraph path (HDRP 14.0.12 verified):**
     * Verifies `HDRenderPipeline.ExecuteWithRenderGraph`,
       `HDShadowManager.PrepareGPUShadowDatas(CullingResults, HDCamera)`,
       `HDShadowManager.PushGlobalParameters(CommandBuffer)`,
@@ -312,7 +312,7 @@ against real Unity SRP assemblies on disk:
     `singleViewScript`, `eyeHdr`, `useEyeCullingMatrix`, `restoreBorrowedCameraCurrent`,
     or `pairCaptureEnabled`) are active in `OpenVrEyes`.
   * On HDRP 14 layouts carrying uncopyable pooled `DecalSystem.CullResult
-    decalCullResults` (e.g., Lethal Company), `HdrpCullResultsBridge` continues
+    decalCullResults`, `HdrpCullResultsBridge` continues
     to fail closed (`cullBridgeReady=false`, never dropping decals or aliasing
     pooled containers); `SrpSingleContextStereoBridge` still executes both eyes
     in one `HDRenderPipeline.Render` context with native per-eye culling and

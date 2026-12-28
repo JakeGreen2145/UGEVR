@@ -23,6 +23,7 @@ namespace Ugevr
         partial void BeforeHudEye(int index)
         {
             if (hud == null || hud.SelectedCount == 0) return;
+            hud.ApplyMaskTo(eye);
             hud.ApplyEye(index);
             hud.ValidateLayerExclusive("before OpenXR scene");
         }
