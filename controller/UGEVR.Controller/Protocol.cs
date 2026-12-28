@@ -187,8 +187,9 @@ internal static class FlatYaml
 internal readonly record struct AdapterLaunch(string? Route, string? InputsSha256, string? NextStep)
 {
     internal const string MonoCandidate = "mono_candidate";
+    internal const string Il2CppCandidate = "il2cpp_candidate";
     internal static bool ValidFingerprint(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
-    internal string? Pin => Route == MonoCandidate && ValidFingerprint(InputsSha256) ? InputsSha256 : null;
+    internal string? Pin => Route is MonoCandidate or Il2CppCandidate && ValidFingerprint(InputsSha256) ? InputsSha256 : null;
     internal string Refusal => Route is null or MonoCandidate
         ? "Launch requires a complete Mono candidate inspection."
         : $"Adapter preflight refused ({Route}). {NextStep ?? "Review the inspection report."}";

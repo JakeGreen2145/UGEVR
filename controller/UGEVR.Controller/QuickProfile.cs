@@ -65,7 +65,9 @@ internal static partial class Program
             string saved0 = profile[QuickDesiredKeys[0]];
             string saved1 = profile[QuickDesiredKeys[1]];
             string saved2 = profile[QuickDesiredKeys[2]];
-            var result = profile["operation_result"];
+            // The in-headset review only displays the three tracking values.
+            var result = profile["restart_fields"].Length != 0 ? "restart_required" :
+                profile["live_tiers"] is "" or "Instant" ? profile["operation_result"] : "unavailable";
             if (request[2] == "review")
             {
                 response = string.Join('|', result, digest, current0, current1, current2, saved0, saved1, saved2);
@@ -83,7 +85,7 @@ internal static partial class Program
                 response = string.Join('|', parts);
             }
             else if (request[3] != digest) response = "stale";
-            else if (result == "restart_required") response = result;
+            else if (result is "restart_required" or "unavailable") response = result;
             else if (request[2] == "apply")
             {
                 if (result == "unchanged") response = "unchanged";

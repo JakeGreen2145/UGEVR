@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Text.Json;
 
 // The packaged desktop launches a selected player without test-only game arguments.
@@ -69,6 +70,12 @@ if (args.FirstOrDefault() == "child")
     if (mode == "desktop") scale ??= "1";
     if (scale != null && mode != "legacy-scale")
         producer.EyeTarget = new Ugevr.EyeTargetSize(2101, 1602, scale, 4096);
+    if (mode == "profile" && scale != null)
+    {
+        producer.StartupRenderScale = scale;
+        producer.LiveSettings["Rendering_OverlayPanelWidthMeters"] = "1.8";
+        producer.LiveSettings["Motion_Turn"] = producer.StartupMotionValue("Turn") ?? "snap";
+    }
     if (initializationFailed) producer.InitializationError = "OpenVR initialization failed: 216";
     if (mode == "legacy-error") producer.LastError = "OpenVR initialization failed: 216";
     if (mode == "camera-warning") producer.GameplayInputState = "expired";
@@ -129,7 +136,19 @@ if (args.FirstOrDefault() == "child")
             producer.ApplyTracking(command, ref units, ref tilt);
             if (command.Camera != null) producer.AppliedCamera = command.Camera;
             if (command.Recenter != null) File.WriteAllText(Path.Combine(directory, "last-recenter.txt"), command.Recenter);
-            producer.Acknowledge(command);
+            if (command.RenderScale != null || command.Components != null)
+            {
+                try
+                {
+                    if (command.RenderScale != null)
+                        producer.EyeTarget = new Ugevr.EyeTargetSize(2101, 1602, command.RenderScale, 4096);
+                    if (command.Components != null)
+                        foreach (var pair in command.Components) producer.LiveSettings[pair.Key] = pair.Value;
+                    producer.AcknowledgeReload(command, null);
+                }
+                catch (ArgumentException error) { producer.AcknowledgeReload(command, error); }
+            }
+            else producer.Acknowledge(command);
         }
         if (mode != "missing")
         {
@@ -187,6 +206,55 @@ async Task<(int Code, string Output)> Cli(params string[] arguments)
 }
 void Require(bool value, string label) { if (!value) throw new Exception(label); checks++; Console.WriteLine("PASS " + label); }
 bool Field(string output, string key, string value) => output.Split('\n').Contains(key + ": " + JsonSerializer.Serialize(value));
+async Task CheckSupportBundle()
+{
+    string directory = Path.Combine(root, "support-bundle");
+    Directory.CreateDirectory(directory);
+    string run = Guid.NewGuid().ToString("D");
+    const string privatePath = @"C:\Users\Example\private\save.fixture";
+    string identity = $"schema_version: 1\nrun_id: '{run}'\nprocess_id: 42\n";
+    File.WriteAllText(Path.Combine(directory, "session.yaml"), identity + $"executable: '{privatePath}'\n");
+    File.WriteAllText(Path.Combine(directory, "save.fixture"), "save-data");
+    var timeline = new Ugevr.SessionTimeline(directory, run, 42);
+    for (int n = 0; n < 140; n++) timeline.Record("camera", privatePath, 1, (ulong)n, 0, 0);
+    timeline.Flush();
+    string status = Path.Combine(directory, "injector-status.yaml");
+    File.WriteAllText(status, identity + "runtime: openvr\neye_width: 1024\neye_submit_generation: 1\n" +
+        "eye_submit_frame: 139\neye_submit_status: -2\nleft_submit_error: 0\nright_submit_error: 104\n" +
+        $"last_error: '{privatePath}'\n");
+    string archive = Path.Combine(root, "support.zip");
+    Task<(int Code, string Output)> Export(string expected, string path) =>
+        Cli("support-bundle", "--session-dir", directory, "--expected-run-id", expected, "--archive", path);
+    var export = await Export(run, archive);
+    Require(export.Code == 0 && Field(export.Output, "operation_result", "exported"), "selected stopped session exports locally");
+    using (var zip = ZipFile.OpenRead(archive))
+    {
+        string Read(string name)
+        {
+            using var reader = new StreamReader(zip.GetEntry(name)!.Open());
+            return reader.ReadToEnd();
+        }
+        string transitions = Read("timeline.yaml");
+        string eyes = Read("eye-diagnostics.yaml");
+        Require(zip.Entries.Select(entry => entry.FullName).SequenceEqual(["summary.yaml", "timeline.yaml", "eye-diagnostics.yaml"]) &&
+            !zip.Entries.Any(entry => Read(entry.FullName).Contains(privatePath, StringComparison.Ordinal)) &&
+            transitions.Contains("dropped: 12\n") && transitions.Contains("sequence: 13\n") &&
+            transitions.Contains("sequence: 140\n") && transitions.Contains("value: changed"), "bundle keeps bounded transitions and excludes paths and saves");
+        Require(Field(eyes, "eye_submit_status", "-2") && Field(eyes, "right_submit_error", "104") &&
+            Field(eyes, "left_submit_error", "0") && Field(eyes, "streaming_timing", "unavailable"),
+            "bundle reports per-eye results and separate timing availability");
+    }
+    byte[] before = File.ReadAllBytes(archive);
+    Require((await Export(run, archive)).Code == 2 && File.ReadAllBytes(archive).SequenceEqual(before),
+        "support export preserves an existing ZIP");
+    string other = Path.Combine(root, "other.zip");
+    Require((await Export(Guid.NewGuid().ToString("D"), other)).Code == 2 && !File.Exists(other),
+        "support export rejects a changed run");
+    File.WriteAllText(status, identity.Replace("process_id: 42", "process_id: 43"));
+    Require((await Export(run, other)).Code == 2 && !File.Exists(other), "support export rejects another process snapshot");
+    File.WriteAllText(status, new string('x', 65537));
+    Require((await Export(run, other)).Code == 2 && !File.Exists(other), "support export refuses an oversized snapshot");
+}
 async Task<(string Directory, int Code, string Output)> Launch(string mode, params string[] extra)
 {
     var directory = Path.Combine(root, mode + "-" + Guid.NewGuid().ToString("N")); owned.Add(directory);
@@ -1055,6 +1123,11 @@ async Task CheckLiveProfileAndAuthoring()
 
 try
 {
+    if (args.ElementAtOrDefault(1) == "--support-bundle-only")
+    {
+        await CheckSupportBundle();
+        return 0;
+    }
     if (args.ElementAtOrDefault(1) == "--live-profile-only")
     {
         await CheckLiveProfileAndAuthoring();
@@ -1119,6 +1192,7 @@ try
     }
     if (args.ElementAtOrDefault(1) != "--recovery-only")
     {
+        await CheckSupportBundle();
         static string Value(string text, string key) =>
             JsonSerializer.Deserialize<string>(text.Split('\n').Single(line => line.StartsWith(key + ": "))[(key.Length+2)..]);
         var failed = await Launch("initialization-failure");
@@ -1428,12 +1502,26 @@ try
         await Save("Rendering.RenderScale","1.5","8");
         if (number == "3")
         {
-            var restart = await Preview("restart_required");
-            var held = await Apply(restart);
-            Require(held.Code==4 && Field(held.Output,"render_scale_pending","true") &&
-                Field(held.Output,"current_Tracking_UnitsPerMeter","1.5") && Field(held.Output,"desired_Tracking_UnitsPerMeter","1.75")
-                && File.ReadAllText(editPath)==priorCommand,"restart blocks the whole update");
-            await Save("Rendering.RenderScale","1.25","9");
+            await Save("Rendering.OverlayPanelWidthMeters","2.5","9");
+            await Save("Motion.Turn","smooth","10");
+            await Save("Tracking.BaseYawHalfLifeMs","20","11");
+            await Save("Rendering.RenderScale","2","12");
+            var failed = await Apply(await Preview("live_pending"));
+            Require(failed.Code==4 && Field(failed.Output,"rollback_result","acknowledged") &&
+                Field(failed.Output,"live_Rendering_RenderScale","1.25") && Field(failed.Output,"live_Motion_Turn","snap") &&
+                Field(failed.Output,"live_Rendering_OverlayPanelWidthMeters","1.8") &&
+                Field(failed.Output,"live_Tracking_UnitsPerMeter","1.5") && failed.Output.Contains("device limits"),
+                "failed resize restores component and tracking tiers and retains the allocation error"+(failed.Code==4 ? "" : failed.Output));
+            await Save("Rendering.RenderScale","1.5","13");
+            var mixed = await Apply(await Preview("live_pending"));
+            Require(mixed.Code==0 && Field(mixed.Output,"restart_fields","Tracking.BaseYawHalfLifeMs") &&
+                Field(mixed.Output,"live_tiers","Instant,ComponentReload,VrReinit") &&
+                Field(mixed.Output,"live_Rendering_OverlayPanelWidthMeters","2.5") && Field(mixed.Output,"live_Motion_Turn","smooth") &&
+                Field(mixed.Output,"live_Rendering_RenderScale","1.5") && Field(mixed.Output,"eye_width","3152") &&
+                Field(mixed.Output,"eye_height","2403"), "mixed preview applies only the reviewed live tiers"+(mixed.Code==0 ? "" : mixed.Output));
+            await Preview("restart_required");
+            await Save("Tracking.BaseYawHalfLifeMs","0","14");
+            await Save("Rendering.RenderScale","1.25","15");
         }
         var currentPlan = await Preview("live_pending");
         var applied = await Apply(currentPlan);

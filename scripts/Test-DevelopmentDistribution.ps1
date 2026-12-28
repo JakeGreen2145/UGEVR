@@ -10,10 +10,11 @@ $null=New-Item -ItemType Directory -Force -Path $fixture
 $success=$false
 function Assert([bool]$value,[string]$message) { if(-not $value) { throw $message } }
 function Manifest([string]$path) {
-    $result=@{ files=[Collections.Generic.List[hashtable]]::new(); source_files=[Collections.Generic.List[hashtable]]::new() }
+    $result=@{ files=[Collections.Generic.List[hashtable]]::new(); source_files=[Collections.Generic.List[hashtable]]::new()
+        reference_files=[Collections.Generic.List[hashtable]]::new() }
     $section=''; $item=$null
     foreach($line in [IO.File]::ReadAllLines($path)) {
-        if($line -match '^(source_files|files):$') { $section=$Matches[1]; continue }
+        if($line -match '^(source_files|reference_files|files):$') { $section=$Matches[1]; continue }
         if(-not $section -and $line -match '^([a-z_][a-z_0-9]*): (.+)$') {
             Assert (-not $result.ContainsKey($Matches[1])) 'Duplicate manifest header.'
             $result[$Matches[1]]=ConvertFrom-Json -InputObject $Matches[2] -NoEnumerate
@@ -28,12 +29,29 @@ function Manifest([string]$path) {
     Assert ($result.source_revision -match '^[0-9a-f]{40}$' -and $result.source_dirty -is [bool]) 'Missing source provenance.'
     Assert ($result.physical_gameplay -eq 'unvalidated' -and $result.support_state -eq 'experimental') 'Package falsely advertises validation.'
     Assert ($result.manifest_self_hash -eq 'excluded' -and $result.game_payload -eq 'payload') 'Unexpected manifest/hash layout.'
-    foreach($section in @('files','source_files')) {
+    if ($result.ContainsKey('hash_algorithm')) {
+        Assert ($result.hash_algorithm -ceq 'sha256' -and
+            $result.support_controller_deployment -ceq 'controlled_fixture' -and
+            $result.support_mono_d3d11_openvr -ceq 'named_build_simulated' -and
+            $result.support_desktop_spectator -ceq 'offline_contract_only' -and
+            $result.support_retail_il2cpp -ceq 'experimental_not_packaged' -and
+            $result.support_physical_headset -ceq 'unverified') 'Unexpected capability support summary.'
+        $openxr = if ($result.ContainsKey('openxr_d3d11_host')) { 'experimental_opt_in' } else { 'not_packaged' }
+        Assert ($result.support_standalone_mono_d3d11_openxr -ceq $openxr) 'Unexpected standalone OpenXR support state.'
+        Assert ($result.symbols -cin @('managed_portable_pdb','omitted')) 'Invalid symbol metadata.'
+        Assert ($result.reference_files.path -ccontains 'UnityEngine.CoreModule.dll') 'Missing Unity core reference digest.'
+    }
+    foreach($section in @('files','source_files','reference_files')) {
         $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $previous = ''
         foreach($item in $result[$section]) {
             Assert ($item.path -is [string] -and $item.sha256 -match '^[0-9a-f]{64}$') 'Invalid manifest file entry.'
             Assert ($item.path -notmatch '(^|/)\.\.(/|$)' -and $item.path -notmatch '[:\\]' -and -not [IO.Path]::IsPathRooted($item.path)) 'Unsafe manifest path.'
             Assert ($seen.Add($item.path)) 'Duplicate manifest file.'
+            if ($result.ContainsKey('hash_algorithm')) {
+                Assert ([StringComparer]::Ordinal.Compare($previous, $item.path) -lt 0) 'Noncanonical manifest path order.'
+                $previous = $item.path
+            }
         }
     }
     return $result
@@ -51,14 +69,46 @@ function VerifyFiles([string]$root,$manifest) {
         Assert ($relative -eq 'distribution.yaml' -or $seen.Contains($relative)) ('Unmanifested package file: '+$relative)
     }
 }
+function VerifySymbol([string]$binary, [string]$symbol) {
+    $binaryStream = [IO.File]::OpenRead($binary)
+    try {
+        $pe = [Reflection.PortableExecutable.PEReader]::new($binaryStream)
+        $pdbStream = [IO.File]::OpenRead($symbol)
+        try {
+            $pdb = [Reflection.Metadata.MetadataReaderProvider]::FromPortablePdbStream($pdbStream)
+            try {
+                $entries = @($pe.ReadDebugDirectory() | Where-Object { $_.IsPortableCodeView })
+                Assert ($entries.Count -eq 1) 'Expected a portable PDB reference in the managed binary.'
+                $codeView = $pe.ReadCodeViewDebugDirectoryData($entries[0])
+                $id = [byte[]]@($pdb.GetMetadataReader([Reflection.Metadata.MetadataReaderOptions]::Default, $null).DebugMetadataHeader.Id)
+                Assert ($id.Length -eq 20 -and $codeView.Guid -eq [guid]::new([byte[]]($id[0..15])) -and
+                    $entries[0].Stamp -eq [BitConverter]::ToUInt32($id, 16) -and
+                    [IO.Path]::GetFileName($codeView.Path) -ceq [IO.Path]::GetFileName($symbol)) 'Portable PDB does not match the shipped binary.'
+            } finally { $pdb.Dispose() }
+        } finally { $pdbStream.Dispose(); $pe.Dispose() }
+    } finally { $binaryStream.Dispose() }
+}
 try {
     [IO.Compression.ZipFile]::ExtractToDirectory([IO.Path]::GetFullPath($Archive),$extracted)
     $manifest=Manifest (Join-Path $extracted 'distribution.yaml')
     VerifyFiles $extracted $manifest
+    $symbols = @{
+        'symbols/UGEVR.Controller.pdb' = 'controller/UGEVR.Controller.dll'
+        'symbols/UGEVR.Frontend.pdb' = 'controller/UGEVR.Frontend.dll'
+        'symbols/UnityVRInjector.pdb' = 'payload/BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll'
+    }
+    $symbolFiles = @($manifest.files | Where-Object { $_.path -match '^symbols/|\.pdb$' })
+    if ($manifest.symbols -ceq 'managed_portable_pdb') {
+        Assert ($symbolFiles.Count -eq $symbols.Count) 'Missing or unexpected PDB files.'
+        foreach ($item in $symbolFiles) {
+            Assert ($symbols.Keys -ccontains $item.path) 'Unexpected PDB location.'
+            VerifySymbol (Join-Path $extracted $symbols[$item.path]) (Join-Path $extracted $item.path)
+        }
+    } else { Assert ($symbolFiles.Count -eq 0) 'Undeclared PDB files.' }
     $files=@(Get-ChildItem -LiteralPath $extracted -Recurse -File -Force)
     foreach($file in $files) {
         $relative=[IO.Path]::GetRelativePath($extracted,$file.FullName).Replace('\','/')
-        Assert ($relative -notmatch '(^|/)(Managed|evidence|research|\.local-tools|frame-testbench|bin|obj)(/|$)' -and $relative -notmatch '\.(pdb|assets|unity|log|bmp|png|jpg|mp4)$' -and $file.Name -notmatch '^UnityEngine.*\.dll$') ('Forbidden package content: '+$relative)
+        Assert ($relative -notmatch '(^|/)(Managed|evidence|research|\.local-tools|frame-testbench|bin|obj)(/|$)' -and $relative -notmatch '\.(assets|unity|log|bmp|png|jpg|mp4)$' -and $file.Name -notmatch '^UnityEngine.*\.dll$') ('Forbidden package content: '+$relative)
         # Read both encodings to detect private build/reference paths in binaries.
         $bytes=[IO.File]::ReadAllBytes($file.FullName)
         $ascii=[Text.Encoding]::UTF8.GetString($bytes); $unicode=[Text.Encoding]::Unicode.GetString($bytes)

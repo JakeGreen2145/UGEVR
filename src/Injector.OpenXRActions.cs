@@ -18,14 +18,21 @@ namespace Ugevr
         partial void PrepareMotion(OpenXRStereo pair)
         {
             if (MotionOwner == null) return;
-            eyes.MotionAnchor = MotionOwner.PrepareOpenXrMotion(selection.Current, pumpToken, pair, origin, scale, retainTilt);
+            OpenXRD3D11Host.Status status;
+            bool focused = scheduler.Read(out status) && status.SessionState == 5;
+            MotionOwner.PrepareOpenXrUi(pair, origin, focused, ref scale, ref retainTilt);
+            eyes.UiOwner = MotionOwner;
+            eyes.UiSelection = pumpToken;
+            if (MotionOwner.OpenXrMotionEnabled)
+                eyes.MotionAnchor = MotionOwner.PrepareOpenXrMotion(selection.Current, pumpToken, pair, origin, scale, retainTilt, focused);
         }
 
-        partial void FinishMotion()
+        partial void FinishMotion(OpenXRStereo pair)
         {
             if (MotionOwner == null) return;
             MotionOwner.ProtectWorld(left);
             MotionOwner.ProtectWorld(right);
+            MotionOwner.DrawOpenXrPanel(pair, left, right);
         }
         internal void EnablePairedActions(bool local, OpenXRActionSelection selection)
         {
@@ -33,7 +40,7 @@ namespace Ugevr
         }
         partial void CheckActionCleanup(OpenXRD3D11Host.Status final)
         {
-            if (ActionRoute != null && final.FailedCall != IntPtr.Zero &&
+            if (final.FailedCall != IntPtr.Zero &&
                 System.Runtime.InteropServices.Marshal.PtrToStringAnsi(final.FailedCall) == "action cleanup")
                 throw new InvalidOperationException("OpenXR action cleanup unconfirmed. Restart the player. " + final);
         }
@@ -87,9 +94,9 @@ public partial class Injector
     }
     partial void StartPairedActions()
     {
+        if (!stopXR) StartOpenXrUi();
         if (!stopXR && motion.Enabled)
         {
-            openXR.MotionOwner = this;
             openXR.OnCameraRelease(SuspendMotion);
             if (motion.Controls)
             {
@@ -168,6 +175,7 @@ public partial class Injector
     }
     partial void ClosePairedActions(bool replacing)
     {
+        CloseOpenXrUi(replacing);
         if (openXR != null) openXR.MotionOwner = null;
         if (replacing && liveXr != null) ShutdownNativeInputHost("openxr_replace");
         if (liveXr != null)

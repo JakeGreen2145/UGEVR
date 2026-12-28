@@ -18,6 +18,9 @@ namespace Ugevr
         protected Matrix4x4 view, projection;
         protected float near, far;
         protected object asset;
+        // OpenXR can render a different camera (HDRP history) from the
+        // predicted view. Check the actual rendering camera at both callbacks.
+        internal Camera ExpectedOpenXrView { get; set; }
         EyeView evidence;
         int phase;
         bool changed;
@@ -106,6 +109,11 @@ namespace Ugevr
 
         bool Matches()
         {
+            var expected = ExpectedOpenXrView;
+            if (!ReferenceEquals(expected, null) && (!expected || expected.targetTexture != target ||
+                expected.nearClipPlane != near || expected.farClipPlane != far ||
+                !UnityValue.ExactFiniteMatrixEqual(expected.projectionMatrix, projection) ||
+                !UnityValue.ExactFiniteMatrixEqual(expected.worldToCameraMatrix, view))) return false;
             return rendering != null && target != null && rendering.targetTexture == target &&
                 rendering.nearClipPlane == near && rendering.farClipPlane == far &&
                 ReferenceEquals(getCurrentPipeline(), asset) &&

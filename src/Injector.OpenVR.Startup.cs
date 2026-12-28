@@ -29,6 +29,7 @@ public partial class Injector
         BindOpenVrPresentation(requestPacing);
         BindCameraPasses();
         BindEyeOverrides(hasPreset, EyeHdrOverride.Requested(args));
+        BindPortalMode();
         Publish(true);
         if (!callbacks.Running) return;
         InitializeOpenVr();
@@ -60,6 +61,8 @@ public partial class Injector
         targets=new EyeTargetRecovery<EyeTargetSet>(size,AllocateTargets(size));
         nextSizeCheck=Time.realtimeSinceStartup+1;
         session.EyeTarget=size;
+        session.StartupRenderScale=renderScale;
+        session.ReadLiveComponents=ReportLiveComponents;
         runtimeReady=true;
         // Install input once with the live system. Resume uses the same path.
         StartOpenVrServices();
@@ -82,7 +85,7 @@ public partial class Injector
         origin.Offset=session.AppliedCamera;
         string launchScale=session.StartupValue(EyeTargetSize.EnvironmentKey);
         renderScale=EyeTargetSize.ValidateScale(launchScale ?? Config.Bind("Rendering","RenderScale","auto",
-            "Per-axis multiplier of the runtime recommendation (0.25 to 2). 1 uses native recommendation. auto retains the 1400-pixel cap. Restart required.").Value);
+            "Per-axis multiplier of the runtime recommendation (0.25 to 2). 1 uses native recommendation. auto retains the 1400-pixel cap. Use profile preview and apply to resize live.").Value);
         if (IntPtr.Size!=8 || SystemInfo.graphicsDeviceType.ToString()!="Direct3D11")
             throw new InvalidOperationException("This adapter requires Windows x64 D3D11. No native texture pointers were passed to the bridge. Select -force-d3d11 or use a supported adapter.");
         ExistingXr.RequireInactive();
@@ -585,6 +588,7 @@ public partial class Injector
                 " Built-in OpenVR scene eyes only. Distant geometry and effects may disappear.");
         }
         BindOverlayPresentation();
+        BindProfileOverlay();
         if(disableEyeHdr)
         {
             eyeHdr=new EyeHdrOverride(hasPreset, stacked, scriptable, jitter);

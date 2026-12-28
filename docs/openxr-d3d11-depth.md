@@ -37,7 +37,7 @@ and emit no player arguments.
 ## Require a metric match
 
 For a camera with known clip distances, add a startup check to the
-standalone Built-in D3D11 Mono route. For example, these arguments require
+standalone D3D11 Mono route. For example, these arguments require
 a 5 cm near plane, a 10 m far plane and reversed Z.
 
 ```text
@@ -112,6 +112,18 @@ requires drain. Restart without `-ugevrDepthScale` to restore identity and
 keep the check. Remove both check and multiplier to restore ordinary depth
 negotiation.
 
+## Verifying an SRP resolve
+
+For the supported URP and HDRP passes the injector clears the eye depth
+before each camera draw and checks the rendering camera against the predicted
+target, projection and clip planes. After the draw the native render thread
+reads back both actual depth textures. Each must contain varying device Z,
+including an interior sample. Clear-only buffers, uniform scenes, endpoint-only
+masks and invalid float samples fail closed with a depth write diagnostic.
+This conservative test can reject a legitimate empty view. It adds a synchronous
+GPU readback per eye and cannot establish correspondence for arbitrary custom
+postprocessing. Run `scripts/Test-OpenXRSrpDepth.ps1` for the scripted WARP test.
+
 ## Ownership and units
 
 Both color targets request their own single-sample 24-bit depth attachments.
@@ -126,7 +138,7 @@ The scheduler captures the attachment identities before either draw and
 checks both after each draw and at queue time. The handoff retains all four
 textures on a single ticket tagged with generation, frame and display time.
 The camera frusta and unadjusted depth calibration use the same clip planes.
-Divide game-space distances by units per meter. The standalone route uses
+Divide game-space distances by units per meter. The standalone route defaults to
 one unit per meter. The offline chart exercises two.
 
 Each swapchain has two array slices and an independent acquisition index.

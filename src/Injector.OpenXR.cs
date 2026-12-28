@@ -82,7 +82,7 @@ public partial class Injector
         };
         openXR.HiddenArea = BindHiddenArea(true);
         StartOpenXRServices();
-        Logger.LogInfo("OpenXR D3D11 selected. Pipeline=" + (pipeline == null ? "Built-in" : "SRP") + ", one unit per metre.");
+        Logger.LogInfo("OpenXR D3D11 selected. Pipeline=" + (pipeline == null ? "Built-in" : "SRP") + ".");
         PublishFrameStatus(false, null, false);
     }
 

@@ -73,6 +73,13 @@ Use `live lua-load` for an empty slot and `live lua-reload` for a running slot.
 Pass `--session-dir`, `--expected-run-id` from session status and the lowercase
 `--approved-sha256` for the reviewed bytes. `live lua-status` reports the latest
 sample status or a bounded script error. `live lua-disable` releases the slot.
+The session adapter stops the previous ticket before binding a replacement.
+If loading fails, it restores the prior VM and reports the load error together
+with any restoration failure. A render-only eye resize invalidates the old
+sample and advances the registered session script to the new generation.
+Other generation changes still fail closed. Use matching managed and native
+adapters for this behavior.
+
 Profile import leaves executable component activation subject to explicit review.
 
 A cooperative authoring host can register its approved root and pointer providers

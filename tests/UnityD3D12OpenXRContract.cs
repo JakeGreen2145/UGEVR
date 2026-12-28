@@ -11,6 +11,7 @@ static partial class Contract
 {
     [DllImport(Fixture)] static extern IntPtr PrepareXR();
     [DllImport(Fixture)] static extern void FailReleaseXR();
+    [DllImport(Fixture)] static extern void LoseReleaseXR();
     [DllImport(Fixture)] static extern void DrawXR(int delayed);
     [DllImport(Fixture)] static extern void TraceXR(string calls, IntPtr joined);
     [DllImport(Fixture)] static extern void PixelsXR(int index);
@@ -26,7 +27,7 @@ static partial class Contract
     static Lease BeginXR()
     {
         var lease = new Lease();
-        Check(Scheduler.StartXR(Scheduler.Read().Generation, PrepareXR(), lease));
+        Check(Scheduler.StartXR(Scheduler.Read().Generation, PrepareXR(), lease, eyeTracked: true));
         Check(!Scheduler.Poll() && !Scheduler.AdvanceXR(Step.Stop));
         Deliver();
         TraceXR("QSHKVGCI", IntPtr.Zero);
@@ -58,6 +59,9 @@ static partial class Contract
         Check(Scheduler.TryDrain(false) && lease.Released);
     }
 
+    [DllImport(Fixture)] static extern void WarpXR([Out] IntPtr[] resources);
+    [DllImport(Fixture)] static extern void ReplaceXR(int resize);
+    [DllImport(Fixture)] static extern void ResumeXR();
     [DllImport(Fixture)] static extern void FailDestroyXR();
     [DllImport(Fixture)] static extern void DenyQueueXR(int deny);
 
@@ -72,9 +76,12 @@ static partial class Contract
         if (failDestroy)
         {
             FailDestroyXR();
-            Check(Scheduler.AdvanceXR(Step.Stop));
+            var lost = XR(Phase.Ready).Frame;
+            lost.Number = 1;
+            ReplaceXR(0);
+            Check(Scheduler.AdvanceXR(Step.Predict, lost));
             Deliver();
-            TraceXR("khs", Scheduler.LastToken);
+            TraceXR("Vkhs", Scheduler.LastToken);
             Check(XR(Phase.Closing).DestroyInstance == -13 && !Scheduler.TryDrain(false) && !lease.Released);
             Check(Scheduler.AdvanceXR(Step.Stop));
             Deliver();
@@ -83,10 +90,95 @@ static partial class Contract
             Console.WriteLine("Failed XR destruction retained dispatch through repeated stop and join.");
             return;
         }
+        for (int resize = 0; resize <= 1; ++resize)
+        {
+            var previous = XR(Phase.Ready).Frame;
+            previous.Number = 1;
+            ReplaceXR(resize);
+            Check(Scheduler.AdvanceXR(Step.Predict, previous));
+            Deliver();
+            TraceXR(resize == 0 ? "VkhsQSHK" : "khsQSHK", IntPtr.Zero);
+            ResumeXR();
+            var next = XR(Phase.Waiting).Frame;
+            Check(!lease.Released && next.Generation == 0 && !Scheduler.AdvanceXR(Step.Predict, previous));
+            next.Number = 1;
+            Check(Scheduler.AdvanceXR(Step.Predict, next));
+            Deliver();
+            var prediction = XR(Phase.Predicted).Frame;
+            Check(prediction.Generation > previous.Generation);
+            Check(Scheduler.AdvanceXR(Step.Skip, prediction));
+            Deliver();
+            TraceXR("VGCIWBLE", IntPtr.Zero);
+            ReplaceXR(0);
+            prediction.Number++;
+            Check(Scheduler.AdvanceXR(Step.Predict, prediction));
+            Deliver();
+            RetireXR(lease, "Vkhs");
+            lease = BeginXR();
+        }
+        // A loss after Execute must retain the original queue and lease.
+        var delayedLoss = Predict(1);
+        DrawXR(1);
+        Block(1);
+        LoseReleaseXR();
+        Check(Scheduler.AdvanceXR(Step.Finish, delayedLoss, left, right));
+        Deliver();
+        TraceXR("WBLATRE", IntPtr.Zero);
+        Check(XR(Phase.Copying).DestroySession == int.MinValue && !lease.Released);
+        Check(Scheduler.AdvanceXR(Step.Fence));
+        Deliver();
+        Check(XR(Phase.Copying).Transfer == Scheduler.Result.Pending);
+        TraceXR("", IntPtr.Zero);
+        Unblock(1);
+        PixelsXR(0);
+        Check(Scheduler.AdvanceXR(Step.Fence));
+        Deliver();
+        TraceXR("khsQSHK", IntPtr.Zero);
+        ResumeXR();
+        Check(XR(Phase.Waiting).Frame.Generation == 0 && !lease.Released);
+        Check(Scheduler.AdvanceXR(Step.Stop));
+        Deliver();
+        RetireXR(lease, "khs");
+
+        var snapshots = new IntPtr[4];
+        WarpXR(snapshots);
+        lease = BeginXR();
+        var predicted = Predict(1);
+        var warp = new Scheduler.XRSpaceWarpFrame {
+            Frame = predicted, NearMeters = .1f, FarMeters = 100, Reversed = 1, LeftDraws = 2, RightDraws = 2,
+            DepthLeft = snapshots[0], DepthRight = snapshots[1], MotionLeft = snapshots[2], Qw = 1, Encoding = 4
+        };
+        Check(!Scheduler.AdvanceXR(Step.Finish, predicted, left, right, warp));
+        warp.VerifiedHistory = 1;
+        Check(!Scheduler.AdvanceXR(Step.Finish, predicted, left, right, warp));
+        warp.MotionRight = snapshots[3];
+        warp.Encoding = 1; // raw UV motion
+        Check(!Scheduler.AdvanceXR(Step.Finish, predicted, left, right, warp));
+        warp.Encoding = 4;
+        warp.Frame.DisplayTime++;
+        Check(!Scheduler.AdvanceXR(Step.Finish, predicted, left, right, warp));
+        warp.Frame = predicted;
+        DrawXR(0);
+        Check(Scheduler.AdvanceXR(Step.Finish, predicted, left, right, warp));
+        Deliver();
+        Check(XR(Phase.Copying).Outcome == Scheduler.XROutcome.Submitted);
+        TraceXR("WBLATRP", IntPtr.Zero);
+        PixelsXR(1);
+        Check(Scheduler.AdvanceXR(Step.Fence));
+        Deliver();
+        Check(XR(Phase.Ready).Transfer == Scheduler.Result.Complete);
+        Check(Scheduler.AdvanceXR(Step.Stop));
+        Deliver();
+        RetireXR(lease, "khs");
+        WarpXR(null);
+        Console.WriteLine("OpenXR bounded loss/resize replacement and matched SpaceWarp handoff passed.");
+
+        lease = BeginXR();
         var frame = Predict(1);
         var stale = frame;
         stale.DisplayTime++;
         Check(!Scheduler.AdvanceXR(Step.Finish, stale, left, right));
+        Check(!Scheduler.AdvanceXR(Step.Finish, frame, left, right, new Scheduler.XRSpaceWarpFrame { Frame = frame }));
         Check(!Scheduler.AdvanceXR(Step.Skip, stale));
         Check(!Scheduler.AdvanceXR(Step.Finish, frame, left, left));
         DrawXR(0);
@@ -103,7 +195,7 @@ static partial class Contract
 
         frame = Predict(2);
         DrawXR(1);
-        Block(1);
+        Block(2);
         Check(Scheduler.AdvanceXR(Step.Finish, frame, left, right));
         Deliver();
         TraceXR("WBLATRP", IntPtr.Zero);
@@ -114,7 +206,7 @@ static partial class Contract
         Deliver();
         Check(XR(Phase.Closing).DestroyColor == int.MinValue && !Scheduler.TryDrain(false) && !lease.Released);
         TraceXR("", IntPtr.Zero);
-        Unblock(1);
+        Unblock(2);
         PixelsXR(0);
         Check(Scheduler.AdvanceXR(Step.Stop));
         Deliver();

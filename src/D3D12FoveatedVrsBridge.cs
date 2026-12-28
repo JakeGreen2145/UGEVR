@@ -226,7 +226,7 @@ namespace Ugevr
                 }
 
                 input.StructSize = PrepareEyeSize;
-                input.AbiVersion = AbiVersion;
+                if (input.AbiVersion != 2) input.AbiVersion = AbiVersion;
                 try
                 {
                     lastStatus = useDirectPInvoke

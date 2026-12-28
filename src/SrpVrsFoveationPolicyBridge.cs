@@ -43,6 +43,7 @@ namespace Ugevr
         public readonly long ApplyFailures;
         public readonly long SinkUnavailableCount;
         public readonly long RejectedDecisions;
+        public readonly bool EyeTrackingActive;
 
         public SrpVrsPolicyBridgeDiagnostics(
             bool enabled,
@@ -53,7 +54,8 @@ namespace Ugevr
             long skippedUnchanged,
             long applyFailures,
             long sinkUnavailableCount,
-            long rejectedDecisions)
+            long rejectedDecisions,
+            bool eyeTrackingActive = false)
         {
             Enabled = enabled;
             ApplyMode = applyMode;
@@ -64,6 +66,7 @@ namespace Ugevr
             ApplyFailures = applyFailures;
             SinkUnavailableCount = sinkUnavailableCount;
             RejectedDecisions = rejectedDecisions;
+            EyeTrackingActive = eyeTrackingActive;
         }
 
         public string FormatDiagnostic()
@@ -71,6 +74,7 @@ namespace Ugevr
             var sb = new StringBuilder(256);
             sb.Append("SRP_VRS_POLICY_BRIDGE enabled=").Append(Enabled ? "true" : "false");
             sb.Append(" applyMode=").Append(ApplyMode);
+            sb.Append(" eyeTrackingActive=").Append(EyeTrackingActive ? "true" : "false");
             sb.Append(" hasApplied=").Append(HasAppliedTier ? "true" : "false");
             sb.Append(" tier=").Append(AppliedTier);
             sb.Append(" applied=").Append(AppliedTransitions.ToString(CultureInfo.InvariantCulture));
@@ -142,6 +146,16 @@ namespace Ugevr
         public SrpVrsPolicyBridgeConfig Config => config;
         public bool Enabled => config.Enabled;
         public bool HasAppliedTier => hasAppliedTier;
+        // Sampling follows each stereo prediction, independently of tier changes.
+        public bool EyeTrackingActive
+        {
+            get
+            {
+                var nv = sink as D3D11NvapiVrsRuntimeHost;
+                if (nv != null) return nv.EyeTrackingActive;
+                return directUnitySink != null && directUnitySink.IsAvailable && directUnitySink.VrsHost.EyeTrackingActive;
+            }
+        }
         public SrpFoveationTier AppliedTier => hasAppliedTier ? appliedTier : SrpFoveationTier.Disabled;
 
         public static SrpVrsFoveationPolicyBridge CreateForUnity(
@@ -249,7 +263,8 @@ namespace Ugevr
                 skippedUnchanged,
                 applyFailures,
                 sinkUnavailableCount,
-                rejectedDecisions);
+                rejectedDecisions,
+                EyeTrackingActive);
         }
 
         static bool IsValidDecision(ref SrpStereoFoveationDecision decision)

@@ -16,7 +16,7 @@ struct InstanceStatus {
     DWORD loaderError = ERROR_SUCCESS;
     uint32_t width = 0, height = 0;
     bool ready = false, stopped = false;
-    bool depthEnabled = false, spaceWarpEnabled = false;
+    bool depthEnabled = false, spaceWarpEnabled = false, eyeGazeSupported = false;
 };
 
 namespace detail {
@@ -61,12 +61,14 @@ struct InstanceCore {
     XrInstance instance{};
     XrSystemId system{};
     PFN_xrDestroyInstance destroy{};
+    PFN_xrEnumerateViewConfigurationViews views{};
     typename Graphics::Dispatch api{};
     bool requestDepth = false;
     bool depthEnabled = false;
     bool requestSpaceWarp = false;
     bool spaceWarpEnabled = false;
     bool requestVisibilityMask = false;
+    bool requestEyeGaze = false;
     PFN_xrGetVisibilityMaskKHR getVisibilityMask{};
 
     InstanceCore() = default;
@@ -136,7 +138,8 @@ struct InstanceCore {
         PFN_xrCreateInstance create{};
         if (!bind(extensions, "xrEnumerateInstanceExtensionProperties") ||
             !bind(create, "xrCreateInstance")) return false;
-        const char* enabledNames[4]{};
+        const char* enabledNames[5]{};
+        bool gaze = false;
         bool visibilityMask = false;
         bool graphicsFound = false;
         depthEnabled = false;
@@ -153,10 +156,12 @@ struct InstanceCore {
                     spaceWarpEnabled = true;
                 if (requestVisibilityMask && std::strncmp(p.extensionName, XR_KHR_VISIBILITY_MASK_EXTENSION_NAME, XR_MAX_EXTENSION_NAME_SIZE) == 0)
                     visibilityMask = true;
-                return graphicsFound && (!requestDepth || depthEnabled) && (!requestSpaceWarp || spaceWarpEnabled) &&
+                if (requestEyeGaze && std::strncmp(p.extensionName, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME, XR_MAX_EXTENSION_NAME_SIZE) == 0)
+                    gaze = true;
+                return (!requestEyeGaze || gaze) && graphicsFound && (!requestDepth || depthEnabled) && (!requestSpaceWarp || spaceWarpEnabled) &&
                     (!requestVisibilityMask || visibilityMask);
             }, XR_ERROR_EXTENSION_NOT_PRESENT);
-        // Depth, SpaceWarp and visibility masks are optional.
+        // Depth, SpaceWarp, visibility masks and eye gaze are optional.
         if (result == XR_ERROR_EXTENSION_NOT_PRESENT && graphicsFound) result = XR_SUCCESS;
         if (result != XR_SUCCESS) return Fail("xrEnumerateInstanceExtensionProperties", result);
 
@@ -165,6 +170,7 @@ struct InstanceCore {
         if (depthEnabled) enabledNames[enabledCount++] = XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME;
         if (spaceWarpEnabled) enabledNames[enabledCount++] = XR_FB_SPACE_WARP_EXTENSION_NAME;
         if (visibilityMask) enabledNames[enabledCount++] = XR_KHR_VISIBILITY_MASK_EXTENSION_NAME;
+        if (gaze) enabledNames[enabledCount++] = XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME;
         status.depthEnabled = depthEnabled;
         status.spaceWarpEnabled = spaceWarpEnabled;
 
@@ -174,6 +180,12 @@ struct InstanceCore {
         info.enabledExtensionNames = enabledNames;
         XrInstance handle{};
         result = create(&info, &handle);
+        if (gaze && XR_FAILED(result)) {
+            gaze = false;
+            --info.enabledExtensionCount;
+            handle = XR_NULL_HANDLE;
+            result = create(&info, &handle);
+        }
         if (visibilityMask && result == XR_ERROR_EXTENSION_NOT_PRESENT) {
             visibilityMask = false;
             --info.enabledExtensionCount;
@@ -192,7 +204,6 @@ struct InstanceCore {
         }
         PFN_xrGetSystem findSystem{};
         PFN_xrEnumerateViewConfigurations configurations{};
-        PFN_xrEnumerateViewConfigurationViews views{};
         PFN_xrEnumerateEnvironmentBlendModes blends{};
         if (!bind(destroy, "xrDestroyInstance") || !bind(findSystem, "xrGetSystem") ||
             !bind(configurations, "xrEnumerateViewConfigurations") ||
@@ -202,6 +213,15 @@ struct InstanceCore {
         result = findSystem(instance, &request, &system);
         if (result != XR_SUCCESS || !system)
             return Fail("xrGetSystem", result == XR_SUCCESS ? XR_ERROR_SYSTEM_INVALID : result);
+
+        if (gaze) {
+            PFN_xrVoidFunction raw{};
+            XrSystemEyeGazeInteractionPropertiesEXT eyes{XR_TYPE_SYSTEM_EYE_GAZE_INTERACTION_PROPERTIES_EXT};
+            XrSystemProperties properties{XR_TYPE_SYSTEM_PROPERTIES, &eyes};
+            status.eyeGazeSupported = get(instance, "xrGetSystemProperties", &raw) == XR_SUCCESS && raw &&
+                Function<PFN_xrGetSystemProperties>(raw)(instance, system, &properties) == XR_SUCCESS &&
+                eyes.supportsEyeGazeInteraction == XR_TRUE;
+        }
 
         constexpr auto stereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         result = Require(XrViewConfigurationType{},

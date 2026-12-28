@@ -50,8 +50,13 @@ public partial class Injector
         string detail="The session extension is unavailable.";
         try
         {
-            if (!superseded && active && runtimeReady && !draining && !tracking.Paused && !quitting)
+            if (superseded || !CanRegisterSessionExtension() || !session.IsPendingRevision(command.Revision))
+                detail="Session extension command superseded or outside the frame owner.";
+            else if (active && runtimeReady && !draining && !tracking.Paused && !quitting)
             {
+                if (command.Extension.StartsWith("editor-", StringComparison.Ordinal))
+                    success=ApplyInWorldEditorCommand(command.Extension, out detail);
+                else
                 switch (command.Extension)
                 {
                     case "inspect":
@@ -70,14 +75,17 @@ public partial class Injector
                         success=status==AuthoringStatus.Unique || status==AuthoringStatus.Complete;
                         detail=status.ToString();
                         break;
-                    default:
+                    case "lua-load":
+                    case "lua-reload":
+                    case "lua-status":
+                    case "lua-disable":
                         if (sessionLua!=null)
                             success=sessionLua(PoseHost, command.Extension, command.ExtensionApproval, out detail);
                         break;
                 }
             }
         }
-        catch (Exception error) { detail=error.Message; }
+        catch (Exception error) { detail=error.GetType().Name+": "+error.Message; }
         session.AcknowledgeExtension(command, success, detail);
         Publish(true);
     }
@@ -96,8 +104,17 @@ public partial class Injector
         return result.ToString();
     }
 
+    void NotifyEyeResize(ulong previousGeneration)
+    {
+        var listener=sessionLua==null ? null : sessionLua.Target as IEyeResizeListener;
+        if (listener==null || PoseHost==null || !CanRegisterSessionExtension()) return;
+        try { listener.OnEyeResize(PoseHost,previousGeneration,generation); }
+        catch (Exception error) { Logger.LogWarning("Session Lua eye resize failed: "+error); }
+    }
+
     void SuspendAuthoringSessionCommands()
     {
+        StopInWorldEditor();
         try { if (sessionAttachment!=null) sessionAttachment.Detach(); }
         catch (Exception error) { Logger.LogWarning("Session attachment detach failed: "+error.GetType().Name); }
         try

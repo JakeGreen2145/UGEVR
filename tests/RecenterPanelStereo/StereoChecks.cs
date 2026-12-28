@@ -197,6 +197,22 @@ public partial class Injector
             Check(Material.last.mainTexture == null, "failed draw retained temporary source");
             GL.vertices.Clear();
         }
+        var rightSource = new RenderTexture();
+        var material = StereoQuad.CreateMaterial();
+        material.mainTexture = prior;
+        try
+        {
+            StereoQuad.Draw(material, eyes, optics, head, opening, .9, .5, null, rightSource);
+            Check(GL.vertices.Count == 8 && GL.vertices[0].target == eyes[0] && GL.vertices[0].source == prior &&
+                GL.vertices[4].target == eyes[1] && GL.vertices[4].source == rightSource,
+                "portal presents each source to its matching eye");
+        }
+        finally
+        {
+            GL.vertices.Clear();
+            UnityEngine.Object.Destroy(material);
+        }
+        CheckRestored();
         void Open()
         {
             head=opening;

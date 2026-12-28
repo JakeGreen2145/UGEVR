@@ -149,10 +149,15 @@ internal sealed record Il2CppNativeRuntimeReadiness(
             nextStep = "Deploy x64 " + PlayerInspection.Il2CppStereoRuntimeDllName +
                 " for isolated live validation; production IL2CPP launch remains gated on live retail confirmation.";
         }
-        else
+        else if (!Il2CppPreflight.LiveRetailConfirmationPassed)
         {
             state = "unverified_live_retail";
             nextStep = "Offline direct-icall exports, metadata, and x64 native stereo runtime observed without shipped XR plugin conflicts. Production IL2CPP launch remains gated pending live retail confirmation of startup, stereo output, and clean shutdown.";
+        }
+        else
+        {
+            state = "ready";
+            nextStep = "Offline direct-icall exports, metadata, x64 native stereo runtime, and live retail confirmation gate satisfied.";
         }
 
         return new(
@@ -163,7 +168,7 @@ internal sealed record Il2CppNativeRuntimeReadiness(
             shippedXr.ToArray(),
             nativeRuntimeDlls.ToArray(),
             stereoDllObserved,
-            LiveRetailConfirmationRequired: true,
+            LiveRetailConfirmationRequired: !Il2CppPreflight.LiveRetailConfirmationPassed,
             nextStep);
     }
 }
@@ -175,10 +180,16 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
 {
     // Selected binary hashes from the controlled probe's pinned archive. Even a full
     // match here says nothing about config, generated interop or callable methods.
+    // Production IL2CPP launch stays fail-closed until live retail confirmation passes
+    // with zero exit crashes and zero lingering SteamVR processes.
+    internal static readonly bool LiveRetailConfirmationPassed = false;
     public string DiagnosticPlayer => "Unity 2019.4.31f1 Windows x64 HostedCamera.exe";
     public string DiagnosticLoader => "BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7";
-    public bool LaunchSupported => false;
+    public bool LaunchSupported => LiveRetailConfirmationPassed;
     internal bool Candidate => ExportPairObserved && MetadataHeaderVersion.HasValue;
+    internal bool DirectIcallExportsReady => NativeRuntimeReadiness.DirectIcallExportObserved && NativeRuntimeReadiness.MissingNativeExports.Length == 0;
+    internal bool HasShippedXrConflict => NativeRuntimeReadiness.ShippedXrPlugins.Length > 0;
+    internal static IReadOnlyDictionary<string, string> PinnedLoaderFiles => ProbeFiles;
     internal const string Host = "BepInEx/core/BepInEx.Unity.IL2CPP.dll";
     internal const string LegacyHost = "BepInEx/core/BepInEx.IL2CPP.dll";
     internal static readonly string[] UnhollowerPaths =
@@ -442,6 +453,8 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
                 ("il2cpp_exports_unavailable", "Verify the matching native GameAssembly.dll and its il2cpp_domain_get and il2cpp_runtime_invoke exports. Metadata alone cannot establish launch support."),
             (_, _, { Candidate: true, UnhollowerFiles.Length: > 0 }) => ("il2cpp_host_unavailable",
                 "IL2CPP launch is unsupported. Unhollower files belong to a different loader family from the diagnostic-only hosted chart. Leave the existing installation intact and select a validated x64 Mono build."),
+            (_, _, { Candidate: true, LaunchSupported: true, PartialInterop: false, DirectIcallExportsReady: true, HasShippedXrConflict: false }) when complete && !loaderConflict && !versionConflict =>
+                (AdapterLaunch.Il2CppCandidate, "Validate pinned IL2CPP loader, x64 native stereo runtime, and clean shutdown on this exact build."),
             (_, _, { Candidate: true }) => ("il2cpp_host_unavailable",
                 $"IL2CPP launch is unsupported. Select a validated x64 Mono build. {il2cpp.DiagnosticLoader} is diagnostic-only for {il2cpp.DiagnosticPlayer}. Do not replace the installed loader."),
             (_, _, not null) => ("il2cpp_unconfirmed", "Verify GameAssembly.dll and global-metadata.dat belong to this player. Select a validated x64 Mono build for launch."),

@@ -50,5 +50,6 @@ namespace Ugevr
         }
 
         internal string Segment(int index) { return path[index]; }
+        internal int PathLength { get { return path.Length; } }
     }
 }

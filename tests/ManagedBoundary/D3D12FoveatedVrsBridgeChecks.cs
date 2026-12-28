@@ -323,6 +323,13 @@ static class D3D12FoveatedVrsBridgeChecks
 
         var configured = D3D12FoveatedVrsRuntimeHost.TryStartConfigured(FoveatedRenderingPreset.Performance,
             validPrereqs, new FakeVrsTransport(), null, null, _ => null);
+        var legacyEye = new D3D12VrsPrepareEyeInput {
+            RenderWidth = 1024, RenderHeight = 1024, UploadCompletionFenceValue = 10,
+            FovAngleLeft = -0.8f, FovAngleRight = 0.7f, FovAngleUp = 0.8f, FovAngleDown = -0.8f
+        };
+        assert(configured.PrepareOpenXrEye(new IntPtr(1), ref legacyEye, 1, 1, 20000000, false) &&
+            legacyEye.AbiVersion == 1 && legacyEye.GazeValid == 0 && !configured.EyeTrackingActive,
+            "A legacy D3D12 host falls back to a fixed v1 packet");
         assert(configured != null && configured.ActivePolicyPreset == 3 && configured.TryShutdown("configured"),
             "D3D12 host starts from config without environment opt-in");
         assert(D3D12FoveatedVrsRuntimeHost.TryStartConfigured(FoveatedRenderingPreset.Performance,

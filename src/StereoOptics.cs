@@ -18,6 +18,15 @@ namespace Ugevr
                 EyeToHead=Pose(transform);
             }
 
+            internal Eye(RigidPose pose, EyeFrustum unit)
+            {
+                EyeToHead = pose;
+                left = (float)unit.Left;
+                right = (float)unit.Right;
+                top = (float)unit.Bottom;
+                bottom = (float)unit.Top;
+            }
+
             internal EyeFrustum Frustum(double near,double far)
             {
                 return EyeProjection.FromOpenVrRaw(left,right,top,bottom,near,far);
@@ -32,6 +41,8 @@ namespace Ugevr
             runtime.GetProjectionRaw(side,ref l,ref r,ref t,ref b);
             return new Eye(l,r,t,b,runtime.GetEyeToHeadTransform(side));
         }
+
+        internal StereoOptics(Eye first, Eye second) { left = first; right = second; }
 
         internal StereoOptics(CVRSystem runtime)
         {

@@ -30,8 +30,9 @@ bool D3D12Instance::IsDepthHandoffEnvEnabled() noexcept {
     return len == 1 && value[0] == L'1';
 }
 
-D3D12Instance::D3D12Instance(uint64_t& lastGeneration, bool requestDepthHandoff)
+D3D12Instance::D3D12Instance(uint64_t& lastGeneration, bool requestDepthHandoff, bool requestEyeGaze)
     : counter(lastGeneration), state(std::make_unique<State>()) {
+    state->requestEyeGaze = requestEyeGaze;
     state->requestDepth = requestDepthHandoff;
     state->requestSpaceWarp = requestDepthHandoff;
 }
@@ -77,6 +78,10 @@ bool D3D12Instance::CreateSession(ID3D12Device* device, ID3D12CommandQueue* queu
                           state->depthEnabled, state->spaceWarpEnabled, flightSlots);
 }
 
+bool D3D12Instance::AttachProjection(std::shared_ptr<D3D12ProjectionProducer> producer) noexcept {
+    return state->session && state->session->AttachProjection(std::move(producer));
+}
+
 bool D3D12Instance::AttachInput(std::unique_ptr<SessionInput> input) noexcept {
     return state->session && state->session->AttachInput(std::move(input));
 }
@@ -89,6 +94,27 @@ bool D3D12Instance::RequestExit(PFN_xrGetInstanceProcAddr get) noexcept {
     PFN_xrVoidFunction request{};
     return state->session && get && get(state->instance, "xrRequestExitSession", &request) == XR_SUCCESS &&
         request && state->session->RequestExit(detail::Function<PFN_xrRequestExitSession>(request));
+}
+
+bool D3D12Instance::CheckExtent(bool& changed) const noexcept {
+    changed = false;
+    XrViewConfigurationView eyes[2]{{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+    uint32_t count{};
+    if (!state->status.ready || !state->views ||
+        state->views(state->instance, state->system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+                     2, &count, eyes) != XR_SUCCESS || count != 2) return false;
+    uint32_t width = D3D12Graphics::limit, height = D3D12Graphics::limit;
+    for (const auto& eye : eyes) {
+        if (!eye.recommendedImageRectWidth || !eye.recommendedImageRectHeight ||
+            eye.recommendedImageRectWidth > eye.maxImageRectWidth ||
+            eye.recommendedImageRectHeight > eye.maxImageRectHeight ||
+            !eye.recommendedSwapchainSampleCount ||
+            eye.recommendedSwapchainSampleCount > eye.maxSwapchainSampleCount) return false;
+        width = (std::min)(width, eye.recommendedImageRectWidth);
+        height = (std::min)(height, eye.recommendedImageRectHeight);
+    }
+    changed = width != state->status.width || height != state->status.height;
+    return true;
 }
 
 bool D3D12Instance::Poll() { return state->status.ready && state->session && state->session->Poll(); }

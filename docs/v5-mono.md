@@ -96,8 +96,10 @@ queue pointer.
 A disabled hidden camera renders the two predicted views. Only one pair can
 be outstanding. A completed Unity frame fence gates consumption, then a
 separate private fence gates retirement. The desktop target and current
-camera are restored. Scene or camera replacement and runtime errors
-stop this binding. A 30-second startup or pair deadline is checked between
+camera are restored. Explicit session loss can use the existing resize
+drain and rebind once per activation. It consumes one of the replacement
+slots below. The lost pair does not count as submitted. Scene or camera
+replacement and other runtime failures stop this binding. A 30-second startup or pair deadline is checked between
 updates. Blocking runtime calls cannot be interrupted by that deadline.
 
 Once both fences clear, the same LateUpdate can predict and stage the next

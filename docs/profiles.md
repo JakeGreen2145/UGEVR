@@ -22,7 +22,7 @@ Use `status` or the desktop session view to inspect the live origin, source, las
 
 ## Review and apply saved changes
 
-In the desktop library, open **Edit profile** for the running game and choose **Review saved plan**. Saving a value closes the editor, so reopen it to review the new plan. For live changes, the confirmation shows each current value and its saved replacement. Unsaved edits are excluded. Cancel leaves the session unchanged. If any change requires a restart, the entire plan waits for the next launch.
+In the desktop library, open **Edit profile** for the running game and choose **Review saved plan**. Saving a value closes the editor, so reopen it to review the new plan. For live changes, the confirmation shows each current value and its saved replacement. Unsaved edits are excluded. Cancel leaves the session unchanged. Use the controller commands below for mixed plans, component settings and eye resizing. The desktop confirmation dialog and headset quick review cover tracking changes only.
 
 After approval, look for the injector acknowledgment and revision. If the command is pending or times out, check session status before trying again. If Quick Settings or another editor changed the profile during review, reopen the editor and review the new values.
 
@@ -39,8 +39,18 @@ Replace the placeholder with the preview's 64-character digest. The controller r
 The `current_*` and `desired_*` fields show the effective and proposed choices. Each setting reports its source, apply requirement and pending state. For render scale, `plugin` delegates the choice to the plugin and `render_scale` shows the reported allocation scale. The three preset definitions are launch values. The current slot can be `custom`. Applying a saved slot replaces any custom offset. Inspect `profile resolve` for typed descriptors without a running session.
 
 - `unchanged` leaves the command revision alone.
-- `live_pending` allows one command for units per meter, tilt and slot. Verify `operation_result` is `acknowledged` and `applied_plan_sha256` matches the reviewed plan. A timeout leaves the result uncertain. Check status before another preview.
-- `restart_required` means a launch setting such as render scale, spectator output, desktop suppression, the pose wait budget or a preset definition changed. Apply returns exit 4 and writes no command. Restart with the saved settings or revert the restart-only edits and preview again.
+- `live_pending` means at least one change can run now. Read `live_tiers` and `restart_fields` before approving. Apply runs every reviewed live tier in order and leaves the listed restart fields saved for launch. Verify `operation_result` is `acknowledged` and `applied_plan_sha256` matches the review. Preview again to see remaining changes.
+- `restart_required` means only startup changes remain. Apply returns exit 4 and writes no command. Examples include spectator output, desktop suppression, the pose wait budget and stored camera positions. Selecting a slot whose saved position has changed waits for the same restart.
+
+Each tier has its own command revision. The controller checks the saved settings again between tiers. On failure it attempts to restore started tiers in reverse order. Read `apply_error`, `rollback_result` and any `rollback_error`. A newer command or a stop can prevent restoration. Check status before retrying.
+
+### Live components on Mono OpenVR
+
+A session advertises settings only for adapters it already owns. To change a captured HUD, set `Rendering.OverlayPlaneDistanceMeters` or `Rendering.OverlayPanelWidthMeters` from 0.25 to 5. Regular Built-in overlay capture also supports `Rendering.OverlayFollow` with `head` or `fixed`. These settings require compatible overlay capture enabled at startup.
+
+With motion input configured, `Motion.Movement` can switch between active reference frames. Turning supports `Motion.Turn`, `Motion.SnapDegrees` and `Motion.SmoothDegreesPerSecond` on an active motion turn adapter. Release the controls to neutral after applying. Changes to adapter ownership, direct movement speed, roomscale or targeting require a launch. Offline metadata is conservative. Use the running session preview for actual availability.
+
+[Cooperative attachment and Lua commands](../sdk/lua/Injector.md#controller-sessions) require their own explicit review. A profile edit never activates code or grants approval to a respawned object.
 
 The [baseline review](profile-application.md) records the original scope and outstanding live-build checks. Desktop and headset client synchronization still needs separate validation.
 
@@ -118,7 +128,7 @@ At startup the controller records the selected layer in `pose_completion_wait_ms
 
 ## Saved render scale
 
-Set `Rendering.RenderScale` to change the eye texture allocation on the next profile launch. This leaves the field of view, tracking units and camera offsets unchanged.
+Set `Rendering.RenderScale` to change the eye texture allocation at launch or through a reviewed live apply on Mono OpenVR. This leaves the field of view, tracking units and camera offsets unchanged.
 
 | Value | Effect |
 | --- | --- |
@@ -134,7 +144,7 @@ scripts/UGEVR.ps1 profile save --game-id steam:383870 --storage-root C:\VR\profi
 
 For a single session, add `[Rendering]` and `RenderScale=0.75` on separate lines in the session file. An explicit launch `--render-scale` overrides every profile layer. With a [game preset](session-controller.md#test-game-presets), an omitted scale or `plugin` uses the preset scale. Offline resolution does not select a game preset. Check the launch receipt for the effective defaults.
 
-Check `Rendering_RenderScale` and `Rendering_RenderScale_source` in profile resolution. At launch, `render_scale_source` records the winning layer or override. An empty `requested_render_scale` delegates allocation to the plugin. Otherwise the controller requires the injector to report a matching `render_scale`, `eye_width` and `eye_height` based on the reported runtime recommendation. Edits leave running sessions unchanged.
+Check `Rendering_RenderScale` and `Rendering_RenderScale_source` in profile resolution. At launch, `render_scale_source` records the winning layer or override. An empty `requested_render_scale` delegates allocation to the plugin. Otherwise the controller requires the injector to report a matching `render_scale`, `eye_width` and `eye_height` based on the reported runtime recommendation. Saving alone leaves running sessions unchanged. Live apply completes the pending stereo pair, drains native references and validates both new targets. `live_Rendering_RenderScale`, `eye_width` and `eye_height` report the current allocation. A failed allocation keeps the prior targets. The injector retains one older set for rollback and needs a confirmed GPU fence to release it before allocating a third size.
 
 ## Saved camera viewpoints
 

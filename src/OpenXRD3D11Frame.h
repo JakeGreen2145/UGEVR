@@ -27,6 +27,7 @@ struct DepthPair {
     ID3D11Texture2D* right = nullptr;
     float nearMeters = 0, farMeters = 0;
     uint32_t reversed = 0;
+    bool verifyResolved = false;
 };
 
 struct Eyes {
@@ -65,6 +66,8 @@ private:
     float nearZ = 0, farZ = 0;
     SrgbTransfer conversion;
     FloatDepthTransfer floatDepth;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> readback;
+    bool Resolved(ID3D11Texture2D*, D3D11_TEXTURE2D_DESC, bool floating) noexcept;
     std::vector<VerifiedD3D11Target> imageTargets;
     std::vector<XrSwapchainImageD3D11KHR> depthImages;
     VerifiedD3D11Context immediateContext;

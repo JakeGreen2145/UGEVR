@@ -27,6 +27,7 @@ struct D3D12Session::Resources {
     D3D12RunningStereo binding{};
     std::optional<D3D12Frame> frame;
     std::unique_ptr<SessionInput> input;
+    std::shared_ptr<D3D12ProjectionProducer> projection;
     D3D12SessionStatus saved{};
     bool ending = false;
     bool exitRequested = false;
@@ -47,6 +48,11 @@ struct D3D12Session::Resources {
             }
             frame.reset();
         }
+        if (ending && projection && !projection->Drain(false, status.projectionCleanup)) {
+            status.draining = true;
+            return false;
+        }
+        status.draining = false;
         if (ending) {
             ending = false;
             const auto result = xr.end(binding.session);
@@ -60,6 +66,11 @@ struct D3D12Session::Resources {
             }
         }
         if (!status.stopped) return true;
+        if (projection) {
+            status.draining = !projection->Drain(true, status.projectionCleanup);
+            if (status.draining) return false;
+            projection.reset();
+        }
         detail::SessionCore::CloseInput(input, status);
         detail::SessionCore::DestroyTargets(xr, binding, status);
         return true;
@@ -162,6 +173,13 @@ bool D3D12Session::StartFrames() {
 bool D3D12Session::EndFrames() noexcept {
     resources->ending = true;
     return Drain() && !status.stopped;
+}
+
+bool D3D12Session::AttachProjection(std::shared_ptr<D3D12ProjectionProducer> producer) noexcept {
+    if (!resources || !producer || resources->projection || status.state != XR_SESSION_STATE_UNKNOWN ||
+        !status.depthExtensionEnabled || !status.spaceWarpExtensionEnabled) return false;
+    resources->projection = std::move(producer);
+    return resources->projection->Bind(resources->binding.session, xr);
 }
 
 bool D3D12Session::AttachInput(std::unique_ptr<SessionInput> input) noexcept {

@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 
+// Eye packet v1 uses a quaternion. v2 uses the same four floats for
+// centerX, centerY, dirtyThreshold and reserved. gazeValid reports active tracking.
 struct UgevrNvEye {
     uint32_t size, version, eye, width, height, preset, gazeValid;
     float left, right, up, down;

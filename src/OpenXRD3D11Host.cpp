@@ -1,4 +1,5 @@
 #include "OpenXRD3D11Handoff.h"
+#include "OpenXREyeGaze.h"
 #include <memory>
 #include <condition_variable>
 #include <chrono>
@@ -33,7 +34,7 @@ struct Host {
     ComPtr<ID3D11Texture2D> source;
     DXGI_FORMAT format{};
     SceneColor scene = SceneColor::Exact;
-    bool requestDepth = false;
+    bool requestDepth = false, requestGaze = false;
     bool depthEnabled = false;
     int destroyDepth = absent;
     DXGI_FORMAT depthFormats[2]{};
@@ -105,12 +106,12 @@ struct Host {
 
         status.tick = -event;
         if (!bridge) {
-            bridge.emplace(counter, requestDepth);
+            bridge.emplace(counter, requestDepth, requestGaze);
             ComPtr<ID3D11Device> device;
             source->GetDevice(&device);
             source.Reset();
-#ifdef UGEVR_OPENXR_ACTIONS
             PFN_xrGetInstanceProcAddr resolve{};
+#ifdef UGEVR_OPENXR_ACTIONS
             if (actions.enabled && !actions.motion) {
                 // This controlled recipient requires the already-bound private
                 // probe. Reject other loaders before any instance or session call.
@@ -131,20 +132,29 @@ struct Host {
                 Observe();
                 return;
             }
-#ifdef UGEVR_OPENXR_ACTIONS
-            if (actions.motion) {
+            const bool gazeSupported = bridge->Instance().Status().eyeGazeSupported;
+            if (!resolve) {
                 // The instance owns this exact loader until input cleanup completes.
                 auto module = GetModuleHandleW(path.c_str());
                 if (module) resolve = detail::Function<PFN_xrGetInstanceProcAddr>(GetProcAddress(module, "xrGetInstanceProcAddr"));
             }
-            if (actions.enabled && !bridge->AttachInput(std::make_unique<Actions>(
-                    resolve, ActionMailbox::Receive, &actions, actions.bindings, ActionScope::FullPair,
-                    actions.haptics ? &actions.feedback : nullptr))) {
+            std::unique_ptr<EyeGaze> gaze;
+            if (gazeSupported) gaze.reset(new (std::nothrow) EyeGaze(resolve));
+            std::unique_ptr<SessionInput> input;
+#ifdef UGEVR_OPENXR_ACTIONS
+            if (actions.enabled) {
+                auto hands = std::make_unique<Actions>(resolve, ActionMailbox::Receive, &actions, actions.bindings,
+                    ActionScope::FullPair, actions.haptics ? &actions.feedback : nullptr);
+                hands->gaze = std::move(gaze);
+                input = std::move(hands);
+            }
+#endif
+            if (gaze) input = std::move(gaze);
+            if (input && !bridge->AttachInput(std::move(input))) {
                 status.phase = Phase::Failed;
                 Observe();
                 return;
             }
-#endif
         }
 #ifdef UGEVR_OPENXR_ACTIONS
         actions.taken = {};
@@ -206,6 +216,13 @@ void __stdcall Render(int event, void* token) noexcept {
 #ifdef UGEVR_OPENXR_ACTIONS
 #include "OpenXRActionExports.h"
 #endif
+HOST_API int UgevrXr11EnableEyeGaze(void* token) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!h || h->busy || h->issued || h->stopping || h->status.phase != Phase::Created) return 0;
+    h->requestGaze = true;
+    return 1;
+}
 HOST_API Event UgevrXr11Event() noexcept { return Render; }
 
 // The DLL has one exclusive slot. Render releases gate while busy, so never
@@ -273,6 +290,7 @@ HOST_API const char* UgevrXr11DepthWrite(void* token, int* left, int* right) noe
     case TransferResult::DepthIndex: return "depth-index";
     case TransferResult::DepthLayout: return "depth-layout";
     case TransferResult::DepthFormat: return "depth-format";
+    case TransferResult::DepthUnverified: return "SRP color-only or unverified resolved eye depth";
     case TransferResult::DepthConversion: return "depth-conversion";
     case TransferResult::DeviceLost: return "device-lost";
     case TransferResult::WrongDevice: return "color-device";
@@ -331,9 +349,9 @@ HOST_API int UgevrXr11QueueLinearRGBA8(void* token, const Frame* id, ID3D11Textu
     return ticket;
 }
 
-HOST_API int UgevrXr11QueueWithDepth(void* token, const Frame* id, ID3D11Texture2D* left,
+static int QueueDepth(void* token, const Frame* id, ID3D11Texture2D* left,
     ID3D11Texture2D* right, IUnknown* depthLeft, IUnknown* depthRight,
-    float nearMeters, float farMeters, uint32_t reversed) noexcept {
+    float nearMeters, float farMeters, uint32_t reversed, bool verifyResolved) noexcept {
     std::lock_guard lock(gate);
     auto h = Find(token);
     if (!id || !left || !right || !depthLeft || !depthRight || !h || h->busy || h->stopping || !h->depthEnabled ||
@@ -342,7 +360,7 @@ HOST_API int UgevrXr11QueueWithDepth(void* token, const Frame* id, ID3D11Texture
     if (FAILED(depthLeft->QueryInterface(IID_PPV_ARGS(&l))) ||
         FAILED(depthRight->QueryInterface(IID_PPV_ARGS(&r)))) return 0;
     const int ticket = h->bridge->Queue(*id, {left, right, EyeEncoding::LinearRGBA8,
-        {l.Get(), r.Get(), nearMeters, farMeters, reversed}});
+        {l.Get(), r.Get(), nearMeters, farMeters, reversed, verifyResolved}});
     if (ticket) {
 #ifdef UGEVR_OPENXR_ACTIONS
         h->actions.taken = {};
@@ -354,6 +372,18 @@ HOST_API int UgevrXr11QueueWithDepth(void* token, const Frame* id, ID3D11Texture
         h->depthFormats[1] = desc.Format;
     }
     return ticket;
+}
+
+HOST_API int UgevrXr11QueueWithDepth(void* token, const Frame* id, ID3D11Texture2D* left,
+    ID3D11Texture2D* right, IUnknown* depthLeft, IUnknown* depthRight,
+    float nearMeters, float farMeters, uint32_t reversed) noexcept {
+    return QueueDepth(token, id, left, right, depthLeft, depthRight, nearMeters, farMeters, reversed, false);
+}
+
+HOST_API int UgevrXr11QueueWithSrpDepth(void* token, const Frame* id, ID3D11Texture2D* left,
+    ID3D11Texture2D* right, IUnknown* depthLeft, IUnknown* depthRight,
+    float nearMeters, float farMeters, uint32_t reversed) noexcept {
+    return QueueDepth(token, id, left, right, depthLeft, depthRight, nearMeters, farMeters, reversed, true);
 }
 
 HOST_API int UgevrXr11Stop(void* token) noexcept {

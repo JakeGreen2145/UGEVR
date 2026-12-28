@@ -3,7 +3,7 @@ using System.Globalization;
 
 namespace Ugevr
 {
-    // Restart settings shared by the profile reader and the net35 injector.
+    // Validated settings shared by the profile reader and the net35 injector.
     internal sealed class MotionSettings
     {
         internal const string Prefix = "UGEVR_MOTION_";
@@ -33,6 +33,20 @@ namespace Ugevr
             Haptics = Validate("Haptics", read("Haptics", "false")) == "true";
             Roomscale = Validate("Roomscale", read("Roomscale", "false")) == "true";
             BlockingLayers = int.Parse(Validate("BlockingLayers", read("BlockingLayers", "0")), CultureInfo.InvariantCulture);
+        }
+
+        internal MotionSettings(MotionSettings current, string movement, string turn, float snap, float smooth)
+        {
+            Aim = current.Aim;
+            AimTarget = current.AimTarget;
+            Movement = movement;
+            MoveSpeed = current.MoveSpeed;
+            Turn = turn;
+            SnapDegrees = snap;
+            SmoothDegreesPerSecond = smooth;
+            Haptics = current.Haptics;
+            Roomscale = current.Roomscale;
+            BlockingLayers = current.BlockingLayers;
         }
 
         static float Number(string key, string value)

@@ -21,7 +21,7 @@ internal static partial class Program
     internal sealed partial class DesktopLibrary : Form
     {
         readonly FlowLayoutPanel games = new() { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(16) };
-        readonly Button add = new() { Text = "Add game", AutoSize = true, BackColor = Color.FromArgb(255, 164, 104), ForeColor = Color.Black };
+        readonly Button add = new() { Text = "Add game", AutoSize = true };
         readonly Label status = new() { Dock = DockStyle.Top, AutoSize = true, MaximumSize = new Size(740, 0), Padding = new Padding(16, 8, 16, 8), UseMnemonic = false };
         readonly Button largerText = new() { Text = "&Larger text", AutoSize = true };
         readonly Button resetText = new() { Text = "&Reset text size", AutoSize = true };
@@ -38,7 +38,7 @@ internal static partial class Program
         string? unconfirmedDirectory;
         bool busy;
 
-        readonly Dictionary<string, Button> tiles = new(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, DesktopGameTile> tiles = new(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, SteamUnityGame> discovered = new(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, StoreUnityGame> otherStores = new(StringComparer.OrdinalIgnoreCase);
         readonly CancellationTokenSource libraryLifetime = new();
@@ -56,10 +56,14 @@ internal static partial class Program
             this.launchGame = launchGame;
             Text = "UGEVR";
             ClientSize = new Size(800, 520);
-            MinimumSize = new Size(640, 400);
-            BackColor = Color.FromArgb(22, 23, 25);
-            ForeColor = Color.WhiteSmoke;
+            MinimumSize = new Size(640, 440);
+            DesktopTheme.Apply(this);
             var header = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(16, 8, 16, 8) };
+            header.BackColor = DesktopTheme.Surface;
+            DesktopTheme.Style(launch, primary: true);
+            DesktopTheme.Style(retryPreflight, primary: true);
+            foreach (var action in new[] { add, edit, profiles, largerText, resetText })
+                DesktopTheme.Style(action);
             header.Controls.Add(new Label { Text = "Game library", AutoSize = true, Padding = new Padding(0, 6, 16, 0) });
             header.Controls.Add(add);
             header.Controls.Add(edit);
@@ -71,7 +75,7 @@ internal static partial class Program
             largerText.Click += (_, _) => ChangeTextSize(true);
             resetText.Click += (_, _) => ChangeTextSize(false);
             status.Text = "Choose a game executable to inspect.";
-            var footer = new Panel { Dock = DockStyle.Bottom, AutoSize = true };
+            var footer = new Panel { Dock = DockStyle.Bottom, AutoSize = true, BackColor = DesktopTheme.Surface };
             footer.Controls.Add(status);
             AddSessionBar(footer);
             Controls.Add(games);
@@ -116,7 +120,7 @@ internal static partial class Program
             else if (largerFont != null)
                 Font = DefaultFont;
             largerText.Enabled = !larger;
-            foreach (var tile in tiles.Values) FitTileText(tile);
+            foreach (var tile in tiles.Values) tile.FitText();
         }
 
         void ChangeTextSize(bool larger)
@@ -131,14 +135,6 @@ internal static partial class Program
                 if (!larger) ApplyTextSize(false);
                 ShowError(new IOException("Could not save desktop text size. " + error.Message));
             }
-        }
-
-        static void FitTileText(Button tile)
-        {
-            int width = tile.Image == null ? 194 : 120;
-            int height = TextRenderer.MeasureText(tile.Text, tile.Font, new Size(width, int.MaxValue),
-                TextFormatFlags.WordBreak).Height;
-            tile.Height = Math.Max(88, height + 24);
         }
 
         async Task AddGame()
@@ -231,7 +227,7 @@ internal static partial class Program
         async Task LoadStoreGames()
         {
             var token = libraryLifetime.Token;
-            var inFlight = new List<Task<(Button Tile, ArtworkSlot Slot, CancellationTokenRegistration Registration)>>();
+            var inFlight = new List<Task<(DesktopGameTile Tile, ArtworkSlot Slot, CancellationTokenRegistration Registration)>>();
             try
             {
                 var detected = await Task.Run(() => SteamGameDiscovery.Discover(SteamRoot()), token);
@@ -258,7 +254,7 @@ internal static partial class Program
                         !string.Equals(existing, entry.Executable, StringComparison.OrdinalIgnoreCase)
                         ? null : entry.Executable;
 
-                var pendingArtwork = new List<(SteamUnityGame Game, Button Tile)>(detected.Length);
+                var pendingArtwork = new List<(SteamUnityGame Game, DesktopGameTile Tile)>(detected.Length);
                 games.SuspendLayout();
                 try
                 {
@@ -270,7 +266,7 @@ internal static partial class Program
                         discovered[game.Executable] = game;
                         var tile = AddTile(new LibraryGame(game.Executable, game.GameId));
                         tile.Text = Display(game.Name);
-                        FitTileText(tile);
+                        tile.FitText();
                         pendingArtwork.Add((game, tile));
                     }
                     foreach (var game in storeGames)
@@ -282,7 +278,7 @@ internal static partial class Program
                         otherStores.Add(game.Executable, game);
                         var tile = AddTile(new LibraryGame(game.Executable, game.GameId) { Store = game.Store });
                         tile.Text = TileLabel(game.Name, game.Store);
-                        FitTileText(tile);
+                        tile.FitText();
                     }
                 }
                 finally { games.ResumeLayout(); }
@@ -319,7 +315,7 @@ internal static partial class Program
                     targetTile.Image = artwork;
                     targetTile.ImageAlign = ContentAlignment.MiddleLeft;
                     targetTile.TextImageRelation = TextImageRelation.ImageBeforeText;
-                    FitTileText(targetTile);
+                    targetTile.FitText();
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -344,14 +340,14 @@ internal static partial class Program
         static string TileLabel(string name, string? store) =>
             Display(name) + (store == null ? "" : Environment.NewLine + store);
 
-        Button AddTile(LibraryGame game)
+        DesktopGameTile AddTile(LibraryGame game)
         {
             if (tiles.TryGetValue(game.Executable, out var existing)) return existing;
-            var tile = new Button
+            var tile = new DesktopGameTile
             {
                 Text = TileLabel(Path.GetFileNameWithoutExtension(game.Executable), game.Store), Size = new Size(220, 88),
-                BackColor = Color.FromArgb(43, 44, 47), ForeColor = Color.WhiteSmoke,
-                UseVisualStyleBackColor = false, Margin = new Padding(8)
+                Store = game.Store ?? (game.GameId.StartsWith("steam:", StringComparison.Ordinal) ? "Steam" : null),
+                BackColor = DesktopTheme.Card, ForeColor = DesktopTheme.Ink, Margin = new Padding(8)
             };
             tile.AccessibleDescription = "Open the launch review for this game.";
             tile.Click += async (_, _) =>
@@ -380,12 +376,19 @@ internal static partial class Program
             };
             tiles.Add(game.Executable, tile);
             games.Controls.Add(tile);
-            FitTileText(tile);
+            tile.FitText();
             return tile;
         }
 
         void ShowSelection(string? summary = null)
         {
+            if (supportSession?.Game != selected) supportSession = null;
+            ReadSpectatorChoice();
+            foreach (var (exe, tile) in tiles)
+            {
+                tile.Selected = string.Equals(exe, selected?.Executable, StringComparison.OrdinalIgnoreCase);
+                tile.Invalidate();
+            }
             SetTrackingView(null);
             action = null;
             toggleVr.Enabled = false;
@@ -413,6 +416,8 @@ internal static partial class Program
         void RefreshLaunchActions()
         {
             bool canAct = selected != null && !busy;
+            spectator.Enabled = canAct;
+            exportSupport.Enabled = canAct && !exportingSupport && supportSession is { } support && support.Game == selected;
             bool canRetry = selected != null && sessionDirectory == null && firstPreflightRefusals.ContainsKey(selected);
             profiles.Enabled = edit.Enabled = canAct;
             canAct &= observedSession?.Game != selected;
@@ -433,17 +438,21 @@ internal static partial class Program
             try
             {
                 var store = new ProfileStore(Path.Combine(DataRoot, "profiles"), game.GameId);
-                using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(560, 425),
+                using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(560, 425), Padding = new Padding(12),
                     StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
                     MinimizeBox = false, MaximizeBox = false };
                 if (ReferenceEquals(Font, largerFont)) dialog.Font = Font;
+                DesktopTheme.Apply(dialog);
                 var target = new TextBox { Dock = DockStyle.Top, ReadOnly = true,
                     AccessibleName = "Profile executable", Text = Display(game.Executable) };
-                var setting = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
+                var setting = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList,
+                    BackColor = DesktopTheme.Card, ForeColor = DesktopTheme.Ink };
                 var descriptors = ProfileModel.Settings.Values.OrderBy(entry => entry.Apply).ThenBy(entry => entry.Name).ToArray();
                 foreach (var descriptor in descriptors)
                     setting.Items.Add(DesktopProfileEdit.Label(descriptor));
                 var value = new TextBox { Dock = DockStyle.Top, AccessibleName = "Profile value" };
+                DesktopTheme.Style(target);
+                DesktopTheme.Style(value);
                 var effect = new Label { Dock = DockStyle.Top, AutoSize = true, MaximumSize = new Size(550, 0), Padding = new Padding(4),
                     AccessibleName = "Effect of saving this setting" };
                 var evidence = new Label { Dock = DockStyle.Top, AutoSize = true, MaximumSize = new Size(550, 0), Padding = new Padding(4),
@@ -451,7 +460,9 @@ internal static partial class Program
                 var plan = new DesktopSavedPlan();
                 var reviewPlan = new Button { Text = "&Review saved plan", AutoSize = true };
                 var save = new Button { Text = "Save profile", AutoSize = true };
-                var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true };
+                var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, BackColor = DesktopTheme.Surface };
+                DesktopTheme.Style(save, primary: true);
+                DesktopTheme.Style(reviewPlan);
                 actions.Controls.Add(save);
                 actions.Controls.Add(reviewPlan);
                 var resolved = store.Resolve(null, null);
@@ -471,6 +482,7 @@ internal static partial class Program
                     var descriptor = descriptors[setting.SelectedIndex];
                     value.Text = resolved.Values[descriptor.Name].Value;
                     effect.Text = DesktopProfileEdit.SaveEffect(descriptor);
+                    effect.BackColor = descriptor.Apply == ApplyRequirement.Live ? DesktopTheme.Live : DesktopTheme.Restart;
                     RefreshEvidence();
                 };
                 dialog.Controls.Add(plan);
@@ -616,6 +628,7 @@ internal static partial class Program
                     ProfileStore.CheckPath(profilesRoot);
                     Directory.CreateDirectory(profilesRoot);
                     sessionDirectory = unconfirmedDirectory = directory;
+                    supportSession = null;
                     ShowConnection("Starting the game and waiting for VR rendering…");
                     return new DesktopLaunchApproval(resolved.LaunchDigest(game.GameId, build), review.QuickSettings);
                 });

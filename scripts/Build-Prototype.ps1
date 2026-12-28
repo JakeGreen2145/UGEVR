@@ -1,5 +1,6 @@
-param([string]$GameManaged = $env:UGEVR_GAME_MANAGED,[string]$CompilerRoot,[string]$SdkRoot,[string]$SdkVersion,[switch]$DistributionBuild)
+param([string]$GameManaged = $env:UGEVR_GAME_MANAGED,[string]$CompilerRoot,[string]$SdkRoot,[string]$SdkVersion,[switch]$DistributionBuild,[switch]$IncludeSymbols)
 $ErrorActionPreference = 'Stop'
+if ($IncludeSymbols -and !$DistributionBuild) { throw 'IncludeSymbols requires DistributionBuild.' }
 $repo = Split-Path $PSScriptRoot -Parent
 & "$PSScriptRoot/Restore-VrSdk.ps1"
 if (-not $GameManaged -or -not (Test-Path -LiteralPath (Join-Path $GameManaged 'UnityEngine.CoreModule.dll'))) {
@@ -13,8 +14,9 @@ try {
     $buildArgs = @('build','src\UnityVRInjector.csproj','-c','Release')
     if ($GameManaged) { $buildArgs += "-p:GameManaged=$GameManaged" }
     if ($DistributionBuild) {
-        # Do not embed the developer's PDB/source path in a shipped DLL.
-        $buildArgs += '-p:DebugType=None','-p:DebugSymbols=false',"-p:PathMap=$repo=/_/ugevr"
+        # Rebuild so the distribution flags also replace any previous developer PDB.
+        $debugType = if ($IncludeSymbols) { 'portable' } else { 'none' }
+        $buildArgs += '--no-incremental',"-p:DebugType=$debugType","-p:DebugSymbols=$([bool]$IncludeSymbols)",'-p:EnableSourceLink=false',"-p:PathMap=$repo=/_/ugevr"
     }
     & dotnet @buildArgs
     if ($LASTEXITCODE -ne 0) { throw 'Managed build failed' }

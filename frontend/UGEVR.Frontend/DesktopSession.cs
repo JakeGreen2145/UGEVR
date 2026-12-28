@@ -1,6 +1,7 @@
 #if WINDOWS
 using System.Globalization;
 using System.Windows.Forms;
+using UGEVR.Controller;
 
 namespace UGEVR.Frontend;
 
@@ -10,6 +11,18 @@ internal static partial class Program
     {
         readonly Label connection = new() { AutoSize = true, Text = "No VR session", UseMnemonic = false };
         readonly Button toggleVr = new() { AutoSize = true, Visible = false };
+        readonly Button exportSupport = new() { Text = "Export support bundle", AutoSize = true, Enabled = false };
+        readonly ComboBox spectator = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140,
+            AccessibleName = "Spectator mode", AccessibleDescription = "Changes require restarting the game." };
+        static readonly (string Label, string? Value)[] SpectatorChoices =
+        [
+            ("Inherit profile", null), ("Plugin default", ProfileModel.PluginDefault), ("Off", "off"),
+            ("Left", "left-upright"), ("Right", "right-upright"), ("Left flipped", "left-flipped"), ("Right flipped", "right-flipped")
+        ];
+        const string SpectatorKey = "Rendering.Spectator";
+        (LibraryGame Game, string Directory, string Run)? supportSession;
+        long? spectatorRevision;
+        bool exportingSupport;
         readonly System.Windows.Forms.Timer sessionTimer = new() { Interval = 2000 };
         bool readingSession, changingVr;
         (LibraryGame Game, string Directory, string? Run)? observedSession;
@@ -33,7 +46,14 @@ internal static partial class Program
             ClientSizeChanged += (_, _) => connection.MaximumSize = new System.Drawing.Size(Math.Max(1, ClientSize.Width - 48), 0);
             line.Controls.Add(connection);
             line.Controls.Add(toggleVr);
+            line.Controls.Add(new Label { Text = "Spectator (restart)", AutoSize = true, Margin = new Padding(3, 7, 3, 0) });
+            spectator.Items.AddRange(SpectatorChoices.Select(choice => choice.Label).ToArray());
+            line.Controls.Add(spectator);
+            line.Controls.Add(exportSupport);
             footer.Controls.Add(line);
+            spectator.DropDown += (_, _) => ReadSpectatorChoice();
+            spectator.SelectionChangeCommitted += (_, _) => SaveSpectatorChoice();
+            exportSupport.Click += async (_, _) => await ExportSelectedSupport();
             toggleVr.Click += async (_, _) => await ChangeVr();
             sessionTimer.Tick += async (_, _) =>
             {
@@ -46,6 +66,76 @@ internal static partial class Program
                 await RefreshSession();
             };
             Disposed += (_, _) => sessionTimer.Dispose();
+        }
+
+        void ReadSpectatorChoice()
+        {
+            spectatorRevision = null;
+            spectator.SelectedIndex = -1;
+            if (selected is not { } game) return;
+            try
+            {
+                var store = new ProfileStore(Path.Combine(DataRoot, "profiles"), game.GameId);
+                var saved = store.PreviewEdit("personal", SpectatorKey, null);
+                spectatorRevision = saved.Revision;
+                spectator.SelectedIndex = Array.FindIndex(SpectatorChoices, choice => choice.Value == saved.Previous);
+            }
+            catch (Exception error) when (IsLibraryError(error)) { ShowError(error); }
+        }
+
+        void SaveSpectatorChoice()
+        {
+            if (busy || selected is not { } game || spectator.SelectedIndex < 0 || spectatorRevision is not { } revision) return;
+            var choice = SpectatorChoices[spectator.SelectedIndex];
+            try
+            {
+                var store = new ProfileStore(Path.Combine(DataRoot, "profiles"), game.GameId);
+                spectatorRevision = store.Edit("personal", revision, SpectatorKey, choice.Value, reset: choice.Value == null);
+                status.Text = $"Spectator mode saved for {Display(Path.GetFileName(game.Executable))}. Restart the game to apply it.";
+            }
+            catch (Exception error) when (IsLibraryError(error))
+            {
+                ReadSpectatorChoice();
+                ShowError(error);
+            }
+        }
+
+        async Task ExportSelectedSupport()
+        {
+            if (busy || exportingSupport || supportSession is not { } target || target.Game != selected) return;
+            exportingSupport = true;
+            exportSupport.Enabled = false;
+            try
+            {
+                using var dialog = new SaveFileDialog
+                {
+                    Title = "Export session timeline and eye diagnostics locally",
+                    Filter = "Support bundle (*.zip)|*.zip", DefaultExt = "zip", AddExtension = true,
+                    FileName = "UGEVR-support.zip", OverwritePrompt = false
+                };
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                if (selected != target.Game || supportSession != target)
+                    throw new IOException("The selected session changed. Review the session bar before exporting.");
+                if (File.Exists(dialog.FileName)) throw new IOException("Choose a new ZIP filename.");
+                status.Text = "Exporting support bundle…";
+                var (exit, text) = await Query("support-bundle", "--session-dir", target.Directory,
+                    "--expected-run-id", target.Run, "--archive", dialog.FileName);
+                if (IsDisposed) return;
+                var result = FlatYaml.Parse(text);
+                if (exit != 0 || result.GetValueOrDefault("operation_result") != "exported" ||
+                    result.GetValueOrDefault("run_id") != target.Run)
+                    throw new IOException(result.GetValueOrDefault("error", "The export could not be confirmed."));
+                status.Text = "Support bundle saved to " + Display(dialog.FileName) + ". Review the ZIP before sharing.";
+            }
+            catch (Exception error) when (IsLibraryError(error))
+            {
+                if (!IsDisposed) status.Text = "Could not export support bundle. " + Display(error.Message);
+            }
+            finally
+            {
+                exportingSupport = false;
+                if (!IsDisposed) RefreshLaunchActions();
+            }
         }
 
         async Task RefreshSession()
@@ -74,6 +164,7 @@ internal static partial class Program
                         (saved.GetValueOrDefault("prepared_mode") == "false" && DesktopSessionDiscovery.OwnersExited(saved)))
                     {
                         observedSession = (game, directory, saved["run_id"]);
+                        supportSession = (game, directory, saved["run_id"]);
                         ShowConnection(DesktopSessionDiscovery.RecoveryMessage(directory));
                         return;
                     }
@@ -94,6 +185,7 @@ internal static partial class Program
                 }
                 if (candidates.Count > 1)
                 {
+                    supportSession = null;
                     ShowConnection("Multiple sessions for this game");
                     return;
                 }
@@ -101,6 +193,7 @@ internal static partial class Program
                 var (session, current) = candidates[0];
                 var target = Identify(current);
                 observedSession = (game, session, target.Run);
+                supportSession = (game, session, target.Run);
                 string Get(string key) => current.GetValueOrDefault(key, "");
                 if (Get("process_identity") == "exited" || Get("cleanup_complete") == "true")
                 {
@@ -178,6 +271,7 @@ internal static partial class Program
                 (view["cleanup_complete"] != "true" && !DesktopSessionDiscovery.RecoveredAfterCrash(directory, view)))
                 throw new IOException("Could not verify cleanup. Check " + directory);
             observedSession = null;
+            supportSession = (game, directory, view["run_id"]);
             if (sessionDirectory == directory) sessionDirectory = null;
             ShowConnection("No VR session");
             if (view["state"] == "stopped" && view["cleanup_complete"] == "true")

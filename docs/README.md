@@ -28,5 +28,6 @@ Start with the subsystem you want to inspect. The [project overview](../README.m
 ## Build and test
 
 - Start with [offline checks](../CONTRIBUTING.md) or [build the Windows binaries](contributor-build.md) without a game.
+- For Linux desktop and SteamOS / Steam Frame launches under Proton, see [Linux and Steam Proton runtime layer](linux-proton.md) and [Steam Frame standalone preview](steam-frame.md).
 - For a game you own, read [player inspection](installed-player-inspection.md), [development packaging](development-distribution.md) and [console controls](console-frontend.md). Use disposable saves.
 - Check [test results and limitations](software-status.md), [architecture decisions](adr/) and the [roadmap](https://github.com/JakeGreen2145/UGEVR/issues/24).

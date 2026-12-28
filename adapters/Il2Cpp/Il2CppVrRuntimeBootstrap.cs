@@ -51,6 +51,7 @@ namespace Ugevr.Il2Cpp
         public bool EnableTimePhysics;
         public bool RefuseIfShippedOpenXrLoaded;
         public bool HookProcessExit;
+        public bool AutoDetachOpenVr;
         public Action RuntimeDetachCallback;
 
         public Il2CppVrSubsystemMask GetEnabledMask()
@@ -88,7 +89,8 @@ namespace Ugevr.Il2Cpp
             opts.EnableAudioListener = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvEnableAudioListener);
             opts.EnableTimePhysics = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvEnableTimePhysics);
             opts.RefuseIfShippedOpenXrLoaded = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvRefuseShippedOpenXr);
-            opts.HookProcessExit = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvHookProcessExit);
+            opts.AutoDetachOpenVr = IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvDetachOpenVr);
+            opts.HookProcessExit = opts.AutoDetachOpenVr || IsEnvFlagEnabled(Il2CppVrRuntimeBootstrap.EnvHookProcessExit);
             return opts;
         }
     }
@@ -130,6 +132,8 @@ namespace Ugevr.Il2Cpp
         public bool ShippedOpenXrLoaded;
         public bool OpenXrLoaderLoaded;
         public bool RuntimeDetachInvoked;
+        public bool RenderBridgeDetachAttempted;
+        public int LastRuntimeDetachCode;
         public int OwnerManagedThreadId;
         public Il2CppVrSubsystemMask EnabledSubsystems;
         public Il2CppVrSubsystemMask LastFailedSubsystem;
@@ -168,6 +172,21 @@ namespace Ugevr.Il2Cpp
         public const string EnvEnableTimePhysics = "UGEVR_IL2CPP_TIME_PHYSICS";
         public const string EnvRefuseShippedOpenXr = "UGEVR_IL2CPP_REFUSE_SHIPPED_OPENXR";
         public const string EnvHookProcessExit = "UGEVR_IL2CPP_HOOK_PROCESS_EXIT";
+        public const string EnvDetachOpenVr = "UGEVR_IL2CPP_DETACH_OPENVR";
+
+        public static readonly string[] AllEnvironmentVariables =
+        {
+            EnvEnableStereo,
+            EnvEnableCanvasInput,
+            EnvEnableCameraRig,
+            EnvEnableSceneDiscovery,
+            EnvEnableDepthTexture,
+            EnvEnableAudioListener,
+            EnvEnableTimePhysics,
+            EnvRefuseShippedOpenXr,
+            EnvHookProcessExit,
+            EnvDetachOpenVr,
+        };
 
         public const string StereoDllFileName = "UgevrIl2CppStereoRuntime.dll";
         public const string CanvasInputDllFileName = "UgevrIl2CppCanvasInput.dll";
@@ -176,12 +195,16 @@ namespace Ugevr.Il2Cpp
         public const string DepthTextureDllFileName = "UgevrIl2CppDepthTexture.dll";
         public const string AudioListenerDllFileName = "UgevrIl2CppAudioListener.dll";
         public const string TimePhysicsDllFileName = "UgevrIl2CppTimePhysics.dll";
+        public const string RenderBridgeDllFileName = "UnityVRRenderBridge.dll";
+        public const string RenderBridgeDetachExportName = "UgevrDetachOpenVrRuntime";
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         static extern IntPtr GetModuleHandleW(string lpModuleName);
 
-        // Deterministic offline test seam for simulating loaded XR conflict modules without loading DLLs.
+        // Deterministic offline test seams for simulating loaded XR conflict modules
+        // and UnityVRRenderBridge.dll!UgevrDetachOpenVrRuntime without loading DLLs.
         internal Func<string, bool> ModuleLoadedProbeForTest;
+        internal Func<int> RenderBridgeDetachProbeForTest;
 
         readonly object bootstrapLock = new object();
         volatile Il2CppVrSessionOrchestrator activeOrchestrator;
@@ -194,6 +217,9 @@ namespace Ugevr.Il2Cpp
         bool shippedOpenXrLoaded;
         bool openXrLoaderLoaded;
         bool runtimeDetachInvoked;
+        bool autoDetachOpenVr;
+        bool renderBridgeDetachAttempted;
+        int lastRuntimeDetachCode;
         Action runtimeDetachCallback;
         EventHandler processExitHandler;
 
@@ -336,24 +362,68 @@ namespace Ugevr.Il2Cpp
             return missing;
         }
 
+        // Invokes UnityVRRenderBridge.dll!UgevrDetachOpenVrRuntime ONLY if the render bridge
+        // is already loaded in-process (never calls LoadLibrary during shutdown/ProcessExit).
+        // Returns 0 on success, -1 if the render bridge or export is not loaded, or the
+        // native bridge status code returned by UgevrDetachOpenVrRuntime.
+        public static unsafe int TryDetachLoadedRenderBridgeOpenVr()
+        {
+            if (!OperatingSystem.IsWindows()) return -1;
+            IntPtr module = GetModuleHandleW(RenderBridgeDllFileName);
+            if (module == IntPtr.Zero) return -1;
+            if (!NativeLibrary.TryGetExport(module, RenderBridgeDetachExportName, out IntPtr exportPtr) || exportPtr == IntPtr.Zero)
+                return -1;
+            delegate* unmanaged[Cdecl]<int> detachFn = (delegate* unmanaged[Cdecl]<int>)exportPtr;
+            return detachFn();
+        }
+
         void InvokeRuntimeDetachOnce()
         {
             Action callback = null;
+            bool detachBridge = false;
             lock (bootstrapLock)
             {
-                if (runtimeDetachInvoked || runtimeDetachCallback == null) return;
+                if (runtimeDetachInvoked) return;
+                if (runtimeDetachCallback == null && !autoDetachOpenVr) return;
                 runtimeDetachInvoked = true;
                 callback = runtimeDetachCallback;
+                detachBridge = autoDetachOpenVr;
             }
-            try
+            if (callback != null)
             {
-                callback();
+                try
+                {
+                    callback();
+                }
+                catch
+                {
+                    lock (bootstrapLock)
+                    {
+                        runtimeDetachFailures++;
+                    }
+                }
             }
-            catch
+            if (detachBridge)
             {
+                int code = -1;
+                bool threw = false;
+                try
+                {
+                    Func<int> probe = RenderBridgeDetachProbeForTest;
+                    code = probe != null ? probe() : TryDetachLoadedRenderBridgeOpenVr();
+                }
+                catch
+                {
+                    threw = true;
+                }
                 lock (bootstrapLock)
                 {
-                    runtimeDetachFailures++;
+                    renderBridgeDetachAttempted = true;
+                    lastRuntimeDetachCode = code;
+                    if (threw || code != 0)
+                    {
+                        runtimeDetachFailures++;
+                    }
                 }
             }
         }
@@ -454,6 +524,19 @@ namespace Ugevr.Il2Cpp
                     return finalStatus = Il2CppVrBootstrapStatus.InvalidArgument;
                 }
 
+                if (!NativeLibrary.TryGetExport(initRequest.StereoGameAssemblyModule, "il2cpp_domain_get", out _) ||
+                    !NativeLibrary.TryGetExport(initRequest.StereoGameAssemblyModule, "il2cpp_resolve_icall", out _) ||
+                    !NativeLibrary.TryGetExport(initRequest.StereoGameAssemblyModule, "il2cpp_object_new", out _) ||
+                    !NativeLibrary.TryGetExport(initRequest.StereoGameAssemblyModule, "il2cpp_gchandle_new", out _) ||
+                    !NativeLibrary.TryGetExport(initRequest.StereoGameAssemblyModule, "il2cpp_gchandle_free", out _))
+                {
+                    finalStatus = Il2CppVrBootstrapStatus.MissingGameAssemblyExports;
+                    failedSubsys = Il2CppVrSubsystemMask.Stereo;
+                    result.Status = finalStatus;
+                    result.FailedSubsystem = failedSubsys;
+                    return finalStatus;
+                }
+
                 bool openXrLoaded = IsNativeModuleLoaded("UnityOpenXR.dll", ModuleLoadedProbeForTest);
                 bool openXrLoader = IsNativeModuleLoaded("openxr_loader.dll", ModuleLoadedProbeForTest);
                 result.ShippedOpenXrLoaded = openXrLoaded;
@@ -502,8 +585,12 @@ namespace Ugevr.Il2Cpp
                         shippedOpenXrLoaded = openXrLoaded;
                         openXrLoaderLoaded = openXrLoader;
                         runtimeDetachCallback = options.RuntimeDetachCallback;
+                        autoDetachOpenVr = options.AutoDetachOpenVr;
                         runtimeDetachInvoked = false;
-                        if (options.HookProcessExit && options.RuntimeDetachCallback != null)
+                        renderBridgeDetachAttempted = false;
+                        lastRuntimeDetachCode = 0;
+                        if ((options.HookProcessExit || options.AutoDetachOpenVr) &&
+                            (options.RuntimeDetachCallback != null || options.AutoDetachOpenVr))
                         {
                             hookToRegister = OnProcessExit;
                             processExitHandler = hookToRegister;
@@ -615,6 +702,7 @@ namespace Ugevr.Il2Cpp
                         ownerManagedThreadId = 0;
                         enabledSubsystems = Il2CppVrSubsystemMask.None;
                         runtimeDetachCallback = null;
+                        autoDetachOpenVr = false;
                         unhookHandler = DetachProcessExitHandlerLocked();
                         lastStatus = Il2CppVrBootstrapStatus.Ok;
                         if (disposePending) disposed = true;
@@ -650,6 +738,8 @@ namespace Ugevr.Il2Cpp
                 diagnostics.ShippedOpenXrLoaded = shippedOpenXrLoaded;
                 diagnostics.OpenXrLoaderLoaded = openXrLoaderLoaded;
                 diagnostics.RuntimeDetachInvoked = runtimeDetachInvoked;
+                diagnostics.RenderBridgeDetachAttempted = renderBridgeDetachAttempted;
+                diagnostics.LastRuntimeDetachCode = lastRuntimeDetachCode;
                 diagnostics.OwnerManagedThreadId = ownerManagedThreadId;
                 diagnostics.EnabledSubsystems = enabledSubsystems;
                 diagnostics.LastFailedSubsystem = lastFailedSubsystem;
@@ -746,6 +836,7 @@ namespace Ugevr.Il2Cpp
                         ownerManagedThreadId = 0;
                         enabledSubsystems = Il2CppVrSubsystemMask.None;
                         runtimeDetachCallback = null;
+                        autoDetachOpenVr = false;
                         unhookHandler = DetachProcessExitHandlerLocked();
                         disposed = true;
                         lastStatus = Il2CppVrBootstrapStatus.Ok;

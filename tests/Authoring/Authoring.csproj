@@ -8,5 +8,6 @@
     <Compile Include="../../src/AuthoringBrowser.cs" Link="AuthoringBrowser.cs" />
     <Compile Include="../../src/AuthoringSelectionDetails.cs" Link="AuthoringSelectionDetails.cs" />
     <Compile Include="../../src/StoredVisualAttachment.cs;../../src/RebindingVisualAttachment.cs;../../src/VisualAttachment.cs;../../src/TrackingMath.cs;../../src/CameraOffset.cs" />
+    <Compile Include="../../src/InWorldPicker.cs;../../src/InWorldGizmo.cs" />
   </ItemGroup>
 </Project>

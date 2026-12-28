@@ -29,6 +29,11 @@ extern "C" __declspec(dllexport) void UGEVR_CALL LuaSettings(
     script->settings(invert != 0, gain, offset);
 }
 
+extern "C" __declspec(dllexport) void UGEVR_CALL LuaEyeResize(
+    Script* script, uint64_t previous, uint64_t next) noexcept {
+    script->eye_resize(previous, next);
+}
+
 extern "C" __declspec(dllexport) void UGEVR_CALL LuaRelease(Script* script) noexcept {
     delete script;
 }

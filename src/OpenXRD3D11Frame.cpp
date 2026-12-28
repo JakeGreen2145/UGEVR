@@ -1,5 +1,6 @@
 #include "OpenXRD3D11Frame.h"
 #include <cmath>
+#include <cstring>
 
 namespace ugevr::openxr {
 
@@ -61,6 +62,55 @@ bool D3D11Frame::TransferFailed(const Report& report) const noexcept {
         (transfer == TransferResult::ConversionFailed && !conversion.Ready());
 }
 
+// An allocated depth attachment and successful SRP callbacks alone say
+// nothing about the final resolve. Reject clears, uniform buffers and the
+// near/far endpoints used by the hidden-area mask. Only opted-in SRP pays
+// for this synchronous check. Never inspect Unity's immediate context off-thread.
+bool D3D11Frame::Resolved(ID3D11Texture2D* texture, D3D11_TEXTURE2D_DESC desc, bool floating) noexcept {
+    const bool wide = desc.Format == DXGI_FORMAT_R32G8X24_TYPELESS || desc.Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+    desc.Format = !floating ? DXGI_FORMAT_R24G8_TYPELESS :
+        wide ? DXGI_FORMAT_R32G8X24_TYPELESS : DXGI_FORMAT_R32_TYPELESS;
+    if (readback) {
+        D3D11_TEXTURE2D_DESC existing{};
+        readback->GetDesc(&existing);
+        if (existing.Format != desc.Format || existing.Width != desc.Width || existing.Height != desc.Height)
+            return false;
+    } else {
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = desc.MiscFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(owner.device->CreateTexture2D(&desc, nullptr, &readback))) return false;
+    }
+    auto* context = immediateContext.Context();
+    context->CopyResource(readback.Get(), texture);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+    bool interior = false, varying = false, valid = true;
+    uint32_t first = 0;
+    for (UINT y = 0; y < desc.Height && valid; ++y) {
+        auto* row = static_cast<const BYTE*>(mapped.pData) + size_t(y) * mapped.RowPitch;
+        for (UINT x = 0; x < desc.Width; ++x) {
+            uint32_t bits;
+            std::memcpy(&bits, row + x * (wide ? 8 : 4), sizeof(bits));
+            if (floating) {
+                float z;
+                std::memcpy(&z, &bits, sizeof(z));
+                if (!(z >= 0 && z <= 1)) { valid = false; break; }
+                interior |= z > 0 && z < 1;
+            } else {
+                bits &= 0xffffffu;
+                interior |= bits > 0 && bits < 0xffffffu;
+            }
+            if (!x && !y) first = bits;
+            varying |= bits != first;
+            if (!floating && varying && interior) break;
+        }
+        if (!floating && varying && interior) break;
+    }
+    context->Unmap(readback.Get(), 0);
+    return valid && varying && interior;
+}
+
 bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
     if (index >= images.size()) return false;
     auto* target = images[index].texture;
@@ -100,6 +150,10 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
         case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: floating = true; break;
         default:
             transfer = TransferResult::DepthFormat;
+            return false;
+        }
+        if (z.verifyResolved && (!Resolved(z.left, depthSource, floating) || !Resolved(z.right, depthSource, floating))) {
+            transfer = TransferResult::DepthUnverified;
             return false;
         }
     }

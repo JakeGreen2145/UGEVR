@@ -66,11 +66,6 @@ public partial class Injector
         BindCameraPasses();
         if (universal == null && highDefinition == null)
             throw new NotSupportedException("Select the matching URP or HDRP camera pass for OpenXR.");
-        // These pipelines may resolve only color from an intermediate target.
-        // Never describe a private D24 attachment as scene depth without proof.
-        if (Array.Exists(args,
-            arg => String.Equals(arg, "-ugevrDepth", StringComparison.OrdinalIgnoreCase)))
-            throw new NotSupportedException("OpenXR matched depth requires a verified Built-in D24 eye target.");
         pipeline = new OpenXrSrpEyes(universal, highDefinition);
     }
 
@@ -113,6 +108,8 @@ public partial class Injector
                 near.Apply();
                 float originalFar = source.farClipPlane;
                 float expectedFar = view.farClipPlane;
+                var pass = (SrpCameraPass)urp ?? hdrp;
+                pass.ExpectedOpenXrView = view;
                 try
                 {
                     if (originalFar != expectedFar) source.farClipPlane = expectedFar;
@@ -140,6 +137,7 @@ public partial class Injector
                 }
                 finally
                 {
+                    pass.ExpectedOpenXrView = null;
                     if (source && originalFar != expectedFar && source.farClipPlane == expectedFar)
                         source.farClipPlane = originalFar;
                 }
@@ -171,30 +169,29 @@ public partial class Injector
     }
 
     internal RigidPose PrepareOpenXrMotion(Camera camera, long selection, OpenXRStereo pair,
-        TrackingOrigin calibration, double scale, bool tilt)
+        TrackingOrigin calibration, double scale, bool tilt, bool focused)
     {
         try
         {
-            OpenXRD3D11Host.Status status;
-            if (!openXR.Read(out status) || status.SessionState != 5) // XR_SESSION_STATE_FOCUSED
+            if (!focused)
                 SuspendMotion();
             else if (BeginMotion(camera, selection, pair.Id.Generation, calibration, scale))
             {
                 if (liveXr != null)
                 {
-                    ActionPair sample;
-                    bool changed;
-                    if (openXrInputSource == null || !liveXr.Read(pair, motion.TwoHanded, out sample, out changed))
+                    var sample = xrActions;
+                    if (openXrInputSource == null || !xrActionsAvailable)
                     {
                         SuspendMotion();
                         return motionView.Anchor(CameraAnchor(camera));
                     }
-                    if (changed)
+                    if (xrProfilePending)
                     {
                         SuspendMotion();
                         ControllerProfilePath = sample.Profile == 1 ? "/interaction_profiles/oculus/touch_controller"
                             : "/interaction_profiles/valve/index_controller";
                         ResolveControllerProfile("openxr", null);
+                        xrProfilePending = false;
                     }
                     UpdateActionSource(sample);
                     nativeInputHost.Tick(Time.unscaledDeltaTime, MotionFocused, NativeInputSixDofFlags.None);
@@ -206,7 +203,7 @@ public partial class Injector
         catch (Exception e) { RetireMotion(e); return CameraAnchor(camera); }
     }
 
-    static RigidPose CameraAnchor(Camera camera)
+    internal static RigidPose CameraAnchor(Camera camera)
     {
         return new RigidPose(Position(camera.transform.position), Rotation(camera.transform.rotation));
     }

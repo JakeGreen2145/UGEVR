@@ -70,7 +70,7 @@ void Actions::Reset(InputState reason) noexcept {
 
 XrResult Actions::Close() noexcept {
     Reset(InputState::Closed);
-    XrResult first = XR_SUCCESS;
+    XrResult first = gaze ? gaze->Close() : XR_SUCCESS;
     for (auto& hand : spaces) for (auto& space : hand) if (space) {
         const auto result = destroySpace(space);
         if (first == XR_SUCCESS) first = result;
@@ -189,6 +189,7 @@ XrResult Actions::Setup(XrInstance instance) noexcept {
         if (XR_SUCCEEDED(spaceResult)) spaces[h][k] = createdSpace;
         if (spaceResult != XR_SUCCESS) return spaceResult;
     }
+    if (gaze) gaze->Join(instance, session, set);
     XrSessionActionSetsAttachInfo sets{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO, nullptr, 1, &set};
     return attach(session, &sets);
 }
@@ -196,7 +197,12 @@ XrResult Actions::Setup(XrInstance instance) noexcept {
 XrResult Actions::Read(ActionPair& pair) noexcept {
     XrActiveActionSet active{set, XR_NULL_PATH};
     XrActionsSyncInfo info{XR_TYPE_ACTIONS_SYNC_INFO, nullptr, 1, &active};
-    XR_INPUT(sync(session, &info));
+    const auto synchronized = sync(session, &info);
+    if (gaze) {
+        if (synchronized == XR_SUCCESS) gaze->Sample(pair.frame);
+        else gaze->Cancel();
+    }
+    XR_INPUT(synchronized);
     if (scope == ActionScope::RightTrigger) {
         XrActionStateGetInfo query{XR_TYPE_ACTION_STATE_GET_INFO, nullptr, actions[Trigger], users[1]};
         XrActionStateFloat trigger{XR_TYPE_ACTION_STATE_FLOAT};

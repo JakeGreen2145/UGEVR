@@ -879,6 +879,7 @@ public partial class Injector : BaseUnityPlugin
             session.LastError="command: runtime is unavailable; restart the game after resolving initialization failure.";
             return;
         }
+        if (ApplyHotReload()) return;
         SetEnabled(pending.Enabled);
         if (draining) return;
         if (pending.NeedsPose) return;
@@ -981,6 +982,7 @@ public partial class Injector : BaseUnityPlugin
         if(hiddenArea!=null) hiddenArea.Dispose();
         ResetPanel();
         ResetDisplayTransitions();
+        ReleasePortalMode();
         if (!active || quitting)
         {
             SuspendAuthoringSessionCommands();
@@ -992,7 +994,7 @@ public partial class Injector : BaseUnityPlugin
             try { outerTaa.Dispose(); }
             catch(Exception error) { Logger.LogError("Outer Wilds TAA cleanup failed: "+error); }
         }
-        if(!active && targets!=null) targets.Cancel();
+        if(!active && targets!=null) { targets.Cancel(); resizing=null; }
         if (renderEvent==IntPtr.Zero || draining) return;
         ++generation; ++frameId;
         SetFrameState(generation,frameId);
@@ -1010,6 +1012,7 @@ public partial class Injector : BaseUnityPlugin
             if (acknowledged==generation)
             {
                 draining=false; phase=0;
+                if(CompleteLiveResize(acknowledged)) return;
                 if(active && targets!=null && targets.Pending)
                 {
                     try
@@ -1120,6 +1123,7 @@ public partial class Injector : BaseUnityPlugin
         if (GetNativeFrameDiagnostics(out diag, NativeFrameDiagnosticsSize)==0 ||
             diag.CompletedSubmitGeneration!=generation || diag.CompletedSubmitFrame!=frameId) return false;
         if (diag.Generation!=generation || diag.Frame!=frameId) throw new InvalidOperationException("Stale OpenVR submission.");
+        session?.RecordEyeSubmission(generation, frameId, diag.Status, diag.LeftSubmitError, diag.RightSubmitError);
         if (diag.Status!=0) throw new InvalidOperationException("Native bridge rejected submit: "+diag.Status);
         if (diag.LeftSubmitError!=0 || diag.RightSubmitError!=0)
             throw new InvalidOperationException("OpenVR submit failed: "+diag.LeftSubmitError+","+diag.RightSubmitError);
@@ -1146,6 +1150,11 @@ public partial class Injector : BaseUnityPlugin
         }
         if (phase==0)
         {
+            if (pending!=null && pending.RenderScale!=null)
+            {
+                ApplyHotReload();
+                if (draining || !active) return;
+            }
             if(!CheckTargets(true)) return;
             SelectPerformanceTargets();
             if (tracking.Observe(false,0,NativePoseCallbackStatus.Success,Time.realtimeSinceStartup)==PoseCallbackDisposition.PauseTracking)
@@ -1233,7 +1242,8 @@ public partial class Injector : BaseUnityPlugin
         renderingPair=true;
         try
         {
-            if (TryRenderFlatDisplay(camera,selection,head,captureHud)) { SuspendMotion(); return; }
+            if (TryRenderPortalMode(camera,selection,head,captureHud) ||
+                TryRenderFlatDisplay(camera,selection,head,captureHud)) { SuspendMotion(); return; }
             PrepareOpenVrMotion(camera, selection, head);
             if (!active || draining || quitting || !cameras.Valid(selection)) return;
             RenderStereoPair(camera, selection, head, captureHud, desktopFlush);
@@ -1359,6 +1369,7 @@ public partial class Injector : BaseUnityPlugin
         bool desktopReady;
         var work = default(StereoFrameWork);
         using(var rectBuffer=captureHud?overlayRects.Begin():null)
+        using(BeginInWorldEditor(camera,anchor,head,captureHud))
         try
         {
         string captureError;
@@ -1639,6 +1650,7 @@ public partial class Injector : BaseUnityPlugin
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
+        if (editorBrowser != null) CancelInWorldGrab();
         SuspendMotion();
         RestoreDesktopSuppressionSafely();
         frameTimeTracker.ResetVrPairClock();
@@ -1706,9 +1718,9 @@ public partial class Injector : BaseUnityPlugin
             finally {if(camera!=null) camera.RemoveCommandBuffer(stage,copy);}
         }
     }
-    void RenderPanelRegion(OverlayCanvasScope overlays,int eye,bool canted,bool captureFull)
+    void RenderPanelRegion(OverlayCanvasScope overlays,int eye,bool canted,bool captureFull,RenderTexture xrTarget=null)
     {
-        var target=eyes[eye];
+        var target=xrTarget ?? eyes[eye];
         RenderTexture scratch=null;
         try
         {

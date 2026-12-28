@@ -1,11 +1,12 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using Ugevr;
 
 namespace UGEVR.Controller;
 
 // Pure declarative values. No engine, process, extension or runtime activation.
-public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds, Spectator, Meters, Motion }
+public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds, Spectator, Meters, Motion, Overlay, PortalLock }
 public enum ApplyRequirement { Live, Restart }
 public sealed record ProfileSetting(string Name, ProfileValueType Type, ApplyRequirement Apply, string DefaultValue, Func<string, string> Validate);
 public sealed record ProfileValue(string Value, string Source);
@@ -29,8 +30,14 @@ public static class ProfileModel
     public const string PluginScale = PluginDefault;
     static ProfileSetting CameraPreset(int slot) => new("Tracking.CameraPreset" + slot,
         ProfileValueType.Millimeters, ApplyRequirement.Restart, "0,0,0", value => Ugevr.CameraOffset.Parse("custom:" + value).Millimeters);
+    static ProfileSetting Overlay(string key) => new("Rendering." + key, ProfileValueType.Overlay,
+        ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault ? value : Ugevr.LiveComponents.Validate("Rendering_" + key, value));
     static ProfileSetting Motion(string key) => new("Motion." + key, ProfileValueType.Motion,
         ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault ? value : Ugevr.MotionSettings.Validate(key, value));
+    internal static readonly string[] PortalKeys = [PortalModeSettings.Mode, PortalModeSettings.Width,
+        PortalModeSettings.Height, PortalModeSettings.Distance, PortalModeSettings.Lock];
+    static ProfileSetting PortalMeters(string key, float fallback) => new("Rendering." + key, ProfileValueType.Meters,
+        ApplyRequirement.Restart, fallback.ToString("R", CultureInfo.InvariantCulture), PortalModeSettings.ValidateMeters);
     public static readonly IReadOnlyDictionary<string, ProfileSetting> Settings =
         new System.Collections.ObjectModel.ReadOnlyDictionary<string, ProfileSetting>(new Dictionary<string, ProfileSetting>(StringComparer.Ordinal)
         {
@@ -44,8 +51,18 @@ public static class ProfileModel
             ["Motion.Haptics"] = Motion("Haptics"),
             ["Motion.Roomscale"] = Motion("Roomscale"),
             ["Motion.BlockingLayers"] = Motion("BlockingLayers"),
+            ["Rendering.OverlayPlaneDistanceMeters"] = Overlay("OverlayPlaneDistanceMeters"),
+            ["Rendering.OverlayPanelWidthMeters"] = Overlay("OverlayPanelWidthMeters"),
+            ["Rendering.OverlayFollow"] = Overlay("OverlayFollow"),
             ["Rendering.RenderScale"] = new("Rendering.RenderScale", ProfileValueType.RenderScale, ApplyRequirement.Restart, PluginScale,
                 value => value == PluginScale ? value : Ugevr.EyeTargetSize.ValidateScale(value)),
+            ["Rendering.PortalMode"] = new("Rendering.PortalMode", ProfileValueType.Boolean, ApplyRequirement.Restart, "false",
+                value => bool.TryParse(value, out var flag) ? flag ? "true" : "false" : throw new FormatException("PortalMode must be true or false.")),
+            ["Rendering.PortalWidthMeters"] = PortalMeters(PortalModeSettings.Width, PortalModeSettings.DefaultWidth),
+            ["Rendering.PortalHeightMeters"] = PortalMeters(PortalModeSettings.Height, PortalModeSettings.DefaultHeight),
+            ["Rendering.PortalDistanceMeters"] = PortalMeters(PortalModeSettings.Distance, PortalModeSettings.DefaultDistance),
+            ["Rendering.PortalLockMode"] = new("Rendering.PortalLockMode", ProfileValueType.PortalLock, ApplyRequirement.Restart,
+                PortalModeSettings.WorldLocked, PortalModeSettings.ValidateLock),
             ["Rendering.EyeNearClipLimitMeters"] = new("Rendering.EyeNearClipLimitMeters", ProfileValueType.Meters,
                 ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault ? value : Ugevr.EyeClipLimit.Validate(value)),
             ["Rendering.Spectator"] = new("Rendering.Spectator", ProfileValueType.Spectator, ApplyRequirement.Restart, PluginDefault,
@@ -345,11 +362,13 @@ public sealed class ProfileStore
     (ProfileLayer Global, ProfileLayer Shared, ProfileLayer Personal, ProfileLayer Session,
         Dictionary<string,string> Metadata) ReadLayers(string? sessionFile, string? build)
     {
-        var metadata = SharedMetadata(build);
+        var alternate = ProfilePackages.ReadSelectedAlternate(this, build);
+        var metadata = alternate?.Metadata ?? SharedMetadata(build);
         if (sessionFile != null && !File.Exists(sessionFile)) throw new FileNotFoundException("Selected session profile does not exist.");
         var global = Read(ScopeFile("global"));
         // A first import can publish the entire directory after the metadata check.
-        var shared = metadata["shared_profile"] == "absent" ? Empty() : Read(Path.Combine(GameDirectory, "shared", "config.txt"));
+        var shared = alternate?.Layer ?? (metadata["shared_profile"] == "absent"
+            ? Empty() : Read(Path.Combine(GameDirectory, "shared", "config.txt")));
         var personal = Read(ScopeFile("personal"));
         var session = sessionFile == null ? Empty() : Read(Path.GetFullPath(sessionFile));
         return (global, shared, personal, session, metadata);
@@ -412,7 +431,7 @@ internal static class ProfileCli
 {
     public static int Run(string[] args)
     {
-        if (args.Length == 0) throw new ArgumentException("Use profile validate|resolve|save|reset|export|inspect-package|import|rollback|inspect-uevr|convert-uevr.");
+        if (args.Length == 0) throw new ArgumentException("Use profile validate|resolve|save|reset|export|inspect-package|import|rollback|inspect-uevr|convert-uevr|inspect-alternate|store-alternate|inspect-shared-selection|select-shared.");
         var action = args[0]; var o = new Options(args[1..]);
         if (action == "inspect-lua-request") o.Allow("storage-root", "game-id", "build-sha256", "profile-id", "archive", "host-id");
         else if (action == "issue-lua-request") o.Allow("storage-root", "game-id", "build-sha256", "profile-id", "archive", "host-id", "expected-plan");
@@ -421,6 +440,10 @@ internal static class ProfileCli
         else if (action == "revoke-component") o.Allow("storage-root", "game-id", "archive", "component");
         else if (action == "inspect-uevr") o.Allow("game-id", "build-sha256", "profile-id", "uevr-config", "select-setting", "archive", "authoring-selector", "lua-component");
         else if (action == "convert-uevr") o.Allow("game-id", "build-sha256", "profile-id", "uevr-config", "select-setting", "archive", "expected-plan", "authoring-selector", "lua-component");
+        else if (action == "inspect-alternate") o.Allow("storage-root", "game-id", "build-sha256", "archive");
+        else if (action == "store-alternate") o.Allow("storage-root", "game-id", "build-sha256", "archive", "expected-plan");
+        else if (action == "inspect-shared-selection") o.Allow("storage-root", "game-id", "build-sha256", "profile-id");
+        else if (action == "select-shared") o.Allow("storage-root", "game-id", "build-sha256", "profile-id", "expected-plan");
         else if (action == "import") o.Allow("storage-root", "game-id", "build-sha256", "archive", "expected-plan", "keep-shared");
         else if (action == "inspect-package") o.Allow("storage-root", "game-id", "build-sha256", "archive", "keep-shared");
         else if (action == "export") o.Allow("storage-root", "game-id", "build-sha256", "archive", "native-component", "managed-component", "lua-component", "authoring-selector");
@@ -451,6 +474,10 @@ internal static class ProfileCli
                 output, selected, convert || selected != null || extras ? o.Required("archive") : null,
                 convert ? o.Required("expected-plan") : null, o);
         }
+        else if (action is "inspect-alternate" or "store-alternate" or "inspect-shared-selection" or "select-shared")
+        {
+            ProfilePackages.RunSharedSelection(store, action, o, output);
+        }
         else if (action is "export" or "inspect-package" or "import")
         {
             ProfilePackages.Run(store, action, o.Required("archive"), o.Required("build-sha256"), output,
@@ -467,7 +494,8 @@ internal static class ProfileCli
             var resolved = store.Resolve(o.Has("session-config") ? o.Required("session-config") : null, build);
             if (build != null) output["launch_profile_sha256"] = resolved.LaunchDigest(store.GameId, build);
             foreach (var pair in resolved.Metadata) output[pair.Key] = pair.Value;
-            output["shared_profile_directory"] = Path.Combine(store.GameDirectory, "shared");
+            if (!resolved.Metadata.ContainsKey("shared_alternate"))
+                output["shared_profile_directory"] = Path.Combine(store.GameDirectory, "shared");
             foreach (var pair in resolved.Values)
             {
                 string key = pair.Key.Replace('.', '_'); output[key] = pair.Value.Value; output[key + "_source"] = pair.Value.Source;

@@ -298,6 +298,17 @@ internal sealed partial class PlayerInspection
             expected != null && !string.Equals(expected, pin, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Adapter inputs changed. Inspect this build again before launch.");
         var product = inspection.product;
+        if (adapter.Route == AdapterLaunch.Il2CppCandidate)
+        {
+            if (product.State is not ("absent" or "diagnostic_pins_only"))
+                throw new InvalidOperationException($"IL2CPP loader preflight refused ({product.State}). Use a clean copy or the pinned x64 {Il2CppProduct} package. Do not mix loaders.");
+            if (gameRoot != null && !Path.TrimEndingDirectorySeparator(gameRoot).Equals(inspection.root, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Deploy the loader beside the selected player executable.");
+            _ = RequireIl2CppPayload(distribution ?? inspection.root, distribution != null);
+            loader = Il2CppProduct;
+            backend = BackendInventory(inspection.artifacts);
+            return adapter;
+        }
         if (product.State is not ("absent" or "mono_pinned"))
             throw new InvalidOperationException($"Loader preflight refused ({product.State}). Use a clean copy or restore the exact x64 Mono package. Do not mix loaders.");
         bool unity = inspection.artifacts.Any(a => a.Role == "unity_player_module" && a.State != "absent");
@@ -311,10 +322,71 @@ internal sealed partial class PlayerInspection
         }
         // Deployment changes the loader inventory. Compare the original player
         // inputs separately so that a valid loader cannot mask a backend swap.
-        backend = inspection.artifacts.Where(a => a.Role is "selected_executable" or "unity_player_module"
+        backend = BackendInventory(inspection.artifacts);
+        return adapter;
+    }
+
+    static (string Path, string? Hash)[] BackendInventory(List<ArtifactFacts> items) =>
+        items.Where(a => a.Role is "selected_executable" or "unity_player_module"
             or "mono_runtime_candidate" or "managed_inventory" or "il2cpp_native_candidate"
-            or "il2cpp_metadata_candidate" or "interop_wrapper_candidate" or "unhollower_candidate")
+            or "il2cpp_metadata_candidate" or "interop_wrapper_candidate" or "unhollower_candidate"
+            or "shipped_xr_plugin_candidate")
             .OrderBy(a => a.Path, StringComparer.Ordinal).Select(a => (a.Path, a.Sha256)).ToArray();
+
+    // Runs the full pinned IL2CPP preflight chain (adapter pin, x64 direct-icall exports,
+    // shipped XR conflict refusal, pinned BepInEx IL2CPP loader, and x64 native stereo runtime)
+    // and enforces the live retail confirmation gate fail-closed.
+    internal static EngineAdapterFacts CheckIl2CppOptInLaunch(
+        string path,
+        string executableHash,
+        string? expected,
+        string? distribution,
+        string? gameRoot,
+        bool allowUnverifiedLiveRetailForTest,
+        out string loader,
+        out (string Path, string? Hash)[] backend,
+        out string[] verifiedNativeSubsystems)
+    {
+        if (!AdapterLaunch.ValidFingerprint(expected))
+            throw new InvalidOperationException("IL2CPP launch refused (missing_adapter_pin): --expected-adapter-sha256 from a prior inspect report is required.");
+        var inspection = new PlayerInspection(path);
+        inspection.Run();
+        var adapter = inspection.Adapter!;
+        if (adapter.InputsSha256 == null)
+            throw new InvalidOperationException($"IL2CPP launch refused ({adapter.Route}): incomplete inspection evidence. {adapter.NextStep}");
+        if (inspection.artifacts.Single(a => a.Role == "selected_executable").Sha256 != executableHash ||
+            !string.Equals(expected, adapter.InputsSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Adapter inputs changed. Inspect this build again before launch.");
+
+        if (adapter.Route is not (AdapterLaunch.Il2CppCandidate or "il2cpp_host_unavailable") || adapter.Il2Cpp is not { Candidate: true } il2cpp)
+            throw new InvalidOperationException($"IL2CPP launch refused ({adapter.Route}). {adapter.NextStep}");
+        if (il2cpp.UnhollowerFiles.Length > 0 || il2cpp.PartialInterop)
+            throw new InvalidOperationException("IL2CPP launch refused (loader_conflict): Unhollower or partial interop files are present. Use a clean player copy with the pinned Il2CppInterop loader.");
+
+        var readiness = il2cpp.NativeRuntimeReadiness;
+        if (!readiness.DirectIcallExportObserved || readiness.MissingNativeExports.Length > 0)
+            throw new InvalidOperationException(
+                "IL2CPP launch refused (missing_direct_icall_exports): GameAssembly.dll is missing required exports: " +
+                string.Join(", ", readiness.MissingNativeExports) + ".");
+        if (readiness.ShippedXrPlugins.Length > 0)
+            throw new InvalidOperationException(
+                "IL2CPP launch refused (shipped_xr_conflict): shipped XR plugin(s) observed (" +
+                string.Join(", ", readiness.ShippedXrPlugins) + "). Isolate XR runtime conflicts before IL2CPP launch.");
+
+        var product = inspection.product;
+        if (product.State is not ("absent" or "diagnostic_pins_only"))
+            throw new InvalidOperationException($"IL2CPP loader preflight refused ({product.State}). Use a clean copy or the pinned x64 {Il2CppProduct} package. Do not mix loaders.");
+        if (gameRoot != null && !Path.TrimEndingDirectorySeparator(gameRoot).Equals(inspection.root, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Deploy the loader beside the selected player executable.");
+
+        verifiedNativeSubsystems = RequireIl2CppPayload(distribution ?? inspection.root, distribution != null);
+
+        if (!Il2CppPreflight.LiveRetailConfirmationPassed && !allowUnverifiedLiveRetailForTest)
+            throw new InvalidOperationException(
+                "IL2CPP launch refused (il2cpp_live_retail_unconfirmed): Pinned IL2CPP loader and x64 native stereo runtime passed offline preflight, but production IL2CPP launch remains gated until live retail confirmation passes with zero exit crashes and zero lingering SteamVR processes.");
+
+        loader = Il2CppProduct;
+        backend = BackendInventory(inspection.artifacts);
         return adapter;
     }
     readonly InspectionBudget budget = new();

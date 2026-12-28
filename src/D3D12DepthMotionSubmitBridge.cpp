@@ -171,6 +171,46 @@ bool D3D12DepthMotionSubmitBridge::FinishEyeCapture(
     return true;
 }
 
+bool D3D12DepthMotionSubmitBridge::SetEyeSnapshots(uint32_t eyeIndex, uint64_t frameNumber,
+    ID3D12Resource* depth, ID3D12Resource* motion, float nearZ, float farZ,
+    bool reversed, uint32_t sceneDraws, uint32_t width, uint32_t height) noexcept {
+    if (eyeIndex >= slots_.size()) return false;
+    auto& slot = slots_[eyeIndex];
+    slot = {};
+    if (!initialized_ || !config_.enableSpaceWarp || !frameNumber || !depth || !motion ||
+        !IsValidClipRange(nearZ, farZ) || sceneDraws < 2) return false;
+    for (auto* resource : {depth, motion}) {
+        Microsoft::WRL::ComPtr<ID3D12Device> owner;
+        const auto desc = resource->GetDesc();
+        if (FAILED(resource->GetDevice(IID_PPV_ARGS(&owner))) || owner.Get() != device_.Get() ||
+            desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Width != width ||
+            desc.Height != height || desc.DepthOrArraySize != 1 || desc.MipLevels != 1 ||
+            desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality != 0) return false;
+    }
+    const auto desc = depth->GetDesc();
+    if ((desc.Format != DXGI_FORMAT_R32_TYPELESS && desc.Format != DXGI_FORMAT_D32_FLOAT) ||
+        motion->GetDesc().Format != DXGI_FORMAT_R16G16B16A16_FLOAT ||
+        !(motion->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) return false;
+    ugevr::depth::MotionVectorCaptureDescriptor verified{};
+    verified.valid = 1;
+    verified.encoding = ugevr::depth::MotionVectorEncoding::SpaceWarpRgba16F;
+    verified.target.dxgiFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    verified.target.width = width;
+    verified.target.height = height;
+    if (!SetVerifiedSpaceWarpMotion(eyeIndex, frameNumber, motion,
+        D3D12_RESOURCE_STATE_RENDER_TARGET, verified)) return false;
+    slot.snapshot.depthResource = depth;
+    slot.snapshot.depthDesc = desc;
+    slot.snapshot.depthViewFormat = DXGI_FORMAT_D32_FLOAT;
+    slot.snapshot.depthReversedZ = reversed;
+    slot.snapshot.depthSceneDraws = sceneDraws;
+    slot.nearZ = nearZ;
+    slot.farZ = farZ;
+    slot.frameNumber = frameNumber;
+    slot.depthValid = true;
+    return true;
+}
+
 bool D3D12DepthMotionSubmitBridge::SetVerifiedSpaceWarpMotion(
     uint32_t eyeIndex,
     uint64_t frameNumber,

@@ -1,5 +1,6 @@
 #include "OpenXRD3D12SessionScript.h"
 #include "../../src/UnityD3D12OpenXR.h"
+#include "UnityD3D12SpaceWarpFixture.h"
 
 void GetXRBinding(ID3D12Device*&, ID3D12CommandQueue*&, ID3D12Resource*&, ID3D12Resource*&);
 static_assert(sizeof(XRStatus) == 160 && offsetof(XRStatus, phase) == 120 && offsetof(XRStatus, failure) == 156);
@@ -9,6 +10,24 @@ Resource images[2];
 ID3D12Resource *leftEye, *rightEye;
 void* joined;
 bool denyQueue;
+bool resize;
+
+XrResult XRAPI_CALL ReplacementViews(XrInstance i, XrSystemId id, XrViewConfigurationType type,
+    uint32_t n, uint32_t* count, XrViewConfigurationView* out) {
+    auto result = Views(i, id, type, n, count, out);
+    // A changed recommendation triggers a re-query on the successor.
+    if (resize) { out[0].recommendedImageRectWidth = 14; resize = false; }
+    return result;
+}
+
+XrResult XRAPI_CALL FixtureGet(XrInstance i, const char* name, PFN_xrVoidFunction* out) {
+    if (!strcmp(name, "xrEnumerateViewConfigurationViews")) {
+        *out = ugevr::openxr::detail::Function<PFN_xrVoidFunction>(&ReplacementViews);
+        return XR_SUCCESS;
+    }
+    if (warpFixture && WarpDispatch(name, out)) return XR_SUCCESS;
+    return Get(i, name, out);
+}
 
 bool Access(void*, ID3D12CommandQueue* queue, const Frame& frame, const Texture* pair) {
     CHECK(queue == expectedQueue);
@@ -18,7 +37,7 @@ bool Access(void*, ID3D12CommandQueue* queue, const Frame& frame, const Texture*
         pair[0].state == rt && pair[1].state == rt;
 }
 
-XROwner owner{Get, Fallback, nullptr, Access, [](void*, void* token) { return joined && joined == token; }};
+XROwner owner{FixtureGet, Fallback, nullptr, Access, [](void*, void* token) { return joined && joined == token; }};
 }
 
 #define FIXTURE extern "C" __declspec(dllexport)
@@ -37,8 +56,18 @@ FIXTURE XROwner* PrepareXR() {
     return &owner;
 }
 
+FIXTURE void ReplaceXR(int changeSize) {
+    if (changeSize) resize = true;
+    else nextState = XR_SESSION_STATE_LOSS_PENDING;
+}
+FIXTURE void ResumeXR() {
+    CHECK(trace == "CSIC");
+    trace = "C";
+    nextState = XR_SESSION_STATE_READY;
+}
 FIXTURE void FailDestroyXR() { fault = "cleanup"; }
 FIXTURE void DenyQueueXR(int deny) { denyQueue = deny != 0; }
+FIXTURE void LoseReleaseXR() { script.release = XR_SESSION_LOSS_PENDING; }
 FIXTURE void FailReleaseXR() { script.release = XR_ERROR_RUNTIME_FAILURE; }
 
 FIXTURE void DrawXR(int delayed) {

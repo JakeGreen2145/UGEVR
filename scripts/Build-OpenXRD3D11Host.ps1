@@ -12,7 +12,7 @@ try {
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
     $env:LIB = $tools.Lib
     $sources = 'OpenXRD3D11Transfer', 'OpenXRFrame', 'OpenXRD3D11Frame', 'OpenXRD3D11Session',
-        'OpenXRD3D11Instance', 'OpenXRD3D11Handoff', 'OpenXRD3D11Host' |
+        'OpenXRD3D11Instance', 'OpenXRD3D11Handoff', 'OpenXRD3D11Host', 'OpenXREyeGaze' |
         ForEach-Object { Join-Path $repo "src\$_.cpp" }
     $pose = @()
     if ($IncludeActions) {
@@ -39,8 +39,11 @@ try {
             throw "Unexpected action export status UgevrXr11$name"
         }
     }
-    foreach ($name in 'Event','Create','Tick','Take','Queue','Stop','Read','Release') {
+    foreach ($name in 'Event','Create','Tick','Take','Queue','QueueWithDepth','QueueWithSrpDepth','Stop','Read','Release') {
         if (!($exports -match ("\sUgevrXr11" + $name + "\s*$"))) { throw "Missing host export UgevrXr11$name" }
+    }
+    foreach ($name in 'UgevrXr11EnableEyeGaze','UgevrOpenXrGazeAvailable','UgevrReadOpenXrGaze') {
+        if (!($exports -match ("\s" + $name + "\s*$"))) { throw "Missing gaze export $name" }
     }
     foreach ($name in 'CreatePosePublisher','PublishTrackingHead','DestroyPosePublisher') {
         if ([bool]($exports -match "\s$name\s*$") -ne [bool]$IncludePoseSdk) { throw "Unexpected export set for $name" }

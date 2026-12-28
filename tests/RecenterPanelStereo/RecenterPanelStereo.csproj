@@ -18,5 +18,7 @@
     <Compile Include="../../src/Injector.QuickSettings.cs;../../src/NativeInputLocomotionComfortController.cs;../../src/RuntimeSettings.cs" />
     <Compile Include="../../src/Injector.FirewatchQuickSettings.cs" />
     <Compile Include="../../src/Injector.OuterWildsQuickSettings.cs" />
+    <Compile Include="../../src/LiveComponents.cs" />
+    <Compile Include="../../src/MotionSettings.cs" />
   </ItemGroup>
 </Project>

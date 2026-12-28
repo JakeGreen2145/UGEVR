@@ -11,6 +11,7 @@ namespace Ugevr
         bool keyboard;
         // The pose owner outlives every selected Unity camera.
         public readonly TrackingOrigin Origin = new TrackingOrigin();
+        internal ulong RecenterRevision { get; private set; }
 
         public void CancelShortcut() { requestedAt=null; }
         public bool HasShortcut { get { return requestedAt.HasValue; } }
@@ -31,6 +32,7 @@ namespace Ugevr
             CancelShortcut();
             if (!eligible || !(age>=0 && age<=.25)) return false;
             Origin.Recenter("true",head);
+            ++RecenterRevision;
             if (session!=null) RecordCalibration(session,"shortcut");
             return true;
         }
@@ -51,6 +53,7 @@ namespace Ugevr
             if (command.Recenter!=null)
             {
                 Origin.Recenter(command.Recenter,head);
+                ++RecenterRevision;
                 RecordCalibration(session,"session",command);
             }
             session.ApplyTracking(command,ref units,ref tilt);

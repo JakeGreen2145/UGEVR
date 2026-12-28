@@ -416,6 +416,58 @@ class Inspect(unittest.TestCase):
         self.assertFalse(adapter['il2_cpp']['launch_supported'])
         self.assert_launch_refused('il2cpp_host_unavailable')
 
+    def test_il2cpp_opt_in_launch_preflight_chain_remains_fail_closed(self):
+        self.il2cpp()
+        session = self.scope/'il2cpp-opt-in-session'
+        distribution = self.scope/'il2cpp-opt-in-dist'
+        distribution.mkdir()
+        script = self.scope/'il2cpp-never-deploy.ps1'
+        script.write_text("throw 'Refused IL2CPP opt-in launch must never reach deployment.'")
+
+        def try_opt_in(expected_pin=None):
+            args = ['dotnet', str(CLI), 'launch', '--exe', str(self.exe),
+                    '--session-dir', str(session), '--game-root', str(self.root),
+                    '--distribution-root', str(distribution), '--deployment-script', str(script),
+                    '--il2cpp-opt-in', 'true', '--timeout-seconds', '1']
+            if expected_pin is not None:
+                args.extend(['--expected-adapter-sha256', expected_pin])
+            return subprocess.run(args, capture_output=True, text=True, timeout=10)
+
+        # 1. Opt-in without --expected-adapter-sha256 pin is refused before session creation.
+        res = try_opt_in()
+        self.assertEqual(res.returncode, 2, res.stdout)
+        self.assertIn('missing_adapter_pin', res.stdout)
+        self.assertFalse(session.exists())
+
+        # 2. Missing direct-icall core exports fail closed before loader check.
+        pin = self.cli()['engine_adapter']['inputs_sha256']
+        res = try_opt_in(pin)
+        self.assertEqual(res.returncode, 2, res.stdout)
+        self.assertIn('missing_direct_icall_exports', res.stdout)
+        self.assertFalse(session.exists())
+
+        # 3. Shipped XR plugin conflict fails closed.
+        full_exports = [
+            'il2cpp_domain_get', 'il2cpp_runtime_invoke', 'il2cpp_resolve_icall',
+            'il2cpp_object_new', 'il2cpp_gchandle_new', 'il2cpp_gchandle_free',
+        ]
+        write(self.root/'GameAssembly.dll', native(exports=full_exports, dll=True))
+        openxr = self.data/'Plugins/x86_64/UnityOpenXR.dll'
+        write(openxr, native(dll=True))
+        pin = self.cli()['engine_adapter']['inputs_sha256']
+        res = try_opt_in(pin)
+        self.assertEqual(res.returncode, 2, res.stdout)
+        self.assertIn('shipped_xr_conflict', res.stdout)
+        self.assertFalse(session.exists())
+        openxr.unlink()
+
+        # 4. Unverified / incomplete IL2CPP loader distribution fails closed.
+        pin = self.cli()['engine_adapter']['inputs_sha256']
+        res = try_opt_in(pin)
+        self.assertEqual(res.returncode, 2, res.stdout)
+        self.assertIn('IL2CPP loader preflight refused', res.stdout)
+        self.assertFalse(session.exists())
+
     def test_il2cpp_architecture_action_precedes_loader(self):
         self.il2cpp()
         write(self.exe, native(0x14c))

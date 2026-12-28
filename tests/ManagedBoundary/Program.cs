@@ -163,6 +163,7 @@ class Program
         if (args.Length == 1 && args[0] == "--display-transitions")
         {
             FlatDisplayChecks.Run(Assert);
+            PortalModeChecks.Run(Assert);
             Console.WriteLine("Display transition checks passed: " + checks);
             return;
         }
@@ -755,9 +756,38 @@ class Program
             Assert(consumer.Poll(now.AddSeconds(7))==null && consumer.LastError.Contains("4096"),"Oversized commands rejected");
             LiveTrackingChecks(id,directory,now);
             PanelPlacementChecks(id,directory,now);
+            ReloadCommandChecks(id,directory,now);
         }
         finally { Directory.Delete(directory,true); }
     }
+    static void ReloadCommandChecks(string id,string directory,DateTime now)
+    {
+        var session = new InjectorSession(id,directory,4321);
+        SessionCommand Poll(long revision, string body)
+        {
+            Produce(directory,Encoding.UTF8.GetBytes("run_id="+id+"\nrevision="+revision+"\n"+body+"\n"));
+            now=now.AddSeconds(1);
+            return session.Poll(now);
+        }
+        foreach (var invalid in new[] { "enabled=false\nrender_scale=1", "enabled=true\nrender_scale=NaN",
+            "enabled=true\nrender_scale=2.01", "enabled=true\nrender_scale=1\nrender_scale=1",
+            "enabled=true\nrender_scale=1\ncomponent_Motion_Turn=snap",
+            "enabled=true\ncomponent_Motion_Turn=snap\nextension=lua-disable",
+            "enabled=true\ncomponent_Rendering_OverlayPanelWidthMeters=6",
+            "enabled=true\ncomponent_Motion_Turn=snap\ncomponent_Motion_Turn=smooth",
+            "enabled=true\ncomponent_Motion_Roomscale=true", "enabled=true\ncomponent_Motion_SnapDegrees=91" })
+            Assert(Poll(1,invalid)==null && session.AcknowledgedRevision==0,"Reject invalid reload "+invalid);
+        var scale=Poll(1,"enabled=true\nrender_scale=0.750");
+        Assert(scale.RenderScale=="0.75" && !scale.NeedsPose,"Canonical, standalone scale");
+        session.AcknowledgeReload(scale,new Exception("fixture allocation failure"));
+        Assert(session.LastError.Contains("fixture allocation failure") && Poll(1,"enabled=true\nrender_scale=1")==null,
+            "Failed resize preserves the cause and consumes its revision");
+        var component=Poll(2,"enabled=true\ncomponent_Motion_Turn=snap\ncomponent_Rendering_OverlayFollow=fixed");
+        Assert(component.Components.Count==2 && component.Components["Motion_Turn"]=="snap","Allowlisted component group");
+        session.AcknowledgeReload(component,null);
+        Assert(session.LastError=="" && session.AcknowledgedRevision==2,"Component acknowledgment");
+    }
+
     static void PanelPlacementChecks(string id,string directory,DateTime now)
     {
         var session = new InjectorSession(id,directory,4321);

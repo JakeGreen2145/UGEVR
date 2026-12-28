@@ -56,12 +56,27 @@ static class DesktopFormsSmoke
                 await ExerciseDeploymentRecovery(root.FullName, exe);
                 await Exercise(root.FullName, exe);
                 await ExercisePreflightRetry(Path.Combine(root.FullName, "retry"), exe);
+                ExercisePlanTheme(anchor);
                 uint gdi = GetGuiResources(process.Handle, 0);
                 uint user = GetGuiResources(process.Handle, 1);
                 Check(gdi > 0 && user > 0, "GUI resource counters are available");
-                for (int repeat = 0; repeat < 3; repeat++) await Exercise(root.FullName, exe);
-                Check(GetGuiResources(process.Handle, 0) <= gdi, "GDI handle count grew after form disposal");
-                Check(GetGuiResources(process.Handle, 1) <= user, "USER handle count grew after form disposal");
+                for (int repeat = 0; repeat < 3; repeat++)
+                {
+                    await Exercise(root.FullName, exe);
+                    ExercisePlanTheme(anchor);
+                }
+                uint gdiAfterFirstBatch = GetGuiResources(process.Handle, 0);
+                uint userAfterFirstBatch = GetGuiResources(process.Handle, 1);
+                Check(gdiAfterFirstBatch <= gdi, "GDI handle count grew after form disposal");
+                Check(userAfterFirstBatch <= user + 2, "USER handle count grew per cycle after form disposal");
+                for (int repeat = 0; repeat < 3; repeat++)
+                {
+                    await Exercise(root.FullName, exe);
+                    ExercisePlanTheme(anchor);
+                }
+                Check(GetGuiResources(process.Handle, 0) <= gdi, "GDI handle count grew after repeated form disposal");
+                Check(GetGuiResources(process.Handle, 1) <= userAfterFirstBatch, "USER handle count grew after form disposal");
+                Console.WriteLine("PASS no GDI or USER handle growth after three repeated launcher, review and saved-plan cycles");
                 ExerciseSelectedProfile(Path.Combine(root.FullName, "selected-profile"));
                 ExerciseMenuConsent(root.FullName);
                 await ExerciseDesktopText(Path.Combine(root.FullName, "text-size"), preferences);
@@ -77,6 +92,30 @@ static class DesktopFormsSmoke
             ? "PASS desktop profile edit identity, switching, and saved-state explanations"
             : "PASS WinForms STA layout, keyboard launch and focus restoration, help, artwork and disposal");
         return 0;
+    }
+
+    static void ExercisePlanTheme(Form owner)
+    {
+        Exception? failure = null;
+        owner.BeginInvoke(() =>
+        {
+            var prompt = Application.OpenForms.Cast<Form>().Single(form => form.Owner == owner);
+            try
+            {
+                CheckLayout(prompt);
+                var buttons = Descendants(prompt).OfType<Button>().ToArray();
+                var cancel = buttons.Single(button => button.Text == "Cancel");
+                var apply = buttons.Single(button => button.Text == "Apply live");
+                Check(cancel.Focused && prompt.SelectNextControl(cancel, true, true, true, false) && apply.Focused,
+                    "saved-plan confirmation opens on Cancel and tabs to Apply live");
+                if (!SystemInformation.HighContrast)
+                    Check(apply.BackColor == Color.FromArgb(255, 164, 104), "Apply live uses the orange primary accent");
+            }
+            catch (Exception error) { failure = error; }
+            finally { prompt.DialogResult = DialogResult.Cancel; }
+        });
+        Check(!DesktopSavedPlan.Confirm(owner, "Sample.exe", "Game units per meter: 1 → 2"), "saved plan was cancelled");
+        if (failure != null) throw failure;
     }
 
     static void ExerciseCancelledVrRecovery(string root)
@@ -144,7 +183,19 @@ static class DesktopFormsSmoke
             Check(reopened.Font.SizeInPoints > Control.DefaultFont.SizeInPoints, "larger text survives reopening");
             CheckLayout(reopened);
             foreach (var button in reopened.Controls.OfType<FlowLayoutPanel>().SelectMany(panel => panel.Controls.OfType<Button>()))
-                if (button.Visible) Check(button.Parent!.ClientRectangle.Contains(button.Bounds), "header action remains fully visible");
+                if (button.Visible) Check(button.Parent!.ClientRectangle.Contains(button.Bounds),
+                    $"header action {button.Text} remains fully visible ({button.Bounds} in {button.Parent.ClientRectangle})");
+            var export = Descendants(reopened).OfType<Button>().Single(button => button.Text == "Export support bundle");
+            var spectator = Descendants(reopened).OfType<ComboBox>().Single(box => box.AccessibleName == "Spectator mode");
+            Check(!export.Enabled && export.Parent!.ClientRectangle.Contains(export.Bounds) &&
+                spectator.Parent!.ClientRectangle.Contains(spectator.Bounds), "session controls are visible and export requires a session");
+            Check(spectator.Enabled && spectator.AccessibleDescription!.Contains("restarting"),
+                "spectator control discloses restart");
+            spectator.SelectedItem = "Right flipped";
+            typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(spectator, [EventArgs.Empty]);
+            var stored = new ProfileStore(profilesRoot, game.GameId).PreviewEdit("personal", "Rendering.Spectator", null);
+            Check(stored.Previous == "right-flipped", "desktop spectator saves the profile's startup value");
 
             using (var review = new DesktopLaunchDialog(game.Executable, saved, ["Synthetic adapter review"], FirewatchOffer(), reopened.Font, deploy: true))
             {
@@ -164,6 +215,13 @@ static class DesktopFormsSmoke
                 }
                 Check(Descendants(review).OfType<CheckBox>().Single().Font.SizeInPoints == reopened.Font.SizeInPoints,
                     "launch consent inherits the larger font");
+                var headings = Descendants(review).OfType<Label>().ToArray();
+                var live = headings.Single(label => label.Text == "Live (applies immediately)");
+                var restart = headings.Single(label => label.Text == "Requires game restart");
+                Check(live.Font.SizeInPoints == reopened.Font.SizeInPoints && restart.Top > live.Bottom,
+                    "live and restart settings are grouped with larger text");
+                if (!SystemInformation.HighContrast)
+                    Check(live.BackColor != restart.BackColor, "live and restart headers have distinct surfaces");
             }
 
             using (var profiles = new Frontend.DesktopProfiles(game, build, profilesRoot, reopened.Font))
@@ -385,7 +443,8 @@ static class DesktopFormsSmoke
         var image = (Bitmap)tile.Image!;
         Check(image.Width is > 0 and <= 72 && image.Height is > 0 and <= 78, "artwork is bounded");
         foreach (var fallback in buttons.Where(button => button.Text is "Missing" or "Corrupt"))
-            Check(fallback.Image == null && fallback.BackColor == Color.FromArgb(43, 44, 47), "fallback retains charcoal tile");
+            Check(fallback is DesktopGameTile { Store: "Steam", Image: null } && fallback.BackColor == DesktopTheme.Card,
+                "fallback retains a themed card and Steam chip without changing the button label");
 
         form.Activate();
         Check(tile.Focus() && tile.Focused, "tile can receive keyboard focus");

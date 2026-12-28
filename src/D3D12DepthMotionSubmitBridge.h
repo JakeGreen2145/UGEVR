@@ -83,6 +83,13 @@ public:
         float nearZ,
         float farZ) noexcept;
 
+    // Private, single-slice snapshots already produced on the session queue.
+    // Depth remains in COPY_DEST, motion in RENDER_TARGET. The producer owns
+    // encoding/history verification and gives up reuse through fence retirement.
+    [[nodiscard]] bool SetEyeSnapshots(uint32_t eyeIndex, uint64_t frameNumber,
+        ID3D12Resource* depth, ID3D12Resource* motion, float nearZ, float farZ,
+        bool reversed, uint32_t sceneDraws, uint32_t width, uint32_t height) noexcept;
+
     // Supplies an explicitly verified SpaceWarp RGBA16F motion resource for one eye.
     // Raw 2-channel ScreenUvDelta or unverified descriptors are strictly rejected.
     [[nodiscard]] bool SetVerifiedSpaceWarpMotion(

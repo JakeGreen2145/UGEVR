@@ -75,6 +75,27 @@ public partial class Injector
         Check(panel.Visible, "controller chord toggles once per press");
         OpenVrLegacyPairReader.Pair = default;
         ResetPanel();
+
+        // The standalone OpenXR path has no OpenVR session/profile client.
+        bool saved = false, recentered = false;
+        saveQuickTracking = () => saved = true;
+        recenterQuickTracking = pose => recentered = RecenterPanel.Valid(pose);
+        void Navigate(QuickSetting row, ControlledPanelNavigation input)
+        {
+            panel.QuickSettingsFocus = (int)row;
+            quickNavigationArmed = true;
+            ApplyQuickSettings(new ControlledPanelPointer { Navigation = input, NavigationHeld = true }, head);
+        }
+        var before = unitsPerMeter;
+        var tilt = retainGameTilt;
+        Navigate(QuickSetting.WorldScale, ControlledPanelNavigation.Right);
+        Navigate(QuickSetting.Tilt, ControlledPanelNavigation.Submit);
+        Check(unitsPerMeter > before && tilt != retainGameTilt && !saved, "standalone tracking applies before save");
+        Navigate(QuickSetting.Profiles, ControlledPanelNavigation.Submit);
+        Navigate(QuickSetting.Recenter, ControlledPanelNavigation.Submit);
+        Check(saved && recentered, "standalone save and recenter use the active tracking owner");
+        saveQuickTracking = null;
+        recenterQuickTracking = null;
     }
 }
 

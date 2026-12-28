@@ -20,13 +20,13 @@ namespace Ugevr
 
 static class D3D11NvapiVrsChecks
 {
-    sealed class Fake : ID3D11NvapiVrsTransport
+    internal sealed class Fake : ID3D11NvapiVrsTransport
     {
         public uint Version = 1;
         public int Inits, Calls, Stops;
         public D3D11VrsEye Input;
         public NvVrsStatus Status;
-        public bool CleanupPending;
+        public bool CleanupPending, Legacy;
         public uint GetAbiVersion() { return Version; }
         public NvVrsStatus Initialize(IntPtr texture, out uint token, out IntPtr callback)
         {
@@ -38,6 +38,7 @@ static class D3D11NvapiVrsChecks
         public NvVrsStatus QueueEye(uint token, ref D3D11VrsEye eye, out int ticket)
         {
             if (token != 42) throw new Exception();
+            if (Legacy && eye.Version == 2) { ticket = 0; return NvVrsStatus.InvalidInput; }
             Input = eye;
             ticket = ++Calls * 4;
             return Status;
