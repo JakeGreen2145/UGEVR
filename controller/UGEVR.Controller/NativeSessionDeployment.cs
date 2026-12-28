@@ -212,22 +212,31 @@ internal static class NativeSessionDeployment
                 }
                 else if (!temporaryConflict)
                 {
-                    if (staged == file.Deployed) File.Delete(temporary);
-                    if (staged != original) CopyVerified(backup, temporary, original);
-                    if (HashUnlessDirectory(target) != file.Deployed || HashUnlessDirectory(temporary) != original)
+                    temporaryConflict = staged == file.Deployed && !TryDeleteRestoredFile(temporary, staged);
+                    if (!temporaryConflict)
                     {
-                        conflicts.Add(file.Relative);
-                        file.State = "external_change";
+                        if (staged != original) CopyVerified(backup, temporary, original);
+                        if (!RetryRestoreMutation(() =>
+                        {
+                            CheckPath(target);
+                            CheckPath(temporary);
+                            if (HashUnlessDirectory(target) != file.Deployed || HashUnlessDirectory(temporary) != original)
+                                return false;
+                            File.Move(temporary, target, overwrite: true);
+                            return true;
+                        }))
+                        {
+                            conflicts.Add(file.Relative);
+                            file.State = "external_change";
+                        }
                     }
-                    else File.Move(temporary, target, overwrite: true);
                 }
             }
             else if (current == file.Deployed ||
                 (file.Original == null && PathComparer.Equals(file.Relative, LoaderConfig) &&
                  file.Deployed == Digest(MinimalConfig) && current == ExpandedConfigHash))
             {
-                if (HashUnlessDirectory(target) == current) File.Delete(target);
-                else
+                if (!TryDeleteRestoredFile(target, current))
                 {
                     conflicts.Add(file.Relative);
                     file.State = "external_change";
@@ -246,8 +255,8 @@ internal static class NativeSessionDeployment
             }
             else if (HashUnlessDirectory(temporary) is { } remaining)
             {
-                if (remaining == file.Original || remaining == file.Deployed) File.Delete(temporary);
-                else
+                if ((remaining != file.Original && remaining != file.Deployed) ||
+                    !TryDeleteRestoredFile(temporary, remaining))
                 {
                     conflicts.Add(file.Temporary(receipt.Id));
                     file.State = "external_change";
@@ -265,6 +274,29 @@ internal static class NativeSessionDeployment
         receipt.State = conflicts.Count == 0 ? "restored" : "conflict";
         WriteReceipt(receipt, path);
         if (conflicts.Count != 0) throw new IOException("Restoration preserved changed files: " + string.Join(", ", conflicts));
+    }
+
+    private static bool TryDeleteRestoredFile(string path, string expected) =>
+        RetryRestoreMutation(() =>
+        {
+            CheckPath(path);
+            if (HashUnlessDirectory(path) != expected) return false;
+            File.Delete(path);
+            return true;
+        });
+
+    private static bool RetryRestoreMutation(Func<bool> mutate)
+    {
+        const int attempts = 6;
+        for (var attempt = 1; ; attempt++)
+        {
+            try { return mutate(); }
+            catch (Exception error) when (attempt < attempts && error is (UnauthorizedAccessException or IOException))
+            {
+                // Windows can briefly retain mapped files after the game exits.
+                Thread.Sleep(100);
+            }
+        }
     }
 
     private static (string Root, string Session, string ReceiptPath) CheckRoots(string gameRoot, string sessionDirectory, int expectedPid)
