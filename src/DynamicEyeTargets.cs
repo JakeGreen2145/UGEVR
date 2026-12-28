@@ -21,10 +21,59 @@ namespace Ugevr
             RenderTexture leftDestination, RenderTexture rightDestination, float sharpness);
     }
 
+    internal struct SubRectAdmissionContext
+    {
+        internal bool IsOpenVr;
+        internal bool IsD3D11;
+        internal bool NativeCasAvailable;
+        internal bool HasScreenSpacePostFx;
+        internal bool MsaaParityVerified;
+        internal bool ViewportParityVerified;
+    }
+
+    internal readonly struct UpscalerSelectionResult
+    {
+        internal readonly DynamicResolutionUpscaler Requested;
+        internal readonly DynamicResolutionUpscaler Effective;
+        internal readonly bool SubRectAdmitted;
+        internal readonly string Reason;
+
+        internal UpscalerSelectionResult(
+            DynamicResolutionUpscaler requested,
+            DynamicResolutionUpscaler effective,
+            bool subRectAdmitted,
+            string reason)
+        {
+            Requested = requested;
+            Effective = effective;
+            SubRectAdmitted = subRectAdmitted;
+            Reason = reason;
+        }
+    }
+
     internal static class DynamicResolutionUpscalerConfig
     {
         internal const string EnvUpscaler = "UGEVR_DYNRES_UPSCALER";
         internal const float DefaultSharpness = 0.6f;
+
+        static readonly string[] ScreenSpacePostFxTypeTokens =
+        {
+            "PostProcess",
+            "Bloom",
+            "TemporalAntiAliasing",
+            "TAA",
+            "ImageEffect",
+            "AmbientOcclusion",
+            "SSAO",
+            "SSR",
+            "MotionBlur",
+            "DepthOfField",
+            "Vignette",
+            "ColorGrading",
+            "Tonemapping",
+            "Antialiasing",
+            "ChromaticAberration"
+        };
 
         internal static DynamicResolutionUpscaler ResolveMode(DynamicResolutionUpscaler configured,
             Func<string, string> getEnv = null)
@@ -63,23 +112,189 @@ namespace Ugevr
             return sharpness;
         }
 
+        internal static bool CanAdmitSubRect(SubRectAdmissionContext context, out string reason)
+        {
+            if (!context.IsOpenVr)
+            {
+                reason = "non_openvr_subrect_refused";
+                return false;
+            }
+            if (!context.IsD3D11)
+            {
+                reason = "non_d3d11_subrect_refused";
+                return false;
+            }
+            if (context.HasScreenSpacePostFx)
+            {
+                reason = "postfx_present_subrect_refused";
+                return false;
+            }
+            if (!context.MsaaParityVerified)
+            {
+                reason = "msaa_parity_unverified";
+                return false;
+            }
+            if (!context.ViewportParityVerified)
+            {
+                reason = "viewport_parity_unverified";
+                return false;
+            }
+            reason = "subrect_admitted";
+            return true;
+        }
+
+        internal static UpscalerSelectionResult Evaluate(DynamicResolutionUpscaler requested,
+            SubRectAdmissionContext context)
+        {
+            if (requested < DynamicResolutionUpscaler.Auto || requested > DynamicResolutionUpscaler.SubRect)
+                requested = DynamicResolutionUpscaler.Auto;
+
+            if (requested == DynamicResolutionUpscaler.Bilinear)
+                return new UpscalerSelectionResult(requested, DynamicResolutionUpscaler.Bilinear, false, "bilinear_requested");
+
+            if (requested == DynamicResolutionUpscaler.Cas)
+            {
+                if (context.IsD3D11 && context.NativeCasAvailable)
+                    return new UpscalerSelectionResult(requested, DynamicResolutionUpscaler.Cas, false, "cas_admitted");
+                return new UpscalerSelectionResult(requested, DynamicResolutionUpscaler.Bilinear, false,
+                    context.IsD3D11 ? "cas_unavailable_bilinear_fallback" : "non_d3d11_bilinear_fallback");
+            }
+
+            string subRectReason;
+            bool subRectOk = CanAdmitSubRect(context, out subRectReason);
+
+            if (requested == DynamicResolutionUpscaler.SubRect)
+            {
+                if (subRectOk)
+                    return new UpscalerSelectionResult(requested, DynamicResolutionUpscaler.SubRect, true, subRectReason);
+                if (context.IsD3D11 && context.NativeCasAvailable)
+                    return new UpscalerSelectionResult(requested, DynamicResolutionUpscaler.Cas, false, subRectReason);
+                return new UpscalerSelectionResult(requested, DynamicResolutionUpscaler.Bilinear, false, subRectReason);
+            }
+
+            // Auto: prefer D3D11 native CAS (superior sharpness + compatible with all post-FX);
+            // fall back to zero-copy SubRect only when CAS is unavailable and every sub-rect safety invariant holds.
+            if (context.IsD3D11 && context.NativeCasAvailable)
+                return new UpscalerSelectionResult(requested, DynamicResolutionUpscaler.Cas, false, "cas_preferred");
+            if (subRectOk)
+                return new UpscalerSelectionResult(requested, DynamicResolutionUpscaler.SubRect, true, "cas_unavailable_subrect_admitted");
+            return new UpscalerSelectionResult(requested, DynamicResolutionUpscaler.Bilinear, false, subRectReason);
+        }
+
         internal static DynamicResolutionUpscaler SelectEffective(DynamicResolutionUpscaler requested,
             bool isD3D11, bool nativeCasAvailable, bool allowSubRect)
         {
-            if (requested == DynamicResolutionUpscaler.SubRect)
+            var context = new SubRectAdmissionContext
             {
-                if (allowSubRect) return DynamicResolutionUpscaler.SubRect;
-                return isD3D11 && nativeCasAvailable
-                    ? DynamicResolutionUpscaler.Cas
-                    : DynamicResolutionUpscaler.Bilinear;
+                IsOpenVr = allowSubRect,
+                IsD3D11 = isD3D11,
+                NativeCasAvailable = nativeCasAvailable,
+                HasScreenSpacePostFx = !allowSubRect,
+                MsaaParityVerified = allowSubRect,
+                ViewportParityVerified = allowSubRect
+            };
+            return Evaluate(requested, context).Effective;
+        }
+
+        internal static bool ProbeCameraHasScreenSpacePostFx(Camera camera, object pipelineAsset)
+        {
+            var pipelineKind = SrpPipelineClassifier.ClassifyAsset(pipelineAsset);
+            // HDRP and custom SRPs run full-screen volume/post passes by default: fail closed.
+            if (pipelineKind == RenderPipelineKind.HighDefinition ||
+                pipelineKind == RenderPipelineKind.CustomSrp)
+                return true;
+
+            // Cannot verify absence of screen-space post-FX without a live camera: fail closed.
+            if (camera == null)
+                return true;
+
+            try
+            {
+                var components = camera.GetComponents<Component>();
+                if (components == null) return true;
+                for (int i = 0; i < components.Length; ++i)
+                {
+                    var component = components[i];
+                    if (component == null) continue;
+                    var behaviour = component as Behaviour;
+                    if (behaviour != null && !behaviour.enabled) continue;
+                    var type = component.GetType();
+                    if (pipelineKind == RenderPipelineKind.Universal &&
+                        IsUrpAdditionalCameraDataWithPostFx(component, type))
+                        return true;
+                    if (HasOnRenderImage(type) || IsKnownScreenSpacePostFxType(type.Name))
+                        return true;
+                }
+                return false;
             }
-            if (requested == DynamicResolutionUpscaler.Bilinear)
-                return DynamicResolutionUpscaler.Bilinear;
-            if (requested == DynamicResolutionUpscaler.Cas || requested == DynamicResolutionUpscaler.Auto)
-                return isD3D11 && nativeCasAvailable
-                    ? DynamicResolutionUpscaler.Cas
-                    : DynamicResolutionUpscaler.Bilinear;
-            return DynamicResolutionUpscaler.Bilinear;
+            catch (Exception)
+            {
+                return true;
+            }
+        }
+
+        static bool IsUrpAdditionalCameraDataWithPostFx(Component component, Type type)
+        {
+            if (type.Name.IndexOf("AdditionalCameraData", StringComparison.OrdinalIgnoreCase) < 0)
+                return false;
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            if (ReadBoolMember(component, type, "renderPostProcessing", "m_RenderPostProcessing", flags))
+                return true;
+            if (ReadNonZeroIntOrEnumMember(component, type, "antialiasing", "m_Antialiasing", flags))
+                return true;
+            return false;
+        }
+
+        static bool ReadBoolMember(object target, Type type, string propName, string fieldName, BindingFlags flags)
+        {
+            var prop = type.GetProperty(propName, flags);
+            if (prop != null && prop.PropertyType == typeof(bool) && prop.GetIndexParameters().Length == 0)
+            {
+                object val = prop.GetValue(target, null);
+                return val is bool && (bool)val;
+            }
+            var field = type.GetField(fieldName, flags);
+            if (field != null && field.FieldType == typeof(bool))
+            {
+                object val = field.GetValue(target);
+                return val is bool && (bool)val;
+            }
+            return false;
+        }
+
+        static bool ReadNonZeroIntOrEnumMember(object target, Type type, string propName, string fieldName, BindingFlags flags)
+        {
+            var prop = type.GetProperty(propName, flags);
+            if (prop != null && prop.GetIndexParameters().Length == 0 &&
+                (prop.PropertyType == typeof(int) || prop.PropertyType.IsEnum))
+            {
+                object val = prop.GetValue(target, null);
+                if (val != null && Convert.ToInt32(val) != 0) return true;
+            }
+            var field = type.GetField(fieldName, flags);
+            if (field != null && (field.FieldType == typeof(int) || field.FieldType.IsEnum))
+            {
+                object val = field.GetValue(target);
+                if (val != null && Convert.ToInt32(val) != 0) return true;
+            }
+            return false;
+        }
+
+        static bool HasOnRenderImage(Type type)
+        {
+            return type.GetMethod("OnRenderImage",
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) != null;
+        }
+
+        static bool IsKnownScreenSpacePostFxType(string typeName)
+        {
+            if (String.IsNullOrEmpty(typeName)) return false;
+            for (int i = 0; i < ScreenSpacePostFxTypeTokens.Length; ++i)
+            {
+                if (typeName.IndexOf(ScreenSpacePostFxTypeTokens[i], StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+            return false;
         }
     }
 
@@ -269,6 +484,7 @@ namespace Ugevr
 
         internal void ResolveTo(RenderTexture left, RenderTexture right)
         {
+            if (ReferenceEquals(Eyes[0], left) && ReferenceEquals(Eyes[1], right)) return;
             if (Upscaler != null && Upscaler.IsAvailable &&
                 Upscaler.TryUpscalePair(Eyes[0], Eyes[1], left, right, Sharpness))
             {
@@ -296,6 +512,7 @@ namespace Ugevr
         readonly int bytesPerPixel;
         readonly DynamicResolutionUpscaler requestedUpscaler;
         readonly DynamicResolutionUpscaler effectiveUpscaler;
+        readonly string upscalerReason;
         readonly float sharpness;
         readonly ISpatialUpscaler spatialUpscaler;
 
@@ -315,6 +532,7 @@ namespace Ugevr
 
         internal DynamicResolutionUpscaler RequestedUpscaler { get { return requestedUpscaler; } }
         internal DynamicResolutionUpscaler EffectiveUpscaler { get { return effectiveUpscaler; } }
+        internal string UpscalerReason { get { return upscalerReason; } }
         internal float Sharpness { get { return sharpness; } }
         internal bool IsSubRectMode { get { return effectiveUpscaler == DynamicResolutionUpscaler.SubRect; } }
         internal bool IsSubRectActive { get { return IsSubRectMode && IsAvailable && selected >= 0 && basis != null; } }
@@ -357,6 +575,23 @@ namespace Ugevr
             Func<EyeTargetSize, EyeTargetSet> allocate, Action<EyeTargetSet> release,
             DynamicResolutionUpscaler requestedUpscaler, float sharpness,
             ISpatialUpscaler nativeUpscaler, bool allowSubRect = true)
+            : this(bounds, bytesPerPixel, allocate, release, requestedUpscaler, sharpness, nativeUpscaler,
+                new SubRectAdmissionContext
+                {
+                    IsOpenVr = allowSubRect,
+                    IsD3D11 = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11,
+                    NativeCasAvailable = nativeUpscaler != null && nativeUpscaler.IsAvailable,
+                    HasScreenSpacePostFx = !allowSubRect,
+                    MsaaParityVerified = allowSubRect,
+                    ViewportParityVerified = allowSubRect
+                })
+        {
+        }
+
+        internal DynamicEyeTargets(SrpStereoDynamicResolutionConfig bounds, int bytesPerPixel,
+            Func<EyeTargetSize, EyeTargetSet> allocate, Action<EyeTargetSet> release,
+            DynamicResolutionUpscaler requestedUpscaler, float sharpness,
+            ISpatialUpscaler nativeUpscaler, SubRectAdmissionContext admission)
         {
             this.bounds = bounds;
             this.bytesPerPixel = bytesPerPixel;
@@ -364,10 +599,10 @@ namespace Ugevr
             this.release = release;
             this.requestedUpscaler = requestedUpscaler;
             this.sharpness = DynamicResolutionUpscalerConfig.ClampSharpness(sharpness);
-            bool casAvailable = nativeUpscaler != null && nativeUpscaler.IsAvailable;
-            bool isD3D11 = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11;
-            this.effectiveUpscaler = DynamicResolutionUpscalerConfig.SelectEffective(
-                requestedUpscaler, isD3D11, casAvailable, allowSubRect);
+            admission.NativeCasAvailable = nativeUpscaler != null && nativeUpscaler.IsAvailable;
+            var selection = DynamicResolutionUpscalerConfig.Evaluate(requestedUpscaler, admission);
+            this.effectiveUpscaler = selection.Effective;
+            this.upscalerReason = selection.Reason;
             this.spatialUpscaler = this.effectiveUpscaler == DynamicResolutionUpscaler.Cas ? nativeUpscaler : null;
             IsAvailable = true;
         }

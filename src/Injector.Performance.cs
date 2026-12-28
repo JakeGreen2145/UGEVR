@@ -14,11 +14,13 @@ public partial class Injector
     DynamicResolutionUpscaler configuredUpscaler;
     float configuredSharpness;
     string configuredDynamicRaw;
+    bool resolvedBuiltInShadowReuse;
+    internal bool PerformancePresetBuiltInShadowReuse => resolvedBuiltInShadowReuse;
     bool performancePaused, resumePerformance, renderingPair, releaseEyesPending;
     partial void ResetOpenVrEyeTextureBounds();
 
     partial void ApplyUnifiedPerformancePreset(string rawDynamicRes, string rawMinScale, string rawQualityPreset,
-        ref bool dynamicRes, ref float minScale, ref VrQualityPreset qualityPreset);
+        ref bool dynamicRes, ref float minScale, ref VrQualityPreset qualityPreset, ref bool builtInShadowReuse);
 
     const string AutoPerformanceToken = "Auto";
 
@@ -87,8 +89,10 @@ public partial class Injector
         bool effectiveDynamic = ParseDynamicBoolSetting(configuredDynamicRaw);
         float minScale = ParseDynamicMinScaleSetting(rawMinScale);
         VrQualityPreset quality = ParseVrQualityPresetSetting(rawQuality);
+        bool builtInShadowReuse = false;
         ApplyUnifiedPerformancePreset(configuredDynamicRaw, rawMinScale, rawQuality,
-            ref effectiveDynamic, ref minScale, ref quality);
+            ref effectiveDynamic, ref minScale, ref quality, ref builtInShadowReuse);
+        resolvedBuiltInShadowReuse = builtInShadowReuse;
         var options = resolved.Performance(effectiveDynamic, minScale, maxScale, quality, targetHz);
         if (!options.Enabled) return;
         readPerformanceRefresh = options.TargetHz == 0 && !openXRRequested;
@@ -99,14 +103,11 @@ public partial class Injector
             ISpatialUpscaler nativeUpscaler = requestedUpscaler == DynamicResolutionUpscaler.Bilinear
                 ? null
                 : D3D11NativeSpatialUpscaler.TryCreate(openXRRequested, message => Logger.LogWarning(message));
-            // Unity documents that Camera.targetTexture ignores Camera.rect/pixelRect and
-            // renders into the entire target texture; SubRect requires an explicitly verified
-            // GPU-viewport path so unverified targetTexture routes fall back to CAS or Bilinear.
-            bool allowSubRect = false;
+            var admission = BuildSubRectAdmissionContext(nativeUpscaler != null && nativeUpscaler.IsAvailable);
             if (openXRRequested)
             {
                 dynamicEyes = new DynamicEyeTargets(options.Dynamic, 16, AllocateOpenXrTargets, DestroyPrivateTargets,
-                    requestedUpscaler, configuredSharpness, nativeUpscaler, allowSubRect);
+                    requestedUpscaler, configuredSharpness, nativeUpscaler, admission);
             }
             else
             {
@@ -114,18 +115,45 @@ public partial class Injector
                 int bytes = 16 + (overlaySettings.CaptureBeforeUi ? 8 : 0) +
                     (overlaySettings.CaptureUncroppedUi ? 8 : 0) + (captureOpaqueLeft ? 4 : 0);
                 dynamicEyes = new DynamicEyeTargets(options.Dynamic, bytes, AllocateTargets, DestroyPrivateTargets,
-                    requestedUpscaler, configuredSharpness, nativeUpscaler, allowSubRect);
+                    requestedUpscaler, configuredSharpness, nativeUpscaler, admission);
             }
             Logger.LogInfo("VR_DYNRES_UPSCALER requested=" + dynamicEyes.RequestedUpscaler +
                 " effective=" + dynamicEyes.EffectiveUpscaler +
                 " sharpness=" + dynamicEyes.Sharpness.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) +
-                (requestedUpscaler == DynamicResolutionUpscaler.SubRect && !allowSubRect
-                    ? " reason=target_texture_viewport_unverified"
-                    : ""));
+                " reason=" + dynamicEyes.UpscalerReason);
         }
         performancePresets = new VrPerformancePresetHost(options, UnityPipelineAccess.GetPipeline,
             message => Logger.LogInfo(message), explicitEyeTargets: true, eyeScale: dynamicEyes);
         if (srpCoordinator != null) srpCoordinator.PerformancePresets = performancePresets;
+    }
+
+    SubRectAdmissionContext BuildSubRectAdmissionContext(bool nativeCasAvailable)
+    {
+        bool isOpenVr = !openXRRequested && (resolved == null || resolved.Route.Name == SessionRoute.OpenVr);
+        bool isD3d11 = UnityEngine.SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11;
+        object pipelineAsset = UnityPipelineAccess.GetPipeline != null ? UnityPipelineAccess.GetPipeline() : null;
+        UnityEngine.Camera sceneCamera = UnityEngine.Camera.main;
+        bool hasPostFx = DynamicResolutionUpscalerConfig.ProbeCameraHasScreenSpacePostFx(sceneCamera, pipelineAsset);
+        bool msaaVerified = false;
+        bool viewportVerified = false;
+        if (isOpenVr && isD3d11 && sceneCamera != null)
+        {
+            bool targetMsaaOk = targets?.Current?.Eyes?[0] == null || targets.Current.Eyes[0].antiAliasing <= 1;
+            msaaVerified = targetMsaaOk && (!sceneCamera.allowMSAA || UnityEngine.QualitySettings.antiAliasing <= 1);
+            bool fullRect = UnityValue.Same(sceneCamera.rect, new UnityEngine.Rect(0f, 0f, 1f, 1f));
+            bool noOverlayCapture = !overlaySettings.CaptureBeforeUi && !overlaySettings.CaptureUncroppedUi && !captureOpaqueLeft;
+            bool notStacked = viewport == null || !viewport.Stacked;
+            viewportVerified = fullRect && noOverlayCapture && notStacked;
+        }
+        return new SubRectAdmissionContext
+        {
+            IsOpenVr = isOpenVr,
+            IsD3D11 = isD3d11,
+            NativeCasAvailable = nativeCasAvailable,
+            HasScreenSpacePostFx = hasPostFx,
+            MsaaParityVerified = msaaVerified,
+            ViewportParityVerified = viewportVerified
+        };
     }
 
     static EyeTargetSet AllocateOpenXrTargets(EyeTargetSize size)

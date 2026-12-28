@@ -95,6 +95,69 @@ static class D3D11NvapiVrsChecks
         check(!FoveatedRenderingConfig.ResolveExtendedPasses(true, Preset.Performance,
             k => k == FoveatedRenderingConfig.ExtendedPassesEnvironmentKey ? "invalid" : null),
             "Invalid UGEVR_VRS_EXTENDED_PASSES value fails closed");
+
+        // Tiered FoveatedVrsPassScope (OpaqueOnly / SafeExtended / FullExtended) + UGEVR_VRS_PASS_SCOPE precedence.
+        FoveatedVrsPassScope parsedScope;
+        check(FoveatedRenderingConfig.TryParsePassScope("opaque", out parsedScope) && parsedScope == FoveatedVrsPassScope.OpaqueOnly &&
+            FoveatedRenderingConfig.TryParsePassScope(" Safe_Extended ", out parsedScope) && parsedScope == FoveatedVrsPassScope.SafeExtended &&
+            FoveatedRenderingConfig.TryParsePassScope("full-extended", out parsedScope) && parsedScope == FoveatedVrsPassScope.FullExtended &&
+            FoveatedRenderingConfig.TryParsePassScope("1", out parsedScope) && parsedScope == FoveatedVrsPassScope.SafeExtended &&
+            !FoveatedRenderingConfig.TryParsePassScope("turbo", out parsedScope) && parsedScope == FoveatedVrsPassScope.OpaqueOnly,
+            "TryParsePassScope parses opaque/safe/full aliases and fails closed on invalid values");
+        check(FoveatedRenderingConfig.ResolvePassScope(FoveatedVrsPassScope.FullExtended, Preset.Off, true, _ => "full") == FoveatedVrsPassScope.OpaqueOnly &&
+            FoveatedRenderingConfig.ResolvePassScope(FoveatedVrsPassScope.SafeExtended, (Preset)99, true, _ => "1") == FoveatedVrsPassScope.OpaqueOnly,
+            "ResolvePassScope returns OpaqueOnly when VRS preset is Off or invalid");
+        check(FoveatedRenderingConfig.ResolvePassScope(FoveatedVrsPassScope.SafeExtended, Preset.Balanced, null, _ => null) == FoveatedVrsPassScope.SafeExtended &&
+            FoveatedRenderingConfig.ResolvePassScope(FoveatedVrsPassScope.OpaqueOnly, Preset.Conservative, null, _ => null) == FoveatedVrsPassScope.OpaqueOnly &&
+            FoveatedRenderingConfig.ResolvePassScope(FoveatedVrsPassScope.FullExtended, Preset.Performance, null, _ => null) == FoveatedVrsPassScope.FullExtended,
+            "ResolvePassScope preserves tier defaults when no override or env is set");
+        check(FoveatedRenderingConfig.ResolvePassScope(FoveatedVrsPassScope.SafeExtended, Preset.Balanced, false, _ => null) == FoveatedVrsPassScope.OpaqueOnly &&
+            FoveatedRenderingConfig.ResolvePassScope(FoveatedVrsPassScope.SafeExtended, Preset.Balanced, true, _ => null) == FoveatedVrsPassScope.FullExtended,
+            "Explicit FoveatedAlphaAndPostFx override selects FullExtended (true) or opts out to OpaqueOnly (false)");
+        check(FoveatedRenderingConfig.ResolvePassScope(FoveatedVrsPassScope.SafeExtended, Preset.Balanced, false,
+                k => k == FoveatedRenderingConfig.ExtendedPassesEnvironmentKey ? "1" : null) == FoveatedVrsPassScope.FullExtended &&
+            FoveatedRenderingConfig.ResolvePassScope(FoveatedVrsPassScope.SafeExtended, Preset.Balanced, true,
+                k => k == FoveatedRenderingConfig.ExtendedPassesEnvironmentKey ? "0" : null) == FoveatedVrsPassScope.OpaqueOnly &&
+            FoveatedRenderingConfig.ResolvePassScope(FoveatedVrsPassScope.SafeExtended, Preset.Balanced, true,
+                k => k == FoveatedRenderingConfig.ExtendedPassesEnvironmentKey ? "bogus" : null) == FoveatedVrsPassScope.OpaqueOnly,
+            "UGEVR_VRS_EXTENDED_PASSES maps 1->FullExtended, 0->OpaqueOnly, invalid->OpaqueOnly");
+        check(FoveatedRenderingConfig.ResolvePassScope(FoveatedVrsPassScope.OpaqueOnly, Preset.Balanced, false,
+                k => k == FoveatedRenderingConfig.PassScopeEnvironmentKey ? "safe" :
+                     k == FoveatedRenderingConfig.ExtendedPassesEnvironmentKey ? "1" : null) == FoveatedVrsPassScope.SafeExtended &&
+            FoveatedRenderingConfig.ResolvePassScope(FoveatedVrsPassScope.FullExtended, Preset.Performance, true,
+                k => k == FoveatedRenderingConfig.PassScopeEnvironmentKey ? "opaque" :
+                     k == FoveatedRenderingConfig.ExtendedPassesEnvironmentKey ? "1" : null) == FoveatedVrsPassScope.OpaqueOnly &&
+            FoveatedRenderingConfig.ResolvePassScope(FoveatedVrsPassScope.FullExtended, Preset.Performance, true,
+                k => k == FoveatedRenderingConfig.PassScopeEnvironmentKey ? "invalid" :
+                     k == FoveatedRenderingConfig.ExtendedPassesEnvironmentKey ? "1" : null) == FoveatedVrsPassScope.OpaqueOnly,
+            "UGEVR_VRS_PASS_SCOPE takes precedence over UGEVR_VRS_EXTENDED_PASSES and fails closed on invalid values");
+        check(FoveatedRenderingConfig.ResolveExtendedPasses(false, Preset.Balanced, false,
+                k => k == FoveatedRenderingConfig.PassScopeEnvironmentKey ? "full" : null) &&
+            !FoveatedRenderingConfig.ResolveExtendedPasses(true, Preset.Performance, true,
+                k => k == FoveatedRenderingConfig.PassScopeEnvironmentKey ? "safe" : null) &&
+            !FoveatedRenderingConfig.ResolveExtendedPasses(true, Preset.Performance, true,
+                k => k == FoveatedRenderingConfig.PassScopeEnvironmentKey ? "opaque" : null),
+            "ResolveExtendedPasses stays consistent with UGEVR_VRS_PASS_SCOPE (only FullExtended sets legacy ExtendedPasses=true)");
+
+        var previousSessionScope = FoveatedRenderingConfig.SessionPassScope;
+        try
+        {
+            FoveatedRenderingConfig.SessionPassScope = null;
+            check(FoveatedRenderingConfig.ResolveCameraPassScope(false) == FoveatedVrsPassScope.OpaqueOnly &&
+                FoveatedRenderingConfig.ResolveCameraPassScope(true) == FoveatedVrsPassScope.FullExtended,
+                "ResolveCameraPassScope defaults to OpaqueOnly/FullExtended when no session scope is set");
+            FoveatedRenderingConfig.SessionPassScope = FoveatedVrsPassScope.SafeExtended;
+            check(FoveatedRenderingConfig.ResolveCameraPassScope(false) == FoveatedVrsPassScope.SafeExtended &&
+                FoveatedRenderingConfig.ResolveCameraPassScope(true) == FoveatedVrsPassScope.FullExtended,
+                "ResolveCameraPassScope bridges SafeExtended from resolved session preset");
+            FoveatedRenderingConfig.SessionPassScope = FoveatedVrsPassScope.FullExtended;
+            check(FoveatedRenderingConfig.ResolveCameraPassScope(false) == FoveatedVrsPassScope.OpaqueOnly,
+                "ResolveCameraPassScope never upgrades extendedPasses=false to FullExtended");
+        }
+        finally
+        {
+            FoveatedRenderingConfig.SessionPassScope = previousSessionScope;
+        }
         check(Marshal.SizeOf<D3D11VrsEye>() == 60 && Marshal.OffsetOf<D3D11VrsEye>("Left").ToInt32() == 28,
             "D3D11 VRS eye ABI layout");
         var fake = new Fake();
@@ -145,16 +208,30 @@ static class D3D11NvapiVrsChecks
 
     static void CheckSrpPasses(Action<bool, string> check)
     {
-        var opaque = new D3D11VrsRenderGraphDraws.PassTags(false);
-        var extended = new D3D11VrsRenderGraphDraws.PassTags(true);
+        var opaque = new D3D11VrsRenderGraphDraws.PassTags(FoveatedVrsPassScope.OpaqueOnly);
+        var safe = new D3D11VrsRenderGraphDraws.PassTags(FoveatedVrsPassScope.SafeExtended);
+        var extended = new D3D11VrsRenderGraphDraws.PassTags(FoveatedVrsPassScope.FullExtended);
+        check(!opaque.IncludeDeferredLighting && !opaque.IncludeTransparent && !opaque.IncludePostFx && !opaque.Extended,
+            "OpaqueOnly PassTags excludes deferred lighting, transparent, and post-FX");
+        check(safe.IncludeDeferredLighting && !safe.IncludeTransparent && !safe.IncludePostFx && !safe.Extended,
+            "SafeExtended PassTags enables deferred lighting while keeping transparent and post-FX full rate");
+        check(extended.IncludeDeferredLighting && extended.IncludeTransparent && extended.IncludePostFx && extended.Extended,
+            "FullExtended PassTags enables deferred lighting, transparent, and post-FX");
         var draw = new DrawingSettings();
+        var opaqueFilter = new FilteringSettings { renderQueueRange = RenderQueueRange.opaque };
+        draw.SetShaderPassName(0, new ShaderTagId("UniversalForward"));
+        check(D3D11VrsRenderGraphDraws.IsEligibleSettings(ref draw, ref opaqueFilter, opaque) &&
+            D3D11VrsRenderGraphDraws.IsEligibleSettings(ref draw, ref opaqueFilter, safe) &&
+            D3D11VrsRenderGraphDraws.IsEligibleSettings(ref draw, ref opaqueFilter, extended),
+            "Opaque geometry is eligible across OpaqueOnly, SafeExtended, and FullExtended");
         var filter = new FilteringSettings { renderQueueRange = RenderQueueRange.transparent };
         foreach (var name in new[] { "UniversalForward", "Forward", "TransparentBackface" })
         {
             draw.SetShaderPassName(0, new ShaderTagId(name));
             check(!D3D11VrsRenderGraphDraws.IsEligibleSettings(ref draw, ref filter, opaque) &&
+                !D3D11VrsRenderGraphDraws.IsEligibleSettings(ref draw, ref filter, safe) &&
                 D3D11VrsRenderGraphDraws.IsEligibleSettings(ref draw, ref filter, extended),
-                "Transparent " + name + " requires extended SRP passes");
+                "Transparent " + name + " stays 1x1 in OpaqueOnly/SafeExtended and requires FullExtended");
         }
         draw.SetShaderPassName(0, new ShaderTagId("Forward"));
         filter.renderQueueRange = RenderQueueRange.all;
@@ -181,8 +258,8 @@ static class D3D11NvapiVrsChecks
         check(source.Contains("ID3D11VrsSrpDraws draws;") &&
             !source.Contains(" D3D11VrsSrpDraws draws;") &&
             source.Contains("[MethodImpl(MethodImplOptions.NoInlining)]") &&
-            source.Contains("static ID3D11VrsSrpDraws CreateSrpDraws(bool extended) => new D3D11VrsSrpDraws(extended);"),
-            "Legacy camera resolves the SRP implementation through the no-inline factory");
+            source.Contains("static ID3D11VrsSrpDraws CreateSrpDraws(FoveatedVrsPassScope scope) => new D3D11VrsSrpDraws(scope);"),
+            "Legacy camera resolves the SRP implementation through the no-inline factory with tiered pass scope");
 
         int gbufferRestore = source.IndexOf("camera.AddCommandBuffer(after, end)", StringComparison.Ordinal);
         int lightingRestore = source.IndexOf("camera.AddCommandBuffer(CameraEvent.AfterLighting, end)", StringComparison.Ordinal);
@@ -199,6 +276,12 @@ static class D3D11NvapiVrsChecks
             gbufferBegin < lightingBegin && lightingBegin < opaqueFxBegin && opaqueFxBegin < alphaBegin &&
             alphaBegin < postFxBegin,
             "Built-in VRS registers all 5 restore points strictly before all 5 begin points");
+        check(source.Contains("if (deferred && attachSafe) camera.AddCommandBuffer(CameraEvent.AfterLighting, end);") &&
+            source.Contains("if (attachSafe) camera.AddCommandBuffer(CameraEvent.AfterImageEffectsOpaque, end);") &&
+            source.Contains("if (deferred && attachSafe) camera.AddCommandBuffer(CameraEvent.BeforeLighting, begin);") &&
+            source.Contains("if (attachSafe) camera.AddCommandBuffer(CameraEvent.BeforeImageEffectsOpaque, begin);") &&
+            source.Contains("if (attachFull)"),
+            "Built-in VRS gates Lighting (deferred) and ImageEffectsOpaque on SafeExtended while reserving ForwardAlpha/ImageEffects for FullExtended");
         check(source.Contains("camera.RemoveCommandBuffer(before, begin)") &&
             source.Contains("camera.RemoveCommandBuffer(CameraEvent.BeforeLighting, begin)") &&
             source.Contains("camera.RemoveCommandBuffer(CameraEvent.BeforeImageEffectsOpaque, begin)") &&
@@ -209,8 +292,8 @@ static class D3D11NvapiVrsChecks
             source.Contains("camera.RemoveCommandBuffer(CameraEvent.AfterImageEffectsOpaque, end)") &&
             source.Contains("camera.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, end)") &&
             source.Contains("camera.RemoveCommandBuffer(CameraEvent.AfterImageEffects, end)") &&
-            source.Contains("attachedExtended = false;"),
-            "Built-in VRS removes all 10 attached CommandBuffers with exception safety and resets state");
+            source.Contains("attachedScope = FoveatedVrsPassScope.OpaqueOnly;"),
+            "Built-in VRS removes all 10 attached CommandBuffers with exception safety and resets scope state");
         check(source.Contains("!UnityValue.Same(scene.rect, new Rect(0, 0, 1, 1))"),
             "D3D11VrsCamera declines full-target shading-rate image on reduced SubRect camera viewports");
 
