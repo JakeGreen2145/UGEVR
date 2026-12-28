@@ -254,6 +254,17 @@ public partial class Injector : BaseUnityPlugin
     SrpCameraPass srpCamera;
     SrpCoordinatorRuntimeHost srpCoordinator;
     SrpStereoReuseInstaller srpStereoReuse;
+    SrpSingleContextEyeSession srpSingleContextSession;
+    SrpSecondaryEyeCamera srpSecondaryEye;
+    RenderPipelineKind srpSecondaryEyeKind;
+    Camera scGenEye0, scGenEye1;
+    RenderTexture scGenLeftTarget, scGenRightTarget;
+    HiddenAreaMeshPass scGenLeftHidden, scGenRightHidden;
+    Matrix4x4 scGenLeftVrsProj, scGenRightVrsProj;
+    bool scGenTwoPhase;
+    HiddenAreaMeshPass.Scope scGenActiveHidden;
+    D3D11VrsCamera.Lease scGenActiveVrs;
+    Action scGenRenderEye0, scGenBeforeArmEye0, scGenOnEye0End, scGenOnEye1Begin, scGenOnEye1End;
     NativeInputRuntimeHost nativeInputHost;
     NativeInputPointerRayState terminalPointerRayState;
     NativeInputControllerBindingsProfile controllerProfileCatalog;
@@ -289,8 +300,10 @@ public partial class Injector : BaseUnityPlugin
                 Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
                     " sharedCulling=" + srpConfig.SharedStereoCulling +
                     " shadowReuse=" + srpConfig.StereoShadowReuse +
+                    " singleContextStereo=" + srpConfig.SingleContextStereo +
                     " cullBridgeReady=" + srpCoordinator.CullBridgeReady +
                     " shadowBridgeReady=" + srpCoordinator.ShadowBridgeReady +
+                    " singleContextReady=" + srpCoordinator.SingleContextStereoReady +
                     " lockDynamicRes=" + srpConfig.EnableDynamicResolutionGuard +
                     " overlayStereo=" + srpConfig.EnableOverlayStackStereo);
             }
@@ -328,6 +341,21 @@ public partial class Injector : BaseUnityPlugin
             catch (Exception error) { Logger.LogError("SRP coordinator diagnostics read failed: " + error); }
             try { coordinatorToDispose.Dispose(); }
             catch (Exception error) { Logger.LogError("SRP coordinator disposal failed: " + error); }
+        }
+        var sessionToDispose = srpSingleContextSession;
+        srpSingleContextSession = null;
+        if (sessionToDispose != null)
+        {
+            try { sessionToDispose.Dispose(); }
+            catch (Exception error) { Logger.LogError("SRP single-context session disposal failed: " + error); }
+        }
+        var secondaryToDispose = srpSecondaryEye;
+        srpSecondaryEye = null;
+        srpSecondaryEyeKind = RenderPipelineKind.BuiltIn;
+        if (secondaryToDispose != null)
+        {
+            try { secondaryToDispose.Dispose(); }
+            catch (Exception error) { Logger.LogError("SRP secondary eye disposal failed: " + error); }
         }
         var reuseToDispose = srpStereoReuse;
         srpStereoReuse = null;
@@ -993,6 +1021,7 @@ public partial class Injector : BaseUnityPlugin
             ClosePoseHost();
         }
         srpCamera?.Dispose();
+        if(srpSecondaryEye!=null) { srpSecondaryEye.Dispose(); srpSecondaryEye=null; srpSecondaryEyeKind=RenderPipelineKind.BuiltIn; }
         if(outerTaa!=null)
         {
             try { outerTaa.Dispose(); }
@@ -1259,6 +1288,7 @@ public partial class Injector : BaseUnityPlugin
             ResetPanel();
             if(runtimePacing!=null) runtimePacing.Suspend();
             srpCamera?.Dispose();
+            if(srpSecondaryEye!=null) { srpSecondaryEye.Dispose(); srpSecondaryEye=null; srpSecondaryEyeKind=RenderPipelineKind.BuiltIn; }
             if(outerTaa!=null) outerTaa.Dispose();
             phase=0;
             if (session!=null) session.LastError="camera: "+(viewport!=null?viewport.Failure:
@@ -1271,6 +1301,7 @@ public partial class Injector : BaseUnityPlugin
         if (selection!=pendingCamera)
         {
             srpCamera?.Dispose();
+            if(srpSecondaryEye!=null) { srpSecondaryEye.Dispose(); srpSecondaryEye=null; srpSecondaryEyeKind=RenderPipelineKind.BuiltIn; }
             if(session!=null) session.CameraSelected(camera.GetInstanceID(),generation,frameId,submittedPairs);
             Logger.LogInfo("CAMERA selected="+camera.name+" depth="+camera.depth);
         }
@@ -1282,11 +1313,7 @@ public partial class Injector : BaseUnityPlugin
             if (!active || draining || quitting || !cameras.Valid(selection)) return;
             RenderStereoPair(camera, selection, head, captureHud, desktopFlush);
         }
-        finally
-        {
-            renderingPair=false;
-            if (releaseEyesPending) ReleaseDynamicEyes();
-        }
+        finally { FinishPerformancePair(); }
     }
 
     bool TryReadPose(out RigidPose head)
@@ -1496,7 +1523,10 @@ public partial class Injector : BaseUnityPlugin
                     using (var frame = pass.BeginFrame())
                     {
                         pass.PreparePanel();
-                        renderedBoth = frame.Execute(ref pass, eyes[0], eyes[1]);
+                        if (!frame.AcceptTargets(eyes[0], eyes[1]))
+                            renderedBoth = false;
+                        else if (!pass.TryExecuteSingleContext(frame, eyes[0], eyes[1], out renderedBoth))
+                            renderedBoth = frame.Execute(ref pass, eyes[0], eyes[1]);
                     }
                     copiedEyes = pass.copiedEyes;
                     if (measurePair) pairTiming.Rendered = Stopwatch.GetTimestamp();

@@ -8,17 +8,13 @@ namespace Ugevr
         bool CanSuppressDesktop(Camera source,Camera overlay,object pipeline);
     }
 
-    // One completed stereo pair buys at most one automatic desktop pass.
-    // Delay writes until LateUpdate so ordinary game updates see their own
-    // state. Redirecting targetTexture could overwrite a submitted eye and
-    // would redirect SpectatorOutput's null-destination backbuffer blit.
+    // One completed stereo pair buys at most one skipped desktop pass.
+    // Disable after game LateUpdate so Unity skips camera callbacks and post-processing.
     internal sealed class DesktopRenderSuppression
     {
         Camera pending, owned, pendingOverlay;
         object pendingPipeline;
         ISrpDesktopPass pendingPass;
-        int mask;
-        CameraClearFlags clear;
         long selection;
         ulong generation;
         bool yielded, paused;
@@ -26,7 +22,7 @@ namespace Ugevr
         internal static DesktopRenderSuppression Bind(Func<string,string,bool,string,bool> read, bool? profile=null)
         {
             bool configured=read("Rendering","SuppressRedundantDesktopRender",true,
-                "Skip redundant desktop scene draws after stereo pairs. The desktop may freeze without an OpenVR spectator eye. Set false to keep normal draws. Restart required.");
+                "Skip the automatic desktop camera pass after stereo pairs. The desktop may freeze without an OpenVR spectator eye. Set false to keep normal draws. Restart required.");
             return (profile ?? configured) ? new DesktopRenderSuppression() : null;
         }
 
@@ -38,8 +34,7 @@ namespace Ugevr
 
         public bool Pending { get { return !ReferenceEquals(pending,null); } }
 
-        // WaitForEndOfFrame can be skipped. Never carry an outstanding
-        // write into another frame, but leave an unused pair armed.
+        // Restore before FixedUpdate and Update, leaving an unused pair armed.
         public void BeforeUpdate()
         {
             if(!ReferenceEquals(owned,null)) Restore();
@@ -75,6 +70,12 @@ namespace Ugevr
             var pipeline=pendingPipeline;
             var overlay=pendingOverlay;
             Cancel();
+            if(camera==null) return;
+            if(!camera.enabled)
+            {
+                yielded=true;
+                return;
+            }
             if(flat || paused || Time.timeScale==0 || !ReferenceEquals(camera,selected) ||
                 !CameraLifetime.DesktopCandidate(camera)) return;
             if(pass==null)
@@ -90,50 +91,55 @@ namespace Ugevr
                     (!ReferenceEquals(overlay,null) && !CameraLifetime.DesktopCandidate(overlay)) ||
                     !pass.CanSuppressDesktop(camera,overlay,pipeline)) return;
             }
-            mask=camera.cullingMask;
-            if(mask==0) return;
-            clear=camera.clearFlags;
             owned=camera;
-            try
-            {
-                camera.cullingMask=0;
-                camera.clearFlags=CameraClearFlags.Nothing;
-            }
-            catch { Restore(); throw; }
+            try { camera.enabled=false; }
+            catch { yielded=true; Restore(); throw; }
         }
 
-        // Release fields independently. A foreign write to either yields
-        // both for the rest of this camera selection and VR generation.
-        // Clear ownership up front so a persistent setter fault cannot trap
-        // shutdown or failure cleanup in a retry loop.
+        // A foreign re-enable yields for the rest of this selection and generation.
+        // Bound each Restore() call to at most two setter attempts, while retaining
+        // ownership if the camera remains disabled so later lifecycle callbacks can recover.
         public void Restore()
         {
             Cancel();
             var camera=owned;
-            owned=null;
-            if(ReferenceEquals(camera,null) || camera==null) return;
-            try { RestoreFields(camera); }
+            if(ReferenceEquals(camera,null) || camera==null)
+            {
+                owned=null;
+                return;
+            }
+            try
+            {
+                if(camera.enabled)
+                {
+                    yielded=true;
+                    owned=null;
+                }
+                else
+                {
+                    camera.enabled=true;
+                    if(camera.enabled) owned=null;
+                    else yielded=true;
+                }
+            }
             catch
             {
                 // One bounded retry for a transient Unity setter failure. Never
-                // keep ownership across failure cleanup or borrow again on this selection.
+                // borrow again on this selection, but keep ownership while the camera
+                // stays disabled so subsequent pause/stop/disable/shutdown hooks can retry.
                 yielded=true;
-                if(camera!=null) RestoreFields(camera);
+                if(camera==null || camera.enabled)
+                {
+                    owned=null;
+                    throw;
+                }
+                try
+                {
+                    camera.enabled=true;
+                    if(camera.enabled) owned=null;
+                }
+                catch { }
                 throw;
-            }
-        }
-
-        void RestoreFields(Camera camera)
-        {
-            try
-            {
-                if(camera.cullingMask==0) camera.cullingMask=mask;
-                else yielded=true;
-            }
-            finally
-            {
-                if(camera.clearFlags==CameraClearFlags.Nothing) camera.clearFlags=clear;
-                else yielded=true;
             }
         }
     }

@@ -214,6 +214,7 @@ namespace Ugevr
         bool stopping, busy, resetRequested;
         internal ulong Revision { get; private set; }
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
+        internal Func<int, int, EyeTargetSet> SelectTargets { get; set; }
 
         internal V5CameraBinding(V5RenderTransport transport, UnityEngine.Camera desktop, Func<bool> owned,
             Func<int, int, UnityEngine.RenderTexture> allocate, Action<UnityEngine.RenderTexture> release,
@@ -247,7 +248,8 @@ namespace Ugevr
             eyes = new V5StereoCamera(desktop, left, right, Revision, new TrackingOrigin(), 1, transport,
                 delegate { return owned() && SameMode(); }, transport.Resolve4x)
             {
-                CoordinatorHost = CoordinatorHost
+                CoordinatorHost = CoordinatorHost,
+                SelectTargets = SelectTargets
             };
             ticks = retired = 0;
         }

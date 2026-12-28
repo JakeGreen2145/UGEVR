@@ -516,6 +516,10 @@ namespace Ugevr
                 if (geometryChanges.Count<2) geometryChanges.Add("eye "+eye+" canvas state changed during Camera.Render; compare appliedEyes and afterRenderEyes.");
             }
         }
+        public void ApplyMaskTo(Camera target)
+        {
+            if (applied && target != null) target.cullingMask = AppliedMask;
+        }
         void PrepareCommonPanel()
         {
             applied=true;

@@ -20,6 +20,7 @@ struct D3D12RunningStereo {
     bool depthExtensionEnabled = false;
     bool spaceWarpExtensionEnabled = false;
     unsigned flightSlots = 1;
+    XrExtent2Di warpExtent{};
 };
 
 struct D3D12ProjectionExtensions : OpenXrProjectionExtensions::AttachInput {
@@ -73,6 +74,7 @@ public:
     [[nodiscard]] XrResult Initialize();
     // Keep the swapchain alive while Pending or SignalFailed. Poll again on the owner.
     [[nodiscard]] d3d12::Result Stop() noexcept { loop.Stop(); return copy.Poll(); }
+    void ResetWarpHistory() noexcept { previous = {}; }
     void AbandonPrediction() noexcept { loop.Abandon(); }
     [[nodiscard]] d3d12::Result Poll() noexcept { return copy.Poll(); }
     [[nodiscard]] d3d12::Result SlotReady() noexcept { return copy.SlotReady(); }
@@ -80,6 +82,8 @@ private:
     bool WriteStereo(const Frame&, uint32_t) noexcept override;
     bool TransferFailed(const Report&) const noexcept override;
     void ChainExtensions(const Frame&, detail::Projection&) noexcept override;
+    Frame previous{};
+    float previousNear = 0, previousFar = 0;
     d3d12::Transfer copy;
     std::vector<XrExtent2Di> imageExtents;
 };

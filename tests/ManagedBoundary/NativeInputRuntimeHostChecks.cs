@@ -48,7 +48,7 @@ static class NativeInputRuntimeHostChecks
         };
         var route = new SessionRoute(new[] { "game", "-ugevrOpenXR", @"C:\xr\openxr_loader.dll" });
         ResolvedSession Resolve(SessionRoute target) => new ResolvedSession(target, SrpCoordinatorConfig.Disabled,
-            FoveatedRenderingPreset.Off, true, .01f, key => values.GetValueOrDefault(key));
+            FoveatedRenderingPreset.Off, true, .01f, false, key => values.GetValueOrDefault(key));
         var xr = Resolve(route);
         var vr = Resolve(new SessionRoute(new[] { "game" }));
         assert(!vr.EyeTracked && !vr.DepthMotion && xr.EyeTracked && xr.DepthMotion,

@@ -109,6 +109,7 @@ MockManagedObject g_camTransformObj{&g_transformClass, nullptr, &g_camTransformN
 constexpr uint32_t kRtPoolCap = 64u;
 MockManagedObject g_rtManagedPool[kRtPoolCap]{};
 MockNativeRenderTexture g_rtNativePool[kRtPoolCap]{};
+void* g_d3d11EyeTextures[2]{};
 uint32_t g_nextRtIndex = 0u;
 
 // Camera
@@ -302,6 +303,8 @@ uint8_t Icall_RtCreate(void* s) {
         rt->created = 1u;
         ++g_liveGpuResources;
         rt->gpuColorPtr = reinterpret_cast<void*>(0x0000C000D3D12000ull + g_nextGpuId++);
+        const auto index = rt - g_rtNativePool;
+        if (index < 2 && g_d3d11EyeTextures[index]) rt->gpuColorPtr = g_d3d11EyeTextures[index];
         rt->gpuDepthPtr = reinterpret_cast<void*>(0x0000C000D3D12D00ull + g_nextGpuId);
     }
     return 1u;
@@ -438,6 +441,7 @@ MOCK_EXPORT void MockResetAll(uint32_t flags) {
     g_liveNativeRts = 0u;
     g_deadIcallCount = 0u;
     g_nextGpuId = 1u;
+    g_d3d11EyeTextures[0] = g_d3d11EyeTextures[1] = nullptr;
     std::memset(g_rtManagedPool, 0, sizeof(g_rtManagedPool));
     std::memset(g_rtNativePool, 0, sizeof(g_rtNativePool));
 
@@ -465,6 +469,11 @@ MOCK_EXPORT void MockResetAll(uint32_t flags) {
     g_mainCamNative.activeAndEnabled = 1u;
     InitString(g_mainCamNative.nameStr, L"MainCamera");
     g_mainCamObj.cachedPtr = &g_mainCamNative;
+}
+
+MOCK_EXPORT void MockSetD3D11EyeTextures(void* left, void* right) {
+    g_d3d11EyeTextures[0] = left;
+    g_d3d11EyeTextures[1] = right;
 }
 
 MOCK_EXPORT void MockSetSrpMode(int32_t mode) {

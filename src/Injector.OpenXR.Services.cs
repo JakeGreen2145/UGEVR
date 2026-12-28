@@ -269,9 +269,9 @@ public partial class Injector
             decisions.Record(SessionFeature.DepthMotion, false, false, null);
             return;
         }
-        // Built-in D3D11 OpenXR does not yet expose a raw ID3D11Device* or
-        // SpaceWarp extension negotiation to managed code; pass honest
-        // prerequisites so TryStart fails closed with an explicit diagnostic.
+        // The standalone host owns its swapchains and submits SpaceWarp inside
+        // its frame loop. This separate external-provider ABI has no borrowed
+        // session or device and must not submit a second set of layers.
         var prerequisites = new OpenXrDepthMotionPrerequisites
         {
             BackendApi = OpenXrDepthBackendApi.D3D11,

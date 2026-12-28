@@ -508,7 +508,7 @@ struct Il2CppStereoCoordinator::CameraPass {
         return status;
     }
 
-    Status Draw(const Il2CppStereoEyeTarget& eye, Il2CppStereoEyeReport& result) noexcept {
+    Status Draw(const Il2CppStereoEyeTarget& eye, uint32_t index, Il2CppStereoEyeReport& result) noexcept {
         result.bridgeStatus = Il2CppOk;
         // Ensure RenderTexture backing GPU resource is created when requested.
         if (eye.ensureRenderTextureCreated) {
@@ -564,9 +564,11 @@ struct Il2CppStereoCoordinator::CameraPass {
             status = bridge.CameraSetProjectionMatrix(camera, &eye.projectionMatrix);
         }
         if (status == Il2CppOk) {
+            if (request.eyeHook) request.eyeHook(request.eyeHookUser, camera, index, false);
             // Even a failed Camera.Render can enqueue GPU work.
             result.renderAttempted = true;
             status = bridge.CameraRender(camera);
+            if (request.eyeHook) request.eyeHook(request.eyeHookUser, camera, index, true);
             result.rendered = status == Il2CppOk;
         }
         result.bridgeStatus = status;
@@ -613,9 +615,9 @@ struct Il2CppStereoCoordinator::CameraPass {
     Status Run(void* left, void* right) noexcept {
         auto status = Capture();
         if (status == Status::Ok) status = Ready(left, right);
-        if (status == Status::Ok) status = Draw(request.leftEye, report.leftEye);
+        if (status == Status::Ok) status = Draw(request.leftEye, 0, report.leftEye);
         if (status == Status::Ok) status = Ready(left, right);
-        if (status == Status::Ok) status = Draw(request.rightEye, report.rightEye);
+        if (status == Status::Ok) status = Draw(request.rightEye, 1, report.rightEye);
         const auto rollback = Restore();
         report.restoredCleanly = rollback == Status::Ok;
         // Restoration can itself run Unity code. Check before publishing the pair.

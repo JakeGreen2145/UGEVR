@@ -9,12 +9,12 @@ namespace Ugevr
         internal readonly SrpCoordinatorConfig Srp;
         internal readonly bool DepthMotion;
         internal readonly FoveatedRenderingPreset Preset;
-        internal readonly bool EyeTracked, Adaptive, ExplicitAdaptive;
+        internal readonly bool EyeTracked, ExtendedPasses, Adaptive, ExplicitAdaptive;
         internal readonly float GazeThreshold;
         readonly Func<string, string> read;
 
         internal ResolvedSession(SessionRoute route, SrpCoordinatorConfig srp, FoveatedRenderingPreset configured, bool eyeTracked,
-            float gazeThreshold, Func<string, string> read = null)
+            float gazeThreshold, bool extended, Func<string, string> read = null)
         {
             Srp = srp;
             DepthMotion = route.Name == SessionRoute.OpenXr &&
@@ -24,6 +24,7 @@ namespace Ugevr
             Preset = FoveatedRenderingConfig.Resolve(configured, v5, read);
             EyeTracked = route.Name == SessionRoute.OpenXr && eyeTracked && Preset != FoveatedRenderingPreset.Off;
             GazeThreshold = gazeThreshold;
+            ExtendedPasses = !v5 && FoveatedRenderingConfig.ResolveExtendedPasses(extended, Preset, read);
             string adaptive = RuntimeSettings.Read(SrpVrsPolicyWiring.EnvEnableDynamicVrs, read);
             ExplicitAdaptive = RuntimeSettings.ParseFlag(adaptive) == true;
             Adaptive = !v5 && Preset != FoveatedRenderingPreset.Off &&

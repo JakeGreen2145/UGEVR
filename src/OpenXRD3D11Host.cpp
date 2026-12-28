@@ -1,5 +1,6 @@
 #include "OpenXRD3D11Handoff.h"
 #include "OpenXREyeGaze.h"
+#include "D3D11HiddenAreaDepth.h"
 #include <memory>
 #include <condition_variable>
 #include <chrono>
@@ -32,10 +33,12 @@ static_assert(sizeof(Snapshot) == 80 && sizeof(void*) == 8);
 struct Host {
     std::wstring path;
     ComPtr<ID3D11Texture2D> source;
+    ComPtr<ID3D11Device> device;
     DXGI_FORMAT format{};
     SceneColor scene = SceneColor::Exact;
     bool requestDepth = false, requestGaze = false;
     bool depthEnabled = false;
+    bool requestWarp = false, warpEnabled = false, warpSubmitted = false, warpCleanupFailed = false;
     int destroyDepth = absent;
     DXGI_FORMAT depthFormats[2]{};
     std::optional<TransferResult> writeRefusal;
@@ -64,6 +67,10 @@ struct Host {
             if (s->failedFrameCall) status.failedCall = s->failedFrameCall;
             if (s->destroyColor) status.color = *s->destroyColor;
             depthEnabled = s->depthEnabled;
+            warpEnabled = s->warpEnabled;
+            warpSubmitted = s->warpSubmitted;
+            warpCleanupFailed = s->destroyMotion.value_or(XR_SUCCESS) != XR_SUCCESS ||
+                s->destroyWarpDepth.value_or(XR_SUCCESS) != XR_SUCCESS;
             if (s->destroyDepth) destroyDepth = *s->destroyDepth;
             if (s->destroySpace) status.space = *s->destroySpace;
             if (s->destroySession) status.session = *s->destroySession;
@@ -93,7 +100,8 @@ struct Host {
             }
             source.Reset();
             auto failed = [](int result) { return result != absent && result != XR_SUCCESS; };
-            const bool incomplete = requestDepth && (failed(destroyDepth) || failed(status.color) ||
+            const bool incomplete = (requestDepth || requestWarp) && (warpCleanupFailed ||
+                failed(destroyDepth) || failed(status.color) ||
                 failed(status.space) || failed(status.session) || failed(status.instance) ||
                 (depthEnabled && (destroyDepth || status.color || status.space || status.session || status.instance)));
             status.phase = incomplete ? Phase::CleanupFailed : Phase::Drained;
@@ -106,8 +114,7 @@ struct Host {
 
         status.tick = -event;
         if (!bridge) {
-            bridge.emplace(counter, requestDepth, requestGaze);
-            ComPtr<ID3D11Device> device;
+            bridge.emplace(counter, requestDepth, requestWarp, requestGaze);
             source->GetDevice(&device);
             source.Reset();
 #ifdef UGEVR_OPENXR_ACTIONS
@@ -200,6 +207,12 @@ void __stdcall Render(int event, void* token) noexcept {
         h->status.failedCall = "render callback";
         h->status.failure = XR_ERROR_RUNTIME_FAILURE;
     }
+    // A failed frame can retire the session before the explicit drain.
+    // Keep GPU cleanup on this owner while the slot is still marked busy.
+    if (!event || h->status.phase == Phase::Failed) {
+        ugevr::ResetHiddenAreaDepth();
+        h->device.Reset();
+    }
     lock.lock();
     h->busy = false;
     completed.notify_all();
@@ -219,19 +232,33 @@ HOST_API int UgevrXr11EnableEyeGaze(void* token) noexcept {
 }
 HOST_API Event UgevrXr11Event() noexcept { return Render; }
 
+HOST_API auto __cdecl UgevrGetHiddenAreaRenderEventFunc() noexcept {
+    return &ugevr::HiddenAreaDepthEvent;
+}
+
 // The DLL has one exclusive slot. Render releases gate while busy, so never
 // touch the session until its prediction has finished publishing both eyes.
+static const HiddenAreaMesh* ActiveMask(int eye) noexcept {
+    if (!slot || slot->busy || slot->stopping || slot->status.phase != Phase::Running || !slot->bridge)
+        return nullptr;
+    return slot->bridge->Instance().Mask(eye);
+}
+
 HOST_API int __cdecl UgevrReadHiddenAreaMesh(int eye, float* pairs, int capacity, int* count, uint64_t* version) noexcept {
     std::lock_guard lock(gate);
-    if (slot && !slot->busy && !slot->stopping && slot->status.phase == Phase::Running && slot->bridge) {
-        if (auto mesh = slot->bridge->Instance().Mask(eye))
-            return mesh->Read(pairs, capacity, count, version);
-    }
+    if (auto mesh = ActiveMask(eye)) return mesh->Read(pairs, capacity, count, version);
     return HiddenAreaMesh{}.Read(pairs, capacity, count, version);
 }
 
+HOST_API int __cdecl UgevrPrepareHiddenAreaD3D11(int eye, int reversedZ) noexcept {
+    if (static_cast<unsigned>(reversedZ) >= 2) return 0;
+    std::lock_guard lock(gate);
+    auto mesh = ActiveMask(eye);
+    return mesh && ugevr::PrepareHiddenAreaDepth(slot->device.Get(), *mesh, eye | (reversedZ << 1)) ? 1 : 0;
+}
+
 static void* CreateHost(const wchar_t* path, ID3D11Texture2D* source, DXGI_FORMAT format,
-                        SceneColor scene, bool requestDepth = false) noexcept {
+                        SceneColor scene, bool requestDepth = false, bool requestWarp = false) noexcept {
     if (!path || !*path || !source) return nullptr;
     try {
         auto h = std::make_unique<Host>();
@@ -240,6 +267,7 @@ static void* CreateHost(const wchar_t* path, ID3D11Texture2D* source, DXGI_FORMA
         h->format = format;
         h->scene = scene;
         h->requestDepth = requestDepth;
+        h->requestWarp = requestWarp;
         std::lock_guard lock(gate);
         if (slot || identity == INTPTR_MAX) return nullptr;
         slot = h.release();
@@ -261,6 +289,31 @@ HOST_API void* UgevrXr11CreateGammaScene(const wchar_t* path, ID3D11Texture2D* s
 
 HOST_API void* UgevrXr11CreateWithDepth(const wchar_t* path, ID3D11Texture2D* source, int linearScene) noexcept {
     return CreateHost(path, source, DXGI_FORMAT_R8G8B8A8_UNORM, linearScene ? SceneColor::Linear : SceneColor::Exact, true);
+}
+
+HOST_API void* UgevrXr11CreateWithSpaceWarp(const wchar_t* path, ID3D11Texture2D* source,
+                                           int linear, int gamma, int depth) noexcept {
+    return CreateHost(path, source, DXGI_FORMAT_R8G8B8A8_UNORM,
+        gamma ? SceneColor::Gamma : linear ? SceneColor::Linear : SceneColor::Exact, depth != 0, true);
+}
+
+// Signed prediction tick identifies both the frame and the eye. A delayed
+// callback cannot populate a newer frame or a replacement host.
+static void __stdcall CaptureMotion(int tick, void* token) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!tick || tick == INT_MIN || !h || h->busy || h->stopping || !h->warpEnabled ||
+        h->status.phase != Phase::Running || h->owner != GetCurrentThreadId()) return;
+    h->bridge->CaptureMotion(static_cast<uint64_t>(std::abs(tick)), tick < 0 ? 1 : 0);
+}
+
+HOST_API Event UgevrXr11SpaceWarpEvent() noexcept { return CaptureMotion; }
+
+HOST_API int UgevrXr11SpaceWarpState(void* token) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!h || h->busy || !h->warpEnabled) return 0;
+    return h->warpSubmitted ? 2 : 1;
 }
 
 HOST_API int UgevrXr11DepthState(void* token, int* destroyed) noexcept {
@@ -345,16 +398,17 @@ HOST_API int UgevrXr11QueueLinearRGBA8(void* token, const Frame* id, ID3D11Textu
 
 static int QueueDepth(void* token, const Frame* id, ID3D11Texture2D* left,
     ID3D11Texture2D* right, IUnknown* depthLeft, IUnknown* depthRight,
-    float nearMeters, float farMeters, uint32_t reversed, bool verifyResolved) noexcept {
+    float nearMeters, float farMeters, uint32_t reversed, bool verifyResolved, const WarpSample* warp) noexcept {
     std::lock_guard lock(gate);
     auto h = Find(token);
-    if (!id || !left || !right || !depthLeft || !depthRight || !h || h->busy || h->stopping || !h->depthEnabled ||
+    if (!id || !left || !right || !depthLeft || !depthRight || !h || h->busy || h->stopping ||
+        (warp ? !h->warpEnabled : !h->depthEnabled) ||
         h->status.phase != Phase::Running) return 0;
     ComPtr<ID3D11Texture2D> l, r;
     if (FAILED(depthLeft->QueryInterface(IID_PPV_ARGS(&l))) ||
         FAILED(depthRight->QueryInterface(IID_PPV_ARGS(&r)))) return 0;
     const int ticket = h->bridge->Queue(*id, {left, right, EyeEncoding::LinearRGBA8,
-        {l.Get(), r.Get(), nearMeters, farMeters, reversed, verifyResolved}});
+        {l.Get(), r.Get(), nearMeters, farMeters, reversed, verifyResolved}, warp ? *warp : WarpSample{}});
     if (ticket) {
 #ifdef UGEVR_OPENXR_ACTIONS
         h->actions.taken = {};
@@ -371,13 +425,19 @@ static int QueueDepth(void* token, const Frame* id, ID3D11Texture2D* left,
 HOST_API int UgevrXr11QueueWithDepth(void* token, const Frame* id, ID3D11Texture2D* left,
     ID3D11Texture2D* right, IUnknown* depthLeft, IUnknown* depthRight,
     float nearMeters, float farMeters, uint32_t reversed) noexcept {
-    return QueueDepth(token, id, left, right, depthLeft, depthRight, nearMeters, farMeters, reversed, false);
+    return QueueDepth(token, id, left, right, depthLeft, depthRight, nearMeters, farMeters, reversed, false, nullptr);
 }
 
 HOST_API int UgevrXr11QueueWithSrpDepth(void* token, const Frame* id, ID3D11Texture2D* left,
     ID3D11Texture2D* right, IUnknown* depthLeft, IUnknown* depthRight,
     float nearMeters, float farMeters, uint32_t reversed) noexcept {
-    return QueueDepth(token, id, left, right, depthLeft, depthRight, nearMeters, farMeters, reversed, true);
+    return QueueDepth(token, id, left, right, depthLeft, depthRight, nearMeters, farMeters, reversed, true, nullptr);
+}
+
+HOST_API int UgevrXr11QueueWithSpaceWarp(void* token, const Frame* id, ID3D11Texture2D* left,
+    ID3D11Texture2D* right, IUnknown* depthLeft, IUnknown* depthRight,
+    float nearMeters, float farMeters, uint32_t reversed, const WarpSample* warp) noexcept {
+    return QueueDepth(token, id, left, right, depthLeft, depthRight, nearMeters, farMeters, reversed, false, warp);
 }
 
 HOST_API int UgevrXr11Stop(void* token) noexcept {

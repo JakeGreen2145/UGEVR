@@ -201,3 +201,59 @@ metric and color checks. Both forward and reversed Z runs check the released
 D24 samples and compositor metadata. With an explicit metric check pinned,
 a source clip change instead refuses the new pair before drawing. These are
 offline stand-in results. Verify real compositor behavior separately.
+
+## Application SpaceWarp
+
+The [standalone opt-in](openxr-d3d11-host.md#experimental-application-spacewarp)
+uses the existing render-thread session. It needs neither `-ugevrDepth`
+nor `UGEVR_OPENXR_DEPTH_SUBMIT`. The latter belongs to a separate
+external-provider ABI that has no session handles in the Mono injector.
+A non-unit `-ugevrDepthScale` disables SpaceWarp to keep its clip metadata
+consistent with the rendered projection.
+
+Following the [Khronos extension specification](https://github.com/KhronosGroup/OpenXR-Docs/blob/main/specification/sources/chapters/extensions/fb/fb_space_warp.adoc),
+the host queries `XrSystemSpaceWarpPropertiesFB` and allocates two sampled
+stereo arrays at the recommended motion resolution. The motion array uses
+RGBA16F. The dedicated depth array uses D32F, D24S8 or D16 in preference
+order. KHR depth, when enabled, retains its own full-size swapchain.
+The host releases all acquired and successfully waited images before
+submission. Failed runtime calls follow the frame loop's timeout and
+session retirement rules. Session shutdown and replacement discard
+private history and destroy the auxiliary chains.
+
+Built-in uses a separate persistent camera per eye. Before image effects,
+a command buffer binds Unity's motion target and schedules a render-thread
+copy tagged with the prediction and eye. Only eye-sized, single-sample
+RG16F or RG32F views from this pass qualify. The converter assumes the
+[Built-in D3D screen UV convention](https://github.com/TwoTailsGames/Unity-Built-in-Shaders/blob/master/DefaultResourcesExtra/Internal-MotionVectors.shader)
+of current minus previous, with positive Y down. It writes twice X and
+negative twice Y, plus current depth minus reprojected previous depth.
+Out-of-bounds samples and depth jumps above 0.15 use zero Z motion.
+The same point sample supplies the dedicated depth image. Both depth
+ranges use 0 to 1, with metric clip distances swapped for reversed Z.
+
+The app delta is the current LOCAL-to-world transform relative to its
+previous value. It includes calibrated offsets and game locomotion,
+excludes tracked head movement and reflects Unity Z into OpenXR coordinates.
+A stationary app sends identity. A new camera or generation, recenter,
+pause, tracking loss, skipped prediction, changed frustum or clip range,
+display gap over 100 ms, or pose jump over 1 m or 45 degrees breaks
+continuity. Missing, duplicate or incompatible captures and failed
+conversion omit both SpaceWarp nodes. A clean pair primes history before
+submission resumes. These thresholds are conservative heuristics. A game
+cut with no observable camera or transform change can escape detection.
+
+SRP has no verified motion pass here. The D3D12 external handoff also
+requires `UGEVR_OPENXR_DEPTH_HANDOFF=1` and the SpaceWarp environment
+opt-in. It checks supplied RGBA16F vectors, released images, app delta
+and continuity. It has no built-in Unity motion converter or automatic
+SpaceWarp producer.
+
+Run `scripts/Test-OpenXRSpaceWarp.ps1` for scripted OpenXR negotiation,
+D3D11 WARP pixel readback, release ordering, failure and resize checks.
+`scripts/Test-OpenXRStereo.ps1` covers calibration math and opt-in precedence.
+Neither verifies the Unity render event, game shaders or a real compositor.
+On a supported headset, check stationary scenery during head turns and
+smooth game movement, then pause, switch cameras and resume. Confirm
+the first frame after each discontinuity omits both nodes and check
+runtime extrapolation telemetry before judging motion quality.

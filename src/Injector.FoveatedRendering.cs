@@ -42,7 +42,11 @@ public partial class Injector
         if (preset == FoveatedRenderingPreset.Off) return null;
         var host = D3D11NvapiVrsRuntimeHost.TryStart(preset,
             SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11, msg => Logger.LogWarning(msg));
-        return host == null ? null : new D3D11VrsCamera(host, srp, msg => Logger.LogWarning(msg));
+        if (host == null) return null;
+        bool extendedBuiltIn = !srp && resolved.ExtendedPasses;
+        if (extendedBuiltIn)
+            Logger.LogInfo("D3D11_VRS_BUILTIN_EXTENDED_PASSES preset=" + preset + " extended=true");
+        return new D3D11VrsCamera(host, srp, msg => Logger.LogWarning(msg), extendedBuiltIn);
     }
 
     SrpVrsPolicyWiring CreateVrsPolicy(D3D11VrsCamera camera, string route)

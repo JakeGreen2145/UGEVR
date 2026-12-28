@@ -2,8 +2,8 @@
 
 The x64 development package can include this host with `-IncludeOpenXRHost`.
 The optional package places `payload/UGEVR.OpenXR.dll` beside the player
-and shares the same managed injector as OpenVR. The build checks the ten
-base host exports without loading the DLL. No OpenXR loader is bundled.
+and shares the same managed injector as OpenVR. The build checks the base
+host and hidden-area exports without loading the DLL. No OpenXR loader is bundled.
 See [pose SDK v1](openxr-d3d11-pose.md) for optional delivery of the
 tracking-space head used by each scheduled stereo pair.
 
@@ -47,6 +47,21 @@ copies only visible projected root rectangles and restores desktop layout
 and layers. Set `UI.OverlayFollow` to `Fixed` or `HeadFollow`. Quick Settings
 can change placement, distance and width for the current run.
 
+### Eye rendering
+
+With `Rendering.HiddenAreaMesh` enabled (the default), the injector uses
+`XR_KHR_visibility_mask` when available. It tries the bundled shader first.
+If Unity rejects it, the host stages the mask for a D3D11 depth-only draw
+on Unity's render thread. Look for `HIDDEN_AREA` with `mode=managed` or
+`mode=nativeD3D11`. Missing masks or fallback exports leave the eye unmasked.
+
+[Dynamic resolution](injector-session-protocol.md#vr-quality-and-dynamic-resolution)
+is opt-in. Built-in, URP and HDRP can draw into a scaled pair and blit each
+eye once into the leased linear ARGB32 textures before submission. Matched
+depth stays at base resolution because the color blit leaves D24 untouched.
+Only confirmed submissions feed the timing controller. A replacement session
+starts with a fresh clock and pool.
+
 ### Experimental SRP cameras
 
 Unity 2019.4.31f1 players can select one URP 7 or HDRP 7 scene camera.
@@ -71,6 +86,26 @@ The host uses `XR_KHR_composition_layer_depth` when the runtime advertises
 it and offers D24 UNORM with S8. The first prediction logs whether the host
 enabled depth or continued with color only. See the
 [depth contract and validation procedure](openxr-d3d11-depth.md).
+
+### Experimental Application SpaceWarp
+
+Set `OpenXrSpaceWarp = true` in the BepInEx `[Rendering]` section and
+restart the standalone Mono Built-in D3D11 player. It defaults to false.
+`UGEVR_OPENXR_SPACE_WARP=1` or `true` enables it for the process.
+`0`, `false` or any other nonempty value disables it. The managed injector
+and host DLL must come from the same build.
+
+Search the player log for `OPENXR_SPACE_WARP`. The first prediction
+reports availability. A ready session still needs a continuous pair of
+verified captures. The first successful stereo submission reports acceptance
+by `xrEndFrame`. Only runtime telemetry can establish whether extrapolation
+actually ran. No frame rate or pacing change is requested.
+
+Quest Link, Virtual Desktop and Steam Link have **no live verification**
+here. The active OpenXR runtime must advertise `XR_FB_space_warp` and
+supply usable D3D11 formats and dimensions. If unavailable, ordinary
+stereo and independently requested KHR depth remain available.
+See [capture, calibration and offline coverage](openxr-d3d11-depth.md#application-spacewarp).
 
 ### Checking a runtime's color formats
 

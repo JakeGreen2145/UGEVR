@@ -37,6 +37,31 @@ class OpenXRStereoContract
         };
     }
 
+    static void SpaceWarp()
+    {
+        if (OpenXRSpaceWarp.Enabled(false, null) || OpenXRSpaceWarp.Enabled(true, "0") ||
+            !OpenXRSpaceWarp.Enabled(false, "1") || !OpenXRSpaceWarp.Enabled(true, null) ||
+            OpenXRSpaceWarp.Enabled(true, "unknown")) throw new Exception("Warp override");
+        Near(System.Runtime.InteropServices.Marshal.SizeOf(typeof(WarpSample)), 32);
+        var warp = new OpenXRSpaceWarp();
+        var origin = new TrackingOrigin();
+        var pose = new RigidPose(new Position(1, 2, 3), Orientation.Yaw(Math.PI / 2));
+        Near(warp.Sample(pose, origin, 2, true, 1, 1, true).Continuity, 1);
+        var stationary = warp.Sample(pose, origin, 2, true, 1, 2, true);
+        Near(stationary.Continuity, 2);
+        Near(stationary.Qw, 1); Near(stationary.X, 0); Near(stationary.Y, 0); Near(stationary.Z, 0);
+        var moved = new RigidPose(new Position(1.4, 2.2, 3), Orientation.Yaw(Math.PI / 2 + .2));
+        var delta = warp.Sample(moved, origin, 2, true, 1, 3, true);
+        Near(delta.X, 0); Near(delta.Y, .1); Near(delta.Z, -.2);
+        Near(delta.Qy, -Math.Sin(.1)); Near(delta.Qw, Math.Cos(.1));
+        Near(warp.Sample(moved, origin, 2, true, 2, 4, true).Continuity, 1);
+        Near(warp.Sample(moved, origin, 2, true, 2, 6, true).Continuity, 1);
+        Near(warp.Sample(moved, origin, 2, true, 2, 7, false).Continuity, 0);
+        Near(warp.Sample(moved, origin, 2, true, 2, 8, true).Continuity, 1);
+        origin.RecenterPosition(new Position(0, 1, 0));
+        Near(warp.Sample(moved, origin, 2, true, 2, 9, true).Continuity, 1);
+    }
+
     static void KnownPair()
     {
         var p = new Xr.Prediction {
@@ -130,6 +155,7 @@ class OpenXRStereoContract
 
     static void Main(string[] args)
     {
+        SpaceWarp();
         KnownPair();
         MixedAxes();
         var profiles = new JavaScriptSerializer().Deserialize<Dictionary<string, Profile>>(File.ReadAllText(args[0]));

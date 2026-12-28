@@ -53,7 +53,7 @@ namespace Ugevr
 #if UGEVR_OPENXR_DEPTH
             , DepthSettings? depth = null
 #endif
-            )
+            , bool spaceWarp = false)
         {
             // Resolve both entry points before reserving the module's only host slot.
             record = (RecordEvent)Bind(typeof(CommandBuffer), "IssuePluginEventAndData", false,
@@ -76,7 +76,7 @@ namespace Ugevr
 #if UGEVR_OPENXR_DEPTH
                 , depth
 #endif
-                );
+                , spaceWarp);
         }
 
         internal bool Read(out Host.Status status)

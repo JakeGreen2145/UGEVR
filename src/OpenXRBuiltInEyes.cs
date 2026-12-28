@@ -32,12 +32,14 @@ namespace Ugevr
         double scale;
         bool retainTilt;
         readonly IOpenXRSrpEyes srp;
+        readonly bool requestWarp;
         internal EyeClipLimits ClipLimits { get; set; }
         internal uint EyeWidth { get; private set; }
         internal uint EyeHeight { get; private set; }
         internal bool ResizePending { get; private set; }
         OpenXRBuiltInEyes eyes;
         internal HiddenAreaMeshPass HiddenArea { get; set; }
+        internal Func<int, int, EyeTargetSet> SelectTargets { get; set; }
         RenderTexture bootstrap, left, right;
         StereoHandles handles;
         bool active, requireFullCleanup;
@@ -60,18 +62,19 @@ namespace Ugevr
 
         internal OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
             double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline = null, DepthSettings? depth = null,
-            EngineCallbacks injector = null)
-            : this(trustedLoader, ownsExclusiveRoute, unitsPerMeter, retainGameTilt, pipeline, depth, injector, null) {}
+            EngineCallbacks injector = null, bool spaceWarp = false)
+            : this(trustedLoader, ownsExclusiveRoute, unitsPerMeter, retainGameTilt, pipeline, depth, injector, null, spaceWarp) {}
 
         OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
             double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline, DepthSettings? depth,
-            EngineCallbacks injector, OpenXRBuiltInOwner previous)
+            EngineCallbacks injector, OpenXRBuiltInOwner previous, bool spaceWarp)
         {
             if (!OpenXRStartup.ValidPath(trustedLoader))
                 throw new ArgumentException("Supply a trusted absolute local openxr_loader.dll path.");
             if (!(unitsPerMeter > 0) || Double.IsInfinity(unitsPerMeter))
                 throw new ArgumentOutOfRangeException("unitsPerMeter");
             srp = pipeline;
+            requestWarp = spaceWarp && pipeline == null;
             exclusive = ownsExclusiveRoute;
             RequireRoute();
             scale = unitsPerMeter;
@@ -99,7 +102,7 @@ namespace Ugevr
 #if UGEVR_OPENXR_DEPTH
                     depth: depth,
 #endif
-                    allowSrgbFallback: true);
+                    allowSrgbFallback: true, spaceWarp: requestWarp);
             }
             catch
             {
@@ -218,6 +221,7 @@ namespace Ugevr
                 eyes = new OpenXRBuiltInEyes(scheduler, selection, origin, scale, retainTilt, left, right)
                 {
                     HiddenArea = HiddenArea,
+                    SelectTargets = SelectTargets,
                     Pipeline = srp,
                     OwnsSession = exclusive,
                     CoordinatorHost = CoordinatorHost
@@ -293,7 +297,7 @@ namespace Ugevr
             try
             {
                 verify(final);
-                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, srp, depth, null, this)
+                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, srp, depth, null, this, requestWarp)
                 {
                     HiddenArea = HiddenArea,
                     ClipLimits = ClipLimits,
@@ -411,6 +415,10 @@ namespace Ugevr
         internal bool TryDrain()
         {
             if (!scheduler.TryDrain()) return false;
+#if UGEVR_OPENXR_DEPTH
+            if (capture != null) capture.Dispose();
+            capture = null;
+#endif
             DestroyEye();
             return true;
         }
@@ -454,16 +462,26 @@ namespace Ugevr
             return true;
         }
 
-        protected override void PreparePair(OpenXRStereo pair, float near, float far)
+        protected override void PreparePair(OpenXRStereo pair, float near, float far,
+            RenderTexture drawLeft, RenderTexture drawRight)
         {
 #if UGEVR_OPENXR_DEPTH
             scheduler.BindDepth(pair.Id, left, right, near, far, scale, Pipeline != null);
+            if (scheduler.WarpActive)
+            {
+                scheduler.SampleWarp(AppAnchor, origin, scale, retainTilt, activeSelectionToken);
+                if (capture == null) capture = new CommandBuffer { name = "UGEVR OpenXR motion vectors" };
+            }
 #endif
-            if (Pipeline != null) Pipeline.BeginPair(left, right);
+            if (Pipeline != null) Pipeline.BeginPair(drawLeft, drawRight);
             else BeginHud(pair);
         }
 
 #if UGEVR_OPENXR_DEPTH
+        // A color blit cannot populate the leased D24 attachments.
+        protected override bool CanScale { get { return !scheduler.DepthActive; } }
+        CommandBuffer capture;
+        protected override bool SeparateEyes { get { return scheduler.WarpActive; } }
         protected override bool ViewCurrent() { return scheduler.DepthClipsMatch(eye); }
 #endif
 
@@ -483,7 +501,27 @@ namespace Ugevr
         {
             BeforeHudEye(index);
             using (DrawFeatures.Begin(eye, target, index, projection))
-                eye.Render();
+            {
+#if UGEVR_OPENXR_DEPTH
+                if (scheduler.WarpActive)
+                {
+                    eye.depthTextureMode |= DepthTextureMode.Depth | DepthTextureMode.MotionVectors;
+                    eye.nonJitteredProjectionMatrix = projection;
+                    capture.Clear();
+                    capture.SetRenderTarget(BuiltinRenderTextureType.MotionVectors);
+                    scheduler.RecordWarp(capture, index);
+                    capture.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+                    eye.AddCommandBuffer(CameraEvent.BeforeImageEffects, capture);
+                    try { eye.Render(); }
+                    finally { eye.RemoveCommandBuffer(CameraEvent.BeforeImageEffects, capture); }
+                    if ((eye.depthTextureMode & DepthTextureMode.MotionVectors) == 0 ||
+                        !UnityValue.Same(eye.nonJitteredProjectionMatrix, projection))
+                        scheduler.InvalidateWarp();
+                }
+                else
+#endif
+                    eye.Render();
+            }
             DrawHudEye(index, target);
         }
     }
