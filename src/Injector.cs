@@ -1011,6 +1011,7 @@ public partial class Injector : BaseUnityPlugin
     void BeginDrain()
     {
         if(eyeTextureTopDownState) { SetEyeTextureTopDown(0); eyeTextureTopDownState=false; }
+        ResetOpenVrEyeTextureBounds();
         frameHud?.Hide();
         hdrpVrProfile?.RestoreSessionQuality();
         if(hiddenArea!=null) hiddenArea.Dispose();
@@ -1506,6 +1507,13 @@ public partial class Injector : BaseUnityPlugin
         using (var eyeFov=overlaySettings.MatchEyeFov ? pairEyeFov.Begin(camera) : null)
         using (var body=eyeBodyFilter==null?default(EyeBodyFilter.Borrow):eyeBodyFilter.Begin(camera,unitsPerMeter))
         {
+            bool subRectActive = dynamicEyes != null && dynamicEyes.IsSubRectActive &&
+                renderTargets == targets.Current && overlays == null && !panel.Visible &&
+                (viewport == null || !viewport.Stacked) && !captureAdmission.CaptureBeforeUi;
+            int subRectWidth = subRectActive ? dynamicEyes.ActiveSubRectWidth : 0;
+            int subRectHeight = subRectActive ? dynamicEyes.ActiveSubRectHeight : 0;
+            Rect subRectViewport = subRectActive ? dynamicEyes.ActiveViewportRect : new Rect(0f, 0f, 1f, 1f);
+            bool appliedSubRect = false;
             var pass = new OpenVrEyes
             {
                 pair = pair, camera = camera, measurePair = measurePair,
@@ -1513,6 +1521,7 @@ public partial class Injector : BaseUnityPlugin
                 overlays = overlays, currentContext = currentContext, restore = restore,
                 cameraPoseDetails = cameraPoseDetails, hierarchy = hierarchy, eyeView = eyeView,
                 jitter = jitter, eyeFov = eyeFov, taa = taa,
+                subRectActive = subRectActive, subRectWidth = subRectWidth, subRectHeight = subRectHeight,
                 eyeClip = eyeClips.NearMeters > 0
                     ? new EyeNearClipScope(camera, eyeClips.NearMeters, unitsPerMeter) : default
             };
@@ -1570,8 +1579,16 @@ public partial class Injector : BaseUnityPlugin
                                 }
                                 if (spiDone)
                                     renderedBoth = true;
-                                else if (!pass.TryExecuteSingleContext(frame, eyes[0], eyes[1], out renderedBoth))
-                                    renderedBoth = frame.Execute(ref pass, eyes[0], eyes[1]);
+                                else
+                                {
+                                    appliedSubRect = subRectActive;
+                                    if (!pass.TryExecuteSingleContext(frame, eyes[0], eyes[1], out renderedBoth))
+                                        renderedBoth = frame.Execute(ref pass, eyes[0], eyes[1]);
+                                }
+                                if (renderedBoth && appliedSubRect)
+                                    ApplyOpenVrEyeTextureBounds(subRectViewport.width, subRectViewport.height);
+                                else
+                                    ResetOpenVrEyeTextureBounds();
                             }
                         }
                     }
@@ -1727,7 +1744,7 @@ public partial class Injector : BaseUnityPlugin
         }
         if (ReportDue())
             Report("VR_FRAME rendered="+rendered+" submitted="+submittedPairs+" frame="+frameId+" generation="+generation+
-                (dynamicEyes==null?"":" eyeRender="+eyes[0].width+"x"+eyes[0].height)+
+                (dynamicEyes==null?"":" eyeRender="+(dynamicEyes.IsSubRectActive ? dynamicEyes.Size.Width+"x"+dynamicEyes.Size.Height+"(subrect)" : eyes[0].width+"x"+eyes[0].height))+
                 (overlays==null?"":" uiOverlayRoots="+overlays.SelectedCount+" uiPlane="+overlays.PlaneDistance+" excludedUILayers="+(overlays.OverlayLayerMask & ~overlays.AppliedMask)));
         }
         finally

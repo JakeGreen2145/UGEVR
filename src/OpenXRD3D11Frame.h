@@ -49,6 +49,7 @@ struct Eyes {
     DepthPair depth{};
     WarpSample warp{};
     EyeOrientation orientation = EyeOrientation::TopDown;
+    XrExtent2Di subRectExtent{};
 };
 
 struct StereoSource {

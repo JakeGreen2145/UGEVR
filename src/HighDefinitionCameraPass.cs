@@ -288,7 +288,7 @@ namespace Ugevr
             if(taa) camera.depthTextureMode|=DepthTextureMode.MotionVectors|DepthTextureMode.Depth;
             camera.transform.position=eyePos;
             camera.transform.rotation=eyeRot;
-            camera.rect=new Rect(0,0,1,1);
+            camera.rect=source.rect.width>0f && source.rect.height>0f ? source.rect : new Rect(0,0,1,1);
             camera.targetTexture=eyeTarget;
             camera.worldToCameraMatrix=eyeView;
             camera.projectionMatrix=eyeProj;
@@ -403,8 +403,8 @@ namespace Ugevr
                 scSample=null;
                 try
                 {
-                    if(eyes[0]!=null) eyes[0].targetTexture=null;
-                    if(eyes[1]!=null) eyes[1].targetTexture=null;
+                    if(eyes[0]!=null) { eyes[0].targetTexture=null; eyes[0].rect=new Rect(0,0,1,1); }
+                    if(eyes[1]!=null) { eyes[1].targetTexture=null; eyes[1].rect=new Rect(0,0,1,1); }
                 }
                 finally { rendering=null; }
             }

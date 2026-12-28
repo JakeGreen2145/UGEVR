@@ -451,8 +451,12 @@ namespace Ugevr
         internal bool Take(out Xr.Prediction p) { ++takes; p = sample; return available; }
         internal bool Tick(Issue issue) { ++tick; issue(IntPtr.Zero, 3, IntPtr.Zero); return true; }
         internal bool Skip(Issue issue, Xr.Frame id) { issue(IntPtr.Zero, 2, IntPtr.Zero); return true; }
-        internal bool Submit(Issue issue, Xr.Frame id, IntPtr l, IntPtr r, bool linearRGBA8)
+        internal static int lastSubWidth, lastSubHeight;
+        internal bool Submit(Issue issue, Xr.Frame id, IntPtr l, IntPtr r, bool linearRGBA8,
+            int subWidth = 0, int subHeight = 0)
         {
+            lastSubWidth = subWidth;
+            lastSubHeight = subHeight;
             if (!linearRGBA8 || id.Number != sample.Id.Number || id.Generation != sample.Id.Generation ||
                 id.DisplayTime != sample.Id.DisplayTime || l.ToInt32()!=offset+1 || r.ToInt32()!=offset+2)
                 throw new Exception("wrong prediction or pointers");

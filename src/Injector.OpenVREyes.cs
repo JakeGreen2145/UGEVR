@@ -29,6 +29,8 @@ public partial class Injector
         internal CaptureRequestAdmission captureAdmission;
         internal string[] hierarchy;
         internal int copiedEyes;
+        internal bool subRectActive;
+        internal int subRectWidth, subRectHeight;
 
         public bool Current => pair.Current;
 
@@ -107,8 +109,11 @@ public partial class Injector
             if (owner.eyeFarClip != null) farClip.Project(optics[0]);
             else camera.projectionMatrix = EyeCameraProjection.Projection(optics[0], camera.nearClipPlane, camera.farClipPlane, eyeFov);
             if (owner.disableOcclusionCulling) camera.useOcclusionCulling = false;
-            camera.rect = new Rect(0, 0, 1, 1);
             camera.targetTexture = left;
+            if (subRectActive && subRectWidth > 0 && subRectHeight > 0)
+                camera.pixelRect = new Rect(0f, 0f, subRectWidth, subRectHeight);
+            else
+                camera.rect = new Rect(0, 0, 1, 1);
             Matrix4x4 leftProj = camera.projectionMatrix;
             beforeRenderProjection[0] = leftProj;
             if (owner.refineEyeView) EyeView.Refine(camera, actualEyes[0].Position, owner.unitsPerMeter);
@@ -148,7 +153,10 @@ public partial class Injector
             }
 
             if (outcome == SrpSingleContextOutcome.NotAttempted || outcome == SrpSingleContextOutcome.NotArmed)
+            {
+                camera.rect = new Rect(0, 0, 1, 1);
                 return false;
+            }
 
             if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 10);
             if (!Current)
@@ -169,6 +177,7 @@ public partial class Injector
             }
             if (outcome == SrpSingleContextOutcome.CompletedBothEyes)
             {
+                camera.rect = new Rect(0, 0, 1, 1);
                 owner.ProtectWorld(left);
                 owner.ProtectWorld(right);
                 if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 14);
@@ -177,12 +186,14 @@ public partial class Injector
             }
             if (outcome == SrpSingleContextOutcome.LeftEyeOnlyFallback)
             {
+                camera.rect = new Rect(0, 0, 1, 1);
                 owner.ProtectWorld(left);
                 if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 11);
                 renderedBoth = Current && Draw(1, right, frameExecutor) && Current && owner.eyes[1] == right;
                 return true;
             }
 
+            camera.rect = new Rect(0, 0, 1, 1);
             renderedBoth = false;
             return true;
         }
@@ -256,8 +267,11 @@ public partial class Injector
                 if (owner.eyeFarClip != null) farClip.Project(eye);
                 else camera.projectionMatrix = EyeCameraProjection.Projection(eye, camera.nearClipPlane, camera.farClipPlane, eyeFov);
                 if (owner.disableOcclusionCulling) camera.useOcclusionCulling = false;
-                camera.rect = new Rect(0, 0, 1, 1);
                 camera.targetTexture = target;
+                if (subRectActive && subRectWidth > 0 && subRectHeight > 0)
+                    camera.pixelRect = new Rect(0f, 0f, subRectWidth, subRectHeight);
+                else
+                    camera.rect = new Rect(0, 0, 1, 1);
                 beforeRenderProjection[i] = camera.projectionMatrix;
                 var stableProjection = beforeRenderProjection[i];
                 if (owner.refineEyeView) EyeView.Refine(camera, actualEyes[i].Position, owner.unitsPerMeter);
@@ -281,7 +295,8 @@ public partial class Injector
                 if (eyeView != null) eyeView.Eye = i;
                 currentContext.MarkRender(camera);
                 if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 9 + 3 * i);
-                DrawScene(i, target, frameExecutor, stableProjection, stacked, separateUi);
+                try { DrawScene(i, target, frameExecutor, stableProjection, stacked, separateUi); }
+                finally { if (subRectActive) camera.rect = new Rect(0, 0, 1, 1); }
                 if (eyeView != null) eyeView.Eye = -1;
                 if (!Current) return false;
                 if (jitter != null) jitter.Verify();

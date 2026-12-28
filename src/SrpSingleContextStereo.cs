@@ -371,6 +371,7 @@ namespace Ugevr
         float eye1ExpectedNear, eye1ExpectedFar;
         Matrix4x4 eye0ExpectedView, eye0ExpectedProj;
         Matrix4x4 eye1ExpectedView, eye1ExpectedProj;
+        Rect eye0ExpectedRect, eye1ExpectedRect;
         object expectedPipeline;
         int activeFrameCount;
         float activeShadowDistance;
@@ -501,11 +502,13 @@ namespace Ugevr
                 eye0ExpectedFar = eye0.farClipPlane;
                 eye0ExpectedView = eye0.worldToCameraMatrix;
                 eye0ExpectedProj = eye0.projectionMatrix;
+                eye0ExpectedRect = eye0.rect;
                 eye1ExpectedTarget = eye1.targetTexture;
                 eye1ExpectedNear = eye1.nearClipPlane;
                 eye1ExpectedFar = eye1.farClipPlane;
                 eye1ExpectedView = eye1.worldToCameraMatrix;
                 eye1ExpectedProj = eye1.projectionMatrix;
+                eye1ExpectedRect = eye1.rect;
                 expectedPipeline = UnityPipelineAccess.GetPipeline != null ? UnityPipelineAccess.GetPipeline() : null;
 
                 cullSkipsBefore = activeCullNotifier.CullCallsSkipped;
@@ -527,7 +530,7 @@ namespace Ugevr
                     bool leftCullVerified = activeCullNotifier.LeftCullCount > leftCullBefore;
                     bool leftStateIntact = MatchesExpectedEye(
                         eye0, eye0ExpectedTarget, eye0ExpectedNear, eye0ExpectedFar,
-                        eye0ExpectedView, eye0ExpectedProj);
+                        eye0ExpectedView, eye0ExpectedProj, eye0ExpectedRect);
                     bool leftRendered = sawEye0Begin && sawEye0End && leftCullVerified && leftStateIntact &&
                         !transitionFaulted && !bridge.LastRenderFaulted;
                     if (eye0Lease.Active)
@@ -563,9 +566,9 @@ namespace Ugevr
                 bool rightCullDone = activeCullNotifier.RightCullCount > rightCullBefore;
                 bool eyesIntact =
                     MatchesExpectedEye(eye0, eye0ExpectedTarget, eye0ExpectedNear, eye0ExpectedFar,
-                        eye0ExpectedView, eye0ExpectedProj) &&
+                        eye0ExpectedView, eye0ExpectedProj, eye0ExpectedRect) &&
                     MatchesExpectedEye(eye1, eye1ExpectedTarget, eye1ExpectedNear, eye1ExpectedFar,
-                        eye1ExpectedView, eye1ExpectedProj);
+                        eye1ExpectedView, eye1ExpectedProj, eye1ExpectedRect);
                 if (!transitionFaulted && sawEye0Begin && sawEye0End && leftCullDone &&
                     transitionedToEye1 && eye1BeginVerified && sawEye1End && rightCullDone &&
                     eyesIntact && !bridge.LastRenderFaulted)
@@ -651,7 +654,7 @@ namespace Ugevr
         }
 
         bool MatchesExpectedEye(Camera camera, RenderTexture expectedTarget, float expectedNear, float expectedFar,
-            Matrix4x4 expectedView, Matrix4x4 expectedProj)
+            Matrix4x4 expectedView, Matrix4x4 expectedProj, Rect expectedRect)
         {
             if (camera == null) return false;
             if (expectedPipeline != null && !UnityPipelineAccess.IsCurrent(expectedPipeline)) return false;
@@ -659,6 +662,7 @@ namespace Ugevr
             if (expectedTarget != null && !expectedTarget.IsCreated()) return false;
             return camera.nearClipPlane == expectedNear &&
                    camera.farClipPlane == expectedFar &&
+                   UnityValue.Same(camera.rect, expectedRect) &&
                    UnityValue.ExactFiniteMatrixEqual(camera.worldToCameraMatrix, expectedView) &&
                    UnityValue.ExactFiniteMatrixEqual(camera.projectionMatrix, expectedProj);
         }
@@ -673,7 +677,7 @@ namespace Ugevr
                 {
                     if (sawEye0Begin || !MatchesExpectedEye(
                         camera, eye0ExpectedTarget, eye0ExpectedNear, eye0ExpectedFar,
-                        eye0ExpectedView, eye0ExpectedProj))
+                        eye0ExpectedView, eye0ExpectedProj, eye0ExpectedRect))
                     {
                         transitionFaulted = true;
                         return;
@@ -685,7 +689,7 @@ namespace Ugevr
                 {
                     if ((!activeTwoPhase && !sawEye0End) || sawEye1Begin || !MatchesExpectedEye(
                         camera, eye1ExpectedTarget, eye1ExpectedNear, eye1ExpectedFar,
-                        eye1ExpectedView, eye1ExpectedProj))
+                        eye1ExpectedView, eye1ExpectedProj, eye1ExpectedRect))
                     {
                         transitionFaulted = true;
                         return;
@@ -717,7 +721,7 @@ namespace Ugevr
 
                     bool eye0Valid = MatchesExpectedEye(
                         camera, eye0ExpectedTarget, eye0ExpectedNear, eye0ExpectedFar,
-                        eye0ExpectedView, eye0ExpectedProj);
+                        eye0ExpectedView, eye0ExpectedProj, eye0ExpectedRect);
                     if (!eye0Valid)
                     {
                         transitionFaulted = true;
@@ -746,7 +750,7 @@ namespace Ugevr
                     var eye1 = activeEye1;
                     if (host == null || !host.Active || eye1 == null ||
                         !MatchesExpectedEye(eye1, eye1ExpectedTarget, eye1ExpectedNear, eye1ExpectedFar,
-                            eye1ExpectedView, eye1ExpectedProj))
+                            eye1ExpectedView, eye1ExpectedProj, eye1ExpectedRect))
                     {
                         transitionFaulted = true;
                         return;
@@ -769,7 +773,7 @@ namespace Ugevr
                     }
                     if (!MatchesExpectedEye(
                         camera, eye1ExpectedTarget, eye1ExpectedNear, eye1ExpectedFar,
-                        eye1ExpectedView, eye1ExpectedProj))
+                        eye1ExpectedView, eye1ExpectedProj, eye1ExpectedRect))
                     {
                         transitionFaulted = true;
                     }
@@ -957,7 +961,8 @@ namespace Ugevr
             eye1.CopyFrom(source);
             eye1.enabled = false;
             if (disableOcclusionCulling) eye1.useOcclusionCulling = false;
-            eye1.rect = new Rect(0, 0, 1, 1);
+            eye1.rect = source.rect.width > 0f && source.rect.height > 0f
+                ? source.rect : new Rect(0, 0, 1, 1);
             eye1.targetTexture = rightTarget;
             eye1.transform.position = rightPosition;
             eye1.transform.rotation = rightRotation;
@@ -989,7 +994,10 @@ namespace Ugevr
         public void ReleaseTarget()
         {
             if (eye1 != null)
+            {
                 eye1.targetTexture = null;
+                eye1.rect = new Rect(0, 0, 1, 1);
+            }
         }
 
         public void Dispose()

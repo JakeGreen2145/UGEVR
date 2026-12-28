@@ -214,7 +214,14 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
     }
     if (WarpEnabled()) PrepareWarp(frame, eyes);
     const auto& targetDesc = imageTargets[index].Desc();
-    extent = {static_cast<int32_t>(targetDesc.Width), static_cast<int32_t>(targetDesc.Height)};
+    if (!owner.depth && !WarpEnabled() &&
+        eyes.subRectExtent.width > 0 && eyes.subRectExtent.height > 0 &&
+        static_cast<uint32_t>(eyes.subRectExtent.width) <= targetDesc.Width &&
+        static_cast<uint32_t>(eyes.subRectExtent.height) <= targetDesc.Height) {
+        extent = eyes.subRectExtent;
+    } else {
+        extent = {static_cast<int32_t>(targetDesc.Width), static_cast<int32_t>(targetDesc.Height)};
+    }
     return true;
 }
 

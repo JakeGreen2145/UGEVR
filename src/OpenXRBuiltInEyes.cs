@@ -42,6 +42,7 @@ namespace Ugevr
         OpenXRBuiltInEyes eyes;
         internal HiddenAreaMeshPass HiddenArea { get; set; }
         internal Func<int, int, EyeTargetSet> SelectTargets { get; set; }
+        internal Func<EyeTargetSize> SelectSubRect { get; set; }
         RenderTexture bootstrap, left, right;
         StereoHandles handles;
         bool active, requireFullCleanup;
@@ -230,6 +231,7 @@ namespace Ugevr
                 {
                     HiddenArea = HiddenArea,
                     SelectTargets = SelectTargets,
+                    SelectSubRect = SelectSubRect,
                     Pipeline = srp,
                     OwnsSession = exclusive,
                     CoordinatorHost = CoordinatorHost
@@ -239,6 +241,7 @@ namespace Ugevr
             {
                 eyes.CoordinatorHost = CoordinatorHost;
             }
+            eyes.SelectSubRect = SelectSubRect;
             eyes.ClipLimits = ClipLimits;
             eyes.VrsCamera = VrsCamera;
             PrepareEyeGaze(pair);
@@ -456,7 +459,12 @@ namespace Ugevr
             if (!handles.Valid) return false;
             activeSelectionToken = token;
             prediction = p;
-            try { return RenderPair(source, pair, origin, scale, retainTilt, left, right, false); }
+            try
+            {
+                bool rendered = RenderPair(source, pair, origin, scale, retainTilt, left, right, false);
+                if (rendered) scheduler.SetSubRect(ActiveSubRectWidth, ActiveSubRectHeight);
+                return rendered;
+            }
             finally { RestoreHud(); }
         }
 
@@ -489,6 +497,7 @@ namespace Ugevr
 #if UGEVR_OPENXR_DEPTH
         // A color blit cannot populate the leased D24 attachments.
         protected override bool CanScale { get { return !scheduler.DepthActive; } }
+        protected override bool CanSubRect { get { return !scheduler.DepthActive && !scheduler.WarpActive; } }
         CommandBuffer capture;
         OpenXRSrpMotion srpMotion;
         protected override bool SeparateEyes { get { return scheduler.WarpActive; } }

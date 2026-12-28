@@ -1,6 +1,7 @@
 #include "OpenXRD3D11Handoff.h"
 #include "OpenXREyeGaze.h"
 #include "D3D11HiddenAreaDepth.h"
+#include "D3D11SpatialUpscaler.h"
 #include <memory>
 #include <condition_variable>
 #include <chrono>
@@ -211,6 +212,7 @@ void __stdcall Render(int event, void* token) noexcept {
     // Keep GPU cleanup on this owner while the slot is still marked busy.
     if (!event || h->status.phase == Phase::Failed) {
         ugevr::ResetHiddenAreaDepth();
+        ugevr::ResetSpatialUpscaler();
         h->device.Reset();
     }
     lock.lock();
@@ -234,6 +236,24 @@ HOST_API Event UgevrXr11Event() noexcept { return Render; }
 
 HOST_API auto __cdecl UgevrGetHiddenAreaRenderEventFunc() noexcept {
     return &ugevr::HiddenAreaDepthEvent;
+}
+
+HOST_API int __cdecl UgevrSpatialUpscalerAvailable() noexcept {
+    return ugevr::IsSpatialUpscalerCompilerAvailable() ? 1 : 0;
+}
+
+HOST_API auto __cdecl UgevrGetSpatialUpscalerEventFunc() noexcept {
+    return &ugevr::SpatialUpscaleEvent;
+}
+
+HOST_API int __cdecl UgevrStageSpatialUpscaleD3D11(int eyeSlot, void* source, void* destination,
+                                                   float sharpness, int flags) noexcept {
+    return ugevr::StageSpatialUpscale(eyeSlot, static_cast<ID3D11Texture2D*>(source),
+                                      static_cast<ID3D11Texture2D*>(destination), sharpness, flags) ? 1 : 0;
+}
+
+HOST_API int __cdecl UgevrGetSpatialUpscalerStatus() noexcept {
+    return ugevr::GetSpatialUpscalerStatus();
 }
 
 // The DLL has one exclusive slot. Render releases gate while busy, so never
@@ -390,6 +410,22 @@ HOST_API int UgevrXr11QueueLinearRGBA8(void* token, const Frame* id, ID3D11Textu
     if (!id || !left || !right || !h || h->busy || h->stopping || h->status.phase != Phase::Running ||
         h->format != DXGI_FORMAT_R8G8B8A8_UNORM) return 0;
     const int ticket = h->bridge->Queue(*id, {left, right, EyeEncoding::LinearRGBA8});
+#ifdef UGEVR_OPENXR_ACTIONS
+    if (ticket) h->actions.taken = {};
+#endif
+    return ticket;
+}
+
+HOST_API int UgevrXr11QueueSubRect(void* token, const Frame* id, ID3D11Texture2D* left,
+    ID3D11Texture2D* right, int linearRGBA8, int subWidth, int subHeight) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!id || !left || !right || !h || h->busy || h->stopping || h->status.phase != Phase::Running ||
+        subWidth <= 0 || subHeight <= 0) return 0;
+    if (linearRGBA8 && h->format != DXGI_FORMAT_R8G8B8A8_UNORM) return 0;
+    const int ticket = h->bridge->Queue(*id, {left, right,
+        linearRGBA8 ? EyeEncoding::LinearRGBA8 : EyeEncoding::Typed,
+        {}, {}, {subWidth, subHeight}});
 #ifdef UGEVR_OPENXR_ACTIONS
     if (ticket) h->actions.taken = {};
 #endif

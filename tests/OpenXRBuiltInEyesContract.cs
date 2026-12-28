@@ -237,6 +237,37 @@ static class Contract
             Graphics.OnBlit = delegate {};
             GL.sRGBWrite = false;
         }
+
+        // Zero-copy SubRect mode: renders directly into scaled viewport on base targets with 0 RT allocations and 0 blits.
+        int subAllocations = 0;
+        using (var subPool = new DynamicEyeTargets(config, 16, size => { ++subAllocations; return new EyeTargetSet(); },
+            set => {}, DynamicResolutionUpscaler.SubRect, 0.6f, null, allowSubRect: true))
+        {
+            subPool.TryWriteScale(.8f);
+            producer.SelectTargets = (w, h) => subPool.BeginPair(w, h, 8192);
+            producer.SelectSubRect = () => subPool.IsSubRectActive ? subPool.Size : null;
+            int blitsBefore = Graphics.Blits;
+            int subDraws = 0;
+            Camera subCam = null;
+            Camera.during = eye => {
+                subCam = eye;
+                ++subDraws;
+                Check((eye.targetTexture == left || eye.targetTexture == right) &&
+                    Math.Abs(eye.rect.width - .8f) < .001f && Math.Abs(eye.rect.height - .8f) < .001f &&
+                    eye.rect.x == 0f && eye.rect.y == 0f,
+                    "SubRect renders onto base target with exact scaled viewport rect");
+            };
+            Check(producer.Pump(token) == Pass.Submitted && subDraws == 2 && subAllocations == 0 &&
+                Graphics.Blits == blitsBefore && Host.lastSubWidth == 80 && Host.lastSubHeight == 64 &&
+                subCam.rect.x == 0f && subCam.rect.y == 0f && subCam.rect.width == 1f && subCam.rect.height == 1f,
+                "SubRect submits scaled subImage extent with zero RT allocations, zero blits, and resets camera.rect to (0,0,1,1)");
+            subPool.TryWriteScale(1f);
+            Camera.during = eye => Check(eye.rect.width == 1f && eye.rect.height == 1f, "SubRect 1.0x restores full viewport");
+            Check(producer.Pump(token) == Pass.Submitted && Host.lastSubWidth == 0 && Host.lastSubHeight == 0,
+                "SubRect 1.0x submits full extent");
+            producer.SelectTargets = null;
+            producer.SelectSubRect = null;
+        }
     }
 
     static void OwnerChecks(Camera source)

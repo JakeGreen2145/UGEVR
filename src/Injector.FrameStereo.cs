@@ -6,12 +6,29 @@ using UnityEngine;
 public partial class Injector
 {
     [DllImport("UnityVRRenderBridge", CallingConvention = CallingConvention.Cdecl)] static extern void SetEyeTextureTopDown(int topDown);
+    [DllImport("UnityVRRenderBridge", CallingConvention = CallingConvention.Cdecl)] static extern void SetEyeTextureBounds(float uScale, float vScale);
     HdrpSinglePassStereo hdrpSinglePass;
     HdrpSharedStereoCull hdrpSharedCull;
     HdrpVrFrameProfile hdrpVrProfile;
     internal bool suppressingHudCapture;
     bool eyeTextureTopDownState;
+    float eyeTextureBoundsU = 1f, eyeTextureBoundsV = 1f;
     int frameHudInterval = 1;
+
+    void ApplyOpenVrEyeTextureBounds(float uScale, float vScale)
+    {
+        if (uScale == eyeTextureBoundsU && vScale == eyeTextureBoundsV) return;
+        try { SetEyeTextureBounds(uScale, vScale); }
+        catch (EntryPointNotFoundException) { }
+        catch (DllNotFoundException) { }
+        eyeTextureBoundsU = uScale;
+        eyeTextureBoundsV = vScale;
+    }
+
+    partial void ResetOpenVrEyeTextureBounds()
+    {
+        ApplyOpenVrEyeTextureBounds(1f, 1f);
+    }
     bool hdrpSinglePassRequested;
     bool hdrpSharedCullRequested;
     bool hdrpMultiPassFallbackAllowed;

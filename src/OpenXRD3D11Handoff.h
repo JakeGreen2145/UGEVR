@@ -64,6 +64,7 @@ private:
     WarpSample warp{};
     EyeEncoding encoding = EyeEncoding::Typed;
     EyeOrientation orientation = EyeOrientation::TopDown;
+    XrExtent2Di subRectExtent{};
     StereoReport last{};
 };
 

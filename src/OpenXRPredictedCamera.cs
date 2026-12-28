@@ -66,8 +66,12 @@ namespace Ugevr
     {
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
         internal Func<int, int, EyeTargetSet> SelectTargets { get; set; }
+        internal Func<EyeTargetSize> SelectSubRect { get; set; }
         internal EyeClipLimits ClipLimits { get; set; }
         internal RigidPose? MotionAnchor { get; set; }
+        internal int ActiveSubRectWidth { get; private set; }
+        internal int ActiveSubRectHeight { get; private set; }
+        Rect activeEyeRect = new Rect(0, 0, 1, 1);
         protected Camera eye;
         Transform eyeTransform;
         GameObject owner, rightOwner;
@@ -222,7 +226,24 @@ namespace Ugevr
 
             // Freeze both render targets before any camera callbacks. Only the
             // original pair may be handed to the transport, even on a scale step.
+            ActiveSubRectWidth = 0;
+            ActiveSubRectHeight = 0;
+            activeEyeRect = new Rect(0, 0, 1, 1);
             var scaled = SelectTargets == null || !CanScale ? null : SelectTargets(left.width, left.height);
+            if (scaled == null && CanSubRect && SelectSubRect != null)
+            {
+                var sub = SelectSubRect();
+                if (sub != null && sub.Width > 0 && sub.Height > 0 &&
+                    sub.Width <= left.width && sub.Height <= left.height &&
+                    (sub.Width < left.width || sub.Height < left.height))
+                {
+                    ActiveSubRectWidth = sub.Width;
+                    ActiveSubRectHeight = sub.Height;
+                    activeEyeRect = new Rect(0f, 0f,
+                        Math.Min(1f, (float)sub.Width / left.width),
+                        Math.Min(1f, (float)sub.Height / left.height));
+                }
+            }
             var drawLeft = scaled == null ? left : scaled.Eyes[0];
             var drawRight = scaled == null ? right : scaled.Eyes[1];
             var active = RenderTexture.active;
@@ -238,8 +259,8 @@ namespace Ugevr
             {
                 try
                 {
-                    if (leftCamera) { leftCamera.enabled = false; leftCamera.targetTexture = null; }
-                    if (rightCamera) { rightCamera.enabled = false; rightCamera.targetTexture = null; }
+                    if (leftCamera) { leftCamera.enabled = false; leftCamera.targetTexture = null; leftCamera.rect = new Rect(0, 0, 1, 1); }
+                    if (rightCamera) { rightCamera.enabled = false; rightCamera.targetTexture = null; rightCamera.rect = new Rect(0, 0, 1, 1); }
                 }
                 finally { RenderTexture.active = active; }
             }
@@ -252,6 +273,7 @@ namespace Ugevr
         }
 
         protected virtual bool CanScale { get { return true; } }
+        protected virtual bool CanSubRect { get { return CanScale; } }
 
         void SelectEye(Camera camera, Camera source)
         {
@@ -262,7 +284,7 @@ namespace Ugevr
             eye.nearClipPlane = drawNear;
             eye.farClipPlane = drawFar;
             eye.stereoTargetEye = StereoTargetEyeMask.None;
-            eye.rect = new Rect(0, 0, 1, 1);
+            eye.rect = activeEyeRect;
         }
 
         protected virtual void PreparePair(OpenXRStereo pair, float near, float far,

@@ -9,8 +9,9 @@ struct CompletedEyes final : StereoSource {
     WarpSample warp{};
     EyeEncoding encoding = EyeEncoding::Typed;
     EyeOrientation orientation = EyeOrientation::TopDown;
+    XrExtent2Di subRectExtent{};
     Eyes Render(const Frame&, const std::array<XrView, 2>&) noexcept override {
-        return {left.Get(), right.Get(), encoding, depth, warp, orientation};
+        return {left.Get(), right.Get(), encoding, depth, warp, orientation, subRectExtent};
     }
 };
 }
@@ -89,6 +90,7 @@ int D3D11Handoff::Queue(const Frame& id, Eyes eyes) noexcept {
     warp = eyes.warp;
     encoding = eyes.encoding;
     orientation = eyes.orientation;
+    subRectExtent = eyes.subRectExtent;
     state = State::Queued;
     return ++serial;
 }
@@ -111,6 +113,8 @@ bool D3D11Handoff::Resolve(int ticket) noexcept {
         calibration = {};
         source.encoding = encoding;
         source.orientation = orientation;
+        source.subRectExtent = subRectExtent;
+        subRectExtent = {};
         id = prediction.frame;
         state = State::Empty;
     }

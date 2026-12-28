@@ -36,7 +36,14 @@ namespace Ugevr
         RenderTexture left, right;
         bool active, stopping, released;
         int issuedTick;
+        int subRectWidth, subRectHeight;
         Host.Status finalStatus;
+
+        internal void SetSubRect(int width, int height)
+        {
+            subRectWidth = width > 0 && height > 0 ? width : 0;
+            subRectHeight = width > 0 && height > 0 ? height : 0;
+        }
 
         static Delegate Bind(Type owner, string name, bool isStatic, Type signature, params Type[] parameters)
         {
@@ -124,6 +131,7 @@ namespace Ugevr
 
             // A new prediction proves the previous pair has been resolved or abandoned.
             left = right = null;
+            subRectWidth = subRectHeight = 0;
             IntPtr l = IntPtr.Zero, r = IntPtr.Zero;
             try
             {
@@ -162,7 +170,7 @@ namespace Ugevr
             else
 #endif
             if (validScene &&
-                host.Submit(issue, prediction.Id, l, r, linearRGBA8)) return Pass.Submitted;
+                host.Submit(issue, prediction.Id, l, r, linearRGBA8, subRectWidth, subRectHeight)) return Pass.Submitted;
             commands.Clear();
             return Pass.Refused;
         }

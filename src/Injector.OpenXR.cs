@@ -395,6 +395,7 @@ public partial class Injector
     void StartOpenXRServices()
     {
         openXR.SelectTargets = SelectOpenXrTargets;
+        openXR.SelectSubRect = SelectOpenXrSubRect;
         if (desktopSuppression != null) openXR.OnCameraRelease(desktopSuppression.Restore);
         StartPairedActions();
         // An active host survives a handoff. A replaced motion transport
