@@ -1,16 +1,8 @@
 #include "../../src/Il2CppAudioListenerAbi.h"
 
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <limits>
-#include <thread>
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <Windows.h>
 #include "Il2CppAbiContract.h"
 #include "../../src/Il2CppAbiSupport.h"
 
@@ -21,13 +13,6 @@ constexpr uint32_t kRejectRestoreWriteOnly = 1u << 3;
 constexpr uint32_t kFaultOnFindObjects = 1u << 4;
 constexpr uint32_t kFaultOnGetPosition = 1u << 5;
 constexpr uint32_t kStripIsActiveAndEnabled = 1u << 7;
-
-void Require(bool cond, const char* msg) {
-    if (!cond) {
-        std::fprintf(stderr, "ASSERT FAILED: %s\n", msg);
-        std::exit(1);
-    }
-}
 
 // Simulate two ABI modules linked into a single executable. A callback holding
 // one module's lock may enter another without losing its original ownership.
@@ -54,101 +39,28 @@ bool Near(float a, float b, float eps = 1e-3f) {
     return std::fabs(a - b) <= eps;
 }
 
-struct MockControls {
-    HMODULE mod = nullptr;
-    void (*ResetState)(uint32_t) = nullptr;
-    void (*SetFlags)(uint32_t) = nullptr;
-    void (*SetReentrancyHook)(void(__cdecl*)()) = nullptr;
-    void* (*GetActiveListener)() = nullptr;
-    void* (*GetWrongTypeObject)() = nullptr;
-    void (*ReplaceActiveTransformNativePtr)() = nullptr;
-    uint32_t (*GetReplacementSetterCalls)() = nullptr;
-    uint32_t (*GetDisabledSetterCalls)() = nullptr;
-    uint32_t (*GetActiveSetterCalls)() = nullptr;
-    uint32_t (*ActiveGcHandles)() = nullptr;
-    uint32_t (*FreeGcHandleCalls)() = nullptr;
-    uint32_t (*FindObjectsCalls)() = nullptr;
-    void* (*MarshalNativeToManaged)(void*, void*) = nullptr;
-
-    void Load(const wchar_t* path) {
-        mod = LoadLibraryW(path);
-        Require(mod != nullptr, "LoadLibraryW mock audio listener DLL failed");
-        ResetState = reinterpret_cast<decltype(ResetState)>(GetProcAddress(mod, "MockResetState"));
-        SetFlags = reinterpret_cast<decltype(SetFlags)>(GetProcAddress(mod, "MockSetFlags"));
-        SetReentrancyHook = reinterpret_cast<decltype(SetReentrancyHook)>(GetProcAddress(mod, "MockSetReentrancyHook"));
-        GetActiveListener = reinterpret_cast<decltype(GetActiveListener)>(GetProcAddress(mod, "MockGetActiveListener"));
-        GetWrongTypeObject = reinterpret_cast<decltype(GetWrongTypeObject)>(GetProcAddress(mod, "MockGetWrongTypeObject"));
-        ReplaceActiveTransformNativePtr = reinterpret_cast<decltype(ReplaceActiveTransformNativePtr)>(GetProcAddress(mod, "MockReplaceActiveTransformNativePtr"));
-        GetReplacementSetterCalls = reinterpret_cast<decltype(GetReplacementSetterCalls)>(GetProcAddress(mod, "MockGetReplacementSetterCalls"));
-        GetDisabledSetterCalls = reinterpret_cast<decltype(GetDisabledSetterCalls)>(GetProcAddress(mod, "MockGetDisabledSetterCalls"));
-        GetActiveSetterCalls = reinterpret_cast<decltype(GetActiveSetterCalls)>(GetProcAddress(mod, "MockGetActiveSetterCalls"));
-        ActiveGcHandles = reinterpret_cast<decltype(ActiveGcHandles)>(GetProcAddress(mod, "MockActiveGcHandles"));
-        FreeGcHandleCalls = reinterpret_cast<decltype(FreeGcHandleCalls)>(GetProcAddress(mod, "MockFreeGcHandleCalls"));
-        FindObjectsCalls = reinterpret_cast<decltype(FindObjectsCalls)>(GetProcAddress(mod, "MockFindObjectsCalls"));
-        MarshalNativeToManaged = reinterpret_cast<decltype(MarshalNativeToManaged)>(GetProcAddress(mod, "MockMarshalNativeToManaged"));
-        Require(ResetState && SetFlags && SetReentrancyHook && GetActiveListener && GetWrongTypeObject &&
-                ReplaceActiveTransformNativePtr && GetReplacementSetterCalls && GetDisabledSetterCalls &&
-                GetActiveSetterCalls && ActiveGcHandles && FreeGcHandleCalls && FindObjectsCalls &&
-                MarshalNativeToManaged,
-            "Missing mock control export");
-    }
-
-    ~MockControls() {
-        if (mod) FreeLibrary(mod);
-    }
+struct MockExports {
+    HMODULE mod;
+    void (*ResetState)(uint32_t) = Symbol<decltype(ResetState)>(mod, "MockResetState");
+    void (*SetFlags)(uint32_t) = Symbol<decltype(SetFlags)>(mod, "MockSetFlags");
+    void (*SetReentrancyHook)(void(__cdecl*)()) = Symbol<decltype(SetReentrancyHook)>(mod, "MockSetReentrancyHook");
+    void* (*GetActiveListener)() = Symbol<decltype(GetActiveListener)>(mod, "MockGetActiveListener");
+    void* (*GetWrongTypeObject)() = Symbol<decltype(GetWrongTypeObject)>(mod, "MockGetWrongTypeObject");
+    void (*ReplaceActiveTransformNativePtr)() = Symbol<decltype(ReplaceActiveTransformNativePtr)>(mod, "MockReplaceActiveTransformNativePtr");
+    uint32_t (*GetReplacementSetterCalls)() = Symbol<decltype(GetReplacementSetterCalls)>(mod, "MockGetReplacementSetterCalls");
+    uint32_t (*GetDisabledSetterCalls)() = Symbol<decltype(GetDisabledSetterCalls)>(mod, "MockGetDisabledSetterCalls");
+    uint32_t (*GetActiveSetterCalls)() = Symbol<decltype(GetActiveSetterCalls)>(mod, "MockGetActiveSetterCalls");
+    uint32_t (*ActiveGcHandles)() = Symbol<decltype(ActiveGcHandles)>(mod, "MockActiveGcHandles");
+    uint32_t (*FreeGcHandleCalls)() = Symbol<decltype(FreeGcHandleCalls)>(mod, "MockFreeGcHandleCalls");
+    uint32_t (*FindObjectsCalls)() = Symbol<decltype(FindObjectsCalls)>(mod, "MockFindObjectsCalls");
+    void* (*MarshalNativeToManaged)(void*, void*) = Symbol<decltype(MarshalNativeToManaged)>(mod, "MockMarshalNativeToManaged");
 };
 
-AbiExports g_reenterAbi{};
-bool g_reenterFired = false;
-bool g_reenterSawBusyDiag = false;
-bool g_reenterSawBusyShutdown = false;
-bool g_reenterSawBusyDiscover = false;
-bool g_reenterSawBusySync = false;
-bool g_reenterSawBusyRestore = false;
-
-void __cdecl ReentrancyHook() {
-    g_reenterFired = true;
-    UgevrIl2CppAudioDiagnosticsC diag{};
-    diag.structSize = sizeof(diag);
-    diag.abiVersion = UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION;
-    g_reenterSawBusyDiag = (g_reenterAbi.ReadDiagnostics(&diag) == UgevrIl2CppAudio_Busy);
-    g_reenterSawBusyShutdown = (g_reenterAbi.Shutdown() == UgevrIl2CppAudio_Busy);
-
-    UgevrIl2CppAudioListenerInfoC info{};
-    info.structSize = sizeof(info);
-    info.abiVersion = UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION;
-    g_reenterSawBusyDiscover = (g_reenterAbi.DiscoverActiveListener(0u, &info) == UgevrIl2CppAudio_Busy);
-
-    UgevrIl2CppAudioPoseC pose{ 1.0f, 2.0f, 3.0f, 0.0f, 0.0f, 0.0f, 1.0f };
-    g_reenterSawBusySync = (g_reenterAbi.SyncActiveListenerPose(&pose, 0u, nullptr) == UgevrIl2CppAudio_Busy);
-
-    UgevrIl2CppAudioRestoreSummaryC sum{};
-    sum.structSize = sizeof(sum);
-    sum.abiVersion = UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION;
-    g_reenterSawBusyRestore = (g_reenterAbi.RestoreAll(&sum) == UgevrIl2CppAudio_Busy);
-}
-
-void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity6000) {
-    MockControls mock;
-    mock.Load(mockDllPath);
-
-    Require(abi.GetAbiVersion() == UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION, "ABI version mismatch");
-
-    // 1. ABI/size mismatch + dirty-buffer zero-on-error before Initialize.
+int RunSuite(const AbiExports& abi, HMODULE mockMod, bool isUnity6000) {
+    MockExports mock{mockMod};
     mock.ResetState(0u);
     {
-        UgevrIl2CppAudioInitParams p{};
-        Require(abi.Initialize(nullptr) == UgevrIl2CppAudio_InvalidArgument, "Missing ABI header");
-        p.structSize = 0u; // Version takes precedence when both header fields are invalid.
-        p.abiVersion = 99u;
-        p.gameAssemblyModule = mock.mod;
-        Require(abi.Initialize(&p) == UgevrIl2CppAudio_AbiVersionMismatch, "Expected AbiVersionMismatch");
-
-        p.abiVersion = UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION;
-        p.structSize = 16u;
-        Require(abi.Initialize(&p) == UgevrIl2CppAudio_StructSizeMismatch, "Expected StructSizeMismatch");
-
-        p.structSize = sizeof(p);
+        UgevrIl2CppAudioInitParams p{sizeof(p), UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION, mockMod};
         p.abiOverride = 9u;
         Require(abi.Initialize(&p) == UgevrIl2CppAudio_InvalidValue, "Expected InvalidValue on bad abiOverride");
 
@@ -182,13 +94,13 @@ void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity600
             "Dirty synced info buffer must be zeroed on NotInitialized");
     }
 
-    // 2. Stripped Behaviour.isActiveAndEnabled fails closed (0 pose writes, disabled listener untouched).
+    // Stripped Behaviour.isActiveAndEnabled fails closed (0 pose writes, disabled listener untouched).
     mock.ResetState(kStripIsActiveAndEnabled);
     {
         UgevrIl2CppAudioInitParams p{};
         p.structSize = sizeof(p);
         p.abiVersion = UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION;
-        p.gameAssemblyModule = mock.mod;
+        p.gameAssemblyModule = mockMod;
         p.marshalObject = isUnity6000 ? reinterpret_cast<void*>(mock.MarshalNativeToManaged) : nullptr;
         Require(abi.Initialize(&p) == UgevrIl2CppAudio_Ok, "Initialize with stripped isActiveAndEnabled failed");
 
@@ -221,14 +133,14 @@ void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity600
             "Shutdown after stripped isActiveAndEnabled failed");
     }
 
-    // 3. Full lifecycle: Initialize, Discover, SyncActive, Read, Invalid poses, Dirty-buffer zero-on-fault,
+    // Full lifecycle: Initialize, Discover, SyncActive, Read, Invalid poses, Dirty-buffer zero-on-fault,
     //    WrongThread + concurrent ReadDiagnostics, Reentrancy Busy, 1000-frame 0-alloc, Rejected-restore retryable Shutdown.
     mock.ResetState(0u);
     {
         UgevrIl2CppAudioInitParams p{};
         p.structSize = sizeof(p);
         p.abiVersion = UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION;
-        p.gameAssemblyModule = mock.mod;
+        p.gameAssemblyModule = mockMod;
         p.abiOverride = 0u;
         p.arrayDataOffset = 0u;
         p.marshalObject = isUnity6000 ? reinterpret_cast<void*>(mock.MarshalNativeToManaged) : nullptr;
@@ -296,58 +208,32 @@ void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity600
         mock.SetFlags(0u);
 
         // Wrong-thread refusal + concurrent ReadDiagnostics.
-        int32_t wtDisc = UgevrIl2CppAudio_Ok;
-        int32_t wtRead = UgevrIl2CppAudio_Ok;
-        int32_t wtSync = UgevrIl2CppAudio_Ok;
-        int32_t wtShut = UgevrIl2CppAudio_Ok;
-        int32_t bgDiagSt = UgevrIl2CppAudio_Busy;
-        UgevrIl2CppAudioDiagnosticsC bgDiag{};
-        bgDiag.structSize = sizeof(bgDiag);
-        bgDiag.abiVersion = UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION;
         void* activeListener = mock.GetActiveListener();
-        std::thread bg([&]() {
+        const auto bgDiag = CheckWorker<UgevrIl2CppAudioDiagnosticsC>(abi, UgevrIl2CppAudio_WrongThread, [&] {
             UgevrIl2CppAudioListenerInfoC i{};
             i.structSize = sizeof(i);
             i.abiVersion = UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION;
             UgevrIl2CppAudioPoseC p2{};
-            wtDisc = abi.DiscoverActiveListener(0u, &i);
-            wtRead = abi.ReadListenerPose(activeListener, &p2);
-            wtSync = abi.SyncActiveListenerPose(&hmdPose, 0u, nullptr);
-            wtShut = abi.Shutdown();
-            bgDiagSt = abi.ReadDiagnostics(&bgDiag);
+            Require(abi.DiscoverActiveListener(0u, &i) == UgevrIl2CppAudio_WrongThread, "worker DiscoverActiveListener");
+            Require(abi.ReadListenerPose(activeListener, &p2) == UgevrIl2CppAudio_WrongThread, "worker ReadListenerPose");
+            Require(abi.SyncActiveListenerPose(&hmdPose, 0u, nullptr) == UgevrIl2CppAudio_WrongThread, "worker SyncActiveListenerPose");
         });
-        bg.join();
-        Require(wtDisc == UgevrIl2CppAudio_WrongThread &&
-                wtRead == UgevrIl2CppAudio_WrongThread &&
-                wtSync == UgevrIl2CppAudio_WrongThread &&
-                wtShut == UgevrIl2CppAudio_WrongThread,
-            "Wrong-thread refusal failed");
-        Require(bgDiagSt == UgevrIl2CppAudio_Ok && bgDiag.initialized == 1u &&
-                bgDiag.trackedListenerCount == 1u && bgDiag.abiMode == (isUnity6000 ? 2u : 1u) &&
+        Require(bgDiag.trackedListenerCount == 1u && bgDiag.abiMode == (isUnity6000 ? 2u : 1u) &&
                 bgDiag.supportsDiscovery == 1u && bgDiag.supportsReversibleSync == 1u,
             "Concurrent ReadDiagnostics mismatch");
 
         // Same-thread reentrancy Busy guard on both exclusive & shared exports.
-        g_reenterAbi = abi;
-        g_reenterFired = false;
-        g_reenterSawBusyDiag = false;
-        g_reenterSawBusyShutdown = false;
-        g_reenterSawBusyDiscover = false;
-        g_reenterSawBusySync = false;
-        g_reenterSawBusyRestore = false;
-        mock.SetReentrancyHook(&ReentrancyHook);
-        Require(abi.ReadListenerPose(activeListener, &readPose) == UgevrIl2CppAudio_Ok,
-            "ReadListenerPose with reentrancy hook failed");
-        mock.SetReentrancyHook(nullptr);
-        Require(g_reenterFired && g_reenterSawBusyDiag && g_reenterSawBusyShutdown &&
-                g_reenterSawBusyDiscover && g_reenterSawBusySync && g_reenterSawBusyRestore,
-            "Same-thread reentrancy Busy checks failed");
+        CheckReentry<UgevrIl2CppAudioDiagnosticsC>(abi, UgevrIl2CppAudio_Busy, mock.SetReentrancyHook,
+            [&] { return abi.ReadListenerPose(activeListener, &readPose); }, [&] {
+                UgevrIl2CppAudioListenerInfoC info{sizeof(info), UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION};
+                UgevrIl2CppAudioPoseC pose{1, 2, 3, 0, 0, 0, 1};
+                UgevrIl2CppAudioRestoreSummaryC sum{sizeof(sum), UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION};
+                Require(abi.DiscoverActiveListener(0, &info) == UgevrIl2CppAudio_Busy, "reentrant discovery");
+                Require(abi.SyncActiveListenerPose(&pose, 0, nullptr) == UgevrIl2CppAudio_Busy, "reentrant sync");
+                Require(abi.RestoreAll(&sum) == UgevrIl2CppAudio_Busy, "reentrant listener restore");
+            });
 
-#ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-        // 1,000-frame live operator new 0-alloc probe across Discover + SyncActive + Read + ReadDiagnostics.
-        g_allocCount.store(0u, std::memory_order_relaxed);
-        g_countAllocs.store(true, std::memory_order_seq_cst);
-        for (int i = 0; i < 1000; ++i) {
+        CheckSteadyState([&](int i) {
             UgevrIl2CppAudioPoseC framePose{
                 1.0f + 0.001f * static_cast<float>(i), 1.6f, -0.5f,
                 0.0f, 0.0f, 0.0f, 1.0f
@@ -367,16 +253,13 @@ void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity600
                 "1000-frame ReadListenerPose failed");
             Require(abi.ReadDiagnostics(&d) == UgevrIl2CppAudio_Ok && d.initialized == 1u,
                 "1000-frame ReadDiagnostics failed");
-        }
-        g_countAllocs.store(false, std::memory_order_seq_cst);
-        Require(g_allocCount.load(std::memory_order_relaxed) == 0u,
-            "Steady-state C-ABI calls performed heap allocations!");
-#endif
+        });
 
         // Rejected-restore retryable quiescing Shutdown!
         mock.SetFlags(kRejectRestoreWriteOnly);
         Require(abi.Shutdown() == UgevrIl2CppAudio_WriteVerificationFailed,
             "Shutdown must fail closed on rejected restore");
+        Require(abi.Initialize(&p) == UgevrIl2CppAudio_ShuttingDown, "cannot replace a draining owner");
 
         // While shuttingDown, Discover/Sync must reject with ShuttingDown while Read/Restore/Shutdown stay callable.
         Require(abi.DiscoverActiveListener(0u, &info) == UgevrIl2CppAudio_ShuttingDown,
@@ -402,32 +285,26 @@ void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity600
         Require(abi.Shutdown() == UgevrIl2CppAudio_Ok, "Idempotent Shutdown failed");
     }
 
-    // 4. Stripped icalls fail-closed.
+    // Stripped icalls fail-closed.
     mock.ResetState(kStripAll);
     {
         UgevrIl2CppAudioInitParams p{};
         p.structSize = sizeof(p);
         p.abiVersion = UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION;
-        p.gameAssemblyModule = mock.mod;
+        p.gameAssemblyModule = mockMod;
         Require(abi.Initialize(&p) == UgevrIl2CppAudio_MissingCapabilities, "Stripped icalls must fail closed");
     }
+    return 0;
 }
 
-#ifndef UGEVR_STATIC_ZERO_ALLOC_PROBE
-void TestOffThreadDllUnloadCustody(const wchar_t* abiDllPath, const wchar_t* mockDllPath) {
-    MockControls mock;
-    mock.Load(mockDllPath);
+void TestUnload(const AbiExports& abi, HMODULE mockMod, HMODULE dll) {
+    MockExports mock{mockMod};
     mock.ResetState(0u);
-
-    HMODULE dll = LoadLibraryW(abiDllPath);
-    Require(dll != nullptr, "LoadLibraryW UgevrIl2CppAudioListener.dll failed");
-    AbiExports abi{};
-    Require(LoadAbiExports(dll, abi), "Missing ABI export");
 
     UgevrIl2CppAudioInitParams p{};
     p.structSize = sizeof(p);
     p.abiVersion = UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION;
-    p.gameAssemblyModule = mock.mod;
+    p.gameAssemblyModule = mockMod;
     Require(abi.Initialize(&p) == UgevrIl2CppAudio_Ok, "Off-thread unload test init failed");
     UgevrIl2CppAudioPoseC hmdPose{ 2.0f, 3.0f, 4.0f, 0.0f, 0.0f, 0.0f, 1.0f };
     Require(abi.SyncActiveListenerPose(&hmdPose, 0u, nullptr) == UgevrIl2CppAudio_Ok,
@@ -435,45 +312,17 @@ void TestOffThreadDllUnloadCustody(const wchar_t* abiDllPath, const wchar_t* moc
     Require(mock.ActiveGcHandles() > 0u, "Expected active GC handles before off-thread FreeLibrary");
 
     const uint32_t freesBefore = mock.FreeGcHandleCalls();
-    std::thread bg([dll]() {
-        FreeLibrary(dll);
-    });
-    bg.join();
+    UnloadOffThread(dll);
     Require(mock.FreeGcHandleCalls() == freesBefore,
         "Off-thread FreeLibrary MUST NOT call il2cpp_gchandle_free!");
 }
-#endif
 
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
     TestIndependentAbiLocks();
-#ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-    if (argc < 3) {
-        std::fprintf(stderr, "Usage: Il2CppAudioListenerAbiZeroAlloc.exe <mock2021.dll> <mock6000.dll>\n");
-        return 2;
-    }
-    AbiExports abi{};
-    Require(LoadAbiExports(nullptr, abi), "Missing static ABI export");
-    RunSuite(abi, argv[1], false);
-    RunSuite(abi, argv[2], true);
-    std::printf("Il2CppAudioListenerAbi 1000-frame 0-alloc probe passed (Direct 2018-2023 + Unity 6000 _Injected)\n");
-#else
-    if (argc < 4) {
-        std::fprintf(stderr, "Usage: Il2CppAudioListenerAbiContract.exe <UgevrIl2CppAudioListener.dll> <mock2021.dll> <mock6000.dll>\n");
-        return 2;
-    }
-    {
-        HMODULE dll = LoadLibraryW(argv[1]);
-        Require(dll != nullptr, "LoadLibraryW UgevrIl2CppAudioListener.dll failed");
-        AbiExports abi{};
-        Require(LoadAbiExports(dll, abi), "Missing ABI export");
-        RunSuite(abi, argv[2], false);
-        RunSuite(abi, argv[3], true);
-        FreeLibrary(dll);
-    }
-    TestOffThreadDllUnloadCustody(argv[1], argv[2]);
-    std::printf("Il2CppAudioListenerAbi dynamic-DLL contract tests passed (Direct 2018-2023 + Unity 6000 _Injected)\n");
-#endif
-    return 0;
+    return RunAbiContract<UgevrIl2CppAudioInitParams, UgevrIl2CppAudioDiagnosticsC>(argc, argv,
+        {UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION, UgevrIl2CppAudio_InvalidArgument,
+         UgevrIl2CppAudio_AbiVersionMismatch, UgevrIl2CppAudio_StructSizeMismatch},
+        RunSuite, TestUnload);
 }

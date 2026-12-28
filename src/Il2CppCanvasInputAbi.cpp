@@ -11,21 +11,13 @@ namespace {
 
 using namespace ugevr::il2cpp;
 
-struct AbiCanvasInputState {
-    // Declared in dependency order so destruction tears down inputBridge -> canvasDiscovery -> runtimeApi.
-    Il2CppRuntimeApi runtimeApi{};
+struct AbiCanvasInputState : ReversibleAbiOwner<UgevrIl2CppCI_AlreadyInitialized, UgevrIl2CppCI_ShuttingDown> {
     Il2CppCanvasDiscovery canvasDiscovery{};
     Il2CppInputBridge inputBridge{};
     UgevrIl2CppCIMarshalObjectFn userMarshalFn = nullptr;
     void* userMarshalCtx = nullptr;
-    uint32_t ownerThreadId = 0u;
     bool hasCanvasDiscovery = false;
     bool hasInputBridge = false;
-    bool shuttingDown = false;
-
-    UgevrIl2CppCIStatus DuplicateInitStatus() const noexcept {
-        return shuttingDown ? UgevrIl2CppCI_ShuttingDown : UgevrIl2CppCI_AlreadyInitialized;
-    }
 };
 
 AbiModule<AbiCanvasInputState, UgevrIl2CppCIStatus> abi{
@@ -105,8 +97,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_Initialize(
 }
 
 UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_Shutdown() noexcept {
-    return abi.Shutdown([](AbiCanvasInputState* state) {
-        state->shuttingDown = true;
+    return abi.RestoreAndShutdown([](AbiCanvasInputState* state) {
         if (state->hasCanvasDiscovery) {
             const Il2CppCanvasStatus canvasResetSt = state->canvasDiscovery.Reset();
             if (canvasResetSt != Il2CppCanvasStatus::Ok) {
@@ -170,9 +161,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_ReadDiagnostics(
 UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_InspectCanvas(
     void* canvasObject,
     UgevrIl2CppCICanvasInfoC* outInfo) noexcept {
-    const UgevrIl2CppCIStatus hdrSt = abi.ValidateHeader(outInfo);
-    if (hdrSt != UgevrIl2CppCI_Ok) return hdrSt;
-    ClearOutputKeepingHeader(outInfo);
+    if (const auto header = abi.PrepareOutput(outInfo); header != UgevrIl2CppCI_Ok) return header;
     outInfo->renderMode = static_cast<int32_t>(Il2CppCanvasRenderMode::Unknown);
     if (!canvasObject) return UgevrIl2CppCI_InvalidArgument;
     return abi.Invoke([&](AbiCanvasInputState* state) {
@@ -210,8 +199,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_ConvertOverlayToCamera(
     void* uiCameraObject,
     float optionalPlaneDistance) noexcept {
     if (!canvasObject || !uiCameraObject) return UgevrIl2CppCI_InvalidArgument;
-    return abi.Invoke([&](AbiCanvasInputState* state) {
-        if (state->shuttingDown) return UgevrIl2CppCI_ShuttingDown;
+    return abi.Submit([&](AbiCanvasInputState* state) {
         if (!state->hasCanvasDiscovery) return UgevrIl2CppCI_MissingCapabilities;
 
         return MapCanvasStatus(state->canvasDiscovery.ConvertOverlayToCamera(
@@ -241,9 +229,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_RestoreCanvas(
 UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_RestoreAllCanvases(
     UgevrIl2CppCIRestoreSummaryC* outSummary) noexcept {
     if (outSummary) {
-        const UgevrIl2CppCIStatus hdrSt = abi.ValidateHeader(outSummary);
-        if (hdrSt != UgevrIl2CppCI_Ok) return hdrSt;
-        ClearOutputKeepingHeader(outSummary);
+        if (const auto status = abi.PrepareOutput(outSummary); status != UgevrIl2CppCI_Ok) return status;
     }
     return abi.Invoke([&](AbiCanvasInputState* state) {
         if (!state->hasCanvasDiscovery) return UgevrIl2CppCI_MissingCapabilities;
@@ -267,8 +253,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_GetAxisRaw(
     if (!outValue) return UgevrIl2CppCI_InvalidArgument;
     *outValue = 0.0f;
     if (!axisName) return UgevrIl2CppCI_InvalidArgument;
-    return abi.Invoke([&](AbiCanvasInputState* state) {
-        if (state->shuttingDown) return UgevrIl2CppCI_ShuttingDown;
+    return abi.Submit([&](AbiCanvasInputState* state) {
         if (!state->hasInputBridge) return UgevrIl2CppCI_MissingCapabilities;
 
         return MapInputStatus(state->inputBridge.GetAxisRaw(axisName, outValue));
@@ -280,8 +265,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_GetKeyInt(
     uint8_t* outPressed) noexcept {
     if (!outPressed) return UgevrIl2CppCI_InvalidArgument;
     *outPressed = 0u;
-    return abi.Invoke([&](AbiCanvasInputState* state) {
-        if (state->shuttingDown) return UgevrIl2CppCI_ShuttingDown;
+    return abi.Submit([&](AbiCanvasInputState* state) {
         if (!state->hasInputBridge) return UgevrIl2CppCI_MissingCapabilities;
 
         bool pressed = false;
@@ -296,8 +280,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_GetMouseButton(
     uint8_t* outPressed) noexcept {
     if (!outPressed) return UgevrIl2CppCI_InvalidArgument;
     *outPressed = 0u;
-    return abi.Invoke([&](AbiCanvasInputState* state) {
-        if (state->shuttingDown) return UgevrIl2CppCI_ShuttingDown;
+    return abi.Submit([&](AbiCanvasInputState* state) {
         if (!state->hasInputBridge) return UgevrIl2CppCI_MissingCapabilities;
 
         bool pressed = false;
@@ -311,8 +294,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_GetMousePosition(
     UgevrIl2CppCIVec3C* outPosition) noexcept {
     if (!outPosition) return UgevrIl2CppCI_InvalidArgument;
     *outPosition = {};
-    return abi.Invoke([&](AbiCanvasInputState* state) {
-        if (state->shuttingDown) return UgevrIl2CppCI_ShuttingDown;
+    return abi.Submit([&](AbiCanvasInputState* state) {
         if (!state->hasInputBridge) return UgevrIl2CppCI_MissingCapabilities;
 
         Il2CppInputVec3 pos{};
@@ -327,8 +309,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_GetMousePosition(
 }
 
 UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_ResetInputAxes() noexcept {
-    return abi.Invoke([&](AbiCanvasInputState* state) {
-        if (state->shuttingDown) return UgevrIl2CppCI_ShuttingDown;
+    return abi.Submit([&](AbiCanvasInputState* state) {
         if (!state->hasInputBridge) return UgevrIl2CppCI_MissingCapabilities;
 
         return MapInputStatus(state->inputBridge.ResetInputAxes());
@@ -339,8 +320,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_ProbeJoystickCount(
     uint32_t* outCount) noexcept {
     if (!outCount) return UgevrIl2CppCI_InvalidArgument;
     *outCount = 0u;
-    return abi.Invoke([&](AbiCanvasInputState* state) {
-        if (state->shuttingDown) return UgevrIl2CppCI_ShuttingDown;
+    return abi.Submit([&](AbiCanvasInputState* state) {
         if (!state->hasInputBridge) return UgevrIl2CppCI_MissingCapabilities;
 
         return MapInputStatus(state->inputBridge.ProbeJoystickCount(outCount));

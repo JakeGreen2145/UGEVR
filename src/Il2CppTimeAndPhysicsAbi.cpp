@@ -10,16 +10,8 @@ namespace {
 
 using namespace ugevr::il2cpp;
 
-struct AbiTimeState {
-    // Declared in dependency order so destruction tears down time -> runtimeApi.
-    Il2CppRuntimeApi runtimeApi{};
+struct AbiTimeState : ReversibleAbiOwner<UgevrIl2CppTime_AlreadyInitialized, UgevrIl2CppTime_ShuttingDown> {
     Il2CppTimeAndPhysicsBridge time{};
-    uint32_t ownerThreadId = 0u;
-    bool shuttingDown = false;
-
-    UgevrIl2CppTimeStatus DuplicateInitStatus() const noexcept {
-        return shuttingDown ? UgevrIl2CppTime_ShuttingDown : UgevrIl2CppTime_AlreadyInitialized;
-    }
 };
 
 AbiModule<AbiTimeState, UgevrIl2CppTimeStatus> abi{
@@ -79,8 +71,7 @@ UGEVR_IL2CPP_TIME_API int32_t __cdecl UgevrIl2CppTime_Initialize(
 }
 
 UGEVR_IL2CPP_TIME_API int32_t __cdecl UgevrIl2CppTime_Shutdown() noexcept {
-    return abi.Shutdown([](AbiTimeState* state) {
-        state->shuttingDown = true;
+    return abi.RestoreAndShutdown([](AbiTimeState* state) {
         return MapTimeStatus(state->time.Reset());
     });
 }
@@ -131,9 +122,7 @@ UGEVR_IL2CPP_TIME_API int32_t __cdecl UgevrIl2CppTime_ApplyFixedDeltaTime(
     if (!Il2CppTimeAndPhysicsBridge::IsValidFixedDeltaTime(targetSeconds)) {
         return UgevrIl2CppTime_InvalidValue;
     }
-    return abi.Invoke([&](AbiTimeState* state) {
-        if (state->shuttingDown) return UgevrIl2CppTime_ShuttingDown;
-
+    return abi.Submit([&](AbiTimeState* state) {
         const Il2CppTimeStatus st = state->time.ApplyFixedDeltaTime(targetSeconds);
         return MapTimeStatus(st);
     });
@@ -144,9 +133,7 @@ UGEVR_IL2CPP_TIME_API int32_t __cdecl UgevrIl2CppTime_ApplyRefreshRateHz(
     if (!Il2CppTimeAndPhysicsBridge::IsValidRefreshHz(refreshHz)) {
         return UgevrIl2CppTime_InvalidValue;
     }
-    return abi.Invoke([&](AbiTimeState* state) {
-        if (state->shuttingDown) return UgevrIl2CppTime_ShuttingDown;
-
+    return abi.Submit([&](AbiTimeState* state) {
         const Il2CppTimeStatus st = state->time.ApplyRefreshRateHz(refreshHz);
         return MapTimeStatus(st);
     });

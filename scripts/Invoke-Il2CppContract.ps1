@@ -84,22 +84,15 @@ try {
         $definition.Exports | ForEach-Object { "IL2CPP_ENTRY($($_.Split('_')[-1]), $_)" } |
             Set-Content -Encoding Ascii -LiteralPath 'Il2CppExports.inc'
         $testInclude = "/I$($output.FullName)"
-        $dynamicArgs = @()
-        $staticArgs = @()
-        $staticFlags = @($testInclude, '/DUGEVR_STATIC_ZERO_ALLOC_PROBE')
-        if ($Name -in 'AudioListener','DepthTexture','TimeAndPhysics') {
-            $dynamicArgs = $runtimes + $direct + $injected
-            $staticArgs = $direct + $injected
-            $staticFlags += $definition.Defines
-        }
+        $dynamicArgs = $runtimes + $direct + $injected
+        $staticArgs = $direct + $injected
+        $staticFlags = @($testInclude, '/DUGEVR_STATIC_ZERO_ALLOC_PROBE') + $definition.Defines
         Build-ContractBinary "Il2Cpp$($Name)AbiContract.exe" $test $testInclude
         & ".\Il2Cpp$($Name)AbiContract.exe" @dynamicArgs
         if ($LASTEXITCODE) { throw "$Name dynamic contract failed." }
-        if ($Name -ne 'StereoRuntime') {
-            Build-ContractBinary "Il2Cpp$($Name)AbiZeroAlloc.exe" ($inputs + $test) $staticFlags
-            & ".\Il2Cpp$($Name)AbiZeroAlloc.exe" @staticArgs
-            if ($LASTEXITCODE) { throw "$Name zero allocation probe failed." }
-        }
+        Build-ContractBinary "Il2Cpp$($Name)AbiZeroAlloc.exe" ($inputs + $test) $staticFlags
+        & ".\Il2Cpp$($Name)AbiZeroAlloc.exe" @staticArgs
+        if ($LASTEXITCODE) { throw "$Name zero allocation probe failed." }
     }
 } finally {
     $env:INCLUDE = $oldInclude
