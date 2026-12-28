@@ -29,6 +29,8 @@ jobs:
         run: |
           $version = if ($env:RELEASE_TAG) { $env:RELEASE_TAG } else { "0.1.0-dev.$($env:GITHUB_SHA.Substring(0, 12))" }
           ./scripts/Package-Release.ps1 -Destination build/UGEVR-win-x64 -Version $version -BuildNative
+      - name: Verify both packaged desktop payloads
+        run: dotnet run --project tests/DesktopLaunchVerification -c Release -- "${{ github.workspace }}/build/UGEVR-win-x64/controller"
       - name: Check native deployment and restoration
         run: dotnet run --project controller/checks/UGEVR.Controller.Checks -c Release -- --native-deployment
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

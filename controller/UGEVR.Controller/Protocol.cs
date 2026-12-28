@@ -172,13 +172,21 @@ internal static class FlatYaml
         try
         {
             File.WriteAllText(temporary, content, Utf8NoBom);
-            for (int attempt = 0; ; attempt++)
-            {
-                try { File.Move(temporary, path, overwrite: true); break; }
-                catch (Exception error) when (attempt < 20 && error is IOException or UnauthorizedAccessException) { Thread.Sleep(10); }
-            }
+            MoveIntoPlace(temporary, path, overwrite: true);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
+    }
+
+    internal static void MoveIntoPlace(string temporary, string path, bool overwrite)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { File.Move(temporary, path, overwrite); return; }
+            catch (Exception error) when (overwrite && attempt < 20 && error is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(10);
+            }
+        }
     }
 }
 

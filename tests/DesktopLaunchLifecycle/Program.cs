@@ -78,7 +78,9 @@ static class DesktopLaunchLifecycle
             ButtonNamed(review, approve ? "Set up and launch in VR" : "Cancel").PerformClick();
         }
 
-        await Review(ButtonNamed(library, "Example"), false);
+        ButtonNamed(library, "Example").PerformClick();
+        await Until(library, () => launch.Enabled, "select the saved game");
+        await Review(launch, false);
         await Until(library, () => launch.Enabled && HasLabel(library, "Launch cancelled"), "cancel");
         using var saved = JsonDocument.Parse(File.ReadAllText(Path.Combine(data, "Frontend", "library.json")));
         Check(saved.RootElement.GetProperty("Selected").GetString() == executable, "tile selection persisted");

@@ -32,15 +32,6 @@ function PackagePaths([string]$Root) {
     $paths
 }
 
-function FindRuntime([string]$Name, [switch]$PreferBuild) {
-    $directories = if ($PreferBuild) { 'build', 'build/runtimes' } else { 'build/runtimes', 'build' }
-    foreach ($directory in $directories) {
-        $candidate = Join-Path $repo "$directory/$Name"
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
-    }
-    if ($Name -eq 'openvr_api.dll') { return (Join-Path $repo 'vendor/openvr_api.dll') }
-}
-
 $revision = (& git -C $repo rev-parse HEAD).Trim()
 if ($LASTEXITCODE) { throw 'Cannot determine the source revision.' }
 if (!$Version) { $Version = '0.1.0-dev.' + $revision.Substring(0, 12) }
@@ -82,23 +73,19 @@ try {
         '-p:GameManaged=') + $managedFlags)
     $injector = Join-Path $artifacts 'bin/UnityVRInjector/release/UnityVRInjector.dll'
 
-    $requiredRuntimes = 'UnityVRRenderBridge.dll', 'UgevrD3D11NvapiVrs.dll', 'openvr_api.dll'
-    $nativeBuild = $BuildNative -or @($requiredRuntimes | Where-Object { !(FindRuntime $_) }).Count -gt 0
-    if ($nativeBuild) {
-        # Build-Prototype also checks a Managed directory. Supply the stubs
-        # just built so its existing native build can run on a clean machine.
-        $referenceDirectory = Join-Path $stage 'unity-references'
-        $null = New-Item -ItemType Directory -Path $referenceDirectory
-        foreach ($module in Get-ChildItem -LiteralPath (Join-Path $artifacts 'bin') -Directory -Filter 'UnityEngine*') {
-            Copy-Item -LiteralPath (Join-Path $module.FullName "release/$($module.Name).dll") -Destination $referenceDirectory
-        }
+    $requiredRuntimes = 'UnityVRRenderBridge.dll', 'UGEVR.OpenXR.dll', 'UgevrD3D11NvapiVrs.dll',
+        'UgevrUnityD3D12.dll', 'UgevrLuaBridge.dll', 'UgevrOpenXrDepthMotion.dll', 'UgevrD3D12FoveatedVrs.dll'
+    . "$PSScriptRoot/Il2CppModules.ps1"
+    $requiredRuntimes += (Get-Il2CppModules).Values | ForEach-Object { $_.File }
+    $il2cppFiles = 'UgevrIl2CppProxy.dll', 'UgevrIl2CppPlayer.dll'
+    $nativeDirectory = Join-Path $repo 'build/runtimes'
+    $nativeFiles = $requiredRuntimes + $il2cppFiles
+    if ($BuildNative -or @($nativeFiles | Where-Object {
+        !(Test-Path -LiteralPath (Join-Path $nativeDirectory $_) -PathType Leaf)
+    }).Count -gt 0) {
+        $nativeDirectory = Join-Path $stage 'runtimes'
         $toolArguments = @{ CompilerRoot = $CompilerRoot; SdkRoot = $SdkRoot; SdkVersion = $SdkVersion }
-        & "$PSScriptRoot/Build-Prototype.ps1" @toolArguments -GameManaged $referenceDirectory -DistributionBuild
-    }
-    if ($BuildNative) {
-        $openxr = Join-Path $stage 'openxr'
-        $tools = & "$PSScriptRoot/Resolve-BuildTools.ps1" @toolArguments
-        & "$PSScriptRoot/Build-OpenXRD3D11Host.ps1" -Tools $tools -OutputDirectory $openxr -IncludePoseSdk
+        & "$PSScriptRoot/Build-ProductionRuntimes.ps1" @toolArguments -OutputDirectory $nativeDirectory
     }
 
     $publishedController = Join-Path $stage 'controller'
@@ -113,9 +100,8 @@ try {
     $null = New-Item -ItemType Directory -Path $package
     $payload = Join-Path $package 'payload'
     $app = Join-Path $package 'controller'
-    $scripts = Join-Path $package 'scripts'
     $notices = Join-Path $package 'vendor'
-    $null = New-Item -ItemType Directory -Path $payload, $app, $scripts, $notices
+    $null = New-Item -ItemType Directory -Path $payload, $app, $notices
     Copy-Item -LiteralPath (Join-Path $loader 'BepInEx') -Destination $payload -Recurse
     foreach ($name in '.doorstop_version', 'doorstop_config.ini', 'winhttp.dll') {
         Copy-Item -LiteralPath (Join-Path $loader $name) -Destination $payload
@@ -126,20 +112,20 @@ try {
     Copy-Item -LiteralPath $injector -Destination $plugins
     Copy-Item -LiteralPath $template -Destination (Join-Path $config 'BepInEx.cfg')
 
-    . "$PSScriptRoot/Il2CppModules.ps1"
-    $optionalRuntimes = @('UGEVR.OpenXR.dll', 'UgevrUnityD3D12.dll', 'UgevrLuaBridge.dll', 'UniversalNativeInput.dll',
-        'UgevrOpenXrDepthMotion.dll', 'UgevrD3D12FoveatedVrs.dll')
-    $optionalRuntimes += (Get-Il2CppModules).Values | ForEach-Object { $_.File }
-    $runtimes = foreach ($name in $requiredRuntimes + $optionalRuntimes) {
-        $source = if ($BuildNative -and $name -eq 'UGEVR.OpenXR.dll') { Join-Path $openxr $name }
-            else { FindRuntime $name -PreferBuild:$nativeBuild }
-        if ($source) {
-            Copy-Item -LiteralPath $source -Destination $payload
-            $name
-        } elseif ($name -in $requiredRuntimes) {
-            throw "Required runtime output is missing: $name"
-        }
+    $openvr = Join-Path $repo 'vendor/openvr_api.dll'
+    $runtimes = $requiredRuntimes + 'openvr_api.dll'
+    Copy-Item -LiteralPath $openvr -Destination $payload
+    foreach ($name in $requiredRuntimes) {
+        Copy-Item -LiteralPath (Join-Path $nativeDirectory $name) -Destination $payload
     }
+
+    $il2cpp = Join-Path $package 'payload-il2cpp'
+    $il2cppPlayer = Join-Path $il2cpp 'UGEVR'
+    $null = New-Item -ItemType Directory -Path $il2cppPlayer -Force
+    Copy-Item -LiteralPath (Join-Path $nativeDirectory 'UgevrIl2CppProxy.dll') -Destination (Join-Path $il2cpp 'version.dll')
+    Copy-Item -LiteralPath (Join-Path $nativeDirectory 'UgevrIl2CppPlayer.dll'),
+        (Join-Path $nativeDirectory 'UgevrIl2CppStereoRuntime.dll'), $openvr -Destination $il2cppPlayer
+
     # The desktop publish supplies the complete runtime, including desktop
     # variants of some assemblies from the core-only controller publish.
     foreach ($item in Get-ChildItem -LiteralPath $publishedFrontend -Force) {
@@ -163,11 +149,6 @@ try {
         Copy-Item -LiteralPath (Join-Path $app 'hostfxr.dll') -Destination $hostFxr
     }
 
-    # The desktop verifies these paths and passes Deploy-Session.ps1 to the
-    # controller. This header selects its native backend in this release.
-    $script = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Deploy-Session.ps1'))
-    [IO.File]::WriteAllText((Join-Path $scripts 'Deploy-Session.ps1'), "# UGEVR release: native session deployment`n$script", $utf8)
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Deployment-Receipt.ps1') -Destination $scripts
     Copy-Item -LiteralPath (Join-Path $repo 'LICENSE'), (Join-Path $repo 'THIRD_PARTY_NOTICES.md') -Destination $package
     foreach ($name in 'BepInEx-LICENSE', 'Valve-OpenVR-LICENSE', 'OpenVR-commit.txt') {
         Copy-Item -LiteralPath (Join-Path $repo "vendor/$name") -Destination $notices
@@ -181,13 +162,13 @@ try {
     $readme = @(
         "UGEVR $Version", '',
         '1. Extract the whole ZIP to a folder outside your game directory.',
-        '2. Start controller\UGEVR.Frontend.exe and select your Mono Unity game.',
+        '2. Start controller\UGEVR.Frontend.exe and select your Unity game.',
         '3. Review the launch and keep this folder in place until the game exits.', '',
-        'Windows x64, the Visual C++ runtime, and a configured OpenVR runtime are required.',
+        'Windows x64, the Visual C++ runtime, and a compatible VR runtime are required.',
         $runtimeInstructions, '',
         'The controller deploys the payload for each session and restores owned files after the game exits.',
         'Leave game files alone during the session so the controller can verify and restore them.',
-        'For command-line use, run controller\UGEVR.Controller.exe help and pass payload as --distribution-root.'
+        'For command-line use, run controller\UGEVR.Controller.exe help and pass payload (Mono) or payload-il2cpp (IL2CPP) as --distribution-root.'
     ) -join "`n"
     [IO.File]::WriteAllText((Join-Path $package 'README.txt'), "$readme`n", $utf8)
 

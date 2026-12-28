@@ -534,7 +534,7 @@ internal static partial class Program
             {
                 details!.Add("Game folder: " + Path.GetDirectoryName(exe));
                 details.Add("Temporary payload: " + deployment.Payload);
-                details.Add("Deployment script: " + deployment.Script);
+                details.Add("Deployment: built-in session setup");
             }
         }
         else if (prepared) Console.WriteLine("Prepared player. No deployment requested.");
