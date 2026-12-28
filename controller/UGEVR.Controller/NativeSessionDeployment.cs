@@ -12,6 +12,10 @@ internal static class NativeSessionDeployment
 {
     internal const string ReceiptName = "deployment-receipt.yaml";
     internal const string ReleaseMarker = "# UGEVR release: native session deployment";
+    private static readonly string LoaderConfig = Path.Combine("BepInEx", "config", "BepInEx.cfg");
+    private static readonly byte[] MinimalConfig = "[Chainloader]\nHideManagerGameObject = true\n"u8.ToArray();
+    // BepInEx 5.4.23.5 expands the minimal file to this exact release template on first launch.
+    private const string ExpandedConfigHash = "3242f51c5393320a62629921512da863e47bfd837528b635c253f390c9a01c96";
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
     private static readonly JsonSerializerOptions Scalars = new()
     {
@@ -55,12 +59,20 @@ internal static class NativeSessionDeployment
             var relative = Path.GetRelativePath(distribution, source);
             var target = CheckedPath(root, relative);
             if (!seen.Add(target)) throw new IOException($"Duplicate deployment path: {relative}");
+            // A packaged template is only a default. Even explicit replacement
+            // selections must leave an existing user configuration alone.
+            if (PathComparer.Equals(relative, LoaderConfig) && Exists(target)) continue;
             var deployed = Hash(source) ?? throw new IOException($"Distribution file disappeared: {relative}");
             var original = Hash(target);
             if (original != null && original != deployed && !selected.Contains(relative)) conflicts.Add(relative);
             receipt.Files.Add(new(relative, deployed, original, original != deployed, "pending"));
         }
         if (receipt.Files.Count == 0) throw new IOException("Distribution contains no files.");
+        bool Includes(string relative) => seen.Contains(Path.GetFullPath(relative, root));
+        if (Includes("BepInEx/core/BepInEx.dll") && !Includes(LoaderConfig) && !Exists(CheckedPath(root, LoaderConfig)))
+            receipt.Generate(LoaderConfig, MinimalConfig);
+
+        if (Includes("UGEVR/UgevrIl2CppPlayer.dll")) PrepareUnityPreInit(root, receipt);
         if (Exists(CheckedPath(root, "winhttp.dll")))
         {
             foreach (var relative in new[] { "winhttp.dll", "doorstop_config.ini", "BepInEx/core/BepInEx.dll" })
@@ -80,9 +92,9 @@ internal static class NativeSessionDeployment
         {
             foreach (var file in receipt.Files)
             {
-                var source = CheckedPath(distribution, file.Relative);
+                var source = file.Generated == null ? CheckedPath(distribution, file.Relative) : null;
                 var target = CheckedPath(root, file.Relative);
-                if (Hash(target) != file.Original || Hash(source) != file.Deployed)
+                if (Hash(target) != file.Original || (source != null && Hash(source) != file.Deployed))
                     throw new IOException($"Files changed after preflight: {file.Relative}");
                 if (!file.Owned)
                 {
@@ -103,7 +115,7 @@ internal static class NativeSessionDeployment
                 Directory.CreateDirectory(parent);
 
                 var temporary = CheckedPath(root, file.Temporary(receipt.Id));
-                CopyVerified(source, temporary, file.Deployed);
+                CopyVerified(source, temporary, file.Deployed, file.Generated);
                 if (Hash(target) != file.Original) throw new IOException($"Files changed after preflight: {file.Relative}");
                 File.Move(temporary, target, overwrite: file.Original != null);
                 file.State = "deployed";
@@ -122,6 +134,33 @@ internal static class NativeSessionDeployment
             }
             throw new IOException("Deployment failed and owned files were restored: " + deploymentError.Message, deploymentError);
         }
+    }
+
+    private static void PrepareUnityPreInit(string root, Receipt receipt)
+    {
+        // RuntimePayload stages the plugin under the selected executable's data directory.
+        var plugin = receipt.Files.SingleOrDefault(file => Regex.IsMatch(file.Relative.Replace('\\', '/'),
+            @"^[^/]+_Data/Plugins/x86_64/UgevrUnityD3D12\.dll$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+        if (plugin == null) return;
+        var relative = Path.Combine(plugin.Relative.Split(Path.DirectorySeparatorChar)[0], "boot.config");
+        if (receipt.Files.Any(file => PathComparer.Equals(file.Relative, relative)))
+            throw new IOException("A runtime payload cannot supply the player's boot.config.");
+        var path = CheckedPath(root, relative);
+        byte[]? original = null;
+        if (Exists(path))
+        {
+            using var input = File.OpenRead(path);
+            if (input.Length > 1024 * 1024) throw new IOException("Unity boot.config exceeds size limit.");
+            original = new byte[input.Length];
+            input.ReadExactly(original);
+            // Unity has one pre-init slot. Never displace another XR provider.
+            var text = new UTF8Encoding(false, true).GetString(original).TrimStart('\uFEFF');
+            if (text.Contains('\0')) throw new IOException("Unsupported Unity boot.config encoding.");
+            if (Regex.IsMatch(text, @"(?im)^[ \t]*xrsdk-pre-init-library[ \t]*=")) return;
+        }
+        const string setting = "xrsdk-pre-init-library=UgevrUnityD3D12\n";
+        var separator = original is { Length: > 0 } && original[^1] != '\n' ? "\n" : "";
+        receipt.Generate(relative, [.. original ?? [], .. Encoding.UTF8.GetBytes(separator + setting)], original);
     }
 
     internal static void Restore(string gameRoot, string sessionDirectory, int expectedProcessId = 0)
@@ -183,9 +222,11 @@ internal static class NativeSessionDeployment
                     else File.Move(temporary, target, overwrite: true);
                 }
             }
-            else if (current == file.Deployed)
+            else if (current == file.Deployed ||
+                (file.Original == null && PathComparer.Equals(file.Relative, LoaderConfig) &&
+                 file.Deployed == Digest(MinimalConfig) && current == ExpandedConfigHash))
             {
-                if (HashUnlessDirectory(target) == file.Deployed) File.Delete(target);
+                if (HashUnlessDirectory(target) == current) File.Delete(target);
                 else
                 {
                     conflicts.Add(file.Relative);
@@ -299,6 +340,8 @@ internal static class NativeSessionDeployment
 
     private static bool Exists(string path) => Attributes(path).HasValue;
 
+    private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
     private static string? Hash(string path)
     {
         if (Directory.Exists(path)) throw new IOException($"Target is a directory: {path}");
@@ -312,9 +355,9 @@ internal static class NativeSessionDeployment
         return Convert.ToHexStringLower(SHA256.HashData(stream));
     }
 
-    private static void CopyVerified(string source, string target, string expected)
+    private static void CopyVerified(string? source, string target, string expected, byte[]? generated = null)
     {
-        using var input = File.OpenRead(source);
+        using Stream input = source != null ? File.OpenRead(source) : new MemoryStream(generated!, writable: false);
         var created = false;
         try
         {
@@ -338,11 +381,18 @@ internal static class NativeSessionDeployment
         internal string State { get; set; } = InitialState;
         internal List<ReceiptFile> Files { get; } = [];
         internal HashSet<string> Directories { get; } = new(PathComparer);
+
+        internal void Generate(string relative, byte[] content, byte[]? original = null)
+        {
+            Files.Add(new(relative, Digest(content), original == null ? null : Digest(original), true, "pending")
+                { Generated = content });
+        }
     }
 
     private sealed record ReceiptFile(string Relative, string Deployed, string? Original, bool Owned, string InitialState)
     {
         internal string State { get; set; } = InitialState;
+        internal byte[]? Generated { get; init; }
         internal string Backup => "backups/" + Relative;
         internal string Temporary(string id) => Relative + ".ugevr-" + id + ".tmp";
     }

@@ -67,6 +67,8 @@ internal static class NativeDeploymentChecks
             Check(!Directory.Exists(Path.Combine(game, "BepInEx")), "restoration removes ownership-marked empty directories");
             Check(File.ReadAllLines(receiptPath).Contains("state: \"restored\""), "restore records completion");
             CheckRollback(work);
+            CheckLoaderConfig(work);
+            CheckUnityPreInit(work);
             Console.WriteLine("Native deployment checks passed (selector, preflight, SHA-256 receipt, backup, conflicts, rollback and byte-exact restore).");
             return 0;
         }
@@ -74,6 +76,89 @@ internal static class NativeDeploymentChecks
     }
 
     private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    private static void CheckLoaderConfig(string work)
+    {
+        const string config = "BepInEx/config/BepInEx.cfg";
+        var game = Directory.CreateDirectory(Path.Combine(work, "mono")).FullName;
+        var payload = Path.Combine(work, "loader");
+        var session = Path.Combine(work, "mono-session");
+        Write(payload, "BepInEx/core/BepInEx.dll", [1]);
+        var defaults = "[Chainloader]\nHideManagerGameObject = true\n"u8.ToArray();
+        NativeSessionDeployment.Deploy(game, session, payload, []);
+        CheckBytes(game, config, defaults);
+        CheckReceiptFile(File.ReadAllLines(Path.Combine(session, NativeSessionDeployment.ReceiptName)),
+            config, Hash(defaults), null, owned: true);
+        NativeSessionDeployment.Restore(game, session);
+        Check(!Directory.Exists(Path.Combine(game, "BepInEx")), "generated config and directories restored");
+
+        session += "-expanded";
+        NativeSessionDeployment.Deploy(game, session, payload, []);
+        var expanded = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "BepInEx-5.4.23.5.cfg"));
+        byte[] edited = [.. expanded, 10];
+        Write(game, config, edited);
+        Refuse(() => NativeSessionDeployment.Restore(game, session), "Restoration preserved changed files");
+        CheckBytes(game, config, edited);
+        Write(game, config, expanded);
+        NativeSessionDeployment.Restore(game, session);
+        Check(!File.Exists(Path.Combine(game, config)), "pinned loader expansion restored");
+
+        var user = "[Chainloader]\r\nHideManagerGameObject = false\r\n"u8.ToArray();
+        Write(game, config, user);
+        Write(payload, config, defaults);
+        session += "-existing";
+        NativeSessionDeployment.Deploy(game, session, payload, [config]);
+        CheckBytes(game, config, user);
+        NativeSessionDeployment.Restore(game, session);
+        CheckBytes(game, config, user);
+    }
+
+    private static void CheckUnityPreInit(string work)
+    {
+        const string boot = "Player_Data/boot.config";
+        var game = Directory.CreateDirectory(Path.Combine(work, "il2cpp")).FullName;
+        var payload = Path.Combine(work, "native");
+        var session = Path.Combine(work, "native-session");
+        Write(payload, "UGEVR/UgevrIl2CppPlayer.dll", [1]);
+        NativeSessionDeployment.Deploy(game, session, payload, []);
+        Check(!File.Exists(Path.Combine(game, boot)), "no boot changes without the plugin");
+        NativeSessionDeployment.Restore(game, session);
+
+        Write(payload, "Player_Data/Plugins/x86_64/UgevrUnityD3D12.dll", [2]);
+        var setting = "xrsdk-pre-init-library=UgevrUnityD3D12\n"u8.ToArray();
+        session += "-new";
+        NativeSessionDeployment.Deploy(game, session, payload, []);
+        CheckBytes(game, boot, setting);
+        Check(!Directory.Exists(Path.Combine(game, "BepInEx")), "native payload has no Mono config");
+        NativeSessionDeployment.Restore(game, session);
+        Check(!Directory.Exists(Path.Combine(game, "Player_Data")), "generated boot file restored");
+
+        var original = "\uFEFFgfx-enable-gfx-jobs=1\r\nother=2"u8.ToArray();
+        Write(game, boot, original);
+        session += "-backup";
+        NativeSessionDeployment.Deploy(game, session, payload, []);
+        byte[] deployed = [.. original, 10, .. setting];
+        CheckBytes(game, boot, deployed);
+        CheckBytes(session, "backups/" + boot, original);
+        CheckReceiptFile(File.ReadAllLines(Path.Combine(session, NativeSessionDeployment.ReceiptName)),
+            boot, Hash(deployed), Hash(original), owned: true);
+        Write(game, boot, [42]);
+        Refuse(() => NativeSessionDeployment.Restore(game, session), "Restoration preserved changed files");
+        CheckBytes(game, boot, [42]);
+        Write(game, boot, deployed);
+        NativeSessionDeployment.Restore(game, session);
+        CheckBytes(game, boot, original);
+
+        foreach (var existing in new[] { setting, "xrsdk-pre-init-library=ExistingProvider\r\n"u8.ToArray() })
+        {
+            Write(game, boot, existing);
+            session += "-existing";
+            NativeSessionDeployment.Deploy(game, session, payload, []);
+            CheckBytes(game, boot, existing);
+            NativeSessionDeployment.Restore(game, session);
+            CheckBytes(game, boot, existing);
+        }
+    }
 
     private static void CheckRollback(string work)
     {

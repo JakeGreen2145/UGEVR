@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../../src/AgentChatFiles.cs" Link="AgentChatFiles.cs" />
     <InternalsVisibleTo Include="SteamFrame" />
     <InternalsVisibleTo Include="RuntimeSelection" />
     <Compile Include="../../src/OpenXRRuntimeDiscovery.cs" Link="OpenXRRuntimeDiscovery.cs" />

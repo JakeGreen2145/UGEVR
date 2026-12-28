@@ -37,10 +37,11 @@ namespace UnityEngine
         public int uploads;
         public bool fail;
         public Color32[] buffer;
-        public readonly Color32[] visible = new Color32[600 * 200];
+        public readonly Color32[] visible;
         public Texture2D(int w, int h, TextureFormat format, bool mip)
         {
-            if (w != 600 || h != 200 || mip) throw new Exception("texture dimensions");
+            if ((w, h) is not ((600, 200) or (1200, 900)) || mip) throw new Exception("texture dimensions");
+            visible = new Color32[w * h];
         }
         public void SetPixels32(Color32[] data)
         {

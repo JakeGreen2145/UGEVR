@@ -373,7 +373,8 @@ void UNITY_INTERFACE_API MonoFlush(int id, void* data) {
         reinterpret_cast<uintptr_t>(data) != lastToken || !mono->unityValue) return;
     status.callbackOutstanding = false;
     if (!adapter || adapter->Check(id, mono->generation) != Result::Ready ||
-        adapter->Queue() != mono->queue.Get() || !mono->Signal()) mono->failed = true;
+        adapter->Queue() != mono->queue.Get() ||
+        (adapter->Commands().ConfigureEvent && !mono->Signal())) mono->failed = true;
     else mono->staged = true;
 }
 }
@@ -790,7 +791,7 @@ bool UNITY_INTERFACE_API UgevrD3D12Drain(bool stop) {
 }
 
 // Unity serializes load/unload. Do not hold the state lock across registration.
-void UNITY_INTERFACE_API UnityPluginLoad(IUnityInterfaces* unity) {
+static void RegisterGraphics(IUnityInterfaces* unity, bool late) {
     if (module || !unity || !unity->GetInterface) return;
     auto* gfx = unity->Get<IUnityGraphics>();
     if (!gfx || !gfx->ReserveEventIDRange || !gfx->RegisterDeviceEventCallback ||
@@ -808,7 +809,18 @@ void UNITY_INTERFACE_API UnityPluginLoad(IUnityInterfaces* unity) {
         stopped = false;
     }
     gfx->RegisterDeviceEventCallback(DeviceEvent);
-    DeviceEvent(kUnityGfxDeviceEventInitialize); // Late load.
+    if (late) DeviceEvent(kUnityGfxDeviceEventInitialize);
+}
+
+void UNITY_INTERFACE_API UnityPluginLoad(IUnityInterfaces* unity) {
+    RegisterGraphics(unity, true);
+}
+
+// IL2CPP players open the XR pre-init library before creating the device.
+// Unity supplies its real registry here, but may never call UnityPluginLoad.
+// Subscribe only; querying the device must wait for Unity's initialize event.
+extern "C" UNITY_INTERFACE_EXPORT void UNITY_INTERFACE_API XRSDKPreInit(IUnityInterfaces* unity) {
+    RegisterGraphics(unity, false);
 }
 
 void UNITY_INTERFACE_API UnityPluginUnload() {

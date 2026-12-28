@@ -436,6 +436,22 @@ void WINAPI Present(int) {
     s.pending.store(false, std::memory_order_release);
 }
 
+HMODULE UnityPluginModule() {
+    // Keep one reference until the last render callback has drained, whether
+    // Unity preloaded the plugin or we need to open the staged file ourselves.
+    HMODULE module{};
+    if (GetModuleHandleExW(0, L"UgevrUnityD3D12.dll", &module)) return module;
+    wchar_t file[32768]{};
+    const auto length = GetModuleFileNameW(nullptr, file, 32768);
+    if (!length || length >= 32768) return nullptr;
+    std::wstring path(file, length);
+    const auto extension = path.find_last_of(L'.');
+    if (extension == std::wstring::npos || extension <= path.find_last_of(L'\\')) return nullptr;
+    path.resize(extension);
+    path += L"_Data\\Plugins\\x86_64\\UgevrUnityD3D12.dll";
+    return LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
+
 std::wstring LoaderPath() {
     wchar_t path[32768]{};
     auto n = GetEnvironmentVariableW(L"UGEVR_OPENXR_LOADER", path, 32768);
@@ -463,7 +479,12 @@ bool Transport::Start(int graphics, IssueEvent issue, bool motion) {
     s.motion = motion;
     s.issue = issue;
     d3d12 = graphics == 18;
-    if (d3d12 && !s.plugin.Bind(GetModuleHandleW(L"UgevrUnityD3D12.dll"))) return false;
+    if (d3d12) {
+        s.library = UnityPluginModule();
+        // Loading a DLL alone does not grant access to Unity's queue. Bind
+        // requires a live generation from UnityPluginLoad or XRSDKPreInit.
+        if (!s.plugin.Bind(s.library)) return false;
+    }
     char value[16]{};
     auto n = GetEnvironmentVariableA("UGEVR_VR_RUNTIME", value, sizeof(value));
     if (n >= sizeof(value)) return false;

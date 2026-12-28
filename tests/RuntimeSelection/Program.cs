@@ -14,6 +14,17 @@ static void Refuses<T>(Action action) where T : Exception
     throw new InvalidOperationException($"Expected {typeof(T).Name}");
 }
 
+var clock = new InspectionClock();
+var budget = new InspectionBudget(clock);
+clock.Elapsed = TimeSpan.FromSeconds(10.6);
+budget.Check(1024);
+Require(budget.Bytes == 1024, "slow SMB inspection continues past ten seconds");
+clock.Elapsed = TimeSpan.FromSeconds(45);
+budget.Check();
+clock.Elapsed += TimeSpan.FromTicks(1);
+try { budget.Check(); throw new InvalidOperationException("Inspection must remain time bounded."); }
+catch (InspectionRefusal error) when (error.Code == "time_budget_exceeded") { }
+
 var temp = Directory.CreateTempSubdirectory("ugevr-selection-");
 var oldManifest = Environment.GetEnvironmentVariable("XR_RUNTIME_JSON");
 try
@@ -111,4 +122,11 @@ finally
 {
     Environment.SetEnvironmentVariable("XR_RUNTIME_JSON", oldManifest);
     temp.Delete(true);
+}
+
+sealed class InspectionClock : TimeProvider
+{
+    internal TimeSpan Elapsed;
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public override long GetTimestamp() => Elapsed.Ticks;
 }

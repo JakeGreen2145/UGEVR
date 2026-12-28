@@ -15,6 +15,9 @@ try {
     & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /MD /O2 /FeParity.exe @sources "$repo/vendor/openvr_api.lib" advapi32.lib
     if ($LASTEXITCODE) { throw 'IL2CPP parity contract compilation failed.' }
     Copy-Item "$repo/vendor/openvr_api.dll" .
+    # A loadable DLL without Unity graphics registration must never start VR.
+    $plugins = New-Item -ItemType Directory -Force 'Parity_Data/Plugins/x86_64'
+    Copy-Item "$repo/vendor/openvr_api.dll" "$plugins/UgevrUnityD3D12.dll"
     & .\Parity.exe
     if ($LASTEXITCODE) { throw "IL2CPP parity contract failed ($LASTEXITCODE)." }
 } finally {

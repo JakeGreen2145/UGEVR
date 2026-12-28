@@ -24,6 +24,7 @@
     <Compile Remove="../../src/OpenVrActionFeedback.cs;../../src/OpenVrPoseHost.cs;../../src/*VisualAttachment.cs" />
     <Compile Remove="../../src/InWorldPicker.cs;../../src/InWorldGizmo.cs" />
     <Compile Remove="../../src/RecenterPanelStereo.cs;../../src/RecenterPanelTexture.cs" />
+    <Compile Remove="../../src/AgentChatPanelTexture.cs" />
     <Compile Remove="../../src/V5MonoOptions.cs;../../src/V5RenderTransport.cs;../../src/V5StereoCamera.cs" />
   </ItemGroup>
 </Project>

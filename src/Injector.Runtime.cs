@@ -17,6 +17,7 @@ public partial class Injector
     {
         try
         {
+            PreserveManager();
             var args = Environment.GetCommandLineArgs();
             eyeFarClip = EyeFarClipLimit.Parse(args);
             singleViewScript = SingleViewScript.Parse(args);

@@ -126,6 +126,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $nativeDirectory 'UgevrIl2CppPlayer.dll'),
         (Join-Path $nativeDirectory 'UgevrIl2CppStereoRuntime.dll'), $openvr -Destination $il2cppPlayer
 
+    Copy-Item -LiteralPath (Join-Path $nativeDirectory 'UgevrUnityD3D12.dll') -Destination $il2cpp
+
     # The desktop publish supplies the complete runtime, including desktop
     # variants of some assemblies from the core-only controller publish.
     foreach ($item in Get-ChildItem -LiteralPath $publishedFrontend -Force) {

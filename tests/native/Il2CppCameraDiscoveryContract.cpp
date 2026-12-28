@@ -122,6 +122,16 @@ int TestUnity6000MarshalledStack(HMODULE mod) {
     }
     if (snap.cameras[3].role != Il2CppCameraRole::ViewmodelOverlay) return 56;
 
+    // Retail player mode skips injected object names. Without a tag or name
+    // bonus, the active perspective view still outranks the HUD and overlay.
+    ctrl.SetMainIndex(-1);
+    if (discovery.Initialize(runtimeApi, Il2CppCameraDiscovery::kDefaultArrayDataOffset, false) != Il2CppRuntimeStatus::Ok ||
+        discovery.Discover(snap) != Il2CppRuntimeStatus::Ok) return 58;
+    primary = snap.PrimaryCamera();
+    if (!snap.usedGetAllCameras || !primary || primary->isMainCamera || primary->name[0] ||
+        primary->managedObject != ctrl.GetManagedCamera(2) || primary->role != Il2CppCameraRole::WorldPrimary)
+        return 59;
+
     discovery.Reset();
     if (ctrl.GetActiveGcHandles() != 0) return 57;
     return 0;
