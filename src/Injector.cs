@@ -171,7 +171,7 @@ public partial class Injector : BaseUnityPlugin
     // A submit acknowledgement can be observed later than the native return.
     struct PairTiming
     {
-        public long Start,PoseQueued,PoseObserved,Prepared,Rendered,Restored,Submitted;
+        public long Start,PoseQueued,UpdateAt,LateUpdateAt,PoseObserved,Prepared,Rendered,Restored,Submitted;
         public long InventoryTicks,PanelTicks;
         public OverlayWallTiming Overlay;
         public int PoseUnityFrame,RenderUnityFrame;
@@ -183,6 +183,8 @@ public partial class Injector : BaseUnityPlugin
                 " unityFrames="+(RenderUnityFrame-PoseUnityFrame)+
                 " poseTexturesMs="+Number((PoseQueued-Start)*ms)+
                 " poseToTickMs="+Number((PoseObserved-PoseQueued)*ms)+
+                (UpdateAt!=0 && LateUpdateAt>=UpdateAt?" u2lMs="+Number((LateUpdateAt-UpdateAt)*ms)+
+                    " l2eMs="+Number((PoseObserved-LateUpdateAt)*ms):"")+
                 " prepareMs="+Number((Prepared-PoseObserved)*ms)+
                 " eyesMs="+Number((Rendered-Prepared)*ms)+
                 " restoreMs="+Number((Restored-Rendered)*ms)+
@@ -1023,6 +1025,9 @@ public partial class Injector : BaseUnityPlugin
     void BeginDrain()
     {
         submission.Discard();
+        SetEyeOrientation(false);
+        frameHud?.Hide();
+        hdrpVrProfile?.RestoreSessionQuality();
         if(hiddenArea!=null) hiddenArea.Dispose();
         ResetPanel();
         ResetDisplayTransitions();
@@ -1164,9 +1169,11 @@ public partial class Injector : BaseUnityPlugin
         }
     }
 
-    bool TryQueueStereoPair(OpenVrFrame frame, StereoOptics optics, RigidPose head, bool capturePending, bool measure, ref StereoFrameWork work)
+    bool TryQueueStereoPair(OpenVrFrame frame, StereoOptics optics, RigidPose head, bool capturePending, bool measure, ref StereoFrameWork work, bool topDown = false)
     {
         if (!frame.CheckCamera() || !WaitedTargetsCurrent()) return false;
+        // Fetch the HUD texture after synchronizing both eyes to avoid an extra render-thread wait.
+        frameHud?.Present();
         pendingCamera = frame.Selection;
         skippedSkewedPairs = 0;
         if (panel.Visible)
@@ -1179,6 +1186,7 @@ public partial class Injector : BaseUnityPlugin
             renderTargets.ResolveTo(targets.Current);
             if (!frame.CheckCamera() || !WaitedTargetsCurrent()) return false;
         }
+        SetEyeOrientation(topDown);
         SetEyeTextures(waited.Left, waited.Right);
         if (measure)
         {
@@ -1248,6 +1256,7 @@ public partial class Injector : BaseUnityPlugin
             {
                 poseRequestFrame=handoffUnityFrame;
                 pairTiming.PoseQueued=pairTiming.Start;
+                if(pairTiming.Start!=0) pairTiming.UpdateAt=Stopwatch.GetTimestamp();
                 phase=1;
                 return;
             }
@@ -1288,7 +1297,7 @@ public partial class Injector : BaseUnityPlugin
         if (!TryReadPose(out head)) return;
         Camera camera;
         DesktopLayoutFlush desktopFlush=null;
-        bool captureHud=displayTransitions==null?overlaySettings.CaptureOverlayCanvases:displayTransitions.CapturesHud(overlaySettings.CaptureOverlayCanvases);
+        bool captureHud=frameHud==null && (displayTransitions==null?overlaySettings.CaptureOverlayCanvases:displayTransitions.CapturesHud(overlaySettings.CaptureOverlayCanvases));
         if(captureHud && overlaySettings.FlushDesktopLayoutBeforeBorrow)
             desktopFlush=DesktopLayoutFlush.BeforeCameraSelection(true,captureLayoutInputs,layoutInputRootRectIds,SelectCamera,out camera);
         else camera=SelectCamera();
@@ -1296,6 +1305,8 @@ public partial class Injector : BaseUnityPlugin
         if(panelSample.HasValue) CommitPanelSample(selection,head);
         if (selection==0)
         {
+            frameHud?.Hide();
+            hdrpVrProfile?.RestoreSessionQuality();
             SuspendMotion();
             ResetPanel();
             if(runtimePacing!=null) runtimePacing.Suspend();
@@ -1498,7 +1509,7 @@ public partial class Injector : BaseUnityPlugin
         }
         var currentContext=restoreBorrowedCameraCurrent?new CameraCurrentScope(camera,true):CameraCurrentScope.Disabled;
         EyeView eyeView=null;
-        bool renderedBoth = false;
+        bool renderedBoth = false, topDown = false;
         PanelSkewException skew=null;
         StereoOptics optics=default(StereoOptics);
         try
@@ -1535,10 +1546,7 @@ public partial class Injector : BaseUnityPlugin
                     using (var frame = pass.BeginFrame())
                     {
                         pass.PreparePanel();
-                        if (!frame.AcceptTargets(eyes[0], eyes[1]))
-                            renderedBoth = false;
-                        else if (!pass.TryExecuteSingleContext(frame, eyes[0], eyes[1], out renderedBoth))
-                            renderedBoth = frame.Execute(ref pass, eyes[0], eyes[1]);
+                        renderedBoth = pass.RenderPair(frame, eyes[0], eyes[1], out topDown);
                     }
                     copiedEyes = pass.copiedEyes;
                     if (measurePair) pairTiming.Rendered = Stopwatch.GetTimestamp();
@@ -1613,7 +1621,7 @@ public partial class Injector : BaseUnityPlugin
         }
         if (overlays!=null && overlays.UnexpectedGeometryChanges>0 && ReportDue()) Report("UI_RENDER_STATE_CHANGED count="+overlays.UnexpectedGeometryChanges+"; inspect appliedEyes/afterRenderEyes before claiming UI stereo correctness.");
         if(measurePair) pairTiming.Restored=Stopwatch.GetTimestamp();
-        if (!TryQueueStereoPair(pair, optics, head, pairCaptureEnabled, measurePair, ref work)) return;
+        if (!TryQueueStereoPair(pair, optics, head, pairCaptureEnabled, measurePair, ref work, topDown)) return;
         desktopReady=PresentDesktop(pair.Generation, pair.Number);
         // A producer may still hold capture-request open. A diagnostic file
         // conflict must not tear down an already submitted stereo session.
@@ -1720,6 +1728,8 @@ public partial class Injector : BaseUnityPlugin
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
+        frameHud?.Hide();
+        hdrpVrProfile?.RestoreSessionQuality();
         if (editorBrowser != null) CancelInWorldGrab();
         SuspendMotion();
         RestoreDesktopSuppressionSafely();
@@ -2084,6 +2094,13 @@ public partial class Injector : BaseUnityPlugin
                 Logger.LogInfo("REWIRED_PAIR_SOURCE_READINESS component_disabled attempted="+rewiredPairSourceReadiness.Attempted+" disposed="+rewiredPairSourceReadiness.Disposed);
             Publish(true);
             return;
+        }
+        if (frameHud != null)
+        {
+            if (desktopSuppression != null) desktopSuppression.Override = null;
+            try { frameHud.Dispose(); }
+            catch (Exception error) { Logger.LogError("Frame HUD cleanup failed: " + error); }
+            frameHud = null;
         }
         FlushFrameTimeBaseline(Stopwatch.GetTimestamp(), true);
         if(cameras!=null) cameras.Dispose();

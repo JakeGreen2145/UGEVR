@@ -9,6 +9,241 @@ internal static partial class Program
     internal static string ProtonOverrides(string? current) =>
         LinuxProton.ComposeWineDllOverrides(current, LinuxTranslationLayer.None);
 
+    internal static (ulong MainMask, ulong WorkerMask) DetectFrameAffinityMasks(
+        string cpuInfoText, Func<int, long?>? readMaxFreqKHz)
+    {
+        if (string.IsNullOrWhiteSpace(cpuInfoText)) return (0, 0);
+        var cpus = new List<(int Id, int Part, long Freq)>();
+        int currentId = -1;
+        int currentPart = -1;
+
+        void Flush()
+        {
+            if (currentId is >= 0 and < 64)
+            {
+                long freq = readMaxFreqKHz?.Invoke(currentId) ?? 0;
+                cpus.Add((currentId, currentPart, freq));
+            }
+            currentId = -1;
+            currentPart = -1;
+        }
+
+        foreach (string raw in cpuInfoText.Split('\n'))
+        {
+            string line = raw.Trim();
+            if (line.Length == 0) { Flush(); continue; }
+            int colon = line.IndexOf(':');
+            if (colon <= 0) continue;
+            string key = line[..colon].Trim();
+            string val = line[(colon + 1)..].Trim();
+            if (key.Equals("processor", StringComparison.OrdinalIgnoreCase))
+            {
+                if (currentId >= 0) Flush();
+                if (int.TryParse(val, NumberStyles.None, CultureInfo.InvariantCulture, out int id))
+                    currentId = id;
+            }
+            else if (key.Equals("CPU part", StringComparison.OrdinalIgnoreCase))
+            {
+                string hex = val.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? val[2..] : val;
+                if (int.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int part))
+                    currentPart = part;
+            }
+        }
+        Flush();
+
+        if (cpus.Count < 4) return (0, 0);
+
+        // Classify ARM64 big.LITTLE microarchitecture tiers (e.g. Cortex-X > Cortex-A7xx > Cortex-A5xx).
+        static int ArmPartTier(int part) => part switch
+        {
+            0xd44 or 0xd48 or 0xd4e or 0xd82 or 0xd85 => 3, // Cortex-X1/X2/X3/X4/X925 (prime)
+            0xd41 or 0xd47 or 0xd4d or 0xd81 or 0xd87 => 2, // Cortex-A78/A710/A715/A720/A725 (performance)
+            0xd05 or 0xd46 or 0xd80 => 1,                   // Cortex-A55/A510/A520 (efficiency)
+            _ => 0
+        };
+
+        bool hasKnownTiers = cpus.Any(c => ArmPartTier(c.Part) > 0);
+        List<(int Id, int Tier, long Freq)> ranked;
+        if (hasKnownTiers)
+        {
+            ranked = cpus.Select(c => (c.Id, Tier: ArmPartTier(c.Part), c.Freq)).ToList();
+            if (ranked.Select(r => r.Tier).Distinct().Count() < 2) return (0, 0);
+        }
+        else
+        {
+            var distinctFreqs = cpus.Select(c => c.Freq).Where(f => f > 0).Distinct().OrderBy(f => f).ToList();
+            if (distinctFreqs.Count < 2) return (0, 0);
+            ranked = cpus.Select(c => (c.Id, Tier: distinctFreqs.IndexOf(c.Freq) + 1, c.Freq)).ToList();
+        }
+
+        int minTier = ranked.Min(r => r.Tier);
+        int maxTier = ranked.Max(r => r.Tier);
+        var primeCandidates = ranked.Where(r => r.Tier == maxTier).OrderByDescending(r => r.Freq).ThenByDescending(r => r.Id).ToList();
+        var nonLittle = ranked.Where(r => r.Tier > minTier).ToList();
+        if (primeCandidates.Count == 0 || nonLittle.Count < 3) return (0, 0);
+
+        int primeCpu = primeCandidates[0].Id;
+        ulong mainMask = 1UL << primeCpu;
+        ulong workerMask = 0;
+        foreach (var cpu in nonLittle)
+        {
+            if (cpu.Id != primeCpu) workerMask |= 1UL << cpu.Id;
+        }
+        return workerMask == 0 ? (0, 0) : (mainMask, workerMask);
+    }
+
+    internal static void ApplyFrameRuntimeTuning(
+        IDictionary<string, string?> env,
+        Architecture hostArch,
+        LinuxTranslationLayer translationLayer,
+        bool? fexTsoEnabled)
+    {
+        if (hostArch != Architecture.Arm64)
+            return;
+
+        static void SetDefault(IDictionary<string, string?> target, string key, string value)
+        {
+            if (!target.TryGetValue(key, out var existing) || string.IsNullOrWhiteSpace(existing))
+                target[key] = value;
+        }
+
+        // ARM64 Steam Frame FEX JIT and DXVK latency defaults.
+        // Explicit CLI flags (--fex-tso-enabled) and caller-provided env vars take precedence.
+        if (fexTsoEnabled != true)
+        {
+            SetDefault(env, "STEAM_FEX_TSOENABLED", "0");
+            SetDefault(env, "FEX_TSOENABLED", "0");
+            SetDefault(env, "FEX_VECTORTSOENABLED", "0");
+            SetDefault(env, "FEX_HALFBARRIERTSOENABLED", "0");
+            SetDefault(env, "FEX_MEMCPYSETTSOENABLED", "0");
+        }
+        SetDefault(env, "STEAM_FEX_MULTIBLOCK", "1");
+        SetDefault(env, "FEX_X87REDUCEDPRECISION", "1");
+        SetDefault(env, "FEX_MULTIBLOCK", "1");
+        SetDefault(env, "FEX_MONOHACKS", "1");
+        if (translationLayer == LinuxTranslationLayer.Dxvk)
+            SetDefault(env, "DXVK_CONFIG", "dxgi.syncInterval=0; d3d11.maxFrameLatency=1; d3d11.cachedDynamicResources=a");
+    }
+
+    [DllImport("libc", EntryPoint = "sched_setaffinity", SetLastError = true)]
+    static extern int LinuxSchedSetAffinity(int pid, nuint cpusetsize, ref ulong mask);
+
+    static (ulong MainMask, ulong WorkerMask) DetectHostFrameAffinity()
+    {
+        if (!OperatingSystem.IsLinux() ||
+            RuntimeInformation.ProcessArchitecture != Architecture.Arm64 ||
+            !File.Exists("/proc/cpuinfo"))
+            return (0, 0);
+        try
+        {
+            string cpuInfo = File.ReadAllText("/proc/cpuinfo");
+            return DetectFrameAffinityMasks(cpuInfo, id =>
+            {
+                string p = $"/sys/devices/system/cpu/cpu{id}/cpufreq/cpuinfo_max_freq";
+                return File.Exists(p) && long.TryParse(File.ReadAllText(p).Trim(), NumberStyles.None,
+                    CultureInfo.InvariantCulture, out long khz) ? khz : null;
+            });
+        }
+        catch { return (0, 0); }
+    }
+
+    internal static bool IsWineGameArgv0(string cmdline, string exeName)
+    {
+        if (string.IsNullOrEmpty(cmdline) || string.IsNullOrEmpty(exeName)) return false;
+        int nul = cmdline.IndexOf('\0');
+        string argv0 = nul >= 0 ? cmdline[..nul] : cmdline;
+        if (!argv0.EndsWith(exeName, StringComparison.OrdinalIgnoreCase)) return false;
+        if (argv0.Length == exeName.Length) return true;
+        char before = argv0[argv0.Length - exeName.Length - 1];
+        return before == '\\' || before == '/';
+    }
+
+    internal static bool ProcessMatchesSession(
+        string cmdline, string environText, string exeName, string sessionEnvKey, string sessionId)
+    {
+        if (string.IsNullOrEmpty(sessionEnvKey) || string.IsNullOrEmpty(sessionId)) return false;
+        if (!IsWineGameArgv0(cmdline, exeName)) return false;
+        if (string.IsNullOrEmpty(environText)) return false;
+        string expected = sessionEnvKey + "=" + sessionId;
+        foreach (string entry in environText.Split('\0'))
+        {
+            if (string.Equals(entry, expected, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    static long ReadLinuxProcStartTime(string procDir)
+    {
+        try
+        {
+            string stat = File.ReadAllText(Path.Join(procDir, "stat"));
+            int close = stat.LastIndexOf(')');
+            if (close < 0 || close + 2 >= stat.Length) return -1;
+            string[] fields = stat[(close + 2)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            // Field 22 in /proc/<pid>/stat is index 19 after ') '.
+            return fields.Length > 19 && long.TryParse(fields[19], NumberStyles.None, CultureInfo.InvariantCulture, out long start)
+                ? start : -1;
+        }
+        catch { return -1; }
+    }
+
+    static int ApplyLinuxGameAffinity(
+        string exeName, string sessionEnvKey, string sessionId,
+        ulong mainMask, ulong workerMask, HashSet<int> pinnedTids)
+    {
+        if (!OperatingSystem.IsLinux() || mainMask == 0 || workerMask == 0 ||
+            string.IsNullOrEmpty(exeName) || string.IsNullOrEmpty(sessionEnvKey) || string.IsNullOrEmpty(sessionId))
+            return 0;
+        int applied = 0;
+        try
+        {
+            foreach (string procDir in Directory.EnumerateDirectories("/proc"))
+            {
+                string pidName = Path.GetFileName(procDir);
+                if (!int.TryParse(pidName, NumberStyles.None, CultureInfo.InvariantCulture, out int pid) || pid <= 1)
+                    continue;
+                // Read process start time BEFORE inspecting cmdline/environ so a PID recycled
+                // between identity verification and affinity pinning is always detected.
+                long startBefore = ReadLinuxProcStartTime(procDir);
+                if (startBefore < 0) continue;
+
+                string cmdline, environText;
+                try
+                {
+                    cmdline = File.ReadAllText(Path.Join(procDir, "cmdline"));
+                    if (!IsWineGameArgv0(cmdline, exeName)) continue;
+                    environText = File.ReadAllText(Path.Join(procDir, "environ"));
+                }
+                catch { continue; }
+                if (!ProcessMatchesSession(cmdline, environText, exeName, sessionEnvKey, sessionId))
+                    continue;
+                if (ReadLinuxProcStartTime(procDir) != startBefore)
+                    continue;
+
+                string taskDir = Path.Join(procDir, "task");
+                if (!Directory.Exists(taskDir)) continue;
+                foreach (string tidDir in Directory.EnumerateDirectories(taskDir))
+                {
+                    if (!int.TryParse(Path.GetFileName(tidDir), NumberStyles.None, CultureInfo.InvariantCulture, out int tid))
+                        continue;
+                    if (pinnedTids.Contains(tid)) continue;
+                    if (ReadLinuxProcStartTime(procDir) != startBefore || !Directory.Exists(tidDir))
+                        break;
+                    ulong mask = tid == pid ? mainMask : workerMask;
+                    if (LinuxSchedSetAffinity(tid, (nuint)sizeof(ulong), ref mask) == 0)
+                    {
+                        pinnedTids.Add(tid);
+                        ++applied;
+                    }
+                }
+                break;
+            }
+        }
+        catch { }
+        return applied;
+    }
+
     internal static ProcessStartInfo ProtonStart(Options o, string exe, string appId, string compat,
         string directory, Dictionary<string, string> session) =>
         ProtonStart(o, exe, appId, compat, directory, session, hostArchitecture: null, environment: null);
@@ -56,6 +291,9 @@ internal static partial class Program
             env["DISPLAY"] = ":1";
         foreach (var key in env.Keys.Where(k => k.StartsWith("UGEVR_", StringComparison.OrdinalIgnoreCase)).ToArray())
             env.Remove(key);
+        string? ambientArm64FexTso = hostArch == Architecture.Arm64 &&
+            env.TryGetValue("STEAM_FEX_TSOENABLED", out var rawTso) && !string.IsNullOrWhiteSpace(rawTso)
+            ? rawTso.Trim() : null;
         env.Remove("WINEPREFIX");
         env.Remove("DOORSTOP_DISABLE");
         env.Remove("PROTON_USE_WINED3D");
@@ -85,15 +323,26 @@ internal static partial class Program
             env["PROTON_ENABLE_NVAPI"] = "1";
         if (launch.Vkd3dConfig is { } vkd3dConfig)
             env["VKD3D_CONFIG"] = vkd3dConfig;
+        bool? effectiveFexTso = launch.FexTsoEnabled;
         if (launch.FexTsoEnabled is { } fexTso)
             env["STEAM_FEX_TSOENABLED"] = fexTso ? "1" : "0";
+        else if (ambientArm64FexTso != null)
+        {
+            env["STEAM_FEX_TSOENABLED"] = ambientArm64FexTso;
+            if (!string.Equals(ambientArm64FexTso, "0", StringComparison.Ordinal) &&
+                !string.Equals(ambientArm64FexTso, "false", StringComparison.OrdinalIgnoreCase))
+                effectiveFexTso = true;
+        }
 
+        // UGEVR_FRAME_STANDALONE enables controller heartbeat reporting on all Linux Proton launches;
+        // ARM64 Steam Frame-specific rendering defaults are gated separately on UGEVR_LINUX_HOST_ARCH=arm64.
         env["UGEVR_FRAME_STANDALONE"] = "1";
         env["UGEVR_FRAME_RUNTIME"] = selected;
         env["UGEVR_LINUX_HOST_ARCH"] = LinuxProton.ArchitectureName(hostArch);
         env["UGEVR_LINUX_GRAPHICS_API"] = LinuxProton.GraphicsApiName(launch.GraphicsApi);
         env["UGEVR_LINUX_TRANSLATION_LAYER"] = LinuxProton.TranslationLayerName(launch.TranslationLayer);
         env["UGEVR_SESSION_DIRECTORY"] = WinePath(directory);
+        ApplyFrameRuntimeTuning(env, hostArch, launch.TranslationLayer, effectiveFexTso);
         if (selected == "openxr")
         {
             string loader = Path.GetFullPath(launch.OpenXrLoader!);
@@ -180,13 +429,30 @@ internal static partial class Program
     internal static async Task<int> MonitorFrame(ProcessStartInfo start, string directory, Dictionary<string, string> session)
     {
         string runtime = session.GetValueOrDefault("requested_runtime") == "openxr" ? "OpenXR" : "OpenVR";
+        string sessionEnvKey = runtime == "OpenXR" ? "UGEVR_FRAME_OPENXR_ID" : "UGEVR_SESSION_ID";
+        string sessionRunId = session.GetValueOrDefault("run_id", "");
         string path = Path.Join(directory, "injector-status.yaml");
+        string? exeName = start.ArgumentList.Count >= 5 ? Path.GetFileName(start.ArgumentList[4]) : null;
+        var (mainMask, workerMask) = DetectHostFrameAffinity();
+        var pinnedTids = new HashSet<int>();
+        bool affinityReported = false;
+        int affinityTicks = 0;
+
         using var process = Process.Start(start) ?? throw new IOException("The Steam runtime did not start.");
         var exit = process.WaitForExitAsync();
         bool rendered = false, failed = false;
         while (true)
         {
             bool done = exit.IsCompleted;
+            if (!done && mainMask != 0 && workerMask != 0 && exeName != null && (affinityTicks++ % 8 == 0))
+            {
+                int newlyPinned = ApplyLinuxGameAffinity(exeName, sessionEnvKey, sessionRunId, mainMask, workerMask, pinnedTids);
+                if (newlyPinned > 0 && !affinityReported)
+                {
+                    affinityReported = true;
+                    Console.WriteLine($"Frame ARM64 affinity active: main=0x{mainMask:x} workers=0x{workerMask:x} ({pinnedTids.Count} threads).");
+                }
+            }
             if (!failed && File.Exists(path))
             {
                 try

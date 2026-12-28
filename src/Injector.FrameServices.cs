@@ -5,12 +5,18 @@ using UnityEngine;
 public partial class Injector
 {
     StereoSubmission submission;
+    partial void InitializeFrameStereoRoutes();
+    partial void DisposeFrameStereoRoutes();
 
     // Standalone owners need the coordinator at construction. OpenVR attaches
     // it once the compositor is ready and reacquires it on component resume.
     void StartFrameServices(Action startInput)
     {
-        if (!openXRRequested) InitializeSrpCoordinator();
+        if (!openXRRequested)
+        {
+            InitializeFrameStereoRoutes();
+            InitializeSrpCoordinator();
+        }
         InitializePerformancePresets();
         startInput();
         if (resolved.Route.Name != SessionRoute.V5) StartD3D11Vrs();
@@ -34,7 +40,7 @@ public partial class Injector
         var pipeline = srpCamera == null ? RenderPipelineKind.BuiltIn : srpCamera.Pipeline;
         bool requested = Config.Bind("Rendering", "HiddenAreaMesh", true,
             "Pre-fill depth in lens-hidden regions when the runtime supplies an occlusion mesh. Restart required.").Value;
-        resolved.Record(SessionFeature.HiddenArea, requested, true, null);
+        resolved.BindHiddenArea(requested);
         return new HiddenAreaMeshPass(openXRRequested, requested,
             message => Logger.LogInfo(message), pipeline);
     }
@@ -67,6 +73,7 @@ public partial class Injector
     void RetireFrameServices()
     {
         submission = default(StereoSubmission);
+        if (!openXRRequested) DisposeFrameStereoRoutes();
         try { DisposePerformancePresets(); }
         finally
         {

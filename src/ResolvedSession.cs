@@ -9,7 +9,34 @@ namespace Ugevr
     {
         internal readonly SrpCoordinatorConfig Srp;
         internal readonly string MetricsPath, LocalAppData;
-        internal readonly bool QuickSettings;
+        internal readonly bool QuickSettings, FrameStandalone, FrameArm64;
+        readonly string frameRuntime, frameOpenXrId;
+        internal FrameSettings Frame { get; private set; }
+
+        internal readonly struct FrameSettings
+        {
+            internal readonly bool Hud, SinglePass, SharedCull;
+            internal readonly int Interval;
+            internal readonly HdrpVrPerformanceMode Mode;
+            internal readonly float LodBias;
+
+            internal FrameSettings(bool hud, int interval, bool singlePass, bool sharedCull, HdrpVrPerformanceMode mode, float lodBias)
+            {
+                Hud = hud;
+                Interval = HdrpStereoCapability.ClampHudInterval(interval);
+                SinglePass = singlePass;
+                SharedCull = sharedCull;
+                Mode = mode;
+                LodBias = lodBias > 0 && !float.IsInfinity(lodBias) ? Math.Max(0.2f, Math.Min(2f, lodBias)) : 0;
+            }
+        }
+
+        internal void BindFrame(FrameSettings settings)
+        {
+            Frame = settings;
+            Record(SessionFeature.FrameHud, settings.Hud, true, null);
+        }
+
         readonly string warpOverride, portalMode, portalLock, portalWidth, portalHeight, portalDistance;
         internal readonly FoveatedRenderingPreset Preset;
         internal readonly bool EyeTracked, ExtendedPasses, Adaptive;
@@ -21,6 +48,14 @@ namespace Ugevr
                 RuntimeSettings.Read("UGEVR_SESSION_DIRECTORY", read), read)
         {
             Srp = srp;
+            FrameStandalone = RuntimeSettings.OptIn("UGEVR_FRAME_STANDALONE", read);
+            if (FrameStandalone)
+            {
+                frameRuntime = RuntimeSettings.Read("UGEVR_FRAME_RUNTIME", read) ?? "openvr";
+                if (frameRuntime == "openxr") frameOpenXrId = RuntimeSettings.Read("UGEVR_FRAME_OPENXR_ID", read);
+            }
+            FrameArm64 = route.Name == SessionRoute.OpenVr && FrameStandalone &&
+                string.Equals(RuntimeSettings.Read("UGEVR_LINUX_HOST_ARCH", read), "arm64", StringComparison.OrdinalIgnoreCase);
             MetricsPath = RuntimeSettings.Read(FrameTimeTracker.MetricsPathEnvironmentKey, read);
             LocalAppData = RuntimeSettings.Read("LOCALAPPDATA", read);
             QuickSettings = RuntimeSettings.OptIn(GamePreset.QuickSettingsEnvironmentKey, read);
@@ -82,12 +117,12 @@ namespace Ugevr
 
         internal string FrameReportingId()
         {
-            if (!RuntimeSettings.OptIn("UGEVR_FRAME_STANDALONE", read)) return null;
-            string requested = RuntimeSettings.Read("UGEVR_FRAME_RUNTIME", read) ?? "openvr";
+            if (!FrameStandalone) return null;
+            string requested = frameRuntime;
             if (requested == "openvr" && Route.Name == SessionRoute.OpenVr) return null;
             if (requested != "openxr" || Route.Name != SessionRoute.OpenXr)
                 throw new InvalidOperationException("Frame runtime does not match the explicit OpenXR loader selection.");
-            string id = RuntimeSettings.Read("UGEVR_FRAME_OPENXR_ID", read);
+            string id = frameOpenXrId;
             if (String.IsNullOrEmpty(id) || String.IsNullOrEmpty(Directory))
                 throw new InvalidOperationException("Missing Frame OpenXR reporting identity.");
             return id;

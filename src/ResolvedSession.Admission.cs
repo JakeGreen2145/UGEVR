@@ -5,7 +5,7 @@ namespace Ugevr
     internal enum InputAdmission { Off, Enabled, NoBridge, NoActions, GripInUse }
     internal enum SessionFeature { Pacing, Desktop, HiddenArea, Coordinator, Culling, Shadows, SingleContext, Vrs,
         AdaptiveVrs, ExtendedVrs, DepthMotion, SpaceWarp, DynamicResolution, Quality, Portal,
-        Input, Poses, Haptics, Profiles, Comfort, WeaponMount, Height, Pointer, Count }
+        Input, Poses, Haptics, Profiles, Comfort, WeaponMount, Height, Pointer, FrameHud, HdrpProfile, HdrpSinglePass, HdrpMultiPass, Count }
 
     // Admission outcomes, not per-frame telemetry. Cache only stable identifiers
     // for heartbeat publication. No paths or exception text cross this boundary.
@@ -17,6 +17,12 @@ namespace Ugevr
         internal readonly SessionRoute Route;
         internal readonly string LaunchId, Directory;
         string summary;
+        internal bool HiddenArea { get; private set; }
+
+        internal void BindHiddenArea(bool requested)
+        {
+            HiddenArea = Record(SessionFeature.HiddenArea, requested, true, null);
+        }
 
         internal ResolvedSession(SessionRoute route, Action<string> log, string launchId = null, string directory = null, Func<string, string> read = null)
         {

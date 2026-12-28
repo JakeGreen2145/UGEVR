@@ -28,6 +28,7 @@ public partial class Injector
         BindGameCompatibility(compatibility?.Preset);
         BindOpenVrPresentation();
         srpCamera = BindCameraPass();
+        BindFrameRenderingSettings();
         hiddenArea = BindHiddenArea();
         BindEyeOverrides(hasPreset, resolved.Route.DisableEyeHdr);
         BindPortalMode();
@@ -57,6 +58,11 @@ public partial class Injector
         session.EyeTarget=size;
         session.StartupRenderScale=renderScale;
         session.ReadLiveComponents=ReportLiveComponents;
+        if (resolved.Frame.Hud)
+        {
+            frameHud=new FrameHud(this, resolved.Frame.Interval);
+            if(desktopSuppression!=null) desktopSuppression.Override=frameHud;
+        }
         runtimeReady=true;
         // Install input once with the live system. Resume uses the same path.
         StartFrameServices(InitializeNativeInputHost);
@@ -68,7 +74,7 @@ public partial class Injector
     string BindOpenVrSession()
     {
         session.Callbacks=callbacks;
-        if(session.StartupValue("UGEVR_FRAME_STANDALONE")=="1")
+        if (session.Available && resolved.FrameStandalone)
             tracking=new TrackingReacquisition(5,true);
         session.EnableCalibrationReporting();
         cameras=new CameraLifetime(renderActivity);

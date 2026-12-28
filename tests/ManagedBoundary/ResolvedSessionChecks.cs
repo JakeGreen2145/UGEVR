@@ -65,7 +65,21 @@ static class ResolvedSessionChecks
         try { Resolve(vr.Route).FrameReportingId(); }
         catch (InvalidOperationException) { refused = true; }
         assert(refused, "Frame reporting cannot silently cross runtime routes");
+        values["UGEVR_LINUX_HOST_ARCH"] = "ARM64";
+        values["UGEVR_FRAME_RUNTIME"] = "openvr";
+        var steam = Resolve(vr.Route);
+        string reportingId = values["UGEVR_FRAME_OPENXR_ID"];
         values.Clear();
+        assert(steam.FrameArm64 && !Resolve(vr.Route).FrameArm64 && !frame.FrameArm64 &&
+            frame.FrameReportingId() == reportingId && steam.FrameReportingId() == null,
+            "Frame host, runtime and reporting identity survive a restart of frame services");
+        steam.BindHiddenArea(false);
+        steam.BindFrame(new ResolvedSession.FrameSettings(true, 20, true, true, HdrpVrPerformanceMode.Off, .1f));
+        assert(steam.Frame.Interval == 12 && steam.Frame.LodBias == .2f && !steam.HiddenArea &&
+            steam.Summary().Contains("FrameHud=enabled") && steam.Summary().Contains("HiddenArea=off"),
+            "Frame settings share the session occlusion decision and clamp HUD interval and LOD");
+        assert(new ResolvedSession.FrameSettings(false, 0, false, false, HdrpVrPerformanceMode.Off, float.NaN).LodBias == 0,
+            "Invalid HDRP LOD overrides use profile defaults");
 
         var logs = new List<string>();
         var decisions = new ResolvedSession(route, logs.Add);
