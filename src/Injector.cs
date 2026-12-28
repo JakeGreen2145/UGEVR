@@ -295,9 +295,9 @@ public partial class Injector : BaseUnityPlugin
             Config.Bind("Rendering", "SrpNeutralizePostFx", true,
                 "Neutralize VR-breaking full-screen post-FX while EnableSrpCoordinator is active.").Value,
             Config.Bind("Rendering", "SrpSharedStereoCulling", false,
-                "Opt-in widened-frustum shared stereo culling while EnableSrpCoordinator is active.").Value,
+                "Requires a cull bridge. UGEVR_SRP_STEREO_REUSE=1 requests both reuse paths with the coordinator enabled.").Value,
             Config.Bind("Rendering", "SrpStereoShadowReuse", false,
-                "Opt-in stereo shadow-pass reuse while EnableSrpCoordinator is active.").Value);
+                "Requires a shadow handoff and generation-only suppressor.").Value);
         if (srpConfig.Enabled)
         {
             srpCoordinator = SrpCoordinatorRuntimeHost.CreateForUnity(
@@ -307,6 +307,8 @@ public partial class Injector : BaseUnityPlugin
             Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
                 " sharedCulling=" + srpConfig.SharedStereoCulling +
                 " shadowReuse=" + srpConfig.StereoShadowReuse +
+                " cullBridgeReady=" + srpCoordinator.CullBridgeReady +
+                " shadowBridgeReady=" + srpCoordinator.ShadowBridgeReady +
                 " lockDynamicRes=" + srpConfig.EnableDynamicResolutionGuard +
                 " overlayStereo=" + srpConfig.EnableOverlayStackStereo);
         }
@@ -890,8 +892,10 @@ public partial class Injector : BaseUnityPlugin
             if(!String.IsNullOrEmpty(bodySelector)) eyeBodyFilter=new EyeBodyFilter(bodySelector);
             float shadowMeters=Config.Bind("Rendering","EyeShadowDistanceMeters",0f,
                 "Experimental shadow range cap in meters (1 to 10000). Zero preserves game settings. Affects nested cameras during each scene eye render.").Value;
-            if(game!=null) shadowMeters=0;
-            if(shadowMeters!=0) eyeShadows=new EyeShadowDistance(shadowMeters);
+            float rightShadowMeters=Config.Bind("Rendering","BuiltInRightEyeShadowDistanceMeters",0f,
+                "Experimental Built-in right-eye shadow cap (1 to 10000 meters, 0 off). May cause stereo mismatch. Includes nested cameras.").Value;
+            if(game!=null) shadowMeters=rightShadowMeters=0;
+            if(shadowMeters!=0 || rightShadowMeters!=0) eyeShadows=new EyeShadowDistance(shadowMeters,rightShadowMeters);
             eyeNearClipLimitMeters=Config.Bind("Rendering","EyeNearClipLimitMeters",0f,"Optional upper limit for the eye near clip in meters. Zero keeps the game's plane. Smaller distances can reduce depth precision.").Value;
             eyeNearClipLimitMeters=EyeClipLimit.Select(session.Available,game!=null,eyeNearClipLimitMeters,
                 out session.EyeNearClipLimitMeters);
@@ -2042,17 +2046,20 @@ public partial class Injector : BaseUnityPlugin
             if(guardedFailure!=null)guardedFailure.Bind(restore.CachedLocalRestoration,overlays);
             if(openVrVrsPolicyWiring!=null) openVrVrsPolicyWiring.BeginStereoFrameWork();
             optics=new StereoOptics(system);
+            for(int side=0;side<2;++side)
+                actualEyes[side]=TrackingMath.ComposeEye(anchor,head,optics[side].EyeToHead,origin,unitsPerMeter,retainGameTilt);
             var pairPipeline=highDefinition!=null?highDefinition.Select():universal==null?null:universal.Select();
             var srpPair=default(SrpCoordinatorRuntimeHost.PairLease);
             if(srpCoordinator!=null && srpCoordinator.Active)
             {
-                var leftEyePose=TrackingMath.ComposeEye(anchor,head,optics[0].EyeToHead,origin,unitsPerMeter,retainGameTilt);
-                var rightEyePose=TrackingMath.ComposeEye(anchor,head,optics[1].EyeToHead,origin,unitsPerMeter,retainGameTilt);
+                bool shadowsReady=srpCoordinator.ShadowBridgeReady;
+                bool geometry=shadowsReady || srpCoordinator.CullBridgeReady;
+                float near=geometry?camera.nearClipPlane:0, far=geometry?camera.farClipPlane:0;
                 srpPair=srpCoordinator.BeginPair(
                     Time.frameCount,camera,
-                    leftEyePose,optics[0].Frustum(camera.nearClipPlane,camera.farClipPlane),
-                    rightEyePose,optics[1].Frustum(camera.nearClipPlane,camera.farClipPlane),
-                    QualitySettings.shadowDistance,QualitySettings.shadowCascades,disableOcclusionCulling);
+                    actualEyes[0],geometry?optics[0].Frustum(near,far):default(EyeFrustum),
+                    actualEyes[1],geometry?optics[1].Frustum(near,far):default(EyeFrustum),
+                    shadowsReady?QualitySettings.shadowDistance:0,shadowsReady?QualitySettings.shadowCascades:0,disableOcclusionCulling);
             }
             using(srpPair)
             {
@@ -2080,22 +2087,22 @@ public partial class Injector : BaseUnityPlugin
                 var eye=optics[i];
                 var eyeToHead=eye.EyeToHead;
                 bool canted=Math.Abs(eyeToHead.Rotation.W)<0.99999999;
-                actualEyes[i]=TrackingMath.ComposeEye(anchor,head,eyeToHead,origin,unitsPerMeter,retainGameTilt);
+                var eyeTransform=camera.transform;
                 Vector3 targetPosition=Vector(actualEyes[i].Position);
-                camera.transform.position=targetPosition;
+                eyeTransform.position=targetPosition;
                 var requestedRotation=QuaternionValue(actualEyes[i].Rotation);
-                camera.transform.rotation=requestedRotation;
+                eyeTransform.rotation=requestedRotation;
                 bool atTranslationLimit=false;
                 Vector3? beforeAxis=null,beforeFinish=null;
-                if(refineEyePosition) EyePositionRefinement.Apply(camera.transform,actualEyes[i].Position,
+                if(refineEyePosition) EyePositionRefinement.Apply(eyeTransform,actualEyes[i].Position,
                     (float)unitsPerMeter,out atTranslationLimit,out beforeAxis,out beforeFinish);
                 restore.RecordOwnedEyePose();
                 if(rootEye!=null && i==0 && pairCaptureEnabled)
                 {
-                    string mismatch=rootEye.UnmatchedParent(camera.transform);
+                    string mismatch=rootEye.UnmatchedParent(eyeTransform);
                     if(mismatch!=null) Logger.LogInfo("ROOT_EYE_SKIPPED parent="+CameraDiagnostics.Text(mismatch));
                 }
-                var rootScope=rootEye==null?null:rootEye.Begin(camera.transform,targetPosition,requestedRotation,unitsPerMeter);
+                var rootScope=rootEye==null?null:rootEye.Begin(eyeTransform,targetPosition,requestedRotation,unitsPerMeter);
                 using(rootScope)
                 {
                 if(rootScope!=null) atTranslationLimit=false;
@@ -2112,8 +2119,8 @@ public partial class Injector : BaseUnityPlugin
                 Matrix4x4 stackView=stacked?camera.worldToCameraMatrix:default(Matrix4x4);
                 // Evidence must describe the applied engine transform, including
                 // Unity float precision, rather than only the requested math result.
-                actualEyes[i]=new RigidPose(Position(camera.transform.position),Rotation(camera.transform.rotation));
-                if(hierarchy!=null) hierarchy[i]=CameraDiagnostics.EyeHierarchy(camera.transform,atTranslationLimit,beforeAxis,beforeFinish);
+                actualEyes[i]=new RigidPose(Position(eyeTransform.position),Rotation(eyeTransform.rotation));
+                if(hierarchy!=null) hierarchy[i]=CameraDiagnostics.EyeHierarchy(eyeTransform,atTranslationLimit,beforeAxis,beforeFinish);
                 if (overlays!=null) overlays.ApplyEye(i);
                 bool separateUi=overlays!=null && overlays.UiMask!=0;
                 if(separateUi)
@@ -2165,13 +2172,14 @@ public partial class Injector : BaseUnityPlugin
                 if(eyeView!=null) eyeView.Eye=i;
                 currentContext.MarkRender(camera);
                 if(measurePair) GL.IssuePluginEvent(timingEvent,9+3*i);
-                var shadows=eyeShadows==null?null:eyeShadows.Begin(unitsPerMeter);
+                bool readShadows=srpPair.Active && srpCoordinator.ShadowBridgeReady;
+                var shadows=eyeShadows==null?null:eyeShadows.Begin(unitsPerMeter,i);
                 using(shadows)
                 using(taa==null?default(StereoTaaHistory.Pass):taa.BeginEye(i,beforeRenderProjection[i]))
                 using(eyeHdr==null?default(EyeHdrOverride.Draw):eyeHdr.Begin(camera))
                 using(var script=singleViewScript==null?default(SingleViewScript.Draw):singleViewScript.Begin(camera))
                 using(var srpEye=(srpPair.Active && highDefinition==null)?srpCoordinator.BeginEye(i,camera,Time.frameCount,
-                    QualitySettings.shadowDistance,QualitySettings.shadowCascades,0UL,QualitySettings.shadows!=ShadowQuality.Disable,disableOcclusionCulling):default(SrpCoordinatorRuntimeHost.EyeLease))
+                    readShadows?QualitySettings.shadowDistance:0,readShadows?QualitySettings.shadowCascades:0,0UL,readShadows && QualitySettings.shadows!=ShadowQuality.Disable,disableOcclusionCulling):default(SrpCoordinatorRuntimeHost.EyeLease))
                 {
                     if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i);
                     else if(universal!=null && stacked)

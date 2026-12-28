@@ -255,6 +255,9 @@ namespace Ugevr
         }
 
         public SrpStereoFramePlan BeginStereoFrame(StereoFrameDescriptor frame)
+            => BeginStereoFrame(frame, true);
+
+        internal SrpStereoFramePlan BeginStereoFrame(StereoFrameDescriptor frame, bool hasCullConsumer)
         {
             if (disposed) throw new ObjectDisposedException("SrpStereoPipelineCoordinator");
             if (frameActive || eyeActive)
@@ -264,7 +267,7 @@ namespace Ugevr
             framePipelineChangeSnapshot = chokepoint.PipelineChangeCount;
 
             StereoUnionFrustum union = default(StereoUnionFrustum);
-            if (options.EnableSharedStereoCulling)
+            if (options.EnableSharedStereoCulling && hasCullConsumer)
             {
                 union = StereoUnionFrustumBuilder.Build(
                     frame.LeftPose,

@@ -9,6 +9,7 @@ namespace Ugevr
         public const string EnvEnableCoordinator = "UGEVR_SRP_COORDINATOR";
         public const string EnvNeutralizePostFx = "UGEVR_SRP_NEUTRALIZE_POSTFX";
         public const string EnvPostFxAlias = "UGEVR_SRP_POSTFX";
+        public const string EnvStereoReuse = "UGEVR_SRP_STEREO_REUSE";
         public const string EnvSharedStereoCulling = "UGEVR_SRP_SHARED_CULLING";
         public const string EnvCullReuseAlias = "UGEVR_SRP_CULL_REUSE";
         public const string EnvStereoShadowReuse = "UGEVR_SRP_SHADOW_REUSE";
@@ -106,8 +107,9 @@ namespace Ugevr
             string cullRaw = env(EnvSharedStereoCulling);
             if (string.IsNullOrEmpty(cullRaw))
                 cullRaw = env(EnvCullReuseAlias);
-            bool sharedCull = ParseEnvOverride(cullRaw, configSharedCulling);
-            bool shadowReuse = ParseEnvOverride(env(EnvStereoShadowReuse), configShadowReuse);
+            bool reuse = ParseEnvOverride(env(EnvStereoReuse), false);
+            bool sharedCull = ParseEnvOverride(cullRaw, reuse || configSharedCulling);
+            bool shadowReuse = ParseEnvOverride(env(EnvStereoShadowReuse), reuse || configShadowReuse);
             bool lockDynamicRes = ParseEnvOverride(env(EnvLockDynamicRes), configLockDynamicRes);
             bool overlayStereo = ParseEnvOverride(env(EnvEnableOverlayStereo), configEnableOverlayStackStereo);
             bool msaaGuard = ParseEnvOverride(env(EnvEnableMsaaGuard), configEnableMsaaAndHdrGuard);
@@ -540,6 +542,10 @@ namespace Ugevr
         public SrpFoveationAggressiveness LastFoveationAggressiveness =>
             foveationPolicyAdapter != null && Active ? foveationPolicyAdapter.Aggressiveness : SrpFoveationAggressiveness.Off;
         public SrpLightFingerprintProvider LightFingerprintProvider => lightFingerprintProvider;
+        // Injector supplies no per-call consumers. Only prepare inputs for installed bridges.
+        public bool CullBridgeReady => hostRightEyeCullConsumer != null && hostRightEyeCullConsumer.IsReady;
+        public bool ShadowBridgeReady => hostShadowMapHandoff != null && hostShadowMapHandoff.IsReady &&
+            hostShadowPassSuppressor != null && hostShadowPassSuppressor.IsReady;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => hostShadowMapHandoff;
         public ISrpShadowPassSuppressor ShadowPassSuppressor => hostShadowPassSuppressor;
         public bool HasActiveShadowHandoff =>
@@ -950,11 +956,11 @@ namespace Ugevr
                     lastCameraClassification = default(SrpCameraClassification);
                 }
                 lastCommittedCullToken = 0UL;
-                var effectiveConsumer = rightEyeCullConsumer ?? hostRightEyeCullConsumer;
+                var effectiveConsumer = rightEyeCullConsumer ?? (CullBridgeReady ? hostRightEyeCullConsumer : null);
                 activeRightEyeCullConsumer = config.SharedStereoCulling ? effectiveConsumer : null;
                 activeUnityCullConsumer = activeRightEyeCullConsumer as UnitySrpRightEyeCullConsumer;
-                bool occlusion = config.SharedStereoCulling && !disableOcclusionCulling && camera.useOcclusionCulling;
-                int cullingMask = config.SharedStereoCulling ? camera.cullingMask : 0;
+                bool occlusion = activeRightEyeCullConsumer != null && !disableOcclusionCulling && camera.useOcclusionCulling;
+                int cullingMask = activeRightEyeCullConsumer != null ? camera.cullingMask : 0;
                 int clampedCascades = cascadeCount < 0 ? 0 :
                     (cascadeCount > StereoShadowCascadePlanner.MaxCascades ? StereoShadowCascadePlanner.MaxCascades : cascadeCount);
                 var frame = new StereoFrameDescriptor(
@@ -967,7 +973,7 @@ namespace Ugevr
                     rightFrustum,
                     shadowDistance,
                     clampedCascades);
-                coordinator.BeginStereoFrame(frame);
+                coordinator.BeginStereoFrame(frame, activeRightEyeCullConsumer != null);
                 if (activeRightEyeCullConsumer == null)
                     coordinator.CullSession.Invalidate();
                 pairActive = true;
@@ -1014,7 +1020,7 @@ namespace Ugevr
                 EnsureEyeLegacyPostProcessScanned(eyeIndex, camera);
                 if (dynamicResolutionGuard != null)
                     dynResScope = dynamicResolutionGuard.BeginScope(camera);
-                bool occlusion = config.SharedStereoCulling && !disableOcclusionCulling && camera.useOcclusionCulling;
+                bool occlusion = activeRightEyeCullConsumer != null && !disableOcclusionCulling && camera.useOcclusionCulling;
                 int clampedCascades = cascadeCount < 0 ? 0 :
                     (cascadeCount > StereoShadowCascadePlanner.MaxCascades ? StereoShadowCascadePlanner.MaxCascades : cascadeCount);
 
@@ -1042,7 +1048,7 @@ namespace Ugevr
                 if (shadowPathWired && directHandoff != null)
                     activeShadowHandoff = directHandoff;
 
-                int cullingMask = (config.SharedStereoCulling || config.StereoShadowReuse) ? camera.cullingMask : 0;
+                int cullingMask = (activeRightEyeCullConsumer != null || shadowPathWired) ? camera.cullingMask : 0;
                 var shadowState = new ShadowStateFingerprint(
                     frameCount,
                     cullingMask,
