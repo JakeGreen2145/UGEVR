@@ -131,6 +131,11 @@ public partial class Injector
                             " camera=" + sceneCamera.name);
                     }
                 }
+                catch
+                {
+                    Hide();
+                    throw;
+                }
                 finally
                 {
                     if (hudCamera != null) hudCamera.targetTexture = null;
@@ -139,6 +144,13 @@ public partial class Injector
                         overlays.Dispose();
                         overlays.RebuildRestoredGeometry();
                     }
+                }
+                if (overlays != null && overlays.RestorationConflicts > 0)
+                {
+                    Hide();
+                    owner.Logger.LogError("UI_RESTORATION_CONFLICT " + overlays.RestorationError);
+                    if (owner.session != null) owner.session.LastError = "UI restoration conflict: " + overlays.RestorationError;
+                    throw new InvalidOperationException("UI state could not be fully restored: " + overlays.RestorationError);
                 }
             }
             PresentIfReady(currentFrame);
@@ -218,7 +230,9 @@ public partial class Injector
             SetHudOverlayTexture(0, IntPtr.Zero);
             if (visible && handle != 0) overlay.HideOverlay(handle);
             visible = false;
+            drawn = -1;
             presented = -1;
+            lastCheckedFrame = -1;
         }
 
         void DropTexture()

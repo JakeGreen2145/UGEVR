@@ -2,7 +2,6 @@ using System.Buffers;
 using System.Globalization;
 using System.IO.Enumeration;
 using System.Text;
-using UGEVR.Controller;
 
 namespace UGEVR.Frontend;
 
@@ -17,12 +16,13 @@ internal static class SteamGameDiscovery
     const int MaxDirectoriesPerGame = 64, MaxEntriesPerDirectory = 512;
     static readonly UTF8Encoding StrictUtf8 = new(false, true);
     static readonly EnumerationOptions AllEntries = new() { AttributesToSkip = FileAttributes.None, IgnoreInaccessible = false };
+    static readonly char[] Separators = ['/', '\\'];
     static readonly SearchValues<char> InvalidDirNameChars = SearchValues.Create(
         Path.GetInvalidFileNameChars().Concat(['/', '\\', ':']).Distinct().ToArray());
 
-    internal static SteamUnityGame[] Discover(string? steamRoot)
+    internal static SteamUnityGame[] Discover(string? steamRoot, Func<string, string>? mapLibrary = null)
     {
-        if (string.IsNullOrWhiteSpace(steamRoot) || !IsLocalAbsolute(steamRoot)) return [];
+        if (steamRoot == null || !IsDiscoveryPath(steamRoot)) return [];
         var games = new List<SteamUnityGame>();
         var ids = new HashSet<uint>();
         var executables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -30,7 +30,6 @@ internal static class SteamGameDiscovery
         try
         {
             var root = Path.GetFullPath(steamRoot);
-            ProfileStore.CheckPath(root);
             if (!Directory.Exists(root)) return [];
             libraries.Add(root);
             try
@@ -42,7 +41,9 @@ internal static class SteamGameDiscovery
                         if (libraries.Count >= MaxLibraries) break;
                         if (!uint.TryParse(entry.Key, NumberStyles.None, CultureInfo.InvariantCulture, out _)) continue;
                         var path = entry.Value is Dictionary<string, object> folder ? Get(folder, "path") : entry.Value as string;
-                        if (path != null && IsLocalAbsolute(path)) libraries.Add(Path.GetFullPath(path));
+                        if (path == null || !IsDiscoveryPath(path)) continue;
+                        var library = mapLibrary?.Invoke(path) ?? path;
+                        if (IsDiscoveryPath(library)) libraries.Add(Path.GetFullPath(library));
                     }
             }
             catch (Exception error) when (Unavailable(error)) { }
@@ -51,7 +52,6 @@ internal static class SteamGameDiscovery
                 try
                 {
                     var apps = Path.Combine(library, "steamapps");
-                    ProfileStore.CheckPath(apps);
                     foreach (var manifest in Directory.EnumerateFiles(apps, "appmanifest_*.acf").Take(MaxManifests))
                     {
                         if (games.Count == MaxGames) return games.ToArray();
@@ -100,14 +100,14 @@ internal static class SteamGameDiscovery
 
     internal static string? FindPlayer(string install, string? preferred = null)
     {
-        ProfileStore.CheckPath(install);
-        if (!Directory.Exists(install)) return null;
+        if (!IsDiscoveryPath(install) || !Directory.Exists(install)) return null;
         var pending = new Queue<(string Path, int Depth)>();
         pending.Enqueue((install, 0));
         int total = 0;
         string? found = null;
         bool ambiguous = false;
-        if (preferred != null) preferred = Path.GetFullPath(Path.Combine(install, preferred));
+        preferred = preferred != null && IsRelativeDiscoveryPath(preferred)
+            ? Path.GetFullPath(Path.Combine(install, preferred)) : null;
         while (pending.TryDequeue(out var current))
         {
             if (++total > MaxDirectoriesPerGame) return null;
@@ -124,7 +124,6 @@ internal static class SteamGameDiscovery
             foreach (var (name, fullPath, flags) in entries)
             {
                 if (++count > MaxEntriesPerDirectory) return null;
-                if ((flags & FileAttributes.ReparsePoint) != 0) continue;
                 if ((flags & FileAttributes.Directory) != 0)
                 {
                     if (name.EndsWith("_Data", StringComparison.OrdinalIgnoreCase))
@@ -132,7 +131,8 @@ internal static class SteamGameDiscovery
                         dataDirs ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         dataDirs.Add(name);
                     }
-                    else if (current.Depth < 2)
+                    else if (current.Depth < 2 &&
+                        ((flags & FileAttributes.ReparsePoint) == 0 || Directory.Exists(fullPath)))
                     {
                         pending.Enqueue((fullPath, current.Depth + 1));
                     }
@@ -148,7 +148,7 @@ internal static class SteamGameDiscovery
                 }
             }
             if (hasUnityPlayer && exes != null && dataDirs != null &&
-                OrdinaryFile(Path.Combine(current.Path, "UnityPlayer.dll")))
+                File.Exists(Path.Combine(current.Path, "UnityPlayer.dll")))
             {
                 foreach (var (name, fullPath) in exes)
                 {
@@ -156,7 +156,7 @@ internal static class SteamGameDiscovery
                     if (!dataDirs.Contains(dataName)) continue;
                     // Confirm exact filesystem resolution (including per-directory case sensitivity).
                     var dataPath = Path.Combine(current.Path, dataName);
-                    if (!Directory.Exists(dataPath) || (File.GetAttributes(dataPath) & FileAttributes.ReparsePoint) != 0)
+                    if (!Directory.Exists(dataPath) || !File.Exists(fullPath))
                         continue;
                     if (preferred != null && string.Equals(preferred, fullPath, StringComparison.OrdinalIgnoreCase))
                         return fullPath;
@@ -172,10 +172,22 @@ internal static class SteamGameDiscovery
         return ambiguous ? null : found;
     }
 
-    static bool OrdinaryFile(string path) =>
-        File.Exists(path) && (File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) == 0;
+    internal static bool IsDiscoveryPath(string path)
+    {
+        if (!Path.IsPathFullyQualified(path)) return false;
+        var parts = path.Split(Separators);
+        // UNC roots require both a server and a share. The segment checks also exclude device prefixes.
+        int first = parts.Length >= 2 && parts[0].Length == 0 && parts[1].Length == 0 ? 2 : 1;
+        if (first == 2 && (parts.Length < 4 || !IsPathSegment(parts[2]) || !IsPathSegment(parts[3])))
+            return false;
+        return parts.Skip(first).All(segment => segment.Length == 0 || IsPathSegment(segment));
+    }
 
-    internal static bool IsLocalAbsolute(string path) => Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\", StringComparison.Ordinal);
+    internal static bool IsRelativeDiscoveryPath(string path) => path.Split(Separators).All(IsPathSegment);
+
+    static bool IsPathSegment(string segment) => segment.Length > 0 &&
+        segment[^1] is not ('.' or ' ') && segment.AsSpan().IndexOfAny(InvalidDirNameChars) < 0 &&
+        !segment.Any(char.IsControl);
 
     static bool IsDirectoryName(string value)
     {
@@ -195,7 +207,6 @@ internal static class SteamGameDiscovery
 
     static Dictionary<string, object> ReadFields(string path, int limit)
     {
-        ProfileStore.CheckPath(path);
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         long length = file.Length;
         if (length > limit) throw new FormatException("Steam metadata exceeds its limit.");

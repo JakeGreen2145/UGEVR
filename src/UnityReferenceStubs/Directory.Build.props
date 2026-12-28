@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net35</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyVersion>0.0.0.0</AssemblyVersion>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <ProduceOnlyReferenceAssembly>true</ProduceOnlyReferenceAssembly>
+  </PropertyGroup>
+</Project>

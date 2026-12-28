@@ -449,6 +449,7 @@ namespace Ugevr
             activeSelectionToken = token;
             prediction = p;
             try { return RenderPair(source, pair, origin, scale, retainTilt, left, right, false); }
+            catch (ScreenUiChangedException) { return false; }
             finally { RestoreHud(); }
         }
 

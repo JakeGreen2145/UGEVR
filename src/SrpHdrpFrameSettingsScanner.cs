@@ -30,7 +30,7 @@ namespace Ugevr
     // FrameSettings bitmasks (MotionBlur, Vignette, ChromaticAberration, DepthOfField,
     // LensDistortion, FilmGrain, ScreenSpaceReflection/SSR, AmbientOcclusion/SSAO, Bloom).
     // Uses DynamicMethod ldflda in-place struct calls for 0 B hot-path reads/writes.
-    public sealed class SrpHdrpFrameSettingsScanner
+    public sealed partial class SrpHdrpFrameSettingsScanner
     {
         const string HdrpCameraDataTypeName =
             "UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData, Unity.RenderPipelines.HighDefinition.Runtime";
@@ -53,12 +53,14 @@ namespace Ugevr
         sealed class FieldBinding
         {
             public readonly string FieldName;
+            public readonly int Index;
             public readonly Func<object, bool> GetEnabled;
             public readonly Action<object, bool> SetEnabled;
 
-            public FieldBinding(string fieldName, Func<object, bool> getEnabled, Action<object, bool> setEnabled)
+            public FieldBinding(string fieldName, int index, Func<object, bool> getEnabled, Action<object, bool> setEnabled)
             {
                 FieldName = fieldName;
+                Index = index;
                 GetEnabled = getEnabled;
                 SetEnabled = setEnabled;
             }
@@ -85,6 +87,7 @@ namespace Ugevr
         readonly SrpCameraComponentCache cache;
         readonly Func<object, bool> getCustomRenderingSettings;
         readonly FieldBinding[] fieldBindings;
+        readonly FieldBinding motionBlur;
 
         public bool IsBindingValid => cache != null && getCustomRenderingSettings != null && fieldBindings.Length > 0;
         public int BoundHazardFieldCount => fieldBindings.Length;
@@ -121,9 +124,9 @@ namespace Ugevr
             getCustomRenderingSettings = SrpReflection.BindMemberGetter<bool>(hdCameraDataType, "customRenderingSettings");
             if (getCustomRenderingSettings == null) return;
 
-            var frameSettingsField = hdCameraDataType.GetField(
-                "renderingPathCustomFrameSettings",
-                BindingFlags.Instance | BindingFlags.Public);
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var frameSettingsField = hdCameraDataType.GetField("m_RenderingPathCustomFrameSettings", instance)
+                ?? hdCameraDataType.GetField("renderingPathCustomFrameSettings", instance);
             if (frameSettingsField == null) return;
 
             var frameSettingsType = frameSettingsField.FieldType;
@@ -131,7 +134,7 @@ namespace Ugevr
             MethodInfo setEnabledMethod = null;
             Type fieldEnumType = null;
 
-            var methods = frameSettingsType.GetMethods(BindingFlags.Instance | BindingFlags.Public);
+            var methods = frameSettingsType.GetMethods(instance);
             for (int i = 0; i < methods.Length; ++i)
             {
                 var m = methods[i];
@@ -166,8 +169,10 @@ namespace Ugevr
                 int enumInt = Convert.ToInt32(enumValue);
                 var getter = CompileAccess<Func<object, bool>>(frameSettingsField, isEnabledMethod, enumInt, name);
                 var setter = CompileAccess<Action<object, bool>>(frameSettingsField, setEnabledMethod, enumInt, name);
-                if (getter != null && setter != null)
-                    list.Add(new FieldBinding(name, getter, setter));
+                if (getter == null || setter == null) continue;
+                var binding = new FieldBinding(name, enumInt, getter, setter);
+                list.Add(binding);
+                if (name == "MotionBlur") motionBlur = binding;
             }
             fieldBindings = list.ToArray();
         }

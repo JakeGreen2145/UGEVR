@@ -9,12 +9,15 @@ namespace Ugevr
         internal const string Prefix = "UGEVR_MOTION_";
         internal static readonly string[] Keys = {
             "Aim", "AimTarget", "Movement", "MoveSpeed", "Turn", "SnapDegrees",
-            "SmoothDegreesPerSecond", "Haptics", "Roomscale", "BlockingLayers"
+            "SmoothDegreesPerSecond", "Haptics", "Roomscale", "BlockingLayers",
+            "AutoHeldAttachment", "VisibleSurfaceSnapping", "HandBumpInteraction", "HandBumpHaptics", "HandBumpAction"
         };
 
         internal readonly string Aim, AimTarget, Movement, Turn;
         internal readonly float MoveSpeed, SnapDegrees, SmoothDegreesPerSecond;
         internal readonly bool Haptics, Roomscale;
+        internal readonly bool AutoHeldAttachment, VisibleSurfaceSnapping, HandBumpInteraction, HandBumpHaptics;
+        internal readonly string HandBumpAction;
         internal readonly int BlockingLayers;
         internal bool Controls { get { return Aim != "off" || Movement != "off" || Turn != "off" || Haptics; } }
         internal bool Enabled { get { return Controls || Roomscale; } }
@@ -31,6 +34,11 @@ namespace Ugevr
             SnapDegrees = Number("SnapDegrees", read("SnapDegrees", "30"));
             SmoothDegreesPerSecond = Number("SmoothDegreesPerSecond", read("SmoothDegreesPerSecond", "120"));
             Haptics = Validate("Haptics", read("Haptics", "false")) == "true";
+            AutoHeldAttachment = Validate("AutoHeldAttachment", read("AutoHeldAttachment", "true")) == "true";
+            VisibleSurfaceSnapping = Validate("VisibleSurfaceSnapping", read("VisibleSurfaceSnapping", "true")) == "true";
+            HandBumpInteraction = Validate("HandBumpInteraction", read("HandBumpInteraction", "true")) == "true";
+            HandBumpHaptics = Validate("HandBumpHaptics", read("HandBumpHaptics", "true")) == "true";
+            HandBumpAction = Validate("HandBumpAction", read("HandBumpAction", "off"));
             Roomscale = Validate("Roomscale", read("Roomscale", "false")) == "true";
             BlockingLayers = int.Parse(Validate("BlockingLayers", read("BlockingLayers", "0")), CultureInfo.InvariantCulture);
         }
@@ -45,6 +53,11 @@ namespace Ugevr
             SnapDegrees = snap;
             SmoothDegreesPerSecond = smooth;
             Haptics = current.Haptics;
+            AutoHeldAttachment = current.AutoHeldAttachment;
+            VisibleSurfaceSnapping = current.VisibleSurfaceSnapping;
+            HandBumpInteraction = current.HandBumpInteraction;
+            HandBumpHaptics = current.HandBumpHaptics;
+            HandBumpAction = current.HandBumpAction;
             Roomscale = current.Roomscale;
             BlockingLayers = current.BlockingLayers;
         }
@@ -77,6 +90,13 @@ namespace Ugevr
                 case "Turn":
                     if (value == "off" || value == "smooth" || value == "snap") return value;
                     break;
+                case "HandBumpAction":
+                    if (value == "off" || value == "trigger" || value == "grip" || value == "bump") return value;
+                    break;
+                case "AutoHeldAttachment":
+                case "VisibleSurfaceSnapping":
+                case "HandBumpInteraction":
+                case "HandBumpHaptics":
                 case "Haptics":
                 case "Roomscale":
                     bool flag;

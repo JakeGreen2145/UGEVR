@@ -1,0 +1,114 @@
+using System.Diagnostics;
+using Ugevr;
+using UGEVR.Controller;
+using Selection = UGEVR.Controller.RuntimeSelection;
+
+static void Require(bool condition, string message)
+{
+    if (!condition) throw new InvalidOperationException(message);
+}
+static void Refuses<T>(Action action) where T : Exception
+{
+    try { action(); }
+    catch (T) { return; }
+    throw new InvalidOperationException($"Expected {typeof(T).Name}");
+}
+
+var temp = Directory.CreateTempSubdirectory("ugevr-selection-");
+var oldManifest = Environment.GetEnvironmentVariable("XR_RUNTIME_JSON");
+try
+{
+    string root = temp.FullName;
+    string Put(string relative, string contents = "")
+    {
+        var file = Path.Combine(root, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, contents);
+        return file;
+    }
+    var manifest = Put("active.json", """{"file_format_version":"1.0.0","runtime":{"library_path":"runtime.dll"}}""");
+    string? Registry(string key, string name)
+    {
+        Require(key == @"HKEY_LOCAL_MACHINE\SOFTWARE\Khronos\OpenXR\1" && name == "ActiveRuntime", "registry query");
+        return manifest;
+    }
+    Require(RuntimeDiscovery.ActiveManifest(null, Registry) == manifest, "HKLM active runtime");
+    Require(RuntimeDiscovery.ActiveManifest(manifest, (_, _) => throw new Exception()) == manifest, "environment precedence");
+    Require(RuntimeDiscovery.ActiveManifest("relative.json", Registry) == null, "invalid override");
+    Require(RuntimeDiscovery.ActiveManifest(null, (_, _) => throw new UnauthorizedAccessException()) == null, "registry access denied");
+    var programs = Path.Combine(root, "programs");
+    foreach (var subpath in new[] { @"Steam\steamapps\common\SteamVR\bin\win64", @"Oculus\Support\oculus-runtime",
+        @"Virtual Desktop Streamer\OpenXR" })
+    {
+        string candidate = Put(Path.Combine(programs, subpath, "openxr_loader.dll"));
+        Require(RuntimeDiscovery.FindLoader(root, "", programs, null) == candidate, "vendor loader " + subpath);
+        File.Delete(candidate);
+    }
+    var system = Path.Combine(root, "system");
+    var external = Put(Path.Combine(system, "openxr_loader.dll"));
+    Require(RuntimeDiscovery.FindLoader(root, system, "", null) == external, "system loader");
+    var loader = Put("openxr_loader.dll");
+    Require(RuntimeDiscovery.FindLoader(root, system, "", null) == loader, "adjacent loader");
+    Environment.SetEnvironmentVariable("XR_RUNTIME_JSON", manifest);
+    Require(Selection.Select(root, "auto", false, null).Runtime == "openvr", "missing host fallback");
+    Refuses<FileNotFoundException>(() => Selection.Select(root, "openxr", false, null));
+    Put(RuntimeDiscovery.Host);
+    Put(RuntimeDiscovery.D3D12);
+    Require(RuntimeDiscovery.Resolve("openxr", root, false, external) == external, "trusted loader override");
+    Refuses<FileNotFoundException>(() => RuntimeDiscovery.Resolve("openxr", root, false, "openxr_loader.dll"));
+
+    Dictionary<string, string> Plan(string? preference, string? profile = null, params string[] extra)
+    {
+        var args = new List<string>();
+        if (preference != null) args.AddRange(["--runtime", preference]);
+        foreach (var arg in extra) args.AddRange(["--game-arg", arg]);
+        var receipt = new Dictionary<string, string> { ["run_id"] = Guid.NewGuid().ToString(), ["executable"] = "Fixture.exe" };
+        var settings = profile == null ? null : new ProfileResolution(
+            ProfileModel.Resolve(("personal", ProfileModel.Parse("[Rendering]\nRuntime = " + profile))), new Dictionary<string,string>(), 0, 1);
+        Selection.Plan(new Options(args.ToArray()), receipt, root, Selection.DefaultInjector, settings);
+        return receipt;
+    }
+    Require(Plan("auto")["requested_runtime"] == "openxr", "auto with manifest, loader and host");
+    Require(Plan(null, "openvr")["native_plugin"] == RuntimeDiscovery.OpenVr, "profile selection");
+    Require(Plan("openvr", "openxr")["requested_runtime"] == "openvr", "CLI precedence");
+    Require(Plan("openxr", "openvr")["native_plugin"] == RuntimeDiscovery.Host, "explicit OpenXR");
+    Require(Plan(null, "openvr", "-ugevrOpenXR", external)["requested_runtime"] == "openxr", "raw loader precedence");
+    Require(Plan(null, "openvr", "-ugevrOpenXR")["requested_runtime"] == "openxr", "bare flag discovery");
+    Refuses<ArgumentException>(() => Plan(null, null, "-ugevrOpenXR", "-ugevrOpenXR"));
+    Refuses<FormatException>(() => Plan("invalid"));
+    Refuses<FormatException>(() => Plan(null, "invalid"));
+    Environment.SetEnvironmentVariable("XR_RUNTIME_JSON", Path.Combine(root, "missing.json"));
+    Require(Plan("auto")["requested_runtime"] == "openvr", "invalid active manifest");
+    var start = new ProcessStartInfo();
+    var xr = Plan(null, "openxr");
+    start.Environment["UGEVR_SESSION_ID"] = "inherited";
+    Selection.Configure(start, xr);
+    Require(!start.Environment.ContainsKey("UGEVR_SESSION_ID") && start.Environment["UGEVR_FRAME_OPENXR_ID"] == xr["run_id"] &&
+        start.Environment["UGEVR_RUNTIME"] == "openxr", "standalone reporting identity");
+    Selection.Configure(start, Plan("openvr"));
+    Require(!start.Environment.ContainsKey("UGEVR_FRAME_OPENXR_ID") && start.Environment.ContainsKey("UGEVR_SESSION_ID"), "OpenVR command ownership");
+
+    foreach (var runtime in new[] { "openxr", "openvr" })
+        Require(Plan(runtime, null, "-force-d3d12")["native_plugin"] == RuntimeDiscovery.D3D12, "D3D12 " + runtime);
+    Refuses<ArgumentException>(() => Plan("auto", null, "-force-d3d12", "-force-d3d11"));
+    Require(Selection.MonoInjector(true, "5.6.7") == Selection.LegacyInjector &&
+        Selection.MonoInjector(true, "2019.4.31") == Selection.DefaultInjector &&
+        Selection.MonoInjector(false, "5.6.7") == null, "Mono injector family");
+    Put(Selection.LegacyPath, "legacy");
+    const string canonical = Selection.PluginDirectory + Selection.DefaultInjector;
+    Put(canonical, "normal");
+    foreach (var injector in new[] { Selection.LegacyInjector, Selection.DefaultInjector })
+    {
+        using var payload = RuntimePayload.Prepare(root, injector, "Fixture.exe")!;
+        Require(File.ReadAllText(Path.Combine(payload.Root, canonical)) == (injector == Selection.LegacyInjector ? "legacy" : "normal") &&
+            !File.Exists(Path.Combine(payload.Root, Selection.LegacyPath)) && File.Exists(Path.Combine(root, Selection.LegacyPath)),
+            "stage one injector without modifying the distribution");
+        Require(File.Exists(Path.Combine(payload.Root, "Fixture_Data/Plugins/x86_64", RuntimeDiscovery.D3D12)), "D3D12 Unity plugin directory");
+    }
+    Console.WriteLine("PASS runtime discovery, loader precedence, CLI/profile, reporting, Unity 5 Mono and D3D12 payloads");
+}
+finally
+{
+    Environment.SetEnvironmentVariable("XR_RUNTIME_JSON", oldManifest);
+    temp.Delete(true);
+}

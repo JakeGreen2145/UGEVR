@@ -286,11 +286,11 @@ internal static partial class Program
                 env[pair.Key] = pair.Value;
         }
         // Gamescope reserves :0 for the Steam client in multi-Xwayland mode,
-        // and non-interactive shells (e.g. SSH) may have DISPLAY unset.
-        bool missingDisplay = !env.TryGetValue("DISPLAY", out var display) || string.IsNullOrWhiteSpace(display);
+        // and non-interactive shells (e.g. SSH) on ARM64 Steam Frame may have DISPLAY unset.
+        env.TryGetValue("DISPLAY", out var display);
         bool multiXwayland = env.TryGetValue("STEAM_MULTIPLE_XWAYLANDS", out var multiple) && multiple == "1";
-        if ((missingDisplay || (multiXwayland && display == ":0")) && File.Exists("/tmp/.X11-unix/X1"))
-            env["DISPLAY"] = ":1";
+        if (ResolveDisplayOverride(hostArch, display, multiXwayland, File.Exists("/tmp/.X11-unix/X1")) is { } resolvedDisplay)
+            env["DISPLAY"] = resolvedDisplay;
         foreach (var key in env.Keys.Where(k => k.StartsWith("UGEVR_", StringComparison.OrdinalIgnoreCase)).ToArray())
             env.Remove(key);
         string? ambientArm64FexTso = hostArch == Architecture.Arm64 &&
@@ -479,5 +479,15 @@ internal static partial class Program
         await exit;
         if (!rendered) Console.Error.WriteLine($"No active {runtime} stereo submission observed. Check {directory}/player.log and SteamVR.");
         return process.ExitCode != 0 ? process.ExitCode : rendered && !failed ? 0 : 3;
+    }
+
+    internal static string? ResolveDisplayOverride(Architecture hostArch, string? display, bool multiXwayland, bool x1SocketExists)
+    {
+        if (!x1SocketExists) return null;
+        if (multiXwayland && string.Equals(display, ":0", StringComparison.Ordinal))
+            return ":1";
+        if (hostArch == Architecture.Arm64 && string.IsNullOrWhiteSpace(display))
+            return ":1";
+        return null;
     }
 }

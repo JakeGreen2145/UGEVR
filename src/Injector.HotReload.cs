@@ -18,7 +18,7 @@ public partial class Injector
     {
         if (pending.RenderScale == null && pending.Components == null) return false;
         // Finish a queued pose and its stereo submission before changing native frame state.
-        if (draining || (pending.RenderScale!=null && phase!=0)) return true;
+        if (draining || (pending.RenderScale!=null && !schedule.Idle)) return true;
         try
         {
             if (!active || quitting || !callbacks.Running || tracking.Paused)
@@ -33,9 +33,7 @@ public partial class Injector
                 if (targets.Request(next,TargetsIntact(targets.Current,targets.Size),generation+1,true))
                 {
                     resizing=pending;
-                    renderActivity.Interrupt();
-                    if (runtimePacing!=null) runtimePacing.Suspend();
-                    BeginDrain();
+                    DrainForResize();
                     Publish(true);
                     return true;
                 }
@@ -66,11 +64,7 @@ public partial class Injector
         if (resizing==null) return false;
         var command=resizing;
         resizing=null;
-        ++generation;
-        frameId=0;
-        skippedSkewedPairs=0;
-        mirrorQueued=handoffQueued=claimHandoff=false;
-        waited = default;
+        RestartGeneration();
         // Even an allocation failure resumes the old eyes in a fresh render generation.
         if (active && !quitting) NotifyEyeResize(acknowledged-1);
         if (pending!=command || !active || quitting)

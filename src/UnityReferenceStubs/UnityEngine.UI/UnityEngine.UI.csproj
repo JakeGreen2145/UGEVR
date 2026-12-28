@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../UnityEngine.CoreModule/UnityEngine.CoreModule.csproj" Private="false" />
+    <ProjectReference Include="../UnityEngine.UIModule/UnityEngine.UIModule.csproj" Private="false" />
+  </ItemGroup>
+</Project>

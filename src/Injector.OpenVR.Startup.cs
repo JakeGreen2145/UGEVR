@@ -17,7 +17,7 @@ public partial class Injector
             " graphics=" + SystemInfo.graphicsDeviceType);
         int processId;
         using (var process = Process.GetCurrentProcess()) processId = process.Id;
-        session = new InjectorSession(launchId, launchDirectory, processId);
+        session = resolved.CreateReporter(processId);
         BindMotionSettings();
         string launchScale = BindOpenVrSession();
         BindCaptureSettings();
@@ -26,25 +26,17 @@ public partial class Injector
         InitializeCaptureServices(processId, compatibility);
         BindKeyboard();
         BindGameCompatibility(compatibility?.Preset);
-        BindOpenVrPresentation(launch.RequestPacing);
+        BindOpenVrPresentation();
         srpCamera = BindCameraPass();
         BindFrameRenderingSettings();
-        hiddenArea = BindHiddenArea(false);
-        BindEyeOverrides(hasPreset, launch.DisableEyeHdr);
+        hiddenArea = BindHiddenArea();
+        BindEyeOverrides(hasPreset, resolved.Route.DisableEyeHdr);
         BindPortalMode();
         Publish(true);
         if (!callbacks.Running) return;
         InitializeOpenVr();
         if (!isActiveAndEnabled) OnDisable();
         else if (callbacks.Running && runtimeReady) StartCoroutine(EndFrames(callbacks.Epoch));
-    }
-
-    void StartOpenVrServices()
-    {
-        InitializeFrameStereoRoutes();
-        InitializeSrpCoordinator();
-        InitializeNativeInputHost();
-        StartD3D11Vrs();
     }
 
     void InitializeOpenVr()
@@ -66,22 +58,22 @@ public partial class Injector
         session.EyeTarget=size;
         session.StartupRenderScale=renderScale;
         session.ReadLiveComponents=ReportLiveComponents;
-        if(IsFrameStandaloneSession() &&
-            Config.Bind("UI","FrameCompositorHud",FrameHud.IsSupported(),"Unity 2022.3+ / Unity 6 HDRP on Steam Frame. Draw the screen UI once at desktop resolution in a head-relative OpenVR overlay. Restart required.").Value)
+        if (resolved.Frame.Hud)
         {
-            frameHud=new FrameHud(this, frameHudInterval);
+            frameHud=new FrameHud(this, resolved.Frame.Interval);
             if(desktopSuppression!=null) desktopSuppression.Override=frameHud;
         }
-        if(frameHud==null && IsFrameStandaloneSession() && ViewmodelPass.BuiltIn &&
+        if(frameHud==null && resolved.FrameArm64 && session.Available && ViewmodelPass.BuiltIn &&
             overlaySettings.CaptureOverlayCanvases && !overlaySettings.CaptureScreenCameraCanvases &&
+            overlaySettings.PanelClipping == UiPanelClipping.None &&
             !captureNativeUiState && !overlaySettings.CaptureBeforeUi && !overlaySettings.CaptureUncroppedUi &&
             Config.Bind("UI","BuiltInFrameCompositorHud",true,"Built-in RP on Steam Frame. Render ScreenSpaceOverlay UI once every N frames into a head-relative OpenVR compositor overlay to eliminate per-eye HUD cost and sharpen text. Restart required.").Value)
         {
-            builtInFrameHud=new BuiltInFrameHud(this, frameHudInterval);
+            builtInFrameHud=new BuiltInFrameHud(this, resolved.Frame.Interval);
         }
         runtimeReady=true;
-        // Install services and stereo routes once with the live system. Resume uses the same path.
-        StartOpenVrServices();
+        // Install input once with the live system. Resume uses the same path.
+        StartFrameServices(InitializeNativeInputHost);
         AcquireBackground();
         Logger.LogInfo("VR_READY resolution="+size.Width+"x"+size.Height+" recommended="+width+"x"+height+" renderScale="+renderScale+" unitsPerMeter="+unitsPerMeter+" captureImages="+capturesEnabled);
         Publish(true);
@@ -90,10 +82,11 @@ public partial class Injector
     string BindOpenVrSession()
     {
         session.Callbacks=callbacks;
-        if(session.StartupValue("UGEVR_FRAME_STANDALONE")=="1")
+        if (session.Available && resolved.FrameStandalone)
             tracking=new TrackingReacquisition(5,true);
         session.EnableCalibrationReporting();
         cameras=new CameraLifetime(renderActivity);
+        cameras.Releasing += RestoreStereoCamera;
         if (motion.Enabled) cameras.Releasing += SuspendMotion;
         viewport=BindViewport();
         session.UseBackgroundFiles();
@@ -239,6 +232,7 @@ public partial class Injector
             gamepadBinding.Dual.ReservePanelInput=ReserveOuterPanelInput;
             gamepadBinding.Dual.ReleasePanelInput=ReleaseProductionPanelInput=ReleaseOuterPanelInput;
         }
+        inputClaimed = game != null || route != GameplayRoute.None || allowGamepad || allowRewired || allowEngineInputExperiment;
         BindMotionSticks(game,route);
         BindInputResume(route, compatibility);
         genericQuickSettings = game == null && QuickSettingsEnabled();
@@ -372,16 +366,15 @@ public partial class Injector
         disableOcclusionCulling=Config.Bind("Rendering","DisableOcclusionCulling",false,"Explicit fidelity remedy: disable the selected camera's occlusion culling only during eye rendering.").Value;
         useEyeCullingMatrix=Config.Bind("Rendering","UseEyeCullingMatrix",false,"Explicit fidelity remedy: replace a fixed desktop culling matrix with Unity's automatic per-eye frustum during stereo rendering.").Value;
         useDesktopJitter=Config.Bind("Rendering","UseDesktopJitter",false,"Experimental Built-in perspective projection correction. Preserve one measured desktop jitter sample across both eyes. Does not separate effect histories.").Value;
-        BindStereoHud();
-        overlaySettings.CaptureOverlayCanvases=Config.Bind("UI","CaptureOverlayCanvases",false,"Borrow active screen overlay canvases during eye rendering and restore desktop state.").Value || overlaySettings.CaptureScreenCameraCanvases;
         overlaySettings.FlushDesktopLayoutBeforeBorrow=Config.Bind("UI","FlushDesktopLayoutBeforeBorrow",false,"Explicit experimental fallback: flush pending desktop canvas layout once before current camera selection and all state snapshots. Runs game canvas callbacks; requires CaptureOverlayCanvases.").Value;
         cameraTransformRestoration=CameraLocalRestoration.Parse(Config.Bind("Rendering","CameraTransformRestoration","world","World retains legacy restoration. Explicit guarded-local restores canonical local pose only under unchanged finite sampled context and exact raw eye ownership; conflicts preserve foreign pose, attempt other camera field cleanup and prevent pair submission. local-with-world-fallback retains the earlier explicit experiment and its ownership limits. Default unchanged; guarded-local requires runtime validation.").Value);
         restoreBorrowedCameraCurrent=Config.Bind("Rendering","RestoreBorrowedCameraCurrent",false,"Explicit experiment: restore a live selected Camera.current after manual eye renders only from null or an owned rendered-camera context. Foreign current is preserved and reported; desktop fidelity remains unvalidated.").Value;
         overlaySettings.IncludeOverlayLayers=Config.Bind("UI","IncludeOverlayLayers",false,"Explicitly include selected overlay canvas renderer layers in the borrowed camera mask; may also reveal other geometry on those layers.").Value;
-        overlaySettings.OverlayAfterImageEffects=Config.Bind("UI","OverlayAfterImageEffects",false,"Render selected overlay UI in an isolated no-effect pass after the game eye's effects. Requires explicit overlay capture activation.").Value || overlaySettings.CaptureScreenCameraCanvases;
+        overlaySettings.OverlayAfterImageEffects=Config.Bind("UI","OverlayAfterImageEffects",false,"Render selected overlay UI in an isolated no-effect pass after the game eye's effects.").Value;
         overlaySettings.PanelClipping=UiPanelClipScope.Parse(Config.Bind("UI","PanelClipping","none","Explicit experimental canonical-ugui-default-root-v1 crop, or none. Requires CaptureOverlayCanvases and OverlayAfterImageEffects. Only inspected canonical default-material Image/Text roots without masks, nested/inactive descendants or existing clips are admitted. Cleanup verifies the original false clip flag; foreign rectangle replacement is unobservable.").Value);
         overlaySettings.CopyPanelOnly=Config.Bind("UI","CopyPanelOnly",false,"Experimental: composite only the visible common panel rectangle. Requires isolated after-effects UI, matching projected panel coverage and texture copy support.").Value;
         overlaySettings.DepthSlice=Config.Bind("UI","DepthSlice",false,"Experimental after-effects UI without layer borrowing. Geometry intersecting the thin UI camera volume may show through. Parallel eyes only.").Value;
+        BindStereoHud();
     }
 
     void ApplyRenderPreset(string preset, bool profileTracking)
@@ -419,9 +412,9 @@ public partial class Injector
         {
             cameraSnapshot = session.StartupValue("UGEVR_SNAPSHOT_CAMERA");
             cameraSnapshotOwner = System.Threading.Thread.CurrentThread;
-            cameraSnapshotDirectory = launchDirectory;
+            cameraSnapshotDirectory = resolved.Directory;
         }
-        evidenceDir=Path.Combine(session.Available?launchDirectory:Paths.GameRootPath,"UnityVR-evidence");
+        evidenceDir=Path.Combine(session.Available?resolved.Directory:Paths.GameRootPath,"UnityVR-evidence");
         if (String.IsNullOrEmpty(frameTimeMetricsPath) && (session.Available || capturesEnabled))
             frameTimeMetricsPath = Path.Combine(evidenceDir, FrameTimeTracker.DefaultMetricsFileName);
         captureRequestPath=Path.Combine(evidenceDir,"capture-request");
@@ -430,10 +423,10 @@ public partial class Injector
             Directory.CreateDirectory(evidenceDir);
             try
             {
-                string local=RuntimeSettings.Read("LOCALAPPDATA");
+                string local=resolved.LocalAppData;
                 if(String.IsNullOrEmpty(local)) local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 if(String.IsNullOrEmpty(local)) throw new IOException("Cannot locate local bitmap settings.");
-                bitmapDir=RawBitmapStorage.Configure(evidenceDir,launchId,
+                bitmapDir=RawBitmapStorage.Configure(evidenceDir,resolved.LaunchId,
                     Path.Combine(Path.Combine(local,"UGEVR"),"raw-bmp-root.txt"));
             }
             catch(Exception ex) { Logger.LogWarning("RAW_BMP_DISABLED "+ex.Message); }
@@ -455,33 +448,33 @@ public partial class Injector
         }
         if(cameraTransformRestoration==CameraTransformRestoration.GuardedLocal)
             guardedFailureDiagnostics=GuardedCameraFailureDiagnostics.Create(capturesEnabled,captureCameraRestorationPose,
-                session.Available,evidenceDir,launchId,captureGuardedFailures);
+                session.Available,evidenceDir,resolved.LaunchId,captureGuardedFailures);
         if(captureRewiredSourceDetails && session.Available)
         {
-            try {rewiredSourceObservation=new RewiredSourceObservation(launchDirectory,launchId,processId,Stopwatch.Frequency,delegate {return RewiredSourceReader.Read(system);});}
+            try {rewiredSourceObservation=new RewiredSourceObservation(resolved.Directory,resolved.LaunchId,processId,Stopwatch.Frequency,delegate {return RewiredSourceReader.Read(system);});}
             catch(Exception error) {Logger.LogWarning("REWIRED_SOURCE_OBSERVATION unavailable: "+error.GetType().FullName);}
         }
         if(compatibility!=null) session.AppliedGamePreset=compatibility.Preset.Name;
         if(captureRewiredPairSourceDetails && session.Available)
         {
-            try {rewiredPairSourceObservation=new RewiredPairSourceObservation(launchDirectory,launchId,processId,Stopwatch.Frequency,delegate {return RewiredPairSourceReader.Read(system);});}
+            try {rewiredPairSourceObservation=new RewiredPairSourceObservation(resolved.Directory,resolved.LaunchId,processId,Stopwatch.Frequency,delegate {return RewiredPairSourceReader.Read(system);});}
             catch(Exception error) {Logger.LogWarning("REWIRED_PAIR_SOURCE_OBSERVATION unavailable: "+error.GetType().FullName);}
         }
         if(captureRewiredPairSourceReadiness && session.Available)
         {
             try
             {
-                rewiredPairSourceReadiness=new RewiredPairSourceReadiness(launchDirectory,launchId,processId,Stopwatch.Frequency,delegate {return RewiredPairSourceReader.Read(system);},Stopwatch.GetTimestamp,delegate {return generation;});
+                rewiredPairSourceReadiness=new RewiredPairSourceReadiness(resolved.Directory,resolved.LaunchId,processId,Stopwatch.Frequency,delegate {return RewiredPairSourceReader.Read(system);},Stopwatch.GetTimestamp,delegate {return generation;});
             }
             catch(Exception error){Logger.LogWarning("REWIRED_PAIR_SOURCE_READINESS unavailable: "+error.GetType().FullName);}
         }
         Logger.LogInfo("REWIRED_PAIR_SOURCE_READINESS initialization optIn="+captureRewiredPairSourceReadiness+" sessionAvailable="+session.Available+" created="+(rewiredPairSourceReadiness!=null));
         if (capturesEnabled && session.Available)
-            inputProbe=new KeyboardEProbe(launchDirectory,launchId,processId,Stopwatch.Frequency,PublicKeyboardEReader.Create);
+            inputProbe=new KeyboardEProbe(resolved.Directory,resolved.LaunchId,processId,Stopwatch.Frequency,PublicKeyboardEReader.Create);
         if(compareHierarchyInventory && session.Available)
-            hierarchyProbe=new HierarchyInventoryProbe(launchDirectory,launchId,processId);
+            hierarchyProbe=new HierarchyInventoryProbe(resolved.Directory,resolved.LaunchId,processId);
         if(allowEngineInputExperiment && session.Available)
-            engineInputExperiment=new EngineEInputExperiment(launchDirectory,launchId,processId,Stopwatch.Frequency,PublicEngineEKeyboard.Create,Stopwatch.GetTimestamp);
+            engineInputExperiment=new EngineEInputExperiment(resolved.Directory,resolved.LaunchId,processId,Stopwatch.Frequency,PublicEngineEKeyboard.Create,Stopwatch.GetTimestamp);
     }
 
     void BindKeyboard()
@@ -523,7 +516,7 @@ public partial class Injector
             throw new InvalidOperationException("CameraStack requires OverlayAfterImageEffects when borrowing overlay canvases.");
     }
 
-    void BindOpenVrPresentation(bool requestPacing)
+    void BindOpenVrPresentation()
     {
         BindDesktopSuppression(session.ApplyStartupDesktopSuppression());
         if(desktopSuppression!=null)
@@ -537,7 +530,7 @@ public partial class Injector
         poseCompletionWaitMs=session.ApplyStartupPoseWait(poseCompletionWaitMs);
         steadyStatePose=Config.Bind("Rendering","SteadyStatePose",true,
             "On successful OpenVR submission, wait for the next pose on the render thread. Disable to use separate pose callbacks.").Value;
-        BindRuntimePacing(requestPacing,steadyStatePose,poseCompletionWaitMs,SyncNativePresentPacing);
+        BindRuntimePacing(steadyStatePose,poseCompletionWaitMs,SyncNativePresentPacing);
         if(runtimePacing!=null)
             Logger.LogWarning("Runtime pacing enabled. A valid OpenVR pose releases the desktop frame cap and VSync. GPU load and tearing may increase.");
         else SyncNativePresentPacing(false);

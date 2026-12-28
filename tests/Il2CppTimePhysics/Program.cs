@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
 using Ugevr.Il2CppTests;
+using static Ugevr.Il2CppTests.ClientContract;
 
 namespace Ugevr.Il2CppTimePhysicsTests
 {
@@ -11,16 +12,6 @@ namespace Ugevr.Il2CppTimePhysicsTests
     {
         const uint kStripAll = 1u << 0;
         const uint kRoundRestoreNearby = 1u << 7;
-
-        static Il2CppTimeAndPhysicsClient s_activeCallbackClient;
-        static bool s_callbackInvoked;
-        static bool s_callbackSawBusyDiag;
-        static bool s_callbackSawBusyShutdown;
-        static bool s_callbackSawBusyTelemetry;
-        static bool s_callbackSawBusyApply;
-        static bool s_callbackSawBusyRestore;
-        static bool s_callbackTriggerReentrantDispose;
-        static Il2CppDisposalProbe<UgevrIl2CppTimeStatus, UgevrIl2CppTimeDiagnosticsNative> s_disposal;
 
         // Cross-client callback disposal deadlock regression state:
         // clientA holds the exclusive native lock inside ReadTelemetry() -> callback spawns
@@ -93,30 +84,6 @@ namespace Ugevr.Il2CppTimePhysicsTests
             }
         }
 
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        static void ReentrancyNativeCallback()
-        {
-            s_callbackInvoked = true;
-            Il2CppTimeAndPhysicsClient client = s_activeCallbackClient;
-            if (client == null) return;
-
-            s_callbackSawBusyDiag = client.ReadDiagnostics(out _) == UgevrIl2CppTimeStatus.Busy;
-            s_callbackSawBusyShutdown = client.Shutdown() == UgevrIl2CppTimeStatus.Busy;
-            s_callbackSawBusyTelemetry = client.ReadTelemetry(out _) == UgevrIl2CppTimeStatus.Busy;
-            s_callbackSawBusyApply = client.ApplyRefreshRateHz(90.0f) == UgevrIl2CppTimeStatus.Busy;
-            s_callbackSawBusyRestore = client.RestoreFixedDeltaTime() == UgevrIl2CppTimeStatus.Busy;
-
-            if (s_callbackTriggerReentrantDispose)
-            {
-                s_disposal.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics);
-            }
-        }
-
-        static void Require(bool condition, string message)
-        {
-            if (!condition) throw new InvalidOperationException("ASSERT FAILED: " + message);
-        }
-
         static bool Near(float a, float b) => MathF.Abs(a - b) <= 1e-4f;
 
         static void RunSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
@@ -128,21 +95,11 @@ namespace Ugevr.Il2CppTimePhysicsTests
             mock.ResetState(0u);
             using (var client = new Il2CppTimeAndPhysicsClient(runtimeDllPath))
             {
-                Require(client.LoadedAbiVersion == Il2CppTimeAndPhysicsClient.ExpectedAbiVersion, $"{label}: ABI mismatch");
-
-                UgevrIl2CppTimeInitParamsNative badVer = default;
-                badVer.StructSize = (uint)sizeof(UgevrIl2CppTimeInitParamsNative);
-                badVer.AbiVersion = 99u;
-                badVer.GameAssemblyModule = mock.Handle;
-                Require(client.InitializeRaw(ref badVer) == UgevrIl2CppTimeStatus.AbiVersionMismatch,
-                    $"{label}: expected AbiVersionMismatch");
-
-                UgevrIl2CppTimeInitParamsNative badSz = default;
-                badSz.StructSize = 12u;
-                badSz.AbiVersion = Il2CppTimeAndPhysicsClient.ExpectedAbiVersion;
-                badSz.GameAssemblyModule = mock.Handle;
-                Require(client.InitializeRaw(ref badSz) == UgevrIl2CppTimeStatus.StructSizeMismatch,
-                    $"{label}: expected StructSizeMismatch");
+                CheckHeaders(label, client.LoadedAbiVersion, Il2CppTimeAndPhysicsClient.ExpectedAbiVersion, 12u,
+                    client.InitializeRaw, (size, version) => new UgevrIl2CppTimeInitParamsNative
+                    {
+                        StructSize = size, AbiVersion = version, GameAssemblyModule = mock.Handle
+                    }, UgevrIl2CppTimeStatus.AbiVersionMismatch, UgevrIl2CppTimeStatus.StructSizeMismatch);
 
                 Require(client.Initialize(mock.Handle, UgevrIl2CppTimeAbiMode.Auto) == UgevrIl2CppTimeStatus.Ok &&
                         client.OwnsNativeSession,
@@ -171,31 +128,14 @@ namespace Ugevr.Il2CppTimePhysicsTests
                     $"{label}: Apply 120 Hz failed");
 
                 // Wrong-thread refusal + concurrent ReadDiagnostics.
-                UgevrIl2CppTimeStatus wtTel = UgevrIl2CppTimeStatus.Ok;
-                UgevrIl2CppTimeStatus wtApply = UgevrIl2CppTimeStatus.Ok;
-                UgevrIl2CppTimeStatus wtRestore = UgevrIl2CppTimeStatus.Ok;
-                UgevrIl2CppTimeStatus wtShut = UgevrIl2CppTimeStatus.Ok;
-                UgevrIl2CppTimeStatus bgDiagSt = UgevrIl2CppTimeStatus.Busy;
-                UgevrIl2CppTimeDiagnosticsNative bgDiag = default;
-                var bg = new Thread(() =>
-                {
-                    wtTel = client.ReadTelemetry(out _);
-                    wtApply = client.ApplyRefreshRateHz(90.0f);
-                    wtRestore = client.RestoreFixedDeltaTime();
-                    wtShut = client.Shutdown();
-                    bgDiagSt = client.ReadDiagnostics(out bgDiag);
-                });
-                bg.Start();
-                bg.Join();
-                Require(wtTel == UgevrIl2CppTimeStatus.WrongThread &&
-                        wtApply == UgevrIl2CppTimeStatus.WrongThread &&
-                        wtRestore == UgevrIl2CppTimeStatus.WrongThread &&
-                        wtShut == UgevrIl2CppTimeStatus.WrongThread,
-                    $"{label}: wrong-thread refusal failed");
-                Require(bgDiagSt == UgevrIl2CppTimeStatus.Ok && bgDiag.Initialized == 1 &&
+                CheckWorker(label, UgevrIl2CppTimeStatus.WrongThread,
+                    () => client.ReadDiagnostics(out var bgDiag) == UgevrIl2CppTimeStatus.Ok && bgDiag.Initialized == 1 &&
                         bgDiag.OverrideActive == 1 && bgDiag.OriginalFixedDeltaTime == 0.02f &&
                         bgDiag.AbiMode == (isUnity6000 ? 2u : 1u),
-                    $"{label}: concurrent ReadDiagnostics mismatch");
+                    () => client.ReadTelemetry(out _),
+                    () => client.ApplyRefreshRateHz(90.0f),
+                    () => client.RestoreFixedDeltaTime(),
+                    client.Shutdown);
 
                 // 1,000-frame steady-state 0 B managed allocation check across ReadTelemetry + ApplyRefreshRateHz + ReadDiagnostics.
                 for (int w = 0; w < 5; w++)
@@ -204,8 +144,7 @@ namespace Ugevr.Il2CppTimePhysicsTests
                     Require(client.ApplyRefreshRateHz(90.0f) == UgevrIl2CppTimeStatus.Ok, $"{label}: warmup apply");
                     Require(client.ReadDiagnostics(out _) == UgevrIl2CppTimeStatus.Ok, $"{label}: warmup diag");
                 }
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < 1000; i++)
+                NativeMock.CheckSteadyState(label, i =>
                 {
                     if (client.ReadTelemetry(out UgevrIl2CppTimeTelemetryNative t) != UgevrIl2CppTimeStatus.Ok ||
                         t.HasFixedDeltaTime != 1 ||
@@ -214,9 +153,7 @@ namespace Ugevr.Il2CppTimePhysicsTests
                     {
                         throw new InvalidOperationException($"{label}: 1000-frame steady-state loop failed at {i}");
                     }
-                }
-                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-                Require(allocDelta == 0L, $"{label}: expected 0 B across 1,000 steady-state frames, got {allocDelta} B");
+                });
 
                 Require(client.RestoreFixedDeltaTime() == UgevrIl2CppTimeStatus.Ok &&
                         mock.GetFixedDeltaTimeDirect() == 0.02f,
@@ -262,34 +199,19 @@ namespace Ugevr.Il2CppTimePhysicsTests
                 Require(client.Initialize(mock.Handle) == UgevrIl2CppTimeStatus.Ok, $"{label}: reentrancy init failed");
                 Require(client.ApplyRefreshRateHz(90.0f) == UgevrIl2CppTimeStatus.Ok, $"{label}: reentrancy apply failed");
 
-                s_activeCallbackClient = client;
-                s_callbackInvoked = false;
-                s_callbackSawBusyDiag = false;
-                s_callbackSawBusyShutdown = false;
-                s_callbackSawBusyTelemetry = false;
-                s_callbackSawBusyApply = false;
-                s_callbackSawBusyRestore = false;
-                s_callbackTriggerReentrantDispose = true;
-                s_disposal = new();
-
-                delegate* unmanaged[Cdecl]<void> hookPtr = &ReentrancyNativeCallback;
-                mock.SetReentrancyHook((IntPtr)hookPtr);
-
-                Require(client.ReadTelemetry(out _) == UgevrIl2CppTimeStatus.Ok,
-                    $"{label}: ReadTelemetry with reentrancy hook failed");
-                mock.SetReentrancyHook(IntPtr.Zero);
-                s_activeCallbackClient = null;
-                s_callbackTriggerReentrantDispose = false;
-
-                s_disposal.Join(label);
-
-                Require(s_callbackInvoked && s_callbackSawBusyDiag && s_callbackSawBusyShutdown &&
-                        s_callbackSawBusyTelemetry && s_callbackSawBusyApply && s_callbackSawBusyRestore,
-                    $"{label}: reentrant Busy checks failed");
-                Require(s_disposal.Status == UgevrIl2CppTimeStatus.Ok &&
-                        s_disposal.Output.Initialized == 1,
-                    $"{label}: concurrent admitted ReadDiagnostics failed during reentrant Dispose: {s_disposal.Status}");
-
+                var probe = new Il2CppDisposalProbe<UgevrIl2CppTimeStatus, UgevrIl2CppTimeDiagnosticsNative>();
+                mock.CheckReentrantDispose(label,
+                    () => client.ReadTelemetry(out _) == UgevrIl2CppTimeStatus.Ok,
+                    () => probe.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics),
+                    UgevrIl2CppTimeStatus.Busy,
+                    () => client.ReadDiagnostics(out _),
+                    client.Shutdown,
+                    () => client.ReadTelemetry(out _),
+                    () => client.ApplyRefreshRateHz(90.0f),
+                    () => client.RestoreFixedDeltaTime());
+                probe.Join(label);
+                Require(probe.Status == UgevrIl2CppTimeStatus.Ok && probe.Output.Initialized == 1,
+                    $"{label}: admitted diagnostics failed during reentrant disposal ({probe.Status})");
                 Require(client.IsDisposePending && !client.IsDisposed && client.RetainedNativeLibraryOnDispose,
                     $"{label}: reentrant Dispose must defer cleanly");
                 Require(client.Shutdown() == UgevrIl2CppTimeStatus.Ok && mock.GetFixedDeltaTimeDirect() == 0.02f,
@@ -427,26 +349,6 @@ namespace Ugevr.Il2CppTimePhysicsTests
             Console.WriteLine($"Il2CppTimeAndPhysicsClient live P/Invoke suite passed ({label}, 1000-frame 0 B allocs)");
         }
 
-        static int Main(string[] args)
-        {
-            if (args.Length < 3)
-            {
-                Console.Error.WriteLine("Usage: Il2CppTimePhysics.exe <runtimeDll> <mock2021Dll> <mock6000Dll>");
-                return 2;
-            }
-
-            try
-            {
-                RunSuite(args[0], args[1], isUnity6000: false);
-                RunSuite(args[0], args[2], isUnity6000: true);
-                Console.WriteLine("All Il2CppTimeAndPhysicsClient live C#->C++ tests passed (Direct 2018-2023 + Unity 6000 _Injected)");
-                return 0;
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine(ex.ToString());
-                return 1;
-            }
-        }
+        static int Main(string[] args) => RunBoth(args, "Il2CppTimePhysics", RunSuite);
     }
 }

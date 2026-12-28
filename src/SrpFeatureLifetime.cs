@@ -50,7 +50,63 @@ namespace Ugevr
         }
     }
 
-    internal enum EyeFeature { DynamicResolution, Pipeline, Reuse, ShaderState, PostFxSafety, OverlayStereo, Neutralization, Count }
+    internal enum EyeFeature { DynamicResolution, Pipeline, Reuse, ShaderState, PostFxSafety, OverlayStereo, Neutralization }
+
+    // One typed slot per feature per host. The live slots form the restore stack,
+    // including optional effects acquired by callbacks in arbitrary order.
+    internal abstract class SrpEyeSlot
+    {
+        internal readonly EyeFeature Feature;
+        internal readonly bool Primary;
+        internal bool Active { get; private set; }
+        SrpEyeSlot previous;
+
+        protected SrpEyeSlot(EyeFeature feature, bool primary)
+        {
+            Feature = feature;
+            Primary = primary;
+        }
+
+        protected void Push(ref SrpEyeSlot top)
+        {
+            previous = top;
+            Active = true;
+            top = this;
+        }
+
+        internal static void Pop(ref SrpEyeSlot top)
+        {
+            var slot = top;
+            top = slot.previous;
+            slot.previous = null;
+            slot.Active = false;
+            slot.Release();
+        }
+
+        protected abstract void Release();
+    }
+
+    internal sealed class SrpEyeSlot<T> : SrpEyeSlot where T : struct, IDisposable
+    {
+        internal T Scope { get; private set; }
+
+        internal SrpEyeSlot(EyeFeature feature, bool primary = false) : base(feature, primary) { }
+
+        internal void Push(ref SrpEyeSlot top, T scope)
+        {
+            if (Active) throw new InvalidOperationException("Stereo feature already active: " + Feature);
+            Scope = scope;
+            base.Push(ref top);
+        }
+
+        protected override void Release()
+        {
+            // Game setters can reenter teardown. Detach before invoking them.
+            var scope = Scope;
+            Scope = default;
+            scope.Dispose();
+        }
+    }
 
     internal interface ISrpEyeFeature
     {

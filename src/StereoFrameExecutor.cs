@@ -59,6 +59,46 @@ namespace Ugevr
     using System;
     using UnityEngine;
 
+    // One Unity producer, at most one outstanding pair. Queuing render-thread
+    // work does not commit a pair. Only a matching native success can do that.
+    // Retiring the session drops both pending work and its published identity.
+    internal struct StereoSubmission
+    {
+        ulong generation, number;
+        long displayTime;
+        internal ulong ConfirmedGeneration { get; private set; }
+        internal ulong ConfirmedFrame { get; private set; }
+        internal bool Pending { get { return number != 0; } }
+
+        internal void Schedule(ulong owner, ulong frame, long predictedTime = 0)
+        {
+            if (owner == 0 || frame == 0)
+                throw new InvalidOperationException("Missing stereo submission identity.");
+            generation = owner;
+            number = frame;
+            displayTime = predictedTime;
+        }
+
+        internal bool Matches(ulong owner, ulong frame)
+        {
+            return Pending && generation == owner && number == frame;
+        }
+
+        internal bool TryCommit(ulong owner, ulong frame, out long predictedTime)
+        {
+            predictedTime = 0;
+            if (!Matches(owner, frame)) return false;
+            number = 0;
+            if (ConfirmedGeneration == owner && ConfirmedFrame >= frame) return false;
+            ConfirmedGeneration = owner;
+            ConfirmedFrame = frame;
+            predictedTime = displayTime;
+            return true;
+        }
+
+        internal void Discard() { number = 0; }
+    }
+
     internal interface IStereoWorkTiming
     {
         void BeginStereoFrameWork();
@@ -101,6 +141,15 @@ namespace Ugevr
         bool Draw(int index, RenderTexture target, StereoFrameExecutor frame);
     }
 
+    // The camera strategy prepares its view first. Only the actual rendering
+    // camera participates in the lease, including private SRP history cameras.
+    internal interface IStereoCameraDraw<T>
+    {
+        bool Render(int index, T state, SrpCoordinatorRuntimeHost.EyeLease lease);
+    }
+
+    internal enum StereoPairProgress { None, Left, Both, Failed }
+
     // Bind draw-only commands to the actual rendering camera, which may be a
     // private history camera. Retire them before checking or committing the eye.
     internal struct StereoDrawFeatures
@@ -126,13 +175,14 @@ namespace Ugevr
             }
         }
 
-        internal Scope Begin(Camera camera, RenderTexture target, int index, Matrix4x4 projection)
+        internal Scope Begin(Camera camera, RenderTexture target, int index, Matrix4x4 projection,
+            Camera ignoredSibling = null, bool alreadyBegun = false)
         {
             var scope = new Scope();
             if (mask != null) scope.Mask = mask.Begin(camera, target, index);
             try
             {
-                if (vrs != null) scope.Shading = vrs.Begin(camera, index, projection);
+                if (vrs != null) scope.Shading = vrs.Begin(camera, index, projection, ignoredSibling, alreadyBegun);
                 return scope;
             }
             catch { scope.Mask.Dispose(); throw; }
@@ -203,12 +253,22 @@ namespace Ugevr
 
         // The caller owns the pair lease around any route-specific preparation.
         // Constrained calls keep mutable eye state on the stack without boxing.
-        internal bool Execute<T>(ref T pass, RenderTexture left, RenderTexture right)
+        internal bool Execute<T>(ref T pass, RenderTexture left, RenderTexture right,
+            StereoPairProgress progress = StereoPairProgress.None)
             where T : struct, IStereoEyePass
         {
             if (!AcceptTargets(left, right)) return false;
             var targets = new UnityPair<T> { frame = this, left = left, right = right };
-            return StereoPair.Execute(ref targets, ref pass);
+            // A paired renderer may have already drawn one or both eyes. Its
+            // result is subject to the same admission checks as separate draws.
+            switch (progress)
+            {
+                case StereoPairProgress.None: return StereoPair.Execute(ref targets, ref pass);
+                case StereoPairProgress.Left:
+                    return targets.Ready(ref pass) && targets.Draw(ref pass, 1) && targets.Ready(ref pass);
+                case StereoPairProgress.Both: return targets.Ready(ref pass);
+                default: return false;
+            }
         }
 
         struct UnityPair<T> : IStereoPair<T> where T : struct, IStereoEyePass
@@ -232,6 +292,17 @@ namespace Ugevr
         internal bool SingleContextReady { get { return PairActive && host.SingleContextStereoReady; } }
         internal bool DisableOcclusion { get { return disableOcclusion; } }
         internal bool UseShadows { get { return !requireShadowBridge || (host != null && host.ShadowBridgeReady); } }
+
+        internal bool RenderCamera<TDraw, TState>(ref TDraw draw, TState state, int index,
+            Camera camera, bool preparedCamera = false) where TDraw : IStereoCameraDraw<TState>
+        {
+            using (var lease = BeginEye(index, camera, preparedCamera))
+            {
+                if (!draw.Render(index, state, lease)) return false;
+                if (lease.Active) lease.CommitLeftEyeIfAuthorized();
+                return true;
+            }
+        }
 
         internal SrpCoordinatorRuntimeHost.EyeLease BeginEye(int index, Camera camera, bool preparedCamera = false)
         {

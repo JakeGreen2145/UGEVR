@@ -1,9 +1,8 @@
 using System;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
 using Ugevr.Il2CppTests;
+using static Ugevr.Il2CppTests.ClientContract;
 
 namespace Ugevr.Il2CppSceneDiscoveryTests
 {
@@ -11,36 +10,6 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
     {
         const uint kStripAll = 1u << 0;
         const uint kFaultOnActiveScene = 1u << 2;
-
-        static Il2CppSceneDiscoveryClient s_activeCallbackClient;
-        static bool s_callbackInvoked;
-        static bool s_callbackSawBusyDiag;
-        static bool s_callbackSawBusyShutdown;
-        static bool s_callbackSawBusyPoll;
-        static bool s_callbackTriggerReentrantDispose;
-        static Il2CppDisposalProbe<UgevrIl2CppSceneStatus, UgevrIl2CppSceneDiagnosticsNative> s_disposal;
-
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        static void ReentrancyNativeCallback()
-        {
-            s_callbackInvoked = true;
-            Il2CppSceneDiscoveryClient client = s_activeCallbackClient;
-            if (client == null) return;
-
-            s_callbackSawBusyDiag = client.ReadDiagnostics(out _) == UgevrIl2CppSceneStatus.Busy;
-            s_callbackSawBusyShutdown = client.Shutdown() == UgevrIl2CppSceneStatus.Busy;
-            s_callbackSawBusyPoll = client.PollScene(out _) == UgevrIl2CppSceneStatus.Busy;
-
-            if (s_callbackTriggerReentrantDispose)
-            {
-                s_disposal.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics);
-            }
-        }
-
-        static void Require(bool condition, string message)
-        {
-            if (!condition) throw new InvalidOperationException("ASSERT FAILED: " + message);
-        }
 
         static void RunSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
         {
@@ -51,21 +20,11 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
             mock.ResetState(0u);
             using (var client = new Il2CppSceneDiscoveryClient(runtimeDllPath))
             {
-                Require(client.LoadedAbiVersion == Il2CppSceneDiscoveryClient.ExpectedAbiVersion, $"{label}: ABI mismatch");
-
-                UgevrIl2CppSceneInitParamsNative badVer = default;
-                badVer.StructSize = (uint)sizeof(UgevrIl2CppSceneInitParamsNative);
-                badVer.AbiVersion = 99u;
-                badVer.GameAssemblyModule = mock.Handle;
-                Require(client.InitializeRaw(ref badVer) == UgevrIl2CppSceneStatus.AbiVersionMismatch,
-                    $"{label}: expected AbiVersionMismatch");
-
-                UgevrIl2CppSceneInitParamsNative badSz = default;
-                badSz.StructSize = 8u;
-                badSz.AbiVersion = Il2CppSceneDiscoveryClient.ExpectedAbiVersion;
-                badSz.GameAssemblyModule = mock.Handle;
-                Require(client.InitializeRaw(ref badSz) == UgevrIl2CppSceneStatus.StructSizeMismatch,
-                    $"{label}: expected StructSizeMismatch");
+                CheckHeaders(label, client.LoadedAbiVersion, Il2CppSceneDiscoveryClient.ExpectedAbiVersion, 8u,
+                    client.InitializeRaw, (size, version) => new UgevrIl2CppSceneInitParamsNative
+                    {
+                        StructSize = size, AbiVersion = version, GameAssemblyModule = mock.Handle
+                    }, UgevrIl2CppSceneStatus.AbiVersionMismatch, UgevrIl2CppSceneStatus.StructSizeMismatch);
 
                 Require(client.Initialize(mock.Handle) == UgevrIl2CppSceneStatus.Ok, $"{label}: Initialize failed");
                 Require(client.Initialize(mock.Handle) == UgevrIl2CppSceneStatus.AlreadyInitialized,
@@ -124,26 +83,14 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
                     $"{label}: additive unload mismatch");
 
                 // Wrong-thread enforcement on PollScene/Shutdown + concurrent ReadDiagnostics.
-                UgevrIl2CppSceneStatus wtPoll = UgevrIl2CppSceneStatus.Ok;
-                UgevrIl2CppSceneStatus wtShut = UgevrIl2CppSceneStatus.Ok;
-                UgevrIl2CppSceneStatus bgDiagSt = UgevrIl2CppSceneStatus.Busy;
-                UgevrIl2CppSceneDiagnosticsNative bgDiag = default;
-                var bg = new Thread(() =>
-                {
-                    wtPoll = client.PollScene(out _);
-                    wtShut = client.Shutdown();
-                    bgDiagSt = client.ReadDiagnostics(out bgDiag);
-                });
-                bg.Start();
-                bg.Join();
-                Require(wtPoll == UgevrIl2CppSceneStatus.WrongThread && wtShut == UgevrIl2CppSceneStatus.WrongThread,
-                    $"{label}: wrong-thread refusal failed");
                 uint expectedAbiMode = isUnity6000
                     ? (uint)UgevrIl2CppSceneAbiMode.Marshalled6000
                     : (uint)UgevrIl2CppSceneAbiMode.Direct2018To2023;
-                Require(bgDiagSt == UgevrIl2CppSceneStatus.Ok && bgDiag.Initialized == 1 &&
+                CheckWorker(label, UgevrIl2CppSceneStatus.WrongThread,
+                    () => client.ReadDiagnostics(out var bgDiag) == UgevrIl2CppSceneStatus.Ok && bgDiag.Initialized == 1 &&
                         bgDiag.AbiMode == expectedAbiMode && bgDiag.CurrentGeneration == 5u,
-                    $"{label}: concurrent ReadDiagnostics mismatch");
+                    () => client.PollScene(out _),
+                    client.Shutdown);
 
                 // 1,000-frame steady-state 0 B managed allocation check + 0 name queries.
                 for (int w = 0; w < 5; w++)
@@ -152,8 +99,7 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
                     Require(client.ReadDiagnostics(out _) == UgevrIl2CppSceneStatus.Ok, $"{label}: warmup ReadDiagnostics failed");
                 }
                 uint namesBefore = mock.NameQueryCalls();
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < 1000; i++)
+                NativeMock.CheckSteadyState(label, i =>
                 {
                     if (client.PollScene(out UgevrIl2CppSceneSnapshotNative s) != UgevrIl2CppSceneStatus.Ok ||
                         s.Changed != 0 || s.SceneGeneration != 5u)
@@ -164,9 +110,7 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
                     {
                         throw new InvalidOperationException($"{label}: 1000-frame ReadDiagnostics failed at {i}");
                     }
-                }
-                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-                Require(allocDelta == 0L, $"{label}: expected 0 B across 1,000 steady-state polls, got {allocDelta} B");
+                });
                 Require(mock.NameQueryCalls() == namesBefore, $"{label}: steady-state polls invoked name icalls");
 
                 // SEH fault resilience
@@ -193,31 +137,17 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
                 var client = new Il2CppSceneDiscoveryClient(runtimeDllPath);
                 Require(client.Initialize(mock.Handle) == UgevrIl2CppSceneStatus.Ok, $"{label}: reentrancy init failed");
 
-                s_activeCallbackClient = client;
-                s_callbackInvoked = false;
-                s_callbackSawBusyDiag = false;
-                s_callbackSawBusyShutdown = false;
-                s_callbackSawBusyPoll = false;
-                s_callbackTriggerReentrantDispose = true;
-                s_disposal = new();
-
-                delegate* unmanaged[Cdecl]<void> hookPtr = &ReentrancyNativeCallback;
-                mock.SetReentrancyHook((IntPtr)hookPtr);
-
-                Require(client.PollScene(out _) == UgevrIl2CppSceneStatus.Ok, $"{label}: poll with reentrant hook failed");
-                mock.SetReentrancyHook(IntPtr.Zero);
-                s_activeCallbackClient = null;
-                s_callbackTriggerReentrantDispose = false;
-
-                s_disposal.Join(label);
-
-                Require(s_callbackInvoked && s_callbackSawBusyDiag && s_callbackSawBusyShutdown && s_callbackSawBusyPoll,
-                    $"{label}: reentrant Busy checks failed");
-                Require(s_disposal.Status == UgevrIl2CppSceneStatus.Ok &&
-                        s_disposal.Output.Initialized == 1,
-                    $"{label}: concurrent admitted ReadDiagnostics failed during reentrant Dispose: {s_disposal.Status}");
-
-                // Client deferred disposal without unloading DLL while reentrant callback ran.
+                var probe = new Il2CppDisposalProbe<UgevrIl2CppSceneStatus, UgevrIl2CppSceneDiagnosticsNative>();
+                mock.CheckReentrantDispose(label,
+                    () => client.PollScene(out _) == UgevrIl2CppSceneStatus.Ok,
+                    () => probe.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics),
+                    UgevrIl2CppSceneStatus.Busy,
+                    () => client.ReadDiagnostics(out _),
+                    client.Shutdown,
+                    () => client.PollScene(out _));
+                probe.Join(label);
+                Require(probe.Status == UgevrIl2CppSceneStatus.Ok && probe.Output.Initialized == 1,
+                    $"{label}: admitted diagnostics failed during reentrant disposal ({probe.Status})");
                 Require(client.IsDisposePending && !client.IsDisposed && client.RetainedNativeLibraryOnDispose,
                     $"{label}: reentrant Dispose must defer cleanly");
                 Require(client.PollScene(out _) == UgevrIl2CppSceneStatus.ShuttingDown,
@@ -251,26 +181,6 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
             Console.WriteLine($"Il2CppSceneDiscoveryClient live P/Invoke suite passed ({label}, 1000-frame 0 B allocs)");
         }
 
-        static int Main(string[] args)
-        {
-            if (args.Length < 3)
-            {
-                Console.Error.WriteLine("Usage: Il2CppSceneDiscovery.exe <runtimeDll> <mock2021Dll> <mock6000Dll>");
-                return 2;
-            }
-
-            try
-            {
-                RunSuite(args[0], args[1], isUnity6000: false);
-                RunSuite(args[0], args[2], isUnity6000: true);
-                Console.WriteLine("All Il2CppSceneDiscoveryClient live C#->C++ tests passed (Direct 2018-2023 + Unity 6000 _Injected)");
-                return 0;
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine(ex.ToString());
-                return 1;
-            }
-        }
+        static int Main(string[] args) => RunBoth(args, "Il2CppSceneDiscovery", RunSuite);
     }
 }

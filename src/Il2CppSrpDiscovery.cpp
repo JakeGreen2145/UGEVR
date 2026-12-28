@@ -241,7 +241,8 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Initialize(
     diagnostics_.hasMarshalCallback = (marshalNativeObject_ != nullptr);
 
     auto renderingClass = [&](const char* name) {
-        return api_->FindUnityClass(name, "UnityEngine.CoreModule", "UnityEngine.Rendering");
+        auto* klass = api_->FindUnityClass(name, "UnityEngine.CoreModule", "UnityEngine.Rendering");
+        return klass ? klass : api_->FindUnityClass(name, "UnityEngine.CoreModule", "UnityEngine.Experimental.Rendering");
     };
     renderPipelineAssetClass_ = renderingClass("RenderPipelineAsset");
     renderPipelineClass_ = renderingClass("RenderPipeline");

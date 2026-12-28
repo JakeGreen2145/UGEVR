@@ -39,8 +39,10 @@ public partial class Injector
         readonly PropertyInfo ppv1ModelEnabledProp;
         readonly List<FieldInfo> ppv1HazardModelFields = new List<FieldInfo>(10);
 
-        // Session-level QualitySettings restoration state
+        // Session-level QualitySettings per-property ownership and restoration state
         bool sessionApplied;
+        bool ownsShadows, ownsShadowRes, ownsCascades, ownsAntiAliasing;
+        bool ownsSoftParticles, ownsRealtimeProbes, ownsAniso, ownsParticleBudget, ownsSkinWeights;
         ShadowQuality savedShadows;
         ShadowResolution savedShadowRes;
         int savedCascades;
@@ -49,10 +51,9 @@ public partial class Injector
         bool savedRealtimeProbes;
         AnisotropicFiltering savedAniso;
         int savedParticleBudget;
-        bool hasSavedSkinWeights;
         object savedSkinWeights;
 
-        // Applied session-level values for foreign-edit detection on camera transitions
+        // Applied session-level values for foreign-edit detection on transitions and restore
         ShadowQuality appliedShadows;
         ShadowResolution appliedShadowRes;
         int appliedCascades;
@@ -61,6 +62,7 @@ public partial class Injector
         bool appliedRealtimeProbes;
         AnisotropicFiltering appliedAniso;
         int appliedParticleBudget;
+        object appliedSkinWeights;
 
         // Per-camera cached scan state
         int cachedCameraId;
@@ -200,63 +202,107 @@ public partial class Injector
             if (sessionApplied && !cameraChanged) return;
             try
             {
-                if (!sessionApplied)
-                {
-                    savedShadows = QualitySettings.shadows;
-                    savedShadowRes = QualitySettings.shadowResolution;
-                    savedCascades = QualitySettings.shadowCascades;
-                    savedAntiAliasing = QualitySettings.antiAliasing;
-                    savedSoftParticles = QualitySettings.softParticles;
-                    savedRealtimeProbes = QualitySettings.realtimeReflectionProbes;
-                    savedAniso = QualitySettings.anisotropicFiltering;
-                    savedParticleBudget = QualitySettings.particleRaycastBudget;
-                    hasSavedSkinWeights = false;
-                    if (skinWeightsProp != null && skinWeightsProp.CanRead && skinWeightsProp.CanWrite && twoBonesSkinWeight != null)
-                    {
-                        savedSkinWeights = skinWeightsProp.GetValue(null, null);
-                        hasSavedSkinWeights = true;
-                    }
-                    // Arm rollback before first write so partial failures restore every field.
-                    sessionApplied = true;
-                }
-                else
-                {
-                    // Game may have loaded its graphics preset during scene transition.
-                    // Update our saved desktop baseline for any field the game changed,
-                    // then re-apply VR caps so VR stays smooth and restoration stays accurate.
-                    if (QualitySettings.shadows != appliedShadows) savedShadows = QualitySettings.shadows;
-                    if (QualitySettings.shadowResolution != appliedShadowRes) savedShadowRes = QualitySettings.shadowResolution;
-                    if (QualitySettings.shadowCascades != appliedCascades) savedCascades = QualitySettings.shadowCascades;
-                    if (QualitySettings.antiAliasing != appliedAntiAliasing) savedAntiAliasing = QualitySettings.antiAliasing;
-                    if (QualitySettings.softParticles != appliedSoftParticles) savedSoftParticles = QualitySettings.softParticles;
-                    if (QualitySettings.realtimeReflectionProbes != appliedRealtimeProbes) savedRealtimeProbes = QualitySettings.realtimeReflectionProbes;
-                    if (QualitySettings.anisotropicFiltering != appliedAniso) savedAniso = QualitySettings.anisotropicFiltering;
-                    if (QualitySettings.particleRaycastBudget != appliedParticleBudget) savedParticleBudget = QualitySettings.particleRaycastBudget;
-                }
+                sessionApplied = true;
 
+                // Reconcile any foreign game edits before applying caps so we never
+                // clobber game graphics settings or restore stale values.
+                ShadowQuality curShadows = QualitySettings.shadows;
+                if (ownsShadows && curShadows != appliedShadows) ownsShadows = false;
                 ShadowQuality maxShadows = (ShadowQuality)limits.MaxShadowQuality;
-                if ((int)QualitySettings.shadows > (int)maxShadows) QualitySettings.shadows = maxShadows;
-                ShadowResolution maxRes = (ShadowResolution)limits.MaxShadowResolution;
-                if ((int)QualitySettings.shadowResolution > (int)maxRes) QualitySettings.shadowResolution = maxRes;
-                if (QualitySettings.shadowCascades > limits.MaxShadowCascades) QualitySettings.shadowCascades = limits.MaxShadowCascades;
-                if (QualitySettings.antiAliasing > limits.MaxAntiAliasing) QualitySettings.antiAliasing = limits.MaxAntiAliasing;
-                if (limits.DisableSoftParticles && QualitySettings.softParticles) QualitySettings.softParticles = false;
-                if (limits.DisableRealtimeProbes && QualitySettings.realtimeReflectionProbes) QualitySettings.realtimeReflectionProbes = false;
-                if (limits.DisableAnisotropic && QualitySettings.anisotropicFiltering != AnisotropicFiltering.Disable)
-                    QualitySettings.anisotropicFiltering = AnisotropicFiltering.Disable;
-                if (limits.ZeroParticleRaycastBudget && QualitySettings.particleRaycastBudget > 0)
-                    QualitySettings.particleRaycastBudget = 0;
-                if (limits.TwoBoneSkinWeights && hasSavedSkinWeights)
-                    skinWeightsProp.SetValue(null, twoBonesSkinWeight, null);
+                if ((int)curShadows > (int)maxShadows)
+                {
+                    if (!ownsShadows) { savedShadows = curShadows; ownsShadows = true; }
+                    appliedShadows = maxShadows;
+                    QualitySettings.shadows = maxShadows;
+                    appliedShadows = QualitySettings.shadows;
+                }
 
-                appliedShadows = QualitySettings.shadows;
-                appliedShadowRes = QualitySettings.shadowResolution;
-                appliedCascades = QualitySettings.shadowCascades;
-                appliedAntiAliasing = QualitySettings.antiAliasing;
-                appliedSoftParticles = QualitySettings.softParticles;
-                appliedRealtimeProbes = QualitySettings.realtimeReflectionProbes;
-                appliedAniso = QualitySettings.anisotropicFiltering;
-                appliedParticleBudget = QualitySettings.particleRaycastBudget;
+                ShadowResolution curRes = QualitySettings.shadowResolution;
+                if (ownsShadowRes && curRes != appliedShadowRes) ownsShadowRes = false;
+                ShadowResolution maxRes = (ShadowResolution)limits.MaxShadowResolution;
+                if ((int)curRes > (int)maxRes)
+                {
+                    if (!ownsShadowRes) { savedShadowRes = curRes; ownsShadowRes = true; }
+                    appliedShadowRes = maxRes;
+                    QualitySettings.shadowResolution = maxRes;
+                    appliedShadowRes = QualitySettings.shadowResolution;
+                }
+
+                int curCascades = QualitySettings.shadowCascades;
+                if (ownsCascades && curCascades != appliedCascades) ownsCascades = false;
+                if (curCascades > limits.MaxShadowCascades)
+                {
+                    if (!ownsCascades) { savedCascades = curCascades; ownsCascades = true; }
+                    appliedCascades = limits.MaxShadowCascades;
+                    QualitySettings.shadowCascades = limits.MaxShadowCascades;
+                    appliedCascades = QualitySettings.shadowCascades;
+                }
+
+                int curAa = QualitySettings.antiAliasing;
+                if (ownsAntiAliasing && curAa != appliedAntiAliasing) ownsAntiAliasing = false;
+                if (curAa > limits.MaxAntiAliasing)
+                {
+                    if (!ownsAntiAliasing) { savedAntiAliasing = curAa; ownsAntiAliasing = true; }
+                    appliedAntiAliasing = limits.MaxAntiAliasing;
+                    QualitySettings.antiAliasing = limits.MaxAntiAliasing;
+                    appliedAntiAliasing = QualitySettings.antiAliasing;
+                }
+
+                bool curSoft = QualitySettings.softParticles;
+                if (ownsSoftParticles && curSoft != appliedSoftParticles) ownsSoftParticles = false;
+                if (limits.DisableSoftParticles && curSoft)
+                {
+                    if (!ownsSoftParticles) { savedSoftParticles = curSoft; ownsSoftParticles = true; }
+                    appliedSoftParticles = false;
+                    QualitySettings.softParticles = false;
+                    appliedSoftParticles = QualitySettings.softParticles;
+                }
+
+                bool curProbes = QualitySettings.realtimeReflectionProbes;
+                if (ownsRealtimeProbes && curProbes != appliedRealtimeProbes) ownsRealtimeProbes = false;
+                if (limits.DisableRealtimeProbes && curProbes)
+                {
+                    if (!ownsRealtimeProbes) { savedRealtimeProbes = curProbes; ownsRealtimeProbes = true; }
+                    appliedRealtimeProbes = false;
+                    QualitySettings.realtimeReflectionProbes = false;
+                    appliedRealtimeProbes = QualitySettings.realtimeReflectionProbes;
+                }
+
+                AnisotropicFiltering curAniso = QualitySettings.anisotropicFiltering;
+                if (ownsAniso && curAniso != appliedAniso) ownsAniso = false;
+                if (limits.DisableAnisotropic && curAniso != AnisotropicFiltering.Disable)
+                {
+                    if (!ownsAniso) { savedAniso = curAniso; ownsAniso = true; }
+                    appliedAniso = AnisotropicFiltering.Disable;
+                    QualitySettings.anisotropicFiltering = AnisotropicFiltering.Disable;
+                    appliedAniso = QualitySettings.anisotropicFiltering;
+                }
+
+                int curParticles = QualitySettings.particleRaycastBudget;
+                if (ownsParticleBudget && curParticles != appliedParticleBudget) ownsParticleBudget = false;
+                if (limits.ZeroParticleRaycastBudget && curParticles > 0)
+                {
+                    if (!ownsParticleBudget) { savedParticleBudget = curParticles; ownsParticleBudget = true; }
+                    appliedParticleBudget = 0;
+                    QualitySettings.particleRaycastBudget = 0;
+                    appliedParticleBudget = QualitySettings.particleRaycastBudget;
+                }
+
+                if (limits.TwoBoneSkinWeights && skinWeightsProp != null &&
+                    skinWeightsProp.CanRead && skinWeightsProp.CanWrite && twoBonesSkinWeight != null)
+                {
+                    object curSkin = skinWeightsProp.GetValue(null, null);
+                    if (ownsSkinWeights && !Equals(curSkin, appliedSkinWeights)) ownsSkinWeights = false;
+                    // Only cap higher skin weight counts (e.g., FourBones/Unlimited -> TwoBones);
+                    // never upgrade OneBone to TwoBones.
+                    if (curSkin != null && Convert.ToInt32(curSkin) > Convert.ToInt32(twoBonesSkinWeight))
+                    {
+                        if (!ownsSkinWeights) { savedSkinWeights = curSkin; ownsSkinWeights = true; }
+                        appliedSkinWeights = twoBonesSkinWeight;
+                        skinWeightsProp.SetValue(null, twoBonesSkinWeight, null);
+                        appliedSkinWeights = skinWeightsProp.GetValue(null, null);
+                    }
+                }
             }
             catch (Exception ex)
             {
@@ -269,67 +315,114 @@ public partial class Injector
         {
             if (!sessionApplied) return;
             sessionApplied = false;
-            try { QualitySettings.shadows = savedShadows; } catch { }
-            try { QualitySettings.shadowResolution = savedShadowRes; } catch { }
-            try { QualitySettings.shadowCascades = savedCascades; } catch { }
-            try { QualitySettings.antiAliasing = savedAntiAliasing; } catch { }
-            try { QualitySettings.softParticles = savedSoftParticles; } catch { }
-            try { QualitySettings.realtimeReflectionProbes = savedRealtimeProbes; } catch { }
-            try { QualitySettings.anisotropicFiltering = savedAniso; } catch { }
-            try { QualitySettings.particleRaycastBudget = savedParticleBudget; } catch { }
-            if (hasSavedSkinWeights && skinWeightsProp != null)
+            if (ownsShadows)
             {
-                try { skinWeightsProp.SetValue(null, savedSkinWeights, null); } catch { }
-                hasSavedSkinWeights = false;
+                ownsShadows = false;
+                try { if (QualitySettings.shadows == appliedShadows) QualitySettings.shadows = savedShadows; } catch { }
             }
+            if (ownsShadowRes)
+            {
+                ownsShadowRes = false;
+                try { if (QualitySettings.shadowResolution == appliedShadowRes) QualitySettings.shadowResolution = savedShadowRes; } catch { }
+            }
+            if (ownsCascades)
+            {
+                ownsCascades = false;
+                try { if (QualitySettings.shadowCascades == appliedCascades) QualitySettings.shadowCascades = savedCascades; } catch { }
+            }
+            if (ownsAntiAliasing)
+            {
+                ownsAntiAliasing = false;
+                try { if (QualitySettings.antiAliasing == appliedAntiAliasing) QualitySettings.antiAliasing = savedAntiAliasing; } catch { }
+            }
+            if (ownsSoftParticles)
+            {
+                ownsSoftParticles = false;
+                try { if (QualitySettings.softParticles == appliedSoftParticles) QualitySettings.softParticles = savedSoftParticles; } catch { }
+            }
+            if (ownsRealtimeProbes)
+            {
+                ownsRealtimeProbes = false;
+                try { if (QualitySettings.realtimeReflectionProbes == appliedRealtimeProbes) QualitySettings.realtimeReflectionProbes = savedRealtimeProbes; } catch { }
+            }
+            if (ownsAniso)
+            {
+                ownsAniso = false;
+                try { if (QualitySettings.anisotropicFiltering == appliedAniso) QualitySettings.anisotropicFiltering = savedAniso; } catch { }
+            }
+            if (ownsParticleBudget)
+            {
+                ownsParticleBudget = false;
+                try { if (QualitySettings.particleRaycastBudget == appliedParticleBudget) QualitySettings.particleRaycastBudget = savedParticleBudget; } catch { }
+            }
+            if (ownsSkinWeights && skinWeightsProp != null)
+            {
+                ownsSkinWeights = false;
+                try
+                {
+                    if (Equals(skinWeightsProp.GetValue(null, null), appliedSkinWeights))
+                        skinWeightsProp.SetValue(null, savedSkinWeights, null);
+                }
+                catch { }
+            }
+        }
+
+        bool HasDestroyedCachedBehaviour()
+        {
+            if (!ReferenceEquals(cachedPpLayer, null) && cachedPpLayer == null) return true;
+            if (!ReferenceEquals(cachedPpv1Behaviour, null) && cachedPpv1Behaviour == null) return true;
+            for (int i = 0; i < cachedCameraEffects.Count; ++i)
+                if (cachedCameraEffects[i] == null) return true;
+            return false;
         }
 
         void RefreshCameraCache(Camera camera)
         {
             int id = camera.GetInstanceID();
             bool camChanged = id != cachedCameraId;
-            if (!camChanged && (lastPpv2Targets > 0 || --ppScanCooldown > 0))
+            bool destroyed = !camChanged && HasDestroyedCachedBehaviour();
+            if (!camChanged && !destroyed && --ppScanCooldown > 0)
                 return;
 
-            if (camChanged)
+            cachedCameraId = id;
+            cachedCameraEffects.Clear();
+            cachedCameraEffectNames.Clear();
+            allCameraBehaviourNames.Clear();
+            cachedPpLayer = null;
+            cachedPpv1Behaviour = null;
+            var behaviours = camera.GetComponents<MonoBehaviour>();
+            if (behaviours != null)
             {
-                cachedCameraId = id;
-                cachedCameraEffects.Clear();
-                cachedCameraEffectNames.Clear();
-                allCameraBehaviourNames.Clear();
-                cachedPpLayer = null;
-                cachedPpv1Behaviour = null;
-                var behaviours = camera.GetComponents<MonoBehaviour>();
-                if (behaviours != null)
+                for (int i = 0; i < behaviours.Length; ++i)
                 {
-                    for (int i = 0; i < behaviours.Length; ++i)
+                    var b = behaviours[i];
+                    if (b == null) continue;
+                    var t = b.GetType();
+                    if (b.enabled && allCameraBehaviourNames.Count < 16)
+                        allCameraBehaviourNames.Add(t.Name);
+                    if (ppLayerType != null && ppLayerType.IsAssignableFrom(t))
                     {
-                        var b = behaviours[i];
-                        if (b == null) continue;
-                        var t = b.GetType();
-                        if (b.enabled && allCameraBehaviourNames.Count < 16)
-                            allCameraBehaviourNames.Add(t.Name);
-                        if (ppLayerType != null && ppLayerType.IsAssignableFrom(t))
-                        {
-                            cachedPpLayer = b;
-                            continue;
-                        }
-                        if (ppv1BehaviourType != null && ppv1BehaviourType.IsAssignableFrom(t))
-                        {
-                            cachedPpv1Behaviour = b;
-                            continue;
-                        }
-                        if (BuiltInVrFrameProfilePolicy.ShouldDisableCameraEffect(t.Name, mode, neutralizer.Catalog))
-                        {
-                            cachedCameraEffects.Add(b);
-                            cachedCameraEffectNames.Add(t.Name);
-                        }
+                        cachedPpLayer = b;
+                        continue;
+                    }
+                    if (ppv1BehaviourType != null && ppv1BehaviourType.IsAssignableFrom(t))
+                    {
+                        cachedPpv1Behaviour = b;
+                        continue;
+                    }
+                    if (BuiltInVrFrameProfilePolicy.ShouldDisableCameraEffect(t.Name, mode, neutralizer.Catalog))
+                    {
+                        cachedCameraEffects.Add(b);
+                        cachedCameraEffectNames.Add(t.Name);
                     }
                 }
-                EnsureSessionQuality(cameraChanged: true);
             }
+            if (camChanged)
+                EnsureSessionQuality(cameraChanged: true);
 
-            // Re-scan PPv2 volumes on camera change or while no volumes have been discovered yet.
+            // Periodically refresh PPv2 volumes (and camera components) even after targets are
+            // discovered so scene changes or replacement runtime profiles on persistent cameras
+            // cannot bypass neutralization.
             neutralizer.Clear();
             lastPpv2Targets = 0;
             if (legacyScanner != null && legacyScanner.IsBindingValid)
@@ -337,7 +430,7 @@ public partial class Injector
                 var summary = legacyScanner.ScanAndRegister(camera, neutralizer);
                 lastPpv2Targets = summary.TargetsRegistered;
             }
-            ppScanCooldown = 60;
+            ppScanCooldown = lastPpv2Targets > 0 ? 180 : 60;
         }
 
         public Scope Begin(Camera camera)

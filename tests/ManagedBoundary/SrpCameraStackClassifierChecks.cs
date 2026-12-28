@@ -282,6 +282,26 @@ static class SrpCameraStackClassifierChecks
                             "Eye features restore in reverse acquisition order");
                     }
                 }
+                overlayHud.ProjectionSetter = null;
+                // Reuse the same slots as optional effects come and go. Duplicate requests
+                // must not push a second copy or lose the next scope during restoration.
+                NoAllocations.OnCurrentThread(check, 1000, frame =>
+                {
+                    using var pair = host.BeginPair(frame, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        using (var eye = host.BeginEye(i, baseCam, frame, 80f, 4, 0, false, false))
+                        {
+                            if (!eye.Active || baseCam.allowDynamicResolution ||
+                                ((frame & 1) != 0 && (!Overlay() || Overlay())) ||
+                                (i == 1 && (!host.TryBeginEyePostFxSafetyScope(baseCam, components, 1) ||
+                                    host.TryBeginEyePostFxSafetyScope(baseCam, components, 1))))
+                                throw new InvalidOperationException("Invalid stereo feature admission");
+                        }
+                        if (!baseCam.allowDynamicResolution || !blur.active || overlayHud.projectionMatrix.Marker == 101)
+                            throw new InvalidOperationException("Stereo feature leaked across eyes");
+                    }
+                }, start: 10);
                 using (var pair = host.BeginPair(2, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
                 {
                     var eye = host.BeginEye(0, baseCam, 2, 80f, 4, 0, false, false);

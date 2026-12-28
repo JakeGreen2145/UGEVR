@@ -6,7 +6,7 @@ using Ugevr;
 namespace UGEVR.Controller;
 
 // Pure declarative values. No engine, process, extension or runtime activation.
-public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds, Spectator, Meters, Motion, Overlay, PortalLock }
+public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds, Spectator, Meters, Motion, Overlay, PortalLock, Runtime }
 public enum ApplyRequirement { Live, Restart }
 public sealed record ProfileSetting(string Name, ProfileValueType Type, ApplyRequirement Apply, string DefaultValue, Func<string, string> Validate);
 public sealed record ProfileValue(string Value, string Source);
@@ -41,8 +41,15 @@ public static class ProfileModel
     public static readonly IReadOnlyDictionary<string, ProfileSetting> Settings =
         new System.Collections.ObjectModel.ReadOnlyDictionary<string, ProfileSetting>(new Dictionary<string, ProfileSetting>(StringComparer.Ordinal)
         {
+            [RuntimeSelection.Setting] = new(RuntimeSelection.Setting, ProfileValueType.Runtime, ApplyRequirement.Restart,
+                "auto", RuntimeDiscovery.Validate),
             ["Motion.Aim"] = Motion("Aim"),
             ["Motion.AimTarget"] = Motion("AimTarget"),
+            ["Motion.AutoHeldAttachment"] = Motion("AutoHeldAttachment"),
+            ["Motion.VisibleSurfaceSnapping"] = Motion("VisibleSurfaceSnapping"),
+            ["Motion.HandBumpInteraction"] = Motion("HandBumpInteraction"),
+            ["Motion.HandBumpHaptics"] = Motion("HandBumpHaptics"),
+            ["Motion.HandBumpAction"] = Motion("HandBumpAction"),
             ["Motion.Movement"] = Motion("Movement"),
             ["Motion.MoveSpeed"] = Motion("MoveSpeed"),
             ["Motion.Turn"] = Motion("Turn"),

@@ -5,22 +5,33 @@
     <DefineConstants>$(DefineConstants);UGEVR_OPENXR_DEPTH</DefineConstants>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
-    <GameManaged Condition="'$(GameManaged)' == ''">$(UGEVR_GAME_MANAGED)</GameManaged>
     <PhysicsModule>$(GameManaged)\UnityEngine.PhysicsModule.dll</PhysicsModule>
-    <DefineConstants Condition="!Exists('$(PhysicsModule)')">$(DefineConstants);UGEVR_NO_PHYSICS</DefineConstants>
+    <AnimationModule>$(GameManaged)\UnityEngine.AnimationModule.dll</AnimationModule>
+    <WorldUiModule>$(GameManaged)\UnityEngine.UI.dll</WorldUiModule>
+    <DefineConstants Condition="'$(GameManaged)' == '' or Exists('$(WorldUiModule)')">$(DefineConstants);UGEVR_WORLD_UGUI</DefineConstants>
+    <DefineConstants Condition="'$(GameManaged)' != '' and !Exists('$(AnimationModule)')">$(DefineConstants);UGEVR_NO_ANIMATION</DefineConstants>
+    <DefineConstants Condition="'$(GameManaged)' != '' and !Exists('$(PhysicsModule)')">$(DefineConstants);UGEVR_NO_PHYSICS</DefineConstants>
+    <DefaultItemExcludes>$(DefaultItemExcludes);UnityReferenceStubs/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="hiddenarea.bundle" LogicalName="UGEVR.HiddenArea" />
-    <Reference Include="UnityEngine.AssetBundleModule"><HintPath>$(GameManaged)\UnityEngine.AssetBundleModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="BepInEx"><HintPath>..\vendor\BepInEx\BepInEx\core\BepInEx.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="0Harmony"><HintPath>..\vendor\BepInEx\BepInEx\core\0Harmony.dll</HintPath><Private>false</Private></Reference>
+    <Compile Include="..\sdk\roomscale\HorizontalRoomscale.cs" Link="HorizontalRoomscale.cs" />
+    <Compile Include="..\sdk\roomscale\CharacterControllerRoomscale.cs;..\sdk\roomscale\HeadContact.cs" Condition="'$(GameManaged)' == '' or Exists('$(PhysicsModule)')" />
+    <Compile Include="..\vendor\openvr_api.cs" Link="OpenVR.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(GameManaged)' == ''">
+    <ProjectReference Include="UnityReferenceStubs/*/*.csproj" Private="false" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(GameManaged)' != ''">
+    <Reference Include="UnityEngine.AssetBundleModule"><HintPath>$(GameManaged)\UnityEngine.AssetBundleModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(GameManaged)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.PhysicsModule" Condition="Exists('$(PhysicsModule)')"><HintPath>$(PhysicsModule)</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.AnimationModule" Condition="Exists('$(AnimationModule)')"><HintPath>$(AnimationModule)</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine"><HintPath>$(GameManaged)\UnityEngine.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(GameManaged)\UnityEngine.ImageConversionModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.UIModule"><HintPath>$(GameManaged)\UnityEngine.UIModule.dll</HintPath><Private>false</Private></Reference>
-    <Compile Include="..\sdk\roomscale\HorizontalRoomscale.cs" Link="HorizontalRoomscale.cs" />
-    <Compile Include="..\sdk\roomscale\CharacterControllerRoomscale.cs;..\sdk\roomscale\HeadContact.cs" Condition="Exists('$(PhysicsModule)')" />
-    <Compile Include="..\vendor\openvr_api.cs" Link="OpenVR.cs" />
+    <Reference Include="UnityEngine.UI" Condition="Exists('$(WorldUiModule)')"><HintPath>$(WorldUiModule)</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 </Project>

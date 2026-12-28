@@ -13,6 +13,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)../adapters/Il2Cpp/NativeClientLifetime.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../adapters/Il2Cpp/NativeSession.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)fixtures/Il2Cpp/NativeMock.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)fixtures/Il2Cpp/ClientContract.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Il2CppDisposalProbe.cs" />
   </ItemGroup>
 </Project>

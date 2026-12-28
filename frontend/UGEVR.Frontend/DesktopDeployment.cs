@@ -10,32 +10,37 @@ internal sealed class DesktopDeployment
 {
     readonly string root;
     readonly byte[] manifest;
-    internal string Payload => Path.Combine(root, "payload");
+    readonly string payloadName;
+    internal string Payload => Path.Combine(root, payloadName);
     internal string Script => Path.Combine(root, "scripts", "Deploy-Session.ps1");
     const string Incomplete = "Open UGEVR.Frontend.exe from the controller folder of a complete, extracted UGEVR package to set up this game.";
 
-    DesktopDeployment(string root)
+    DesktopDeployment(string root, string payloadName)
     {
         this.root = root;
+        this.payloadName = payloadName;
         var path = Path.Combine(root, "distribution.yaml");
         ProfileStore.CheckPath(path);
         if (!File.Exists(path) || new FileInfo(path).Length > 4 * 1024 * 1024) throw new IOException(Incomplete);
         manifest = File.ReadAllBytes(path);
     }
 
-    internal static DesktopDeployment? Resolve(string loaderState, string frontendDirectory)
+    internal static DesktopDeployment? Resolve(AdapterLaunch launch, string frontendDirectory)
     {
-        if (loaderState == "mono_pinned") return null;
-        if (loaderState != "absent")
-            throw new IOException("Unrecognized or incomplete loader. Restore a clean game copy or the complete UGEVR installation.");
+        if (launch.Pin == null) throw new IOException(launch.Refusal);
+        if (launch.LoaderState == AdapterLaunch.MonoPinned) return null;
         var folder = new DirectoryInfo(frontendDirectory);
         if (!folder.Name.Equals("controller", StringComparison.OrdinalIgnoreCase) || folder.Parent == null)
             throw new IOException(Incomplete);
-        return new DesktopDeployment(folder.Parent.FullName);
+        return new DesktopDeployment(folder.Parent.FullName, launch.IsIl2Cpp ? "payload-il2cpp" : "payload");
     }
 
-    internal string[] Arguments(string executable) =>
-        ["--game-root", Path.GetDirectoryName(executable)!, "--distribution-root", Payload, "--deployment-script", Script];
+    internal string[] Arguments(string executable)
+    {
+        string[] deployment = ["--game-root", Path.GetDirectoryName(executable)!, "--distribution-root", Payload,
+                               "--deployment-script", Script];
+        return payloadName == "payload-il2cpp" ? [.. deployment, "--game-arg", "-force-d3d11"] : deployment;
+    }
 
     // The trusted package's manifest records the exact shipped files. Check the
     // entire payload because Deploy-Session copies every file in that directory.
@@ -52,15 +57,16 @@ internal sealed class DesktopDeployment
                 JsonSerializer.Deserialize<string>(entry[filePrefix.Length..]) is not { } name ||
                 JsonSerializer.Deserialize<string>(digest[hashPrefix.Length..]) is not { } hash)
                 throw new IOException(Incomplete);
-            if (name.StartsWith("payload/", StringComparison.Ordinal) ||
+            if (name.StartsWith(payloadName + "/", StringComparison.Ordinal) ||
                 name is "scripts/Deploy-Session.ps1" or "scripts/Deployment-Receipt.ps1")
             {
                 if (!expected.TryAdd(name, hash)) throw new IOException(Incomplete);
             }
         }
-        if (!expected.ContainsKey("payload/BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll") ||
-            !expected.ContainsKey("payload/UnityVRRenderBridge.dll") || !expected.ContainsKey("payload/openvr_api.dll"))
-            throw new IOException(Incomplete);
+        string[] required = payloadName == "payload-il2cpp"
+            ? ["version.dll", "UGEVR/UgevrIl2CppPlayer.dll", "UGEVR/UgevrIl2CppStereoRuntime.dll", "UGEVR/openvr_api.dll"]
+            : ["BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll", "UnityVRRenderBridge.dll", "openvr_api.dll"];
+        if (required.Any(file => !expected.ContainsKey(payloadName + "/" + file))) throw new IOException(Incomplete);
         CheckFile(Script);
         CheckFile(Path.Combine(root, "scripts", "Deployment-Receipt.ps1"));
         ProfileStore.CheckPath(Payload);

@@ -10,6 +10,39 @@ Selection and every exclusivity query inspect at most 100,000 objects by default
 
 This is an explicit fidelity fallback. Its game-specific rendering, callback effects and performance still need validation on the physical gameplay gate.
 
+## Cropped screen UI composition
+
+Set `UI.CaptureScreenCameraCanvases = true` for the Built-in Mono OpenVR or
+OpenXR route. This enables an isolated after-effects pass with texture copies.
+Use the ordinary overlay path without a depth slice or the experimental
+CanvasRenderer clipping mode. On OpenVR, this setting enables overlay capture
+and after-effects rendering together.
+
+The pass borrows active root uGUI canvases on the rendered display, including
+overlay canvases, canvases with a live desktop camera, and supported independent
+screen-space roots nested inside them. CanvasRenderer content includes TMPro.
+Both eyes share the desktop layout and panel placement. A screen-camera canvas
+keeps its desktop aspect and its position within the camera's normalized
+viewport. Copies cover whole visible pixels inside the projected panels. Solid
+strips outside the panels are excluded by position. Dimming and text drawn
+inside the panels are preserved.
+
+The adapter also detects orthographic NGUI overlays by a live `UICamera` and
+an ancestor `UIRoot` from the same assembly and namespace. Automatic admission
+requires an on-display camera rendered at or after the scene camera, a valid
+viewport, depth-only or no clear, and a single dedicated layer outside the
+scene camera's mask. The private stereo camera draws those layers in desktop
+depth order before the uGUI pass. Each draw starts from the eye's existing
+color and copies back only the projected desktop viewport. The adapter leaves
+the desktop cameras and their attached scripts in control of desktop rendering.
+Custom stacks with shared layers or color clears require separate integration.
+
+The camera inventory is refreshed for every pair. A detected change to an
+admitted route during a draw discards the pair after cleanup. Camera discovery
+reuses its storage. The uGUI inventory and layer exclusivity checks still use
+Unity queries that allocate managed arrays. These paths have managed fixture
+coverage. Firewatch and Outer Wilds readability still need live verification.
+
 ## Experimental depth slice
 
 To try the faster path, set the following keys under `[UI]` in the test copy's injector configuration. Keep `PanelClipping = none`. The default for `DepthSlice` is false.

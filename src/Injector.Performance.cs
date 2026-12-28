@@ -15,11 +15,11 @@ public partial class Injector
     {
         if (performancePresets != null) return;
         if (performancePaused) { resumePerformance = true; return; }
-        bool frameStandalone = !openXRRequested && IsFrameStandaloneArm64Env();
+        bool frameStandalone = resolved != null && resolved.FrameArm64;
         dynamicSetting = Config.Bind("Rendering", "DynamicResolution", frameStandalone,
             "Adapt eye render dimensions to completed stereo pairs. Enabled by default on Steam Frame standalone to hold 72 Hz across heavy scenes. UGEVR_SRP_DYNAMIC_RESOLUTION overrides this.");
         configuredDynamic = dynamicSetting.Value;
-        var options = VrPerformanceConfig.Resolve(
+        var options = resolved.Performance(
             configuredDynamic,
             Config.Bind("Rendering", "DynamicResolutionMinScale", .7f,
                 "Lower eye scale limit (0.5 to 1, capped at the maximum).").Value,
@@ -126,6 +126,7 @@ public partial class Injector
 
     void DisableDynamicEyes(string reason)
     {
+        resolved.Record(SessionFeature.DynamicResolution, true, false, "target_unavailable");
         Logger.LogWarning("VR_PERFORMANCE falling back to base eye targets: " + reason);
         DisposePerformancePresets();
     }
