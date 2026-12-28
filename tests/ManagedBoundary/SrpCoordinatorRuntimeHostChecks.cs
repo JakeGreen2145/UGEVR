@@ -147,6 +147,24 @@ static class SrpCoordinatorRuntimeHostChecks
 
     static void CheckCullHandleLifetime(Action<bool, string> check)
     {
+        var sceneGuard = new SrpCullContext<int> { HasParameterGuard = true };
+        try
+        {
+            int scans = 0;
+            bool hint = true;
+            Func<bool> probe = () => { ++scans; return hint; };
+            check(!sceneGuard.CanRemoveOcclusion(probe) && sceneGuard.OcclusionReason == "occlusion_scene_hint_refused",
+                "An authored occlusion volume preserves per-eye culling");
+            hint = false;
+            check(!sceneGuard.CanRemoveOcclusion(probe) && scans == 1, "The scene hint is cached across pairs");
+            UnityEngine.SceneManagement.SceneManager.Unload(default);
+            check(sceneGuard.CanRemoveOcclusion(probe) && scans == 2, "An unload invalidates the cost hint");
+            UnityEngine.SceneManagement.SceneManager.ChangeActive(default, default);
+            check(!sceneGuard.CanRemoveOcclusion(() => throw new InvalidOperationException()),
+                "Probe failure preserves native occlusion");
+        }
+        finally { sceneGuard.Close(); }
+
         var first = new SrpCullContext<int>();
         var second = new SrpCullContext<int>();
         object handle = null;

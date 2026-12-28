@@ -500,6 +500,7 @@ namespace Ugevr
         int activeCullingMask;
         bool activeOcclusion;
         bool activeConservativeOcclusion;
+        internal string OcclusionRefusal { get; set; }
         bool pairActive;
         bool leftCullCommitted;
         bool rightConsumed;
@@ -521,6 +522,7 @@ namespace Ugevr
         {
             activeFrame = frameCount;
             activeCullingMask = cullingMask;
+            OcclusionRefusal = null;
             activeOcclusion = useOcclusionCulling;
             activeConservativeOcclusion = conservativeTwoEyeOcclusionProven;
             activeUnion = unionFrustum;
@@ -539,7 +541,7 @@ namespace Ugevr
             if (!pairActive)
             {
                 Fallbacks++;
-                return new StereoCullDecision(StereoCullAction.FallbackPerEyeCull, 0, "pair_not_started");
+                return new StereoCullDecision(StereoCullAction.FallbackPerEyeCull, 0, OcclusionRefusal ?? "pair_not_started");
             }
 
             if (frameCount != activeFrame)
@@ -563,7 +565,7 @@ namespace Ugevr
             {
                 Invalidate();
                 Fallbacks++;
-                return new StereoCullDecision(StereoCullAction.FallbackPerEyeCull, 0, OcclusionCullingActiveReason);
+                return new StereoCullDecision(StereoCullAction.FallbackPerEyeCull, 0, OcclusionRefusal ?? OcclusionCullingActiveReason);
             }
 
             if (eyeIndex == 0)
@@ -607,6 +609,7 @@ namespace Ugevr
 
         public void EndStereoPair()
         {
+            OcclusionRefusal = null;
             Invalidate();
         }
 

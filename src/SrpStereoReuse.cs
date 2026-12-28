@@ -21,7 +21,7 @@ namespace Ugevr
         ISrpRightEyeCullConsumer activeConsumer;
         SrpCullBridge UnityConsumer => activeConsumer as SrpCullBridge;
         UnityShadowCascadeSink capturedSink, eyeSink;
-        bool direct, suppressed, appliedUnion, gateActive, shadowWired;
+        bool direct, suppressed, appliedUnion, gateActive, shadowWired, conservative;
         bool leftCullCommitted, preboundRightEyeCull, hasPreboundRightEyeDecision, rightEyeBegan;
         StereoCullDecision preboundRightEyeDecision;
         int cascadeCount;
@@ -148,10 +148,15 @@ namespace Ugevr
             activeConsumer = useCulling ? consumer ?? (CullReady ? Consumer : null) : null;
             bool cull = activeConsumer != null;
             bool occlusion = cull && !disableOcclusion && camera.useOcclusionCulling;
+            // Admission is provisional. The hook must verify the actual native
+            // parameters before Record can publish a handle for this pair.
+            conservative = occlusion && UnityConsumer != null && UnityConsumer.Context.CanRemoveOcclusion();
             var frame = new StereoFrameDescriptor(frameCount, cull ? camera.cullingMask : 0, occlusion,
-                left, leftFrustum, right, rightFrustum, shadowDistance, ClampCascades(count));
+                left, leftFrustum, right, rightFrustum, shadowDistance, ClampCascades(count), conservative);
             plan = coordinator.BeginStereoFrame(frame, cull, useShadows && ShadowReady);
             if (!cull) coordinator.CullSession.Invalidate();
+            else if (occlusion && !conservative && UnityConsumer != null)
+                coordinator.CullSession.OcclusionRefusal = UnityConsumer.Context.OcclusionReason;
         }
 
         internal void CheckRenderer(SrpStereoPipelineCoordinator coordinator)
@@ -207,6 +212,9 @@ namespace Ugevr
         {
             if (eye == 0)
             {
+                if (UnityConsumer != null && scope.CullDecision.Action == StereoCullAction.ExecuteUnionCull &&
+                    Culling.HasActiveSnapshot)
+                    UnityConsumer.Context.ArmUnion(camera, conservative);
                 if (direct && shadowWired && scope.ShadowDecision.Action == ShadowEyeAction.RenderAndCapture)
                     shadowWired = BeginCapture(coordinator, scope.CullDecision.Action, camera, frameCount, pair, lightId);
                 return;
@@ -365,6 +373,8 @@ namespace Ugevr
             }
             LastCullToken = 0;
             coordinator.CullSession.Invalidate();
+            if (conservative)
+                coordinator.CullSession.OcclusionRefusal = UnityConsumer.Context.OcclusionReason;
             return false;
         }
 
@@ -422,6 +432,7 @@ namespace Ugevr
         {
             var consumer = UnityConsumer;
             activeConsumer = null;
+            consumer?.Context.DisarmUnion();
             consumer?.ReleaseCapturedCullResults();
             if (!ReferenceEquals(consumer, Consumer)) Consumer?.ReleaseCapturedCullResults();
         }

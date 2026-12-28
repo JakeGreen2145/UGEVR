@@ -171,6 +171,7 @@ namespace UnityEngine
         }
 
         readonly CommandBuffer[] buffers = new CommandBuffer[6];
+        public int commandBufferCount => TotalAttachedBuffers;
         public int TotalAttachedBuffers
         {
             get
@@ -476,6 +477,7 @@ static class BuiltInShadowReuseChecks
             CheckEndToEndReuseAndAtomicRestoration(check);
             CheckExceptionAndDestructionRestoration(check);
             CheckSceneInvalidationAndDisposeCleanup(check);
+            CheckInterruptedPairs(check);
             CheckZeroAllocSteadyState(check);
         }
         finally
@@ -498,6 +500,23 @@ static class BuiltInShadowReuseChecks
 
     static void CheckConfigAndEnvOverrides(Action<bool, string> check)
     {
+        foreach (var profile in new[] { VrPerformanceProfile.Auto, VrPerformanceProfile.Balanced,
+            VrPerformanceProfile.Performance, VrPerformanceProfile.Quality, VrPerformanceProfile.Custom, (VrPerformanceProfile)99 })
+        {
+            bool enabled = profile == VrPerformanceProfile.Auto || profile == VrPerformanceProfile.Balanced ||
+                profile == VrPerformanceProfile.Performance;
+            check(BuiltInShadowReuseConfig.Resolve(" auto ", profile, _ => null).Enabled == enabled,
+                "Auto follows the preset " + profile);
+            check(!BuiltInShadowReuseConfig.Resolve("False", profile, _ => null).Enabled &&
+                BuiltInShadowReuseConfig.Resolve(" TRUE ", profile, _ => null).Enabled &&
+                !BuiltInShadowReuseConfig.Resolve("unknown", profile, _ => null).Enabled,
+                "Explicit config takes precedence and invalid config fails closed");
+            check(BuiltInShadowReuseConfig.Resolve("false", profile, _ => "1").Enabled &&
+                !BuiltInShadowReuseConfig.Resolve("true", profile, _ => "0").Enabled &&
+                BuiltInShadowReuseConfig.Resolve("Auto", profile, _ => "bad").InvalidEnvironmentValue,
+                "Numeric environment override has highest precedence");
+        }
+
         // Default-off behavior
         var defOff = BuiltInShadowReuseConfig.Resolve(false, _ => null);
         check(!defOff.Enabled && !defOff.InvalidEnvironmentValue, "BuiltInShadowReuse defaults to off");
@@ -556,8 +575,9 @@ static class BuiltInShadowReuseChecks
         var lightList = new[] { light };
         RenderSettings.sun = light;
 
+        using (var backend = CreateVerifiedBackend())
         using (var reuse = new BuiltInShadowReuse(
-            new BuiltInShadowReuseConfig(true),
+            new BuiltInShadowReuseConfig(true), backend: backend,
             findLights: () => lightList))
         {
             // 1. SRP pipeline rejected
@@ -724,6 +744,17 @@ static class BuiltInShadowReuseChecks
             }
         };
 
+        runMutationCase("position", (c, l) => l.transform.position = new Vector3(1, 2, 3), "fingerprint_mutated");
+        runMutationCase("shadowResolution", (c, l) => l.shadowResolution = LightShadowResolution.Low, "fingerprint_mutated");
+        runMutationCase("customResolution", (c, l) => l.shadowCustomResolution = 512, "fingerprint_mutated");
+        runMutationCase("qualityResolution", (c, l) => QualitySettings.shadowResolution = ShadowResolution.Low, "fingerprint_mutated");
+        runMutationCase("qualityProjection", (c, l) => QualitySettings.shadowProjection = ShadowProjection.CloseFit, "fingerprint_mutated");
+        runMutationCase("qualityDisabled", (c, l) => QualitySettings.shadows = ShadowQuality.Disable, "quality_shadows_disabled");
+        runMutationCase("cascadeSplits", (c, l) => QualitySettings.shadowCascade4Split = new Vector3(.1f, .3f, .6f), "fingerprint_mutated");
+        runMutationCase("casterDistances", (c, l) => l.layerShadowCullDistances[7] = 3, "light_shadow_state_changed");
+        runMutationCase("lightInactive", (c, l) => l.gameObject.activeInHierarchy = false, "light_invalidated");
+        runMutationCase("cameraDisabled", (c, l) => c.enabled = false, "camera_changed");
+        runMutationCase("cameraDestroyed", (c, l) => UnityEngine.Object.Destroy(c), "camera_changed");
         runMutationCase("rotation", (c, l) => l.transform.rotation = new Quaternion(0, 0.25f, 0, 0.9682458f), "fingerprint_mutated");
         runMutationCase("shadowBias", (c, l) => l.shadowBias = 0.08f, "fingerprint_mutated");
         runMutationCase("shadowNormalBias", (c, l) => l.shadowNormalBias = 0.6f, "fingerprint_mutated");
@@ -988,6 +1019,7 @@ static class BuiltInShadowReuseChecks
                     check(ReferenceEquals(rebindCmd.LastGlobalTextureValue.Texture, backend.CapturedShadowMap),
                         "Eye 1 BeforeScreenspaceMask binds persistent captured Eye 0 shadowmap");
 
+                    Camera.onPreRender?.Invoke(camera);
                     light.ExecuteCommandBufferEvent(LightEvent.BeforeScreenspaceMask);
                     check(ReferenceEquals(Shader.GetGlobalTexture(shadowMapPropId), backend.CapturedShadowMap),
                         "Executing BeforeScreenspaceMask binds captured shadowmap to _ShadowMapTexture");
@@ -1045,6 +1077,7 @@ static class BuiltInShadowReuseChecks
                 }
                 using (var e1 = reuse.BeginEye(1, camera))
                 {
+                    Camera.onPreRender?.Invoke(camera);
                     light.ExecuteCommandBufferEvent(LightEvent.BeforeScreenspaceMask);
                     light.ExecuteCommandBufferEvent(LightEvent.AfterScreenspaceMask);
                     e1.CompleteEye();
@@ -1228,6 +1261,10 @@ static class BuiltInShadowReuseChecks
             }
             check(attachedCmd != null && !attachedCmd.HasGlobalTexture && !attachedCmd.HasShadowCopy && camera.AutomaticCulling,
                 "Throwing RemoveCommandBuffer clears command buffer and still restores camera state");
+            check(!backend.IsReady, "A buffer with uncertain ownership is never reused");
+            throwingLight.ThrowOnRemoveCommandBuffer = false;
+            reuse.InvalidateActiveCapture();
+            check(throwingLight.TotalAttachedBuffers == 0, "Invalidation retries removal after transient failure");
         }
     }
 
@@ -1246,7 +1283,8 @@ static class BuiltInShadowReuseChecks
         var activeLights = new[] { lightA };
         RenderSettings.sun = lightA;
 
-        var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), findLights: () => activeLights);
+        using var backend = CreateVerifiedBackend();
+        var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), backend: backend, findLights: () => activeLights);
         check(SceneManager.ActiveObservers == activeBefore + 1 && SceneManager.UnloadObservers == unloadBefore + 1,
             "Enabled BuiltInShadowReuse subscribes to SceneManager events");
 
@@ -1270,6 +1308,80 @@ static class BuiltInShadowReuseChecks
             "Dispose unsubscribes all SceneManager observers");
     }
 
+    static void CheckInterruptedPairs(Action<bool, string> check)
+    {
+        var matrices = CreateValidShadowMatrices();
+        var spheres = CreateEnclosingCascadeSpheres();
+        foreach (string interruption in new[] { "pause", "load", "unload", "dispose", "backend", "foreign",
+            "camera", "mutation", "distances", "resolution", "lostTexture" })
+        {
+            ConfigureValidBuiltInQuality();
+            Shader.ResetGlobalsForTest();
+            var camera = CreatePerspectiveCamera();
+            var light = CreatePrimaryDirectionalLight();
+            light.layerShadowCullDistances[8] = 15;
+            var lights = new[] { light };
+            RenderSettings.sun = light;
+            using var backend = CreateVerifiedBackend();
+            using var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), backend, findLights: () => lights);
+            using var pair = reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum);
+            using (var left = reuse.BeginEye(0, camera))
+            {
+                check(left.Active, "Capture armed before " + interruption);
+                if (interruption == "load")
+                {
+                    SceneManager.Load(new Scene { handle = 8 });
+                    check(!left.CompleteEye() && camera.AutomaticCulling && light.TotalAttachedBuffers == 0,
+                        "Additive scene load immediately detaches capture and restores the matrix");
+                    continue;
+                }
+                ExecuteFullEye0ShadowPass(camera, light);
+                PublishValidEye0ShadowGlobals(matrices, spheres);
+                check(left.CompleteEye() && left.CompleteEye() && reuse.Eye0CapturesVerified == 1,
+                    "Duplicate completion cannot publish two captures");
+            }
+
+            using var right = reuse.BeginEye(1, camera);
+            check(right.Active && light.TotalAttachedBuffers == 2, "Reuse armed before " + interruption);
+            Camera.onPreRender?.Invoke(camera);
+            light.ExecuteCommandBufferEvent(LightEvent.BeforeScreenspaceMask);
+            light.ExecuteCommandBufferEvent(LightEvent.AfterScreenspaceMask);
+            switch (interruption)
+            {
+                case "pause": reuse.InvalidateActiveCapture(); break;
+                case "unload": SceneManager.Unload(new Scene { handle = 8 }); break;
+                case "dispose": reuse.Dispose(); break;
+                case "backend": backend.Dispose(); break;
+                case "foreign": Camera.onPreRender?.Invoke(new Camera()); break;
+                case "camera": UnityEngine.Object.Destroy(camera); break;
+                case "mutation": light.shadowBias += 0.01f; break;
+                case "distances": light.layerShadowCullDistances[7] = 123; break;
+                case "resolution": light.shadowCustomResolution = 1024; break;
+                case "lostTexture": backend.CapturedShadowMap.Release(); break;
+            }
+            if (interruption == "pause" || interruption == "unload" || interruption == "dispose" ||
+                interruption == "backend" || interruption == "foreign")
+                check(light.TotalAttachedBuffers == 0 && light.shadowCustomResolution == 2048,
+                    "Cleanup is immediate before lease disposal on " + interruption);
+            check(!right.CompleteEye() && reuse.Eye1ReusesCompleted == 0 && !backend.HasCapturedSnapshot,
+                "Invalidated reuse requests a normal second eye on " + interruption);
+            check(light.TotalAttachedBuffers == 0 && light.layerShadowCullDistances[8] == 15 &&
+                light.layerShadowCullDistances[7] == (interruption == "distances" ? 123 : 0) &&
+                light.shadowCustomResolution == (interruption == "resolution" ? 1024 : 2048),
+                "No dangling commands or overwritten game changes after " + interruption);
+            if (interruption == "pause")
+            {
+                using var resumed = reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum);
+                using var next = reuse.BeginEye(0, camera);
+                pair.Dispose();
+                right.Dispose();
+                check(next.Active && light.TotalAttachedBuffers == 3, "Stale leases cannot detach a resumed pair");
+                backend.Dispose();
+                check(light.TotalAttachedBuffers == 0, "Direct backend disposal detaches the capture buffers");
+            }
+        }
+    }
+
     static void CheckZeroAllocSteadyState(Action<bool, string> check)
     {
         ConfigureValidBuiltInQuality();
@@ -1283,6 +1395,19 @@ static class BuiltInShadowReuseChecks
         var matrices = CreateValidShadowMatrices();
         var spheres = CreateEnclosingCascadeSpheres();
         PublishValidEye0ShadowGlobals(matrices, spheres);
+
+        int scans = 0;
+        using (var stock = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), findLights: () => { ++scans; return lights; }))
+        {
+            Action<int> refused = _ =>
+            {
+                using (stock.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum))
+                using (stock.BeginEye(0, camera)) { }
+            };
+            refused(0);
+            NoAllocations.OnCurrentThread(check, 1000, refused);
+            check(scans == 0 && camera.CullingWrites == 0, "Unverified stock backend avoids scans and matrix writes");
+        }
 
         using (var backend = CreateVerifiedBackend())
         using (var reuse = new BuiltInShadowReuse(
@@ -1302,6 +1427,7 @@ static class BuiltInShadowReuseChecks
                     }
                     using (var e1 = reuse.BeginEye(1, camera))
                     {
+                        Camera.onPreRender?.Invoke(camera);
                         light.ExecuteCommandBufferEvent(LightEvent.BeforeScreenspaceMask);
                         light.ExecuteCommandBufferEvent(LightEvent.AfterScreenspaceMask);
                         e1.CompleteEye();
