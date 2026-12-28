@@ -5,7 +5,7 @@ using UnityEngine.Rendering;
 
 static class EyeHdrChecks
 {
-    static EyeHdrOverride Select() => new EyeHdrOverride(false, false, false, false);
+    static EyeHdrOverride Select() => new EyeHdrOverride(default);
 
     public static void Run(Action<bool,string> check)
     {
@@ -22,12 +22,13 @@ static class EyeHdrChecks
         Reject<ArgumentException>(() => new SessionRoute(new[]{"player", flag, flag}), "Duplicate");
         Reject<ArgumentException>(() => new SessionRoute(new[]{"player", flag+"=false"}), "Malformed");
         Reject<ArgumentException>(() => new SessionRoute(new[]{"player", "-ugevrOpenXRV5", flag}), "V5");
-        for (int i=0; i<4; ++i)
-            Reject<NotSupportedException>(() => new EyeHdrOverride(i==0,i==1,i==2,i==3), "Adapter or preset "+i);
+        foreach (var conflict in new[] { new SceneEyeSetup { Preset=true }, new SceneEyeSetup { Stack=true },
+            new SceneEyeSetup { PipelineAdapter=true }, new SceneEyeSetup { TemporalAdapter=true } })
+            Reject<NotSupportedException>(() => new EyeHdrOverride(conflict), "Adapter or preset");
 
         var scene = new Camera {allowHDR=true};
         var other = new Camera {allowHDR=true};
-        var owner = Select();
+        var owner = new EyeHdrOverride(new SceneEyeSetup { Overlay = true });
         var pipeline = GraphicsSettings.currentRenderPipeline;
         try
         {

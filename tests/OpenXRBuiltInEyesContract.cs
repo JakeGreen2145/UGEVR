@@ -333,8 +333,7 @@ static class Contract
         source.nearClipPlane = 1e-12f;
         pump(Pass.Skipped,"23");
         source.nearClipPlane = .2f;
-        producer.NearLimitMeters = .05f;
-        producer.FarLimitMeters = 25;
+        producer.ClipLimits = new EyeClipLimits(.05f, 25);
         Camera.during = c => {
             Near(c.projectionMatrix.n, .1);
             Near(c.projectionMatrix.f, 50);
@@ -345,7 +344,9 @@ static class Contract
         Check(source.nearClipPlane == .2f && source.farClipPlane == 200, "eye caps leave desktop clips untouched");
         Camera.during = c => c.farClipPlane++;
         pump(Pass.Skipped,"L23");
-        producer.NearLimitMeters = producer.FarLimitMeters = 0;
+        producer.ClipLimits = new EyeClipLimits(0, float.MaxValue);
+        pump(Pass.Skipped,"23"); // Scaled limit cannot be represented by a Unity camera.
+        producer.ClipLimits = default(EyeClipLimits);
         // A callback rebinds the right target to the just-written left resource.
         // Never issue the second draw into the aliased texture.
         Camera.during = c => right.pointer = left.pointer;

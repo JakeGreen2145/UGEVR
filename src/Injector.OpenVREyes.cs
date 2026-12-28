@@ -41,7 +41,7 @@ public partial class Injector
             var host = owner.srpCoordinator;
             if (host == null || !host.Active) return default;
             bool geometry = host.ShadowBridgeReady || host.CullBridgeReady;
-            float near = geometry ? (owner.eyeNearClipLimitMeters > 0 ? eyeClip.EffectiveNear : camera.nearClipPlane) : 0;
+            float near = geometry ? (owner.eyeClips.NearMeters > 0 ? eyeClip.EffectiveNear : camera.nearClipPlane) : 0;
             float far = geometry ? (owner.eyeFarClip != null ? farClip.Effective : camera.farClipPlane) : 0;
             return new StereoFrameExecutor(host, camera,
                 owner.pairActualEyes[0], geometry ? optics[0].Frustum(near, far) : default,

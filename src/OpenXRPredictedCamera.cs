@@ -8,8 +8,7 @@ namespace Ugevr
     internal abstract class OpenXRPredictedCamera
     {
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
-        internal float NearLimitMeters { get; set; }
-        internal float FarLimitMeters { get; set; }
+        internal EyeClipLimits ClipLimits { get; set; }
         internal RigidPose? MotionAnchor { get; set; }
         protected Camera eye;
         Transform eyeTransform;
@@ -113,10 +112,7 @@ namespace Ugevr
             var position = transform.position;
             var rotation = transform.rotation;
             float near = source.nearClipPlane, far = source.farClipPlane;
-            if (!(near > 0 && near < far && far <= float.MaxValue)) return false;
-            drawNear = NearLimitMeters > 0 ? Math.Min(near, (float)(NearLimitMeters * scale)) : near;
-            drawFar = FarLimitMeters > 0 ? Math.Min(far, (float)(FarLimitMeters * scale)) : far;
-            if (!(drawNear > 0 && drawNear < drawFar)) return false;
+            if (!ClipLimits.TryResolve(near, far, scale, out drawNear, out drawFar)) return false;
             var pass = new PredictedEyes
             {
                 renderer = this, source = source, pair = pair, transform = transform,

@@ -120,7 +120,7 @@ static class SingleViewChecks
         scene.AttachedComponents = new Component[]{script,effect};
         var listener = Camera.onPreRender;
         var repair = SingleViewScript.Parse(new[]{"game",flag});
-        repair.RequireRoute(false,false,false,false,false);
+        repair.RequireRoute(default);
         void Refuse<T>(Action action) where T : Exception
         {
             try { action(); }
@@ -134,8 +134,7 @@ static class SingleViewChecks
         Refuse<InvalidOperationException>(()=>SingleViewScript.Parse(new[]{"game",flag,Pin(typeof(CameraEvent))}).Begin(scene));
         check(script.enabled,"A missing second script leaves the first enabled");
         Refuse<NotSupportedException>(()=>new SessionRoute(new[]{"game","-ugevrOpenXR",@"C:\xr\openxr_loader.dll",flag}));
-        for (int i=0; i<5; i++)
-            Refuse<NotSupportedException>(()=>repair.RequireRoute(i==0,i==1,i==2,i==3,i==4));
+        Refuse<NotSupportedException>(()=>repair.RequireRoute(new SceneEyeSetup { Overlay = true }));
         Refuse<NotSupportedException>(()=>SingleViewScript.Parse(new[]{"game",Pin(typeof(Effect))}).Begin(scene));
         var stale = option+typeof(DesktopLens).FullName+"@11111111-1111-1111-1111-111111111111";
         Refuse<InvalidOperationException>(()=>SingleViewScript.Parse(new[]{"game",stale}).Begin(scene));

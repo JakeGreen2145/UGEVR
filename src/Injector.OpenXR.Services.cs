@@ -82,11 +82,9 @@ public partial class Injector
         }
     }
 
-    partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref float near, ref float far)
+    partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref EyeClipLimits clips)
     {
-        string report;
-        near = BindNearClip(null, false, out report);
-        far = eyeFarClip == null ? 0 : eyeFarClip.Meters;
+        clips = BindEyeClips(null, false, out _);
         if (ViewmodelPass.BuiltIn) return;
         viewport = BindViewport();
         if (viewport == null || viewport.Stacked)

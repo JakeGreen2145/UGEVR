@@ -14,6 +14,7 @@
     <Compile Include="../../src/AuthoringVisibilityRecord.cs" Link="AuthoringVisibilityRecord.cs" />
     <Compile Include="../../src/EyeTargetSize.cs" Link="EyeTargetSize.cs" />
     <Compile Include="../../src/OpenXRStartup.cs" Link="OpenXRStartup.cs" />
+    <Compile Include="../../src/EyeProjection.cs" Link="EyeProjection.cs" />
     <Compile Include="../../src/EyeClipLimit.cs" Link="EyeClipLimit.cs" />
     <Compile Include="../../src/EyeShadowCap.cs" Link="EyeShadowCap.cs" />
     <Compile Include="../../src/PoseCompletionBudget.cs" Link="PoseCompletionBudget.cs" />
