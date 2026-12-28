@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <Compile Include="../../UGEVR.Controller/Protocol.cs" Link="Protocol.cs" />
+    <Compile Include="../../UGEVR.Controller/NativeSessionDeployment.cs" Link="NativeSessionDeployment.cs" />
     <Compile Include="../../../src/EyeTargetSize.cs" Link="EyeTargetSize.cs" />
     <Compile Include="../../../src/EyeClipLimit.cs" Link="EyeClipLimit.cs" />
     <Compile Include="../../../src/PoseCompletionBudget.cs" Link="PoseCompletionBudget.cs" />

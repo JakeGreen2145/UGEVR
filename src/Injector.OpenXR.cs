@@ -25,6 +25,33 @@ public partial class Injector
     partial void DeliverPairedActions(OpenXRD3D11Scheduler.Pass pass);
     partial void ClosePairedActions(bool replacing);
 
+#if !UGEVR_V5_MONO
+    string[] RuntimeArguments(string[] args)
+    {
+        // Preserve the existing parser's strict validation of explicit paths,
+        // duplicate flags, depth and action options.
+        int flag = Array.FindIndex(args, 1, arg => arg.StartsWith(RuntimeDiscovery.Option, StringComparison.OrdinalIgnoreCase));
+        if (flag >= 0 && (!args[flag].Equals(RuntimeDiscovery.Option, StringComparison.OrdinalIgnoreCase) ||
+            (flag + 1 < args.Length && !args[flag + 1].StartsWith("-", StringComparison.Ordinal)))) return args;
+
+        string requested = flag >= 0 ? "openxr" : Environment.GetEnvironmentVariable("UGEVR_RUNTIME");
+        if (String.IsNullOrEmpty(requested))
+        {
+            if (!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("UGEVR_SESSION_ID")) ||
+                Environment.GetEnvironmentVariable("UGEVR_FRAME_STANDALONE") == "1") return args;
+            requested = Config.Bind("Rendering", "Runtime", "auto",
+                "Runtime selection at startup: auto, openxr or openvr. Restart required.").Value;
+        }
+        string root = Path.GetDirectoryName(Application.dataPath);
+        string loader = RuntimeDiscovery.Resolve(requested, root, SystemInfo.graphicsDeviceType.ToString() == "Direct3D12", null, Application.dataPath);
+        if (loader == null) return args;
+        var selected = new System.Collections.Generic.List<string>(args);
+        if (flag < 0) selected.Add(RuntimeDiscovery.Option);
+        selected.Insert(flag < 0 ? selected.Count : flag + 1, loader);
+        return selected.ToArray();
+    }
+#endif
+
     // Resolve the route once. Invalid explicit OpenXR options must never
     // fall through to OpenVR, even before a native owner can be created.
     void StartRuntime(string[] args)
@@ -32,6 +59,9 @@ public partial class Injector
         if (callbacks.ThreadId != 0) return;
         try
         {
+#if !UGEVR_V5_MONO
+            args = RuntimeArguments(args);
+#endif
             var route = new SessionRoute(args);
             bool standalone = route.Name != SessionRoute.OpenVr;
             Action<bool> retire = standalone ? new Action<bool>(RetireOpenXR) : RetireOpenVr;
@@ -60,7 +90,8 @@ public partial class Injector
 #if UGEVR_V5_MONO
             StartV5Mono();
 #else
-            if (openXRRequested) StartOpenXR();
+            if (SystemInfo.graphicsDeviceType.ToString() == "Direct3D12") SelectD3D12();
+            else if (openXRRequested) StartOpenXR();
             else StartOpenVr();
 #endif
         }
@@ -75,7 +106,7 @@ public partial class Injector
     void StartOpenXR()
     {
         string loader = resolved.Route.PathToLoader;
-        RequireStandalone(loader, Path.Combine(Path.GetDirectoryName(Application.dataPath), "UGEVR.OpenXR.dll"));
+        RequireStandalone(loader, Path.Combine(Path.GetDirectoryName(Application.dataPath), RuntimeDiscovery.Host));
         ExistingXr.RequireInactive();
         BindPoseHost();
         IOpenXRSrpEyes pipeline = null;
@@ -123,7 +154,7 @@ public partial class Injector
             Type.GetType("Mono.Runtime") == null || Application.isEditor || !String.IsNullOrEmpty(resolved.LaunchId))
             throw new NotSupportedException("OpenXR requires a standalone Windows x64 Mono player without an OpenVR controller session.");
         if (!File.Exists(loader) || !File.Exists(plugin))
-            throw new FileNotFoundException("Missing explicit OpenXR loader or packaged runtime host.");
+            throw new FileNotFoundException("Missing OpenXR loader or packaged runtime host.");
     }
 
     bool OwnsOpenXR()

@@ -23,8 +23,8 @@ internal static partial class Program
         {
             if (args.Length == 0 || args[0] is "help" or "--help")
             {
-                Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--quick-settings true|false] [--firewatch-quick-settings true|false] [--outer-wilds-quick-settings true|false] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--snapshot-camera true|false] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR configure --session-dir PATH --enabled true --panel-placement fixed|head-follow\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nPrepared cooperative launch: --prepared true --provider-exe ABS. Steam client launch and late attachment are unavailable.");
-                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Rendering.OverlayPlaneDistanceMeters|Rendering.OverlayPanelWidthMeters|Rendering.OverlayFollow|Motion.Movement|Motion.Turn|Motion.SnapDegrees|Motion.SmoothDegreesPerSecond|Rendering.Spectator|Rendering.SuppressRedundantDesktopRender|Rendering.EyeNearClipLimitMeters|Rendering.PoseCompletionWaitMs|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot|Tracking.BaseXHalfLifeMs|Tracking.BaseYHalfLifeMs|Tracking.BaseZHalfLifeMs|Tracking.BaseYawHalfLifeMs --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile export|inspect-package|import --game-id ID --build-sha256 HASH --archive PATH.zip [--storage-root PATH] [--expected-plan SHA256 (import only)]\nUGEVR profile rollback --game-id ID --build-sha256 HASH --rollback-id SHA256 [--storage-root PATH]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
+                Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--runtime auto|openxr|openvr] [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD [--deployment-script native|PATH] [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--quick-settings true|false] [--firewatch-quick-settings true|false] [--outer-wilds-quick-settings true|false] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--snapshot-camera true|false] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR configure --session-dir PATH --enabled true --panel-placement fixed|head-follow\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nPrepared cooperative launch: --prepared true --provider-exe ABS. Steam client launch and late attachment are unavailable.");
+                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.Runtime|Rendering.RenderScale|Rendering.OverlayPlaneDistanceMeters|Rendering.OverlayPanelWidthMeters|Rendering.OverlayFollow|Motion.Movement|Motion.Turn|Motion.SnapDegrees|Motion.SmoothDegreesPerSecond|Rendering.Spectator|Rendering.SuppressRedundantDesktopRender|Rendering.EyeNearClipLimitMeters|Rendering.PoseCompletionWaitMs|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot|Tracking.BaseXHalfLifeMs|Tracking.BaseYHalfLifeMs|Tracking.BaseZHalfLifeMs|Tracking.BaseYawHalfLifeMs --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile export|inspect-package|import --game-id ID --build-sha256 HASH --archive PATH.zip [--storage-root PATH] [--expected-plan SHA256 (import only)]\nUGEVR profile rollback --game-id ID --build-sha256 HASH --rollback-id SHA256 [--storage-root PATH]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
                 Console.WriteLine("UGEVR profile inspect-package|import accepts --keep-shared KEY[,KEY] to preserve named installed values. Import requires --expected-plan when keeping settings.");
                 Console.WriteLine("UGEVR profile export accepts --authoring-selector PATH.yaml and optional --native-component PATH.dll, --managed-component PATH.dll or --lua-component PATH.lua. UEVR conversion accepts a reviewed --authoring-selector and --lua-component.");
                 Console.WriteLine("UGEVR profile inspect-components|select-component|revoke-component --game-id ID --archive PATH.zip [--storage-root PATH] [--build-sha256 HASH (inspect/select)] [--component native|managed|lua (select/revoke)] [--expected-plan SHA256 (select)]");
@@ -38,7 +38,7 @@ internal static partial class Program
                 Console.WriteLine(OpenXRBindingCli.Usage);
                 Console.WriteLine("UGEVR selector save|load --storage-root PATH --game-id ID --build-sha256 HASH [--input PATH.yaml (save only)]");
                 Console.WriteLine("UGEVR attachment save|load|remove|save-calibration|load-calibration|resolve --storage-root PATH --game-id ID --build-sha256 HASH --selector-revision N [--rule-revision N --calibration-revision N (resolve)] [--expected-revision N (writes)] [--source Hmd|LeftAim|LeftGrip|RightAim|RightGrip (save and calibration)] [--offset-world X,Y,Z --rotation-xyzw X,Y,Z,W (save-calibration)]");
-                Console.WriteLine("UGEVR inspect --game-exe ABSOLUTE_PATH [--format yaml|json]\nInstalled-file inspection is read-only and establishes no runtime support. YAML is the default.");
+                Console.WriteLine("UGEVR inspect --game-exe ABSOLUTE_PATH [--runtime auto|openxr|openvr] [--game-arg VALUE] [--format yaml|json]\nInstalled-file inspection is read-only and establishes no runtime support. YAML is the default.");
                 Console.WriteLine("UGEVR hosted-chart prepare|launch|status|stop --session-dir ABSOLUTE_PATH (controlled IL2CPP chart only, see hosted-chart help)");
                 Console.WriteLine("Pin launch to inspected player files with --expected-adapter-sha256 HASH.");
                 Console.WriteLine("UGEVR depth-controls [--route standalone-openxr-d3d11|openvr|openxr-v5|hosted-il2cpp] [--near-meters N --far-meters F --direction forward|reversed [--depth-scale 0.5..2]] (read-only startup preview)");
@@ -97,16 +97,11 @@ internal static partial class Program
 
     private static async Task<int> Launch(Options o)
     {
-        o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config", "expected-adapter-sha256", "snapshot-camera", "expected-profile-sha256", "firewatch-quick-settings", "outer-wilds-quick-settings", "quick-settings", "il2cpp-opt-in");
+        o.Allow("exe", "runtime", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config", "expected-adapter-sha256", "snapshot-camera", "expected-profile-sha256", "firewatch-quick-settings", "outer-wilds-quick-settings", "quick-settings", "il2cpp-opt-in");
         bool waitForRender = o.Boolean("wait-for-render", false);
         bool il2cppOptIn = o.Boolean("il2cpp-opt-in", false);
         if (il2cppOptIn && o.Has("game-preset"))
             throw new ArgumentException("--il2cpp-opt-in cannot be combined with a Mono --game-preset.");
-        if (o.All("game-arg").Any(arg => arg.StartsWith("-ugevrOpenXR", StringComparison.OrdinalIgnoreCase)
-            || arg.Equals("-ugevrDepth", StringComparison.OrdinalIgnoreCase)
-            || arg.StartsWith("-ugevrDepthScale", StringComparison.OrdinalIgnoreCase)
-            || arg.StartsWith("-ugevrDepthCheck", StringComparison.OrdinalIgnoreCase)))
-            throw new ArgumentException("Controller sessions use OpenVR. Standalone OpenXR and matched depth are unavailable.");
         var renderPreset = o.Has("render-preset") ? Ugevr.RenderPreset.Validate(o.Required("render-preset")) : "";
         var renderScale = o.Has("render-scale") ? Ugevr.EyeTargetSize.ValidateScale(o.Required("render-scale")) : "";
         var directory = DirectoryPath(o); var executable = Path.GetFullPath(o.Required("exe"));
@@ -119,8 +114,13 @@ internal static partial class Program
         if (prepared && (o.Has("deployment-script") || o.Has("game-root") || o.Has("distribution-root") || o.Has("replace-path"))) throw new ArgumentException("Prepared mode cannot include deployment options.");
         if (!prepared)
         {
-            foreach (var key in new[] { "game-root", "distribution-root", "deployment-script" }) _ = o.Required(key);
-            if (!File.Exists(Path.GetFullPath(o.Required("deployment-script")))) throw new ArgumentException("Deployment script does not exist.");
+            foreach (var key in new[] { "game-root", "distribution-root" }) _ = o.Required(key);
+            if (o.Has("deployment-script"))
+            {
+                var script = o.Required("deployment-script");
+                if (!script.Equals("native", StringComparison.OrdinalIgnoreCase) && !File.Exists(Path.GetFullPath(script)))
+                    throw new ArgumentException("Deployment script does not exist.");
+            }
             var root = Path.GetFullPath(o.Required("game-root")).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             if (!Directory.Exists(root)) throw new ArgumentException("Game root must exist.");
             if (!executable.StartsWith(root, StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("Executable must be inside the selected game root.");
@@ -145,6 +145,7 @@ internal static partial class Program
         };
         if (o.Has("provider-exe"))
             PrepareProvider(o, launch);
+        ProfileResolution? profile = null;
         Ugevr.GamePreset? game = null;
         if (o.Has("game-preset"))
         {
@@ -167,7 +168,7 @@ internal static partial class Program
                 store.GameId != "steam:" + o.Required("steam-app-id"))
                 throw new ArgumentException("Profile game ID conflicts with --steam-app-id.");
             string? overlay = o.Has("session-config") ? o.Required("session-config") : null;
-            var profile = store.Resolve(overlay, launch["executable_sha256"]);
+            profile = store.Resolve(overlay, launch["executable_sha256"]);
             if (o.Has("expected-profile-sha256"))
             {
                 var actual = profile.LaunchDigest(store.GameId, launch["executable_sha256"]);
@@ -228,6 +229,7 @@ internal static partial class Program
         // Prepared non-player helpers and generic deployment fixtures have no Unity payload.
         var parent = Path.GetDirectoryName(executable)!;
         var payload = prepared ? parent : Path.GetFullPath(o.Required("distribution-root"));
+        string? injector = null;
         if (il2cppOptIn || expected != null || o.Has("game-preset") ||
             Directory.Exists(Path.Combine(parent, Path.GetFileNameWithoutExtension(executable) + "_Data")) ||
             File.Exists(Path.Combine(parent, "GameAssembly.dll")) ||
@@ -236,6 +238,7 @@ internal static partial class Program
         {
             var plan = PlayerInspection.CheckLaunch(executable, launch["executable_sha256"], expected,
                 prepared ? null : payload, prepared ? null : Path.GetFullPath(o.Required("game-root")), il2cppOptIn);
+            injector = plan.InjectorPayload;
             launch["loader_product"] = plan.Loader;
             launch["adapter_route"] = plan.Adapter.Route;
             launch["adapter_inputs_sha256"] = plan.Adapter.InputsSha256!;
@@ -245,6 +248,7 @@ internal static partial class Program
                 launch["il2cpp_verified_subsystems"] = string.Join(",", plan.Modules);
             }
         }
+        RuntimeSelection.Plan(o, launch, payload, injector, profile);
         Directory.CreateDirectory(directory);
         // CreateNew gives simultaneous launch callers one owner of this directory.
         using (new FileStream(Path.Combine(directory, "launch-owner"), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
@@ -301,6 +305,7 @@ internal static partial class Program
         Process? game = null;
         FileStream? gameLease = null;
         bool leaseHeld = false;
+        bool nativeDeployment = false;
         try
         {
             var leaseRoot = o.Boolean("prepared", false) ? Path.GetDirectoryName(session["executable"])! : Path.GetFullPath(o.Required("game-root"));
@@ -319,7 +324,13 @@ internal static partial class Program
                     string.Join(",", plan.Modules) != session.GetValueOrDefault("il2cpp_verified_subsystems", ""))
                     throw new IOException("Loader selection changed after preflight.");
             }
-            if (!prepared) await Deployment(o, directory, "Deploy", 0);
+            if (!prepared)
+            {
+                nativeDeployment = NativeSessionDeployment.UsesNativeBackend(o);
+                using var payload = RuntimePayload.Prepare(Path.GetFullPath(o.Required("distribution-root")),
+                    plan?.InjectorPayload, session["executable"]);
+                await Deployment(o, directory, "Deploy", 0, nativeDeployment, payload?.Root);
+            }
             if (plan != null && !prepared)
             {
                 using var pinned = PinBuild(session["executable"], session["executable_sha256"]);
@@ -330,9 +341,8 @@ internal static partial class Program
             }
             var start = new ProcessStartInfo(session["executable"]) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Path.GetDirectoryName(session["executable"])! };
             foreach (var argument in o.All("game-arg")) start.ArgumentList.Add(argument);
-            start.Environment["UGEVR_SESSION_ID"] = session["run_id"];
             start.Environment["UGEVR_SESSION_DIRECTORY"] = directory;
-            start.Environment.Remove("UGEVR_FRAME_STANDALONE");
+            RuntimeSelection.Configure(start, session);
             var quickProfiles = QuickProfileOptions(o, directory, session);
             start.Environment.Remove("UGEVR_QUICK_PROFILE");
             if (quickProfiles != null) start.Environment["UGEVR_QUICK_PROFILE"] = "1";
@@ -431,9 +441,9 @@ internal static partial class Program
         }
         finally
         {
-            if (leaseHeld && !o.Boolean("prepared", false) && File.Exists(Path.Combine(directory, "deployment-receipt.yaml")))
+            if (leaseHeld && !o.Boolean("prepared", false) && File.Exists(Path.Combine(directory, NativeSessionDeployment.ReceiptName)))
             {
-                try { await Deployment(o, directory, "Restore", game?.Id ?? 0); session["deployment_restored"] = "true"; }
+                try { await Deployment(o, directory, "Restore", game?.Id ?? 0, nativeDeployment); session["deployment_restored"] = "true"; }
                 catch (Exception e) { session["deployment_restored"] = "false"; session["last_error"] += "; restore failed: " + e.Message; session["state"] = "failed"; }
             }
             session["cleanup_complete"] = "true";
@@ -526,14 +536,21 @@ internal static partial class Program
         string.Join(",", Ugevr.CameraMotionSettings.Axes.Select(axis =>
             Ugevr.CameraMotionSettings.Validate(session.GetValueOrDefault("requested_Tracking_Base" + axis + "HalfLifeMs", "0"))));
 
-    private static async Task Deployment(Options o, string directory, string operation, int expectedPid)
+    private static async Task Deployment(Options o, string directory, string operation, int expectedPid, bool native, string? payload = null)
     {
+        if (native)
+        {
+            var root = o.Required("game-root");
+            if (operation == "Deploy") NativeSessionDeployment.Deploy(root, directory, payload ?? o.Required("distribution-root"), o.All("replace-path"), expectedPid);
+            else NativeSessionDeployment.Restore(root, directory, expectedPid);
+            return;
+        }
         var start = new ProcessStartInfo("pwsh.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         static string Literal(string value) => "'" + value.Replace("'", "''") + "'";
         var command = "$ErrorActionPreference='Stop'; & " + Literal(Path.GetFullPath(o.Required("deployment-script"))) + " -Operation " + Literal(operation) + " -SessionDirectory " + Literal(directory) + " -GameRoot " + Literal(Path.GetFullPath(o.Required("game-root")));
         if (operation == "Deploy")
         {
-            command += " -DistributionRoot " + Literal(Path.GetFullPath(o.Required("distribution-root")));
+            command += " -DistributionRoot " + Literal(payload ?? Path.GetFullPath(o.Required("distribution-root")));
             var replacements = o.All("replace-path").ToArray();
             if (replacements.Length > 0) command += " -ReplaceRelativePath @(" + string.Join(",", replacements.Select(Literal)) + ")";
         }
@@ -646,7 +663,9 @@ internal static partial class Program
                     throw new FormatException("Invalid cancelled revision.");
                 view["cancelled_revision"] = Number(revision);
             }
-            if (producer.GetValueOrDefault("runtime") != "openvr") throw new FormatException("Unsupported runtime in this protocol version.");
+            var expectedRuntime = session.GetValueOrDefault("requested_runtime", "openvr");
+            if (expectedRuntime is not ("openvr" or "openxr") || producer.GetValueOrDefault("runtime") != expectedRuntime)
+                throw new FormatException("Injector runtime differs from the launch selection.");
             if (producer["runtime_ready"] == "true")
             {
                 CheckEyeTarget(producer, view);
@@ -773,7 +792,7 @@ internal static partial class Program
 
     private static void CheckEyeTarget(Dictionary<string,string> producer, Dictionary<string,string> view)
     {
-        if (view.ContainsKey("profile_game_id"))
+        if (view.ContainsKey("profile_game_id") && producer.GetValueOrDefault("runtime") != "openxr")
         {
             const string units = "Tracking_UnitsPerMeter", tilt = "Tracking_RetainGamePitchAndRoll";
             if (!float.TryParse(producer.GetValueOrDefault(units), NumberStyles.Float, CultureInfo.InvariantCulture, out var applied)
@@ -930,6 +949,8 @@ internal static partial class Program
         if (!enabled && recenter is not (null or "false")) throw new ArgumentException("Recenter requires enabled rendering.");
         var directory = DirectoryPath(o); var session = ReadSession(directory);
         if (o.Has("expected-run-id")) CheckRun(session, o.Required("expected-run-id"));
+        if (session.GetValueOrDefault("requested_runtime") == "openxr")
+            throw new InvalidOperationException("Standalone OpenXR supports status and stop only.");
         var units = o.Has("units-per-meter") ? ProfileModel.Validate("Tracking.UnitsPerMeter", o.Required("units-per-meter")) : null;
         var tilt = o.Has("retain-game-tilt") ? ProfileModel.Validate("Tracking.RetainGamePitchAndRoll", o.Required("retain-game-tilt")) : null;
         if ((units != null || tilt != null) && (!enabled || !session.ContainsKey("profile_game_id")))
@@ -1092,7 +1113,7 @@ internal static partial class Program
             if (disableError is not null) view["disable_error"] = disableError;
             return view;
         }
-        if (IsAlive(session))
+        if (IsAlive(session) && session.GetValueOrDefault("requested_runtime") != "openxr")
         {
             try
             {

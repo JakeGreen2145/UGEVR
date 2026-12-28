@@ -9,6 +9,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="SteamFrame" />
+    <InternalsVisibleTo Include="RuntimeSelection" />
+    <Compile Include="../../src/OpenXRRuntimeDiscovery.cs" Link="OpenXRRuntimeDiscovery.cs" />
     <Compile Include="../../adapters/Il2Cpp/Il2CppModules.cs" Link="Il2CppModules.cs" />
     <Compile Include="../../src/AuthoringSelector.cs" Link="AuthoringSelector.cs" />
     <Compile Include="../../src/AuthoringReferenceRecord.cs" Link="AuthoringReferenceRecord.cs" />
