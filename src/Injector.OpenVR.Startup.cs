@@ -224,6 +224,7 @@ public partial class Injector
             gamepadBinding.Dual.ReservePanelInput=ReserveOuterPanelInput;
             gamepadBinding.Dual.ReleasePanelInput=ReleaseProductionPanelInput=ReleaseOuterPanelInput;
         }
+        inputClaimed = game != null || route != GameplayRoute.None || allowGamepad || allowRewired || allowEngineInputExperiment;
         BindMotionSticks(game,route);
         BindInputResume(route, compatibility);
         genericQuickSettings = game == null && QuickSettingsEnabled();
@@ -357,16 +358,15 @@ public partial class Injector
         disableOcclusionCulling=Config.Bind("Rendering","DisableOcclusionCulling",false,"Explicit fidelity remedy: disable the selected camera's occlusion culling only during eye rendering.").Value;
         useEyeCullingMatrix=Config.Bind("Rendering","UseEyeCullingMatrix",false,"Explicit fidelity remedy: replace a fixed desktop culling matrix with Unity's automatic per-eye frustum during stereo rendering.").Value;
         useDesktopJitter=Config.Bind("Rendering","UseDesktopJitter",false,"Experimental Built-in perspective projection correction. Preserve one measured desktop jitter sample across both eyes. Does not separate effect histories.").Value;
-        BindStereoHud();
-        overlaySettings.CaptureOverlayCanvases=Config.Bind("UI","CaptureOverlayCanvases",false,"Borrow active screen overlay canvases during eye rendering and restore desktop state.").Value || overlaySettings.CaptureScreenCameraCanvases;
         overlaySettings.FlushDesktopLayoutBeforeBorrow=Config.Bind("UI","FlushDesktopLayoutBeforeBorrow",false,"Explicit experimental fallback: flush pending desktop canvas layout once before current camera selection and all state snapshots. Runs game canvas callbacks; requires CaptureOverlayCanvases.").Value;
         cameraTransformRestoration=CameraLocalRestoration.Parse(Config.Bind("Rendering","CameraTransformRestoration","world","World retains legacy restoration. Explicit guarded-local restores canonical local pose only under unchanged finite sampled context and exact raw eye ownership; conflicts preserve foreign pose, attempt other camera field cleanup and prevent pair submission. local-with-world-fallback retains the earlier explicit experiment and its ownership limits. Default unchanged; guarded-local requires runtime validation.").Value);
         restoreBorrowedCameraCurrent=Config.Bind("Rendering","RestoreBorrowedCameraCurrent",false,"Explicit experiment: restore a live selected Camera.current after manual eye renders only from null or an owned rendered-camera context. Foreign current is preserved and reported; desktop fidelity remains unvalidated.").Value;
         overlaySettings.IncludeOverlayLayers=Config.Bind("UI","IncludeOverlayLayers",false,"Explicitly include selected overlay canvas renderer layers in the borrowed camera mask; may also reveal other geometry on those layers.").Value;
-        overlaySettings.OverlayAfterImageEffects=Config.Bind("UI","OverlayAfterImageEffects",false,"Render selected overlay UI in an isolated no-effect pass after the game eye's effects. Requires explicit overlay capture activation.").Value || overlaySettings.CaptureScreenCameraCanvases;
+        overlaySettings.OverlayAfterImageEffects=Config.Bind("UI","OverlayAfterImageEffects",false,"Render selected overlay UI in an isolated no-effect pass after the game eye's effects.").Value;
         overlaySettings.PanelClipping=UiPanelClipScope.Parse(Config.Bind("UI","PanelClipping","none","Explicit experimental canonical-ugui-default-root-v1 crop, or none. Requires CaptureOverlayCanvases and OverlayAfterImageEffects. Only inspected canonical default-material Image/Text roots without masks, nested/inactive descendants or existing clips are admitted. Cleanup verifies the original false clip flag; foreign rectangle replacement is unobservable.").Value);
         overlaySettings.CopyPanelOnly=Config.Bind("UI","CopyPanelOnly",false,"Experimental: composite only the visible common panel rectangle. Requires isolated after-effects UI, matching projected panel coverage and texture copy support.").Value;
         overlaySettings.DepthSlice=Config.Bind("UI","DepthSlice",false,"Experimental after-effects UI without layer borrowing. Geometry intersecting the thin UI camera volume may show through. Parallel eyes only.").Value;
+        BindStereoHud();
     }
 
     void ApplyRenderPreset(string preset, bool profileTracking)

@@ -285,7 +285,8 @@ public partial class Injector : BaseUnityPlugin
     {
         if (srpCoordinator != null) return;
         var srpConfig = resolved.Srp;
-        if (srpConfig.Enabled)
+        // A selected HDRP XRLayout already owns stereo rendering and culling.
+        if (srpConfig.Enabled && !(srpSelection.AutomaticCoordinator && hdrpRenderer != null))
         {
             bool isStacked = viewport!=null && viewport.Stacked;
             try
@@ -372,11 +373,72 @@ public partial class Injector : BaseUnityPlugin
         }
     }
 
+    bool inputClaimed, waitForControllers, automaticInput;
+
+    bool HasController(ETrackedControllerRole role)
+    {
+        uint index = system.GetTrackedDeviceIndexForControllerRole(role);
+        return OpenVrController.IsController(system, index, role) && system.IsTrackedDeviceConnected(index);
+    }
+
+    bool OpenVrControllersPresent()
+    {
+        try { return system != null && (HasController(ETrackedControllerRole.LeftHand) || HasController(ETrackedControllerRole.RightHand)); }
+        catch (Exception) { return false; }
+    }
+
     NativeInputRoutingConfig ReadNativeInputRouting()
     {
-        string configured = Config.Bind("Input", "NativeInputRouting", "disabled",
-            "Opt-in universal native VR input fallback routing (disabled|gamepad|kbm|hybrid). Overridden by UGEVR_NATIVE_INPUT_ROUTING. Off by default.").Value;
-        return resolved.Routing(configured, motion.Controls);
+        string configured = Preference("Input", "NativeInputRouting",
+            "auto, disabled, gamepad, kbm or hybrid. Overridden by UGEVR_NATIVE_INPUT_ROUTING.");
+        string env = RuntimeSettings.Read(NativeInputRoutingConfig.RoutingEnvironmentKey);
+        string value = RuntimeAutoDetect.InputPreference(configured, env);
+        waitForControllers = automaticInput = false;
+        if (!RuntimeAutoDetect.Auto(value)) return RuntimeAutoDetect.Input(value, false, false);
+        // Explicit motion controls already own a pose source, including for
+        // game presets that transform the axes of their own paired device.
+        if (motion.Controls) return resolved.Routing("gamepad", true);
+        if (inputClaimed || pairedActions || localActions || resolved.Route.Name == SessionRoute.V5)
+            return default;
+        if (openXRRequested)
+        {
+            if (openXR == null || openXR.ActionRoute != null || OpenXrSixDofPoseFeed != null ||
+                OpenXrHapticsOutput != null || Config.Bind("Input", "GameplayInputProfile", "none", "Gameplay route").Value != "none")
+                return default;
+            try
+            {
+                // Share the menu's one predicted sample. Wait for a valid
+                // controller pair before claiming the native input bridge.
+                if (xrMenuRoute == null) xrMenuRoute = new OpenXrMotionRoute(openXR.MotionToken, false);
+                openXR.MotionOwner = this;
+                xrActionsAvailable = false;
+                automaticInput = waitForControllers = true;
+            }
+            catch (Exception error) { Logger.LogWarning("Automatic OpenXR input unavailable. " + error.Message); }
+            return default;
+        }
+        waitForControllers = !OpenVrControllersPresent();
+        if (waitForControllers) return default;
+        automaticInput = RuntimeAutoDetect.InputAvailable(null);
+        return RuntimeAutoDetect.Input(value, true, !automaticInput);
+    }
+
+    void UpdateAutoXrInput()
+    {
+        if (!automaticInput || xrMenuRoute == null) return;
+        bool sampled = xrActionsAvailable && openXR.LastPass == OpenXRD3D11Scheduler.Pass.Submitted && MotionFocused;
+        xrActionsAvailable = false;
+        if (waitForControllers && sampled)
+        {
+            waitForControllers = false;
+            if (!RuntimeAutoDetect.InputAvailable(NativeInputCoordinatorBridge.OpenXr)) { automaticInput = false; return; }
+            inputOptions = resolved.InputOptions(motion);
+            StartInput(RuntimeAutoDetect.Input("auto", true, false), new OpenXrNativeInputControllerSource(), null, null);
+            if (!HasActiveInput) { automaticInput = false; return; }
+            liveXr = xrMenuRoute;
+        }
+        // Roomscale already ticks the live route inside PrepareOpenXrMotion.
+        if (!motion.Enabled && HasActiveInput) TickActionSource(sampled, xrActions, sampled);
     }
 
     NativeInputSessionOptions inputOptions;
@@ -528,9 +590,12 @@ public partial class Injector : BaseUnityPlugin
 
     void TickNativeInputHost()
     {
+        if (waitForControllers && active && runtimeReady && !draining && !quitting && OpenVrControllersPresent())
+            InitializeNativeInputHost();
         if (nativeInputHost == null || !nativeInputHost.Active) return;
         bool vrActiveAndFocused = !quitting && active && runtimeReady && !draining &&
-            !tracking.Recovering && !tracking.Paused && Application.isFocused;
+            !tracking.Recovering && !tracking.Paused && Application.isFocused &&
+            (!automaticInput || (!motionMenu && panelReader == null));
         if (motion.Controls && vrActiveAndFocused && openVrInputSource.ResolveRoles()) SuspendMotion();
         NativeInputSixDofFlags sixDof = NativeInputSixDofFlags.None;
         if (panelReader != null)
@@ -1440,6 +1505,7 @@ public partial class Injector : BaseUnityPlugin
     void RenderStereoPair(Camera camera, long selection, RigidPose head, bool captureHud, DesktopLayoutFlush desktopFlush)
     {
         ValidatePipeline();
+        if (automaticHud && !resolved.Pipeline.IsBuiltIn) captureHud = false;
         if(hierarchyProbe!=null) hierarchyProbe.Tick(capturesEnabled && compareHierarchyInventory,gameObject,Time.frameCount,DateTime.UtcNow,Stopwatch.GetTimestamp());
         var taa=outerTaa==null?null:outerTaa.Select(camera,generation,frameId,eyes[0].width,eyes[0].height);
         Vector3 basePosition=camera.transform.position;
@@ -1482,7 +1548,12 @@ public partial class Injector : BaseUnityPlugin
                 " afterEyesMs="+Number(gpuTimes[6]));
         }
         long inventoryStart=measurePair?Stopwatch.GetTimestamp():0;
-        OverlayCanvasScope overlays=captureHud?new OverlayCanvasScope(camera,unitsPerMeter,overlaySettings.OverlayPlaneMeters,overlaySettings.IncludeOverlayLayers,overlaySettings.OverlayWidthMeters,captureLayoutInputs,layoutInputRootRectIds,captureAdmission.CaptureNativeUiState,nativeUiRendererLimit,overlaySettings.PanelClipping,null,captureUiGraphicDetails,rectBuffer,depthSliceOnly:overlaySettings.DepthSlice,screenCameraCanvases:overlaySettings.CaptureScreenCameraCanvases):null;
+        OverlayCanvasScope overlays=null;
+        try
+        {
+            if (captureHud) overlays=new OverlayCanvasScope(camera,unitsPerMeter,overlaySettings.OverlayPlaneMeters,overlaySettings.IncludeOverlayLayers,overlaySettings.OverlayWidthMeters,captureLayoutInputs,layoutInputRootRectIds,captureAdmission.CaptureNativeUiState,nativeUiRendererLimit,overlaySettings.PanelClipping,null,captureUiGraphicDetails,rectBuffer,depthSliceOnly:overlaySettings.DepthSlice,screenCameraCanvases:overlaySettings.CaptureScreenCameraCanvases);
+        }
+        catch (InvalidOperationException error) when (automaticHud) { RefuseAutomaticHud(error); }
         if(measurePair) pairTiming.InventoryTicks=Stopwatch.GetTimestamp()-inventoryStart;
         if(guardedFailure!=null)guardedFailure.Bind(null,overlays);
         if(overlays!=null && (capturesEnabled || measurePair)) overlays.EnableWallTiming();
@@ -1501,7 +1572,13 @@ public partial class Injector : BaseUnityPlugin
                 if(overlaySettings.DepthSlice) overlays.UseDepthSlice(overlayCamera);
                 else overlays.UseAfterEffectsCamera(overlayCamera,overlaySettings.OverlayIsolationLayer,overlaySettings.OverlaySceneScanLimit);
             }
-            catch(OverlayLayerSelectionException selectionError) {WriteLayerFailureDiagnostic(selectionError);overlays.Dispose();throw;}
+            catch(OverlayLayerSelectionException selectionError)
+            {
+                overlays.Dispose();
+                if (!automaticHud) { WriteLayerFailureDiagnostic(selectionError); throw; }
+                overlays = null;
+                RefuseAutomaticHud(selectionError);
+            }
         }
         var currentContext=restoreBorrowedCameraCurrent?new CameraCurrentScope(camera,true):CameraCurrentScope.Disabled;
         EyeView eyeView=null;
