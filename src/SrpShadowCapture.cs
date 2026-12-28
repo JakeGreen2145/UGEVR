@@ -11,8 +11,8 @@ namespace Ugevr
         readonly float[] union = new float[16];
         readonly StereoShadowCascade[] planned = new StereoShadowCascade[StereoShadowCascadePlanner.MaxCascades];
         Camera left;
-        int leftFrame, expectedLight, frame;
-        long generation, capturedGeneration;
+        int frame, expectedLight;
+        internal long Generation { get; private set; }
         object pass;
 
         internal Camera Right { get; private set; }
@@ -42,44 +42,46 @@ namespace Ugevr
             Array.Copy(cascades, planned, count);
             CascadeCount = count;
             left = camera;
-            leftFrame = Frame();
-            if (leftFrame < 0) leftFrame = frameCount;
-            generation = pairGeneration;
+            frame = Frame();
+            if (frame < 0) frame = frameCount;
+            Generation = pairGeneration;
             expectedLight = light;
         }
 
         internal bool Authorizes(Camera camera) =>
-            generation > 0 && left != null && ReferenceEquals(camera, left) &&
-            UnityPipelineAccess.IsCurrent(pipeline) && SameFrame(leftFrame, Frame());
+            Generation > 0 && left != null && ReferenceEquals(camera, left) &&
+            UnityPipelineAccess.IsCurrent(pipeline) && SameFrame(frame, Frame());
 
         internal bool MatchesLight(int light) => light != 0 && (expectedLight == 0 || expectedLight == light);
         internal bool CoversUnion() => StereoShadowCoverageVerifier.VerifyUnionCullingMatrix(left, union);
         internal bool CoversCascades(Vector4[] spheres, int count, bool squared) =>
             StereoShadowCoverageVerifier.VerifyCascadeSpheresEnclosePlanned(spheres, count, squared, planned, CascadeCount);
 
-        internal void Record(object owner, int light)
+        // A deferred render callback can arrive after another pair or pipeline took over.
+        internal bool Record(long generation, object owner, int light)
         {
+            if (owner == null || !MatchesLight(light) || !Authorizes(left) || Generation != generation)
+                return false;
             pass = owner;
             Light = light;
-            capturedGeneration = generation;
-            frame = Frame();
+            return true;
         }
 
         internal void Discard(bool fallback = false)
         {
             pass = null;
             Light = 0;
-            capturedGeneration = 0;
             Right = null;
             if (fallback) ++Fallbacks;
         }
 
         internal bool End(long pairGeneration)
         {
+            bool valid = pairGeneration > 0 && pass != null && Generation == pairGeneration && Authorizes(left);
             left = null;
-            generation = 0;
+            Generation = 0;
             CascadeCount = 0;
-            if (pairGeneration > 0 && pairGeneration == capturedGeneration) return true;
+            if (valid) return true;
             Discard();
             return false;
         }
@@ -89,17 +91,16 @@ namespace Ugevr
         internal bool Suppress(Camera camera)
         {
             int now = Frame();
-            if (generation != 0 || capturedGeneration == 0 || !UnityPipelineAccess.IsCurrent(pipeline) || !SameFrame(frame, now))
+            if (camera == null || Generation != 0 || pass == null || !UnityPipelineAccess.IsCurrent(pipeline) || !SameFrame(frame, now))
             {
                 Reset();
                 return false;
             }
             Right = camera;
-            frame = now;
             return true;
         }
 
         internal bool IsCurrentRight => Right != null && UnityPipelineAccess.IsCurrent(pipeline) && SameFrame(frame, Frame());
-        internal bool Owns(object owner) => capturedGeneration > 0 && ReferenceEquals(pass, owner);
+        internal bool Owns(object owner) => Generation == 0 && pass != null && ReferenceEquals(pass, owner);
     }
 }
