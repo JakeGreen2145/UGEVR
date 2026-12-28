@@ -109,13 +109,10 @@ public:
     bool IsInitialized() const noexcept { return initialized_; }
     uint32_t OwnerThreadId() const noexcept { return ownerThreadId_; }
     Il2CppQualityAbiMode AbiMode() const noexcept { return diagnostics_.abiMode; }
-    bool HasActiveOverrides() const noexcept {
-        return hasSavedOriginalVSync_ || hasSavedOriginalTargetFrameRate_ || hasSavedOriginalMsaa_;
-    }
+    bool HasActiveOverrides() const noexcept { return ActiveOverrideCount() != 0; }
     uint32_t ActiveOverrideCount() const noexcept {
-        return (hasSavedOriginalVSync_ ? 1u : 0u) +
-               (hasSavedOriginalTargetFrameRate_ ? 1u : 0u) +
-               (hasSavedOriginalMsaa_ ? 1u : 0u);
+        return diagnostics_.vSyncOverrideActive + diagnostics_.targetFrameRateOverrideActive +
+               diagnostics_.msaaOverrideActive;
     }
     const Il2CppQualityDiagnostics& Diagnostics() const noexcept { return diagnostics_; }
 
@@ -155,16 +152,19 @@ private:
     bool initialized_ = false;
     uint32_t ownerThreadId_ = 0u;
 
-    bool hasSavedOriginalVSync_ = false;
-    int32_t savedOriginalVSync_ = 0;
-    int32_t savedOriginalVSyncQualityLevel_ = -1;
-
-    bool hasSavedOriginalTargetFrameRate_ = false;
-    int32_t savedOriginalTargetFrameRate_ = 0;
-
-    bool hasSavedOriginalMsaa_ = false;
-    int32_t savedOriginalMsaa_ = 0;
-    int32_t savedOriginalMsaaQualityLevel_ = -1;
+    // Bind to the diagnostic fields so there is exactly one saved baseline.
+    struct Setting {
+        GetIntFn read;
+        SetIntFn write;
+        bool& active;
+        int32_t& original;
+        int32_t& applied;
+        int32_t* level;
+    };
+    enum class Key { VSync, TargetRate, Msaa };
+    Setting Describe(Key key) noexcept;
+    Il2CppQualityStatus Apply(Key key, int32_t value) noexcept;
+    Il2CppQualityStatus Change(Setting setting, int32_t value, bool restoring, bool capOnly = false) noexcept;
 
     GetIntFn getQualityLevel_ = nullptr;
     GetIntFn getVSyncCount_ = nullptr;
