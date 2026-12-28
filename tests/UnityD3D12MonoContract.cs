@@ -17,7 +17,7 @@ namespace Ugevr
 
 static partial class Contract
 {
-    [DllImport(Fixture)] static extern IntPtr LiveSetup([Out] IntPtr[] resources);
+    [DllImport(Fixture)] static extern IntPtr LiveSetup([Out] IntPtr[] resources, int interfaceVersion);
     [DllImport(Fixture)] static extern void LiveTransition(int restore);
 
     static void LiveMono(string mode)
@@ -25,9 +25,10 @@ static partial class Contract
         SystemInfo.graphicsDeviceType = GraphicsDeviceType.Direct3D12;
         var resources = new IntPtr[5];
         var aux = new IntPtr[6];
-        UnityPluginLoad(Setup(resources));
+        var registry = Setup(resources);
+        var vr = LiveSetup(aux, mode == "V5" ? 5 : mode == "V6" ? 6 : 7);
+        UnityPluginLoad(registry);
         var gen = S.Read().Generation;
-        var vr = LiveSetup(aux);
         var live = new S.Live();
         var input = new S.MonoInput { Left = resources[0], Right = resources[1], Width = 13, Height = 7 };
         Check(Marshal.SizeOf(typeof(S.MonoInput)) == 64 && Marshal.SizeOf(typeof(S.MonoOutput)) == 152);

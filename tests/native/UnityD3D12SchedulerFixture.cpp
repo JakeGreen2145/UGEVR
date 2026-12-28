@@ -13,6 +13,9 @@ namespace {
 IUnityInterfaces registry{};
 IUnityGraphics graphics{};
 IUnityGraphicsD3D12v7 api{};
+IUnityGraphicsD3D12v6 v6{};
+IUnityGraphicsD3D12v5 v5{};
+int version = 7;
 IUnityGraphicsDeviceEventCallback notify;
 ComPtr<ID3D12Device> device;
 ComPtr<ID3D12CommandQueue> queue;
@@ -46,7 +49,9 @@ FIXTURE IUnityInterfaces* Setup(ID3D12Resource** resources) {
 
     registry.GetInterface = [](UnityInterfaceGUID guid) -> IUnityInterface* {
         if (guid == GetUnityInterfaceGUID<IUnityGraphics>()) return &graphics;
-        if (guid == GetUnityInterfaceGUID<IUnityGraphicsD3D12v7>()) return &api;
+        if (version == 7 && guid == GetUnityInterfaceGUID<IUnityGraphicsD3D12v7>()) return &api;
+        if (version == 6 && guid == GetUnityInterfaceGUID<IUnityGraphicsD3D12v6>()) return &v6;
+        if (version == 5 && guid == GetUnityInterfaceGUID<IUnityGraphicsD3D12v5>()) return &v5;
         return nullptr;
     };
     graphics.GetRenderer = [] { return kUnityGfxRendererD3D12; };
@@ -238,7 +243,7 @@ UINT64 nextFence = 1;
 Resource aux[4], resized[2];
 }
 
-FIXTURE vr::IVRCompositor* LiveSetup(ID3D12Resource** output) {
+FIXTURE vr::IVRCompositor* LiveSetup(ID3D12Resource** output, int interfaceVersion) {
     live = true;
     OK(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&unityFence)));
     api.GetFrameFence = [] { return unityFence.Get(); };
@@ -254,6 +259,13 @@ FIXTURE vr::IVRCompositor* LiveSetup(ID3D12Resource** output) {
         OK(queue->Signal(unityFence.Get(), nextFence));
         return nextFence++;
     };
+    version = interfaceVersion;
+    v6.GetDevice = v5.GetDevice = api.GetDevice;
+    v6.GetCommandQueue = v5.GetCommandQueue = api.GetCommandQueue;
+    v6.GetFrameFence = v5.GetFrameFence = api.GetFrameFence;
+    v6.GetNextFrameFenceValue = v5.GetNextFrameFenceValue = api.GetNextFrameFenceValue;
+    v6.ExecuteCommandList = v5.ExecuteCommandList = api.ExecuteCommandList;
+    v6.ConfigureEvent = api.ConfigureEvent;
     Commands setup(device.Get());
     for (unsigned i = 0; i < 6; ++i) {
         auto& resource = i < 4 ? aux[i] : resized[i-4];

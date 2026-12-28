@@ -7,6 +7,8 @@ constexpr int eventId = 81;
 IUnityGraphics graphics{};
 IUnityGraphicsD3D12v7 api{};
 IUnityGraphicsD3D12v6 older{};
+IUnityGraphicsD3D12v5 legacy{};
+bool exposeV6 = true;
 ID3D12GraphicsCommandList* activeList;
 ID3D12Fence* frameFence;
 IUnityGraphicsD3D12v7* published = &api;
@@ -20,7 +22,8 @@ IUnityInterface* UNITY_INTERFACE_API Lookup(UnityInterfaceGUID guid) {
     if (guid == GetUnityInterfaceGUID<IUnityGraphics>()) return &graphics;
     if (guid == GetUnityInterfaceGUID<IUnityGraphicsD3D12v7>()) return published;
     ++fallback;
-    if (guid == GetUnityInterfaceGUID<IUnityGraphicsD3D12v6>()) return &older;
+    if (guid == GetUnityInterfaceGUID<IUnityGraphicsD3D12v6>() && exposeV6) return &older;
+    if (guid == GetUnityInterfaceGUID<IUnityGraphicsD3D12v5>()) return &legacy;
     return nullptr;
 }
 
@@ -60,7 +63,8 @@ int main() {
     CHECK(bind(1) == Result::InvalidBinding);
     renderer = kUnityGfxRendererD3D12;
     published = nullptr;
-    CHECK(bind(2) == Result::InvalidBinding && !fallback);
+    CHECK(bind(2) == Result::InvalidBinding && fallback == 1);
+    fallback = 0;
     published = &api;
     CHECK(bind(3) == Result::InvalidBinding); // missing queue getter
     api.GetCommandQueue = [] { return direct; };
@@ -121,6 +125,28 @@ int main() {
     const auto end = lookups;
     CHECK(owner.DeviceEvent(kUnityGfxDeviceEventShutdown, nullptr, 0) == Result::InvalidBinding);
     CHECK(owner.Poll(eventId, 9) == Result::InvalidBinding && lookups == end && !fallback);
+    published = nullptr;
+    older.GetDevice = legacy.GetDevice = api.GetDevice;
+    older.GetCommandQueue = legacy.GetCommandQueue = api.GetCommandQueue;
+    older.ConfigureEvent = Configure;
+    const auto configuredV7 = configured;
+    CHECK(bind(10) == Result::Ready && !owner.V7() && configured == configuredV7 + 1);
+    CHECK(owner.Copy(eventId, 10, pair) == Result::Queued);
+    Verify(current, direct, target.Get(), 1, 1);
+    CHECK(owner.Poll(eventId, 10) == Result::Complete);
+    exposeV6 = false;
+    CHECK(owner.Check(eventId, 10) == Result::InvalidBinding);
+    CHECK(bind(11) == Result::Ready && !owner.V7() && configured == configuredV7 + 1);
+    CHECK(!owner.Commands().ConfigureEvent && owner.Queue() == direct && owner.Device() == current);
+    Paint(current, direct, right.Get(), 2);
+    CHECK(owner.Copy(eventId, 11, pair) == Result::Queued);
+    Verify(current, direct, target.Get(), 1, 2);
+    CHECK(owner.Poll(eventId, 11) == Result::Complete);
+    UnityRecording unsupported;
+    CHECK(!unsupported.Configure(&unity, eventId + 1));
+    exposeV6 = true;
+    published = &api;
+    CHECK(owner.Check(eventId, 11) == Result::InvalidBinding);
     Commands scene(current);
     frameFence = scene.fence.Get();
     const auto exercise = [&](auto& table) {
@@ -154,5 +180,5 @@ int main() {
     published = nullptr;
     exercise(older);
     scene.Run(direct);
-    std::puts("Unity D3D12 v7 scripted registry + WARP passed: refusals, reset, retirement, stereo bytes");
+    std::puts("Unity D3D12 v5/v6/v7 scripted registry + WARP passed: refusals, reset, retirement, stereo bytes");
 }

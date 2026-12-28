@@ -176,6 +176,14 @@ class Inspect(unittest.TestCase):
         if action:
             self.assertIn(action, result.stdout)
         self.assertFalse(session.exists(), 'Refusal must precede session creation')
+    def test_slow_library_budget_preserves_inventory_limits(self):
+        self.mono()
+        self.core()
+        scope = self.cli()['scope']
+        self.assertEqual(scope['elapsed_budget_seconds'], 45)
+        self.assertEqual(scope['maximum_artifacts'], 384)
+        self.assertEqual(scope['maximum_total_read_bytes'], 536870912)
+
     def test_engine_adapter_mono_signatures_and_preflight(self):
         self.mono()
         self.core()

@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <None Include="../../../scripts/templates/BepInEx-5.4.23.5.cfg" Link="BepInEx-5.4.23.5.cfg" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../../UGEVR.Controller/Protocol.cs" Link="Protocol.cs" />
     <Compile Include="../../UGEVR.Controller/NativeSessionDeployment.cs" Link="NativeSessionDeployment.cs" />
     <Compile Include="../../../src/EyeTargetSize.cs" Link="EyeTargetSize.cs" />

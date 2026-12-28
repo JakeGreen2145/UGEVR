@@ -217,6 +217,22 @@ int main() {
     CHECK(lookups == before && !status().generation);
     CHECK(FreeLibrary(dll) && !GetModuleHandleW(name));
 
+    // The XR loader supplies the registry before the graphics device exists.
+    dll = LoadLibraryW(name);
+    CHECK(dll);
+    auto preInit = Export<decltype(load)>(dll, "XRSDKPreInit");
+    load = Export<decltype(load)>(dll, "UnityPluginLoad");
+    unload = Export<decltype(unload)>(dll, "UnityPluginUnload");
+    status = Export<decltype(status)>(dll, "UgevrD3D12Status");
+    preInit(&unity);
+    CHECK(deviceEvent && registrations == 2 && !status().generation);
+    deviceEvent(kUnityGfxDeviceEventInitialize);
+    gen = status().generation;
+    load(&unity);
+    CHECK(gen && status().generation == gen && registrations == 2);
+    unload();
+    CHECK(removals == 2 && FreeLibrary(dll) && !GetModuleHandleW(name));
+
     // Simulate a host violating the drain protocol, including dropping its DLL reference.
     dll = LoadLibraryW(name);
     CHECK(dll);
@@ -232,7 +248,7 @@ int main() {
     auto late = poll(status().generation);
     CHECK(late.callback);
     unload();
-    CHECK(removals == 2 && References(left.Get()) > refs);
+    CHECK(removals == 3 && References(left.Get()) > refs);
     CHECK(FreeLibrary(dll) && GetModuleHandleW(name));
     before = lookups;
     Deliver(late);
