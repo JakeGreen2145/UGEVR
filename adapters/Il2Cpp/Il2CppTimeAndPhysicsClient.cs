@@ -43,7 +43,7 @@ namespace Ugevr.Il2Cpp
             }
 
             lifetime = NativeClientLifetime<UgevrIl2CppTimeStatus>.Load(
-                dllPath, "UgevrIl2CppTimePhysics.dll", ExpectedAbiVersion,
+                dllPath, Il2CppModules.TimePhysicsDllFileName, ExpectedAbiVersion,
                 static handle => new Il2CppTimeAndPhysicsApi(handle), out api,
                 UgevrIl2CppTimeStatus.NotInitialized, UgevrIl2CppTimeStatus.ShuttingDown, UgevrIl2CppTimeStatus.Busy, sharedCallbackLock: true);
         }

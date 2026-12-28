@@ -46,7 +46,7 @@ namespace Ugevr.Il2Cpp
             }
 
             lifetime = NativeClientLifetime<UgevrIl2CppAudioStatus>.Load(
-                dllPath, "UgevrIl2CppAudioListener.dll", ExpectedAbiVersion,
+                dllPath, Il2CppModules.AudioListenerDllFileName, ExpectedAbiVersion,
                 static handle => new Il2CppAudioListenerApi(handle), out api,
                 UgevrIl2CppAudioStatus.NotInitialized, UgevrIl2CppAudioStatus.ShuttingDown, UgevrIl2CppAudioStatus.Busy);
         }

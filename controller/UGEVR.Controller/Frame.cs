@@ -78,7 +78,7 @@ internal static partial class Program
         if (PlayerInspection.HasStartupFiles(source))
             throw new IOException("Select a clean game without a loader.");
         string hash = HashFileSha256Lower(exe);
-        PlayerInspection.CheckLaunch(exe, hash, null, payload, source, out _, out var before);
+        var before = PlayerInspection.CheckLaunch(exe, hash, null, payload, source);
         string staging = workspace + ".preparing-" + Guid.NewGuid().ToString("N");
         string game = Path.Join(staging, "game");
         Directory.CreateDirectory(game);
@@ -87,12 +87,12 @@ internal static partial class Program
             CopyFrameTree(source, game);
             CopyFrameTree(payload, game);
             string name = Path.GetFileName(exe);
-            var adapter = PlayerInspection.CheckLaunch(Path.Join(game, name), hash, null, null, game, out _, out var after);
-            if (!before.SequenceEqual(after)) throw new IOException("Player inputs changed during copy.");
+            var after = PlayerInspection.CheckLaunch(Path.Join(game, name), hash, null, null, game);
+            if (!before.Backend.SequenceEqual(after.Backend)) throw new IOException("Player inputs changed during copy.");
             var receipt = new Dictionary<string, string>()
             {
                 ["executable"] = name, ["steam_app_id"] = appId, ["executable_sha256"] = hash,
-                ["adapter_sha256"] = adapter.InputsSha256!,
+                ["adapter_sha256"] = after.Adapter.InputsSha256!,
                 ["bridge_sha256"] = HashFileSha256Lower(Path.Join(game, "UnityVRRenderBridge.dll")),
                 ["openvr_sha256"] = HashFileSha256Lower(Path.Join(game, "openvr_api.dll"))
             };
@@ -149,7 +149,7 @@ internal static partial class Program
         if (name != Path.GetFileName(name) || !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             throw new FormatException("Expected a local Windows player name.");
         string game = Path.Join(workspace, "game"), exe = Path.Join(game, name);
-        PlayerInspection.CheckLaunch(exe, Field("executable_sha256"), Field("adapter_sha256"), null, game, out _, out _);
+        PlayerInspection.CheckLaunch(exe, Field("executable_sha256"), Field("adapter_sha256"), null, game);
         if (HashFileSha256Lower(Path.Join(game, "UnityVRRenderBridge.dll")) != Field("bridge_sha256") ||
             HashFileSha256Lower(Path.Join(game, "openvr_api.dll")) != Field("openvr_sha256"))
             throw new IOException("Frame render libraries changed. Prepare a fresh copy.");

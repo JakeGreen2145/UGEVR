@@ -90,7 +90,7 @@ namespace Ugevr.Il2Cpp
             }
 
             lifetime = NativeClientLifetime<UgevrIl2CppSceneStatus>.Load(
-                dllPath, "UgevrIl2CppSceneDiscovery.dll", ExpectedAbiVersion,
+                dllPath, Il2CppModules.SceneDiscoveryDllFileName, ExpectedAbiVersion,
                 static handle => new Il2CppSceneDiscoveryApi(handle), out api,
                 UgevrIl2CppSceneStatus.NotInitialized, UgevrIl2CppSceneStatus.ShuttingDown, UgevrIl2CppSceneStatus.Busy);
         }
