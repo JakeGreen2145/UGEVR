@@ -47,6 +47,13 @@ namespace Ugevr
         internal const int MinHudInterval = 1;
         internal const int MaxHudInterval = 12;
 
+        internal static bool IsSupportedHdrpUnityVersion(string unityVersion)
+        {
+            if (string.IsNullOrEmpty(unityVersion)) return false;
+            return unityVersion.StartsWith("6000.", StringComparison.Ordinal) ||
+                   unityVersion.StartsWith("2022.3.", StringComparison.Ordinal);
+        }
+
         internal static int ClampHudInterval(int value)
         {
             if (value < MinHudInterval) return MinHudInterval;

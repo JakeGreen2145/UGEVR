@@ -84,8 +84,11 @@ namespace Ugevr
         bool singlePassAllowedSaved;
         int spiRenderedFrames;
         int rightEyeBlankStreak;
+        int lastProbeCameraId;
+        int referenceProbeCooldown;
         bool rightEyeSliceVerified;
         RenderTexture sliceProbeRt;
+        RenderTexture sliceProbeRefRt;
         Texture2D sliceProbeTex;
         bool patched;
         bool faulted;
@@ -110,6 +113,13 @@ namespace Ugevr
                 typeof(Rect), typeof(Mesh), typeof(int)
             }, null);
             if (ctor7 != null) { argCount = 7; return ctor7; }
+            // Unity 2022.3 (5 arguments: proj, view, viewport, occlusionMesh, textureArraySlice).
+            var ctor5 = xrViewType.GetConstructor(anyInst, null, new[]
+            {
+                typeof(Matrix4x4), typeof(Matrix4x4),
+                typeof(Rect), typeof(Mesh), typeof(int)
+            }, null);
+            if (ctor5 != null) { argCount = 5; return ctor5; }
             argCount = 0;
             return null;
         }
@@ -117,6 +127,15 @@ namespace Ugevr
         static void FillXrViewArgs(object[] buf, int argCount, Matrix4x4 proj, Matrix4x4 view,
             Rect viewport, Mesh occlusionMesh, int textureArraySlice)
         {
+            if (argCount == 5)
+            {
+                buf[0] = proj;
+                buf[1] = view;
+                buf[2] = viewport;
+                buf[3] = occlusionMesh;
+                buf[4] = textureArraySlice;
+                return;
+            }
             buf[0] = proj;
             buf[1] = view;
             buf[2] = view;
@@ -138,7 +157,7 @@ namespace Ugevr
         {
             var input = new HdrpStereoProbeInput
             {
-                IsUnity6 = Application.unityVersion.StartsWith("6000.", StringComparison.Ordinal),
+                IsUnity6 = HdrpStereoCapability.IsSupportedHdrpUnityVersion(Application.unityVersion),
                 IsHdrp = pipeline != null &&
                     pipeline.GetType().FullName == "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset",
                 IsD3D11 = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11,
@@ -283,7 +302,8 @@ namespace Ugevr
             addCameraMethod = xrLayoutType.GetMethod("AddCamera", anyInst, null, new[] { typeof(Camera), typeof(bool) }, null);
             addPassMethod = xrLayoutType.GetMethod("AddPass", anyInst, null, new[] { typeof(Camera), xrPassType }, null);
             isHdrDisplayOutputActiveGetter = xrPassType.GetProperty("isHDRDisplayOutputActive", anyInst)?.GetGetMethod(true);
-            drawUiOverlayMethod = typeof(ScriptableRenderContext).GetMethod("DrawUIOverlay", anyInst, null, new[] { typeof(Camera) }, null);
+            var srcType = typeof(Camera).Assembly.GetType("UnityEngine.Rendering.ScriptableRenderContext", false);
+            drawUiOverlayMethod = srcType?.GetMethod("DrawUIOverlay", anyInst, null, new[] { typeof(Camera) }, null);
             var hpType = pipeline.GetType().Assembly.GetType("UnityEngine.Rendering.HighDefinition.HDRenderPipeline", false);
             if (hpType != null)
             {
@@ -701,7 +721,7 @@ namespace Ugevr
                         throw new InvalidOperationException("xr_layout_not_registered");
                 }
 
-                if (SinglePass && !VerifyRightEyeSliceRendered(leftEye, rightEye)) return false;
+                if (SinglePass && !VerifyRightEyeSliceRendered(camera, leftEye, rightEye)) return false;
                 if (!loggedActive)
                 {
                     loggedActive = true;
@@ -722,17 +742,28 @@ namespace Ugevr
         }
 
         // Fail-closed runtime verification that compiled STEREO_INSTANCING_ON variants actually
-        // rasterize slice 1. Checks every SPI frame starting on frame 1 until verified:
+        // rasterize slice 1. Samples BOTH eyes on every SPI frame until verified:
         // - If left rendered content while right is blank/uniform, immediately fails closed BEFORE
         //   submitting so the caller promotes Multi-Pass XRLayout on the same frame (0 blank submits).
-        // - If both eyes remain blank/uniform for 3 frames or the probe faults, fails closed to Multi-Pass.
+        // - If both eyes remain blank/uniform for 3 frames on the same camera, runs a throttled
+        //   unpatched reference render into a separate probe texture (never overwriting leftEye) to
+        //   distinguish genuine black loading/splash frames from broken SPI rendering; if the
+        //   reference camera produces content while SPI produced uniform eyes, fails closed.
         // - Once right-eye rendering is proven once, probe resources are disposed (0 steady-state cost).
-        bool VerifyRightEyeSliceRendered(RenderTexture leftEye, RenderTexture rightEye)
+        bool VerifyRightEyeSliceRendered(Camera camera, RenderTexture leftEye, RenderTexture rightEye)
         {
             if (rightEyeSliceVerified) return true;
             ++spiRenderedFrames;
             try
             {
+                int camId = camera != null ? camera.GetInstanceID() : 0;
+                if (camId != lastProbeCameraId)
+                {
+                    lastProbeCameraId = camId;
+                    rightEyeBlankStreak = 0;
+                    referenceProbeCooldown = 0;
+                }
+
                 if (sliceProbeRt == null)
                 {
                     sliceProbeRt = new RenderTexture(8, 8, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
@@ -759,7 +790,44 @@ namespace Ugevr
                     return false;
                 }
                 ++rightEyeBlankStreak;
-                if (rightEyeBlankStreak >= 3)
+                if (rightEyeBlankStreak < 3)
+                    return true;
+
+                if (referenceProbeCooldown > 0)
+                {
+                    --referenceProbeCooldown;
+                    return true;
+                }
+                referenceProbeCooldown = 30;
+
+                if (camera == null)
+                    throw new InvalidOperationException("slice_probe_camera_null");
+                if (sliceProbeRefRt == null || !sliceProbeRefRt.IsCreated())
+                {
+                    if (sliceProbeRefRt != null)
+                    {
+                        sliceProbeRefRt.Release();
+                        Object.Destroy(sliceProbeRefRt);
+                    }
+                    sliceProbeRefRt = new RenderTexture(64, 64, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+                    if (!sliceProbeRefRt.Create())
+                        throw new InvalidOperationException("slice_probe_ref_rt_create_failed");
+                }
+
+                var savedTarget = camera.targetTexture;
+                bool refHasContent;
+                try
+                {
+                    camera.targetTexture = sliceProbeRefRt;
+                    camera.Render();
+                    refHasContent = SampleHasRenderedContent(sliceProbeRefRt);
+                }
+                finally
+                {
+                    if (camera != null) camera.targetTexture = savedTarget;
+                }
+
+                if (refHasContent)
                 {
                     faulted = true;
                     DisposeSliceProbe();
@@ -812,6 +880,12 @@ namespace Ugevr
                 sliceProbeRt.Release();
                 Object.Destroy(sliceProbeRt);
                 sliceProbeRt = null;
+            }
+            if (sliceProbeRefRt != null)
+            {
+                sliceProbeRefRt.Release();
+                Object.Destroy(sliceProbeRefRt);
+                sliceProbeRefRt = null;
             }
             if (sliceProbeTex != null)
             {

@@ -568,7 +568,7 @@ namespace Ugevr
             switch (profile)
             {
                 case VrPerformanceProfile.Auto:
-                    baseDynamicRes = false;
+                    baseDynamicRes = isFrameArm64;
                     baseMinScale = DefaultDynamicResolutionMinScale;
                     baseVrQuality = VrQualityPreset.Off;
                     break;

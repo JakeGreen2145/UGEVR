@@ -200,6 +200,56 @@ internal static class HdrpStereoCapabilityChecks
             "New capture on frame 18 presents on next stereo submission at frame 19");
         assert(!HdrpStereoCapability.ShouldPresentHudUpdate(26, 18, 18, 6, true, out hide) && hide,
             "Stale capture beyond interval+2 hides cleanly");
+
+        // 14. Supported HDRP Unity versions cover Unity 2022.3+ and Unity 6 (6000.x), excluding older releases.
+        assert(HdrpStereoCapability.IsSupportedHdrpUnityVersion("2022.3.62f2") &&
+            HdrpStereoCapability.IsSupportedHdrpUnityVersion("6000.0.83f1") &&
+            HdrpStereoCapability.IsSupportedHdrpUnityVersion("6000.3.13f1"),
+            "Unity 2022.3 and Unity 6 versions are admitted for HDRP stereo routes");
+        assert(!HdrpStereoCapability.IsSupportedHdrpUnityVersion("2017.4.40f1") &&
+            !HdrpStereoCapability.IsSupportedHdrpUnityVersion("2018.4.1f1") &&
+            !HdrpStereoCapability.IsSupportedHdrpUnityVersion("2019.4.39f1") &&
+            !HdrpStereoCapability.IsSupportedHdrpUnityVersion("2021.3.45f2") &&
+            !HdrpStereoCapability.IsSupportedHdrpUnityVersion("2022.2.21f1") &&
+            !HdrpStereoCapability.IsSupportedHdrpUnityVersion("") &&
+            !HdrpStereoCapability.IsSupportedHdrpUnityVersion(null),
+            "Older Unity versions and empty strings are refused for HDRP stereo routes");
+
+        // 15. BuiltInVrFrameProfilePolicy monotonic limits and camera image-effect classification.
+        var offLimits = BuiltInVrFrameProfilePolicy.Resolve(BuiltInVrPerformanceMode.Off);
+        var balLimits = BuiltInVrFrameProfilePolicy.Resolve(BuiltInVrPerformanceMode.Balanced);
+        var perfLimits = BuiltInVrFrameProfilePolicy.Resolve(BuiltInVrPerformanceMode.Performance);
+        var liteLimits = BuiltInVrFrameProfilePolicy.Resolve(BuiltInVrPerformanceMode.PerformanceLite);
+        var ultraLimits = BuiltInVrFrameProfilePolicy.Resolve(BuiltInVrPerformanceMode.UltraFast);
+        assert(!offLimits.Enabled && balLimits.Enabled && perfLimits.Enabled && liteLimits.Enabled && ultraLimits.Enabled,
+            "Built-in VR performance modes resolve enabled state cleanly");
+        assert(balLimits.MaxShadowDistance > perfLimits.MaxShadowDistance &&
+            perfLimits.MaxShadowDistance > liteLimits.MaxShadowDistance &&
+            liteLimits.MaxShadowDistance > ultraLimits.MaxShadowDistance &&
+            ultraLimits.MaxShadowDistance == 0f,
+            "Built-in VR shadow distance caps tighten monotonically across presets");
+        assert(balLimits.MaxShadowCascades >= perfLimits.MaxShadowCascades &&
+            perfLimits.MaxShadowCascades >= liteLimits.MaxShadowCascades &&
+            liteLimits.MaxShadowCascades == 1 && ultraLimits.MaxShadowCascades == 0,
+            "Built-in VR shadow cascade caps tighten monotonically across presets");
+        assert(!balLimits.DisablePostProcessAntialiasing && perfLimits.DisablePostProcessAntialiasing &&
+            liteLimits.DisablePostProcessAntialiasing && ultraLimits.DisableEntirePostProcessLayer &&
+            !liteLimits.DisableEntirePostProcessLayer,
+            "Built-in VR post-processing controls match preset aggressiveness");
+        assert(BuiltInVrFrameProfilePolicy.ShouldDisableCameraEffect("SunShafts", BuiltInVrPerformanceMode.PerformanceLite) &&
+            BuiltInVrFrameProfilePolicy.ShouldDisableCameraEffect("AmplifyOcclusionEffect", BuiltInVrPerformanceMode.PerformanceLite) &&
+            BuiltInVrFrameProfilePolicy.ShouldDisableCameraEffect("SSAOPro", BuiltInVrPerformanceMode.PerformanceLite) &&
+            BuiltInVrFrameProfilePolicy.ShouldDisableCameraEffect("DepthOfField", BuiltInVrPerformanceMode.Balanced) &&
+            BuiltInVrFrameProfilePolicy.ShouldDisableCameraEffect("VignetteAndChromaticAberration", BuiltInVrPerformanceMode.Balanced) &&
+            BuiltInVrFrameProfilePolicy.ShouldDisableCameraEffect("Bloom", BuiltInVrPerformanceMode.PerformanceLite) &&
+            !BuiltInVrFrameProfilePolicy.ShouldDisableCameraEffect("Bloom", BuiltInVrPerformanceMode.Balanced),
+            "Built-in VR camera effect classifier disables heavy/VR-breaking image effects per mode");
+        assert(!BuiltInVrFrameProfilePolicy.ShouldDisableCameraEffect("PostProcessLayer", BuiltInVrPerformanceMode.UltraFast) &&
+            !BuiltInVrFrameProfilePolicy.ShouldDisableCameraEffect("Camera", BuiltInVrPerformanceMode.PerformanceLite) &&
+            !BuiltInVrFrameProfilePolicy.ShouldDisableCameraEffect("AudioListener", BuiltInVrPerformanceMode.PerformanceLite) &&
+            !BuiltInVrFrameProfilePolicy.ShouldDisableCameraEffect("MenuScene", BuiltInVrPerformanceMode.PerformanceLite) &&
+            !BuiltInVrFrameProfilePolicy.ShouldDisableCameraEffect("SunShafts", BuiltInVrPerformanceMode.Off),
+            "Built-in VR camera effect classifier never disables PostProcessLayer, core components, or effects when Off");
     }
 
     static void CheckLayoutOwnership(Action<bool, string> assert)

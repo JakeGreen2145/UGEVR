@@ -99,7 +99,7 @@ public partial class Injector
         object pipelineAsset = UnityPipelineAccess.GetPipeline != null ? UnityPipelineAccess.GetPipeline() : null;
         RenderPipelineKind pipelineKind = SrpPipelineClassifier.ClassifyAsset(pipelineAsset);
         bool isUnity6 = Application.unityVersion != null &&
-            Application.unityVersion.StartsWith("6000.", StringComparison.Ordinal);
+            HdrpStereoCapability.IsSupportedHdrpUnityVersion(Application.unityVersion);
         if (forceUnity6Hdrp)
         {
             isUnity6 = true;

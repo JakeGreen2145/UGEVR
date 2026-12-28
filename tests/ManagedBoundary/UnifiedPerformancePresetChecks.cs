@@ -244,7 +244,7 @@ static class UnifiedPerformancePresetChecks
                 "Steam Frame ARM64 Unity 6 HDRP preserves PerformanceLite default under " + tier);
         }
 
-        // Steam Frame ARM64 Auto leaves VRS Off (Adreno/DXVK without NVAPI) and DynRes Off.
+        // Steam Frame ARM64 Auto leaves VRS Off (Adreno/DXVK without NVAPI) and enables DynRes (0.70 floor) to hold 72 Hz.
         var frameAuto = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(
                 VrPerformanceProfile.Auto,
@@ -256,9 +256,21 @@ static class UnifiedPerformancePresetChecks
             frameEnv);
         check(frameAuto.FoveatedRendering == FoveatedRenderingPreset.Off &&
               !frameAuto.FoveatedAlphaAndPostFx &&
-              !frameAuto.DynamicResolution &&
+              frameAuto.DynamicResolution &&
+              Math.Abs(frameAuto.DynamicResolutionMinScale - 0.70f) < 1e-5f &&
               frameAuto.HdrpVrPerformanceMode == HdrpVrPerformanceMode.PerformanceLite,
-            "Steam Frame ARM64 Auto preserves PerformanceLite and keeps VRS/DynRes off");
+            "Steam Frame ARM64 Auto preserves PerformanceLite, enables DynRes (0.70 floor), and keeps VRS off");
+
+        var frameDynOptOutInput = UnifiedPerformancePresetInput.Default(
+            VrPerformanceProfile.Auto,
+            RenderPipelineKind.HighDefinition,
+            isD3d11: true,
+            isUnity6: true,
+            isFrameArm64: true,
+            frameHdrpStereoRouteActive: true);
+        frameDynOptOutInput.DynamicResolutionOverride = false;
+        check(!UnifiedPerformancePreset.Resolve(frameDynOptOutInput, frameEnv).DynamicResolution,
+            "Explicit DynamicResolution=false opts out on Steam Frame ARM64 Auto");
 
         // Steam Frame ARM64 explicit user override of HdrpVrPerformanceMode (e.g. UltraFast or Off) wins!
         var frameOverrideUltra = UnifiedPerformancePresetInput.Default(
@@ -693,7 +705,7 @@ static class UnifiedPerformancePresetChecks
             NoEnv);
         string frameLog = frameAuto.FormatStartupLog();
         check(frameLog ==
-              "PERFORMANCE_PRESET profile=Auto ffr=Off ffrExtended=false srpReuse=false singleContext=false dynRes=false hdrpMode=PerformanceLite frameArm64=true",
+              "PERFORMANCE_PRESET profile=Auto ffr=Off ffrExtended=false srpReuse=false singleContext=false dynRes=true hdrpMode=PerformanceLite frameArm64=true",
             "Steam Frame ARM64 Auto startup log matches structured schema: " + frameLog);
     }
 
