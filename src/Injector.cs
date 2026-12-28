@@ -813,6 +813,7 @@ public partial class Injector : BaseUnityPlugin
             SetEnabled(!active);
         }
         if (KeyPressed(KeyCode.F9,"f9")) poseCommands.RequestShortcut(InputClock(),true,ShortcutEligible());
+        ReadQuickSettingsInput();
         ReadDisplayTransitionInput();
         TryEarlyPose();
         if(viewport!=null && cameras!=null) viewport.Revalidate(cameras);
@@ -1597,7 +1598,7 @@ public partial class Injector : BaseUnityPlugin
             if(!String.IsNullOrEmpty(cameraPoseAdmissionError)) Logger.LogWarning("CAMERA_POSE_CAPTURE_ADMISSION "+cameraPoseAdmissionError+"; request retained, image capture deferred.");
         }
         long inventoryStart=measurePair?Stopwatch.GetTimestamp():0;
-        OverlayCanvasScope overlays=captureHud?new OverlayCanvasScope(camera,unitsPerMeter,overlaySettings.OverlayPlaneMeters,overlaySettings.IncludeOverlayLayers,overlaySettings.OverlayWidthMeters,captureLayoutInputs,layoutInputRootRectIds,captureAdmission.CaptureNativeUiState,nativeUiRendererLimit,overlaySettings.PanelClipping,null,captureUiGraphicDetails,rectBuffer,depthSliceOnly:overlaySettings.DepthSlice):null;
+        OverlayCanvasScope overlays=captureHud?new OverlayCanvasScope(camera,unitsPerMeter,overlaySettings.OverlayPlaneMeters,overlaySettings.IncludeOverlayLayers,overlaySettings.OverlayWidthMeters,captureLayoutInputs,layoutInputRootRectIds,captureAdmission.CaptureNativeUiState,nativeUiRendererLimit,overlaySettings.PanelClipping,null,captureUiGraphicDetails,rectBuffer,depthSliceOnly:overlaySettings.DepthSlice,screenCameraCanvases:overlaySettings.CaptureScreenCameraCanvases):null;
         if(measurePair) pairTiming.InventoryTicks=Stopwatch.GetTimestamp()-inventoryStart;
         if(guardedFailure!=null)guardedFailure.Bind(null,overlays);
         if(overlays!=null && (capturesEnabled || measurePair)) overlays.EnableWallTiming();
@@ -1840,7 +1841,8 @@ public partial class Injector : BaseUnityPlugin
                     }
                     currentContext.MarkRender(overlayCamera);
                     if(eyeView!=null) eyeView.SliceEye=i;
-                    if(overlaySettings.CopyPanelOnly)RenderPanelRegion(overlays,i,canted,captureAdmission.CaptureBeforeUi && overlaySettings.CaptureUncroppedUi);
+                    if(overlaySettings.CopyPanelOnly || overlaySettings.CaptureScreenCameraCanvases)
+                        RenderPanelRegion(overlays,i,canted,captureAdmission.CaptureBeforeUi && overlaySettings.CaptureUncroppedUi);
                     else overlays.RenderUiEye(i);
                     if(eyeView!=null) eyeView.SliceEye=-1;
                     overlays.ValidateLayerExclusive(i==0?"after UI left":"after UI right");
@@ -2100,7 +2102,8 @@ public partial class Injector : BaseUnityPlugin
         try
         {
             var region=copiedPanels[eye];
-            ProjectPanel(overlays,target,region,canted,false);
+            bool screenHud = overlaySettings.CaptureScreenCameraCanvases;
+            if (!screenHud) ProjectPanel(overlays,target,region,canted,false);
             scratch=RenderTexture.GetTemporary(target.width,target.height,24,target.format,
                 target.sRGB?RenderTextureReadWrite.sRGB:RenderTextureReadWrite.Linear,1);
             // Unity 2017 can defer allocating a pooled texture until first render.
@@ -2113,17 +2116,41 @@ public partial class Injector : BaseUnityPlugin
             overlayCamera.targetTexture=scratch;
             overlays.RenderUiEye(eye);
             overlayCamera.targetTexture=scratch;
-            ProjectPanel(overlays,target,region,canted,true);
-            if(captureFull) Graphics.CopyTexture(scratch,uncroppedUiEyes[eye]);
-            foreach(var run in region.Runs)
-                Graphics.CopyTexture(scratch,0,0,run.Left,run.Bottom,run.Width,run.Height,
-                    target,0,0,run.Left,run.Bottom);
+            if (screenHud)
+            {
+                // Copy the union of the visible root rectangles. The scratch target
+                // retains scene color, and camera clears and out-of-panel graphics
+                // cannot replace pixels beyond the projected HUD.
+                for (int root = 0; root < overlays.SelectedCount; ++root)
+                {
+                    overlays.GetPanelCorners(root,panelCorners);
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        var point = overlayCamera.WorldToViewportPoint(panelCorners[i]);
+                        panelPixels[i] = new Position(point.x*target.width, point.y*target.height, point.z);
+                    }
+                    if (region.SetVisible(panelPixels,target.width,target.height,overlayCamera.nearClipPlane))
+                        CopyPanelRuns(scratch,target,region);
+                }
+            }
+            else
+            {
+                ProjectPanel(overlays,target,region,canted,true);
+                if(captureFull) Graphics.CopyTexture(scratch,uncroppedUiEyes[eye]);
+                CopyPanelRuns(scratch,target,region);
+            }
         }
         finally
         {
             if(overlayCamera!=null)overlayCamera.targetTexture=null;
             if(scratch!=null)RenderTexture.ReleaseTemporary(scratch);
         }
+    }
+    static void CopyPanelRuns(RenderTexture source, RenderTexture target, PanelCoverage region)
+    {
+        foreach (var run in region.Runs)
+            Graphics.CopyTexture(source,0,0,run.Left,run.Bottom,run.Width,run.Height,
+                target,0,0,run.Left,run.Bottom);
     }
     void WriteUiFailureDiagnostic(OverlayCanvasScope overlays)
     {

@@ -22,7 +22,8 @@ if (args.FirstOrDefault() == "child")
         File.WriteAllText(Path.Combine(directory, "child-quick-profile.txt"),
             (Environment.GetEnvironmentVariable("UGEVR_QUICK_PROFILE") ?? "") + "|" +
             (Environment.GetEnvironmentVariable("UGEVR_FIREWATCH_QUICK_SETTINGS") ?? "") + "|" +
-            (Environment.GetEnvironmentVariable("UGEVR_OUTER_WILDS_QUICK_SETTINGS") ?? ""));
+            (Environment.GetEnvironmentVariable("UGEVR_OUTER_WILDS_QUICK_SETTINGS") ?? "") + "|" +
+            (Environment.GetEnvironmentVariable("UGEVR_QUICK_SETTINGS") ?? ""));
     var handoff = mode == "provider-fixture";
     if (handoff) ProviderChecks.RecordPlayer(directory, run);
     var limit = DateTime.UtcNow.AddSeconds(handoff ? 15 : mode == "natural" ? 3 : 90);
@@ -265,7 +266,7 @@ async Task CheckQuickProfile()
     {
         Environment.SetEnvironmentVariable(firewatchFlag, "1");
         Environment.SetEnvironmentVariable(outerFlag, "1");
-        launched = await Launch("profile", [..profile, "--wait-for-render", "true", "--render-scale", "auto"]);
+        launched = await Launch("profile", [..profile, "--quick-settings", "true", "--wait-for-render", "true", "--render-scale", "auto"]);
     }
     finally
     {
@@ -273,8 +274,9 @@ async Task CheckQuickProfile()
         Environment.SetEnvironmentVariable(outerFlag, inheritedOuter);
     }
     Require(launched.Code == 0, "launch Quick Settings synthetic child: " + launched.Code);
-    Require(File.ReadAllText(Path.Combine(launched.Directory, "child-quick-profile.txt")) == "1||",
-        "stored Firewatch profile admits Quick Profile without overlay but scrubs both inherited menu opt-ins");
+    Require(File.ReadAllText(Path.Combine(launched.Directory, "child-quick-profile.txt")) == "1|||1" &&
+        launched.Output.Contains("requested_quick_settings: \"true\"", StringComparison.Ordinal),
+        "generic launch enables Quick Settings and profile access while scrubbing inherited specialized opt-ins");
     var run = JsonSerializer.Deserialize<string>(launched.Output.Split('\n')
         .Single(line => line.StartsWith("run_id: ", StringComparison.Ordinal))["run_id: ".Length..]);
     async Task<string[]> Request(string action, string digest)

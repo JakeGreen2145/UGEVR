@@ -569,6 +569,8 @@ internal static partial class Program
         DesktopLaunchApproval? desktopApproval = null;
         if (approveDesktop == null)
         {
+            if (options.Boolean("quick-settings", false))
+                Console.WriteLine("Quick Settings opens with F10 or left stick click + right menu. Use arrows and Enter, or the right stick and trigger.");
             bool outerMenu = options.Boolean("outer-wilds-quick-settings", false);
             if (outerMenu || options.Boolean("firewatch-quick-settings", false))
             {
@@ -601,7 +603,8 @@ internal static partial class Program
             {
                 if (options.Has("session-config") || options.Has("provider-exe") || options.Has("game-preset") ||
                     options.Has("steam-app-id") || options.Has("firewatch-quick-settings") || options.Has("outer-wilds-quick-settings") ||
-                    menu != QuickSettingsTarget.Match(exe, build, options.Required("game-id")))
+                    options.Has("quick-settings") ||
+                    (!menu.IsGeneric && menu != QuickSettingsTarget.Match(exe, build, options.Required("game-id"))))
                     throw new InvalidOperationException("The selected launch is ineligible for Quick Settings.");
                 arguments = [.. arguments, .. menu.Arguments()];
             }
@@ -628,7 +631,7 @@ internal static partial class Program
             (desktopApproval != null && (result.GetValueOrDefault("launch_profile_sha256") != desktopApproval.ProfileDigest ||
                 result.GetValueOrDefault("prepared_mode") != (prepared ? "true" : "false"))) ||
             (desktopApproval?.QuickSettings is { } approvedMenu &&
-                (result.GetValueOrDefault(approvedMenu.Receipt) != "true" || result.GetValueOrDefault("requested_game_preset") != approvedMenu.Preset)) ||
+                (result.GetValueOrDefault(approvedMenu.Receipt) != "true" || result.GetValueOrDefault("requested_game_preset") != (approvedMenu.IsGeneric ? null : approvedMenu.Preset))) ||
             (provider != null && (!provider.Matches(result) || (exit == 0 && !HasProviderOwnership(result)))))
             throw new IOException("Unconfirmed launch identity. Inspect the new session before another attempt.");
         Console.WriteLine("New launch result");

@@ -9,6 +9,7 @@ namespace Ugevr
 
     public struct LegacyPairSample
     {
+        public bool Available;
         public LegacyHandSample Left, Right;
     }
 
@@ -29,5 +30,5 @@ namespace Ugevr
 
 namespace Valve.VR
 {
-    public enum EVRButtonId { k_EButton_Axis0 = 32, k_EButton_Axis1 = 33 }
+    public enum EVRButtonId { k_EButton_ApplicationMenu = 1, k_EButton_Axis0 = 32, k_EButton_Axis1 = 33 }
 }

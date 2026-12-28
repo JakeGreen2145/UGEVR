@@ -401,7 +401,7 @@ internal static partial class Program
             try
             {
                 var store = new ProfileStore(Path.Combine(DataRoot, "profiles"), game.GameId);
-                using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(560, 325),
+                using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(560, 425),
                     StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
                     MinimizeBox = false, MaximizeBox = false };
                 if (ReferenceEquals(Font, largerFont)) dialog.Font = Font;
@@ -411,7 +411,7 @@ internal static partial class Program
                 var descriptors = ProfileModel.Settings.Values.OrderBy(entry => entry.Apply).ThenBy(entry => entry.Name).ToArray();
                 foreach (var descriptor in descriptors)
                     setting.Items.Add(DesktopProfileEdit.Label(descriptor));
-                var value = new TextBox { Dock = DockStyle.Top, AccessibleName = "Saved value" };
+                var value = new TextBox { Dock = DockStyle.Top, AccessibleName = "Profile value" };
                 var effect = new Label { Dock = DockStyle.Top, AutoSize = true, MaximumSize = new Size(550, 0), Padding = new Padding(4),
                     AccessibleName = "Effect of saving this setting" };
                 var evidence = new Label { Dock = DockStyle.Top, AutoSize = true, MaximumSize = new Size(550, 0), Padding = new Padding(4),
@@ -427,9 +427,11 @@ internal static partial class Program
                 {
                     if (setting.SelectedIndex < 0 || selected != game) { evidence.Text = ""; return; }
                     var key = descriptors[setting.SelectedIndex].Name;
-                    evidence.Text = value.Text == resolved.Values[key].Value
-                        ? DesktopTrackingEvidence.Read(game, trackingView, key, resolved, DateTime.UtcNow) ?? ""
-                        : "";
+                    var saved = resolved.Values[key].Value;
+                    string state = value.Text == saved ? "" : "Unsaved edit. ";
+                    var acknowledged = DesktopTrackingEvidence.Read(game, trackingView, key, resolved, DateTime.UtcNow);
+                    evidence.Text = state + "Saved for next launch: " + saved +
+                        (acknowledged == null ? "" : Environment.NewLine + acknowledged);
                 }
                 value.TextChanged += (_, _) => RefreshEvidence();
                 setting.SelectedIndexChanged += (_, _) =>

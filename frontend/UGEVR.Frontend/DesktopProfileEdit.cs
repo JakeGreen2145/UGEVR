@@ -1,11 +1,11 @@
-﻿using UGEVR.Controller;
+using UGEVR.Controller;
 
 namespace UGEVR.Frontend;
 
 internal static class DesktopProfileEdit
 {
     internal static string Label(ProfileSetting setting) =>
-        (setting.Apply == ApplyRequirement.Live ? "Live-capable" : "Requires game restart") + " · " + setting.Name;
+        (setting.Apply == ApplyRequirement.Live ? "Live (applies immediately)" : "Requires game restart") + " · " + setting.Name;
 
     internal static string SaveEffect(ProfileSetting setting) =>
         setting.Apply == ApplyRequirement.Live

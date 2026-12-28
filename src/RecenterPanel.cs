@@ -173,6 +173,8 @@ namespace Ugevr
             }
             return PanelAction.None;
         }
+        internal string[] QuickSettingsRows;
+        internal int QuickSettingsFocus;
         long generation, source, frame;
         bool held, contextPress, navigationArmed;
 
@@ -189,6 +191,8 @@ namespace Ugevr
         public void Close()
         {
             Visible=false;
+            QuickSettingsRows=null;
+            QuickSettingsFocus=0;
             EditingPlacement=false;
             EditingProfile=ProfileAvailable=EditingRestart=ProfileRequestPending=false;
             ProfileFocus=PanelAction.None;
@@ -392,6 +396,14 @@ namespace Ugevr
             ProfileAvailable = true;
             profileIndex = 1;
             Hover = PanelAction.Profiles;
+        }
+
+        internal void OpenQuickSettingsProfile(double now, PoseCommands commands)
+        {
+            QuickSettingsRows = null;
+            StartProfileNavigation();
+            Activate(PanelAction.Profiles, now, commands);
+            profileIndex = 0;
         }
 
         PanelAction FocusProfile(ControlledPanelNavigation input)

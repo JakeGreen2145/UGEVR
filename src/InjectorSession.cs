@@ -107,7 +107,19 @@ namespace Ugevr
             if (!command.ChangesTracking) return;
             if (command.Units.HasValue) units=command.Units.Value;
             if (command.Tilt.HasValue) tilt=command.Tilt.Value;
-            liveTrackingStatus="tracking_revision: "+command.Revision.ToString(CultureInfo.InvariantCulture)+
+            RecordLiveTracking(command.Revision,units,tilt);
+        }
+
+        internal void ApplyQuickTracking(float? scale, bool? retainTilt, ref double units, ref bool tilt)
+        {
+            if (scale.HasValue) units=scale.Value;
+            if (retainTilt.HasValue) tilt=retainTilt.Value;
+            if (trackingStatus.Length!=0) RecordLiveTracking(AcknowledgedRevision,units,tilt);
+        }
+
+        void RecordLiveTracking(long revision, double units, bool tilt)
+        {
+            liveTrackingStatus="tracking_revision: "+revision.ToString(CultureInfo.InvariantCulture)+
                 "\nlive_Tracking_UnitsPerMeter: "+Scalar(((float)units).ToString("R",CultureInfo.InvariantCulture))+
                 "\nlive_Tracking_RetainGamePitchAndRoll: "+(tilt?"true":"false")+"\n";
         }

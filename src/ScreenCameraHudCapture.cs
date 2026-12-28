@@ -27,6 +27,14 @@ namespace Ugevr
             this.layer=layer;
         }
 
+        internal static bool DesktopCanvas(Canvas canvas, int display)
+        {
+            if (canvas.renderMode != RenderMode.ScreenSpaceCamera) return false;
+            var source = canvas.worldCamera;
+            return source != null && source.isActiveAndEnabled && source.targetTexture == null &&
+                source.targetDisplay == display;
+        }
+
         /// <summary>The host can use the target only if this call completes successfully.</summary>
         public void Capture()
         {

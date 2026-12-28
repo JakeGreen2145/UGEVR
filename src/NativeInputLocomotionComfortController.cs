@@ -119,6 +119,17 @@ namespace Ugevr
                 ? config.SnapReleaseThreshold : config.TurnDeadzone);
         }
 
+        internal NativeInputTurnMode TurnMode
+        {
+            get { return config.TurnMode; }
+            set
+            {
+                var next = config;
+                next.TurnMode = value;
+                UpdateConfig(next);
+            }
+        }
+
         public void UpdateConfig(NativeInputLocomotionComfortConfig nextConfig)
         {
             config = SanitizeConfig(nextConfig);

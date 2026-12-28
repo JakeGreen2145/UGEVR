@@ -15,6 +15,7 @@
     <Compile Include="../../src/EyeTargetSize.cs;../../src/PoseCompletionBudget.cs;../../src/SpectatorSettings.cs;../../src/CameraMotionSettings.cs" />
     <Compile Include="../../src/PanelPlacementSettings.cs" Link="PanelPlacementSettings.cs" />
     <Compile Include="../../src/PairedPanelReservation.cs" />
+    <Compile Include="../../src/Injector.QuickSettings.cs;../../src/NativeInputLocomotionComfortController.cs" />
     <Compile Include="../../src/Injector.FirewatchQuickSettings.cs" />
     <Compile Include="../../src/Injector.OuterWildsQuickSettings.cs" />
   </ItemGroup>
