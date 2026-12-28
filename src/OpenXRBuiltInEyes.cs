@@ -9,6 +9,15 @@ using Prediction = Ugevr.OpenXRD3D11Handoff.Prediction;
 
 namespace Ugevr
 {
+    // Optional adapter. Standalone hosts only need the Built-in camera surface.
+    internal interface IOpenXRSrpEyes : IDisposable
+    {
+        bool Current { get; }
+        void BeginPair(RenderTexture left, RenderTexture right);
+        void Draw(Camera source, Camera view, int index, HiddenAreaMeshPass mask,
+            D3D11VrsCamera vrs, StereoFrameExecutor frame);
+    }
+
     // The controlled player owns the route reservation and drives this on the Unity thread.
     internal sealed partial class OpenXRBuiltInOwner
     {
@@ -22,6 +31,12 @@ namespace Ugevr
         readonly TrackingOrigin origin = new TrackingOrigin();
         readonly double scale;
         readonly bool retainTilt;
+        readonly IOpenXRSrpEyes srp;
+        internal float NearLimitMeters { get; set; }
+        internal float FarLimitMeters { get; set; }
+        internal uint EyeWidth { get; private set; }
+        internal uint EyeHeight { get; private set; }
+        internal bool ResizePending { get; private set; }
         OpenXRBuiltInEyes eyes;
         internal HiddenAreaMeshPass HiddenArea { get; set; }
         RenderTexture bootstrap, left, right;
@@ -45,16 +60,17 @@ namespace Ugevr
         internal D3D11VrsCamera VrsCamera { get; set; }
 
         internal OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
-            double unitsPerMeter, bool retainGameTilt)
-            : this(trustedLoader, ownsExclusiveRoute, unitsPerMeter, retainGameTilt, null) {}
+            double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline = null)
+            : this(trustedLoader, ownsExclusiveRoute, unitsPerMeter, retainGameTilt, pipeline, null) {}
 
         OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
-            double unitsPerMeter, bool retainGameTilt, EngineCallbacks.OpenXRReservation inherited)
+            double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline, EngineCallbacks.OpenXRReservation inherited)
         {
             if (!OpenXRStartup.ValidPath(trustedLoader))
                 throw new ArgumentException("Supply a trusted absolute local openxr_loader.dll path.");
             if (!(unitsPerMeter > 0) || Double.IsInfinity(unitsPerMeter))
                 throw new ArgumentOutOfRangeException("unitsPerMeter");
+            srp = pipeline;
             exclusive = ownsExclusiveRoute;
             RequireRoute();
             scale = unitsPerMeter;
@@ -81,9 +97,9 @@ namespace Ugevr
 
         void RequireRoute()
         {
-            if (exclusive == null || !exclusive() || !ViewmodelPass.BuiltIn ||
+            if (exclusive == null || !exclusive() || !(srp == null ? ViewmodelPass.BuiltIn : srp.Current) ||
                 SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11)
-                throw new InvalidOperationException("Requires exclusive OpenXR ownership and Built-in D3D11.");
+                throw new InvalidOperationException("Requires exclusive OpenXR ownership and the selected D3D11 pipeline.");
         }
 
         static IntPtr Allocate(ref RenderTexture target, int width, int height)
@@ -159,7 +175,11 @@ namespace Ugevr
                     LastScheduled = pumpScheduled;
                     ++Submitted;
                 }
-                if (pass == Scheduler.Pass.Skipped) ++Skipped;
+                if (pass == Scheduler.Pass.Skipped)
+                {
+                    ++Skipped;
+                    if (ResizePending) throw new ResizeRequired();
+                }
                 if (pass == Scheduler.Pass.Refused)
                     throw new InvalidOperationException("OpenXR completion refused.");
                 return pass;
@@ -177,9 +197,22 @@ namespace Ugevr
         bool RecordOwnerEyes(CommandBuffer unused, Prediction p, out RenderTexture l, out RenderTexture r)
         {
             l = r = null;
-            if (eyes != null) CheckLease(p);
             if (p.Width == 0 || p.Height == 0 || p.Width > SystemInfo.maxTextureSize ||
                 p.Height > SystemInfo.maxTextureSize) return false;
+            if (eyes != null)
+            {
+                // Only an actual prediction size change permits a replacement.
+                // A lost or mutated texture is still a fatal lease violation.
+                var leased = p;
+                leased.Width = EyeWidth;
+                leased.Height = EyeHeight;
+                CheckLease(leased);
+                if (p.Width != EyeWidth || p.Height != EyeHeight)
+                {
+                    ResizePending = true;
+                    return false;
+                }
+            }
             OpenXRStereo pair;
             try { pair = new OpenXRStereo(p); }
             catch (ArgumentException) { return false; }
@@ -194,9 +227,12 @@ namespace Ugevr
                 leftPtr = Allocate(ref left, (int)p.Width, (int)p.Height);
                 rightPtr = Allocate(ref right, (int)p.Width, (int)p.Height);
                 CheckLease(p);
+                EyeWidth = p.Width;
+                EyeHeight = p.Height;
                 eyes = new OpenXRBuiltInEyes(scheduler, selection, origin, scale, retainTilt, left, right)
                 {
                     HiddenArea = HiddenArea,
+                    Pipeline = srp,
                     CoordinatorHost = CoordinatorHost
                 };
             }
@@ -204,6 +240,8 @@ namespace Ugevr
             {
                 eyes.CoordinatorHost = CoordinatorHost;
             }
+            eyes.NearLimitMeters = NearLimitMeters;
+            eyes.FarLimitMeters = FarLimitMeters;
             eyes.VrsCamera = VrsCamera;
             bool rendered = eyes.Render(pumpToken, p, pair);
             RequireRoute();
@@ -215,6 +253,11 @@ namespace Ugevr
             l = left;
             r = right;
             return true;
+        }
+
+        internal sealed class ResizeRequired : InvalidOperationException
+        {
+            internal ResizeRequired() : base("OpenXR eye extent changed. Drain before resize.") {}
         }
 
         // Erased in standalone and hosted copies without the Mono injector.
@@ -231,7 +274,7 @@ namespace Ugevr
         internal OpenXRBuiltInOwner Replace(Action flush, Action<Host.Status> verify)
         {
             CheckThread();
-            if (Stopping) throw new InvalidOperationException("OpenXR is stopping.");
+            if (Stopping && !ResizePending) throw new InvalidOperationException("OpenXR is stopping.");
             RequireRoute();
             // A terminal cleanup retry must not relax the replacement checks.
             requireFullCleanup = true;
@@ -247,9 +290,11 @@ namespace Ugevr
                 Host.Status final;
                 if (!Read(out final)) throw new InvalidOperationException("Missing final host status.");
                 verify(final);
-                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, reservation)
+                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, srp, reservation)
                 {
                     HiddenArea = HiddenArea,
+                    NearLimitMeters = NearLimitMeters,
+                    FarLimitMeters = FarLimitMeters,
                     CoordinatorHost = CoordinatorHost
                 };
             }
@@ -271,6 +316,7 @@ namespace Ugevr
                 bool released = eyes == null ? scheduler.TryDrain() : eyes.TryDrain();
                 if (!released) return false;
                 selection.Dispose();
+                if (srp != null) srp.Dispose();
                 Retire(ref right);
                 Retire(ref left);
                 Retire(ref bootstrap);
@@ -301,6 +347,7 @@ namespace Ugevr
         internal HiddenAreaMeshPass HiddenArea { get; set; }
         readonly Scheduler scheduler;
         readonly Scheduler.RecordEyes recordEyes;
+        internal IOpenXRSrpEyes Pipeline { get; set; }
         internal D3D11VrsCamera VrsCamera { get; set; }
 
         readonly CameraLifetime selection;
@@ -363,7 +410,7 @@ namespace Ugevr
         bool Valid(long token, Camera source, Prediction p)
         {
             return selection.Valid(token) && ReferenceEquals(source, selection.Current) &&
-                CameraLifetime.DesktopCandidate(source) && ViewmodelPass.BuiltIn &&
+                CameraLifetime.DesktopCandidate(source) && (Pipeline == null ? ViewmodelPass.BuiltIn : Pipeline.Current) &&
                 (source.clearFlags == CameraClearFlags.Skybox || source.clearFlags == CameraClearFlags.SolidColor) &&
                 Ready(left, p) && Ready(right, p) && left != right &&
                 left.format == right.format && left.sRGB == right.sRGB;
@@ -392,14 +439,24 @@ namespace Ugevr
             return true;
         }
 
-#if UGEVR_OPENXR_DEPTH
         protected override void PreparePair(OpenXRStereo pair, float near, float far)
         {
+#if UGEVR_OPENXR_DEPTH
             scheduler.BindDepth(pair.Id, left, right, near, far, scale);
+#endif
+            if (Pipeline != null) Pipeline.BeginPair(left, right);
         }
 
+#if UGEVR_OPENXR_DEPTH
         protected override bool ViewCurrent() { return scheduler.DepthClipsMatch(eye); }
 #endif
+
+        protected override bool TryRenderCustomEye(int index, RenderTexture target, StereoFrameExecutor frame)
+        {
+            if (Pipeline == null) return false;
+            Pipeline.Draw(selection.Current, eye, index, HiddenArea, VrsCamera, frame);
+            return true;
+        }
 
         protected override void RenderEye(int index, RenderTexture target, Matrix4x4 projection)
         {

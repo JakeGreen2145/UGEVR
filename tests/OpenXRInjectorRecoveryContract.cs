@@ -49,7 +49,8 @@ public partial class Injector : UnityEngine.Object
     readonly Service frameTimeTracker = new Service();
     SrpCoordinatorRuntimeHost srpCoordinator = null;
     void InitializeSrpCoordinator() {}
-    void DisposeSrpCoordinator() {}
+    bool coordinatorReleased;
+    void DisposeSrpCoordinator() { coordinatorReleased = true; }
     void InitializeOpenXrNativeInputHost() {}
     void InitializeOpenXrDepthMotionHost() {}
     void StartD3D11Vrs() {}
@@ -154,6 +155,19 @@ public partial class Injector : UnityEngine.Object
         }
         Check(Application.targetFrameRate == -1 && QualitySettings.vSyncCount == 0 &&
             source.cullingMask == 0 && source.clearFlags == CameraClearFlags.Nothing, "desktop overrides");
+        if (scenario == "resize")
+        {
+            Texture2D.flush = () => Host.drained = true;
+            ++Host.sample.Width;
+            PumpOpenXR();
+            Check(first.Drained && !stopXR && openXR != first && Host.created == 2 &&
+                source.cullingMask == 15 && Application.targetFrameRate == 60, "resize drains before replacement");
+            ++Host.sample.Id.Generation;
+            PumpOpenXR();
+            Check(openXR.EyeWidth == 101 && observedPairs == 2, "resize submits new extent");
+            StopOpenXR();
+            return;
+        }
         if (scenario == "desktop")
         {
             Texture2D.flush = () => Host.drained = true;
@@ -232,6 +246,14 @@ public partial class Injector : UnityEngine.Object
             Check(first.Submitted == 12 && source.cullingMask == 15,
                 "current EndFailed following delayed prior success must not suppress desktop");
             Host.submitOutcome = Host.Outcome.Submitted;
+            Host.snapshot.SessionState = 4;
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(source.cullingMask == 15 && Application.targetFrameRate == 75, "visible without focus restores desktop");
+            Host.snapshot.SessionState = 5;
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(source.cullingMask == 0, "focused submission reacquires desktop suppression");
             StopOpenXR();
             Check(Application.targetFrameRate == 75 && QualitySettings.vSyncCount == 2, "foreign cap lost");
             return;
@@ -316,6 +338,8 @@ public partial class Injector : UnityEngine.Object
             Host.lagTick = true;
             PumpOpenXR();
             Host.lagTick = false;
+            Check(Application.targetFrameRate == 60 && QualitySettings.vSyncCount == 2 && source.cullingMask == 15,
+                "tick timeout restores desktop and pacing");
             Check(inputTicks == beforeLagInputTicks + 1 && openXR.Submitted == 1, "wait timeout still ticks OpenXR native input host");
             Check(policy.Begins == 1 && policy.Completes == 1 && policy.Cancels == 0 && policy.Ticks == 2,
                 "wait timeout ticks services without starting or ending a frame");
@@ -336,5 +360,6 @@ public partial class Injector : UnityEngine.Object
         isActiveAndEnabled = true;
         PumpOpenXR();
         Check(stopXR && openXRRequested && Host.takes == takes, "terminal stop");
+        Check(coordinatorReleased, "managed coordinator leaked after terminal stop");
     }
 }

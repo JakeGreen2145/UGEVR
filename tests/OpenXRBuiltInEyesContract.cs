@@ -18,6 +18,24 @@ static class Contract
         throw new Exception("Expected " + typeof(T).Name);
     }
 
+    sealed class SrpEyes : IOpenXRSrpEyes
+    {
+        public bool Current { get; set; }
+        public int Draws;
+        public bool Swap;
+        public bool Released;
+        RenderTexture left, right;
+        public void BeginPair(RenderTexture l, RenderTexture r) { left = l; right = r; Draws = 0; }
+        public void Draw(Camera source, Camera view, int index, HiddenAreaMeshPass mask,
+            D3D11VrsCamera vrs, SrpCoordinatorRuntimeHost host)
+        {
+            Check(index == Draws++ && source != view && view.targetTexture == (index == 0 ? left : right),
+                "SRP draws a single ordered pair");
+            if (Swap) Current = false;
+        }
+        public void Dispose() { Released = true; }
+    }
+
     static void OwnerChecks(Camera source)
     {
         const string loader = @"C:\trusted\openxr_loader.dll";
@@ -147,6 +165,19 @@ static class Contract
         Check(route.Read(out status) && status.State == Host.Phase.Failed && !route.TryDrain(), "host failure");
         Host.drained = true;
         Check(route.TryDrain(), "failed host shutdown");
+        textures.Clear();
+        Host.failed = Host.drained = false;
+        ViewmodelPass.BuiltIn = false;
+        var pipeline = new SrpEyes { Current = true };
+        route = new OpenXRBuiltInOwner(loader, () => true, 1, true, pipeline);
+        Camera.during = c => { throw new Exception("Built-in draw on SRP"); };
+        Check(route.Pump(source) == Pass.Submitted && pipeline.Draws == 2, "SRP eye dispatch");
+        pipeline.Swap = true;
+        Reject<InvalidOperationException>(() => route.Pump(source));
+        Check(pipeline.Draws == 1 && route.Submitted == 1 && !route.TryDrain(), "SRP swap aborts both-eye submission");
+        Host.drained = true;
+        Check(route.TryDrain() && pipeline.Released, "SRP release on drain");
+        ViewmodelPass.BuiltIn = true;
         Check(injector.StartInjector() && injector.Stop(), "domain reservation leaked after drain");
         textures.Clear();
         Reject<InvalidOperationException>(() => start());
@@ -253,6 +284,22 @@ static class Contract
         pump(Pass.Skipped,"L23");
         Check(replacement.Trace == "[(0)]", "duplicate render callback committed or leaked a lease");
         producer.CoordinatorHost = null;
+        source.nearClipPlane = 1e-12f;
+        pump(Pass.Skipped,"23");
+        source.nearClipPlane = .2f;
+        producer.NearLimitMeters = .05f;
+        producer.FarLimitMeters = 25;
+        Camera.during = c => {
+            Near(c.projectionMatrix.n, .1);
+            Near(c.projectionMatrix.f, 50);
+            Near(c.nearClipPlane, .1);
+            Near(c.farClipPlane, 50);
+        };
+        pump(Pass.Submitted,"LR13");
+        Check(source.nearClipPlane == .2f && source.farClipPlane == 200, "eye caps leave desktop clips untouched");
+        Camera.during = c => c.farClipPlane++;
+        pump(Pass.Skipped,"L23");
+        producer.NearLimitMeters = producer.FarLimitMeters = 0;
         // A callback rebinds the right target to the just-written left resource.
         // Never issue the second draw into the aliased texture.
         Camera.during = c => right.pointer = left.pointer;

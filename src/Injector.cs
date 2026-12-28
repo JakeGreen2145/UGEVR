@@ -294,22 +294,31 @@ public partial class Injector : BaseUnityPlugin
         if (srpConfig.Enabled)
         {
             bool isStacked = viewport!=null && viewport.Stacked;
-            srpStereoReuse = SrpStereoReuseInstaller.TryInstall(
-                srpConfig,
-                enableSrpStereoReuse,
-                isStacked,
-                msg => Logger.LogInfo(msg),
-                msg => Logger.LogWarning(msg));
-            srpCoordinator = SrpCoordinatorRuntimeHost.CreateForInjector(
-                srpConfig,
-                Logger.LogWarning, Logger.LogInfo, isStacked);
-            Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
-                " sharedCulling=" + srpConfig.SharedStereoCulling +
-                " shadowReuse=" + srpConfig.StereoShadowReuse +
-                " cullBridgeReady=" + srpCoordinator.CullBridgeReady +
-                " shadowBridgeReady=" + srpCoordinator.ShadowBridgeReady +
-                " lockDynamicRes=" + srpConfig.EnableDynamicResolutionGuard +
-                " overlayStereo=" + srpConfig.EnableOverlayStackStereo);
+            try
+            {
+                srpStereoReuse = SrpStereoReuseInstaller.TryInstall(
+                    srpConfig,
+                    enableSrpStereoReuse,
+                    isStacked,
+                    msg => Logger.LogInfo(msg),
+                    msg => Logger.LogWarning(msg));
+                srpCoordinator = SrpCoordinatorRuntimeHost.CreateForInjector(
+                    srpConfig,
+                    Logger.LogWarning, Logger.LogInfo, isStacked);
+                Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
+                    " sharedCulling=" + srpConfig.SharedStereoCulling +
+                    " shadowReuse=" + srpConfig.StereoShadowReuse +
+                    " cullBridgeReady=" + srpCoordinator.CullBridgeReady +
+                    " shadowBridgeReady=" + srpCoordinator.ShadowBridgeReady +
+                    " lockDynamicRes=" + srpConfig.EnableDynamicResolutionGuard +
+                    " overlayStereo=" + srpConfig.EnableOverlayStackStereo);
+            }
+            catch (Exception error)
+            {
+                // Never leave patched passes installed without a live coordinator.
+                DisposeSrpCoordinator();
+                Logger.LogWarning("SRP coordinator unavailable. Continuing per eye. " + error.Message);
+            }
         }
         InitializePerformancePresets();
     }
@@ -1764,7 +1773,6 @@ public partial class Injector : BaseUnityPlugin
                             RenderWithOpaqueCapture(camera,overlays);
                         else if(overlays!=null) overlays.RenderGameEye(i);else camera.Render();
                     }
-                    if(srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
                     if(singleViewScript!=null) script.Verify();
                     if(eyeFarClip!=null)
                     {
@@ -1778,6 +1786,7 @@ public partial class Injector : BaseUnityPlugin
                         }
                     }
                     if(taa!=null) taa.VerifyEye();
+                    if(srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
                     if(outerTaa!=null && captureAdmission.CaptureBeforeUi) outerTaa.Observe(i);
                 }
                 if(measurePair) GL.IssuePluginEvent(timingEvent,10+3*i);

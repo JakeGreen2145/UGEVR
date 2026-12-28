@@ -8,7 +8,7 @@ namespace Ugevr
 {
     // URP/HDRP 7 ignore Built-in CameraEvent buffers. Insert both events in
     // the same scriptable context as each eligible DrawRenderers command.
-    internal sealed class D3D11VrsSrpDraws : IDisposable
+    internal sealed class D3D11VrsSrpDraws : ID3D11VrsSrpDraws
     {
         const string Owner = "dev.codex.unityvrinjector.vrs.d3d11";
         readonly Harmony harmony = new Harmony(Owner);
@@ -45,7 +45,7 @@ namespace Ugevr
             catch { Dispose(); throw; }
         }
 
-        internal void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore)
+        public void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore)
         {
             expectedCamera = scene;
             target = eye;
@@ -55,7 +55,7 @@ namespace Ugevr
             matching = inside = false;
             active = this;
         }
-        internal void End()
+        public void End()
         {
             active = null;
             expectedCamera = null;

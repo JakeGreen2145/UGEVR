@@ -228,6 +228,13 @@ internal static class DesktopRenderSuppressionChecks
             targets[1]=right;
             hd.SelectPair(left,new RenderTexture());
             check(eyes[0]==null && eyes[1]==null,"right-only target replacement starts fresh before left eye");
+            eyes[0]=Live();
+            eyes[1]=Live();
+            Set(hd,"temporal",history);
+            Set(history,"lastFrame",new[]{Time.frameCount-1,Time.frameCount-2});
+            hd.ResetHistoryOnFrameGap=false;
+            hd.SelectPair(left,right);
+            check(eyes[0]==null && eyes[1]==null,"aborted HDRP pair retires both histories even without gap resets");
             scene.cullingMask=27;
             stack.Add(overlay);
             Borrow(urp,overlay,3);

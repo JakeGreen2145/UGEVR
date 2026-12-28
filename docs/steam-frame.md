@@ -1,6 +1,6 @@
 ﻿# Steam Frame standalone preview
 
-The Linux ARM64 controller starts the Windows x64 Mono player locally through Steam's ARM64 Proton, FEX and DXVK. It uses the headset's OpenVR runtime. No PC streaming or system .NET installation is required.
+The Linux ARM64 controller starts the Windows x64 Mono player locally through Steam's ARM64 Proton, FEX and DXVK. It defaults to the headset's OpenVR runtime. No PC streaming or system .NET installation is required.
 
 ## On SteamOS
 
@@ -22,7 +22,19 @@ systemd-run --user --wait --pipe --collect "$PWD/ugevr/UGEVR.Controller" frame r
 
 If discovery is ambiguous, pass `--steam-root`, `--proton` and `--runtime` directories to `frame run`. Frame uses Proton 11.0 (ARM64) with SteamLinuxRuntime_4-arm64. The override for winhttp is confined to the child process. No Steam launch option or Wine registry edit is needed.
 
-The default per-axis scale is 0.5. Adjust with `--render-scale`. Game input is opt-in. For the recognized Firewatch build, add `--game-preset firewatch-v1` to enable its paired input settings. Exit through the game. The controller waits for Proton and reports whether it observed active stereo. Each run records player.log and injector-status.yaml in a fresh sessions directory. Exit 3 means it could not verify rendering or the heartbeat failed validation. Stereo submission alone does not verify lens output or comfort.
+On OpenVR the default per-axis scale is 0.5. Adjust with `--render-scale`. Game input is opt-in. For the recognized Firewatch build, add `--game-preset firewatch-v1` to enable its paired input settings. Exit through the game. The controller waits for Proton and reports whether it observed active stereo. Each run records player.log and injector-status.yaml in a fresh sessions directory. Exit 3 means it could not verify rendering or the heartbeat failed validation. Stereo submission alone does not verify lens output or comfort.
+
+## Optional OpenXR launch
+
+Use a distribution built with `-IncludeOpenXRHost` and prepare a fresh workspace. Preparation records the hash of the packaged Windows host. Supply your own trusted Windows x64 loader and a Proton installation with a working OpenXR runtime.
+
+```sh
+./ugevr/UGEVR.Controller frame run --workspace "$HOME/firewatch-vr" --vr-runtime openxr --openxr-loader "$HOME/xr/openxr_loader.dll"
+```
+
+`--runtime` still selects the Steam Linux Runtime directory. `--vr-runtime` selects `openvr` or `openxr`. The controller mounts the loader directory, passes its Wine path as one argument, and preserves the native runtime environment. The loader runs inside the game. The archive includes neither a loader nor an OpenXR runtime.
+
+OpenXR uses the runtime's eye dimensions at scale 1. Omit `--game-preset` and `--render-scale`. The controller checks the runtime, reporting identity and eye dimensions in the heartbeat. The injector counts confirmed submissions and keeps the OpenVR command channel disabled. Check the player log if the runtime cannot start. There is no automatic runtime switch. This route still needs validation on a physical Frame.
 
 ## Package on the coding machine
 

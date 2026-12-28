@@ -40,10 +40,18 @@ bool XRState::Prepare(XRStep next, const openxr::Frame* frame, const Texture* ey
         }
         number = frame->number;
         break;
+    case XRStep::Skip:
+        // A resize or focus transition may invalidate the producer after
+        // prediction. End exactly this frame without acquiring an image.
+        if (steam || report.phase != XRPhase::Predicted || !frame ||
+            frame->generation != f.generation || frame->number != f.number ||
+            frame->displayTime != f.displayTime) return false;
+        break;
     case XRStep::Finish:
         if (report.phase != XRPhase::Predicted || !frame || frame->generation != f.generation ||
             frame->number != f.number || frame->displayTime != f.displayTime ||
-            !eyes || !eyes[0].resource || !eyes[1].resource) return false;
+            !eyes || !eyes[0].resource || !eyes[1].resource ||
+            eyes[0].resource == eyes[1].resource) return false;
         break;
     case XRStep::Fence:
         if (report.phase != XRPhase::Copying) return false;
@@ -54,7 +62,8 @@ bool XRState::Prepare(XRStep next, const openxr::Frame* frame, const Texture* ey
     case XRStep::AdoptSteamSrp:
         if (!steam || !steam->srp || report.phase != XRPhase::RenderingSrp || steam->producer ||
             !frame || frame->generation != f.generation || frame->number != f.number || frame->displayTime != f.displayTime ||
-            !eyes || !eyes[0].resource || !eyes[1].resource) return false;
+            !eyes || !eyes[0].resource || !eyes[1].resource ||
+            eyes[0].resource == eyes[1].resource) return false;
         break;
     case XRStep::ProduceSteam:
         if (!steam || steam->srp || report.phase != XRPhase::Predicted || steam->producer) return false;
@@ -321,10 +330,10 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         startSteamProducer(step == XRStep::AdoptSteamSrp);
     } else if (step == XRStep::SubmitSteam) {
         submitSteamFrame();
-    } else if (step == XRStep::Finish) {
+    } else if (step == XRStep::Finish || step == XRStep::Skip) {
         Source source;
         source.eyes = {queue, pair.left, pair.right};
-        auto result = instance->Finish(report.frame, &source);
+        auto result = instance->Finish(report.frame, step == XRStep::Skip ? nullptr : &source);
         report.outcome = result.protocol.outcome;
         report.release = result.protocol.release.value_or(absent);
         report.end = result.protocol.end.value_or(absent);

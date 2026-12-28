@@ -64,7 +64,8 @@ xr::Report StagedD3D12OpenXR::Predict(uint64_t generation, uint64_t number, uint
 }
 
 v5copy::Ticket StagedD3D12OpenXR::Stage(xr::Frame frame, uint64_t version, v5copy::Eyes inputs) {
-    if (!prediction || token || version != revision || frame.generation != prediction->generation ||
+    if (!prediction || token || epoch != copy.generation() || !inputs.left || !inputs.right ||
+        inputs.left == inputs.right || version != revision || frame.generation != prediction->generation ||
         frame.number != prediction->number || frame.displayTime != prediction->displayTime) return {};
     auto ticket = copy.stage(epoch, inputs, format);
     token = ticket.token;
@@ -93,7 +94,13 @@ Progress StagedD3D12OpenXR::Finish(uint64_t currentRevision) {
 }
 
 bool StagedD3D12OpenXR::Stop(bool provenDiscard) {
-    prediction.reset();
+    if (prediction) {
+        // A producer cancellation must still balance xrBeginFrame. Clear
+        // ownership first so a pending GPU drain never replays xrEndFrame.
+        const auto frame = *prediction;
+        prediction.reset();
+        (void)session.Finish(frame, nullptr);
+    }
     if (token) {
         copy.cancel(token, provenDiscard);
         Completed discarded;

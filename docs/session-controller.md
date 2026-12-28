@@ -342,8 +342,9 @@ limit applies first. The resulting near plane must stay below the far plane,
 and the projection must still represent a finite far plane at single precision.
 
 Use a single scene camera without game or render presets, camera stacks,
-overlay canvas capture, desktop jitter or the Outer Wilds TAA adapter. OpenXR,
-URP and HDRP are unsupported. A malformed or incompatible request stops
+overlay canvas capture, desktop jitter or the Outer Wilds TAA adapter.
+OpenVR URP and HDRP are unsupported. The separate
+[OpenXR D3D11 route](openxr-d3d11-host.md) also accepts this cap. A malformed or incompatible request stops
 injector initialization. Look for `EXPLICIT_FIDELITY_REMEDY EyeFarClipMeters`
 at selection. The first pair to pass both eye checks logs `EYE_FAR_CLIP`
 with generation, frame, original and effective distances in game units, and

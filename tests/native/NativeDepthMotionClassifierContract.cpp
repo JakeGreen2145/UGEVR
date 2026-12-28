@@ -1,5 +1,6 @@
 #include "../../src/NativeDepthMotionClassifier.h"
 #include "../../src/D3DDepthMotionCapture.h"
+#include "../../src/OpenXrDepthSpaceWarpHandoff.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -284,6 +285,41 @@ void TestOpenXrDepthAndSpaceWarpHandoff() {
     depth.calibration.farMeters = 12.0f;
     depth.calibration.worldScale = 1.25f;
     depth.calibration.convention = DepthConvention::ReversedOneToZero;
+
+    depth.target.width = 1920;
+    depth.target.height = 1080;
+    auto sibling = depth;
+    Check(MatchedDepthPair(depth, sibling, rect), "Matched depth pair");
+    sibling.calibration.nearMeters *= 2;
+    Check(!MatchedDepthPair(depth, sibling, rect), "Reject mismatched near plane");
+    sibling = depth;
+    sibling.calibration.convention = DepthConvention::ForwardZeroToOne;
+    Check(!MatchedDepthPair(depth, sibling, rect), "Reject mixed Z conventions");
+    sibling = depth;
+    sibling.target.width--;
+    Check(!MatchedDepthPair(depth, sibling, rect), "Reject one resized eye");
+    Check(!MatchedDepthPair(depth, depth, mvRect), "Reject stale depth extent");
+    ugevr::openxr::OpenXrProjectionExtensions layers;
+    ugevr::openxr::OpenXrProjectionExtensions::AttachInput input{};
+    input.depth[0] = input.depth[1] = depth;
+    input.depthSwapchain = depthChain;
+    input.depthRect = rect;
+    input.enableDepthLayer = true;
+    std::array<XrCompositionLayerProjectionView, 2> views{};
+    XrBaseInStructure tail{};
+    for (auto& view : views) {
+        view.subImage.swapchain = reinterpret_cast<XrSwapchain>(uintptr_t{10});
+        view.subImage.imageRect = rect;
+        view.next = &tail;
+    }
+    Check(layers.AttachToViews(views, input).depthAttached && views[0].next != views[1].next,
+          "Matched depth attaches distinct eye metadata");
+    views[1].subImage.imageRect.extent.width--;
+    Check(!layers.AttachToViews(views, input).depthAttached &&
+          views[0].next == &tail && views[1].next == &tail, "Resize detaches both nodes and preserves foreign tails");
+    views[1].subImage.imageRect = rect;
+    input.depth[1].calibration.farMeters += 1;
+    Check(!layers.AttachToViews(views, input).depthAttached, "Reject different depth ranges at layer assembly");
 
     XrCompositionLayerDepthInfoKHR depthInfo{};
     Check(BuildDepthLayerInfo(depth, depthChain, 1, rect, depthInfo), "Reversed-Z depth layer build");

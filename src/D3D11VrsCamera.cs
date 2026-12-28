@@ -1,9 +1,17 @@
 using System;
+using System.Runtime.CompilerServices;
 using UnityEngine;
 using UnityEngine.Rendering;
 
 namespace Ugevr
 {
+    // Keep all signatures reachable from Built-in free of SRP-only Unity types.
+    internal interface ID3D11VrsSrpDraws : IDisposable
+    {
+        void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore);
+        void End();
+    }
+
     // The camera lease only exists for the scene camera. Viewmodels, UI
     // cameras, desktop presentation and the eye submission run outside it.
     internal sealed class D3D11VrsCamera : IDisposable
@@ -15,7 +23,12 @@ namespace Ugevr
         readonly Action<string> warn;
         readonly bool srp;
         CommandBuffer begin, end;
-        D3D11VrsSrpDraws draws;
+        ID3D11VrsSrpDraws draws;
+
+        // Unity 2017 Mono resolves the constructor's type while compiling its caller.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static ID3D11VrsSrpDraws CreateSrpDraws() { return new D3D11VrsSrpDraws(); }
+
         Camera camera;
         CameraEvent before, after;
         IntPtr callback;
@@ -67,7 +80,7 @@ namespace Ugevr
                 end.IssuePluginEvent(callback, ticket + 1);
                 if (srp)
                 {
-                    if (draws == null) draws = new D3D11VrsSrpDraws();
+                    if (draws == null) draws = CreateSrpDraws();
                     draws.Begin(scene, target, begin, end);
                 }
                 else

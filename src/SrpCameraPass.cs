@@ -16,6 +16,7 @@ namespace Ugevr
         protected Camera rendering, overlay;
         protected RenderTexture target;
         protected Matrix4x4 view, projection;
+        protected float near, far;
         protected object asset;
         EyeView evidence;
         int phase;
@@ -77,6 +78,8 @@ namespace Ugevr
             phase = 0;
             evidence = sample;
             target = expected;
+            near = rendering.nearClipPlane;
+            far = rendering.farClipPlane;
             return events.Attach();
         }
 
@@ -104,6 +107,7 @@ namespace Ugevr
         bool Matches()
         {
             return rendering != null && target != null && rendering.targetTexture == target &&
+                rendering.nearClipPlane == near && rendering.farClipPlane == far &&
                 ReferenceEquals(getCurrentPipeline(), asset) &&
                 UnityValue.ExactFiniteMatrixEqual(rendering.worldToCameraMatrix, view) &&
                 UnityValue.ExactFiniteMatrixEqual(rendering.projectionMatrix, projection) && MatchesPass();

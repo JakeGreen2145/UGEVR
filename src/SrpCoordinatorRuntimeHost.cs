@@ -170,7 +170,7 @@ namespace Ugevr
         }
 
         internal bool Current => ReferenceEquals(installed, this) && UnityPipelineAccess.GetPipeline != null &&
-            ReferenceEquals(asset, UnityPipelineAccess.GetPipeline());
+            UnityPipelineAccess.IsCurrent(asset);
 
         internal static SrpRendererHooks CurrentHooks => installed != null && installed.Current ? installed : null;
 

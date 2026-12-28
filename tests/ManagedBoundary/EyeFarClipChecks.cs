@@ -31,8 +31,8 @@ static class EyeFarClipChecks
         foreach (string value in new[]{"", "0", ".99", "10000.01", "1e2", "NaN", "1,5", " 20"})
             Reject<ArgumentException>(() => EyeFarClipLimit.Parse(new[]{"player",Flag+value}), "Invalid far limit " + value);
         Reject<ArgumentException>(() => EyeFarClipLimit.Parse(new[]{"p",Flag+"1",Flag+"2"}), "Duplicate cap");
-        foreach (var route in new[]{"-ugevrOpenXR","-ugevrOpenXRV5"})
-            Reject<NotSupportedException>(() => EyeFarClipLimit.Parse(new[]{"p",route,Flag+"25"}), "OpenXR refused");
+        check(EyeFarClipLimit.Parse(new[]{"p","-ugevrOpenXR","loader",Flag+"25"}).Meters == 25, "OpenXR D3D11 private eye cap");
+        Reject<NotSupportedException>(() => EyeFarClipLimit.Parse(new[]{"p","-ugevrOpenXRV5",Flag+"25"}), "V5 refused");
         var request = Request();
         for (int i=0;i<5;++i)
             Reject<NotSupportedException>(() => request.RequireRoute(i==0,i==1,i==2,i==3,i==4), "Incompatible adapter " + i);

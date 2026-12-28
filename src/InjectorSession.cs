@@ -38,6 +38,7 @@ namespace Ugevr
         DateTime nextPoll = DateTime.MinValue, nextStatus = DateTime.MinValue;
         public long AcknowledgedRevision;
         long cancelledRevision;
+        internal bool OpenXrFrame { get; set; }
         public EyeTargetSize EyeTarget;
         public string SpectatorMode { get; private set; }
         public string DesktopSuppressionOverride { get; private set; }
@@ -350,7 +351,7 @@ namespace Ugevr
             sb.Append("\nprocess_id: ").Append(processIdText)
               .Append("\nunity_version: "); AppendScalar(sb, unityVersion);
             sb.Append("\nengine_ready: ").Append(engineReady ? "true" : "false")
-              .Append("\nruntime: 'openvr'\nruntime_ready: ").Append(runtimeReady ? "true" : "false")
+              .Append(OpenXrFrame ? "\nruntime: 'openxr'\nruntime_ready: " : "\nruntime: 'openvr'\nruntime_ready: ").Append(runtimeReady ? "true" : "false")
               .Append("\nrendering_active: ").Append(renderingActive ? "true" : "false")
               .Append("\nsubmitted_pairs: ").Append(submittedPairs.ToString(CultureInfo.InvariantCulture))
               .Append("\nacknowledged_revision: ").Append(AcknowledgedRevision.ToString(CultureInfo.InvariantCulture));

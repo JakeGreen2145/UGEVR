@@ -22,7 +22,8 @@ internal static partial class Program
             var native = matches.Where(dir => option == "runtime"
                 ? dir.EndsWith("-arm64", StringComparison.OrdinalIgnoreCase)
                 : Directory.Exists(Path.Join(dir, "files/bin-arm64"))).ToArray();
-            if (native.Length != 0) matches = native;
+            // Never silently launch an x86 tool when ARM64 discovery fails.
+            matches = native;
         }
         if (matches.Length != 1)
             throw new IOException($"Select the installed Frame version with --{option} DIR (expected {file}).");
@@ -84,14 +85,52 @@ internal static partial class Program
         env["STEAM_COMPAT_DATA_PATH"] = compat;
         env["STEAM_COMPAT_INSTALL_PATH"] = game;
         env["STEAM_COMPAT_TOOL_PATHS"] = proton + ":" + runtime;
-        env["STEAM_COMPAT_MOUNTS"] = Path.GetDirectoryName(compat);
+        AppendMount(start, Path.GetDirectoryName(compat)!);
         env["STEAM_COMPAT_SHADER_PATH"] = Path.Join(compat, "shadercache");
         env["WINEDLLOVERRIDES"] = ProtonOverrides(Environment.GetEnvironmentVariable("WINEDLLOVERRIDES"));
-        env["UGEVR_SESSION_ID"] = session["run_id"];
+        string selected = FrameRuntime(o);
+        if (session.GetValueOrDefault("requested_runtime", "openvr") != selected)
+            throw new InvalidOperationException("Frame session and launch runtime disagree.");
         env["UGEVR_FRAME_STANDALONE"] = "1";
+        env["UGEVR_FRAME_RUNTIME"] = selected;
         env["UGEVR_SESSION_DIRECTORY"] = WinePath(directory);
-        ApplyInjectorSettings(start, session);
+        if (selected == "openxr")
+        {
+            string loader = Path.GetFullPath(o.Required("openxr-loader"));
+            RejectReparsePoints(loader);
+            if (!File.Exists(loader) || !Path.GetFileName(loader).Equals("openxr_loader.dll", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Expected a trusted Windows x64 openxr_loader.dll.");
+            ApplyFrameOpenXr(start, loader, session["run_id"]);
+        }
+        else
+        {
+            env["UGEVR_SESSION_ID"] = session["run_id"];
+            ApplyInjectorSettings(start, session);
+        }
         return start;
+    }
+
+    static void AppendMount(ProcessStartInfo start, string directory)
+    {
+        string root = Path.GetPathRoot(directory) ?? "";
+        if (directory.Length <= root.Length || directory.AsSpan(root.Length).Contains(':') || directory.Any(char.IsControl))
+            throw new ArgumentException("Expected a non-root Steam runtime mount without separators.");
+        var env = start.Environment;
+        env.TryGetValue("STEAM_COMPAT_MOUNTS", out var mounts);
+        env["STEAM_COMPAT_MOUNTS"] = string.IsNullOrEmpty(mounts) ? directory : mounts + ":" + directory;
+    }
+
+    internal static void ApplyFrameOpenXr(ProcessStartInfo start, string loader, string runId)
+    {
+        string wineLoader = WinePath(loader);
+        var env = start.Environment;
+        // Use a Linux mount for the container and one Windows path argument
+        // for the loader. Preserve XR_RUNTIME_JSON for the native runtime.
+        AppendMount(start, loader[..loader.LastIndexOf('/')]);
+        // Heartbeats only. Never expose an OpenVR command session to OpenXR.
+        env["UGEVR_FRAME_OPENXR_ID"] = runId;
+        start.ArgumentList.Add("-ugevrOpenXR");
+        start.ArgumentList.Add(wineLoader);
     }
 
     static string WinePath(string path)
@@ -108,7 +147,10 @@ internal static partial class Program
     {
         var age = DateTime.UtcNow - modified;
         if (age.TotalSeconds is < -1 or > 10) return 0;
-        if (status.GetValueOrDefault("schema_version") != "1" || status.GetValueOrDefault("runtime") != "openvr" ||
+        var expected = session.GetValueOrDefault("requested_runtime", "openvr");
+        if (expected is not ("openvr" or "openxr") || status.GetValueOrDefault("runtime") != expected)
+            throw new FormatException($"Frame expected {expected} but the injector reported {status.GetValueOrDefault("runtime", "no runtime")}.");
+        if (status.GetValueOrDefault("schema_version") != "1" ||
             status.GetValueOrDefault("run_id") != session["run_id"] ||
             !int.TryParse(status.GetValueOrDefault("process_id"), out int pid) || pid <= 0 ||
             (session.TryGetValue("process_id", out string? previous) && previous != status["process_id"]))
@@ -126,6 +168,7 @@ internal static partial class Program
 
     internal static async Task<int> MonitorFrame(ProcessStartInfo start, string directory, Dictionary<string, string> session)
     {
+        string runtime = session.GetValueOrDefault("requested_runtime") == "openxr" ? "OpenXR" : "OpenVR";
         string path = Path.Join(directory, "injector-status.yaml");
         using var process = Process.Start(start) ?? throw new IOException("The Steam runtime did not start.");
         var exit = process.WaitForExitAsync();
@@ -141,7 +184,7 @@ internal static partial class Program
                     ulong pairs = FramePairs(status, session, modified);
                     if (!rendered && pairs > 0)
                     {
-                        Console.WriteLine($"OpenVR stereo pairs submitted: {pairs} at {session["eye_width"]}x{session["eye_height"]} per eye.");
+                        Console.WriteLine($"{runtime} stereo pairs submitted: {pairs} at {session["eye_width"]}x{session["eye_height"]} per eye.");
                         rendered = true;
                     }
                 }
@@ -155,7 +198,7 @@ internal static partial class Program
             await Task.WhenAny(exit, Task.Delay(250));
         }
         await exit;
-        if (!rendered) Console.Error.WriteLine($"No active OpenVR stereo submission observed. Check {directory}/player.log and SteamVR.");
+        if (!rendered) Console.Error.WriteLine($"No active {runtime} stereo submission observed. Check {directory}/player.log and SteamVR.");
         return process.ExitCode != 0 ? process.ExitCode : rendered && !failed ? 0 : 3;
     }
 }
